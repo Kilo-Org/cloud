@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { IdentityStore, UtsDb } from '../../src/db/client';
-import { readBotKeys, readPats, validateOrgSession } from '../../src/account/credential-reads';
+import {
+  lockAccountSession,
+  readBotKeys,
+  readPats,
+  validateOrgSession,
+} from '../../src/account/credential-reads';
 import { identityStoreAccount } from '../../src/account/store';
 import type { OrgAuthority } from '../../src/sso-authority/ports';
 
@@ -62,7 +67,7 @@ function selectBuilder(fields: Record<string, unknown> | undefined) {
     },
     then(onFulfilled?: (value: Row[]) => unknown, onRejected?: (reason: unknown) => unknown) {
       state.queries++;
-      const rows = fields && 'pats' in fields ? state.rows : state.holderRows;
+      const rows = fields && ('pats' in fields || 'keys' in fields) ? state.rows : state.holderRows;
       return Promise.resolve(rows).then(onFulfilled, onRejected);
     },
   };
@@ -220,9 +225,24 @@ describe('validateOrgSession', () => {
   });
 });
 
+describe('lockAccountSession', () => {
+  it('locks both session tables in one statement', async () => {
+    await lockAccountSession(db, { accountId: ACCOUNT, grantId: GRANT });
+
+    expect(state.executes).toBe(1);
+    expect(state.shareLocks).toBe(0);
+  });
+});
+
 describe('readBotKeys', () => {
-  it('locks the session before validating and reading the bot keys', async () => {
-    state.holderRows = [{ selectedSsoConnection: 'conn_1', selectedSsoOrganization: 'org_1' }];
+  it('locks the session in one statement and reads holder and keys in one query', async () => {
+    state.rows = [
+      {
+        selectedSsoConnection: 'conn_1',
+        selectedSsoOrganization: 'org_1',
+        keys: [],
+      },
+    ];
 
     const result = await readBotKeys(
       db,
@@ -232,8 +252,42 @@ describe('readBotKeys', () => {
     );
 
     expect(result).toEqual({ outcome: 'listed', keys: [] });
-    expect(state.shareLocks).toBe(2);
     expect(state.executes).toBe(1);
+    expect(state.queries).toBe(1);
+    expect(state.shareLocks).toBe(0);
+  });
+
+  it('refuses a missing holder session without reading keys', async () => {
+    const result = await readBotKeys(
+      db,
+      { ...INPUT, orgId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' },
+      null,
+      LIVE_AUTHORITY
+    );
+
+    expect(result).toEqual({ outcome: 'invalid_session' });
+    expect(state.executes).toBe(1);
+    expect(state.queries).toBe(1);
+  });
+
+  it('refuses an organization SSO proof mismatch with org_sso_required', async () => {
+    state.rows = [
+      {
+        selectedSsoConnection: 'conn_1',
+        selectedSsoOrganization: 'org_1',
+        keys: [],
+      },
+    ];
+
+    const result = await readBotKeys(
+      db,
+      { ...INPUT, orgId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' },
+      OTHER_CONNECTION_AUTHORITY
+    );
+
+    expect(result).toEqual({ outcome: 'org_sso_required' });
+    expect(state.executes).toBe(1);
+    expect(state.queries).toBe(1);
   });
 });
 

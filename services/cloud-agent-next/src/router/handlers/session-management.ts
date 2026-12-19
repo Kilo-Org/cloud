@@ -846,9 +846,6 @@ export function createSessionManagementHandlers() {
                 };
                 // Reuse needs an allocation the owner can use now.
                 const capabilities = await getSandboxSelectionCapabilities(env, owner, {
-                  ...(metadata.repository === undefined
-                    ? {}
-                    : { repositoryType: metadata.repository.type }),
                   capability: 'review',
                   ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
                 });

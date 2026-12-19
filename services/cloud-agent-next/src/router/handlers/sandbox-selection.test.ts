@@ -91,7 +91,7 @@ describe('getSandboxSelectionOptions', () => {
     expect(resolveSavedSandboxAllocationMock).toHaveBeenCalledTimes(1);
     expect(resolveSavedSandboxAllocationMock.mock.calls[0]?.[0]).toMatchObject({
       capabilities: pendingCapabilities.promise,
-      repositoryType: 'github',
+      target: { platform: 'github', fullName: 'acme/repo' },
     });
 
     pendingCapabilities.resolve(capabilities());

@@ -42,7 +42,7 @@ function createTestSession() {
 }
 
 function stubSessionInfo(overrides: Partial<SessionInfo> & { id: string }): SessionInfo {
-  return { id: overrides.id, parentID: overrides.parentID };
+  return { ...overrides };
 }
 
 function stubUserMessage(
@@ -90,7 +90,6 @@ export {
   createTestSession,
   kiloId,
   cloudAgentId,
-  stubSessionInfo,
   stubUserMessage,
   stubTextPart,
   makeSnapshot,

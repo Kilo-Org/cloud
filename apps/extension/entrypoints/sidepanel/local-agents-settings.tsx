@@ -1,4 +1,4 @@
-/* eslint-disable import/max-dependencies -- the section reads settings, controllers, status, the pairing notice, and the command channel */
+/* eslint-disable import/max-dependencies, max-lines -- one section reconciles settings, controllers, status, the pairing notice, and the command channel */
 import { browser, storage } from '#imports';
 import type { JSX } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -91,46 +91,72 @@ export const LocalAgentsSettings = (): JSX.Element => {
   /* When the status was read: a paired CLI's reachability is judged against it, not against render time. */
   const [statusReadAt, setStatusReadAt] = useState(0);
   const [pairingNotice, setPairingNotice] = useState<LocalAgentPairingNotice | null>(null);
-  const [loadError, setLoadError] = useState(false);
+  const [settingsLoadError, setSettingsLoadError] = useState(false);
+  const [controllersLoadError, setControllersLoadError] = useState(false);
+  const [statusLoadError, setStatusLoadError] = useState(false);
+  const [pairingNoticeLoadError, setPairingNoticeLoadError] = useState(false);
   const [saveError, setSaveError] = useState(false);
   /* Not tied to the rows: the background clears them before the step that can fail, so the error outlives them. */
   const [commandError, setCommandError] = useState<LocalAgentsCommand['kind'] | null>(null);
   const saveChainRef = useRef(createSerialAsyncChain());
-
-  const refresh = useCallback(async () => {
-    try {
-      const [settings, nextControllers, nextStatus, nextNotice] = await Promise.all([
-        loadLocalAgentSettings(storage),
-        loadLocalAgentControllers(storage),
-        loadLocalAgentStatus(storage),
-        loadPairingNotice(storage),
-      ]);
-
-      setEnabled(settings.enabled);
-      setControllers(nextControllers);
-      setStatus(nextStatus);
-      setStatusReadAt(Date.now());
-      setPairingNotice(nextNotice);
-      setLoadError(false);
-    } catch {
-      setLoadError(true);
-    }
-  }, []);
+  const loadError =
+    settingsLoadError || controllersLoadError || statusLoadError || pairingNoticeLoadError;
 
   useEffect(() => {
-    void refresh();
+    const refreshSettings = async () => {
+      try {
+        const settings = await loadLocalAgentSettings(storage);
+        setEnabled(settings.enabled);
+        setSettingsLoadError(false);
+      } catch {
+        setSettingsLoadError(true);
+      }
+    };
+    const refreshControllers = async () => {
+      try {
+        const nextControllers = await loadLocalAgentControllers(storage);
+        setControllers(nextControllers);
+        setControllersLoadError(false);
+      } catch {
+        setControllersLoadError(true);
+      }
+    };
+    const refreshStatus = async () => {
+      try {
+        const nextStatus = await loadLocalAgentStatus(storage);
+        setStatus(nextStatus);
+        setStatusReadAt(Date.now());
+        setStatusLoadError(false);
+      } catch {
+        setStatusLoadError(true);
+      }
+    };
+    const refreshNotice = async () => {
+      try {
+        const nextNotice = await loadPairingNotice(storage);
+        setPairingNotice(nextNotice);
+        setPairingNoticeLoadError(false);
+      } catch {
+        setPairingNoticeLoadError(true);
+      }
+    };
+
+    void refreshSettings();
+    void refreshControllers();
+    void refreshStatus();
+    void refreshNotice();
 
     const unwatchSettings = storage.watch(LOCAL_AGENT_SETTINGS_STORAGE_KEY, () => {
-      void refresh();
+      void refreshSettings();
     });
     const unwatchControllers = storage.watch(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, () => {
-      void refresh();
+      void refreshControllers();
     });
     const unwatchStatus = storage.watch(LOCAL_AGENT_STATUS_STORAGE_KEY, () => {
-      void refresh();
+      void refreshStatus();
     });
     const unwatchNotice = storage.watch(LOCAL_AGENT_PAIRING_NOTICE_STORAGE_KEY, () => {
-      void refresh();
+      void refreshNotice();
     });
 
     return () => {
@@ -139,7 +165,7 @@ export const LocalAgentsSettings = (): JSX.Element => {
       unwatchStatus();
       unwatchNotice();
     };
-  }, [refresh]);
+  }, []);
 
   const onToggle = useCallback(() => {
     if (enabled === undefined) {

@@ -1076,7 +1076,15 @@ describe('sandbox v1 preview entry', () => {
         deps
       );
       expect(liveRes.status).toBe(200);
-      expect(proof).toHaveBeenLastCalledWith(env, { userId: 'user-1', orgId }, shortPat, undefined);
+      expect(proof).toHaveBeenLastCalledWith(
+        env,
+        { userId: 'user-1', orgId },
+        shortPat,
+        undefined,
+        {
+          allowCached: true,
+        }
+      );
 
       // Revoked PAT: subsequent HTTP request and WebSocket upgrade fail closed with 401.
       proof.mockResolvedValue(false);
@@ -1861,6 +1869,95 @@ describe('preview proxy lookup parallelization and coalescing', () => {
     expect(unavailable.status).toBe(503);
     expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
     expect(resolvePreviewTarget).toHaveBeenCalledTimes(3);
+  });
+
+  it('passes cached revalidation for proxied HTTP requests and live revalidation for websockets', async () => {
+    const credential = {
+      kind: 'pat' as const,
+      patId: 'pat-1',
+      exp: Math.floor(Date.now() / 1000) + 300,
+    };
+    const target: ResolvedPreviewTarget = {
+      status: 'ok',
+      coordinates: FENCE,
+      allocationGeneration: 'allocation-1',
+    };
+    const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential').mockResolvedValue(true);
+    try {
+      const { deps } = fixture({ workspaceTarget: target });
+      const token = workspaceToken({ allocationGeneration: 'allocation-1', credential });
+      const http = await handlePreviewRequest(workspaceProxyRequest(token), env, deps);
+      expect(http.status).toBe(200);
+      expect(proof).toHaveBeenLastCalledWith(
+        env,
+        { userId: 'user-1', orgId: null },
+        credential,
+        undefined,
+        { allowCached: true }
+      );
+      const upgrade = await handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}/ws`, {
+          headers: {
+            Cookie: `${PREVIEW_COOKIE_NAME}=${token}`,
+            Origin: WORKTREE_ORIGIN,
+            Upgrade: 'websocket',
+            Connection: 'Upgrade',
+          },
+        }),
+        env,
+        deps
+      );
+      expect(upgrade.status).toBe(200);
+      expect(proof).toHaveBeenLastCalledWith(
+        env,
+        { userId: 'user-1', orgId: null },
+        credential,
+        undefined,
+        { allowCached: false }
+      );
+    } finally {
+      proof.mockRestore();
+    }
+  });
+
+  it('does not let a live revalidation inherit an in-flight cached check', async () => {
+    const credential = {
+      kind: 'pat' as const,
+      patId: 'pat-1',
+      exp: Math.floor(Date.now() / 1000) + 300,
+    };
+    const target: ResolvedPreviewTarget = {
+      status: 'ok',
+      coordinates: FENCE,
+      allocationGeneration: 'allocation-1',
+    };
+    const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential');
+    const gate = deferred<boolean>();
+    proof.mockImplementationOnce(() => gate.promise).mockResolvedValueOnce(true);
+    try {
+      const { deps } = fixture({ workspaceTarget: target });
+      const token = workspaceToken({ allocationGeneration: 'allocation-1', credential });
+      const http = handlePreviewRequest(workspaceProxyRequest(token), env, deps);
+      await vi.waitFor(() => expect(proof).toHaveBeenCalledTimes(1));
+      const upgrade = handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}/ws`, {
+          headers: {
+            Cookie: `${PREVIEW_COOKIE_NAME}=${token}`,
+            Origin: WORKTREE_ORIGIN,
+            Upgrade: 'websocket',
+            Connection: 'Upgrade',
+          },
+        }),
+        env,
+        deps
+      );
+      await vi.waitFor(() => expect(proof).toHaveBeenCalledTimes(2));
+      gate.resolve(true);
+      expect((await http).status).toBe(200);
+      expect((await upgrade).status).toBe(200);
+    } finally {
+      proof.mockRestore();
+    }
   });
 
   it('coalesces concurrent credential revalidations but never TTL-caches them', async () => {

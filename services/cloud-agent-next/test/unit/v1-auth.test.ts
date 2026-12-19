@@ -12,8 +12,10 @@ import { createPatString } from '@kilocode/verify';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   ACCOUNT_REVALIDATION_CACHE_TTL_MS,
+  ORG_REVALIDATION_CACHE_TTL_MS,
   authenticateV1,
   clearAccountRevalidationCache,
+  clearOrgRevalidationCache,
   revalidatePreviewCredential,
 } from '../../src/v1/auth.js';
 import type * as ChatsModule from '../../src/v1/chats.js';
@@ -205,6 +207,7 @@ beforeEach(async () => {
   interactiveSession = crypto.randomUUID();
   records.clear();
   clearAccountRevalidationCache();
+  clearOrgRevalidationCache();
   for (const mock of Object.values(mocks)) mock.mockReset();
   mocks.billing.mockResolvedValue('paid');
   mocks.balance.mockResolvedValue({ success: true });
@@ -565,6 +568,156 @@ it.each(['UTS', 'PAT'] as const)('does not cache a failed %s account lookup', as
   });
   expect(await auth.revalidate()).toBe(true);
   expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 2);
+});
+
+it.each(['UTS', 'org PAT'] as const)(
+  'consults the held UTS feed for cached %s preview checks and refreshes for live checks',
+  async kind => {
+    const bearer =
+      kind === 'UTS'
+        ? await interactive(ORG_ID)
+        : (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
+    const auth = await admit(bearer, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const heads = fixture.calls.head;
+    const lists = fixture.calls.list;
+    expect(
+      await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        allowCached: true,
+      })
+    ).toBe(true);
+    expect(
+      await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        allowCached: true,
+      })
+    ).toBe(true);
+    expect(fixture.calls.head).toBe(heads);
+    expect(fixture.calls.list).toBe(lists);
+    expect(
+      await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx)
+    ).toBe(true);
+    expect(fixture.calls.head).toBeGreaterThan(heads);
+  }
+);
+
+it('caches org SSO decisions only for cached preview revalidation within the TTL', async () => {
+  const token = (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
+  const auth = await admit(token, ORG_ID);
+  if (!auth) throw new Error('Missing authorization');
+  const afterAdmission = mocks.access.mock.calls.length;
+  const start = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+  try {
+    const check = (allowCached: boolean) =>
+      revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        allowCached,
+      });
+    expect(await check(true)).toBe(true);
+    expect(await check(true)).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 1);
+    expect(await check(false)).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 2);
+    clock.mockReturnValue(start + ORG_REVALIDATION_CACHE_TTL_MS);
+    expect(await check(true)).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 3);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('evicts org SSO decisions on denial, explicit clear, and does not cache unavailable', async () => {
+  const token = (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
+  const auth = await admit(token, ORG_ID);
+  if (!auth) throw new Error('Missing authorization');
+  const check = (allowCached = true) =>
+    revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+      allowCached,
+    });
+  const afterAdmission = mocks.access.mock.calls.length;
+  expect(await check()).toBe(true);
+  expect(await check()).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 1);
+  mocks.access.mockResolvedValueOnce('sso_required');
+  await expect(check(false)).rejects.toMatchObject({ status: 403 });
+  expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 2);
+  expect(await check()).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 3);
+  mocks.access.mockResolvedValueOnce('unavailable');
+  await expect(check(false)).rejects.toMatchObject({ status: 503 });
+  expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 4);
+  expect(await check()).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 5);
+  clearOrgRevalidationCache();
+  expect(await check()).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 6);
+  clearAccountRevalidationCache();
+  mocks.pepper.mockResolvedValueOnce({ pepper: 'fixture-pepper', blocked: true });
+  await expect(check()).rejects.toMatchObject({ status: 403, code: 'account_blocked' });
+  clearAccountRevalidationCache();
+  expect(await check()).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 7);
+  clearAccountRevalidationCache();
+  mocks.pepper.mockResolvedValueOnce(null);
+  expect(await check()).toBe(false);
+  clearAccountRevalidationCache();
+  expect(await check()).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 8);
+});
+
+it('coalesces concurrent org SSO checks and blocks stale write-backs after clear', async () => {
+  const token = (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
+  const auth = await admit(token, ORG_ID);
+  if (!auth) throw new Error('Missing authorization');
+  const check = () =>
+    revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+      allowCached: true,
+    });
+  const afterAdmission = mocks.access.mock.calls.length;
+  clearOrgRevalidationCache();
+  let release!: (decision: 'admitted' | 'unavailable') => void;
+  mocks.access.mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        release = resolve;
+      })
+  );
+  const first = check();
+  const second = check();
+  await vi.waitFor(() => expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 1));
+  clearOrgRevalidationCache();
+  release('admitted');
+  expect(await Promise.all([first, second])).toEqual([true, true]);
+  expect(await check()).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 2);
+});
+
+it('blocks stale org SSO write-backs after a live denial evicts the in-flight entry', async () => {
+  const token = (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
+  const auth = await admit(token, ORG_ID);
+  if (!auth) throw new Error('Missing authorization');
+  const check = (allowCached = true) =>
+    revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+      allowCached,
+    });
+  const afterAdmission = mocks.access.mock.calls.length;
+  clearOrgRevalidationCache();
+  let release!: (decision: 'admitted') => void;
+  mocks.access.mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        release = resolve;
+      })
+  );
+  const stale = check();
+  await vi.waitFor(() => expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 1));
+  mocks.access.mockResolvedValueOnce('sso_required');
+  await expect(check(false)).rejects.toMatchObject({ status: 403 });
+  expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 2);
+  release('admitted');
+  expect(await stale).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 2);
+  expect(await check()).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 3);
 });
 
 it.each(['UTS', 'PAT'] as const)('coalesces concurrent %s account lookups', async kind => {

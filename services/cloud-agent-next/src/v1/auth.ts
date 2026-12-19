@@ -67,6 +67,9 @@ const AUDIENCE = 'cloud-agent-next';
 /** Short bounded cache so repeated revalidation does not query Postgres on every check. */
 export const ACCOUNT_REVALIDATION_CACHE_TTL_MS = 2_000;
 export const ACCOUNT_REVALIDATION_CACHE_MAX_ENTRIES = 256;
+/** Short bounded cache so repeated proxied subresource checks do not query org SSO/membership. */
+export const ORG_REVALIDATION_CACHE_TTL_MS = 2_000;
+export const ORG_REVALIDATION_CACHE_MAX_ENTRIES = 256;
 
 type GateEnv = UserBearerEnv & {
   workerEnv: Env;
@@ -339,8 +342,136 @@ async function revalidateOrg(
 ): Promise<boolean> {
   if (orgId === null) return true;
   const decision = await authorizeOrganization(gateEnv, { userId, orgId, proof });
+  if (decision !== 'admitted') {
+    evictOrgRevalidation(gateEnv.workerEnv, userId, orgId, proof);
+  }
   if (decision === 'unavailable') throw authenticationUnavailable();
   return decision === 'admitted';
+}
+
+type CachedOrgRevalidation = {
+  decision: UtsAuthOrgDecision;
+  expiresAt: number;
+};
+
+type OrgRevalidationInflight = {
+  token: object;
+  promise: Promise<UtsAuthOrgDecision>;
+};
+
+const orgRevalidationCache = new Map<string, CachedOrgRevalidation>();
+const orgRevalidationInflight = new Map<string, OrgRevalidationInflight>();
+let orgRevalidationEpoch = 0;
+
+/** Drops cached org SSO/membership decisions and blocks stale in-flight write-backs. */
+export function clearOrgRevalidationCache(): void {
+  orgRevalidationEpoch += 1;
+  orgRevalidationCache.clear();
+  orgRevalidationInflight.clear();
+}
+
+function orgRevalidationKey(
+  env: Env,
+  userId: string,
+  orgId: string,
+  proof: UtsAuthOrgProof
+): string {
+  const prefix = `${env.HYPERDRIVE.connectionString}\x00${userId}\x00${orgId}\x00`;
+  if (proof.kind === 'interactive') {
+    const amr = proof.amr === undefined ? '\x00u' : `\x00a${proof.amr.join(',')}`;
+    const tokenOrg =
+      proof.tokenOrganizationId === null ? '\x00n' : `\x01${proof.tokenOrganizationId}`;
+    const ssoOrg = proof.ssoOrganizationId === null ? '\x00n' : `\x01${proof.ssoOrganizationId}`;
+    return `${prefix}i${amr}${tokenOrg}${ssoOrg}`;
+  }
+  if (proof.kind === 'pat') {
+    const tokenOrg =
+      proof.tokenOrganizationId === null ? '\x00n' : `\x01${proof.tokenOrganizationId}`;
+    const ssoOrg = proof.ssoOrganizationId === null ? '\x00n' : `\x01${proof.ssoOrganizationId}`;
+    return `${prefix}p${tokenOrg}${ssoOrg}`;
+  }
+  return `${prefix}w\x01${proof.grantId}\x01${proof.workload}\x01${proof.tokenOrganizationId}`;
+}
+
+function evictOrgRevalidation(
+  env: Env,
+  userId: string,
+  orgId: string | null,
+  proof: UtsAuthOrgProof
+): void {
+  if (orgId === null) return;
+  const key = orgRevalidationKey(env, userId, orgId, proof);
+  orgRevalidationCache.delete(key);
+  orgRevalidationInflight.delete(key);
+}
+
+function readCachedOrgRevalidation(key: string): UtsAuthOrgDecision | undefined {
+  const entry = orgRevalidationCache.get(key);
+  if (entry === undefined) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    orgRevalidationCache.delete(key);
+    return undefined;
+  }
+  if (orgRevalidationCache.size > 1) {
+    orgRevalidationCache.delete(key);
+    orgRevalidationCache.set(key, entry);
+  }
+  return entry.decision;
+}
+
+function writeCachedOrgRevalidation(
+  key: string,
+  decision: UtsAuthOrgDecision,
+  expiresAt: number,
+  epoch: number
+): void {
+  if (epoch !== orgRevalidationEpoch) return;
+  if (decision !== 'admitted' || expiresAt <= Date.now()) {
+    orgRevalidationCache.delete(key);
+    return;
+  }
+  orgRevalidationCache.delete(key);
+  while (orgRevalidationCache.size >= ORG_REVALIDATION_CACHE_MAX_ENTRIES) {
+    const oldest = orgRevalidationCache.keys().next().value;
+    if (oldest === undefined) break;
+    orgRevalidationCache.delete(oldest);
+  }
+  orgRevalidationCache.set(key, { decision, expiresAt });
+}
+
+async function authorizeOrganizationCached(
+  gateEnv: GateEnv,
+  env: Env,
+  input: { userId: string; orgId: string; proof: UtsAuthOrgProof },
+  expiresAtMs: number
+): Promise<UtsAuthOrgDecision> {
+  const key = orgRevalidationKey(env, input.userId, input.orgId, input.proof);
+  const cached = readCachedOrgRevalidation(key);
+  if (cached !== undefined) return cached;
+  const inflight = orgRevalidationInflight.get(key);
+  if (inflight !== undefined) return inflight.promise;
+  const epoch = orgRevalidationEpoch;
+  const token = {};
+  const lookup = (async (): Promise<UtsAuthOrgDecision> => {
+    const decision = await authorizeOrganization(gateEnv, input);
+    if (orgRevalidationInflight.get(key)?.token === token) {
+      writeCachedOrgRevalidation(
+        key,
+        decision,
+        Math.min(Date.now() + ORG_REVALIDATION_CACHE_TTL_MS, expiresAtMs),
+        epoch
+      );
+    }
+    return decision;
+  })();
+  const entry: OrgRevalidationInflight = { token, promise: lookup };
+  orgRevalidationInflight.set(key, entry);
+  lookup
+    .finally(() => {
+      if (orgRevalidationInflight.get(key) === entry) orgRevalidationInflight.delete(key);
+    })
+    .catch(() => {});
+  return lookup;
 }
 
 type AccountRevalidation = 'ok' | 'blocked' | 'missing';
@@ -359,7 +490,7 @@ export function clearAccountRevalidationCache(): void {
 }
 
 function accountRevalidationKey(env: Env, userId: string): string {
-  return JSON.stringify([env.HYPERDRIVE.connectionString, userId]);
+  return `${env.HYPERDRIVE.connectionString}\x00${userId}`;
 }
 
 function readCachedAccountRevalidation(key: string): AccountRevalidation | undefined {
@@ -369,8 +500,10 @@ function readCachedAccountRevalidation(key: string): AccountRevalidation | undef
     accountRevalidationCache.delete(key);
     return undefined;
   }
-  accountRevalidationCache.delete(key);
-  accountRevalidationCache.set(key, entry);
+  if (accountRevalidationCache.size > 1) {
+    accountRevalidationCache.delete(key);
+    accountRevalidationCache.set(key, entry);
+  }
   return entry.result;
 }
 
@@ -600,8 +733,10 @@ export async function revalidatePreviewCredential(
   env: Env,
   principal: V1Principal,
   credential: V1Auth['previewCredential'],
-  ctx?: HonoExecutionContext
+  ctx?: HonoExecutionContext,
+  options?: { allowCached?: boolean }
 ): Promise<boolean> {
+  const allowCached = options?.allowCached === true;
   if (
     credential.kind === 'workflow' ||
     utsEnvironment(env) === null ||
@@ -614,32 +749,10 @@ export async function revalidatePreviewCredential(
   }
   const gateEnv = gateEnvOf(env, ctx);
   const waitUntil = waitFor(ctx);
-  const checked =
-    credential.kind === 'pat'
-      ? await v1AuthGate.checkPatRecord(
-          { sub: principal.userId, patId: credential.patId },
-          gateEnv,
-          waitUntil,
-          'refresh'
-        )
-      : await v1AuthGate.checkTokenRecord(
-          { sub: principal.userId, ...credential },
-          gateEnv,
-          waitUntil,
-          'refresh'
-        );
-  if (!checked.ok && checked.status === 503) {
-    throw authenticationUnavailable();
-  }
-  if (!checked.ok) return false;
-  const account = await revalidateAccount(env, principal.userId);
-  if (account === 'missing') return false;
-  if (account === 'blocked') {
-    throw forbidden('account_blocked', 'The account cannot use sandbox compute');
-  }
-  if (principal.orgId !== null) {
-    const proof: UtsAuthOrgProof =
-      credential.kind === 'pat'
+  const proof: UtsAuthOrgProof | null =
+    principal.orgId === null
+      ? null
+      : credential.kind === 'pat'
         ? {
             kind: 'pat',
             tokenOrganizationId: principal.orgId,
@@ -651,20 +764,67 @@ export async function revalidatePreviewCredential(
             tokenOrganizationId: credential.org ?? null,
             ssoOrganizationId: credential.sso_org ?? null,
           };
-    const orgDecision = await authorizeOrganization(gateEnv, {
-      userId: principal.userId,
-      orgId: principal.orgId,
-      proof,
-    });
-    if (orgDecision === 'unavailable') {
-      throw new V1Failure(
-        503,
-        'organization_policy_unavailable',
-        'Organization policy is unavailable',
-        { retryable: true, retryAfterSeconds: 2 }
-      );
+  const evictOrgCache = (): void => {
+    if (proof !== null && principal.orgId !== null) {
+      evictOrgRevalidation(env, principal.userId, principal.orgId, proof);
     }
+  };
+  // Proxied HTTP subresource requests consult the verifier's held revocation feed;
+  // entries and WebSocket checks force a live refresh.
+  const feed = allowCached ? undefined : ('refresh' as const);
+  const checked =
+    credential.kind === 'pat'
+      ? await v1AuthGate.checkPatRecord(
+          { sub: principal.userId, patId: credential.patId },
+          gateEnv,
+          waitUntil,
+          feed
+        )
+      : await v1AuthGate.checkTokenRecord(
+          { sub: principal.userId, ...credential },
+          gateEnv,
+          waitUntil,
+          feed
+        );
+  if (!checked.ok && checked.status === 503) {
+    throw authenticationUnavailable();
+  }
+  if (!checked.ok) {
+    evictOrgCache();
+    return false;
+  }
+  const account = await revalidateAccount(env, principal.userId);
+  if (account === 'missing') {
+    evictOrgCache();
+    return false;
+  }
+  if (account === 'blocked') {
+    evictOrgCache();
+    throw forbidden('account_blocked', 'The account cannot use sandbox compute');
+  }
+  if (principal.orgId !== null && proof !== null) {
+    const orgDecision = allowCached
+      ? await authorizeOrganizationCached(
+          gateEnv,
+          env,
+          { userId: principal.userId, orgId: principal.orgId, proof },
+          credential.exp * 1000
+        )
+      : await authorizeOrganization(gateEnv, {
+          userId: principal.userId,
+          orgId: principal.orgId,
+          proof,
+        });
     if (orgDecision !== 'admitted') {
+      evictOrgCache();
+      if (orgDecision === 'unavailable') {
+        throw new V1Failure(
+          503,
+          'organization_policy_unavailable',
+          'Organization policy is unavailable',
+          { retryable: true, retryAfterSeconds: 2 }
+        );
+      }
       logRefusal(
         'POST /v1/sandboxes/:id/previews',
         orgDecision === 'sso_required' ? 'sso_required' : 'organization_not_admitted'

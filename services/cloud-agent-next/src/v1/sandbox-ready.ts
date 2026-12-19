@@ -1,12 +1,13 @@
 import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
+import { assertWorkspaceEntitled } from './admission.js';
 import { V1Failure, invalid, notFound } from './errors.js';
 import {
   refreshSandbox,
   requireRunning,
   sandboxInfo,
   startOutcome,
-  startSandbox,
+  wakeSandbox,
   type SandboxHandle,
 } from './workspaces.js';
 
@@ -33,15 +34,16 @@ export async function requireReady(
   ready: SandboxHandle,
   request: Request
 ): Promise<SandboxHandle> {
-  // The caller already resolved and checked this workspace; do not repeat the ownership read and
-  // summary just to learn it is running. A wake or a wait reloads it as the state changes.
+  // The caller already resolved this workspace; do not repeat the ownership read and summary just
+  // to learn it is running. A wake or a wait reloads it as the state changes.
+  await assertWorkspaceEntitled(env, auth.principal, ready.runtime?.workspace ?? null);
   let handle = ready;
   if (handle.status === 'running') return handle;
   if (handle.status !== 'stopped' && handle.status !== 'starting') {
     requireRunning(handle);
   }
   if (handle.status === 'stopped') {
-    await startSandbox(env, auth, handle);
+    await wakeSandbox(env, auth, handle);
     handle = await refreshSandbox(env, auth, handle);
     const started = startOutcome(handle);
     if (started !== null) return started;

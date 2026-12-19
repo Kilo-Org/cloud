@@ -461,10 +461,7 @@ export function readSessionMessagesPage(input: {
     done: boolean;
   };
   const recordMessageBytes = (record: MessageRecord) =>
-    record.candidate.bytes +
-    record.totalPartBytes +
-    Math.max(0, record.parts.length - 1) +
-    22;
+    record.candidate.bytes + record.totalPartBytes + Math.max(0, record.parts.length - 1) + 22;
   const scanParts = (record: MessageRecord, allowedMessageBytes?: number) => {
     if (record.done) return;
     const removedForMessage = removedParts.get(record.candidate.messageId);

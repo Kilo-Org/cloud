@@ -695,7 +695,7 @@ export class SandboxFiles {
   private inspectEntryAt(
     dirfd: number,
     name: string,
-    listedNames?: ReadonlySet<string>
+    knownPresent = false
   ): { type: SandboxFileEntry['type']; size: number | null; mtimeMs: number | null } | null {
     const direct = this.libc().openat(
       dirfd,
@@ -716,23 +716,22 @@ export class SandboxFiles {
         fs.closeSync(direct);
       }
     }
-    return this.classifyUnopenedEntry(dirfd, name, listedNames);
+    return this.classifyUnopenedEntry(dirfd, name, knownPresent);
   }
 
   /**
    * Classifies a name whose `openat(O_NOFOLLOW)` was refused. A present name is
    * probed with `O_SYMLINK` on Darwin and `O_PATH|O_NOFOLLOW` on Linux, which
-   * open the link itself; anything else is a special file. The `listedNames`
-   * set lets a directory walk reuse its already-read listing instead of
-   * rescanning the directory for every refused child.
+   * open the link itself; anything else is a special file. A caller iterating
+   * names it already read from the directory passes `knownPresent` to skip a
+   * rescan.
    */
   private classifyUnopenedEntry(
     dirfd: number,
     name: string,
-    listedNames?: ReadonlySet<string>
+    knownPresent = false
   ): { type: SandboxFileEntry['type']; size: null; mtimeMs: null } | null {
-    if (!(listedNames?.has(name) ?? fs.readdirSync(this.dirFdPath(dirfd)).includes(name)))
-      return null;
+    if (!knownPresent && !fs.readdirSync(this.dirFdPath(dirfd)).includes(name)) return null;
     const probe = this.libc().openat(
       dirfd,
       cstring(name),
@@ -917,9 +916,8 @@ export class SandboxFiles {
       const offset = Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
       const limit = Math.min(Math.max(frame.limit ?? 200, 1), MAX_LIST_LIMIT);
       const entries: SandboxFileEntry[] = [];
-      const page = new Set(names.slice(offset, offset + limit));
-      for (const name of page) {
-        const inspected = this.inspectEntryAt(listFd, name, page);
+      for (const name of names.slice(offset, offset + limit)) {
+        const inspected = this.inspectEntryAt(listFd, name, true);
         if (inspected === null) continue;
         entries.push({
           name,
@@ -980,12 +978,19 @@ export class SandboxFiles {
     try {
       await this.waitHook(resolved);
       const leaf = resolved.segments.at(-1) as string;
-      const type = this.entryTypeAt(pin.parentFd, leaf);
-      if (type === null) throw new SandboxFileError('ENOENT', 'The path does not exist');
-      if (type === 'directory')
-        this.removeTree(pin.parentFd, leaf, 0, { remaining: this.maxTreeEntries });
-      else if (this.libc().unlinkat(pin.parentFd, cstring(leaf), 0) !== 0)
+      if (this.libc().unlinkat(pin.parentFd, cstring(leaf), 0) === 0) return ok(requestId, null);
+      const dirFd = this.libc().openat(
+        pin.parentFd,
+        cstring(leaf),
+        O_RDONLY | this.flags.O_DIRECTORY | this.flags.O_NOFOLLOW | this.flags.O_CLOEXEC,
+        0
+      );
+      if (dirFd < 0) {
+        if (this.entryTypeAt(pin.parentFd, leaf) === null)
+          throw new SandboxFileError('ENOENT', 'The path does not exist');
         throw new SandboxFileError('EACCES', 'The path was not removed');
+      }
+      this.removeTree(pin.parentFd, dirFd, leaf, 0, { remaining: this.maxTreeEntries });
       return ok(requestId, null);
     } catch (error) {
       return refuse(requestId, sandboxFileError(error));
@@ -1001,34 +1006,31 @@ export class SandboxFiles {
    */
   private removeTree(
     parentFd: number,
+    dirFd: number,
     name: string,
     depth: number,
     budget: { remaining: number }
   ): void {
-    if (depth > (this.options.maxDepth ?? 64))
-      throw new SandboxFileError('EACCES', 'The directory tree is too deep');
-    const dirFd = this.openDirAt(parentFd, name);
     try {
-      const children = fs.readdirSync(this.dirFdPath(dirFd), { withFileTypes: true });
+      if (depth > (this.options.maxDepth ?? 64))
+        throw new SandboxFileError('EACCES', 'The directory tree is too deep');
+      const children = fs.readdirSync(this.dirFdPath(dirFd));
       if (children.length > budget.remaining)
         throw new SandboxFileError('EACCES', 'The directory tree has too many entries');
       budget.remaining -= children.length;
-      const listedNames = new Set(children.map(child => child.name));
       for (const child of children) {
-        // dirent.isDirectory() never follows a symlink; anything else is
-        // unlinked directly, and only a failed unlink (a DT_UNKNOWN directory)
-        // falls back to classifying the entry with the listing we already have.
-        if (child.isDirectory()) {
-          this.removeTree(dirFd, child.name, depth + 1, budget);
-          continue;
-        }
-        if (this.libc().unlinkat(dirFd, cstring(child.name), 0) === 0) continue;
-        const inspected = this.inspectEntryAt(dirFd, child.name, listedNames);
-        if (inspected?.type === 'directory') {
-          this.removeTree(dirFd, child.name, depth + 1, budget);
-          continue;
-        }
-        throw new SandboxFileError('EACCES', 'The path was not removed');
+        // Every non-directory entry, including a symlink, unlinks as a link
+        // without following it. A directory refuses that call, so the one
+        // failed unlink opens it once and descends through that descriptor.
+        if (this.libc().unlinkat(dirFd, cstring(child), 0) === 0) continue;
+        const childFd = this.libc().openat(
+          dirFd,
+          cstring(child),
+          O_RDONLY | this.flags.O_DIRECTORY | this.flags.O_NOFOLLOW | this.flags.O_CLOEXEC,
+          0
+        );
+        if (childFd < 0) throw new SandboxFileError('EACCES', 'The path was not removed');
+        this.removeTree(dirFd, childFd, child, depth + 1, budget);
       }
     } finally {
       fs.closeSync(dirFd);
@@ -1191,14 +1193,16 @@ export class SandboxFiles {
    * permissions instead of sampling them before the merge.
    */
   private mergeAppend(state: WriteState): { size: number; mode: number } | null {
-    const entry = this.entryTypeAt(state.parentFd, state.leaf);
-    if (entry === null) return null;
-    if (entry !== 'file') throw new SandboxFileError('ELOOP', 'The path is not a regular file');
-    const fd = this.openLeafAt(
+    const fd = this.libc().openat(
       state.parentFd,
-      state.leaf,
-      O_RDONLY | this.flags.O_NOFOLLOW | this.flags.O_NONBLOCK
+      cstring(state.leaf),
+      O_RDONLY | this.flags.O_NOFOLLOW | this.flags.O_NONBLOCK | this.flags.O_CLOEXEC,
+      0
     );
+    if (fd < 0) {
+      if (this.classifyUnopenedEntry(state.parentFd, state.leaf) === null) return null;
+      throw new SandboxFileError('ELOOP', 'The path is not a regular file');
+    }
     try {
       const stat = fs.fstatSync(fd);
       if (!stat.isFile()) throw new SandboxFileError('ELOOP', 'The path is not a regular file');

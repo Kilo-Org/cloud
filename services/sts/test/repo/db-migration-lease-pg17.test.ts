@@ -513,7 +513,11 @@ async function runProductionShapedAppFixture(
       expect(repeated.rows).toEqual([{ status: 'gone' }]);
     }
   });
-  expect(dropNotices.filter(message => /is not a member of role/.test(message))).toEqual([]);
+  expect(
+    dropNotices.filter(message =>
+      /is not a member of role|has not been granted membership in role/.test(message)
+    )
+  ).toEqual([]);
 
   // Issue ephemeral migration login via `kilo_lease_issuer`.
   const roleName = newMigrationRoleName(`4200${expectedMajor}`, 'app');

@@ -1516,6 +1516,7 @@ export function ReviewConfigForm({
                 value={sandboxAllocation}
                 onChange={setSandboxAllocation}
                 disabled={!canManage}
+                variant="divider"
               />
             )}
             {/* Review scope — which repositories get automatic reviews. Adding or removing

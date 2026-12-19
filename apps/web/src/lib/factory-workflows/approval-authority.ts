@@ -337,19 +337,14 @@ async function manageFactoryGrant(setup: FactoryApprovalSetup, approval: Approva
   });
 }
 
-export async function recoverFactoryGrant(
-  setup: FactoryApprovalSetup,
-  approval: Approval,
-  options?: { requireExplicitRefusal: true }
-) {
+export async function recoverFactoryGrant(setup: FactoryApprovalSetup, approval: Approval) {
   const response = await manageFactoryGrant(setup, approval, UTS_FACTORY_WORKFLOW_RECOVER_PATH);
   if (response.status === 200)
     return WorkflowGrantResponseSchema.parse(await response.json()).grant_id;
   void response.body?.cancel().catch(() => undefined);
   if (
     response.status === 404 &&
-    (!options?.requireExplicitRefusal ||
-      response.headers.get(UTS_FACTORY_WORKFLOW_INACTIVE_HEADER) === 'true')
+    response.headers.get(UTS_FACTORY_WORKFLOW_INACTIVE_HEADER) === 'true'
   )
     return null;
   throw new Error('Factory workflow grant recovery unavailable');

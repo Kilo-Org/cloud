@@ -33,6 +33,7 @@ export {
   getFieldKeysByCategory,
   // Custom secret helpers
   MAX_CUSTOM_SECRETS,
+  MAX_SECRETS_PER_WRITE,
   MAX_CUSTOM_SECRET_VALUE_LENGTH,
   isValidCustomSecretKey,
   isCustomSecretEnvVar,

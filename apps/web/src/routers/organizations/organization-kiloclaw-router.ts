@@ -15,7 +15,7 @@ import {
 import { kiloclawFilePathSchema } from '@/lib/kiloclaw/file-path-schema';
 import { pushPinToWorker } from '@/lib/kiloclaw/pin-sync';
 import { KiloClawUserClient } from '@/lib/kiloclaw/kiloclaw-user-client';
-import { kiloClawSecretSealer, provisionSandboxId } from '@/lib/kiloclaw/encryption';
+import { kiloClawSecretSealer } from '@/lib/kiloclaw/encryption';
 import {
   MORNING_BRIEFING_INTERESTS_MAX_TOPICS,
   MORNING_BRIEFING_INTERESTS_MAX_TOPIC_LENGTH,
@@ -65,6 +65,8 @@ import {
   encryptProvisionChannelsForWorker,
   encryptProvisionSecretsForWorker,
   encryptSecretsPatchForWorker,
+  SECRETS_PER_WRITE_MESSAGE,
+  withinSecretsPerWrite,
 } from '@/lib/kiloclaw/provision-secrets';
 import { handleProvisionError } from '@/lib/kiloclaw/provision-error-handler';
 import {
@@ -245,7 +247,10 @@ const channelsSchema = z
 const updateConfigSchema = z.object({
   organizationId: z.uuid(),
   envVars: z.record(z.string(), z.string()).optional(),
-  secrets: z.record(z.string(), z.string().max(MAX_CUSTOM_SECRET_VALUE_LENGTH)).optional(),
+  secrets: z
+    .record(z.string(), z.string().max(MAX_CUSTOM_SECRET_VALUE_LENGTH))
+    .refine(withinSecretsPerWrite, { message: SECRETS_PER_WRITE_MESSAGE })
+    .optional(),
   channels: channelsSchema,
   kilocodeDefaultModel: kilocodeDefaultModelSchema.nullable().optional(),
   userTimezone: userTimezoneSchema.nullable().optional(),
@@ -514,20 +519,18 @@ export const organizationKiloclawRouter = createTRPCRouter({
         throwKiloClawProvisioningUnavailable();
       }
 
-      // A fresh provision has no instance id yet: the worker assigns it, and with it the sandbox
-      // a Cloud KMS secret binds, so secrets and channels are saved once the instance exists.
-      const sealer = kiloClawSecretSealer(provisionSandboxId(null));
-      const [encryptedSecrets, channels] = await Promise.all([
-        encryptProvisionSecretsForWorker(input.secrets, sealer),
-        encryptProvisionChannelsForWorker(input.channels, sealer),
-      ]);
+      // A fresh provision has no instance yet: the worker assigns it, and with it the sandbox a
+      // Cloud KMS secret binds, so secrets and channels are saved once the instance exists.
+      const client = new KiloClawInternalClient();
+      const sealer = kiloClawSecretSealer({ userId: ctx.user.id, instance: null }, client);
+      const encryptedSecrets = await encryptProvisionSecretsForWorker(input.secrets, sealer);
+      const channels = await encryptProvisionChannelsForWorker(input.channels, sealer);
       const expiresInSeconds = TOKEN_EXPIRY.thirtyDays;
       const kilocodeApiKey = await generateApiToken(ctx.user, undefined, {
         expiresIn: expiresInSeconds,
       });
       const kilocodeApiKeyExpiresAt = new Date(Date.now() + expiresInSeconds * 1000).toISOString();
 
-      const client = new KiloClawInternalClient();
       let result: Awaited<ReturnType<typeof client.provision>>;
       try {
         result = await client.provision(
@@ -568,12 +571,11 @@ export const organizationKiloclawRouter = createTRPCRouter({
       // Re-provision: same as provision but expects existing instance
       const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
 
-      // The worker binds every secret to the sandbox it derives from this instance id.
-      const sealer = kiloClawSecretSealer(provisionSandboxId(instance.id));
-      const [encryptedSecrets, channels] = await Promise.all([
-        encryptProvisionSecretsForWorker(input.secrets, sealer),
-        encryptProvisionChannelsForWorker(input.channels, sealer),
-      ]);
+      // Every secret binds the sandbox the instance's DO keeps across re-provisions.
+      const client = new KiloClawInternalClient();
+      const sealer = kiloClawSecretSealer({ userId: ctx.user.id, instance }, client);
+      const encryptedSecrets = await encryptProvisionSecretsForWorker(input.secrets, sealer);
+      const channels = await encryptProvisionChannelsForWorker(input.channels, sealer);
 
       const expiresInSeconds = TOKEN_EXPIRY.thirtyDays;
       const kilocodeApiKey = await generateApiToken(ctx.user, undefined, {
@@ -587,7 +589,6 @@ export const organizationKiloclawRouter = createTRPCRouter({
         .where(eq(kiloclaw_version_pins.instance_id, instance.id))
         .limit(1);
 
-      const client = new KiloClawInternalClient();
       try {
         return await client.provision(
           ctx.user.id,
@@ -707,11 +708,11 @@ export const organizationKiloclawRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
       const { organizationId: _, ...channelFields } = input;
+      const client = new KiloClawInternalClient();
       const channels = await encryptChannelsPatchForWorker(
         channelFields,
-        kiloClawSecretSealer(instance.sandboxId)
+        kiloClawSecretSealer({ userId: ctx.user.id, instance }, client)
       );
-      const client = new KiloClawInternalClient();
       return client.patchChannels(ctx.user.id, { channels }, workerInstanceId(instance));
     }),
 
@@ -764,7 +765,8 @@ export const organizationKiloclawRouter = createTRPCRouter({
               message:
                 'Invalid secret key: must be a catalog field key or valid env var name (A-Z, 0-9, _, no KILOCLAW_ prefix)',
             }
-          ),
+          )
+          .refine(withinSecretsPerWrite, { message: SECRETS_PER_WRITE_MESSAGE }),
         meta: z
           .record(
             z.string(),
@@ -803,11 +805,11 @@ export const organizationKiloclawRouter = createTRPCRouter({
       }
 
       const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
+      const client = new KiloClawInternalClient();
       const encryptedPatch = await encryptSecretsPatchForWorker(
         input.secrets,
-        kiloClawSecretSealer(instance.sandboxId)
+        kiloClawSecretSealer({ userId: ctx.user.id, instance }, client)
       );
-      const client = new KiloClawInternalClient();
       try {
         return await client.patchSecrets(
           ctx.user.id,

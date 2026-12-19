@@ -336,12 +336,20 @@ row or advisory lock: a profile create fixes its profile id first, an MCP server
 create fixes its server id first, and a setup run seals its secrets before the
 owner lock (`presealSecrets`), so no lock is held across a Cloud KMS round trip.
 
-A KiloClaw secret binds the sandbox that opens it. The worker derives that
-sandbox from the instance id it provisions, so a provision with an instance id
-seals under `sandboxIdFromInstanceId(instanceId)`, and a patch seals under the
-active instance's sandbox. A fresh provision has no instance id until the worker
-assigns one, so in production it refuses secrets and channels
-(`PRECONDITION_FAILED`); the caller saves them once the instance exists.
+Every writer bounds a request before its first Cloud KMS call: a setup run
+caps its secrets at `ENVIRONMENT_LIMITS.MAX_VARS`, a KiloClaw write at
+`MAX_SECRETS_PER_WRITE` (every catalog field plus `MAX_CUSTOM_SECRETS`). At most
+`KMS_CALL_CONCURRENCY` (8) seals of one request run at once
+(`mapWithKmsConcurrency`), and the first failure starts no further seal.
+
+A KiloClaw secret binds the sandbox its Durable Object opens it with, and the DO
+keeps that sandboxId across re-provisions. Every provision, update, and patch
+route resolves it the same way (`kiloClawSecretSealer`): a `ki_` row's stored
+sandboxId is used as is; a legacy userId-derived row is read back from the DO's
+status once per request, because a legacy DO's sandboxId can differ from its
+row. A write that seals nothing reads no status. A fresh provision has no
+instance until the worker creates one, so in production it refuses secrets and
+channels (`PRECONDITION_FAILED`); the caller saves them once the instance exists.
 
 `cloud-agent-next` reports AWS EC2 setup available when either `KMS_GCP` is
 bound or `AGENT_ENV_VARS_PRIVATE_KEY` is configured.

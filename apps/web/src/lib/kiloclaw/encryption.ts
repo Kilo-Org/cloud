@@ -6,9 +6,10 @@ import {
   aadForEncryptedSecret,
   buildKiloClawChannelSecretAad,
 } from '@kilocode/kiloclaw-secret-catalog';
-import { sandboxIdFromInstanceId } from '@kilocode/worker-utils/instance-id';
+import { isInstanceKeyedSandboxId } from '@kilocode/worker-utils/instance-id';
 import { AGENT_ENV_VARS_PUBLIC_KEY } from '@kilocode/web-shared/lib/config.server';
 import { createWebKmsEnvelopeSealer, type WebKmsEnvelopeSealer } from '@/lib/gcp/kms-envelope';
+import type { PlatformStatusResponse } from '@/lib/kiloclaw/types';
 
 /**
  * Seals KiloClaw secrets for the worker. In production each secret is a Cloud KMS envelope under
@@ -24,19 +25,54 @@ export type KiloClawSecretSealer = {
 };
 
 /**
- * The sandbox a provision binds. The worker derives it from the instance id it provisions; a
- * fresh provision has no instance id until the worker assigns one, so its sandbox is unknown here.
+ * The instance a write reaches, as its Postgres row names it. `instance` is null before the
+ * worker has created the instance: a fresh provision, whose sandbox the worker assigns.
  */
-export function provisionSandboxId(instanceId: string | null | undefined): string | null {
-  return instanceId ? sandboxIdFromInstanceId(instanceId) : null;
+export type KiloClawSecretTarget = {
+  userId: string;
+  instance: { id: string; sandboxId: string } | null;
+};
+
+/** The worker status read `KiloClawInternalClient` answers; only its sandboxId is used. */
+export type KiloClawStatusReader = {
+  getStatus(userId: string, instanceId?: string): Promise<Pick<PlatformStatusResponse, 'sandboxId'>>;
+};
+
+/**
+ * The sandbox the instance's Durable Object opens its secrets with. The DO keeps its sandboxId
+ * across re-provisions, so an instance-keyed (`ki_`) row is authoritative as stored. A legacy row
+ * is read back from the DO, because a legacy DO's own sandboxId may differ from the row.
+ */
+async function authoritativeSandboxId(
+  target: KiloClawSecretTarget,
+  status: KiloClawStatusReader
+): Promise<string> {
+  const instance = target.instance;
+  if (instance === null) {
+    throw new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message: 'Create the instance first, then save its secrets and channels.',
+    });
+  }
+  if (isInstanceKeyedSandboxId(instance.sandboxId)) return instance.sandboxId;
+  const { sandboxId } = await status.getStatus(target.userId, instance.id);
+  if (!sandboxId) {
+    throw new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message: 'The instance is not provisioned yet. Try again once it is ready.',
+    });
+  }
+  return sandboxId;
 }
 
 /**
- * `sandboxId` must be the sandbox the worker opens these secrets in: the active instance's
- * sandbox for a patch, `provisionSandboxId` for a provision. `kms` is a test seam.
+ * The sealer for one write to `target`. The sandbox is resolved on the first Cloud KMS seal and
+ * at most once, so a write with no secret, a `ki_` instance, or a legacy RSA write makes no status
+ * call. `kms` is a test seam.
  */
 export function kiloClawSecretSealer(
-  sandboxId: string | null,
+  target: KiloClawSecretTarget,
+  status: KiloClawStatusReader,
   kms: WebKmsEnvelopeSealer | undefined = createWebKmsEnvelopeSealer('kiloclaw-env')
 ): KiloClawSecretSealer {
   if (!kms) {
@@ -48,19 +84,12 @@ export function kiloClawSecretSealer(
     };
     return { channel: legacy, envVar: legacy };
   }
-  const sandbox = (): string => {
-    if (sandboxId === null) {
-      throw new TRPCError({
-        code: 'PRECONDITION_FAILED',
-        message: 'Create the instance first, then save its secrets and channels.',
-      });
-    }
-    return sandboxId;
-  };
+  let sandbox: Promise<string> | undefined;
+  const sandboxId = () => (sandbox ??= authoritativeSandboxId(target, status));
   return {
     channel: async (field, value) =>
-      kms.seal(value, buildKiloClawChannelSecretAad(sandbox(), field)),
+      kms.seal(value, buildKiloClawChannelSecretAad(await sandboxId(), field)),
     envVar: async (envVarName, value) =>
-      kms.seal(value, aadForEncryptedSecret(sandbox(), envVarName)),
+      kms.seal(value, aadForEncryptedSecret(await sandboxId(), envVarName)),
   };
 }

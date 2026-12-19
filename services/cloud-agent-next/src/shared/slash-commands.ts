@@ -14,30 +14,6 @@ const SESSION_SLASH_COMMANDS = [
   },
 ] satisfies SlashCommandInfo[];
 
-/** Parsed result of "/name rest of the line" from the chat composer. */
-export type SlashCommandInvocation = {
-  command: string;
-  arguments: string;
-};
-
-const SLASH_RE = /^\s*\/([\w.-]+)(?:\s+([\s\S]*))?\s*$/;
-
-/**
- * Parse a chat input string of the form "/<name> [args...]".
- * Returns null if the input is not a slash invocation. Args are joined back
- * into a single string and passed verbatim — kilo handles `$1/$2/$ARGUMENTS`
- * substitution against the command template.
- */
-export function parseSlashInvocation(text: string): SlashCommandInvocation | null {
-  const match = SLASH_RE.exec(text);
-  if (!match) return null;
-  const [, command, rest] = match;
-  return {
-    command,
-    arguments: rest?.trim() ?? '',
-  };
-}
-
 /**
  * Convert a kilo SDK `Command.Info` into the trimmed wire shape.
  * The SDK's response shape is `unknown` to us at the type level, so accept a

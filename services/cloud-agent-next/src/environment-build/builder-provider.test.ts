@@ -6,6 +6,7 @@ import type {
   SandboxContainers,
 } from '../sandbox-containers/SandboxContainers.js';
 import { downloadedStartup } from '../sandbox-control/downloaded-startup.js';
+import { CLOUD_AGENT_SESSION_SYNC_ORIGIN } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import {
   builderInstance,
   builderRuntimeUnsupportedReason,
@@ -97,6 +98,32 @@ describe('environment builder startup selection', () => {
       })
     );
     expect(launchBuilder.mock.calls[0]?.[0]).toMatchObject({ command, runner, deadlineAt: 100 });
+  });
+
+  it('compiles and forwards an allowlist policy to the builder container', async () => {
+    const { provider, launchBuilder } = harness();
+    await provider
+      .bind(allocation)
+      .launch(
+        { runner, deadlineAt: 100, egressAllowlist: [], networkSecretHosts: ['api.axiom.co'] },
+        lifecycle
+      );
+    const forwarded = launchBuilder.mock.calls[0]?.[0]?.egressAllowlist;
+    expect(forwarded).toEqual(
+      expect.arrayContaining([
+        'worker.test',
+        'github.com',
+        new URL(CLOUD_AGENT_SESSION_SYNC_ORIGIN).hostname,
+        'api.axiom.co',
+      ])
+    );
+    expect(forwarded).toEqual([...new Set(forwarded ?? [])].sort());
+  });
+
+  it('omits the egress allowlist for an unrestricted build', async () => {
+    const { provider, launchBuilder } = harness();
+    await provider.bind(allocation).launch({ runner, deadlineAt: 100 }, lifecycle);
+    expect(launchBuilder.mock.calls[0]?.[0]).not.toHaveProperty('egressAllowlist');
   });
 
   it('fails the builder launch when the container cannot take the initial lease', async () => {

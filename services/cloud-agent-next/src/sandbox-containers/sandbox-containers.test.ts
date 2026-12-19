@@ -3687,6 +3687,44 @@ describe('SandboxContainers environment builder', () => {
     expect(container.execCalls).toHaveLength(execs + 1);
   });
 
+  it.each([{ egressAllowlist: [] }, { egressAllowlist: ['registry.npmjs.org'] }])(
+    'enforces the builder egress allowlist %j and pins it to the allocation',
+    async ({ egressAllowlist }) => {
+      const { instance, container, readRecord } = setup();
+      const outbound = attachOutbound(instance);
+
+      await expect(launchBuilder(instance, REF_A, { egressAllowlist })).resolves.toMatchObject({
+        started: true,
+      });
+      expect(outbound).toHaveBeenCalledWith({
+        props: {
+          containerId: 'do-id',
+          credentialTarget: 'environment-build',
+          egressAllowlist,
+        },
+      });
+      expect(container.startCalls[0]).toMatchObject({ enableInternet: false });
+      expect(readRecord().egressPolicy).toEqual({
+        allocationRef: REF_A,
+        allowlist: egressAllowlist,
+      });
+
+      await expect(launchBuilder(instance, REF_A, { egressAllowlist })).resolves.toMatchObject({
+        started: false,
+      });
+      expect(outbound).toHaveBeenLastCalledWith({
+        props: {
+          containerId: 'do-id',
+          credentialTarget: 'environment-build',
+          egressAllowlist,
+        },
+      });
+      await expect(
+        launchBuilder(instance, REF_A, { egressAllowlist: ['other.example'] })
+      ).rejects.toThrow('egress policy cannot change');
+    }
+  );
+
   it('does not fall back to app when runtime-free is unavailable', async () => {
     const { instance, container } = setup();
     delete container.images['runtime-free'];

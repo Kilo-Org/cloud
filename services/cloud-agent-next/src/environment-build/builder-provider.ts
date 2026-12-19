@@ -60,9 +60,12 @@ export type BuilderAllocation =
 
 export type { BuilderLifecycleState } from './builder-state.js';
 import type { BuilderLifecycleState } from './builder-state.js';
+import { buildNativeEgressAllowlist } from '../sandbox-control/egress-policy.js';
 
 export type BuilderLaunch = {
   networkSecretHosts?: string[];
+  /** Present only for allowlist-mode builds; an empty list still restricts egress. */
+  egressAllowlist?: string[];
   /** Delivered to the running builder by exec or write, never as image environment. */
   runner: EnvironmentBuildRunner;
   deadlineAt: number;
@@ -186,12 +189,21 @@ export function createBuilderProvider(deps: {
             if (builderRuntimeUnsupportedReason(deps.env) !== null || !descriptor) {
               throw new ProviderCreationError('invalid_configuration');
             }
+            const egressAllowlist =
+              launch.egressAllowlist === undefined
+                ? undefined
+                : buildNativeEgressAllowlist({
+                    env: deps.env,
+                    allowlist: launch.egressAllowlist,
+                    networkSecretHosts: launch.networkSecretHosts,
+                  });
             await stub().launchBuilder({
               allocationRef: ref,
               runner: launch.runner,
               instance: allocation.instance,
               deadlineAt: launch.deadlineAt,
               command: await startup(allocation, launch, descriptor),
+              ...(egressAllowlist === undefined ? {} : { egressAllowlist }),
             });
             await stub().ensureLeaseAtLeast(ref, leaseAtLeastMs(), 'environment-build');
           },

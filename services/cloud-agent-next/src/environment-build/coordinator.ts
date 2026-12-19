@@ -1241,6 +1241,10 @@ export class EnvironmentBuildCoordinator {
       buildId: build.id,
       allocationId: allocation.allocationId,
     });
+    const egressAllowlist =
+      input.egressPolicy?.egressMode === 'allowlist'
+        ? (input.egressPolicy.egressAllowlist ?? [])
+        : undefined;
     try {
       await provider.launch(
         {
@@ -1248,6 +1252,7 @@ export class EnvironmentBuildCoordinator {
           networkSecretHosts: readBuildNetworkSecretGrants(build).flatMap(
             secret => secret.allowedHosts
           ),
+          ...(egressAllowlist === undefined ? {} : { egressAllowlist }),
           deadlineAt: build.deadline_at,
         },
         state

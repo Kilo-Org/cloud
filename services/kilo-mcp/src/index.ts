@@ -63,10 +63,7 @@ import {
   skillGetParamsSchema,
   SKILLS_EXTENSION_ID,
 } from './skills';
-import {
-  buildProtectedCallNeedsInputResult,
-  supportsFormElicitation,
-} from './elicitation';
+import { buildProtectedCallNeedsInputResult, supportsFormElicitation } from './elicitation';
 import {
   extractModernMeta,
   HEADER_MISMATCH_ERROR_CODE,
@@ -1391,8 +1388,11 @@ async function handleRpcMessage(
             supportsFormElicitation(clientCapabilities)
           ) {
             const firstText = result.content[0]?.text;
-            let otpPayload: { status?: unknown; request_id?: unknown; expires_at?: unknown } | null =
-              null;
+            let otpPayload: {
+              status?: unknown;
+              request_id?: unknown;
+              expires_at?: unknown;
+            } | null = null;
             if (typeof firstText === 'string') {
               try {
                 otpPayload = JSON.parse(firstText) as {

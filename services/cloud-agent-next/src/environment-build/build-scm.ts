@@ -201,7 +201,14 @@ export function createBuildScm(deps: {
       queue.assertTurn();
       deps.transaction(() => {
         target.assertActive();
-        if (target.read() === 'retired') throw new BuildInactiveError();
+        const current = target.read();
+        if (current === 'retired') throw new BuildInactiveError();
+        if (
+          current !== undefined &&
+          current !== 'pending' &&
+          JSON.stringify(current) === JSON.stringify(grant)
+        )
+          return;
         target.write(grant);
       });
     },

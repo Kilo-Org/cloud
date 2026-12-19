@@ -1,4 +1,7 @@
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
+import { canonicalizeApnsDeviceToken, isValidApnsDeviceToken } from './apns-device-token';
+
+export { canonicalizeApnsDeviceToken, isValidApnsDeviceToken } from './apns-device-token';
 
 /**
  * Token-based APNs client for Live Activity start, update, and end pushes.
@@ -21,12 +24,6 @@ export type LiveActivityEvent = 'start' | 'update' | 'end';
 const TERMINAL_SECONDS = 8;
 
 const APNS_BASE_URL = 'https://api.push.apple.com';
-const APNS_DEVICE_TOKEN_PATTERN = /^[a-f0-9]{32,512}$/;
-
-/** True only for a canonical (lowercase) hexadecimal APNs device token. */
-export function isValidApnsDeviceToken(token: string): boolean {
-  return APNS_DEVICE_TOKEN_PATTERN.test(token);
-}
 const APNS_KEY_PREFIX = '-----BEGIN PRIVATE KEY-----';
 const APNS_KEY_SUFFIX = '-----END PRIVATE KEY-----';
 
@@ -278,8 +275,13 @@ export async function sendLiveActivityApns(params: {
   const fetchFn = params.fetchFn ?? fetch;
 
   const results = await Promise.allSettled(
-    params.tokens.map(async ({ token, event }) => {
-      if (!isValidApnsDeviceToken(token)) throw new Error('Invalid APNs device token');
+    params.tokens.map(async ({ token: storedToken, event }) => {
+      const token = canonicalizeApnsDeviceToken(storedToken);
+      if (!isValidApnsDeviceToken(token)) {
+        console.warn('Live Activity APNs send skipped: malformed device token');
+        await params.onEnded?.(token);
+        throw new Error('Invalid APNs device token');
+      }
       if (params.isCurrent && !(await params.isCurrent())) return false;
       if (event === 'end' && params.beforeEnd && !(await params.beforeEnd(token))) return false;
       const eventParams =

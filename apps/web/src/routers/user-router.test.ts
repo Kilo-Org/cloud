@@ -2432,6 +2432,74 @@ describe('user router - register activity token', () => {
     expect(remaining).toEqual([]);
   });
 
+  it('matches legacy uppercase rows during lookup, registration, and unregistration', async () => {
+    const caller = await createCallerForUser(tokenUser.id);
+    const token = apnsToken('legacy-uppercase-token');
+    await db.insert(user_activity_tokens).values({
+      user_id: tokenUser.id,
+      token: token.toUpperCase(),
+      kind: 'ios_activity',
+      platform: 'ios',
+      organization_id: null,
+    });
+
+    const lookup = await caller.user.lookupDeliveryRegistrations({ activityTokens: [token] });
+    expect(lookup.activity.map(row => row.token)).toEqual([token.toUpperCase()]);
+
+    await caller.user.registerActivityToken({
+      token,
+      kind: 'ios_activity',
+      platform: 'ios',
+      organizationId: null,
+    });
+    const stored = await db
+      .select({ token: user_activity_tokens.token })
+      .from(user_activity_tokens)
+      .where(eq(user_activity_tokens.user_id, tokenUser.id));
+    expect(stored).toEqual([{ token }]);
+
+    await db
+      .update(user_activity_tokens)
+      .set({ token: token.toUpperCase() })
+      .where(eq(user_activity_tokens.user_id, tokenUser.id));
+    await caller.user.unregisterActivityToken({ token });
+    const remaining = await db
+      .select({ token: user_activity_tokens.token })
+      .from(user_activity_tokens)
+      .where(eq(user_activity_tokens.user_id, tokenUser.id));
+    expect(remaining).toEqual([]);
+  });
+
+  it('canonicalizes non-iOS hexadecimal tokens consistently', async () => {
+    const caller = await createCallerForUser(tokenUser.id);
+    const token = apnsToken('android-hex-token');
+
+    await caller.user.registerActivityToken({
+      token: token.toUpperCase(),
+      kind: 'android_ongoing',
+      platform: 'android',
+      organizationId: null,
+    });
+
+    const stored = await db
+      .select({ token: user_activity_tokens.token })
+      .from(user_activity_tokens)
+      .where(eq(user_activity_tokens.user_id, tokenUser.id));
+    expect(stored).toEqual([{ token }]);
+
+    const lookup = await caller.user.lookupDeliveryRegistrations({
+      activityTokens: [token.toUpperCase()],
+    });
+    expect(lookup.activity.map(row => row.token)).toEqual([token]);
+
+    await caller.user.unregisterActivityToken({ token: token.toUpperCase() });
+    const remaining = await db
+      .select({ token: user_activity_tokens.token })
+      .from(user_activity_tokens)
+      .where(eq(user_activity_tokens.user_id, tokenUser.id));
+    expect(remaining).toEqual([]);
+  });
+
   it('replaces the previous live ios_activity row for the same scope', async () => {
     const caller = await createCallerForUser(tokenUser.id);
     const tokenA = apnsToken('activity-token-replace-a');

@@ -441,6 +441,7 @@ describe('APNs device token validation', () => {
   it('rejects an invalid token before beforeEnd or fetch while delivering valid siblings', async () => {
     const privateKeyPem = await generateTestPrivateKeyPem();
     const beforeEnd = vi.fn(async () => true);
+    const onEnded = vi.fn(async () => undefined);
     const fetchFn = vi.fn<typeof fetch>(async () => new Response(null, { status: 200 }));
     const invalid = `../device/${testToken('valid-token')}`;
     const valid = testToken('sibling-token');
@@ -454,13 +455,31 @@ describe('APNs device token validation', () => {
       contentState: { running: 1 },
       nowSeconds: 1_750_000_000,
       beforeEnd,
+      onEnded,
       fetchFn,
     });
 
     expect(result).toEqual({ attempted: 2, ok: 1, failed: 1 });
     expect(beforeEnd).not.toHaveBeenCalled();
+    expect(onEnded).toHaveBeenCalledExactlyOnceWith(invalid);
     expect(fetchFn).toHaveBeenCalledTimes(1);
     expect(fetchFn.mock.calls[0]?.[0]).toBe(`https://api.push.apple.com/3/device/${valid}`);
+  });
+  it('sends a legacy uppercase token in its canonical lowercase form', async () => {
+    const privateKeyPem = await generateTestPrivateKeyPem();
+    const fetchFn = vi.fn<typeof fetch>(async () => new Response(null, { status: 200 }));
+    const token = testToken('uppercase-token');
+
+    const result = await sendLiveActivityApns({
+      credentials: { teamId: TEAM_ID, keyId: KEY_ID, privateKeyPem, topic: TOPIC },
+      tokens: [{ token: token.toUpperCase(), event: 'update' }],
+      contentState: { running: 1 },
+      nowSeconds: 1_750_000_000,
+      fetchFn,
+    });
+
+    expect(result).toEqual({ attempted: 1, ok: 1, failed: 0 });
+    expect(fetchFn.mock.calls[0]?.[0]).toBe(`https://api.push.apple.com/3/device/${token}`);
   });
 });
 

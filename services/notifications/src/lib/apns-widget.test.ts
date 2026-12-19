@@ -2,13 +2,14 @@ import { buildGlanceableSnapshot } from '@kilocode/app-shared/glanceable-agents-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildWidgetApnsRequest, sendWidgetApns } from './apns-widget';
 import { toGlanceableContentState } from './glanceable-delivery';
+import type * as ApnsLiveActivityModule from './apns-live-activity';
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
 vi.mock('./apns-live-activity', async importOriginal => ({
-  ...(await importOriginal<typeof import('./apns-live-activity')>()),
+  ...(await importOriginal<typeof ApnsLiveActivityModule>()),
   signApnsJwt: vi.fn(async () => 'test-provider-jwt'),
 }));
 const WIDGET_TOKEN = 'a1'.repeat(16);
@@ -108,7 +109,7 @@ describe('WidgetKit reload hints', () => {
       buildWidgetApnsRequest({ token, credentials, authorizationJwt: 'test-provider-jwt' })
     ).toThrow('Invalid APNs device token');
   });
-  it('skips invalid tokens without failing delivery for valid siblings', async () => {
+  it('retires invalid tokens while delivering valid siblings', async () => {
     const onGone = vi.fn(async () => undefined);
     const fetchFn = vi.fn<typeof fetch>(async () => new Response(null, { status: 200 }));
     const invalid = `../device/${WIDGET_TOKEN}`;
@@ -119,6 +120,18 @@ describe('WidgetKit reload hints', () => {
       fetchFn,
     });
     expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(fetchFn.mock.calls[0]?.[0]).toBe(`https://api.push.apple.com/3/device/${WIDGET_TOKEN}`);
+    expect(onGone).toHaveBeenCalledExactlyOnceWith(invalid);
+  });
+  it('sends a legacy uppercase token in its canonical lowercase form', async () => {
+    const onGone = vi.fn(async () => undefined);
+    const fetchFn = vi.fn<typeof fetch>(async () => new Response(null, { status: 200 }));
+    await sendWidgetApns({
+      credentials,
+      tokens: [WIDGET_TOKEN.toUpperCase()],
+      onGone,
+      fetchFn,
+    });
     expect(fetchFn.mock.calls[0]?.[0]).toBe(`https://api.push.apple.com/3/device/${WIDGET_TOKEN}`);
     expect(onGone).not.toHaveBeenCalled();
   });

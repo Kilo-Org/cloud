@@ -163,6 +163,37 @@ describe('glanceableDeliveryDeps activity token cleanup', () => {
     }
   });
 
+  it('canonicalizes a legacy uppercase activity token in the delivery list', async () => {
+    const token = 'a1'.repeat(16);
+    fakeDb.rows = [
+      {
+        token: token.toUpperCase(),
+        kind: 'ios_activity',
+        id: 'row-uppercase',
+        updated_at: '2026-11-28T00:00:00.000Z',
+        superseded_at: null,
+        expired: false,
+      },
+    ];
+    const { env } = fakeEnv({ WORKER_ENV: 'production' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      const result = await deps.listIosActivityTokens('user-1', null);
+      expect(result).toEqual([
+        {
+          token,
+          kind: 'ios_activity',
+          id: 'row-uppercase',
+          updated_at: '2026-11-28T00:00:00.000Z',
+          superseded: false,
+        },
+      ]);
+    } finally {
+      fakeDb.rows = [];
+    }
+  });
+
   it('skips the delete query when no session rows are expired', async () => {
     fakeDb.rows = [
       {

@@ -9,6 +9,10 @@ import { lockActivityToken } from '@/lib/activity-token-lock';
 import { authenticateHomeWidget } from '@/lib/auth/home-widget-credential';
 import { homeWidgetJson, homeWidgetRequest } from '@/lib/home-widget-http';
 import { canonicalizeApnsDeviceToken } from '@/lib/apns-device-token';
+import {
+  canonicalizeStoredActivityTokens,
+  storedActivityTokenMatches,
+} from '@/lib/activity-token-store';
 
 const bodySchema = z
   .object({
@@ -71,7 +75,7 @@ export async function POST(request: NextRequest) {
           .delete(user_activity_tokens)
           .where(
             and(
-              eq(user_activity_tokens.token, token),
+              storedActivityTokenMatches(token),
               eq(user_activity_tokens.user_id, principal.userId),
               eq(user_activity_tokens.kind, 'ios_widget'),
               orgPredicate,
@@ -88,13 +92,14 @@ export async function POST(request: NextRequest) {
             .from(user_activity_tokens)
             .where(
               and(
-                eq(user_activity_tokens.token, token),
+                storedActivityTokenMatches(token),
                 ne(user_activity_tokens.user_id, principal.userId),
                 ne(user_activity_tokens.kind, 'ios_widget')
               )
             )
             .limit(1);
           if (foreign) throw new TRPCError({ code: 'CONFLICT' });
+          await canonicalizeStoredActivityTokens(tx, token);
           // The lock wait can outlast the deadline; a request that already answered
           // 504 rolls back instead of rebinding the token.
           signal.throwIfAborted();
@@ -151,35 +156,39 @@ export async function POST(request: NextRequest) {
                 newerGrant
               )
             );
-      await db
-        .insert(user_activity_tokens)
-        .values({
-          token,
-          user_id: principal.userId,
-          organization_id: principal.organizationId,
-          kind: 'ios_widget',
-          platform: 'ios',
-          grant_id: grantId,
-          grant_revision: grantRevision,
-          grant_expires_at: grantExpiresAt,
-          operation_sequence: sequence,
-          retired_at: sql`now()`,
-          uts_sid: null,
-        })
-        .onConflictDoUpdate({
-          target: [user_activity_tokens.token, user_activity_tokens.session_id],
-          set: {
+      await db.transaction(async tx => {
+        await lockActivityToken(tx, token);
+        await canonicalizeStoredActivityTokens(tx, token);
+        await tx
+          .insert(user_activity_tokens)
+          .values({
+            token,
             user_id: principal.userId,
             organization_id: principal.organizationId,
+            kind: 'ios_widget',
+            platform: 'ios',
             grant_id: grantId,
             grant_revision: grantRevision,
             grant_expires_at: grantExpiresAt,
-            retired_at: sql`now()`,
             operation_sequence: sequence,
+            retired_at: sql`now()`,
             uts_sid: null,
-          },
-          setWhere: and(eq(user_activity_tokens.kind, 'ios_widget'), canRetire),
-        });
+          })
+          .onConflictDoUpdate({
+            target: [user_activity_tokens.token, user_activity_tokens.session_id],
+            set: {
+              user_id: principal.userId,
+              organization_id: principal.organizationId,
+              grant_id: grantId,
+              grant_revision: grantRevision,
+              grant_expires_at: grantExpiresAt,
+              retired_at: sql`now()`,
+              operation_sequence: sequence,
+              uts_sid: null,
+            },
+            setWhere: and(eq(user_activity_tokens.kind, 'ios_widget'), canRetire),
+          });
+      });
     } else {
       const canClaim =
         grantId === null
@@ -222,13 +231,14 @@ export async function POST(request: NextRequest) {
           .from(user_activity_tokens)
           .where(
             and(
-              eq(user_activity_tokens.token, token),
+              storedActivityTokenMatches(token),
               ne(user_activity_tokens.user_id, principal.userId),
               ne(user_activity_tokens.kind, 'ios_widget')
             )
           )
           .limit(1);
         if (foreign) throw new TRPCError({ code: 'CONFLICT' });
+        await canonicalizeStoredActivityTokens(tx, token);
         signal.throwIfAborted();
         const claimed = await tx
           .insert(user_activity_tokens)

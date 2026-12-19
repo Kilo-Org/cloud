@@ -1,5 +1,6 @@
 import { fetchWithTimeout } from '@kilocode/worker-utils';
-import { isValidApnsDeviceToken, signApnsJwt, type ApnsCredentials } from './apns-live-activity';
+import { canonicalizeApnsDeviceToken, isValidApnsDeviceToken } from './apns-device-token';
+import { signApnsJwt, type ApnsCredentials } from './apns-live-activity';
 
 const WIDGET_APNS_TIMEOUT_MS = 10_000;
 
@@ -36,8 +37,17 @@ export async function sendWidgetApns(params: {
   if (params.tokens.length === 0) return;
   const authorizationJwt = await signApnsJwt(params.credentials, Math.floor(Date.now() / 1000));
   await Promise.all(
-    params.tokens.map(async token => {
-      if (!isValidApnsDeviceToken(token)) return;
+    params.tokens.map(async storedToken => {
+      const token = canonicalizeApnsDeviceToken(storedToken);
+      if (!isValidApnsDeviceToken(token)) {
+        console.warn('Widget APNs hint skipped: malformed device token');
+        try {
+          await params.onGone(token);
+        } catch {
+          console.warn('Widget APNs hint failed');
+        }
+        return;
+      }
       if (params.isCurrent && !(await params.isCurrent())) return;
       const request = buildWidgetApnsRequest({
         token,

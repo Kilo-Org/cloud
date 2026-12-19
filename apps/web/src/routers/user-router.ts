@@ -201,6 +201,12 @@ import { refreshGlanceableScope } from '@kilocode/web-shared/lib/notifications-w
 import { lockActivityToken } from '@/lib/activity-token-lock';
 import { foreignRegistrationsToTakeOver, lockPushToken } from '@/lib/delivery-registration-owners';
 import { canonicalizeApnsDeviceToken, isApnsDeviceToken } from '@/lib/apns-device-token';
+import {
+  canonicalizeStoredActivityTokens,
+  storedActivityTokenDiffers,
+  storedActivityTokenIn,
+  storedActivityTokenMatches,
+} from '@/lib/activity-token-store';
 
 const ACCOUNT_DELETION_COOLDOWN_MS = 60 * 60 * 1000; // 1 hour
 const CREDIT_PURCHASE_HISTORY_PAGE_SIZE = 25;
@@ -2760,7 +2766,7 @@ export const userRouter = createTRPCRouter({
       if (iosActivity && !isApnsDeviceToken(input.token)) {
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid APNs device token' });
       }
-      const token = iosActivity ? input.token.toLowerCase() : input.token;
+      const token = canonicalizeApnsDeviceToken(input.token);
       const sessionId = isSessionTokenKind(input.kind) ? (input.sessionId ?? null) : null;
       if (sessionId !== null) {
         const platform = input.kind === 'ios_session_activity' ? 'ios' : 'android';
@@ -2819,12 +2825,13 @@ export const userRouter = createTRPCRouter({
                   .from(user_activity_tokens)
                   .where(
                     and(
-                      eq(user_activity_tokens.token, token),
+                      storedActivityTokenMatches(token),
                       ne(user_activity_tokens.user_id, ctx.user.id)
                     )
                   ),
                 'Activity token'
               );
+        await canonicalizeStoredActivityTokens(tx, token);
         // Registration is a replace. An `ios_activity` token is the app adopting
         // its Lock Screen card, and only one card may be live per (user,
         // organization) scope. Retire the scope's previous live row in the same
@@ -2855,7 +2862,7 @@ export const userRouter = createTRPCRouter({
                 orgPredicate,
                 eq(user_activity_tokens.kind, 'ios_activity'),
                 isNull(user_activity_tokens.superseded_at),
-                ne(user_activity_tokens.token, token)
+                storedActivityTokenDiffers(token)
               )
             )
             // The retired tokens are what the notification below must end.
@@ -2981,7 +2988,7 @@ export const userRouter = createTRPCRouter({
                     )
                   )
                 )
-              : eq(user_activity_tokens.token, canonicalizeApnsDeviceToken(input.token)),
+              : storedActivityTokenMatches(input.token),
             !guarded && input.sessionId !== undefined
               ? eq(user_activity_tokens.session_id, input.sessionId)
               : undefined
@@ -3084,7 +3091,7 @@ export const userRouter = createTRPCRouter({
               .where(
                 and(
                   eq(user_activity_tokens.user_id, ctx.user.id),
-                  inArray(user_activity_tokens.token, canonicalActivityTokens ?? [])
+                  storedActivityTokenIn(canonicalActivityTokens ?? [])
                 )
               )
           : [],

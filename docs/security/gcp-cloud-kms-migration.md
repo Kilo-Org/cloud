@@ -58,7 +58,10 @@ customer BYOK; this keyring is only for Kilo-owned Postgres envelopes.
 
 `apps/web` uses the encrypter client only. It has no decrypter binding on any
 key, so a web compromise can write new credentials but cannot read existing SCM,
-BYOC, or agent-env rows.
+BYOC, or agent-env rows. `apps/web/src/lib/gcp/kms-envelope.ts` holds the one
+Web decrypter, `createWebSlackKmsDecrypter`, pinned in code to `slack-oauth`
+for the Slack reader below; it takes no key name, and it works only after the
+scoped `slack-oauth` decrypter exception is granted.
 
 `git-token-service` refreshes rotated GitHub, GitLab, and Bitbucket credentials
 and writes them back (for example `gitlab-oauth-credential-refresher.ts` writes
@@ -72,6 +75,20 @@ either SCM table is therefore blocked until one of these is true:
 
 Do not switch an SCM table or retire its RSA key while refreshes still write
 legacy envelopes under a principal that cannot encrypt.
+
+### Wave 1 readers (`IMP-19` Phase 2)
+
+Every Wave 1 reader routes on `classifyEnvelope` before it loads an RSA key. A
+`gcp-kms` row decrypts with the row's existing AAD and never falls back to RSA;
+`legacy-rsa` and `unknown` rows keep the unchanged RSA path. No writer changes.
+
+| Reader | KMS failure mapping |
+|:---|:---|
+| `git-token-service` GitHub user credentials (`access`, `refresh`, `signing_key`) | binding absent or `auth`/`configuration`: `credential_configuration_error`; `transient`: `temporarily_unavailable` (no managed-token fallback); `format`/`rejected`/`integrity`: `credential_unreadable` |
+| `git-token-service` GitLab `decrypt` / `auditDecrypt` | binding absent, `auth`, `configuration`, `transient`: `temporarily_unavailable` / `configuration_error`; `format`/`rejected`/`integrity`: `unreadable` / `decrypt_failed` |
+| `git-token-service` Bitbucket OAuth | binding absent, `auth`, `configuration`, `transient`: `temporarily_unavailable`; `format`/`rejected`/`integrity`: `reconnect_required` |
+| `git-token-service` Bitbucket workspace token | binding absent, `auth`, `configuration`, `transient`: `temporarily_unavailable` (never invalidates the row); `format`/`rejected`/`integrity`: `encryption_unreadable` invalidation |
+| `apps/web` Slack OAuth | `transient`: `SlackCredentialKeysetReadError` (retryable); every other failure: `SlackCredentialDecryptionError` |
 
 `slack-oauth` needs one extra step before its writer moves: the Slack Web API
 client still runs in `apps/web` and reads `slack_oauth_credentials`. Keep that

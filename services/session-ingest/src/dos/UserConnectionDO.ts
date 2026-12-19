@@ -46,7 +46,7 @@ import {
 import { dbFailureFields, isRetryableTransportFailure } from '../util/db-failure';
 import { errorClass } from '../util/error-class';
 import { checkUtsSession } from '../uts-user-gate';
-import { closeWebSocketQuietly } from './websocket-close';
+import { closeWebSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 
 type CliRelayFrame = Extract<CLIOutboundMessage, { type: 'event' }>;
 const MAX_RELAY_BATCH_FRAMES = 64;

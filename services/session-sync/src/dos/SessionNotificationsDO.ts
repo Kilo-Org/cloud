@@ -10,7 +10,7 @@ import {
   socketProtocol,
   socketTicket,
 } from '../live/protocol';
-import { closeSocketQuietly } from '../live/close';
+import { closeWebSocketQuietly as closeSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 import { ticketSchema, verifyLiveTicket, verifyTicket, type LiveTicket } from '../live/ticket';
 import { sessionNotificationSchema } from '../notifications/protocol';
 import { userIDSchema } from '../protocol';

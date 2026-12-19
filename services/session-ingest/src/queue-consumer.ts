@@ -25,6 +25,7 @@ import { getUserConnectionDO } from './dos/UserConnectionDO';
 import type { AttentionSignal } from './dos/session-ingest-attention';
 import {
   dispatchRemoteSessionAttentionSignal,
+  type ExcerptAttentionSignal,
   isEligibleForRemoteSessionAttention,
 } from './remote-session-notifications';
 import { resolveAccessibleKiloSession } from './services/session-access';
@@ -741,7 +742,9 @@ async function dispatchRemoteSessionAttentionSignals(
     (s): s is Extract<AttentionSignal, { kind: 'agent_notification' }> =>
       s.kind === 'agent_notification'
   );
-  const legacySignals = signals.filter(s => s.kind !== 'agent_notification');
+  const legacySignals = signals.filter(
+    (s): s is ExcerptAttentionSignal => s.kind !== 'agent_notification'
+  );
 
   // Dispatch legacy signals first, independently; per-signal errors are logged but do not
   // prevent remaining legacy signals or agent notifications from proceeding.
@@ -755,8 +758,6 @@ async function dispatchRemoteSessionAttentionSignals(
             return stub.hasActiveCliSession(sessionId);
           },
           sendPush: pushParams => env.NOTIFICATIONS.sendCloudAgentSessionNotification(pushParams),
-          sendAgentSessionNotification: pushParams =>
-            env.NOTIFICATIONS.sendAgentSessionNotification(pushParams),
         }
       );
     } catch (error) {

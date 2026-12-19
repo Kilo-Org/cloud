@@ -1,7 +1,5 @@
 import type {
   RefreshGlanceableSessionsParams,
-  SendAgentSessionNotificationParams,
-  SendAgentSessionNotificationResult,
   SendCloudAgentSessionNotificationParams,
   SendCloudAgentSessionNotificationResult,
 } from '@kilocode/notifications';
@@ -50,14 +48,6 @@ export type DispatchRemoteSessionAttentionDeps = {
   sendPush: (
     params: SendCloudAgentSessionNotificationParams
   ) => Promise<SendCloudAgentSessionNotificationResult>;
-  /**
-   * RPC for the explicit `notify_user` tool path (§4.4, §4.10). Thrown transport/DO errors
-   * must propagate so the caller's dispatch marker stays `pending` — the dedicated
-   * branch below never catches.
-   */
-  sendAgentSessionNotification: (
-    params: SendAgentSessionNotificationParams
-  ) => Promise<SendAgentSessionNotificationResult>;
 };
 
 export type DispatchRemoteSessionAttentionOutcome = 'sent' | 'suppressed';
@@ -73,32 +63,11 @@ export async function dispatchRemoteSessionAttentionSignal(
     kiloUserId: string;
     sessionId: string;
     createdOnPlatform: string | null;
-    signal: AttentionSignal;
+    signal: ExcerptAttentionSignal;
   },
   deps: DispatchRemoteSessionAttentionDeps
 ): Promise<DispatchRemoteSessionAttentionOutcome> {
   const signal = params.signal;
-  // §4.3: `agent_notification` signals are an explicit `notify_user` tool call. The user
-  // asked for the ping, and a headless `kilo run` may exit right after emitting it — neither
-  // the per-user rollout gate nor the live-CLI gate must apply, or this single notification
-  // the user explicitly requested would silently be lost. Root-session eligibility is still
-  // enforced one level up by the caller, and presence-suppression is handled downstream by
-  // the notifications service.
-  if (signal.kind === 'agent_notification') {
-    const result = await deps.sendAgentSessionNotification({
-      userId: params.kiloUserId,
-      cliSessionId: params.sessionId,
-      notificationId: signal.notificationId,
-      message: signal.message,
-    });
-    console.log({
-      event: 'agent_push_outcome',
-      cliSessionId: params.sessionId,
-      notificationId: signal.notificationId,
-      outcome: result.dispatched ? 'dispatched' : (result.reason ?? 'failed'),
-    });
-    return result.dispatched ? 'sent' : 'suppressed';
-  }
 
   if (signal.kind === 'completed' && params.createdOnPlatform === 'cloud-agent-web') {
     logLegacyAttentionOutcome(params, signal, 'suppressed_cloud_agent_completion_owner');

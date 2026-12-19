@@ -13,6 +13,7 @@ import type { AttentionSignal } from '../dos/session-ingest-attention';
 import type { Env } from '../env';
 import {
   dispatchRemoteSessionAttentionSignal,
+  type ExcerptAttentionSignal,
   isEligibleForRemoteSessionAttention,
 } from '../remote-session-notifications';
 import { dbFailureFields } from '../util/db-failure';
@@ -586,7 +587,9 @@ async function runDirectPostCommitTasks(
     (s): s is Extract<AttentionSignal, { kind: 'agent_notification' }> =>
       s.kind === 'agent_notification'
   );
-  const legacySignals = attentionSignals.filter(s => s.kind !== 'agent_notification');
+  const legacySignals = attentionSignals.filter(
+    (s): s is ExcerptAttentionSignal => s.kind !== 'agent_notification'
+  );
 
   // Dispatch legacy signals first, independently of agent_notification. The legacy
   // per-signal catches keep needs_input/completed dispatch best-effort. A thrown
@@ -623,8 +626,6 @@ async function runDirectPostCommitTasks(
                 hasActiveCliSession: () => userConnection.hasActiveCliSession(request.sessionId),
                 sendPush: pushParams =>
                   request.env.NOTIFICATIONS.sendCloudAgentSessionNotification(pushParams),
-                sendAgentSessionNotification: pushParams =>
-                  request.env.NOTIFICATIONS.sendAgentSessionNotification(pushParams),
               }
             );
           } catch (error) {

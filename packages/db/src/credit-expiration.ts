@@ -5,7 +5,7 @@ import {
   organizations,
 } from './schema';
 import type { WorkerDb } from './client';
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
 /**
@@ -516,24 +516,37 @@ export async function reconcileCreditExpirationsInTransaction(
           isNull(creditTransactionsTable.organization_id)
         )
       : eq(creditTransactionsTable.organization_id, owner.id);
-  const transactions = await tx
-    .select(expiringTransactionColumns)
-    .from(creditTransactionsTable)
-    .leftJoinLateral(
-      expiredCredits,
-      inArray(expiredCredits.credit_category, [
-        'credits_expired',
-        'orb_credit_expired',
-        'orb_credit_voided',
-      ])
-    )
-    .where(
-      and(
-        ownerCondition,
-        sql`${creditTransactionsTable.amount_microdollars} > 0`,
-        isNull(expiredCredits.original_transaction_id)
+  // Load never-expiring lots only when a lot is due: they matter only for
+  // baseline propagation from usage claimed by due lots, and loading them on
+  // every not-due scan would pull each owner's full positive history. The
+  // literal amount predicate matches the partial positive-expiry indexes.
+  const loadOpenLots = (expiryCondition: SQL) =>
+    tx
+      .select(expiringTransactionColumns)
+      .from(creditTransactionsTable)
+      .leftJoinLateral(
+        expiredCredits,
+        inArray(expiredCredits.credit_category, [
+          'credits_expired',
+          'orb_credit_expired',
+          'orb_credit_voided',
+        ])
       )
-    );
+      .where(
+        and(
+          ownerCondition,
+          sql`${creditTransactionsTable.amount_microdollars} > 0`,
+          expiryCondition,
+          isNull(expiredCredits.original_transaction_id)
+        )
+      );
+  const expiringLots = await loadOpenLots(isNotNull(creditTransactionsTable.expiry_date));
+  const somethingDue = expiringLots.some(
+    lot => lot.expiry_date !== null && new Date(lot.expiry_date) <= now
+  );
+  const transactions = somethingDue
+    ? [...expiringLots, ...(await loadOpenLots(isNull(creditTransactionsTable.expiry_date)))]
+    : expiringLots;
   const result = computeExpiration(
     transactions,
     entity,

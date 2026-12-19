@@ -464,15 +464,17 @@ describe('credit expiration reconciliation scans', () => {
       selects: 0,
       lotScans: 0,
       inserts: [] as Record<string, unknown>[],
-      lotWhere: undefined as SQL | undefined,
+      lotWheres: [] as SQL[],
       baselineUpdates: 0,
     };
     const select = () => {
       let isOwnerQuery = false;
+      let lotWhere: SQL | undefined;
       const query: Record<string, unknown> = {};
       query.from = () => query;
       query.where = (condition?: unknown) => {
-        if (state.lotScans > 0) state.lotWhere = condition as SQL;
+        lotWhere = condition as SQL;
+        if (state.lotScans > 0) state.lotWheres.push(lotWhere);
         return query;
       };
       query.limit = () => query;
@@ -490,7 +492,16 @@ describe('credit expiration reconciliation scans', () => {
         onRejected?: (reason: unknown) => unknown
       ) => {
         state.selects += 1;
-        return Promise.resolve(isOwnerQuery ? [entity] : lots).then(onFulfilled, onRejected);
+        if (isOwnerQuery) {
+          return Promise.resolve([entity]).then(onFulfilled, onRejected);
+        }
+        const whereSql = lotWhere ? new PgDialect().sqlToQuery(lotWhere).sql : '';
+        const rows = whereSql.includes('"credit_transactions"."expiry_date" is not null')
+          ? lots.filter(lot => lot.expiry_date !== null)
+          : whereSql.includes('"credit_transactions"."expiry_date" is null')
+            ? lots.filter(lot => lot.expiry_date === null)
+            : lots;
+        return Promise.resolve(rows).then(onFulfilled, onRejected);
       };
       return query;
     };
@@ -522,7 +533,7 @@ describe('credit expiration reconciliation scans', () => {
       expectedActor: ORGANIZATION_CREDIT_ACTOR,
       expectedOrganizationId: 'org-1',
     },
-  ])('loads all open positive lots in one scan for a $label owner', async scenario => {
+  ])('loads due and never-expiring positive lots for a $label owner', async scenario => {
     const entity = {
       id: scenario.owner.id,
       microdollars_used: 25,
@@ -537,13 +548,19 @@ describe('credit expiration reconciliation scans', () => {
 
     const result = await reconcileCreditExpirationsInTransaction(scenario.owner, tx, NOW);
 
-    const lotWhere = state.lotWhere;
-    if (!lotWhere) throw new Error('missing lot scan predicate');
-    const lotQuery = new PgDialect().sqlToQuery(lotWhere);
-    expect(lotQuery.sql).toContain('"credit_transactions"."amount_microdollars" > 0');
-    expect(lotQuery.params).not.toContain(0);
-    expect(state.selects).toBe(2);
-    expect(state.lotScans).toBe(1);
+    expect(state.lotWheres).toHaveLength(2);
+    for (const [index, lotWhere] of state.lotWheres.entries()) {
+      const lotQuery = new PgDialect().sqlToQuery(lotWhere);
+      expect(lotQuery.sql).toContain('"credit_transactions"."amount_microdollars" > 0');
+      expect(lotQuery.sql).toContain(
+        index === 0
+          ? '"credit_transactions"."expiry_date" is not null'
+          : '"credit_transactions"."expiry_date" is null'
+      );
+      expect(lotQuery.params).not.toContain(0);
+    }
+    expect(state.selects).toBe(3);
+    expect(state.lotScans).toBe(2);
     expect(state.inserts).toHaveLength(1);
     expect(state.inserts[0]).toMatchObject({
       original_transaction_id: 'due',

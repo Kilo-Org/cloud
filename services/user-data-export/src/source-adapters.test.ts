@@ -2439,6 +2439,8 @@ describe('usage daily', () => {
 
     expect(warehouseCalls[0].text).toContain('WHERE kilo_user_id = $1');
     expect(warehouseCalls[1].text).toContain('WHERE organization_id = $1');
+    expect(warehouseCalls[0].text).toContain("COALESCE(organization_id, '-')");
+    expect(warehouseCalls[1].text).toContain("COALESCE(kilo_user_id, '-')");
     expect(fields).not.toContain('kilo_user_id');
     expect(fields).not.toContain('organization_id');
   });

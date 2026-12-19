@@ -237,6 +237,7 @@ export const INERT_ENVIRONMENT_KEYS: readonly string[] = [
   'minify',
   'mtls_certificates',
   'no_bundle',
+  'otlp',
   'pipelines',
   'placement',
   'preserve_file_names',

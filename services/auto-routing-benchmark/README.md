@@ -996,7 +996,7 @@ Run the offline checks with:
 
 ```sh
 python3 -m pip install -r repo-study/requirements.txt
-(cd repo-study && python3 -m unittest test_text_tariffs)
+(cd repo-study && python3 -m unittest test_text_tariffs test_modern_panel)
 (cd scripts && python3 -m unittest test_router_ledger test_router_study test_router_proof test_router_replay.ReplayInvariants)
 ```
 

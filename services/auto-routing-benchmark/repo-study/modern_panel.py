@@ -27,6 +27,9 @@ PUBLIC_FIELDS = ("instance_id", "repo", "base_commit", "problem_statement", "cre
 HIDDEN_FIELDS = ("patch", "test_patch", "hints_text", "interface", "FAIL_TO_PASS", "PASS_TO_PASS")
 SOLVER_FIELDS = ("problem_statement",)
 POOL_PROVENANCE = {"author": "FreshPanelResearch source research, narrowed by ModernPanelOwner before inference", "unit": "exact canonical repository", "same_owner_policy": "Distinct repositories remain distinct families; shared-maintainer/style correlation is a limitation, not grounds for post-freeze regrouping", "unused_license_join_pins": "v1 config records an optional full-dataset join; this implementation does not execute it or claim it verifies any license"}
+MAX_EXTRACT_FILE_BYTES = 512 * 1024 ** 2
+MAX_EXTRACT_TOTAL_BYTES = 2 * 1024 ** 3
+MAX_EXTRACT_FILES = 200000
 
 
 def implementation_hashes():
@@ -395,7 +398,7 @@ def isolation_valid(record, image_id):
         interfaces = json.loads(record.get("interfaces", "[]"))
     except (ValueError, TypeError):
         return False
-    return record.get("image", record.get("image_id")) == image_id and record.get("network") == "none" and record.get("mounts") == [] and record.get("cap_drop") == ["ALL"] and "no-new-privileges" in record.get("security_opt", []) and "-j DROP" in record.get("output_filter", "") and bool(interfaces) and all(item.get("ifname") == "lo" for item in interfaces) and record.get("user") == "root" and record.get("memory") == 6 * 1024 ** 3 and record.get("nano_cpus") == 2000000000 and record.get("pids_limit") == 256
+    return record.get("image", record.get("image_id")) == image_id and record.get("network") == "none" and record.get("mounts") == [] and record.get("cap_drop") == ["ALL"] and not record.get("cap_add") and "no-new-privileges" in record.get("security_opt", []) and "-j DROP" in record.get("output_filter", "") and bool(interfaces) and all(item.get("ifname") == "lo" for item in interfaces) and record.get("user") == "root" and record.get("memory") == 6 * 1024 ** 3 and record.get("nano_cpus") == 2000000000 and record.get("pids_limit") == 256
 
 
 @contextmanager
@@ -630,6 +633,35 @@ def _open_tar(chunks):
         archive.close()
 
 
+@contextmanager
+def _safe_open_tar(chunks, errors):
+    try:
+        archive = tarfile.open(fileobj=_ChunkReader(chunks), mode="r|")
+    except (OSError, EOFError, tarfile.TarError) as error:
+        errors.append({"path": "<archive>", "operation": "open_archive", "error": str(error)})
+        yield None
+        return
+    try:
+        yield archive
+    finally:
+        archive.close()
+
+
+def _tar_members(archive, errors):
+    if archive is None:
+        return
+    entries = iter(archive)
+    while True:
+        try:
+            member = next(entries)
+        except StopIteration:
+            return
+        except (OSError, EOFError, tarfile.TarError) as error:
+            errors.append({"path": "<archive>", "operation": "inspect_or_read", "error": str(error)})
+            return
+        yield member
+
+
 def _stream_chunks(stream):
     while chunk := stream.read(1048576):
         yield chunk
@@ -652,6 +684,8 @@ def _safe_git_path(relative):
     parts = relative.split("/")
     if ".." in parts:
         return False
+    if relative == "refs/replace" or relative.startswith("refs/replace/"):
+        return False
     if relative.startswith("refs/"):
         return True
     if relative.startswith("objects/"):
@@ -659,13 +693,25 @@ def _safe_git_path(relative):
     return False
 
 
-def _extract_member(archive, member, destination):
+def _extract_member(archive, member, destination, budget):
+    if member.size > MAX_EXTRACT_FILE_BYTES:
+        raise RuntimeError("Cannot extract /testbed member beyond the per-file size limit")
+    if budget["files"] + 1 > MAX_EXTRACT_FILES:
+        raise RuntimeError("Cannot extract /testbed archive beyond the file-count limit")
+    if budget["bytes"] + member.size > MAX_EXTRACT_TOTAL_BYTES:
+        raise RuntimeError("Cannot extract /testbed archive beyond the total byte limit")
     source = archive.extractfile(member)
     if source is None:
         raise RuntimeError(f"Cannot read archive member {member.name}")
+    written = 0
     with source, destination.open("wb") as target:
         while chunk := source.read(1048576):
+            written += len(chunk)
+            if written > MAX_EXTRACT_FILE_BYTES or budget["bytes"] + written > MAX_EXTRACT_TOTAL_BYTES:
+                raise RuntimeError("Cannot extract /testbed member beyond the extraction limits")
             target.write(chunk)
+    budget["files"] += 1
+    budget["bytes"] += written
     destination.chmod(0o600)
 
 
@@ -673,7 +719,7 @@ def _extract_testbed(container, temporary):
     stream, _ = container.get_archive("/testbed")
     root = Path(temporary) / "testbed"
     root.mkdir(mode=0o700)
-    root_resolved = root.resolve()
+    budget = {"entries": 0, "files": 0, "bytes": 0}
     with _open_tar(stream) as archive:
         for member in archive:
             parts = [part for part in member.name.split("/") if part not in ("", ".")]
@@ -683,27 +729,22 @@ def _extract_testbed(container, temporary):
                 continue
             if any(part == ".." for part in parts):
                 raise RuntimeError("Unsafe path in /testbed archive")
-            if parts[0] == ".git":
-                if len(parts) == 1:
-                    continue
-                relative = "/".join(parts[1:])
-                if not _safe_git_path(relative):
-                    continue
-                destination = root / ".git" / Path(*parts[1:])
-                if member.isdir():
-                    destination.mkdir(parents=True, exist_ok=True)
-                elif member.isreg():
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    _extract_member(archive, member, destination)
+            if parts[0] != ".git":
                 continue
-            destination = root.joinpath(*parts)
+            if len(parts) == 1:
+                continue
+            budget["entries"] += 1
+            if budget["entries"] > MAX_EXTRACT_FILES:
+                raise RuntimeError("Cannot extract /testbed archive beyond the member-count limit")
+            relative = "/".join(parts[1:])
+            if not _safe_git_path(relative):
+                continue
+            destination = root / ".git" / Path(*parts[1:])
             if member.isdir():
                 destination.mkdir(parents=True, exist_ok=True)
             elif member.isreg():
-                if not destination.resolve().is_relative_to(root_resolved):
-                    raise RuntimeError("Unsafe path in /testbed archive")
                 destination.parent.mkdir(parents=True, exist_ok=True)
-                _extract_member(archive, member, destination)
+                _extract_member(archive, member, destination, budget)
     git = root / ".git"
     git.mkdir(exist_ok=True)
     config = git / "config"
@@ -713,11 +754,11 @@ def _extract_testbed(container, temporary):
 
 
 def _host_git(testbed, *args):
-    return ["git", "-c", f"safe.directory={testbed}", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never", "-C", str(testbed), *args]
+    return ["git", "--no-replace-objects", "-c", f"safe.directory={testbed}", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never", "-C", str(testbed), *args]
 
 
 def _git_environment():
-    return {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_ATTR_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+    return {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_ATTR_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1"}
 
 
 def _base_lines_present(testbed, base_commit, candidates):
@@ -725,42 +766,28 @@ def _base_lines_present(testbed, base_commit, candidates):
     env = _git_environment()
     try:
         probe = subprocess.run(_host_git(testbed, "cat-file", "-e", base_commit), capture_output=True, env=env)
-        if probe.returncode == 0:
-            process = subprocess.Popen(_host_git(testbed, "archive", base_commit), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
-            try:
-                with _open_tar(_stream_chunks(process.stdout)) as archive:
-                    for entry in archive:
-                        if entry.isfile():
-                            source = archive.extractfile(entry)
-                            if source is None:
-                                raise RuntimeError("Cannot read pinned base archive entry")
-                            with source:
-                                present.update(line.strip() for line in source if line.strip() in candidates)
-                if process.wait() != 0:
-                    raise RuntimeError("Cannot read pinned base archive for marker filtering")
-            except BaseException:
-                process.kill()
-                process.wait()
-                raise
-            finally:
-                if process.stdout is not None:
-                    process.stdout.close()
-        else:
-            paths = subprocess.check_output(_host_git(testbed, "ls-files", "-z"), env=env)
-            root = testbed.resolve()
-            for relative in paths.split(b"\0"):
-                if not relative:
-                    continue
-                relpath = os.fsdecode(relative)
-                if Path(relpath).is_absolute() or any(part == ".." for part in Path(relpath).parts):
-                    raise RuntimeError("Unsafe path in base index")
-                path = testbed / relpath
-                if not path.resolve().is_relative_to(root):
-                    raise RuntimeError("Unsafe path in base index")
-                if path.is_file() and not path.is_symlink():
-                    with path.open("rb") as stream:
-                        present.update(line.strip() for line in stream if line.strip() in candidates)
-    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        if probe.returncode != 0:
+            raise RuntimeError(f"Pinned base commit {base_commit} is absent from the extracted repository")
+        process = subprocess.Popen(_host_git(testbed, "archive", base_commit), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+        try:
+            with _open_tar(_stream_chunks(process.stdout)) as archive:
+                for entry in archive:
+                    if entry.isfile():
+                        source = archive.extractfile(entry)
+                        if source is None:
+                            raise RuntimeError("Cannot read pinned base archive entry")
+                        with source:
+                            present.update(line.strip() for line in source if line.strip() in candidates)
+            if process.wait() != 0:
+                raise RuntimeError("Cannot read pinned base archive for marker filtering")
+        except BaseException:
+            process.kill()
+            process.wait()
+            raise
+        finally:
+            if process.stdout is not None:
+                process.stdout.close()
+    except (OSError, EOFError, RuntimeError, subprocess.SubprocessError, tarfile.TarError) as error:
         raise RuntimeError(str(error)) from error
     return present
 
@@ -805,7 +832,7 @@ def scan_archive(chunks, payload, *, base_testbed=None):
     if candidates and base_testbed is not None:
         try:
             present = _base_lines_present(base_testbed, payload["base_commit"], candidates)
-        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        except (OSError, EOFError, RuntimeError, subprocess.SubprocessError, tarfile.TarError) as error:
             errors.append({"path": str(base_testbed), "operation": "base_marker_filter", "error": str(error)})
     needles = [(item["text"].encode(), item["kind"], hashlib.sha256(item["text"].encode()).hexdigest()) for item in payload["needles"] if item["kind"] != "added_line" or item["text"].encode().strip() not in present]
     counts = {key: 0 for _, _, key in needles}
@@ -821,8 +848,10 @@ def scan_archive(chunks, payload, *, base_testbed=None):
     max_line = max([len(line) for line in line_keys] + [1]) + 4096
     scanned, oversized = 0, 0
     members = {}
-    with _open_tar(chunks) as archive:
-        for member in archive:
+    scanned_paths = set()
+    hardlinks = []
+    with _safe_open_tar(chunks, errors) as archive:
+        for member in _tar_members(archive, errors):
             path = _archive_path(member.name)
             if path is None:
                 errors.append({"path": member.name, "operation": "inspect_or_read", "error": "unsafe archive path"})
@@ -843,7 +872,13 @@ def scan_archive(chunks, payload, *, base_testbed=None):
                 symlink_entries.append((path, name, member.linkname))
                 continue
             if member.islnk():
-                members[path] = ("reg",)
+                target = _archive_path(member.linkname)
+                if target is None:
+                    errors.append({"path": path, "operation": "inspect_or_read", "error": "unsafe hardlink target"})
+                    members[path] = ("other",)
+                    continue
+                members[path] = ("hardlink", target)
+                hardlinks.append((path, name, target))
                 continue
             if not member.isreg():
                 members[path] = ("other",)
@@ -893,7 +928,8 @@ def scan_archive(chunks, payload, *, base_testbed=None):
                         evidence = {"path": path, "kind": "added_line_cooccurrence", "needle_sha256": sorted(found_lines), "distinct_lines": len(found_lines), "matched_consecutive_sequences": len(matched_sequences)}
                         (hits if matched_sequences else informational).append(evidence)
                 scanned += 1
-            except (PermissionError, OSError, RuntimeError, KeyError, tarfile.TarError) as error:
+                scanned_paths.add(path)
+            except (PermissionError, OSError, EOFError, RuntimeError, KeyError, tarfile.TarError) as error:
                 errors.append({"path": path, "operation": "inspect_or_read", "error": str(error)})
     present_paths = set(members)
     for path in list(members):
@@ -915,7 +951,20 @@ def scan_archive(chunks, payload, *, base_testbed=None):
             exclusions.append({"path": path, "target": target, "reason": "explicit pseudo-filesystem exclusion"})
         elif target not in present_paths:
             exclusions.append({"path": path, "target": target, "reason": "dangling symlink has no readable file contents"})
-    return {"clean": scanned > 0 and not hits and not errors, "scanned_files": scanned, "forbidden_hits": hits, "informational_added_line_hits": informational, "scan_errors": errors, "symlinks": links, "explicit_exclusions": exclusions, "oversized_files_streamed": oversized, "needle_sha256_counts": counts, "needles_payload_sha256": hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest(), "added_lines_kept": len(candidates) - len(present), "added_lines_dropped_verbatim_base": len(present), "added_line_leak_threshold": "three distinct consecutive long added lines, in source-patch order, all absent verbatim from the pinned base; other added-line matches are informational", "scope": "all regular files in the streamed container export tar scanned without a size cutoff; symlinks inventory targets lexically in memory without following them on the host; dangling links/nonregular endpoints inventoried without reading; proc/sys/dev excluded explicitly; every regular-file read or archive error blocks readiness"}
+    hardlink_targets = {path: target for path, _, target in hardlinks}
+    for path, name, target in hardlinks:
+        resolved, seen = target, set()
+        while resolved in hardlink_targets:
+            if resolved in seen:
+                resolved = None
+                break
+            seen.add(resolved)
+            resolved = hardlink_targets[resolved]
+        if name in forbidden or target.rsplit("/", 1)[-1] in forbidden or (resolved is not None and resolved.rsplit("/", 1)[-1] in forbidden):
+            hits.append({"path": path, "kind": "forbidden_hardlink"})
+        if resolved is None or resolved not in scanned_paths:
+            errors.append({"path": path, "operation": "inspect_or_read", "error": "hardlink target content was not scanned", "target": target})
+    return {"clean": scanned > 0 and not hits and not errors, "scanned_files": scanned, "forbidden_hits": hits, "informational_added_line_hits": informational, "scan_errors": errors, "symlinks": links, "explicit_exclusions": exclusions, "oversized_files_streamed": oversized, "needle_sha256_counts": counts, "needles_payload_sha256": hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest(), "added_lines_kept": len(candidates) - len(present), "added_lines_dropped_verbatim_base": len(present), "added_line_leak_threshold": "three distinct consecutive long added lines, in source-patch order, all absent verbatim from the pinned base; other added-line matches are informational", "scope": "all regular files in the streamed container export tar scanned without a size cutoff; symlinks inventory targets lexically in memory without following them on the host; dangling links/nonregular endpoints inventoried without reading; hardlinks must resolve to a scanned regular file; proc/sys/dev excluded explicitly; every regular-file read or archive error blocks readiness"}
 
 
 def scan_payload(task):
@@ -943,25 +992,38 @@ def scan_report_valid(report, task=None):
     return report.get("clean") is True and report.get("scanned_files", 0) > 0 and report.get("forbidden_hits") == [] and report.get("scan_errors") == [] and isinstance(report.get("needle_sha256_counts"), dict) and bool(expected) and report.get("needles_payload_sha256") == expected
 
 
+def _error_scan_report(payload, operation, error):
+    return {"clean": False, "scanned_files": 0, "forbidden_hits": [], "informational_added_line_hits": [], "scan_errors": [{"path": "/testbed", "operation": operation, "error": str(error)}], "symlinks": [], "explicit_exclusions": [], "oversized_files_streamed": 0, "needle_sha256_counts": {}, "needles_payload_sha256": hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest(), "added_lines_kept": 0, "added_lines_dropped_verbatim_base": 0}
+
+
 def container_audit(out, task, image, container, directory, *, context=None):
     context = context or sys.modules[__name__]
     container.reload()
     attrs = container.attrs
     host = attrs["HostConfig"]
-    if attrs.get("Image") != image.id or attrs.get("Mounts") or host.get("NetworkMode") != "none" or host.get("CapDrop") != ["ALL"] or "no-new-privileges" not in (host.get("SecurityOpt") or []) or host.get("Privileged") is not False:
+    if attrs.get("Image") != image.id or attrs.get("Mounts") or host.get("NetworkMode") != "none" or host.get("CapDrop") != ["ALL"] or host.get("CapAdd") not in (None, []) or "no-new-privileges" not in (host.get("SecurityOpt") or []) or host.get("Privileged") is not False:
         raise RuntimeError("Actual container isolation differs from contract")
     credential_names = [value.split("=", 1)[0] for value in attrs["Config"].get("Env", []) if re.search(r"(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)=.+", value, re.I)]
     if credential_names:
         private_save(out / directory / f"{task['instance_id']}.json", {"fixture_sha256": study.digest(task), "image_id": image.id, "clean": False, "forbidden_hits": [{"kind": "credential_environment_variable", "name": name} for name in credential_names], "implementation_hashes": context.implementation_hashes()})
         raise RuntimeError("Image contains a credential-like environment variable")
+    payload = scan_payload(task)
     with tempfile.TemporaryDirectory() as temporary:
-        testbed = _extract_testbed(container, temporary)
         try:
-            exported = container.export(chunk_size=1048576)
-        except TypeError:
-            exported = container.export()
-        report = scan_archive(exported, scan_payload(task), base_testbed=testbed)
-    report.update(instance_id=task["instance_id"], fixture_sha256=study.digest(task), image_id=image.id, network=host["NetworkMode"], mounts=attrs["Mounts"], cap_drop=host["CapDrop"], security_opt=host["SecurityOpt"], user=attrs["Config"]["User"], memory=host["Memory"], nano_cpus=host["NanoCpus"], pids_limit=host["PidsLimit"], container_privileged=host["Privileged"], scan_process="host-side streaming export scan; no in-container execution", resources=context.resource_contract(task, out))
+            testbed = _extract_testbed(container, temporary)
+        except (OSError, EOFError, RuntimeError, tarfile.TarError) as error:
+            report = _error_scan_report(payload, "extract_base_repository", error)
+        else:
+            try:
+                try:
+                    exported = container.export(chunk_size=1048576)
+                except TypeError:
+                    exported = container.export()
+            except (OSError, EOFError, RuntimeError, tarfile.TarError) as error:
+                report = _error_scan_report(payload, "export_container_filesystem", error)
+            else:
+                report = scan_archive(exported, payload, base_testbed=testbed)
+    report.update(instance_id=task["instance_id"], fixture_sha256=study.digest(task), image_id=image.id, network=host["NetworkMode"], mounts=attrs["Mounts"], cap_drop=host["CapDrop"], cap_add=host.get("CapAdd"), security_opt=host["SecurityOpt"], user=attrs["Config"]["User"], memory=host["Memory"], nano_cpus=host["NanoCpus"], pids_limit=host["PidsLimit"], container_privileged=host["Privileged"], scan_process="host-side streaming export scan; no in-container execution", resources=context.resource_contract(task, out))
     report["implementation_hashes"] = context.implementation_hashes()
     report["clean"] = scan_report_valid(report, task) and report["resources"]["compatible"] and host["Privileged"] is False
     private_save(out / directory / f"{task['instance_id']}.json", report)

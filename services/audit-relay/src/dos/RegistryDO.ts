@@ -981,10 +981,9 @@ export class RegistryDO extends DurableObject<Env> {
       const results = await Promise.all(
         wave.map(async stream => {
           const verifier = getVerifierDOStub(this.env, stream);
-          await verifier.check(stream);
           const [counts, holes] = await Promise.all([
             auditStreamNs(this.env).getByName(stream).custodyCounts(),
-            verifier.holeCustody(),
+            verifier.check(stream),
           ]);
           return { stream, counts, holes };
         })

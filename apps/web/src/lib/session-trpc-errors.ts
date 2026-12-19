@@ -2,7 +2,10 @@ import 'server-only';
 
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
-import { sessionReadUnavailableMessage } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  sessionReadUnavailableMessage,
+  WRAPPER_SOCKET_LOSS_ERROR_CODE,
+} from '@kilocode/app-shared/cloud-agent-error';
 import {
   SessionReadUnavailableError,
   isSessionReadUnavailableError,
@@ -28,7 +31,7 @@ export function sessionReadUnavailableError(error: unknown): TRPCError | undefin
 type SessionTrpcErrorData = {
   code?: string;
   httpStatus?: number;
-  clientError?: { retryable?: unknown };
+  clientError?: { code?: unknown; retryable?: unknown };
 };
 
 /** The worker error envelope, from `data` or the shape a serialized error keeps. */
@@ -83,14 +86,16 @@ function isTransportFailure(cause: unknown, depth = 0): boolean {
   if (typeof cause !== 'object' || cause === null || depth > 3) return false;
   const name = 'name' in cause ? cause.name : undefined;
   const message = 'message' in cause ? cause.message : undefined;
+  const code = 'code' in cause ? cause.code : undefined;
   if (typeof name === 'string' && TRANSPORT_ERROR_NAMES.has(name)) return true;
+  if (typeof code === 'string' && TRANSIENT_NETWORK_CODES.has(code)) return true;
   if (cause instanceof TypeError && message === 'fetch failed') return true;
   return isTransportFailure('cause' in cause ? cause.cause : undefined, depth + 1);
 }
 
 /** Worker outages, timeouts, and network failures that a later retry may resolve. */
 export function isTransientRuntimeError(err: unknown): boolean {
-  if (!(err instanceof TRPCClientError)) return false;
+  if (!(err instanceof TRPCClientError)) return isTransportFailure(err);
   const errorData = sessionTrpcErrorData(err);
   if (errorData === undefined) return isTransportFailure(err.cause);
   if (errorData.code && TRANSIENT_TRPC_CODES.has(errorData.code)) return true;
@@ -213,6 +218,57 @@ export type SessionReadErrorMessages = {
   /** A worker outage, timeout, or network failure a later retry may resolve. */
   unavailable: string;
 };
+
+function isUnmarkedWorkerServiceUnavailable(error: unknown): boolean {
+  const errorData = sessionTrpcErrorData(error);
+  if (errorData?.code !== 'SERVICE_UNAVAILABLE') return false;
+  const clientError = errorData.clientError;
+  const clientCode =
+    typeof clientError === 'object' && clientError !== null && 'code' in clientError
+      ? clientError.code
+      : undefined;
+  return clientCode !== WRAPPER_SOCKET_LOSS_ERROR_CODE;
+}
+
+/**
+ * The retryable answer for a Worker PRECONDITION_FAILED session read.
+ * Every mapped read failure is counted once, and stays a plain TRPCError so
+ * non-noise precondition failures (`invalid_data`, `native_failed`, etc.)
+ * remain reportable in Sentry.
+ */
+export function sessionReadPreconditionTrpcError(
+  error: unknown,
+  message: string,
+  record?: SessionReadFailureRecord
+): TRPCError | undefined {
+  if (sessionTrpcErrorCode(error) !== 'PRECONDITION_FAILED') return undefined;
+  countSessionReadFailure(record, 'worker_unavailable');
+  return new TRPCError({ code: 'SERVICE_UNAVAILABLE', message, cause: error });
+}
+
+/**
+ * The retryable answer for a passive Session Durable Object read.
+ *
+ * A marked wrapper socket loss is expected retryable noise and becomes a
+ * {@link SessionReadUnavailableError}, which the server Sentry `beforeSend`
+ * drops. An unmarked Worker SERVICE_UNAVAILABLE (thrown Session DO RPC
+ * failure), an unexpected transport error, and Worker PRECONDITION_FAILED all
+ * answer HTTP 503 as plain TRPCErrors so Sentry keeps reporting them.
+ */
+export function passiveSessionReadTrpcError(
+  error: unknown,
+  messages: SessionReadErrorMessages,
+  record?: SessionReadFailureRecord
+): TRPCError | undefined {
+  const mapped = sessionReadTrpcError(error, messages, record);
+  if (mapped === undefined) {
+    return sessionReadPreconditionTrpcError(error, messages.unavailable, record);
+  }
+  if (mapped.code === 'SERVICE_UNAVAILABLE' && isUnmarkedWorkerServiceUnavailable(error)) {
+    return new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: mapped.message, cause: error });
+  }
+  return mapped;
+}
 
 /**
  * The tRPC error one cloud-agent worker failure on a session read becomes, or

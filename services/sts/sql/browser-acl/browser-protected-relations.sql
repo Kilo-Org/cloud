@@ -7,7 +7,11 @@ CREATE TEMP TABLE browser_protected_relations (
 
 INSERT INTO pg_temp.browser_protected_relations VALUES
   ('public', 'web_browser_authorities'),
-  ('public', 'web_browser_continuations');
+  ('public', 'web_browser_continuations'),
+  ('public', 'microdollar_usage_view'),
+  ('public', 'play_integrity_decode_budget'),
+  ('public', 'web_session_revoked_sessions'),
+  ('public', 'web_session_signout_attempts');
 
 -- Invoker views require the reader's own permissions along that path. Keep
 -- walking past them: a materialized view stores data from its refresh, so its

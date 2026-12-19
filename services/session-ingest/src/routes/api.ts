@@ -1056,9 +1056,24 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
       if (error instanceof SessionDeletedDuringCreate)
         return { status: 'session_deleted' } as const;
       if (error instanceof RuntimeTenantRefused) return { status: 'session_not_found' } as const;
+      const deadlineExceeded = isDurableObjectRetryDeadline(error);
+      const retryable = deadlineExceeded || isTransientDurableObjectFailure(error);
+      if (retryable) {
+        console.warn({
+          event: 'session_create_tombstone_probe_unavailable',
+          outcome: deadlineExceeded ? 'timeout' : 'transient_failure',
+        });
+        return { status: 'unavailable' } as const;
+      }
       throw error;
     });
 
+  if (result.status === 'unavailable') {
+    return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
+      'cache-control': 'no-store',
+      'retry-after': '5',
+    });
+  }
   if (result.status === 'session_retired' || result.status === 'session_deleted') {
     return c.json({ success: false, error: result.status }, 409);
   }
@@ -1431,7 +1446,7 @@ api.post('/session/:sessionId/ingest', async c => {
     executionContext: getOptionalExecutionContext(c),
   });
 
-  return c.json(result.body, result.status);
+  return c.json(result.body, result.status, result.headers);
 });
 
 /**

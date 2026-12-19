@@ -487,6 +487,7 @@ async function showEntryPage(request: Request, deps: DeviceDeps): Promise<Respon
       !approval.hasFreshStepUp
     ) {
       let available = false;
+      deps.releaseStore?.();
       try {
         available = await ssoStartAvailable(ssoDomain(session.accountEmail));
       } catch {

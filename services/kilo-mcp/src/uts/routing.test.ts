@@ -543,6 +543,33 @@ describe('authorization server switch', () => {
       ],
     });
   });
+
+  it('resolves the deployment once per authenticated request with the MCP audience resource', async () => {
+    const actual = await vi.importActual<typeof import('./runtime')>('./runtime');
+    let workerEnvReads = 0;
+    const env: McpUtsEnv = {
+      ...fixture,
+      get WORKER_ENV() {
+        workerEnvReads += 1;
+        return 'development';
+      },
+    };
+    const segment = (value: object) =>
+      btoa(JSON.stringify(value)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const token = `${segment({ alg: 'EdDSA' })}.${segment({ scope: 'unregistered' })}.sig`;
+    const response = await actual.readUtsRequest(
+      new Request(resource, { headers: { authorization: `Bearer ${token}` } }),
+      env,
+      { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext
+    );
+    expect(workerEnvReads).toBe(1);
+    if (!(response instanceof Response)) throw new Error('Expected a refusal response');
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe(
+      `Bearer error="invalid_token", resource_metadata="${new URL(resource).origin}${metadataPath}"`
+    );
+    expect(await response.json()).toEqual({ error: 'invalid_token' });
+  });
 });
 
 it('exchanges with the pinned issuer, narrow resource and separate service identity', async () => {

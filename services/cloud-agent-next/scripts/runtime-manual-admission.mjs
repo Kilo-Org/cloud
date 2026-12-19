@@ -59,11 +59,7 @@ export async function readManualAdmissionMetadata(sourceSha, token, request = fe
         '&event=push&status=success&per_page=10'
     ),
   ]);
-  const candidates = Array.isArray(list.workflow_runs) ? list.workflow_runs : [];
-  const runs = [];
-  for (const candidate of candidates) {
-    if (Number.isSafeInteger(candidate.id)) runs.push(await api('/actions/runs/' + candidate.id));
-  }
+  const runs = Array.isArray(list?.workflow_runs) ? list.workflow_runs : [];
   return { workflow, repository, runs };
 }
 

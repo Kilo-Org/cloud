@@ -132,24 +132,45 @@ for (const [name, mutate] of [
     assert.throws(() => admit(f));
   });
 
-test('reads the CI workflow, repository, successful main CI runs and each run', async () => {
+test('reads only the CI workflow, repository and successful main CI run list', async () => {
+  const f = fixture();
   const urls = [];
-  const metadata = await readManualAdmissionMetadata('a'.repeat(40), 'token', async url => {
+  const metadata = await readManualAdmissionMetadata(f.sourceSha, 'token', async url => {
     urls.push(url);
     if (url.includes('/runs?head_sha=')) {
-      return new Response(JSON.stringify({ workflow_runs: [{ id: 9 }] }));
+      return new Response(JSON.stringify({ workflow_runs: [f.run] }));
     }
-    return new Response(JSON.stringify({ id: 9, url }));
+    if (url.endsWith('/actions/workflows/ci.yml')) {
+      return new Response(JSON.stringify(f.workflow));
+    }
+    return new Response(JSON.stringify(f.repository));
   });
   assert.deepEqual(urls, [
     'https://api.github.com/repos/Kilo-Org/cloud/actions/workflows/ci.yml',
     'https://api.github.com/repos/Kilo-Org/cloud',
     'https://api.github.com/repos/Kilo-Org/cloud/actions/workflows/ci.yml/runs?head_sha=' +
-      'a'.repeat(40) +
+      f.sourceSha +
       '&event=push&status=success&per_page=10',
-    'https://api.github.com/repos/Kilo-Org/cloud/actions/runs/9',
   ]);
-  assert.equal(metadata.runs.length, 1);
+  assert.deepEqual(metadata.runs, [f.run]);
+  assert.equal(
+    admitManualRuntimePublication({
+      sourceSha: f.sourceSha,
+      ref: f.ref,
+      runs: metadata.runs,
+      workflow: metadata.workflow,
+      repository: metadata.repository,
+    }),
+    f.sourceSha
+  );
+});
+
+test('treats a missing workflow_runs list as no candidates', async () => {
+  const metadata = await readManualAdmissionMetadata('a'.repeat(40), 'token', async url => {
+    if (url.includes('/runs?head_sha=')) return new Response(JSON.stringify({}));
+    return new Response(JSON.stringify({}));
+  });
+  assert.deepEqual(metadata.runs, []);
 });
 
 test('rejects a malformed manual SHA before any request', async () => {

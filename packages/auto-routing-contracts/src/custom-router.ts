@@ -458,6 +458,13 @@ export const CUSTOM_ROUTER_DECIDE_PATH = '/v1/decide';
 export const CUSTOM_ROUTER_EVAL_PLAN_PATH = '/v1/eval/plan';
 export const CUSTOM_ROUTER_EVAL_CASE_PATH = '/v1/eval/case';
 export const CUSTOM_ROUTER_EVAL_RESULT_PATH = '/v1/eval/result';
+// Internal STS-authenticated web proxy routes: the web app forwards an authenticated user's
+// request plus the identity it verified, and the Worker repeats the live account and membership
+// checks before running the same core as the public CLI routes.
+export const CUSTOM_ROUTER_ADMIN_DECIDE_PATH = '/admin/custom-routers/decide';
+export const CUSTOM_ROUTER_ADMIN_EVAL_PLAN_PATH = '/admin/custom-routers/eval/plan';
+export const CUSTOM_ROUTER_ADMIN_EVAL_CASE_PATH = '/admin/custom-routers/eval/case';
+export const CUSTOM_ROUTER_ADMIN_EVAL_RESULT_PATH = '/admin/custom-routers/eval/result';
 export const AUTO_ROUTING_ORGANIZATION_HEADER = 'X-KiloCode-OrganizationId';
 
 export const CustomRouterErrorCodeSchema = z.enum([
@@ -759,6 +766,40 @@ export const ClientEvalResultResponseSchema = z.object({
   score: z.number().min(0).max(1),
 });
 export type ClientEvalResultResponse = z.infer<typeof ClientEvalResultResponseSchema>;
+
+// Internal web admin proxy API: the caller identity is verified by the web app and repeated by
+// the Worker against live accounts and organization membership.
+export const CustomRouterAdminCallerSchema = z.object({
+  userId: z.string().trim().min(1),
+  organizationId: z.uuid().nullable(),
+});
+export type CustomRouterAdminCaller = z.infer<typeof CustomRouterAdminCallerSchema>;
+
+export const CustomRouterAdminDecideRequestSchema = CustomRouterDecideRequestSchema.extend({
+  caller: CustomRouterAdminCallerSchema,
+});
+export type CustomRouterAdminDecideRequest = z.infer<typeof CustomRouterAdminDecideRequestSchema>;
+
+export const CustomRouterAdminEvalPlanRequestSchema = ClientEvalPlanRequestSchema.extend({
+  caller: CustomRouterAdminCallerSchema,
+});
+export type CustomRouterAdminEvalPlanRequest = z.infer<
+  typeof CustomRouterAdminEvalPlanRequestSchema
+>;
+
+export const CustomRouterAdminEvalCaseRequestSchema = ClientEvalCaseRequestSchema.extend({
+  caller: CustomRouterAdminCallerSchema,
+});
+export type CustomRouterAdminEvalCaseRequest = z.infer<
+  typeof CustomRouterAdminEvalCaseRequestSchema
+>;
+
+export const CustomRouterAdminEvalResultRequestSchema = ClientEvalResultUploadSchema.extend({
+  caller: CustomRouterAdminCallerSchema,
+});
+export type CustomRouterAdminEvalResultRequest = z.infer<
+  typeof CustomRouterAdminEvalResultRequestSchema
+>;
 
 // Web app REST API, used by the web UI and the CLI.
 

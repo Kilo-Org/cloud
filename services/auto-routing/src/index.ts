@@ -1,5 +1,9 @@
 import { Hono } from 'hono';
 import {
+  CUSTOM_ROUTER_ADMIN_DECIDE_PATH,
+  CUSTOM_ROUTER_ADMIN_EVAL_CASE_PATH,
+  CUSTOM_ROUTER_ADMIN_EVAL_PLAN_PATH,
+  CUSTOM_ROUTER_ADMIN_EVAL_RESULT_PATH,
   CUSTOM_ROUTER_DECIDE_PATH,
   CUSTOM_ROUTER_EVAL_CASE_PATH,
   CUSTOM_ROUTER_EVAL_PLAN_PATH,
@@ -14,6 +18,10 @@ import { classifyOnlyHandler } from './classify-only';
 import { decideHandler, draftPreviewHandler } from './decide';
 import type { HonoEnv } from './hono-env';
 import {
+  adminDecideHandler,
+  adminEvalCaseHandler,
+  adminEvalPlanHandler,
+  adminEvalResultHandler,
   evalCaseHandler,
   evalPlanHandler,
   evalResultHandler,
@@ -51,6 +59,11 @@ app.get('/admin/classifier-analytics', classifierAnalyticsHandler);
 app.post('/decide', decideHandler);
 app.post('/classify', classifyOnlyHandler);
 app.post('/preview', draftPreviewHandler);
+
+app.post(CUSTOM_ROUTER_ADMIN_DECIDE_PATH, adminDecideHandler);
+app.post(CUSTOM_ROUTER_ADMIN_EVAL_PLAN_PATH, adminEvalPlanHandler);
+app.post(CUSTOM_ROUTER_ADMIN_EVAL_CASE_PATH, adminEvalCaseHandler);
+app.post(CUSTOM_ROUTER_ADMIN_EVAL_RESULT_PATH, adminEvalResultHandler);
 
 app.post(CUSTOM_ROUTER_DECIDE_PATH, publicDecideHandler);
 app.post(CUSTOM_ROUTER_EVAL_PLAN_PATH, evalPlanHandler);

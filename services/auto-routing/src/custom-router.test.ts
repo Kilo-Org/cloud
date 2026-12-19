@@ -1,6 +1,10 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AUTO_ROUTING_DENIED_MODELS_PATH,
+  CUSTOM_ROUTER_ADMIN_DECIDE_PATH,
+  CUSTOM_ROUTER_ADMIN_EVAL_CASE_PATH,
+  CUSTOM_ROUTER_ADMIN_EVAL_PLAN_PATH,
+  CUSTOM_ROUTER_ADMIN_EVAL_RESULT_PATH,
   CUSTOM_ROUTER_DECIDE_PATH,
   CUSTOM_ROUTER_EVAL_CASE_PATH,
   CUSTOM_ROUTER_EVAL_PLAN_PATH,
@@ -2339,6 +2343,94 @@ describe('client eval proxy', () => {
       error: { code: 'invalid_request', message: 'Request body is too large' },
     });
     expect(benchmarkFetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('internal custom router CLI admin proxy', () => {
+  const adminEnv = { ...customRouterEnv, ...STS_ENV };
+
+  async function postAdmin(path: string, body: unknown) {
+    return post(path, body, { authorization: `Bearer ${await stsBearer('POST', path)}` }, adminEnv);
+  }
+
+  it('decides for the verified personal caller forwarded by the web proxy', async () => {
+    const res = await postAdmin(CUSTOM_ROUTER_ADMIN_DECIDE_PATH, {
+      ...decideBody(),
+      caller: { userId: USER_ID, organizationId: null },
+    });
+
+    const { decision: routed } = await decisionOf(res);
+    expect(typeof routed.model).toBe('string');
+    expect(findServingCustomRouter).toHaveBeenCalledWith(
+      expect.anything(),
+      { type: 'user', id: USER_ID },
+      'mine'
+    );
+  });
+
+  it('runs an organization eval plan for an editor role and forwards the organization context', async () => {
+    findCustomRouterById.mockResolvedValue(
+      customRouter({ ownerType: 'org', ownerId: ORG_ID, slug: 'team' })
+    );
+    findEffectiveOrganizationMemberRole.mockResolvedValue('billing_manager');
+    benchmarkFetch.mockResolvedValueOnce(Response.json({ plan: true }));
+
+    const res = await postAdmin(CUSTOM_ROUTER_ADMIN_EVAL_PLAN_PATH, {
+      routerId: ROUTER_ID,
+      caller: { userId: USER_ID, organizationId: ORG_ID },
+    });
+
+    expect(res.status).toBe(200);
+    expect(findEffectiveOrganizationMemberRole).toHaveBeenCalledWith(expect.anything(), {
+      kiloUserId: USER_ID,
+      organizationId: ORG_ID,
+    });
+    const forwarded = JSON.parse(
+      String(
+        benchmarkFetch.mock.calls.find(
+          ([url]) => new URL(url).pathname === CUSTOM_ROUTER_EVAL_PLAN_PATH
+        )?.[1]?.body
+      )
+    ) as Record<string, unknown>;
+    expect(forwarded).toMatchObject({
+      routerId: ROUTER_ID,
+      ownerType: 'org',
+      ownerId: ORG_ID,
+    });
+  });
+
+  it('refuses organization eval routes for members who cannot edit and non-members', async () => {
+    findCustomRouterById.mockResolvedValue(
+      customRouter({ ownerType: 'org', ownerId: ORG_ID, slug: 'team' })
+    );
+
+    findEffectiveOrganizationMemberRole.mockResolvedValue('member');
+    const memberRes = await postAdmin(CUSTOM_ROUTER_ADMIN_EVAL_CASE_PATH, {
+      routerId: ROUTER_ID,
+      caseId: 'case-1',
+      caller: { userId: USER_ID, organizationId: ORG_ID },
+    });
+    expect(memberRes.status).toBe(403);
+    expect(await errorCode(memberRes)).toBe('forbidden');
+
+    findEffectiveOrganizationMemberRole.mockResolvedValue(null);
+    const nonMemberRes = await postAdmin(CUSTOM_ROUTER_ADMIN_EVAL_RESULT_PATH, {
+      routerId: ROUTER_ID,
+      engineIdentity: 'router:v3:abc',
+      entry: { kind: 'client', provider: 'ollama', model: 'qwen3:32b' },
+      variant: null,
+      caseId: 'case-1',
+      rep: 0,
+      output: 'done',
+      costUsd: 0,
+      durationMs: 1200,
+      exitCode: 0,
+      timedOut: false,
+      caller: { userId: USER_ID, organizationId: ORG_ID },
+    });
+    expect(nonMemberRes.status).toBe(403);
+    expect(await errorCode(nonMemberRes)).toBe('forbidden');
+    expect(benchmarkFetch).not.toHaveBeenCalled();
   });
 });
 

@@ -6,6 +6,10 @@ import {
   CUSTOM_ROUTER_EVAL_CASE_PATH,
   CUSTOM_ROUTER_EVAL_PLAN_PATH,
   CUSTOM_ROUTER_EVAL_RESULT_PATH,
+  CustomRouterAdminDecideRequestSchema,
+  CustomRouterAdminEvalCaseRequestSchema,
+  CustomRouterAdminEvalPlanRequestSchema,
+  CustomRouterAdminEvalResultRequestSchema,
   CustomRouterDecideRequestSchema,
   customRouterEntryKey,
   InternalClientEvalCaseRequestSchema,
@@ -18,6 +22,10 @@ import {
   parseCustomRouterModelId,
   poolAliasTargets,
   signAutoDecision,
+  type ClientEvalCaseRequest,
+  type ClientEvalPlanRequest,
+  type ClientEvalResultUpload,
+  type CustomRouterDecideRequest,
   type CustomRouterDecideResponse,
   type CustomRouterDefinition,
   type MirrorPayload,
@@ -37,6 +45,7 @@ import {
   DEPENDENCY_RETRY_AFTER_SECONDS,
   loadPayerBalanceUsd,
   loadOrganizationBalanceUsd,
+  loadVerifiedCaller,
   type Caller,
 } from './caller-auth';
 import {
@@ -84,6 +93,8 @@ const MAX_EVAL_PLAN_OR_CASE_REQUEST_BODY_BYTES = 16 * 1000;
 // JSON escaping costs at most six bytes per character, so a larger body cannot parse into
 // that schema.
 const MAX_EVAL_RESULT_REQUEST_BODY_BYTES = 8 * 1000 * 1000;
+// The admin proxy adds a verified-caller envelope; allow for it without changing the public caps.
+const MAX_ADMIN_CALLER_ENVELOPE_BYTES = 4 * 1000;
 
 async function readJson(
   c: Context<HonoEnv>,
@@ -172,12 +183,12 @@ async function loadServingRouter(
   }
 }
 
-export const publicDecideHandler = publicHandler(async c => {
-  const caller = await authenticateCaller(c.env, c.req.raw.headers, 'decide', requestContext(c));
-  if (caller instanceof Response) return caller;
-  await requireCallerPaidUsageBalance(caller);
-  const { byteLength, json } = await readJson(c, MAX_DECIDE_REQUEST_BODY_BYTES);
-  const request = parseBody(CustomRouterDecideRequestSchema, json);
+async function decideForCaller(
+  c: Context<HonoEnv>,
+  caller: Caller,
+  request: CustomRouterDecideRequest,
+  byteLength: number
+): Promise<CustomRouterDecideResponse> {
   const reference = parseCustomRouterModelId(request.model);
   if (!reference) throw new CustomRouterError('invalid_request', 'Not a custom router model ID');
   const owner = customRouterOwner(reference, caller);
@@ -354,7 +365,16 @@ export const publicDecideHandler = publicHandler(async c => {
     },
     await readAutoRoutingSecret(c.env, 'AUTO_ROUTING_DECISION_SECRET', requestContext(c))
   );
-  return c.json({ decision, decisionId } satisfies CustomRouterDecideResponse);
+  return { decision, decisionId } satisfies CustomRouterDecideResponse;
+}
+
+export const publicDecideHandler = publicHandler(async c => {
+  const caller = await authenticateCaller(c.env, c.req.raw.headers, 'decide', requestContext(c));
+  if (caller instanceof Response) return caller;
+  await requireCallerPaidUsageBalance(caller);
+  const { byteLength, json } = await readJson(c, MAX_DECIDE_REQUEST_BODY_BYTES);
+  const request = parseBody(CustomRouterDecideRequestSchema, json);
+  return c.json(await decideForCaller(c, caller, request, byteLength));
 });
 
 const ORGANIZATION_ROUTER_EDITOR_ROLES: ReadonlySet<OrganizationRole> = new Set([
@@ -390,14 +410,11 @@ async function loadEditableRouter(
   return router;
 }
 
-export const evalPlanHandler = publicHandler(async c => {
-  const caller = await authenticateCaller(c.env, c.req.raw.headers, 'evalPlan', requestContext(c));
-  if (caller instanceof Response) return caller;
-  await requireEvalPayerPaidUsageBalance(caller);
-  const request = parseBody(
-    ClientEvalPlanRequestSchema,
-    (await readJson(c, MAX_EVAL_PLAN_OR_CASE_REQUEST_BODY_BYTES)).json
-  );
+async function executeEvalPlan(
+  c: Context<HonoEnv>,
+  caller: Caller,
+  request: ClientEvalPlanRequest
+): Promise<Response> {
   const router = await loadEditableRouter(c.env, caller, request.routerId);
   return forwardClientEval(
     c.env,
@@ -408,6 +425,52 @@ export const evalPlanHandler = publicHandler(async c => {
     }),
     requestContext(c)
   );
+}
+
+async function executeEvalCase(
+  c: Context<HonoEnv>,
+  caller: Caller,
+  request: ClientEvalCaseRequest
+): Promise<Response> {
+  const router = await loadEditableRouter(c.env, caller, request.routerId);
+  return forwardClientEval(
+    c.env,
+    CUSTOM_ROUTER_EVAL_CASE_PATH,
+    parseBody(InternalClientEvalCaseRequestSchema, { ...request, baseRouter: router.baseRouter }),
+    requestContext(c)
+  );
+}
+
+async function executeEvalResult(
+  c: Context<HonoEnv>,
+  caller: Caller,
+  upload: ClientEvalResultUpload
+): Promise<Response> {
+  const router = await loadEditableRouter(c.env, caller, upload.routerId);
+  return forwardClientEval(
+    c.env,
+    CUSTOM_ROUTER_EVAL_RESULT_PATH,
+    parseBody(InternalClientEvalResultRequestSchema, {
+      ...upload,
+      ...customRouterBenchmarkContext(router),
+      billing: {
+        userId: caller.userId,
+        organizationId: router.ownerType === 'org' ? router.ownerId : null,
+      },
+    }),
+    requestContext(c)
+  );
+}
+
+export const evalPlanHandler = publicHandler(async c => {
+  const caller = await authenticateCaller(c.env, c.req.raw.headers, 'evalPlan', requestContext(c));
+  if (caller instanceof Response) return caller;
+  await requireEvalPayerPaidUsageBalance(caller);
+  const request = parseBody(
+    ClientEvalPlanRequestSchema,
+    (await readJson(c, MAX_EVAL_PLAN_OR_CASE_REQUEST_BODY_BYTES)).json
+  );
+  return executeEvalPlan(c, caller, request);
 });
 
 export const evalCaseHandler = publicHandler(async c => {
@@ -418,13 +481,7 @@ export const evalCaseHandler = publicHandler(async c => {
     ClientEvalCaseRequestSchema,
     (await readJson(c, MAX_EVAL_PLAN_OR_CASE_REQUEST_BODY_BYTES)).json
   );
-  const router = await loadEditableRouter(c.env, caller, request.routerId);
-  return forwardClientEval(
-    c.env,
-    CUSTOM_ROUTER_EVAL_CASE_PATH,
-    parseBody(InternalClientEvalCaseRequestSchema, { ...request, baseRouter: router.baseRouter }),
-    requestContext(c)
-  );
+  return executeEvalCase(c, caller, request);
 });
 
 export const evalResultHandler = publicHandler(async c => {
@@ -440,18 +497,51 @@ export const evalResultHandler = publicHandler(async c => {
     ClientEvalResultUploadSchema,
     (await readJson(c, MAX_EVAL_RESULT_REQUEST_BODY_BYTES)).json
   );
-  const router = await loadEditableRouter(c.env, caller, upload.routerId);
-  return forwardClientEval(
-    c.env,
-    CUSTOM_ROUTER_EVAL_RESULT_PATH,
-    parseBody(InternalClientEvalResultRequestSchema, {
-      ...upload,
-      ...customRouterBenchmarkContext(router),
-      billing: {
-        userId: caller.userId,
-        organizationId: router.ownerType === 'org' ? router.ownerId : null,
-      },
-    }),
-    requestContext(c)
+  return executeEvalResult(c, caller, upload);
+});
+
+export const adminDecideHandler = publicHandler(async c => {
+  const { byteLength, json } = await readJson(
+    c,
+    MAX_DECIDE_REQUEST_BODY_BYTES + MAX_ADMIN_CALLER_ENVELOPE_BYTES
   );
+  const { caller: identity, ...request } = parseBody(CustomRouterAdminDecideRequestSchema, json);
+  const caller = await loadVerifiedCaller(c.env, identity);
+  await requireCallerPaidUsageBalance(caller);
+  return c.json(await decideForCaller(c, caller, request, byteLength));
+});
+
+export const adminEvalPlanHandler = publicHandler(async c => {
+  const request = parseBody(
+    CustomRouterAdminEvalPlanRequestSchema,
+    (await readJson(c, MAX_EVAL_PLAN_OR_CASE_REQUEST_BODY_BYTES + MAX_ADMIN_CALLER_ENVELOPE_BYTES))
+      .json
+  );
+  const { caller: identity, ...rest } = request;
+  const caller = await loadVerifiedCaller(c.env, identity);
+  await requireEvalPayerPaidUsageBalance(caller);
+  return executeEvalPlan(c, caller, rest);
+});
+
+export const adminEvalCaseHandler = publicHandler(async c => {
+  const request = parseBody(
+    CustomRouterAdminEvalCaseRequestSchema,
+    (await readJson(c, MAX_EVAL_PLAN_OR_CASE_REQUEST_BODY_BYTES + MAX_ADMIN_CALLER_ENVELOPE_BYTES))
+      .json
+  );
+  const { caller: identity, ...rest } = request;
+  const caller = await loadVerifiedCaller(c.env, identity);
+  await requireEvalPayerPaidUsageBalance(caller);
+  return executeEvalCase(c, caller, rest);
+});
+
+export const adminEvalResultHandler = publicHandler(async c => {
+  const request = parseBody(
+    CustomRouterAdminEvalResultRequestSchema,
+    (await readJson(c, MAX_EVAL_RESULT_REQUEST_BODY_BYTES + MAX_ADMIN_CALLER_ENVELOPE_BYTES)).json
+  );
+  const { caller: identity, ...upload } = request;
+  const caller = await loadVerifiedCaller(c.env, identity);
+  await requireEvalPayerPaidUsageBalance(caller);
+  return executeEvalResult(c, caller, upload);
 });

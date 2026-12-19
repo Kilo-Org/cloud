@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import type { OpenRouterProviderConfig } from './providers/openrouter/types';
 import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
+import {
+  canonicalOpenRouterEndpointSlug,
+  openRouterEndpointSlugMatches,
+} from './providers/openrouter/endpoint-slug';
 
 export const providerPrivacySchema = z.object({
   data_collection: z.enum(['allow', 'deny']).optional(),
@@ -31,6 +35,32 @@ export type ComposedProviderPreferences =
   | { kind: 'eligible'; provider: OpenRouterProviderConfig | undefined }
   | { kind: 'none' };
 
+function intersectEndpointSlugLists(first: readonly string[], second: readonly string[]): string[] {
+  const intersections = new Map<string, string>();
+  for (const firstSlug of first) {
+    for (const secondSlug of second) {
+      let overlap: string | undefined;
+      if (openRouterEndpointSlugMatches(secondSlug, firstSlug)) {
+        overlap = firstSlug;
+      } else if (openRouterEndpointSlugMatches(firstSlug, secondSlug)) {
+        overlap = secondSlug;
+      }
+      if (overlap) {
+        const canonical = canonicalOpenRouterEndpointSlug(overlap);
+        intersections.set(canonical, canonical);
+      }
+    }
+  }
+
+  const values = [...intersections.values()];
+  return values.filter(
+    (slug, index) =>
+      !values.some(
+        (other, otherIndex) => otherIndex !== index && openRouterEndpointSlugMatches(other, slug)
+      )
+  );
+}
+
 /**
  * Composes the caller's provider object with the organization's provider policy.
  *
@@ -49,8 +79,8 @@ export function composeProviderPreferences(params: {
   const requestOnly = requestProvider?.only?.length ? requestProvider.only : undefined;
   const requestIgnore = requestProvider?.ignore ?? [];
   const only = organizationOnly
-    ? (requestOnly ?? organizationOnly).filter(
-        provider => organizationOnly.includes(provider) && !requestIgnore.includes(provider)
+    ? intersectEndpointSlugLists(requestOnly ?? organizationOnly, organizationOnly).filter(
+        provider => !requestIgnore.some(ignored => openRouterEndpointSlugMatches(ignored, provider))
       )
     : requestOnly;
   if (only?.length === 0) return { kind: 'none' };

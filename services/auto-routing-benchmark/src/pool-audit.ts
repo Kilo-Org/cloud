@@ -168,7 +168,7 @@ function parseNumber(raw: string): number | null {
   const cleaned = raw.replace(/[$,%\s,]/g, '');
   if (!cleaned || cleaned === '-' || cleaned === 'N/A') return null;
   const n = Number(cleaned);
-  return Number.isFinite(n) ? n : null;
+  return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
 function parseContextTokens(raw: string): number | null {
@@ -225,7 +225,10 @@ function resolveAaColumnIndices(
 }
 
 export function parseAaRows(snapshot: AaSnapshot): ParsedAaRow[] {
-  const rowWidth = snapshot.rows[0]?.length ?? 0;
+  const rowWidth =
+    snapshot.rows.find(r => r.length >= REQUIRED_AA_HEADERS.length)?.length ??
+    snapshot.rows[0]?.length ??
+    0;
   const cols = resolveAaColumnIndices(snapshot.headers, rowWidth);
   const parsed: ParsedAaRow[] = [];
   for (const cells of snapshot.rows) {
@@ -289,7 +292,8 @@ export function computeRankValueProxy(params: {
   aaScore: number;
   topScore: number;
 }): number {
-  const accuracy = Math.max(0.01, Math.min(1, params.aaScore / Math.max(1, params.topScore)));
+  const ratio = params.topScore > 0 ? params.aaScore / params.topScore : 0.01;
+  const accuracy = Math.max(0.01, Math.min(1, ratio));
   const totalSec = Math.max(0.1, params.timePerTaskMin * 60);
   const effectiveLatencySec = Math.max(0.1, params.ttftSec + 0.15 * totalSec);
   return (params.prodWeightedCostUsd * effectiveLatencySec ** 1.5) / accuracy ** 15;
@@ -308,7 +312,7 @@ export function isWithinParetoBand<T>(
     if (other === candidate) continue;
     const oScore = scoreOf(other);
     const oCost = costOf(other);
-    if (oScore >= cScore && oCost * epsilon < cCost) {
+    if ((oScore > cScore && oCost <= cCost) || (oScore >= cScore && oCost * epsilon < cCost)) {
       return false;
     }
   }
@@ -317,7 +321,8 @@ export function isWithinParetoBand<T>(
 
 export function computeIncumbentUsage(
   currentModels: readonly string[],
-  table: RoutingTable | null
+  table: RoutingTable | null,
+  aliasTargets?: ReadonlyMap<string, string>
 ): IncumbentUsage[] {
   const wins = new Map<string, number>();
   const top3 = new Map<string, number>();
@@ -325,14 +330,15 @@ export function computeIncumbentUsage(
     for (const candidates of Object.values(table.routes)) {
       const winner = candidates[0]?.model;
       if (winner) wins.set(winner, (wins.get(winner) ?? 0) + 1);
-      for (const c of candidates.slice(0, 3)) {
-        top3.set(c.model, (top3.get(c.model) ?? 0) + 1);
+      for (const modelId of new Set(candidates.slice(0, 3).map(c => c.model))) {
+        top3.set(modelId, (top3.get(modelId) ?? 0) + 1);
       }
     }
   }
   return currentModels.map(model => {
-    const winsCount = wins.get(model) ?? 0;
-    const top3Count = top3.get(model) ?? 0;
+    const resolved = aliasTargets?.get(model) ?? model;
+    const winsCount = wins.get(model) ?? wins.get(resolved) ?? 0;
+    const top3Count = top3.get(model) ?? top3.get(resolved) ?? 0;
     return {
       model,
       winsCount,
@@ -572,6 +578,12 @@ export function auditPlatformPools(params: {
 
   const effCoverage = checkCapabilityCoverage(efficientSelected);
   const froCoverage = checkCapabilityCoverage(frontierSelected);
+  const aliasTargets = new Map<string, string>();
+  for (const m of params.catalog.data) {
+    if (m.id.startsWith('~') && m.alias_target) {
+      aliasTargets.set(m.id, m.alias_target);
+    }
+  }
 
   return {
     snapshotProvenance: {
@@ -583,14 +595,22 @@ export function auditPlatformPools(params: {
     efficient: {
       selected: efficientSelected,
       capabilityCoverage: effCoverage,
-      incumbentUsage: computeIncumbentUsage(params.currentEfficientModels, params.efficientTable),
+      incumbentUsage: computeIncumbentUsage(
+        params.currentEfficientModels,
+        params.efficientTable,
+        aliasTargets
+      ),
       warnings: coverageWarnings('efficient', effCoverage),
     },
     frontier: {
       selected: frontierSelected,
       budgetCapPerTaskUsd: frontierMaxCostPerTaskUsd,
       capabilityCoverage: froCoverage,
-      incumbentUsage: computeIncumbentUsage(params.currentFrontierModels, params.frontierTable),
+      incumbentUsage: computeIncumbentUsage(
+        params.currentFrontierModels,
+        params.frontierTable,
+        aliasTargets
+      ),
       warnings: coverageWarnings('frontier', froCoverage),
     },
     excluded,

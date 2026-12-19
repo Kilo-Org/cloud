@@ -51,23 +51,34 @@ async function main() {
     RoutingTableSchema.parse(raw)
   );
 
-  // Match AA rows to catalog models (preferring ~.../latest aliases where target matches).
+  // Match AA rows to catalog models (preferring deterministic ~.../latest aliases where target matches).
   const aliasByTarget = new Map<string, string>();
-  for (const m of catalog.data) {
-    if (
-      m.id.startsWith('~') &&
-      m.alias_target &&
-      !m.id.endsWith(':free') &&
-      !m.id.endsWith(':tee')
-    ) {
+  const eligibleAliases = catalog.data
+    .filter(
+      m =>
+        m.id.startsWith('~') && m.alias_target && !m.id.endsWith(':free') && !m.id.endsWith(':tee')
+    )
+    .toSorted((a, b) => {
+      const aLatest = a.id.endsWith('-latest') ? 0 : 1;
+      const bLatest = b.id.endsWith('-latest') ? 0 : 1;
+      return aLatest - bLatest || a.id.length - b.id.length || a.id.localeCompare(b.id);
+    });
+  for (const m of eligibleAliases) {
+    if (m.alias_target && !aliasByTarget.has(m.alias_target)) {
       aliasByTarget.set(m.alias_target, m.id);
     }
   }
+  // Keep deterministic, non-colliding catalog lookup (preferring shorter/unstripped slugs).
   const catalogByNorm = new Map<string, string>();
-  for (const m of catalog.data) {
-    if (m.id.startsWith('~') || m.id.endsWith(':free') || m.id.endsWith(':tee')) continue;
+  const concreteModels = catalog.data
+    .filter(m => !m.id.startsWith('~') && !m.id.endsWith(':free') && !m.id.endsWith(':tee'))
+    .toSorted((a, b) => a.id.length - b.id.length || a.id.localeCompare(b.id));
+  for (const m of concreteModels) {
     const tail = m.id.split('/').pop() ?? m.id;
-    catalogByNorm.set(normalizeBaseModelKey(tail), aliasByTarget.get(m.id) ?? m.id);
+    const key = normalizeBaseModelKey(tail);
+    if (!catalogByNorm.has(key)) {
+      catalogByNorm.set(key, aliasByTarget.get(m.id) ?? m.id);
+    }
   }
 
   const parsedRows = parseAaRows(snapshot);

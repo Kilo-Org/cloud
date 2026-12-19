@@ -267,4 +267,70 @@ describe('pool-audit', () => {
 
     expect(result.frontier.selected.map(c => c.kiloId)).toEqual(['concise/cached-mid']);
   });
+
+  it('resolves aliased incumbents, deduplicates top3Count per route, and rejects negative metrics', () => {
+    const catalog: Catalog = {
+      data: [
+        ...makeCatalog().data,
+        {
+          id: '~balanced/flagship-latest',
+          alias_target: 'balanced/flagship',
+        },
+      ],
+    };
+    const rows = [
+      ['Balanced Flagship High', '59', '$7.52', '21.3', '53.46', '1M'],
+      ['Bad Negative Row', '-5', '$1.00', '1.0', '1.0', '1M'],
+    ];
+    const snapshot = makeSnapshot(rows);
+    const parsed = parseAaRows(snapshot);
+    expect(parsed).toHaveLength(1);
+
+    const table = {
+      version: 'v1',
+      generatedAt: '2026-12-19T00:00:00Z',
+      minAccuracy: 0.7,
+      switchCostFactor: 3,
+      bestAccuracySwitchThreshold: 0.05,
+      source: 'benchmark',
+      routes: {
+        'implementation/code_generation': [
+          {
+            model: 'balanced/flagship',
+            variant: 'high',
+            accuracy: 0.9,
+            avgCostUsd: 0.01,
+            meetsThreshold: true,
+          },
+          {
+            model: 'balanced/flagship',
+            variant: 'low',
+            accuracy: 0.85,
+            avgCostUsd: 0.008,
+            meetsThreshold: true,
+          },
+        ],
+      },
+    } as unknown as RoutingTable;
+
+    const result = auditPlatformPools({
+      aaSnapshot: snapshot,
+      catalog,
+      matchedCandidates: [{ kiloId: '~balanced/flagship-latest', aaRow: parsed[0]! }],
+      efficientTable: null,
+      frontierTable: table,
+      currentEfficientModels: [],
+      currentFrontierModels: ['~balanced/flagship-latest'],
+      options: { minAaRows: 1 },
+    });
+
+    expect(result.frontier.incumbentUsage).toEqual([
+      {
+        model: '~balanced/flagship-latest',
+        winsCount: 1,
+        top3Count: 1,
+        zeroRouteCandidate: false,
+      },
+    ]);
+  });
 });

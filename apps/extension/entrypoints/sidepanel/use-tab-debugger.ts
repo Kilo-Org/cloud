@@ -3,27 +3,11 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import { z } from 'zod';
 import { getTabListQueryKey } from '@/src/shared/side-panel-query-options';
-import { LIST_INSPECTABLE_TABS_MESSAGE, isTabDebuggerResponse } from '@/src/shared/tab-debugger';
-import type {
-  InspectableTab,
-  TabDebuggerRequest,
-  TabDebuggerResponse,
-} from '@/src/shared/tab-debugger';
+import { LIST_INSPECTABLE_TABS_MESSAGE, parseTabDebuggerResponse } from '@/src/shared/tab-debugger';
+import type { InspectableTab } from '@/src/shared/tab-debugger';
 
 const getErrorMessage = (error: unknown, fallback: string): string =>
   error instanceof Error ? error.message : fallback;
-
-const sendTabDebuggerRequest = async (
-  request: TabDebuggerRequest
-): Promise<TabDebuggerResponse> => {
-  const response: unknown = await browser.runtime.sendMessage(request);
-
-  if (!isTabDebuggerResponse(response)) {
-    return { error: 'Extension background returned an invalid response.', ok: false };
-  }
-
-  return response;
-};
 
 interface TabsQueryApi {
   readonly query: (queryInfo: {
@@ -58,16 +42,17 @@ export interface TabDebuggerSnapshot {
   readonly tabs: InspectableTab[];
 }
 
-const parseInspectableTabsResponse = (response: TabDebuggerResponse): InspectableTab[] => {
-  if (!response.ok) {
-    throw new Error(response.error);
+const fetchInspectableTabs = async (): Promise<InspectableTab[]> => {
+  const response: unknown = await browser.runtime.sendMessage({
+    type: LIST_INSPECTABLE_TABS_MESSAGE,
+  });
+  const parsedResponse = parseTabDebuggerResponse(response, LIST_INSPECTABLE_TABS_MESSAGE);
+
+  if (!parsedResponse.ok) {
+    throw new Error(parsedResponse.error);
   }
 
-  if (response.type !== LIST_INSPECTABLE_TABS_MESSAGE) {
-    throw new Error('Extension background returned the wrong response.');
-  }
-
-  return response.tabs;
+  return parsedResponse.response.tabs;
 };
 
 /**
@@ -76,12 +61,12 @@ const parseInspectableTabsResponse = (response: TabDebuggerResponse): Inspectabl
  * the live browser state before consuming a request need a fresh snapshot.
  */
 export const fetchTabDebuggerSnapshot = async (): Promise<TabDebuggerSnapshot> => {
-  const [response, activeTabId] = await Promise.all([
-    sendTabDebuggerRequest({ type: LIST_INSPECTABLE_TABS_MESSAGE }),
+  const [tabs, activeTabId] = await Promise.all([
+    fetchInspectableTabs(),
     getActiveTabId(browser.tabs),
   ]);
 
-  return { activeTabId, tabs: parseInspectableTabsResponse(response) };
+  return { activeTabId, tabs };
 };
 
 export const useTabDebugger = ({

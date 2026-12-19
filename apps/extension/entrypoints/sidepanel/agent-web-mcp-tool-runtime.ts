@@ -4,7 +4,7 @@ import type { WebMcpToolCallEvent } from '@/src/shared/agent-conversation';
 import {
   WEB_MCP_DISCOVER_MESSAGE,
   WEB_MCP_EXECUTE_MESSAGE,
-  isTabDebuggerResponse,
+  parseTabDebuggerResponse,
   webMcpDiscoveryResultSchema,
 } from '@/src/shared/tab-debugger';
 import type { EvalTabResult, WebMcpDiscoveryResult } from '@/src/shared/tab-debugger';
@@ -47,23 +47,16 @@ export const discoverWebMcpTools = async (
       type: WEB_MCP_DISCOVER_MESSAGE,
     });
 
-    if (!isTabDebuggerResponse(response)) {
+    const parsedResponse = parseTabDebuggerResponse(response, WEB_MCP_DISCOVER_MESSAGE);
+    if (!parsedResponse.ok) {
       return undefined;
     }
 
-    if (!response.ok) {
+    if (!parsedResponse.response.result.ok) {
       return undefined;
     }
 
-    if (response.type !== WEB_MCP_DISCOVER_MESSAGE) {
-      return undefined;
-    }
-
-    if (!response.result.ok) {
-      return undefined;
-    }
-
-    const parsed = webMcpDiscoveryResultSchema.safeParse(response.result.value);
+    const parsed = webMcpDiscoveryResultSchema.safeParse(parsedResponse.response.result.value);
 
     return parsed.success ? parsed.data : undefined;
   } catch {
@@ -88,23 +81,19 @@ export const executeWebMcpToolCall = async (event: WebMcpToolCallEvent): Promise
       type: WEB_MCP_EXECUTE_MESSAGE,
     });
 
-    if (!isTabDebuggerResponse(response)) {
-      return { error: 'Extension background returned an invalid response.', ok: false };
+    const parsedResponse = parseTabDebuggerResponse(response, WEB_MCP_EXECUTE_MESSAGE);
+    if (!parsedResponse.ok) {
+      return { error: parsedResponse.error, ok: false };
     }
 
-    if (!response.ok) {
-      return { error: response.error, ok: false };
+    if (!parsedResponse.response.result.ok) {
+      return parsedResponse.response.result;
     }
 
-    if (response.type !== WEB_MCP_EXECUTE_MESSAGE) {
-      return { error: 'Extension background returned the wrong response.', ok: false };
-    }
-
-    if (!response.result.ok) {
-      return response.result;
-    }
-
-    return { ok: true, value: capRemoteMcpToolResult(parseWebMcpResult(response.result.value)) };
+    return {
+      ok: true,
+      value: capRemoteMcpToolResult(parseWebMcpResult(parsedResponse.response.result.value)),
+    };
   } catch (error) {
     return {
       error: error instanceof Error ? error.message : 'Failed to run WebMCP tool.',

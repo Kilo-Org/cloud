@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createWebMcpToolCall } from '@/src/shared/agent-conversation';
-import { WEB_MCP_DISCOVER_MESSAGE, WEB_MCP_EXECUTE_MESSAGE } from '@/src/shared/tab-debugger';
+import {
+  CLAIM_TAB_MESSAGE,
+  WEB_MCP_DISCOVER_MESSAGE,
+  WEB_MCP_EXECUTE_MESSAGE,
+} from '@/src/shared/tab-debugger';
 
 const mocks = vi.hoisted(() => ({
   sendMessage: vi.fn(),
@@ -90,6 +94,20 @@ describe('webmcp tool executor', () => {
 
     await expect(executeWebMcpToolCall(createEvent())).resolves.toStrictEqual({
       error: 'Extension background returned an invalid response.',
+      ok: false,
+    });
+  });
+
+  it('returns a wrong-typed response as an error', async () => {
+    mocks.sendMessage.mockReset();
+    mocks.sendMessage.mockResolvedValueOnce({
+      granted: true,
+      ok: true,
+      type: CLAIM_TAB_MESSAGE,
+    });
+
+    await expect(executeWebMcpToolCall(createEvent())).resolves.toStrictEqual({
+      error: 'Extension background returned the wrong response.',
       ok: false,
     });
   });

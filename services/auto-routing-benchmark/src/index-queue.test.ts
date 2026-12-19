@@ -299,7 +299,7 @@ describe('scheduled router queues', () => {
     vi.mocked(sweepStaleRunsAndDrain).mockResolvedValue({ staleRunIds: [], drained: [] });
     vi.mocked(continueDailyReconcile).mockResolvedValue({
       ...dailyResult,
-      owners: { status: 'pending', reconciled: 200, pages: 2 },
+      platform: { status: 'pending', attempts: 2, error: 'Model resolution is unavailable.' },
     });
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await worker.scheduled({ cron: '* * * * *' } as ScheduledController, env, executionCtx);
@@ -307,8 +307,8 @@ describe('scheduled router queues', () => {
       .map(([message]) => JSON.parse(String(message)) as Record<string, unknown>)
       .find(entry => entry.event === 'benchmark_queue_drain_tick_completed');
     expect(tick?.dailyAliasSync).toEqual({
-      platform: dailyResult.platform,
-      owners: { status: 'pending', reconciled: 200, pages: 2 },
+      platform: { status: 'pending', attempts: 2, error: 'Model resolution is unavailable.' },
+      owners: dailyResult.owners,
     });
     log.mockRestore();
   });

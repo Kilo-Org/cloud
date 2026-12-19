@@ -145,10 +145,10 @@ import {
   loadSubscriptionSnapshot,
   mapSubscriptionStatuses,
   PLATFORM_SUBSCRIPTION_OWNER,
+  previewSubscriptionSnapshot,
   resolveSubscriptionSnapshot,
   servingSubscriptionSnapshot,
   snapshotPairs,
-  syncSubscriptionSnapshot,
 } from './subscriptions';
 import { planPromptTransportRemeasure } from './remeasure';
 import { ACTIVE_MEASUREMENT_REVISION } from './measurement-revision';
@@ -950,14 +950,8 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
                 ).filter(pair => catalogSupportsBenchmarkPair(catalog, pair)),
               })
             : { statuses: [] };
-        const saved = await syncSubscriptionSnapshot(c.env, config, owner, body.entries, {
-          catalog,
-          admit: false,
-          retryUnresolved: true,
-          ctx: requestContext(c),
-        });
         return c.json({
-          statuses: mapSubscriptionStatuses(saved, result.statuses),
+          statuses: mapSubscriptionStatuses(snapshot, result.statuses),
         });
       } catch (error) {
         if (error instanceof ProfileQuotaExceededError) {
@@ -980,7 +974,7 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
       const body = c.req.valid('json');
       const config = await getBenchmarkConfig(c.env.BENCH_DB);
       if (!config) return c.json({ error: 'Benchmark config is not configured.' }, 400);
-      const snapshot = await syncSubscriptionSnapshot(c.env, config, body, body.entries ?? [], {
+      const snapshot = await previewSubscriptionSnapshot(c.env, config, body, body.entries ?? [], {
         restorePrevious: body.restorePrevious,
         ctx: requestContext(c),
       });

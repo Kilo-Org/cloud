@@ -2472,12 +2472,14 @@ describe('owner model aliases', () => {
         ),
       });
       expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual(
-        entries.map(({ model }) => ({
-          model,
-          pairs,
-          servingPairs: action === 'status' ? pairs : [],
-          resolutionError: null,
-        }))
+        action === 'status'
+          ? entries.map(({ model }) => ({
+              model,
+              pairs,
+              servingPairs: pairs,
+              resolutionError: null,
+            }))
+          : []
       );
       if (action === 'register') {
         expect(registerProfiles).toHaveBeenCalledWith(env.BENCH_DB, expect.anything(), {
@@ -2509,6 +2511,10 @@ describe('owner model aliases', () => {
       failureReason: null,
     }));
     vi.mocked(registerProfiles).mockResolvedValue({ statuses });
+    persistSnapshot(
+      [{ model: '~a/latest', pairs, servingPairs: [], resolutionError: null }],
+      owner
+    );
     const first = await authedPost('/admin/profiles/register', { ...owner, entries });
     expect(first.status).toBe(200);
     const saved = await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner);
@@ -2569,9 +2575,7 @@ describe('owner model aliases', () => {
         pairs,
         retryPairs: explicitRetry ? pairs : [],
       });
-      expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual([
-        { model: '~a/latest', pairs, servingPairs: [], resolutionError: null },
-      ]);
+      expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual([]);
     }
   );
 
@@ -2773,14 +2777,7 @@ describe('POST /admin/profiles/register', () => {
         ownerType: 'user',
         ownerId: 'u1',
       })
-    ).toEqual([
-      {
-        model: 'a/b',
-        pairs: [{ model: 'a/b', variant: null }],
-        servingPairs: [],
-        resolutionError: null,
-      },
-    ]);
+    ).toEqual([]);
   });
 
   it.each([DEFAULT_BENCHMARK_ORG_ID, null])(
@@ -2863,14 +2860,7 @@ describe('POST /admin/profiles/register', () => {
             ownerType: 'org',
             ownerId: 'requesting-org',
           })
-        ).toEqual([
-          {
-            model: 'a/b',
-            pairs: [{ model: 'a/b', variant: null }],
-            servingPairs: [],
-            resolutionError: null,
-          },
-        ]);
+        ).toEqual([]);
       } finally {
         env.KILO_CLI_API_URL = originalCliUrl;
       }
@@ -2948,15 +2938,7 @@ describe('POST /admin/profiles/register', () => {
         ownerType: 'user',
         ownerId: 'u1',
       })
-    ).toEqual([
-      { model: 'a/b', pairs, servingPairs: [], resolutionError: null },
-      {
-        model: 'gone/model',
-        pairs: [],
-        servingPairs: [],
-        resolutionError: 'Model is unavailable in the executable benchmark catalog.',
-      },
-    ]);
+    ).toEqual([]);
   });
 
   it('returns 429 with retryAt when quota is exceeded', async () => {
@@ -3050,35 +3032,9 @@ describe('POST /admin/profiles/subscriptions', () => {
         expect.objectContaining({ router: 'efficient' }),
         { pairs }
       );
-      expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual(
-        entries.map(({ model }) => ({ model, pairs, servingPairs: [], resolutionError: null }))
-      );
-      // An owner pool row is registered with neither request flag: legacy user-queue
-      // admission is retired, so only the paid request path may claim owner work. A row
-      // that flipped user_requested here would re-admit it behind the owner's back.
-      expect(
-        sqlite
-          .prepare(`
-        SELECT model, variant, status, platform_requested, user_requested
-        FROM benchmark_profiles ORDER BY variant
-      `)
-          .all()
-      ).toEqual([
-        {
-          model: 'a/b',
-          variant: 'high',
-          status: 'pending',
-          platform_requested: 0,
-          user_requested: 0,
-        },
-        {
-          model: 'a/b',
-          variant: 'low',
-          status: 'pending',
-          platform_requested: 0,
-          user_requested: 0,
-        },
-      ]);
+      expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual([]);
+      // Subscription previews never mutate owner snapshots or admit registry rows.
+      expect(sqlite.prepare('SELECT model, variant FROM benchmark_profiles').all()).toEqual([]);
       expect(registerProfiles).not.toHaveBeenCalled();
     }
   );
@@ -3097,10 +3053,6 @@ describe('POST /admin/profiles/subscriptions', () => {
       },
     ];
     persistSnapshot(otherSnapshot, otherOwner);
-    const pairs = [
-      { model: 'a/b', variant: 'low' },
-      { model: 'a/b', variant: 'high' },
-    ];
     vi.mocked(lookupProfileStatuses).mockImplementation(async (_db, _config, { pairs }) => ({
       statuses: pairs.map(entry => ({ entry, status: 'pending' as const, failureReason: null })),
     }));
@@ -3118,19 +3070,20 @@ describe('POST /admin/profiles/subscriptions', () => {
     });
     expect(replacement.status).toBe(200);
     await expect(replacement.json()).resolves.toEqual({
-      statuses: pairs.map(pair => ({
-        entry: { model: '~a/latest', variant: pair.variant },
-        status: 'pending',
-        failureReason: null,
-      })),
+      statuses: [
+        {
+          entry: { model: '~a/latest', variant: null },
+          status: 'pending',
+          failureReason: null,
+        },
+      ],
     });
-    expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual([
-      { model: '~a/latest', pairs, servingPairs: [], resolutionError: null },
-    ]);
+    expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual([]);
     expect(lookupProfileStatuses).toHaveBeenLastCalledWith(env.BENCH_DB, expect.anything(), {
-      pairs,
+      pairs: [{ model: 'c/d', variant: null }],
     });
     vi.mocked(lookupProfileStatuses).mockClear();
+    vi.mocked(fetchExecutableBenchmarkModelCatalog).mockClear();
     const removal = await authedPost('/admin/profiles/subscriptions', { ...owner, entries: null });
     expect(removal.status).toBe(200);
     await expect(removal.json()).resolves.toEqual({ statuses: [] });
@@ -3166,9 +3119,7 @@ describe('POST /admin/profiles/subscriptions', () => {
         { entry: { model: 'a/b', variant: null }, status: 'pending', failureReason: null },
       ],
     });
-    expect(sqlite.prepare('SELECT model, variant FROM benchmark_profiles').all()).toEqual([
-      { model: 'a/b', variant: '' },
-    ]);
+    expect(sqlite.prepare('SELECT model, variant FROM benchmark_profiles').all()).toEqual([]);
     expect(registerProfiles).not.toHaveBeenCalled();
   });
 });

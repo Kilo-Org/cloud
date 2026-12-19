@@ -29,10 +29,22 @@ const SnapshotSchema = z.array(
 const StoredSnapshotSchema = z.object({ entries: SnapshotSchema, previousEntries: SnapshotSchema });
 export type SubscriptionSnapshot = z.infer<typeof SnapshotSchema>;
 export type SubscriptionOwner = { ownerType: 'platform' | 'user' | 'org'; ownerId: string };
-export const PLATFORM_SUBSCRIPTION_OWNER: SubscriptionOwner = {
+export type PlatformSubscriptionOwner = { ownerType: 'platform'; ownerId: string };
+export const PLATFORM_SUBSCRIPTION_OWNER: PlatformSubscriptionOwner = {
   ownerType: 'platform',
   ownerId: '',
 };
+
+/**
+ * Subscription snapshots are owned by the platform. Legacy owner-scoped rows stay readable
+ * for provenance, but any write path must reject a non-platform owner at runtime too.
+ */
+function assertPlatformSubscriptionOwner(
+  owner: SubscriptionOwner
+): asserts owner is PlatformSubscriptionOwner {
+  if (owner.ownerType !== 'platform')
+    throw new Error('Benchmark subscription snapshots are platform-owned.');
+}
 type SnapshotRow = {
   router: AutoRouter;
   owner_type: SubscriptionOwner['ownerType'];
@@ -123,11 +135,12 @@ type StoredSnapshot = z.infer<typeof StoredSnapshotSchema>;
 async function replaceSnapshot(
   db: D1Database,
   router: AutoRouter,
-  owner: SubscriptionOwner,
+  owner: PlatformSubscriptionOwner,
   previous: SnapshotRow | null,
   snapshot: SubscriptionSnapshot,
   previousStored?: StoredSnapshot
 ): Promise<string | null> {
+  assertPlatformSubscriptionOwner(owner);
   const old = previous
     ? (previousStored ?? StoredSnapshotSchema.parse(JSON.parse(previous.snapshot)))
     : { entries: [], previousEntries: [] };
@@ -138,12 +151,10 @@ async function replaceSnapshot(
     entries: snapshot,
     previousEntries: membershipChanged ? old.entries : old.previousEntries,
   });
-  const platformGuard =
-    owner.ownerType === 'platform'
-      ? ' AND NOT EXISTS (SELECT 1 FROM config_decider_models WHERE router = ? AND model NOT IN (SELECT value FROM json_each(?))) AND (SELECT COUNT(*) FROM config_decider_models WHERE router = ?) = json_array_length(?)'
-      : '';
   const models = JSON.stringify(snapshot.map(entry => entry.model));
-  const guardBindings = owner.ownerType === 'platform' ? [router, models, router, models] : [];
+  const platformGuard =
+    ' AND NOT EXISTS (SELECT 1 FROM config_decider_models WHERE router = ? AND model NOT IN (SELECT value FROM json_each(?))) AND (SELECT COUNT(*) FROM config_decider_models WHERE router = ?) = json_array_length(?)';
+  const guardBindings = [router, models, router, models];
   if (previous?.snapshot === serialized) {
     const current = await db
       .prepare(
@@ -195,7 +206,7 @@ async function updateSubscriptionSnapshot(
   env: Env,
   config: BenchmarkConfig,
   router: AutoRouter,
-  owner: SubscriptionOwner,
+  owner: PlatformSubscriptionOwner,
   prefetched: SnapshotRow | undefined,
   admit: boolean,
   build: (
@@ -203,6 +214,7 @@ async function updateSubscriptionSnapshot(
     stored: StoredSnapshot
   ) => SubscriptionSnapshot | null | Promise<SubscriptionSnapshot | null>
 ): Promise<SnapshotUpdateOutcome> {
+  assertPlatformSubscriptionOwner(owner);
   for (let attempt = 0; attempt < SUBSCRIPTION_CAS_ATTEMPTS; attempt++) {
     const current =
       attempt === 0 && prefetched ? prefetched : await readRow(env.BENCH_DB, router, owner);
@@ -229,7 +241,7 @@ async function updateSubscriptionSnapshot(
 export async function syncSubscriptionSnapshot(
   env: Env,
   config: BenchmarkConfig,
-  owner: SubscriptionOwner,
+  owner: PlatformSubscriptionOwner,
   models: readonly { model: string }[],
   options: {
     daily?: boolean;
@@ -242,6 +254,7 @@ export async function syncSubscriptionSnapshot(
     ctx?: SecretsExecutionContext;
   } = {}
 ): Promise<SubscriptionSnapshot> {
+  assertPlatformSubscriptionOwner(owner);
   const outcome = await updateSubscriptionSnapshot(
     env,
     config,
@@ -254,32 +267,7 @@ export async function syncSubscriptionSnapshot(
       const old = options.restorePrevious
         ? [...stored.previousEntries, ...stored.entries]
         : stored.entries;
-      const needsResolution =
-        options.daily ||
-        models.some(
-          model =>
-            !old.some(
-              entry =>
-                entry.model === model.model && (!options.retryUnresolved || entry.pairs.length > 0)
-            )
-        );
-      const catalog = needsResolution
-        ? (options.catalog ??
-          (await fetchExecutableBenchmarkModelCatalog(
-            env,
-            resolveBenchmarkIdentity(config),
-            options.fetchImpl,
-            undefined,
-            options.ctx
-          )))
-        : null;
-      return resolveSubscriptionSnapshot(
-        models,
-        old,
-        catalog,
-        options.daily,
-        options.retryUnresolved
-      );
+      return resolveSnapshotEntries(env, config, models, old, options);
     }
   );
   if (outcome.status === 'exhausted')
@@ -287,14 +275,73 @@ export async function syncSubscriptionSnapshot(
   if (outcome.status === 'skipped') return [];
   return outcome.snapshot;
 }
+
+async function resolveSnapshotEntries(
+  env: Env,
+  config: BenchmarkConfig,
+  models: readonly { model: string }[],
+  old: SubscriptionSnapshot,
+  options: {
+    daily?: boolean;
+    fetchImpl?: typeof fetch;
+    retryUnresolved?: boolean;
+    catalog?: z.infer<typeof BenchmarkModelCatalogSchema>;
+    ctx?: SecretsExecutionContext;
+  }
+): Promise<SubscriptionSnapshot> {
+  const needsResolution =
+    options.daily ||
+    models.some(
+      model =>
+        !old.some(
+          entry =>
+            entry.model === model.model && (!options.retryUnresolved || entry.pairs.length > 0)
+        )
+    );
+  const catalog = needsResolution
+    ? (options.catalog ??
+      (await fetchExecutableBenchmarkModelCatalog(
+        env,
+        resolveBenchmarkIdentity(config),
+        options.fetchImpl,
+        undefined,
+        options.ctx
+      )))
+    : null;
+  return resolveSubscriptionSnapshot(models, old, catalog, options.daily, options.retryUnresolved);
+}
+
+/**
+ * Resolves an owner's subscription snapshot for display without writing a subscription row.
+ * Legacy owner rows stay readable for provenance while all production writes are platform-only.
+ */
+export async function previewSubscriptionSnapshot(
+  env: Env,
+  config: BenchmarkConfig,
+  owner: SubscriptionOwner,
+  models: readonly { model: string }[],
+  options: {
+    fetchImpl?: typeof fetch;
+    restorePrevious?: boolean;
+    catalog?: z.infer<typeof BenchmarkModelCatalogSchema>;
+    ctx?: SecretsExecutionContext;
+  } = {}
+): Promise<SubscriptionSnapshot> {
+  const row = await readRow(env.BENCH_DB, config.router, owner);
+  const stored = row
+    ? StoredSnapshotSchema.parse(JSON.parse(row.snapshot))
+    : { entries: [], previousEntries: [] };
+  const old = options.restorePrevious
+    ? [...stored.previousEntries, ...stored.entries]
+    : stored.entries;
+  return resolveSnapshotEntries(env, config, models, old, options);
+}
+
 /**
  * Record one snapshot revision's pairs in the registry and latch platform coverage on any
  * live case run of a pair that just joined the platform pool — all in one D1 batch.
  *
- * A pair is enrolled for automatic measurement only by the platform flag. An owner pool's
- * pairs get a registry row with both demand flags off: the row is serving bookkeeping (a
- * ready row is what a pool's routing table and alias pins read) and can be claimed by an
- * explicit paid request, but it never queues measurement by itself. That is the whole
+ * A pair is enrolled for automatic measurement only by the platform flag. That is the whole
  * cutover: no subscription, pool edit or alias move starts a run.
  *
  * Under just-in-time billing the membership flip and the coverage latch must commit
@@ -303,69 +350,49 @@ export async function syncSubscriptionSnapshot(
 async function admitSubscriptionPairs(
   db: D1Database,
   config: BenchmarkConfig,
-  owner: SubscriptionOwner,
+  owner: PlatformSubscriptionOwner,
   pairs: readonly BenchmarkPair[],
   revision: string
 ): Promise<void> {
+  assertPlatformSubscriptionOwner(owner);
   const now = new Date().toISOString();
   if (!pairs.length) return;
-  const isPlatform = owner.ownerType === 'platform';
   const engineIdentity = computeEngineIdentity('decider', config.router);
   const repetitions = resolveEffectivePolicy(config).deciderRepetitions;
   const claims = pairs.map(pair =>
-    isPlatform
-      ? db
-          .prepare(
-            `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions, status, requested_at, updated_at, platform_requested, user_requested) SELECT ?, ?, ?, ?, ?, 'pending', ?, ?, 1, 0 WHERE EXISTS (SELECT 1 FROM benchmark_subscriptions WHERE router = ? AND owner_type = ? AND owner_id = ? AND revision = ?) ON CONFLICT (router, model, variant, engine_identity, repetitions) DO UPDATE SET platform_requested = 1, requested_at = CASE WHEN platform_requested = 0 THEN excluded.requested_at ELSE requested_at END WHERE platform_requested = 0`
-          )
-          .bind(
-            config.router,
-            pair.model,
-            pair.variant ?? '',
-            engineIdentity,
-            repetitions,
-            now,
-            now,
-            config.router,
-            owner.ownerType,
-            owner.ownerId,
-            revision
-          )
-      : db
-          .prepare(
-            `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions, status, requested_at, updated_at, platform_requested, user_requested) SELECT ?, ?, ?, ?, ?, 'pending', ?, ?, 0, 0 WHERE EXISTS (SELECT 1 FROM benchmark_subscriptions WHERE router = ? AND owner_type = ? AND owner_id = ? AND revision = ?) ON CONFLICT (router, model, variant, engine_identity, repetitions) DO NOTHING`
-          )
-          .bind(
-            config.router,
-            pair.model,
-            pair.variant ?? '',
-            engineIdentity,
-            repetitions,
-            now,
-            now,
-            config.router,
-            owner.ownerType,
-            owner.ownerId,
-            revision
-          )
+    db
+      .prepare(
+        `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions, status, requested_at, updated_at, platform_requested, user_requested) SELECT ?, ?, ?, ?, ?, 'pending', ?, ?, 1, 0 WHERE EXISTS (SELECT 1 FROM benchmark_subscriptions WHERE router = ? AND owner_type = ? AND owner_id = ? AND revision = ?) ON CONFLICT (router, model, variant, engine_identity, repetitions) DO UPDATE SET platform_requested = 1, requested_at = CASE WHEN platform_requested = 0 THEN excluded.requested_at ELSE requested_at END WHERE platform_requested = 0`
+      )
+      .bind(
+        config.router,
+        pair.model,
+        pair.variant ?? '',
+        engineIdentity,
+        repetitions,
+        now,
+        now,
+        config.router,
+        owner.ownerType,
+        owner.ownerId,
+        revision
+      )
   );
   // Same guarded latch: only a pair the registry still marks as a platform member may
   // newly cover its live case runs, and only in the same statement. A replaced snapshot
   // therefore cannot latch a pair the platform has since removed, while a generation that is
   // already covered keeps its sticky latch.
-  const coverage = isPlatform
-    ? pairs.flatMap(pair =>
-        platformCoverageStatements(db, {
-          membership: {
-            router: config.router,
-            engineIdentity,
-            model: pair.model,
-            variant: variantToStorage(pair.variant),
-            repetitions,
-          },
-        })
-      )
-    : [];
+  const coverage = pairs.flatMap(pair =>
+    platformCoverageStatements(db, {
+      membership: {
+        router: config.router,
+        engineIdentity,
+        model: pair.model,
+        variant: variantToStorage(pair.variant),
+        repetitions,
+      },
+    })
+  );
   await db.batch([...claims, ...coverage]);
 }
 const DailyAliasSyncRowSchema = z.object({
@@ -373,35 +400,22 @@ const DailyAliasSyncRowSchema = z.object({
   attempts: z.number().int().nonnegative(),
   platform_status: z.enum(['pending', 'ok', 'failed']),
   platform_error: z.string().nullable(),
-  owner_cursor_type: z.enum(['user', 'org']).nullable(),
-  owner_cursor_id: z.string().nullable(),
-  owner_pages: z.number().int().nonnegative(),
-  owner_done: z.number().int().nonnegative(),
 });
 type DailyAliasSyncRow = z.infer<typeof DailyAliasSyncRowSchema>;
 
 /**
  * Work bounds for one day's alias sync. `attempts` counts platform resolutions only, so a
  * day of catalog failures stops retrying instead of trying every minute until midnight.
- * The owner pass has its own page budget, so it finishes the pool even after the platform
- * step spent its attempts on a catalog that was briefly unavailable.
+ * Only the platform subscription is reconciled daily; legacy owner rows are read-only.
  */
 const DAILY_ALIAS_ATTEMPT_LIMIT = 30;
-const DAILY_OWNER_PAGE_SIZE = 100;
-const DAILY_OWNER_PAGES_PER_TICK = 2;
-const DAILY_OWNER_CONCURRENCY = 10;
-/** 100 pages is 10,000 owners a day: above every current pool, so a normal day finishes. */
-const DAILY_OWNER_PAGE_LIMIT = 100;
 
 /** A step that failed this attempt but has attempts left today is `pending`, not `failed`. */
 export type DailyAliasPlatform = { attempts: number } & (
   | { status: 'ok' }
   | { status: 'pending' | 'failed'; error: string }
 );
-export type DailyAliasOwners = { reconciled: number; pages: number } & (
-  | { status: 'ok' }
-  | { status: 'pending' }
-);
+export type DailyAliasOwners = { reconciled: number; pages: number } & { status: 'ok' };
 export type DailyAliasReconcileResult = {
   router: AutoRouter;
   day: string;
@@ -415,15 +429,11 @@ type DailyAliasOptions = {
   /** The invocation that owns this pass, handed to every secret read it reaches. */
   ctx?: SecretsExecutionContext;
 };
-type OwnerKey = { ownerType: 'user' | 'org'; ownerId: string };
 type DailyAliasProgress = {
   day: string;
   attempts: number;
   platformStatus: 'pending' | 'ok' | 'failed';
   platformError: string | null;
-  ownerCursor: OwnerKey | null;
-  ownerPages: number;
-  ownersDone: boolean;
 };
 
 function utcDay(now: Date): string {
@@ -440,9 +450,6 @@ function emptyProgress(day: string): DailyAliasProgress {
     attempts: 0,
     platformStatus: 'pending',
     platformError: null,
-    ownerCursor: null,
-    ownerPages: 0,
-    ownersDone: false,
   };
 }
 
@@ -453,7 +460,7 @@ async function readDailyAliasProgress(
 ): Promise<DailyAliasProgress | null> {
   const row = await db
     .prepare(
-      'SELECT day, attempts, platform_status, platform_error, owner_cursor_type, owner_cursor_id, owner_pages, owner_done FROM benchmark_daily_alias_sync WHERE router = ?'
+      'SELECT day, attempts, platform_status, platform_error FROM benchmark_daily_alias_sync WHERE router = ?'
     )
     .bind(router)
     .first<DailyAliasSyncRow>();
@@ -465,12 +472,6 @@ async function readDailyAliasProgress(
     attempts: stored.attempts,
     platformStatus: stored.platform_status,
     platformError: stored.platform_error,
-    ownerCursor:
-      stored.owner_cursor_type && stored.owner_cursor_id
-        ? { ownerType: stored.owner_cursor_type, ownerId: stored.owner_cursor_id }
-        : null,
-    ownerPages: stored.owner_pages,
-    ownersDone: stored.owner_done === 1,
   };
 }
 
@@ -484,8 +485,8 @@ async function startDailyAliasProgress(
   await db
     .prepare(
       `INSERT INTO benchmark_daily_alias_sync (router, day, attempts, platform_status, platform_error, owner_cursor_type, owner_cursor_id, owner_pages, owner_done, updated_at)
-       VALUES (?, ?, 0, 'pending', NULL, NULL, NULL, 0, 0, ?)
-       ON CONFLICT (router) DO UPDATE SET day = excluded.day, attempts = 0, platform_status = 'pending', platform_error = NULL, owner_cursor_type = NULL, owner_cursor_id = NULL, owner_pages = 0, owner_done = 0, updated_at = excluded.updated_at
+       VALUES (?, ?, 0, 'pending', NULL, NULL, NULL, 0, 1, ?)
+       ON CONFLICT (router) DO UPDATE SET day = excluded.day, attempts = 0, platform_status = 'pending', platform_error = NULL, owner_cursor_type = NULL, owner_cursor_id = NULL, owner_pages = 0, owner_done = 1, updated_at = excluded.updated_at
        WHERE benchmark_daily_alias_sync.day != excluded.day`
     )
     .bind(router, day, nowIso)
@@ -500,7 +501,7 @@ async function savePlatformOutcome(
 ): Promise<void> {
   await db
     .prepare(
-      'UPDATE benchmark_daily_alias_sync SET attempts = ?, platform_status = ?, platform_error = ?, updated_at = ? WHERE router = ? AND day = ?'
+      'UPDATE benchmark_daily_alias_sync SET attempts = ?, platform_status = ?, platform_error = ?, owner_done = 1, updated_at = ? WHERE router = ? AND day = ?'
     )
     .bind(
       progress.attempts,
@@ -513,143 +514,9 @@ async function savePlatformOutcome(
     .run();
 }
 
-/**
- * Stores one owner page's cursor. Guarded on the cursor the page started from, so two
- * overlapping invocations cannot both advance it and skip rows.
- */
-async function saveOwnerPage(
-  db: D1Database,
-  router: AutoRouter,
-  day: string,
-  claimedFrom: OwnerKey | null,
-  next: OwnerKey | null,
-  done: boolean,
-  pages: number,
-  nowIso: string
-): Promise<boolean> {
-  const result = await db
-    .prepare(
-      `UPDATE benchmark_daily_alias_sync SET owner_cursor_type = ?, owner_cursor_id = ?, owner_done = ?, owner_pages = ?, updated_at = ?
-       WHERE router = ? AND day = ? AND COALESCE(owner_cursor_type, '') = ? AND COALESCE(owner_cursor_id, '') = ?`
-    )
-    .bind(
-      next?.ownerType ?? null,
-      next?.ownerId ?? null,
-      done ? 1 : 0,
-      pages,
-      nowIso,
-      router,
-      day,
-      claimedFrom?.ownerType ?? '',
-      claimedFrom?.ownerId ?? ''
-    )
-    .run();
-  return (result.meta.changes ?? 0) > 0;
-}
-
-async function reconcileOwner(
-  env: Env,
-  config: BenchmarkConfig,
-  router: AutoRouter,
-  owner: SubscriptionOwner,
-  catalog: z.infer<typeof BenchmarkModelCatalogSchema>,
-  prefetched?: SnapshotRow
-): Promise<void> {
-  const outcome = await updateSubscriptionSnapshot(
-    env,
-    config,
-    router,
-    owner,
-    prefetched,
-    true,
-    (current, stored) => {
-      if (!current) return null;
-      const previous = stored.entries;
-      if (!previous.length) return null;
-      return resolveSubscriptionSnapshot(previous, previous, catalog, true);
-    }
-  );
-  if (outcome.status === 'exhausted') {
-    console.warn(
-      JSON.stringify({
-        event: 'benchmark_subscription_daily_failed',
-        category: 'concurrent_change',
-        router,
-      })
-    );
-  }
-}
-
-type OwnerPage = {
-  reconciled: number;
-  claimedFrom: OwnerKey | null;
-  next: OwnerKey | null;
-  done: boolean;
-};
-
-/** One keyset page of owner subscriptions, reconciled with bounded concurrency. */
-async function reconcileOwnerPage(
-  env: Env,
-  config: BenchmarkConfig,
-  router: AutoRouter,
-  catalog: z.infer<typeof BenchmarkModelCatalogSchema>,
-  cursor: OwnerKey | null,
-  pageSize: number
-): Promise<OwnerPage> {
-  const keyset = cursor ? 'AND (owner_type > ? OR (owner_type = ? AND owner_id > ?))' : '';
-  const rows = await env.BENCH_DB.prepare(
-    `SELECT router, owner_type, owner_id, revision, snapshot FROM benchmark_subscriptions
-     WHERE router = ? AND owner_type != 'platform' ${keyset}
-     ORDER BY owner_type, owner_id LIMIT ?`
-  )
-    .bind(
-      ...(cursor
-        ? [router, cursor.ownerType, cursor.ownerType, cursor.ownerId, pageSize]
-        : [router, pageSize])
-    )
-    .all<SnapshotRow>();
-  let reconciled = 0;
-  let nextIndex = 0;
-  const worker = async () => {
-    while (nextIndex < rows.results.length) {
-      const row = rows.results[nextIndex++];
-      const owner = { ownerType: row.owner_type, ownerId: row.owner_id };
-      try {
-        await reconcileOwner(env, config, router, owner, catalog, row);
-        reconciled += 1;
-      } catch (error) {
-        console.warn(
-          JSON.stringify({
-            event: 'benchmark_subscription_daily_failed',
-            category:
-              error instanceof z.ZodError || error instanceof SyntaxError
-                ? 'invalid_snapshot'
-                : 'owner_sync',
-            router,
-          })
-        );
-      }
-    }
-  };
-  await Promise.all(
-    Array.from({ length: Math.min(DAILY_OWNER_CONCURRENCY, rows.results.length) }, worker)
-  );
-  const last = rows.results.at(-1);
-  return {
-    reconciled,
-    claimedFrom: cursor,
-    next:
-      last && last.owner_type !== 'platform'
-        ? { ownerType: last.owner_type, ownerId: last.owner_id }
-        : null,
-    done: rows.results.length < pageSize,
-  };
-}
-
 function aliasStepResult(
   router: AutoRouter,
-  progress: DailyAliasProgress,
-  owners: { reconciled: number; pages: number }
+  progress: DailyAliasProgress
 ): DailyAliasReconcileResult {
   return {
     router,
@@ -662,20 +529,15 @@ function aliasStepResult(
             attempts: progress.attempts,
             error: progress.platformError ?? 'Model resolution is unavailable.',
           },
-    owners: {
-      status: progress.ownersDone ? 'ok' : 'pending',
-      reconciled: owners.reconciled,
-      pages: owners.pages,
-    },
+    owners: { status: 'ok', reconciled: 0, pages: 0 },
   };
 }
 
 /**
  * Advances one day's alias sync by a bounded unit: re-resolve the platform aliases if they
- * are not yet resolved today, then reconcile owner subscriptions one keyset page at a time.
- * Every step reports its own outcome, so a failed platform resolution or a failed owner page
- * neither throws nor blocks the rest of the daily branch; `continueDailyReconcile` retries
- * what is left on later ticks until the day's attempt budget is spent.
+ * are not yet resolved today. Legacy owner-scoped snapshots are read-only provenance and are
+ * never scanned, mutated, or admitted here. `continueDailyReconcile` retries what is left on
+ * later ticks until the day's attempt budget is spent.
  */
 async function reconcileDailyAliases(
   env: Env,
@@ -695,20 +557,18 @@ async function reconcileDailyAliases(
         attempts: progress.attempts,
         error: 'Router is not configured.',
       },
-      owners: { status: 'pending', reconciled: 0, pages: 0 },
+      owners: { status: 'ok', reconciled: 0, pages: 0 },
     };
   }
   const platformExhausted =
     progress.platformStatus !== 'ok' && progress.attempts >= DAILY_ALIAS_ATTEMPT_LIMIT;
-  if (platformExhausted) {
-    if (progress.platformStatus === 'pending') progress.platformStatus = 'failed';
+  if (platformExhausted && progress.platformStatus === 'pending')
+    progress.platformStatus = 'failed';
+  if (progress.platformStatus !== 'pending') {
+    if (platformExhausted) await savePlatformOutcome(env.BENCH_DB, router, progress, nowIso);
+    return aliasStepResult(router, progress);
   }
-  const ownersExhausted = progress.ownersDone || progress.ownerPages >= DAILY_OWNER_PAGE_LIMIT;
-  if (progress.platformStatus !== 'pending' && ownersExhausted)
-    return aliasStepResult(router, progress, { reconciled: 0, pages: 0 });
 
-  const owners = { reconciled: 0, pages: 0 };
-  const resolvesPlatform = progress.platformStatus === 'pending' && !platformExhausted;
   let catalog: z.infer<typeof BenchmarkModelCatalogSchema> | null = null;
   let catalogError = 'Model resolution is unavailable.';
   try {
@@ -723,79 +583,37 @@ async function reconcileDailyAliases(
     catalogError = error instanceof Error ? error.message : String(error);
   }
 
-  if (resolvesPlatform) {
-    if (!catalog) {
-      progress.platformError = catalogError;
-      progress.attempts += 1;
-    } else {
-      try {
-        await syncSubscriptionSnapshot(
-          env,
-          config,
-          PLATFORM_SUBSCRIPTION_OWNER,
-          config.deciderModels.map(model => ({ model: model.id })),
-          { daily: true, catalog, ctx: options.ctx }
-        );
-        progress.platformStatus = 'ok';
-        progress.platformError = null;
-      } catch (error) {
-        progress.platformError = errorMessage(error);
-        progress.attempts += 1;
-        console.warn(
-          JSON.stringify({
-            event: 'benchmark_subscription_daily_failed',
-            category: 'platform_sync',
-            router,
-          })
-        );
-      }
-    }
-    if (progress.platformStatus !== 'ok' && progress.attempts >= DAILY_ALIAS_ATTEMPT_LIMIT)
-      progress.platformStatus = 'failed';
-  }
-
-  if (!progress.ownersDone && !ownersExhausted && catalog) {
+  if (!catalog) {
+    progress.platformError = catalogError;
+    progress.attempts += 1;
+  } else {
     try {
-      for (let page = 0; page < DAILY_OWNER_PAGES_PER_TICK && !progress.ownersDone; page++) {
-        const result = await reconcileOwnerPage(
-          env,
-          config,
-          router,
-          catalog,
-          progress.ownerCursor,
-          DAILY_OWNER_PAGE_SIZE
-        );
-        const pages = progress.ownerPages + 1;
-        const stored = await saveOwnerPage(
-          env.BENCH_DB,
-          router,
-          day,
-          result.claimedFrom,
-          result.next,
-          result.done,
-          pages,
-          nowIso
-        );
-        owners.reconciled += result.reconciled;
-        owners.pages += 1;
-        progress.ownersDone = result.done;
-        progress.ownerCursor = result.next;
-        progress.ownerPages = pages;
-        if (!stored) break;
-      }
-    } catch {
+      await syncSubscriptionSnapshot(
+        env,
+        config,
+        PLATFORM_SUBSCRIPTION_OWNER,
+        config.deciderModels.map(model => ({ model: model.id })),
+        { daily: true, catalog, ctx: options.ctx }
+      );
+      progress.platformStatus = 'ok';
+      progress.platformError = null;
+    } catch (error) {
+      progress.platformError = errorMessage(error);
+      progress.attempts += 1;
       console.warn(
         JSON.stringify({
           event: 'benchmark_subscription_daily_failed',
-          category: 'owner_page',
+          category: 'platform_sync',
           router,
         })
       );
     }
   }
+  if (progress.platformStatus !== 'ok' && progress.attempts >= DAILY_ALIAS_ATTEMPT_LIMIT)
+    progress.platformStatus = 'failed';
 
   await savePlatformOutcome(env.BENCH_DB, router, progress, nowIso);
-  return aliasStepResult(router, progress, owners);
+  return aliasStepResult(router, progress);
 }
 
 /** Starts today's alias sync, or resumes one already started today. */
@@ -823,13 +641,11 @@ export async function continueDailyReconcile(
   const day = utcDay(options.now ?? new Date());
   const progress = await readDailyAliasProgress(env.BENCH_DB, router, day);
   if (!progress) return null;
-  // Each step has its own budget: a platform step that failed or spent its attempts ends
-  // platform resolution, not the day. The owner pass still owes its keyset pages, and it
-  // runs on the first tick that can fetch a catalog again.
+  // Once the platform step is settled there is no owner reconciliation left to do, so an
+  // in-flight legacy row with owner_done = 0 must not keep the minute tick working.
   const platformSettled =
     progress.platformStatus !== 'pending' || progress.attempts >= DAILY_ALIAS_ATTEMPT_LIMIT;
-  const ownersSettled = progress.ownersDone || progress.ownerPages >= DAILY_OWNER_PAGE_LIMIT;
-  if (platformSettled && ownersSettled) return null;
+  if (platformSettled) return null;
   return reconcileDailyAliases(env, router, day, progress, options);
 }
 export async function servingSubscriptionSnapshot(
@@ -889,7 +705,13 @@ export async function servingSubscriptionSnapshot(
       );
     return { ...entry, servingPairs: uniquePairs([...readyPairs, ...kept]) };
   });
-  if (!(await replaceSnapshot(db, config.router, owner, row, promoted, stored)))
-    throw new Error('Benchmark subscriptions changed during table assembly.');
+  if (owner.ownerType === 'platform') {
+    const platformOwner: PlatformSubscriptionOwner = {
+      ownerType: 'platform',
+      ownerId: owner.ownerId,
+    };
+    if (!(await replaceSnapshot(db, config.router, platformOwner, row, promoted, stored)))
+      throw new Error('Benchmark subscriptions changed during table assembly.');
+  }
   return promoted;
 }

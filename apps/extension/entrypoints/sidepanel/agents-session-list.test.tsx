@@ -2,7 +2,7 @@
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query';
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentsSessionList } from './agents-session-list';
 
@@ -361,6 +361,52 @@ describe('AgentsSessionList polling and event handling', () => {
       ['session.deleted', { organizationId: 'org-1', parentSessionId: null, sessionId: 'ses-c' }],
     ]);
     expect(h.state.activeSessions).toHaveBeenCalledTimes(3);
+  });
+
+  it('reuses cached history on Back-navigation remount within staleTime', async () => {
+    const queryClient = createQueryClient();
+    const first = renderList(queryClient);
+    await flush();
+    expect(h.state.history).toHaveBeenCalledOnce();
+
+    first.unmount();
+    await flush(10_000);
+
+    renderList(queryClient);
+    await flush();
+    expect(h.state.history).toHaveBeenCalledOnce();
+  });
+
+  it('caps retained history pages and stops offering Load more at the page bound', async () => {
+    let page = 0;
+    h.state.history.mockImplementation(() => {
+      page += 1;
+      return Promise.resolve({
+        cliSessions: [
+          {
+            session_id: `ses-history-${page}`,
+            title: `Session ${page}`,
+            updated_at: '2026-07-30T12:00:00.000Z',
+          },
+        ],
+        nextCursor: `cursor-${page}`,
+      });
+    });
+    const queryClient = createQueryClient();
+    const { getByText, queryByText } = renderList(queryClient);
+    await flush();
+    expect(h.state.history).toHaveBeenCalledOnce();
+    expect(getByText('Session 1')).not.toBeNull();
+
+    for (let index = 0; index < 4; index += 1) {
+      fireEvent.click(getByText('Load more'));
+      // eslint-disable-next-line no-await-in-loop -- each page settles before the next Load more click
+      await flush();
+    }
+
+    expect(h.state.history).toHaveBeenCalledTimes(5);
+    expect(queryByText('Load more')).toBeNull();
+    expect(getByText('Session 1')).not.toBeNull();
   });
 
   it('never overlaps in-flight fetches and drains one trailing refresh', async () => {

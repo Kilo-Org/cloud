@@ -128,6 +128,26 @@ function advertisement(sessions: string[] = []): InstanceAdvertisement {
   };
 }
 
+function jsonBytes(value: unknown): number {
+  return new TextEncoder().encode(JSON.stringify(value)).byteLength;
+}
+
+function advertisementOfBytes(bytes: number): InstanceAdvertisement {
+  const base = { ...advertisement(), startedAt: 1_700_000_000_000, sessions: [] };
+  const minimum = jsonBytes(base) + 599;
+  const extra = bytes - minimum;
+  if (extra < 0 || extra > 100 * 253) throw new Error(`Unsupported advertisement size ${bytes}`);
+  const quotient = Math.floor(extra / 100);
+  const remainder = extra % 100;
+  const sessions = Array.from({ length: 100 }, (_, index) => {
+    const length = 3 + quotient + (index < remainder ? 1 : 0);
+    return `ses${'x'.repeat(length - 3)}`;
+  });
+  const result = { ...base, sessions };
+  if (jsonBytes(result) !== bytes) throw new Error(`Advertisement size mismatch for ${bytes}`);
+  return result;
+}
+
 async function heartbeat(connection: Connection, instanceID: string, ad = advertisement()) {
   connection.ws.send(JSON.stringify({ type: 'heartbeat', instanceID, advertisement: ad }));
   return connection.next('heartbeat_ack');
@@ -304,6 +324,158 @@ describe('live presence', () => {
       instances: [expect.objectContaining({ advertisement: changed })],
     });
     expect(viewer.received.filter(frame => frame.type === 'instances')).toHaveLength(3);
+  });
+
+  it('rechecks the snapshot budget when an unchanged heartbeat sees another runner go offline', async () => {
+    const principal = personal(`usr-${crypto.randomUUID()}`);
+    const stub = getPresenceStub(testEnv, principal.userID);
+    const count = 8;
+    const ids = Array.from({ length: count }, (_, index) => `budget-${index}`);
+    const selfID = ids[count - 1]!;
+    const connections: Connection[] = [];
+    for (let index = 0; index < count; index++) {
+      connections.push(await connect(principal, 'runner'));
+    }
+    const nowAtBudget = Date.now() + 1000;
+    const nowAfterStale = nowAtBudget + LIVE_LIMITS.staleMs - 10_000 + 1;
+    const sample = advertisement();
+    const shape = ids.map((instanceID, index) => ({
+      instanceID,
+      tenant: principal.tenant,
+      advertisement: sample,
+      online: true,
+      lastHeartbeatAt: index === count - 1 ? nowAtBudget : nowAtBudget - 10_000,
+    }));
+    const metadata = jsonBytes({ instances: shape }) - count * jsonBytes(sample);
+    const budget = LIVE_LIMITS.messageBytes - 512;
+    const targetSum = budget - metadata;
+    const perRunner = Math.floor(targetSum / count);
+    const remaining = targetSum - perRunner * (count - 1);
+    const ads = ids.map((_, index) =>
+      advertisementOfBytes(index === count - 1 ? remaining : perRunner)
+    );
+    expect(
+      jsonBytes({
+        instances: ids.map((instanceID, index) => ({
+          instanceID,
+          tenant: principal.tenant,
+          advertisement: ads[index],
+          online: true,
+          lastHeartbeatAt: index === count - 1 ? nowAtBudget : nowAtBudget - 10_000,
+        })),
+      })
+    ).toBe(budget);
+    for (let index = 0; index < count; index++) {
+      await heartbeat(connections[index]!, ids[index]!, ads[index]);
+    }
+    await runInDurableObject(stub, async (_instance, state) => {
+      for (const ws of state.getWebSockets()) {
+        const saved = ws.deserializeAttachment() as {
+          instanceID?: string;
+          lastHeartbeatAt: number;
+          ticket: { exp: number; iat: number };
+        };
+        const exp = Math.floor(nowAfterStale / 1000) + 60;
+        saved.ticket.exp = exp;
+        saved.ticket.iat = exp - 120;
+        saved.lastHeartbeatAt =
+          saved.instanceID === selfID ? nowAtBudget - 5000 : nowAtBudget - 10_000;
+        ws.serializeAttachment(saved);
+      }
+    });
+    await reconstruct(stub, async (restored, state) => {
+      let runnerSocket: WebSocket | undefined;
+      for (const ws of state.getWebSockets()) {
+        const saved = ws.deserializeAttachment() as { instanceID?: string };
+        if (saved.instanceID === selfID) runnerSocket = ws;
+      }
+      if (!runnerSocket) throw new Error('Missing reconstructed budget runner socket');
+      const emit = vi.spyOn(restored as unknown as { emit(...args: unknown[]): boolean }, 'emit');
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(nowAtBudget);
+      try {
+        await restored.webSocketMessage(
+          runnerSocket,
+          JSON.stringify({
+            type: 'heartbeat',
+            instanceID: selfID,
+            advertisement: ads[count - 1],
+          })
+        );
+        clock.mockReturnValue(nowAfterStale);
+        await restored.webSocketMessage(
+          runnerSocket,
+          JSON.stringify({
+            type: 'heartbeat',
+            instanceID: selfID,
+            advertisement: ads[count - 1],
+          })
+        );
+        expect(emit.mock.calls.map(call => call[2])).toEqual(['heartbeat_ack', 'error']);
+        expect(emit.mock.calls[1]?.[3]).toEqual({
+          code: 'invalid_request',
+          message: 'Presence advertisement budget exceeded',
+        });
+      } finally {
+        clock.mockRestore();
+        emit.mockRestore();
+      }
+    });
+  });
+
+  it('serves steady-state heartbeats with one connection scan and broadcasts changes', async () => {
+    const principal = personal(`usr-${crypto.randomUUID()}`);
+    const stub = getPresenceStub(testEnv, principal.userID);
+    const runner = await connect(principal, 'runner');
+    const viewer = await connect(principal, 'viewer');
+    viewer.ws.send(JSON.stringify({ type: 'subscribe' }));
+    await viewer.next('instances');
+    const ad = advertisement([newSessionID()]);
+    await heartbeat(runner, 'steady-instance', ad);
+    await viewer.next('instances');
+    await reconstruct(stub, async (restored, state) => {
+      let runnerSocket: WebSocket | undefined;
+      for (const ws of state.getWebSockets()) {
+        const saved = ws.deserializeAttachment() as { ticket: { role: string } };
+        if (saved.ticket.role === 'runner') runnerSocket = ws;
+      }
+      if (!runnerSocket) throw new Error('Missing reconstructed runner socket');
+      const connections = vi.spyOn(
+        restored as unknown as { connections(): unknown },
+        'connections'
+      );
+      const broadcast = vi.spyOn(
+        restored as unknown as { broadcast(reason: string): void },
+        'broadcast'
+      );
+      try {
+        await restored.webSocketMessage(
+          runnerSocket,
+          JSON.stringify({ type: 'heartbeat', instanceID: 'steady-instance', advertisement: ad })
+        );
+        expect(connections.mock.calls.length).toBeLessThanOrEqual(2);
+        expect(broadcast).not.toHaveBeenCalled();
+        const changed = { ...ad, version: '2.0.1' };
+        await restored.webSocketMessage(
+          runnerSocket,
+          JSON.stringify({
+            type: 'heartbeat',
+            instanceID: 'steady-instance',
+            advertisement: changed,
+          })
+        );
+        expect(broadcast).toHaveBeenCalledWith('heartbeat');
+      } finally {
+        connections.mockRestore();
+        broadcast.mockRestore();
+      }
+    });
+    expect((await viewer.next('instances')).body).toMatchObject({
+      instances: [
+        expect.objectContaining({
+          advertisement: expect.objectContaining({ version: '2.0.1' }),
+        }),
+      ],
+    });
   });
 
   it('does not publish when a subscribed controller disconnects', async () => {

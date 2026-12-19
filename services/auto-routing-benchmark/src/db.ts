@@ -2705,35 +2705,64 @@ export async function getRunSummariesForRouter(
   return getSummaries(db, runId);
 }
 
+type RunListFilter = { router?: AutoRouter; kind?: BenchmarkKind; purpose?: BenchmarkRunPurpose };
+
+function benchmarkRunListWhere(filter: RunListFilter) {
+  return and(
+    eq(benchmarkRuns.router, filter.router ?? 'efficient'),
+    filter.kind ? eq(benchmarkRuns.kind, filter.kind) : undefined,
+    filter.purpose ? eq(benchmarkRuns.purpose, filter.purpose) : undefined
+  );
+}
+
+function benchmarkRunListQuery(
+  orm: ReturnType<typeof drizzle>,
+  limit: number,
+  filter: RunListFilter
+) {
+  return orm
+    .select()
+    .from(benchmarkRuns)
+    .where(benchmarkRunListWhere(filter))
+    .orderBy(desc(benchmarkRuns.started_at))
+    .limit(limit);
+}
+
+function benchmarkRunPageIdsQuery(
+  orm: ReturnType<typeof drizzle>,
+  limit: number,
+  filter: RunListFilter
+) {
+  return orm
+    .select({ id: benchmarkRuns.id })
+    .from(benchmarkRuns)
+    .where(benchmarkRunListWhere(filter))
+    .orderBy(desc(benchmarkRuns.started_at))
+    .limit(limit);
+}
+
+function runningRunIdsQuery(orm: ReturnType<typeof drizzle>, router: AutoRouter) {
+  return orm
+    .select({ id: benchmarkRuns.id })
+    .from(benchmarkRuns)
+    .where(and(eq(benchmarkRuns.router, router), eq(benchmarkRuns.status, 'running')))
+    .orderBy(asc(benchmarkRuns.started_at), asc(benchmarkRuns.id));
+}
+
 export async function listRuns(
   db: D1Database,
   limit: number,
   // Classifier, platform-decider and profile-decider runs interleave in one
   // table and profile runs are by far the most frequent, so the admin list
   // filters server-side instead of slicing a mixed page client-side.
-  filter: { router?: AutoRouter; kind?: BenchmarkKind; purpose?: BenchmarkRunPurpose } = {}
+  filter: RunListFilter = {}
 ): Promise<BenchmarkRun[]> {
-  const runRows = await drizzle(db)
-    .select()
-    .from(benchmarkRuns)
-    .where(
-      and(
-        eq(benchmarkRuns.router, filter.router ?? 'efficient'),
-        filter.kind ? eq(benchmarkRuns.kind, filter.kind) : undefined,
-        filter.purpose ? eq(benchmarkRuns.purpose, filter.purpose) : undefined
-      )
-    )
-    .orderBy(desc(benchmarkRuns.started_at))
-    .limit(limit);
+  const runRows = await benchmarkRunListQuery(drizzle(db), limit, filter);
   return runRows.map(mapRunRow);
 }
 
 export async function listRunningRunIds(db: D1Database, router: AutoRouter): Promise<string[]> {
-  const runs = await drizzle(db)
-    .select({ id: benchmarkRuns.id })
-    .from(benchmarkRuns)
-    .where(and(eq(benchmarkRuns.router, router), eq(benchmarkRuns.status, 'running')))
-    .orderBy(asc(benchmarkRuns.started_at), asc(benchmarkRuns.id));
+  const runs = await runningRunIdsQuery(drizzle(db), router);
   return runs.map(run => run.id);
 }
 
@@ -2759,6 +2788,8 @@ export async function listRunProgressCounts(
   runIds: readonly string[]
 ): Promise<RunProgressCountRow[]> {
   if (runIds.length === 0) return [];
+  // One grouped scan of case_results per running run: completed and failed
+  // counts come from the same index drive rather than two correlated subqueries.
   const rows = await drizzle(db)
     .select({
       runId: benchmarkRuns.id,
@@ -2771,17 +2802,15 @@ export async function listRunProgressCounts(
         SELECT COUNT(*) FROM ${runModels}
         WHERE ${runModels.run_id} = ${benchmarkRuns.id} AND ${runModels.enqueued} = 1
       )`,
-      completedCases: sql<number>`(
-        SELECT COUNT(*) FROM ${caseResults} WHERE ${caseResults.run_id} = ${benchmarkRuns.id}
-      )`,
-      failedCases: sql<number>`(
-        SELECT COUNT(*) FROM ${caseResults}
-        WHERE ${caseResults.run_id} = ${benchmarkRuns.id}
-          AND (${caseResults.error} IS NOT NULL OR ${caseResults.timed_out} = 1)
-      )`,
+      completedCases: count(caseResults.run_id),
+      failedCases: sql<number>`COALESCE(SUM(
+        CASE WHEN ${caseResults.error} IS NOT NULL OR ${caseResults.timed_out} = 1 THEN 1 ELSE 0 END
+      ), 0)`,
     })
     .from(benchmarkRuns)
-    .where(and(inArray(benchmarkRuns.id, [...runIds]), eq(benchmarkRuns.status, 'running')));
+    .leftJoin(caseResults, eq(caseResults.run_id, benchmarkRuns.id))
+    .where(and(inArray(benchmarkRuns.id, [...runIds]), eq(benchmarkRuns.status, 'running')))
+    .groupBy(benchmarkRuns.id);
   return rows.map(row => ({
     runId: row.runId,
     kind: row.kind,
@@ -2822,23 +2851,37 @@ export function listRunTotalsStatement(orm: ReturnType<typeof drizzle>, runIds: 
     .groupBy(caseResults.run_id);
 }
 
+function mapRunTotalsRow(row: {
+  runId: string;
+  totalCostUsd: number | string | null;
+  measuredCases: number | string;
+  erroredCases: number | string;
+}): RunTotalsRow {
+  return {
+    runId: row.runId,
+    totalCostUsd: row.totalCostUsd === null ? null : Number(row.totalCostUsd),
+    measuredCases: Number(row.measuredCases),
+    erroredCases: Number(row.erroredCases),
+  };
+}
+
 /**
- * Cost and case tallies for every run among `runIds` in one statement. Runs
- * without any graded case are absent from the result, and a run whose cases
- * reported no cost carries a null total.
+ * Cost and case tallies for every run among `runIds` in one statement per
+ * batch of ids. Runs without any graded case are absent from the result, and a
+ * run whose cases reported no cost carries a null total.
  */
 export async function listRunTotals(
   db: D1Database,
   runIds: readonly string[]
 ): Promise<RunTotalsRow[]> {
   if (runIds.length === 0) return [];
-  const rows = await listRunTotalsStatement(drizzle(db), runIds);
-  return rows.map(row => ({
-    runId: row.runId,
-    totalCostUsd: row.totalCostUsd === null ? null : Number(row.totalCostUsd),
-    measuredCases: Number(row.measuredCases),
-    erroredCases: Number(row.erroredCases),
-  }));
+  const orm = drizzle(db);
+  const totals: RunTotalsRow[] = [];
+  for (let i = 0; i < runIds.length; i += RUN_ID_FILTER_BATCH_SIZE) {
+    const rows = await listRunTotalsStatement(orm, runIds.slice(i, i + RUN_ID_FILTER_BATCH_SIZE));
+    totals.push(...rows.map(mapRunTotalsRow));
+  }
+  return totals;
 }
 
 /**
@@ -2873,6 +2916,110 @@ export async function listRunModelIds(
   // DISTINCT removes the duplicates of one run's variants; a run id belongs to
   // exactly one batch, so no list is assembled twice.
   return models;
+}
+
+export type AdminRunsPage = {
+  runs: BenchmarkRun[];
+  runningRunIds: string[];
+  progressCounts: RunProgressCountRow[];
+  totals: RunTotalsRow[];
+  models: Map<string, string[]>;
+};
+
+/**
+ * One admin run-list page: the page rows, every running run id of the router,
+ * per-run case_results aggregates, and the enqueued models/pairs of each page
+ * run — all in one D1 batch. The aggregate rows also feed live progress for the
+ * running page rows, so case_results is never scanned twice for the same run.
+ */
+export async function listAdminRunsPage(
+  db: D1Database,
+  limit: number,
+  filter: RunListFilter = {},
+  runningRouter: AutoRouter = filter.router ?? 'efficient'
+): Promise<AdminRunsPage> {
+  const orm = drizzle(db);
+  const pageRunIds = benchmarkRunPageIdsQuery(orm, limit, filter);
+  const totalsQuery = listRunTotalsStatementForIds(orm, pageRunIds);
+  const modelsQuery = orm
+    .select({ runId: runModels.run_id, model: runModels.model })
+    .from(runModels)
+    .where(and(sql`${runModels.run_id} IN (${pageRunIds})`, eq(runModels.enqueued, true)));
+  const [runRows, runningRuns, totalRows, modelRows] = (await orm.batch([
+    benchmarkRunListQuery(orm, limit, filter),
+    runningRunIdsQuery(orm, runningRouter),
+    totalsQuery,
+    modelsQuery,
+  ] as unknown as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]])) as unknown as [
+    RunRow[],
+    Array<{ id: string }>,
+    Array<{
+      runId: string;
+      totalCostUsd: number | string | null;
+      measuredCases: number | string;
+      erroredCases: number | string;
+    }>,
+    Array<{ runId: string; model: string }>,
+  ];
+  const totals = totalRows.map(mapRunTotalsRow);
+  const totalsByRunId = new Map(totals.map(row => [row.runId, row]));
+  const models = new Map<string, string[]>();
+  const enqueuedCounts = new Map<string, number>();
+  for (const row of modelRows) {
+    enqueuedCounts.set(row.runId, (enqueuedCounts.get(row.runId) ?? 0) + 1);
+    let list = models.get(row.runId);
+    if (!list) {
+      list = [];
+      models.set(row.runId, list);
+    }
+    if (!list.includes(row.model)) list.push(row.model);
+  }
+  const progressCounts: RunProgressCountRow[] = [];
+  for (const run of runRows) {
+    if (run.status !== 'running') continue;
+    const runTotals = totalsByRunId.get(run.id);
+    progressCounts.push({
+      runId: run.id,
+      kind: run.kind,
+      router: run.router,
+      repetitions: run.repetitions,
+      engineIdentity: run.engine_identity,
+      measurementRevision: run.measurement_revision,
+      enqueuedModels: enqueuedCounts.get(run.id) ?? 0,
+      completedCases: runTotals?.measuredCases ?? 0,
+      failedCases: runTotals?.erroredCases ?? 0,
+    });
+  }
+  return {
+    runs: runRows.map(mapRunRow),
+    runningRunIds: runningRuns.map(run => run.id),
+    progressCounts,
+    totals,
+    models,
+  };
+}
+
+/**
+ * Statement the admin run-list batch runs over a page: the same aggregate, but
+ * its run ids come from the page subquery because a batch cannot pass the
+ * just-read page ids into a later statement of the same round trip.
+ */
+function listRunTotalsStatementForIds(
+  orm: ReturnType<typeof drizzle>,
+  runIds: ReturnType<typeof benchmarkRunPageIdsQuery>
+) {
+  return orm
+    .select({
+      runId: caseResults.run_id,
+      totalCostUsd: sql<number | null>`SUM(${caseResults.cost_usd})`,
+      measuredCases: count(),
+      erroredCases: sql<number>`SUM(
+        CASE WHEN ${caseResults.error} IS NOT NULL OR ${caseResults.timed_out} = 1 THEN 1 ELSE 0 END
+      )`,
+    })
+    .from(caseResults)
+    .where(sql`${caseResults.run_id} IN (${runIds})`)
+    .groupBy(caseResults.run_id);
 }
 
 export type RunModelTotalsRow = {

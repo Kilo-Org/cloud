@@ -178,6 +178,25 @@ describe('probe reply parser — Anthropic Messages', () => {
     expect(reply.terminal).toBe(true);
   });
 
+  it('ignores null delta text and partial_json instead of appending literal null', () => {
+    const stream = [
+      sse('content_block_start', {
+        index: 0,
+        content_block: { type: 'tool_use', id: 'toolu_1', name: 'bash', input: {} },
+      }),
+      sse('content_block_delta', {
+        index: 0,
+        delta: { type: 'input_json_delta', text: null, partial_json: null },
+      }),
+      sse('message_stop', {}),
+    ].join('');
+
+    const reply = parseProbeStream('anthropic', stream);
+
+    expect(reply.text).toBe('');
+    expect(reply.toolCalls).toEqual([{ name: 'bash', arguments: '' }]);
+  });
+
   it('takes the input and cache counts the closing usage reports', () => {
     // Shape the gateway served for claude-haiku-5.5: `message_start` carries zeros and the
     // closing `message_delta` carries the message's real input, cache writes and thinking.

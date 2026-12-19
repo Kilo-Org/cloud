@@ -190,6 +190,18 @@ describe('direct benchmark catalog bot mint', () => {
   });
 });
 
+describe('minting STS test binding', () => {
+  it.each([
+    ['other-audience', UTS_MINT_STS_REQUEST.scope],
+    [UTS_MINT_STS_REQUEST.audience, 'other-scope'],
+  ])('rejects a %s / %s mint request', async (audience, scope) => {
+    const { mintTokens } = fixture();
+    await expect(mintTokens({ tokens: [{ audience, scope }] })).rejects.toThrow(
+      `unexpected service token mint: audience=${audience} scope=${scope}`
+    );
+  });
+});
+
 describe('benchmark bot token cache', () => {
   const answer = utsBotTokenAnswer(KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE);
 

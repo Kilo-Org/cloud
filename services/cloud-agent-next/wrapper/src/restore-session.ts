@@ -627,13 +627,30 @@ export async function extractDiffs(
       signal,
       env,
     });
+    // Drain stdout concurrently with waiting for exit: a large diff array can
+    // exceed the OS pipe buffer, deadlocking jq if nobody reads stdout until
+    // the process exits. Attach the catch immediately so a non-zero exit or
+    // abort cannot leave an unhandled rejection.
+    const stdoutPromise = new Response(proc.stdout).text().catch(() => null);
     const exitCode = await proc.exited;
     signal?.throwIfAborted();
     if (exitCode === 0) {
-      const stdout = await new Response(proc.stdout).text();
+      const stdout = await stdoutPromise;
+      signal?.throwIfAborted();
+      if (stdout === null) {
+        log('jq_output_invalid');
+        return null;
+      }
       try {
-        return JSON.parse(stdout) as SnapshotDiff[];
+        const parsed: unknown = JSON.parse(stdout);
+        signal?.throwIfAborted();
+        if (!Array.isArray(parsed)) {
+          log('jq_output_invalid');
+          return null;
+        }
+        return parsed as SnapshotDiff[];
       } catch {
+        signal?.throwIfAborted();
         log('jq_output_invalid');
         return null;
       }
@@ -656,39 +673,44 @@ async function extractDiffsWithBun(
   snapshotPath: string,
   signal?: AbortSignal
 ): Promise<SnapshotDiff[] | null> {
-  type SnapshotShape = {
-    sessionDiff?: SnapshotDiff[];
-    messages?: Array<{
-      info?: {
-        summary?: { diffs?: SnapshotDiff[] };
-      };
-    }>;
-  };
-  let parsed: SnapshotShape;
+  let raw: unknown;
   try {
     signal?.throwIfAborted();
-    parsed = (await Bun.file(snapshotPath).json()) as SnapshotShape;
+    raw = await Bun.file(snapshotPath).json();
     signal?.throwIfAborted();
   } catch {
     signal?.throwIfAborted();
     log('snapshot_parse_failed');
     return null;
   }
+  if (!isRecord(raw)) return [];
   const dedup = new Map<string, SnapshotDiff>();
-  if (Array.isArray(parsed.sessionDiff) && parsed.sessionDiff.length > 0) {
-    for (const diff of parsed.sessionDiff) {
-      if (diff && typeof diff.file === 'string') dedup.set(diff.file, diff);
+  if (Array.isArray(raw.sessionDiff) && raw.sessionDiff.length > 0) {
+    for (const diff of raw.sessionDiff) {
+      if (isSnapshotDiff(diff)) dedup.set(diff.file, diff);
     }
     return Array.from(dedup.values());
   }
-  for (const message of parsed.messages ?? []) {
-    const summary = message?.info?.summary;
-    if (!summary || typeof summary !== 'object') continue;
-    for (const diff of summary.diffs ?? []) {
-      if (diff && typeof diff.file === 'string') dedup.set(diff.file, diff);
+  if (!Array.isArray(raw.messages)) return [];
+  for (const message of raw.messages) {
+    if (!isRecord(message)) continue;
+    const info = message.info;
+    if (!isRecord(info)) continue;
+    const summary = info.summary;
+    if (!isRecord(summary) || !Array.isArray(summary.diffs)) continue;
+    for (const diff of summary.diffs) {
+      if (isSnapshotDiff(diff)) dedup.set(diff.file, diff);
     }
   }
   return Array.from(dedup.values());
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isSnapshotDiff(value: unknown): value is SnapshotDiff {
+  return isRecord(value) && typeof value.file === 'string';
 }
 
 async function runGitApply(

@@ -2951,4 +2951,38 @@ describe('extractDiffs', () => {
     const diffs = await extractDiffs(filePath);
     expect(diffs).toBeNull();
   });
+
+  it('extracts diffs larger than the stdout pipe buffer without deadlocking', async () => {
+    const largeContent = 'x'.repeat(512 * 1024);
+    const filePath = path.join(tmpDir, 'large.json');
+    fs.writeFileSync(
+      filePath,
+      JSON.stringify({
+        sessionDiff: [{ file: 'large.ts', after: largeContent, status: 'modified' }],
+      })
+    );
+
+    const diffs = await extractDiffs(filePath);
+    expect(diffs).toEqual([{ file: 'large.ts', after: largeContent, status: 'modified' }]);
+  });
+
+  it('handles malformed snapshot shapes in the fallback path without throwing', async () => {
+    const cases = [
+      'null',
+      '[]',
+      JSON.stringify({ messages: {} }),
+      JSON.stringify({ messages: [null] }),
+      JSON.stringify({ messages: [{ info: { summary: { diffs: {} } } }] }),
+      JSON.stringify({ sessionDiff: {} }),
+    ];
+    // Force the Bun fallback by making `jq` unresolvable.
+    const env = { PATH: path.join(tmpDir, 'no-jq') };
+
+    for (const [index, content] of cases.entries()) {
+      const filePath = path.join(tmpDir, `malformed-${index}.json`);
+      fs.writeFileSync(filePath, content);
+      const diffs = await extractDiffs(filePath, undefined, env);
+      expect(diffs).toEqual([]);
+    }
+  });
 });

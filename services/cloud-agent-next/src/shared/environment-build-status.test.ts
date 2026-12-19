@@ -1,7 +1,19 @@
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import * as canonical from '../../../../packages/sandbox-sdk/src/environment-build-status.js';
 import * as shared from './environment-build-status.js';
 import { environmentBuildRequestResultSchema } from './environment-build-status.js';
+
+const sourceFile = fileURLToPath(new URL('./environment-build-status.ts', import.meta.url).href);
+const RELATIVE_IMPORT = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)['"]([^'"]+)['"]/gm;
+
+function resolvesForBundler(fromFile: string, specifier: string): boolean {
+  const base = resolve(dirname(fromFile), specifier);
+  if (existsSync(base) && statSync(base).isFile()) return true;
+  return existsSync(`${base}.ts`) && statSync(`${base}.ts`).isFile();
+}
 
 const accepted = {
   status: 'accepted' as const,
@@ -22,6 +34,15 @@ describe('environment build status contracts', () => {
     expect(shared.environmentBuildCancelResultSchema).toBe(
       canonical.environmentBuildCancelResultSchema
     );
+  });
+
+  it('uses relative imports the web bundler can resolve into the sandbox SDK source', () => {
+    const specifiers = Array.from(
+      readFileSync(sourceFile, 'utf8').matchAll(RELATIVE_IMPORT),
+      ([, specifier]) => specifier
+    ).filter(specifier => specifier.startsWith('.'));
+    expect(specifiers.length).toBeGreaterThan(0);
+    expect(specifiers.filter(specifier => !resolvesForBundler(sourceFile, specifier))).toEqual([]);
   });
 
   it('rejects unexpected fields on the shared strict schemas', () => {

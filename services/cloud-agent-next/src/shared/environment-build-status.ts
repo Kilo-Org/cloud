@@ -7,7 +7,7 @@ import {
   environmentBuildStatusSchema,
   environmentBuildSummarySchema,
   environmentSnapshotSummarySchema,
-} from '../../../../packages/sandbox-sdk/src/environment-build-status.js';
+} from '../../../../packages/sandbox-sdk/src/environment-build-status';
 
 export {
   ENVIRONMENT_BUILD_PUBLIC_STATES,
@@ -25,7 +25,7 @@ export type {
   EnvironmentBuildStatus,
   EnvironmentBuildSummary,
   EnvironmentSnapshotSummary,
-} from '../../../../packages/sandbox-sdk/src/environment-build-status.js';
+} from '../../../../packages/sandbox-sdk/src/environment-build-status';
 
 /**
  * Public environment build contracts (plan "Build admission and execution"),

@@ -13,6 +13,10 @@ import {
 } from '@kilocode/worker-uts-auth/testing';
 import { decodeJwt, decodeProtectedHeader } from 'jose';
 import { MAX_GIT_BRANCH_LENGTH } from '@kilocode/session-ingest-contracts';
+import {
+  VIEWER_PING_MESSAGE,
+  VIEWER_PONG_MESSAGE,
+} from '@kilocode/cloud-agent-sdk/user-web-keepalive';
 import { STS_WEB_GLANCEABLE_SNAPSHOT_READ } from '@kilocode/sts-contracts';
 import type { RecordCheckResult } from '@kilocode/verify';
 import { drizzle } from 'drizzle-orm/pg-proxy';
@@ -43,6 +47,12 @@ vi.mock('cloudflare:workers', () => {
   return { DurableObject: WorkerBase, WorkerEntrypoint: WorkerBase };
 });
 vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn() }));
+(globalThis as unknown as Record<string, unknown>).WebSocketRequestResponsePair ??= class {
+  constructor(
+    readonly request: string,
+    readonly response: string
+  ) {}
+};
 const relayFence = vi.hoisted(() => ({
   send: vi.fn(
     async (
@@ -225,6 +235,7 @@ function createMockCtx() {
           return ws._tags;
         },
         storage,
+        setWebSocketAutoResponse: vi.fn(),
         // Auto-run waitUntil work so delayed readyPush / rename catch-up settle in tests.
         waitUntil: vi.fn((p: Promise<unknown>) => {
           void Promise.resolve(p).catch(() => undefined);
@@ -4111,6 +4122,25 @@ describe('UserConnectionDO', () => {
   });
 
   describe('viewer liveness', () => {
+    it('registers the static viewer keepalive auto-response at construction', () => {
+      const { ctx } = setup();
+      const setAutoResponse = (
+        ctx as unknown as { setWebSocketAutoResponse: ReturnType<typeof vi.fn> }
+      ).setWebSocketAutoResponse;
+
+      expect(setAutoResponse).toHaveBeenCalledTimes(1);
+      const pair = setAutoResponse.mock.calls[0]?.[0] as {
+        request: string;
+        response: string;
+      };
+      expect(pair).toMatchObject({
+        request: VIEWER_PING_MESSAGE,
+        response: VIEWER_PONG_MESSAGE,
+      });
+      expect(JSON.parse(VIEWER_PING_MESSAGE)).toEqual({ type: 'ping', nonce: 'keepalive' });
+      expect(JSON.parse(VIEWER_PONG_MESSAGE)).toEqual({ type: 'pong', nonce: 'keepalive' });
+    });
+
     it('replies to a viewer ping with the matching nonce only', async () => {
       const { doInstance, mockCtx, ctx } = setup();
       const cliWs = addCliSocket(mockCtx, 'cli-1');

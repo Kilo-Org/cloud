@@ -9,6 +9,10 @@ import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { and, eq, isNull } from 'drizzle-orm';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
+import {
+  VIEWER_PING_MESSAGE,
+  VIEWER_PONG_MESSAGE,
+} from '@kilocode/cloud-agent-sdk/user-web-keepalive';
 import { z } from 'zod';
 
 import type { Env } from '../env';
@@ -701,6 +705,15 @@ export class UserConnectionDO extends DurableObject<Env> {
     string,
     Promise<ReadonlyMap<string, PersonalLineage> | undefined>
   >();
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    // Answer idle viewer keepalive pings at the edge so hibernating objects
+    // stay asleep instead of waking to reconstruct state for every probe.
+    this.ctx.setWebSocketAutoResponse(
+      new WebSocketRequestResponsePair(VIEWER_PING_MESSAGE, VIEWER_PONG_MESSAGE)
+    );
+  }
 
   private getObjectFingerprint(): Promise<string> {
     this.objectFingerprintPromise ??= sha256Hex(this.ctx.id.toString()).then(hash =>

@@ -199,6 +199,13 @@ describe('CreditsPage', () => {
     expect(html).not.toContain('Do not expire');
   });
 
+  it('offers a retry near the balance card when credit terms fail to load', () => {
+    const html = renderPage(undefined, { policy: { isError: true } });
+
+    expect(html).toContain('Terms unavailable');
+    expect(html).toContain('Retry loading terms');
+  });
+
   it('renders the empty state with deduped terms and sentence-case headings', () => {
     const html = renderPage(
       { creditExpiryPolicy: 'one_year' },

@@ -193,47 +193,49 @@ export default function CreditPurchaseOptions({
 
         <div className="flex flex-col gap-4">
           {showExpiryNotice && <CreditExpiryNotice />}
-          <div
-            role="radiogroup"
-            aria-label="Credit amount"
-            className="grid grid-cols-2 gap-3 sm:grid-cols-4"
-          >
-            {purchaseAmounts.map((amount, index) => {
-              const isSelected = effectiveSelectedAmount === amount;
-              return (
-                <button
-                  key={amount}
-                  ref={element => {
-                    amountRefs.current[index] = element;
-                  }}
-                  type="button"
-                  role="radio"
-                  aria-checked={isSelected}
-                  tabIndex={isSelected ? 0 : -1}
-                  disabled={submitting}
-                  onClick={() => setSelectedAmount(amount)}
-                  onKeyDown={event => handleAmountKeyDown(event, index)}
-                  className={`type-label flex min-h-control-touch cursor-pointer flex-col items-center justify-center gap-1 rounded-md border px-3 py-2 transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 ${
-                    isSelected
-                      ? 'border-border-strong bg-surface-selected text-foreground'
-                      : 'border-border bg-surface-inset text-foreground hover:bg-surface-hover'
-                  }`}
-                >
-                  <span className="font-mono text-base tabular-nums">${amount}</span>
-                  {showFirstPurchasePromo && (
-                    <span className="text-muted-foreground text-xs">
-                      +${FIRST_TOPUP_BONUS_AMOUNT} bonus
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div
+              role="radiogroup"
+              aria-label="Credit amount"
+              className="col-span-2 grid grid-cols-3 gap-2 sm:col-span-3 sm:gap-3"
+            >
+              {purchaseAmounts.map((amount, index) => {
+                const isSelected = effectiveSelectedAmount === amount;
+                return (
+                  <button
+                    key={amount}
+                    ref={element => {
+                      amountRefs.current[index] = element;
+                    }}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    tabIndex={isSelected ? 0 : -1}
+                    disabled={submitting}
+                    onClick={() => setSelectedAmount(amount)}
+                    onKeyDown={event => handleAmountKeyDown(event, index)}
+                    className={`type-label flex min-h-control-touch cursor-pointer flex-col items-center justify-center gap-1 rounded-md border px-3 py-2 transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 ${
+                      isSelected
+                        ? 'border-border-strong bg-surface-selected text-foreground'
+                        : 'border-border bg-surface-inset text-foreground hover:bg-surface-hover'
+                    }`}
+                  >
+                    <span className="font-mono text-base tabular-nums">${amount}</span>
+                    {showFirstPurchasePromo && (
+                      <span className="text-muted-foreground text-xs">
+                        +${FIRST_TOPUP_BONUS_AMOUNT} bonus
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
 
             <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
               <DialogTrigger asChild>
                 <Button
                   variant="outline"
-                  className="type-label min-h-control-touch w-full"
+                  className="type-label col-span-2 min-h-control-touch w-full sm:col-span-1"
                   disabled={submitting}
                 >
                   <span>Custom amount</span>

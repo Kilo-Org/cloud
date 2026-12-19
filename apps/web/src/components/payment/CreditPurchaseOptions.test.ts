@@ -29,6 +29,22 @@ describe('CreditPurchaseOptions', () => {
 
     expect(html).toContain('role="radiogroup"');
     expect(html.match(/role="radio"/g)).toHaveLength(3);
+    // The radiogroup owns only the preset radios; the custom-amount dialog
+    // trigger is a sibling so assistive tech sees a valid radio group.
+    const radioGroup = html.match(/<div[^>]*role="radiogroup"[^>]*>([\s\S]*?)<\/div>/)?.[1] ?? '';
+    expect(radioGroup.match(/role="radio"/g)).toHaveLength(3);
+    expect(radioGroup).not.toContain('Custom amount');
+    expect(html).toContain('Custom amount');
+    // Presets sit in one balanced three-column row on mobile with the custom
+    // amount control full-width beneath them; all four fit one row from sm up.
+    const radioGroupTag = html.match(/<div[^>]*role="radiogroup"[^>]*>/)?.[0] ?? '';
+    expect(radioGroupTag).toContain('col-span-2');
+    expect(radioGroupTag).toContain('grid-cols-3');
+    expect(radioGroupTag).toContain('sm:col-span-3');
+    const customAmountButton =
+      html.match(/<button[^>]*class="([^"]*)"[^>]*>\s*<span>Custom amount<\/span>/)?.[1] ?? '';
+    expect(customAmountButton).toContain('col-span-2');
+    expect(customAmountButton).toContain('sm:col-span-1');
     // The first preset is selected by default and is the only focusable tile.
     expect(html).toContain('aria-checked="true"');
     expect(html.match(/aria-checked="false"/g)).toHaveLength(2);

@@ -108,9 +108,11 @@ function CreditsPageContent() {
       { enabled: transactionIdIsValid, retry: false }
     )
   );
-  const { data: paidCreditPolicy, isError: isPaidCreditPolicyError } = useQuery(
-    trpc.user.getPaidCreditPolicy.queryOptions()
-  );
+  const {
+    data: paidCreditPolicy,
+    isError: isPaidCreditPolicyError,
+    refetch: refetchPaidCreditPolicy,
+  } = useQuery(trpc.user.getPaidCreditPolicy.queryOptions());
   const receiptMutation = useMutation(trpc.user.getCreditPurchaseReceipt.mutationOptions());
 
   useEffect(() => {
@@ -408,6 +410,15 @@ function CreditsPageContent() {
               <div>
                 <p className="type-body text-muted-foreground">Purchased credits</p>
                 <p className="type-body font-medium">{purchasedCreditTerms}</p>
+                {isPaidCreditPolicyError && (
+                  <button
+                    type="button"
+                    className="type-label text-link hover:text-link-hover mt-1 underline underline-offset-4"
+                    onClick={() => void refetchPaidCreditPolicy()}
+                  >
+                    Retry loading terms
+                  </button>
+                )}
               </div>
 
               <div className="bg-border hidden w-px self-stretch lg:block" />

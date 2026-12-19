@@ -22,6 +22,11 @@ import {
 } from './case-inference';
 import { reconcilePaidPayerReceipts } from './paid-benchmark';
 import type { PaidCaseRunRow } from './paid-case-store';
+import {
+  CASE_INFERENCE_MAX_REQUESTS,
+  CASE_INFERENCE_MAX_SPEND_MICRODOLLARS,
+  readPaidCaseBudget,
+} from './paid-case-store';
 import { STS_ENV, stsBearer, stsOnlyFetch, warmStsVerifier } from './test-support/sts-request-auth';
 
 const SECRET = 'synthetic-case-inference-secret';
@@ -187,6 +192,33 @@ function seedPool(
       VALUES (?, 'engine-test', 'vendor/alpha', 'high', 0, 'case-a', 'queued', 0, 0, NULL, ?)`
     )
     .run(requestId, AT);
+}
+
+function seedExecutedModelRequest(
+  input: { id?: string; generation?: number; state?: string; caseId?: string } = {}
+): string {
+  const id = input.id ?? crypto.randomUUID();
+  sqlite
+    .prepare(
+      `INSERT INTO paid_model_requests
+        (id, engine_identity, model, variant, rep, case_id, generation, state, created_at,
+          updated_at)
+      VALUES (?, 'engine-test', 'vendor/alpha', 'high', 0, ?, ?, ?, ?, ?)`
+    )
+    .run(id, input.caseId ?? 'case-a', input.generation ?? 1, input.state ?? 'admitted', AT, AT);
+  return id;
+}
+
+function seedModelRequestUsage(modelRequestId: string, microdollars: number): void {
+  sqlite
+    .prepare(
+      `INSERT INTO paid_attempt_usage
+        (usage_id, model_request_id, request_id, engine_identity, model, variant, rep, case_id,
+          generation, owner_type, owner_id, microdollars, platform_covered, created_at)
+      VALUES (?, ?, '', 'engine-test', 'vendor/alpha', 'high', 0, 'case-a', 1, 'user', 'user-1',
+        ?, 0, ?)`
+    )
+    .run(crypto.randomUUID(), modelRequestId, microdollars, AT);
 }
 
 function assignmentHeader(payer: CaseInferencePayer): Record<string, unknown> {
@@ -1652,6 +1684,139 @@ describe('case inference capability configuration', () => {
   });
 });
 
+describe('per-case inference caps through the store', () => {
+  it('refuses selection after the generation reaches its request cap', async () => {
+    seedPool();
+    for (let index = 0; index < CASE_INFERENCE_MAX_REQUESTS; index += 1) seedExecutedModelRequest();
+    const resolved = await createCaseInferenceDeps(bindings);
+    const result = await resolved.resolvePayer!({
+      invocation: INVOCATION,
+      api: 'chat/completions',
+      modelRequestId: crypto.randomUUID(),
+    });
+    expect(result).toEqual({ refused: 'case_request_limit_exceeded' });
+  });
+
+  it('refuses selection after the generation reaches its spend cap', async () => {
+    seedPool();
+    const prior = seedExecutedModelRequest();
+    seedModelRequestUsage(prior, CASE_INFERENCE_MAX_SPEND_MICRODOLLARS);
+    const resolved = await createCaseInferenceDeps(bindings);
+    const result = await resolved.resolvePayer!({
+      invocation: INVOCATION,
+      api: 'chat/completions',
+      modelRequestId: crypto.randomUUID(),
+    });
+    expect(result).toEqual({ refused: 'case_spend_limit_exceeded' });
+  });
+
+  it('excludes the current executed request id from the generation budget query', async () => {
+    const key = {
+      engineIdentity: INVOCATION.engineIdentity,
+      model: INVOCATION.model,
+      variant: INVOCATION.variant,
+      rep: INVOCATION.repetition,
+      caseId: INVOCATION.caseId,
+    };
+    const current = seedExecutedModelRequest();
+    for (let index = 0; index < CASE_INFERENCE_MAX_REQUESTS - 1; index += 1)
+      seedExecutedModelRequest();
+    const excludedCurrent = await readPaidCaseBudget(db, {
+      key,
+      generation: INVOCATION.generation,
+      excludeModelRequestId: current,
+    });
+    expect(excludedCurrent.executedRequests).toBe(CASE_INFERENCE_MAX_REQUESTS - 1);
+    const excludedOther = await readPaidCaseBudget(db, {
+      key,
+      generation: INVOCATION.generation,
+      excludeModelRequestId: crypto.randomUUID(),
+    });
+    expect(excludedOther.executedRequests).toBe(CASE_INFERENCE_MAX_REQUESTS);
+  });
+
+  it('does not count a refused request of another id against the request cap', async () => {
+    seedPool();
+    for (let index = 0; index < CASE_INFERENCE_MAX_REQUESTS - 1; index += 1)
+      seedExecutedModelRequest();
+    seedExecutedModelRequest({ state: 'refused' });
+    const resolved = await createCaseInferenceDeps(bindings);
+    const result = await resolved.resolvePayer!({
+      invocation: INVOCATION,
+      api: 'chat/completions',
+      modelRequestId: crypto.randomUUID(),
+    });
+    expect(result).not.toBeNull();
+    expect(result && 'refused' in result).toBe(false);
+  });
+
+  it('starts each generation with a fresh request budget', async () => {
+    seedPool();
+    for (let index = 0; index < CASE_INFERENCE_MAX_REQUESTS; index += 1)
+      seedExecutedModelRequest({ generation: 1 });
+    sqlite.prepare('UPDATE benchmark_case_runs SET generation = 2').run();
+    const resolved = await createCaseInferenceDeps(bindings);
+    const result = await resolved.resolvePayer!({
+      invocation: { ...INVOCATION, generation: 2 },
+      api: 'chat/completions',
+      modelRequestId: crypto.randomUUID(),
+    });
+    expect(result).not.toBeNull();
+    expect(result && 'refused' in result).toBe(false);
+  });
+
+  it('refuses a raced pool admission at the cap without spending an extra round trip', async () => {
+    seedPool();
+    const resolved = await createCaseInferenceDeps(bindings);
+    const payer = await resolved.resolvePayer!({
+      invocation: INVOCATION,
+      api: 'chat/completions',
+      modelRequestId: crypto.randomUUID(),
+    });
+    if (!payer || 'refused' in payer) throw new Error('expected a signed payer');
+    for (let index = 0; index < CASE_INFERENCE_MAX_REQUESTS; index += 1) seedExecutedModelRequest();
+    const counted = countingD1(db);
+    bindings = { ...bindings, BENCH_DB: counted.db };
+    const response = await handleCaseAdmit(bindings, `Bearer ${SECRET}`, {
+      phase: 'admit',
+      assignment: assignmentHeader(payer),
+      usageId: payer.usageId,
+    });
+    expect(await response.json()).toEqual({
+      decision: 'refuse',
+      reason: 'pre_upstream_refused',
+      retryable: false,
+    });
+    expect(counted.roundTrips()).toBe(3);
+  });
+
+  it('refuses a raced platform-covered admission at the cap atomically', async () => {
+    sqlite.prepare('UPDATE benchmark_case_runs SET platform_covered = 1').run();
+    const resolved = await createCaseInferenceDeps(bindings);
+    const payer = await resolved.resolvePayer!({
+      invocation: INVOCATION,
+      api: 'responses',
+      modelRequestId: crypto.randomUUID(),
+    });
+    if (!payer || 'refused' in payer) throw new Error('expected a signed platform payer');
+    const prior = seedExecutedModelRequest();
+    seedModelRequestUsage(prior, CASE_INFERENCE_MAX_SPEND_MICRODOLLARS);
+    const response = await handleCaseAdmit(bindings, `Bearer ${SECRET}`, {
+      phase: 'admit',
+      assignment: assignmentHeader(payer),
+      usageId: payer.usageId,
+    });
+    expect(await response.json()).toEqual({
+      decision: 'refuse',
+      reason: 'pre_upstream_refused',
+      retryable: false,
+    });
+    expect(
+      sqlite.prepare('SELECT state FROM paid_model_requests WHERE id = ?').get(payer.modelRequestId)
+    ).toEqual({ state: 'selecting' });
+  });
+});
+
 describe('case inference store reads', () => {
   function liveCaseRunRow(): PaidCaseRunRow {
     return sqlite
@@ -1838,6 +2003,36 @@ describe('case inference store reads', () => {
     });
     expect(await response.json()).toEqual({ decision: 'admit' });
     expect(counted.roundTrips()).toBe(2);
+  });
+
+  it('checks the case budget without adding D1 round trips to a successful inference', async () => {
+    seedPool();
+    const counted = countingD1(db);
+    bindings = { ...bindings, BENCH_DB: counted.db };
+    const resolved = await createCaseInferenceDeps(bindings);
+    const response = await handleCaseInference(
+      {
+        ...resolved,
+        fetchImpl: (async () =>
+          new Response('data: ok\n\n', {
+            status: 200,
+            headers: {
+              'content-type': 'text/event-stream',
+              'x-kilo-benchmark-admission': 'admitted',
+            },
+          })) as unknown as typeof fetch,
+      },
+      {
+        api: 'chat/completions',
+        request: await caseRequest(crypto.randomUUID()),
+        db: counted.db,
+      }
+    );
+    expect(response.status).toBe(200);
+    await response.text();
+    // Live fence + budget batch, two payer-selection reads, one receipt reconcile read and
+    // one outstanding-permit + budget batch.
+    expect(counted.roundTrips()).toBe(5);
   });
 
   it('answers a raced outstanding receipt in three store reads', async () => {

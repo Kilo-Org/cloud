@@ -56,9 +56,14 @@ customer BYOK; this keyring is only for Kilo-owned Postgres envelopes.
 | `services/git-token-service` (writer prerequisite) | same | `scm-oauth` | `roles/cloudkms.cryptoKeyEncrypter` once refreshes write KMS envelopes |
 | `services/cloud-agent-next` | Cloudflare Workers `federated_credentials` (`KMS_GCP`, `provider: "gcp"`) -> GCP WIF `cloudflare-workers/kilo-federated` -> `kilo-kms-cloud-agent-next@kilocode.iam.gserviceaccount.com` | `byoc-credentials`, `cloud-agent-env` | `roles/cloudkms.cryptoKeyDecrypter` |
 
-`apps/web` uses the encrypter client only. It has no decrypter binding on any
-key, so a web compromise can write new credentials but cannot read existing SCM,
-BYOC, or agent-env rows.
+`apps/web` is encrypt-only on `scm-oauth`, `byoc-credentials`, and
+`cloud-agent-env`: it holds no decrypter binding there, so a web compromise can
+write new credentials but cannot read existing SCM, BYOC, or agent-env rows. The
+one exception is code-scoped: `apps/web/src/lib/gcp/kms-envelope.ts` exports
+`createWebSlackKmsDecrypter`, pinned to `slack-oauth` for the Slack reader below.
+It takes no key name, the Slack reader builds it only on a confirmed Vercel
+production deployment, and it works only after the scoped `slack-oauth`
+decrypter exception is granted.
 
 `git-token-service` refreshes rotated GitHub, GitLab, and Bitbucket credentials
 and writes them back (for example `gitlab-oauth-credential-refresher.ts` writes
@@ -72,6 +77,34 @@ either SCM table is therefore blocked until one of these is true:
 
 Do not switch an SCM table or retire its RSA key while refreshes still write
 legacy envelopes under a principal that cannot encrypt.
+
+### Wave 1 readers (`IMP-19` Phase 2)
+
+Every Wave 1 reader routes on `classifyEnvelope` before it loads an RSA key. A
+`gcp-kms` row decrypts with the row's existing AAD and never falls back to RSA;
+`legacy-rsa` and `unknown` rows keep the unchanged RSA path. No writer changes.
+
+`git-token-service` validates the stored envelope and its CryptoKey before any
+Cloud KMS call (`decryptGitTokenKmsEnvelope`), then sorts every failure into one
+of three classes:
+
+- **Configuration:** the `KMS_GCP` binding is absent, Cloud KMS refuses the
+  identity (401/403), answers with a redirect or a non-400 4xx (404), or the
+  envelope names a CryptoKey other than `scm-oauth`.
+- **Unavailable:** Cloud KMS stays unavailable after retries (429, 5xx,
+  transport), or its answer is unusable (bad JSON, too large, wrong DEK length,
+  CRC32C mismatch).
+- **Unreadable:** the stored value is not a well-formed envelope, its payload
+  fails local AES-GCM authentication, or Cloud KMS answers 400 to the unwrap
+  (an AAD mismatch, but also a key-side refusal such as a disabled version).
+
+| Reader | Configuration | Unavailable | Unreadable |
+|:---|:---|:---|:---|
+| GitHub user credentials (`access`, `refresh`, `signing_key`) | `GitHubCredentialTemporaryError` (no managed-token fallback; commit signing: `signing_unavailable`) | `GitHubCredentialTemporaryError` (commit signing: `signing_unavailable`) | `credential_unreadable` (commit signing: `key_unavailable`) |
+| GitLab `decrypt` / `auditDecrypt` | `temporarily_unavailable` / `configuration_error` | `temporarily_unavailable` / `configuration_error` | `unreadable` / `decrypt_failed` |
+| Bitbucket OAuth | `temporarily_unavailable` | `temporarily_unavailable` | `reconnect_required` |
+| Bitbucket workspace token | `temporarily_unavailable` | `temporarily_unavailable` | stored envelope or local AES-GCM failure: `encryption_unreadable` invalidation; Cloud KMS 400: `reconnect_required` without invalidation |
+| `apps/web` Slack OAuth (own mapping) | `SlackCredentialDecryptionError` (also outside Vercel production, with no token exchange) | `transient`: `SlackCredentialKeysetReadError` (retryable); unusable answer: `SlackCredentialDecryptionError` | `SlackCredentialDecryptionError` |
 
 `slack-oauth` needs one extra step before its writer moves: the Slack Web API
 client still runs in `apps/web` and reads `slack_oauth_credentials`. Keep that

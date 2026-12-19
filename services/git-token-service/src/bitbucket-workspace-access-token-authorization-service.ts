@@ -7,7 +7,7 @@ import {
   platform_integrations,
 } from '@kilocode/db/schema';
 import { fenceInstallationWorkGrants } from '@kilocode/db/unattended-work-grants';
-import { decryptKeyedEnvelope, parseKeyedEnvelope } from '@kilocode/encryption';
+import { classifyEnvelope, decryptKeyedEnvelope, parseKeyedEnvelope } from '@kilocode/encryption';
 import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE,
@@ -24,6 +24,7 @@ import {
 import { and, eq, exists, isNull, lt, or, sql } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability.js';
 import { normalizeBitbucketUuid } from './bitbucket-url.js';
+import { decryptGitTokenKmsEnvelope } from './kms-envelope.js';
 import { readGitTokenServiceSecret, type StsBrokerEnv } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
@@ -103,7 +104,7 @@ export type BitbucketWorkspaceAccessTokenAuthorizationResult =
   | { status: 'reconnect_required' }
   | { status: 'temporarily_unavailable' };
 
-type AuthorizationEnv = Pick<CloudflareEnv, 'HYPERDRIVE' | 'STS'> &
+type AuthorizationEnv = Pick<CloudflareEnv, 'HYPERDRIVE' | 'STS' | 'KMS_GCP'> &
   StsBrokerEnv & {
     BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID?: string;
     BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY?: string;
@@ -423,6 +424,15 @@ class DrizzleBitbucketWorkspaceAccessTokenAuthorizationStore implements Bitbucke
   }
 }
 
+function acceptedWorkspaceToken(
+  token: string
+): { status: 'available'; token: string } | { status: 'unreadable' } {
+  if (!hasBitbucketAccessTokenFamilyPrefix(token) || !hasVisibleAsciiOnly(token)) {
+    return { status: 'unreadable' };
+  }
+  return { status: 'available', token };
+}
+
 function temporarilyUnavailable(reason: string): { status: 'temporarily_unavailable' } {
   console.warn('[bitbucket-workspace-token] Authorization unavailable', { reason });
   return { status: 'temporarily_unavailable' };
@@ -506,6 +516,7 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
     const currentTime = (this.dependencies.now ?? (() => new Date()))();
     const decrypted = await this.decrypt(candidate);
     if (decrypted.status === 'temporarily_unavailable') return decrypted;
+    if (decrypted.status === 'reconnect_required') return decrypted;
     if (decrypted.status === 'unreadable') {
       await this.invalidateWithStore(
         store,
@@ -574,7 +585,34 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
     | { status: 'available'; token: string }
     | { status: 'temporarily_unavailable' }
     | { status: 'unreadable' }
+    | { status: 'reconnect_required' }
   > {
+    const aad = buildBitbucketWorkspaceAccessTokenAad({
+      organizationId: candidate.organizationId,
+      integrationId: candidate.integrationId,
+      credentialId: candidate.credentialId,
+      credentialVersion: candidate.credentialVersion,
+    });
+    if (classifyEnvelope(candidate.tokenEncrypted) === 'gcp-kms') {
+      // `unreadable` invalidates the row. A KMS row reaches it only when the stored
+      // value is not a well-formed envelope, its payload fails local AES-GCM
+      // authentication, or the authenticated token is not a Bitbucket access token.
+      // A Cloud KMS 400 is either an AAD mismatch or a key-side refusal such as a
+      // disabled version; the client cannot tell them apart, so it asks for a
+      // reconnect without invalidating. Every outage, identity refusal, wrong
+      // CryptoKey, or unusable Cloud KMS answer is temporarily unavailable.
+      const result = await decryptGitTokenKmsEnvelope(this.env, candidate.tokenEncrypted, aad);
+      if (result.status === 'configuration_error' || result.status === 'temporarily_unavailable') {
+        return temporarilyUnavailable(`kms_${result.status}`);
+      }
+      if (result.status === 'unreadable') {
+        return result.proof === 'stored_envelope'
+          ? { status: 'unreadable' }
+          : { status: 'reconnect_required' };
+      }
+      return acceptedWorkspaceToken(result.plaintext);
+    }
+
     const keyId = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID;
     const encodedPublicKey = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY;
     let encodedPrivateKey: string;
@@ -629,20 +667,12 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
         candidate.tokenEncrypted,
         BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME,
         { active: { keyId, privateKeyPem } },
-        buildBitbucketWorkspaceAccessTokenAad({
-          organizationId: candidate.organizationId,
-          integrationId: candidate.integrationId,
-          credentialId: candidate.credentialId,
-          credentialVersion: candidate.credentialVersion,
-        })
+        aad
       );
     } catch {
       return { status: 'unreadable' };
     }
-    if (!hasBitbucketAccessTokenFamilyPrefix(token) || !hasVisibleAsciiOnly(token)) {
-      return { status: 'unreadable' };
-    }
-    return { status: 'available', token };
+    return acceptedWorkspaceToken(token);
   }
 
   private async invalidateWithStore(

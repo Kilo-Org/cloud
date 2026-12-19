@@ -5033,6 +5033,10 @@ export const organization_invitations = pgTable(
     index('IDX_organization_invitations_org_id').on(table.organization_id),
     index('IDX_organization_invitations_email').on(table.email),
     index('IDX_organization_invitations_expires_at').on(table.expires_at),
+    index('IDX_organization_invitations_pending_org_expires_role')
+      .on(table.organization_id, table.expires_at, table.role)
+      .concurrently()
+      .where(sql`${table.accepted_at} IS NULL`),
   ]
 );
 

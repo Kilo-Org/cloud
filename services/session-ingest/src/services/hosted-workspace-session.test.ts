@@ -1,4 +1,7 @@
 import type { WorkerDb } from '@kilocode/db/client';
+import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -7,9 +10,11 @@ import {
 } from './hosted-workspace-session';
 
 const workspaceId = 'worktree_11111111-1111-4111-8111-111111111111';
+const otherWorkspaceId = 'worktree_22222222-2222-4222-8222-222222222222';
 const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
 const kiloSessionId = 'ses_11111111111111111111111111';
 const siblingSessionId = 'ses_22222222222222222222222222';
+const childSessionId = 'ses_33333333333333333333333333';
 
 const target = {
   session_id: kiloSessionId,
@@ -50,8 +55,43 @@ function lockedSelectBuilder(value: unknown[], lock: () => void, ordered: boolea
   };
 }
 
-function createDb(options: { deleteRows: boolean }) {
+type DeleteRow = {
+  session_id: string;
+  cloud_agent_worktree_id: string | null;
+  parent_session_id: string | null;
+  organization_id: string | null;
+  cloud_agent_session_id: string;
+  git_url: string | null;
+  git_branch: string | null;
+  created_on_platform: string;
+};
+
+type RecordedUpdate = { table: unknown; values: Record<string, unknown>; condition: unknown };
+type RecordedDelete = { table: unknown; condition: unknown };
+
+function sessionDeleteRow(overrides: Partial<DeleteRow> = {}): DeleteRow {
+  return {
+    session_id: kiloSessionId,
+    cloud_agent_worktree_id: workspaceId,
+    parent_session_id: null,
+    organization_id: null,
+    cloud_agent_session_id: cloudAgentSessionId,
+    git_url: null,
+    git_branch: null,
+    created_on_platform: 'agent-manager',
+    ...overrides,
+  };
+}
+
+function createDb(options: {
+  deleteRows: boolean;
+  rows?: DeleteRow[];
+  treeRows?: { session_id: string; depth: number }[];
+  manifestRows?: unknown[];
+}) {
   const locks: string[] = [];
+  const updates: RecordedUpdate[] = [];
+  const deletes: RecordedDelete[] = [];
   const builders = [
     selectBuilder([target]),
     lockedSelectBuilder([{ deletionStartedAt: null }], () => locks.push('worktree'), false),
@@ -73,40 +113,43 @@ function createDb(options: { deleteRows: boolean }) {
       () => locks.push('roots'),
       true
     ),
-    selectBuilder([
-      {
-        session_id: kiloSessionId,
-        cloud_agent_worktree_id: workspaceId,
-        parent_session_id: null,
-        organization_id: null,
-        cloud_agent_session_id: cloudAgentSessionId,
-        git_url: null,
-        git_branch: null,
-        created_on_platform: 'agent-manager',
-      },
-    ]),
-    manifestSelectBuilder([
-      {
-        session_manifest: [
-          {
-            sessionId: kiloSessionId,
-            cloudAgentSessionId,
-            createdAt: '2026-01-01T00:00:00.000Z',
-          },
-        ],
-      },
-    ]),
+    selectBuilder(options.rows ?? [sessionDeleteRow()]),
+    manifestSelectBuilder(
+      options.manifestRows ?? [
+        {
+          session_manifest: [
+            {
+              sessionId: kiloSessionId,
+              cloudAgentSessionId,
+              createdAt: '2026-01-01T00:00:00.000Z',
+            },
+          ],
+        },
+      ]
+    ),
   ];
   let selectIndex = 0;
   const tx = {
     select: vi.fn(() => builders[selectIndex++]),
-    execute: vi.fn(() => Promise.resolve({ rows: [{ session_id: kiloSessionId, depth: 0 }] })),
+    execute: vi.fn(() =>
+      Promise.resolve({ rows: options.treeRows ?? [{ session_id: kiloSessionId, depth: 0 }] })
+    ),
     insert: vi.fn(() => ({
       values: vi.fn(() => ({ onConflictDoUpdate: vi.fn(async () => undefined) })),
     })),
-    delete: vi.fn(() => ({ where: vi.fn(() => Promise.resolve()) })),
-    update: vi.fn(() => ({
-      set: vi.fn(() => ({ where: vi.fn(() => Promise.resolve()) })),
+    delete: vi.fn((table: unknown) => ({
+      where: vi.fn((condition: unknown) => {
+        deletes.push({ table, condition });
+        return Promise.resolve();
+      }),
+    })),
+    update: vi.fn((table: unknown) => ({
+      set: vi.fn((values: Record<string, unknown>) => ({
+        where: vi.fn((condition: unknown) => {
+          updates.push({ table, values, condition });
+          return Promise.resolve();
+        }),
+      })),
     })),
   };
   const db = {
@@ -114,7 +157,17 @@ function createDb(options: { deleteRows: boolean }) {
   } as unknown as WorkerDb;
 
   if (!options.deleteRows) builders.splice(3, 2);
-  return { db, locks };
+  return { db, locks, updates, deletes };
+}
+
+function tabUpdates(updates: RecordedUpdate[]) {
+  return updates.filter(
+    update => update.table === cloud_agent_worktrees && 'tab_order' in update.values
+  );
+}
+
+function sessionDeletes(deletes: RecordedDelete[]) {
+  return deletes.filter(entry => entry.table === cli_sessions_v2);
 }
 
 describe('hosted workspace session delete lock order', () => {
@@ -145,5 +198,125 @@ describe('hosted workspace session delete lock order', () => {
     ).resolves.toMatchObject({ deleted: true, deletedSessionIds: [kiloSessionId] });
 
     expect(locks).toEqual(['worktree', 'roots']);
+  });
+});
+
+describe('hosted workspace session delete batching', () => {
+  it('batches tab removal and session deletion for a workspace subtree', async () => {
+    const { db, updates, deletes } = createDb({
+      deleteRows: true,
+      rows: [
+        sessionDeleteRow(),
+        sessionDeleteRow({ session_id: childSessionId, parent_session_id: kiloSessionId }),
+      ],
+      treeRows: [
+        { session_id: childSessionId, depth: 1 },
+        { session_id: kiloSessionId, depth: 0 },
+      ],
+    });
+
+    await expect(
+      deleteHostedWorkspaceSessionRows(db, {
+        kiloUserId: 'oauth/batch',
+        workspaceId,
+        sessionId: kiloSessionId,
+        cloudAgentSessionId,
+      })
+    ).resolves.toMatchObject({
+      deleted: true,
+      deletedSessionIds: [childSessionId, kiloSessionId],
+    });
+
+    const tabs = tabUpdates(updates);
+    const sessionDeleteCalls = sessionDeletes(deletes);
+    expect(tabs).toHaveLength(1);
+    expect(sessionDeleteCalls).toHaveLength(1);
+
+    const dialect = new PgDialect();
+    const update = tabs[0]!;
+    const closedQuery = dialect.sqlToQuery(update.values.closed_session_ids as SQL);
+    expect(closedQuery.sql).toContain('WITH ORDINALITY');
+    expect(closedQuery.sql).toContain('ORDER BY ord');
+    expect(closedQuery.sql).not.toContain('array_remove');
+
+    const updateWhere = dialect.sqlToQuery(update.condition as SQL);
+    expect(updateWhere.sql).toContain('&&');
+    expect(updateWhere.params[0]).toBe(workspaceId);
+    expect(updateWhere.params[1]).toBe('oauth/batch');
+    expect(
+      updateWhere.params.some(
+        param =>
+          Array.isArray(param) && param.includes(kiloSessionId) && param.includes(childSessionId)
+      )
+    ).toBe(true);
+
+    const deleteQuery = dialect.sqlToQuery(sessionDeleteCalls[0]!.condition as SQL);
+    expect(deleteQuery.sql).toContain('"cli_sessions_v2"."kilo_user_id" =');
+    expect(deleteQuery.sql).toContain('"cli_sessions_v2"."session_id" = ANY(');
+    expect(deleteQuery.params).toContain('oauth/batch');
+    expect(
+      deleteQuery.params.some(
+        param =>
+          Array.isArray(param) && param.includes(kiloSessionId) && param.includes(childSessionId)
+      )
+    ).toBe(true);
+  });
+
+  it('groups tab updates per worktree in sorted order', async () => {
+    const { db, updates, deletes } = createDb({
+      deleteRows: true,
+      rows: [
+        sessionDeleteRow({ cloud_agent_worktree_id: otherWorkspaceId }),
+        sessionDeleteRow({ cloud_agent_worktree_id: workspaceId }),
+      ],
+      treeRows: [
+        { session_id: childSessionId, depth: 1 },
+        { session_id: kiloSessionId, depth: 0 },
+      ],
+    });
+
+    await deleteHostedWorkspaceSessionRows(db, {
+      kiloUserId: 'oauth/multi',
+      workspaceId,
+      sessionId: kiloSessionId,
+      cloudAgentSessionId,
+    });
+
+    const dialect = new PgDialect();
+    const tabs = tabUpdates(updates);
+    expect(tabs).toHaveLength(2);
+    expect(tabs.map(update => dialect.sqlToQuery(update.condition as SQL).params[0])).toEqual([
+      workspaceId,
+      otherWorkspaceId,
+    ]);
+    expect(sessionDeletes(deletes)).toHaveLength(1);
+  });
+
+  it('skips tab updates when no deleted row has a worktree id', async () => {
+    const { db, updates, deletes } = createDb({
+      deleteRows: true,
+      rows: [
+        sessionDeleteRow({ cloud_agent_worktree_id: null }),
+        sessionDeleteRow({
+          session_id: childSessionId,
+          cloud_agent_worktree_id: null,
+          parent_session_id: kiloSessionId,
+        }),
+      ],
+      treeRows: [
+        { session_id: childSessionId, depth: 1 },
+        { session_id: kiloSessionId, depth: 0 },
+      ],
+    });
+
+    await deleteHostedWorkspaceSessionRows(db, {
+      kiloUserId: 'oauth/null-worktree',
+      workspaceId,
+      sessionId: kiloSessionId,
+      cloudAgentSessionId,
+    });
+
+    expect(tabUpdates(updates)).toHaveLength(0);
+    expect(sessionDeletes(deletes)).toHaveLength(1);
   });
 });

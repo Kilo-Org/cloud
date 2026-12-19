@@ -811,7 +811,7 @@ describe('new indexes serve their production queries', () => {
     expect(plan(captured[0] as string)).toContain('IX_paid_model_requests_assignment');
   });
 
-  it('receipt acceptance charges by primary-key delta without rescanning request usage', () => {
+  it('receipt acceptance writes only the canonical receipt and model-request transition', () => {
     const captured: string[] = [];
     const db = capturingD1(captured);
     acceptPaidAttemptUsageStatements(db, {
@@ -827,20 +827,15 @@ describe('new indexes serve their production queries', () => {
         projectId: 'project-1',
       },
     });
-    expect(captured).toHaveLength(3);
-    const detail = plan(captured[1] as string);
-    expect(detail).toContain(
-      'SEARCH usage USING INDEX sqlite_autoindex_paid_attempt_usage_1 (usage_id=?)'
+    // No statement mirrors spend onto paid_benchmark_requests: receipts are canonical.
+    expect(captured).toHaveLength(2);
+    expect(captured.some(sql => sql.includes('UPDATE paid_benchmark_requests'))).toBe(false);
+    const insert = plan(captured[0] as string);
+    expect(insert).toContain(
+      'SEARCH model USING INDEX IX_paid_model_requests_assignment (assignment_id=?)'
     );
-    expect(detail).toContain(
-      'SEARCH paid_benchmark_requests USING INDEX ' +
-        'sqlite_autoindex_paid_benchmark_requests_1 (id=?)'
-    );
-    expect(detail).not.toContain('paid_model_requests');
-    expect(detail).not.toContain('IX_paid_attempt_usage_request');
-    expect(detail).not.toContain('SUM(');
-    // Statement 2 transitions the model request by primary key.
-    const applied = plan(captured[2] as string);
+    // Statement 1 transitions the model request by primary key.
+    const applied = plan(captured[1] as string);
     expect(applied).toContain(
       'SEARCH paid_attempt_usage USING INDEX sqlite_autoindex_paid_attempt_usage_1 (usage_id=?)'
     );
@@ -1841,7 +1836,7 @@ describe('terminal-incomplete paid close', () => {
           return (sql: string) => {
             // Another invocation commits a pause after this read's counts statement is
             // prepared but before the batch runs: the snapshot must show one consistent state.
-            if (!paused && sql.includes('GROUP BY status')) {
+            if (!paused && sql.includes('GROUP BY 1')) {
               paused = true;
               sqlite
                 .prepare(
@@ -1899,7 +1894,7 @@ describe('terminal-incomplete paid close', () => {
       get(target, property) {
         if (property === 'prepare')
           return (sql: string) => {
-            if (sql.includes('GROUP BY status')) countGroups += 1;
+            if (sql.includes('GROUP BY 1')) countGroups += 1;
             return target.prepare(sql);
           };
         const value = Reflect.get(target, property);

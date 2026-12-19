@@ -317,6 +317,71 @@ function caseKeyPredicate(prefix = ''): string {
     = ? AND ${column('rep')} = ? AND ${column('case_id')} = ?`;
 }
 
+/**
+ * Live display status derived from the canonical `benchmark_case_runs` row joined on the
+ * five-column case key AND the generation the request row joined. Request-scoped
+ * `reused`/`done`/`paused` rows and every row of a closed request keep their recorded
+ * status; a live request's stale `queued` row reflecting a running, settled or failed
+ * canonical run reports the run's state instead. A missing or other-generation run leaves
+ * the recorded status untouched.
+ */
+export function liveRequestCaseStatusSql(
+  requestCaseAlias: string,
+  requestAlias: string,
+  runAlias: string
+): string {
+  const rc = requestCaseAlias;
+  const req = requestAlias;
+  const run = runAlias;
+  return `CASE
+    WHEN ${rc}.status IN ('reused', 'done', 'paused') THEN ${rc}.status
+    WHEN ${req}.status NOT IN ('preparing', 'active') THEN ${rc}.status
+    WHEN ${run}.status IS NULL THEN ${rc}.status
+    WHEN ${run}.status = 'running' THEN 'running'
+    WHEN ${run}.status = 'queued' THEN 'queued'
+    WHEN ${run}.status = 'settled' THEN
+      CASE WHEN ${run}.result_usable = 1 THEN 'done' ELSE 'failed' END
+    WHEN ${run}.status = 'failed' THEN 'failed'
+    ELSE 'paused'
+  END`;
+}
+
+/**
+ * Companion reason for {@link liveRequestCaseStatusSql}: canonical terminal run reasons
+ * surface for a live request, completed runs clear the reason, and everything else keeps
+ * the recorded request-case reason.
+ */
+export function liveRequestCaseReasonSql(
+  requestCaseAlias: string,
+  requestAlias: string,
+  runAlias: string
+): string {
+  const rc = requestCaseAlias;
+  const req = requestAlias;
+  const run = runAlias;
+  return `CASE
+    WHEN ${rc}.status IN ('reused', 'done', 'paused') THEN ${rc}.reason
+    WHEN ${req}.status NOT IN ('preparing', 'active') THEN ${rc}.reason
+    WHEN ${run}.status IS NULL THEN ${rc}.reason
+    WHEN ${run}.status = 'settled' AND ${run}.result_usable = 1 THEN NULL
+    WHEN ${run}.status IN ('settled', 'failed', 'paused', 'cancelled') THEN
+      COALESCE(${run}.failure_reason, ${rc}.reason)
+    ELSE ${rc}.reason
+  END`;
+}
+
+/** Joins the canonical case run for the exact request-row generation. */
+export function liveRequestCaseRunJoinSql(requestCaseAlias: string, runAlias: string): string {
+  const rc = requestCaseAlias;
+  const run = runAlias;
+  return `${run}.engine_identity = ${rc}.engine_identity
+    AND ${run}.model = ${rc}.model
+    AND ${run}.variant = ${rc}.variant
+    AND ${run}.rep = ${rc}.rep
+    AND ${run}.case_id = ${rc}.case_id
+    AND ${run}.generation = ${rc}.generation`;
+}
+
 /** Executed model requests one case generation may admit. */
 export const CASE_INFERENCE_MAX_REQUESTS = 50;
 
@@ -1997,25 +2062,6 @@ export function acceptPaidAttemptUsageStatements(
       ),
     db
       .prepare(
-        // O(1) idempotent delta: statement 0 changes exactly one row only when the receipt
-        // is newly inserted, so a replay or mismatched receipt never adds to the total.
-        // The amount is read by the receipt's primary key instead of rescanning the
-        // request's usage rows.
-        `UPDATE paid_benchmark_requests
-        SET charged_microdollars = charged_microdollars + (
-            SELECT usage.microdollars FROM paid_attempt_usage AS usage
-            WHERE usage.usage_id = ?
-          ),
-          updated_at = ?
-        WHERE id = (
-            SELECT NULLIF(usage.request_id, '') FROM paid_attempt_usage AS usage
-            WHERE usage.usage_id = ?
-          )
-          AND changes() = 1`
-      )
-      .bind(input.usageId, at, input.usageId),
-    db
-      .prepare(
         `UPDATE paid_model_requests SET state = 'completed', updated_at = ?
         WHERE id = (
             SELECT model_request_id FROM paid_attempt_usage WHERE usage_id = ?
@@ -3245,10 +3291,23 @@ export async function readPaidBenchmarkRequest(
   db: D1Database,
   requestId: string
 ): Promise<PaidBenchmarkRequestRow | null> {
-  return db
-    .prepare(`SELECT * FROM paid_benchmark_requests WHERE id = ?`)
+  const row = await db
+    .prepare(
+      `SELECT request.*,
+        COALESCE((
+          SELECT SUM(usage.microdollars) FROM paid_attempt_usage AS usage
+          WHERE usage.request_id = request.id AND usage.platform_covered = 0
+        ), 0) AS canonical_charged_microdollars
+      FROM paid_benchmark_requests AS request WHERE request.id = ?`
+    )
     .bind(requestId)
-    .first<PaidBenchmarkRequestRow>();
+    .first<PaidBenchmarkRequestRow & { canonical_charged_microdollars: number }>();
+  if (!row) return null;
+  const { canonical_charged_microdollars, ...request } = row;
+  return {
+    ...request,
+    charged_microdollars: Number(canonical_charged_microdollars),
+  };
 }
 
 export type ActiveRequestLiveness = {
@@ -4224,12 +4283,12 @@ export async function readPaidBenchmarkProgressSnapshot(
   }
   const cursorPredicate = cursor
     ? `AND (
-        engine_identity > ? OR
-        (engine_identity = ? AND (
-          model > ? OR
-          (model = ? AND (
-            variant > ? OR
-            (variant = ? AND (rep > ? OR (rep = ? AND case_id > ?)))
+        rc.engine_identity > ? OR
+        (rc.engine_identity = ? AND (
+          rc.model > ? OR
+          (rc.model = ? AND (
+            rc.variant > ? OR
+            (rc.variant = ? AND (rc.rep > ? OR (rc.rep = ? AND rc.case_id > ?)))
           ))
         ))
       )`
@@ -4249,6 +4308,9 @@ export async function readPaidBenchmarkProgressSnapshot(
     : [];
   // One D1 batch runs every read in a single transaction, so the request row, the counts and
   // the case page are one snapshot: no concurrent settle can land between them.
+  const liveStatus = liveRequestCaseStatusSql('rc', 'req', 'run');
+  const liveReason = liveRequestCaseReasonSql('rc', 'req', 'run');
+  const runJoin = liveRequestCaseRunJoinSql('rc', 'run');
   const batchResults = await db.batch([
     db
       .prepare(
@@ -4260,16 +4322,22 @@ export async function readPaidBenchmarkProgressSnapshot(
       .bind(input.requestId),
     db
       .prepare(
-        `SELECT status, COUNT(*) AS count FROM paid_benchmark_request_cases
-        WHERE request_id = ? GROUP BY status`
+        `SELECT ${liveStatus} AS status, COUNT(*) AS count
+        FROM paid_benchmark_request_cases AS rc
+        JOIN paid_benchmark_requests AS req ON req.id = rc.request_id
+        LEFT JOIN benchmark_case_runs AS run ON ${runJoin}
+        WHERE rc.request_id = ? GROUP BY 1`
       )
       .bind(input.requestId),
     db
       .prepare(
-        `SELECT engine_identity, model, variant, rep, case_id, status, covered_by_kilo, reason
-        FROM paid_benchmark_request_cases
-        WHERE request_id = ? ${cursorPredicate}
-        ORDER BY engine_identity, model, variant, rep, case_id LIMIT ?`
+        `SELECT rc.engine_identity, rc.model, rc.variant, rc.rep, rc.case_id,
+          ${liveStatus} AS status, rc.covered_by_kilo, ${liveReason} AS reason
+        FROM paid_benchmark_request_cases AS rc
+        JOIN paid_benchmark_requests AS req ON req.id = rc.request_id
+        LEFT JOIN benchmark_case_runs AS run ON ${runJoin}
+        WHERE rc.request_id = ? ${cursorPredicate}
+        ORDER BY rc.engine_identity, rc.model, rc.variant, rc.rep, rc.case_id LIMIT ?`
       )
       .bind(input.requestId, ...cursorBindings, limit + 1),
     // Billed and pending are scoped to THIS request only: `usage.request_id` for a pool
@@ -4341,10 +4409,11 @@ export async function readPaidBenchmarkProgressSnapshot(
   const usageTotals = [...usageByCase.values()].reduce(
     (totals, row) => ({
       billed: totals.billed + Number(row.billed),
+      billedMicrodollars: totals.billedMicrodollars + Number(row.billed_microdollars),
       covered: totals.covered + Number(row.covered),
       coveredMicrodollars: totals.coveredMicrodollars + Number(row.covered_microdollars),
     }),
-    { billed: 0, covered: 0, coveredMicrodollars: 0 }
+    { billed: 0, billedMicrodollars: 0, covered: 0, coveredMicrodollars: 0 }
   );
   const countMap: Partial<Record<string, number>> = Object.fromEntries(
     (countRows?.results ?? []).map(row => [row.status, Number(row.count)])
@@ -4354,7 +4423,7 @@ export async function readPaidBenchmarkProgressSnapshot(
     id: request.id,
     estimateMicrodollars: request.estimate_microdollars,
     maximumMicrodollars: request.maximum_microdollars,
-    chargedMicrodollars: request.charged_microdollars,
+    chargedMicrodollars: usageTotals.billedMicrodollars,
     billedModelRequests: usageTotals.billed,
     kiloCoveredModelRequests: usageTotals.covered,
     kiloCoveredMicrodollars: usageTotals.coveredMicrodollars,

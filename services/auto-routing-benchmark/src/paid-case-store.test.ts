@@ -4062,3 +4062,98 @@ describe('unreconciled serving-pair refusal', () => {
     ).toEqual({ status: 'failed' });
   });
 });
+
+describe('canonical spend and live case status', () => {
+  let sqlite: DatabaseSync;
+  let db: D1Database;
+
+  beforeEach(async () => {
+    sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    db = sqliteD1(sqlite);
+    seedRun(sqlite, 'run-1');
+    seedChunk(sqlite, { chunkId: 'chunk-1', runId: 'run-1', token: 'token-1', slot: 1 });
+    await seedRequest(db, 'request-a', alice);
+    await enqueue(db, 'request-a');
+    await claim(db, { runId: 'run-1', token: 'token-1' });
+  });
+
+  it('derives request and progress spend from canonical receipts despite drifted mirrors', async () => {
+    const run = await caseRun(db);
+    const paid = await payModelRequest(db, {
+      generation: run.generation,
+      modelRequestId: UUID_1,
+    });
+    await acceptUsage(db, {
+      assignmentId: paid.assignmentId,
+      usageId: USAGE_1,
+      owner: alice,
+      microdollars: 40,
+      generation: run.generation,
+    });
+    // Drift both denormalized spend mirrors: neither may influence any reader.
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_requests SET charged_microdollars = 999 WHERE id = 'request-a'`
+      )
+      .run();
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET charged_microdollars = 777
+        WHERE request_id = 'request-a'`
+      )
+      .run();
+
+    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(40);
+    const progress = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
+    if (progress.status === 'empty') throw new Error('expected progress');
+    expect(progress.chargedMicrodollars).toBe(40);
+    expect(progress.cases[0]?.chargedMicrodollars).toBe(40);
+  });
+
+  it('derives live running and terminal status from canonical runs while preserving closed rows', async () => {
+    const run = await caseRun(db);
+    // Claiming the canonical run never rewrote the display row: it is still queued.
+    expect(
+      sqlite
+        .prepare(`SELECT status FROM paid_benchmark_request_cases WHERE request_id = 'request-a'`)
+        .get()
+    ).toEqual({ status: 'queued' });
+
+    const running = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
+    if (running.status === 'empty') throw new Error('expected progress');
+    expect(running.status).toBe('active');
+    expect(running.counts.running).toBe(1);
+    expect(running.counts.queued).toBe(0);
+    expect(running.cases[0]?.status).toBe('running');
+
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs SET status = 'failed', failure_reason = 'provider down'
+        WHERE generation = ?`
+      )
+      .run(run.generation);
+    const failed = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
+    if (failed.status === 'empty') throw new Error('expected progress');
+    expect(failed.counts.failed).toBe(1);
+    expect(failed.counts.running).toBe(0);
+    expect(failed.cases[0]).toMatchObject({ status: 'failed', reason: 'provider down' });
+
+    // A closed request keeps its recorded queued row even while the canonical run is live.
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs SET status = 'running', failure_reason = NULL
+        WHERE generation = ?`
+      )
+      .run(run.generation);
+    sqlite
+      .prepare(`UPDATE paid_benchmark_requests SET status = 'completed' WHERE id = 'request-a'`)
+      .run();
+    const closed = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
+    if (closed.status === 'empty') throw new Error('expected progress');
+    expect(closed.status).toBe('completed');
+    expect(closed.counts.queued).toBe(1);
+    expect(closed.counts.running).toBe(0);
+    expect(closed.cases[0]?.status).toBe('queued');
+  });
+});

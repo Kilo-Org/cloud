@@ -13,6 +13,9 @@ import { deliverPaidCaseCancellations } from './run';
 import {
   decodeProgressCursor,
   encodeProgressCursor,
+  liveRequestCaseReasonSql,
+  liveRequestCaseRunJoinSql,
+  liveRequestCaseStatusSql,
   paidCaseRunId,
   paidCoveragePairsCteSql,
   pausePaidBenchmarkRequestStatements,
@@ -35,12 +38,18 @@ const MAX_LIMIT = 100;
 
 const ADMIN_REQUEST_COLUMNS = `id, owner_type, owner_id, organization_id, router, router_id,
   status, created_at, activated_at, paused_at, completed_at, estimate_microdollars,
-  maximum_microdollars, charged_microdollars, pause_reason, actor_user_id, failure_reason,
+  maximum_microdollars, pause_reason, actor_user_id, failure_reason,
   failure_retryable`;
 
 type AdminRequestRow = Omit<
   PaidBenchmarkRequestRow,
-  'quote_id' | 'pool_version' | 'engine_identity' | 'context' | 'updated_at' | 'last_staged_at'
+  | 'quote_id'
+  | 'pool_version'
+  | 'engine_identity'
+  | 'context'
+  | 'updated_at'
+  | 'last_staged_at'
+  | 'charged_microdollars'
 >;
 
 type AdminCaseCounts = PaidBenchmarkAdminRequest['counts'];
@@ -344,11 +353,16 @@ export async function listPaidBenchmarkAdminRequests(
   if (rows.length === 0) return { requests: [], nextCursor: null };
   const requestIds = rows.map(row => row.id);
   const placeholders = requestIds.map(() => '?').join(', ');
+  const liveStatus = liveRequestCaseStatusSql('rc', 'req', 'run');
+  const runJoin = liveRequestCaseRunJoinSql('rc', 'run');
   const [counts, user, cover, payers, detachRows] = await Promise.all([
     db
       .prepare(
-        `SELECT request_id, status, COUNT(*) AS count FROM paid_benchmark_request_cases
-        WHERE request_id IN (${placeholders}) GROUP BY request_id, status`
+        `SELECT rc.request_id, ${liveStatus} AS status, COUNT(*) AS count
+        FROM paid_benchmark_request_cases AS rc
+        JOIN paid_benchmark_requests AS req ON req.id = rc.request_id
+        LEFT JOIN benchmark_case_runs AS run ON ${runJoin}
+        WHERE rc.request_id IN (${placeholders}) GROUP BY rc.request_id, 2`
       )
       .bind(...requestIds)
       .all<{ request_id: string; status: string; count: number }>(),
@@ -457,12 +471,12 @@ export async function readPaidBenchmarkAdminProgress(
   }
   const cursorPredicate = cursor
     ? `AND (
-        engine_identity > ? OR
-        (engine_identity = ? AND (
-          model > ? OR
-          (model = ? AND (
-            variant > ? OR
-            (variant = ? AND (rep > ? OR (rep = ? AND case_id > ?)))
+        rc.engine_identity > ? OR
+        (rc.engine_identity = ? AND (
+          rc.model > ? OR
+          (rc.model = ? AND (
+            rc.variant > ? OR
+            (rc.variant = ? AND (rc.rep > ? OR (rc.rep = ? AND rc.case_id > ?)))
           ))
         ))
       )`
@@ -480,22 +494,31 @@ export async function readPaidBenchmarkAdminProgress(
         cursor[4],
       ]
     : [];
+  const liveStatus = liveRequestCaseStatusSql('rc', 'req', 'run');
+  const liveReason = liveRequestCaseReasonSql('rc', 'req', 'run');
+  const runJoin = liveRequestCaseRunJoinSql('rc', 'run');
   const batchResults = await db.batch([
     db
       .prepare(`SELECT ${ADMIN_REQUEST_COLUMNS} FROM paid_benchmark_requests WHERE id = ?`)
       .bind(input.requestId),
     db
       .prepare(
-        `SELECT status, COUNT(*) AS count FROM paid_benchmark_request_cases
-        WHERE request_id = ? GROUP BY status`
+        `SELECT ${liveStatus} AS status, COUNT(*) AS count
+        FROM paid_benchmark_request_cases AS rc
+        JOIN paid_benchmark_requests AS req ON req.id = rc.request_id
+        LEFT JOIN benchmark_case_runs AS run ON ${runJoin}
+        WHERE rc.request_id = ? GROUP BY 1`
       )
       .bind(input.requestId),
     db
       .prepare(
-        `SELECT engine_identity, model, variant, rep, case_id, status, covered_by_kilo, reason
-        FROM paid_benchmark_request_cases
-        WHERE request_id = ? ${cursorPredicate}
-        ORDER BY engine_identity, model, variant, rep, case_id LIMIT ?`
+        `SELECT rc.engine_identity, rc.model, rc.variant, rc.rep, rc.case_id,
+          ${liveStatus} AS status, rc.covered_by_kilo, ${liveReason} AS reason
+        FROM paid_benchmark_request_cases AS rc
+        JOIN paid_benchmark_requests AS req ON req.id = rc.request_id
+        LEFT JOIN benchmark_case_runs AS run ON ${runJoin}
+        WHERE rc.request_id = ? ${cursorPredicate}
+        ORDER BY rc.engine_identity, rc.model, rc.variant, rc.rep, rc.case_id LIMIT ?`
       )
       .bind(input.requestId, ...cursorBindings, limit + 1),
     db.prepare(perCaseUsageCoverageSql('r.id = ?1')).bind(input.requestId),

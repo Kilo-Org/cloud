@@ -4,7 +4,9 @@ import {
   ModelIdSchema,
   parseModelId,
   queryErrorRateBaseline,
+  queryErrorRates,
   queryTtfbBaseline,
+  queryTtfbExceedRates,
 } from '../src/alerting/query';
 import { registerAlertingConfigRoutes } from '../src/alerting/config-routes';
 import type { AeQueryEnv } from '../src/alerting/query';
@@ -105,6 +107,82 @@ describe('baseline query builders', () => {
 
     expect(row.p50_ttfb_3d).toBe(100);
     expect(lastSqlBody).toContain("'openai/gpt-4o-mini'");
+    fetchSpy.mockRestore();
+  });
+});
+
+describe('model-filtered alert queries', () => {
+  it('queryErrorRates emits a deduplicated IN predicate for multiple models', async () => {
+    const fetchSpy = mockAeResponse([]);
+
+    const rows = await queryErrorRates(5, 1, makeAeEnv(), undefined, ['gpt-4', 'gpt-4o', 'gpt-4']);
+
+    expect(rows).toEqual([]);
+    expect(lastSqlBody).toContain("AND blob2 IN ('gpt-4', 'gpt-4o')");
+    expect(lastSqlBody.match(/blob2 IN/g)).toHaveLength(1);
+    fetchSpy.mockRestore();
+  });
+
+  it('queryErrorRates emits an equality predicate for one model', async () => {
+    const fetchSpy = mockAeResponse([]);
+
+    await queryErrorRates(5, 1, makeAeEnv(), undefined, ['gpt-4']);
+
+    expect(lastSqlBody).toContain("AND blob2 = 'gpt-4'");
+    fetchSpy.mockRestore();
+  });
+
+  it('queryErrorRates leaves the SQL unfiltered when models is omitted', async () => {
+    const fetchSpy = mockAeResponse([]);
+
+    await queryErrorRates(5, 1, makeAeEnv());
+
+    expect(lastSqlBody).not.toContain('blob2 =');
+    expect(lastSqlBody).not.toContain('blob2 IN');
+    fetchSpy.mockRestore();
+  });
+
+  it('queryErrorRates returns [] without fetching when models is empty', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    const rows = await queryErrorRates(5, 1, makeAeEnv(), undefined, []);
+
+    expect(rows).toEqual([]);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
+
+  it('queryErrorRates rejects an invalid model id before fetching', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    await expect(
+      queryErrorRates(5, 1, makeAeEnv(), undefined, ['gpt-4', 'bad model'])
+    ).rejects.toThrow('Invalid model id');
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
+
+  it('queryTtfbExceedRates emits a deduplicated predicate and short-circuits on empty', async () => {
+    const fetchSpy = mockAeResponse([]);
+
+    await queryTtfbExceedRates(5, 1, 1000, makeAeEnv(), undefined, ['gpt-4', 'gpt-4o', 'gpt-4']);
+    expect(lastSqlBody).toContain("AND blob2 IN ('gpt-4', 'gpt-4o')");
+
+    fetchSpy.mockClear();
+    const fetchCount = fetchSpy.mock.calls.length;
+    const rows = await queryTtfbExceedRates(5, 1, 1000, makeAeEnv(), undefined, new Set());
+    expect(rows).toEqual([]);
+    expect(fetchSpy.mock.calls.length).toBe(fetchCount);
+    fetchSpy.mockRestore();
+  });
+
+  it('queryTtfbExceedRates rejects an invalid model id before fetching', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    await expect(queryTtfbExceedRates(5, 1, 1000, makeAeEnv(), undefined, ["x'"])).rejects.toThrow(
+      'Invalid model id'
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
     fetchSpy.mockRestore();
   });
 });

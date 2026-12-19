@@ -381,11 +381,12 @@ describe('pool-audit', () => {
     const makeArenaSnap = (eloOffset: number) => {
       const overall: ArenaRow[] = [
         {
+          // Cheaper on Overall ($11.01) but $22.70 on Coding — must NOT board-shop past the $15 cap
           modelName: 'Expensive Flagship (Max)',
           slug: 'expensive-flagship-max',
-          eloScore: 1490 + eloOffset,
-          costPerTaskUsd: 22.7,
-          timePerTaskMin: 46.9,
+          eloScore: 1448 + eloOffset,
+          costPerTaskUsd: 11.01,
+          timePerTaskMin: 25.0,
         },
         {
           modelName: 'Balanced Flagship (Max)',
@@ -409,7 +410,11 @@ describe('pool-audit', () => {
           timePerTaskMin: 1.0,
         },
       ];
-      const coding = overall;
+      const coding: ArenaRow[] = overall.map(r =>
+        r.slug === 'expensive-flagship-max'
+          ? { ...r, eloScore: 1492 + eloOffset, costPerTaskUsd: 22.7, timePerTaskMin: 46.9 }
+          : r
+      );
       const multimodal = [overall[0]!, overall[1]!, overall[2]!];
       return {
         scrapedAt: '2026-12-19T00:00:00.000Z',

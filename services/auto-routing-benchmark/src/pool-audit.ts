@@ -772,19 +772,28 @@ export function auditPlatformPools(params: {
 
     const overallRows = eligibleArena.filter(c => c.board === 'overall');
     const codingRows = eligibleArena.filter(c => c.board === 'coding');
-    const multimodalRows = eligibleArena
-      .filter(c => c.board === 'multimodal')
-      .sort((a, b) => b.arenaRow.eloScore - a.arenaRow.eloScore);
+    const multimodalRows = eligibleArena.filter(c => c.board === 'multimodal');
 
     const topOverallElo = overallRows.reduce((m, c) => Math.max(m, c.arenaRow.eloScore), 0);
     const topCodingElo = codingRows.reduce((m, c) => Math.max(m, c.arenaRow.eloScore), 0);
 
+    // Map coding-board $/task by slug so expensive coding models cannot bypass the
+    // budget cap by board-shopping on the shorter-task Overall board.
+    const codingCostBySlug = new Map<string, number>();
+    for (const row of validatedArena.snapshot.coding) {
+      codingCostBySlug.set(row.slug, row.costPerTaskUsd);
+    }
+
+    // Rank Multimodal top-N on the full Arena board (not post-catalog filtering).
+    const topBoardMultimodalSlugs = new Set(
+      [...validatedArena.snapshot.multimodal]
+        .sort((a, b) => b.eloScore - a.eloScore)
+        .slice(0, arenaMultimodalTopN)
+        .map(r => r.slug)
+    );
     topArenaMultimodalTargets = new Set<string>();
-    const seenMm = new Set<string>();
     for (const row of multimodalRows) {
-      if (seenMm.size >= arenaMultimodalTopN) break;
-      if (!seenMm.has(row.resolvedTarget)) {
-        seenMm.add(row.resolvedTarget);
+      if (topBoardMultimodalSlugs.has(row.arenaRow.slug)) {
         topArenaMultimodalTargets.add(row.kiloId);
         topArenaMultimodalTargets.add(row.resolvedTarget);
       }
@@ -794,6 +803,7 @@ export function auditPlatformPools(params: {
       targetMap: Map<string, PoolCandidateReport>,
       item: EnrichedArena,
       board: 'overall' | 'coding',
+      topElo: number,
       profile: ProductionTokenProfile | null,
       paretoOptimal: boolean,
       reasons: string[]
@@ -809,11 +819,16 @@ export function auditPlatformPools(params: {
       };
       if (existing) {
         if (!existing.admittedBy.includes(sourceTag)) existing.admittedBy.push(sourceTag);
+        existing.paretoOptimal = existing.paretoOptimal || paretoOptimal;
         for (const r of reasons) {
           if (!existing.reasons.includes(r)) existing.reasons.push(r);
         }
         if (!existing.arenaBestRow || arenaInfo.eloScore > existing.arenaBestRow.eloScore) {
           existing.arenaBestRow = arenaInfo;
+          if (!existing.admittedBy.includes('aa')) {
+            existing.costPerTaskUsd = arenaInfo.costPerTaskUsd;
+            existing.timePerTaskMin = arenaInfo.timePerTaskMin ?? 0;
+          }
         }
         return;
       }
@@ -834,7 +849,13 @@ export function auditPlatformPools(params: {
             ttftSec: 0,
             timePerTaskMin: item.arenaRow.timePerTaskMin ?? 0,
             prodWeightedCostUsd,
-            rankValueProxy: prodWeightedCostUsd,
+            rankValueProxy: computeRankValueProxy({
+              prodWeightedCostUsd,
+              ttftSec: 0,
+              timePerTaskMin: item.arenaRow.timePerTaskMin ?? 0,
+              aaScore: item.arenaRow.eloScore,
+              topScore: topElo,
+            }),
             variantCount: item.variantCount,
             contextLength: item.catalogModel.context_length ?? null,
             supportsImage: item.supportsImage,
@@ -853,12 +874,17 @@ export function auditPlatformPools(params: {
     ] as const) {
       if (rows.length === 0 || topElo <= 0) continue;
 
-      // Arena Efficient: Elo floor + Arena task-cost cap + epsilon-Pareto band across all efforts
-      const arenaEffPool = rows.filter(
-        c =>
+      // Arena Efficient: Elo floor + Arena task-cost cap (coding cost respected when present) + epsilon-Pareto band
+      const arenaEffPool = rows.filter(c => {
+        const effectiveCost =
+          board === 'overall'
+            ? Math.max(c.arenaRow.costPerTaskUsd, codingCostBySlug.get(c.arenaRow.slug) ?? 0)
+            : c.arenaRow.costPerTaskUsd;
+        return (
           c.arenaRow.eloScore >= topElo - arenaEfficientMinEloGap &&
-          c.arenaRow.costPerTaskUsd <= arenaEfficientMaxCostPerTaskUsd
-      );
+          effectiveCost <= arenaEfficientMaxCostPerTaskUsd
+        );
+      });
       for (const item of arenaEffPool) {
         const paretoTask = isWithinParetoBand(
           item,
@@ -878,17 +904,22 @@ export function auditPlatformPools(params: {
         const reasons: string[] = [];
         if (paretoTask) reasons.push(`arena_${board}_pareto_task_${efficientParetoEpsilon}x`);
         if (paretoProd) reasons.push(`arena_${board}_pareto_prod_${efficientParetoEpsilon}x`);
-        mergeArenaCandidate(effSelectedByModel, item, board, effProfile, true, reasons);
+        mergeArenaCandidate(effSelectedByModel, item, board, topElo, effProfile, true, reasons);
       }
 
-      // Arena Frontier: Elo floor + explicit budget envelope + flagship or strict Pareto
-      const arenaFroPool = rows.filter(
-        c =>
+      // Arena Frontier: Elo floor + explicit budget envelope (no board-shopping past coding cap) + flagship or strict Pareto
+      const arenaFroPool = rows.filter(c => {
+        const effectiveCost =
+          board === 'overall'
+            ? Math.max(c.arenaRow.costPerTaskUsd, codingCostBySlug.get(c.arenaRow.slug) ?? 0)
+            : c.arenaRow.costPerTaskUsd;
+        return (
           c.arenaRow.eloScore >= topElo - arenaFrontierMinEloGap &&
-          c.arenaRow.costPerTaskUsd <= arenaFrontierMaxCostPerTaskUsd &&
+          effectiveCost <= arenaFrontierMaxCostPerTaskUsd &&
           (maxFrontierProdCostUsd === null ||
             computeProdWeightedCostUsd(c.pricing, froProfile) <= maxFrontierProdCostUsd)
-      );
+        );
+      });
       for (const item of arenaFroPool) {
         const isFlagship = item.arenaRow.eloScore >= topElo - arenaFrontierFlagshipEloGap;
         const paretoTask = isWithinParetoBand(
@@ -914,6 +945,7 @@ export function auditPlatformPools(params: {
           froSelectedByModel,
           item,
           board,
+          topElo,
           froProfile,
           paretoTask || paretoProd,
           reasons

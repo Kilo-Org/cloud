@@ -662,7 +662,17 @@ describe('worker targets', () => {
         },
       }
     );
-    expect(slackStep).toEqual({ nextCursor: 'scm|', counts: {} });
+    expect(slackStep).toEqual({
+      nextCursor: 'scm|',
+      counts: {
+        slack_already_kms: 0,
+        slack_legacy_rsa: 0,
+        slack_scanned: 0,
+        slack_unknown: 0,
+        slack_verify_failed: 0,
+        slack_verify_ok: 0,
+      },
+    });
 
     const scm1 = await run({
       mode: 'dry-run',

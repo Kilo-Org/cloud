@@ -1,4 +1,4 @@
-/* eslint-disable import/no-nodejs-modules, no-new-func, typescript/no-implied-eval, typescript/no-unsafe-call, typescript/no-unsafe-type-assertion, vitest/no-conditional-in-test -- the probe is page-side source; running that exact string against a test DOM is the point, and the fixture branches per shadow-root mode */
+/* eslint-disable import/no-nodejs-modules, max-lines, no-new-func, typescript/no-implied-eval, typescript/no-unsafe-call, typescript/no-unsafe-type-assertion, vitest/no-conditional-in-test -- the probe is page-side source; running that exact string against a test DOM is the point, and the fixture branches per shadow-root mode */
 import { describe, expect, it } from 'vitest';
 import { JSDOM } from 'jsdom';
 import { SENSITIVE_FIELD_PRESENCE_PROBE_EXPRESSION } from './browser-agent-probes';
@@ -218,7 +218,7 @@ describe('sensitive field presence probe', () => {
     }
   });
 
-  it('falls back to open shadow roots when chrome.dom.openOrClosedShadowRoot throws or returns null', () => {
+  it('falls back to open shadow roots when chrome.dom.openOrClosedShadowRoot throws', () => {
     const previous = Object.getOwnPropertyDescriptor(globalThis, 'chrome');
 
     try {
@@ -228,19 +228,11 @@ describe('sensitive field presence probe', () => {
 
           document.body.append(openHost);
           openHost.attachShadow({ mode: 'open' }).innerHTML = '<input type="password">';
-          const closedHost = document.createElement('div');
-
-          document.body.append(closedHost);
-          closedHost.attachShadow({ mode: 'closed' }).innerHTML = '<input type="password">';
           Object.defineProperty(globalThis, 'chrome', {
             configurable: true,
             value: {
               dom: {
-                openOrClosedShadowRoot(node: Node) {
-                  if (node === closedHost) {
-                    return null;
-                  }
-
+                openOrClosedShadowRoot() {
                   throw new Error('closed roots unavailable');
                 },
               },
@@ -248,6 +240,62 @@ describe('sensitive field presence probe', () => {
           });
         })
       ).toStrictEqual({ closed: false, present: true });
+    } finally {
+      if (previous === undefined) {
+        Reflect.deleteProperty(globalThis, 'chrome');
+      } else {
+        Object.defineProperty(globalThis, 'chrome', previous);
+      }
+    }
+  });
+
+  it('falls back to open shadow roots when chrome.dom.openOrClosedShadowRoot returns null', () => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'chrome');
+
+    try {
+      expect(
+        probe(document => {
+          const openHost = document.createElement('div');
+
+          document.body.append(openHost);
+          openHost.attachShadow({ mode: 'open' }).innerHTML = '<input type="password">';
+          Object.defineProperty(globalThis, 'chrome', {
+            configurable: true,
+            value: { dom: { openOrClosedShadowRoot: () => null } },
+          });
+        })
+      ).toStrictEqual({ closed: false, present: true });
+    } finally {
+      if (previous === undefined) {
+        Reflect.deleteProperty(globalThis, 'chrome');
+      } else {
+        Object.defineProperty(globalThis, 'chrome', previous);
+      }
+    }
+  });
+
+  it('reports a custom element as closed when chrome.dom.openOrClosedShadowRoot throws', () => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'chrome');
+
+    try {
+      expect(
+        probe(document => {
+          const host = document.createElement('my-widget');
+
+          document.body.append(host);
+          host.attachShadow({ mode: 'closed' }).innerHTML = '<input type="password">';
+          Object.defineProperty(globalThis, 'chrome', {
+            configurable: true,
+            value: {
+              dom: {
+                openOrClosedShadowRoot() {
+                  throw new Error('closed roots unavailable');
+                },
+              },
+            },
+          });
+        })
+      ).toStrictEqual({ closed: true, present: false });
     } finally {
       if (previous === undefined) {
         Reflect.deleteProperty(globalThis, 'chrome');

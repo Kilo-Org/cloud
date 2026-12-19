@@ -42,12 +42,24 @@ export const runIsolatedAgentProbe = (
   const htmlNameOf = (element: Element): string =>
     element.namespaceURI === 'http://www.w3.org/1999/xhtml' ? element.localName : '';
   // Firefox gives content scripts `openOrClosedShadowRoot` and Chrome gives `chrome.dom.openOrClosedShadowRoot`, so a closed root is read like an open one, as the debugger's pierced DOM is.
+  // A failed read means the world lacks closed-root access, so the walk treats unreadable custom elements as possibly closed.
+  let closedRootReadFailed = false;
+  const openOrClosedShadowRootOf = (element: Element): ShadowRoot | null => {
+    try {
+      return (
+        (element as Element & { readonly openOrClosedShadowRoot?: ShadowRoot | null })
+          .openOrClosedShadowRoot ?? null
+      );
+    } catch {
+      // A world without closed-root access falls back to the open root below.
+      closedRootReadFailed = true;
+      return null;
+    }
+  };
   const shadowRootOf = (element: Element): ShadowRoot | null => {
-    const openOrClosed = (
-      element as Element & { readonly openOrClosedShadowRoot?: ShadowRoot | null }
-    ).openOrClosedShadowRoot;
+    const openOrClosed = openOrClosedShadowRootOf(element);
 
-    if (openOrClosed !== undefined && openOrClosed !== null) {
+    if (openOrClosed !== null) {
       return openOrClosed;
     }
 
@@ -57,7 +69,8 @@ export const runIsolatedAgentProbe = (
       }
     ).chrome?.dom;
 
-    if (chromeDom !== undefined && typeof chromeDom.openOrClosedShadowRoot === 'function') {
+    // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates the injected browser API at the world boundary
+    if (typeof chromeDom?.openOrClosedShadowRoot === 'function') {
       try {
         const root = chromeDom.openOrClosedShadowRoot(element);
 
@@ -66,16 +79,22 @@ export const runIsolatedAgentProbe = (
         }
       } catch {
         // A world without closed-root access falls back to the open root below.
+        closedRootReadFailed = true;
       }
     }
 
     return element.shadowRoot;
   };
   const closedRootsReadable = (): boolean => {
+    if (closedRootReadFailed) {
+      return false;
+    }
+
     const root = document.documentElement;
 
     if (root !== null && 'openOrClosedShadowRoot' in root) {
-      return true;
+      openOrClosedShadowRootOf(root);
+      return !closedRootReadFailed;
     }
 
     const chromeDom = (
@@ -84,6 +103,7 @@ export const runIsolatedAgentProbe = (
       }
     ).chrome?.dom;
 
+    // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates the injected browser API at the world boundary
     return typeof chromeDom?.openOrClosedShadowRoot === 'function';
   };
   // The serialized probe receives the page window as `window`, not as `globalThis`.
@@ -450,29 +470,28 @@ export const runIsolatedAgentProbe = (
       if (name !== 'iframe' && name !== 'frame') {
         const inner = shadowRootOf(element)?.activeElement ?? null;
 
-        if (inner !== null && inner !== element) {
-          element = inner;
-          continue;
+        if (inner === null || inner === element) {
+          return JSON.stringify({ probe: classify(element) });
         }
 
-        return JSON.stringify({ probe: classify(element) });
+        element = inner;
+      } else {
+        let inner: Document | null = null;
+
+        try {
+          // eslint-disable-next-line typescript/no-unsafe-type-assertion -- only iframe/frame elements reach this branch
+          inner = (element as HTMLIFrameElement).contentDocument;
+        } catch {
+          inner = null;
+        }
+
+        if (inner === null) {
+          return JSON.stringify({ frameId: frameIdOf(element) });
+        }
+
+        current = inner;
+        element = current.activeElement;
       }
-
-      let inner: Document | null = null;
-
-      try {
-        // eslint-disable-next-line typescript/no-unsafe-type-assertion -- only iframe/frame elements reach this branch
-        inner = (element as HTMLIFrameElement).contentDocument;
-      } catch {
-        inner = null;
-      }
-
-      if (inner === null) {
-        return JSON.stringify({ frameId: frameIdOf(element) });
-      }
-
-      current = inner;
-      element = current.activeElement;
     }
 
     return JSON.stringify({});
@@ -546,7 +565,6 @@ export const runIsolatedAgentProbe = (
   }
 
   if (kind === 'presence') {
-    const readsClosedRoots = closedRootsReadable();
     let closed = false;
     const scan = (root: Document | ShadowRoot): boolean => {
       const fields = [...root.querySelectorAll('input, textarea, select')];
@@ -562,7 +580,7 @@ export const runIsolatedAgentProbe = (
           if (scan(shadow)) {
             return true;
           }
-        } else if (!readsClosedRoots && htmlNameOf(element).includes('-')) {
+        } else if (htmlNameOf(element).includes('-') && !closedRootsReadable()) {
           closed = true;
         }
       }
@@ -575,7 +593,6 @@ export const runIsolatedAgentProbe = (
   }
 
   if (kind === 'boxes') {
-    const readsClosedRoots = closedRootsReadable();
     const fields: ProbeBox[] = [];
     const owners: {
       readonly box: ProbeBox;
@@ -604,7 +621,7 @@ export const runIsolatedAgentProbe = (
 
         if (shadow !== null) {
           scan(shadow);
-        } else if (!readsClosedRoots && htmlNameOf(element).includes('-')) {
+        } else if (htmlNameOf(element).includes('-') && !closedRootsReadable()) {
           // A custom element may hold a closed root this world cannot open, so its whole box is masked.
           fields.push(boxOf(element));
         }

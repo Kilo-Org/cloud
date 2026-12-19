@@ -32,6 +32,14 @@ const runInPage = (
     readonly selector?: string;
     /** Builds what markup cannot: shadow roots, layout boxes, Firefox-only element members. */
     readonly setup?: (window: JSDOM['window']) => void;
+    /** Chrome's isolated-world closed-root reader, when the case tests it. */
+    readonly chrome?:
+      | {
+          readonly dom?: {
+            readonly openOrClosedShadowRoot?: (node: Node) => ShadowRoot | null;
+          };
+        }
+      | undefined;
   } = {}
 ): unknown => {
   const dom = new JSDOM(html, {
@@ -57,7 +65,10 @@ const runInPage = (
         dom.window.location,
         dom.window,
         dom.window.HTMLIFrameElement,
-        { browser: { runtime: { getFrameId: page.frameIdOf ?? (() => -1) } } },
+        {
+          browser: { runtime: { getFrameId: page.frameIdOf ?? (() => -1) } },
+          chrome: page.chrome,
+        },
         kind,
         page.selector ?? ''
       )
@@ -273,10 +284,12 @@ describe('isolated agent probe in the page', () => {
           const root = host.attachShadow({ mode: 'closed' });
 
           root.innerHTML = '<input type="password">';
+          const roots: ReadonlyMap<Element, ShadowRoot> = new Map([[host, root]]);
+
           Object.defineProperty(window.Element.prototype, 'openOrClosedShadowRoot', {
             configurable: true,
             get(this: Element) {
-              return this === host ? root : null;
+              return roots.get(this);
             },
           });
         },
@@ -300,10 +313,12 @@ describe('isolated agent probe in the page', () => {
           const closedRoot = closedHost.attachShadow({ mode: 'closed' });
 
           closedRoot.innerHTML = '<input type="password" value="closed-secret">';
+          const roots: ReadonlyMap<Element, ShadowRoot> = new Map([[closedHost, closedRoot]]);
+
           Object.defineProperty(window.Element.prototype, 'openOrClosedShadowRoot', {
             configurable: true,
             get(this: Element) {
-              return this === closedHost ? closedRoot : null;
+              return roots.get(this);
             },
           });
         },
@@ -311,23 +326,70 @@ describe('isolated agent probe in the page', () => {
     ).toStrictEqual({ values: ['nested-secret', 'closed-secret'] });
   });
 
-  it('includes sensitive field boxes inside shadow roots', () => {
+  it('includes sensitive field boxes inside open and readable closed shadow roots', () => {
     expect(
-      runInPage('<div id="host"></div>', 'field-boxes', {
+      runInPage('<div id="open-host"></div><div id="closed-host"></div>', 'field-boxes', {
         setup: window => {
-          const host = window.document.querySelector<HTMLElement>('#host')!;
-          const root = host.attachShadow({ mode: 'open' });
+          const openHost = window.document.querySelector<HTMLElement>('#open-host')!;
+          const openRoot = openHost.attachShadow({ mode: 'open' });
 
-          root.innerHTML = '<input type="password">';
+          openRoot.innerHTML = '<input type="password">';
+          const closedHost = window.document.querySelector<HTMLElement>('#closed-host')!;
+          const closedRoot = closedHost.attachShadow({ mode: 'closed' });
+
+          closedRoot.innerHTML = '<input type="password">';
+          const closedField = closedRoot.querySelector('input')!;
+          const roots: ReadonlyMap<Element, ShadowRoot> = new Map([[closedHost, closedRoot]]);
+
+          Object.defineProperty(window.Element.prototype, 'openOrClosedShadowRoot', {
+            configurable: true,
+            get(this: Element) {
+              return roots.get(this);
+            },
+          });
           window.Element.prototype.getBoundingClientRect = function getBoundingClientRect() {
             return { height: 20, left: 0, top: 10, width: 30 } as DOMRect;
+          };
+          closedField.getBoundingClientRect = function getBoundingClientRect() {
+            return { height: 20, left: 40, top: 10, width: 30 } as DOMRect;
           };
         },
       })
     ).toStrictEqual({
-      boxes: [{ height: 20, width: 30, x: 0, y: 10 }],
+      boxes: [
+        // eslint-disable-next-line id-length -- a frame box carries x/y, like the CDP box model it comes from
+        { height: 20, width: 30, x: 0, y: 10 },
+        // eslint-disable-next-line id-length -- a frame box carries x/y, like the CDP box model it comes from
+        { height: 20, width: 30, x: 40, y: 10 },
+      ],
       scrollX: 0,
       scrollY: 0,
+    });
+  });
+
+  it('masks a custom element when chrome.dom.openOrClosedShadowRoot throws', () => {
+    expect(
+      runInPage('<x-pay id="host"></x-pay>', 'boxes', {
+        chrome: {
+          dom: {
+            openOrClosedShadowRoot() {
+              throw new Error('closed roots unavailable');
+            },
+          },
+        },
+        setup: window => {
+          const host = window.document.querySelector<HTMLElement>('#host')!;
+          const root = host.attachShadow({ mode: 'closed' });
+
+          root.innerHTML = '<input type="password">';
+          window.Element.prototype.getBoundingClientRect = function getBoundingClientRect() {
+            return { height: 20, left: 7, top: 10, width: 30 } as DOMRect;
+          };
+        },
+      })
+    ).toStrictEqual({
+      fields: [{ height: 20, left: 7, top: 10, width: 30 }],
+      owners: [],
     });
   });
 
@@ -340,11 +402,12 @@ describe('isolated agent probe in the page', () => {
 
           root.innerHTML = '<input type="password">';
           const input = root.querySelector('input')!;
+          const roots: ReadonlyMap<Element, ShadowRoot> = new Map([[host, root]]);
 
           Object.defineProperty(window.Element.prototype, 'openOrClosedShadowRoot', {
             configurable: true,
             get(this: Element) {
-              return this === host ? root : null;
+              return roots.get(this);
             },
           });
           Object.defineProperty(root, 'activeElement', { configurable: true, value: input });

@@ -97,6 +97,7 @@ describe('handleQueue', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     globalThis.fetch = originalFetch;
     vi.restoreAllMocks();
   });
@@ -335,6 +336,97 @@ describe('handleQueue', () => {
     expect(headers['authorization']).toBe('Bearer gw-token-xyz');
     expect(headers['fly-force-instance-id']).toBe('machine-abc');
     expect(init.body).toBe(TEST_PUBSUB_BODY);
+    expect(init.redirect).toBe('manual');
+  });
+
+  it('rejects controller redirect responses without following them', async () => {
+    const kiloclawFetch = mockKiloclawResponses(
+      {
+        flyAppName: 'test-app',
+        flyMachineId: 'machine-abc',
+        status: 'running',
+        gmailNotificationsEnabled: true,
+      },
+      'gw-token-xyz'
+    );
+    const { env, queueSend } = createMockEnv(kiloclawFetch);
+    const response = new Response('', {
+      status: 302,
+      headers: { location: 'https://evil.example/redirected' },
+    });
+    const cancelSpy = vi.spyOn(response.body!, 'cancel');
+    globalThis.fetch = vi.fn().mockResolvedValue(response);
+    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const msg = createMockMessage({
+      userId: TEST_USER,
+      pubSubBody: TEST_PUBSUB_BODY,
+      messageId: TEST_MESSAGE_ID,
+    });
+
+    await handleQueue(createBatch([msg]), env);
+
+    const [, init] = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0] as [
+      string,
+      RequestInit,
+    ];
+    expect(init.redirect).toBe('manual');
+    expect(cancelSpy).toHaveBeenCalledOnce();
+    expect(msg.ack).toHaveBeenCalledOnce();
+    expect(msg.retry).not.toHaveBeenCalled();
+    expect(queueSend).not.toHaveBeenCalled();
+    expect(consoleWarn.mock.calls).toEqual([
+      [`[gmail-push] Controller returned redirect 302 for user ${TEST_USER}, dropping`],
+    ]);
+  });
+
+  it('aborts a stalled controller request after the timeout and retries with backoff', async () => {
+    vi.useFakeTimers();
+    const kiloclawFetch = mockKiloclawResponses(
+      {
+        flyAppName: 'test-app',
+        flyMachineId: 'machine-abc',
+        status: 'running',
+        gmailNotificationsEnabled: true,
+      },
+      'gw-token-xyz'
+    );
+    const { env, queueSend } = createMockEnv(kiloclawFetch);
+    globalThis.fetch = vi.fn(
+      (_url: Parameters<typeof fetch>[0], init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          if (!init?.signal) {
+            reject(new Error('missing abort signal'));
+            return;
+          }
+          init.signal.addEventListener('abort', () =>
+            reject(new DOMException('The operation was aborted.', 'AbortError'))
+          );
+        })
+    );
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const msg = createMockMessage({
+      userId: TEST_USER,
+      pubSubBody: TEST_PUBSUB_BODY,
+      messageId: TEST_MESSAGE_ID,
+    });
+
+    const pending = handleQueue(createBatch([msg]), env);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await pending;
+
+    const [, init] = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0] as [
+      string,
+      RequestInit,
+    ];
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+    expect(init.signal?.aborted).toBe(true);
+    expect(msg.ack).toHaveBeenCalledOnce();
+    expect(msg.retry).not.toHaveBeenCalled();
+    expect(queueSend).toHaveBeenCalledWith(
+      expect.objectContaining({ attempt: 1 }),
+      expect.objectContaining({ delaySeconds: 60 })
+    );
   });
 
   it('acks on controller 400 (permanent error)', async () => {

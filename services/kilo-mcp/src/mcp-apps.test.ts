@@ -120,7 +120,12 @@ describe('MCP Apps (io.modelcontextprotocol/ui, SEP-1865)', () => {
         new Request('https://mcp.kiloapps.io/mcp', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'MCP-Protocol-Version': '2025-11-25' },
-          body: JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'resources/read', params: { uri } }),
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 5,
+            method: 'resources/read',
+            params: { uri },
+          }),
         }),
         AUTH
       );

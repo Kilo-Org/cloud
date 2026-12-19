@@ -179,11 +179,12 @@ export async function getMcpTask(options: TaskExecOptions, taskId: string): Prom
   }
   const envelope = ChildSessionEnvelopeSchema.safeParse(rawJson);
   const direct = ChildSessionWireSchema.safeParse(rawJson);
-  const record = envelope.success && envelope.data.session
-    ? envelope.data.session
-    : direct.success
-      ? direct.data
-      : {};
+  const record =
+    envelope.success && envelope.data.session
+      ? envelope.data.session
+      : direct.success
+        ? direct.data
+        : {};
   const task = sessionObjectToTask(record, taskId);
   if (!task) {
     throw new JsonRpcFailure(-32602, `Task not found: "${taskId}".`);
@@ -224,11 +225,12 @@ export async function getMcpTaskResult(
     const rawJson: unknown = JSON.parse(rawResult.text);
     const envelope = ChildSessionEnvelopeSchema.safeParse(rawJson);
     const direct = ChildSessionWireSchema.safeParse(rawJson);
-    const record = envelope.success && envelope.data.session
-      ? envelope.data.session
-      : direct.success
-        ? direct.data
-        : {};
+    const record =
+      envelope.success && envelope.data.session
+        ? envelope.data.session
+        : direct.success
+          ? direct.data
+          : {};
     status = mapChildSessionStatus(record.status ?? record.state);
   } catch {
     // Keep raw text payload below.

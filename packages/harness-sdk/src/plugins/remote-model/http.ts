@@ -2,7 +2,7 @@ import { Effect } from 'effect';
 import type { HttpResponse } from '../../core/fetch.js';
 import { ModelError, type ModelRequest } from '../../core/model.js';
 import type { RetryPolicyService } from '../../core/retry.js';
-import type { AbortHandle } from '../gateway/stream.js';
+import type { AbortHandle } from '../gateway/http.js';
 import type { Wire } from '../gateway/wire/wire.js';
 import type { RemoteModelConfig } from './index.js';
 

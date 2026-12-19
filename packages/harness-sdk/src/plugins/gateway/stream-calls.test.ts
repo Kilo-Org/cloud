@@ -1,15 +1,13 @@
 import { Effect, Stream } from 'effect';
 import { expect, it } from 'vitest';
 import { ModelError, zeroUsage, type ModelEvent } from '../../core/model.js';
-import { limits } from './indexed-calls.js';
-import { collect, lastOf, type Tally } from './stream.js';
+import { collect, lastOf, limits, type Tally } from './stream.js';
 
 const tally = (): Tally => ({
   usage: zeroUsage,
   model: undefined,
   stop: 'unknown',
-  open: undefined,
-  indexed: undefined,
+  calls: undefined,
   called: false,
   buffered: 0,
 });
@@ -22,6 +20,23 @@ const start = (
     kind: 'callStart',
     id: call.id,
     name: call.name ?? 'run',
+    ...(call.text === undefined ? {} : { text: call.text }),
+  });
+
+const open = (
+  state: Tally,
+  call: {
+    readonly key: string;
+    readonly id: string;
+    readonly name?: string;
+    readonly text?: string;
+  }
+) =>
+  collect(state, {
+    kind: 'callStart',
+    id: call.id,
+    name: call.name ?? 'run',
+    key: call.key,
     ...(call.text === undefined ? {} : { text: call.text }),
   });
 
@@ -98,5 +113,112 @@ it('closes open indexed calls at stream end and releases their buffer', async ()
   const events = await closeAtEnd(state);
   expect(events.filter(event => event.kind === 'toolCall')).toHaveLength(2);
   expect(state.buffered).toBe(0);
-  expect(state.indexed?.size ?? 0).toBe(0);
+  expect(state.calls?.size ?? 0).toBe(0);
+});
+
+it('keeps sequential and keyed calls separate and closes both at stream end', async () => {
+  const state = tally();
+  start(state, { id: 'seq' });
+  collect(state, { kind: 'callStart', id: 'keyed', name: 'run', key: 'k' });
+  collect(state, { kind: 'callArguments', text: '{}', key: 'k' });
+  const events = collect(state, { kind: 'callEnd', key: 'k' });
+  expect(events).toEqual([
+    { kind: 'toolCall', call: { id: 'keyed', name: 'run', arguments: '{}' } },
+  ]);
+  expect(state.buffered).toBe('seq'.length + 3);
+  const final = await closeAtEnd(state);
+  expect(final.filter(event => event.kind === 'toolCall')).toEqual([
+    { kind: 'toolCall', call: { id: 'seq', name: 'run', arguments: '' } },
+  ]);
+  expect(state.buffered).toBe(0);
+  expect(state.calls?.size ?? 0).toBe(0);
+});
+
+it('fails when too many indexed tool calls are open', () => {
+  const state = tally();
+  for (let count = 0; count < limits.indexed; count += 1) {
+    open(state, { key: `${count}`, id: `${count}` });
+  }
+  expect(() => open(state, { key: 'over', id: 'over' })).toThrow(ModelError);
+});
+
+it('fails when an indexed tool call name exceeds the limit', () => {
+  const state = tally();
+  open(state, { key: 'n', id: 'n', name: '' });
+  collect(state, { kind: 'callArguments', text: '', name: 'n'.repeat(limits.name), key: 'n' });
+  const long = { kind: 'callArguments' as const, text: '', name: 'n', key: 'n' };
+  expect(() => collect(state, long)).toThrow(ModelError);
+});
+
+it('fails when indexed call arguments accumulate past the limit', () => {
+  const state = tally();
+  open(state, { key: 'c', id: 'c' });
+  const chunk = 'a'.repeat(limits.args / 2 + 1);
+  collect(state, { kind: 'callArguments', text: chunk, key: 'c' });
+  expect(() => collect(state, { kind: 'callArguments', text: chunk, key: 'c' })).toThrow(
+    ModelError
+  );
+});
+
+it('fails when open tool calls buffer more than the limit', () => {
+  const state = tally();
+  const text = 'a'.repeat(3 * 1024 * 1024);
+  open(state, { key: '1', id: '1', text });
+  open(state, { key: '2', id: '2', text });
+  expect(() => open(state, { key: '3', id: '3', text })).toThrow(ModelError);
+});
+
+it('charges an indexed call id to the buffer and frees it on close', () => {
+  const state = tally();
+  const id = 'i'.repeat(3 * 1024 * 1024);
+  open(state, { key: 'a', id });
+  open(state, { key: 'b', id });
+  expect(state.buffered).toBe(2 * (id.length + 3));
+  expect(() => open(state, { key: 'c', id })).toThrow(ModelError);
+  collect(state, { kind: 'callEnd', key: 'a' });
+  expect(state.buffered).toBe(id.length + 3);
+});
+
+it('frees the released buffer for another indexed call', () => {
+  const state = tally();
+  const id = 'i'.repeat(3 * 1024 * 1024);
+  open(state, { key: 'a', id });
+  open(state, { key: 'b', id });
+  collect(state, { kind: 'callEnd', key: 'a' });
+  open(state, { key: 'c', id });
+  expect(state.buffered).toBe(2 * (id.length + 3));
+  expect(() => open(state, { key: 'd', id })).toThrow(ModelError);
+});
+
+it('charges appended name and argument fragments to the open buffer', () => {
+  const state = tally();
+  open(state, { key: 'k', id: 'id', name: '' });
+  collect(state, { kind: 'callArguments', text: 'abc', name: 'run', key: 'k' });
+  expect(state.buffered).toBe(2 + 3 + 3);
+});
+
+it('checks arguments supplied on the closing frame before releasing them', () => {
+  const state = tally();
+  const id = 'i'.repeat(limits.open - limits.args + 1);
+  open(state, { key: 'k', id });
+  const end = { kind: 'callEnd' as const, key: 'k', emptyArguments: 'a'.repeat(limits.args) };
+  expect(() => collect(state, end)).toThrow(ModelError);
+});
+
+it('attaches closing-frame arguments to the call and releases its buffer', () => {
+  const state = tally();
+  open(state, { key: 'k', id: 'c' });
+  const events = collect(state, { kind: 'callEnd', key: 'k', emptyArguments: '{}' });
+  expect(events).toEqual([{ kind: 'toolCall', call: { id: 'c', name: 'run', arguments: '{}' } }]);
+  expect(state.buffered).toBe(0);
+});
+
+it('replaces an open indexed call and charges only the replacement', () => {
+  const state = tally();
+  open(state, { key: 'k', id: 'first', name: 'run', text: 'x' });
+  const events = open(state, { key: 'k', id: 'next', name: 'run', text: 'y' });
+  expect(events).toEqual([
+    { kind: 'toolCall', call: { id: 'first', name: 'run', arguments: 'x' } },
+  ]);
+  expect(state.buffered).toBe('next'.length + 'run'.length + 'y'.length);
 });

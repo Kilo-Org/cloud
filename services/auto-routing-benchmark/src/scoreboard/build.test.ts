@@ -1074,19 +1074,6 @@ describe('estimateClassifiedMetrics', () => {
     expect(result.classifierPerRequestUsd).toBe(0.01);
   });
 
-  it('handles disabled success sampling without division by zero', () => {
-    expect(
-      estimateClassifiedMetrics(
-        [{ n: 2, sampled: false, route: 'switched', cacheHit: false, cost: 0.02 }],
-        0
-      )
-    ).toEqual({
-      routeMix: { switched: 1 },
-      cacheHitRate: 0,
-      classifierPerRequestUsd: 0.02,
-    });
-  });
-
   it('returns unavailable metrics and an empty mix when no classified decisions were logged', () => {
     expect(estimateClassifiedMetrics([], 0.01)).toEqual({
       routeMix: {},

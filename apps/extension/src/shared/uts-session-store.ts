@@ -2,6 +2,12 @@ import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { FirstPartyRefreshTokenSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { createIdbConnectionPool } from './uts-idb-pool';
+import {
+  cachedChangeChannel,
+  readStoreRecord,
+  utsKeysSchema,
+  writeStoreRecord,
+} from './uts-session-store-shared';
 
 /**
  * The account store of one environment. Each environment gets its own IndexedDB database, lock and
@@ -14,10 +20,6 @@ export function utsSessionStore(environment: UtsEnvironment): string {
 
 const objectStore = 'session';
 const recordKey = 'account';
-const keysSchema = z.object({
-  privateKey: z.instanceof(CryptoKey).refine(key => key.type === 'private' && !key.extractable),
-  publicKey: z.instanceof(CryptoKey).refine(key => key.type === 'public'),
-});
 const schemas = z.discriminatedUnion('kind', [
   z.object({
     account: z.object({ grantId: z.uuid(), subject: z.string().min(1) }),
@@ -41,13 +43,7 @@ export type StoredUtsSession =
 const changes = new Map<UtsEnvironment, BroadcastChannel>();
 
 export function sessionChanges(environment: UtsEnvironment): BroadcastChannel {
-  const existing = changes.get(environment);
-  if (existing !== undefined) {
-    return existing;
-  }
-  const channel = new BroadcastChannel(utsSessionStore(environment));
-  changes.set(environment, channel);
-  return channel;
+  return cachedChangeChannel(changes, environment, utsSessionStore(environment));
 }
 
 const storePool = createIdbConnectionPool({
@@ -74,23 +70,7 @@ type StoredSessionRead =
  */
 function readSessionState(environment: UtsEnvironment): Promise<StoredSessionRead> {
   return withStore(environment, async db => {
-    const { promise, resolve, reject } = Promise.withResolvers<unknown>();
-    const request = db.transaction(objectStore).objectStore(objectStore).get(recordKey);
-    request.addEventListener(
-      'success',
-      () => {
-        resolve(request.result);
-      },
-      { once: true }
-    );
-    request.addEventListener(
-      'error',
-      () => {
-        reject(request.error);
-      },
-      { once: true }
-    );
-    const stored = await promise;
+    const stored = await readStoreRecord(db, objectStore, recordKey);
     if (stored === undefined) {
       return { kind: 'missing' };
     }
@@ -104,7 +84,7 @@ function readSessionState(environment: UtsEnvironment): Promise<StoredSessionRea
       session:
         session.kind === 'revoking'
           ? session
-          : { ...session, keys: keysSchema.safeParse(session.keys).data },
+          : { ...session, keys: utsKeysSchema.safeParse(session.keys).data },
     };
   });
 }
@@ -134,47 +114,7 @@ export async function writeSession(
   signal?: AbortSignal
 ): Promise<void> {
   const checked = record === undefined ? undefined : schemas.parse(record);
-  await withStore(environment, async db => {
-    signal?.throwIfAborted();
-    const { promise, resolve, reject } = Promise.withResolvers<void>();
-    const tx = db.transaction(objectStore, 'readwrite');
-    tx.addEventListener(
-      'complete',
-      () => {
-        resolve();
-      },
-      { once: true }
-    );
-    tx.addEventListener(
-      'abort',
-      () => {
-        reject(tx.error);
-      },
-      { once: true }
-    );
-    const store = tx.objectStore(objectStore);
-    const abort = () => {
-      try {
-        tx.abort();
-      } catch (error) {
-        // A finished transaction has already committed or aborted.
-        if (!(error instanceof DOMException && error.name === 'InvalidStateError')) {
-          throw error;
-        }
-      }
-    };
-    signal?.addEventListener('abort', abort, { once: true });
-    try {
-      if (checked === undefined) {
-        store.delete(recordKey);
-      } else {
-        store.put(checked, recordKey);
-      }
-      await promise;
-    } finally {
-      signal?.removeEventListener('abort', abort);
-    }
-  });
+  await withStore(environment, db => writeStoreRecord(db, objectStore, recordKey, checked, signal));
   // eslint-disable-next-line unicorn/require-post-message-target-origin -- BroadcastChannel is same-origin and accepts no target argument.
   sessionChanges(environment).postMessage('changed');
 }

@@ -114,7 +114,6 @@ class FakeTransaction extends EventTarget {
       throw new DOMException('transaction finished', 'InvalidStateError');
     }
     this.done = true;
-    this.error = new DOMException('aborted', 'AbortError');
     this.dispatchEvent(new Event('abort'));
   }
 }
@@ -352,5 +351,14 @@ describe('environment-separated organization storage', () => {
     expect(stale.closed).toBe(true);
     expect(fake.openCalls).toHaveLength(2);
     expect(fake.created).toHaveLength(2);
+  });
+
+  it('aborts an in-flight write when its signal aborts', async () => {
+    await writeOrgSession('development', identity, revoking);
+    const controller = new AbortController();
+    const pending = writeOrgSession('development', identity, undefined, controller.signal);
+    await Promise.resolve();
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
   });
 });

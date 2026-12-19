@@ -39,8 +39,13 @@ class TestLifecycle extends GitHubAppCredentialLifecycle {
     return this.decryptCredential(authorization, kind);
   }
 
-  encrypt(value: string, authorization: AuthorizationRow, kind: 'access' | 'refresh') {
-    return this.encryptCredential(value, authorization, kind);
+  async encrypt(value: string, authorization: AuthorizationRow, kind: 'access' | 'refresh') {
+    const writer = await this.prepareCredentialWriter(authorization);
+    try {
+      return await writer.seal(kind, value);
+    } finally {
+      writer.wipe();
+    }
   }
 }
 

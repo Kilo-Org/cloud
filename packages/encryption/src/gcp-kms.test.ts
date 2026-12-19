@@ -376,6 +376,75 @@ describe('GCP KMS envelope round trip', () => {
   });
 });
 
+describe('prepared seal', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test('wraps before sealing, then seals with no Cloud KMS call', async () => {
+    const mock = createKmsMock();
+    const prepared = await encrypter(mock).prepareSeal(AAD);
+    expect(mock.calls.map(call => call.operation)).toEqual(['encrypt']);
+
+    const raw = await prepared.seal('secret-token');
+
+    expect(mock.calls).toHaveLength(1);
+    expect(parseGcpKmsEnvelope(raw).kmsKeyVersionName).toBe(KEY_VERSION);
+    await expect(decrypter(mock).decrypt(raw, AAD)).resolves.toBe('secret-token');
+    await expect(decrypter(mock).decrypt(raw, `${AAD}:other`)).rejects.toBeInstanceOf(
+      GcpKmsRejectedError
+    );
+  });
+
+  test('is one-shot: a second seal or a seal after wipe throws', async () => {
+    const mock = createKmsMock();
+    const sealedOnce = await encrypter(mock).prepareSeal(AAD);
+    await sealedOnce.seal('first');
+    await expect(sealedOnce.seal('second')).rejects.toBeInstanceOf(GcpKmsConfigurationError);
+
+    const wiped = await encrypter(mock).prepareSeal(AAD);
+    wiped.wipe();
+    await expect(wiped.seal('late')).rejects.toBeInstanceOf(GcpKmsConfigurationError);
+  });
+
+  test('zeroes the DEK after seal and after wipe', async () => {
+    const mock = createKmsMock();
+    const getRandomValues = vi.spyOn(crypto, 'getRandomValues');
+
+    const sealed = await encrypter(mock).prepareSeal(AAD);
+    const sealedDek = getRandomValues.mock.calls[0]?.[0] as Uint8Array;
+    expect(sealedDek).toHaveLength(32);
+    expect(sealedDek.some(byte => byte !== 0)).toBe(true);
+    await sealed.seal('secret-token');
+    expect(sealedDek.every(byte => byte === 0)).toBe(true);
+
+    getRandomValues.mockClear();
+    const wiped = await encrypter(mock).prepareSeal(AAD);
+    const wipedDek = getRandomValues.mock.calls[0]?.[0] as Uint8Array;
+    expect(wipedDek.some(byte => byte !== 0)).toBe(true);
+    wiped.wipe();
+    expect(wipedDek.every(byte => byte === 0)).toBe(true);
+  });
+
+  test('zeroes the DEK and returns no handle when Cloud KMS refuses the wrap', async () => {
+    const mock = createKmsMock();
+    mock.setOverride(() => json({ error: { code: 403 } }, 403));
+    const getRandomValues = vi.spyOn(crypto, 'getRandomValues');
+
+    await expect(encrypter(mock).prepareSeal(AAD)).rejects.toBeInstanceOf(GcpKmsAuthError);
+    const dek = getRandomValues.mock.calls[0]?.[0] as Uint8Array;
+    expect(dek.every(byte => byte === 0)).toBe(true);
+  });
+
+  test('rejects an empty AAD before any KMS call', async () => {
+    const mock = createKmsMock();
+    await expect(encrypter(mock).prepareSeal('')).rejects.toBeInstanceOf(
+      GcpKmsConfigurationError
+    );
+    expect(mock.calls).toHaveLength(0);
+  });
+});
+
 describe('CRC32C integrity', () => {
   test('matches the published Castagnoli check value', () => {
     expect(crc32c(new TextEncoder().encode('123456789'))).toBe(0xe3069283);

@@ -57,6 +57,7 @@ export {
 export type {
   GcpKmsEnvelope,
   GcpKmsEncrypter,
+  PreparedGcpKmsSeal,
   GcpKmsDecrypter,
   GcpKmsCommonOptions,
   GcpKmsAuthOptions,

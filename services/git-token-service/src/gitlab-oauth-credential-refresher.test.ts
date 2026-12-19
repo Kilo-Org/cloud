@@ -7,6 +7,7 @@ import {
 } from '@kilocode/db/schema';
 import { GitLabCredentialCrypto } from './gitlab-credential-crypto.js';
 import { GitLabOAuthCredentialRefresher } from './gitlab-oauth-credential-refresher.js';
+import { fakeKmsBinding } from './kms-test-fixture';
 
 const { getWorkerDbMock } = vi.hoisted(() => ({ getWorkerDbMock: vi.fn() }));
 
@@ -181,6 +182,25 @@ function installDatabase(rows: Array<Record<string, unknown> | undefined>) {
   return state;
 }
 
+const NEW_ENVELOPES: Record<string, string> = {
+  access: 'new-access-envelope',
+  refresh: 'new-refresh-envelope',
+  'oauth-client-secret': 'new-client-secret-envelope',
+};
+
+/** Prepared seals that answer each kind with a fixed envelope, standing in for KMS or RSA. */
+function stubSeals(crypto: GitLabCredentialCrypto) {
+  const seal = vi.fn(async (kind: string, _plaintext: string) => NEW_ENVELOPES[kind] ?? kind);
+  const wipe = vi.fn();
+  const prepareSeals = vi
+    .spyOn(crypto, 'prepareSeals')
+    .mockImplementation(async ({ aads }) => ({
+      status: 'available' as const,
+      seals: { aads, seal, wipe },
+    }));
+  return { prepareSeals, seal, wipe };
+}
+
 function refreshedTokenResponse() {
   return Response.json({
     access_token: 'new-access-token',
@@ -294,9 +314,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
     });
     const crypto = new GitLabCredentialCrypto({});
     vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
-    vi.spyOn(crypto, 'encrypt')
-      .mockResolvedValueOnce({ status: 'available', ciphertext: 'new-access-envelope' })
-      .mockResolvedValueOnce({ status: 'available', ciphertext: 'new-refresh-envelope' });
+    stubSeals(crypto);
 
     await expect(
       new GitLabOAuthCredentialRefresher(
@@ -388,11 +406,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
     vi.spyOn(crypto, 'decrypt')
       .mockResolvedValueOnce({ status: 'available', token: 'refresh-token' })
       .mockResolvedValueOnce({ status: 'available', token: 'custom-client-secret' });
-    const encrypt = vi
-      .spyOn(crypto, 'encrypt')
-      .mockResolvedValueOnce({ status: 'available', ciphertext: 'new-access-envelope' })
-      .mockResolvedValueOnce({ status: 'available', ciphertext: 'new-refresh-envelope' })
-      .mockResolvedValueOnce({ status: 'available', ciphertext: 'new-client-secret-envelope' });
+    const { prepareSeals, seal } = stubSeals(crypto);
 
     await expect(
       new GitLabOAuthCredentialRefresher(
@@ -418,14 +432,12 @@ describe('GitLabOAuthCredentialRefresher', () => {
       credentialVersion: 2,
     });
 
-    expect(encrypt).toHaveBeenCalledTimes(3);
-    expect(encrypt.mock.calls[2]?.[0]).toEqual(
-      expect.objectContaining({
-        plaintext: 'custom-client-secret',
-        aad: expect.stringContaining('"credentialVersion":2'),
-      })
-    );
-    expect(encrypt.mock.calls[2]?.[0].aad).toContain('"kind":"oauth-client-secret"');
+    const aads = prepareSeals.mock.calls[0]?.[0].aads ?? {};
+    expect(Object.keys(aads)).toEqual(['access', 'refresh', 'oauth-client-secret']);
+    expect(aads['oauth-client-secret']).toContain('"credentialVersion":2');
+    expect(aads['oauth-client-secret']).toContain('"kind":"oauth-client-secret"');
+    expect(seal).toHaveBeenCalledTimes(3);
+    expect(seal).toHaveBeenCalledWith('oauth-client-secret', 'custom-client-secret');
     expect(credentialUpdates).toEqual([
       expect.objectContaining({
         access_token_encrypted: 'new-access-envelope',
@@ -442,9 +454,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
     const state = installDatabase([row]);
     const crypto = new GitLabCredentialCrypto({});
     vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
-    vi.spyOn(crypto, 'encrypt')
-      .mockResolvedValueOnce({ status: 'available', ciphertext: 'new-access-envelope' })
-      .mockResolvedValueOnce({ status: 'available', ciphertext: 'new-refresh-envelope' });
+    stubSeals(crypto);
     const depthDuringCall: number[] = [];
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
       depthDuringCall.push(state.depth);
@@ -477,6 +487,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
     const state = installDatabase([row]);
     const crypto = new GitLabCredentialCrypto({});
     vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
+    stubSeals(crypto);
     vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
       const controller = new AbortController();
       controller.abort(new DOMException('The operation timed out.', 'TimeoutError'));
@@ -600,6 +611,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
     const state = installDatabase([row]);
     const crypto = new GitLabCredentialCrypto({});
     vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
+    stubSeals(crypto);
 
     await expect(
       new GitLabOAuthCredentialRefresher(
@@ -636,9 +648,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
     const state = installDatabase([row]);
     const crypto = new GitLabCredentialCrypto({});
     vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
-    vi.spyOn(crypto, 'encrypt')
-      .mockResolvedValueOnce({ status: 'available', ciphertext: 'new-access-envelope' })
-      .mockResolvedValueOnce({ status: 'available', ciphertext: 'new-refresh-envelope' });
+    stubSeals(crypto);
 
     const stalled = Promise.withResolvers<Response>();
     let providerCalls = 0;
@@ -684,6 +694,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
     state.releaseDenied = true;
     const crypto = new GitLabCredentialCrypto({});
     vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
+    stubSeals(crypto);
 
     await expect(
       new GitLabOAuthCredentialRefresher(
@@ -707,5 +718,80 @@ describe('GitLabOAuthCredentialRefresher', () => {
       ).refresh(input)
     ).resolves.toEqual({ status: 'temporarily_unavailable' });
     expect(state.credentialUpdates).toEqual([]);
+  });
+
+  it.each([403, 503])(
+    'never spends the refresh token when Cloud KMS fails the pre-wrap with %s',
+    async status => {
+      const input = refreshInput();
+      const state = installDatabase([loadedRow(input)]);
+      const kms = fakeKmsBinding();
+      kms.failWith(status);
+      const crypto = new GitLabCredentialCrypto({ KMS_GCP: kms.binding });
+      vi.spyOn(crypto, 'decrypt').mockResolvedValue({
+        status: 'available',
+        token: 'refresh-token',
+      });
+      const providerFetch = vi.fn(async () => refreshedTokenResponse());
+
+      await expect(
+        new GitLabOAuthCredentialRefresher(
+          {
+            STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+            HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
+            GITLAB_CLIENT_ID: 'client-id',
+            STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
+          },
+          {
+            crypto,
+            now: () => new Date('2026-07-13T12:00:00.000Z'),
+            fetch: providerFetch as unknown as typeof fetch,
+          }
+        ).refresh(input)
+      ).resolves.toEqual({ status: 'temporarily_unavailable' });
+      expect(providerFetch).not.toHaveBeenCalled();
+      expect(state.leases.size).toBe(0);
+      expect(state.credentialUpdates).toEqual([]);
+      expect(state.integrationUpdates).toEqual([]);
+    }
+  );
+
+  it('seals the next generation locally under scm-oauth and wipes the unused DEKs', async () => {
+    const input = refreshInput();
+    const state = installDatabase([loadedRow(input)]);
+    const kms = fakeKmsBinding();
+    const crypto = new GitLabCredentialCrypto({ KMS_GCP: kms.binding });
+    vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
+    let kmsCallsAtExchange = -1;
+    const providerFetch = vi.fn(async () => {
+      kmsCallsAtExchange = kms.calls.length;
+      return refreshedTokenResponse();
+    });
+
+    await expect(
+      new GitLabOAuthCredentialRefresher(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
+          GITLAB_CLIENT_ID: 'client-id',
+          STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
+        },
+        {
+          crypto,
+          now: () => new Date('2026-07-13T12:00:00.000Z'),
+          fetch: providerFetch as unknown as typeof fetch,
+        }
+      ).refresh(input)
+    ).resolves.toEqual({ status: 'available', token: 'new-access-token', credentialVersion: 2 });
+    // Both wraps finished before the exchange; the commit made no Cloud KMS call.
+    expect(kmsCallsAtExchange).toBe(2);
+    expect(kms.calls).toHaveLength(2);
+    const [update] = state.credentialUpdates;
+    expect(JSON.parse(String(update?.access_token_encrypted))).toMatchObject({
+      scheme: 'gcp-kms-aes-256-gcm',
+    });
+    expect(JSON.parse(String(update?.refresh_token_encrypted))).toMatchObject({
+      scheme: 'gcp-kms-aes-256-gcm',
+    });
   });
 });

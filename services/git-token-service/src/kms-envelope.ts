@@ -7,6 +7,7 @@ import {
   type GcpKmsDecrypter,
   type GcpKmsEncrypter,
   type GcpKmsEnvelope,
+  type PreparedGcpKmsSeal,
 } from '@kilocode/encryption';
 
 export const GIT_TOKEN_KMS_SCM_OAUTH_KEY_NAME =
@@ -109,41 +110,89 @@ export async function decryptGitTokenKmsEnvelope(
  * - `temporarily_unavailable`: Cloud KMS stayed unavailable after the bounded retries, or
  *   its answer was unusable (bad JSON, wrong key, CRC32C mismatch).
  *
- * Neither failure is a reason to write RSA instead: a caller that reached this seal
- * fails the write and keeps the stored row unchanged.
+ * Neither failure is a reason to write RSA instead: the caller fails the write and
+ * keeps the stored row unchanged.
  */
-export type GitTokenKmsEncryptResult =
-  | { status: 'sealed'; ciphertext: string }
+type GitTokenKmsEncryptFailure =
   | { status: 'configuration_error' }
   | { status: 'temporarily_unavailable' };
 
-type GitTokenKmsEncryptFailure = Exclude<GitTokenKmsEncryptResult, { status: 'sealed' }>;
+/**
+ * DEKs wrapped by Cloud KMS ahead of a provider exchange, one per credential kind.
+ * `seal` runs locally with no network call, so a refresh commits inside its
+ * transaction without Cloud KMS I/O. Each kind seals once; `wipe` zeroes every
+ * unused DEK and belongs in a `finally`.
+ */
+export type PreparedGitTokenKmsSeals<Kind extends string> = {
+  seal(kind: Kind, plaintext: string): Promise<string>;
+  wipe(): void;
+};
 
-/** Seals a refreshed credential under `scm-oauth`, bound to the reader's exact AAD. */
-export async function encryptGitTokenKmsEnvelope(
+export type GitTokenKmsPrepareResult<Kind extends string> =
+  | { status: 'prepared'; seals: PreparedGitTokenKmsSeals<Kind> }
+  | GitTokenKmsEncryptFailure;
+
+/**
+ * Wraps one DEK per AAD (on `scm-oauth`, bound to the reader's exact AAD) before the
+ * caller spends a single-use provider refresh token. Any failure wipes the DEKs
+ * already wrapped; the caller then gives back its lease untouched.
+ */
+export async function prepareGitTokenKmsSeals<Kind extends string>(
   env: KmsEnv,
-  plaintext: string,
-  aad: string
-): Promise<GitTokenKmsEncryptResult> {
+  aads: Readonly<Record<Kind, string>>
+): Promise<GitTokenKmsPrepareResult<Kind>> {
+  let created: GcpKmsEncrypter | null;
   try {
     // Construction validates the binding; a malformed one is a configuration error.
-    const encrypter = createGitTokenKmsEncrypter(env);
-    if (!encrypter) return kmsEncryptFailure({ status: 'configuration_error' }, 'binding_missing');
-    return { status: 'sealed', ciphertext: await encrypter.encrypt(plaintext, aad) };
+    created = createGitTokenKmsEncrypter(env);
   } catch (error) {
-    if (!(error instanceof GcpKmsError)) {
-      return kmsEncryptFailure({ status: 'temporarily_unavailable' }, 'unexpected');
-    }
-    switch (error.kind) {
-      case 'auth':
-      case 'configuration':
-      case 'rejected':
-        return kmsEncryptFailure({ status: 'configuration_error' }, error.kind);
-      case 'transient':
-      case 'format':
-      case 'integrity':
-        return kmsEncryptFailure({ status: 'temporarily_unavailable' }, error.kind);
-    }
+    return classifyKmsEncryptError(error);
+  }
+  if (!created) return kmsEncryptFailure({ status: 'configuration_error' }, 'binding_missing');
+  const encrypter = created;
+
+  // `Object.keys` loses the key type; every key came from `aads`, whose keys are `Kind`.
+  const kinds = Object.keys(aads) as Kind[];
+  const settled = await Promise.allSettled(kinds.map(kind => encrypter.prepareSeal(aads[kind])));
+  const prepared = new Map<Kind, PreparedGcpKmsSeal>();
+  let failure: unknown;
+  settled.forEach((result, index) => {
+    if (result.status === 'fulfilled') prepared.set(kinds[index], result.value);
+    else failure ??= result.reason;
+  });
+  const wipe = () => {
+    for (const seal of prepared.values()) seal.wipe();
+  };
+  if (prepared.size !== kinds.length) {
+    wipe();
+    return classifyKmsEncryptError(failure);
+  }
+  return {
+    status: 'prepared',
+    seals: {
+      seal(kind, plaintext) {
+        const seal = prepared.get(kind);
+        if (!seal) throw new Error('No prepared seal for this credential kind');
+        return seal.seal(plaintext);
+      },
+      wipe,
+    },
+  };
+}
+
+function classifyKmsEncryptError(error: unknown): GitTokenKmsEncryptFailure {
+  if (!(error instanceof GcpKmsError)) {
+    return kmsEncryptFailure({ status: 'temporarily_unavailable' }, 'unexpected');
+  }
+  switch (error.kind) {
+    case 'auth':
+    case 'configuration':
+    case 'rejected':
+      return kmsEncryptFailure({ status: 'configuration_error' }, error.kind);
+    case 'transient':
+    case 'format':
+    case 'integrity':
+      return kmsEncryptFailure({ status: 'temporarily_unavailable' }, error.kind);
   }
 }
 

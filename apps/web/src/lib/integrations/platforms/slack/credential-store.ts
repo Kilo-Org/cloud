@@ -14,6 +14,7 @@ import {
   encryptSlackCredentialSecret,
   resolveSlackCredentialWriter,
   type SlackCredentialIdentity,
+  type SlackCredentialWriter,
 } from './credential-encryption';
 
 /**
@@ -83,11 +84,48 @@ export async function createSlackCredentialIfAbsent(
   return upsertSlackCredential(input, { onlyIfAbsent: true });
 }
 
+async function sealSlackCredential(
+  input: WriteSlackCredentialInput,
+  identity: SlackCredentialIdentity,
+  writer: SlackCredentialWriter
+): Promise<{ access: string; refresh: string | null }> {
+  const [access, refresh] = await Promise.all([
+    encryptSlackCredentialSecret(input.botToken, identity, 'access', writer),
+    input.refreshToken
+      ? encryptSlackCredentialSecret(input.refreshToken, identity, 'refresh', writer)
+      : null,
+  ]);
+  return { access, refresh };
+}
+
 async function upsertSlackCredential(
   input: WriteSlackCredentialInput,
   { onlyIfAbsent }: { onlyIfAbsent: boolean },
   database: typeof db | DrizzleTransaction = db
 ): Promise<SlackCredentialWriteOutcome> {
+  // Seal before taking the lock, so the Cloud KMS round trip (or the RSA keyset read)
+  // never holds the advisory or row lock. The AAD binds the row id and the next
+  // version, read here without a lock and re-checked under it below.
+  const [observed] = await database
+    .select({
+      id: slack_oauth_credentials.id,
+      credentialVersion: slack_oauth_credentials.credential_version,
+    })
+    .from(slack_oauth_credentials)
+    .where(eq(slack_oauth_credentials.platform_integration_id, input.integrationId))
+    .limit(1);
+  if (observed && onlyIfAbsent) return { status: 'skipped_existing' };
+
+  const writer = await resolveSlackCredentialWriter();
+  const sealedIdentity: SlackCredentialIdentity = {
+    credentialId: observed?.id ?? randomUUID(),
+    integrationId: input.integrationId,
+    slackTeamId: input.slackTeamId,
+    owner: input.owner,
+    credentialVersion: (observed?.credentialVersion ?? 0) + 1,
+  };
+  let sealed = await sealSlackCredential(input, sealedIdentity, writer);
+
   return database.transaction(async tx => {
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock(hashtextextended(${buildSlackCredentialLockKey(input.integrationId)}, 0))`
@@ -102,33 +140,29 @@ async function upsertSlackCredential(
 
     if (existing && onlyIfAbsent) return { status: 'skipped_existing' };
 
-    const writer = await resolveSlackCredentialWriter();
-
-    const credentialId = existing?.id ?? randomUUID();
+    const credentialId = existing?.id ?? sealedIdentity.credentialId;
     const credentialVersion = (existing?.credential_version ?? 0) + 1;
-    const identity: SlackCredentialIdentity = {
-      credentialId,
-      integrationId: input.integrationId,
-      slackTeamId: input.slackTeamId,
-      owner: input.owner,
-      credentialVersion,
-    };
+    if (
+      credentialId !== sealedIdentity.credentialId ||
+      credentialVersion !== sealedIdentity.credentialVersion
+    ) {
+      // Another writer committed between the unlocked read and the lock, so the sealed
+      // AAD names a stale row or version. Rare; only this race seals under the lock.
+      sealed = await sealSlackCredential(
+        input,
+        { ...sealedIdentity, credentialId, credentialVersion },
+        writer
+      );
+    }
 
     const values = {
       slack_team_id: input.slackTeamId,
       slack_enterprise_id: input.slackEnterpriseId ?? null,
       is_enterprise_install: input.isEnterpriseInstall ?? false,
       bot_user_id: input.botUserId ?? null,
-      access_token_encrypted: await encryptSlackCredentialSecret(
-        input.botToken,
-        identity,
-        'access',
-        writer
-      ),
+      access_token_encrypted: sealed.access,
       access_token_expires_at: input.accessTokenExpiresAt ?? null,
-      refresh_token_encrypted: input.refreshToken
-        ? await encryptSlackCredentialSecret(input.refreshToken, identity, 'refresh', writer)
-        : null,
+      refresh_token_encrypted: sealed.refresh,
       granted_scopes: input.grantedScopes ?? null,
       credential_version: credentialVersion,
       // A replaced credential starts a fresh refresh lifecycle.

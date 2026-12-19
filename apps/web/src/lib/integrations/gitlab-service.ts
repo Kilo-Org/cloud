@@ -1820,6 +1820,42 @@ async function updateStoredProjectAccessToken(
   });
   const validatedAt = new Date().toISOString();
   const ownerLockKey = `agent-config:${owner.type}:${owner.id}:gitlab:code_review`;
+  const projectCredentialCondition = and(
+    eq(platform_access_token_credentials.platform_integration_id, integration.id),
+    eq(platform_access_token_credentials.provider_credential_type, 'project_access_token'),
+    eq(platform_access_token_credentials.provider_resource_id, projectId)
+  );
+  const sealProjectToken = (credentialId: string, credentialVersion: number) =>
+    encryptGitLabProjectAccessToken({
+      token,
+      credentialId,
+      integrationId: integration.id,
+      providerBaseUrl,
+      owner,
+      providerResourceId: projectId,
+      credentialVersion,
+    });
+
+  // Seal before the locks, so the Cloud KMS round trip never holds the config advisory
+  // lock or the integration row lock. The AAD binds the credential id and next version:
+  // the caller's expectation names them, otherwise an unlocked read does; both are
+  // re-checked under the locks below.
+  const [observed] =
+    expected === 'absent'
+      ? []
+      : expected !== undefined
+        ? [{ id: expected.credentialId, credentialVersion: expected.credentialVersion }]
+        : await db
+            .select({
+              id: platform_access_token_credentials.id,
+              credentialVersion: platform_access_token_credentials.credential_version,
+            })
+            .from(platform_access_token_credentials)
+            .where(projectCredentialCondition)
+            .limit(1);
+  const sealedCredentialId = observed?.id ?? randomUUID();
+  const sealedCredentialVersion = (observed?.credentialVersion ?? 0) + 1;
+  let tokenEncrypted = await sealProjectToken(sealedCredentialId, sealedCredentialVersion);
 
   return db.transaction(async tx => {
     // Same order as `enrollGitLabForgeGrant` and the agent-config writers: the advisory config
@@ -1904,13 +1940,7 @@ async function updateStoredProjectAccessToken(
     const [existingCredential] = await tx
       .select()
       .from(platform_access_token_credentials)
-      .where(
-        and(
-          eq(platform_access_token_credentials.platform_integration_id, integration.id),
-          eq(platform_access_token_credentials.provider_credential_type, 'project_access_token'),
-          eq(platform_access_token_credentials.provider_resource_id, projectId)
-        )
-      )
+      .where(projectCredentialCondition)
       .limit(1);
     if (expected === 'absent') {
       if (existingCredential) throw new ProjectCredentialReplacedError();
@@ -1921,17 +1951,13 @@ async function updateStoredProjectAccessToken(
     ) {
       throw new ProjectCredentialReplacedError();
     }
-    const credentialId = existingCredential?.id ?? randomUUID();
+    const credentialId = existingCredential?.id ?? sealedCredentialId;
     const credentialVersion = (existingCredential?.credential_version ?? 0) + 1;
-    const tokenEncrypted = await encryptGitLabProjectAccessToken({
-      token,
-      credentialId,
-      integrationId: integration.id,
-      providerBaseUrl,
-      owner,
-      providerResourceId: projectId,
-      credentialVersion,
-    });
+    if (credentialId !== sealedCredentialId || credentialVersion !== sealedCredentialVersion) {
+      // Another writer committed between the unlocked read and the locks, so the sealed
+      // AAD names a stale row or version. Rare; only this race seals under the locks.
+      tokenEncrypted = await sealProjectToken(credentialId, credentialVersion);
+    }
 
     if (existingCredential) {
       const updatedCredential = await tx
@@ -2197,6 +2223,35 @@ export async function connectWithPAT(
       );
     }
 
+    const primaryCredentialCondition = and(
+      eq(platform_access_token_credentials.platform_integration_id, existingIntegration.id),
+      isNull(platform_access_token_credentials.provider_resource_id)
+    );
+    const sealPersonalToken = (credentialId: string, credentialVersion: number) =>
+      encryptGitLabPersonalAccessToken({
+        token,
+        credentialId,
+        integrationId: existingIntegration.id,
+        providerBaseUrl: normalizedInstanceUrl,
+        owner,
+        authorizedByUserId,
+        credentialVersion,
+      });
+    // Seal before the locks, so the Cloud KMS round trip never holds the integration row
+    // lock. The AAD binds the credential id and next version, read here without a lock
+    // and re-checked under it below.
+    const [observedPrimaryCredential] = await db
+      .select({
+        id: platform_access_token_credentials.id,
+        credentialVersion: platform_access_token_credentials.credential_version,
+      })
+      .from(platform_access_token_credentials)
+      .where(primaryCredentialCondition)
+      .limit(1);
+    const sealedCredentialId = observedPrimaryCredential?.id ?? randomUUID();
+    const sealedCredentialVersion = (observedPrimaryCredential?.credentialVersion ?? 0) + 1;
+    let tokenEncrypted = await sealPersonalToken(sealedCredentialId, sealedCredentialVersion);
+
     await db.transaction(async tx => {
       existingMetadata = await readGitLabMetadataInTransaction(tx, existingIntegration.id);
       const [currentIntegration] = await tx
@@ -2238,24 +2293,15 @@ export async function connectWithPAT(
       const [existingPrimaryCredential] = await tx
         .select()
         .from(platform_access_token_credentials)
-        .where(
-          and(
-            eq(platform_access_token_credentials.platform_integration_id, existingIntegration.id),
-            isNull(platform_access_token_credentials.provider_resource_id)
-          )
-        )
+        .where(primaryCredentialCondition)
         .limit(1);
-      const credentialId = existingPrimaryCredential?.id ?? randomUUID();
+      const credentialId = existingPrimaryCredential?.id ?? sealedCredentialId;
       const credentialVersion = (existingPrimaryCredential?.credential_version ?? 0) + 1;
-      const tokenEncrypted = await encryptGitLabPersonalAccessToken({
-        token,
-        credentialId,
-        integrationId: existingIntegration.id,
-        providerBaseUrl: normalizedInstanceUrl,
-        owner,
-        authorizedByUserId,
-        credentialVersion,
-      });
+      if (credentialId !== sealedCredentialId || credentialVersion !== sealedCredentialVersion) {
+        // Another writer committed between the unlocked read and the lock, so the sealed
+        // AAD names a stale row or version. Rare; only this race seals under the lock.
+        tokenEncrypted = await sealPersonalToken(credentialId, credentialVersion);
+      }
 
       const retirement = retireGitLabForgeGrantMetadata(existingMetadata);
       await mutateGitLabMetadataInTransaction(tx, existingIntegration.id, {

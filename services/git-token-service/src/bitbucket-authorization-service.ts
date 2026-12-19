@@ -13,7 +13,7 @@ import {
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { and, eq, exists, isNull, sql } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability.js';
-import { decryptGitTokenKmsEnvelope, encryptGitTokenKmsEnvelope } from './kms-envelope.js';
+import { decryptGitTokenKmsEnvelope, prepareGitTokenKmsSeals } from './kms-envelope.js';
 import { readGitTokenServiceSecret } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
@@ -101,6 +101,19 @@ const BITBUCKET_OAUTH_TOKEN_TIMEOUT_MS = 10_000;
 type BitbucketRefreshOutcome =
   | { status: 'available'; authorization: ActiveAuthorization }
   | Exclude<BitbucketAuthorizationResult, { status: 'available' }>;
+
+type CredentialKind = 'access' | 'refresh';
+
+/**
+ * Seals one refresh's tokens. It is prepared before the provider exchange, so a Cloud
+ * KMS failure never spends Bitbucket's refresh token; `seal` then runs with no network
+ * call. `aads` is the row identity it is bound to.
+ */
+type BitbucketCredentialWriter = {
+  readonly aads: Readonly<Record<CredentialKind, string>>;
+  seal(kind: CredentialKind, value: string): Promise<string>;
+  wipe(): void;
+};
 
 type DecryptedCredential =
   | { status: 'available'; token: string }
@@ -349,10 +362,26 @@ export class BitbucketAuthorizationService {
     );
     if (decision.status !== 'refresh') return decision;
 
-    const refreshed = await this.requestRefreshToken(decision.inputs);
-    return db.transaction(tx =>
-      this.commitRefresh(tx, candidate, decision.inputs, refreshed, attemptId)
-    );
+    const writer = await this.prepareCredentialWriter(decision.authorization);
+    if (!writer) {
+      // Nothing was exchanged: give the lease back and keep the stored generation.
+      await db.transaction(tx =>
+        releaseRefreshLease(tx, {
+          kind: 'platform-oauth-credential',
+          credentialId: candidate.credential.id,
+          attemptId,
+        })
+      );
+      return { status: 'temporarily_unavailable' };
+    }
+    try {
+      const refreshed = await this.requestRefreshToken(decision.inputs);
+      return await db.transaction(tx =>
+        this.commitRefresh(tx, candidate, decision.inputs, refreshed, attemptId, writer)
+      );
+    } finally {
+      writer.wipe();
+    }
   }
 
   private needsRefresh(
@@ -373,7 +402,10 @@ export class BitbucketAuthorizationService {
     candidate: ActiveAuthorization,
     attemptId: string,
     minimumValidityMs: number
-  ): Promise<{ status: 'refresh'; inputs: BitbucketRefreshInputs } | BitbucketRefreshOutcome> {
+  ): Promise<
+    | { status: 'refresh'; inputs: BitbucketRefreshInputs; authorization: ActiveAuthorization }
+    | BitbucketRefreshOutcome
+  > {
     const lease = {
       kind: 'platform-oauth-credential' as const,
       credentialId: candidate.credential.id,
@@ -428,7 +460,11 @@ export class BitbucketAuthorizationService {
         status: !clientId || !clientSecret ? 'temporarily_unavailable' : 'reconnect_required',
       };
     }
-    return { status: 'refresh', inputs: { clientId, clientSecret, refreshToken } };
+    return {
+      status: 'refresh',
+      inputs: { clientId, clientSecret, refreshToken },
+      authorization: current.authorization,
+    };
   }
 
   private async requestRefreshToken(
@@ -486,7 +522,8 @@ export class BitbucketAuthorizationService {
     candidate: ActiveAuthorization,
     inputs: BitbucketRefreshInputs,
     refreshed: BitbucketProviderRefreshResult,
-    attemptId: string
+    attemptId: string,
+    writer: BitbucketCredentialWriter
   ): Promise<BitbucketRefreshOutcome> {
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock(hashtextextended(${`bitbucket-oauth-credential:${candidate.credential.id}`}, 0))`
@@ -535,11 +572,20 @@ export class BitbucketAuthorizationService {
     }
     if (refreshed.status !== 'available') return { status: 'temporarily_unavailable' };
 
-    const [accessTokenEncrypted, refreshTokenEncrypted] = await Promise.all([
-      this.encryptCredential(refreshed.accessToken, authorization, 'access'),
-      this.encryptCredential(refreshed.refreshToken, authorization, 'refresh'),
-    ]);
-    if (!accessTokenEncrypted || !refreshTokenEncrypted) {
+    const boundTo = (kind: CredentialKind) =>
+      credentialAad(authorization.credential, authorization.owner, kind);
+    if (writer.aads.access !== boundTo('access') || writer.aads.refresh !== boundTo('refresh')) {
+      return { status: 'temporarily_unavailable' };
+    }
+    let accessTokenEncrypted: string;
+    let refreshTokenEncrypted: string;
+    try {
+      // Local AES-GCM only: no Cloud KMS call runs under the credential lock.
+      [accessTokenEncrypted, refreshTokenEncrypted] = await Promise.all([
+        writer.seal('access', refreshed.accessToken),
+        writer.seal('refresh', refreshed.refreshToken),
+      ]);
+    } catch {
       // The lease release above commits; the stored generation stays untouched.
       return { status: 'temporarily_unavailable' };
     }
@@ -625,23 +671,24 @@ export class BitbucketAuthorizationService {
   }
 
   /**
-   * Null means the write cannot be sealed now. With the production `KMS_GCP` binding
-   * the credential is sealed under `scm-oauth` without loading an RSA key, and a KMS
-   * failure is null, never an RSA fallback. Without the binding the RSA writer runs.
+   * Null means a refresh cannot be sealed now, so the caller must not exchange. With
+   * the production `KMS_GCP` binding both DEKs are wrapped under `scm-oauth` without
+   * loading an RSA key, and a KMS failure is null, never an RSA fallback. Without the
+   * binding the RSA writer runs.
    */
-  private async encryptCredential(
-    value: string,
-    authorization: ActiveAuthorization,
-    kind: 'access' | 'refresh'
-  ): Promise<string | null> {
+  private async prepareCredentialWriter(
+    authorization: ActiveAuthorization
+  ): Promise<BitbucketCredentialWriter | null> {
+    const aads = {
+      access: credentialAad(authorization.credential, authorization.owner, 'access'),
+      refresh: credentialAad(authorization.credential, authorization.owner, 'refresh'),
+    };
     if (this.env.KMS_GCP) {
-      const sealed = await encryptGitTokenKmsEnvelope(
-        this.env,
-        value,
-        credentialAad(authorization.credential, authorization.owner, kind)
-      );
-      return sealed.status === 'sealed' ? sealed.ciphertext : null;
+      const prepared = await prepareGitTokenKmsSeals(this.env, aads);
+      if (prepared.status !== 'prepared') return null;
+      return { aads, seal: prepared.seals.seal, wipe: prepared.seals.wipe };
     }
+    let key: { keyId: string; publicKeyPem: string };
     try {
       const keyId = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID;
       const encodedPublicKey = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY;
@@ -649,14 +696,14 @@ export class BitbucketAuthorizationService {
       const publicKeyPem = Buffer.from(encodedPublicKey, 'base64').toString('utf8');
       const publicKey = createPublicKey(publicKeyPem);
       if (publicKey.asymmetricKeyType !== 'rsa') return null;
-      return encryptKeyedEnvelope(
-        value,
-        TOKEN_SCHEME,
-        { keyId, publicKeyPem },
-        credentialAad(authorization.credential, authorization.owner, kind)
-      );
+      key = { keyId, publicKeyPem };
     } catch {
       return null;
     }
+    return {
+      aads,
+      seal: async (kind, value) => encryptKeyedEnvelope(value, TOKEN_SCHEME, key, aads[kind]),
+      wipe() {},
+    };
   }
 }

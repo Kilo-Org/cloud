@@ -142,10 +142,25 @@ function crc32cText(bytes: Uint8Array): string {
   return String(crc32c(bytes));
 }
 
+/**
+ * A DEK already wrapped by Cloud KMS under one AAD. `seal` runs AES-256-GCM locally
+ * with no network call, so a caller can wrap before a provider exchange or a database
+ * lock and seal inside it. The handle is one-shot: `seal` zeroes the DEK when it
+ * finishes, and `wipe` zeroes it when the caller abandons the write. A second `seal`,
+ * or a `seal` after `wipe`, throws `GcpKmsConfigurationError`.
+ */
+export type PreparedGcpKmsSeal = {
+  /** Returns the serialized `GcpKmsEnvelope` JSON. */
+  seal(plaintext: string): Promise<string>;
+  wipe(): void;
+};
+
 export type GcpKmsEncrypter = {
   readonly scheme: typeof GCP_KMS_ENVELOPE_SCHEME;
   /** Returns the serialized `GcpKmsEnvelope` JSON. */
   encrypt(plaintext: string, aad: string): Promise<string>;
+  /** Wraps a fresh DEK under `aad` now; the returned handle seals one value offline. */
+  prepareSeal(aad: string): Promise<PreparedGcpKmsSeal>;
 };
 
 export type GcpKmsDecrypter = {
@@ -689,6 +704,73 @@ export function createGcpKmsEncrypter(options: GcpKmsCommonOptions): GcpKmsEncry
   const transport = createKmsTransport(options);
   const { keyName } = transport;
 
+  async function prepareSeal(aad: string): Promise<PreparedGcpKmsSeal> {
+    const boundAad = aadBytes(aad);
+    const dek = crypto.getRandomValues(new Uint8Array(DEK_BYTES));
+    let wrapped: { kmsKeyVersionName: string; wrappedDek: string };
+    try {
+      const response = await transport.call('encrypt', keyName, {
+        plaintext: encodeBase64(dek),
+        plaintextCrc32c: crc32cText(dek),
+        additionalAuthenticatedData: encodeBase64(boundAad),
+        additionalAuthenticatedDataCrc32c: crc32cText(boundAad),
+      });
+      const parsed = encryptResponseSchema.safeParse(response);
+      if (!parsed.success) {
+        throw new GcpKmsFormatError(
+          `Cloud KMS encrypt returned an unusable response: ${describeIssues(parsed.error)}`
+        );
+      }
+      if (!parsed.data.name.startsWith(`${keyName}/cryptoKeyVersions/`)) {
+        throw new GcpKmsFormatError('Cloud KMS wrapped the DEK with a different key');
+      }
+      if (parsed.data.ciphertextCrc32c !== crc32cText(base64Bytes(parsed.data.ciphertext))) {
+        throw new GcpKmsIntegrityError(
+          'Cloud KMS wrapped DEK failed CRC32C verification',
+          'kms_crc32c'
+        );
+      }
+      wrapped = { kmsKeyVersionName: parsed.data.name, wrappedDek: parsed.data.ciphertext };
+    } catch (error) {
+      dek.fill(0);
+      throw error;
+    }
+
+    let spent = false;
+    const spend = () => {
+      if (spent) throw new GcpKmsConfigurationError('A prepared seal is one-shot');
+      spent = true;
+    };
+    return Object.freeze({
+      async seal(plaintext: string): Promise<string> {
+        spend();
+        try {
+          if (typeof plaintext !== 'string') {
+            throw new GcpKmsConfigurationError('Plaintext must be a string');
+          }
+          assertWellFormed(plaintext, 'Plaintext');
+          const iv = crypto.getRandomValues(new Uint8Array(GCP_KMS_IV_BYTES));
+          const sealed = await sealPayload(dek, iv, boundAad, plaintext);
+          return JSON.stringify({
+            scheme: GCP_KMS_ENVELOPE_SCHEME,
+            version: GCP_KMS_ENVELOPE_VERSION,
+            kmsKeyVersionName: wrapped.kmsKeyVersionName,
+            wrappedDek: wrapped.wrappedDek,
+            iv: encodeBase64(iv),
+            tag: sealed.tag,
+            ciphertext: sealed.ciphertext,
+          } satisfies GcpKmsEnvelope);
+        } finally {
+          dek.fill(0);
+        }
+      },
+      wipe(): void {
+        spent = true;
+        dek.fill(0);
+      },
+    });
+  }
+
   return Object.freeze({
     scheme: GCP_KMS_ENVELOPE_SCHEME,
     async encrypt(plaintext: string, aad: string): Promise<string> {
@@ -696,49 +778,14 @@ export function createGcpKmsEncrypter(options: GcpKmsCommonOptions): GcpKmsEncry
         throw new GcpKmsConfigurationError('Plaintext must be a string');
       }
       assertWellFormed(plaintext, 'Plaintext');
-      const boundAad = aadBytes(aad);
-      const dek = crypto.getRandomValues(new Uint8Array(DEK_BYTES));
-      const iv = crypto.getRandomValues(new Uint8Array(GCP_KMS_IV_BYTES));
-
+      const prepared = await prepareSeal(aad);
       try {
-        const sealed = await sealPayload(dek, iv, boundAad, plaintext);
-        const response = await transport.call('encrypt', keyName, {
-          plaintext: encodeBase64(dek),
-          plaintextCrc32c: crc32cText(dek),
-          additionalAuthenticatedData: encodeBase64(boundAad),
-          additionalAuthenticatedDataCrc32c: crc32cText(boundAad),
-        });
-
-        const parsed = encryptResponseSchema.safeParse(response);
-        if (!parsed.success) {
-          throw new GcpKmsFormatError(
-            `Cloud KMS encrypt returned an unusable response: ${describeIssues(parsed.error)}`
-          );
-        }
-        if (!parsed.data.name.startsWith(`${keyName}/cryptoKeyVersions/`)) {
-          throw new GcpKmsFormatError('Cloud KMS wrapped the DEK with a different key');
-        }
-        const wrappedDek = base64Bytes(parsed.data.ciphertext);
-        if (parsed.data.ciphertextCrc32c !== crc32cText(wrappedDek)) {
-          throw new GcpKmsIntegrityError(
-            'Cloud KMS wrapped DEK failed CRC32C verification',
-            'kms_crc32c'
-          );
-        }
-
-        return JSON.stringify({
-          scheme: GCP_KMS_ENVELOPE_SCHEME,
-          version: GCP_KMS_ENVELOPE_VERSION,
-          kmsKeyVersionName: parsed.data.name,
-          wrappedDek: parsed.data.ciphertext,
-          iv: encodeBase64(iv),
-          tag: sealed.tag,
-          ciphertext: sealed.ciphertext,
-        } satisfies GcpKmsEnvelope);
+        return await prepared.seal(plaintext);
       } finally {
-        dek.fill(0);
+        prepared.wipe();
       }
     },
+    prepareSeal,
   });
 }
 

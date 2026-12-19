@@ -801,33 +801,28 @@ describe('BitbucketAuthorizationService dual-read', () => {
   });
 
   it.each([403, 503])(
-    'fails a KMS write closed on %s: lease released, row untouched, no RSA fallback',
+    'never calls Bitbucket when Cloud KMS fails the pre-wrap with %s: lease released, row untouched',
     async status => {
       const kms = fakeKmsBinding();
-      database.row = await kmsRow(kms, { expiresInMs: -1 });
-      const fetchMock = stubBitbucketRefresh();
-      const service = kmsService({
-        KMS_GCP: kms.binding,
-        STS: testSts({ BITBUCKET_CLIENT_SECRET: 'client-secret' }),
-      });
-      // The refresh token opens; only the writes after the provider exchange fail.
-      fetchMock.mockImplementationOnce(async () => {
-        kms.failWith(status);
-        return Response.json({
-          access_token: 'next-access-token',
-          refresh_token: 'next-refresh-token',
-          token_type: 'bearer',
-          expires_in: 7200,
-          scope: 'account repository repository:write pullrequest webhook',
-        });
-      });
+      // An RSA row opens without Cloud KMS, so only the pre-wrap of the new generation fails.
+      database.row = activeRow(-1);
+      kms.failWith(status);
+      const providerFetch = stubBitbucketRefresh();
 
       await expect(
-        service.getAuthorization({ userId: 'user-1' }, BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS)
+        kmsService({
+          KMS_GCP: kms.binding,
+          STS: testSts({
+            BITBUCKET_CLIENT_SECRET: 'client-secret',
+            BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY:
+              Buffer.from(privateKeyPem).toString('base64'),
+          }),
+        }).getAuthorization({ userId: 'user-1' }, BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS)
       ).resolves.toEqual({ status: 'temporarily_unavailable' });
-      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(providerFetch).not.toHaveBeenCalled();
       expect(database.leaseReleases).toBe(1);
-      expect(database.updates.filter(update => 'access_token_encrypted' in update)).toEqual([]);
+      expect(database.locks).toBe(0);
+      expect(database.updates).toEqual([]);
     }
   );
 

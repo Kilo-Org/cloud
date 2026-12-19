@@ -490,9 +490,12 @@ export const PARKED_REQUESTED_AT = '1970-01-01T00:00:00.000Z';
 
 /**
  * SQL predicate for a live platform-requested registry row under `alias`: not parked by
- * quarantine, and requested at or after the paid cutover when one exists. A ready row only
- * counts when it names a real measuring run; a ready-but-unranked row is not serving evidence
- * and is quoted or reopened as user-funded work.
+ * quarantine, and requested at or after the paid cutover when one exists. A ready row always
+ * counts when it names a measuring run; a ready-but-unranked row is excluded only when a
+ * cutover exists and the row predates it. A post-cutover row (or any row when no cutover
+ * exists) is active regardless of status, so a ready row claimed after the cutover is still
+ * platform work before it ranks, while a pre-cutover ready-but-unranked row is not serving
+ * evidence and is quoted or reopened as user-funded work.
  */
 export function activePlatformRequestedProfileSql(alias: string): string {
   return `${alias}.platform_requested = 1

@@ -6553,6 +6553,13 @@ export async function startPaidRequestRun(
         failCoverageLostPaidRequestStatements(env.BENCH_DB, {
           requestId: request.id,
           runId,
+          router,
+          engineIdentity,
+          repetitions: policy.deciderRepetitions,
+          pairs: coverageLost.map(entry => ({
+            model: entry.model,
+            variant: variantToStorage(entry.variant),
+          })),
           reason: PAID_PLAN_COVERAGE_LOST_REASON,
         })
       ).then(

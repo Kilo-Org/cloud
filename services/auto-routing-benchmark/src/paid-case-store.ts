@@ -4065,9 +4065,7 @@ export async function readCoveredPairsNeedingOwnership(
       )`
     )
     .bind(
-      JSON.stringify(
-        input.pairs.map(pair => ({ model: pair.model, variant: pair.variant }))
-      ),
+      JSON.stringify(input.pairs.map(pair => ({ model: pair.model, variant: pair.variant }))),
       input.requestId,
       input.engineIdentity
     )
@@ -4080,22 +4078,90 @@ export async function readCoveredPairsNeedingOwnership(
  *
  * The close is retryable and asks for a fresh estimate: a new quote re-prices the affected
  * pairs as user-paid work. The guard keeps a concurrent launcher that committed the run row
- * authoritative, so a stale refusal can never fail work that is already measuring.
+ * authoritative and re-proves in the same write that at least one named covered slot still
+ * lacks both platform ownership and a latched platform case run, so restored coverage or a
+ * fresh latch defers the refusal instead of failing live work. The same batch releases any
+ * uncommitted profile claims for this run id once the close commits, so a concurrent launcher
+ * can neither commit a run for the failed request nor leave its claims stuck.
  */
 export function failCoverageLostPaidRequestStatements(
   db: D1Database,
-  input: { requestId: string; runId: string; reason: string; now?: number }
+  input: {
+    requestId: string;
+    runId: string;
+    router: string;
+    engineIdentity: string;
+    repetitions: number;
+    /** Storage-form variant keys ('' = default). */
+    pairs: readonly { model: string; variant: string }[];
+    reason: string;
+    now?: number;
+  }
 ): D1PreparedStatement[] {
-  return guardedPaidRequestFailStatements(db, {
+  const nowMs = input.now ?? Date.now();
+  const at = iso(nowMs);
+  const stillLost = `EXISTS (
+    SELECT 1 FROM paid_benchmark_request_cases AS lost_case
+    WHERE lost_case.request_id = ? AND lost_case.engine_identity = ?
+      AND lost_case.covered_by_kilo = 1
+      AND lost_case.status IN ('queued', 'running')
+      AND (lost_case.model || char(31) || lost_case.variant)
+        IN (SELECT value FROM json_each(?))
+      AND NOT EXISTS (
+        SELECT 1 FROM benchmark_case_runs AS latched_run
+        WHERE latched_run.engine_identity = lost_case.engine_identity
+          AND latched_run.model = lost_case.model
+          AND latched_run.variant = lost_case.variant
+          AND latched_run.rep = lost_case.rep
+          AND latched_run.case_id = lost_case.case_id
+          AND latched_run.platform_covered = 1
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM benchmark_profiles AS active_profile
+        WHERE active_profile.router = ?
+          AND active_profile.engine_identity = ?
+          AND active_profile.repetitions = ?
+          AND active_profile.model = lost_case.model
+          AND active_profile.variant = lost_case.variant
+          AND ${activePlatformRequestedProfileSql('active_profile')}
+      )
+  )`;
+  const statements = guardedPaidRequestFailStatements(db, {
     requestId: input.requestId,
     reason: input.reason,
     retryable: true,
     guardSql: `NOT EXISTS (
-      SELECT 1 FROM benchmark_runs AS committed_run WHERE committed_run.id = ?
-    )`,
-    guardParams: [input.runId],
-    now: input.now,
+        SELECT 1 FROM benchmark_runs AS committed_run WHERE committed_run.id = ?
+      )
+      AND ${stillLost}`,
+    guardParams: [
+      input.runId,
+      input.requestId,
+      input.engineIdentity,
+      JSON.stringify(input.pairs.map(pair => `${pair.model}\u001f${pair.variant}`)),
+      input.router,
+      input.engineIdentity,
+      input.repetitions,
+    ],
+    now: nowMs,
   });
+  statements.push(
+    db
+      .prepare(
+        // Only after this exact close committed, and only while this run id has no committed
+        // run row, so a concurrent launcher's uncommitted claims go back to the queue.
+        `UPDATE benchmark_profiles
+        SET status = 'pending', run_id = NULL, updated_at = ?
+        WHERE run_id = ? AND status = 'running'
+          AND NOT EXISTS (SELECT 1 FROM benchmark_runs WHERE id = ?)
+          AND EXISTS (
+            SELECT 1 FROM paid_benchmark_requests AS closed
+            WHERE closed.id = ? AND closed.status = 'failed' AND closed.failure_reason = ?
+          )`
+      )
+      .bind(at, input.runId, input.runId, input.requestId, input.reason)
+  );
+  return statements;
 }
 
 const PROGRESS_CASE_STATUSES = ['queued', 'running', 'reused', 'done', 'failed', 'paused'] as const;

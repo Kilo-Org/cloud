@@ -425,9 +425,7 @@ describe('batched profile claims and routing-table reads', () => {
         )
       ).toEqual([{ model: 'live-ready', variant: null }]);
       expect(
-        sqlite
-          .prepare("SELECT model, run_id FROM profile_remeasures ORDER BY model")
-          .all()
+        sqlite.prepare('SELECT model, run_id FROM profile_remeasures ORDER BY model').all()
       ).toEqual([
         { model: 'live-ready', run_id: 'run-1' },
         { model: 'parked-ready', run_id: null },

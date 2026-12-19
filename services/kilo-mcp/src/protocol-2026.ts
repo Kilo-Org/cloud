@@ -67,6 +67,9 @@ export function extractModernMeta(params: unknown): ModernRequestMeta {
 export function decodeMcpHeaderValue(raw: string): string | null {
   if (!VALID_HEADER_CHARS.test(raw)) return null;
   if (raw.startsWith(BASE64_SENTINEL_PREFIX) && raw.endsWith(BASE64_SENTINEL_SUFFIX)) {
+    if (raw.length < BASE64_SENTINEL_PREFIX.length + BASE64_SENTINEL_SUFFIX.length) {
+      return null;
+    }
     const encoded = raw.slice(BASE64_SENTINEL_PREFIX.length, -BASE64_SENTINEL_SUFFIX.length);
     if (!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded) || encoded.length % 4 !== 0) {
       return null;

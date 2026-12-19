@@ -3,6 +3,18 @@ import { DurableObject } from 'cloudflare:workers';
 const CLEANUP_INTERVAL_MS = 3_600_000; // 1 hour
 const TTL_MS = 86_400_000; // 24 hours
 const LIST_BATCH_SIZE = 1000;
+const KV_BATCH_LIMIT = 128;
+const EXP_PREFIX = 'exp:';
+const MSG_PREFIX = 'msg:';
+const LEGACY_MIGRATION_MARKER = 'meta:legacy-msg-migrated-v1';
+
+function padTimestamp(ts: number): string {
+  return String(ts).padStart(16, '0');
+}
+
+function msgKey(messageId: string): string {
+  return `${MSG_PREFIX}${messageId}`;
+}
 
 export class GmailPushIdempotency extends DurableObject {
   /**
@@ -12,6 +24,20 @@ export class GmailPushIdempotency extends DurableObject {
   private alarmScheduledAt: number | null = null;
   /** Coalesces concurrent alarm checks so a cold object issues one get/set alarm. */
   private alarmCheckInFlight: Promise<void> | null = null;
+  /**
+   * Single-entry cache of the `exp:<padded-ts>:` prefix. Bursts of messages in the
+   * same millisecond reuse the padded timestamp instead of re-formatting it.
+   */
+  private cachedExpPrefixTs = -1;
+  private cachedExpPrefix = '';
+
+  private expPrefix(ts: number): string {
+    if (ts !== this.cachedExpPrefixTs) {
+      this.cachedExpPrefixTs = ts;
+      this.cachedExpPrefix = `${EXP_PREFIX}${padTimestamp(ts)}:`;
+    }
+    return this.cachedExpPrefix;
+  }
 
   private async ensureCleanupAlarm(): Promise<void> {
     if (this.alarmScheduledAt !== null && Date.now() < this.alarmScheduledAt) return;
@@ -38,10 +64,15 @@ export class GmailPushIdempotency extends DurableObject {
 
   /** Returns true if messageId was already processed. If new, marks it and returns false. */
   async checkAndMark(messageId: string): Promise<boolean> {
-    const key = `msg:${messageId}`;
-    const existing = await this.ctx.storage.get<number>(key);
+    const storage = this.ctx.storage;
+    const key = msgKey(messageId);
+    const existing = await storage.get<number>(key);
     if (existing !== undefined) return true;
-    await this.ctx.storage.put(key, Date.now());
+    const now = Date.now();
+    const entries = Object.create(null) as Record<string, unknown>;
+    entries[key] = now;
+    entries[this.expPrefix(now) + messageId] = key;
+    await storage.put(entries);
     try {
       await this.ensureCleanupAlarm();
     } catch (error) {
@@ -52,39 +83,106 @@ export class GmailPushIdempotency extends DurableObject {
     return false;
   }
 
-  /** Alarm handler: delete entries older than 24h, paginating in batches. */
-  override async alarm(): Promise<void> {
-    // The fired alarm is cleared by the runtime; invalidate any cached armed time.
-    this.alarmScheduledAt = null;
+  /**
+   * One-time migration for legacy `msg:*` entries written before the expiry index
+   * existed. Deletes expired legacy entries and backfills `exp:*` index entries for
+   * unexpired ones, then persists a marker so later alarms never scan `msg:*`.
+   */
+  private async migrateLegacyEntries(cutoff: number): Promise<void> {
+    if ((await this.ctx.storage.get(LEGACY_MIGRATION_MARKER)) !== undefined) return;
 
-    const cutoff = Date.now() - TTL_MS;
     let cursor: string | undefined;
-    let remaining = false;
+    let pendingExp: Record<string, string> = {};
+    let pendingExpCount = 0;
+    let pendingDelete: string[] = [];
+
+    const flushExp = async () => {
+      if (pendingExpCount === 0) return;
+      const batch = pendingExp;
+      pendingExp = {};
+      pendingExpCount = 0;
+      await this.ctx.storage.put(batch);
+    };
+
+    const flushDelete = async () => {
+      if (pendingDelete.length === 0) return;
+      const batch = pendingDelete;
+      pendingDelete = [];
+      await this.ctx.storage.delete(batch);
+    };
 
     for (;;) {
       const batch = await this.ctx.storage.list<number>({
-        prefix: 'msg:',
+        prefix: MSG_PREFIX,
         limit: LIST_BATCH_SIZE,
         ...(cursor ? { startAfter: cursor } : {}),
       });
 
       if (batch.size === 0) break;
 
-      const toDelete: string[] = [];
       for (const [key, ts] of batch) {
-        if (ts < cutoff) {
-          toDelete.push(key);
-        } else {
-          remaining = true;
-        }
         cursor = key;
+        const messageId = key.slice(MSG_PREFIX.length);
+        const expKey = this.expPrefix(ts) + messageId;
+        if (ts < cutoff) {
+          // Delete the marker and its paired index entry together so an expiry
+          // sweep cannot later observe an orphaned exp key for a reused messageId.
+          pendingDelete.push(key, expKey);
+          if (pendingDelete.length >= KV_BATCH_LIMIT) await flushDelete();
+        } else {
+          // Backfilling is idempotent, so entries that already carry an exp key are safe.
+          pendingExp[expKey] = key;
+          pendingExpCount++;
+          if (pendingExpCount >= KV_BATCH_LIMIT) await flushExp();
+        }
       }
 
-      if (toDelete.length > 0) await this.ctx.storage.delete(toDelete);
       if (batch.size < LIST_BATCH_SIZE) break;
     }
 
-    if (remaining) {
+    await flushDelete();
+    await flushExp();
+    await this.ctx.storage.put(LEGACY_MIGRATION_MARKER, Date.now());
+  }
+
+  /** Alarm handler: delete entries older than 24h using the expiry index. */
+  override async alarm(): Promise<void> {
+    // The fired alarm is cleared by the runtime; invalidate any cached armed time.
+    this.alarmScheduledAt = null;
+
+    const cutoff = Date.now() - TTL_MS;
+    await this.migrateLegacyEntries(cutoff);
+
+    const end = `${EXP_PREFIX}${padTimestamp(cutoff)}`;
+    let cursor: string | undefined;
+
+    for (;;) {
+      const batch = await this.ctx.storage.list<unknown>({
+        prefix: EXP_PREFIX,
+        limit: LIST_BATCH_SIZE,
+        end,
+        ...(cursor ? { startAfter: cursor } : {}),
+      });
+
+      if (batch.size === 0) break;
+
+      const toDelete: string[] = [];
+      for (const [key, value] of batch) {
+        cursor = key;
+        const pointingTo =
+          typeof value === 'string' ? value : `${MSG_PREFIX}${key.slice(EXP_PREFIX.length + 17)}`;
+        toDelete.push(key, pointingTo);
+      }
+
+      // Pairs are two entries each and the batch limit is even, so no pair is split.
+      for (let i = 0; i < toDelete.length; i += KV_BATCH_LIMIT) {
+        await this.ctx.storage.delete(toDelete.slice(i, i + KV_BATCH_LIMIT));
+      }
+      if (batch.size < LIST_BATCH_SIZE) break;
+    }
+
+    const remaining = await this.ctx.storage.list({ prefix: EXP_PREFIX, limit: 1 });
+    if (remaining.size > 0) {
       // Skips setAlarm if a concurrent checkAndMark already re-armed one during cleanup.
       await this.ensureCleanupAlarm();
     }

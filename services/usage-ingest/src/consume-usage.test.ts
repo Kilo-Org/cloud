@@ -7,6 +7,28 @@ import { usage, wireUsage } from './usage.test-fixture';
 import { enkryptMessage, enkryptRecord } from './enkrypt-usage.test-fixture';
 import { exaMessage, exaRecord } from './exa-usage.test-fixture';
 import { WRITER_TEST_TOKEN, writerTokenBinding } from './writer-credential.test-fixture';
+import type * as WriterAuth from './writer-auth';
+
+const credentialTest = vi.hoisted(() => ({
+  calls: 0,
+  onCall: undefined as ((call: number) => Promise<void> | void) | undefined,
+}));
+
+vi.mock('./writer-auth', async importOriginal => {
+  const actual = await importOriginal<typeof WriterAuth>();
+  return {
+    ...actual,
+    createWriterCredentials: (...args: Parameters<typeof actual.createWriterCredentials>) => {
+      const read = actual.createWriterCredentials(...args);
+      return async () => {
+        const call = ++credentialTest.calls;
+        const credential = await read();
+        await credentialTest.onCall?.(call);
+        return credential;
+      };
+    },
+  };
+});
 
 const env = {
   STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
@@ -34,6 +56,8 @@ function acknowledgement(status = 'recorded', usageId = usage.core.id) {
   });
 }
 function setup() {
+  credentialTest.calls = 0;
+  credentialTest.onCall = undefined;
   const fetch = vi.fn<typeof globalThis.fetch>();
   vi.stubGlobal('fetch', fetch);
   vi.spyOn(Math, 'random').mockReturnValue(0);
@@ -48,6 +72,7 @@ function setup() {
   return { fetch, logs, processingLogs };
 }
 afterEach(() => {
+  credentialTest.onCall = undefined;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -513,61 +538,136 @@ describe('usage consumer', () => {
     }
   );
 
+  it('does not short-circuit sibling messages for a class-only 429', async () => {
+    const { fetch, processingLogs } = setup();
+    const pending = Promise.withResolvers<Response>();
+    const heldBody = {
+      ...usage,
+      core: { ...usage.core, id: '4f2504e0-4f89-41d3-9a0c-0305e82c3301' },
+    };
+    const siblingBody = {
+      ...usage,
+      core: { ...usage.core, id: '4f2504e0-4f89-41d3-9a0c-0305e82c3302' },
+    };
+    const classOnly = message(enkryptMessage);
+    const held = { ...message(heldBody), id: 'queue-2' };
+    const sibling = { ...message(siblingBody), id: 'queue-3' };
+    fetch.mockImplementation(async (url, options) => {
+      if (url !== env.USAGE_WRITER_URL) {
+        return Response.json(
+          { error: 'Usage writer overloaded', reason: 'queue_limit' },
+          { status: 429, headers: { 'x-usage-class-limit': 'non_llm' } }
+        );
+      }
+      const body = JSON.parse(options?.body as string);
+      if (body.core.id === heldBody.core.id) return pending.promise;
+      return acknowledgement('recorded', body.core.id);
+    });
+    const work = worker.queue(batch([classOnly, held, sibling]), env);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+    pending.resolve(acknowledgement('recorded', heldBody.core.id));
+    await work;
+    expect(classOnly.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 1 });
+    expect(classOnly.ack).not.toHaveBeenCalled();
+    expect(held.ack).toHaveBeenCalledExactlyOnceWith();
+    expect(sibling.ack).toHaveBeenCalledExactlyOnceWith();
+    expect(sibling.retry).not.toHaveBeenCalled();
+    const classOutcome = processingLogs().find(
+      log => log.event === 'usage_ingest_processing' && log.queue_message_id === classOnly.id
+    );
+    expect(classOutcome).toMatchObject({
+      reason: 'http_error',
+      queue_action: 'retry',
+      writer_status: 429,
+    });
+    expect(classOutcome).not.toHaveProperty('invocation_failure');
+  });
+
   it.each([429, 503])(
-    'rejects writer HTTP %s after settling every mixed-batch item',
+    'short-circuits remaining items after writer HTTP %s and settles in-flight writes',
     async status => {
       const { fetch, logs, processingLogs } = setup();
       const events = Array.from({ length: 4 }, (_, index) => ({
         ...usage,
         core: { ...usage.core, id: `4f2504e0-4f89-41d3-9a0c-0305e82c330${index}` },
       }));
-      fetch
-        .mockResolvedValueOnce(acknowledgement('recorded', events[0].core.id))
-        .mockResolvedValueOnce(new Response('sensitive-response', { status }))
-        .mockResolvedValueOnce(new Response('sensitive-client-error', { status: 400 }))
-        .mockResolvedValueOnce(acknowledgement('duplicate', events[3].core.id));
+      const inFlight = Promise.withResolvers<Response>();
+      fetch.mockImplementation(async (_url, options) => {
+        const body = JSON.parse(options?.body as string);
+        if (body.core.id === events[0].core.id) {
+          return new Response('sensitive-response', { status });
+        }
+        if (body.core.id === events[1].core.id) return inFlight.promise;
+        throw new Error('unexpected writer call');
+      });
       const messages = events.map(event => message(event));
       const input = batch(messages);
-      await expect(worker.queue(input, env)).rejects.toThrow('Usage writer overloaded');
-      expect(fetch).toHaveBeenCalledTimes(4);
-      for (const index of [0, 3]) {
-        expect(messages[index].ack).toHaveBeenCalledExactlyOnceWith();
-        expect(messages[index].retry).not.toHaveBeenCalled();
-      }
-      for (const index of [1, 2]) {
+      let finished = false;
+      const work = Promise.resolve(worker.queue(input, env)).then(
+        () => {
+          finished = true;
+          return undefined;
+        },
+        error => {
+          finished = true;
+          return error;
+        }
+      );
+      await vi.waitFor(() =>
+        expect(messages[3].retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 })
+      );
+      expect(messages[2].retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(finished).toBe(false);
+      expect(messages[1].ack).not.toHaveBeenCalled();
+      inFlight.resolve(acknowledgement('recorded', events[1].core.id));
+      const failure = await work;
+      expect(failure).toMatchObject({ message: 'Usage writer overloaded (HTTP 429/503)' });
+      expect(failure).not.toHaveProperty('cause');
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(credentialTest.calls).toBe(2);
+      expect(fetch.mock.calls.map(([, options]) => JSON.parse(options?.body as string))).toEqual(
+        events.slice(0, 2).map(toUsageRecordWireBody)
+      );
+      expect(messages[0].retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
+      expect(messages[0].ack).not.toHaveBeenCalled();
+      expect(messages[1].ack).toHaveBeenCalledExactlyOnceWith();
+      expect(messages[1].retry).not.toHaveBeenCalled();
+      for (const index of [2, 3]) {
         expect(messages[index].retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
         expect(messages[index].ack).not.toHaveBeenCalled();
+        const outcome = processingLogs().find(
+          log => log.event === 'usage_ingest_processing' && log.usage_id === events[index].core.id
+        );
+        expect(outcome).toMatchObject({
+          level: 'warn',
+          outcome: 'unavailable',
+          reason: 'batch_overloaded',
+          queue_action: 'retry',
+          retry_class: 'conservative',
+          retry_delay_seconds: 60,
+        });
+        expect(outcome).not.toHaveProperty('writer_duration_ms');
+        expect(outcome).not.toHaveProperty('writer_status');
+        expect(outcome).not.toHaveProperty('invocation_failure');
       }
-      expect(input.ackAll).not.toHaveBeenCalled();
-      expect(input.retryAll).not.toHaveBeenCalled();
-      expect(fetch.mock.calls.map(([, options]) => JSON.parse(options?.body as string))).toEqual(
-        events.map(toUsageRecordWireBody)
-      );
       expect(
         processingLogs().find(
-          log => log.event === 'usage_ingest_processing' && log.usage_id === events[1].core.id
+          log => log.event === 'usage_ingest_processing' && log.usage_id === events[0].core.id
         )
       ).toMatchObject({
         reason: 'http_error',
-        queue_action: 'retry',
         writer_status: status,
         invocation_failure: 'writer_overloaded',
-        usage_id: events[1].core.id,
       });
-      for (const index of [0, 2, 3]) {
-        expect(
-          processingLogs().find(
-            log => log.event === 'usage_ingest_processing' && log.usage_id === events[index].core.id
-          )
-        ).not.toHaveProperty('invocation_failure');
-      }
+      expect(input.ackAll).not.toHaveBeenCalled();
+      expect(input.retryAll).not.toHaveBeenCalled();
       const serialized = JSON.stringify(logs.flatMap(log => log.mock.calls));
       for (const sensitive of [
         WRITER_TEST_TOKEN,
         env.USAGE_WRITER_PROTECTION_BYPASS,
         env.USAGE_WRITER_URL,
         'sensitive-response',
-        'sensitive-client-error',
         usage.metadata.http_user_agent,
       ]) {
         expect(serialized).not.toContain(sensitive);
@@ -688,17 +788,85 @@ describe('bounded parallel usage processing', () => {
   });
 
   it.each([429, 503])(
+    'short-circuits a peer slot whose credential resolves after HTTP %s overload',
+    async status => {
+      const { fetch, processingLogs } = setup();
+      const inputEvents = events(3);
+      const credentialGate = Promise.withResolvers<void>();
+      credentialTest.onCall = async call => {
+        if (call === 2) await credentialGate.promise;
+      };
+      fetch.mockImplementation(async (_url, options) => {
+        const body = JSON.parse(options?.body as string);
+        if (body.core.id === inputEvents[0].core.id) return new Response(null, { status });
+        throw new Error('unexpected writer call');
+      });
+      const messages = inputEvents.map((event, index) => ({
+        ...message(event),
+        id: `queue-${index}`,
+      }));
+      let finished = false;
+      const work = Promise.resolve(worker.queue(batch(messages), env)).then(
+        () => {
+          finished = true;
+          return undefined;
+        },
+        error => {
+          finished = true;
+          return error;
+        }
+      );
+      // The first slot signals overload and drains the queue while the second slot awaits its
+      // credential. Only two credential reads happen: the peer in flight and the first slot.
+      await vi.waitFor(() =>
+        expect(messages[2].retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 })
+      );
+      expect(credentialTest.calls).toBe(2);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(messages[1].retry).not.toHaveBeenCalled();
+      expect(finished).toBe(false);
+      credentialGate.resolve();
+      const failure = await work;
+      expect(failure).toMatchObject({ message: 'Usage writer overloaded (HTTP 429/503)' });
+      expect(failure).not.toHaveProperty('cause');
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(credentialTest.calls).toBe(2);
+      for (const each of messages) {
+        expect(each.ack).not.toHaveBeenCalled();
+        expect(each.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
+      }
+      for (const index of [1, 2]) {
+        expect(
+          processingLogs().find(
+            log =>
+              log.event === 'usage_ingest_processing' && log.usage_id === inputEvents[index].core.id
+          )
+        ).toMatchObject({
+          outcome: 'unavailable',
+          reason: 'batch_overloaded',
+          queue_action: 'retry',
+          retry_class: 'conservative',
+        });
+      }
+    }
+  );
+
+  it.each([429, 503])(
     'waits for all dispositions before rejecting concurrent HTTP %s overload',
     async status => {
       const { fetch, processingLogs } = setup();
       const inputEvents = events(5);
       const pending = Promise.withResolvers<Response>();
-      fetch
-        .mockReturnValueOnce(pending.promise)
-        .mockResolvedValueOnce(new Response(null, { status }))
-        .mockResolvedValueOnce(new Response(null, { status: 400 }))
-        .mockResolvedValueOnce(acknowledgement('duplicate', inputEvents[4].core.id));
-      const messages = inputEvents.map((event, index) => message(index === 3 ? null : event));
+      fetch.mockImplementation(async (_url, options) => {
+        const body = JSON.parse(options?.body as string);
+        if (body.core.id === inputEvents[0].core.id) return pending.promise;
+        if (body.core.id === inputEvents[1].core.id) return new Response(null, { status });
+        throw new Error('unexpected writer call');
+      });
+      const messages = inputEvents.map((event, index) => ({
+        ...message(index === 2 ? { kind: 'other_usage' } : index === 3 ? null : event),
+        id: `queue-${index}`,
+      }));
       const input = batch(messages);
       let finished = false;
       const work = Promise.resolve(worker.queue(input, env)).then(
@@ -711,25 +879,45 @@ describe('bounded parallel usage processing', () => {
           return error;
         }
       );
-      await vi.waitFor(() => expect(messages[4].ack).toHaveBeenCalledExactlyOnceWith());
+      await vi.waitFor(() =>
+        expect(messages[4].retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 })
+      );
       expect(finished).toBe(false);
       expect(messages[0].ack).not.toHaveBeenCalled();
+      expect(fetch).toHaveBeenCalledTimes(2);
       pending.resolve(acknowledgement('recorded', inputEvents[0].core.id));
       const failure = await work;
       expect(failure).toMatchObject({ message: 'Usage writer overloaded (HTTP 429/503)' });
       expect(failure).not.toHaveProperty('cause');
-      expect(fetch).toHaveBeenCalledTimes(4);
-      for (const index of [0, 4]) {
-        expect(messages[index].ack).toHaveBeenCalledExactlyOnceWith();
-        expect(messages[index].retry).not.toHaveBeenCalled();
-      }
-      for (const index of [1, 2, 3]) {
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(messages[0].ack).toHaveBeenCalledExactlyOnceWith();
+      expect(messages[0].retry).not.toHaveBeenCalled();
+      for (const index of [1, 2, 3, 4]) {
         expect(messages[index].retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
         expect(messages[index].ack).not.toHaveBeenCalled();
       }
       expect(processingLogs().filter(log => log.event === 'usage_ingest_processing')).toHaveLength(
         5
       );
+      expect(
+        processingLogs().find(
+          log => log.event === 'usage_ingest_processing' && log.queue_message_id === 'queue-2'
+        )
+      ).toMatchObject({ reason: 'unsupported_kind', queue_action: 'retry' });
+      expect(
+        processingLogs().find(
+          log => log.event === 'usage_ingest_processing' && log.queue_message_id === 'queue-3'
+        )
+      ).toMatchObject({ reason: 'invalid_event', queue_action: 'retry' });
+      expect(
+        processingLogs().find(
+          log => log.event === 'usage_ingest_processing' && log.queue_message_id === 'queue-4'
+        )
+      ).toMatchObject({
+        reason: 'batch_overloaded',
+        queue_action: 'retry',
+        retry_class: 'conservative',
+      });
       expect(processingLogs().filter(log => log.invocation_failure)).toEqual([
         expect.objectContaining({ writer_status: status, invocation_failure: 'writer_overloaded' }),
       ]);
@@ -805,17 +993,12 @@ describe('overload with simultaneous unexpected processing or disposition failur
         core: { ...usage.core, id: `4f2504e0-4f89-41d3-9a0c-0305e82c330${index}` },
       }));
       const first = Promise.withResolvers<Response>();
-      fetch
-        .mockReturnValueOnce(first.promise)
-        .mockResolvedValueOnce(new Response(null, { status }))
-        .mockResolvedValueOnce(
-          acknowledgement(
-            origin === 'disposition' ? 'recorded' : 'duplicate',
-            inputEvents[origin === 'disposition' ? 2 : 3].core.id
-          )
-        );
-      if (origin === 'disposition')
-        fetch.mockResolvedValueOnce(acknowledgement('duplicate', inputEvents[3].core.id));
+      fetch.mockImplementation(async (_url, options) => {
+        const body = JSON.parse(options?.body as string);
+        if (body.core.id === inputEvents[0].core.id) return first.promise;
+        if (body.core.id === inputEvents[1].core.id) return new Response(null, { status });
+        throw new Error('unexpected writer call');
+      });
       const messages = inputEvents.map((event, index) => ({
         ...message(event),
         id: `queue-${index}`,
@@ -828,7 +1011,7 @@ describe('overload with simultaneous unexpected processing or disposition failur
           },
         });
       else
-        messages[2].ack.mockImplementation(() => {
+        messages[1].retry.mockImplementation(() => {
           throw unexpected;
         });
       const input = batch(messages);
@@ -843,28 +1026,30 @@ describe('overload with simultaneous unexpected processing or disposition failur
           return error;
         }
       );
-      await vi.waitFor(() => expect(messages[3].ack).toHaveBeenCalledExactlyOnceWith());
+      await vi.waitFor(() =>
+        expect(messages[3].retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 })
+      );
       expect(finished).toBe(false);
       expect(messages[0].ack).not.toHaveBeenCalled();
+      expect(fetch).toHaveBeenCalledTimes(2);
       first.resolve(acknowledgement('recorded', inputEvents[0].core.id));
       const failure = await work;
       expect(failure).toBeInstanceOf(Error);
       expect(failure.message).toBe('Usage writer overloaded (HTTP 429/503); unexpected errors: 1');
       expect(failure.cause).toBe(unexpected);
-      for (const index of [0, 3]) {
-        expect(messages[index].ack).toHaveBeenCalledExactlyOnceWith();
-        expect(messages[index].retry).not.toHaveBeenCalled();
-      }
+      expect(messages[0].ack).toHaveBeenCalledExactlyOnceWith();
+      expect(messages[0].retry).not.toHaveBeenCalled();
       expect(messages[1].retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
       expect(messages[1].ack).not.toHaveBeenCalled();
       if (origin === 'processing') {
         expect(messages[2].retry).toHaveBeenCalledExactlyOnceWith();
         expect(messages[2].ack).not.toHaveBeenCalled();
+        expect(messages[3].retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
       } else {
-        expect(messages[2].ack).toHaveBeenCalledExactlyOnceWith();
-        expect(messages[2].retry).not.toHaveBeenCalled();
+        expect(messages[2].retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
+        expect(messages[2].ack).not.toHaveBeenCalled();
       }
-      expect(fetch).toHaveBeenCalledTimes(origin === 'processing' ? 3 : 4);
+      expect(fetch).toHaveBeenCalledTimes(2);
       expect(input.ackAll).not.toHaveBeenCalled();
       expect(input.retryAll).not.toHaveBeenCalled();
     }
@@ -910,34 +1095,35 @@ describe('native retry classification and launch budget', () => {
         const index = inputEvents.findIndex(input => input.core.id === event.core.id);
         if (index === 0) return held.promise;
         if (index === 1) return acknowledgement('duplicate', event.core.id);
-        if (index === 2)
-          return Response.json(
-            { error: 'Usage writer overloaded', reason: 'pool_busy' },
-            { status: 429 }
-          );
-        if (index === 3) return new Response('<html>sensitive-response</html>', { status: 429 });
-        if (index === 4) return new Response(null, { status: 503 });
-        if (failure === 'timeout') {
-          if (options?.signal instanceof AbortSignal) {
-            // A pre-aborted fixture retains the real client's timeout classification.
-            throw new Error('synthetic transport failure');
+        if (index === 2) return new Response(null, { status: 400 });
+        if (index === 3) return new Response(null, { status: 401 });
+        if (index === 4) {
+          if (failure === 'timeout') {
+            if (options?.signal instanceof AbortSignal) {
+              // A pre-aborted fixture retains the real client's timeout classification.
+              throw new Error('synthetic transport failure');
+            }
           }
+          return failure === 'malformed'
+            ? Response.json({ secret: 'sensitive-response' })
+            : acknowledgement('recorded', 'wrong-id');
         }
-        return failure === 'malformed'
-          ? Response.json({ secret: 'sensitive-response' })
-          : acknowledgement('recorded', 'wrong-id');
+        return Response.json(
+          { error: 'Usage writer overloaded', reason: 'pool_busy' },
+          { status: 429 }
+        );
       });
       if (failure === 'timeout') {
         const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
         let signals = 0;
         vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms =>
-          ++signals === 6 ? AbortSignal.abort() : nativeTimeout(ms)
+          ++signals === 5 ? AbortSignal.abort() : nativeTimeout(ms)
         );
       }
       const messages = inputEvents.map((event, index) => ({
         ...message(event),
         id: `queue-${index}`,
-        attempts: index + 1,
+        attempts: index === 5 ? 3 : index + 1,
       }));
       let finished = false;
       const work = Promise.resolve(worker.queue(batch(messages), env)).catch(error => {
@@ -951,8 +1137,8 @@ describe('native retry classification and launch budget', () => {
       held.resolve(acknowledgement('recorded', inputEvents[0].core.id));
       expect(await work).toMatchObject({ message: 'Usage writer overloaded (HTTP 429/503)' });
       expect(messages[0].ack).toHaveBeenCalledExactlyOnceWith();
-      expect(messages[2].retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 4 });
-      for (const index of [3, 4, 5])
+      expect(messages[5].retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 4 });
+      for (const index of [2, 3, 4])
         expect(messages[index].retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
       for (const index of [0, 1]) expect(messages[index].retry).not.toHaveBeenCalled();
       for (const index of [2, 3, 4, 5]) expect(messages[index].ack).not.toHaveBeenCalled();
@@ -962,7 +1148,7 @@ describe('native retry classification and launch budget', () => {
       );
       expect(
         processingLogs().find(
-          log => log.event === 'usage_ingest_processing' && log.usage_id === inputEvents[2].core.id
+          log => log.event === 'usage_ingest_processing' && log.usage_id === inputEvents[5].core.id
         )
       ).toMatchObject({
         retry_class: 'admission',
@@ -971,7 +1157,7 @@ describe('native retry classification and launch budget', () => {
       });
       expect(
         processingLogs().find(
-          log => log.event === 'usage_ingest_processing' && log.usage_id === inputEvents[5].core.id
+          log => log.event === 'usage_ingest_processing' && log.usage_id === inputEvents[4].core.id
         )
       ).toMatchObject({
         reason: failure === 'timeout' ? 'timeout' : 'invalid_response',

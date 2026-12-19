@@ -200,11 +200,8 @@ export async function probeReplica(target: ReplicaTarget): Promise<ReplicaHealth
       poolConfig: PROBE_POOL_CONFIG,
     });
 
-    // A pg.Pool emits 'error' when an idle/checked-out client's connection drops
-    // unexpectedly (likely here, since we probe replicas that may already be in a
-    // bad state). Without a listener Node treats it as unhandled and crashes the
-    // process, so attach a no-op like the long-lived pools in lib/drizzle.ts do.
-    client.pool.on('error', () => {});
+    // createDrizzleClient attaches the idle-client error listener; without it a probe
+    // connection dropping would be an unhandled exception for the whole process.
 
     // Every one of these LSN functions is volatile and reads live shared memory,
     // so each call site is evaluated independently: calling them once per output

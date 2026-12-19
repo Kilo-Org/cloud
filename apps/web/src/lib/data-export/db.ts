@@ -4,7 +4,7 @@ import {
   serverSecretReadInstalled,
 } from '@kilocode/web-shared/lib/server-secret';
 import { getDatabaseClientConfig } from '@kilocode/db';
-import { databaseTypeParsers, pg } from '@kilocode/db/client';
+import { databaseTypeParsers, logPoolError, pg } from '@kilocode/db/client';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { attachDatabasePool } from '@vercel/functions';
 import { z } from 'zod';
@@ -243,9 +243,7 @@ async function createDataExportClient(): Promise<DataExportClient> {
 
   // Log and continue: an unreachable export database degrades one feature, unlike
   // the primary, where a dead pool means the process cannot serve traffic.
-  pool.on('error', (err: Error) => {
-    console.error('Unexpected error on idle client (data export)', err);
-  });
+  pool.on('error', error => logPoolError('data export', error));
 
   // Close idle connections before the function suspends. Skipped in tests, where
   // it interferes with Jest cleanup (same carve-out as lib/drizzle.ts).

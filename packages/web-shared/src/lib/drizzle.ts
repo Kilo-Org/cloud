@@ -11,7 +11,7 @@ import {
   serverSecretFromSts,
   serverSecretReadInstalled,
 } from '@kilocode/web-shared/lib/server-secret';
-import { createDrizzleClient, pg, type DrizzleClient } from '@kilocode/db/client';
+import { createDrizzleClient, logPoolError, pg, type DrizzleClient } from '@kilocode/db/client';
 import {
   computeDatabaseUrl,
   getDatabaseClientConfig,
@@ -357,20 +357,20 @@ export function shouldExitOnPoolError(poolKind: PoolKind, nodeEnv = process.env.
 
 // The idle-client error listener of each pool kind, attached to every pool once it exists.
 const POOL_ERROR_LISTENERS: Record<PoolKind, (error: Error) => void> = {
-  primary: err => {
-    console.error('Unexpected error on idle client (primary)', err);
+  primary: error => {
+    logPoolError('primary', error);
     if (shouldExitOnPoolError('primary')) {
       process.exit(-1);
     }
   },
-  replica: err => {
-    console.error('Unexpected error on idle client (replica)', err);
+  replica: error => {
+    logPoolError('replica', error);
     if (shouldExitOnPoolError('replica')) {
       process.exit(-1);
     }
   },
   'tagged-writer': error => {
-    console.error('Unexpected error on idle client (tagged writer)', { error_name: error.name });
+    logPoolError('tagged-writer', error);
     if (shouldExitOnPoolError('tagged-writer')) {
       process.exit(-1);
     }
@@ -399,13 +399,14 @@ function environmentDatabases(postgresUrl: string): Databases {
     connectionString: postgresUrl,
     poolConfig: primaryPoolConfig,
     logger: queryLogger,
+    onPoolError: POOL_ERROR_LISTENERS.primary,
   });
   const taggedWriter = createDrizzleClient({
     connectionString: postgresUrl,
     poolConfig: taggedWriterPoolConfig,
     logger: queryLogger,
+    onPoolError: POOL_ERROR_LISTENERS['tagged-writer'],
   });
-  taggedWriter.pool.on('error', POOL_ERROR_LISTENERS['tagged-writer']);
 
   const replicaUrls = getReplicaUrls(postgresUrl);
   const usesSeparateReplica = replicaUrls[0] !== postgresUrl;
@@ -415,6 +416,7 @@ function environmentDatabases(postgresUrl: string): Databases {
           connectionString,
           poolConfig: replicaPoolConfig,
           logger: queryLogger,
+          onPoolError: POOL_ERROR_LISTENERS.replica,
         })
       )
     : [primary];
@@ -428,11 +430,6 @@ function environmentDatabases(postgresUrl: string): Databases {
       attachDatabasePool(databasePool);
     }
   }
-  primary.pool.on('error', POOL_ERROR_LISTENERS.primary);
-  for (const replicaPool of replicaPools) {
-    replicaPool.on('error', POOL_ERROR_LISTENERS.replica);
-  }
-
   return {
     pool: primary.pool,
     taggedWriterPool: taggedWriter.pool,
@@ -471,6 +468,9 @@ function lazyDatabase(
   build: () => Promise<pg.Pool>
 ): LazyDatabase {
   const idle = new pg.Pool(poolConfig);
+  // The stand-in is never used to connect, but a pool must always carry a listener so an
+  // emitted `error` event can never become an uncaught exception.
+  idle.on('error', error => logPoolError('database', error));
   // A database credential change requires a redeploy, just as it does with environment pools.
   let built: pg.Pool | null = null;
   let building: Promise<pg.Pool> | null = null;
@@ -535,12 +535,12 @@ function openPool(kind: PoolKind, url: string, poolConfig: Partial<pg.PoolConfig
       connectionString: url,
       poolConfig,
       logger: queryLogger,
+      onPoolError: POOL_ERROR_LISTENERS[kind],
     });
   } catch {
     // The parse error can carry the URL, which holds the password, so only the pool kind is named.
     throw new Error(`The ${kind} database URL is invalid`);
   }
-  client.pool.on('error', POOL_ERROR_LISTENERS[kind]);
   if (process.env.NODE_ENV !== 'test') {
     attachDatabasePool(client.pool);
   }

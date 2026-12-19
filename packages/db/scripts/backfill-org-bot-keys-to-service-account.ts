@@ -12,6 +12,7 @@
 
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
+import { logPoolError } from '../src/pool-error';
 
 const DEFAULT_SERVICE_ACCOUNT_NAME = 'Default Service Account';
 const DEFAULT_SERVICE_ACCOUNT_DESCRIPTION =
@@ -39,6 +40,8 @@ async function main() {
 
   const appPool = new Pool({ connectionString: appUrl, max: 2 });
   const utsPool = new Pool({ connectionString: utsUrl, max: 2 });
+  appPool.on('error', error => logPoolError('backfill app', error));
+  utsPool.on('error', error => logPoolError('backfill uts', error));
   let failedOrgs = 0;
 
   try {

@@ -75,8 +75,7 @@
       "kind": "worker-binding"
     },
     "secrets": [
-      "AUDIT_RELAY_AXIOM_TOKEN",
-      "INFISICAL_EU_AUDIT_READ_TOKEN"
+      "AUDIT_RELAY_AXIOM_TOKEN"
     ],
     "environmentGrants": {
       "production": {

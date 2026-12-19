@@ -83,14 +83,16 @@ function isTransportFailure(cause: unknown, depth = 0): boolean {
   if (typeof cause !== 'object' || cause === null || depth > 3) return false;
   const name = 'name' in cause ? cause.name : undefined;
   const message = 'message' in cause ? cause.message : undefined;
+  const code = 'code' in cause ? cause.code : undefined;
   if (typeof name === 'string' && TRANSPORT_ERROR_NAMES.has(name)) return true;
+  if (typeof code === 'string' && TRANSIENT_NETWORK_CODES.has(code)) return true;
   if (cause instanceof TypeError && message === 'fetch failed') return true;
   return isTransportFailure('cause' in cause ? cause.cause : undefined, depth + 1);
 }
 
 /** Worker outages, timeouts, and network failures that a later retry may resolve. */
 export function isTransientRuntimeError(err: unknown): boolean {
-  if (!(err instanceof TRPCClientError)) return false;
+  if (!(err instanceof TRPCClientError)) return isTransportFailure(err);
   const errorData = sessionTrpcErrorData(err);
   if (errorData === undefined) return isTransportFailure(err.cause);
   if (errorData.code && TRANSIENT_TRPC_CODES.has(errorData.code)) return true;

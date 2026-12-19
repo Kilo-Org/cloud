@@ -1,0 +1,48 @@
+{
+  "version": "6",
+  "dialect": "sqlite",
+  "id": "2f54f7d6-4c8a-4a5f-b0c0-6d13e8d8f4a1",
+  "prevId": "00000000-0000-0000-0000-000000000000",
+  "tables": {
+    "stream_ticket_nonces": {
+      "name": "stream_ticket_nonces",
+      "columns": {
+        "nonce": {
+          "name": "nonce",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "purge_at_ms": {
+          "name": "purge_at_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "stream_ticket_nonces_purge_at_ms_idx": {
+          "name": "stream_ticket_nonces_purge_at_ms_idx",
+          "columns": ["purge_at_ms"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    }
+  },
+  "views": {},
+  "enums": {},
+  "_meta": {
+    "schemas": {},
+    "tables": {},
+    "columns": {}
+  },
+  "internal": {
+    "indexes": {}
+  }
+}

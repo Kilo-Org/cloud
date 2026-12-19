@@ -3676,6 +3676,13 @@
       "when": 1797620000011,
       "tag": "0524_operation_ledgers_code_review_operation_key_index",
       "breakpoints": true
+    },
+    {
+      "idx": 525,
+      "version": "7",
+      "when": 1797620000012,
+      "tag": "0525_restrict_usage_view_and_session_budget_roles",
+      "breakpoints": true
     }
   ]
 }

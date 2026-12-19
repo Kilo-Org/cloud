@@ -107,20 +107,30 @@ custody constraints above.
 ## Infisical EU audit export (IMP-04)
 
 The `10 * * * *` cron exports the EU Infisical organization audit log into the same WORM bucket and
-the `kilo-audit` dataset. It is off until the read-only token exists:
+the `kilo-audit` dataset. It holds no stored Infisical credential: each run exchanges a Cloudflare
+Workers OIDC token for a short-lived Infisical access token. STS grants no Infisical secret to
+`audit-relay`.
 
-1. In the EU Infisical project create an organization-scoped, read-only token with access to
-   **Audit Logs** only. Do not grant secret or config reads.
-2. Store it as `INFISICAL_EU_AUDIT_READ_TOKEN` in the environment's `/workloads/audit-relay`
-   path. The policy `services/sts/policy/audit-relay.yaml` grants the name; while the value is
-   absent the scheduled run logs `infisical_audit.export_skipped` and writes nothing. Once a run
-   has exported, a missing or empty value fails every run (`token_missing`, `token_empty`), so the
-   cron alert fires instead of the export stopping silently.
-3. Confirm the bucket-lock rule covers the `infisical-audit/` prefix before enabling the
+1. The Worker declares the `oidc_tokens` binding `INFISICAL_AUDIT_OIDC` and the plain var
+   `INFISICAL_AUDIT_IDENTITY_ID` in `wrangler.jsonc`. The token comes from the Cloudflare Workers
+   OIDC issuer of account `<ACCOUNT_ID>` (read the exact issuer and JWKS URL in the Cloudflare
+   dashboard), its subject names Worker `<WORKER_ID>`, and its claims include
+   `execution: "deployed"`.
+2. In the EU Infisical organization the machine identity `audit-relay-infisical-audit-reader`
+   holds the custom org role `audit-log-reader`, which grants `audit-logs: read` only. Do not grant
+   secret, config, or project access.
+3. The identity uses JWT Auth bound to the Workers OIDC issuer and JWKS, the subject
+   `<WORKER_ID>`, the configured audience, and the claim `execution: "deployed"`, with a 15 minute
+   access-token TTL. Preview and local executions therefore cannot log in.
+4. Each run calls `getToken()` once, logs in at `/api/v1/auth/jwt-auth/login`, and uses the
+   access token for every window of that run. Production never falls back to a stored token. A
+   missing binding or identity id, or a failed exchange, fails the run with
+   `infisical_audit.export_failed` and an `oidc_*` detail (`oidc_binding_missing`,
+   `oidc_identity_missing`, `oidc_get_token_failed`, or a login failure), and writes nothing, so
+   the cron alert fires.
+5. Confirm the bucket-lock rule covers the `infisical-audit/` prefix before enabling the
    exporter. The production bucket lock is bucket-wide today; if it is ever narrowed to
    `streams/` and `dead-letter/`, add `infisical-audit/` to the rule in the same change.
-4. No deploy is needed after the value lands: the `*/5` refresher publishes it within 10 minutes
-   and the next `10 * * * *` run starts exporting.
 
 Each run writes the previous complete UTC hour as
 `infisical-audit/hourly/<YYYY-MM-DDTHH>-<sha256>.jsonl.gz`, and reconciles the two most recent

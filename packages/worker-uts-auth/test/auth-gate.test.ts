@@ -625,6 +625,56 @@ describe('createUtsAuthGate', () => {
     ).toMatchObject({ kind: 'refused', status: 401, reason: 'pat_not_accepted' });
   });
 
+  it('sends a WWW-Authenticate Bearer challenge when a PAT request lacks a client address', async () => {
+    const fixture = await createUtsFixture();
+    const token = createPatString();
+    const origin = 'https://cloud-agent.kilosessions.ai';
+    const metadataUrl = `${origin}/.well-known/oauth-protected-resource`;
+    const missingAddresses: Array<string | null | undefined> = [
+      undefined,
+      null,
+      '',
+      '   ',
+    ];
+
+    for (const configuredOrigin of [origin, null]) {
+      const lookup = vi.fn(async () => ({ status: 'not_found' as const }));
+      const gate = createUtsAuthGate({
+        resourceOriginOf: () => configuredOrigin,
+        routes: { read: { scopes: [READ], tenant: 'personal', allowPat: true } },
+        pat: { lookup },
+        scopeRegistry: fixtureScopeRegistry({
+          [READ]: { allowedClients: [FIXTURE_CLIENT], patEligible: true },
+        }),
+      });
+      const env: UserBearerEnv = { environment: 'development', feed: fixture.feed };
+      const expectedChallenge =
+        configuredOrigin === null
+          ? 'Bearer error="invalid_token"'
+          : `Bearer error="invalid_token", resource_metadata="${metadataUrl}"`;
+
+      for (const clientAddress of missingAddresses) {
+        const result = await gate.decide(
+          { authorization: `Bearer ${token}`, clientAddress },
+          'read',
+          env,
+          () => {}
+        );
+        expect(result).toMatchObject({
+          kind: 'refused',
+          status: 401,
+          code: 'invalid_token',
+          reason: 'pat_client_address_missing',
+        });
+        if (result.kind !== 'refused') throw new Error('expected refusal');
+        expect(result.response.headers.get('www-authenticate')).toBe(expectedChallenge);
+        expect(result.response.headers.get('cache-control')).toBe('no-store');
+        expect(await result.response.json()).toEqual({ error: 'invalid_token' });
+      }
+      expect(lookup).not.toHaveBeenCalled();
+    }
+  });
+
   it('binds each concurrent PAT lookup to its own request env', async () => {
     const fixtureA = await createUtsFixture();
     const fixtureB = await createUtsFixture();

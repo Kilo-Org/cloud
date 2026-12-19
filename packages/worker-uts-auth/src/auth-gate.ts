@@ -529,7 +529,7 @@ export function createUtsAuthGate<
           }
           const address = input.clientAddress ?? null;
           if (address === null || address.trim() === '') {
-            return refused(401, 'invalid_token', 'pat_client_address_missing');
+            return challenged('pat_client_address_missing', metadataUrl);
           }
           const patLookup = validatedPatLookup(env);
           let lastFailure: VerifyFailure | null = null;

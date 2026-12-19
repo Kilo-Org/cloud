@@ -3697,6 +3697,13 @@
       "when": 1797685037503,
       "tag": "0527_claude_billing_connections_owner_lookup_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 528,
+      "version": "7",
+      "when": 1797685037504,
+      "tag": "0528_cloud_agent_pending_uploads_user_pending_index",
+      "breakpoints": true
     }
   ]
 }

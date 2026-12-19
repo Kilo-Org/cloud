@@ -947,6 +947,23 @@ describe('environment secrets sealed with Cloud KMS', () => {
     ).resolves.toBe('rotated-secret');
   });
 
+  test('a secret update to an environment the caller does not hold makes no Cloud KMS call', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table }) => (table === organizations ? [{ id: ORG_ID, deletedAt: null }] : []),
+    });
+    const { sealer } = kmsSealer(fake.state.events);
+
+    await expect(
+      updateEnvironment(fake.db, sealer, {
+        owner: ORG_OWNER,
+        environmentId: ENV_ID,
+        secrets: [{ key: 'TOKEN', value: 'rotated-secret' }],
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(fake.state.events).not.toContain('kms-seal');
+    expect(fake.state.events.filter(event => event.startsWith('lock:'))).toEqual([]);
+  });
+
   test('a Cloud KMS failure fails the write and never falls back to RSA', async () => {
     const fake = createFakeDatabase({
       select: ({ table }) => (table === organizations ? [{ id: ORG_ID, deletedAt: null }] : []),

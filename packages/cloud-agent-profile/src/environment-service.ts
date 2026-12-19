@@ -15,7 +15,7 @@ import {
   buildAgentNetworkSecretAad,
   mapWithKmsConcurrency,
 } from '@kilocode/encryption';
-import { sealSecret, type SecretEncryption } from './secret-sealing';
+import { sealSecret, sealsWithKms, type SecretEncryption } from './secret-sealing';
 import {
   egressDomainSchema,
   egressPolicySchema,
@@ -669,14 +669,28 @@ async function updateEnvironmentInternal(
     (secretChanges !== undefined && secretChanges.length > 0) ||
     networkChanges.length > 0;
   const hasNetworkUpserts = networkChanges.some(change => !('delete' in change));
-  // Sealed before any row lock is taken, so no lock is held across Cloud KMS.
-  const sealedSecrets = await sealEnvironmentSecrets(
-    encryption,
-    input.owner,
-    [...finalSecretChanges.values()].flatMap(change =>
-      'delete' in change ? [] : [[change.key, change.value] as const]
-    )
+  const secretUpserts = [...finalSecretChanges.values()].flatMap(change =>
+    'delete' in change ? [] : [[change.key, change.value] as const]
   );
+  // A caller that does not hold the environment is refused before any Cloud KMS call; the locked
+  // read below still decides the write. A locked caller already holds the row.
+  if (sealsWithKms(encryption) && lockedEnvironment === undefined && secretUpserts.length > 0) {
+    const [owned] = await tx
+      .select({ id: cloud_agent_environments.id })
+      .from(cloud_agent_environments)
+      .where(
+        and(
+          eq(cloud_agent_environments.id, input.environmentId),
+          buildEnvironmentOwnershipCondition(input.owner)
+        )
+      )
+      .limit(1);
+    if (!owned) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' });
+    }
+  }
+  // Sealed before any row lock is taken, so no lock is held across Cloud KMS.
+  const sealedSecrets = await sealEnvironmentSecrets(encryption, input.owner, secretUpserts);
 
   const assertEnvironmentPolicy = (environment: CloudAgentEnvironment): void => {
     if (

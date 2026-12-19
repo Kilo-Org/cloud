@@ -19,6 +19,14 @@ export type CloudAgentSecretSealer = {
 export type SecretEncryption = string | CloudAgentSecretSealer;
 
 /**
+ * Whether a write seals with Cloud KMS. A KMS writer checks, unlocked, that the caller holds the
+ * target row before its first seal, so a refused request costs no Cloud KMS call.
+ */
+export function sealsWithKms(encryption: SecretEncryption): encryption is CloudAgentSecretSealer {
+  return typeof encryption !== 'string';
+}
+
+/**
  * Seals one secret. The AAD is derived only for a Cloud KMS write; a legacy RSA envelope carries
  * none.
  */

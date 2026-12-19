@@ -3,7 +3,7 @@ import { agent_environment_profile_vars } from '@kilocode/db/schema';
 import { eq, and, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { buildAgentProfileNetworkSecretAad, buildAgentProfileVarAad } from '@kilocode/encryption';
-import { sealSecret, type SecretEncryption } from './secret-sealing';
+import { sealSecret, sealsWithKms, type SecretEncryption } from './secret-sealing';
 import type { ProfileOwner, ProfileVarResponse } from './types';
 import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
 import { ENVIRONMENT_LIMITS, assertValidEnvironmentKey } from './environment-contracts';
@@ -95,6 +95,11 @@ export async function setVar(
   owner: ProfileOwner,
   networkSecret?: ProfileNetworkSecretPolicy
 ): Promise<void> {
+  // A caller that does not hold the profile is refused before any Cloud KMS call; the locked
+  // check below still decides the write.
+  if (sealsWithKms(encryption) && (isSecret || networkSecret !== undefined)) {
+    await verifyProfileOwnership(db, profileId, owner);
+  }
   // Sealed before the transaction, so no profile lock is held across Cloud KMS.
   const columns = await profileVarColumns(encryption, profileId, {
     key,

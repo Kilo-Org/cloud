@@ -587,6 +587,26 @@ describe('MCP secrets sealed with Cloud KMS', () => {
     await expect(decrypter.decrypt(envelope, aad)).resolves.toBe('fresh-token');
   });
 
+  test('a create on a profile the caller does not hold makes no Cloud KMS call', async () => {
+    const { db, state } = createLimitTestDb(0, [], [
+      { id: TEST_PROFILE_ID, ownerType: 'user', ownerId: 'someone-else', isDefault: false },
+    ]);
+    let seals = 0;
+    const sealer = {
+      seal() {
+        seals += 1;
+        return Promise.reject(new Error('Cloud KMS must not be called'));
+      },
+    };
+
+    await expect(
+      createMcpServer(db, sealer, TEST_PROFILE_ID, remoteInput('https://mcp.example.com'), OWNER)
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(seals).toBe(0);
+    expect(state.lockCalls).toBe(0);
+    expect(state.rowCount).toBe(0);
+  });
+
   test('a Cloud KMS failure writes nothing and never falls back to RSA', async () => {
     const failing = { seal: () => Promise.reject(new GcpKmsTransientError('unavailable')) };
     const { db, state } = createMcpServiceDb({ type: 'remote' });

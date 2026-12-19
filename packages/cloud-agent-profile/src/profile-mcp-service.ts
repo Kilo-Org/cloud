@@ -24,7 +24,7 @@ import {
 } from './types';
 import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
 import { withProfileTransaction } from './database';
-import { sealSecret, type SecretEncryption } from './secret-sealing';
+import { sealSecret, sealsWithKms, type SecretEncryption } from './secret-sealing';
 
 export const MAX_PROFILE_MCP_SERVERS = 20;
 export const MAX_MCP_SERVER_NAME_LENGTH = 100;
@@ -360,6 +360,12 @@ export async function createMcpServer(
   input: McpServerInput,
   owner: ProfileOwner
 ): Promise<{ id: string }> {
+  // A caller that does not hold the profile is refused before any Cloud KMS
+  // call; the locked check below still decides the write.
+  const values = input.type === 'local' ? input.config.environment : input.config.headers;
+  if (sealsWithKms(encryption) && values !== undefined && Object.keys(values).length > 0) {
+    await verifyProfileOwnership(db, profileId, owner);
+  }
   // The server id is fixed up front because each leaf is sealed under an AAD
   // that names it, and sealing finishes before the profile lock is taken.
   const serverId = randomUUID();

@@ -236,6 +236,25 @@ describe('profileVarColumns', () => {
     ).resolves.toBe('the-plaintext');
   });
 
+  test('a secret write to a profile the caller does not hold makes no Cloud KMS call', async () => {
+    const { db, state } = createLimitTestDb(0, [], [
+      { id: TEST_PROFILE_ID, ownerType: 'user', ownerId: 'someone-else', isDefault: false },
+    ]);
+    let seals = 0;
+    const sealer = {
+      seal() {
+        seals += 1;
+        return Promise.reject(new Error('Cloud KMS must not be called'));
+      },
+    };
+
+    await expect(
+      setVar(db, sealer, TEST_PROFILE_ID, 'SECRET_VAR', 'the-plaintext', true, OWNER)
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(seals).toBe(0);
+    expect(state.upserts).toBe(0);
+  });
+
   test('a Cloud KMS failure rejects with no RSA fallback', async () => {
     const failing = { seal: () => Promise.reject(new GcpKmsTransientError('unavailable')) };
 

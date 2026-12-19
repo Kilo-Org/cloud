@@ -149,7 +149,9 @@ describe('publication probe', () => {
       display_title: publicationRunTitle('b'.repeat(40)),
     };
     const request = github({
-      publication: Array(99).fill(other).concat([run('in_progress', null, 9)]),
+      publication: Array(99)
+        .fill(other)
+        .concat([run('in_progress', null, 9)]),
       ci: [],
     });
     await expect(

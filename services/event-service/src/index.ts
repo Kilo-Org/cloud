@@ -303,11 +303,13 @@ async function mintConnectionTicket(
   userId: string,
   deviceSessionId?: string
 ): Promise<ConnectionTicketMint> {
+  const now = Date.now();
   const body = {
     userId,
     ...(deviceSessionId ? { deviceSessionId } : {}),
     secret: crypto.randomUUID(),
-    expiresAt: Date.now() + CONNECTION_TICKET_TTL_MS,
+    expiresAt: now + CONNECTION_TICKET_TTL_MS,
+    mintedAt: now,
   } satisfies TicketMintRequest;
   try {
     const id = env.CONNECTION_TICKET_DO.newUniqueId();
@@ -322,7 +324,7 @@ async function mintConnectionTicket(
 }
 
 type ConnectionTicketConsume =
-  | { kind: 'ok'; userId: string; deviceSessionId?: string }
+  | { kind: 'ok'; userId: string; deviceSessionId?: string; mintedAt?: number }
   | { kind: 'invalid' }
   | { kind: 'unavailable'; reason: DurableObjectFailureReason };
 
@@ -532,7 +534,7 @@ app.get('/connect', async c => {
     logger.debug('connect: ticket consume failed');
     return c.json({ error: 'Unauthorized' }, 401);
   }
-  const { userId, deviceSessionId } = consumed;
+  const { userId, deviceSessionId, mintedAt } = consumed;
   logger.setTags({ userId });
   logger.debug('connect: websocket upgrade', { userId });
 
@@ -542,8 +544,12 @@ app.get('/connect', async c => {
 
   const upstreamUrl = new URL(c.req.raw.url);
   upstreamUrl.searchParams.delete('deviceSessionId');
+  upstreamUrl.searchParams.delete('ticketMintedAt');
   if (deviceSessionId) {
     upstreamUrl.searchParams.set('deviceSessionId', deviceSessionId);
+  }
+  if (mintedAt !== undefined) {
+    upstreamUrl.searchParams.set('ticketMintedAt', String(mintedAt));
   }
   const upstreamHeaders = new Headers(c.req.raw.headers);
   if (shouldEchoProtocol) {

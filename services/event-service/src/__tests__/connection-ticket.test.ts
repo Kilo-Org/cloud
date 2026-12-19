@@ -87,8 +87,11 @@ async function mintTicket(userId: string): Promise<string> {
   return body.ticket;
 }
 
-async function connect(ticket: string): Promise<Response> {
-  return SELF.fetch(`https://events.test/connect?ticket=${ticket}`, {
+async function connect(ticket: string, params: Record<string, string> = {}): Promise<Response> {
+  const url = new URL('https://events.test/connect');
+  url.searchParams.set('ticket', ticket);
+  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+  return SELF.fetch(url.toString(), {
     headers: {
       Upgrade: 'websocket',
       'Sec-WebSocket-Protocol': ACCEPTED_PROTOCOL,
@@ -373,6 +376,27 @@ describe('event-service WebSocket connection tickets', () => {
     const res = await connect('not-a-real-ticket');
 
     expect(res.status).toBe(401);
+  });
+
+  it('rejects a pre-revocation ticket without a device session even when ticketMintedAt is spoofed', async () => {
+    const userId = 'user-revocation-ticket';
+    const ticket = await mintTicket(userId);
+    const stub = env.USER_SESSION_DO.get(env.USER_SESSION_DO.idFromName(userId));
+    await stub.closeAllSockets();
+    const watermark = await runInDurableObject(stub, async (_instance, state) => {
+      const value = await state.storage.get<number>('revokedAllAt');
+      if (value === undefined) throw new Error('missing revocation watermark');
+      return value;
+    });
+
+    const spoofed = await connect(ticket, { ticketMintedAt: String(Date.now() + 60_000) });
+    expect(spoofed.status).toBe(401);
+
+    while (Date.now() <= watermark) await new Promise(resolve => setTimeout(resolve, 1));
+    const fresh = await connect(await mintTicket(userId));
+    expect(fresh.status).toBe(101);
+    fresh.webSocket?.accept();
+    fresh.webSocket?.close();
   });
 
   it('rejects stale tickets', async () => {

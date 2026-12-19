@@ -14,6 +14,9 @@ const UNACKED_THRESHOLD = 1000;
 /** Close code for a socket that fell too far behind on acknowledgements. */
 const ZOMBIE_CLOSE_CODE = 4002;
 
+/** Storage key for the most recent time all sockets for the user were revoked. */
+const REVOKED_ALL_AT_KEY = 'revokedAllAt';
+
 type SerializedState = {
   contexts: string[];
   seq: number;
@@ -45,7 +48,20 @@ export class UserSessionDO extends DurableObject<Env> {
         return new Response('Expected WebSocket upgrade', { status: 426 });
       }
 
-      const deviceSessionId = new URL(request.url).searchParams.get('deviceSessionId');
+      const url = new URL(request.url);
+      const deviceSessionId = url.searchParams.get('deviceSessionId');
+      const revokedAllAt = await this.ctx.storage.get<number>(REVOKED_ALL_AT_KEY);
+      if (revokedAllAt !== undefined) {
+        const rawMintedAt = url.searchParams.get('ticketMintedAt');
+        const ticketMintedAt =
+          rawMintedAt !== null && /^\d+$/.test(rawMintedAt) ? Number(rawMintedAt) : NaN;
+        if (!Number.isSafeInteger(ticketMintedAt) || ticketMintedAt <= revokedAllAt) {
+          logger.debug('fetch: rejecting ticket minted before revocation', {
+            hasMintedAt: rawMintedAt !== null,
+          });
+          return new Response('Unauthorized', { status: 401 });
+        }
+      }
       const accept = () => {
         const pair = new WebSocketPair();
         const [client, server] = [pair[0], pair[1]];
@@ -231,6 +247,12 @@ export class UserSessionDO extends DurableObject<Env> {
   /** Close every live socket for the user, including legacy sockets with no device identity. */
   async closeAllSockets(): Promise<number> {
     this.deviceAdmission.close();
+    const now = Date.now();
+    const previous = await this.ctx.storage.get<number>(REVOKED_ALL_AT_KEY);
+    await this.ctx.storage.put(
+      REVOKED_ALL_AT_KEY,
+      previous === undefined ? now : Math.max(previous, now)
+    );
     const sockets = this.ctx.getWebSockets();
     for (const ws of sockets) {
       ws.close(1000, 'device session revoked');

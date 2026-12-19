@@ -5,12 +5,14 @@ import { describe, it, expect, vi } from 'vitest';
 // Helper: connect a WebSocket to a DO stub for a given userId
 async function connectWs(
   userId: string,
-  deviceSessionId?: string
+  deviceSessionId?: string,
+  ticketMintedAt?: number
 ): Promise<{ ws: WebSocket; stub: ReturnType<typeof env.USER_SESSION_DO.get> }> {
   const id = env.USER_SESSION_DO.idFromName(userId);
   const stub = env.USER_SESSION_DO.get(id);
   const url = new URL('https://do/connect');
   if (deviceSessionId) url.searchParams.set('deviceSessionId', deviceSessionId);
+  if (ticketMintedAt !== undefined) url.searchParams.set('ticketMintedAt', String(ticketMintedAt));
   const res = await stub.fetch(url.toString(), {
     headers: { Upgrade: 'websocket' },
   });
@@ -519,7 +521,7 @@ describe('UserSessionDO device session closure', () => {
 
   it('refuses a new upgrade after a positive device read and a completed close', async () => {
     const deviceSessionId = crypto.randomUUID();
-    const { ws, stub } = await connectWs('user-1', deviceSessionId);
+    const { ws, stub } = await connectWs('user-device-upgrade-close', deviceSessionId);
     const closed = closeEvent(ws);
     selectAccountRows.mockResolvedValueOnce([]);
     expect(await stub.closeDeviceSockets(deviceSessionId)).toBe(1);
@@ -574,5 +576,28 @@ describe('UserSessionDO device session closure', () => {
       code: 1000,
       reason: 'device session revoked',
     });
+  });
+
+  it('persists a revocation watermark and rejects tickets minted at or before it', async () => {
+    const id = env.USER_SESSION_DO.idFromName('user-revocation-watermark');
+    const stub = env.USER_SESSION_DO.get(id);
+    expect(await stub.closeAllSockets()).toBe(0);
+    const watermark = await runInDurableObject(stub, async (_instance, state) =>
+      state.storage.get<number>('revokedAllAt')
+    );
+    if (typeof watermark !== 'number') throw new Error('missing revocation watermark');
+    expect(Number.isSafeInteger(watermark)).toBe(true);
+    const upgrade = (query: string) =>
+      stub.fetch(`https://do/connect${query}`, { headers: { Upgrade: 'websocket' } });
+
+    expect((await upgrade('')).status).toBe(401);
+    expect((await upgrade('?ticketMintedAt=not-a-number')).status).toBe(401);
+    expect((await upgrade(`?ticketMintedAt=${watermark}`)).status).toBe(401);
+    expect((await upgrade(`?ticketMintedAt=${watermark - 1}`)).status).toBe(401);
+
+    const accepted = await upgrade(`?ticketMintedAt=${watermark + 1}`);
+    expect(accepted.status).toBe(101);
+    accepted.webSocket?.accept();
+    accepted.webSocket?.close();
   });
 });

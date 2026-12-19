@@ -22,6 +22,8 @@ import {
   type ForwardedAuth,
 } from './types';
 import type { TraceContext } from './trace';
+import { isCloudAgentAuthorityBound } from './auth';
+import { createToolSchemaCache } from './tool-schema-cache';
 
 const childOperations = [
   {
@@ -212,15 +214,10 @@ const childOperationByName: ReadonlyMap<string, ChildOperation> = new Map(
   childOperations.map(operation => [operation.name, operation])
 );
 
-const CHILD_SESSION_TOOL_SCHEMA_CACHE_MAX_ENTRIES = 128;
-const CHILD_SESSION_TOOL_SCHEMA_CACHE_TTL_MS = 5 * 60 * 1000;
-
-type CachedChildSessionToolSchema = {
-  inputSchema: Record<string, unknown>;
-  expiresAt: number;
-};
-
-const childSessionToolSchemaCache = new Map<string, CachedChildSessionToolSchema>();
+const childSessionToolSchemaCache = createToolSchemaCache({
+  maxEntries: 128,
+  ttlMs: 5 * 60 * 1000,
+});
 
 export function clearChildSessionToolSchemaCache(): void {
   childSessionToolSchemaCache.clear();
@@ -271,20 +268,9 @@ function childOperationInputSchema(
   const key = `${authority.organizationId === null ? 'personal' : 'org'}\u0000${
     authority.environmentSetup ? 'environment-setup' : 'default'
   }\u0000${operation.name}`;
-  const now = Date.now();
-  const cached = childSessionToolSchemaCache.get(key);
-  if (cached && cached.expiresAt > now) return cached.inputSchema;
-  if (cached) childSessionToolSchemaCache.delete(key);
-  const inputSchema = buildChildOperationInputSchema(authority, operation);
-  if (childSessionToolSchemaCache.size >= CHILD_SESSION_TOOL_SCHEMA_CACHE_MAX_ENTRIES) {
-    const oldestKey = childSessionToolSchemaCache.keys().next().value;
-    if (oldestKey !== undefined) childSessionToolSchemaCache.delete(oldestKey);
-  }
-  childSessionToolSchemaCache.set(key, {
-    inputSchema,
-    expiresAt: now + CHILD_SESSION_TOOL_SCHEMA_CACHE_TTL_MS,
-  });
-  return inputSchema;
+  return childSessionToolSchemaCache.getOrBuild(key, () =>
+    buildChildOperationInputSchema(authority, operation)
+  );
 }
 
 function childOperationTool(authority: CloudAgentAuthority, operation: ChildOperation) {
@@ -599,11 +585,7 @@ export async function runChildSessionTool(options: {
       `Unknown tool "${name}". Available tools: ${CHILD_SESSION_TOOL_NAMES.join(', ')}.`
     );
   }
-  if (
-    authority.ownerId !== auth.kiloUserId ||
-    authority.organizationId !== (auth.organizationId ?? null) ||
-    authority.expiresAt <= Math.floor(Date.now() / 1000)
-  ) {
+  if (!isCloudAgentAuthorityBound(authority, auth)) {
     throw new ProtocolAuthorityFailure('Cloud Agent authority does not permit this request');
   }
   if (name === 'generate_message_id') {

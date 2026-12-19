@@ -7,6 +7,7 @@ import {
   type ForwardedAuth,
 } from './types';
 import type { TraceContext } from './trace';
+import { isCloudAgentAuthorityBound } from './auth';
 
 /**
  * MCP Tasks (`io.modelcontextprotocol/tasks`, SEP-1686) backed directly by
@@ -316,12 +317,7 @@ type TaskExecOptions = {
 
 function assertValidCloudAgentAuthority(auth: ForwardedAuth) {
   const authority = auth.cloudAgentAuthority;
-  if (
-    !authority ||
-    authority.ownerId !== auth.kiloUserId ||
-    authority.organizationId !== (auth.organizationId ?? null) ||
-    authority.expiresAt <= Math.floor(Date.now() / 1000)
-  ) {
+  if (!isCloudAgentAuthorityBound(authority, auth)) {
     throw new ProtocolAuthorityFailure('Cloud Agent authority does not permit this request');
   }
   return authority;

@@ -447,16 +447,24 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
   }
 
   /** Delegates the workspace authority to a new chat in this workspace (a callback chat). */
-  async authorizeChat(input: { chatSessionId: string }): Promise<
+  async authorizeChat(input: {
+    chatSessionId: string;
+    expectedOrganizationId: string | null;
+  }): Promise<
     DelegatedRuntimeTokens & {
       seal: string;
-      worktreeId: string | null;
+      worktreeId: string;
       organizationId: string | null;
     }
   > {
     const chatSessionId = serverAllocatedSessionId(input.chatSessionId);
     const record = await this.record();
-    if (record === undefined || workspaceAuthorityUnavailableReason(record, Date.now())) {
+    if (
+      record === undefined ||
+      workspaceAuthorityUnavailableReason(record, Date.now()) ||
+      record.organizationId !== input.expectedOrganizationId ||
+      record.worktreeId === null
+    ) {
       throw denied();
     }
     const delegated = await this.delegate(record, chatSessionId);

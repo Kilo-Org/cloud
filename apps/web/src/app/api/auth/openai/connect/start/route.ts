@@ -106,16 +106,21 @@ export async function POST(request: NextRequest): Promise<Response> {
     },
   };
 
-  const stored = await storeBrowserContinuation(
-    openAiConnectCorrelationKey(authorization.state),
-    authority,
-    {
-      kind: 'oauth_start',
-      user_id: session.existingUserId,
-      facts,
-    },
-    STANDALONE_OPENAI_CONNECT_LIFETIME_SECONDS
-  );
+  let stored = false;
+  try {
+    stored = await storeBrowserContinuation(
+      openAiConnectCorrelationKey(authorization.state),
+      authority,
+      {
+        kind: 'oauth_start',
+        user_id: session.existingUserId,
+        facts,
+      },
+      STANDALONE_OPENAI_CONNECT_LIFETIME_SECONDS
+    );
+  } catch {
+    stored = false;
+  }
   if (!stored) {
     return browserSessionResponse({ status: 503, json: { error: 'START_UNAVAILABLE' } });
   }

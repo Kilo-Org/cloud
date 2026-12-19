@@ -348,6 +348,7 @@ export async function exchangeOpenAiConnectCode(params: {
       issuer: OPENAI_ISSUER,
       audience: OPENAI_CLIENT_ID,
       algorithms: ['RS256'],
+      requiredClaims: ['sub', 'iat', 'exp'],
     });
     payload = verified.payload as Record<string, unknown>;
   } catch {

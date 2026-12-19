@@ -25,8 +25,7 @@ export function openAiChatGptByokPath(organizationId: string | undefined): strin
  * before the browser leaves for OpenAI.
  */
 export async function startOpenAiChatGptConnect(
-  createLinkingSession: () => Promise<unknown>,
-  _organizationId?: string
+  createLinkingSession: () => Promise<unknown>
 ): Promise<void> {
   await createLinkingSession();
   const response = await fetch(START_PATH, {

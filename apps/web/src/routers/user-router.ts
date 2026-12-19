@@ -1328,7 +1328,7 @@ export const userRouter = createTRPCRouter({
           // stands in. The access denial must surface as-is, so it stays outside
           // the try.
           const scopedOpenAi = servesUtsBrowserSignIn();
-          if (scopedOpenAi && input.openAiIntent && input.provider !== 'openai') {
+          if (input.openAiIntent && input.provider !== 'openai') {
             throw new TRPCError({
               code: 'BAD_REQUEST',
               message: 'This is not a ChatGPT connection.',
@@ -1378,7 +1378,7 @@ export const userRouter = createTRPCRouter({
               targetProvider: input.provider,
               organizationId: input.organizationId,
               chatGptScope: input.chatGptScope,
-              ...(scopedOpenAi && input.provider === 'openai'
+              ...(input.provider === 'openai' && (scopedOpenAi || input.openAiIntent === 'connect')
                 ? { openAiIntent: input.openAiIntent ?? 'link' }
                 : {}),
             });

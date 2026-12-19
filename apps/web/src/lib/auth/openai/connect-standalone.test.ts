@@ -88,14 +88,14 @@ jest.mock('@/lib/user', () => ({
   linkAccountToExistingUser: jest.fn(),
 }));
 
-const mockIsEmailBlacklisted = jest.fn(async () => false);
+const mockIsEmailBlacklisted = jest.fn<Promise<boolean>, [string]>(async () => false);
 jest.mock('@kilocode/web-shared/lib/blacklist-domains-config', () => ({
-  isEmailBlacklisted: (...args: unknown[]) => mockIsEmailBlacklisted(...args),
+  isEmailBlacklisted: (email: string) => mockIsEmailBlacklisted(email),
 }));
 
-const mockIsBlockedTLD = jest.fn(async () => false);
+const mockIsBlockedTLD = jest.fn<Promise<boolean>, [string]>(async () => false);
 jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
-  isBlockedTLD: (...args: unknown[]) => mockIsBlockedTLD(...args),
+  isBlockedTLD: (email: string) => mockIsBlockedTLD(email),
 }));
 
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
@@ -622,5 +622,74 @@ describe('standalone OpenAI BYOK connect flow', () => {
       `${APP_ORIGIN}/organizations/${ORG_ID}/byok?openai_error=OAuthCallback`
     );
     expect(errorRes.headers.get('set-cookie')).toContain('__Host-kilo-openai-connect=;');
+  });
+
+  it('forwards verifiedExpiresAt on an initial browser authority and falls through when no standalone binder cookie is present', async () => {
+    const initialAuthority = {
+      ...AUTHORITY,
+      state: 'initial',
+      family: null,
+      user_id: null,
+      credential_hash: null,
+    } as unknown as BrowserAuthority;
+    browser.readBrowserAuthority.mockResolvedValue({
+      kind: 'initial',
+      authority: initialAuthority,
+    });
+    await authorizeConnect();
+
+    const startRes = await startRoute(
+      new NextRequest(`${APP_ORIGIN}/api/auth/openai/connect/start`, {
+        method: 'POST',
+        headers: { origin: APP_ORIGIN, host: 'app.kilo.ai', cookie: BINDING_COOKIE },
+      })
+    );
+    expect(startRes.status).toBe(200);
+    const state = new URL(((await startRes.json()) as { url: string }).url).searchParams.get(
+      'state'
+    )!;
+    const binder = extractBinderCookie(startRes);
+
+    const callbackRes = await callbackRoute(
+      new NextRequest(`${APP_ORIGIN}/auth/openai/callback?code=init-code&state=${state}`, {
+        headers: { cookie: `${BINDING_COOKIE}; ${binder}` },
+      }),
+      {}
+    );
+    expect(callbackRes.status).toBe(302);
+    expect(callbackRes.headers.get('location')).toBe(`${APP_ORIGIN}/byok`);
+    expect(browser.consumeOpenAiConnectIntent).toHaveBeenCalledWith(
+      expect.any(String),
+      initialAuthority,
+      expect.any(String),
+      USER.id,
+      expect.objectContaining({ verifiedExpiresAt: '2099-01-01T00:00:00.000Z' })
+    );
+
+    // Without the standalone cookie, the route must not touch standalone connect or clear it.
+    browser.consumeOpenAiConnectIntent.mockClear();
+    const noCookieRes = await callbackRoute(
+      new NextRequest(`${APP_ORIGIN}/auth/openai/callback?code=legacy-code&state=${state}`, {
+        headers: { cookie: BINDING_COOKIE },
+      }),
+      {}
+    );
+    expect(browser.consumeOpenAiConnectIntent).not.toHaveBeenCalled();
+    expect(noCookieRes.headers.get('set-cookie') ?? '').not.toContain(
+      '__Host-kilo-openai-connect=;'
+    );
+  });
+
+  it('returns 503 START_UNAVAILABLE when storeBrowserContinuation throws', async () => {
+    await authorizeConnect();
+    browser.storeBrowserContinuation.mockRejectedValueOnce(new Error('authority rotated'));
+    const startRes = await startRoute(
+      new NextRequest(`${APP_ORIGIN}/api/auth/openai/connect/start`, {
+        method: 'POST',
+        headers: { origin: APP_ORIGIN, host: 'app.kilo.ai', cookie: BINDING_COOKIE },
+      })
+    );
+    expect(startRes.status).toBe(503);
+    expect(await startRes.json()).toEqual({ error: 'START_UNAVAILABLE' });
   });
 });

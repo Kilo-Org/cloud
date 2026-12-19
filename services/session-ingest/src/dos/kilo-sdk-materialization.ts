@@ -29,6 +29,7 @@ export const MAX_KILO_SDK_HISTORY_MATERIALIZATION_BYTES = 8 * 1024 * 1024;
 export const MAX_KILO_SDK_SESSION_SNAPSHOT_BYTES = 8 * 1024 * 1024;
 export const KILO_SDK_HISTORY_CANDIDATE_OVERHEAD_BYTES = 256;
 const KILO_SDK_HISTORY_ENUMERATION_BATCH_SIZE = 64;
+const MAX_BATCHED_INLINE_ITEM_BYTES = 64 * 1024;
 // Bound cold positive-limit scans to two SQLite batches before failing unsafe continuation.
 export const KILO_SDK_HISTORY_BOUNDED_MESSAGE_SCAN_ROW_WORK_CAP =
   2 * KILO_SDK_HISTORY_ENUMERATION_BATCH_SIZE;
@@ -95,7 +96,29 @@ export function createKiloSdkHistoryReadBudget(
   return { maximumBytes, consumedBytes: 0 };
 }
 
-type ItemDataRef = Pick<typeof ingestItems.$inferSelect, 'item_data' | 'item_data_r2_key'>;
+type ItemDataRef = Pick<typeof ingestItems.$inferSelect, 'item_data' | 'item_data_r2_key'> & {
+  item_data_byte_length?: number;
+};
+
+type BatchedItemFields = {
+  item_data_r2_key: string | null;
+  inline_byte_length: number;
+  batched_item_data: string | null;
+};
+
+type BatchedItemRow = { id: number } & BatchedItemFields;
+
+function batchedItemColumns(budget: KiloSdkHistoryReadBudget) {
+  const remaining = Math.max(0, budget.maximumBytes - budget.consumedBytes);
+  const inlineCap = Math.min(MAX_BATCHED_INLINE_ITEM_BYTES, remaining);
+  return {
+    item_data_r2_key: ingestItems.item_data_r2_key,
+    inline_byte_length: sql<number>`length(CAST(${ingestItems.item_data} AS BLOB))`,
+    batched_item_data: sql<
+      string | null
+    >`CASE WHEN length(CAST(${ingestItems.item_data} AS BLOB)) <= ${inlineCap} THEN ${ingestItems.item_data} ELSE NULL END`,
+  };
+}
 
 type MaterializedKiloSdkMessage = {
   info: Record<string, unknown>;
@@ -246,7 +269,6 @@ export async function readLatestAssistantResult(
   db: DrizzleSqliteDODatabase,
   r2: R2Bucket
 ): Promise<LatestAssistantResult> {
-  const encoder = new TextEncoder();
   let remainingBytes = RESULT_MAX_SOURCE_BYTES;
   let remainingParts = RESULT_MAX_PARTS;
   const messages = db
@@ -330,7 +352,7 @@ export async function readLatestAssistantResult(
       remainingBytes -= item.byteLength;
       const text = item.value.text;
       if (item.value.type !== 'text' || typeof text !== 'string' || text.length === 0) continue;
-      textBytes += encoder.encode(text).byteLength;
+      textBytes += utf8ByteLength(text);
       if (textBytes > RESULT_MAX_TEXT_BYTES) return { kind: 'too_large' };
       textParts.push({ id: row.id, ingested_at: row.ingested_at, text });
     }
@@ -367,6 +389,57 @@ function readItemReference(db: DrizzleSqliteDODatabase, rowId: number): ItemData
     .from(ingestItems)
     .where(eq(ingestItems.id, rowId))
     .get();
+}
+
+async function readBatchedKiloSdkHistoryCandidate(
+  db: DrizzleSqliteDODatabase,
+  row: BatchedItemRow,
+  r2: R2Bucket,
+  budget: KiloSdkHistoryReadBudget,
+  phase: KiloSdkHistoryReadPhase
+): Promise<KiloSdkHistoryCandidateRead> {
+  if (budget.consumedBytes + KILO_SDK_HISTORY_CANDIDATE_OVERHEAD_BYTES > budget.maximumBytes) {
+    return { kind: 'too_large', maximumBytes: budget.maximumBytes, phase };
+  }
+  budget.consumedBytes += KILO_SDK_HISTORY_CANDIDATE_OVERHEAD_BYTES;
+
+  const inlineByteLength = Number(row.inline_byte_length);
+  let ref: ItemDataRef;
+  if (row.item_data_r2_key) {
+    ref = {
+      item_data: row.batched_item_data ?? '',
+      item_data_r2_key: row.item_data_r2_key,
+    };
+  } else if (row.batched_item_data !== null) {
+    ref = {
+      item_data: row.batched_item_data,
+      item_data_r2_key: null,
+      item_data_byte_length: inlineByteLength,
+    };
+  } else {
+    if (inlineByteLength > budget.maximumBytes) {
+      return { kind: 'intrinsically_too_large' };
+    }
+    if (inlineByteLength > budget.maximumBytes - budget.consumedBytes) {
+      return { kind: 'too_large', maximumBytes: budget.maximumBytes, phase };
+    }
+    const resolved = readItemReference(db, row.id);
+    if (!resolved) {
+      return { kind: 'missing' };
+    }
+    ref = resolved;
+  }
+
+  const materialized = await readKiloSdkHistoryItem(ref, r2, budget, phase);
+  if (materialized.kind !== 'retryable_failure') {
+    return materialized;
+  }
+
+  const current = readItemReference(db, row.id);
+  if (!current || isSameItemReference(ref, current)) {
+    return materialized;
+  }
+  return readKiloSdkHistoryItem(current, r2, budget, phase);
 }
 
 function isKiloSdkHistoryReadFailure(
@@ -488,7 +561,7 @@ async function enumerateBoundedKiloSdkMessageInfos(
     consumedRowCount < KILO_SDK_HISTORY_BOUNDED_MESSAGE_SCAN_ROW_WORK_CAP
   ) {
     const pageRows = db
-      .select({ id: ingestItems.id, item_id: ingestItems.item_id })
+      .select({ id: ingestItems.id, item_id: ingestItems.item_id, ...batchedItemColumns(budget) })
       .from(ingestItems)
       .where(
         and(
@@ -512,9 +585,9 @@ async function enumerateBoundedKiloSdkMessageInfos(
       if (!storageIdentity) {
         return { kind: 'invalid_data' };
       }
-      const materialized = await readKiloSdkHistoryCandidate(
-        row.id,
-        rowId => readItemReference(db, rowId),
+      const materialized = await readBatchedKiloSdkHistoryCandidate(
+        db,
+        row,
         r2,
         budget,
         'message_scan'
@@ -590,7 +663,7 @@ async function enumerateUnboundedKiloSdkMessageInfos(
   let lastMessageRowId = 0;
   for (;;) {
     const messageRowIds = db
-      .select({ id: ingestItems.id, item_id: ingestItems.item_id })
+      .select({ id: ingestItems.id, item_id: ingestItems.item_id, ...batchedItemColumns(budget) })
       .from(ingestItems)
       .where(and(eq(ingestItems.item_type, 'message'), gt(ingestItems.id, lastMessageRowId)))
       .orderBy(ingestItems.id)
@@ -602,9 +675,9 @@ async function enumerateUnboundedKiloSdkMessageInfos(
       if (!storageIdentity) {
         return { kind: 'invalid_data' };
       }
-      const materialized = await readKiloSdkHistoryCandidate(
-        messageRowId.id,
-        rowId => readItemReference(db, rowId),
+      const materialized = await readBatchedKiloSdkHistoryCandidate(
+        db,
+        messageRowId,
         r2,
         budget,
         'message_scan'
@@ -629,6 +702,8 @@ async function enumerateUnboundedKiloSdkMessageInfos(
 }
 
 type KiloSdkMessagePartRowCount = { kind: 'count'; count: number } | KiloSdkInvalidData;
+
+type PartCountRow = { id: number; ingested_at: number | null; item_id: string };
 
 type PersistedKiloSdkPartStorageIdentity = {
   messageId: string;
@@ -677,7 +752,7 @@ function countKiloSdkMessagePartRowsByMessageId(
 ): KiloSdkMessagePartRowCount {
   if (!messageIdSchema.safeParse(messageId).success) return { kind: 'invalid_data' };
   let count = 0;
-  for (const row of streamMessagePartRows<PartStorageRow>({
+  for (const row of streamMessagePartRows<PartCountRow>({
     messageId,
     order: 'row-id',
     batchSize: KILO_SDK_HISTORY_ENUMERATION_BATCH_SIZE,
@@ -725,7 +800,11 @@ function countOmittedKiloSdkMessageRows(
   return parts.kind === 'invalid_data' ? parts : { kind: 'count', count: 1 + parts.count };
 }
 
-type PartStorageRow = { id: number; ingested_at: number | null; item_id: string };
+type PartStorageRow = {
+  id: number;
+  ingested_at: number | null;
+  item_id: string;
+} & BatchedItemFields;
 
 async function hydrateKiloSdkMessageParts(
   db: DrizzleSqliteDODatabase,
@@ -753,6 +832,7 @@ async function hydrateKiloSdkMessageParts(
           id: ingestItems.id,
           item_id: ingestItems.item_id,
           ingested_at: ingestItems.ingested_at,
+          ...batchedItemColumns(budget),
         })
         .from(ingestItems)
         .where(
@@ -774,9 +854,9 @@ async function hydrateKiloSdkMessageParts(
     if (!storageIdentity) {
       return { kind: 'invalid_data' };
     }
-    const materialized = await readKiloSdkHistoryCandidate(
-      partRowId.id,
-      rowId => readItemReference(db, rowId),
+    const materialized = await readBatchedKiloSdkHistoryCandidate(
+      db,
+      partRowId,
       r2,
       budget,
       'page_parts'
@@ -834,7 +914,38 @@ function isSameItemReference(
   left: ItemDataRef | undefined,
   right: ItemDataRef | undefined
 ): boolean {
-  return left?.item_data === right?.item_data && left?.item_data_r2_key === right?.item_data_r2_key;
+  if (!left || !right) return false;
+  if (left.item_data_r2_key || right.item_data_r2_key) {
+    return left.item_data_r2_key === right.item_data_r2_key;
+  }
+  return left.item_data === right.item_data;
+}
+
+/**
+ * UTF-8 byte length matching `new TextEncoder().encode(value).byteLength`
+ * without allocating an encoded buffer. Lone surrogates count as U+FFFD.
+ */
+function utf8ByteLength(value: string): number {
+  let bytes = 0;
+  for (let index = 0; index < value.length; index++) {
+    const codeUnit = value.charCodeAt(index);
+    if (codeUnit < 0x80) {
+      bytes += 1;
+    } else if (codeUnit < 0x800) {
+      bytes += 2;
+    } else if (codeUnit >= 0xd800 && codeUnit <= 0xdbff && index + 1 < value.length) {
+      const next = value.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        index += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
 }
 
 async function readBoundedItemText(
@@ -843,19 +954,11 @@ async function readBoundedItemText(
   maximumBytes: number
 ): Promise<BoundedItemTextRead> {
   if (!ref.item_data_r2_key) {
-    const byteLength = new TextEncoder().encode(ref.item_data).byteLength;
+    const byteLength = ref.item_data_byte_length ?? utf8ByteLength(ref.item_data);
     if (byteLength > maximumBytes) {
       return { kind: 'too_large', byteLength };
     }
     return { kind: 'text', text: ref.item_data, byteLength };
-  }
-
-  const metadata = await r2.head(ref.item_data_r2_key);
-  if (!metadata) {
-    return { kind: 'r2_missing' };
-  }
-  if (metadata.size > maximumBytes) {
-    return { kind: 'too_large', byteLength: metadata.size };
   }
 
   const object = await r2.get(ref.item_data_r2_key);
@@ -868,11 +971,7 @@ async function readBoundedItemText(
   }
 
   const text = await object.text();
-  const byteLength = new TextEncoder().encode(text).byteLength;
-  if (byteLength > maximumBytes) {
-    return { kind: 'too_large', byteLength };
-  }
-  return { kind: 'text', text, byteLength };
+  return { kind: 'text', text, byteLength: object.size };
 }
 
 async function readBoundedItemData(

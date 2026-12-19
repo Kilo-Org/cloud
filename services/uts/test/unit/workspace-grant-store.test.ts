@@ -917,6 +917,13 @@ describe('sidebarGrant query and admission optimization', () => {
     ).toBeNull();
     expect(state.browserDeadlineCalls).toBe(1);
     expect(countQueries('select', 'runtime_delegation_revoked_keys')).toBe(0);
+    const deadline = state.queries.find(
+      query => query.kind === 'select' && query.sqlText.includes('runtime_delegation_revoked_keys')
+    );
+    expect(deadline).toBeDefined();
+    expect(
+      deadline!.sqlText.match(/from\s+(?:"uts"\.)?"?runtime_delegation_revoked_keys"?/g)
+    ).toHaveLength(1);
     const lock = state.queries.find(
       query => query.kind === 'execute' && query.sqlText.includes('workspace_sidebar_grant:')
     );
@@ -928,6 +935,33 @@ describe('sidebarGrant query and admission optimization', () => {
       query => query.kind === 'select' && query.table === 'workspace_sidebar_grants'
     );
     expect(rowSelect?.sqlText).toContain('for share of workspace_sidebar_grants');
+  });
+
+  it('keeps one revoked-key predicate when the proof key matches the subject key', async () => {
+    const source = { id: crypto.randomUUID(), issuedAt, kid };
+    state.source = source;
+    state.browserRow = browserRow();
+    const { parent } = sidebarFixture();
+    state.sidebarStored = sidebarStored({ parent });
+
+    expect(
+      await sidebarGrant(
+        store,
+        environment,
+        { action: 'verify', parent, operation: { type: 'list' }, proof: 'proof' },
+        undefined,
+        null,
+        kid,
+        Math.floor(issuedAt.getTime() / 1000) + 30
+      )
+    ).not.toBeNull();
+    const deadline = state.queries.find(
+      query => query.kind === 'select' && query.sqlText.includes('runtime_delegation_revoked_keys')
+    );
+    expect(deadline).toBeDefined();
+    expect(
+      deadline!.sqlText.match(/from\s+(?:"uts"\.)?"?runtime_delegation_revoked_keys"?/g)
+    ).toHaveLength(1);
   });
 
   it('serializes sidebar mutations under a shared subject lock before the exclusive grant lock', async () => {

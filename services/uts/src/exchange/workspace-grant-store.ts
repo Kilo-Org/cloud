@@ -71,7 +71,7 @@ type BrowserDeadlineProbe = {
 type BrowserDeadlineOptions = {
   /** A retired sidebar grant id, refused before the session's SSO checks run. */
   retiredGrantId?: string;
-  /** A proof key distinct from the subject key, refused when revoked. */
+  /** A proof key, refused when revoked in the same predicate as the subject key. */
   proofKid?: string;
   /** A timing predicate evaluated in the SELECT list so SSO checks still run first. */
   qualifies?: (deadline: typeof browserSessions.expiresAt) => SQL;
@@ -107,7 +107,11 @@ function browserSessionConditions(
       tx
         .select({ kid: runtimeDelegationRevokedKeys.kid })
         .from(runtimeDelegationRevokedKeys)
-        .where(sql`${runtimeDelegationRevokedKeys.kid} = ${values.kid}`)
+        .where(
+          options.proofKid === undefined
+            ? sql`${runtimeDelegationRevokedKeys.kid} = ${values.kid}`
+            : sql`${runtimeDelegationRevokedKeys.kid} in (${values.kid}, ${options.proofKid})`
+        )
     ),
   ];
   if (options.retiredGrantId !== undefined) {
@@ -118,17 +122,6 @@ function browserSessionConditions(
           .select({ id: sidebarRetired.id })
           .from(sidebarRetired)
           .where(eq(sidebarRetired.id, retiredId))
-      )
-    );
-  }
-  if (options.proofKid !== undefined) {
-    const proofKid = options.proofKid;
-    conditions.push(
-      notExists(
-        tx
-          .select({ kid: runtimeDelegationRevokedKeys.kid })
-          .from(runtimeDelegationRevokedKeys)
-          .where(eq(runtimeDelegationRevokedKeys.kid, proofKid))
       )
     );
   }

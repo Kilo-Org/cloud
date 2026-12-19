@@ -17,7 +17,20 @@ import { RELAY_READ, TestDatabase, auditEvent, insertAudit, sqlStateOf } from '.
 const DAY_MS = 86_400_000;
 const OLD_ROWS = 100_000;
 const NEW_ROWS = 20_000;
+const SEED_BATCH_ROWS = 2_000;
 const LOCK_TIMEOUT_MS = 200;
+
+/**
+ * Runs `insert` over `total` generated rows in bounded statements. A single bulk statement holds
+ * its transaction id in the cluster-wide visibility horizon until it commits, stalling other test
+ * files' relay reads, so each batch commits on its own.
+ */
+async function inBatches(total: number, insert: (from: number, to: number) => Promise<unknown>) {
+  for (let from = 1; from <= total; from += SEED_BATCH_ROWS) {
+    await insert(from, Math.min(total, from + SEED_BATCH_ROWS - 1));
+  }
+}
+
 /**
  * Slack on the wall-clock bounds of the insert waits. The test measures client round trips, and a
  * busy shared CI runner delays them by tens of milliseconds while the database waits no longer.
@@ -107,11 +120,14 @@ beforeAll(async () => {
     created = step.rowCount === 1;
   }
   const event = auditEvent();
-  await owner.query(
-    `INSERT INTO uts.audit_events (created_at, event_id, event_type, event)
-     SELECT now() - interval '9 days', ids.id, $1, jsonb_set($2::jsonb, '{id}', to_jsonb(ids.id::text))
-     FROM (SELECT gen_random_uuid() AS id FROM generate_series(1, $3)) AS ids`,
-    [event.type, event, OLD_ROWS]
+  const oldCreatedAt = new Date(now.getTime() - 9 * DAY_MS).toISOString();
+  await inBatches(OLD_ROWS, (from, to) =>
+    owner.query(
+      `INSERT INTO uts.audit_events (created_at, event_id, event_type, event)
+       SELECT $5::timestamptz, ids.id, $1, jsonb_set($2::jsonb, '{id}', to_jsonb(ids.id::text))
+       FROM (SELECT gen_random_uuid() AS id FROM generate_series($3::int, $4::int)) AS ids`,
+      [event.type, event, from, to, oldCreatedAt]
+    )
   );
   // Every shard has relayed every row so far.
   await owner.query(
@@ -123,11 +139,13 @@ beforeAll(async () => {
   );
   await owner.query(`VACUUM (ANALYZE) uts.${OLD_PARTITION}`);
   const app = await db.connect('uts_app_a');
-  await app.query(
-    `INSERT INTO uts.audit_events (event_id, event_type, event)
-     SELECT ids.id, $1, jsonb_set($2::jsonb, '{id}', to_jsonb(ids.id::text))
-     FROM (SELECT gen_random_uuid() AS id FROM generate_series(1, $3)) AS ids`,
-    [event.type, event, NEW_ROWS]
+  await inBatches(NEW_ROWS, (from, to) =>
+    app.query(
+      `INSERT INTO uts.audit_events (event_id, event_type, event)
+       SELECT ids.id, $1, jsonb_set($2::jsonb, '{id}', to_jsonb(ids.id::text))
+       FROM (SELECT gen_random_uuid() AS id FROM generate_series($3::int, $4::int)) AS ids`,
+      [event.type, event, from, to]
+    )
   );
   await owner.query(`ANALYZE uts.${TODAY_PARTITION}`);
 }, 180_000);
@@ -251,16 +269,23 @@ describe('expired DPoP proofs at volume', () => {
   it('delete only the expired range through the expires_at index', async () => {
     const live = 75_000;
     const expired = 5_000;
-    await owner.query(
-      `INSERT INTO uts.dpop_proofs (jkt, jti, expires_at)
-       SELECT sha256(gen_random_uuid()::text::bytea), md5(n::text),
-         now() + (60 + n % 60) * interval '1 second'
-       FROM generate_series(1, $1) AS n
-       UNION ALL
-       SELECT sha256(gen_random_uuid()::text::bytea), md5(('x' || n)::text),
-         now() - (1 + n % 60) * interval '1 second'
-       FROM generate_series(1, $2) AS n`,
-      [live, expired]
+    await inBatches(live, (from, to) =>
+      owner.query(
+        `INSERT INTO uts.dpop_proofs (jkt, jti, expires_at)
+         SELECT sha256(gen_random_uuid()::text::bytea), md5(n::text),
+           now() + (60 + n % 60) * interval '1 second'
+         FROM generate_series($1::int, $2::int) AS n`,
+        [from, to]
+      )
+    );
+    await inBatches(expired, (from, to) =>
+      owner.query(
+        `INSERT INTO uts.dpop_proofs (jkt, jti, expires_at)
+         SELECT sha256(gen_random_uuid()::text::bytea), md5(('x' || n)::text),
+           now() - (1 + n % 60) * interval '1 second'
+         FROM generate_series($1::int, $2::int) AS n`,
+        [from, to]
+      )
     );
     await owner.query('ANALYZE uts.dpop_proofs');
     const { nodes, executionMs } = await explain(

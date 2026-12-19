@@ -8292,6 +8292,19 @@ export const cli_sessions_v2 = pgTable(
         sql`${table.cloud_agent_worktree_id} IS NULL AND ${table.parent_session_id} IS NULL AND ${table.cloud_agent_session_id} IS NOT NULL`
       )
       .concurrently(),
+    // Supports the active-sessions cloud-agent candidate query
+    // (`listActiveSessions`), which filters top-level cloud-agent rows for one
+    // user and orders by `created_at DESC` with a limit of 500. The existing
+    // `IDX_cli_sessions_v2_user_created` index also includes CLI and subagent
+    // rows, so when live candidates are well below the limit PostgreSQL walks
+    // and heap-fetches the user's whole session history. Built concurrently —
+    // `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_user_cloud_agent_created')
+      .on(table.kilo_user_id, table.created_at.desc().nullsFirst())
+      .where(
+        sql`${table.parent_session_id} IS NULL AND ${table.cloud_agent_session_id} IS NOT NULL`
+      )
+      .concurrently(),
   ]
 );
 

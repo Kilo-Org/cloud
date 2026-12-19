@@ -510,7 +510,7 @@ describe('GET /admin/api/api-request-log/download', () => {
     });
   });
 
-  it('returns the upload error instead of throwing', async () => {
+  it('returns sanitized upload diagnostics instead of throwing', async () => {
     jest.spyOn(fakeR2, 'send').mockRejectedValue(new Error('R2 unavailable'));
 
     await expect(
@@ -519,7 +519,7 @@ describe('GET /admin/api/api-request-log/download', () => {
         response: null,
         error: null,
       })
-    ).resolves.toBe('Error: R2 unavailable');
+    ).resolves.toEqual({ errorType: 'Error' });
   });
 
   it('omits the response, Enkrypt and error files when the blob has none', async () => {

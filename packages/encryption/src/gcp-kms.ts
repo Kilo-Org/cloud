@@ -553,7 +553,7 @@ async function openPayload(
       )
     );
   } catch {
-    throw new GcpKmsIntegrityError();
+    throw new GcpKmsIntegrityError('Envelope authentication failed', 'envelope_auth');
   }
   try {
     return UTF8_DECODER.decode(plaintext);
@@ -721,7 +721,10 @@ export function createGcpKmsEncrypter(options: GcpKmsCommonOptions): GcpKmsEncry
         }
         const wrappedDek = base64Bytes(parsed.data.ciphertext);
         if (parsed.data.ciphertextCrc32c !== crc32cText(wrappedDek)) {
-          throw new GcpKmsIntegrityError('Cloud KMS wrapped DEK failed CRC32C verification');
+          throw new GcpKmsIntegrityError(
+            'Cloud KMS wrapped DEK failed CRC32C verification',
+            'kms_crc32c'
+          );
         }
 
         return JSON.stringify({
@@ -790,7 +793,10 @@ export function createGcpKmsDecrypter(options: GcpKmsDecrypterOptions): GcpKmsDe
             throw new GcpKmsFormatError('Cloud KMS returned a DEK of the wrong length');
           }
           if (parsed.data.plaintextCrc32c !== crc32cText(unwrapped)) {
-            throw new GcpKmsIntegrityError('Cloud KMS unwrapped DEK failed CRC32C verification');
+            throw new GcpKmsIntegrityError(
+              'Cloud KMS unwrapped DEK failed CRC32C verification',
+              'kms_crc32c'
+            );
           }
         } catch (error) {
           unwrapped.fill(0);

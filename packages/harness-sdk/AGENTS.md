@@ -1562,9 +1562,9 @@ an older build, or by another program, still arrives as `unknown`.
 
 | Table | Holds |
 |---|---|
-| `sessions` | What `SessionOptions` freezes: system, model, effort, maxTokens, and `prompted`, the count of the last request |
+| `sessions` | What `SessionOptions` freezes: system, model, effort, maxTokens, `tools` (the offered tool names as an ordered JSON array), and `prompted`, the last request's input, cache read, cache write, and output tokens |
 | `turns` | The identifier, the session, and the role. No content of its own |
-| `parts` | One row per piece of a turn: text, reasoning, or an image |
+| `parts` | One row per piece of a turn: text, summary, reasoning, redacted, image, toolCall, or toolResult |
 
 `parts.session_id` repeats what `turn_id` could reach. It is there for the
 reader: loading a session is two indexed scans over two tables and no join at
@@ -1812,12 +1812,13 @@ memory and stay in the store — they are the record of what happened, and only
 the prompt starts after them, so a continued session lands in the same place.
 
 **The trigger is the provider's own count.** After each call the session records
-what that request put in front of the model, cached tokens included, and
-compacts before the next question when it passes `compactAt` (0.8) of the
-catalog's `contextWindow`. The count is stored with the session, so a resumed
-one is measured too. No tokeniser, and no estimate that can drift. A
-catalog that names no window never compacts: a guessed window would either cut a
-conversation that fit, or fail to save one that did not.
+what that request put in front of the model — input, cached tokens, and the
+answer's output tokens, because the completed answer occupies context before the
+next question — and compacts before the next question when it passes
+`compactAt` (0.8) of the catalog's `contextWindow`. The count is stored with the
+session, so a resumed one is measured too. No tokeniser, and no estimate that can
+drift. A catalog that names no window never compacts: a guessed window would
+either cut a conversation that fit, or fail to save one that did not.
 
 Compaction throws the model cache away, because every byte of the prefix
 changes. That is the price of the session continuing at all. `session.compact`
@@ -1996,7 +1997,7 @@ It exempts `*.test.ts`: a core test needs a plugin to run against.
 | `src/core/background.ts` | The driver: what the session says when nobody is streaming |
 | `src/core/usage.ts` | Token counts and the cache hit ratio |
 | `src/core/session.ts` | The session and its append-only turns |
-| `src/core/turn.ts` | One turn and its parts: text, reasoning, or an image |
+| `src/core/turn.ts` | One turn and its parts: text, summary, reasoning, redacted, image, toolCall, or toolResult |
 | `src/core/prompt.ts` | The `Prompt` shape and the `PromptAssembler` plugin point |
 | `src/core/model.ts` | The `ModelClient` plugin point; transport only |
 | `src/core/storage.ts` | The `SessionStore` plugin point |

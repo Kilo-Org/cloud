@@ -22,6 +22,26 @@ export type InteractiveSessionSso = {
   admittedOrganizationId?: string;
 };
 
+export function interactiveOrganizationSsoProof(source: {
+  amr?: readonly string[];
+  org?: string;
+  sso_org?: string;
+  tokenOrganizationId?: string;
+  ssoOrganizationId?: string;
+}) {
+  const tokenOrganizationId = source.tokenOrganizationId ?? source.org;
+  const ssoOrganizationId = source.ssoOrganizationId ?? source.sso_org;
+  return {
+    amr: source.amr,
+    ...(tokenOrganizationId !== undefined && { tokenOrganizationId }),
+    ...(ssoOrganizationId !== undefined && { ssoOrganizationId }),
+  };
+}
+
+export function interactiveOrganizationSsoDb(connectionString: string) {
+  return getWorkerDb(connectionString, { statement_timeout: 2_000 });
+}
+
 type InteractiveSsoRequestState = {
   sso: InteractiveSessionSso;
   /** Lowercased organizations whose live policy this request has already admitted. */
@@ -85,16 +105,10 @@ export async function requireInteractiveSessionSso(
     let admitted: boolean;
     try {
       admitted = await admitsInteractiveOrganizationCredential(
-        getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
+        interactiveOrganizationSsoDb(env.HYPERDRIVE.connectionString),
         {
           organizationId,
-          amr: sso.amr,
-          ...(sso.tokenOrganizationId !== undefined && {
-            tokenOrganizationId: sso.tokenOrganizationId,
-          }),
-          ...(sso.ssoOrganizationId !== undefined && {
-            ssoOrganizationId: sso.ssoOrganizationId,
-          }),
+          ...interactiveOrganizationSsoProof(sso),
         }
       );
     } catch (error) {

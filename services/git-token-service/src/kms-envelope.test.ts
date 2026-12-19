@@ -3,65 +3,15 @@ import type { GcpFederatedBinding } from '@kilocode/encryption';
 import {
   createGitTokenKmsDecrypter,
   createGitTokenKmsEncrypter,
+  decryptGitTokenKmsEnvelope,
   GIT_TOKEN_KMS_SCM_OAUTH_KEY_NAME,
 } from './kms-envelope';
-
-function crc32c(bytes: Uint8Array): string {
-  let crc = 0xffffffff;
-  for (const byte of bytes) {
-    crc ^= byte;
-    for (let bit = 0; bit < 8; bit++) crc = crc & 1 ? (crc >>> 1) ^ 0x82f63b78 : crc >>> 1;
-  }
-  return String((crc ^ 0xffffffff) >>> 0);
-}
-
-const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
-const unb64 = (value: string) => Uint8Array.from(Buffer.from(value, 'base64'));
-
-type Call = { url: string; authorization: string | null };
-
-/** Fake Cloud KMS behind a federated binding: wraps a DEK under (key, AAD) in memory. */
-function fakeKmsBinding() {
-  const calls: Call[] = [];
-  const wrapped = new Map<string, { key: string; aad: string; dek: string }>();
-  const binding: GcpFederatedBinding = {
-    async fetch(input, init) {
-      const url = String(input instanceof Request ? input.url : input);
-      calls.push({ url, authorization: new Headers(init?.headers).get('authorization') });
-      const match = /^https:\/\/cloudkms\.googleapis\.com\/v1\/(.+):(encrypt|decrypt)$/.exec(url);
-      if (!match) return new Response('not found', { status: 404 });
-      const [, key, operation] = match;
-      const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as Record<
-        string,
-        string
-      >;
-      if (operation === 'encrypt') {
-        const ciphertext = b64(crypto.getRandomValues(new Uint8Array(48)));
-        wrapped.set(ciphertext, {
-          key,
-          aad: body.additionalAuthenticatedData,
-          dek: body.plaintext,
-        });
-        return Response.json({
-          name: `${key}/cryptoKeyVersions/1`,
-          ciphertext,
-          ciphertextCrc32c: crc32c(unb64(ciphertext)),
-          verifiedPlaintextCrc32c: true,
-          verifiedAdditionalAuthenticatedDataCrc32c: true,
-        });
-      }
-      const entry = wrapped.get(body.ciphertext);
-      if (!entry || entry.key !== key || entry.aad !== body.additionalAuthenticatedData) {
-        return Response.json(
-          { error: { code: 400, message: 'Decryption failed' } },
-          { status: 400 }
-        );
-      }
-      return Response.json({ plaintext: entry.dek, plaintextCrc32c: crc32c(unb64(entry.dek)) });
-    },
-  };
-  return { binding, calls };
-}
+import {
+  fakeKmsBinding,
+  relabelKmsEnvelopeKey,
+  tamperKmsEnvelope,
+  type FakeKmsFailure,
+} from './kms-test-fixture';
 
 describe('git-token-service KMS envelope factories', () => {
   it('returns null without the KMS_GCP binding', () => {
@@ -89,5 +39,73 @@ describe('git-token-service KMS envelope factories', () => {
         authorization: null,
       },
     ]);
+  });
+});
+
+describe('decryptGitTokenKmsEnvelope', () => {
+  const aad = 'scm-oauth:v1:user-1';
+
+  it('opens an envelope sealed under the same AAD', async () => {
+    const kms = fakeKmsBinding();
+    const envelope = await kms.seal('gho_secret', aad);
+
+    const result = await decryptGitTokenKmsEnvelope({ KMS_GCP: kms.binding }, envelope, aad);
+
+    expect(result).toEqual({ status: 'available', plaintext: 'gho_secret' });
+  });
+
+  it('proves a row unreadable only from the stored envelope or a Cloud KMS 400', async () => {
+    const kms = fakeKmsBinding();
+    const envelope = await kms.seal('gho_secret', aad);
+    const env = { KMS_GCP: kms.binding };
+
+    expect(
+      await decryptGitTokenKmsEnvelope(env, JSON.stringify({ scheme: 'gcp-kms-aes-256-gcm' }), aad)
+    ).toEqual({ status: 'unreadable', proof: 'stored_envelope' });
+    expect(await decryptGitTokenKmsEnvelope(env, tamperKmsEnvelope(envelope), aad)).toEqual({
+      status: 'unreadable',
+      proof: 'stored_envelope',
+    });
+    expect(await decryptGitTokenKmsEnvelope(env, envelope, 'scm-oauth:v1:user-2')).toEqual({
+      status: 'unreadable',
+      proof: 'kms_rejected',
+    });
+  });
+
+  it('maps a malformed KMS_GCP binding to a configuration error instead of throwing', async () => {
+    const envelope = await fakeKmsBinding().seal('gho_secret', aad);
+    const malformed = { KMS_GCP: {} as GcpFederatedBinding };
+
+    expect(await decryptGitTokenKmsEnvelope(malformed, envelope, aad)).toEqual({
+      status: 'configuration_error',
+    });
+  });
+
+  it('refuses an envelope wrapped by another CryptoKey before any Cloud KMS call', async () => {
+    const kms = fakeKmsBinding();
+    const relabeled = relabelKmsEnvelopeKey(await kms.seal('gho_secret', aad));
+    kms.calls.length = 0;
+
+    expect(await decryptGitTokenKmsEnvelope({ KMS_GCP: kms.binding }, relabeled, aad)).toEqual({
+      status: 'configuration_error',
+    });
+    expect(kms.calls).toEqual([]);
+  });
+
+  it.each<[string, FakeKmsFailure | 'unbound', string]>([
+    ['a missing binding', 'unbound', 'configuration_error'],
+    ['a refused identity', 403, 'configuration_error'],
+    ['a missing CryptoKey', 404, 'configuration_error'],
+    ['a redirect', 302, 'configuration_error'],
+    ['an outage', 503, 'temporarily_unavailable'],
+    ['a malformed 200 answer', 'malformed', 'temporarily_unavailable'],
+    ['a response CRC32C mismatch', 'bad_crc', 'temporarily_unavailable'],
+  ])('never reports %s as unreadable', async (_case, failure, status) => {
+    const kms = fakeKmsBinding();
+    const envelope = await kms.seal('gho_secret', aad);
+    if (failure !== 'unbound') kms.failWith(failure);
+
+    const env = failure === 'unbound' ? {} : { KMS_GCP: kms.binding };
+    expect(await decryptGitTokenKmsEnvelope(env, envelope, aad)).toEqual({ status });
   });
 });

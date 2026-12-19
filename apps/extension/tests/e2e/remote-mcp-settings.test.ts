@@ -9,6 +9,7 @@ import {
   seedExtensionAuth,
   startFixtureServer,
 } from './extension-context-fixture';
+import { withFixtureCleanups } from './fixture-cleanup';
 import { readStoredServersJson, startMcpFixtureServer } from './remote-mcp-e2e-helpers';
 
 // Display name "Fixture MCP" -> slug "fixture-mcp" -> gateway tool name below.
@@ -118,19 +119,36 @@ const openSidePanel = async (context: BrowserContext, extensionId: string): Prom
   return sidePanel;
 };
 
-test('remote MCP server can be added, connected, used in a turn, and removed', async () => {
-  const fixture = await startFixtureServer();
-  const mcp = await startMcpFixtureServer();
-  const { context, extensionId, userDataDir } = await launchExtensionContext();
+const withRemoteMcpFixture = (
+  run: (ctx: { readonly mcpUrl: string; readonly sidePanel: Page }) => Promise<void>,
+  mcpOptions?: Parameters<typeof startMcpFixtureServer>[0]
+): Promise<void> =>
+  withFixtureCleanups(async cleanups => {
+    const fixture = await startFixtureServer();
+    cleanups.push(() => fixture.close());
+    const mcp = await startMcpFixtureServer(mcpOptions);
+    cleanups.push(() => mcp.close());
+    const { context, extensionId, userDataDir } = await launchExtensionContext();
+    cleanups.push(async () => {
+      try {
+        await context.close();
+      } finally {
+        await rm(userDataDir, { force: true, recursive: true });
+      }
+    });
 
-  try {
     await mockKiloApi(context, turnMockConfig);
 
     const page = await context.newPage();
     await page.goto(fixture.url);
 
     const sidePanel = await openSidePanel(context, extensionId);
-    await addConnectEnableAndRunTurn(sidePanel, { url: mcp.url });
+    await run({ mcpUrl: mcp.url, sidePanel });
+  });
+
+test('remote MCP server can be added, connected, used in a turn, and removed', async () => {
+  await withRemoteMcpFixture(async ({ mcpUrl, sidePanel }) => {
+    await addConnectEnableAndRunTurn(sidePanel, { url: mcpUrl });
 
     // Remove the server (no undo) and confirm it leaves storage.
     await openSettings(sidePanel);
@@ -142,72 +160,41 @@ test('remote MCP server can be added, connected, used in a turn, and removed', a
         return storedJson.includes('Fixture MCP');
       })
       .toBe(false);
-  } finally {
-    await context.close();
-    await mcp.close();
-    await fixture.close();
-    await rm(userDataDir, { force: true, recursive: true });
-  }
+  });
 });
 
 test('remote MCP server authenticates with a bearer token and runs a turn', async () => {
   const bearerToken = 'fixture-secret-token';
-  const fixture = await startFixtureServer();
   // The fixture 401s every request that lacks this exact bearer header.
-  const mcp = await startMcpFixtureServer({ requiredBearerToken: bearerToken });
-  const { context, extensionId, userDataDir } = await launchExtensionContext();
-
-  try {
-    await mockKiloApi(context, turnMockConfig);
-
-    const page = await context.newPage();
-    await page.goto(fixture.url);
-
-    const sidePanel = await openSidePanel(context, extensionId);
-    await addConnectEnableAndRunTurn(sidePanel, {
-      configureAuth: async form => {
-        await form.getByLabel('Auth').selectOption('bearer');
-        await form.getByLabel('Bearer token').fill(bearerToken);
-      },
-      url: mcp.url,
-    });
-  } finally {
-    await context.close();
-    await mcp.close();
-    await fixture.close();
-    await rm(userDataDir, { force: true, recursive: true });
-  }
+  await withRemoteMcpFixture(
+    async ({ mcpUrl, sidePanel }) => {
+      await addConnectEnableAndRunTurn(sidePanel, {
+        configureAuth: async form => {
+          await form.getByLabel('Auth').selectOption('bearer');
+          await form.getByLabel('Bearer token').fill(bearerToken);
+        },
+        url: mcpUrl,
+      });
+    },
+    { requiredBearerToken: bearerToken }
+  );
 });
 
 test('remote MCP server authenticates with a custom header and runs a turn', async () => {
   const headerName = 'X-Fixture-Key';
   const headerValue = 'fixture-secret-header';
-  const fixture = await startFixtureServer();
   // The fixture 401s every request that lacks this exact custom header.
-  const mcp = await startMcpFixtureServer({
-    requiredHeader: { name: headerName, value: headerValue },
-  });
-  const { context, extensionId, userDataDir } = await launchExtensionContext();
-
-  try {
-    await mockKiloApi(context, turnMockConfig);
-
-    const page = await context.newPage();
-    await page.goto(fixture.url);
-
-    const sidePanel = await openSidePanel(context, extensionId);
-    await addConnectEnableAndRunTurn(sidePanel, {
-      configureAuth: async form => {
-        await form.getByLabel('Auth').selectOption('header');
-        await form.getByLabel('Header name').fill(headerName);
-        await form.getByLabel('Header value').fill(headerValue);
-      },
-      url: mcp.url,
-    });
-  } finally {
-    await context.close();
-    await mcp.close();
-    await fixture.close();
-    await rm(userDataDir, { force: true, recursive: true });
-  }
+  await withRemoteMcpFixture(
+    async ({ mcpUrl, sidePanel }) => {
+      await addConnectEnableAndRunTurn(sidePanel, {
+        configureAuth: async form => {
+          await form.getByLabel('Auth').selectOption('header');
+          await form.getByLabel('Header name').fill(headerName);
+          await form.getByLabel('Header value').fill(headerValue);
+        },
+        url: mcpUrl,
+      });
+    },
+    { requiredHeader: { name: headerName, value: headerValue } }
+  );
 });

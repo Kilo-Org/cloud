@@ -88,8 +88,7 @@ const serveMcpRequest = async (
   const server = makeMcpServer();
 
   response.once('close', () => {
-    void transport.close();
-    void server.close();
+    void Promise.allSettled([transport.close(), server.close()]);
   });
 
   await server.connect(
@@ -98,6 +97,33 @@ const serveMcpRequest = async (
   );
   await transport.handleRequest(request, response, body);
 };
+
+const answerRequestFailure = (response: ServerResponse, error: unknown): void => {
+  const status = error instanceof SyntaxError ? 400 : 500;
+
+  if (!response.headersSent) {
+    jsonResponse(response, status, {
+      error: status === 400 ? 'bad_request' : 'internal_error',
+    });
+    return;
+  }
+
+  if (!response.writableEnded) {
+    response.end();
+  }
+};
+
+const guardHandler =
+  (handler: (request: IncomingMessage, response: ServerResponse) => Promise<void>) =>
+  (request: IncomingMessage, response: ServerResponse): void => {
+    void (async (): Promise<void> => {
+      try {
+        await handler(request, response);
+      } catch (error: unknown) {
+        answerRequestFailure(response, error);
+      }
+    })();
+  };
 
 const listen = async (
   httpServer: ReturnType<typeof createServer>,
@@ -120,17 +146,26 @@ const listen = async (
   return address;
 };
 
-const closeServer = (httpServer: ReturnType<typeof createServer>): Promise<void> =>
-  new Promise<void>((resolve, reject) => {
-    httpServer.close(error => {
-      if (error) {
-        reject(error);
-        return;
-      }
+const makeServerCloser = (httpServer: ReturnType<typeof createServer>): (() => Promise<void>) => {
+  let closePromise: Promise<void> | null = null;
 
-      resolve();
+  return () => {
+    closePromise ??= new Promise<void>((resolve, reject) => {
+      httpServer.close(error => {
+        if (error) {
+          reject(error);
+          return;
+        }
+
+        resolve();
+      });
+      // An open SSE or keep-alive socket would otherwise hold close() forever.
+      httpServer.closeAllConnections();
     });
-  });
+
+    return closePromise;
+  };
+};
 
 export const startMcpFixtureServer = async (
   options: {
@@ -138,8 +173,8 @@ export const startMcpFixtureServer = async (
     readonly requiredHeader?: { readonly name: string; readonly value: string };
   } = {}
 ): Promise<{ close: () => Promise<void>; url: string }> => {
-  const httpServer = createServer((request, response) => {
-    void (async (): Promise<void> => {
+  const httpServer = createServer(
+    guardHandler(async (request, response) => {
       /*
        * Reject requests missing the expected auth header so a successful turn
        * proves the extension forwarded the credential over the plain fetch. Node
@@ -161,13 +196,13 @@ export const startMcpFixtureServer = async (
       const body: unknown = raw === '' ? undefined : JSON.parse(raw);
 
       await serveMcpRequest(request, response, body);
-    })();
-  });
+    })
+  );
 
   const address = await listen(httpServer, 'MCP fixture server did not start on a TCP port.');
 
   return {
-    close: () => closeServer(httpServer),
+    close: makeServerCloser(httpServer),
     url: `http://127.0.0.1:${address.port}/mcp`,
   };
 };
@@ -185,8 +220,8 @@ export const startOAuthMcpFixtureServer = async (): Promise<OAuthMcpFixture> => 
   // The port is only known after listen(), so every absolute URL is read lazily.
   let baseUrl = '';
 
-  const httpServer = createServer((request, response) => {
-    void (async (): Promise<void> => {
+  const httpServer = createServer(
+    guardHandler(async (request, response) => {
       const url = new URL(request.url ?? '/', 'http://127.0.0.1');
       const method = request.method ?? 'GET';
 
@@ -275,19 +310,15 @@ export const startOAuthMcpFixtureServer = async (): Promise<OAuthMcpFixture> => 
       }
 
       jsonResponse(response, 404, { error: 'not_found' });
-    })();
-  });
+    })
+  );
 
   const address = await listen(httpServer, 'OAuth MCP fixture server did not start on a TCP port.');
 
   baseUrl = `http://127.0.0.1:${address.port}`;
 
   return {
-    close: () => {
-      // An open SSE or keep-alive socket would otherwise hold close() forever.
-      httpServer.closeAllConnections();
-      return closeServer(httpServer);
-    },
+    close: makeServerCloser(httpServer),
     requests,
     url: `${baseUrl}/mcp`,
   };

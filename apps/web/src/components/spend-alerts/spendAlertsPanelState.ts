@@ -20,6 +20,9 @@ import {
   canManageOrganizationBilling,
   type OrganizationRole,
 } from '@kilocode/app-shared/organizations';
+import { effectivePushFor } from '../../lib/spend-alerts/push';
+
+export { effectivePushFor };
 
 export type SpendAlertRuleKind = 'threshold' | 'anomaly';
 
@@ -415,21 +418,6 @@ export function toSaveInput(draft: SpendAlertsDraft): SpendAlertValidation {
   return ok
     ? { ok, input: { enabled: draft.enabled, rules }, errors }
     : { ok, input: null, errors };
-}
-
-/**
- * Whether a rule's push passes the viewer's own category gate. Mirrors
- * `effectivePushFor` in `apps/web/src/lib/spend-alerts/settings.ts` (s3) — that
- * module is `server-only` (it opens the database), so the client panel cannot
- * import it and keeps the one-line rule here instead. A registered device is
- * the other half of delivery; that gate blocks every rule and is the
- * `pushChannelBlocked` input of {@link pushChannelNote}.
- */
-export function effectivePushFor(
-  viewerCategoryEnabled: boolean,
-  rule: Pick<SpendAlertRuleDraft, 'pushEnabled'>
-): boolean {
-  return rule.pushEnabled && viewerCategoryEnabled;
 }
 
 export type ChannelAgreement = {

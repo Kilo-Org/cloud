@@ -4,7 +4,6 @@ import { decodeJwt } from 'jose';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { extractBearerToken } from '@kilocode/worker-utils';
-import { getWorkerDb } from '@kilocode/db/client';
 import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
@@ -54,6 +53,8 @@ import {
 } from '../personal-runtime-control.js';
 import { hostedCliAuth } from './hosted-cli-auth.js';
 import {
+  interactiveOrganizationSsoDb,
+  interactiveOrganizationSsoProof,
   withInteractiveSessionSso,
   type InteractiveSessionSso,
 } from '../interactive-session-sso.js';
@@ -379,12 +380,10 @@ async function organizationSsoRefusal(
   let admitted: boolean;
   try {
     admitted = await admitsInteractiveOrganizationCredential(
-      getWorkerDb(c.env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
+      interactiveOrganizationSsoDb(c.env.HYPERDRIVE.connectionString),
       {
         organizationId,
-        amr: claims.amr,
-        ...(claims.org !== undefined && { tokenOrganizationId: claims.org }),
-        ...(claims.sso_org !== undefined && { ssoOrganizationId: claims.sso_org }),
+        ...interactiveOrganizationSsoProof(claims),
       }
     );
   } catch {
@@ -405,9 +404,7 @@ function interactiveSessionSso(
 ): InteractiveSessionSso | undefined {
   if (!isInteractiveUserUtsGrant(claims)) return undefined;
   return {
-    amr: claims.amr,
-    ...(claims.org !== undefined && { tokenOrganizationId: claims.org }),
-    ...(claims.sso_org !== undefined && { ssoOrganizationId: claims.sso_org }),
+    ...interactiveOrganizationSsoProof(claims),
     ...(admittedOrganizationId !== null && { admittedOrganizationId }),
   };
 }

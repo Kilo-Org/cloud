@@ -664,51 +664,35 @@ export async function resolveAutoAnalysisActor(
     return user ? { user, mode: 'owner' } : null;
   }
 
-  // Org: try owner first
-  const ownerRows = await db
+  // Org: prefer owners, then fall back to the first member, in one query
+  const rows = await db
     .select({
       id: kilocode_users.id,
       api_token_pepper: kilocode_users.api_token_pepper,
+      role: organization_memberships.role,
     })
     .from(organization_memberships)
     .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
     .where(
       and(
         eq(organization_memberships.organization_id, owner.id),
-        eq(organization_memberships.role, 'owner'),
+        inArray(organization_memberships.role, ['owner', 'member']),
         isNull(kilocode_users.blocked_at),
         isNull(kilocode_users.blocked_reason)
       )
     )
-    .orderBy(asc(kilocode_users.created_at), asc(kilocode_users.id))
-    .limit(1);
-
-  const ownerUser = ownerRows[0];
-  if (ownerUser) {
-    return { user: ownerUser, mode: 'owner' };
-  }
-
-  // Org: fall back to first member
-  const memberRows = await db
-    .select({
-      id: kilocode_users.id,
-      api_token_pepper: kilocode_users.api_token_pepper,
-    })
-    .from(organization_memberships)
-    .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
-    .where(
-      and(
-        eq(organization_memberships.organization_id, owner.id),
-        eq(organization_memberships.role, 'member'),
-        isNull(kilocode_users.blocked_at),
-        isNull(kilocode_users.blocked_reason)
-      )
+    .orderBy(
+      sql`CASE WHEN ${organization_memberships.role} = 'owner' THEN 0 ELSE 1 END`,
+      asc(kilocode_users.created_at),
+      asc(kilocode_users.id)
     )
-    .orderBy(asc(kilocode_users.created_at), asc(kilocode_users.id))
     .limit(1);
 
-  const memberUser = memberRows[0];
-  return memberUser ? { user: memberUser, mode: 'member_fallback' } : null;
+  const row = rows[0];
+  if (!row) return null;
+
+  const user: ActorUser = { id: row.id, api_token_pepper: row.api_token_pepper };
+  return { user, mode: row.role === 'owner' ? 'owner' : 'member_fallback' };
 }
 
 export async function markOwnerActorResolutionFailure(
@@ -769,6 +753,20 @@ export async function getSecurityFindingById(db: WorkerDb, findingId: string) {
 }
 
 export type SecurityFindingRecord = NonNullable<Awaited<ReturnType<typeof getSecurityFindingById>>>;
+
+/** Reads only the mutable scalar status column without fetching wide JSONB fields. */
+export async function getSecurityFindingStatusById(
+  db: WorkerDb,
+  findingId: string
+): Promise<{ status: SecurityFindingRecord['status'] } | null> {
+  const rows = await db
+    .select({ status: security_findings.status })
+    .from(security_findings)
+    .where(eq(security_findings.id, findingId))
+    .limit(1);
+
+  return rows[0] ?? null;
+}
 
 export async function getSecurityFindingsByIds(
   db: WorkerDb,

@@ -4,6 +4,7 @@ import type { S3Client } from '@aws-sdk/client-s3';
 export class CapturedR2Request extends Error {
   constructor() {
     super('R2 request captured after signing');
+    this.name = 'CapturedR2Request';
   }
 }
 

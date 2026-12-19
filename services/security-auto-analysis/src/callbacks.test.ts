@@ -9,6 +9,7 @@ import {
   finalizeCompletedAnalysisCallback,
   finalizeFailedAnalysisCallback,
   mapAnalysisCallbackFailure,
+  resolveAnalysisCallbackPrelude,
   resolveCompletedCallbackMarkdown,
   SecurityAnalysisCallbackPayloadSchema,
   type SecurityAnalysisCallbackPayload,
@@ -1636,5 +1637,179 @@ describe('mapAnalysisCallbackFailure', () => {
       errorMessage: 'upstream 503',
       failureCode: 'UPSTREAM_5XX',
     });
+  });
+});
+
+describe('resolveAnalysisCallbackPrelude', () => {
+  const findingId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const baseFinding = {
+    id: findingId,
+    session_id: 'agent-123',
+    cli_session_id: 'ses-123',
+    ignored_reason: null,
+    analysis_status: 'running',
+    owned_by_organization_id: null,
+    owned_by_user_id: 'user-1',
+    analysis: { triggeredByUserId: 'user-1' },
+  };
+  const resolveAlreadyTerminal = () => ({
+    findingStatus: 'completed' as const,
+    failureCode: null,
+    errorMessage: null,
+  });
+
+  it('returns missing when the finding cannot be loaded', async () => {
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => [],
+          }),
+        }),
+      }),
+    };
+
+    await expect(
+      resolveAnalysisCallbackPrelude({
+        db: db as never,
+        findingId,
+        payload: failedPayload,
+        resolveAlreadyTerminal,
+      })
+    ).resolves.toEqual({ status: 'missing' });
+    expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
+  });
+
+  it('reuses preloaded finding and attempt state without querying the database', async () => {
+    const select = vi.fn();
+    const result = await resolveAnalysisCallbackPrelude({
+      db: { select } as never,
+      findingId,
+      attemptToken: ATTEMPT_TOKEN,
+      payload: failedPayload,
+      preloaded: {
+        finding: baseFinding as never,
+        activeAttemptToken: ATTEMPT_TOKEN,
+      },
+      resolveAlreadyTerminal,
+    });
+
+    expect(select).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      status: 'process',
+      finding: baseFinding,
+      attemptToken: ATTEMPT_TOKEN,
+    });
+  });
+
+  it('returns stale-attempt when an active finding has no attempt token', async () => {
+    await expect(
+      resolveAnalysisCallbackPrelude({
+        db: { select: vi.fn() } as never,
+        findingId,
+        payload: failedPayload,
+        preloaded: {
+          finding: baseFinding as never,
+          activeAttemptToken: null,
+        },
+        resolveAlreadyTerminal,
+      })
+    ).resolves.toEqual({ status: 'stale-attempt' });
+    expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
+  });
+
+  it('settles already-terminal and superseded dispositions only when an attempt token exists', async () => {
+    const terminalMapper = vi.fn(() => ({
+      findingStatus: 'failed' as const,
+      failureCode: 'UPSTREAM_5XX' as const,
+      errorMessage: 'upstream 503',
+    }));
+
+    await expect(
+      resolveAnalysisCallbackPrelude({
+        db: { select: vi.fn() } as never,
+        findingId,
+        attemptToken: ATTEMPT_TOKEN,
+        payload: failedPayload,
+        preloaded: {
+          finding: { ...baseFinding, analysis_status: 'failed' } as never,
+          activeAttemptToken: ATTEMPT_TOKEN,
+        },
+        resolveAlreadyTerminal: terminalMapper,
+      })
+    ).resolves.toEqual({ status: 'already-terminal' });
+    expect(terminalMapper).toHaveBeenCalledTimes(1);
+    expect(transitionAnalysisCallbackLifecycle).toHaveBeenCalledWith(expect.anything(), {
+      findingId,
+      attemptToken: ATTEMPT_TOKEN,
+      outcome: {
+        type: 'already-terminal',
+        findingStatus: 'failed',
+        failureCode: 'UPSTREAM_5XX',
+        errorMessage: 'upstream 503',
+      },
+    });
+
+    const skippedMapper = vi.fn(() => ({
+      findingStatus: 'failed' as const,
+      failureCode: 'UPSTREAM_5XX' as const,
+      errorMessage: 'upstream 503',
+    }));
+    vi.mocked(transitionAnalysisCallbackLifecycle).mockClear();
+    await expect(
+      resolveAnalysisCallbackPrelude({
+        db: { select: vi.fn() } as never,
+        findingId,
+        payload: failedPayload,
+        preloaded: {
+          finding: { ...baseFinding, analysis_status: 'completed' } as never,
+          activeAttemptToken: null,
+        },
+        resolveAlreadyTerminal: skippedMapper,
+      })
+    ).resolves.toEqual({ status: 'already-terminal' });
+    expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
+    expect(skippedMapper).not.toHaveBeenCalled();
+
+    vi.mocked(transitionAnalysisCallbackLifecycle).mockClear();
+    await expect(
+      resolveAnalysisCallbackPrelude({
+        db: { select: vi.fn() } as never,
+        findingId,
+        attemptToken: ATTEMPT_TOKEN,
+        payload: failedPayload,
+        preloaded: {
+          finding: { ...baseFinding, ignored_reason: 'superseded:commit' } as never,
+          activeAttemptToken: ATTEMPT_TOKEN,
+        },
+        resolveAlreadyTerminal,
+      })
+    ).resolves.toEqual({ status: 'superseded' });
+    expect(transitionAnalysisCallbackLifecycle).toHaveBeenCalledWith(expect.anything(), {
+      findingId,
+      attemptToken: ATTEMPT_TOKEN,
+      outcome: { type: 'superseded' },
+    });
+
+    vi.mocked(transitionAnalysisCallbackLifecycle).mockClear();
+    skippedMapper.mockClear();
+    await expect(
+      resolveAnalysisCallbackPrelude({
+        db: { select: vi.fn() } as never,
+        findingId,
+        payload: failedPayload,
+        preloaded: {
+          finding: {
+            ...baseFinding,
+            analysis_status: 'completed',
+            ignored_reason: 'superseded:commit',
+          } as never,
+          activeAttemptToken: null,
+        },
+        resolveAlreadyTerminal: skippedMapper,
+      })
+    ).resolves.toEqual({ status: 'superseded' });
+    expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
+    expect(skippedMapper).not.toHaveBeenCalled();
   });
 });

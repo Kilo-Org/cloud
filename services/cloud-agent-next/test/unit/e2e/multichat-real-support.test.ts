@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { test } from 'node:test';
+import { test } from 'vitest';
 import jwt from 'jsonwebtoken';
 import {
   CheckError,
@@ -13,7 +13,7 @@ import {
   type NativeHold,
   type NativeTurn,
   type Part,
-} from './multichat-real-support.js';
+} from '../../e2e/multichat-real-support.js';
 
 const secret = randomBytes(32).toString('hex');
 const userId = 'multichat-unit-fixture';
@@ -46,7 +46,6 @@ for (const env of ['production', 'development']) {
     const before = Math.floor(Date.now() / 1000);
     const token = mintBootstrapToken(auth, secret);
     const verified = jwt.verify(token, secret, { algorithms: ['HS256'] });
-    assert.equal(typeof verified, 'object');
     assert(typeof verified === 'object');
     const { iat, exp, ...claims } = verified;
     assert.deepEqual(claims, {
@@ -242,25 +241,13 @@ void test('unrelated tool error is not cancellation without a matching MessageAb
     },
   ];
   assert.equal(hasNativeCancellation(turn, hold), false);
-  turn.messages[0] = {
-    ...turn.messages[0],
-    id: hold.messageId,
-    sessionID: 'session',
-    role: 'assistant',
-    error: { name: 'MessageAbortedError' },
-  };
+  turn.messages[0] = { ...turn.messages[0], error: { name: 'MessageAbortedError' } };
   assert.equal(hasNativeCancellation(turn, hold), true);
 });
 
 function abortedShellTurn(): NativeTurn {
   const turn = cancelledTurn();
-  turn.messages[0] = {
-    ...turn.messages[0],
-    id: hold.messageId,
-    sessionID: 'session',
-    role: 'assistant',
-    error: { name: 'MessageAbortedError' },
-  };
+  turn.messages[0] = { ...turn.messages[0], error: { name: 'MessageAbortedError' } };
   turn.tools = [
     {
       ...holdPart('completed', 1000, 1261),

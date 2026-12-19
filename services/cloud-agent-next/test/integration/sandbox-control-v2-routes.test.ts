@@ -1978,7 +1978,8 @@ describe('SandboxControlV2 routes and forwarding', () => {
       expect(restored.peer.routeUpdatesFor(SESSION).some(update => update.state === 'failed')).toBe(
         false
       );
-      expect(reads).toHaveLength(6);
+      // Four failed attempts plus the successful one, each checking both artifacts.
+      expect(reads).toHaveLength(10);
     } finally {
       vi.useRealTimers();
     }
@@ -2070,8 +2071,8 @@ describe('SandboxControlV2 routes and forwarding', () => {
       expect(stopped.kind).toBe('stopped');
       expect(stopped.createStorageRetry).toBeNull();
       expect(provider.createCalls).toBe(0);
-      // One release read per attempt: the first plus four retries.
-      expect(reads).toBe(5);
+      // Five attempts, each checking both artifacts concurrently.
+      expect(reads).toBe(10);
       // The episode ends at the last scheduled retry, 210 s after the first
       // failure. Polling advances the fake clock, so allow one poll interval.
       const elapsed = Date.now() - start;
@@ -2105,8 +2106,9 @@ describe('SandboxControlV2 routes and forwarding', () => {
     expect(provider.createCalls).toBe(0);
     expect((await readState(stub)).createStorageRetry).toBeNull();
     expect((await readState(stub)).kind).toBe('stopped');
-    // A permanent configuration failure is not retried at all.
-    expect(reads).toBe(1);
+    // A permanent configuration failure is not retried at all; both artifact HEAD
+    // checks run before the missing one fails the preflight.
+    expect(reads).toBe(2);
   });
 
   it('sends every attachment its own workspace configuration', async () => {

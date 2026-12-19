@@ -5,6 +5,7 @@ export type { CallScope, StubRetry } from './call-scope.js';
 
 export {
   isTransientDurableObjectFailure,
+  isTransientR2Failure,
   isDurableObjectRetryDeadline,
   isNetworkConnectionLost,
 } from './durable-object-failure.js';

@@ -49,6 +49,7 @@ import {
   readPaidBenchmarkAdminRequest,
 } from './paid-benchmark-admin';
 import type { PaidBenchmarkPlan } from './paid-benchmark-plan';
+import { checkPaidCaseAdmission } from './cli-runner';
 
 const AT = '2026-12-01T00:00:00.000Z';
 const ENGINE = 'engine-test';
@@ -703,6 +704,46 @@ describe('new indexes serve their production queries', () => {
     const runList = captured.find(sql => /from\s+"?benchmark_runs"?/i.test(sql));
     expect(runList).toBeDefined();
     expect(plan(runList as string)).toContain('IX_benchmark_runs_router_started');
+  });
+
+  it('paid admission check seeks the running-only partial covering index', async () => {
+    insertCaseRun({
+      model: 'vendor/alpha',
+      caseId: 'case-a',
+      status: 'running',
+      executorRunId: 'run-1',
+      executorToken: 'token-1',
+    });
+    const startedAt = '2026-12-01T00:00:00.000Z';
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs SET started_at = ?, generation = 4
+         WHERE model = 'vendor/alpha' AND case_id = 'case-a'`
+      )
+      .run(startedAt);
+
+    const captured: string[] = [];
+    const db = capturingD1(captured);
+    await expect(
+      checkPaidCaseAdmission(db, {
+        runId: 'run-1',
+        model: 'vendor/alpha',
+        variant: '',
+        rep: 0,
+        caseId: 'case-a',
+        token: 'token-1',
+        attemptStartedAt: Date.parse(startedAt),
+        canonicalGeneration: 4,
+        engineIdentity: ENGINE,
+      })
+    ).resolves.toEqual({ live: true, generation: 4 });
+
+    const detail = plan(captured[0] as string);
+    expect(detail).toContain('IX_benchmark_case_runs_executor_running');
+    expect(detail).not.toMatch(/IX_benchmark_case_runs_executor(?!_running)/);
+    expect(detail).toMatch(
+      /SEARCH benchmark_case_runs USING (?:COVERING )?INDEX IX_benchmark_case_runs_executor_running/
+    );
   });
 });
 

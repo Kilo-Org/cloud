@@ -2203,26 +2203,13 @@ async function bindRuntimeCredentialProxyHandle(
         throw new Error('Runtime credential proxy member connection changed');
       }
     }
-    const updated: SessionCredentialGrant = {
-      ...grant,
-      kilo: {
-        ...grant.kilo,
-        runtimeProxy: {
-          ...grant.kilo.runtimeProxy,
-          members: [
-            ...grant.kilo.runtimeProxy.members.filter(
-              member => member.sessionId !== input.sessionId
-            ),
-            {
-              sessionId: input.sessionId,
-              kiloSessionId: input.kiloSessionId,
-              handle: input.handle,
-            },
-          ],
-        },
-      },
-    };
-    writeScopeGrant(db, updated);
+    const updated = withMemberHandle(grant, input.handle, {
+      sessionId: input.sessionId,
+      kiloSessionId: input.kiloSessionId,
+    });
+    if (updated !== grant) {
+      writeScopeGrant(db, updated);
+    }
     return { bound: true };
   });
 }

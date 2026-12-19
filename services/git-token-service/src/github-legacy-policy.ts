@@ -279,11 +279,14 @@ export function validateLegacyGitHubRequest(
     repo: string;
     permissionScope?: 'repository';
     source?: 'user' | 'installation';
+    repositoryId?: number;
   }
 ): GitHubCapabilityUpstream {
   const parsed = parseGitHubCapabilityRequest(requestMethod, requestUrl);
   if (parsed.failure) return { failure: parsed.failure };
-  const { url, method, path, encodedPath } = parsed.request;
+  const { url, method } = parsed.request;
+  let { path, encodedPath } = parsed.request;
+  let repositoryId: number | undefined;
 
   if (url.hostname === 'api.github.com') {
     if (path === '/user') {
@@ -298,11 +301,35 @@ export function validateLegacyGitHubRequest(
         ? { failure: null, credential: 'pinned', isGraphql: true, requiresScopedExchange: true }
         : { failure: 'invalid_upstream_request' };
     }
+    const numeric = /^\/repositories\/([^/]*)(\/.*)?$/.exec(path);
+    if (numeric) {
+      // `/repositories/<id>` is the session repository only when `<id>` is its numeric
+      // GitHub ID; redemption verifies the returned repositoryId against GitHub.
+      const [, rawId, rest = ''] = numeric;
+      const id = /^[1-9][0-9]*$/.test(rawId) ? Number(rawId) : NaN;
+      const encodedPrefix = `/repositories/${rawId}`;
+      if (
+        !Number.isSafeInteger(id) ||
+        (encodedPath !== encodedPrefix && !encodedPath.startsWith(`${encodedPrefix}/`)) ||
+        (repository.repositoryId !== undefined && id !== repository.repositoryId)
+      ) {
+        return { failure: 'repository_mismatch' };
+      }
+      const canonical = repositoryApiPath(repository);
+      path = `${canonical}${rest}`;
+      encodedPath = `${canonical}${encodedPath.slice(encodedPrefix.length)}`;
+      repositoryId = id;
+    }
     if (!isRepositoryApiPath(path, repository)) return { failure: 'repository_mismatch' };
-    return isAllowedRepositoryApiRead(method, path, repository) ||
-      isAllowedRepositoryApiWrite(method, path, encodedPath, repository)
+    if (
+      !isAllowedRepositoryApiRead(method, path, repository) &&
+      !isAllowedRepositoryApiWrite(method, path, encodedPath, repository)
+    ) {
+      return { failure: 'invalid_upstream_request' };
+    }
+    return repositoryId === undefined
       ? { failure: null, credential: 'pinned' }
-      : { failure: 'invalid_upstream_request' };
+      : { failure: null, credential: 'pinned', repositoryId };
   }
   if (url.hostname === 'uploads.github.com') {
     if (path === GITHUB_USER_ATTACHMENT_PATH) {

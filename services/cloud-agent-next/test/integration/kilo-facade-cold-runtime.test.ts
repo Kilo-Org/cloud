@@ -1,6 +1,6 @@
 import { SELF, env, reset, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ContainerUsageRpcMethods } from '@kilocode/container-usage';
+
 import { getBillingContext } from '@kilocode/container-usage';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
@@ -41,6 +41,7 @@ import {
 } from './helpers/session-sync-double.js';
 import { waitFor } from './wait-for.js';
 import { installFakeProvider } from './helpers/sandbox-seams.js';
+import { createRecordingMeter, type RecordingMeter } from './helpers/recording-meter.js';
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
@@ -59,27 +60,6 @@ const userId = USER_ID;
 const kiloSessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
 const cloudAgentSessionId = `workspace_${crypto.randomUUID()}`;
 const publicDirectory = `/cloud-agent/sessions/${kiloSessionId}`;
-
-type RecordingMeter = ContainerUsageRpcMethods & {
-  recordStartInputs: unknown[];
-};
-
-function createRecordingMeter(): RecordingMeter {
-  const meter: RecordingMeter = {
-    recordStartInputs: [],
-    async recordStart(input) {
-      meter.recordStartInputs.push(input);
-      return { success: true, ack: { accepted: true } } as never;
-    },
-    async recordHeartbeat() {
-      return { verdict: 'continue' } as never;
-    },
-    async recordStop() {
-      return { accepted: true } as never;
-    },
-  };
-  return meter;
-}
 
 function metadata(input: { sessionId: string; kiloSessionId: string; sandboxId: string }) {
   return parseSessionMetadata({

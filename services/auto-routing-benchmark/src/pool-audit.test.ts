@@ -84,6 +84,117 @@ function makeCatalog(): Catalog {
 }
 
 describe('pool-audit', () => {
+  it('reuses pre-validated snapshots without re-validating raw input', () => {
+    const snapshot = makeSnapshot([
+      ['Balanced Flagship High', '59', '$7.52', '21.3', '53.46', '1M'],
+    ]);
+    const parsed = parseAaRows(snapshot);
+    const validatedAaSnapshot = validateAaSnapshot(snapshot, 1);
+    const arenaRow: ArenaRow = {
+      modelName: 'Balanced Flagship High',
+      slug: 'balanced-flagship-high',
+      eloScore: 1400,
+      costPerTaskUsd: 7.52,
+      timePerTaskMin: 21.3,
+    };
+    const arenaBase = {
+      scrapedAt: '2026-12-19T00:00:00.000Z',
+      source: 'arena-agent' as const,
+      overall: [arenaRow],
+      coding: [arenaRow],
+      multimodal: [arenaRow],
+    };
+    const validatedArenaSnapshot = validateArenaSnapshot(
+      { ...arenaBase, sha256: computeArenaSnapshotHash(arenaBase) },
+      1
+    );
+    const result = auditPlatformPools({
+      aaSnapshot: { invalid: true },
+      validatedAaSnapshot,
+      catalog: makeCatalog(),
+      matchedCandidates: [{ kiloId: 'balanced/flagship', aaRow: parsed[0]! }],
+      arenaSnapshot: { invalid: true },
+      validatedArenaSnapshot,
+      matchedArenaCandidates: [],
+      efficientTable: null,
+      frontierTable: null,
+      currentEfficientModels: [],
+      currentFrontierModels: [],
+      options: { minAaRows: 1, minArenaRows: 1 },
+    });
+
+    expect(result.snapshotProvenance.sha256).toBe(validatedAaSnapshot.sha256);
+    expect(result.arenaProvenance?.sha256).toBe(validatedArenaSnapshot.sha256);
+
+    expect(() =>
+      auditPlatformPools({
+        aaSnapshot: { invalid: true },
+        catalog: makeCatalog(),
+        matchedCandidates: [],
+        efficientTable: null,
+        frontierTable: null,
+        currentEfficientModels: [],
+        currentFrontierModels: [],
+        options: { minAaRows: 1 },
+      })
+    ).toThrow();
+  });
+
+  it('enforces effective row minimums and raw fallback for pre-validated snapshots', () => {
+    const snapshot = makeSnapshot([['Model A', '50', '$2.00', '5.0', '1.2', '200k']]);
+    const validatedAaSnapshot = validateAaSnapshot(snapshot, 1);
+    const arenaRow: ArenaRow = {
+      modelName: 'Model A',
+      slug: 'model-a',
+      eloScore: 1400,
+      costPerTaskUsd: 2,
+      timePerTaskMin: 5,
+    };
+    const arenaBase = {
+      scrapedAt: '2026-12-19T00:00:00.000Z',
+      source: 'arena-agent' as const,
+      overall: [arenaRow],
+      coding: [arenaRow],
+      multimodal: [arenaRow],
+    };
+    const arenaSnapshot = { ...arenaBase, sha256: computeArenaSnapshotHash(arenaBase) };
+    const validatedArenaSnapshot = validateArenaSnapshot(arenaSnapshot, 1);
+    const base = {
+      catalog: makeCatalog(),
+      matchedCandidates: [],
+      efficientTable: null,
+      frontierTable: null,
+      currentEfficientModels: [],
+      currentFrontierModels: [],
+    };
+
+    expect(() =>
+      auditPlatformPools({
+        ...base,
+        validatedAaSnapshot,
+        options: { minAaRows: 100 },
+      })
+    ).toThrow(/truncated/i);
+
+    expect(() =>
+      auditPlatformPools({
+        ...base,
+        validatedAaSnapshot,
+        validatedArenaSnapshot,
+        options: { minAaRows: 1, minArenaRows: 10 },
+      })
+    ).toThrow(/below minimum/i);
+
+    const result = auditPlatformPools({
+      ...base,
+      aaSnapshot: snapshot,
+      validatedArenaSnapshot: null,
+      arenaSnapshot,
+      options: { minAaRows: 1, minArenaRows: 1 },
+    });
+    expect(result.arenaProvenance?.sha256).toBe(computeArenaSnapshotHash(arenaBase));
+  });
+
   it('fails closed when required AA columns are missing or rows are truncated', () => {
     expect(() =>
       validateAaSnapshot({ scrapedAt: '2026-12-19T00:00:00Z', headers: ['Model'], rows: [] }, 1)

@@ -919,6 +919,80 @@ describe('api routes', () => {
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [
+      'timeout',
+      () => new DOMException('Durable Object call deadline exceeded', 'TimeoutError'),
+      'timeout',
+    ],
+    [
+      'transient reset',
+      () => new Error("The Durable Object's code has been updated"),
+      'transient_failure',
+    ],
+  ] as const)(
+    'POST /session returns a retryable 503 when the final tombstone probe fails with %s',
+    async (_name, makeError, outcome) => {
+      const { db, fns } = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(db);
+      fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
+      fns.insertResult.mockResolvedValueOnce([
+        {
+          session_id: 'ses_12345678901234567890123456',
+          created_at: '2026-01-01T00:00:00.000Z',
+          updated_at: '2026-01-01T00:00:00.000Z',
+          title: null,
+          created_on_platform: null,
+          organization_id: null,
+          git_url: null,
+          git_branch: null,
+          parent_session_id: null,
+          status: null,
+          status_updated_at: null,
+        },
+      ]);
+      const tombstone = vi
+        .fn<() => Promise<boolean>>(async () => {
+          throw makeError();
+        })
+        .mockResolvedValueOnce(false);
+      vi.mocked(getSessionIngestDO).mockReturnValue({
+        isDeleted: tombstone,
+        isRetired: tombstone,
+      } as never);
+      const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+      try {
+        const res = await makeApiApp().fetch(
+          new Request('http://local/session', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionId: 'ses_12345678901234567890123456' }),
+          }),
+          makeTestEnv()
+        );
+        expect(res.status).toBe(503);
+        expect(res.headers.get('retry-after')).toBe('5');
+        expect(await res.json()).toEqual({
+          success: false,
+          error: 'Service temporarily unavailable',
+        });
+        expect(consoleWarn).toHaveBeenCalledWith({
+          event: 'session_create_tombstone_probe_unavailable',
+          outcome,
+        });
+        const logged = JSON.stringify(consoleWarn.mock.calls);
+        expect(logged).not.toContain('usr_test');
+        expect(logged).not.toContain('ses_12345678901234567890123456');
+      } finally {
+        consoleWarn.mockRestore();
+      }
+
+      expect(fns.delete).not.toHaveBeenCalled();
+      expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+    }
+  );
+
   it('POST /session caches a newly created personal session', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
@@ -2228,6 +2302,37 @@ describe('api routes', () => {
         expect.objectContaining({ event: 'direct_ingest_fallback' })
       );
       warn.mockRestore();
+    });
+
+    it('returns a retryable 503 when direct staging fails with a transient R2 error', async () => {
+      const { app } = prepareIngestRoute();
+      const env = makeTestEnv({ DIRECT_INGEST_MAX_BYTES: 'invalid' });
+      env.SESSION_INGEST_R2.put.mockRejectedValueOnce(
+        new Error('put: We encountered an internal error. Please try again. (10001)')
+      );
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      try {
+        const response = await app.fetch(ingestRequest('{}'), env);
+
+        expect(response.status).toBe(503);
+        expect(response.headers.get('retry-after')).toBe('5');
+        expect(await response.json()).toEqual({
+          success: false,
+          error: 'Service temporarily unavailable',
+        });
+        expect(warn).toHaveBeenCalledWith({
+          event: 'direct_ingest_unavailable',
+          stage: 'staging_upload',
+          outcome: 'transient_failure',
+        });
+        const logged = JSON.stringify(warn.mock.calls);
+        expect(logged).not.toContain('usr_test');
+        expect(logged).not.toContain('ses_12345678901234567890123456');
+        expect(logged).not.toContain('We encountered an internal error');
+      } finally {
+        warn.mockRestore();
+      }
     });
 
     it('returns 413 when actual bytes exceed the declaration', async () => {

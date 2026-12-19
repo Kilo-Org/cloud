@@ -16,6 +16,13 @@ const SWEEP_CURSOR = 'sequence_sweep_cursor';
 const COORDINATOR_NAME = 'verifier';
 const DAY_MS = 24 * 60 * 60_000;
 
+export type HoleCustody = {
+  complete: boolean;
+  unresolvedHoles: number;
+  highSeq: number;
+  legacyFloor: number;
+};
+
 /**
  * Keeps post-cutover holes (and their ages) when the persisted floor exceeds the scan state's
  * floor. Only ranges at or below the persisted floor are dropped; the scan restarts above it.
@@ -45,19 +52,24 @@ export class VerifierDO extends DurableObject<Env> {
     /* oxlint-enable typescript/unbound-method */
   }
 
-  private checking: Promise<void> | undefined;
+  private checking: Promise<HoleCustody> | undefined;
 
-  async check(stream: string): Promise<void> {
+  async check(stream: string): Promise<HoleCustody> {
     if (!this.ctx.id.equals(auditVerifierNs(this.env).idFromName(verifierName(stream)))) {
       throw new Error('wrong stream object');
     }
     this.checking ??= this.checkOnce(stream).finally(() => {
       this.checking = undefined;
     });
-    await this.checking;
+    return this.checking;
   }
 
-  private async checkOnce(stream: string): Promise<void> {
+  private async checkOnce(stream: string): Promise<HoleCustody> {
+    await this.scanOnce(stream);
+    return this.summarizeHoleCustody();
+  }
+
+  private async scanOnce(stream: string): Promise<void> {
     const nowMs = Date.now();
     const [stored, savedFloor] = await Promise.all([
       this.ctx.storage.get<HoleScanState>(STATE),
@@ -179,12 +191,11 @@ export class VerifierDO extends DurableObject<Env> {
    * listing cut short, no forward cursor, no in-flight recheck. Absent state is never
    * reported as zero holes proven.
    */
-  async holeCustody(): Promise<{
-    complete: boolean;
-    unresolvedHoles: number;
-    highSeq: number;
-    legacyFloor: number;
-  }> {
+  async holeCustody(): Promise<HoleCustody> {
+    return this.summarizeHoleCustody();
+  }
+
+  private async summarizeHoleCustody(): Promise<HoleCustody> {
     const [state, scanComplete] = await Promise.all([
       this.ctx.storage.get<HoleScanState>(STATE),
       this.ctx.storage.get<boolean>(SCAN_COMPLETE),

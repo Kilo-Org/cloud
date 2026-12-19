@@ -39,10 +39,6 @@ secrets:
   # Optional decrypt-only ring from an earlier user-token wrapping key. Provision it beside a
   # wrapping-key rotation; an absent value yields no slots and the active key still decrypts.
   - USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS
-  # Bootstrap principal and dedicated role for Kilo-managed AWS KMS GitHub commit signing.
-  # The role allows kms:Sign only on keys tagged for this service in the Kilo signing account.
-  - GITHUB_COMMIT_SIGNING_KMS_SIGNER_CREDENTIALS
-  - GITHUB_COMMIT_SIGNING_KMS_SIGNER_ROLE_ARN
 scopes:
   - github-egress-rest:git-token-service
   - github-egress-git:git-token-service

@@ -28,6 +28,7 @@ import {
   RetryableManualAnalysisStartError,
   consumeManualAnalysisBatch,
   processManualAnalysisStart,
+  resolveManualAnalysisPrerequisites,
   type ManualAnalysisStartCommand,
 } from './manual-analysis.js';
 
@@ -336,7 +337,10 @@ describe('processManualAnalysisStart', () => {
     ).resolves.toEqual({ status: 'started' });
 
     expect(startSecurityAnalysis).toHaveBeenCalledWith(
-      expect.objectContaining({ preReserved: true })
+      expect.objectContaining({
+        preReserved: true,
+        finding: expect.objectContaining({ id: finding.id }),
+      })
     );
   });
 
@@ -1747,5 +1751,198 @@ describe('manual analysis command retry budget', () => {
     // deliveries; a queue change that drops max_retries would otherwise retry the
     // final delivery into the dead letter queue and strand the command as running.
     expect((consumer?.max_retries ?? -1) + 1).toBe(MANUAL_ANALYSIS_COMMAND_MAX_ATTEMPTS);
+  });
+});
+
+describe('resolveManualAnalysisPrerequisites', () => {
+  const owner = { type: 'org', id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' } as const;
+
+  function configDb(configRow: unknown = {}) {
+    return {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => [configRow],
+          }),
+        }),
+      }),
+    };
+  }
+
+  it('resolves repository, config, and secrets concurrently when all lookups succeed', async () => {
+    const settleRepositoryFailure = vi.fn(async () => undefined);
+    const result = await resolveManualAnalysisPrerequisites({
+      env: manualStartEnv(),
+      db: configDb({ config: { analysis_mode: 'shallow' } }) as never,
+      finding: finding as never,
+      actorUserId: command.actorUserId,
+      owner,
+      isFinalAttempt: false,
+      settleRepositoryFailure,
+    });
+
+    expect(result).toEqual({
+      status: 'ready',
+      repository: { token: 'github-token', githubRepo: 'kilo/repo' },
+      config: expect.objectContaining({ analysis_mode: 'shallow' }),
+      nextAuthSecret: 'next-auth-secret',
+      callbackTokenSecret: 'callback-token-secret',
+    });
+    expect(settleRepositoryFailure).not.toHaveBeenCalled();
+    expect(releaseOrphanedStartReservation).not.toHaveBeenCalled();
+  });
+
+  it('replays retryable repository failures before the final attempt and settles on the final attempt', async () => {
+    const routeFailureOnlyDb = {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: () => ({
+            limit: async () => {
+              if (table === organizations) {
+                throw new Error('route lookup database unavailable');
+              }
+              return [{}];
+            },
+          }),
+        }),
+      }),
+    };
+    const findingWithRepoId = { ...finding, provider_repository_id: '4242' };
+    const settleRepositoryFailure = vi.fn(async () => undefined);
+
+    await expect(
+      resolveManualAnalysisPrerequisites({
+        env: routeFailureEnv(),
+        db: routeFailureOnlyDb as never,
+        finding: findingWithRepoId as never,
+        actorUserId: command.actorUserId,
+        owner,
+        isFinalAttempt: false,
+        settleRepositoryFailure,
+      })
+    ).rejects.toBeInstanceOf(RetryableManualAnalysisStartError);
+    expect(settleRepositoryFailure).not.toHaveBeenCalled();
+    expect(releaseOrphanedStartReservation).not.toHaveBeenCalled();
+
+    await expect(
+      resolveManualAnalysisPrerequisites({
+        env: routeFailureEnv(),
+        db: routeFailureOnlyDb as never,
+        finding: findingWithRepoId as never,
+        actorUserId: command.actorUserId,
+        owner,
+        isFinalAttempt: true,
+        settleRepositoryFailure,
+      })
+    ).resolves.toEqual({ status: 'failed', resultCode: 'TEMP_TOKEN_FAILURE' });
+    expect(settleRepositoryFailure).toHaveBeenCalledWith({
+      failureCode: 'TEMP_TOKEN_FAILURE',
+      errorMessage: expect.any(String),
+    });
+    expect(releaseOrphanedStartReservation).toHaveBeenCalledWith(routeFailureOnlyDb, finding.id);
+  });
+
+  it('rethrows non-retryable repository failures without settling on the final attempt', async () => {
+    const settleRepositoryFailure = vi.fn(async () => undefined);
+    const env = {
+      ...manualStartEnv(),
+      GIT_TOKEN_SERVICE: {
+        getTokenForRepo: async () => {
+          throw new Error('unexpected repository lookup failure');
+        },
+      },
+    } as unknown as CloudflareEnv;
+    const db = configDb();
+
+    await expect(
+      resolveManualAnalysisPrerequisites({
+        env,
+        db: db as never,
+        finding: finding as never,
+        actorUserId: command.actorUserId,
+        owner,
+        isFinalAttempt: true,
+        settleRepositoryFailure,
+      })
+    ).rejects.toThrow('unexpected repository lookup failure');
+    expect(settleRepositoryFailure).not.toHaveBeenCalled();
+    expect(releaseOrphanedStartReservation).not.toHaveBeenCalled();
+  });
+
+  it('settles missing repository tokens and releases the reservation', async () => {
+    const settleRepositoryFailure = vi.fn(async () => undefined);
+    const env = {
+      ...manualStartEnv(),
+      GIT_TOKEN_SERVICE: {
+        getTokenForRepo: async () => ({ success: false, reason: 'no_installation_found' }),
+      },
+    } as unknown as CloudflareEnv;
+    const db = configDb();
+
+    await expect(
+      resolveManualAnalysisPrerequisites({
+        env,
+        db: db as never,
+        finding: finding as never,
+        actorUserId: command.actorUserId,
+        owner,
+        isFinalAttempt: false,
+        settleRepositoryFailure,
+      })
+    ).resolves.toEqual({ status: 'token-missing' });
+    expect(settleRepositoryFailure).toHaveBeenCalledWith({
+      failureCode: 'GITHUB_TOKEN_UNAVAILABLE',
+      errorMessage: 'GitHub token unavailable',
+    });
+    expect(releaseOrphanedStartReservation).toHaveBeenCalledWith(db, finding.id);
+  });
+
+  it('rethrows config and secret rejections after repository lookup succeeds', async () => {
+    const settleRepositoryFailure = vi.fn(async () => undefined);
+    const brokenConfigDb = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => {
+              throw new Error('config lookup failed');
+            },
+          }),
+        }),
+      }),
+    };
+
+    await expect(
+      resolveManualAnalysisPrerequisites({
+        env: manualStartEnv(),
+        db: brokenConfigDb as never,
+        finding: finding as never,
+        actorUserId: command.actorUserId,
+        owner,
+        isFinalAttempt: true,
+        settleRepositoryFailure,
+      })
+    ).rejects.toThrow('config lookup failed');
+
+    const brokenSecretEnv = {
+      ...manualStartEnv(),
+      NEXTAUTH_SECRET: {
+        get: async () => {
+          throw new Error('nextauth secret unavailable');
+        },
+      },
+    } as unknown as CloudflareEnv;
+
+    await expect(
+      resolveManualAnalysisPrerequisites({
+        env: brokenSecretEnv,
+        db: configDb() as never,
+        finding: finding as never,
+        actorUserId: command.actorUserId,
+        owner,
+        isFinalAttempt: true,
+        settleRepositoryFailure,
+      })
+    ).rejects.toThrow('nextauth secret unavailable');
+    expect(settleRepositoryFailure).not.toHaveBeenCalled();
   });
 });

@@ -163,7 +163,8 @@ function identityOfEntry(entry: EnvironmentRepositoryEntry): EnvironmentReposito
 /**
  * One repository of an environment as a sandbox that clones it needs it: the
  * identity a credential is resolved for, the display path, and the canonical
- * clone URL when the identity does not carry one (GitLab).
+ * clone URL. `cloneUrl` is populated for GitLab, whose identity carries it, and
+ * is null for GitHub and Bitbucket whose clone URLs are derived elsewhere.
  */
 export type EnvironmentSandboxRepository = {
   identity: EnvironmentRepositoryIdentity;

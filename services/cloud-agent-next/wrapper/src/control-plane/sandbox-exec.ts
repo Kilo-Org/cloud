@@ -585,15 +585,6 @@ export class SandboxExec {
     }
     if (keepStart === 0) return;
     const keep = index.slice(keepStart);
-    for (let droppedIndex = 0; droppedIndex < keepStart; droppedIndex += 1) {
-      const entry = index[droppedIndex];
-      if (entry === undefined) continue;
-      state.droppedBytes += entry.lineBytes;
-      const last = state.outputGaps.at(-1);
-      if (last !== undefined && entry.seq === last.toSeq + 1) last.toSeq = entry.seq;
-      else if (state.outputGaps.length < 16)
-        state.outputGaps.push({ fromSeq: entry.seq, toSeq: entry.seq, reason: 'ring_trim' });
-    }
     const oldBytes = state.ringBytes;
     const sourceOffset = keep[0]?.offset ?? oldBytes;
     const retainedBytes = oldBytes - sourceOffset;
@@ -602,9 +593,10 @@ export class SandboxExec {
       if (entry.seq < state.sentSeq) sentOffset += entry.lineBytes;
     }
     const temporary = `${state.ringPath}.tmp`;
-    const targetFd = fs.openSync(temporary, 'w+', 0o600);
+    let targetFd = -1;
     let sourceFd = -1;
     try {
+      targetFd = fs.openSync(temporary, 'w+', 0o600);
       if (retainedBytes > 0) {
         sourceFd = state.ringFd < 0 ? fs.openSync(state.ringPath, 'r') : state.ringFd;
         const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, retainedBytes));
@@ -620,15 +612,72 @@ export class SandboxExec {
           copied += count;
         }
       }
-    } finally {
       fs.closeSync(targetFd);
-      if (sourceFd >= 0 && state.ringFd < 0) fs.closeSync(sourceFd);
+      targetFd = -1;
+      if (sourceFd >= 0 && state.ringFd < 0) {
+        fs.closeSync(sourceFd);
+        sourceFd = -1;
+      }
+    } catch {
+      if (targetFd >= 0) {
+        try {
+          fs.closeSync(targetFd);
+        } catch {
+          // Best-effort cleanup of the failed copy.
+        }
+      }
+      if (sourceFd >= 0 && state.ringFd < 0) {
+        try {
+          fs.closeSync(sourceFd);
+        } catch {
+          // Best-effort cleanup of the failed copy.
+        }
+      }
+      try {
+        fs.unlinkSync(temporary);
+      } catch {
+        // The temporary ring was never created.
+      }
+      this.options.log?.('sandbox_exec_ring_trim_failed');
+      return;
     }
-    this.closeRing(state);
-    fs.renameSync(temporary, state.ringPath);
+    try {
+      this.closeRing(state);
+      fs.renameSync(temporary, state.ringPath);
+    } catch {
+      try {
+        fs.unlinkSync(temporary);
+      } catch {
+        // The temporary ring is already gone.
+      }
+      if (!state.exited && state.ringFd < 0) {
+        try {
+          state.ringFd = fs.openSync(state.ringPath, 'a+', 0o600);
+        } catch {
+          // Leave the descriptor closed; the next append reports the failure.
+        }
+      }
+      this.options.log?.('sandbox_exec_ring_trim_failed');
+      return;
+    }
     // A finished process keeps its descriptor closed; the ring path is enough
     // for a later replay or aggregate trim.
-    if (!state.exited) state.ringFd = fs.openSync(state.ringPath, 'a+', 0o600);
+    if (!state.exited) {
+      try {
+        state.ringFd = fs.openSync(state.ringPath, 'a+', 0o600);
+      } catch {
+        // The ring file was replaced; commit bookkeeping to match it.
+      }
+    }
+    for (let droppedIndex = 0; droppedIndex < keepStart; droppedIndex += 1) {
+      const entry = index[droppedIndex];
+      if (entry === undefined) continue;
+      state.droppedBytes += entry.lineBytes;
+      const last = state.outputGaps.at(-1);
+      if (last !== undefined && entry.seq === last.toSeq + 1) last.toSeq = entry.seq;
+      else if (state.outputGaps.length < 16)
+        state.outputGaps.push({ fromSeq: entry.seq, toSeq: entry.seq, reason: 'ring_trim' });
+    }
     for (const entry of keep) entry.offset -= sourceOffset;
     state.ringIndex = keep;
     state.ringBytes = retainedBytes;

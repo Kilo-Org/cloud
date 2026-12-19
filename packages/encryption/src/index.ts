@@ -110,7 +110,7 @@ export {
   GcpKmsTransientError,
 } from './gcp-kms-errors';
 
-export type { GcpKmsErrorKind } from './gcp-kms-errors';
+export type { GcpKmsErrorKind, GcpKmsIntegrityReason } from './gcp-kms-errors';
 
 export {
   SshSigningError,

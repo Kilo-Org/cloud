@@ -25,6 +25,25 @@ export type ListCommandOutcome<T> =
   | { ok: false; reason: 'unsupported' | 'invalid' }
   | { ok: false; reason: 'transport'; cause?: unknown };
 
+/** Build the delivered-error set for one read-only command. */
+export function unsupportedCommandErrors(
+  command: string,
+  invalidMessage = `invalid ${command} command`
+): ReadonlySet<string> {
+  return new Set([`unknown command: ${command}`, invalidMessage]);
+}
+
+/** Adapt a strict schema's `safeParse` into `runListCommand`'s parse callback. */
+export function parseListCommandPayload<TData, TResult>(
+  schema: { safeParse: (value: unknown) => { success: true; data: TData } | { success: false } },
+  select: (data: TData) => TResult
+): (raw: unknown) => { ok: true; value: TResult } | { ok: false } {
+  return raw => {
+    const parsed = schema.safeParse(raw);
+    return parsed.success ? { ok: true, value: select(parsed.data) } : { ok: false };
+  };
+}
+
 /**
  * Run one read-only command and classify its outcome without ever throwing.
  * `parse` returns `{ ok: false }` for a payload outside the strict schema; an

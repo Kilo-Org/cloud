@@ -885,6 +885,130 @@ describe('production token routing (real provider + DO SQLite)', () => {
   });
 });
 
+describe('alarm housekeeping batching', () => {
+  let db: DatabaseSync;
+  let recorder: FakeDoStateRecorder;
+  let state: ReturnType<typeof createFakeDoState>;
+  let store: InstanceType<typeof KiloMcpOAuthStore>;
+
+  const PAST = '2026-09-09T11:00:00.000Z';
+  const FUTURE = LATER;
+
+  beforeEach(async () => {
+    db = new DatabaseSync(':memory:');
+    recorder = { statements: [], alarms: [] };
+    state = createFakeDoState(db, recorder);
+    store = new KiloMcpOAuthStore(state as never, {} as never);
+    await state.whenReady();
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(NOW));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    db.close();
+  });
+
+  const count = (table: string, where = '', ...params: string[]) =>
+    (
+      db
+        .prepare(`SELECT count(*) AS n FROM ${table}${where ? ` WHERE ${where}` : ''}`)
+        .get(...params) as { n: number }
+    ).n;
+
+  const seedHistory = (prefix: string, rows: number, expiresAt: string) => {
+    const insert = db.prepare(
+      'INSERT INTO oauth_refresh_token_history (token_hash, user_id, grant_id, current, previous, expires_at) VALUES (?, ?, ?, 1, 0, ?)'
+    );
+    db.exec('BEGIN');
+    try {
+      for (let index = 0; index < rows; index++) {
+        insert.run(`${prefix}-${index}`, 'u', `${prefix}-grant`, expiresAt);
+      }
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  };
+
+  const seedRequests = (prefix: string, rows: number, expiresAt: string) => {
+    const insert = db.prepare(
+      "INSERT INTO mcp_protected_requests (id, session_id, kilo_user_id, client_id, path, kind, input_json, status, attempts, created_at, expires_at) VALUES (?, 's', 'admin', 'c', 'p', 'admin', NULL, 'pending', 0, ?, ?)"
+    );
+    db.exec('BEGIN');
+    try {
+      for (let index = 0; index < rows; index++) {
+        insert.run(`${prefix}-${index}`, PAST, expiresAt);
+      }
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  };
+
+  const seedAuthenticator = () => {
+    db.prepare(
+      "INSERT INTO mcp_admin_authenticators (kilo_user_id, secret, verified_at, created_at, updated_at) VALUES ('admin', 'secret', ?, ?, ?)"
+    ).run(NOW, NOW, NOW);
+  };
+
+  it('deletes expired rows in bounded primary-key batches and arms a continuation alarm', async () => {
+    seedHistory('old', 130, PAST);
+    seedRequests('old', 70, PAST);
+    seedHistory('future', 3, FUTURE);
+    seedRequests('future', 2, FUTURE);
+    seedAuthenticator();
+    recorder.statements.length = 0;
+    recorder.alarms.length = 0;
+
+    await store.alarm();
+
+    expect(count('oauth_refresh_token_history', 'expires_at < ?', NOW)).toBe(66);
+    expect(count('mcp_protected_requests', 'expires_at < ?', NOW)).toBe(6);
+    expect(count('oauth_refresh_token_history', 'expires_at > ?', NOW)).toBe(3);
+    expect(count('mcp_protected_requests', 'expires_at > ?', NOW)).toBe(2);
+    expect(count('mcp_admin_authenticators')).toBe(1);
+
+    const deletes = recorder.statements.filter(statement => /^\s*delete\b/i.test(statement.query));
+    expect(deletes).toHaveLength(2);
+    expect(recorder.statements.every(statement => statement.params.length <= 100)).toBe(true);
+    expect(deletes.every(statement => statement.params.length <= 64)).toBe(true);
+    expect(recorder.alarms.at(-1)).toBe(Date.parse(NOW) + 1000);
+  });
+
+  it('drains a multi-batch backlog across continuation alarms and arms the next future expiry', async () => {
+    seedHistory('old', 130, PAST);
+    seedHistory('future', 1, FUTURE);
+    recorder.alarms.length = 0;
+
+    await store.alarm();
+    expect(count('oauth_refresh_token_history', 'expires_at < ?', NOW)).toBe(66);
+    expect(recorder.alarms.at(-1)).toBe(Date.parse(NOW) + 1000);
+
+    await store.alarm();
+    expect(count('oauth_refresh_token_history', 'expires_at < ?', NOW)).toBe(2);
+    expect(recorder.alarms.at(-1)).toBe(Date.parse(NOW) + 1000);
+
+    await store.alarm();
+    expect(count('oauth_refresh_token_history', 'expires_at < ?', NOW)).toBe(0);
+    expect(count('oauth_refresh_token_history', 'expires_at > ?', NOW)).toBe(1);
+    expect(recorder.alarms.at(-1)).toBe(Date.parse(FUTURE));
+  });
+
+  it('clears the alarm once every expired row is gone and both tables are empty', async () => {
+    seedHistory('old', 10, PAST);
+    seedRequests('old', 10, PAST);
+
+    await store.alarm();
+
+    expect(count('oauth_refresh_token_history')).toBe(0);
+    expect(count('mcp_protected_requests')).toBe(0);
+    expect(await state.storage.getAlarm()).toBeNull();
+  });
+});
+
 describe('native retry safety (marked RPCs under a lost acknowledgement)', () => {
   const WRITE_STATEMENT =
     /\b(insert|update|delete|create|drop|alter|pragma|begin|commit|rollback)\b/i;

@@ -1,6 +1,6 @@
 /* eslint-disable import/max-dependencies, import/no-nodejs-modules, max-lines, promise/avoid-new, vitest/no-conditional-in-test -- the spec reads a real downloads directory and drives a real hub session */
 import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { BrowserContext, Page } from '@playwright/test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,8 +21,12 @@ import {
   USER_DOWNLOAD_PATH,
   USER_PAGE_PATH,
 } from './download-fixture';
+import type { DownloadFixture } from './download-fixture';
+import { withFixtureCleanups } from './fixture-cleanup';
+import type { FixtureCleanup } from './fixture-cleanup';
 import { mockKiloApi } from './kilo-api-fixture';
 import { startFakeHub } from './local-agents-hub-fixture';
+import type { FakeHub } from './local-agents-hub-fixture';
 import {
   activateTab,
   enableLocalAgents,
@@ -232,21 +236,58 @@ const answerText = (answer: LocalAgentToolResponse): string => {
   return answer.isError ? 'error' : 'result';
 };
 
+const withHarness = (
+  run: (ctx: {
+    readonly cleanups: FixtureCleanup[];
+    readonly context: BrowserContext;
+    readonly downloadsPath: string;
+    readonly extensionId: string;
+    readonly fixture: DownloadFixture;
+    readonly hub: FakeHub;
+    readonly sidePanel: Page;
+    readonly stopFixture: () => Promise<void>;
+  }) => Promise<void>,
+  options: {
+    readonly grantPermissionRequest?: boolean;
+    readonly launch?: Parameters<typeof launchRealDownloadBrowser>[0];
+  } = {}
+): Promise<void> =>
+  withFixtureCleanups(async cleanups => {
+    const fixture = await startDownloadFixture();
+    let fixtureClosePromise: Promise<void> | null = null;
+    const stopFixture = (): Promise<void> => {
+      fixtureClosePromise ??= fixture.close();
+      return fixtureClosePromise;
+    };
+    cleanups.push(stopFixture);
+    const hub = await startFakeHub();
+    cleanups.push(() => hub.close());
+    const launch = await launchRealDownloadBrowser(options.launch);
+    cleanups.push(() => launch.close());
+    const { context, downloadsPath, extensionId } = launch;
+    await mockKiloApi(context, {});
+    const grantResponse = options.grantPermissionRequest === false ? 'false' : 'true';
+    await context.addInitScript({
+      content: `Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(${grantResponse}) });`,
+    });
+    const sidePanel = await context.newPage();
+
+    await run({
+      cleanups,
+      context,
+      downloadsPath,
+      extensionId,
+      fixture,
+      hub,
+      sidePanel,
+      stopFixture,
+    });
+  });
+
 // eslint-disable-next-line no-empty-pattern -- Playwright requires the fixtures object destructured, and this spec takes no fixture: every page is opened on the launch's own context.
 test('a guarded click cancels the download, and the approved retry keeps it', async ({}, testInfo) => {
   test.setTimeout(120_000);
-  const fixture = await startDownloadFixture();
-  const hub = await startFakeHub();
-  const launch = await launchRealDownloadBrowser();
-  const { context, downloadsPath, extensionId } = launch;
-  await mockKiloApi(context, {});
-  await context.addInitScript({
-    content:
-      "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
-  });
-
-  try {
-    const sidePanel = await context.newPage();
+  await withHarness(async ({ context, downloadsPath, extensionId, fixture, hub, sidePanel }) => {
     const agentPage = await context.newPage();
 
     await agentPage.goto(`${fixture.url}/page`);
@@ -351,28 +392,13 @@ test('a guarded click cancels the download, and the approved retry keeps it', as
 
     // The extension's own surface, last: bringing the panel to the front makes the fixture page a background tab.
     await screenshotConnectedAgent(sidePanel, testInfo.outputPath('01-panel-connected-agent.png'));
-  } finally {
-    await launch.close();
-    await hub.close();
-    await fixture.close();
-  }
+  });
 });
 
 // eslint-disable-next-line no-empty-pattern -- Playwright requires the fixtures object destructured, and this spec takes no fixture: every page is opened on the launch's own context.
 test('a guarded click whose attachment fails saves nothing and claims no file', async ({}, testInfo) => {
   test.setTimeout(120_000);
-  const fixture = await startDownloadFixture();
-  const hub = await startFakeHub();
-  const launch = await launchRealDownloadBrowser();
-  const { context, downloadsPath, extensionId } = launch;
-  await mockKiloApi(context, {});
-  await context.addInitScript({
-    content:
-      "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
-  });
-
-  try {
-    const sidePanel = await context.newPage();
+  await withHarness(async ({ context, downloadsPath, extensionId, fixture, hub, sidePanel }) => {
     const agentPage = await context.newPage();
 
     await agentPage.goto(`${fixture.url}/page`);
@@ -448,11 +474,7 @@ test('a guarded click whose attachment fails saves nothing and claims no file', 
       fullPage: true,
       path: testInfo.outputPath('04-failed-attachment.png'),
     });
-  } finally {
-    await launch.close();
-    await hub.close();
-    await fixture.close();
-  }
+  });
 });
 
 /*
@@ -471,115 +493,79 @@ test('a guarded click whose attachment fails saves nothing and claims no file', 
 // eslint-disable-next-line no-empty-pattern -- Playwright requires the fixtures object destructured, and this spec takes no fixture: every page is opened on the launch's own context.
 test('a click whose page lost its server reports the failure and saves nothing', async ({}, testInfo) => {
   test.setTimeout(120_000);
-  const fixture = await startDownloadFixture();
-  const hub = await startFakeHub();
-  const launch = await launchRealDownloadBrowser();
-  const { context, downloadsPath, extensionId } = launch;
-  await mockKiloApi(context, {});
-  await context.addInitScript({
-    content:
-      "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
-  });
+  await withHarness(
+    async ({ context, downloadsPath, extensionId, fixture, hub, sidePanel, stopFixture }) => {
+      const agentPage = await context.newPage();
 
-  // The fixture's own close is not idempotent: stopping it here and again in `finally` would wait for an
-  // EventEmitter 'close' that already fired, so this spec owns the one call.
-  let fixtureStopped = false;
-  const stopFixture = async (): Promise<void> => {
-    if (fixtureStopped) {
-      return;
+      await agentPage.goto(`${fixture.url}/page`);
+
+      const origin = fixture.url;
+      const grants = grant(origin);
+      const session = await openPairedAgentSession({
+        beforeShare: async () => {
+          await activateTab(sidePanel, `${fixture.url}/page`);
+        },
+        context,
+        extensionId,
+        hub,
+        sidePanel,
+        title: 'Stopped server E2E session',
+      });
+
+      const navigated = await session.callTool(
+        'browser_navigate',
+        { url: `${fixture.url}/page` },
+        grants
+      );
+
+      expect(navigated).toMatchObject({ isError: false, kind: 'result' });
+
+      // The ref comes from a snapshot of the live page, taken while the fixture still answers.
+      const target = await downloadRef(session, grants);
+
+      await stopFixture();
+
+      // The click reaches the link the tab holds; the navigation it starts has no server to answer it.
+      const clicked = await session.callTool(
+        'browser_click',
+        { element: 'Download report', target },
+        grants
+      );
+
+      expect(clicked).toMatchObject({ isError: false, kind: 'result' });
+      // The tab really left the fixture: Chrome's own error page is what the tab holds now.
+      await expect.poll(() => agentPage.url(), { timeout: 20_000 }).toContain('chrome-error');
+      await expectNothingSaved(downloadsPath);
+
+      // The next call on that tab is refused by the extension: the page's origin cannot be named, so no grant covers it.
+      const refused = await session.callTool('browser_snapshot', {}, grants);
+
+      expect(refused).toMatchObject({ code: -32_010, kind: 'error' });
+      const refusedMessage = refused.kind === 'error' ? refused.message : '';
+
+      expect(refusedMessage).toContain('needs permission for this origin');
+      expect(refused.kind === 'error' ? refused.step?.tool : undefined).toBe('browser_snapshot');
+      await expectNothingSaved(downloadsPath);
+
+      const stoppedFolder = await downloadFiles(downloadsPath);
+
+      await showObservedState(agentPage, [
+        `click answer: ${answerText(clicked)}`,
+        `next call: ${answerText(refused)}`,
+        `message: ${refusedMessage}`,
+        `downloads folder: [${stoppedFolder.join(', ')}]`,
+      ]);
+      await agentPage.screenshot({
+        fullPage: true,
+        path: testInfo.outputPath('05-fixture-stopped.png'),
+      });
     }
-
-    fixtureStopped = true;
-    await fixture.close();
-  };
-
-  try {
-    const sidePanel = await context.newPage();
-    const agentPage = await context.newPage();
-
-    await agentPage.goto(`${fixture.url}/page`);
-
-    const origin = fixture.url;
-    const grants = grant(origin);
-    const session = await openPairedAgentSession({
-      beforeShare: async () => {
-        await activateTab(sidePanel, `${fixture.url}/page`);
-      },
-      context,
-      extensionId,
-      hub,
-      sidePanel,
-      title: 'Stopped server E2E session',
-    });
-
-    const navigated = await session.callTool(
-      'browser_navigate',
-      { url: `${fixture.url}/page` },
-      grants
-    );
-
-    expect(navigated).toMatchObject({ isError: false, kind: 'result' });
-
-    // The ref comes from a snapshot of the live page, taken while the fixture still answers.
-    const target = await downloadRef(session, grants);
-
-    await stopFixture();
-
-    // The click reaches the link the tab holds; the navigation it starts has no server to answer it.
-    const clicked = await session.callTool(
-      'browser_click',
-      { element: 'Download report', target },
-      grants
-    );
-
-    expect(clicked).toMatchObject({ isError: false, kind: 'result' });
-    // The tab really left the fixture: Chrome's own error page is what the tab holds now.
-    await expect.poll(() => agentPage.url(), { timeout: 20_000 }).toContain('chrome-error');
-    await expectNothingSaved(downloadsPath);
-
-    // The next call on that tab is refused by the extension: the page's origin cannot be named, so no grant covers it.
-    const refused = await session.callTool('browser_snapshot', {}, grants);
-
-    expect(refused).toMatchObject({ code: -32_010, kind: 'error' });
-    const refusedMessage = refused.kind === 'error' ? refused.message : '';
-
-    expect(refusedMessage).toContain('needs permission for this origin');
-    expect(refused.kind === 'error' ? refused.step?.tool : undefined).toBe('browser_snapshot');
-    await expectNothingSaved(downloadsPath);
-
-    const stoppedFolder = await downloadFiles(downloadsPath);
-
-    await showObservedState(agentPage, [
-      `click answer: ${answerText(clicked)}`,
-      `next call: ${answerText(refused)}`,
-      `message: ${refusedMessage}`,
-      `downloads folder: [${stoppedFolder.join(', ')}]`,
-    ]);
-    await agentPage.screenshot({
-      fullPage: true,
-      path: testInfo.outputPath('05-fixture-stopped.png'),
-    });
-  } finally {
-    await launch.close();
-    await hub.close();
-    await stopFixture();
-  }
+  );
 });
 
 test('a download that lands after the click is reported on the next call, and the approved repeat keeps one file', async () => {
   test.setTimeout(180_000);
-  const fixture = await startDownloadFixture();
-  const hub = await startFakeHub();
-  const launch = await launchRealDownloadBrowser();
-  const { context, downloadsPath, extensionId } = launch;
-  await mockKiloApi(context, {});
-  await context.addInitScript({
-    content:
-      "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
-  });
-
-  try {
-    const sidePanel = await context.newPage();
+  await withHarness(async ({ context, downloadsPath, extensionId, fixture, hub, sidePanel }) => {
     const agentPage = await context.newPage();
 
     await agentPage.goto(`${fixture.url}/page`);
@@ -680,27 +666,12 @@ test('a download that lands after the click is reported on the next call, and th
     await expect
       .poll(() => downloadFiles(downloadsPath), { timeout: 20_000 })
       .toStrictEqual([DOWNLOAD_FILENAME]);
-  } finally {
-    await launch.close();
-    await hub.close();
-    await fixture.close();
-  }
+  });
 });
 
 test('a navigate to an attachment asks first, then keeps the file once approved', async () => {
   test.setTimeout(120_000);
-  const fixture = await startDownloadFixture();
-  const hub = await startFakeHub();
-  const launch = await launchRealDownloadBrowser();
-  const { context, downloadsPath, extensionId } = launch;
-  await mockKiloApi(context, {});
-  await context.addInitScript({
-    content:
-      "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
-  });
-
-  try {
-    const sidePanel = await context.newPage();
+  await withHarness(async ({ context, downloadsPath, extensionId, fixture, hub, sidePanel }) => {
     const agentPage = await context.newPage();
 
     await agentPage.goto(`${fixture.url}/page`);
@@ -751,11 +722,7 @@ test('a navigate to an attachment asks first, then keeps the file once approved'
     // The success text names the file the browser wrote, which is the page's own name on this launch.
     expect(approved.kind === 'result' ? approved.text : '').toContain(DOWNLOAD_FILENAME);
     expect(approved.kind === 'result' ? approved.isError : true).toBe(false);
-  } finally {
-    await launch.close();
-    await hub.close();
-    await fixture.close();
-  }
+  });
 });
 
 /** A session with no tab at all: the CLI opens one and sends only `tools.call`, as its first call does. */
@@ -850,19 +817,7 @@ const openEmptyAgentSession = async ({
 
 test('a session\u2019s first navigate to an attachment asks first and keeps one file after approval', async () => {
   test.setTimeout(120_000);
-  const fixture = await startDownloadFixture();
-  const hub = await startFakeHub();
-  const launch = await launchRealDownloadBrowser();
-  const { context, downloadsPath, extensionId } = launch;
-  await mockKiloApi(context, {});
-  await context.addInitScript({
-    content:
-      "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
-  });
-
-  try {
-    const sidePanel = await context.newPage();
-
+  await withHarness(async ({ context, downloadsPath, extensionId, fixture, hub, sidePanel }) => {
     const grants = grant(fixture.url);
     // No tab is shared: the session's first call opens one, and an attachment never loads a document.
     const session = await openEmptyAgentSession({
@@ -899,27 +854,12 @@ test('a session\u2019s first navigate to an attachment asks first and keeps one 
     await expect
       .poll(() => downloadFiles(downloadsPath), { timeout: 20_000 })
       .toStrictEqual([DOWNLOAD_FILENAME]);
-  } finally {
-    await launch.close();
-    await hub.close();
-    await fixture.close();
-  }
+  });
 });
 
 test('a first browser_tabs new to an attachment asks first, and its approved repeat keeps one file in its tab', async () => {
   test.setTimeout(120_000);
-  const fixture = await startDownloadFixture();
-  const hub = await startFakeHub();
-  const launch = await launchRealDownloadBrowser();
-  const { context, downloadsPath, extensionId } = launch;
-  await mockKiloApi(context, {});
-  await context.addInitScript({
-    content:
-      "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
-  });
-
-  try {
-    const sidePanel = await context.newPage();
+  await withHarness(async ({ context, downloadsPath, extensionId, fixture, hub, sidePanel }) => {
     const agentPage = await context.newPage();
 
     await agentPage.goto(`${fixture.url}/page`);
@@ -976,122 +916,94 @@ test('a first browser_tabs new to an attachment asks first, and its approved rep
       named: text.includes(DOWNLOAD_FILENAME),
       tabs: await openTabIds(sidePanel),
     }).toStrictEqual({ isError: false, keptReport: true, named: true, tabs: tabsAfterGuard });
-  } finally {
-    await launch.close();
-    await hub.close();
-    await fixture.close();
-  }
+  });
 });
 
 test('an approved repeat of a browser_tabs new download reports where its navigation settled', async () => {
   test.setTimeout(120_000);
-  const fixture = await startDownloadFixture();
-  // A second loopback server is where the repeat's request redirects: it is not named in the grants.
-  const landing = await startFakeHub();
-  const hub = await startFakeHub();
-  const launch = await launchRealDownloadBrowser();
-  const { context, downloadsPath, extensionId } = launch;
-  await mockKiloApi(context, {});
-  await context.addInitScript({
-    content:
-      "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
-  });
+  await withHarness(
+    async ({ cleanups, context, downloadsPath, extensionId, fixture, hub, sidePanel }) => {
+      // A second loopback server is where the repeat's request redirects: it is not named in the grants.
+      const landing = await startFakeHub();
+      cleanups.push(() => landing.close());
+      const agentPage = await context.newPage();
 
-  try {
-    const sidePanel = await context.newPage();
-    const agentPage = await context.newPage();
+      await agentPage.goto(`${fixture.url}/page`);
 
-    await agentPage.goto(`${fixture.url}/page`);
-
-    const grants = grant(fixture.url);
-    const session = await openPairedAgentSession({
-      beforeShare: async () => {
-        await activateTab(sidePanel, `${fixture.url}/page`);
-      },
-      context,
-      extensionId,
-      hub,
-      sidePanel,
-      title: 'Tabs-new repeat download E2E session',
-    });
-
-    await session.callTool('browser_navigate', { url: `${fixture.url}/page` }, grants);
-
-    const landingOrigin = `http://127.0.0.1:${String(landing.port)}`;
-    // The same `browser_tabs` call, twice: the route serves the attachment to the first request and redirects every
-    // Later one to the landing server, so the repeat loads a page and the tab settles on the landing origin.
-    const url = `${fixture.url}${ONCE_DOWNLOAD_PATH}?next=${encodeURIComponent(landing.pageUrl)}`;
-    const params = { action: 'new', url };
-    const call = (id: number, sensitive?: readonly string[]) =>
-      sendAgentRpc(hub, session.controllerId, id, 'tools.call', {
-        arguments: params,
-        authorized: grants,
-        name: 'browser_tabs',
-        ...(sensitive === undefined ? {} : { sensitive }),
-        sessionHandle: session.sessionHandle,
+      const grants = grant(fixture.url);
+      const session = await openPairedAgentSession({
+        beforeShare: async () => {
+          await activateTab(sidePanel, `${fixture.url}/page`);
+        },
+        context,
+        extensionId,
+        hub,
+        sidePanel,
+        title: 'Tabs-new repeat download E2E session',
       });
 
-    // 1. Guarded: the first request is an attachment, its download is refused, and its step token is issued.
-    const guarded = await call(900);
+      await session.callTool('browser_navigate', { url: `${fixture.url}/page` }, grants);
 
-    const guardedError = z
-      .object({ code: z.number(), data: z.record(z.string(), z.unknown()), message: z.string() })
-      .parse(guarded.error);
+      const landingOrigin = `http://127.0.0.1:${String(landing.port)}`;
+      // The same `browser_tabs` call, twice: the route serves the attachment to the first request and redirects every
+      // Later one to the landing server, so the repeat loads a page and the tab settles on the landing origin.
+      const url = `${fixture.url}${ONCE_DOWNLOAD_PATH}?next=${encodeURIComponent(landing.pageUrl)}`;
+      const params = { action: 'new', url };
+      const call = (id: number, sensitive?: readonly string[]) =>
+        sendAgentRpc(hub, session.controllerId, id, 'tools.call', {
+          arguments: params,
+          authorized: grants,
+          name: 'browser_tabs',
+          ...(sensitive === undefined ? {} : { sensitive }),
+          sessionHandle: session.sessionHandle,
+        });
 
-    expect(guardedError.code).toBe(LOCAL_AGENT_ERROR_CODES.needsPermission);
-    expect(guardedError.data['afterAction']).toBe(true);
-    expect(guardedError.data['step']).toStrictEqual({
-      argumentsHash: hashBrowserToolArguments(params),
-      tool: 'browser_tabs',
-    });
-    expect(z.array(permissionItemSchema).parse(guardedError.data['items'])).toStrictEqual([
-      { class: 'sensitive', origin: fixture.url, reason: 'downloading a file' },
-    ]);
-    await expectNothingSaved(downloadsPath);
+      // 1. Guarded: the first request is an attachment, its download is refused, and its step token is issued.
+      const guarded = await call(900);
 
-    const token = z.string().parse(guardedError.data['stepToken']);
-    // The refused call opened the tab its repeat runs on, so a second tab would be a second download.
-    const tabsAfterGuard = await openTabIds(sidePanel);
+      const guardedError = z
+        .object({ code: z.number(), data: z.record(z.string(), z.unknown()), message: z.string() })
+        .parse(guarded.error);
 
-    // 2. The human approved: the identical call with the token requests the route again, which answers a redirect.
-    const approved = await call(901, [token]);
+      expect(guardedError.code).toBe(LOCAL_AGENT_ERROR_CODES.needsPermission);
+      expect(guardedError.data['afterAction']).toBe(true);
+      expect(guardedError.data['step']).toStrictEqual({
+        argumentsHash: hashBrowserToolArguments(params),
+        tool: 'browser_tabs',
+      });
+      expect(z.array(permissionItemSchema).parse(guardedError.data['items'])).toStrictEqual([
+        { class: 'sensitive', origin: fixture.url, reason: 'downloading a file' },
+      ]);
+      await expectNothingSaved(downloadsPath);
 
-    const changed = z
-      .object({ code: z.number(), data: z.record(z.string(), z.unknown()) })
-      .parse(approved.error);
+      const token = z.string().parse(guardedError.data['stepToken']);
+      // The refused call opened the tab its repeat runs on, so a second tab would be a second download.
+      const tabsAfterGuard = await openTabIds(sidePanel);
 
-    // The tab settled on the landing origin, so the answer names both origins the navigation involved.
-    expect([changed.code, changed.data]).toStrictEqual([
-      LOCAL_AGENT_ERROR_CODES.originChanged,
-      { from: fixture.url, to: landingOrigin },
-    ]);
+      // 2. The human approved: the identical call with the token requests the route again, which answers a redirect.
+      const approved = await call(901, [token]);
 
-    // The repeat reached the route and got the redirect, kept no file, and opened no second tab.
-    expect(fixture.onceHits()).toBe(2);
-    await expectNothingSaved(downloadsPath);
-    expect(await openTabIds(sidePanel)).toStrictEqual(tabsAfterGuard);
-  } finally {
-    await launch.close();
-    await hub.close();
-    await landing.close();
-    await fixture.close();
-  }
+      const changed = z
+        .object({ code: z.number(), data: z.record(z.string(), z.unknown()) })
+        .parse(approved.error);
+
+      // The tab settled on the landing origin, so the answer names both origins the navigation involved.
+      expect([changed.code, changed.data]).toStrictEqual([
+        LOCAL_AGENT_ERROR_CODES.originChanged,
+        { from: fixture.url, to: landingOrigin },
+      ]);
+
+      // The repeat reached the route and got the redirect, kept no file, and opened no second tab.
+      expect(fixture.onceHits()).toBe(2);
+      await expectNothingSaved(downloadsPath);
+      expect(await openTabIds(sidePanel)).toStrictEqual(tabsAfterGuard);
+    }
+  );
 });
 
 test('a browser_tabs new to an attachment on a session that has a tab is guarded, and keeps no file', async () => {
   test.setTimeout(120_000);
-  const fixture = await startDownloadFixture();
-  const hub = await startFakeHub();
-  const launch = await launchRealDownloadBrowser();
-  const { context, downloadsPath, extensionId } = launch;
-  await mockKiloApi(context, {});
-  await context.addInitScript({
-    content:
-      "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
-  });
-
-  try {
-    const sidePanel = await context.newPage();
+  await withHarness(async ({ context, downloadsPath, extensionId, fixture, hub, sidePanel }) => {
     const agentPage = await context.newPage();
 
     await agentPage.goto(`${fixture.url}/page`);
@@ -1126,117 +1038,90 @@ test('a browser_tabs new to an attachment on a session that has a tab is guarded
     // The file was refused before it could be written: the folder stays empty and nothing is named as saved.
     await expectNothingSaved(downloadsPath);
     expect(guarded.kind === 'error' ? guarded.message.includes('already saved') : true).toBe(false);
-  } finally {
-    await launch.close();
-    await hub.close();
-    await fixture.close();
-  }
+  });
 });
 
 test('one click that starts two files: the guarded call keeps none, and the approved repeat keeps only its own', async () => {
   test.setTimeout(180_000);
-  const fixture = await startDownloadFixture();
-  const hub = await startFakeHub();
   // Chrome's own multiple-downloads limiter refuses the second file this one gesture starts, which is not what this
   // Spec measures: the hold's answer for two files. Only this spec allows it.
-  const launch = await launchRealDownloadBrowser({ automaticDownloads: true });
-  const { context, downloadsPath, extensionId } = launch;
-  await mockKiloApi(context, {});
-  await context.addInitScript({
-    content:
-      "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
-  });
+  await withHarness(
+    async ({ context, downloadsPath, extensionId, fixture, hub, sidePanel }) => {
+      const agentPage = await context.newPage();
 
-  try {
-    const sidePanel = await context.newPage();
-    const agentPage = await context.newPage();
+      await agentPage.goto(`${fixture.url}${TWO_DOWNLOADS_PAGE_PATH}`);
 
-    await agentPage.goto(`${fixture.url}${TWO_DOWNLOADS_PAGE_PATH}`);
+      const grants = grant(fixture.url);
+      const session = await openPairedAgentSession({
+        beforeShare: async () => {
+          await activateTab(sidePanel, fixture.url);
+        },
+        context,
+        extensionId,
+        hub,
+        sidePanel,
+        title: 'Two downloads E2E session',
+      });
 
-    const grants = grant(fixture.url);
-    const session = await openPairedAgentSession({
-      beforeShare: async () => {
-        await activateTab(sidePanel, fixture.url);
-      },
-      context,
-      extensionId,
-      hub,
-      sidePanel,
-      title: 'Two downloads E2E session',
-    });
+      await session.callTool(
+        'browser_navigate',
+        { url: `${fixture.url}${TWO_DOWNLOADS_PAGE_PATH}` },
+        grants
+      );
 
-    await session.callTool(
-      'browser_navigate',
-      { url: `${fixture.url}${TWO_DOWNLOADS_PAGE_PATH}` },
-      grants
-    );
+      const target = await controlRef(
+        session,
+        grants,
+        /button "Download both reports" \[ref=(e\d+)\]/u
+      );
 
-    const target = await controlRef(
-      session,
-      grants,
-      /button "Download both reports" \[ref=(e\d+)\]/u
-    );
+      // 1. One click, two attachments: the guard decides each item, and neither may finish.
+      const guarded = await session.callTool(
+        'browser_click',
+        { element: 'Download both reports', target },
+        grants
+      );
 
-    // 1. One click, two attachments: the guard decides each item, and neither may finish.
-    const guarded = await session.callTool(
-      'browser_click',
-      { element: 'Download both reports', target },
-      grants
-    );
+      expect(guarded).toMatchObject({ afterAction: true, code: -32_010, kind: 'error' });
+      expect(fixture.hits()).toBeGreaterThan(0);
+      expect(fixture.secondHits()).toBeGreaterThan(0);
+      await expectNothingSaved(downloadsPath);
 
-    expect(guarded).toMatchObject({ afterAction: true, code: -32_010, kind: 'error' });
-    expect(fixture.hits()).toBeGreaterThan(0);
-    expect(fixture.secondHits()).toBeGreaterThan(0);
-    await expectNothingSaved(downloadsPath);
+      const token = guarded.kind === 'error' ? (guarded.stepToken ?? '') : '';
 
-    const token = guarded.kind === 'error' ? (guarded.stepToken ?? '') : '';
+      expect(token).not.toBe('');
 
-    expect(token).not.toBe('');
+      // 2. The approved repeat is the step's own file only: report.txt lands, second.txt is refused and reported.
+      const approved = await session.callTool(
+        'browser_click',
+        { element: 'Download both reports', target },
+        grants,
+        [token]
+      );
 
-    // 2. The approved repeat is the step's own file only: report.txt lands, second.txt is refused and reported.
-    const approved = await session.callTool(
-      'browser_click',
-      { element: 'Download both reports', target },
-      grants,
-      [token]
-    );
+      expect(approved).toMatchObject({ isError: false, kind: 'result' });
+      await expectOnlyFinishedFile(downloadsPath, DOWNLOAD_FILENAME);
+      expect(await readDownloadedFile(downloadsPath, DOWNLOAD_FILENAME)).toBe(DOWNLOAD_BODY);
+      expect(await downloadFiles(downloadsPath)).not.toContain(SECOND_DOWNLOAD_FILENAME);
 
-    expect(approved).toMatchObject({ isError: false, kind: 'result' });
-    await expectOnlyFinishedFile(downloadsPath, DOWNLOAD_FILENAME);
-    expect(await readDownloadedFile(downloadsPath, DOWNLOAD_FILENAME)).toBe(DOWNLOAD_BODY);
-    expect(await downloadFiles(downloadsPath)).not.toContain(SECOND_DOWNLOAD_FILENAME);
+      // The file the approval did not cover is reported — on this call, or the next one that carries the news.
+      const approvedText = approved.kind === 'result' ? approved.text : '';
+      const next = await session.callTool('browser_snapshot', {}, grants);
+      const nextText = next.kind === 'error' ? next.message : next.text;
 
-    // The file the approval did not cover is reported — on this call, or the next one that carries the news.
-    const approvedText = approved.kind === 'result' ? approved.text : '';
-    const next = await session.callTool('browser_snapshot', {}, grants);
-    const nextText = next.kind === 'error' ? next.message : next.text;
-
-    expect(`${approvedText}\n${nextText}`).toContain(SECOND_DOWNLOAD_FILENAME);
-    // The report never turns into a second file, and the approved one is untouched.
-    await expect
-      .poll(() => downloadFiles(downloadsPath), { timeout: 20_000 })
-      .toStrictEqual([DOWNLOAD_FILENAME]);
-  } finally {
-    await launch.close();
-    await hub.close();
-    await fixture.close();
-  }
+      expect(`${approvedText}\n${nextText}`).toContain(SECOND_DOWNLOAD_FILENAME);
+      // The report never turns into a second file, and the approved one is untouched.
+      await expect
+        .poll(() => downloadFiles(downloadsPath), { timeout: 20_000 })
+        .toStrictEqual([DOWNLOAD_FILENAME]);
+    },
+    { launch: { automaticDownloads: true } }
+  );
 });
 
 test("the user's own download in another tab lands during an approved call and is never reported", async () => {
   test.setTimeout(180_000);
-  const fixture = await startDownloadFixture();
-  const hub = await startFakeHub();
-  const launch = await launchRealDownloadBrowser();
-  const { context, downloadsPath, extensionId } = launch;
-  await mockKiloApi(context, {});
-  await context.addInitScript({
-    content:
-      "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
-  });
-
-  try {
-    const sidePanel = await context.newPage();
+  await withHarness(async ({ context, downloadsPath, extensionId, fixture, hub, sidePanel }) => {
     const agentPage = await context.newPage();
     // A page with no agent attached: the session never shares it, so its download is the user's own.
     const userPage = await context.newPage();
@@ -1305,27 +1190,12 @@ test("the user's own download in another tab lands during an approved call and i
     expect(approvedText).not.toContain(USER_DOWNLOAD_FILENAME);
     expect(nextText).not.toContain(USER_DOWNLOAD_FILENAME);
     expect(await downloadFiles(downloadsPath)).toContain(USER_DOWNLOAD_FILENAME);
-  } finally {
-    await launch.close();
-    await hub.close();
-    await fixture.close();
-  }
+  });
 });
 
 test('a payment-form submit receives its own approval, and so does the file it starts', async () => {
   test.setTimeout(180_000);
-  const fixture = await startDownloadFixture();
-  const hub = await startFakeHub();
-  const launch = await launchRealDownloadBrowser();
-  const { context, downloadsPath, extensionId } = launch;
-  await mockKiloApi(context, {});
-  await context.addInitScript({
-    content:
-      "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
-  });
-
-  try {
-    const sidePanel = await context.newPage();
+  await withHarness(async ({ context, downloadsPath, extensionId, fixture, hub, sidePanel }) => {
     const agentPage = await context.newPage();
 
     await agentPage.goto(`${fixture.url}${CARD_PAGE_PATH}`);
@@ -1396,28 +1266,13 @@ test('a payment-form submit receives its own approval, and so does the file it s
     expect(approved).toMatchObject({ isError: false, kind: 'result' });
     await expectOnlyFinishedFile(downloadsPath, DOWNLOAD_FILENAME);
     expect(await readDownloadedFile(downloadsPath, DOWNLOAD_FILENAME)).toBe(DOWNLOAD_BODY);
-  } finally {
-    await launch.close();
-    await hub.close();
-    await fixture.close();
-  }
+  });
 });
 
 // eslint-disable-next-line no-empty-pattern -- Playwright requires the fixtures object destructured, and this spec takes no fixture: every page is opened on the launch's own context.
 test('a file approval covers its step after the page updates', async ({}, testInfo) => {
   test.setTimeout(180_000);
-  const fixture = await startDownloadFixture();
-  const hub = await startFakeHub();
-  const launch = await launchRealDownloadBrowser();
-  const { context, downloadsPath, extensionId } = launch;
-  await mockKiloApi(context, {});
-  await context.addInitScript({
-    content:
-      "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
-  });
-
-  try {
-    const sidePanel = await context.newPage();
+  await withHarness(async ({ context, downloadsPath, extensionId, fixture, hub, sidePanel }) => {
     const agentPage = await context.newPage();
 
     await agentPage.goto(`${fixture.url}${CARD_PAGE_PATH}`);
@@ -1521,34 +1376,19 @@ test('a file approval covers its step after the page updates', async ({}, testIn
       fullPage: true,
       path: testInfo.outputPath('09-redeemed-after-page-change.png'),
     });
-  } finally {
-    await launch.close();
-    await hub.close();
-    await fixture.close();
-  }
+  });
 });
 
 // eslint-disable-next-line no-empty-pattern -- Playwright requires the fixtures object destructured, and this spec takes no fixture: every page is opened on the launch's own context.
 test('a drop that carries local file paths needs the upload approval', async ({}, testInfo) => {
   test.setTimeout(180_000);
-  const fixture = await startDownloadFixture();
-  const hub = await startFakeHub();
-  const launch = await launchRealDownloadBrowser();
-  const { context, extensionId } = launch;
-  await mockKiloApi(context, {});
-  await context.addInitScript({
-    content:
-      "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
-  });
+  await withHarness(async ({ cleanups, context, extensionId, fixture, hub, sidePanel }) => {
+    // A real file outside the browser's profile: the drop hands the page its contents, which is what an approval covers.
+    const localDir = await mkdtemp(join(tmpdir(), 'kilo-drop-proof-'));
+    cleanups.push(() => rm(localDir, { force: true, recursive: true }));
+    const localPath = join(localDir, 'drop-proof.txt');
 
-  // A real file outside the browser's profile: the drop hands the page its contents, which is what an approval covers.
-  const localDir = await mkdtemp(join(tmpdir(), 'kilo-drop-proof-'));
-  const localPath = join(localDir, 'drop-proof.txt');
-
-  await writeFile(localPath, 'drop fixture body\n');
-
-  try {
-    const sidePanel = await context.newPage();
+    await writeFile(localPath, 'drop fixture body\n');
     const agentPage = await context.newPage();
 
     await agentPage.goto(`${fixture.url}${DROP_PAGE_PATH}`);
@@ -1628,121 +1468,93 @@ test('a drop that carries local file paths needs the upload approval', async ({}
 
     // The panel is the last capture: bringing it to the front makes the fixture page a background tab.
     await screenshotConnectedAgent(sidePanel, testInfo.outputPath('extension-connected-agent.png'));
-  } finally {
-    await rm(localDir, { force: true, recursive: true });
-    await launch.close();
-    await hub.close();
-    await fixture.close();
-  }
+  });
 });
 
 // eslint-disable-next-line no-empty-pattern -- Playwright requires the fixtures object destructured, and this spec takes no fixture: every page is opened on the launch's own context.
 test('the no-permission fallback refuses the same click and names the grant', async ({}, testInfo) => {
   test.setTimeout(120_000);
-  const fixture = await startDownloadFixture();
-  const hub = await startFakeHub();
   // The shipped manifest keeps `downloads` optional, so this copy loads without it: `chrome.downloads` is undefined and
   // The runtime has no event to hold an item with. What is left is the response that would become a file.
-  const launch = await launchRealDownloadBrowser({ grantPermissions: [] });
-  const { context, downloadsPath, extensionId } = launch;
-  await mockKiloApi(context, {});
-  await context.addInitScript({
-    content:
-      "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(false) });",
-  });
+  await withHarness(
+    async ({ context, downloadsPath, extensionId, fixture, hub, sidePanel }) => {
+      const agentPage = await context.newPage();
 
-  try {
-    const sidePanel = await context.newPage();
-    const agentPage = await context.newPage();
+      await agentPage.goto(`${fixture.url}/page`);
 
-    await agentPage.goto(`${fixture.url}/page`);
+      const origin = fixture.url;
+      const grants = grant(origin);
+      const session = await openPairedAgentSession({
+        beforeShare: async () => {
+          await activateTab(sidePanel, `${fixture.url}/page`);
+        },
+        context,
+        extensionId,
+        hub,
+        sidePanel,
+        title: 'No permission E2E session',
+      });
 
-    const origin = fixture.url;
-    const grants = grant(origin);
-    const session = await openPairedAgentSession({
-      beforeShare: async () => {
-        await activateTab(sidePanel, `${fixture.url}/page`);
-      },
-      context,
-      extensionId,
-      hub,
-      sidePanel,
-      title: 'No permission E2E session',
-    });
+      const navigated = await session.callTool(
+        'browser_navigate',
+        { url: `${fixture.url}/page` },
+        grants
+      );
+      expect(navigated).toMatchObject({ isError: false, kind: 'result' });
 
-    const navigated = await session.callTool(
-      'browser_navigate',
-      { url: `${fixture.url}/page` },
-      grants
-    );
-    expect(navigated).toMatchObject({ isError: false, kind: 'result' });
+      const target = await downloadRef(session, grants);
+      const guardedAt = fixture.hits();
+      const guarded = await session.callTool(
+        'browser_click',
+        { element: 'Download report', target },
+        grants
+      );
 
-    const target = await downloadRef(session, grants);
-    const guardedAt = fixture.hits();
-    const guarded = await session.callTool(
-      'browser_click',
-      { element: 'Download report', target },
-      grants
-    );
+      // The click ran and its attachment response was failed before a byte landed, so the refusal names the file the
+      // Model would have reported and asks for the grant instead. No token is offered: without the permission there is
+      // No guard an approval could switch off, so a token here would be one nobody could ever spend.
+      expect(guarded).toMatchObject({ afterAction: true, code: -32_010, kind: 'error' });
+      expect(guarded.kind === 'error' ? guarded.message : '').toContain(
+        'optional Downloads permission'
+      );
+      expect(guarded.kind === 'error' ? guarded.stepToken : 'a step token').toBeUndefined();
+      const items = z
+        .array(permissionItemSchema)
+        .parse(guarded.kind === 'error' ? guarded.items : []);
+      expect(items).toStrictEqual([{ class: 'sensitive', origin, reason: 'downloading a file' }]);
 
-    // The click ran and its attachment response was failed before a byte landed, so the refusal names the file the
-    // Model would have reported and asks for the grant instead. No token is offered: without the permission there is
-    // No guard an approval could switch off, so a token here would be one nobody could ever spend.
-    expect(guarded).toMatchObject({ afterAction: true, code: -32_010, kind: 'error' });
-    expect(guarded.kind === 'error' ? guarded.message : '').toContain(
-      'optional Downloads permission'
-    );
-    expect(guarded.kind === 'error' ? guarded.stepToken : 'a step token').toBeUndefined();
-    const items = z
-      .array(permissionItemSchema)
-      .parse(guarded.kind === 'error' ? guarded.items : []);
-    expect(items).toStrictEqual([{ class: 'sensitive', origin, reason: 'downloading a file' }]);
+      // The route counts its own hits, so the request reaching it is the click's and not a spec-side assumption.
+      await expect.poll(() => fixture.hits(), { timeout: 20_000 }).toBeGreaterThan(guardedAt);
+      await expectNothingSaved(downloadsPath);
 
-    // The route counts its own hits, so the request reaching it is the click's and not a spec-side assumption.
-    await expect.poll(() => fixture.hits(), { timeout: 20_000 }).toBeGreaterThan(guardedAt);
-    await expectNothingSaved(downloadsPath);
+      // The launch really lacks the permission: nothing in this spec promoted it, and the state is the browser's own.
+      const downloadsPermissionState = await sidePanel.evaluate('typeof chrome.downloads');
 
-    // The launch really lacks the permission: nothing in this spec promoted it, and the state is the browser's own.
-    const downloadsPermissionState = await sidePanel.evaluate('typeof chrome.downloads');
+      expect(downloadsPermissionState).toBe('undefined');
 
-    expect(downloadsPermissionState).toBe('undefined');
+      const fallbackFolder = await downloadFiles(downloadsPath);
+      const fallbackMessage = guarded.kind === 'error' ? guarded.message : '';
 
-    const fallbackFolder = await downloadFiles(downloadsPath);
-    const fallbackMessage = guarded.kind === 'error' ? guarded.message : '';
-
-    await showObservedState(agentPage, [
-      `answer: ${answerText(guarded)}`,
-      `step token offered: ${guarded.kind === 'error' && guarded.stepToken !== undefined ? 'yes' : 'no'}`,
-      `downloads permission: ${String(downloadsPermissionState)}`,
-      `downloads folder: [${fallbackFolder.join(', ')}]`,
-      `message: ${fallbackMessage}`,
-    ]);
-    await agentPage.screenshot({
-      fullPage: true,
-      path: testInfo.outputPath('06-fallback-refusal.png'),
-    });
-  } finally {
-    await launch.close();
-    await hub.close();
-    await fixture.close();
-  }
+      await showObservedState(agentPage, [
+        `answer: ${answerText(guarded)}`,
+        `step token offered: ${guarded.kind === 'error' && guarded.stepToken !== undefined ? 'yes' : 'no'}`,
+        `downloads permission: ${String(downloadsPermissionState)}`,
+        `downloads folder: [${fallbackFolder.join(', ')}]`,
+        `message: ${fallbackMessage}`,
+      ]);
+      await agentPage.screenshot({
+        fullPage: true,
+        path: testInfo.outputPath('06-fallback-refusal.png'),
+      });
+    },
+    { grantPermissionRequest: false, launch: { grantPermissions: [] } }
+  );
 });
 
 // eslint-disable-next-line no-empty-pattern -- Playwright requires the fixtures object destructured, and this spec takes no fixture: every page is opened on the launch's own context.
 test('a drop naming an absent local file is still the upload step, and the page receives nothing', async ({}, testInfo) => {
   test.setTimeout(120_000);
-  const fixture = await startDownloadFixture();
-  const hub = await startFakeHub();
-  const launch = await launchRealDownloadBrowser();
-  const { context, extensionId } = launch;
-  await mockKiloApi(context, {});
-  await context.addInitScript({
-    content:
-      "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
-  });
-
-  try {
-    const sidePanel = await context.newPage();
+  await withHarness(async ({ context, extensionId, fixture, hub, sidePanel }) => {
     const agentPage = await context.newPage();
 
     await agentPage.goto(`${fixture.url}${DROP_PAGE_PATH}`);
@@ -1830,11 +1642,7 @@ test('a drop naming an absent local file is still the upload step, and the page 
       path: testInfo.outputPath('drop-page-after.png'),
     });
     await screenshotConnectedAgent(sidePanel, testInfo.outputPath('extension-connected-agent.png'));
-  } finally {
-    await launch.close();
-    await hub.close();
-    await fixture.close();
-  }
+  });
 });
 
 /**
@@ -1885,19 +1693,8 @@ const selectedTab = (answer: LocalAgentToolResponse) =>
 // eslint-disable-next-line no-empty-pattern -- Playwright requires the fixtures object destructured, and this spec takes no fixture: every page is opened on the launch's own context.
 test('a download approval is redeemed on the tab it was issued for after the same step was approved on another tab', async ({}, testInfo) => {
   test.setTimeout(240_000);
-  const fixture = await startDownloadFixture();
-  const hub = await startFakeHub();
-  const launch = await launchRealDownloadBrowser();
-  const { context, downloadsPath, extensionId } = launch;
-  await mockKiloApi(context, {});
-  await context.addInitScript({
-    content:
-      "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
-  });
-
-  try {
+  await withHarness(async ({ context, downloadsPath, extensionId, fixture, hub, sidePanel }) => {
     // The page Playwright holds is tab A: it is the tab the session shares, and where the capture is taken.
-    const sidePanel = await context.newPage();
     const agentPage = await context.newPage();
 
     await agentPage.goto(`${fixture.url}${CARD_PAGE_PATH}`);
@@ -2070,28 +1867,13 @@ test('a download approval is redeemed on the tab it was issued for after the sam
       fullPage: true,
       path: testInfo.outputPath('10-two-tab-approval.png'),
     });
-  } finally {
-    await launch.close();
-    await hub.close();
-    await fixture.close();
-  }
+  });
 });
 
 // eslint-disable-next-line no-empty-pattern -- Playwright requires the fixtures object destructured, and this spec takes no fixture: every page is opened on the launch's own context.
 test('the published browser_drop schema refuses no entry the model was told to send', async ({}, testInfo) => {
   test.setTimeout(120_000);
-  const fixture = await startDownloadFixture();
-  const hub = await startFakeHub();
-  const launch = await launchRealDownloadBrowser();
-  const { context, extensionId } = launch;
-  await mockKiloApi(context, {});
-  await context.addInitScript({
-    content:
-      "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
-  });
-
-  try {
-    const sidePanel = await context.newPage();
+  await withHarness(async ({ context, extensionId, fixture, hub, sidePanel }) => {
     const agentPage = await context.newPage();
 
     await agentPage.goto(`${fixture.url}${DROP_PAGE_PATH}`);
@@ -2164,9 +1946,5 @@ test('the published browser_drop schema refuses no entry the model was told to s
       fullPage: true,
       path: testInfo.outputPath('11-published-drop-schema.png'),
     });
-  } finally {
-    await launch.close();
-    await hub.close();
-    await fixture.close();
-  }
+  });
 });

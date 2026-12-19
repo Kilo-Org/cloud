@@ -329,6 +329,91 @@ it('reports hole custody only when the archive scan is complete', async () => {
   });
 });
 
+it('check returns the same hole custody summary as holeCustody after truncated and complete sweeps', async () => {
+  freezeClock();
+  const stream = uniqueStream('custody-check-summary');
+  const stub = getVerifierDOStub(env, stream);
+  // A truncated legacy-floor seed leaves the scan incomplete and returns the stored summary.
+  await runInDurableObject(stub, async instance => {
+    Object.defineProperty(instance, 'env', {
+      configurable: true,
+      value: {
+        ...env,
+        AUDIT_ARCHIVE: {
+          list: async () => ({ objects: [], truncated: true, cursor: 'next' }),
+        },
+      },
+    });
+    try {
+      const returned = await instance.check(stream);
+      expect(returned).toEqual(await instance.holeCustody());
+      expect(returned).toEqual({ complete: false, unresolvedHoles: 0, highSeq: 0, legacyFloor: 0 });
+    } finally {
+      Object.defineProperty(instance, 'env', { value: env });
+    }
+  });
+  // A complete scan returns the persisted summary without a follow-up read.
+  await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(1, 1, stream));
+  const complete = await stub.check(stream);
+  expect(complete).toEqual(await stub.holeCustody());
+  expect(complete.complete).toBe(true);
+});
+
+it('runs verifier check and stream custody counts concurrently without holeCustody', async () => {
+  const stream = uniqueStream('custody-overlap');
+  await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(1, 1, stream));
+  const registry = getRegistryDOStub(env);
+  let checkDone = false;
+  let overlap = false;
+  let holeCustodyCalls = 0;
+  await runInDurableObject(registry, async instance => {
+    const wrapped = {
+      ...env,
+      AUDIT_VERIFIER: {
+        ...env.AUDIT_VERIFIER,
+        getByName: (name: string) => {
+          const real = env.AUDIT_VERIFIER.getByName(name);
+          if (name !== `holes:${stream}`) return real;
+          return {
+            check: async () => {
+              await Promise.resolve();
+              await Promise.resolve();
+              checkDone = true;
+              return { complete: false, unresolvedHoles: 0, highSeq: 50, legacyFloor: 0 };
+            },
+            holeCustody: async () => {
+              holeCustodyCalls += 1;
+              return { complete: false, unresolvedHoles: 0, highSeq: 50, legacyFloor: 0 };
+            },
+          };
+        },
+      },
+      AUDIT_STREAM: {
+        ...env.AUDIT_STREAM,
+        getByName: (name: string) => {
+          const real = env.AUDIT_STREAM.getByName(name);
+          if (name !== stream) return real;
+          return {
+            custodyCounts: async () => {
+              if (!checkDone) overlap = true;
+              return { hotCopyParked: 0, axiomOwed: 0 };
+            },
+          };
+        },
+      },
+    };
+    Object.defineProperty(instance, 'env', { value: wrapped });
+    try {
+      const totals = await instance.stsBundleCustody();
+      expect(totals.streamsChecked).toBeGreaterThanOrEqual(1);
+    } finally {
+      Object.defineProperty(instance, 'env', { value: env });
+    }
+  });
+  expect(holeCustodyCalls).toBe(0);
+  expect(overlap).toBe(true);
+});
+
 it('a direct batch acked before first custody sighting is clean immediately', async () => {
   const stream = uniqueStream('custody-direct-pending');
   const registry = getRegistryDOStub(env);
@@ -1379,8 +1464,7 @@ it('a truncated first sweep does not seed the baseline; a complete one seeds the
           const real = env.AUDIT_VERIFIER.getByName(name);
           if (!name.endsWith(stream)) return real;
           return {
-            check: () => real.check(stream),
-            holeCustody: async () => ({
+            check: async () => ({
               complete: false,
               unresolvedHoles: 0,
               highSeq: 50,

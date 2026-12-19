@@ -1,6 +1,15 @@
-import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { generateKeyPairSync } from 'node:crypto';
-import { SLACK_OAUTH_CREDENTIAL_ENVELOPE_SCHEME } from '@kilocode/worker-utils/slack-credential';
+import {
+  SLACK_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
+  buildSlackOAuthCredentialAad,
+} from '@kilocode/worker-utils/slack-credential';
+import {
+  createWebKmsEncrypter,
+  createWebSlackKmsDecrypter,
+  type WebKmsClientOptions,
+} from '@/lib/gcp/kms-envelope';
+import { fakeGcpKms, tamperKmsEnvelope } from '@/lib/gcp/kms-test-fake';
 
 const testKeyPair = generateKeyPairSync('rsa', {
   modulusLength: 2048,
@@ -21,6 +30,8 @@ import {
   type SlackCredentialIdentity,
 } from './credential-encryption';
 import {
+  SlackCredentialKeysetError,
+  SlackCredentialKeysetReadError,
   requireSlackCredentialKeyset,
   resetSlackCredentialKeysetCacheForTests,
 } from './credential-keyset';
@@ -117,5 +128,122 @@ describe('Slack credential encryption', () => {
     await expect(decryptSlackCredentialSecret(foreign, identity, 'access')).rejects.toThrow(
       SlackCredentialDecryptionError
     );
+  });
+});
+
+describe('Slack credential dual-read', () => {
+  beforeEach(() => {
+    resetSlackCredentialKeysetCacheForTests();
+    // An unusable keyset: any read that reaches the RSA path fails with a keyset error.
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      SLACK_CREDENTIAL_KEYSET_JSON: 'not-a-keyset',
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  async function sealKms(kms: { options: WebKmsClientOptions }, kind: 'access' | 'refresh') {
+    return createWebKmsEncrypter('slack-oauth', kms.options).encrypt(
+      BOT_TOKEN,
+      buildSlackOAuthCredentialAad({ ...identity, kind })
+    );
+  }
+
+  it('opens a KMS envelope without reading the RSA keyset', async () => {
+    const kms = fakeGcpKms();
+    const ciphertext = await sealKms(kms, 'access');
+
+    await expect(requireSlackCredentialKeyset()).rejects.toThrow(SlackCredentialKeysetError);
+    await expect(
+      decryptSlackCredentialSecret(
+        ciphertext,
+        identity,
+        'access',
+        undefined,
+        createWebSlackKmsDecrypter(kms.options)
+      )
+    ).resolves.toBe(BOT_TOKEN);
+  });
+
+  it.each([
+    ['another secret kind', identity, 'refresh' as const],
+    ['a bumped credential version', { ...identity, credentialVersion: 2 }, 'access' as const],
+    ['another Slack workspace', { ...identity, slackTeamId: 'T00000002' }, 'access' as const],
+  ])('refuses a KMS envelope read under %s', async (_label, readIdentity, kind) => {
+    const kms = fakeGcpKms();
+    const ciphertext = await sealKms(kms, 'access');
+
+    await expect(
+      decryptSlackCredentialSecret(
+        ciphertext,
+        readIdentity,
+        kind,
+        undefined,
+        createWebSlackKmsDecrypter(kms.options)
+      )
+    ).rejects.toThrow(SlackCredentialDecryptionError);
+  });
+
+  it('never falls back to RSA for a tampered KMS envelope and leaks nothing', async () => {
+    const kms = fakeGcpKms();
+    const tampered = tamperKmsEnvelope(await sealKms(kms, 'access'));
+
+    const failure = await decryptSlackCredentialSecret(
+      tampered,
+      identity,
+      'access',
+      undefined,
+      createWebSlackKmsDecrypter(kms.options)
+    ).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(SlackCredentialDecryptionError);
+    expect(failure).toMatchObject({ message: 'Failed to decrypt Slack access token' });
+    expect(failure).not.toHaveProperty('cause');
+  });
+
+  it('keeps a Cloud KMS outage retryable and a refused identity non-retryable', async () => {
+    const kms = fakeGcpKms();
+    const ciphertext = await sealKms(kms, 'access');
+    const read = () =>
+      decryptSlackCredentialSecret(
+        ciphertext,
+        identity,
+        'access',
+        undefined,
+        createWebSlackKmsDecrypter(kms.options)
+      );
+
+    kms.failWith(503);
+    await expect(read()).rejects.toThrow(SlackCredentialKeysetReadError);
+    kms.failWith(403);
+    await expect(read()).rejects.toThrow(SlackCredentialDecryptionError);
+  });
+
+  it('refuses a KMS envelope outside Vercel production without any token exchange', async () => {
+    process.env.VERCEL_ENV = 'preview';
+    process.env.VERCEL_TARGET_ENV = 'preview';
+    const ciphertext = await sealKms(fakeGcpKms(), 'access');
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+
+    await expect(decryptSlackCredentialSecret(ciphertext, identity, 'access')).rejects.toThrow(
+      SlackCredentialDecryptionError
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps legacy RSA envelopes on the keyset path', async () => {
+    // `process.env` is the replaced copy from `beforeEach`, restored after the test.
+    process.env.SLACK_CREDENTIAL_KEYSET_JSON = testKeyset;
+    const { active } = await requireSlackCredentialKeyset();
+    const ciphertext = encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access', active);
+    const kmsDecrypter = { decrypt: jest.fn(async () => 'unexpected') };
+
+    await expect(
+      decryptSlackCredentialSecret(ciphertext, identity, 'access', undefined, kmsDecrypter)
+    ).resolves.toBe(BOT_TOKEN);
+    expect(kmsDecrypter.decrypt).not.toHaveBeenCalled();
   });
 });

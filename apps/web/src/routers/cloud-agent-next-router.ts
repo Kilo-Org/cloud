@@ -168,8 +168,10 @@ import {
 import { WORKER_SESSION_NOT_FOUND_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { observeArtifactPathRefusal } from '@kilocode/web-shared/lib/trpc/artifact-path-refusal';
 import {
+  passiveSessionReadTrpcError,
   sessionItemNotFoundError,
   sessionReadNotRegisteredError,
+  sessionReadPreconditionTrpcError,
   sessionReadTrpcError,
 } from '@/lib/session-trpc-errors';
 
@@ -1226,17 +1228,31 @@ export const cloudAgentNextRouter = createTRPCRouter({
       const { authToken } = await authorizeSessionWithControlToken(ctx, input.sessionId);
       const client = createCloudAgentNextClient(authToken);
       const readBudgetMs = controlPlaneReadBudgetMs(ctx);
-      return withControlPlaneReadBudget({
-        clock: ctx,
-        message: SESSION_STATE_UNAVAILABLE_MESSAGE,
-        read: () =>
-          client.getWakeup(input.sessionId, {
-            signal,
-            ...(readBudgetMs === null
-              ? { replayDeadlineAt: ingressAt + WORKER_CALL_REPLAY_DEADLINE_MS }
-              : { deadlineAt: Date.now() + readBudgetMs }),
-          }),
-      });
+      const readStartedAt = performance.now();
+      try {
+        return await withControlPlaneReadBudget({
+          clock: ctx,
+          message: SESSION_STATE_UNAVAILABLE_MESSAGE,
+          read: () =>
+            client.getWakeup(input.sessionId, {
+              signal,
+              ...(readBudgetMs === null
+                ? { replayDeadlineAt: ingressAt + WORKER_CALL_REPLAY_DEADLINE_MS }
+                : { deadlineAt: Date.now() + readBudgetMs }),
+            }),
+        });
+      } catch (error) {
+        const messages = {
+          notFound: SESSION_NOT_FOUND_MESSAGE,
+          unavailable: SESSION_STATE_UNAVAILABLE_MESSAGE,
+        };
+        const record = { path: ctx.trpcPath, startedAt: readStartedAt };
+        throw (
+          sessionReadTrpcError(error, messages, record) ??
+          sessionReadPreconditionTrpcError(error, messages.unavailable, record) ??
+          error
+        );
+      }
     }),
 
   cancelWakeup: personalProcedure
@@ -1510,17 +1526,31 @@ export const cloudAgentNextRouter = createTRPCRouter({
       const { authToken } = await authorizeSessionWithControlToken(ctx, input.cloudAgentSessionId);
       const client = createCloudAgentNextClient(authToken);
       const readBudgetMs = controlPlaneReadBudgetMs(ctx);
-      return withControlPlaneReadBudget({
-        clock: ctx,
-        message: SESSION_STATE_UNAVAILABLE_MESSAGE,
-        read: () =>
-          client.getBackgroundActivity(input.cloudAgentSessionId, {
-            signal,
-            ...(readBudgetMs === null
-              ? { replayDeadlineAt: ingressAt + WORKER_CALL_REPLAY_DEADLINE_MS }
-              : { deadlineAt: Date.now() + readBudgetMs }),
-          }),
-      });
+      const readStartedAt = performance.now();
+      try {
+        return await withControlPlaneReadBudget({
+          clock: ctx,
+          message: SESSION_STATE_UNAVAILABLE_MESSAGE,
+          read: () =>
+            client.getBackgroundActivity(input.cloudAgentSessionId, {
+              signal,
+              ...(readBudgetMs === null
+                ? { replayDeadlineAt: ingressAt + WORKER_CALL_REPLAY_DEADLINE_MS }
+                : { deadlineAt: Date.now() + readBudgetMs }),
+            }),
+        });
+      } catch (error) {
+        const messages = {
+          notFound: SESSION_NOT_FOUND_MESSAGE,
+          unavailable: SESSION_STATE_UNAVAILABLE_MESSAGE,
+        };
+        throw (
+          passiveSessionReadTrpcError(error, messages, {
+            path: ctx.trpcPath,
+            startedAt: readStartedAt,
+          }) ?? error
+        );
+      }
     }),
 
   getAgentBoard: personalProcedure
@@ -1531,17 +1561,31 @@ export const cloudAgentNextRouter = createTRPCRouter({
       const { authToken } = await authorizeSessionWithControlToken(ctx, input.cloudAgentSessionId);
       const client = createCloudAgentNextClient(authToken);
       const readBudgetMs = controlPlaneReadBudgetMs(ctx);
-      return withControlPlaneReadBudget({
-        clock: ctx,
-        message: SESSION_STATE_UNAVAILABLE_MESSAGE,
-        read: () =>
-          client.getAgentBoard(input.cloudAgentSessionId, {
-            signal,
-            ...(readBudgetMs === null
-              ? { replayDeadlineAt: ingressAt + WORKER_CALL_REPLAY_DEADLINE_MS }
-              : { deadlineAt: Date.now() + readBudgetMs }),
-          }),
-      });
+      const readStartedAt = performance.now();
+      try {
+        return await withControlPlaneReadBudget({
+          clock: ctx,
+          message: SESSION_STATE_UNAVAILABLE_MESSAGE,
+          read: () =>
+            client.getAgentBoard(input.cloudAgentSessionId, {
+              signal,
+              ...(readBudgetMs === null
+                ? { replayDeadlineAt: ingressAt + WORKER_CALL_REPLAY_DEADLINE_MS }
+                : { deadlineAt: Date.now() + readBudgetMs }),
+            }),
+        });
+      } catch (error) {
+        const messages = {
+          notFound: SESSION_NOT_FOUND_MESSAGE,
+          unavailable: SESSION_STATE_UNAVAILABLE_MESSAGE,
+        };
+        throw (
+          passiveSessionReadTrpcError(error, messages, {
+            path: ctx.trpcPath,
+            startedAt: readStartedAt,
+          }) ?? error
+        );
+      }
     }),
 
   /** Complete stored details for an expanded tool preview; authorized on every read. */

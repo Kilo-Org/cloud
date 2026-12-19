@@ -1,0 +1,89 @@
+import { afterEach, describe, expect, it, jest } from '@jest/globals';
+import { GcpKmsFormatError } from '@kilocode/encryption';
+import {
+  createWebKmsEncrypter,
+  createWebSlackKmsDecrypter,
+  isWebGcpKmsEnabled,
+  KILO_KMS_WEB_SERVICE_ACCOUNT,
+  WEB_KMS_KEY_NAMES,
+  type WebKmsKeyName,
+} from './kms-envelope';
+import { FAKE_GCP_ACCESS_TOKEN, fakeGcpKms } from './kms-test-fake';
+
+const KEY_RING = 'projects/kilocode/locations/europe-west3/keyRings/kilo-envelopes';
+const aad = 'slack-oauth:v1:credential-1';
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+describe('isWebGcpKmsEnabled', () => {
+  it.each([
+    [{ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' }, true],
+    [{ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: undefined }, false],
+    [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }, false],
+    [{ VERCEL_ENV: undefined, VERCEL_TARGET_ENV: undefined }, false],
+  ])('is enabled only on a confirmed Vercel production deployment (%j)', (deployment, enabled) => {
+    jest.replaceProperty(process, 'env', { ...process.env, ...deployment });
+
+    expect(isWebGcpKmsEnabled()).toBe(enabled);
+  });
+});
+
+describe('createWebKmsEncrypter', () => {
+  it.each(Object.keys(WEB_KMS_KEY_NAMES) as WebKmsKeyName[])(
+    'wraps %s under its kilo-envelopes CryptoKey as kilo-kms-web',
+    async key => {
+      const kms = fakeGcpKms();
+
+      const envelope = await createWebKmsEncrypter(key, kms.options).encrypt('secret', aad);
+
+      expect(JSON.parse(envelope)).toMatchObject({
+        scheme: 'gcp-kms-aes-256-gcm',
+        kmsKeyVersionName: `${KEY_RING}/cryptoKeys/${key}/cryptoKeyVersions/1`,
+      });
+      expect(envelope).not.toContain('secret');
+      expect(kms.calls).toEqual([
+        {
+          url: `https://cloudkms.googleapis.com/v1/${KEY_RING}/cryptoKeys/${key}:encrypt`,
+          authorization: `Bearer ${FAKE_GCP_ACCESS_TOKEN}`,
+        },
+      ]);
+      expect(kms.mintCalls).toEqual([
+        {
+          serviceAccountEmail: KILO_KMS_WEB_SERVICE_ACCOUNT,
+          scopes: ['https://www.googleapis.com/auth/cloud-platform'],
+        },
+      ]);
+    }
+  );
+
+  it('holds no unwrap path', () => {
+    expect('decrypt' in createWebKmsEncrypter('scm-oauth', fakeGcpKms().options)).toBe(false);
+  });
+});
+
+describe('createWebSlackKmsDecrypter', () => {
+  it('opens a slack-oauth envelope under the same AAD', async () => {
+    const kms = fakeGcpKms();
+    const envelope = await createWebKmsEncrypter('slack-oauth', kms.options).encrypt('xoxb', aad);
+
+    await expect(createWebSlackKmsDecrypter(kms.options).decrypt(envelope, aad)).resolves.toBe(
+      'xoxb'
+    );
+  });
+
+  it.each((Object.keys(WEB_KMS_KEY_NAMES) as WebKmsKeyName[]).filter(key => key !== 'slack-oauth'))(
+    'refuses a %s envelope before any Cloud KMS unwrap',
+    async key => {
+      const kms = fakeGcpKms();
+      const envelope = await createWebKmsEncrypter(key, kms.options).encrypt('secret', aad);
+      kms.calls.length = 0;
+
+      await expect(createWebSlackKmsDecrypter(kms.options).decrypt(envelope, aad)).rejects.toThrow(
+        GcpKmsFormatError
+      );
+      expect(kms.calls).toEqual([]);
+    }
+  );
+});

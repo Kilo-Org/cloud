@@ -54,6 +54,16 @@ import { resourceMetadataUrlOf } from './uts/reader';
 import { extractTraceContext, logTracedMcpOperation, type TraceContext } from './trace';
 import { discoveryRoute } from './discovery';
 import {
+  getSkill,
+  listResources,
+  listSkills,
+  PUBLIC_SKILL_TTL_MS,
+  readResource,
+  resourceReadParamsSchema,
+  skillGetParamsSchema,
+  SKILLS_EXTENSION_ID,
+} from './skills';
+import {
   extractModernMeta,
   HEADER_MISMATCH_ERROR_CODE,
   MODERN_PROTOCOL_VERSION,
@@ -1135,7 +1145,11 @@ async function handleRpcMessage(
           wrapResultForVersion(
             {
               supportedVersions: [...SUPPORTED_PROTOCOL_VERSIONS_ORDERED],
-              capabilities: { tools: {} },
+              capabilities: {
+                tools: {},
+                resources: {},
+                extensions: { [SKILLS_EXTENSION_ID]: {} },
+              },
               instructions: instructionsFor(auth, feedbackSuffix),
               ttlMs: PRIVATE_DISCOVERY_TTL_MS,
               cacheScope: 'private',
@@ -1177,7 +1191,11 @@ async function handleRpcMessage(
         });
         return jsonRpcResult(id ?? 0, {
           protocolVersion,
-          capabilities: { tools: {} },
+          capabilities: {
+            tools: {},
+            resources: {},
+            extensions: { [SKILLS_EXTENSION_ID]: {} },
+          },
           serverInfo: SERVER_INFO,
           instructions: instructionsFor(auth, feedbackSuffix),
         });
@@ -1193,6 +1211,93 @@ async function handleRpcMessage(
           );
         }
         return jsonRpcResult(id ?? 0, {});
+      case 'skills/list': {
+        return jsonRpcResult(
+          id ?? 0,
+          wrapResultForVersion(
+            {
+              skills: await listSkills(),
+              ...(isModern ? { ttlMs: PUBLIC_SKILL_TTL_MS, cacheScope: 'public' } : {}),
+            },
+            isModern,
+            SERVER_INFO
+          )
+        );
+      }
+      case 'skills/get': {
+        const parsed = skillGetParamsSchema.safeParse(message.params);
+        if (!parsed.success) {
+          throw new JsonRpcFailure(
+            INVALID_PARAMS,
+            `Invalid skills/get params: ${describeZodIssues(parsed.error)}`
+          );
+        }
+        const skill = await getSkill(parsed.data.uri);
+        if (!skill) {
+          throw new JsonRpcFailure(INVALID_PARAMS, `Skill not found: "${parsed.data.uri}".`);
+        }
+        return jsonRpcResult(
+          id ?? 0,
+          wrapResultForVersion(
+            {
+              skill,
+              ...(isModern ? { ttlMs: PUBLIC_SKILL_TTL_MS, cacheScope: 'public' } : {}),
+            },
+            isModern,
+            SERVER_INFO
+          )
+        );
+      }
+      case 'resources/list': {
+        return jsonRpcResult(
+          id ?? 0,
+          wrapResultForVersion(
+            {
+              resources: listResources(),
+              ...(isModern ? { ttlMs: PUBLIC_SKILL_TTL_MS, cacheScope: 'public' } : {}),
+            },
+            isModern,
+            SERVER_INFO
+          )
+        );
+      }
+      case 'resources/templates/list': {
+        return jsonRpcResult(
+          id ?? 0,
+          wrapResultForVersion(
+            {
+              resourceTemplates: [],
+              ...(isModern ? { ttlMs: PUBLIC_SKILL_TTL_MS, cacheScope: 'public' } : {}),
+            },
+            isModern,
+            SERVER_INFO
+          )
+        );
+      }
+      case 'resources/read': {
+        const parsed = resourceReadParamsSchema.safeParse(message.params);
+        if (!parsed.success) {
+          throw new JsonRpcFailure(
+            INVALID_PARAMS,
+            `Invalid resources/read params: ${describeZodIssues(parsed.error)}`
+          );
+        }
+        const content = readResource(parsed.data.uri);
+        if (!content) {
+          throw new JsonRpcFailure(INVALID_PARAMS, `Resource not found: "${parsed.data.uri}".`);
+        }
+        return jsonRpcResult(
+          id ?? 0,
+          wrapResultForVersion(
+            {
+              contents: [content],
+              ...(isModern ? { ttlMs: PUBLIC_SKILL_TTL_MS, cacheScope: 'public' } : {}),
+            },
+            isModern,
+            SERVER_INFO
+          )
+        );
+      }
       case 'tools/list': {
         const generalTools = feedbackAvailable ? [...TOOLS, SEND_FEEDBACK_TOOL] : [...TOOLS];
         const tools = auth.cloudAgentAuthority

@@ -41,10 +41,12 @@ import type { GrantsAccess } from '../grants/store';
 import { createIdentityStoreSession, withIdentityStore } from '../db/client';
 import { handleHomeWidgetExchange } from '../home-widget/exchange';
 import {
+  handleClientCredentialsGrant,
   handleIdJagGrant,
   handleWorkloadOidcGrant,
   type WorkloadOidcStoreAccess,
 } from '../oidc-exchange/http-handler';
+import { orgMembershipOf } from '../sso-authority/ports';
 import type { MintOptions } from '../http';
 import { delegationPepper, runtimeDelegations } from '../exchange/delegations';
 import { type FeedPublish, feedPublisher } from '../revocation/publish';
@@ -658,6 +660,21 @@ async function handleDpopEndpoint(
                   deps,
                   deps.workloadOidc as WorkloadOidcStoreAccess
                 ),
+              clientCredentialsGrant: (tokenRequest, params) =>
+                handleClientCredentialsGrant(
+                  tokenRequest,
+                  params,
+                  deps,
+                  deps.workloadOidc as WorkloadOidcStoreAccess
+                ),
+              workloadOidcExchange: {
+                withStore: deps.workloadOidc as WorkloadOidcStoreAccess,
+                isServiceAccountActive: async (orgId, botUserId) => {
+                  const membership = await orgMembershipOf(deps.ports.orgs, botUserId, orgId);
+                  if (membership.kind === 'unavailable') return 'unavailable';
+                  return membership.kind === 'ok' ? 'active' : 'inactive';
+                },
+              },
             }
           : {}),
       });

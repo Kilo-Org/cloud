@@ -264,15 +264,16 @@ describe('spendAlertRouter', () => {
     expect(fetched).toMatchObject({ enabled: true, canManage: true, scope: 'organization' });
     expect(fetched.spend).toBeDefined();
 
-    // The caller's own category agrees with the push choice they just saved.
-    const [preference] = await db
+    // Saving a scope's push rules must not create or overwrite the caller's
+    // viewer-global notification preference.
+    const preferences = await db
       .select({ enabled: user_notification_preferences.spend_alerts_enabled })
       .from(user_notification_preferences)
       .where(eq(user_notification_preferences.user_id, billingManager.id));
-    expect(preference?.enabled).toBe(true);
+    expect(preferences).toEqual([]);
   });
 
-  it('does not reverse a viewer’s notification opt-out on an unrelated spend-view save', async () => {
+  it('preserves a viewer’s notification opt-out when saving push rules', async () => {
     const caller = await createCallerForUser(billingManager.id);
     const save = (threshold: number) =>
       caller.spendAlerts.save({
@@ -282,12 +283,11 @@ describe('spendAlertRouter', () => {
       });
 
     await save(250);
-    // The Notifications screen owns the per-viewer category; turning Spend
-    // alerts off there writes the same column the spend view used to re-derive.
+    // The Notifications screen owns the per-viewer category.
     await caller.user.setNotificationPreferences({ spendAlerts: false });
 
-    // An unrelated save (an edited limit, the same channel choices) must leave
-    // the caller's own category where the Notifications screen put it.
+    // A save with push still enabled must leave the caller's own category
+    // where the Notifications screen put it and report effective push off.
     const saved = await save(300);
     expect(saved.pushCategoryEnabled).toBe(false);
 

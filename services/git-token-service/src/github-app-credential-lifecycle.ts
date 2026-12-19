@@ -1,4 +1,5 @@
 import {
+  classifyEnvelope,
   decryptKeyedEnvelope,
   encryptKeyedEnvelope,
   EncryptionConfigurationError,
@@ -11,6 +12,7 @@ import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { KmsSigningEnv } from './github-commit-signing-kms.js';
+import { decryptGitTokenKmsEnvelope } from './kms-envelope.js';
 import { readGitTokenServiceSecret } from './secrets';
 import { isPersonalCommitSigningEnabledForUser } from './github-personal-commit-signing.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -78,6 +80,19 @@ export class CredentialSelectionError extends Error {
   }
 }
 
+/**
+ * A stored credential cannot be opened right now (Cloud KMS outage or
+ * misconfiguration). It is not a verdict on the credential, so callers must not
+ * fall back, revoke, or report the key as gone. The message stays
+ * `temporarily_unavailable`, which the token route answers with a 503.
+ */
+export class GitHubCredentialTemporaryError extends Error {
+  constructor() {
+    super('temporarily_unavailable');
+    this.name = 'GitHubCredentialTemporaryError';
+  }
+}
+
 export class GitHubAppCredentialLifecycle {
   constructor(
     protected env: GitHubUserAuthorizationEnv,
@@ -119,6 +134,16 @@ export class GitHubAppCredentialLifecycle {
     authorization: AuthorizationRow,
     kind: CredentialKind
   ): Promise<string> {
+    const encrypted =
+      kind === 'access'
+        ? authorization.access_token_encrypted
+        : kind === 'refresh'
+          ? authorization.refresh_token_encrypted
+          : authorization.signing_key_encrypted;
+    if (encrypted !== null && classifyEnvelope(encrypted) === 'gcp-kms') {
+      return this.decryptKmsCredential(encrypted, authorization, kind);
+    }
+
     let keys: Parameters<typeof decryptKeyedEnvelope>[2];
     try {
       keys = await this.getDecryptionKeys();
@@ -127,12 +152,6 @@ export class GitHubAppCredentialLifecycle {
     }
 
     try {
-      const encrypted =
-        kind === 'access'
-          ? authorization.access_token_encrypted
-          : kind === 'refresh'
-            ? authorization.refresh_token_encrypted
-            : authorization.signing_key_encrypted;
       if (encrypted === null) throw new CredentialSelectionError('credential_unreadable');
       return decryptKeyedEnvelope(
         encrypted,
@@ -143,6 +162,34 @@ export class GitHubAppCredentialLifecycle {
       );
     } catch {
       throw new CredentialSelectionError('credential_unreadable');
+    }
+  }
+
+  /**
+   * A KMS row never loads the RSA keys. Neither a Cloud KMS outage nor a KMS
+   * misconfiguration (missing binding, refused identity, wrong CryptoKey) is a
+   * verdict on the credential, so both surface as `GitHubCredentialTemporaryError`:
+   * a `CredentialSelectionError` would silently fall back to the managed
+   * installation token.
+   */
+  private async decryptKmsCredential(
+    encrypted: string,
+    authorization: AuthorizationRow,
+    kind: CredentialKind
+  ): Promise<string> {
+    const result = await decryptGitTokenKmsEnvelope(
+      this.env,
+      encrypted,
+      this.getCredentialAad(authorization, kind)
+    );
+    switch (result.status) {
+      case 'available':
+        return result.plaintext;
+      case 'configuration_error':
+      case 'temporarily_unavailable':
+        throw new GitHubCredentialTemporaryError();
+      case 'unreadable':
+        throw new CredentialSelectionError('credential_unreadable');
     }
   }
 

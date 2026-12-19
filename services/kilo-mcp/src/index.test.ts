@@ -311,7 +311,7 @@ describe('routing and transport', () => {
   });
 
   it('rejects unknown methods with -32601', async () => {
-    const { json } = await rpcResult({ jsonrpc: '2.0', id: 7, method: 'resources/list' });
+    const { json } = await rpcResult({ jsonrpc: '2.0', id: 7, method: 'prompts/list' });
     expect((json as { error: { code: number } }).error.code).toBe(-32601);
     expect((json as { id: number }).id).toBe(7);
   });

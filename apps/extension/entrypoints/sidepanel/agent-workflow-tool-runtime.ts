@@ -18,7 +18,7 @@ import {
 } from '@/src/shared/agent-workflows-storage';
 import { runWorkflow } from '@/src/shared/agent-workflow-runner';
 import type { WorkflowRunResult } from '@/src/shared/agent-workflow-runner';
-import type { ApprovalKind, ApprovalOutcome } from './pending-approval';
+import type { ApprovalDraft, ApprovalKind, ApprovalOutcome } from './pending-approval';
 
 type MaybePromise<Value> = Promise<Value> | Value;
 
@@ -34,10 +34,7 @@ export interface WorkflowToolContext {
     removeItem(key: string): void | Promise<void>;
   };
   readonly signal: AbortSignal;
-  readonly requestApproval: (
-    kind: ApprovalKind,
-    draft: Record<string, unknown>
-  ) => Promise<ApprovalOutcome>;
+  readonly requestApproval: (kind: ApprovalKind, draft: ApprovalDraft) => Promise<ApprovalOutcome>;
   readonly evalInTab: (
     tabId: number,
     code: string,

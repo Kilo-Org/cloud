@@ -1,0 +1,1 @@
+CREATE INDEX `IX_benchmark_case_runs_executor_running` ON `benchmark_case_runs` (`executor_run_id`,`model`,`variant`,`rep`,`case_id`,`executor_token`,`started_at`,`generation`,`engine_identity`) WHERE "benchmark_case_runs"."status" = 'running';

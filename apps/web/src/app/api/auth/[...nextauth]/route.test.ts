@@ -668,6 +668,77 @@ describe('GET /api/auth/[...nextauth]', () => {
   });
 });
 
+describe('POST bodies NextAuth parses', () => {
+  test.each(["'{}'", '{"csrfToken":', '   '])(
+    'answers 400 to a malformed JSON body %j without reaching NextAuth',
+    async body => {
+      const response = await POST(
+        new NextRequest('https://app.kilo.ai/api/auth/signup', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body,
+        }),
+        context(['signup'])
+      );
+      expect(response.status).toBe(400);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toEqual({ error: 'Invalid JSON' });
+      expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each([
+    ['application/json', '{"csrfToken":"fixture"}', { csrfToken: 'fixture' }],
+    ['application/x-www-form-urlencoded', 'csrfToken=fixture', 'csrfToken=fixture'],
+  ])('passes a valid %s body through to NextAuth unread', async (contentType, body, expected) => {
+    mockNextAuthHttpHandler.mockImplementationOnce(async request =>
+      Response.json({
+        received: contentType === 'application/json' ? await request.json() : await request.text(),
+      })
+    );
+    const response = await POST(
+      new NextRequest('https://app.kilo.ai/api/auth/signout', {
+        method: 'POST',
+        headers: { 'content-type': contentType },
+        body,
+      }),
+      context(['signout'])
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ received: expected });
+  });
+
+  test('answers 400 to an application/json POST with no body', async () => {
+    const response = await POST(
+      new NextRequest('https://app.kilo.ai/api/auth/signup', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+      }),
+      context(['signup'])
+    );
+    expect(response.status).toBe(400);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ error: 'Invalid JSON' });
+    expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+  });
+
+  test('keeps callback framing headers on a malformed JSON callback POST', async () => {
+    const response = await POST(
+      new NextRequest('https://app.kilo.ai/api/auth/callback/google', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{invalid',
+      }),
+      context(['callback', 'google'])
+    );
+    expect(response.status).toBe(400);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('x-frame-options')).toBe('DENY');
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+  });
+});
+
 describe('session reads where UTS browser sessions are on', () => {
   const sessionContext = context(['session']);
 

@@ -4,6 +4,7 @@ import {
   UnauthorizedError,
 } from '@modelcontextprotocol/sdk/client/auth.js';
 import { Effect } from 'effect';
+import { invalidateSessions } from './connection.js';
 import { ended, guardAuthProvider, withAuthorizationEndpointValidation } from './credential.js';
 import { failed } from './failure.js';
 import {
@@ -77,6 +78,9 @@ const remoteMcpSignIn = (
         catch: cause => failed(server, cause),
       });
       yield* Effect.raceFirst(signedIn, ended(server, deadline));
+      yield* Effect.sync(() => {
+        invalidateSessions(server.url);
+      });
     })
   );
 

@@ -4,7 +4,10 @@ import jwt from 'jsonwebtoken';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { SessionReadUnavailableError } from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
 import { CLOUD_AGENT_SELF_TARGET_REFUSAL_MESSAGE } from '@kilocode/web-shared/lib/trpc/cloud-agent-self-target';
-import { CLOUD_AGENT_SELF_TARGET_ERROR_CODE } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  CLOUD_AGENT_SELF_TARGET_ERROR_CODE,
+  WRAPPER_SOCKET_LOSS_ERROR_CODE,
+} from '@kilocode/app-shared/cloud-agent-error';
 import {
   cli_sessions_v2,
   cloud_agent_pending_uploads,
@@ -111,6 +114,9 @@ const mockGenerateCloudAgentAttachmentDownloadUrl = jest.fn<
 >(() => Promise.resolve({ signedUrl: 'signed', key: 'key', expiresAt: 'expires' }));
 
 const mockGetSession = jest.fn<(cloudAgentSessionId: string) => Promise<{ model?: string }>>();
+const mockGetWakeup = jest.fn<CloudAgentNextClient['getWakeup']>();
+const mockGetBackgroundActivity = jest.fn<CloudAgentNextClient['getBackgroundActivity']>();
+const mockGetAgentBoard = jest.fn<CloudAgentNextClient['getAgentBoard']>();
 const mockGetMessageResult = jest.fn<CloudAgentNextClient['getMessageResult']>();
 const mockGetEgressAudit =
   jest.fn<(input: CloudAgentClientModule.GetEgressAuditInput) => Promise<unknown>>();
@@ -158,6 +164,9 @@ const mockCreateCloudAgentNextClient = jest.fn((_authToken: string) => ({
   initiateFromPreparedSession: mockInitiateFromPreparedSession,
   sendMessage: mockSendMessage,
   getSession: mockGetSession,
+  getWakeup: mockGetWakeup,
+  getBackgroundActivity: mockGetBackgroundActivity,
+  getAgentBoard: mockGetAgentBoard,
   getMessageResult: mockGetMessageResult,
   getEgressAudit: mockGetEgressAudit,
   getSessionMessagesPage: mockGetSessionMessagesPage,
@@ -360,6 +369,9 @@ let createCaller: (ctx: {
 }) => {
   interruptSession: (input: { sessionId: string }) => Promise<unknown>;
   getSession: (input: { cloudAgentSessionId: string }) => Promise<unknown>;
+  getWakeup: (input: { sessionId: string }) => Promise<unknown>;
+  getBackgroundActivity: (input: { cloudAgentSessionId: string }) => Promise<unknown>;
+  getAgentBoard: (input: { cloudAgentSessionId: string }) => Promise<unknown>;
   getSessionMessagesPage: CloudAgentNextClient['getSessionMessagesPage'];
   listWorkspaceArtifacts: (input: { cloudAgentSessionId: string }) => Promise<unknown>;
   getWorkspaceArtifactDownloadUrl: (input: {
@@ -670,13 +682,18 @@ describe('cloudAgentNextRouter session read failures', () => {
   const cloudAgentSessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
 
   /** A cloud-agent Worker error envelope, as the tRPC client surfaces it. */
-  function workerTrpcError(code: string, httpStatus: number, retryable: boolean) {
+  function workerTrpcError(
+    code: string,
+    httpStatus: number,
+    retryable: boolean,
+    clientCode = code
+  ) {
     return new TRPCClientError(`Worker ${code}`, {
       result: {
         error: {
           code: -32603,
           message: `Worker ${code}`,
-          data: { code, httpStatus, clientError: { code, message: code, retryable } },
+          data: { code, httpStatus, clientError: { code: clientCode, message: code, retryable } },
         },
       },
     });
@@ -718,6 +735,9 @@ describe('cloudAgentNextRouter session read failures', () => {
       .mockReset()
       .mockResolvedValue({ kiloSessionId: 'ses_12345678901234567890123456' });
     mockGetSession.mockReset();
+    mockGetWakeup.mockReset();
+    mockGetBackgroundActivity.mockReset();
+    mockGetAgentBoard.mockReset();
     mockGetSessionMessagesPage.mockReset();
     mockListWorkspaceArtifacts.mockReset();
     mockGetWorkspaceArtifactDownloadUrl.mockReset();
@@ -952,6 +972,176 @@ describe('cloudAgentNextRouter session read failures', () => {
     expect(body.error.message).toBe(message);
     expect(counted).toHaveLength(1);
     log.mockRestore();
+  });
+
+  describe.each([
+    ['getAgentBoard', () => mockGetAgentBoard],
+    ['getBackgroundActivity', () => mockGetBackgroundActivity],
+  ] as const)('%s session read failures', (procedure, readMock) => {
+    const unavailableMessage = 'Session state is temporarily unavailable. Try again.';
+
+    function read(input: { cloudAgentSessionId: string }): Promise<unknown> {
+      return createCaller({ user })[procedure](input);
+    }
+
+    it.each([
+      [
+        'a marked wrapper socket loss',
+        () => workerTrpcError('SERVICE_UNAVAILABLE', 503, true, WRAPPER_SOCKET_LOSS_ERROR_CODE),
+        'worker_unavailable',
+      ],
+      ['a Worker timeout', () => workerTrpcError('TIMEOUT', 408, true), 'worker_unavailable'],
+      [
+        'a transport timeout',
+        () =>
+          TRPCClientError.from(
+            Object.assign(new Error('read timed out'), { name: 'TimeoutError' })
+          ),
+        'transport_timeout',
+      ],
+    ])(
+      'answers %s as the typed retryable error and counts it once',
+      async (_label, createError, causeClass) => {
+        readMock().mockRejectedValueOnce(createError());
+        const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+
+        const thrown = await read({ cloudAgentSessionId }).then(
+          () => undefined,
+          (error: unknown) => error
+        );
+
+        expect(thrown).toBeInstanceOf(SessionReadUnavailableError);
+        expect(thrown).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message: unavailableMessage });
+        expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+          type: 'session_read_unavailable',
+          path: procedure,
+          causeClass,
+        });
+        log.mockRestore();
+      }
+    );
+
+    it('answers an unmarked Worker SERVICE_UNAVAILABLE as a reportable 503', async () => {
+      const cause = workerTrpcError('SERVICE_UNAVAILABLE', 503, true);
+      readMock().mockRejectedValueOnce(cause);
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        const thrown = await read({ cloudAgentSessionId }).then(
+          () => undefined,
+          (error: unknown) => error
+        );
+
+        expect(thrown).toBeInstanceOf(TRPCError);
+        expect(thrown).not.toBeInstanceOf(SessionReadUnavailableError);
+        expect(thrown).toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+          message: unavailableMessage,
+          cause,
+        });
+        expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+          type: 'session_read_unavailable',
+          path: procedure,
+          causeClass: 'worker_unavailable',
+        });
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    it('answers a transport network failure as a reportable SERVICE_UNAVAILABLE error', async () => {
+      readMock().mockRejectedValueOnce(TRPCClientError.from(new TypeError('fetch failed')));
+
+      const thrown = await read({ cloudAgentSessionId }).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+
+      expect(thrown).toBeInstanceOf(TRPCError);
+      expect(thrown).not.toBeInstanceOf(SessionReadUnavailableError);
+      expect(thrown).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message: unavailableMessage });
+    });
+
+    it('answers a Worker not-ready precondition as a reportable SERVICE_UNAVAILABLE error', async () => {
+      readMock().mockRejectedValueOnce(workerTrpcError('PRECONDITION_FAILED', 412, false));
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        const thrown = await read({ cloudAgentSessionId }).then(
+          () => undefined,
+          (error: unknown) => error
+        );
+
+        expect(thrown).toBeInstanceOf(TRPCError);
+        expect(thrown).not.toBeInstanceOf(SessionReadUnavailableError);
+        expect(thrown).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message: unavailableMessage });
+        expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+          type: 'session_read_unavailable',
+          path: procedure,
+          causeClass: 'worker_unavailable',
+        });
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    it.each([
+      [
+        'a marked wrapper socket loss',
+        () => workerTrpcError('SERVICE_UNAVAILABLE', 503, true, WRAPPER_SOCKET_LOSS_ERROR_CODE),
+      ],
+      [
+        'an unmarked Worker SERVICE_UNAVAILABLE',
+        () => workerTrpcError('SERVICE_UNAVAILABLE', 503, true),
+      ],
+    ])('answers %s as an HTTP 503', async (_label, createError) => {
+      readMock().mockRejectedValueOnce(createError());
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        const { cloudAgentNextRouter } = await import('./cloud-agent-next-router');
+        const url = new URL(`http://localhost/api/trpc/${procedure}`);
+        url.searchParams.set('input', JSON.stringify({ cloudAgentSessionId }));
+
+        const response = await fetchRequestHandler({
+          endpoint: '/api/trpc',
+          req: new Request(url),
+          router: cloudAgentNextRouter,
+          createContext: async () => ({ user }),
+        });
+        const body = (await response.json()) as {
+          error: { message: string; data: { code: string } };
+        };
+        const counted = log.mock.calls
+          .map(([line]) => String(line))
+          .filter(line => line.includes('session_read_unavailable'));
+
+        expect(response.status).toBe(503);
+        expect(body.error.data.code).toBe('SERVICE_UNAVAILABLE');
+        expect(body.error.message).toBe(unavailableMessage);
+        expect(counted).toHaveLength(1);
+      } finally {
+        log.mockRestore();
+      }
+    });
+  });
+
+  it('answers a Worker outage on getWakeup as the typed retryable error', async () => {
+    mockGetWakeup.mockRejectedValueOnce(workerTrpcError('SERVICE_UNAVAILABLE', 503, true));
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const thrown = await createCaller({ user })
+        .getWakeup({ sessionId: cloudAgentSessionId })
+        .then(
+          () => undefined,
+          (error: unknown) => error
+        );
+
+      expect(thrown).toBeInstanceOf(SessionReadUnavailableError);
+      expect(thrown).toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Session state is temporarily unavailable. Try again.',
+      });
+    } finally {
+      log.mockRestore();
+    }
   });
 
   describe('getWorkspaceArtifactDownloadUrl', () => {

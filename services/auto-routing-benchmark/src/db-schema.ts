@@ -1056,6 +1056,21 @@ export const benchmarkCaseRuns = sqliteTable(
       columns: [table.engine_identity, table.model, table.variant, table.rep, table.case_id],
     }),
     index('IX_benchmark_case_runs_executor').on(table.executor_run_id),
+    // Paid admission checks look up a live generation by its full claim key; the
+    // partial index keeps only running rows and covers the check's projected columns.
+    index('IX_benchmark_case_runs_executor_running')
+      .on(
+        table.executor_run_id,
+        table.model,
+        table.variant,
+        table.rep,
+        table.case_id,
+        table.executor_token,
+        table.started_at,
+        table.generation,
+        table.engine_identity
+      )
+      .where(sql`${table.status} = 'running'`),
     index('IX_benchmark_case_runs_status').on(table.status, table.updated_at),
     // The sticky coverage latch: find a pair's still-uncovered live slots without
     // scanning every terminal row of the table.

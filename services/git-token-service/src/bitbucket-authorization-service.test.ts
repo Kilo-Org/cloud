@@ -1,4 +1,5 @@
 import { testSts } from './sts-test-fixture';
+import { fakeKmsBinding, forbiddenSts, tamperKmsEnvelope } from './kms-test-fixture';
 import { generateKeyPairSync } from 'node:crypto';
 import type * as DbClientModule from '@kilocode/db/client';
 import { oauth_refresh_exchange_leases } from '@kilocode/db/schema';
@@ -14,6 +15,7 @@ const database = vi.hoisted(() => ({
   depth: 0,
   leaseDenied: false,
   releaseDenied: false,
+  leaseReleases: 0,
 }));
 
 vi.mock('@kilocode/db/client', async importOriginal => {
@@ -70,6 +72,7 @@ vi.mock('@kilocode/db/client', async importOriginal => {
           where: () => ({
             returning: async () => {
               if (table !== oauth_refresh_exchange_leases) throw new Error('Unexpected table');
+              database.leaseReleases += 1;
               return database.releaseDenied ? [] : [{ id: 'lease-1' }];
             },
           }),
@@ -628,5 +631,133 @@ describe('BitbucketAuthorizationService', () => {
       service().getAuthorization({ userId: 'user-1' }, BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS)
     ).resolves.toEqual({ status: 'temporarily_unavailable' });
     expect(database.updates).toEqual([]);
+  });
+});
+
+describe('BitbucketAuthorizationService dual-read', () => {
+  beforeEach(() => {
+    database.rows = undefined;
+    database.updates = [];
+    database.returnedCredential = undefined;
+    database.locks = 0;
+    database.depth = 0;
+    database.leaseDenied = false;
+    database.releaseDenied = false;
+    database.leaseReleases = 0;
+    vi.restoreAllMocks();
+  });
+
+  async function kmsRow(
+    kms: { seal(plaintext: string, aad: string): Promise<string> },
+    options: { expiresInMs?: number; accessAad?: string } = {}
+  ) {
+    const row = activeRow(options.expiresInMs);
+    const accessAad = options.accessAad ?? aad('access');
+    return {
+      ...row,
+      credential: {
+        ...row.credential,
+        access_token_encrypted: await kms.seal('kms-access-token', accessAad),
+        refresh_token_encrypted: await kms.seal('kms-refresh-token', aad('refresh')),
+      },
+    };
+  }
+
+  function kmsService(env: Record<string, unknown>) {
+    return new BitbucketAuthorizationService({
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      HYPERDRIVE: { connectionString: 'postgres://test' },
+      BITBUCKET_CLIENT_ID: 'client-id',
+      BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: 'active',
+      BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: Buffer.from(publicKeyPem).toString('base64'),
+      ...env,
+    } as unknown as CloudflareEnv);
+  }
+
+  it('opens a KMS access token without loading the RSA key', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    database.row = await kmsRow(kms);
+
+    await expect(
+      kmsService({ KMS_GCP: kms.binding, STS: sts }).getAuthorization({ userId: 'user-1' })
+    ).resolves.toMatchObject({ status: 'available', token: 'kms-access-token' });
+    expect(reads).toEqual([]);
+  });
+
+  it('asks for a reconnect when a KMS row fails AAD or payload authentication, never trying RSA', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const service = kmsService({ KMS_GCP: kms.binding, STS: sts });
+
+    database.row = await kmsRow(kms, { accessAad: aad('access', { type: 'user', id: 'user-2' }) });
+    await expect(service.getAuthorization({ userId: 'user-1' })).resolves.toEqual({
+      status: 'reconnect_required',
+    });
+
+    const row = await kmsRow(kms);
+    database.row = {
+      ...row,
+      credential: {
+        ...row.credential,
+        access_token_encrypted: tamperKmsEnvelope(row.credential.access_token_encrypted),
+      },
+    };
+    await expect(service.getAuthorization({ userId: 'user-1' })).resolves.toEqual({
+      status: 'reconnect_required',
+    });
+    expect(reads).toEqual([]);
+  });
+
+  it('reports a missing binding, refused identity, or outage as temporarily unavailable', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    database.row = await kmsRow(kms);
+
+    await expect(kmsService({ STS: sts }).getAuthorization({ userId: 'user-1' })).resolves.toEqual({
+      status: 'temporarily_unavailable',
+    });
+    for (const status of [403, 503]) {
+      kms.failWith(status);
+      await expect(
+        kmsService({ KMS_GCP: kms.binding, STS: sts }).getAuthorization({ userId: 'user-1' })
+      ).resolves.toEqual({ status: 'temporarily_unavailable' });
+    }
+    expect(reads).toEqual([]);
+    expect(database.updates).toEqual([]);
+  });
+
+  it('gives back the exchange lease when a KMS refresh token is temporarily unreadable', async () => {
+    const kms = fakeKmsBinding();
+    database.row = await kmsRow(kms, { expiresInMs: -1 });
+    kms.failWith(503);
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      kmsService({
+        KMS_GCP: kms.binding,
+        STS: testSts({ BITBUCKET_CLIENT_SECRET: 'client-secret' }),
+      }).getAuthorization({ userId: 'user-1' }, BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS)
+    ).resolves.toEqual({ status: 'temporarily_unavailable' });
+    expect(database.leaseReleases).toBe(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(database.updates).toEqual([]);
+  });
+
+  it('still opens a legacy RSA row with the KMS binding present', async () => {
+    const kms = fakeKmsBinding();
+    database.row = activeRow();
+
+    await expect(
+      kmsService({
+        KMS_GCP: kms.binding,
+        STS: testSts({
+          BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY:
+            Buffer.from(privateKeyPem).toString('base64'),
+        }),
+      }).getAuthorization({ userId: 'user-1' })
+    ).resolves.toMatchObject({ status: 'available', token: 'access-token' });
+    expect(kms.calls).toEqual([]);
   });
 });

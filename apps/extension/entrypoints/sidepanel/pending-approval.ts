@@ -78,18 +78,15 @@ type UnifiedStorage = AgentMemoriesStorageArea &
   AgentMemorySettingsStorageArea &
   AgentWorkflowsStorageArea;
 
-const isMemoryDraft = (
-  draft: ApprovalDraft | Record<string, unknown>
-): draft is PendingAgentMemoryDraft => 'text' in draft;
+const isMemoryDraft = (draft: ApprovalDraft): draft is PendingAgentMemoryDraft => 'text' in draft;
 
-const isWorkflowDraft = (
-  draft: ApprovalDraft | Record<string, unknown>
-): draft is PendingAgentWorkflowDraft => 'script' in draft && 'scopeOrigin' in draft;
+const isWorkflowDraft = (draft: ApprovalDraft): draft is PendingAgentWorkflowDraft =>
+  'script' in draft && 'scopeOrigin' in draft;
 
 const persistDraft = async (
   storage: UnifiedStorage,
   kind: ApprovalKind,
-  draft: ApprovalDraft | Record<string, unknown>
+  draft: ApprovalDraft
 ): Promise<void> => {
   if (kind === 'memory' && isMemoryDraft(draft)) {
     await savePendingAgentMemoryDraft(storage, draft);
@@ -129,7 +126,7 @@ const clearDraftBestEffort = (storage: UnifiedStorage, kind: ApprovalKind): void
 export const applyApprovalDecision = async (
   storage: UnifiedStorage,
   kind: ApprovalKind,
-  draft: ApprovalDraft | Record<string, unknown>,
+  draft: ApprovalDraft,
   approved: boolean
 ): Promise<ApprovalOutcome> => {
   if (!approved) {
@@ -238,7 +235,7 @@ export const applyApprovalDecision = async (
 export const requestApproval = async (
   storage: UnifiedStorage,
   kind: ApprovalKind,
-  draft: ApprovalDraft | Record<string, unknown>,
+  draft: ApprovalDraft,
   signal: AbortSignal
 ): Promise<ApprovalOutcome> => {
   const atomStore = getDefaultStore();

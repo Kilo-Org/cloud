@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { gcpKmsEnvelopeSchema } from '@kilocode/encryption';
 import { KiloClawProvider } from '@kilocode/db/schema-types';
 import { KiloclawDestroyReasonSchema, KiloclawStartReasonSchema } from '@kilocode/worker-utils';
 import {
@@ -15,15 +16,30 @@ import {
 import { IMAGE_TAG_RE, IMAGE_TAG_MAX_LENGTH } from '../lib/image-tag-validation';
 import { RESERVED_ENV_VAR_NAMES } from '../utils/env-encryption';
 
-export const EncryptedEnvelopeSchema = z.object({
+const MAX_ENVELOPE_CIPHERTEXT_CHARS = 65536;
+
+/** Legacy RSA-OAEP + AES-256-GCM envelope (`AGENT_ENV_VARS_PRIVATE_KEY`, no AAD). */
+export const LegacyRsaEnvelopeSchema = z.object({
   // AES-256-GCM ciphertext: 16-byte IV + ciphertext + 16-byte tag, base64-encoded.
   // 64 KiB headroom for larger payloads like gog config tarballs.
-  encryptedData: z.string().max(65536),
+  encryptedData: z.string().max(MAX_ENVELOPE_CIPHERTEXT_CHARS),
   // RSA-2048 OAEP ciphertext of the 32-byte DEK, base64-encoded (~344 chars).
   encryptedDEK: z.string().max(1024),
   algorithm: z.literal('rsa-aes-256-gcm'),
   version: z.literal(1),
 });
+
+/**
+ * Every stored KiloClaw secret envelope: legacy RSA or GCP KMS
+ * (`gcp-kms-aes-256-gcm`, bound to the canonical AAD in `kms-envelope.ts`).
+ */
+export const EncryptedEnvelopeSchema = z.union([
+  LegacyRsaEnvelopeSchema,
+  gcpKmsEnvelopeSchema.refine(
+    envelope => envelope.ciphertext.length <= MAX_ENVELOPE_CIPHERTEXT_CHARS,
+    { message: `ciphertext must be at most ${MAX_ENVELOPE_CIPHERTEXT_CHARS} characters` }
+  ),
+]);
 
 export { MachineSizeSchema, type MachineSize };
 
@@ -187,6 +203,7 @@ export const InstanceConfigSchema = z.object({
 
 export type InstanceConfig = z.infer<typeof InstanceConfigSchema>;
 export type EncryptedEnvelope = z.infer<typeof EncryptedEnvelopeSchema>;
+export type LegacyRsaEnvelope = z.infer<typeof LegacyRsaEnvelopeSchema>;
 export type EncryptedChannelTokens = NonNullable<InstanceConfig['channels']>;
 
 /**

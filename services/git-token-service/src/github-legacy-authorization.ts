@@ -1,3 +1,4 @@
+import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import type {
   GitHubSessionCapabilityClaims,
   GitHubSessionIdentity,
@@ -27,11 +28,12 @@ export async function verifyLegacyGitHubRepositoryId(
   owner: string,
   repo: string,
   expectedRepositoryId: number,
-  token: string
+  token: string,
+  githubFetch: GitHubEgressFetch | null = null
 ): Promise<'source_unavailable' | 'repository_mismatch' | null> {
   let response: Response;
   try {
-    response = await fetch(`https://api.github.com/repos/${owner}/${repo}`, {
+    response = await (githubFetch ?? fetch)(`https://api.github.com/repos/${owner}/${repo}`, {
       method: 'GET',
       headers: {
         Accept: 'application/vnd.github+json',
@@ -94,7 +96,10 @@ type LegacyAuthorizationDeps = {
     owner: string;
     repo: string;
     expectedRepositoryNodeIds: readonly string[];
+    githubFetch: GitHubEgressFetch | null;
   }) => Promise<'source_unavailable' | 'repository_mismatch' | null>;
+  /** The organization's GitHub egress for an installation, or `null` for the direct path. */
+  installationFetch: (installationId: string) => Promise<GitHubEgressFetch | null>;
   matchesIdentity: (
     identity: GitHubSessionIdentity,
     auth: GetCloudAgentAuthForRepoSuccess
@@ -207,13 +212,23 @@ export async function redeemLegacyGitHubCapability(
     });
     if (!scoped.success) return scoped;
     token = scoped.token;
-  } else {
+  } else if (upstream.repositoryId !== undefined || repositoryNodeIds.length > 0) {
+    // Installation tokens must reach GitHub through the organization's egress when enrolled.
+    let githubFetch: GitHubEgressFetch | null = null;
+    if (source === 'installation') {
+      try {
+        githubFetch = await deps.installationFetch(auth.installationId);
+      } catch {
+        return { success: false, reason: 'source_unavailable' };
+      }
+    }
     if (upstream.repositoryId !== undefined) {
       const repositoryFailure = await verifyLegacyGitHubRepositoryId(
         claims.owner,
         claims.repo,
         upstream.repositoryId,
-        token
+        token,
+        githubFetch
       );
       if (repositoryFailure !== null) return { success: false, reason: repositoryFailure };
     }
@@ -223,6 +238,7 @@ export async function redeemLegacyGitHubCapability(
         owner: claims.owner,
         repo: claims.repo,
         expectedRepositoryNodeIds: repositoryNodeIds,
+        githubFetch,
       });
       if (nodeFailure !== null) return { success: false, reason: nodeFailure };
     }

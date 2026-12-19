@@ -5,7 +5,6 @@ import {
   type CloudAgentRunStateReport,
 } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import {
-  CLOUD_AGENT_FAILURE_CODES,
   type CloudAgentAssistantFailureReason,
   type CloudAgentFailureCode,
   type CloudAgentProviderOwnership,
@@ -173,12 +172,10 @@ function timestamp(value: number): string {
 
 function diagnosticForFailure(
   message: SessionMessage,
-  code: string,
+  code: CloudAgentFailureCode,
   facts: ControlPlaneReportFacts
 ): CloudAgentRunStateReport['run']['diagnostic'] {
-  let errorMessageRedacted = CLOUD_AGENT_FAILURE_CODES.includes(code as CloudAgentFailureCode)
-    ? failedRunDiagnosticMessage(code as CloudAgentFailureCode)
-    : undefined;
+  let errorMessageRedacted = failedRunDiagnosticMessage(code);
   if (code === 'workspace_setup_failed') {
     errorMessageRedacted = facts.workspaceSubtype
       ? workspaceFailureMessage(facts.workspaceSubtype)

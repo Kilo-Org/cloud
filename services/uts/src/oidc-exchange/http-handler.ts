@@ -1,6 +1,7 @@
 import {
   UTS_ACCESS_TOKEN_TYPE_URN,
   UTS_TOKEN_PATH,
+  WORKLOAD_OIDC_CLIENT_ID,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
 import type { IdentityStore } from '../db/client';
@@ -16,9 +17,11 @@ import {
   WORKLOAD_OIDC_AUDIENCE,
   type WorkloadOidcMintError,
   type WorkloadOidcMintResult,
+  defaultWorkloadScopeForResources,
   exchangeWorkloadOidcToken,
   namesWorkloadInferenceTarget,
 } from './endpoint';
+import { exchangeClientCredentialsAssertion } from './client-credentials';
 import { exchangeIdJagAssertion } from './id-jag';
 
 export type WorkloadOidcStoreAccess = <Result>(
@@ -137,8 +140,15 @@ export async function handleIdJagGrant(
   if (scope.status === 'repeated') {
     return oauthError('invalid_request', 400, 'scope must not be repeated');
   }
-  if (resources.length > 0 && !namesWorkloadInferenceTarget(resources, deps.config.environment)) {
-    return oauthError('invalid_target', 400, 'resource must name the AI gateway inference target');
+  if (
+    resources.length > 0 &&
+    defaultWorkloadScopeForResources(resources, deps.config.environment) === null
+  ) {
+    return oauthError(
+      'invalid_target',
+      400,
+      'resource must name an allowed AI gateway or MCP target'
+    );
   }
   const dpop = await verifyDpopProof(
     request,
@@ -158,6 +168,76 @@ export async function handleIdJagGrant(
         scope: scope.status === 'present' ? scope.value : undefined,
         resources,
         dpop,
+      },
+      isServiceAccountActive: serviceAccountStatus(deps),
+      signInferenceToken: inferenceTokenSigner(deps),
+    })
+  );
+  return mintResponse(result, {});
+}
+
+/**
+ * OAuth 2.0 Client Credentials grant (`grant_type=client_credentials`) authenticated with a
+ * `private_key_jwt` assertion (RFC 7523, RFC 10070, MCP `oauth-client-credentials` / SEP-1046).
+ * Shared secrets (`client_secret` / `Authorization: Basic`) are refused.
+ */
+export async function handleClientCredentialsGrant(
+  request: Request,
+  params: Params,
+  deps: OAuthDeps,
+  withStore: WorkloadOidcStoreAccess
+): Promise<Response> {
+  const authorizationHeader = request.headers.get('Authorization');
+  if (authorizationHeader !== null || params.all('client_secret').length > 0) {
+    const challenge = authorizationHeader?.trim().toLowerCase().startsWith('basic ')
+      ? { 'WWW-Authenticate': 'Basic realm="uts"' }
+      : undefined;
+    return oauthError(
+      'invalid_client',
+      401,
+      'client_credentials requires private_key_jwt assertion; shared secrets are not supported',
+      challenge
+    );
+  }
+  const clientAssertionType = params.one('client_assertion_type');
+  const clientAssertion = params.one('client_assertion');
+  const clientId = params.one('client_id');
+  const scope = params.one('scope');
+  const resources = params.all('resource');
+  if (clientAssertionType.status !== 'present' || !clientAssertionType.value.trim()) {
+    return oauthError('invalid_request', 400, 'client_assertion_type is required once');
+  }
+  if (clientAssertion.status !== 'present' || !clientAssertion.value.trim()) {
+    return oauthError('invalid_request', 400, 'client_assertion is required once');
+  }
+  if (clientId.status === 'repeated') {
+    return oauthError('invalid_request', 400, 'client_id must not be repeated');
+  }
+  if (scope.status === 'repeated') {
+    return oauthError('invalid_request', 400, 'scope must not be repeated');
+  }
+  if (
+    resources.length > 0 &&
+    defaultWorkloadScopeForResources(resources, deps.config.environment) === null
+  ) {
+    return oauthError(
+      'invalid_target',
+      400,
+      'resource must name an allowed AI gateway or MCP target'
+    );
+  }
+
+  const result = await withStore(store =>
+    exchangeClientCredentialsAssertion({
+      store,
+      utsIssuer: deps.config.endpoints.issuer,
+      environment: deps.config.environment,
+      request: {
+        clientId: clientId.status === 'present' ? clientId.value : undefined,
+        clientAssertionType: clientAssertionType.value,
+        clientAssertion: clientAssertion.value,
+        scope: scope.status === 'present' ? scope.value : undefined,
+        resources,
       },
       isServiceAccountActive: serviceAccountStatus(deps),
       signInferenceToken: inferenceTokenSigner(deps),
@@ -190,7 +270,8 @@ function inferenceTokenSigner(deps: OAuthDeps): SignWorkloadInferenceToken {
         iat: now,
         exp: now + claims.expiresInSeconds,
         jti: crypto.randomUUID(),
-        client_id: 'workload-oidc',
+        client_id: WORKLOAD_OIDC_CLIENT_ID,
+        ...(claims.sid !== undefined ? { sid: claims.sid } : {}),
         amr: ['oidc'],
       },
     ]);

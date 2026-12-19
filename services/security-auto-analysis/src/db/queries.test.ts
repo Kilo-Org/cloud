@@ -5,9 +5,11 @@ import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/worker-utils
 import { resolveSecurityAgentModels } from '../types.js';
 import {
   claimRowsForOwner,
+  getSecurityFindingStatusById,
   getSecurityFindingsByIds,
   parseSecurityConfig,
   reconcileStaleAnalysisQueueRows,
+  resolveAutoAnalysisActor,
   updateQueueFromPending,
 } from './queries.js';
 
@@ -30,6 +32,101 @@ function createClaimDb(responses: Array<{ rows: unknown[] }>) {
 function render(execute: ReturnType<typeof createClaimDb>['execute'], index: number) {
   return dialect.sqlToQuery(execute.mock.calls[index]![0]);
 }
+
+function createActorDb(
+  rows: Array<{ id: string; api_token_pepper: string | null; role?: string }>
+) {
+  const state = {
+    selectCount: 0,
+    where: [] as SQL[],
+    orderBy: [] as SQL[],
+    limit: null as number | null,
+  };
+  const db = {
+    select: () => {
+      state.selectCount++;
+      const builder = {
+        from: () => builder,
+        innerJoin: () => builder,
+        where: (condition: SQL) => {
+          state.where.push(condition);
+          return builder;
+        },
+        orderBy: (...order: SQL[]) => {
+          state.orderBy = order;
+          return builder;
+        },
+        limit: async (count: number) => {
+          state.limit = count;
+          return rows;
+        },
+      };
+      return builder;
+    },
+  };
+  return { db: db as never, state };
+}
+
+describe('resolveAutoAnalysisActor', () => {
+  const orgId = '00000000-0000-4000-8000-000000000001';
+
+  it('resolves org owners and member fallback from one prioritized query', async () => {
+    const ownerActor = createActorDb([
+      { id: 'user-1', api_token_pepper: 'pepper-1', role: 'owner' },
+    ]);
+    const ownerResult = await resolveAutoAnalysisActor(ownerActor.db, {
+      type: 'org',
+      id: orgId,
+    });
+
+    expect(ownerResult).toEqual({
+      user: { id: 'user-1', api_token_pepper: 'pepper-1' },
+      mode: 'owner',
+    });
+    expect(ownerActor.state.selectCount).toBe(1);
+    expect(ownerActor.state.limit).toBe(1);
+    expect(dialect.sqlToQuery(ownerActor.state.where[0]!).sql).toMatch(
+      /organization_memberships.*role.*in \(/
+    );
+    const prioritySql = dialect.sqlToQuery(ownerActor.state.orderBy[0]!).sql;
+    expect(prioritySql).toContain('CASE WHEN');
+    expect(prioritySql).toContain('owner');
+    expect(ownerActor.state.orderBy).toHaveLength(3);
+
+    const memberActor = createActorDb([
+      { id: 'user-2', api_token_pepper: 'pepper-2', role: 'member' },
+    ]);
+    const memberResult = await resolveAutoAnalysisActor(memberActor.db, {
+      type: 'org',
+      id: orgId,
+    });
+
+    expect(memberResult).toEqual({
+      user: { id: 'user-2', api_token_pepper: 'pepper-2' },
+      mode: 'member_fallback',
+    });
+    expect(memberActor.state.selectCount).toBe(1);
+  });
+
+  it('returns null when no eligible org actor exists', async () => {
+    const empty = createActorDb([]);
+    await expect(
+      resolveAutoAnalysisActor(empty.db, { type: 'org', id: orgId })
+    ).resolves.toBeNull();
+    expect(empty.state.selectCount).toBe(1);
+  });
+
+  it('keeps the single user lookup and owner mode for user-owned queues', async () => {
+    const user = createActorDb([{ id: 'user-1', api_token_pepper: 'pepper-1' }]);
+    const userResult = await resolveAutoAnalysisActor(user.db, { type: 'user', id: 'user-1' });
+    expect(userResult).toEqual({
+      user: { id: 'user-1', api_token_pepper: 'pepper-1' },
+      mode: 'owner',
+    });
+    expect(user.state.selectCount).toBe(1);
+    expect(user.state.orderBy).toHaveLength(0);
+  });
+});
 
 describe('parseSecurityConfig', () => {
   it('preserves legacy model fallback when phase-specific models are absent', () => {
@@ -418,5 +515,23 @@ describe('reconcileStaleAnalysisQueueRows', () => {
       requeuedPendingCount: 0,
       failedRunningCount: 0,
     });
+  });
+});
+
+describe('getSecurityFindingStatusById', () => {
+  it('selects only the scalar status column and returns null when absent', async () => {
+    const select = vi.fn((_selection: object) => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => [],
+        }),
+      }),
+    }));
+
+    await expect(
+      getSecurityFindingStatusById({ select } as never, 'finding-1')
+    ).resolves.toBeNull();
+
+    expect(Object.keys(select.mock.calls[0]![0])).toEqual(['status']);
   });
 });

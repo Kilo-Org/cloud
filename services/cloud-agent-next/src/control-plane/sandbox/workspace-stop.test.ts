@@ -749,4 +749,38 @@ describe('startWorkspaceStop reconnect verification', () => {
       nowSpy.mockRestore();
     }
   });
+
+  it('clears the stop flight when enqueue rejects before the queued task runs', async () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    try {
+      const h = harness();
+      h.platform.enqueue
+        .mockImplementationOnce(async (task: () => Promise<unknown> | unknown) => await task())
+        .mockRejectedValueOnce(new Error('queue unavailable'));
+      await expect(
+        startWorkspaceStop(h.platform as never, {} as never, h.owners as never, {
+          kind: 'reconnect',
+          expired: h.state,
+        })
+      ).rejects.toThrow('queue unavailable');
+      expect(h.stop.inFlight()).toBe(false);
+      await expect(
+        startWorkspaceStop(h.platform as never, {} as never, h.owners as never, {
+          kind: 'reconnect',
+          expired: h.state,
+        })
+      ).resolves.toBe(false);
+      expect(h.platform.enqueue).toHaveBeenCalledTimes(4);
+      expect(h.stop.reconnectRetry(h.state)).toEqual({
+        allocationId: 'alloc-1',
+        providerRef: 'i-1',
+        connectionId: 'conn-1',
+        lastFrameAt: h.state.lastFrameAt,
+        retries: 1,
+        nextAt: NOW + RECONNECT_MS,
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
 });

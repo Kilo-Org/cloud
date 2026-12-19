@@ -2,10 +2,15 @@ import { createHash, createPublicKey, generateKeyPairSync } from 'node:crypto';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
 import {
   GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME,
+  GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME,
   buildGitLabPersonalAccessTokenAad,
 } from '@kilocode/worker-utils/gitlab-credential';
 import { describe, expect, it } from 'vitest';
-import { GitLabCredentialCrypto } from './gitlab-credential-crypto.js';
+import {
+  GitLabCredentialCrypto,
+  type GitLabCredentialEnvelopeScheme,
+} from './gitlab-credential-crypto.js';
+import { fakeKmsBinding, forbiddenSts, tamperKmsEnvelope } from './kms-test-fixture';
 import { testSts } from './sts-test-fixture';
 
 function keyConfiguration() {
@@ -28,6 +33,133 @@ function keyConfiguration() {
     },
   };
 }
+
+const kmsAad = (credentialVersion: number) =>
+  buildGitLabPersonalAccessTokenAad({
+    credentialId: 'credential-1',
+    integrationId: 'integration-1',
+    providerBaseUrl: 'https://gitlab.example.com',
+    owner: { type: 'user', id: 'user-1' },
+    authorizedByUserId: 'user-1',
+    credentialVersion,
+  });
+const scheme: GitLabCredentialEnvelopeScheme = GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME;
+// With the broker key present, a stray RSA read reaches `forbiddenSts` and is recorded.
+const STS_BROKER_CALLER_HMAC_KEY = 'synthetic-sts-worker-test-broker-key';
+
+describe('GitLabCredentialCrypto dual-read', () => {
+  it('opens a KMS row in decrypt and audit without loading an RSA key', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const ciphertext = await kms.seal('glpat-kms', kmsAad(1));
+    const crypto = new GitLabCredentialCrypto({
+      STS_BROKER_CALLER_HMAC_KEY,
+      KMS_GCP: kms.binding,
+      STS: sts,
+    });
+
+    await expect(crypto.decrypt({ ciphertext, scheme, aad: kmsAad(1) })).resolves.toEqual({
+      status: 'available',
+      token: 'glpat-kms',
+    });
+    await expect(crypto.auditDecrypt({ ciphertext, scheme, aad: kmsAad(1) })).resolves.toEqual({
+      status: 'available',
+      token: 'glpat-kms',
+    });
+    expect(reads).toEqual([]);
+  });
+
+  it('refuses a KMS row under another AAD or with a tampered payload, never trying RSA', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const ciphertext = await kms.seal('glpat-kms', kmsAad(1));
+    const crypto = new GitLabCredentialCrypto({
+      STS_BROKER_CALLER_HMAC_KEY,
+      KMS_GCP: kms.binding,
+      STS: sts,
+    });
+
+    for (const input of [
+      { ciphertext, scheme, aad: kmsAad(2) },
+      { ciphertext: tamperKmsEnvelope(ciphertext), scheme, aad: kmsAad(1) },
+    ]) {
+      await expect(crypto.decrypt(input)).resolves.toEqual({ status: 'unreadable' });
+      await expect(crypto.auditDecrypt(input)).resolves.toEqual({ status: 'decrypt_failed' });
+    }
+    expect(reads).toEqual([]);
+  });
+
+  it('binds a KMS row to its credential scheme through the AAD', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const sealedAad = kmsAad(1);
+    const parsedAad = JSON.parse(sealedAad) as Record<string, unknown>;
+    expect(parsedAad.scheme).toBe(scheme);
+    const ciphertext = await kms.seal('glpat-kms', sealedAad);
+    const crypto = new GitLabCredentialCrypto({
+      STS_BROKER_CALLER_HMAC_KEY,
+      KMS_GCP: kms.binding,
+      STS: sts,
+    });
+    const projectScheme: GitLabCredentialEnvelopeScheme =
+      GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME;
+    const onlySchemeChanged = {
+      ciphertext,
+      scheme: projectScheme,
+      aad: JSON.stringify({ ...parsedAad, scheme: projectScheme }),
+    };
+
+    await expect(crypto.decrypt(onlySchemeChanged)).resolves.toEqual({ status: 'unreadable' });
+    await expect(crypto.auditDecrypt(onlySchemeChanged)).resolves.toEqual({
+      status: 'decrypt_failed',
+    });
+    expect(reads).toEqual([]);
+  });
+
+  it('maps a missing binding, refused identity, and outage to a non-verdict status', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const input = { ciphertext: await kms.seal('glpat-kms', kmsAad(1)), scheme, aad: kmsAad(1) };
+
+    const unbound = new GitLabCredentialCrypto({ STS_BROKER_CALLER_HMAC_KEY, STS: sts });
+    await expect(unbound.decrypt(input)).resolves.toEqual({ status: 'temporarily_unavailable' });
+    await expect(unbound.auditDecrypt(input)).resolves.toEqual({ status: 'configuration_error' });
+
+    const crypto = new GitLabCredentialCrypto({
+      STS_BROKER_CALLER_HMAC_KEY,
+      KMS_GCP: kms.binding,
+      STS: sts,
+    });
+    for (const status of [403, 503]) {
+      kms.failWith(status);
+      await expect(crypto.decrypt(input)).resolves.toEqual({ status: 'temporarily_unavailable' });
+      await expect(crypto.auditDecrypt(input)).resolves.toEqual({ status: 'configuration_error' });
+    }
+    expect(reads).toEqual([]);
+  });
+
+  it('still opens a legacy RSA row with the KMS binding present', async () => {
+    const keys = keyConfiguration();
+    const kms = fakeKmsBinding();
+    const ciphertext = encryptKeyedEnvelope(
+      'glpat-legacy',
+      scheme,
+      { keyId: keys.keyId, publicKeyPem: keys.publicKey },
+      kmsAad(1)
+    );
+    const crypto = new GitLabCredentialCrypto({ ...keys.env, KMS_GCP: kms.binding });
+
+    await expect(crypto.decrypt({ ciphertext, scheme, aad: kmsAad(1) })).resolves.toEqual({
+      status: 'available',
+      token: 'glpat-legacy',
+    });
+    await expect(crypto.auditDecrypt({ ciphertext, scheme, aad: kmsAad(1) })).resolves.toEqual({
+      status: 'available',
+      token: 'glpat-legacy',
+    });
+    expect(kms.calls).toEqual([]);
+  });
+});
 
 describe('GitLabCredentialCrypto', () => {
   it('returns only the active key ID and derived public-key fingerprint for audit preflight', async () => {

@@ -122,27 +122,10 @@ export type WorkspaceArtifactEntry = {
   updatedAt: number;
 };
 
-export const workspaceArtifactEntrySchema = z
-  .object({
-    relativePath: z.string(),
-    contentHash: workspaceArtifactContentHashSchema,
-    sizeBytes: z.number().int().nonnegative(),
-    contentType: z.string(),
-    updatedAt: z.number().int().nonnegative(),
-  })
-  .strict();
-
 export type WorkspaceArtifactList = {
   revision: number;
   entries: WorkspaceArtifactEntry[];
 };
-
-export const workspaceArtifactListSchema = z
-  .object({
-    revision: z.number().int().nonnegative(),
-    entries: z.array(workspaceArtifactEntrySchema),
-  })
-  .strict();
 
 export type WorkspaceArtifactEntryLookup = {
   objectKey: string;

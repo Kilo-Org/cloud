@@ -3683,6 +3683,13 @@
       "when": 1797620000012,
       "tag": "0525_restrict_usage_view_and_session_budget_roles",
       "breakpoints": true
+    },
+    {
+      "idx": 526,
+      "version": "7",
+      "when": 1797685037502,
+      "tag": "0526_cli_sessions_v2_user_cloud_agent_created_index",
+      "breakpoints": true
     }
   ]
 }

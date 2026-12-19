@@ -1171,6 +1171,9 @@ export const orgBotKeys = uts.table(
       .using('btree', table.createdBy, table.orgId)
       .where(sql`(status = ANY (ARRAY['active'::uts.bot_key_status, 'kept'::uts.bot_key_status]))`),
     index('org_bot_keys_org_created_idx').using('btree', table.orgId, table.createdAt),
+    index('org_bot_keys_org_expires_live_idx')
+      .using('btree', table.orgId, table.expiresAt)
+      .where(sql`(status <> 'revoked'::uts.bot_key_status)`),
     // org_bot_keys_gate_pass_fkey clears only gate_pass_id (custom SQL).
     unique('org_bot_keys_token_hash_key').on(table.tokenHash),
     unique('org_bot_keys_gate_pass_key').on(table.gatePassId),
@@ -1906,6 +1909,11 @@ export const signInFlows = uts.table(
     index('sign_in_flows_link_session_idx')
       .using('btree', table.linkSessionId)
       .where(sql`(link_session_id IS NOT NULL)`),
+    index('sign_in_flows_workos_connection_consumed_idx')
+      .using('btree', table.workosConnectionId, table.consumedAt)
+      .where(
+        sql`((provider = 'workos'::uts.sign_in_provider) AND (intent = 'sign_in'::uts.sign_in_intent) AND (status = 'consumed'::uts.code_status))`
+      ),
     foreignKey({
       columns: [table.linkSessionId],
       foreignColumns: [browserSessions.id],

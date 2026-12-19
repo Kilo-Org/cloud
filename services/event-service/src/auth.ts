@@ -1,6 +1,7 @@
 import { EVENT_SERVICE_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   findKiloUserPepper,
+  findKiloUserPepperWithDeviceSession,
   type GetKiloUserPepper,
   type GetActiveDeviceSession,
   type KiloBearerRefusal,
@@ -60,6 +61,16 @@ export const eventServiceUserGate = createUtsUserGate({
 /** The fixed route label: `POST /connect-ticket` is this check's one caller. */
 const ROUTE: GuardRoute = 'connect_ticket';
 
+function logDeviceSessionCheckFailed(): void {
+  console.error(
+    JSON.stringify({
+      event: 'device_session_check_failed',
+      receiver: 'event-service',
+      stage: 'legacy_auth',
+    })
+  );
+}
+
 function logSignerUnavailable(env: AuthEnv, reason: SecretRefusal): void {
   logSecretUnavailable({
     route: ROUTE,
@@ -97,27 +108,40 @@ export async function authenticateToken(
     logSignerUnavailable(env, 'empty');
     throw new Error('NEXTAUTH_SECRET is not configured');
   }
+  const customLookup =
+    options.getUserPepper !== undefined || options.getActiveDeviceSession !== undefined;
   return verifyKiloBearerAgainstCurrentPepper({
     token,
     nextAuthSecret: secret,
     workerEnv: env.WORKER_ENV,
     connectionString: env.HYPERDRIVE.connectionString,
     resourceAudience: { audience: EVENT_SERVICE_AUDIENCE, mode: 'allow-legacy' },
-    ...(options.getUserPepper ? { getUserPepper: options.getUserPepper } : {}),
-    getActiveDeviceSession: async (...args) => {
-      try {
-        return await (options.getActiveDeviceSession ?? findActiveDeviceSession)(...args);
-      } catch {
-        console.error(
-          JSON.stringify({
-            event: 'device_session_check_failed',
-            receiver: 'event-service',
-            stage: 'legacy_auth',
-          })
-        );
-        throw new DeviceSessionCheckError('Device session check failed');
-      }
-    },
+    ...(customLookup
+      ? {
+          ...(options.getUserPepper ? { getUserPepper: options.getUserPepper } : {}),
+          getActiveDeviceSession: async (...args) => {
+            try {
+              return await (options.getActiveDeviceSession ?? findActiveDeviceSession)(...args);
+            } catch {
+              logDeviceSessionCheckFailed();
+              throw new DeviceSessionCheckError('Device session check failed');
+            }
+          },
+        }
+      : {
+          getUserAuthWithDeviceSession: async (connectionString, userId, deviceSessionId) => {
+            try {
+              return await findKiloUserPepperWithDeviceSession(
+                connectionString,
+                userId,
+                deviceSessionId
+              );
+            } catch {
+              logDeviceSessionCheckFailed();
+              throw new DeviceSessionCheckError('Device session check failed');
+            }
+          },
+        }),
     onRefusal: (reason: KiloBearerRefusal) => {
       if (reason === 'device_session_revoked') {
         console.warn(

@@ -120,7 +120,11 @@
       }
     },
     {
-      "files": ["src/plugins/remote-mcp/app.ts"],
+      "files": [
+        "src/plugins/remote-mcp/app.ts",
+        "src/plugins/store/sqlite.ts",
+        "src/plugins/store/*.test.ts"
+      ],
       "rules": {
         "unicorn/no-null": "off"
       }

@@ -6,6 +6,7 @@ import {
   StoreError,
   type SessionStoreService,
   type StoredExchange,
+  type StoredSession,
 } from '../../core/storage.js';
 import type { Turn, TurnPart } from '../../core/turn.js';
 import { connectionOf, transact, type Connection, type SqlDriver } from './driver.js';
@@ -38,25 +39,42 @@ const attempt = <A>(
 
 type Db = ReturnType<typeof drizzle>;
 
-/** What only one kind of part carries. Everything else leaves the column empty. */
-const columnsOf = (part: TurnPart) => {
+interface PartColumns {
+  readonly media: string | null;
+  readonly signature: string | null;
+  readonly callId: string | null;
+  readonly name: string | null;
+  readonly failed: boolean | null;
+}
+
+/** Every kind leaves the same columns, so one insert template serves them all. */
+const emptyColumns: PartColumns = {
+  media: null,
+  signature: null,
+  callId: null,
+  name: null,
+  failed: null,
+};
+
+/** What only one kind of part carries. Everything else keeps its column null. */
+const columnsOf = (part: TurnPart): PartColumns => {
   switch (part.kind) {
     case 'image': {
-      return { media: part.media };
+      return { ...emptyColumns, media: part.media };
     }
     case 'reasoning': {
-      return part.signature === undefined ? {} : { signature: part.signature };
+      return { ...emptyColumns, signature: part.signature ?? null };
     }
     case 'toolCall': {
-      return { callId: part.callId, name: part.name };
+      return { ...emptyColumns, callId: part.callId, name: part.name };
     }
     case 'toolResult': {
-      return { callId: part.callId, failed: part.failed };
+      return { ...emptyColumns, callId: part.callId, failed: part.failed };
     }
     case 'text':
     case 'summary':
     case 'redacted': {
-      return {};
+      return emptyColumns;
     }
   }
 };
@@ -71,6 +89,54 @@ const partRow = (turn: Turn, part: TurnPart) => ({
   ...columnsOf(part),
 });
 
+/** Every session leaves the same columns, so one insert template serves them all. */
+const sessionRow = (session: StoredSession) => ({
+  id: session.id,
+  system: session.system,
+  model: session.model,
+  effort: session.effort ?? null,
+  maxTokens: session.maxTokens ?? null,
+  prompted: session.prompted ?? null,
+  tools: toolsIn(session.tools) ?? null,
+});
+
+/** Most rows one statement carries. A power of two keeps every chunk size distinct. */
+const INSERT_CHUNK_SIZE = 64;
+
+/**
+ * Splits rows into full chunks of 64 and then the binary decomposition of the
+ * remainder, so only seven statement shapes exist for any exchange (64, 32, 16,
+ * 8, 4, 2, 1) and no statement exceeds 640 bind parameters for a part row.
+ */
+const chunksOf = <A>(rows: readonly A[]): A[][] => {
+  const chunks: A[][] = [];
+  let start = 0;
+  while (rows.length - start >= INSERT_CHUNK_SIZE) {
+    chunks.push(rows.slice(start, start + INSERT_CHUNK_SIZE));
+    start += INSERT_CHUNK_SIZE;
+  }
+  for (let size = INSERT_CHUNK_SIZE / 2; size >= 1; size /= 2) {
+    if (rows.length - start >= size) {
+      chunks.push(rows.slice(start, start + size));
+      start += size;
+    }
+  }
+  return chunks;
+};
+
+const insertChunks = async <A>(
+  chunks: readonly A[][],
+  index: number,
+  insert: (chunk: A[]) => PromiseLike<unknown>
+): Promise<void> => {
+  const chunk = chunks[index];
+  if (chunk === undefined) {
+    return;
+  }
+  await insert(chunk);
+  await insertChunks(chunks, index + 1, insert);
+};
+
 /**
  * Writes the turns, their parts, and the session's new count as one unit. A
  * turn whose parts went missing would read back as an empty message and quietly
@@ -82,13 +148,14 @@ const insertExchange = (connection: Connection, db: Db, exchange: StoredExchange
   transact(connection, async () => {
     const written = exchange.turns;
     if (written.length > 0) {
-      await db
-        .insert(turns)
-        .values(written.map(turn => ({ id: turn.id, sessionId: turn.sessionId, role: turn.role })));
+      const turnRows = written.map(turn => ({
+        id: turn.id,
+        sessionId: turn.sessionId,
+        role: turn.role,
+      }));
+      await insertChunks(chunksOf(turnRows), 0, chunk => db.insert(turns).values(chunk));
       const rows = written.flatMap(turn => turn.parts.map(part => partRow(turn, part)));
-      if (rows.length > 0) {
-        await db.insert(parts).values(rows);
-      }
+      await insertChunks(chunksOf(rows), 0, chunk => db.insert(parts).values(chunk));
     }
     await db
       .update(sessions)
@@ -126,7 +193,7 @@ const storeOn = (connection: Connection): SessionStoreService => {
     create: session =>
       attempt('create', () =>
         connection.write(async () => {
-          await db.insert(sessions).values({ ...session, tools: toolsIn(session.tools) });
+          await db.insert(sessions).values(sessionRow(session));
         })
       ),
 

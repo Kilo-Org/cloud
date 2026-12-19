@@ -1,11 +1,13 @@
 import { createGitHubAdapter, type GitHubAdapter } from '@chat-adapter/github';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { verifyGitHubWebhookSignature } from '@/lib/integrations/platforms/github/adapter';
+import { getStandardGitHubAppBotUserIdForEnv } from '@/lib/integrations/platforms/github/app-identity';
 
 let cached:
   | {
       appId: string;
       privateKey: string;
+      botUserId: number;
       adapter: GitHubAdapter;
     }
   | undefined;
@@ -36,16 +38,21 @@ export async function getGitHubAdapter() {
   // secret must still fail here rather than build an adapter that refuses every delivery.
   if (!webhookSecret) throw new Error('GitHub adapter credentials unavailable');
   const appId = process.env.GITHUB_APP_ID || '';
-  if (cached?.appId === appId && cached.privateKey === privateKey) {
+  const botUserId = Number(getStandardGitHubAppBotUserIdForEnv());
+  if (
+    cached?.appId === appId &&
+    cached.privateKey === privateKey &&
+    cached.botUserId === botUserId
+  ) {
     return cached.adapter;
   }
   const adapter = createGitHubAdapter({
     appId,
     privateKey,
     webhookVerifier: verifyStandardAppDelivery,
-    botUserId: process.env.NODE_ENV === 'development' ? 367816113 : 240665456,
+    botUserId,
     userName: process.env.NODE_ENV === 'development' ? 'kilocode-dev' : 'kilocode-bot',
   });
-  cached = { appId, privateKey, adapter };
+  cached = { appId, privateKey, botUserId, adapter };
   return adapter;
 }

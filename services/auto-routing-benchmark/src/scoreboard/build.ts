@@ -80,9 +80,6 @@ export function buildScoreboard({
               summary.cases > 0 && summary.accuracy !== null
           );
           if (measured.length === 0) return [];
-          const latencies = new Map(
-            measured.map(summary => [candidateKey(summary), summary.p50LatencyMs])
-          );
           const maxKnownEstimatedCostUsd = measured.reduce<number | null>((maximum, summary) => {
             if (summary.avgCostUsd === null) return maximum;
             const candidatePricing = pricing
@@ -120,24 +117,13 @@ export function buildScoreboard({
             }
           );
           return [
-            [
-              route,
-              rankCandidates(candidates, table.minAccuracy, { profile, accuracyNoiseBand }).map(
-                candidate => ({
-                  ...candidate,
-                  p50LatencyMs: latencies.get(candidateKey(candidate)) ?? null,
-                })
-              ),
-            ],
+            [route, rankCandidates(candidates, table.minAccuracy, { profile, accuracyNoiseBand })],
           ];
         })
       )
     : rerankProfile
       ? Object.fromEntries(
           Object.entries(table.routes).map(([route, candidates]) => {
-            const latencies = Object.fromEntries(
-              candidates.map(candidate => [candidateKey(candidate), candidate.p50LatencyMs])
-            );
             const ranked = rankCandidates(
               candidates.map(candidate => ({
                 ...candidate,
@@ -145,10 +131,7 @@ export function buildScoreboard({
               })),
               table.minAccuracy,
               { profile: rerankProfile, accuracyNoiseBand }
-            ).map(candidate => ({
-              ...candidate,
-              p50LatencyMs: latencies[candidateKey(candidate)],
-            }));
+            );
             return [route, ranked];
           })
         )

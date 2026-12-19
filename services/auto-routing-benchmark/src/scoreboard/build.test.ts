@@ -496,6 +496,70 @@ describe('buildScoreboard', () => {
     );
   });
 
+  it('preserves each duplicate-key candidate latency through reranking', () => {
+    const route = 'implementation/code_generation';
+    const duplicateKeyTable: ScoreboardRoutingTable = {
+      ...table,
+      routes: {
+        [route]: [
+          {
+            model: 'fixture/duplicate',
+            accuracy: 0.8,
+            avgCostUsd: 0.02,
+            p50LatencyMs: 100,
+            meetsThreshold: true,
+          },
+          {
+            model: 'fixture/duplicate',
+            accuracy: 0.8,
+            avgCostUsd: 0.02,
+            p50LatencyMs: 900,
+            meetsThreshold: true,
+          },
+        ],
+      },
+    };
+    const reranked = build(duplicateKeyTable, prod({ [route]: 1 }), null, {
+      rerankProfile: { uncachedInputTokens: 0, cachedInputTokens: 0 },
+    });
+    expect(reranked.latency.modelTtftMs.benchmarkP50Weighted).toBe(100);
+
+    const sweep: OfflineSweep = {
+      startedAt: now.toISOString(),
+      truncated: false,
+      costUsd: 0,
+      graderCostUsd: 0,
+      pairs: [],
+      summaries: [
+        {
+          model: 'fixture/duplicate',
+          variant: null,
+          routeKey: route,
+          split: 'train',
+          accuracy: 0.8,
+          cases: 10,
+          avgCostUsd: 0.02,
+          p50LatencyMs: 100,
+        },
+        {
+          model: 'fixture/duplicate',
+          variant: null,
+          routeKey: route,
+          split: 'train',
+          accuracy: 0.8,
+          cases: 10,
+          avgCostUsd: 0.02,
+          p50LatencyMs: 900,
+        },
+      ],
+    };
+    const rebuilt = build(duplicateKeyTable, prod({ [route]: 1 }), null, {
+      sweep,
+      rebuildFromSweep: true,
+    });
+    expect(rebuilt.latency.modelTtftMs.benchmarkP50Weighted).toBe(100);
+  });
+
   it('evaluates the exact first pick on held-out data instead of selecting the best held-out score', () => {
     const summaries: OfflineSweepSummary[] = [
       {

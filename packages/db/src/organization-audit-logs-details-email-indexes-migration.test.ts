@@ -109,8 +109,7 @@ describe('organization audit log detail email indexes', () => {
         index.columns[0] === `("details"->'emails')` &&
         index.method === 'gin' &&
         index.opclasses[0] === null &&
-        index.where?.sql ===
-          `jsonb_typeof("organization_audit_logs"."details"->'emails') = 'array'`
+        index.where?.sql === `jsonb_typeof("organization_audit_logs"."details"->'emails') = 'array'`
     );
     expect(emailPredicates).toHaveLength(1);
     expect(emailsPredicates).toHaveLength(1);

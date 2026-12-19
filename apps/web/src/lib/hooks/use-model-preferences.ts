@@ -36,6 +36,7 @@ export function useModelPreferences(organizationId: string | undefined) {
 
   return {
     lastSelected: query.data?.lastSelected ?? null,
+    isLoading: query.isLoading,
     setLastSelected: setLastSelected.mutate,
   };
 }

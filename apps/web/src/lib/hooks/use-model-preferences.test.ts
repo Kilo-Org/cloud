@@ -3,15 +3,20 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createRequire } from 'node:module';
 import { act, createElement } from 'react';
 import type { createRoot as createReactRoot, Root } from 'react-dom/client';
-import type { useModelFavorites as useModelFavoritesHook } from './use-model-preferences';
+import type {
+  useModelFavorites as useModelFavoritesHook,
+  useModelPreferences as useModelPreferencesHook,
+} from './use-model-preferences';
 
-type Preferences = { favorites: string[]; lastSelected: null };
+type LastSelected = { model: string; variant?: string };
+type Preferences = { favorites: string[]; lastSelected: LastSelected | null };
 
 const SERVER_FAVORITES = ['anthropic/claude-sonnet-4', 'remote:anthropic-local:shared/model.id'];
 
 const mockGet = jest.fn<() => Promise<Preferences>>();
 const mockAdd = jest.fn<(input: { model: string }) => Promise<{ success: boolean }>>();
 const mockRemove = jest.fn<(input: { model: string }) => Promise<{ success: boolean }>>();
+const mockSetLastSelected = jest.fn<(input: LastSelected) => Promise<{ success: boolean }>>();
 const mockToast = { error: jest.fn(), success: jest.fn() };
 
 const GET_KEY = ['modelPreferences', 'get'];
@@ -34,6 +39,12 @@ const mockTrpc = {
       mutationOptions: (options?: Record<string, unknown>) => ({
         ...options,
         mutationFn: mockRemove,
+      }),
+    },
+    setLastSelected: {
+      mutationOptions: (options?: Record<string, unknown>) => ({
+        ...options,
+        mutationFn: mockSetLastSelected,
       }),
     },
   },
@@ -332,5 +343,101 @@ describe('useModelFavorites', () => {
       );
     });
     expect(api().favorites).toBe(first);
+  });
+});
+
+describe('useModelPreferences', () => {
+  let dom: ReturnType<typeof installDom>;
+  let root: Root;
+  let queryClient: QueryClient;
+  let createRoot: typeof createReactRoot;
+  let useModelPreferences: typeof useModelPreferencesHook;
+  let currentApi: ReturnType<typeof useModelPreferencesHook> | undefined;
+
+  function api() {
+    if (!currentApi) throw new Error('Model preferences hook was not rendered');
+    return currentApi;
+  }
+
+  function Probe({ organizationId }: { organizationId?: string }) {
+    currentApi = useModelPreferences(organizationId);
+    return null;
+  }
+
+  async function renderProbe(organizationId?: string) {
+    await act(async () => {
+      root.render(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(Probe, { organizationId })
+        )
+      );
+    });
+    await settle();
+  }
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    mockGet.mockReset();
+    mockSetLastSelected.mockReset();
+    mockGet.mockResolvedValue({ favorites: [], lastSelected: null });
+    mockSetLastSelected.mockResolvedValue({ success: true });
+    dom = installDom();
+    ({ createRoot } = await import('react-dom/client'));
+    ({ useModelPreferences } = await import('./use-model-preferences'));
+    queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false, gcTime: Infinity },
+        mutations: { retry: false, gcTime: Infinity },
+      },
+    });
+    act(() => {
+      root = createRoot(dom.container);
+    });
+  });
+
+  afterEach(() => {
+    try {
+      act(() => root?.unmount());
+      queryClient?.clear();
+    } finally {
+      dom?.cleanup();
+    }
+  });
+
+  it('exposes the loading state until the server preference resolves', async () => {
+    const initial = deferred<Preferences>();
+    mockGet.mockReturnValueOnce(initial.promise);
+
+    await renderProbe('org-1');
+    expect(api().isLoading).toBe(true);
+    expect(api().lastSelected).toBeNull();
+
+    initial.resolve({
+      favorites: [],
+      lastSelected: { model: 'openai/gpt-5.1', variant: 'high' },
+    });
+    await flushUntil(() => !api().isLoading);
+    expect(api().lastSelected).toEqual({ model: 'openai/gpt-5.1', variant: 'high' });
+  });
+
+  it('persists model and variant through the mutation and refreshes the query', async () => {
+    await renderProbe();
+    await flushUntil(() => !api().isLoading);
+    expect(api().lastSelected).toBeNull();
+
+    mockGet.mockResolvedValue({
+      favorites: [],
+      lastSelected: { model: 'openai/gpt-5.1', variant: 'high' },
+    });
+    await settle(() => api().setLastSelected({ model: 'openai/gpt-5.1', variant: 'high' }));
+    await flushUntil(() => mockSetLastSelected.mock.calls.length > 0);
+    expect(mockSetLastSelected.mock.calls[0]?.[0]).toEqual({
+      model: 'openai/gpt-5.1',
+      variant: 'high',
+    });
+    await flushUntil(() => api().lastSelected?.model === 'openai/gpt-5.1');
+    expect(api().lastSelected).toEqual({ model: 'openai/gpt-5.1', variant: 'high' });
   });
 });

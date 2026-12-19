@@ -127,7 +127,7 @@ jest.mock('@/lib/hooks/use-openrouter-models', () => ({
 }));
 
 jest.mock('@/lib/hooks/use-model-preferences', () => ({
-  useModelPreferences: () => ({ lastSelected: null, setLastSelected: jest.fn() }),
+  useModelPreferences: () => ({ lastSelected: null, isLoading: false, setLastSelected: jest.fn() }),
 }));
 
 jest.mock('@/components/shared/ModelCombobox', () => ({ ModelCombobox: () => null }));

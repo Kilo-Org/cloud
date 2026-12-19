@@ -9,14 +9,7 @@ import type { EnvironmentRepository } from '@/hooks/useCloudAgentEnvironments';
 import { useEnvironmentSetupRunMutations } from '@/hooks/useEnvironmentSetupRuns';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import { useModelPreferences } from '@/lib/hooks/use-model-preferences';
-import {
-  getLastUsedModel,
-  getLastUsedVariant,
-  getPreferredInitialModel,
-  getPreferredInitialVariant,
-  setLastUsedModel,
-  setLastUsedVariant,
-} from './model-preferences';
+import { getPreferredInitialModel, getPreferredInitialVariant } from './model-preferences';
 
 export const SETUP_GUIDANCE_MAX_LENGTH = 8000;
 
@@ -58,7 +51,11 @@ export function useEnvironmentSetupAgent({
     'member'
   );
   const { data: defaults } = useOrganizationDefaults(organizationId);
-  const { lastSelected, setLastSelected } = useModelPreferences(organizationId);
+  const {
+    lastSelected,
+    isLoading: isLoadingModelPreferences,
+    setLastSelected,
+  } = useModelPreferences(organizationId);
   const modelOptions = useMemo<ModelOption[]>(
     () =>
       (modelsData?.data ?? []).map(model => ({
@@ -73,19 +70,22 @@ export function useEnvironmentSetupAgent({
   );
   const model =
     selectedModel ??
-    getPreferredInitialModel({
-      modelOptions,
-      lastUsedModel: lastSelected?.model ?? getLastUsedModel(organizationId),
-      defaultModel: defaults?.defaultModel,
-    });
+    (isLoadingModelPreferences
+      ? undefined
+      : getPreferredInitialModel({
+          modelOptions,
+          lastUsedModel: lastSelected?.model ?? null,
+          defaultModel: defaults?.defaultModel,
+        })) ??
+    '';
   const variants = modelOptions.find(option => option.id === model)?.variants ?? [];
-  const variant = getPreferredInitialVariant({
-    availableVariants: variants,
-    currentVariant: selectedVariant,
-    lastUsedVariant:
-      (model === lastSelected?.model ? lastSelected.variant : undefined) ??
-      getLastUsedVariant(model, organizationId),
-  });
+  const variant =
+    selectedVariant && variants.includes(selectedVariant)
+      ? selectedVariant
+      : getPreferredInitialVariant({
+          availableVariants: variants,
+          lastUsedVariant: model === lastSelected?.model ? (lastSelected.variant ?? null) : null,
+        });
 
   const repositoryError =
     repositories.length > 0 && !supportsAgentSetup(repositories)
@@ -100,19 +100,26 @@ export function useEnvironmentSetupAgent({
 
   const modelChoice: EnvironmentSetupModelChoice = {
     options: modelOptions,
-    isLoading: modelsLoading,
+    isLoading: modelsLoading || isLoadingModelPreferences,
     model,
     variants,
     variant,
     selectModel: value => {
       setSelectedModel(value);
-      setSelectedVariant(undefined);
-      setLastUsedModel(value, organizationId);
-      setLastSelected({ model: value });
+      const newVariants = modelOptions.find(option => option.id === value)?.variants ?? [];
+      const newVariant = getPreferredInitialVariant({
+        availableVariants: newVariants,
+        lastUsedVariant: null,
+        currentVariant: variant,
+      });
+      setSelectedVariant(newVariant);
+      setLastSelected({
+        model: value,
+        ...(newVariant ? { variant: newVariant } : {}),
+      });
     },
     selectVariant: value => {
       setSelectedVariant(value);
-      setLastUsedVariant(model, value, organizationId);
       setLastSelected({ model, variant: value });
     },
   };

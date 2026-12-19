@@ -1663,6 +1663,70 @@ describe('case inference store reads', () => {
       .get() as PaidCaseRunRow;
   }
 
+  it('refuses a stale live-run snapshot without writing a pool selection', async () => {
+    seedPool();
+    const live = liveCaseRunRow();
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs
+         SET status = 'cancelled'
+         WHERE engine_identity = 'engine-test' AND model = 'vendor/alpha'
+           AND variant = 'high' AND rep = 0 AND case_id = 'case-a'`
+      )
+      .run();
+    const resolved = await createCaseInferenceDeps(bindings);
+    const modelRequestId = crypto.randomUUID();
+    const result = await resolved.resolvePayer!({
+      invocation: INVOCATION,
+      api: 'chat/completions',
+      modelRequestId,
+      liveRun: live,
+    });
+    expect(result).toBeNull();
+    expect(
+      sqlite
+        .prepare('SELECT COUNT(*) AS c FROM paid_model_requests WHERE id = ?')
+        .get(modelRequestId)
+    ).toEqual({ c: 0 });
+    expect(
+      sqlite
+        .prepare('SELECT COUNT(*) AS c FROM paid_model_request_attempts WHERE model_request_id = ?')
+        .get(modelRequestId)
+    ).toEqual({ c: 0 });
+  });
+
+  it('never signs a stale platform snapshot after the case stops', async () => {
+    sqlite.prepare('UPDATE benchmark_case_runs SET platform_covered = 1').run();
+    const live = liveCaseRunRow();
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs
+         SET status = 'paused'
+         WHERE engine_identity = 'engine-test' AND model = 'vendor/alpha'
+           AND variant = 'high' AND rep = 0 AND case_id = 'case-a'`
+      )
+      .run();
+    const resolved = await createCaseInferenceDeps(bindings);
+    const modelRequestId = crypto.randomUUID();
+    const result = await resolved.resolvePayer!({
+      invocation: INVOCATION,
+      api: 'responses',
+      modelRequestId,
+      liveRun: live,
+    });
+    expect(result).toBeNull();
+    expect(
+      sqlite
+        .prepare('SELECT COUNT(*) AS c FROM paid_model_requests WHERE id = ?')
+        .get(modelRequestId)
+    ).toEqual({ c: 0 });
+    expect(
+      sqlite
+        .prepare('SELECT COUNT(*) AS c FROM paid_model_request_attempts WHERE model_request_id = ?')
+        .get(modelRequestId)
+    ).toEqual({ c: 0 });
+  });
+
   it('resolves a pool payer in two store reads with or without the live run', async () => {
     seedPool();
     const counted = countingD1(db);

@@ -1147,10 +1147,9 @@ describe('admin pause', () => {
     const { env, fetchImpl } = adminEnv();
     await pausePaidBenchmarkAdminRequest(env, REQUEST, { fetchImpl });
 
-    // A caller that selects again after the pause finds no active request: the real
-    // selection statements answer refused/no_funded_payer rather than assigning a new
-    // payer, which is the observable future fence.
-    await db.batch(
+    // A caller that selects again after the pause finds no running case: the selection
+    // statements write no selection or refusal for a generation that is no longer live.
+    const pausedSelection = await db.batch(
       selectPaidModelRequestPayerStatements(db, {
         key: caseKey(),
         generation: 1,
@@ -1161,14 +1160,12 @@ describe('admin pause', () => {
         usageId: NEXT_USAGE,
       })
     );
-    const refused = sqlite
-      .prepare('SELECT state, reason, owner_id FROM paid_model_requests WHERE id = ?')
-      .get(NEXT_MODEL_REQUEST) as {
-      state: string;
-      reason: string | null;
-      owner_id: string | null;
-    };
-    expect(refused).toEqual({ state: 'refused', reason: 'no_funded_payer', owner_id: null });
+    expect(paidModelRequestOutcome(pausedSelection)).toBeNull();
+    expect(
+      sqlite
+        .prepare('SELECT state, reason, owner_id FROM paid_model_requests WHERE id = ?')
+        .get(NEXT_MODEL_REQUEST)
+    ).toBeUndefined();
 
     // The admitted call's receipt arrives after the pause; it is still this request's
     // spend, so the console reports it instead of dropping it.

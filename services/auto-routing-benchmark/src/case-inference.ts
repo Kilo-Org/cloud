@@ -1089,6 +1089,10 @@ export async function createCaseInferenceDeps(
     if (row.platform_covered === 1) {
       const platformOrgId = row.platform_organization_id ?? benchmarkOrgId;
       if (!platformOrgId || row.pool_request_id !== null) return null;
+      // The guarded platform UPDATE is what stamps the project on a live selection.
+      // Requiring it proves the case was still running when this batch committed; a row
+      // carrying only the stale pre-body snapshot's latch must never be signed.
+      if (row.project_id !== BENCHMARK_PLATFORM_PROJECT_ID) return null;
       const platformAssignment: BenchmarkGatewayAssignment = {
         ...invocation,
         api,

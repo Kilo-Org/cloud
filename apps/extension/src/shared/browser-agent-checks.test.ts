@@ -63,13 +63,22 @@ describe('tool class mapping', () => {
   it('classifies every contract tool without drift', () => {
     const navigateNames = new Set(['browser_navigate', 'browser_navigate_back']);
     const readNames = new Set(SAFE_BROWSER_TOOL_NAMES);
-    for (const entry of BROWSER_TOOL_CONTRACT) {
-      const expected = readNames.has(entry.name)
-        ? 'read'
-        : navigateNames.has(entry.name)
-          ? 'navigate'
-          : 'act';
-      expect(toolGrantClass(entry.name), entry.name).toBe(expected);
+    const actNames = new Set(
+      BROWSER_TOOL_CONTRACT.map(entry => entry.name)
+        .filter(name => !readNames.has(name))
+        .filter(name => !navigateNames.has(name))
+    );
+    expect(new Set([...readNames, ...navigateNames, ...actNames]).size).toBe(
+      BROWSER_TOOL_CONTRACT.length
+    );
+    for (const name of readNames) {
+      expect(toolGrantClass(name)).toBe('read');
+    }
+    for (const name of navigateNames) {
+      expect(toolGrantClass(name)).toBe('navigate');
+    }
+    for (const name of actNames) {
+      expect(toolGrantClass(name)).toBe('act');
     }
   });
 

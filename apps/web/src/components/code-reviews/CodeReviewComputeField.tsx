@@ -118,7 +118,7 @@ export function ReviewComputeSection({
       : (choices.find(choice => choice.allocation === selectValue)?.label ?? selectValue);
 
   return (
-    <section aria-labelledby={`${id}-heading`} className="space-y-3 rounded-lg border p-4">
+    <section aria-labelledby={`${id}-heading`} className="space-y-3 border-t border-border pt-6">
       <div className="space-y-1">
         <Label htmlFor={id} id={`${id}-heading`} className="text-base font-semibold">
           Compute

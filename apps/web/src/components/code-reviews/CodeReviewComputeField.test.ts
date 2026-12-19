@@ -95,6 +95,8 @@ describe('ReviewComputeSection', () => {
 
     expect(html).toContain('Compute');
     expect(html).toContain('Kilo default uses the dedicated review compute');
+    expect(html).toMatch(/<section[^>]*class="[^"]*border-t[^"]*border-border[^"]*pt-6[^"]*"/);
+    expect(html).not.toMatch(/<section[^>]*class="[^"]*rounded-lg/);
   });
 
   it('renders when only a saved allocation that left the offers remains', () => {

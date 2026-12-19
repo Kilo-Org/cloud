@@ -1,32 +1,12 @@
 import { storage } from '#imports';
-import type {
-  AgentConversationEvent,
-  KiloBrowserToolName,
-  SafeToolName,
-} from '@/src/shared/agent-conversation';
+import type { AgentConversationEvent, SafeToolName } from '@/src/shared/agent-conversation';
 import { searchAgentMemories, toAgentMemorySnippet } from '@/src/shared/agent-memories';
 import { loadAgentMemories } from '@/src/shared/agent-memories-storage';
-import type { BrowserCaller } from '@/src/shared/browser-caller';
-import { executeKiloBrowserToolCall } from './browser-tool-runtime';
 import type { EvalTabResult } from '@/src/shared/tab-debugger';
 
 type SafeToolCall = Extract<AgentConversationEvent, { readonly name: SafeToolName }>;
-type BrowserToolCall = Extract<AgentConversationEvent, { readonly name: KiloBrowserToolName }>;
-type DispatchableToolCall = SafeToolCall | BrowserToolCall;
 
-const isBrowserToolCall = (toolCall: DispatchableToolCall): toolCall is BrowserToolCall =>
-  'arguments' in toolCall;
-
-const runSafeToolCall = async (
-  toolCall: DispatchableToolCall,
-  browserCaller: BrowserCaller,
-  signal: AbortSignal | undefined
-): Promise<EvalTabResult> => {
-  if (isBrowserToolCall(toolCall)) {
-    // This runtime only ever runs safe mode's read-only set.
-    return executeKiloBrowserToolCall(toolCall, { caller: browserCaller, safeMode: true }, signal);
-  }
-
+export const executeSafeToolCall = async (toolCall: SafeToolCall): Promise<EvalTabResult> => {
   if (toolCall.name === 'web_search') {
     // Web search needs the caller's auth context; the turn runners route it to executeWebSearchToolCall before this dispatch.
     return { error: 'Web search is not available in this context.', ok: false };
@@ -74,11 +54,3 @@ const runSafeToolCall = async (
   // Every `SafeToolName` has a handler above; a name added without one lands here instead of reporting a false success.
   return { error: 'This safe tool is not available.', ok: false };
 };
-
-export const createSafeToolExecutor =
-  (
-    browserCaller: BrowserCaller,
-    signal?: AbortSignal
-  ): ((toolCall: DispatchableToolCall) => Promise<EvalTabResult>) =>
-  toolCall =>
-    runSafeToolCall(toolCall, browserCaller, signal);

@@ -15,32 +15,15 @@
  *   asserting is that the call works and the conversation carries.
  */
 import { pathToFileURL } from 'node:url';
-import { Effect, Stream } from 'effect';
+import { Effect } from 'effect';
 import type { ApiKind } from '../src/core/catalog.js';
-import type { ModelUsage } from '../src/core/model.js';
+import type * as SetupModule from './setup.js';
 import { openSession } from '../src/core/run.js';
-import type { SessionHandle } from '../src/core/handle.js';
 import { hitRatio } from '../src/core/usage.js';
+import { ask } from './answers.js';
 import { fail, passed, under, wrongIf } from './report.js';
 
-type Setup = typeof import('./setup.js');
-
-interface Answer {
-  readonly said: string;
-  readonly usage: ModelUsage | undefined;
-}
-
-const ask = (session: SessionHandle, text: string) =>
-  Stream.runFold(
-    session.ask(text),
-    () => ({ said: '', usage: undefined }) as Answer,
-    (held, event) =>
-      event.kind === 'delta'
-        ? { ...held, said: held.said + event.text }
-        : event.kind === 'done'
-          ? { ...held, usage: event.usage }
-          : held
-  );
+type Setup = typeof SetupModule;
 
 const runShape = async (env: Setup, model: string, kind: ApiKind) => {
   const layers = env.kilo({ apiKinds: [kind] });

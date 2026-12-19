@@ -11,13 +11,13 @@
  * would still pass every unit test here and quietly double the bill.
  */
 import { DatabaseSync } from 'node:sqlite';
-import { Effect, Layer, Stream } from 'effect';
+import { Effect, Layer } from 'effect';
 import type { ModelUsage } from '../src/core/model.js';
 import { cloneSession } from '../src/core/resume.js';
 import type { ResumeContext } from '../src/core/resume.js';
 import { openSession } from '../src/core/run.js';
-import type { SessionHandle } from '../src/core/handle.js';
 import { layerNodeStore } from '../src/plugins/store/node.js';
+import { ask } from './answers.js';
 import { cachedSystem as system, kilo, models, room } from './setup.js';
 import { fail, passed, under, wrongIf } from './report.js';
 
@@ -28,24 +28,12 @@ const layers = Layer.mergeAll(kilo({ apiKinds: ['messages'] }), layerNodeStore(d
 const run = <A, E>(use: Effect.Effect<A, E, ResumeContext>): Promise<A> =>
   Effect.runPromise(Effect.scoped(Effect.provide(use, layers)));
 
-const ask = (session: SessionHandle, text: string) =>
-  Stream.runFold(
-    session.ask(text, { maxTokens: room }),
-    () => ({ said: '', usage: undefined as ModelUsage | undefined }),
-    (held, event) =>
-      event.kind === 'delta'
-        ? { ...held, said: held.said + event.text }
-        : event.kind === 'done'
-          ? { ...held, usage: event.usage }
-          : held
-  );
-
 /** Builds the prefix and pays for it, so there is a warm cache to inherit. */
 const source = (model: string) =>
   Effect.gen(function* () {
     const session = yield* openSession({ system, model, maxTokens: room });
-    const first = yield* ask(session, 'Answer with the word: one');
-    const second = yield* ask(session, 'Answer with the word: two');
+    const first = yield* ask(session, 'Answer with the word: one', { maxTokens: room });
+    const second = yield* ask(session, 'Answer with the word: two', { maxTokens: room });
     return { id: session.id, first: first.usage, second: second.usage };
   });
 
@@ -53,7 +41,7 @@ const source = (model: string) =>
 const branch = (sessionId: string) =>
   Effect.gen(function* () {
     const session = yield* cloneSession(sessionId);
-    const answer = yield* ask(session, 'Answer with the word: three');
+    const answer = yield* ask(session, 'Answer with the word: three', { maxTokens: room });
     return {
       id: session.id,
       said: answer.said,

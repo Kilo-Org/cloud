@@ -55,7 +55,7 @@ import { type Todo, todoTool } from '../src/plugins/tools/todo.js';
 import { layerNodeStore } from '../src/plugins/store/node.js';
 import { kilo, models, room } from './setup.js';
 import { passed, under, wrongIf } from './report.js';
-import { watch } from './rounds.js';
+import { type Round, watch } from './rounds.js';
 
 /**
  * One convention of the project, of which there are two hundred.
@@ -179,7 +179,7 @@ interface Conversation {
   readonly todos: readonly Todo[];
   /** The questions of each call the asker took, so a run can count both. */
   readonly asked: readonly (readonly Question[])[];
-  readonly rounds: readonly { answering: readonly string[]; text: string }[];
+  readonly rounds: readonly Round[];
   readonly refused: readonly string[];
   readonly reports: readonly SubagentReport[];
   readonly queuedId: string;

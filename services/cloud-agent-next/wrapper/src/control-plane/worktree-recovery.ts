@@ -89,6 +89,7 @@ export async function restoreWorktreeRecovery(
         applied++;
         continue;
       } catch {
+        signal.throwIfAborted();
         if (skippedDiffs.length < 100) skippedDiffs.push({ file: file.path, reason });
       }
     }

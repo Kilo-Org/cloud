@@ -109,7 +109,7 @@ export function identityStoreAttestations(store: IdentityStore): AttestationStor
     claim: input => store.transaction(tx => claimCodeAttestation(tx, input)),
     settle: input => store.transaction(tx => settleCodeAttestation(tx, input)),
     reservePlayDecode: (accountId, clientIp) =>
-      store.transaction(tx => reservePlayDecode(tx, accountId, clientIp)),
+      store.drizzle(db => reservePlayDecode(db, accountId, clientIp, true)),
     appAttestKey: keyId => store.drizzle(db => readAppAttestKey(db, keyId)),
     registerAppAttestKey: input => store.drizzle(db => registerAppAttestKey(db, input)),
     advanceAppAttestKey: input => store.drizzle(db => advanceAppAttestKey(db, input)),

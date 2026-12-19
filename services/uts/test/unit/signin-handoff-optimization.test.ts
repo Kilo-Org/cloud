@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IdentityStore } from '../../src/db/client';
 import { readConfig, type Env } from '../../src/env';
 import type { PendingAuthorization } from '../../src/oauth/authorize';
+import type * as FlowStoreModule from '../../src/signin/providers/flow-store';
 import { signInHandoff } from '../../src/signin/handoff';
 import type { SignInDeps } from '../../src/signin/deps';
 import type { SignInMethods } from '../../src/signin/flows';
@@ -26,7 +27,7 @@ import { signInInput } from '../secrets-support';
 const flowStartSpy = vi.hoisted(() => vi.fn());
 
 vi.mock('../../src/signin/providers/flow-store', async importOriginal => {
-  const actual = await importOriginal<typeof import('../../src/signin/providers/flow-store')>();
+  const actual = await importOriginal<typeof FlowStoreModule>();
   return { ...actual, startFlow: flowStartSpy };
 });
 

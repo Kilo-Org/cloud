@@ -231,6 +231,22 @@ it('lets an explicit mode win over the append target mode', async () => {
   expect((await fs.stat(destination)).mode & 0o777).toBe(0o640);
 });
 
+it('reads and stats the existing append target through one descriptor', async () => {
+  const destination = path.join(workspace, 'file.txt');
+  await fs.writeFile(destination, 'original');
+  const files = service();
+  const end = stageWrite(files, 'append-single-open', '-new', 'append');
+  const fstatSpy = spyOn(fsSync, 'fstatSync');
+  try {
+    expect(end()).toMatchObject({ ok: true, result: { size: 12 } });
+    // One fstat for the staging descriptor and one for the opened target.
+    expect(fstatSpy).toHaveBeenCalledTimes(2);
+  } finally {
+    fstatSpy.mockRestore();
+  }
+  expect(await fs.readFile(destination, 'utf8')).toBe('original-new');
+});
+
 describe('files', () => {
   it('rejects a duplicate upload ID and releases an idle upload', async () => {
     const files = service({ uploadIdleMs: 100 });
@@ -610,6 +626,42 @@ describe('files', () => {
     expect(fsSync.existsSync(tree)).toBe(true);
   });
 
+  it('removes a directory tree without probing its nodes before acting', async () => {
+    await fs.mkdir(path.join(workspace, 'tree', 'nested'), { recursive: true });
+    await fs.writeFile(path.join(workspace, 'tree', 'nested', 'file.txt'), 'x');
+    await fs.symlink(outside, path.join(workspace, 'tree', 'link'));
+    const files = service();
+    const fstatSpy = spyOn(fsSync, 'fstatSync');
+    const readdirSpy = spyOn(fsSync, 'readdirSync');
+    try {
+      expect(plain(await files.operate(op({ op: 'remove', path: 'tree' }))).ok).toBe(true);
+      expect(fstatSpy).not.toHaveBeenCalled();
+      expect(readdirSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      fstatSpy.mockRestore();
+      readdirSpy.mockRestore();
+    }
+    expect(fsSync.existsSync(path.join(workspace, 'tree'))).toBe(false);
+    expect(await fs.readFile(path.join(outside, 'secret.txt'), 'utf8')).toBe('outside secret');
+  });
+
+  it('unlinks a symlink leaf without probing it first', async () => {
+    await fs.symlink(path.join(outside, 'secret.txt'), path.join(workspace, 'link'));
+    const files = service();
+    const fstatSpy = spyOn(fsSync, 'fstatSync');
+    const readdirSpy = spyOn(fsSync, 'readdirSync');
+    try {
+      expect(plain(await files.operate(op({ op: 'remove', path: 'link' }))).ok).toBe(true);
+      expect(fstatSpy).not.toHaveBeenCalled();
+      expect(readdirSpy).not.toHaveBeenCalled();
+    } finally {
+      fstatSpy.mockRestore();
+      readdirSpy.mockRestore();
+    }
+    expect(fsSync.existsSync(path.join(workspace, 'link'))).toBe(false);
+    expect(await fs.readFile(path.join(outside, 'secret.txt'), 'utf8')).toBe('outside secret');
+  });
+
   it('removes a symlink-heavy directory with one readdir per directory', async () => {
     const tree = path.join(workspace, 'links');
     await fs.mkdir(tree);
@@ -625,6 +677,24 @@ describe('files', () => {
     }
     expect(fsSync.existsSync(tree)).toBe(false);
     expect(await fs.readFile(path.join(outside, 'secret.txt'), 'utf8')).toBe('outside secret');
+  });
+
+  it('lists a symlink-heavy directory with one readdir', async () => {
+    const tree = path.join(workspace, 'links-list');
+    await fs.mkdir(tree);
+    for (let index = 0; index < 40; index += 1)
+      await fs.symlink(path.join(outside, 'secret.txt'), path.join(tree, `link-${index}`));
+    const files = service();
+    const readdirSpy = spyOn(fsSync, 'readdirSync');
+    try {
+      const list = await files.operate(op({ op: 'list', path: 'links-list' }));
+      if (!('data' in list)) throw new Error('expected a list reply');
+      expect(list.result.ok).toBe(true);
+      expect(readdirSpy).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(list.result)).toContain('link-39');
+    } finally {
+      readdirSpy.mockRestore();
+    }
   });
 });
 

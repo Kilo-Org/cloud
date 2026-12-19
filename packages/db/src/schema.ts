@@ -6736,6 +6736,12 @@ export const web_browser_authorities = pgTable(
   ]
 );
 
+/**
+ * The receipt id prefix of a UTS browser session retirement. It is shared with the
+ * reconciliation query so both stay aligned with the partial index predicate.
+ */
+export const WEB_BROWSER_RETIREMENT_PREFIX = 'uts-session-retirement:';
+
 export const web_browser_continuations = pgTable(
   'web_browser_continuations',
   {
@@ -6766,7 +6772,9 @@ export const web_browser_continuations = pgTable(
     index('idx_web_browser_continuations_captcha_guid').on(table.captcha_guid),
     index('idx_web_browser_continuations_retirement_due')
       .on(sql`("facts"->>'environment')`, sql`("facts"->>'retryAt')`, table.expires_at)
-      .where(sql`starts_with(${table.proof_hash}, 'uts-session-retirement:')`)
+      .where(
+        sql`starts_with(${table.proof_hash}, ${sql.raw(`'${WEB_BROWSER_RETIREMENT_PREFIX}'`)})`
+      )
       .concurrently(),
   ]
 );

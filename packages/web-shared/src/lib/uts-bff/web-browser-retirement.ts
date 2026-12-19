@@ -2,14 +2,17 @@ import 'server-only';
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { web_browser_authorities, web_browser_continuations } from '@kilocode/db/schema';
+import {
+  WEB_BROWSER_RETIREMENT_PREFIX,
+  web_browser_authorities,
+  web_browser_continuations,
+} from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { BrowserSessionSetup } from './browser-session';
 import { MAX_RETIRED_HANDLES } from './browser-session-config';
 import { readBrowserCohortKeyring } from './web-browser-cohort-key';
 
-const RETIREMENT_PREFIX = 'uts-session-retirement:';
 const RETIREMENT_LEASE_MS = 60_000;
 const MAX_SESSION_AGE_MS = 30 * 24 * 60 * 60_000;
 const MAX_PENDING_PER_RUN = 12;
@@ -31,7 +34,7 @@ export type BrowserSessionRetirement = {
 };
 
 function receiptId(generation: string): string {
-  return `${RETIREMENT_PREFIX}${generation}`;
+  return `${WEB_BROWSER_RETIREMENT_PREFIX}${generation}`;
 }
 
 function retirementKey(secret: string) {
@@ -140,7 +143,7 @@ export async function reconcileBrowserSessionRetirements(
   const retryAt = new Date(now + RETIREMENT_LEASE_MS).toISOString();
   const receiptFilter =
     generation === undefined
-      ? sql`starts_with(r.proof_hash, 'uts-session-retirement:')`
+      ? sql.raw(`starts_with(r.proof_hash, '${WEB_BROWSER_RETIREMENT_PREFIX}')`)
       : sql`r.proof_hash = ${receiptId(generation)}`;
   const { rows } = await db.execute<{ id: string; facts: unknown }>(sql`
     WITH candidates AS (

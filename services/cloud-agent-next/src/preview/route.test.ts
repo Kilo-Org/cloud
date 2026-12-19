@@ -510,7 +510,8 @@ describe('preview entry', () => {
     );
     expect(response.status).toBe(303);
     const cookie = response.headers.get('set-cookie') ?? '';
-    expect(cookie).toContain(`${PREVIEW_COOKIE_NAME}=`);
+    expect(cookie).toContain(`${PREVIEW_HOST_COOKIE_NAME}=`);
+    expect(cookie).toContain('Secure');
     expect(validateAccess).not.toHaveBeenCalled();
     expect(resolveWorkspaceTarget).toHaveBeenCalledWith(
       expect.objectContaining({ userId: 'user-1', worktreeId: WORKTREE_ID })
@@ -1059,7 +1060,9 @@ describe('sandbox v1 preview entry', () => {
       try {
         const response = await handlePreviewRequest(entry(organizationId), env, deps);
         expect(response.status).toBe(303);
-        expect(response.headers.get('set-cookie')).toContain(PREVIEW_COOKIE_NAME);
+        const cookie = response.headers.get('set-cookie') ?? '';
+        expect(cookie).toContain(`${PREVIEW_HOST_COOKIE_NAME}=`);
+        expect(cookie).toContain('Secure');
         expect(proof).toHaveBeenCalledWith(
           env,
           { userId: 'user-1', orgId: organizationId ?? null },
@@ -1320,8 +1323,13 @@ describe('preview open hop on the worker host', () => {
     ['non-workspace session', entryTicket({ cloudAgentSessionId: 'agent_x' })],
     ['port out of range', entryTicket({ port: 80 })],
   ])('rejects a %s with 401', async (_label, ticket) => {
-    const response = await handlePreviewOpen(openRequest(ticket), env);
+    const response = await handlePreviewOpen(openRequest(ticket), {
+      ...env,
+      ENVIRONMENT: 'development',
+      PREVIEW_HOST_SUFFIX: 'localhost',
+    } as Env);
     expect(response.status).toBe(401);
+    await expect(response.text()).resolves.toBe('Preview ticket is missing or invalid');
     expect(response.headers.get('location')).toBeNull();
   });
 

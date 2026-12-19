@@ -230,16 +230,18 @@ function isUnmarkedWorkerServiceUnavailable(error: unknown): boolean {
 
 /**
  * The retryable answer for a Worker PRECONDITION_FAILED session read.
- * Every mapped read failure is counted once, including this one.
+ * Every mapped read failure is counted once, and stays a plain TRPCError so
+ * non-noise precondition failures (`invalid_data`, `native_failed`, etc.)
+ * remain reportable in Sentry.
  */
 export function sessionReadPreconditionTrpcError(
   error: unknown,
   message: string,
   record?: SessionReadFailureRecord
-): SessionReadUnavailableError | undefined {
+): TRPCError | undefined {
   if (sessionTrpcErrorCode(error) !== 'PRECONDITION_FAILED') return undefined;
   countSessionReadFailure(record, 'worker_unavailable');
-  return new SessionReadUnavailableError(message, error);
+  return new TRPCError({ code: 'SERVICE_UNAVAILABLE', message, cause: error });
 }
 
 /**
@@ -247,9 +249,9 @@ export function sessionReadPreconditionTrpcError(
  *
  * A marked wrapper socket loss is expected retryable noise and becomes a
  * {@link SessionReadUnavailableError}, which the server Sentry `beforeSend`
- * drops. An unmarked Worker SERVICE_UNAVAILABLE is a thrown Session DO RPC
- * failure: it answers the same HTTP 503, but stays a plain TRPCError so Sentry
- * keeps reporting it.
+ * drops. An unmarked Worker SERVICE_UNAVAILABLE (thrown Session DO RPC
+ * failure), an unexpected transport error, and Worker PRECONDITION_FAILED all
+ * answer HTTP 503 as plain TRPCErrors so Sentry keeps reporting them.
  */
 export function passiveSessionReadTrpcError(
   error: unknown,
@@ -260,12 +262,10 @@ export function passiveSessionReadTrpcError(
   if (mapped === undefined) {
     return sessionReadPreconditionTrpcError(error, messages.unavailable, record);
   }
-  if (mapped.code !== 'SERVICE_UNAVAILABLE') return mapped;
-  if (isUnmarkedWorkerServiceUnavailable(error)) {
+  if (mapped.code === 'SERVICE_UNAVAILABLE' && isUnmarkedWorkerServiceUnavailable(error)) {
     return new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: mapped.message, cause: error });
   }
-  if (isSessionReadUnavailableError(mapped)) return mapped;
-  return new SessionReadUnavailableError(mapped.message, error);
+  return mapped;
 }
 
 /**

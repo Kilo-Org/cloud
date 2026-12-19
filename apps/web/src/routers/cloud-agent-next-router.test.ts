@@ -1048,7 +1048,7 @@ describe('cloudAgentNextRouter session read failures', () => {
       }
     });
 
-    it('answers a transport network failure as the typed retryable error', async () => {
+    it('answers a transport network failure as a reportable SERVICE_UNAVAILABLE error', async () => {
       readMock().mockRejectedValueOnce(TRPCClientError.from(new TypeError('fetch failed')));
 
       const thrown = await read({ cloudAgentSessionId }).then(
@@ -1056,11 +1056,12 @@ describe('cloudAgentNextRouter session read failures', () => {
         (error: unknown) => error
       );
 
-      expect(thrown).toBeInstanceOf(SessionReadUnavailableError);
+      expect(thrown).toBeInstanceOf(TRPCError);
+      expect(thrown).not.toBeInstanceOf(SessionReadUnavailableError);
       expect(thrown).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message: unavailableMessage });
     });
 
-    it('answers a Worker not-ready precondition as the typed retryable error', async () => {
+    it('answers a Worker not-ready precondition as a reportable SERVICE_UNAVAILABLE error', async () => {
       readMock().mockRejectedValueOnce(workerTrpcError('PRECONDITION_FAILED', 412, false));
       const log = jest.spyOn(console, 'log').mockImplementation(() => {});
       try {
@@ -1069,7 +1070,8 @@ describe('cloudAgentNextRouter session read failures', () => {
           (error: unknown) => error
         );
 
-        expect(thrown).toBeInstanceOf(SessionReadUnavailableError);
+        expect(thrown).toBeInstanceOf(TRPCError);
+        expect(thrown).not.toBeInstanceOf(SessionReadUnavailableError);
         expect(thrown).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message: unavailableMessage });
         expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
           type: 'session_read_unavailable',

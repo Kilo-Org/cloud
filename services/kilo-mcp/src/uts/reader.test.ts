@@ -6,31 +6,38 @@ import {
   UTS_ACCESS_TOKEN_TYPE,
   UTS_SCOPE_REGISTRY,
   WORKLOAD_OIDC_CLIENT_ID,
+  resourceOriginOf,
 } from '@kilocode/uts-contracts';
 import { FEED_HEAD_TYPE, UTS_FEED_KID_PREFIX } from '@kilocode/verify';
 import { describe, expect, it } from 'vitest';
-import { createKiloMcpUts } from './reader';
+import { createKiloMcpUts, type KiloMcpUtsDeployment } from './reader';
 
 const unavailable = async (): Promise<never> => {
   throw new Error('must not be called');
 };
 
-const reader = createKiloMcpUts(() => ({
+const developmentResource = resourceOriginOf('development', KILO_MCP_AUDIENCE);
+if (developmentResource === null) throw new Error('development MCP resource must be registered');
+
+const deployment: KiloMcpUtsDeployment = {
   environment: 'development',
   issuer: 'http://localhost:8790',
+  resource: developmentResource,
   sources: {
     jwks: unavailable,
     revocation: { head: unavailable, list: unavailable, lists: unavailable },
   },
   scopeRegistry: () => null,
   delegation: unavailable,
-}));
+};
+
+const reader = createKiloMcpUts();
 
 async function reasonFor(url: string) {
   const decision = await reader.read(
     'not-a-scoped-token',
     new Request(url, { method: 'POST' }),
-    {},
+    deployment,
     () => {}
   );
   return decision.kind === 'refused' ? decision.reason : decision.kind;
@@ -56,6 +63,43 @@ describe('UTS reader resource match', () => {
     expect(await reasonFor('http://localhost:8815/mcp?codemode=false')).toBe('scope_unregistered');
     expect(await reasonFor('http://localhost:8815/mcp/extra?codemode=false')).toBe('resource');
     expect(await reasonFor('https://evil.example/mcp?codemode=false')).toBe('resource');
+  });
+});
+
+describe('UTS reader deployment resource', () => {
+  it('validates requests and forwards auth from the supplied deployment resource', async () => {
+    const resource = 'https://mcp.example.test/mcp';
+    const custom: KiloMcpUtsDeployment = { ...deployment, resource };
+    const decision = await reader.read(
+      'not-a-scoped-token',
+      new Request(`${resource}?codemode=false`, { method: 'POST' }),
+      custom,
+      () => {}
+    );
+    expect(decision).toMatchObject({ kind: 'refused', reason: 'scope_unregistered' });
+
+    const forwarded = reader.forwardedAuth(
+      {
+        credential: 'uts',
+        kiloUserId: 'user-1',
+        organizationId: 'org-1',
+        clientId: 'kilo-cli',
+        subjectToken: 'token',
+        tokenId: 'jti',
+        expiresAt: 4102444800,
+        sid: 'sid',
+        catalogScope: KILO_MCP_CATALOG_READ_SCOPE,
+      },
+      custom,
+      () => {}
+    );
+    expect(forwarded).toMatchObject({
+      credential: 'uts',
+      kiloUserId: 'user-1',
+      organizationId: 'org-1',
+      clientId: 'kilo-cli',
+      catalogScope: KILO_MCP_CATALOG_READ_SCOPE,
+    });
   });
 });
 
@@ -97,9 +141,10 @@ describe('UTS reader workload-oidc service account admission', () => {
       { iat: now, list_hash: listHash }
     );
 
-    const signedReader = createKiloMcpUts(() => ({
+    const signedDeployment: KiloMcpUtsDeployment = {
       environment: 'development',
       issuer,
+      resource: developmentResource,
       sources: {
         jwks: async () => ({
           body: { keys: [tokenJwk, feedJwk] },
@@ -114,7 +159,8 @@ describe('UTS reader workload-oidc service account admission', () => {
       },
       scopeRegistry: scope => UTS_SCOPE_REGISTRY[scope] ?? null,
       delegation: unavailable,
-    }));
+    };
+    const signedReader = createKiloMcpUts();
 
     const mint = (claims: Record<string, unknown>) =>
       signEd25519Jwt(
@@ -140,7 +186,7 @@ describe('UTS reader workload-oidc service account admission', () => {
     const validRead = await signedReader.read(
       mint({ sub: botSub, org: orgId }),
       new Request('http://localhost:8815/mcp', { method: 'POST' }),
-      {},
+      signedDeployment,
       () => {}
     );
     expect(validRead.kind).toBe('accepted');
@@ -153,7 +199,7 @@ describe('UTS reader workload-oidc service account admission', () => {
     const validInvoke = await signedReader.read(
       mint({ sub: botSub, org: orgId, scope: KILO_MCP_CATALOG_INVOKE_SCOPE }),
       new Request('http://localhost:8815/mcp', { method: 'POST' }),
-      {},
+      signedDeployment,
       () => {}
     );
     expect(validInvoke.kind).toBe('accepted');
@@ -161,7 +207,7 @@ describe('UTS reader workload-oidc service account admission', () => {
     const noOrg = await signedReader.read(
       mint({ sub: botSub }),
       new Request('http://localhost:8815/mcp', { method: 'POST' }),
-      {},
+      signedDeployment,
       () => {}
     );
     expect(noOrg).toMatchObject({ kind: 'refused', reason: 'client_not_allowed' });
@@ -169,7 +215,7 @@ describe('UTS reader workload-oidc service account admission', () => {
     const humanSub = await signedReader.read(
       mint({ sub: 'user-human-123', org: orgId }),
       new Request('http://localhost:8815/mcp', { method: 'POST' }),
-      {},
+      signedDeployment,
       () => {}
     );
     expect(humanSub).toMatchObject({ kind: 'refused', reason: 'client_not_allowed' });

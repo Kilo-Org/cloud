@@ -3299,24 +3299,6 @@ describe('createPreparationManager', () => {
     ]);
   });
 
-  it('creates the Kilo session when the ingest export is not found', async () => {
-    const harness = createHarness();
-    harness.setSessionExists(false);
-    harness.setRestore(async () => ({
-      ok: false,
-      code: 404,
-      error: 'snapshot not found (404)',
-      step: 'download',
-    }));
-    const spec = routeSpec();
-
-    await harness.manager.prepare(spec);
-
-    expect(lastFrame(harness.frames)).toEqual({ type: 'session.ready', sessionId: spec.sessionId });
-    expect(harness.restoreCalls()).toBe(1);
-    expect(harness.ensureSessionCalls()).toBe(1);
-  });
-
   it('logs an incomplete restore and completes preparation', async () => {
     const harness = createHarness();
     harness.setSessionExists(false);

@@ -85,8 +85,6 @@ export { cloudMessageInfoSchema, cloudMessagePartSchema } from './cloud-conversa
 export { normalize, normalizeCliEvent, isChatEvent, projectSessionGoal } from './normalizer';
 export type { NormalizedEvent, ChatEvent, ChatEventVersion, ServiceEvent } from './normalizer';
 
-export { reduce } from './reducer';
-
 export { createChatProcessor } from './chat-processor';
 export type { ChatProcessor, ChatProcessorOptions } from './chat-processor';
 
@@ -176,7 +174,7 @@ export type { Connection, ConnectionConfig } from './cloud-agent-connection';
 export { createMemoryStorage } from './storage/memory';
 export { createJotaiStorage } from './storage/jotai';
 export type { JotaiSessionStorage, JotaiStore } from './storage/jotai';
-export type { SessionStorage, SessionSubscriptionKey, StorageMutation } from './storage/types';
+export type { SessionStorage, SessionSubscriptionKey } from './storage/types';
 
 export { stripPartContentIfFile, getStepFinishRoutedModel } from './part-utils';
 export type { RoutedModelRef } from './part-utils';

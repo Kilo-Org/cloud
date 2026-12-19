@@ -4963,7 +4963,23 @@
     "historyPartialNotice": "A(z) {{date}} előtti használat még nem érhető el, ezért ezek az összesítések hiányosak lehetnek.",
     "historyNotBuiltNotice": "A használati előzmények még nem érhetők el.",
     "viewDetails": "Használati részletek megtekintése",
-    "orgSelfEntryTitle": "Saját használatod"
+    "orgSelfEntryTitle": "Saját használatod",
+    "viewPicker": "Használati nézet",
+    "compute": {
+      "title": "Számítási költségek",
+      "groupPicker": "Számítási költségek csoportosítása",
+      "byDay": "Nap szerint",
+      "bySession": "Munkamenet szerint",
+      "payerPersonal": "Személyes fiók",
+      "payerNotice": "Fizető: {{payer}}. A modellköltségek külön vannak felsorolva. A dátumok UTC szerintiek.",
+      "emptyTitle": "Ebben az időszakban nincsenek számítási költségek.",
+      "truncated": "További költségek érhetők el. Válassz rövidebb időtartományt a megtekintésükhöz.",
+      "sharedSession": "Megosztott vagy hozzá nem rendelt számítás",
+      "unassignedMember": "Nincs hozzárendelve",
+      "page": "{{page}}. oldal · Legfeljebb 100 sor",
+      "previous": "Előző",
+      "next": "Következő"
+    }
   },
   "integrations": {
     "title": "Integrációk",

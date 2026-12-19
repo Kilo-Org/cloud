@@ -4963,7 +4963,23 @@
     "historyPartialNotice": "Itti fayyadamni {{date}} dura jiru ammaaf hin argamu, kanaafuu waliigalli kun guutuu hin ta'u ni danda'a.",
     "historyNotBuiltNotice": "Seenaan itti fayyadamaa ammaaf hin argamu.",
     "viewDetails": "Bal'ina itti fayyadamaa ilaali",
-    "orgSelfEntryTitle": "Itti fayyadama kee"
+    "orgSelfEntryTitle": "Itti fayyadama kee",
+    "viewPicker": "Ilaalcha itti fayyadamaa",
+    "compute": {
+      "title": "Baasii kompiitii",
+      "groupPicker": "Baasii kompiitii gareessuu",
+      "byDay": "Guyyaadhaan",
+      "bySession": "Seeshiniidhaan",
+      "payerPersonal": "Herrega dhuunfaa",
+      "payerNotice": "Kaffalame: {{payer}}. Baasiin moodeelii addaatti tarreeffama. Guyyaan UTC fayyadama.",
+      "emptyTitle": "Yeroo kana keessa baasii kompiitii hin jiru.",
+      "truncated": "Baasiin dabalataa ni jira. Isaan ilaaluuf hangii yeroo gabaabaa filadhu.",
+      "sharedSession": "Kompiitii waliif qoodame yookaan kan hin ramadamne",
+      "unassignedMember": "Kan hin ramadamne",
+      "page": "Fuula {{page}} · Sararoota hanga 100",
+      "previous": "Kan duraa",
+      "next": "Kan itti aanu"
+    }
   },
   "integrations": {
     "title": "Walitti hidhamiinsota",

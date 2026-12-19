@@ -4875,7 +4875,23 @@
     "historyPartialNotice": "{{date}}之前的用量暂不可用，因此这些合计可能不完整。",
     "historyNotBuiltNotice": "用量历史暂不可用。",
     "viewDetails": "查看用量详情",
-    "orgSelfEntryTitle": "你的用量"
+    "orgSelfEntryTitle": "你的用量",
+    "viewPicker": "用量视图",
+    "compute": {
+      "title": "计算费用",
+      "groupPicker": "计算费用分组",
+      "byDay": "按天",
+      "bySession": "按会话",
+      "payerPersonal": "个人账户",
+      "payerNotice": "付款方：{{payer}}。模型费用单独列出。日期使用 UTC。",
+      "emptyTitle": "此期间无计算费用。",
+      "truncated": "还有更多费用。请选择较短的时间范围以查看。",
+      "sharedSession": "共享或未分配的计算",
+      "unassignedMember": "未分配",
+      "page": "第 {{page}} 页 · 最多 100 行",
+      "previous": "上一页",
+      "next": "下一页"
+    }
   },
   "integrations": {
     "title": "集成",

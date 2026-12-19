@@ -4963,7 +4963,23 @@
     "historyPartialNotice": "Kāore anō kia watea te whakamahinga i mua i te {{date}}, nō reira kei te kore pea e tino oti ēnei tapeke.",
     "historyNotBuiltNotice": "Kāore anō kia watea te hītori whakamahinga.",
     "viewDetails": "Tirohia ngā taipitopito whakamahinga",
-    "orgSelfEntryTitle": "Tāu whakamahinga"
+    "orgSelfEntryTitle": "Tāu whakamahinga",
+    "viewPicker": "Tirohanga whakamahinga",
+    "compute": {
+      "title": "Ngā utu rorohiko",
+      "groupPicker": "Whakarōpū i ngā utu rorohiko",
+      "byDay": "Ia rā",
+      "bySession": "Ia wātū",
+      "payerPersonal": "Pūkete whaiaro",
+      "payerNotice": "I utua e: {{payer}}. Ka whakarārangihia motuhaketia ngā utu tauira. Ka whakamahi ngā rā i te UTC.",
+      "emptyTitle": "Kāore he utu rorohiko i tēnei wā.",
+      "truncated": "Kei te wātea ētahi atu utu. Whiria he awhe rā poto ake hei tiro i aua utu.",
+      "sharedSession": "Rorohiko kua tiritiri, kāore rānei i tohua",
+      "unassignedMember": "Kāore i tohua",
+      "page": "Whārangi {{page}} · Tae atu ki te 100 rārangi",
+      "previous": "Tōmua",
+      "next": "Panuku"
+    }
   },
   "integrations": {
     "title": "Ngā Tūhononga",

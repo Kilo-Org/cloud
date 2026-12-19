@@ -4963,7 +4963,23 @@
     "historyPartialNotice": "{{date}} tarixindən əvvəlki istifadə hələ mövcud deyil, ona görə bu cəmlər tam olmaya bilər.",
     "historyNotBuiltNotice": "İstifadə tarixçəsi hələ mövcud deyil.",
     "viewDetails": "İstifadə təfərrüatlarına baxın",
-    "orgSelfEntryTitle": "Sizin istifadəniz"
+    "orgSelfEntryTitle": "Sizin istifadəniz",
+    "viewPicker": "İstifadə görünüşü",
+    "compute": {
+      "title": "Hesablama xərcləri",
+      "groupPicker": "Hesablama xərclərini qruplaşdır",
+      "byDay": "Günə görə",
+      "bySession": "Sessiyaya görə",
+      "payerPersonal": "Şəxsi hesab",
+      "payerNotice": "Ödəyən: {{payer}}. Model xərcləri ayrıca göstərilir. Tarixlər UTC ilədir.",
+      "emptyTitle": "Bu dövrdə hesablama xərcləri yoxdur.",
+      "truncated": "Daha çox xərc mövcuddur. Onları görmək üçün daha qısa tarix aralığı seçin.",
+      "sharedSession": "Paylaşılan və ya təyin edilməmiş hesablama",
+      "unassignedMember": "Təyin edilməyib",
+      "page": "Səhifə {{page}} · 100 sətirə qədər",
+      "previous": "Əvvəlki",
+      "next": "Növbəti"
+    }
   },
   "integrations": {
     "title": "İnteqrasiyalar",

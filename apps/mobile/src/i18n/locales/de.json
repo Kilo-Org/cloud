@@ -4963,7 +4963,23 @@
     "historyPartialNotice": "Die Nutzung vor dem {{date}} ist noch nicht verfügbar, daher sind diese Summen möglicherweise unvollständig.",
     "historyNotBuiltNotice": "Der Nutzungsverlauf ist noch nicht verfügbar.",
     "viewDetails": "Nutzungsdetails anzeigen",
-    "orgSelfEntryTitle": "Deine Nutzung"
+    "orgSelfEntryTitle": "Deine Nutzung",
+    "viewPicker": "Nutzungsansicht",
+    "compute": {
+      "title": "Compute-Kosten",
+      "groupPicker": "Compute-Kosten gruppieren",
+      "byDay": "Nach Tag",
+      "bySession": "Nach Sitzung",
+      "payerPersonal": "Persönliches Konto",
+      "payerNotice": "Bezahlt von: {{payer}}. Modellkosten werden separat aufgeführt. Datumsangaben verwenden UTC.",
+      "emptyTitle": "Keine Compute-Kosten in diesem Zeitraum.",
+      "truncated": "Weitere Kosten sind verfügbar. Wähle einen kürzeren Zeitraum, um sie anzuzeigen.",
+      "sharedSession": "Geteilte oder nicht zugewiesene Compute-Nutzung",
+      "unassignedMember": "Nicht zugewiesen",
+      "page": "Seite {{page}} · Bis zu 100 Zeilen",
+      "previous": "Zurück",
+      "next": "Weiter"
+    }
   },
   "integrations": {
     "title": "Integrationen",

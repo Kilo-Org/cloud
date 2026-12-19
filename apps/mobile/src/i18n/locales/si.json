@@ -4963,7 +4963,23 @@
     "historyPartialNotice": "{{date}} ට පෙර භාවිතය තවම ලබා ගත නොහැක, එබැවින් මෙම එකතු කිරීම් අසම්පූර්ණ විය හැක.",
     "historyNotBuiltNotice": "භාවිත ඉතිහාසය තවම ලබා ගත නොහැක.",
     "viewDetails": "භාවිත විස්තර බලන්න",
-    "orgSelfEntryTitle": "ඔබගේ භාවිතය"
+    "orgSelfEntryTitle": "ඔබගේ භාවිතය",
+    "viewPicker": "භාවිත දසුන",
+    "compute": {
+      "title": "ගණනය ගාස්තු",
+      "groupPicker": "ගණනය ගාස්තු කාණ්ඩගත කරන්න",
+      "byDay": "දින අනුව",
+      "bySession": "සැසිය අනුව",
+      "payerPersonal": "පුද්ගලික ගිණුම",
+      "payerNotice": "ගෙවන ලද්දේ: {{payer}}. ආකෘති ගාස්තු වෙන වෙනම ලැයිස්තුගත කර ඇත. දින සඳහා UTC භාවිත වේ.",
+      "emptyTitle": "මෙම කාලය තුළ ගණනය ගාස්තු නැත.",
+      "truncated": "තවත් ගාස්තු ඇත. ඒවා බැලීමට කෙටි දින පරාසයක් තෝරන්න.",
+      "sharedSession": "බෙදාගත් හෝ පැවරී නොමැති ගණනය",
+      "unassignedMember": "පැවරී නොමැති",
+      "page": "පිටුව {{page}} · පේළි 100ක් දක්වා",
+      "previous": "පෙර",
+      "next": "ඊළඟ"
+    }
   },
   "integrations": {
     "title": "ඒකාබද්ධ කිරීම්",

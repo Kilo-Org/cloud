@@ -5057,7 +5057,23 @@
     "historyPartialNotice": "L'ús anterior al {{date}} encara no està disponible, així que aquests totals poden estar incomplets.",
     "historyNotBuiltNotice": "L'historial d'ús encara no està disponible.",
     "viewDetails": "Mostra els detalls d'ús",
-    "orgSelfEntryTitle": "El teu ús"
+    "orgSelfEntryTitle": "El teu ús",
+    "viewPicker": "Vista d'ús",
+    "compute": {
+      "title": "Càrrecs de còmput",
+      "groupPicker": "Agrupa els càrrecs de còmput",
+      "byDay": "Per dia",
+      "bySession": "Per sessió",
+      "payerPersonal": "Compte personal",
+      "payerNotice": "Pagat per: {{payer}}. Els càrrecs dels models es mostren per separat. Les dates utilitzen UTC.",
+      "emptyTitle": "Cap càrrec de còmput en aquest període.",
+      "truncated": "Hi ha més càrrecs disponibles. Tria un interval de dates més curt per veure'ls.",
+      "sharedSession": "Còmput compartit o no assignat",
+      "unassignedMember": "No assignat",
+      "page": "Pàgina {{page}} · Fins a 100 files",
+      "previous": "Anterior",
+      "next": "Següent"
+    }
   },
   "integrations": {
     "title": "Integracions",

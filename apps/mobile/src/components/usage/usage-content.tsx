@@ -20,6 +20,7 @@ import {
 import { type UsageRange } from '@/lib/hooks/usage-window';
 import { isolateLtrBidiText } from '@/lib/bidi';
 
+import { ComputeChargesSection } from './compute-charges-section';
 import { UsageBarChart } from './usage-bar-chart';
 import { UsageBreakdownList } from './usage-breakdown-list';
 import { selectUsageErrorView } from './usage-error-view';
@@ -30,6 +31,13 @@ const RANGE_OPTIONS = [
   { value: '30d', labelKey: 'spendAlerts.window30d' },
   { value: '90d', labelKey: 'usage.range90d' },
 ] as const;
+
+const VIEW_OPTIONS = [
+  { value: 'usage', labelKey: 'usage.title' },
+  { value: 'compute', labelKey: 'usage.compute.title' },
+] as const;
+
+type UsageView = (typeof VIEW_OPTIONS)[number]['value'];
 
 /**
  * The metric options reuse the labels the rest of the app already gives these
@@ -110,8 +118,13 @@ export function UsageContent({ scope }: Readonly<{ scope: UsageScope }>) {
   const { t, i18n } = useTranslation();
   const [range, setRange] = useState<UsageRange>('30d');
   const [metric, setMetric] = useState<UsageMetric>('cost');
+  const [view, setView] = useState<UsageView>('usage');
   const usage = useUsageAnalytics(scope, range, metric);
 
+  const viewOptions = VIEW_OPTIONS.map(option => ({
+    value: option.value,
+    label: t(option.labelKey),
+  }));
   const rangeOptions = RANGE_OPTIONS.map(option => ({
     value: option.value,
     label: t(option.labelKey),
@@ -144,6 +157,13 @@ export function UsageContent({ scope }: Readonly<{ scope: UsageScope }>) {
     <View className="gap-6">
       <View className="gap-2">
         <SegmentedControl
+          options={viewOptions}
+          value={view}
+          onChange={setView}
+          accessibilityLabel={t('usage.viewPicker')}
+          semantics="tabs"
+        />
+        <SegmentedControl
           options={rangeOptions}
           value={range}
           onChange={setRange}
@@ -152,7 +172,7 @@ export function UsageContent({ scope }: Readonly<{ scope: UsageScope }>) {
         {scope.kind === 'organization' && !scope.orgWide && (
           <Text variant="caption">{t('usage.orgSelfNotice')}</Text>
         )}
-        {showHistoryNotice && (
+        {view === 'usage' && showHistoryNotice && (
           <Text variant="caption">
             {usage.coverageStart === null
               ? t('usage.historyNotBuiltNotice')
@@ -163,130 +183,138 @@ export function UsageContent({ scope }: Readonly<{ scope: UsageScope }>) {
         )}
       </View>
 
-      {summaryErrorView !== null && (
-        <QueryError
-          variant={summaryErrorView.variant}
-          onRetry={summaryErrorView.showRetry ? retryAll : undefined}
-          isRetrying={usage.isFetching}
-          placement="top"
-        />
-      )}
-
-      {loading && (
-        // The four tiles and the chart at their loaded size: a tile is a
-        // `Card` stack of a figure line, the tokens tile's caption and the
-        // label line, so the skeleton prints the same bars in the same order.
-        <View className="gap-6">
-          <View className="gap-3">
-            <View className="flex-row gap-3">
-              <Card className="flex-1">
-                <Skeleton className="h-6 w-16" />
-                <Skeleton className="h-3 w-20" />
-              </Card>
-              <Card className="flex-1">
-                <Skeleton className="h-6 w-16" />
-                <Skeleton className="h-3 w-20" />
-              </Card>
-            </View>
-            <View className="flex-row gap-3">
-              <Card className="flex-1">
-                <Skeleton className="h-6 w-16" />
-                <Skeleton className="h-3 w-20" />
-                <View className="min-h-8">
-                  <Skeleton className="h-3 w-20" />
-                </View>
-              </Card>
-              <Card className="flex-1">
-                <Skeleton className="h-6 w-16" />
-                <Skeleton className="h-3 w-20" />
-              </Card>
-            </View>
-          </View>
-          <Card>
-            <Skeleton className="h-32 w-full rounded-lg" />
-          </Card>
-        </View>
-      )}
-
-      {!loading && !failed && empty && (
-        <EmptyState icon={LineChart} title={t('usage.emptyTitle')} placement="top" />
-      )}
-
-      {!loading && !failed && summary !== undefined && !empty && (
+      {view === 'compute' ? (
+        <ComputeChargesSection scope={scope} range={range} />
+      ) : (
         <>
-          <View className="gap-3">
-            <View className="flex-row gap-3">
-              <StatTile
-                label={t('common.cost')}
-                value={isolateLtrBidiText(formatUsageCost(summary.costMicrodollars, i18n.language))}
-              />
-              <StatTile
-                label={t('organization.usageStats.requests')}
-                value={formatNumber(summary.requestCount, i18n.language)}
-              />
-            </View>
-            <View className="flex-row gap-3">
-              <StatTile
-                label={t('codeReviewer.reviewDetail.tokens')}
-                value={formatNumber(summary.totalTokens, i18n.language, {
-                  notation: 'compact',
-                  maximumFractionDigits: 1,
-                })}
-                subtext={t('codeReviewer.reviewDetail.tokensInOut', {
-                  input: formatNumber(summary.inputTokens, i18n.language, {
-                    notation: 'compact',
-                    maximumFractionDigits: 1,
-                  }),
-                  output: formatNumber(summary.outputTokens, i18n.language, {
-                    notation: 'compact',
-                    maximumFractionDigits: 1,
-                  }),
-                })}
-              />
-              <StatTile
-                label={t('usage.avgCostPerRequest')}
-                value={isolateLtrBidiText(
-                  formatUsageCostPrecise(summary.costPerRequest, i18n.language)
-                )}
-              />
-            </View>
-          </View>
-
-          <View className="gap-3">
-            <SegmentedControl
-              options={metricOptions}
-              value={metric}
-              onChange={setMetric}
-              accessibilityLabel={t('usage.metricPicker')}
-            />
-            {seriesErrorView !== null ? (
-              <QueryError
-                variant={seriesErrorView.variant}
-                onRetry={seriesErrorView.showRetry ? retryAll : undefined}
-                isRetrying={usage.isFetching}
-              />
-            ) : (
-              <UsageBarChart
-                points={usage.points ?? []}
-                accessibilityLabel={t('usage.chartA11y', { metric: metricLabel })}
-              />
-            )}
-          </View>
-
-          {breakdownErrorView !== null ? (
+          {summaryErrorView !== null && (
             <QueryError
-              variant={breakdownErrorView.variant}
-              onRetry={breakdownErrorView.showRetry ? retryAll : undefined}
+              variant={summaryErrorView.variant}
+              onRetry={summaryErrorView.showRetry ? retryAll : undefined}
               isRetrying={usage.isFetching}
+              placement="top"
             />
-          ) : (
+          )}
+
+          {loading && (
+            // The four tiles and the chart at their loaded size: a tile is a
+            // `Card` stack of a figure line, the tokens tile's caption and the
+            // label line, so the skeleton prints the same bars in the same order.
+            <View className="gap-6">
+              <View className="gap-3">
+                <View className="flex-row gap-3">
+                  <Card className="flex-1">
+                    <Skeleton className="h-6 w-16" />
+                    <Skeleton className="h-3 w-20" />
+                  </Card>
+                  <Card className="flex-1">
+                    <Skeleton className="h-6 w-16" />
+                    <Skeleton className="h-3 w-20" />
+                  </Card>
+                </View>
+                <View className="flex-row gap-3">
+                  <Card className="flex-1">
+                    <Skeleton className="h-6 w-16" />
+                    <Skeleton className="h-3 w-20" />
+                    <View className="min-h-8">
+                      <Skeleton className="h-3 w-20" />
+                    </View>
+                  </Card>
+                  <Card className="flex-1">
+                    <Skeleton className="h-6 w-16" />
+                    <Skeleton className="h-3 w-20" />
+                  </Card>
+                </View>
+              </View>
+              <Card>
+                <Skeleton className="h-32 w-full rounded-lg" />
+              </Card>
+            </View>
+          )}
+
+          {!loading && !failed && empty && (
+            <EmptyState icon={LineChart} title={t('usage.emptyTitle')} placement="top" />
+          )}
+
+          {!loading && !failed && summary !== undefined && !empty && (
             <>
-              <UsageBreakdownList title={t('usage.topModels')} entries={usage.models ?? []} />
-              <UsageBreakdownList
-                title={t('usage.topFeatures')}
-                entries={usage.features ?? []}
-                humanize
-              />
+              <View className="gap-3">
+                <View className="flex-row gap-3">
+                  <StatTile
+                    label={t('common.cost')}
+                    value={isolateLtrBidiText(
+                      formatUsageCost(summary.costMicrodollars, i18n.language)
+                    )}
+                  />
+                  <StatTile
+                    label={t('organization.usageStats.requests')}
+                    value={formatNumber(summary.requestCount, i18n.language)}
+                  />
+                </View>
+                <View className="flex-row gap-3">
+                  <StatTile
+                    label={t('codeReviewer.reviewDetail.tokens')}
+                    value={formatNumber(summary.totalTokens, i18n.language, {
+                      notation: 'compact',
+                      maximumFractionDigits: 1,
+                    })}
+                    subtext={t('codeReviewer.reviewDetail.tokensInOut', {
+                      input: formatNumber(summary.inputTokens, i18n.language, {
+                        notation: 'compact',
+                        maximumFractionDigits: 1,
+                      }),
+                      output: formatNumber(summary.outputTokens, i18n.language, {
+                        notation: 'compact',
+                        maximumFractionDigits: 1,
+                      }),
+                    })}
+                  />
+                  <StatTile
+                    label={t('usage.avgCostPerRequest')}
+                    value={isolateLtrBidiText(
+                      formatUsageCostPrecise(summary.costPerRequest, i18n.language)
+                    )}
+                  />
+                </View>
+              </View>
+
+              <View className="gap-3">
+                <SegmentedControl
+                  options={metricOptions}
+                  value={metric}
+                  onChange={setMetric}
+                  accessibilityLabel={t('usage.metricPicker')}
+                />
+                {seriesErrorView !== null ? (
+                  <QueryError
+                    variant={seriesErrorView.variant}
+                    onRetry={seriesErrorView.showRetry ? retryAll : undefined}
+                    isRetrying={usage.isFetching}
+                  />
+                ) : (
+                  <UsageBarChart
+                    points={usage.points ?? []}
+                    accessibilityLabel={t('usage.chartA11y', { metric: metricLabel })}
+                  />
+                )}
+              </View>
+
+              {breakdownErrorView !== null ? (
+                <QueryError
+                  variant={breakdownErrorView.variant}
+                  onRetry={breakdownErrorView.showRetry ? retryAll : undefined}
+                  isRetrying={usage.isFetching}
+                />
+              ) : (
+                <>
+                  <UsageBreakdownList title={t('usage.topModels')} entries={usage.models ?? []} />
+                  <UsageBreakdownList
+                    title={t('usage.topFeatures')}
+                    entries={usage.features ?? []}
+                    humanize
+                  />
+                </>
+              )}
             </>
           )}
         </>

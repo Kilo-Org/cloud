@@ -347,6 +347,8 @@ file	screen	source	platform	loading	empty	happy	retryable-error	non-retryable-er
 (app)/usage.tsx	(app)/usage	route	ios	T3-L05 force:loading kiloapp:///(app)/usage	S:app:usage-evidence ; B:T1-G04c	T1-G04c kiloapp:///(app)/usage ; S:app:usage-evidence	none	none	none	none	S:app:usage-evidence
 (app)/voice-language-picker.tsx	(app)/voice-language-picker	route	android	n/a	n/a: fixed list	T2-G18 kiloapp:///(app)/voice-language-picker	n/a	n/a	n/a	n/a	n/a
 (app)/voice-language-picker.tsx	(app)/voice-language-picker	route	ios	n/a	n/a: fixed list	T2-G18 kiloapp:///(app)/voice-language-picker	n/a	n/a	n/a	n/a	n/a
+(auth)/compute-charges-fixture.tsx	(auth)/compute-charges-fixture	dev-fixture	android	F:dev/compute-charges-fixture?state=loading	F:dev/compute-charges-fixture?state=empty	F:dev/compute-charges-fixture?state=happy ; F:dev/compute-charges-fixture?state=org	F:dev/compute-charges-fixture?state=error	n/a: no terminal branch	n/a: no permission read	n/a	none
+(auth)/compute-charges-fixture.tsx	(auth)/compute-charges-fixture	dev-fixture	ios	F:dev/compute-charges-fixture?state=loading	F:dev/compute-charges-fixture?state=empty	F:dev/compute-charges-fixture?state=happy ; F:dev/compute-charges-fixture?state=org	F:dev/compute-charges-fixture?state=error	n/a: no terminal branch	n/a: no permission read	n/a	none
 (auth)/design-system-fixture.tsx	(auth)/design-system-fixture	dev-fixture	android	n/a	n/a	Gauth kiloapp:///(auth)/design-system-fixture	n/a	n/a	n/a	n/a	none
 (auth)/design-system-fixture.tsx	(auth)/design-system-fixture	dev-fixture	ios	n/a	n/a	Gauth kiloapp:///(auth)/design-system-fixture	n/a	n/a	n/a	n/a	none
 (auth)/language-picker.tsx	(auth)/language-picker	route	android	n/a	n/a	none	n/a	n/a	n/a	n/a	none

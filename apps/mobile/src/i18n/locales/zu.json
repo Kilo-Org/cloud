@@ -4963,7 +4963,23 @@
     "historyPartialNotice": "Ukusetshenziswa ngaphambi kwe-{{date}} akutholakali okwamanje, ngakho lezi zibalo zingase zingaphelele.",
     "historyNotBuiltNotice": "Umlando wokusetshenziswa awutholakali okwamanje.",
     "viewDetails": "Buka imininingwane yokusetshenziswa",
-    "orgSelfEntryTitle": "Ukusetshenziswa kwakho"
+    "orgSelfEntryTitle": "Ukusetshenziswa kwakho",
+    "viewPicker": "Ukubuka kokusetshenziswa",
+    "compute": {
+      "title": "Izindleko zekhompyutha",
+      "groupPicker": "Hlanganisa izindleko zekhompyutha",
+      "byDay": "Ngosuku",
+      "bySession": "Ngeseshini",
+      "payerPersonal": "I-akhawunti yomuntu siqu",
+      "payerNotice": "Kukhokhwe ngu: {{payer}}. Izindleko zamamodeli zibhalwe ngokwehlukile. Izinsuku zisebenzisa i-UTC.",
+      "emptyTitle": "Azikho izindleko zekhompyutha kulesi sikhathi.",
+      "truncated": "Kukhona izindleko ezengeziwe. Khetha isikhawu sezinsuku esifushane ukuze uzibone.",
+      "sharedSession": "Ikhompyutha eyabiwe noma engabelwe",
+      "unassignedMember": "Ongabelwe",
+      "page": "Ikhasi {{page}} · Kuze kube yimigqa engu-100",
+      "previous": "Edlule",
+      "next": "Okulandelayo"
+    }
   },
   "integrations": {
     "title": "Ukuhlanganiswa",

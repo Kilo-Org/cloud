@@ -5057,7 +5057,23 @@
     "historyPartialNotice": "השימוש לפני {{date}} עדיין אינו זמין, ולכן ייתכן שהסכומים האלה חלקיים.",
     "historyNotBuiltNotice": "היסטוריית השימוש עדיין אינה זמינה.",
     "viewDetails": "הצגת פרטי השימוש",
-    "orgSelfEntryTitle": "השימוש שלך"
+    "orgSelfEntryTitle": "השימוש שלך",
+    "viewPicker": "תצוגת שימוש",
+    "compute": {
+      "title": "חיובי מחשוב",
+      "groupPicker": "קיבוץ חיובי מחשוב",
+      "byDay": "לפי יום",
+      "bySession": "לפי סשן",
+      "payerPersonal": "חשבון אישי",
+      "payerNotice": "שולם על ידי: {{payer}}. חיובי המודלים מוצגים בנפרד. התאריכים לפי UTC.",
+      "emptyTitle": "אין חיובי מחשוב בתקופה זו.",
+      "truncated": "קיימים חיובים נוספים. יש לבחור טווח תאריכים קצר יותר כדי להציג אותם.",
+      "sharedSession": "מחשוב משותף או לא משויך",
+      "unassignedMember": "לא משויך",
+      "page": "עמוד {{page}} · עד 100 שורות",
+      "previous": "הקודם",
+      "next": "הבא"
+    }
   },
   "integrations": {
     "title": "אינטגרציות",

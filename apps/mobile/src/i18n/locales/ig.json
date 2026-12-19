@@ -4881,7 +4881,23 @@
     "historyPartialNotice": "Ojiji tupu {{date}} adịbeghị ugbu a, ya mere ọnụ ọgụgụ ndị a nwere ike ịbụ nke zughị ezu.",
     "historyNotBuiltNotice": "Akụkọ ojiji adịbeghị ugbu a.",
     "viewDetails": "Lee nkọwa ojiji",
-    "orgSelfEntryTitle": "Ojiji gị"
+    "orgSelfEntryTitle": "Ojiji gị",
+    "viewPicker": "Nlele ojiji",
+    "compute": {
+      "title": "Ụgwọ mgbako",
+      "groupPicker": "Kewaa ụgwọ mgbako",
+      "byDay": "Site n'ụbọchị",
+      "bySession": "Site na nnọkọ",
+      "payerPersonal": "Akaụntụ nkeonwe",
+      "payerNotice": "Akwụrụ site na: {{payer}}. A na-edepụta ụgwọ ụdị iche. Ụbọchị na-eji UTC.",
+      "emptyTitle": "Enweghị ụgwọ mgbako n'oge a.",
+      "truncated": "Enwere ụgwọ ndị ọzọ. Họrọ oke ụbọchị dị mkpụmkpụ ka ị lee ha.",
+      "sharedSession": "Mgbako a kekọrịtara ma ọ bụ nke ekenyeghị",
+      "unassignedMember": "Ekenyeghị",
+      "page": "Ibe {{page}} · Ruo ahịrị 100",
+      "previous": "Nke gara aga",
+      "next": "Nke ọzọ"
+    }
   },
   "integrations": {
     "title": "Njikọ",

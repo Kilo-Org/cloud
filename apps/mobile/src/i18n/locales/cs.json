@@ -5151,7 +5151,23 @@
     "historyPartialNotice": "Využití před {{date}} zatím není k dispozici, proto mohou být tyto součty neúplné.",
     "historyNotBuiltNotice": "Historie využití zatím není k dispozici.",
     "viewDetails": "Zobrazit podrobnosti o využití",
-    "orgSelfEntryTitle": "Vaše využití"
+    "orgSelfEntryTitle": "Vaše využití",
+    "viewPicker": "Zobrazení využití",
+    "compute": {
+      "title": "Náklady na výpočet",
+      "groupPicker": "Seskupení nákladů na výpočet",
+      "byDay": "Po dnech",
+      "bySession": "Po relacích",
+      "payerPersonal": "Osobní účet",
+      "payerNotice": "Hradí: {{payer}}. Náklady na modely jsou uvedeny zvlášť. Datumy jsou v UTC.",
+      "emptyTitle": "V tomto období nejsou žádné náklady na výpočet.",
+      "truncated": "K dispozici je více nákladů. Chcete-li je zobrazit, zvolte kratší časové období.",
+      "sharedSession": "Sdílený nebo nepřiřazený výpočet",
+      "unassignedMember": "Nepřiřazeno",
+      "page": "Strana {{page}} · Až 100 řádků",
+      "previous": "Předchozí",
+      "next": "Další"
+    }
   },
   "integrations": {
     "title": "Integrace",

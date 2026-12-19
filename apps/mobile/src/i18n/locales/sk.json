@@ -5151,7 +5151,23 @@
     "historyPartialNotice": "Využitie pred {{date}} zatiaľ nie je k dispozícii, preto môžu byť tieto súčty neúplné.",
     "historyNotBuiltNotice": "História využitia zatiaľ nie je k dispozícii.",
     "viewDetails": "Zobraziť podrobnosti o využití",
-    "orgSelfEntryTitle": "Vaše využitie"
+    "orgSelfEntryTitle": "Vaše využitie",
+    "viewPicker": "Pohľad na využitie",
+    "compute": {
+      "title": "Poplatky za výpočet",
+      "groupPicker": "Zoskupiť poplatky za výpočet",
+      "byDay": "Po dňoch",
+      "bySession": "Po reláciách",
+      "payerPersonal": "Osobný účet",
+      "payerNotice": "Platí: {{payer}}. Poplatky za model sú uvedené samostatne. Dátumy sú v UTC.",
+      "emptyTitle": "V tomto období nie sú žiadne poplatky za výpočet.",
+      "truncated": "K dispozícii je viac poplatkov. Ak ich chcete zobraziť, zvoľte kratšie časové obdobie.",
+      "sharedSession": "Zdieľaný alebo nepriradený výpočet",
+      "unassignedMember": "Nepriradený",
+      "page": "Strana {{page}} · až 100 riadkov",
+      "previous": "Predchádzajúca",
+      "next": "Ďalšia"
+    }
   },
   "integrations": {
     "title": "Integrácie",

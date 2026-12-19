@@ -4963,7 +4963,23 @@
     "historyPartialNotice": "Chưa có mức sử dụng trước {{date}}, nên các tổng này có thể chưa đầy đủ.",
     "historyNotBuiltNotice": "Chưa có lịch sử mức sử dụng.",
     "viewDetails": "Xem chi tiết mức sử dụng",
-    "orgSelfEntryTitle": "Mức sử dụng của bạn"
+    "orgSelfEntryTitle": "Mức sử dụng của bạn",
+    "viewPicker": "Chế độ xem mức sử dụng",
+    "compute": {
+      "title": "Chi phí tính toán",
+      "groupPicker": "Nhóm chi phí tính toán",
+      "byDay": "Theo ngày",
+      "bySession": "Theo phiên",
+      "payerPersonal": "Tài khoản cá nhân",
+      "payerNotice": "Thanh toán bởi: {{payer}}. Chi phí mô hình được liệt kê riêng. Ngày sử dụng UTC.",
+      "emptyTitle": "Không có chi phí tính toán trong kỳ này.",
+      "truncated": "Còn có thêm chi phí. Chọn khoảng thời gian ngắn hơn để xem.",
+      "sharedSession": "Tính toán dùng chung hoặc chưa được gán",
+      "unassignedMember": "Chưa được gán",
+      "page": "Trang {{page}} · Tối đa 100 dòng",
+      "previous": "Trước",
+      "next": "Tiếp"
+    }
   },
   "integrations": {
     "title": "Tích hợp",

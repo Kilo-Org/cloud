@@ -4883,7 +4883,23 @@
     "historyPartialNotice": "Ìlò ṣáájú {{date}} kò tíì wà, nítorí náà àwọn àpapọ̀ wọ̀nyí lè jẹ́ àìpé.",
     "historyNotBuiltNotice": "Ìtàn ìlò kò tíì wà.",
     "viewDetails": "Wo àlàyé ìlò",
-    "orgSelfEntryTitle": "Ìlò tìrẹ"
+    "orgSelfEntryTitle": "Ìlò tìrẹ",
+    "viewPicker": "Ìwò ìlò",
+    "compute": {
+      "title": "Àwọn ìsanwó ìṣirò",
+      "groupPicker": "Ṣe àkójọpọ̀ àwọn ìsanwó ìṣirò",
+      "byDay": "Nípasẹ̀ ọjọ́",
+      "bySession": "Nípasẹ̀ ìpàdé",
+      "payerPersonal": "Àkọọ́lẹ̀ ara ẹni",
+      "payerNotice": "Ti san nipasẹ: {{payer}}. Àwọn ìsanwó àwòṣe ni a ṣe àkọsílẹ̀ lọ́tọ̀ọ̀tọ̀. Àwọn ọjọ́ ń lo UTC.",
+      "emptyTitle": "Kò sí àwọn ìsanwó ìṣirò ní sáà yìí.",
+      "truncated": "Àwọn ìsanwó míì wà. Yan sáà ọjọ́ tó kúrú láti wo wọ́n.",
+      "sharedSession": "Ìṣirò tí a pín tàbí tí a kò yàn",
+      "unassignedMember": "A kò yàn",
+      "page": "Ojú-ìwé {{page}} · Títí dé 100 ìlà",
+      "previous": "Tẹ́lẹ̀",
+      "next": "Tókàn"
+    }
   },
   "integrations": {
     "title": "Àwọn Ìsopọ̀",

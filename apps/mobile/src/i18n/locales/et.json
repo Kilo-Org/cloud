@@ -4963,7 +4963,23 @@
     "historyPartialNotice": "Kasutus enne kuupäeva {{date}} pole veel saadaval, seega võivad need kogusummad olla puudulikud.",
     "historyNotBuiltNotice": "Kasutusajalugu pole veel saadaval.",
     "viewDetails": "Vaata kasutuse üksikasju",
-    "orgSelfEntryTitle": "Sinu kasutus"
+    "orgSelfEntryTitle": "Sinu kasutus",
+    "viewPicker": "Kasutusvaade",
+    "compute": {
+      "title": "Arvutuskulud",
+      "groupPicker": "Rühmita arvutuskulud",
+      "byDay": "Päeva järgi",
+      "bySession": "Sessiooni järgi",
+      "payerPersonal": "Isiklik konto",
+      "payerNotice": "Maksja: {{payer}}. Mudelikulud on loetletud eraldi. Kuupäevad on UTC järgi.",
+      "emptyTitle": "Sellel perioodil arvutuskulusid pole.",
+      "truncated": "Rohkem kulusid on saadaval. Nende vaatamiseks vali lühem ajavahemik.",
+      "sharedSession": "Jagatud või määramata arvutusressursid",
+      "unassignedMember": "Määramata",
+      "page": "Leht {{page}} · Kuni 100 rida",
+      "previous": "Eelmine",
+      "next": "Järgmine"
+    }
   },
   "integrations": {
     "title": "Integratsioonid",

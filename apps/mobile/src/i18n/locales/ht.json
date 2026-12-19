@@ -4963,7 +4963,23 @@
     "historyPartialNotice": "Itilizasyon anvan {{date}} poko disponib, kidonk total sa yo ka pa konplè.",
     "historyNotBuiltNotice": "Istwa itilizasyon poko disponib.",
     "viewDetails": "Wè detay itilizasyon",
-    "orgSelfEntryTitle": "Itilizasyon ou"
+    "orgSelfEntryTitle": "Itilizasyon ou",
+    "viewPicker": "Vi itilizasyon",
+    "compute": {
+      "title": "Depans kalkil",
+      "groupPicker": "Gwoupe depans kalkil",
+      "byDay": "Pa jou",
+      "bySession": "Pa sesyon",
+      "payerPersonal": "Kont pèsonèl",
+      "payerNotice": "Peye pa: {{payer}}. Depans modèl yo endike separeman. Dat yo itilize UTC.",
+      "emptyTitle": "Pa gen depans kalkil nan peryòd sa a.",
+      "truncated": "Gen plis depans disponib. Chwazi yon peryòd dat pi kout pou wè yo.",
+      "sharedSession": "Kalkil pataje oswa pa asiyen",
+      "unassignedMember": "Pa asiyen",
+      "page": "Paj {{page}} · Jiska 100 liy",
+      "previous": "Anvan",
+      "next": "Apre"
+    }
   },
   "integrations": {
     "title": "Entegrasyon",

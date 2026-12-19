@@ -4879,7 +4879,23 @@
     "historyPartialNotice": "Penggunaan sebelum {{date}} belum tersedia, jadi total ini mungkin tidak lengkap.",
     "historyNotBuiltNotice": "Riwayat penggunaan belum tersedia.",
     "viewDetails": "Lihat detail penggunaan",
-    "orgSelfEntryTitle": "Penggunaan Anda"
+    "orgSelfEntryTitle": "Penggunaan Anda",
+    "viewPicker": "Tampilan penggunaan",
+    "compute": {
+      "title": "Biaya komputasi",
+      "groupPicker": "Kelompokkan biaya komputasi",
+      "byDay": "Per hari",
+      "bySession": "Per sesi",
+      "payerPersonal": "Akun pribadi",
+      "payerNotice": "Dibayar oleh: {{payer}}. Biaya model dicantumkan secara terpisah. Tanggal menggunakan UTC.",
+      "emptyTitle": "Tidak ada biaya komputasi pada periode ini.",
+      "truncated": "Masih ada biaya lainnya. Pilih rentang tanggal yang lebih pendek untuk melihatnya.",
+      "sharedSession": "Komputasi bersama atau belum ditetapkan",
+      "unassignedMember": "Belum ditetapkan",
+      "page": "Halaman {{page}} · Hingga 100 baris",
+      "previous": "Sebelumnya",
+      "next": "Berikutnya"
+    }
   },
   "integrations": {
     "title": "Integrasi",

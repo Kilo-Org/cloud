@@ -674,7 +674,12 @@ export class ToolCgroupManager {
     const pids = new Set<number>();
     try {
       const content = await readFile(join(selfDir, 'cgroup.procs'), 'utf8');
-      for (const pid of parseProcessIdList(content)) pids.add(pid);
+      const wrapperPids = parseProcessIdList(content);
+      // A cgroup.procs read that omits the wrapper itself is from a different
+      // hierarchy than the wrapper's membership; do not trust it as the sweep
+      // scope, or the snapshot would silently skip unrelated descendants.
+      if (!wrapperPids.has(this.config.selfPid)) return undefined;
+      for (const pid of wrapperPids) pids.add(pid);
     } catch {
       return undefined;
     }

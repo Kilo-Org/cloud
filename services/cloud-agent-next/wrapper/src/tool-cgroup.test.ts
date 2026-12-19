@@ -510,6 +510,22 @@ describe('ToolCgroupManager.sweep', () => {
     expect(migratedPids(config, 'kilo-server')).toEqual([101, 102]);
   });
 
+  it('falls back to the full proc table when cgroup.procs omits the wrapper pid', async () => {
+    const config = makeConfig({});
+    const manager = new ToolCgroupManager(config, () => {});
+    manager.setup();
+    const wrapperCgroupDir = join(config.cgroupRoot, 'cloudchamber_v2', 'abc_oci');
+    mkdirSync(wrapperCgroupDir, { recursive: true });
+    writeFileSync(join(wrapperCgroupDir, 'cgroup.procs'), '105\n');
+    writeFileSync(join(config.cgroupRoot, 'kilo-tools', 'cgroup.procs'), '103\n');
+    writeFileSync(join(config.cgroupRoot, 'kilo-server', 'cgroup.procs'), '101\n102\n');
+
+    await manager.sweep();
+
+    expect(migratedPids(config, 'kilo-tools')).toEqual([103, 104, 105]);
+    expect(migratedPids(config, 'kilo-server')).toEqual([101, 102]);
+  });
+
   it('migrates tool pids into kilo-tools and the server chain into kilo-server', async () => {
     const config = makeConfig({});
     const manager = new ToolCgroupManager(config, () => {});

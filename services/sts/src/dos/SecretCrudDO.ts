@@ -15,6 +15,7 @@ import {
 } from '../audit/events';
 import { AuditLog, scheduleAlarmAt } from '../audit/log';
 import { RELAY_DELAY_MS } from '../constants';
+import { AUDIT_TABLE_SPECS } from '../db/audit-tables';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { policyIndex } from '../policy';
 import type { PolicyIndex } from '../policy/load';
@@ -57,7 +58,7 @@ type SecretCrudTableSpec = {
   readonly name: string;
   readonly columns: readonly SecretCrudColumnSpec[];
   readonly primaryKey?: readonly string[];
-  readonly indexes?: readonly { name: string; columns: readonly string[] }[];
+  readonly indexes?: readonly { name: string; columns: readonly string[]; unique?: boolean }[];
 };
 
 /** Every persisted `SecretChangeRow` field named once: column, definition, upsert mutability. */
@@ -191,28 +192,7 @@ const SECRET_CRUD_TABLES: readonly SecretCrudTableSpec[] = [
       ['used_at', 'INTEGER NOT NULL'],
     ],
   },
-  {
-    name: 'audit_event',
-    columns: [
-      ['seq', 'INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL'],
-      ['event', 'TEXT NOT NULL'],
-      ['created_at', 'INTEGER NOT NULL'],
-    ],
-  },
-  {
-    name: 'audit_watermark',
-    columns: [
-      ['id', 'INTEGER PRIMARY KEY NOT NULL'],
-      ['relayed_seq', 'INTEGER NOT NULL'],
-    ],
-  },
-  {
-    name: 'audit_prune',
-    columns: [
-      ['id', 'INTEGER PRIMARY KEY NOT NULL'],
-      ['pruned_at', 'INTEGER NOT NULL'],
-    ],
-  },
+  ...AUDIT_TABLE_SPECS,
 ];
 
 function createTableDdl(table: SecretCrudTableSpec): string {
@@ -222,7 +202,7 @@ function createTableDdl(table: SecretCrudTableSpec): string {
     `CREATE TABLE IF NOT EXISTS ${table.name} (${columns.join(', ')});`,
     ...(table.indexes ?? []).map(
       index =>
-        `CREATE INDEX IF NOT EXISTS ${index.name} ON ${table.name} (${index.columns.join(', ')});`
+        `CREATE ${index.unique === true ? 'UNIQUE ' : ''}INDEX IF NOT EXISTS ${index.name} ON ${table.name} (${index.columns.join(', ')});`
     ),
   ].join('\n');
 }

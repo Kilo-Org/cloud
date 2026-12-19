@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from '@jest/globals';
+import { ORGANIZATION_TRIAL_DURATION_DAYS } from '@kilocode/organization-entitlement';
 import type * as ConstantsModule from './constants';
 
 const ENV_KEYS = [
@@ -25,6 +26,27 @@ function loadConstants(overrides: Partial<Record<(typeof ENV_KEYS)[number], stri
 
 afterEach(() => {
   jest.restoreAllMocks();
+});
+
+describe('TRIAL_DURATION_DAYS', () => {
+  it('equals the organization entitlement trial duration', () => {
+    expect(loadConstants({}).TRIAL_DURATION_DAYS).toBe(ORGANIZATION_TRIAL_DURATION_DAYS);
+  });
+
+  it('tracks the organization entitlement constant instead of hardcoding a copy', () => {
+    let loaded!: typeof ConstantsModule;
+    try {
+      jest.isolateModules(() => {
+        jest.doMock('@kilocode/organization-entitlement', () => ({
+          ORGANIZATION_TRIAL_DURATION_DAYS: 99,
+        }));
+        loaded = jest.requireActual<typeof ConstantsModule>('./constants');
+      });
+    } finally {
+      jest.dontMock('@kilocode/organization-entitlement');
+    }
+    expect(loaded.TRIAL_DURATION_DAYS).toBe(99);
+  });
 });
 
 describe('allow_fake_login', () => {

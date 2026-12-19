@@ -235,11 +235,23 @@ const CONCURRENT_DROP_TARGET = new RegExp(
   'i'
 );
 
-type ConcurrentIndexStatement = {
-  kind: 'create' | 'drop';
+type ConcurrentCreateIndex = {
+  kind: 'create';
+  text: string;
+  qualifiedName: string;
+  indexName: string;
+  tableQualifiedName: string;
+  definitionSuffix: string;
+  unique: boolean;
+};
+
+type ConcurrentDropIndex = {
+  kind: 'drop';
   text: string;
   qualifiedName: string;
 };
+
+type ConcurrentIndexStatement = ConcurrentCreateIndex | ConcurrentDropIndex;
 
 function unquoteIdent(identifier: string): string {
   return identifier.startsWith('"')
@@ -251,7 +263,7 @@ function quoteIdent(identifier: string): string {
   return `"${identifier.replaceAll('"', '""')}"`;
 }
 
-function parseConcurrentIndex(text: string): ConcurrentIndexStatement {
+function parseConcurrentIndex(text: string): ConcurrentCreateIndex {
   const match = CONCURRENT_INDEX_TARGET.exec(text);
   if (!match) throw new MigrationStateError('Invalid CREATE INDEX CONCURRENTLY statement');
   const [, indexFirst, indexSecond, tableFirst, tableSecond] = match;
@@ -267,10 +279,22 @@ function parseConcurrentIndex(text: string): ConcurrentIndexStatement {
         : undefined;
   const qualifiedName =
     schema === undefined ? quoteIdent(indexName) : `${quoteIdent(schema)}.${quoteIdent(indexName)}`;
-  return { kind: 'create', text, qualifiedName };
+  const tableQualifiedName =
+    tableSecond === undefined
+      ? quoteIdent(unquoteIdent(tableFirst))
+      : `${quoteIdent(unquoteIdent(tableFirst))}.${quoteIdent(unquoteIdent(tableSecond))}`;
+  return {
+    kind: 'create',
+    text,
+    qualifiedName,
+    indexName,
+    tableQualifiedName,
+    definitionSuffix: text.slice(match[0].length),
+    unique: /^CREATE\s+UNIQUE\s+INDEX\b/i.test(text),
+  };
 }
 
-function parseConcurrentDropIndex(text: string): ConcurrentIndexStatement {
+function parseConcurrentDropIndex(text: string): ConcurrentDropIndex {
   const match = CONCURRENT_DROP_TARGET.exec(text);
   const [indexFirst, indexSecond] = match?.slice(1) ?? [];
   if (indexFirst === undefined) {
@@ -298,11 +322,11 @@ function drizzleStatements(source: string): string[] {
 function concurrentIndexStatements(
   statements: readonly string[]
 ): ConcurrentIndexStatement[] | undefined {
-  const concurrent = statements.flatMap(text => {
-    if (CREATE_CONCURRENT_INDEX.test(text)) return [parseConcurrentIndex(text)];
-    if (DROP_CONCURRENT_INDEX.test(text)) return [parseConcurrentDropIndex(text)];
-    return [];
-  });
+  const concurrent: ConcurrentIndexStatement[] = [];
+  for (const text of statements) {
+    if (CREATE_CONCURRENT_INDEX.test(text)) concurrent.push(parseConcurrentIndex(text));
+    else if (DROP_CONCURRENT_INDEX.test(text)) concurrent.push(parseConcurrentDropIndex(text));
+  }
   if (concurrent.length === 0) return undefined;
   if (concurrent.length !== statements.length) {
     throw new MigrationStateError(
@@ -335,6 +359,180 @@ async function existingIndexValidity(
   return rows[0]?.valid;
 }
 
+async function isPartitionedTable(client: pg.Client, tableQualifiedName: string): Promise<boolean> {
+  const { rows } = await client.query<{ relkind: string }>(
+    `SELECT c.relkind
+     FROM pg_catalog.pg_class c
+     WHERE c.oid = pg_catalog.to_regclass($1)`,
+    [tableQualifiedName]
+  );
+  return rows[0]?.relkind === 'p';
+}
+
+async function hasChildPartitions(client: pg.Client, tableQualifiedName: string): Promise<boolean> {
+  const { rows } = await client.query<{ has_children: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1
+       FROM pg_catalog.pg_inherits
+       WHERE inhparent = pg_catalog.to_regclass($1)
+     ) AS has_children`,
+    [tableQualifiedName]
+  );
+  return rows[0]?.has_children === true;
+}
+
+type PartitionChild = { oid: string; schema: string; name: string; relkind: string };
+
+/**
+ * Direct child partitions whose index is not attached to the given parent index. The anti-join
+ * runs in the same snapshot as the child lookup, so a partition created or auto-attached between
+ * queries cannot be built or attached twice.
+ */
+async function unattachedPartitions(
+  client: pg.Client,
+  tableQualifiedName: string,
+  parentIndexQualifiedName: string
+): Promise<PartitionChild[]> {
+  const { rows } = await client.query<PartitionChild>(
+    `SELECT child.oid::text AS oid, n.nspname AS schema, child.relname AS name,
+            child.relkind::text AS relkind
+     FROM pg_catalog.pg_inherits ti
+     JOIN pg_catalog.pg_class child ON child.oid = ti.inhrelid
+     JOIN pg_catalog.pg_namespace n ON n.oid = child.relnamespace
+     WHERE ti.inhparent = pg_catalog.to_regclass($1)
+       AND NOT EXISTS (
+         SELECT 1
+         FROM pg_catalog.pg_inherits ii
+         JOIN pg_catalog.pg_index pi ON pi.indexrelid = ii.inhrelid
+         WHERE ii.inhparent = pg_catalog.to_regclass($2)
+           AND pi.indrelid = child.oid
+       )
+     ORDER BY n.nspname COLLATE "C", child.relname COLLATE "C"`,
+    [tableQualifiedName, parentIndexQualifiedName]
+  );
+  return rows;
+}
+
+function truncateIdentifier(value: string, maxBytes: number): string {
+  let output = '';
+  for (const character of value) {
+    if (Buffer.byteLength(output + character, 'utf8') > maxBytes) break;
+    output += character;
+  }
+  return output;
+}
+
+function partitionIndexName(
+  parentName: string,
+  partitionOid: string,
+  partitionName: string
+): string {
+  const suffix = `_${sha256(`${parentName}\0${partitionOid}`).slice(0, 10)}`;
+  const budget = 63 - Buffer.byteLength(suffix, 'utf8');
+  const base = `${parentName}_${partitionName}`;
+  return `${truncateIdentifier(base, budget)}${suffix}`;
+}
+
+type PartitionIndex = Pick<
+  ConcurrentCreateIndex,
+  'qualifiedName' | 'indexName' | 'tableQualifiedName' | 'definitionSuffix' | 'unique'
+>;
+
+/**
+ * Builds a partitioned index without blocking scans. PostgreSQL rejects CREATE INDEX CONCURRENTLY
+ * on a partitioned table itself, so the parent index is created ON ONLY (without CONCURRENTLY),
+ * each leaf partition index is built CONCURRENTLY, and each child index is attached afterwards.
+ * Sub-partitioned tables recurse through the same sequence before their index is attached.
+ */
+async function applyPartitionedConcurrentIndex(
+  client: pg.Client,
+  index: PartitionIndex,
+  valid: boolean | undefined,
+  lockDeadline: number | undefined
+): Promise<void> {
+  if (valid === true) return;
+  const createPrefix = `CREATE ${index.unique ? 'UNIQUE ' : ''}INDEX `;
+  if (!(await hasChildPartitions(client, index.tableQualifiedName))) {
+    if (valid === false) {
+      assertWithinWindow(lockDeadline);
+      await client.query(`DROP INDEX IF EXISTS ${index.qualifiedName}`);
+    }
+    assertWithinWindow(lockDeadline);
+    await client.query({
+      text:
+        `${createPrefix}${quoteIdent(index.indexName)} ON ` +
+        `${index.tableQualifiedName}${index.definitionSuffix}`,
+      queryMode: 'extended',
+    });
+    if ((await existingIndexValidity(client, index.qualifiedName)) !== true) {
+      throw new MigrationStateError(
+        `Partitioned index ${index.qualifiedName} is not valid after creation on empty partitioned table`
+      );
+    }
+    return;
+  }
+  if (valid === undefined) {
+    assertWithinWindow(lockDeadline);
+    await client.query({
+      text:
+        `${createPrefix}${quoteIdent(index.indexName)} ON ONLY ` +
+        `${index.tableQualifiedName}${index.definitionSuffix}`,
+      queryMode: 'extended',
+    });
+  }
+  for (const partition of await unattachedPartitions(
+    client,
+    index.tableQualifiedName,
+    index.qualifiedName
+  )) {
+    assertWithinWindow(lockDeadline);
+    const partitionQualified = `${quoteIdent(partition.schema)}.${quoteIdent(partition.name)}`;
+    const childName = partitionIndexName(index.indexName, partition.oid, partition.name);
+    const childQualified = `${quoteIdent(partition.schema)}.${quoteIdent(childName)}`;
+    const childValid = await existingIndexValidity(client, childQualified);
+    if (partition.relkind === 'p') {
+      await applyPartitionedConcurrentIndex(
+        client,
+        {
+          indexName: childName,
+          qualifiedName: childQualified,
+          tableQualifiedName: partitionQualified,
+          definitionSuffix: index.definitionSuffix,
+          unique: index.unique,
+        },
+        childValid,
+        lockDeadline
+      );
+    } else if (partition.relkind === 'r') {
+      if (childValid === false) {
+        await client.query(`DROP INDEX CONCURRENTLY IF EXISTS ${childQualified}`);
+      }
+      if (childValid !== true) {
+        await client.query({
+          text:
+            `${createPrefix}CONCURRENTLY ${quoteIdent(childName)} ON ` +
+            `${partitionQualified}${index.definitionSuffix}`,
+          queryMode: 'extended',
+        });
+      }
+    } else {
+      throw new MigrationStateError(
+        `Unsupported partition relation kind ${partition.relkind} for ${partitionQualified}`
+      );
+    }
+    assertWithinWindow(lockDeadline);
+    await client.query({
+      text: `ALTER INDEX ${index.qualifiedName} ATTACH PARTITION ${childQualified}`,
+      queryMode: 'extended',
+    });
+  }
+  if ((await existingIndexValidity(client, index.qualifiedName)) !== true) {
+    throw new MigrationStateError(
+      `Partitioned index ${index.qualifiedName} is not valid after attaching every partition`
+    );
+  }
+}
+
 async function applyConcurrentIndexMigration(
   client: pg.Client,
   indexes: readonly ConcurrentIndexStatement[],
@@ -358,6 +556,10 @@ async function applyConcurrentIndexMigration(
         continue;
       }
       if (valid === true) continue;
+      if (await isPartitionedTable(client, index.tableQualifiedName)) {
+        await applyPartitionedConcurrentIndex(client, index, valid, lockDeadline);
+        continue;
+      }
       if (valid === false) {
         await client.query(`DROP INDEX CONCURRENTLY IF EXISTS ${index.qualifiedName}`);
       }

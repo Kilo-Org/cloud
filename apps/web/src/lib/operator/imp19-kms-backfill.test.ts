@@ -610,4 +610,98 @@ describe('worker targets', () => {
     expect(mint).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });
+
+  it('target=all rejects a table filter and malformed cursors', async () => {
+    expect(
+      Imp19KmsBackfillArgsSchema.safeParse({ target: 'all', action: 'verify', table: 'byoc' })
+        .success
+    ).toBe(false);
+    expect(
+      Imp19KmsBackfillArgsSchema.safeParse({ target: 'all', action: 'verify' }).success
+    ).toBe(true);
+
+    const { fetch, run } = harness();
+    await expect(
+      run({ mode: 'dry-run', cursor: 'unknown|abc', args: { target: 'all', action: 'verify' } })
+    ).rejects.toMatchObject({ code: 'invalid_cursor', status: 400 });
+    await expect(
+      run({ mode: 'dry-run', cursor: 'no-delimiter', args: { target: 'all', action: 'verify' } })
+    ).rejects.toMatchObject({ code: 'invalid_cursor', status: 400 });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('target=all walks slack -> scm -> cloud-agent -> kiloclaw in sequence with prefixed counts', async () => {
+    const responses = [
+      { nextCursor: 'user_github_app_tokens:u1', counts: { scanned: 2, verify_ok: 2 } },
+      { nextCursor: null, counts: { scanned: 1, verify_ok: 1 } },
+      { nextCursor: null, counts: { scanned: 3, verify_ok: 3 } },
+      { nextCursor: null, counts: { scanned: 4, verify_ok: 4 } },
+    ];
+    let call = 0;
+    const { fetch, run } = harness();
+    fetch.mockImplementation(async () =>
+      new Response(JSON.stringify(responses[call++]), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    );
+
+    const slackStep = await run(
+      { mode: 'dry-run', cursor: null, args: { target: 'all', action: 'verify' } },
+      {
+        scanBatch: async () => [],
+        updateRow: async () => true,
+        readKeyset: async () => {
+          throw new Error('unexpected');
+        },
+        encrypter: () => {
+          throw new Error('unexpected');
+        },
+        decrypter: () => {
+          throw new Error('unexpected');
+        },
+      }
+    );
+    expect(slackStep).toEqual({ nextCursor: 'scm|', counts: {} });
+
+    const scm1 = await run({
+      mode: 'dry-run',
+      cursor: slackStep.nextCursor,
+      args: { target: 'all', action: 'verify' },
+    });
+    expect(scm1).toEqual({
+      nextCursor: 'scm|user_github_app_tokens:u1',
+      counts: { scm_scanned: 2, scm_verify_ok: 2 },
+    });
+
+    const scm2 = await run({
+      mode: 'dry-run',
+      cursor: scm1.nextCursor,
+      args: { target: 'all', action: 'verify' },
+    });
+    expect(scm2).toEqual({
+      nextCursor: 'cloud-agent|',
+      counts: { scm_scanned: 1, scm_verify_ok: 1 },
+    });
+
+    const ca = await run({
+      mode: 'dry-run',
+      cursor: scm2.nextCursor,
+      args: { target: 'all', action: 'verify' },
+    });
+    expect(ca).toEqual({
+      nextCursor: 'kiloclaw|',
+      counts: { cloud_agent_scanned: 3, cloud_agent_verify_ok: 3 },
+    });
+
+    const kc = await run({
+      mode: 'dry-run',
+      cursor: ca.nextCursor,
+      args: { target: 'all', action: 'verify' },
+    });
+    expect(kc).toEqual({
+      nextCursor: null,
+      counts: { kiloclaw_scanned: 4, kiloclaw_verify_ok: 4 },
+    });
+  });
 });

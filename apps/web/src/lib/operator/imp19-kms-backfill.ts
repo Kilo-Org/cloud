@@ -74,9 +74,12 @@ import {
  * owning Worker. Every response carries only integer counts and an opaque cursor.
  */
 
+const SINGLE_TARGETS = ['slack', 'scm', 'cloud-agent', 'kiloclaw'] as const;
+type SingleTarget = (typeof SINGLE_TARGETS)[number];
+
 export const Imp19KmsBackfillArgsSchema = z
   .object({
-    target: z.enum(['slack', 'scm', 'cloud-agent', 'kiloclaw']),
+    target: z.enum(['slack', 'scm', 'cloud-agent', 'kiloclaw', 'all']),
     action: KmsBackfillActionSchema,
     table: z
       .string()
@@ -84,7 +87,10 @@ export const Imp19KmsBackfillArgsSchema = z
       .optional(),
     batchSize: z.number().int().min(1).max(50).optional(),
   })
-  .strict();
+  .strict()
+  .refine(args => !(args.target === 'all' && args.table !== undefined), {
+    message: 'table filter cannot be combined with target all',
+  });
 
 export type Imp19KmsBackfillArgs = z.infer<typeof Imp19KmsBackfillArgsSchema>;
 
@@ -566,11 +572,63 @@ async function runWorkerKmsBackfillBatch(
   return { nextCursor, counts };
 }
 
+function parseAllTargetCursor(cursor: string | null): {
+  targetIndex: number;
+  target: SingleTarget;
+  innerCursor: string | null;
+} {
+  if (cursor === null) {
+    return { targetIndex: 0, target: SINGLE_TARGETS[0], innerCursor: null };
+  }
+  const sep = cursor.indexOf('|');
+  if (sep <= 0) throw new OperatorBatchError('invalid_cursor', 400);
+  const rawTarget = cursor.slice(0, sep);
+  const targetIndex = SINGLE_TARGETS.indexOf(rawTarget as SingleTarget);
+  if (targetIndex < 0) throw new OperatorBatchError('invalid_cursor', 400);
+  const rest = cursor.slice(sep + 1);
+  return {
+    targetIndex,
+    target: SINGLE_TARGETS[targetIndex] as SingleTarget,
+    innerCursor: rest.length > 0 ? rest : null,
+  };
+}
+
+function prefixTargetCounts(
+  target: SingleTarget,
+  counts: Readonly<Record<string, number>>
+): Record<string, number> {
+  const prefix = `${target.replaceAll('-', '_')}_`;
+  const prefixed: Record<string, number> = {};
+  for (const [key, value] of Object.entries(counts)) {
+    prefixed[`${prefix}${key}`] = value;
+  }
+  return prefixed;
+}
+
 export async function runImp19KmsBackfillBatch(
   context: Imp19KmsBackfillContext,
   slackDeps: SlackKmsBackfillDeps = defaultSlackDeps
 ): Promise<OperatorBatchResult> {
   const { target } = context.args;
+  if (target === 'all') {
+    const { targetIndex, target: activeTarget, innerCursor } = parseAllTargetCursor(context.cursor);
+    const singleContext: Imp19KmsBackfillContext = {
+      ...context,
+      cursor: innerCursor,
+      args: { ...context.args, target: activeTarget },
+    };
+    const result =
+      activeTarget === 'slack'
+        ? await runSlackKmsBackfillBatch(singleContext, slackDeps)
+        : await runWorkerKmsBackfillBatch(activeTarget, singleContext);
+    const nextCursor =
+      result.nextCursor !== null
+        ? `${activeTarget}|${result.nextCursor}`
+        : targetIndex + 1 < SINGLE_TARGETS.length
+          ? `${SINGLE_TARGETS[targetIndex + 1]}|`
+          : null;
+    return { nextCursor, counts: prefixTargetCounts(activeTarget, result.counts) };
+  }
   if (target === 'slack') return runSlackKmsBackfillBatch(context, slackDeps);
   return runWorkerKmsBackfillBatch(target, context);
 }

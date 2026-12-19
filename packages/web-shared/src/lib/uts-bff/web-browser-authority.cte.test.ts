@@ -15,6 +15,7 @@ import {
   readBrowserContinuation,
   storeBrowserContinuation,
   type BrowserAuthority,
+  type BrowserContinuation,
 } from './web-browser-authority';
 
 const createdBindings: string[] = [];
@@ -512,5 +513,291 @@ describe('single-statement browser authority CTEs against PostgreSQL', () => {
         facts: 'end',
       })
     ).resolves.toBe(true);
+  });
+
+  test('uts_start issue claim runs as one parameterized autocommit CTE and reserves the authority', async () => {
+    const subject = `cte-user-${randomUUID()}`;
+    const authority = await seedLiveAuthority({ user_id: subject });
+    const proof = `uts-start-${randomUUID()}`;
+    const operation = `operation-${randomUUID()}`;
+    const expiresAt = new Date(Date.now() + 120_000).toISOString();
+    await db.insert(web_browser_continuations).values({
+      proof_hash: hash(proof),
+      binding_hash: authority.binding_hash,
+      generation: authority.generation,
+      kind: 'uts_start',
+      user_id: subject,
+      facts: null,
+      expires_at: expiresAt,
+    });
+
+    const query = jest.spyOn(Client.prototype, 'query');
+    const before = query.mock.calls.length;
+    const calls: unknown[][] = [];
+    let claimed: BrowserContinuation | undefined;
+    try {
+      claimed = await consumeBrowserContinuation(proof, authority, 'uts_start', 'issue', {
+        operation,
+        facts: null,
+        userId: subject,
+      });
+      calls.push(...query.mock.calls.slice(before));
+    } finally {
+      query.mockRestore();
+    }
+
+    const statements = calls.map(call => {
+      const config: unknown = call[0];
+      if (typeof config === 'string') return config;
+      if (config && typeof config === 'object' && 'text' in config) {
+        const text = (config as { text?: unknown }).text;
+        return typeof text === 'string' ? text : '';
+      }
+      return '';
+    });
+    expect(statements.length).toBeGreaterThan(0);
+    expect(statements.filter(text => !/^\s*(?:begin|commit|rollback)\b/i.test(text))).toHaveLength(
+      1
+    );
+    expect(statements.some(text => /^\s*(?:begin|commit|rollback)\b/i.test(text))).toBe(false);
+    expect(statements[0]).toMatch(/\bWITH locked_auth AS\b/);
+
+    expect(claimed).toMatchObject({
+      proof_hash: hash(proof),
+      binding_hash: authority.binding_hash,
+      generation: authority.generation,
+      kind: 'uts_start',
+      user_id: subject,
+      facts: null,
+      expires_at: expiresAt,
+    });
+    expect(await readBrowserContinuation(proof, 'uts_start')).toBeUndefined();
+
+    const [reserved] = await db
+      .select()
+      .from(web_browser_authorities)
+      .where(eq(web_browser_authorities.binding_hash, authority.binding_hash));
+    expect(reserved?.reservation_hash).toBe(hash(operation));
+    expect(reserved?.reservation_action).toBe('issue');
+    expect(reserved?.reservation_rotated).toBe(false);
+    expect(Date.parse(String(reserved?.reservation_expires_at))).toBe(Date.parse(expiresAt));
+  });
+
+  test('uts_start issue CTE enforces scope, authority generation, continuation expiry, and reservation claimability without deleting refused rows', async () => {
+    const seedContinuation = async (
+      authority: BrowserAuthority,
+      overrides: Partial<typeof web_browser_continuations.$inferInsert> = {}
+    ) => {
+      const proof = `uts-start-${randomUUID()}`;
+      await db.insert(web_browser_continuations).values({
+        proof_hash: hash(proof),
+        binding_hash: authority.binding_hash,
+        generation: authority.generation,
+        kind: 'uts_start',
+        user_id: authority.user_id,
+        facts: null,
+        expires_at: new Date(Date.now() + 120_000).toISOString(),
+        ...overrides,
+      });
+      return proof;
+    };
+
+    // Normal (null-subject) scope: facts/user must both be null.
+    const initial = await seedLiveAuthority({
+      state: 'initial',
+      family: null,
+      credential_hash: null,
+      user_id: null,
+    });
+    const nonNullFacts = await seedContinuation(initial, { facts: 'not-null' });
+    expect(
+      await consumeBrowserContinuation(nonNullFacts, initial, 'uts_start', 'issue', {
+        operation: `op-${randomUUID()}`,
+        facts: null,
+        userId: null,
+      })
+    ).toBeUndefined();
+    expect(await readBrowserContinuation(nonNullFacts, 'uts_start')).toBeDefined();
+
+    const wrongSubject = await seedContinuation(initial, { user_id: `other-${randomUUID()}` });
+    expect(
+      await consumeBrowserContinuation(wrongSubject, initial, 'uts_start', 'issue', {
+        operation: `op-${randomUUID()}`,
+        facts: null,
+        userId: null,
+      })
+    ).toBeUndefined();
+    expect(await readBrowserContinuation(wrongSubject, 'uts_start')).toBeDefined();
+
+    // Non-null subject scope: wrong subject and non-null facts are refused without deletion.
+    const subject = `cte-user-${randomUUID()}`;
+    const authority = await seedLiveAuthority({ user_id: subject });
+    const wrongUser = await seedContinuation(authority, { user_id: `other-${randomUUID()}` });
+    expect(
+      await consumeBrowserContinuation(wrongUser, authority, 'uts_start', 'issue', {
+        operation: `op-${randomUUID()}`,
+        facts: null,
+        userId: subject,
+      })
+    ).toBeUndefined();
+    expect(await readBrowserContinuation(wrongUser, 'uts_start')).toBeDefined();
+    const facts = await seedContinuation(authority, { facts: { reauth: true } });
+    expect(
+      await consumeBrowserContinuation(facts, authority, 'uts_start', 'issue', {
+        operation: `op-${randomUUID()}`,
+        facts: null,
+        userId: subject,
+      })
+    ).toBeUndefined();
+    expect(await readBrowserContinuation(facts, 'uts_start')).toBeDefined();
+
+    // Stale generation and expired continuation are refused without deleting.
+    const staleExpected = { ...authority, generation: randomUUID() };
+    const staleProof = await seedContinuation(authority);
+    expect(
+      await consumeBrowserContinuation(staleProof, staleExpected, 'uts_start', 'issue', {
+        operation: `op-${randomUUID()}`,
+        facts: null,
+        userId: subject,
+      })
+    ).toBeUndefined();
+    expect(await readBrowserContinuation(staleProof, 'uts_start')).toBeDefined();
+    const expiredProof = await seedContinuation(authority, {
+      expires_at: new Date(Date.now() - 10_000).toISOString(),
+    });
+    expect(
+      await consumeBrowserContinuation(expiredProof, authority, 'uts_start', 'issue', {
+        operation: `op-${randomUUID()}`,
+        facts: null,
+        userId: subject,
+      })
+    ).toBeUndefined();
+    const [expiredRow] = await db
+      .select({ proof_hash: web_browser_continuations.proof_hash })
+      .from(web_browser_continuations)
+      .where(eq(web_browser_continuations.proof_hash, hash(expiredProof)));
+    expect(expiredRow).toBeDefined();
+
+    // Live reservation and expired plain `end` are not claimable by issue.
+    for (const reservation of [
+      {
+        reservation_hash: hash('live-other'),
+        reservation_action: 'issue' as const,
+        reservation_rotated: false,
+        reservation_expires_at: new Date(Date.now() + 120_000).toISOString(),
+      },
+      {
+        reservation_hash: hash('expired-end'),
+        reservation_action: 'end' as const,
+        reservation_rotated: false,
+        reservation_expires_at: new Date(Date.now() - 10_000).toISOString(),
+      },
+    ]) {
+      const busy = await seedLiveAuthority({ user_id: subject, ...reservation });
+      const busyProof = await seedContinuation(busy);
+      expect(
+        await consumeBrowserContinuation(busyProof, busy, 'uts_start', 'issue', {
+          operation: `op-${randomUUID()}`,
+          facts: null,
+          userId: subject,
+        })
+      ).toBeUndefined();
+      expect(await readBrowserContinuation(busyProof, 'uts_start')).toBeDefined();
+    }
+
+    // Expired unrotated end_all and expired issue reservations remain claimable by issue.
+    for (const reservationAction of ['end_all', 'issue'] as const) {
+      const reclaimable = await seedLiveAuthority({
+        user_id: subject,
+        reservation_hash: hash(`expired-${reservationAction}`),
+        reservation_action: reservationAction,
+        reservation_rotated: false,
+        reservation_expires_at: new Date(Date.now() - 10_000).toISOString(),
+      });
+      const proof = await seedContinuation(reclaimable);
+      const operation = `op-${randomUUID()}`;
+      const reclaimed = await consumeBrowserContinuation(proof, reclaimable, 'uts_start', 'issue', {
+        operation,
+        facts: null,
+        userId: subject,
+      });
+      expect(reclaimed?.proof_hash).toBe(hash(proof));
+      const [after] = await db
+        .select()
+        .from(web_browser_authorities)
+        .where(eq(web_browser_authorities.binding_hash, reclaimable.binding_hash));
+      expect(after?.reservation_hash).toBe(hash(operation));
+      expect(after?.reservation_action).toBe('issue');
+    }
+  });
+
+  test('uts_start issue CTE serializes concurrent double consume and competing proofs', async () => {
+    const subject = `cte-user-${randomUUID()}`;
+    const authority = await seedLiveAuthority({ user_id: subject });
+    const expiresAt = new Date(Date.now() + 120_000).toISOString();
+    const seed = async () => {
+      const proof = `uts-start-${randomUUID()}`;
+      await db.insert(web_browser_continuations).values({
+        proof_hash: hash(proof),
+        binding_hash: authority.binding_hash,
+        generation: authority.generation,
+        kind: 'uts_start',
+        user_id: subject,
+        facts: null,
+        expires_at: expiresAt,
+      });
+      return proof;
+    };
+
+    const sameProof = await seed();
+    const claim = (proof: string) =>
+      consumeBrowserContinuation(proof, authority, 'uts_start', 'issue', {
+        operation: proof,
+        facts: null,
+        userId: subject,
+      });
+    const same = await Promise.all([claim(sameProof), claim(sameProof)]);
+    expect(same.filter(row => row !== undefined)).toHaveLength(1);
+    expect(await readBrowserContinuation(sameProof, 'uts_start')).toBeUndefined();
+
+    const secondAuthority = await seedLiveAuthority({ user_id: subject });
+    const seedSecond = async () => {
+      const proof = `uts-start-${randomUUID()}`;
+      await db.insert(web_browser_continuations).values({
+        proof_hash: hash(proof),
+        binding_hash: secondAuthority.binding_hash,
+        generation: secondAuthority.generation,
+        kind: 'uts_start',
+        user_id: subject,
+        facts: null,
+        expires_at: expiresAt,
+      });
+      return proof;
+    };
+    const proofA = await seedSecond();
+    const proofB = await seedSecond();
+    const competing = await Promise.all([
+      consumeBrowserContinuation(proofA, secondAuthority, 'uts_start', 'issue', {
+        operation: proofA,
+        facts: null,
+        userId: subject,
+      }),
+      consumeBrowserContinuation(proofB, secondAuthority, 'uts_start', 'issue', {
+        operation: proofB,
+        facts: null,
+        userId: subject,
+      }),
+    ]);
+    const winners = [proofA, proofB].filter((_, index) => competing[index] !== undefined);
+    expect(winners).toHaveLength(1);
+    const winner = winners[0];
+    const loser = winner === proofA ? proofB : proofA;
+    expect(await readBrowserContinuation(winner, 'uts_start')).toBeUndefined();
+    expect(await readBrowserContinuation(loser, 'uts_start')).toBeDefined();
+    const [reserved] = await db
+      .select()
+      .from(web_browser_authorities)
+      .where(eq(web_browser_authorities.binding_hash, secondAuthority.binding_hash));
+    expect(reserved?.reservation_hash).toBe(hash(winner));
   });
 });

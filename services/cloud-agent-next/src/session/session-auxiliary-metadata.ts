@@ -117,10 +117,7 @@ function formatAssociatedPr(session: SessionPrFields, cache: AssociatedPrRow): A
 // session's Cloud Agent workspace (a PR on the branch the workspace has checked
 // out) or of the session's own verified link; open first, then workspace first.
 const isWorkspacePr = sql<boolean>`(${github_branch_pull_requests.git_url}, ${github_branch_pull_requests.git_branch}) = (
-    SELECT ${cloud_agent_worktrees.git_url}, ${cloud_agent_worktrees.git_branch}
-    FROM ${cloud_agent_worktrees}
-    WHERE ${cloud_agent_worktrees.worktree_id} = ${cli_sessions_v2.cloud_agent_worktree_id}
-      AND ${cloud_agent_worktrees.deletion_started_at} IS NULL
+    ${cloud_agent_worktrees.git_url}, ${cloud_agent_worktrees.git_branch}
 )`;
 
 const sessionAssociatedPr = new QueryBuilder()
@@ -179,12 +176,16 @@ export async function getSessionAuxiliaryMetadata(
 ): Promise<{
   createdOnPlatform: string;
   profileId: string | null;
+  parentSessionId: string | null;
+  cloudAgentSessionScopeId: string | null;
   associatedPr: AssociatedPr | null;
 } | null> {
   const [row] = await db
     .select({
       createdOnPlatform: cli_sessions_v2.created_on_platform,
       profileId: cli_sessions_v2.profile_id,
+      parentSessionId: cli_sessions_v2.parent_session_id,
+      cloudAgentSessionScopeId: cli_sessions_v2.cloud_agent_session_scope_id,
       session: {
         platform: cli_sessions_v2.platform,
         pr_url: cli_sessions_v2.pr_url,
@@ -203,6 +204,13 @@ export async function getSessionAuxiliaryMetadata(
       pr_from_workspace: sessionAssociatedPr.pr_from_workspace,
     })
     .from(cli_sessions_v2)
+    .leftJoin(
+      cloud_agent_worktrees,
+      and(
+        eq(cloud_agent_worktrees.worktree_id, cli_sessions_v2.cloud_agent_worktree_id),
+        isNull(cloud_agent_worktrees.deletion_started_at)
+      )
+    )
     .leftJoinLateral(sessionAssociatedPr, sql`true`)
     .where(
       and(
@@ -220,6 +228,8 @@ export async function getSessionAuxiliaryMetadata(
     ? {
         createdOnPlatform: row.createdOnPlatform,
         profileId: row.profileId,
+        parentSessionId: row.parentSessionId,
+        cloudAgentSessionScopeId: row.cloudAgentSessionScopeId,
         associatedPr: formatAssociatedPr(row.session, row),
       }
     : null;

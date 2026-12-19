@@ -4,7 +4,7 @@ import type {
   PreparationStepSnapshot,
   PreparingEventDataV2,
 } from '../shared/protocol.js';
-import type { EventQueries } from './queries/index.js';
+import type { SessionEventQueries } from '../control-plane/session/event-queries.js';
 import type { StoredEvent } from '../websocket/types.js';
 import { logger } from '../logger.js';
 
@@ -97,7 +97,7 @@ function stepEntityId(attemptId: string, stepId: string): string {
 }
 
 function writeSnapshot(
-  eventQueries: EventQueries,
+  eventQueries: SessionEventQueries,
   event: Pick<StoredEvent, 'execution_id' | 'session_id' | 'timestamp'>,
   entityId: string,
   attempt: Omit<PreparationAttempt, 'steps'>,
@@ -135,7 +135,7 @@ function writeSnapshot(
  * spin forever.
  */
 function settleRunningSteps(
-  eventQueries: EventQueries,
+  eventQueries: SessionEventQueries,
   event: Pick<StoredEvent, 'execution_id' | 'session_id' | 'timestamp'>,
   attempt: Omit<PreparationAttempt, 'steps'>,
   data: { timestamp: number; revision: number },
@@ -161,7 +161,7 @@ function settleRunningSteps(
 }
 
 export function materializePreparationEvent(
-  eventQueries: EventQueries,
+  eventQueries: SessionEventQueries,
   event: Pick<StoredEvent, 'execution_id' | 'session_id' | 'timestamp'>,
   data: unknown
 ): boolean {
@@ -326,7 +326,7 @@ const STALE_RUNNING_ATTEMPT_TIMEOUT_MS = 15 * 60 * 1000;
 
 /** Read the materialized snapshot of one attempt, without its steps. */
 export function readPreparationAttempt(
-  eventQueries: EventQueries,
+  eventQueries: SessionEventQueries,
   attemptId: string
 ): Omit<PreparationAttempt, 'steps'> | null {
   const row = eventQueries.findByEntityId(attemptEntityId(attemptId));
@@ -336,7 +336,7 @@ export function readPreparationAttempt(
 
 /** Read the materialized step snapshots of one attempt. */
 export function readPreparationSteps(
-  eventQueries: EventQueries,
+  eventQueries: SessionEventQueries,
   attemptId: string
 ): PreparationStepSnapshot[] {
   const steps: PreparationStepSnapshot[] = [];
@@ -357,7 +357,7 @@ export function readPreparationSteps(
 }
 
 export function readLatestPreparationAttemptForMessage(
-  eventQueries: EventQueries,
+  eventQueries: SessionEventQueries,
   triggerMessageId: string
 ): PreparationAttempt | null {
   const row = eventQueries.findLatestAttemptSnapshotForMessage(
@@ -374,7 +374,7 @@ export function readLatestPreparationAttemptForMessage(
  * replays the snapshots builds them, so a page can show them before the stream.
  * Step output is left out: only an opened step shows it, and the stream sends it.
  */
-export function listPreparationAttempts(eventQueries: EventQueries): PreparationAttempt[] {
+export function listPreparationAttempts(eventQueries: SessionEventQueries): PreparationAttempt[] {
   const attempts: PreparationAttempt[] = [];
   for (const row of eventQueries.findByEntityPrefix('preparation/attempt/')) {
     const snapshot = parseSnapshot(row.payload);
@@ -396,7 +396,7 @@ export type PreparationOutcome = { status: 'completed' } | { status: 'failed'; s
  * stream clients; terminal or unknown attempts yield no events.
  */
 export function finalizePreparationAttempt(
-  eventQueries: EventQueries,
+  eventQueries: SessionEventQueries,
   attemptId: string,
   options: PreparationOutcome & { timestamp: number }
 ): StoredEvent[] {
@@ -475,7 +475,7 @@ export function finalizePreparationAttempt(
 }
 
 export function finalizeOtherRunningAttemptsForMessage(
-  eventQueries: EventQueries,
+  eventQueries: SessionEventQueries,
   triggerMessageId: string,
   keepAttemptId: string,
   timestamp: number
@@ -511,7 +511,7 @@ export function finalizeOtherRunningAttemptsForMessage(
  * of a forever-running one.
  */
 export function reconcileStalePreparationAttempts(
-  eventQueries: EventQueries,
+  eventQueries: SessionEventQueries,
   options: { now: number; sessionPrepared: boolean }
 ): void {
   for (const row of eventQueries.findByEntityPrefix('preparation/attempt/')) {
@@ -547,7 +547,7 @@ export function cloudStatusForPreparingEvent(
   return { type: 'preparing', ...step, ...message };
 }
 
-export function getPreparationSnapshots(eventQueries: EventQueries): StoredEvent[] {
+export function getPreparationSnapshots(eventQueries: SessionEventQueries): StoredEvent[] {
   const rows = eventQueries.findByEntityPrefix('preparation/attempt/');
   const attempts: StoredEvent[] = [];
   const steps: StoredEvent[] = [];

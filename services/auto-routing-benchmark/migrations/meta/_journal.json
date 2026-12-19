@@ -323,6 +323,13 @@
       "when": 1797007035452,
       "tag": "0045_paid_model_requests_pool_payer",
       "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "6",
+      "when": 1797100000000,
+      "tag": "0046_d1_paid_benchmark_indexes",
+      "breakpoints": true
     }
   ]
 }

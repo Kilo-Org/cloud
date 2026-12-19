@@ -83,6 +83,11 @@ import {
 } from '../schemas.js';
 import { assertOrganizationMembership } from './organization-membership.js';
 import { assertModeAvailableForProfile } from './session-creation-preflight.js';
+import {
+  canonicalOrganizationId,
+  canonicalOrganizationUuidSchema,
+  sameOrganizationId,
+} from '../../shared/organization-id.js';
 
 const workspaceSessionIdSchema = z.templateLiteral(['workspace_', z.uuid()]);
 
@@ -93,7 +98,7 @@ export const CreateWorktreeChatInput = z
     operationKey: z.uuid(),
     /** Client-proposed id, so the client can show the chat before this call returns. */
     kiloSessionId: clientKiloSessionIdSchema.optional(),
-    kilocodeOrganizationId: z.uuid().optional(),
+    kilocodeOrganizationId: canonicalOrganizationUuidSchema.optional(),
     clientProvenance: z.literal('browser'),
   })
   .strict();
@@ -133,7 +138,7 @@ export const CreateHostedWorkspaceSessionInput = z
         variant: AgentVariantSchema.optional(),
       })
       .strict(),
-    kilocodeOrganizationId: z.uuid().optional(),
+    kilocodeOrganizationId: canonicalOrganizationUuidSchema.optional(),
     kiloSessionId: clientKiloSessionIdSchema.optional(),
   })
   .strict();
@@ -350,7 +355,7 @@ async function loadSourceMetadata(
     !metadata.agent?.mode ||
     !metadata.agent.model ||
     metadata.identity.userId !== ctx.userId ||
-    metadata.identity.orgId !== requirements.organizationId ||
+    !sameOrganizationId(metadata.identity.orgId, requirements.organizationId) ||
     metadata.identity.sessionId !== ownership.cloudAgentSessionId ||
     metadata.auth.kiloSessionId !== ownership.kiloSessionId ||
     metadata.identity.createdOnPlatform !== ownership.createdOnPlatform ||
@@ -389,9 +394,14 @@ async function loadWorktreeSource(
   if (ctx.botId !== undefined) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
   }
+  const organizationId =
+    input.kilocodeOrganizationId === undefined
+      ? undefined
+      : canonicalOrganizationId(input.kilocodeOrganizationId);
+  assertHostedTenant(effectiveHostedTenant(ctx), organizationId);
 
-  if (input.kilocodeOrganizationId) {
-    await assertOrganizationMembership(db, ctx.userId, input.kilocodeOrganizationId);
+  if (organizationId) {
+    await assertOrganizationMembership(db, ctx.userId, organizationId);
   }
 
   const ownership = await findOwnershipRow(
@@ -400,7 +410,7 @@ async function loadWorktreeSource(
     input.sourceKiloSessionId,
     input.sourceCloudAgentSessionId
   );
-  if (!ownership || ownership.organizationId !== (input.kilocodeOrganizationId ?? null)) {
+  if (!ownership || !sameOrganizationId(ownership.organizationId, organizationId)) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
   }
 
@@ -414,7 +424,7 @@ async function loadWorktreeSource(
   }
 
   const source = await loadSourceMetadata(ctx, ownership, worktreeId, {
-    organizationId: input.kilocodeOrganizationId,
+    organizationId,
     requireSourceScopeId: input.sourceCloudAgentSessionId,
     allowedOrigins: LEGACY_WORKTREE_SOURCE_ORIGINS,
   });
@@ -450,9 +460,11 @@ export async function loadWorkspaceSource(
   if (ctx.botId !== undefined || ctx.cloudAgentAuthority !== undefined) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
   }
-  assertHostedTenant(effectiveHostedTenant(ctx), organizationId);
-  if (organizationId) {
-    await assertOrganizationMembership(db, ctx.userId, organizationId);
+  const normalizedOrganizationId =
+    organizationId === undefined ? undefined : canonicalOrganizationId(organizationId);
+  assertHostedTenant(effectiveHostedTenant(ctx), normalizedOrganizationId);
+  if (normalizedOrganizationId) {
+    await assertOrganizationMembership(db, ctx.userId, normalizedOrganizationId);
   }
 
   const [workspace] = await db
@@ -498,12 +510,12 @@ export async function loadWorkspaceSource(
 
   const workspaceOrganizationId = roots[0]?.organizationId ?? null;
   if (
-    workspaceOrganizationId !== (organizationId ?? null) ||
-    roots.some(root => root.organizationId !== workspaceOrganizationId)
+    !sameOrganizationId(workspaceOrganizationId, normalizedOrganizationId) ||
+    roots.some(root => !sameOrganizationId(root.organizationId, workspaceOrganizationId))
   ) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
   }
-  if (workspace.organizationId !== workspaceOrganizationId) {
+  if (!sameOrganizationId(workspace.organizationId, workspaceOrganizationId)) {
     throw workspaceIdentityConflict();
   }
 
@@ -512,7 +524,7 @@ export async function loadWorkspaceSource(
     const parsed = ownershipRowSchema.safeParse(root);
     if (!parsed.success || parsed.data.parentSessionId !== null) continue;
     const candidate = await loadSourceMetadata(ctx, parsed.data, workspaceId, {
-      organizationId,
+      organizationId: normalizedOrganizationId,
       allowedOrigins: HOSTED_WORKSPACE_SOURCE_ORIGINS,
       allowInteractiveOrigin: options?.allowInteractiveOrigin,
     });
@@ -849,7 +861,7 @@ function assertRegisteredMetadata(
   if (
     metadata.identity.sessionId !== progress.cloudAgentSessionId ||
     metadata.identity.userId !== source.metadata.identity.userId ||
-    metadata.identity.orgId !== source.metadata.identity.orgId ||
+    !sameOrganizationId(metadata.identity.orgId, source.metadata.identity.orgId) ||
     metadata.identity.createdOnPlatform !== source.metadata.identity.createdOnPlatform ||
     metadata.auth.kiloSessionId !== progress.kiloSessionId ||
     !workspace ||
@@ -1473,7 +1485,7 @@ async function reconcileWorktreeCreate(
   });
   if (ownership) {
     if (
-      ownership.organizationId !== source.ownership.organizationId ||
+      !sameOrganizationId(ownership.organizationId, source.ownership.organizationId) ||
       ownership.worktreeId !== source.worktreeId ||
       ownership.parentSessionId !== null ||
       ownership.cloudAgentSessionScopeId !== progress.cloudAgentSessionId
@@ -1843,7 +1855,7 @@ const createWorktreeChatHandler = cloudAgentManagedProcedure
     if (admission !== undefined) {
       if (
         admission.userId !== ctx.userId ||
-        (admission.organizationId ?? null) !== (input.kilocodeOrganizationId ?? null)
+        !sameOrganizationId(admission.organizationId, input.kilocodeOrganizationId)
       ) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
       }

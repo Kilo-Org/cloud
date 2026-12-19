@@ -201,7 +201,9 @@ const lineFor = (
 /** Every setting, one line each, in the order the service names them. */
 const linesFor = (service: AppSettingsService): Effect.Effect<string> =>
   Effect.map(
-    Effect.forEach(service.settings, setting => lineFor(setting, service.read(setting.name))),
+    Effect.forEach(service.settings, setting => lineFor(setting, service.read(setting.name)), {
+      concurrency: 'unbounded',
+    }),
     lines => lines.join('\n')
   );
 

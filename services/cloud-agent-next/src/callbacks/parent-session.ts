@@ -9,6 +9,7 @@ import {
 import { requireCurrentSessionAccess } from '../session-access.js';
 import { fetchSessionMetadata } from '../session/metadata.js';
 import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
+import { sameOrganizationId } from '../shared/organization-id.js';
 import { isCanonicalMessageId } from '../session/message-id.js';
 import { preflightAndQueuePromptMessage } from '../session/queue-message.js';
 import type { Env } from '../types.js';
@@ -80,7 +81,7 @@ export async function resolveCallbackWorkspace(
   const workspace = await getWorkspaceStub(env, userId, workspaceSessionId).describe();
   if (
     (workspace.state !== 'active' && workspace.state !== 'expired') ||
-    workspace.organizationId !== (child.identity.orgId ?? null)
+    !sameOrganizationId(workspace.organizationId, child.identity.orgId)
   ) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Parent session callback denied' });
   }
@@ -124,7 +125,7 @@ export async function deliverWorkspaceSessionCallback(
       !target ||
       target.identity.sessionId !== targetSessionId ||
       target.identity.userId !== source.userId ||
-      (target.identity.orgId ?? null) !== workspace.organizationId ||
+      !sameOrganizationId(target.identity.orgId, workspace.organizationId) ||
       (workspace.worktreeId === null
         ? targetSessionId !== workspace.workspaceSessionId
         : target.workspace?.worktreeId !== workspace.worktreeId)

@@ -12,7 +12,9 @@ import {
   cli_sessions_v2,
   type AgentEnvironmentProfile,
 } from '@kilocode/db/schema';
-import { eq, and, sql, count, inArray } from 'drizzle-orm';
+import { eq, and, sql } from 'drizzle-orm';
+import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
+import { TRPCError } from '@trpc/server';
 import type {
   ProfileDatabase,
   ProfileTransaction,
@@ -135,7 +137,48 @@ export async function deleteProfile(
   });
 }
 
+function countForProfile(table: PgTable, profileId: AnyPgColumn) {
+  return sql<number>`(select count(*)::int from ${table} where ${table}.${sql.identifier(profileId.name)} = ${agent_environment_profiles}.${sql.identifier(agent_environment_profiles.id.name)})`;
+}
+
 /** The metadata and collection counts a list row and the Overview screen render. */
+const profileSummarySelection = {
+  id: agent_environment_profiles.id,
+  name: agent_environment_profiles.name,
+  description: agent_environment_profiles.description,
+  isDefault: agent_environment_profiles.is_default,
+  createdAt: agent_environment_profiles.created_at,
+  updatedAt: agent_environment_profiles.updated_at,
+  varCount: countForProfile(
+    agent_environment_profile_vars,
+    agent_environment_profile_vars.profile_id
+  ),
+  commandCount: countForProfile(
+    agent_environment_profile_commands,
+    agent_environment_profile_commands.profile_id
+  ),
+  mcpServerCount: countForProfile(
+    agent_environment_profile_mcp_servers,
+    agent_environment_profile_mcp_servers.profile_id
+  ),
+  skillCount: countForProfile(
+    agent_environment_profile_skills,
+    agent_environment_profile_skills.profile_id
+  ),
+  agentCount: countForProfile(
+    agent_environment_profile_agents,
+    agent_environment_profile_agents.profile_id
+  ),
+  kiloCommandCount: countForProfile(
+    agent_environment_profile_kilo_commands,
+    agent_environment_profile_kilo_commands.profile_id
+  ),
+  instructionCount: countForProfile(
+    agent_environment_profile_instructions,
+    agent_environment_profile_instructions.profile_id
+  ),
+};
+
 type ProfileSummaryRow = {
   id: string;
   name: string;
@@ -143,128 +186,32 @@ type ProfileSummaryRow = {
   isDefault: boolean;
   createdAt: string;
   updatedAt: string;
+  varCount: number | string;
+  commandCount: number | string;
+  mcpServerCount: number | string;
+  skillCount: number | string;
+  agentCount: number | string;
+  kiloCommandCount: number | string;
+  instructionCount: number | string;
 };
 
-type ProfileCounts = Omit<
-  ProfileSummary,
-  'id' | 'name' | 'description' | 'isDefault' | 'createdAt' | 'updatedAt'
->;
-
-const NO_COLLECTIONS: ProfileCounts = {
-  varCount: 0,
-  commandCount: 0,
-  mcpServerCount: 0,
-  skillCount: 0,
-  agentCount: 0,
-  kiloCommandCount: 0,
-  instructionCount: 0,
-};
-
-/**
- * Collection counts per profile, in one grouped query per collection. Counting
- * rows never transfers their contents, so this stays bounded however large a
- * profile's skills or instructions are.
- */
-async function countsByProfileId(
-  db: WorkerDb,
-  profileIds: string[]
-): Promise<Map<string, ProfileCounts>> {
-  const [
-    varCounts,
-    commandCounts,
-    mcpServerCounts,
-    skillCounts,
-    agentCounts,
-    kiloCommandCounts,
-    instructionCounts,
-  ] = await Promise.all([
-    db
-      .select({
-        profileId: agent_environment_profile_vars.profile_id,
-        count: count(),
-      })
-      .from(agent_environment_profile_vars)
-      .where(inArray(agent_environment_profile_vars.profile_id, profileIds))
-      .groupBy(agent_environment_profile_vars.profile_id),
-    db
-      .select({
-        profileId: agent_environment_profile_commands.profile_id,
-        count: count(),
-      })
-      .from(agent_environment_profile_commands)
-      .where(inArray(agent_environment_profile_commands.profile_id, profileIds))
-      .groupBy(agent_environment_profile_commands.profile_id),
-    db
-      .select({
-        profileId: agent_environment_profile_mcp_servers.profile_id,
-        count: count(),
-      })
-      .from(agent_environment_profile_mcp_servers)
-      .where(inArray(agent_environment_profile_mcp_servers.profile_id, profileIds))
-      .groupBy(agent_environment_profile_mcp_servers.profile_id),
-    db
-      .select({
-        profileId: agent_environment_profile_skills.profile_id,
-        count: count(),
-      })
-      .from(agent_environment_profile_skills)
-      .where(inArray(agent_environment_profile_skills.profile_id, profileIds))
-      .groupBy(agent_environment_profile_skills.profile_id),
-    db
-      .select({
-        profileId: agent_environment_profile_agents.profile_id,
-        count: count(),
-      })
-      .from(agent_environment_profile_agents)
-      .where(inArray(agent_environment_profile_agents.profile_id, profileIds))
-      .groupBy(agent_environment_profile_agents.profile_id),
-    db
-      .select({
-        profileId: agent_environment_profile_kilo_commands.profile_id,
-        count: count(),
-      })
-      .from(agent_environment_profile_kilo_commands)
-      .where(inArray(agent_environment_profile_kilo_commands.profile_id, profileIds))
-      .groupBy(agent_environment_profile_kilo_commands.profile_id),
-    db
-      .select({
-        profileId: agent_environment_profile_instructions.profile_id,
-        count: count(),
-      })
-      .from(agent_environment_profile_instructions)
-      .where(inArray(agent_environment_profile_instructions.profile_id, profileIds))
-      .groupBy(agent_environment_profile_instructions.profile_id),
-  ]);
-
-  const varCountMap = new Map(varCounts.map(v => [v.profileId, Number(v.count)]));
-  const commandCountMap = new Map(commandCounts.map(c => [c.profileId, Number(c.count)]));
-  const mcpServerCountMap = new Map(mcpServerCounts.map(m => [m.profileId, Number(m.count)]));
-  const skillCountMap = new Map(skillCounts.map(s => [s.profileId, Number(s.count)]));
-  const agentCountMap = new Map(agentCounts.map(a => [a.profileId, Number(a.count)]));
-  const kiloCommandCountMap = new Map(kiloCommandCounts.map(k => [k.profileId, Number(k.count)]));
-  const instructionCountMap = new Map(instructionCounts.map(i => [i.profileId, Number(i.count)]));
-
-  const counts = new Map<string, ProfileCounts>();
-  for (const profileId of profileIds) {
-    counts.set(profileId, {
-      varCount: varCountMap.get(profileId) ?? 0,
-      commandCount: commandCountMap.get(profileId) ?? 0,
-      mcpServerCount: mcpServerCountMap.get(profileId) ?? 0,
-      skillCount: skillCountMap.get(profileId) ?? 0,
-      agentCount: agentCountMap.get(profileId) ?? 0,
-      kiloCommandCount: kiloCommandCountMap.get(profileId) ?? 0,
-      instructionCount: instructionCountMap.get(profileId) ?? 0,
-    });
-  }
-  return counts;
-}
-
-/** One summary row: the profile's metadata plus its collection counts. */
-function toProfileSummary(
-  profile: ProfileSummaryRow,
-  counts: ProfileCounts | undefined
-): ProfileSummary {
-  return { ...profile, ...(counts ?? NO_COLLECTIONS) };
+/** Map one summary row, preserving exact keys and numeric count types. */
+function toProfileSummary(profile: ProfileSummaryRow): ProfileSummary {
+  return {
+    id: profile.id,
+    name: profile.name,
+    description: profile.description,
+    isDefault: profile.isDefault,
+    createdAt: profile.createdAt,
+    updatedAt: profile.updatedAt,
+    varCount: Number(profile.varCount),
+    commandCount: Number(profile.commandCount),
+    mcpServerCount: Number(profile.mcpServerCount),
+    skillCount: Number(profile.skillCount),
+    agentCount: Number(profile.agentCount),
+    kiloCommandCount: Number(profile.kiloCommandCount),
+    instructionCount: Number(profile.instructionCount),
+  };
 }
 
 /**
@@ -295,17 +242,13 @@ export async function listProfileMetadata(
  * List all profiles for an owner with summary info.
  */
 export async function listProfiles(db: WorkerDb, owner: ProfileOwner): Promise<ProfileSummary[]> {
-  const profiles = await listProfileMetadata(db, owner);
+  const profiles = await db
+    .select(profileSummarySelection)
+    .from(agent_environment_profiles)
+    .where(buildOwnershipCondition(owner))
+    .orderBy(agent_environment_profiles.name);
 
-  if (profiles.length === 0) {
-    return [];
-  }
-
-  const counts = await countsByProfileId(
-    db,
-    profiles.map(profile => profile.id)
-  );
-  return profiles.map(profile => toProfileSummary(profile, counts.get(profile.id)));
+  return profiles.map(toProfileSummary);
 }
 
 /**
@@ -322,19 +265,20 @@ export async function getProfileOverview(
   profileId: string,
   owner: ProfileOwner
 ): Promise<ProfileSummary> {
-  const profile = await verifyProfileOwnership(db, profileId, owner);
-  const counts = await countsByProfileId(db, [profile.id]);
-  return toProfileSummary(
-    {
-      id: profile.id,
-      name: profile.name,
-      description: profile.description,
-      isDefault: profile.is_default,
-      createdAt: profile.created_at,
-      updatedAt: profile.updated_at,
-    },
-    counts.get(profile.id)
-  );
+  const [profile] = await db
+    .select(profileSummarySelection)
+    .from(agent_environment_profiles)
+    .where(and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)))
+    .limit(1);
+
+  if (!profile) {
+    throw new TRPCError({
+      code: 'NOT_FOUND',
+      message: 'Profile not found',
+    });
+  }
+
+  return toProfileSummary(profile);
 }
 
 /**

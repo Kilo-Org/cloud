@@ -176,7 +176,8 @@ export type UtsSocketGateResult =
 export async function gateUtsSocketFrame(
   state: UtsSocketLivenessState,
   check: () => Promise<UtsSocketRevocationOutcome>,
-  now: number = Date.now()
+  now: number = Date.now(),
+  forceRecheck = false
 ): Promise<UtsSocketGateResult> {
   if (state.utsSid === undefined) {
     return { action: 'allow', patch: {} };
@@ -191,7 +192,7 @@ export async function gateUtsSocketFrame(
       reason: 'Session revalidation required',
     };
   }
-  if (!utsSocketRecheckDue(state, now)) return { action: 'allow', patch: {} };
+  if (!forceRecheck && !utsSocketRecheckDue(state, now)) return { action: 'allow', patch: {} };
   const outcome = await Promise.resolve()
     .then(check)
     .catch((): UtsSocketRevocationOutcome => 'unavailable');
@@ -267,29 +268,37 @@ export function readUtsSocketLiveness(socket: WebSocket): UtsSocketLivenessState
   return state;
 }
 
+export function nextUtsLivenessAlarm(state: UtsSocketLivenessState): number | null {
+  if (state.utsSid === undefined) return null;
+  return Math.min(authorizationDeadline(state), lastCheck(state) + UTS_SOCKET_RECHECK_INTERVAL_MS);
+}
+
 export function nextUtsSocketAlarm(sockets: Iterable<WebSocket>): number | null {
   let at = Infinity;
   for (const socket of sockets) {
     if (socket.readyState !== WebSocket.OPEN) continue;
     const state = readUtsSocketLiveness(socket);
-    if (state?.utsSid === undefined) continue;
-    at = Math.min(
-      at,
-      authorizationDeadline(state),
-      lastCheck(state) + UTS_SOCKET_RECHECK_INTERVAL_MS
-    );
+    if (state === undefined) continue;
+    const socketAt = nextUtsLivenessAlarm(state);
+    if (socketAt !== null) at = Math.min(at, socketAt);
   }
   return Number.isFinite(at) ? at : null;
 }
 
 const socketRechecks = new WeakMap<WebSocket, Promise<boolean>>();
 
+export type RevalidateUtsSocketOptions = {
+  force?: boolean;
+  persist?: (patch: Pick<UtsSocketLivenessState, 'utsRevocationCheckedAt'>) => void;
+};
+
 export async function revalidateUtsSocket(
   socket: WebSocket,
   state: UtsSocketLivenessState,
   check: UtsSocketRevocationChecker,
   close: (code: number, reason: string) => void = (code, reason) =>
-    closeWebSocketQuietly(socket, code, reason)
+    closeWebSocketQuietly(socket, code, reason),
+  options: RevalidateUtsSocketOptions = {}
 ): Promise<boolean> {
   if (state.utsSid === undefined) return true;
   const now = Date.now();
@@ -303,10 +312,16 @@ export async function revalidateUtsSocket(
     close(UTS_SOCKET_RETRY_CLOSE_CODE, 'Session revalidation required');
     return false;
   }
-  if (!utsSocketRecheckDue(state, now)) return true;
+  const force = options.force === true;
+  if (!force && !utsSocketRecheckDue(state, now)) return true;
   const existing = socketRechecks.get(socket);
   if (existing !== undefined) return existing;
-  const pending = gateUtsSocketFrame(state, () => checkUtsSocketAttachment(state, check), now)
+  const pending = gateUtsSocketFrame(
+    state,
+    () => checkUtsSocketAttachment(state, check),
+    now,
+    force
+  )
     .then(result => {
       if (result.action === 'close') {
         invalidateUtsSocketLiveness(socket);
@@ -316,6 +331,16 @@ export async function revalidateUtsSocket(
       if (socket.readyState !== WebSocket.OPEN) {
         invalidateUtsSocketLiveness(socket);
         return false;
+      }
+      const checkedAt = result.patch.utsRevocationCheckedAt;
+      if (checkedAt === undefined) {
+        invalidateUtsSocketLiveness(socket);
+        return true;
+      }
+      if (options.persist !== undefined) {
+        options.persist({ utsRevocationCheckedAt: checkedAt });
+        invalidateUtsSocketLiveness(socket);
+        return true;
       }
       const attachment: unknown = socket.deserializeAttachment();
       if (typeof attachment === 'object' && attachment !== null) {

@@ -4,6 +4,8 @@ import type { BenchmarkPair } from '@kilocode/auto-routing-contracts';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { scheduleRunChunks } from './scheduler';
 import {
+  ADOPT_CASE_RESULT_SQL,
+  ADOPT_PENDING_OUTPUT_SQL,
   getPendingDeciderOutput,
   markRunCompleted,
   markRunFailed,
@@ -795,18 +797,76 @@ describe('reuse statements on production migrations', () => {
   it('filters the prior runs first and seeks each run for the exact pair', () => {
     const casesPlan = plan(PRIOR_CASE_RESULTS_REUSE_SQL);
     const pendingPlan = plan(PRIOR_PENDING_OUTPUTS_REUSE_SQL);
+    // The slot-keyed source index drives directly, then probes the run by primary key:
+    // historical runs are never scanned, only compatible source slots are sought.
     expect(casesPlan).toContain(
-      'SEARCH source USING INDEX sqlite_autoindex_case_results_1 (run_id=? AND model=? AND variant=?)'
+      'SEARCH source USING INDEX IX_case_results_slot (model=? AND variant=? AND rep<?)'
     );
     expect(pendingPlan).toContain(
-      'SEARCH source USING INDEX sqlite_autoindex_pending_decider_outputs_1 (run_id=? AND model=? AND variant=?)'
+      'SEARCH source USING INDEX IX_pending_decider_outputs_slot (model=? AND variant=? AND rep<?)'
     );
     for (const statementPlan of [casesPlan, pendingPlan]) {
-      // The new router/started index may turn the prior-run scan into an indexed search;
-      // either way the prior runs drive and each source row is an exact-pair seek.
-      expect(statementPlan).toMatch(/^(?:SCAN|SEARCH) run\b/m);
+      expect(statementPlan).toMatch(
+        /SEARCH run USING (?:PRIMARY KEY|INDEX sqlite_autoindex_benchmark_runs_1) \(id=\?\)/
+      );
       expect(statementPlan).not.toMatch(/^SCAN source\b/m);
     }
+  });
+
+  it('inverts adoption joins and guards pending adoption on a destination graded row', async () => {
+    const gradedPlan = plan(ADOPT_CASE_RESULT_SQL);
+    const pendingPlan = plan(ADOPT_PENDING_OUTPUT_SQL);
+    for (const statementPlan of [gradedPlan, pendingPlan]) {
+      expect(statementPlan).not.toMatch(/^SCAN source\b/m);
+      expect(statementPlan).toMatch(
+        /SEARCH run USING (?:PRIMARY KEY|INDEX sqlite_autoindex_benchmark_runs_1) \(id=\?\)/
+      );
+      expect(statementPlan).toMatch(
+        /SEARCH destination USING (?:PRIMARY KEY|(?:COVERING )?INDEX sqlite_autoindex_case_results_1)/
+      );
+    }
+    expect(gradedPlan).toContain(
+      'SEARCH source USING INDEX IX_case_results_slot ' +
+        '(model=? AND variant=? AND rep=? AND case_id=?)'
+    );
+    expect(pendingPlan).toContain(
+      'SEARCH source USING INDEX IX_pending_decider_outputs_slot ' +
+        '(model=? AND variant=? AND rep=? AND case_id=?)'
+    );
+
+    // Guarded pending adoption: a destination that already holds a graded row does no
+    // pending-output work, while a destination with no graded row still adopts the output.
+    insertProductionRun('source', 'running', '2026-10-02T00:00:00.000Z');
+    insertProductionRun('destination', 'running', '2026-10-05T00:00:00.000Z');
+    sqlite
+      .prepare(
+        `INSERT INTO pending_decider_outputs (run_id, model, variant, case_id, rep, payload,
+          prompt_revision) VALUES ('source', 'm', '', 'case-a', 0, ?, 2)`
+      )
+      .run(JSON.stringify(pendingPayload('source pending')));
+    insertProductionCase('destination', 'm', 'case-a', 0.9);
+    const params = ['destination', 'efficient', 'dataset:engine', 'm', '', 0, 'case-a', 1] as const;
+    const d1 = sqliteD1(sqlite);
+    await d1
+      .prepare(ADOPT_PENDING_OUTPUT_SQL)
+      .bind(...params)
+      .run();
+    expect(
+      sqlite
+        .prepare("SELECT COUNT(*) AS n FROM pending_decider_outputs WHERE run_id = 'destination'")
+        .get()
+    ).toEqual({ n: 0 });
+
+    sqlite.prepare("DELETE FROM case_results WHERE run_id = 'destination' AND model = 'm'").run();
+    await d1
+      .prepare(ADOPT_PENDING_OUTPUT_SQL)
+      .bind(...params)
+      .run();
+    expect(
+      sqlite
+        .prepare("SELECT COUNT(*) AS n FROM pending_decider_outputs WHERE run_id = 'destination'")
+        .get()
+    ).toEqual({ n: 1 });
   });
 
   it('copies the newest compatible graded case of each case and repetition', async () => {

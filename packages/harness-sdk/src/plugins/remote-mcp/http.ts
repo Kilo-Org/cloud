@@ -42,6 +42,7 @@ interface RemoteMcpRequest {
   readonly headers?: unknown;
   readonly body?: unknown;
   readonly signal?: RemoteMcpAbort | null;
+  readonly redirect?: string;
 }
 
 declare const AbortController: new () => RemoteMcpAbortController;
@@ -123,6 +124,69 @@ const makeDeadline = (timeoutMs: number, caller: RemoteMcpAbort | undefined): De
   };
 };
 
+const parseUrl = (value: string): URL | undefined => {
+  try {
+    return new URL(value);
+  } catch {
+    return undefined;
+  }
+};
+
+/** Parses a request URL, requires `http:` or `https:`, and strips its fragment. */
+const canonicalRequestUrl = (requested: string | URL): string => {
+  const parsed = parseUrl(typeof requested === 'string' ? requested : requested.href);
+  if (parsed === undefined) {
+    throw new Error('remote MCP request URL is invalid');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`remote MCP request must use http or https (${parsed.protocol})`);
+  }
+  parsed.hash = '';
+  return parsed.href;
+};
+
+/** A response URL without its fragment, or `undefined` when it cannot be parsed. */
+const canonicalResponseUrl = (value: string): string | undefined => {
+  const parsed = parseUrl(value);
+  if (parsed === undefined) {
+    return undefined;
+  }
+  parsed.hash = '';
+  return parsed.href;
+};
+
+/**
+ * Whether a reply came from a URL other than the one requested: a 3xx from
+ * `redirect: 'manual'`, an opaque redirect, or a `fetch` that ignored the
+ * option, followed the redirect and answered with the final URL.
+ */
+const redirected = (response: Response, asked: string): boolean => {
+  if (
+    response.type === 'opaqueredirect' ||
+    (response.status >= 300 && response.status < 400 && response.status !== 304) ||
+    response.redirected
+  ) {
+    return true;
+  }
+  if (typeof response.url !== 'string' || response.url.length === 0) {
+    return false;
+  }
+  return canonicalResponseUrl(response.url) !== asked;
+};
+
+/** Releases the body of a reply this file refuses, so its connection is not held open. */
+const discard = (response: Response): void => {
+  try {
+    const { body } = response;
+    if (body === null || body === undefined) {
+      return;
+    }
+    void Promise.resolve(body.cancel()).catch(() => {});
+  } catch {
+    // The body is already settled or the runtime has no cancellable stream.
+  }
+};
+
 /**
  * The `fetch` the transport is given: the caller's, under the deadline.
  *
@@ -131,15 +195,28 @@ const makeDeadline = (timeoutMs: number, caller: RemoteMcpAbort | undefined): De
  * open, and `fetch` resolves when the headers arrive, before the body is read.
  * So the link stays until the operation ends (`stop`), not until the request
  * resolves: removing it earlier would leave the server sending into nothing.
+ * Requests must use HTTP(S). Redirects are not followed: `manual` returns the
+ * 3xx or opaque redirect uniformly across runtimes, and the reply is refused
+ * before the transport reads it.
  */
 const bounded =
   (host: RemoteMcpFetchHost, deadline: Deadline): RemoteMcpFetch =>
   async (url, init) => {
+    const asked = canonicalRequestUrl(url);
     const upstream = init?.signal;
     if (upstream !== undefined && upstream !== null) {
       deadline.link(upstream);
     }
-    return host.fetch(url, { ...init, signal: deadline.signal });
+    const response = await host.fetch(url, {
+      ...init,
+      signal: deadline.signal,
+      redirect: 'manual',
+    });
+    if (redirected(response, asked)) {
+      discard(response);
+      throw new Error(`remote MCP request was redirected (${String(response.status)})`);
+    }
+    return response;
   };
 
 /**

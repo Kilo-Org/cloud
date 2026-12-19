@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { Deferred, Effect } from 'effect';
 import { expect, it } from 'vitest';
 import { type Tool, type ToolCall, ToolFailure } from '../../core/tool.js';
 import { type AppSetting, type AppSettingsService, settingsTools } from './settings.js';
@@ -68,6 +68,17 @@ const refused = async (tool: Tool, one: ToolCall): Promise<string> => {
   expect(got._tag).toBe('Failure');
   return got._tag === 'Failure' ? String(got.failure.cause) : 'not refused';
 };
+
+const gate = () => Effect.runSync(Deferred.make<boolean>());
+
+const waitFor = (one: Deferred.Deferred<boolean>) =>
+  Effect.timeoutOption(Deferred.await(one), '200 millis');
+
+const signal = (ready: boolean, one: Deferred.Deferred<boolean>) =>
+  ready ? Deferred.succeed(one, true) : Effect.void;
+
+const listSettings = (service: AppSettingsService): Promise<string> =>
+  said(toolOf(settingsTools(service), 'settings_list'), call('settings_list', {}));
 
 it('refuses an unknown setting and names the ones it knows', async () => {
   const { service, written } = serviceFor();
@@ -203,13 +214,87 @@ it('refuses a value the setting’s kind does not take, naming the kind', async 
   expect(written).toEqual([]);
 });
 
+/* Deferred gates prove concurrency without the clock; the timeouts only exist so
+   a sequential regression fails instead of hanging. */
+it('reads every setting concurrently and keeps the output in service order', async () => {
+  const state = { active: 0, peak: 0, siblings: 0 };
+  const allStarted = gate();
+  const siblingsSettled = gate();
+  const read = (name: string) =>
+    Effect.gen(function* () {
+      state.peak = Math.max(state.peak, ++state.active);
+      yield* signal(state.active === 3, allStarted);
+      yield* waitFor(allStarted);
+      yield* name === 'theme'
+        ? waitFor(siblingsSettled)
+        : signal(++state.siblings === 2, siblingsSettled);
+      state.active -= 1;
+      return current[name];
+    });
+  const { service } = serviceFor({ read });
+  const rendered = await listSettings(service);
+  expect(state.peak).toBe(3);
+  expect(rendered.split('\n').map(line => line.split(' ')[0])).toStrictEqual([
+    'theme',
+    'notifications',
+    'history',
+  ]);
+});
+
+it('shares one in-flight fetch across settings that read the same source', async () => {
+  let calls = 0;
+  let inFlight = false;
+  let fetches = 0;
+  const allCalls = gate();
+  const shared = Effect.gen(function* () {
+    calls += 1;
+    const existing = inFlight;
+    fetches += existing ? 0 : 1;
+    inFlight = true;
+    yield* signal(calls === 3, allCalls);
+    yield* waitFor(allCalls);
+    inFlight = existing;
+    return 'shared';
+  });
+  const { service } = serviceFor({ read: () => shared });
+  const rendered = await listSettings(service);
+  expect(fetches).toBe(1);
+  expect(rendered.split('\n')).toHaveLength(3);
+});
+
+it('isolates a failed read while sibling reads run concurrently', async () => {
+  const state = { active: 0, peak: 0, siblings: 0 };
+  const siblingsStarted = gate();
+  const afterFailure = gate();
+  const read = (name: string) =>
+    Effect.gen(function* () {
+      state.peak = Math.max(state.peak, ++state.active);
+      if (name === 'theme') {
+        yield* waitFor(siblingsStarted);
+        state.active -= 1;
+        return yield* Effect.onExit(
+          Effect.fail(new ToolFailure({ cause: 'the store is locked' })),
+          () => Deferred.succeed(afterFailure, true)
+        );
+      }
+      yield* signal(++state.siblings === 2, siblingsStarted);
+      yield* waitFor(afterFailure);
+      state.active -= 1;
+      return current[name];
+    });
+  const { service } = serviceFor({ read });
+  const rendered = await listSettings(service);
+  expect(state.peak).toBe(3);
+  expect(rendered).toContain('Current value: (could not be read: the store is locked)');
+  expect(rendered).toContain('Current value: true');
+  expect(rendered).toContain('Current value: "kept"');
+});
+
 it('takes the names a harness gives it', () => {
   const { service } = serviceFor();
-
   const names = settingsTools(service, {
     listName: 'app_settings',
     setName: 'set_app_setting',
   }).map(tool => tool.definition.name);
-
   expect(names).toEqual(['app_settings', 'set_app_setting']);
 });

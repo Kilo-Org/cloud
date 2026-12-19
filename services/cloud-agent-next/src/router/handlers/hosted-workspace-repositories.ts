@@ -10,13 +10,14 @@ import type { HostedGitHubRepositoryFailureReason, TRPCContext } from '../../typ
 import { protectedProcedure } from '../auth.js';
 import { githubRepoSchema } from '../schemas.js';
 import { assertOrganizationMembership } from './organization-membership.js';
+import { canonicalOrganizationUuidSchema } from '../../shared/organization-id.js';
 
 export const additionalHostedRepositoryIdsSchema = z.array(z.int().positive()).max(5);
 
 const pageSchema = z.int().min(1).max(100);
 
 export const listHostedWorkspaceRepositoriesInput = z.strictObject({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationUuidSchema,
   integrationId: z.uuid(),
   primaryRepo: githubRepoSchema,
   page: pageSchema.optional(),

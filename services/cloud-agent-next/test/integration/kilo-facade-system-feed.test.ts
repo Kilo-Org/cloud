@@ -1,7 +1,7 @@
 import { SELF, env, reset, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it } from 'vitest';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
-import { createEventQueries } from '../../src/session/queries/index.js';
+import { createSessionEventQueries } from '../../src/control-plane/session/event-queries.js';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
@@ -274,7 +274,7 @@ describe('hosted system feed', { timeout: 30_000 }, () => {
     try {
       await seedFacadeRoots(kiloSessionId, cloudAgentSessionId);
       await runInDurableObject(session.stub, async (_instance, state) => {
-        const queries = createEventQueries(drizzle(state.storage), state.storage.sql);
+        const queries = createSessionEventQueries(drizzle(state.storage), state.storage);
         for (let index = 0; index < 128; index++) {
           queries.insert({
             executionId: `history-${index}`,

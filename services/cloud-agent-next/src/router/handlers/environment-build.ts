@@ -21,6 +21,7 @@ import {
 import type { TRPCContext } from '../../types.js';
 import { collectEnvironmentSecretPins } from '../../v1/environment-secret-pins.js';
 import { personalEnvironmentBuildReadProcedure, protectedProcedure } from '../auth.js';
+import { canonicalOrganizationUuidSchema } from '../../shared/organization-id.js';
 
 /**
  * Environment build operations (plan "Build admission and execution"). Every
@@ -33,7 +34,7 @@ import { personalEnvironmentBuildReadProcedure, protectedProcedure } from '../au
 const environmentScopeSchema = z
   .object({
     environmentId: z.string().uuid(),
-    kilocodeOrganizationId: z.string().uuid().optional(),
+    kilocodeOrganizationId: canonicalOrganizationUuidSchema.optional(),
   })
   .strict();
 

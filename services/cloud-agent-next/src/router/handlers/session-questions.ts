@@ -19,6 +19,7 @@ import { sessionIdSchema } from '../schemas.js';
 import { readPendingInteractions } from '../../sandbox-session/session-rpc.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
+import { canonicalOrganizationIdSchema, sameOrganizationId } from '../../shared/organization-id.js';
 import { answerWithAdmission } from '../../session/answer-admission.js';
 import type { ResolvedPayer } from '../../session/prompt-balance.js';
 import {
@@ -118,7 +119,7 @@ export function createSessionQuestionHandlers() {
         z.object({
           sessionId: sessionIdSchema,
           questionId: z.string().min(1),
-          organizationId: z.string().optional(),
+          organizationId: canonicalOrganizationIdSchema.optional(),
           answers: z.array(z.array(z.string())),
         })
       )
@@ -170,7 +171,7 @@ export function createSessionQuestionHandlers() {
         z.object({
           sessionId: sessionIdSchema,
           questionId: z.string().min(1),
-          organizationId: z.string().optional(),
+          organizationId: canonicalOrganizationIdSchema.optional(),
         })
       )
       .mutation(async ({ input, ctx }) => {
@@ -276,7 +277,7 @@ export function createSessionQuestionHandlers() {
       .input(
         z.object({
           cloudAgentSessionId: sessionIdSchema,
-          organizationId: z.string().optional(),
+          organizationId: canonicalOrganizationIdSchema.optional(),
           expectedKiloSessionId: z.unknown().optional(),
           expectedWorktreeId: z.unknown().optional(),
         })
@@ -297,7 +298,7 @@ export function createSessionQuestionHandlers() {
         const sessionId = input.cloudAgentSessionId as SessionId;
         if (utsSessionReaderUserId !== undefined && organizationId !== undefined) {
           const expected = expectedOrgSession.safeParse(input);
-          if (!expected.success || input.organizationId !== organizationId) {
+          if (!expected.success || !sameOrganizationId(input.organizationId, organizationId)) {
             throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
           }
           const session = await queryOrgPendingInteractionsTarget(

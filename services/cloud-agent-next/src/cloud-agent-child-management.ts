@@ -16,6 +16,7 @@ import type { SessionMetadata } from './persistence/session-metadata.js';
 import { readSessionMetadata } from './sandbox-session/session-rpc.js';
 import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess, resolveCurrentSessionsAccess } from './session-access.js';
+import { canonicalOrganizationIdSchema, sameOrganizationId } from './shared/organization-id.js';
 import type { Env, ValidatedSessionAccess } from './types.js';
 
 const MANAGEMENT_PROCEDURES = {
@@ -166,7 +167,7 @@ async function verifyChildTarget(input: {
     metadata === null ||
     metadata.identity.sessionId !== input.childSessionId ||
     metadata.identity.userId !== input.authority.ownerId ||
-    (metadata.identity.orgId ?? null) !== input.authority.organizationId ||
+    !sameOrganizationId(metadata.identity.orgId, input.authority.organizationId) ||
     metadata.parentCloudAgentSessionId !== input.authority.parentSessionId
   ) {
     throw forbidden('Cloud Agent target is not a direct child of this parent');
@@ -235,7 +236,7 @@ export async function assertCloudAgentManagementRequest(input: {
               sourceCloudAgentSessionId: z.string(),
               operationKey: z.uuid(),
               kiloSessionId: z.string().optional(),
-              kilocodeOrganizationId: z.string().optional(),
+              kilocodeOrganizationId: canonicalOrganizationIdSchema.optional(),
             })
             .parse(input.rawInput)
         : undefined;
@@ -408,7 +409,7 @@ export async function listCloudAgentChildSessions(input: {
       metadata === null ||
       metadata.identity.sessionId !== entry.cloudAgentSessionId ||
       metadata.identity.userId !== input.authority.ownerId ||
-      (metadata.identity.orgId ?? null) !== input.authority.organizationId ||
+      !sameOrganizationId(metadata.identity.orgId, input.authority.organizationId) ||
       metadata.parentCloudAgentSessionId !== input.authority.parentSessionId
     ) {
       continue;

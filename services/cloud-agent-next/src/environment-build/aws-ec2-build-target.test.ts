@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EnvironmentReference } from '@kilocode/cloud-agent-profile';
 import type * as awsCredentialResolver from '../byoc/aws-credential-resolver.js';
 import { ByocAwsProviderError } from '../byoc/aws-errors.js';
+import { invalidateAwsKiloRoleCache } from '../byoc/aws-account-access.js';
 import type { Env } from '../types.js';
 import { EC2_TEST_CONFIG } from '../../test/fixtures/aws-ec2.js';
 
@@ -181,12 +182,14 @@ function expectedTarget(credentialIdValue = CREDENTIAL_ID) {
 
 beforeEach(() => {
   invalidateAwsEc2BuildTargetRuntimeCache();
+  invalidateAwsKiloRoleCache();
   fetchConnection.mockReset().mockResolvedValue(connectionFor());
   decryptConnection.mockReset().mockResolvedValue(EC2_TEST_CONFIG);
 });
 
 afterEach(() => {
   invalidateAwsEc2BuildTargetRuntimeCache();
+  invalidateAwsKiloRoleCache();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -360,17 +363,18 @@ describe('resolveAwsEc2EnvironmentBuildTarget', () => {
     expect(aws.describeCalls()).toBe(1);
 
     await resolveAwsEc2EnvironmentBuildTarget(env, OTHER_OWNER_REFERENCE, CONTEXT);
-    expect(aws.stsCalls()).toBe(4);
+    // The tenant-neutral Hop-1 Kilo role session was cached by the first resolution.
+    expect(aws.stsCalls()).toBe(3);
     expect(aws.describeCalls()).toBe(2);
 
     await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT);
     await resolveAwsEc2EnvironmentBuildTarget(env, OTHER_OWNER_REFERENCE, CONTEXT);
-    expect(aws.stsCalls()).toBe(4);
+    expect(aws.stsCalls()).toBe(3);
     expect(aws.describeCalls()).toBe(2);
 
     fetchConnection.mockResolvedValue(connectionFor(OTHER_CREDENTIAL_ID, OWNER_ID));
     await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT);
-    expect(aws.stsCalls()).toBe(6);
+    expect(aws.stsCalls()).toBe(4);
     expect(aws.describeCalls()).toBe(3);
   });
 
@@ -389,28 +393,29 @@ describe('resolveAwsEc2EnvironmentBuildTarget', () => {
         expectedTarget(id)
       );
     }
-    expect(aws.stsCalls()).toBe(MAX_RUNTIME_ACCESS_CACHE_ENTRIES * 2);
+    // One Hop-1 Kilo role assumption serves every credential; each credential adds one Hop-2.
+    expect(aws.stsCalls()).toBe(MAX_RUNTIME_ACCESS_CACHE_ENTRIES + 1);
     expect(aws.describeCalls()).toBe(MAX_RUNTIME_ACCESS_CACHE_ENTRIES);
 
     // Touch the first entry so the second becomes the least recently used.
     fetchConnection.mockResolvedValueOnce(connectionFor(ids[0], OWNER_ID));
     await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT);
-    expect(aws.stsCalls()).toBe(MAX_RUNTIME_ACCESS_CACHE_ENTRIES * 2);
+    expect(aws.stsCalls()).toBe(MAX_RUNTIME_ACCESS_CACHE_ENTRIES + 1);
 
     fetchConnection.mockResolvedValueOnce(connectionFor(credentialId(65), OWNER_ID));
     await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT);
-    expect(aws.stsCalls()).toBe(MAX_RUNTIME_ACCESS_CACHE_ENTRIES * 2 + 2);
+    expect(aws.stsCalls()).toBe(MAX_RUNTIME_ACCESS_CACHE_ENTRIES + 2);
     expect(aws.describeCalls()).toBe(MAX_RUNTIME_ACCESS_CACHE_ENTRIES + 1);
 
     // The second entry was evicted; the touched first entry remained cached.
     fetchConnection.mockResolvedValueOnce(connectionFor(ids[1], OWNER_ID));
     await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT);
-    expect(aws.stsCalls()).toBe(MAX_RUNTIME_ACCESS_CACHE_ENTRIES * 2 + 4);
+    expect(aws.stsCalls()).toBe(MAX_RUNTIME_ACCESS_CACHE_ENTRIES + 3);
     expect(aws.describeCalls()).toBe(MAX_RUNTIME_ACCESS_CACHE_ENTRIES + 2);
 
     fetchConnection.mockResolvedValueOnce(connectionFor(ids[0], OWNER_ID));
     await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT);
-    expect(aws.stsCalls()).toBe(MAX_RUNTIME_ACCESS_CACHE_ENTRIES * 2 + 4);
+    expect(aws.stsCalls()).toBe(MAX_RUNTIME_ACCESS_CACHE_ENTRIES + 3);
     expect(aws.describeCalls()).toBe(MAX_RUNTIME_ACCESS_CACHE_ENTRIES + 2);
 
     invalidateAwsEc2BuildTargetRuntimeCache({
@@ -419,7 +424,7 @@ describe('resolveAwsEc2EnvironmentBuildTarget', () => {
     });
     fetchConnection.mockResolvedValueOnce(connectionFor(ids[0], OWNER_ID));
     await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT);
-    expect(aws.stsCalls()).toBe(MAX_RUNTIME_ACCESS_CACHE_ENTRIES * 2 + 6);
+    expect(aws.stsCalls()).toBe(MAX_RUNTIME_ACCESS_CACHE_ENTRIES + 4);
     expect(aws.describeCalls()).toBe(MAX_RUNTIME_ACCESS_CACHE_ENTRIES + 3);
   });
 
@@ -439,7 +444,7 @@ describe('resolveAwsEc2EnvironmentBuildTarget', () => {
     await expect(resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT)).resolves.toEqual(
       expectedTarget()
     );
-    expect(aws.stsCalls()).toBe(4);
+    expect(aws.stsCalls()).toBe(3);
     expect(aws.describeCalls()).toBe(2);
   });
 
@@ -457,7 +462,7 @@ describe('resolveAwsEc2EnvironmentBuildTarget', () => {
 
     fetchConnection.mockResolvedValue(connectionFor(CREDENTIAL_ID, OWNER_ID));
     await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT);
-    expect(aws.stsCalls()).toBe(4);
+    expect(aws.stsCalls()).toBe(3);
     expect(aws.describeCalls()).toBe(2);
   });
 
@@ -474,7 +479,7 @@ describe('resolveAwsEc2EnvironmentBuildTarget', () => {
     ).resolves.toMatchObject({ ok: false, provider: 'aws-ec2' });
 
     await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT);
-    expect(aws.stsCalls()).toBe(4);
+    expect(aws.stsCalls()).toBe(3);
     expect(aws.describeCalls()).toBe(2);
   });
 
@@ -499,7 +504,7 @@ describe('resolveAwsEc2EnvironmentBuildTarget', () => {
     await expect(resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT)).resolves.toEqual(
       expectedTarget()
     );
-    expect(aws.stsCalls()).toBe(4);
+    expect(aws.stsCalls()).toBe(3);
     expect(aws.describeCalls()).toBe(3);
   });
 });

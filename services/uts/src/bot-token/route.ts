@@ -31,10 +31,16 @@ import type { BotTokenAccess } from './store';
  * 1. the switch: without policies the route is not offered (404);
  * 2. the caller: an STS token for audience `uts` and scope `uts:bot-token.mint` (`@kilocode/verify`
  *    in the deployed entry), from a workload that has at least one policy;
- * 3. the request: one bot account, one audience and one scope of that audience; the caller's
- *    policy for that account must grant the scope. These refusals write a log line, no row;
- * 4. one SQL statement (src/bot-token/store.ts): the account is active and an active owner or
- *    member of the policy's organization in a role the scope allows, and the audit row;
+ * 3. the request: gateway CI workloads send only an audience and a scope
+ *    (`CiBotTokenRequestSchema`) and the account comes from the workload's single policy; every
+ *    other workload sends an account, an audience and a scope (`BotTokenRequestSchema`). A
+ *    malformed body or an audience that is not the scope's audience is refused without a log
+ *    line; an unknown named account and an ungranted scope write a log line, no row;
+ * 4. the store (src/bot-token/store.ts): input validation, a pre-transaction organization
+ *    membership lookup for non-CI bots (a gateway CI bot's membership is conferred by its
+ *    workload and payer), then a shared-subject-locked transaction that checks account standing,
+ *    revocation, prepared holds and the authority fence, evaluates the role and scope allowance,
+ *    and writes the audit row. Store denials are logged too;
  * 5. one signer call for the one token, signed in the object its `jti` picks.
  */
 

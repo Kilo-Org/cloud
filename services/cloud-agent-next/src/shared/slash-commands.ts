@@ -115,44 +115,101 @@ export function slashCommandCatalogStatus(
  * the full catalog instead of hiding skills silently.
  */
 export function boundSlashCommandCatalog(commands: SlashCommandInfo[]): BoundedSlashCommandCatalog {
-  if (isWithinCatalogBounds(commands)) {
-    return { commands, dropped: 0, overLimit: false };
-  }
+  let candidates: SlashCommandInfo[];
+  let candidateBytes: number[];
 
-  const skills = commands.filter(command => command.source === 'skill');
-  const nonSkills = commands.filter(command => command.source !== 'skill');
-  const countBudget = Math.max(0, SLASH_COMMAND_CATALOG_MAX_COMMANDS - skills.length);
-  const kept = new Set<SlashCommandInfo>([...skills, ...nonSkills.slice(0, countBudget)]);
-  const bounded = commands.filter(command => kept.has(command));
-
-  while (serializedCatalogBytes(bounded) > SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES) {
-    let dropIndex = -1;
-    for (let index = bounded.length - 1; index >= 0; index -= 1) {
-      if (bounded[index]?.source !== 'skill') {
-        dropIndex = index;
-        break;
+  if (commands.length <= SLASH_COMMAND_CATALOG_MAX_COMMANDS) {
+    candidates = commands;
+    candidateBytes = [];
+    for (const command of commands) {
+      candidateBytes.push(serializedEntryBytes(command));
+    }
+  } else {
+    let skillCount = 0;
+    for (const command of commands) {
+      if (command.source === 'skill') skillCount += 1;
+    }
+    const countBudget = Math.max(0, SLASH_COMMAND_CATALOG_MAX_COMMANDS - skillCount);
+    candidates = [];
+    candidateBytes = [];
+    let nonSkillCount = 0;
+    for (const command of commands) {
+      if (command.source === 'skill') {
+        candidates.push(command);
+        candidateBytes.push(serializedEntryBytes(command));
+      } else if (nonSkillCount < countBudget) {
+        nonSkillCount += 1;
+        candidates.push(command);
+        candidateBytes.push(serializedEntryBytes(command));
       }
     }
-    if (dropIndex === -1) break;
-    bounded.splice(dropIndex, 1);
+  }
+
+  // JSON array framing: `[]` is two bytes, and each comma between elements is one byte.
+  let totalBytes = candidateBytes.reduce(
+    (sum, bytes, index) => sum + bytes + (index > 0 ? 1 : 0),
+    2
+  );
+
+  let remainingCount = candidates.length;
+  if (totalBytes > SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES) {
+    const kept = new Uint8Array(candidates.length).fill(1);
+    let scan = candidates.length - 1;
+    while (totalBytes > SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES) {
+      while (scan >= 0 && candidates[scan]?.source === 'skill') scan -= 1;
+      if (scan < 0) break;
+      const bytes = candidateBytes[scan];
+      if (bytes === undefined) break;
+      kept[scan] = 0;
+      totalBytes -= bytes + (remainingCount > 1 ? 1 : 0);
+      remainingCount -= 1;
+      scan -= 1;
+    }
+
+    if (remainingCount !== candidates.length) {
+      const bounded: SlashCommandInfo[] = [];
+      for (let index = 0; index < candidates.length; index += 1) {
+        const command = candidates[index];
+        if (command !== undefined && kept[index] === 1) bounded.push(command);
+      }
+      candidates = bounded;
+    }
   }
 
   return {
-    commands: bounded,
-    dropped: commands.length - bounded.length,
-    overLimit: !isWithinCatalogBounds(bounded),
+    commands: candidates,
+    dropped: commands.length - remainingCount,
+    overLimit:
+      remainingCount > SLASH_COMMAND_CATALOG_MAX_COMMANDS ||
+      totalBytes > SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES,
   };
 }
 
-function isWithinCatalogBounds(commands: SlashCommandInfo[]): boolean {
-  return (
-    commands.length <= SLASH_COMMAND_CATALOG_MAX_COMMANDS &&
-    serializedCatalogBytes(commands) <= SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES
-  );
+function serializedEntryBytes(command: SlashCommandInfo): number {
+  return utf8ByteLength(JSON.stringify(command) ?? 'null');
 }
 
-function serializedCatalogBytes(commands: SlashCommandInfo[]): number {
-  return new TextEncoder().encode(JSON.stringify(commands)).byteLength;
+function utf8ByteLength(value: string): number {
+  let bytes = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x7f) {
+      bytes += 1;
+    } else if (code <= 0x7ff) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length) {
+      const next = value.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        index += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
 }
 
 /**

@@ -44,6 +44,11 @@ import {
   SafeFailureProjectionSchema,
 } from '../session/safe-failure-projection.js';
 import { SandboxStatusSessionIdSchema } from '../shared/sandbox-status.js';
+import {
+  canonicalOrganizationId,
+  canonicalOrganizationIdSchema,
+  canonicalOrganizationUuidSchema,
+} from '../shared/organization-id.js';
 import { GetEgressAuditInputSchema } from '../shared/egress-audit.js';
 import { mcpServersRecordSchema } from '../shared/prepare-session-limits.js';
 import { bitbucketReviewTargetSchema } from '../shared/bitbucket-review-target.js';
@@ -607,7 +612,9 @@ const PrepareSessionSharedFields = {
     'Optional callback target configuration for execution completion notifications'
   ),
 
-  kilocodeOrganizationId: z.string().uuid().optional().describe('Organization ID (UUID, optional)'),
+  kilocodeOrganizationId: canonicalOrganizationUuidSchema
+    .optional()
+    .describe('Organization ID (UUID, optional)'),
 
   // Profile resolution — cloud-agent-next resolves the profile stack
   // (repo binding + default + explicit override) server-side and stacks
@@ -1076,7 +1083,7 @@ export const StartSessionInput = z
       .optional(),
     options: z
       .object({
-        kilocodeOrganizationId: z.string().uuid().optional(),
+        kilocodeOrganizationId: canonicalOrganizationUuidSchema.optional(),
         createdOnPlatform: z.string().max(100).optional(),
       })
       .strict()
@@ -1189,6 +1196,7 @@ export const GetEgressAuditInput = GetEgressAuditInputSchema.extend({
   organizationId: z
     .string()
     .min(1)
+    .transform(canonicalOrganizationId)
     .optional()
     .describe('Organization pinned by a scoped Cloud Agent parent authority'),
   limit: z.number().int().min(1).max(100).default(50),
@@ -1208,7 +1216,7 @@ export const WorktreeFileInput = worktreeFileQuerySchema.extend({
 export const SyncWorktreeBranchInput = z
   .object({
     cloudAgentSessionId: sessionIdSchema,
-    organizationId: z.string().optional(),
+    organizationId: canonicalOrganizationIdSchema.optional(),
     baseBranch: branchNameSchema.optional(),
     upstreamSha: commitShaSchema.optional(),
   })
@@ -1217,7 +1225,7 @@ export const SyncWorktreeBranchInput = z
 export const RestackWorktreeBranchInput = z
   .object({
     cloudAgentSessionId: sessionIdSchema,
-    organizationId: z.string().optional(),
+    organizationId: canonicalOrganizationIdSchema.optional(),
     baseBranch: branchNameSchema.optional(),
     upstreamSha: commitShaSchema.optional(),
   })
@@ -1513,6 +1521,7 @@ export const GetMessageResultInput = z
     organizationId: z
       .string()
       .min(1)
+      .transform(canonicalOrganizationId)
       .optional()
       .describe('Organization pinned by a scoped Cloud Agent parent authority'),
   })

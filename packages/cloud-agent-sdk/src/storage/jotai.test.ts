@@ -60,6 +60,23 @@ describe('createJotaiStorage', () => {
       expect(s.getMessageInfo('msg-1')?.role).toBe('assistant');
     });
 
+    test('structurally identical message update publishes nothing', () => {
+      s.upsertMessage(makeMsg('msg-1'));
+      const messages = store.get(s.atoms.messages);
+      const revision = store.get(s.atoms.messagesRevision);
+      const messageCb = jest.fn();
+      const idsCb = jest.fn();
+      s.subscribe('message:msg-1', messageCb);
+      s.subscribe('messageIds', idsCb);
+
+      s.upsertMessage(makeMsg('msg-1'));
+
+      expect(store.get(s.atoms.messages)).toBe(messages);
+      expect(store.get(s.atoms.messagesRevision)).toBe(revision);
+      expect(messageCb).not.toHaveBeenCalled();
+      expect(idsCb).not.toHaveBeenCalled();
+    });
+
     test('messages are sorted by ID', () => {
       s.upsertMessage(makeMsg('c'));
       s.upsertMessage(makeMsg('a'));
@@ -121,6 +138,20 @@ describe('createJotaiStorage', () => {
       const parts = s.getParts('msg-1');
       expect(parts).toHaveLength(1);
       expect(parts[0]).toEqual(expect.objectContaining({ id: 'prt-real', text: 'hello' }));
+    });
+
+    test('structurally identical part update publishes nothing', () => {
+      s.upsertPart('msg-1', makePart('p-1', 'msg-1', 'hello'));
+      const before = s.getParts('msg-1');
+      const revision = store.get(s.atoms.partsRevision);
+      const cb = jest.fn();
+      s.subscribe('parts:msg-1', cb);
+
+      s.upsertPart('msg-1', makePart('p-1', 'msg-1', 'hello'));
+
+      expect(store.get(s.atoms.partsRevision)).toBe(revision);
+      expect(cb).not.toHaveBeenCalled();
+      expect(s.getParts('msg-1')).toBe(before);
     });
 
     test('forgets ordering evidence under the message bucket when the part is deleted', () => {
@@ -566,6 +597,160 @@ describe('createJotaiStorage', () => {
       const parts = coalesced.getParts('msg-2');
       expect(parts).toHaveLength(1);
       expect((parts[0] as Part & { text: string }).text).toBe('hello');
+    });
+
+    test('getPart and presence checks do not drain or mutate stored parts before flush', () => {
+      let flush: (() => void) | null = null;
+      const coalesced = createJotaiStorage(store, {
+        schedule: cb => {
+          flush = cb;
+        },
+      });
+      coalesced.upsertPart('msg-1', makePart('p-1', 'msg-1', 'start:'));
+
+      const partsCb = jest.fn();
+      coalesced.subscribe('parts:msg-1', partsCb);
+      const revisionBefore = store.get(coalesced.atoms.partsRevision);
+      const storedText = () =>
+        (
+          (store.get(coalesced.atoms.parts).get('msg-1') ?? [])[0] as
+            | (Part & { text: string })
+            | undefined
+        )?.text ?? '';
+
+      coalesced.applyPartDelta('msg-1', 'p-1', 'text', 'a');
+      const firstView = coalesced.getPart('msg-1', 'p-1');
+      const pendingView = coalesced.getPart('msg-1', 'p-1');
+      const viewText = (view: ReturnType<typeof coalesced.getPart>) =>
+        (view as (Part & { text: string }) | undefined)?.text;
+      expect(viewText(firstView)).toBe('start:a');
+      expect(coalesced.hasPart('msg-1', 'p-1')).toBe(true);
+      expect(coalesced.getPartIds('msg-1')).toEqual(['p-1']);
+
+      // The read observed the buffered delta without materializing it.
+      expect(storedText()).toBe('start:');
+      expect(store.get(coalesced.atoms.partsRevision)).toBe(revisionBefore);
+      expect(partsCb).not.toHaveBeenCalled();
+
+      coalesced.applyPartDelta('msg-1', 'p-1', 'text', 'b');
+      // A view sees the deltas accepted up to the call that created it,
+      // even when its text was not read until after a later delta.
+      expect(viewText(firstView)).toBe('start:a');
+      expect(viewText(pendingView)).toBe('start:a');
+      const secondView = coalesced.getPart('msg-1', 'p-1');
+      expect(viewText(secondView)).toBe('start:ab');
+      expect(storedText()).toBe('start:');
+
+      flush!();
+      expect(storedText()).toBe('start:ab');
+      expect(store.get(coalesced.atoms.partsRevision)).toBe(revisionBefore + 1);
+      expect(partsCb).toHaveBeenCalledTimes(1);
+    });
+
+    test('hasPart, getPart, and getPartIds see pending-only parts without draining', () => {
+      const coalesced = createJotaiStorage(store, {
+        schedule: () => {
+          // Keep the deltas buffered until an explicit structural flush.
+        },
+      });
+      coalesced.upsertPart('msg-1', makePart('p-2', 'msg-1', 'two'));
+      coalesced.applyPartDelta('msg-1', 'p-3', 'text', 'three');
+      coalesced.applyPartDelta('msg-1', 'p-1', 'text', 'one');
+
+      expect(coalesced.hasPart('msg-1', 'p-1')).toBe(true);
+      expect(coalesced.hasPart('msg-1', 'p-2')).toBe(true);
+      expect(coalesced.hasPart('msg-1', 'missing')).toBe(false);
+      expect(coalesced.getPartIds('msg-1')).toEqual(['p-1', 'p-2', 'p-3']);
+
+      const seeded = coalesced.getPart('msg-1', 'p-1');
+      const pendingOnlyView = coalesced.getPart('msg-1', 'p-3');
+      coalesced.applyPartDelta('msg-1', 'p-3', 'text', '!');
+      expect(seeded?.id).toBe('p-1');
+      expect((seeded as (Part & { text: string }) | undefined)?.text).toBe('one');
+      expect((pendingOnlyView as (Part & { text: string }) | undefined)?.text).toBe('three');
+      expect(
+        (coalesced.getPart('msg-1', 'p-3') as (Part & { text: string }) | undefined)?.text
+      ).toBe('three!');
+      expect(coalesced.getPart('msg-1', 'missing')).toBeUndefined();
+
+      // None of those reads created a stored entry for the pending-only parts.
+      expect(
+        store
+          .get(coalesced.atoms.parts)
+          .get('msg-1')
+          ?.map(p => p.id)
+      ).toEqual(['p-2']);
+    });
+
+    test('getPart does not concatenate buffered deltas until text is read', () => {
+      const coalesced = createJotaiStorage(store, {
+        schedule: () => {
+          // Keep the deltas buffered until an explicit structural flush.
+        },
+      });
+      coalesced.upsertPart('msg-1', makePart('p-1', 'msg-1', 'start:'));
+
+      const existingToString = jest.fn(() => 'a');
+      coalesced.applyPartDelta('msg-1', 'p-1', 'text', {
+        toString: existingToString,
+      } as unknown as string);
+      const existingView = coalesced.getPart('msg-1', 'p-1');
+      expect(existingView?.id).toBe('p-1');
+      expect(existingToString).not.toHaveBeenCalled();
+      expect((existingView as (Part & { text: string }) | undefined)?.text).toBe('start:a');
+      expect(existingToString).toHaveBeenCalledTimes(1);
+      expect((existingView as (Part & { text: string }) | undefined)?.text).toBe('start:a');
+      expect(existingToString).toHaveBeenCalledTimes(1);
+
+      const newPartToString = jest.fn(() => 'b');
+      coalesced.applyPartDelta('msg-1', 'p-2', 'text', {
+        toString: newPartToString,
+      } as unknown as string);
+      const pendingView = coalesced.getPart('msg-1', 'p-2');
+      expect(pendingView?.id).toBe('p-2');
+      expect(newPartToString).not.toHaveBeenCalled();
+      expect((pendingView as (Part & { text: string }) | undefined)?.text).toBe('b');
+      expect(newPartToString).toHaveBeenCalledTimes(1);
+    });
+
+    test('getPart returns stored parts without chunks and ignores deltas on non-text parts', () => {
+      const coalesced = createJotaiStorage(store, {
+        schedule: () => {
+          // Keep deltas buffered until an explicit structural flush.
+        },
+      });
+      coalesced.upsertPart('msg-1', makePart('p-1', 'msg-1', 'stored'));
+      coalesced.upsertPart('msg-1', makeToolPart('p-2', 'running', { start: 1 }));
+
+      const storedView = coalesced.getPart('msg-1', 'p-1');
+      expect(storedView?.id).toBe('p-1');
+      expect((storedView as (Part & { text: string }) | undefined)?.text).toBe('stored');
+
+      coalesced.applyPartDelta('msg-1', 'p-2', 'text', 'ignored');
+      const toolView = coalesced.getPart('msg-1', 'p-2');
+      expect(toolView?.id).toBe('p-2');
+      expect((toolView as (Part & { text?: string }) | undefined)?.text).toBeUndefined();
+    });
+
+    test('getPart materializes buffered deltas on frozen parts and through property descriptors', () => {
+      const coalesced = createJotaiStorage(store, {
+        schedule: () => {
+          // Keep deltas buffered until an explicit structural flush.
+        },
+      });
+      const frozen = Object.freeze(makePart('p-1', 'msg-1', 'start:'));
+      coalesced.upsertPart('msg-1', frozen);
+      coalesced.applyPartDelta('msg-1', 'p-1', 'text', 'a');
+      coalesced.applyPartDelta('msg-1', 'p-2', 'text', 'pending');
+
+      const frozenView = coalesced.getPart('msg-1', 'p-1');
+      expect((frozenView as (Part & { text: string }) | undefined)?.text).toBe('start:a');
+      expect(Object.getOwnPropertyDescriptor(frozenView ?? {}, 'text')?.value).toBe('start:a');
+      expect((frozen as Part & { text: string }).text).toBe('start:');
+
+      const pendingView = coalesced.getPart('msg-1', 'p-2');
+      expect(Object.getOwnPropertyDescriptor(pendingView ?? {}, 'text')?.value).toBe('pending');
+      expect((pendingView as (Part & { text: string }) | undefined)?.text).toBe('pending');
     });
   });
 

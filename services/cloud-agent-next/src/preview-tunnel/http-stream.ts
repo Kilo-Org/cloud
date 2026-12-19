@@ -18,6 +18,15 @@ function streamClosed(): Error {
   return new Error('Preview stream closed');
 }
 
+/**
+ * Response credit is coalesced until half the window is consumed, leaving
+ * enough headroom below the window for a sender blocked mid-frame to be
+ * unblocked by draining buffered data.
+ */
+export const PREVIEW_TUNNEL_RESPONSE_CREDIT_THRESHOLD_BYTES = Math.floor(
+  PREVIEW_TUNNEL_WINDOW_BYTES / 2
+);
+
 type RequestBodySink = {
   takeRequestCredit(bytes: number): Promise<void>;
   sendRequestData(bytes: Uint8Array): boolean;
@@ -58,6 +67,7 @@ export class HttpTunnelStream implements TunnelStream {
   private backstop: ReturnType<typeof setTimeout> | null = null;
   private expiryTimer: ReturnType<typeof setTimeout> | null = null;
   private releaseSlot: (() => void) | null = null;
+  private pendingResponseCredit = 0;
 
   constructor(
     readonly id: number,
@@ -165,7 +175,12 @@ export class HttpTunnelStream implements TunnelStream {
     }
     const body = new InboundBody({
       onConsumed: bytes => {
-        if (!this.ended && !this.done) this.tunnel.send({ type: 'credit', stream: this.id, bytes });
+        if (this.ended || this.done) return;
+        this.pendingResponseCredit += bytes;
+        if (this.pendingResponseCredit < PREVIEW_TUNNEL_RESPONSE_CREDIT_THRESHOLD_BYTES) return;
+        const granted = this.pendingResponseCredit;
+        this.pendingResponseCredit = 0;
+        this.tunnel.send({ type: 'credit', stream: this.id, bytes: granted });
       },
       onCancel: () => {
         if (this.done) return;
@@ -185,6 +200,7 @@ export class HttpTunnelStream implements TunnelStream {
   private onEnd(): string | null {
     if (!this.headSeen || this.ended) return 'Preview tunnel end has no open body';
     this.ended = true;
+    this.pendingResponseCredit = 0;
     if (this.body === null) this.finish();
     else this.body.end();
     return null;
@@ -263,6 +279,7 @@ export class HttpTunnelStream implements TunnelStream {
   private finish(): void {
     if (this.done) return;
     this.done = true;
+    this.pendingResponseCredit = 0;
     this.clearBackstop();
     this.clearExpiry();
     this.settleHead({ ok: false, failure: 'unavailable' });

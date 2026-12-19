@@ -2,16 +2,25 @@ import { describe, expect, test } from 'vitest';
 import {
   cloud_agent_environment_setup_runs,
   cloud_agent_environments,
+  organizations,
   type CloudAgentEnvironment,
+  type CloudAgentEnvironmentSetupRun,
 } from '@kilocode/db/schema';
 import type { EnvironmentOwner } from './environment-contracts';
 import type { EnvironmentTransaction } from './environment-service';
-import { createSetupRunWithDraft } from './environment-setup-service';
+import {
+  completeSetupRun,
+  createSetupRunWithDraft,
+  resolveNetworkRequests,
+  updateDraftByAgent,
+} from './environment-setup-service';
 
 const DRAFT_ENV_ID = '11111111-1111-4111-8111-111111111111';
 const TARGET_ENV_ID = '22222222-2222-4222-8222-222222222222';
 const RUN_ID = '33333333-3333-4333-8333-333333333333';
+const ORG_ID = '44444444-4444-4444-8444-444444444444';
 const OWNER: EnvironmentOwner = { type: 'user', id: 'user-1' };
+const ORG_OWNER: EnvironmentOwner = { type: 'organization', id: ORG_ID };
 
 type RecordedStatement =
   | { kind: 'select'; table: unknown }
@@ -182,6 +191,422 @@ async function createDraftWithTarget(options: {
     runData: fake.insertedRunData(),
   };
 }
+
+type LockStatement = {
+  kind: 'select' | 'insert' | 'update' | 'delete';
+  table: unknown;
+  forStrength?: string;
+  rows?: unknown;
+  values?: Record<string, unknown>;
+};
+
+type LockFakeConfig = {
+  select?: (info: {
+    table: unknown;
+    forStrength: string | undefined;
+  }) => unknown[] | Promise<unknown[]>;
+  insert?: (info: { table: unknown; rows: unknown }) => unknown;
+  update?: (info: { table: unknown; values: Record<string, unknown> }) => unknown;
+  delete?: (info: { table: unknown }) => unknown;
+};
+
+function createLockFakeDatabase(config: LockFakeConfig = {}) {
+  const statements: LockStatement[] = [];
+
+  class SelectQuery {
+    private table: unknown = undefined;
+    private forStrength: string | undefined = undefined;
+    constructor(private selection: unknown) {}
+    from(table: unknown) {
+      this.table = table;
+      return this;
+    }
+    leftJoin() {
+      return this;
+    }
+    where() {
+      return this;
+    }
+    orderBy() {
+      return this;
+    }
+    limit() {
+      return this;
+    }
+    groupBy() {
+      return this;
+    }
+    for(strength: string) {
+      this.forStrength = strength;
+      return this;
+    }
+    private async run(): Promise<unknown[]> {
+      statements.push({
+        kind: 'select',
+        table: this.table,
+        forStrength: this.forStrength,
+      });
+      return config.select
+        ? await config.select({ table: this.table, forStrength: this.forStrength })
+        : [];
+    }
+    then<TResult1 = unknown[], TResult2 = never>(
+      onfulfilled?: ((value: unknown[]) => TResult1 | PromiseLike<TResult1>) | null,
+      onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+    ): Promise<TResult1 | TResult2> {
+      return this.run().then(onfulfilled, onrejected);
+    }
+  }
+
+  class InsertQuery {
+    private rows: unknown = undefined;
+    constructor(private table: unknown) {}
+    values(rows: unknown) {
+      this.rows = rows;
+      return this;
+    }
+    returning() {
+      return this;
+    }
+    onConflictDoUpdate() {
+      return this;
+    }
+    private async run(): Promise<unknown> {
+      statements.push({ kind: 'insert', table: this.table, rows: this.rows });
+      return config.insert
+        ? await config.insert({ table: this.table, rows: this.rows })
+        : undefined;
+    }
+    then<TResult1 = unknown, TResult2 = never>(
+      onfulfilled?: ((value: unknown) => TResult1 | PromiseLike<TResult1>) | null,
+      onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+    ): Promise<TResult1 | TResult2> {
+      return this.run().then(onfulfilled, onrejected);
+    }
+  }
+
+  class UpdateQuery {
+    private values: Record<string, unknown> = {};
+    constructor(private table: unknown) {}
+    set(values: Record<string, unknown>) {
+      this.values = values;
+      return this;
+    }
+    where() {
+      return this;
+    }
+    returning() {
+      return this;
+    }
+    private async run(): Promise<unknown> {
+      statements.push({ kind: 'update', table: this.table, values: this.values });
+      return config.update
+        ? await config.update({ table: this.table, values: this.values })
+        : undefined;
+    }
+    then<TResult1 = unknown, TResult2 = never>(
+      onfulfilled?: ((value: unknown) => TResult1 | PromiseLike<TResult1>) | null,
+      onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+    ): Promise<TResult1 | TResult2> {
+      return this.run().then(onfulfilled, onrejected);
+    }
+  }
+
+  class DeleteQuery {
+    constructor(private table: unknown) {}
+    where() {
+      return this;
+    }
+    returning() {
+      return this;
+    }
+    private async run(): Promise<unknown> {
+      statements.push({ kind: 'delete', table: this.table });
+      return config.delete ? await config.delete({ table: this.table }) : [];
+    }
+    then<TResult1 = unknown, TResult2 = never>(
+      onfulfilled?: ((value: unknown) => TResult1 | PromiseLike<TResult1>) | null,
+      onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+    ): Promise<TResult1 | TResult2> {
+      return this.run().then(onfulfilled, onrejected);
+    }
+  }
+
+  const db = {
+    select: (selection?: unknown) => new SelectQuery(selection),
+    insert: (table: unknown) => new InsertQuery(table),
+    update: (table: unknown) => new UpdateQuery(table),
+    delete: (table: unknown) => new DeleteQuery(table),
+  };
+
+  return {
+    db: db as unknown as EnvironmentTransaction,
+    statements,
+    lockCounts: () => ({
+      orgShare: statements.filter(
+        statement =>
+          statement.kind === 'select' &&
+          statement.table === organizations &&
+          statement.forStrength === 'share'
+      ).length,
+      runUpdate: statements.filter(
+        statement =>
+          statement.kind === 'select' &&
+          statement.table === cloud_agent_environment_setup_runs &&
+          statement.forStrength === 'update'
+      ).length,
+      envUpdate: statements.filter(
+        statement =>
+          statement.kind === 'select' &&
+          statement.table === cloud_agent_environments &&
+          statement.forStrength === 'update'
+      ).length,
+    }),
+  };
+}
+
+function setupRunRow(
+  overrides: Partial<CloudAgentEnvironmentSetupRun> = {}
+): CloudAgentEnvironmentSetupRun {
+  return {
+    id: RUN_ID,
+    owned_by_organization_id: null,
+    owned_by_user_id: OWNER.id,
+    created_by_user_id: OWNER.id,
+    draft_environment_id: DRAFT_ENV_ID,
+    target_environment_id: null,
+    cloud_agent_session_id: null,
+    status: 'running',
+    data: {
+      requirements: '',
+      model: 'test/model',
+      variant: null,
+      launch_repo_full_name: 'acme/widgets',
+      sandbox_options: ['standard-2'],
+      kilo_session_id: null,
+      target_revision_at_fork: null,
+      target_settings_at_fork: null,
+      status_reason: null,
+      status_detail: null,
+      summary: null,
+      secret_requests: [],
+      network_requests: [],
+      generated_secret_keys: [],
+      pending_verification: null,
+      last_verification: null,
+      previous_configuration: null,
+      published_revision: null,
+      published_settings: null,
+    },
+    verification_count: 0,
+    verification_limit: 6,
+    published_environment_id: null,
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:00:00.000Z',
+    completed_at: null,
+    ...overrides,
+  };
+}
+
+function draftRow(overrides: Partial<CloudAgentEnvironment> = {}): CloudAgentEnvironment {
+  return targetRow({
+    id: DRAFT_ENV_ID,
+    is_draft: true,
+    draft_for_environment_id: TARGET_ENV_ID,
+    ...overrides,
+  });
+}
+
+function activeOrganization(): { id: string; deletedAt: null } {
+  return { id: ORG_ID, deletedAt: null };
+}
+
+function environmentInsertRows(table: unknown): unknown {
+  if (table === cloud_agent_environments) return [{ id: DRAFT_ENV_ID }];
+  if (table === cloud_agent_environment_setup_runs) return [{ id: RUN_ID }];
+  return undefined;
+}
+
+describe('environment setup mutation locks', () => {
+  test('createSetupRunWithDraft locks an organization and target once', async () => {
+    const target = targetRow();
+    const fake = createLockFakeDatabase({
+      select: ({ table, forStrength }) => {
+        if (table === organizations) return [activeOrganization()];
+        if (table === cloud_agent_environments && forStrength === 'update') return [target];
+        return [];
+      },
+      insert: ({ table }) => environmentInsertRows(table),
+    });
+
+    await createSetupRunWithDraft(fake.db, '', {
+      owner: ORG_OWNER,
+      createdByUserId: 'user-1',
+      repositories: [{ platform: 'github', repoFullName: 'acme/widgets' }],
+      targetEnvironmentId: TARGET_ENV_ID,
+      egressMode: 'unrestricted',
+      requirements: 'Run tests',
+      model: 'test/model',
+      launchRepoFullName: 'acme/widgets',
+      sandboxOptions: ['standard-2'],
+    });
+
+    expect(fake.lockCounts()).toEqual({ orgShare: 1, runUpdate: 0, envUpdate: 1 });
+  });
+
+  test('createSetupRunWithDraft takes no organization lock for a user-owned environment', async () => {
+    const fake = createLockFakeDatabase({
+      insert: ({ table }) => environmentInsertRows(table),
+    });
+
+    await createSetupRunWithDraft(fake.db, '', {
+      owner: OWNER,
+      createdByUserId: OWNER.id,
+      repositories: [{ platform: 'github', repoFullName: 'acme/widgets' }],
+      egressMode: 'unrestricted',
+      requirements: 'Run tests',
+      model: 'test/model',
+      launchRepoFullName: 'acme/widgets',
+      sandboxOptions: ['standard-2'],
+    });
+
+    expect(fake.lockCounts()).toEqual({ orgShare: 0, runUpdate: 0, envUpdate: 0 });
+  });
+
+  test('createSetupRunWithDraft rejects a soft-deleted organization before writing', async () => {
+    const fake = createLockFakeDatabase({
+      select: ({ table }) =>
+        table === organizations ? [{ id: ORG_ID, deletedAt: '2026-01-01T00:00:00.000Z' }] : [],
+      insert: ({ table }) => environmentInsertRows(table),
+    });
+
+    await expect(
+      createSetupRunWithDraft(fake.db, '', {
+        owner: ORG_OWNER,
+        createdByUserId: 'user-1',
+        repositories: [{ platform: 'github', repoFullName: 'acme/widgets' }],
+        egressMode: 'unrestricted',
+        requirements: 'Run tests',
+        model: 'test/model',
+        launchRepoFullName: 'acme/widgets',
+        sandboxOptions: ['standard-2'],
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(fake.statements.filter(statement => statement.kind === 'insert')).toEqual([]);
+  });
+
+  test('updateDraftByAgent locks the organization, run, and draft once', async () => {
+    const run = setupRunRow({
+      owned_by_organization_id: ORG_ID,
+      owned_by_user_id: null,
+    });
+    const draft = draftRow({ configuration_revision: 1 });
+    const fake = createLockFakeDatabase({
+      select: ({ table }) => {
+        if (table === organizations) return [activeOrganization()];
+        if (table === cloud_agent_environment_setup_runs) return [run];
+        if (table === cloud_agent_environments) return [draft];
+        return [];
+      },
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 2 }] : undefined,
+    });
+
+    await updateDraftByAgent(fake.db, '', {
+      runId: RUN_ID,
+      owner: ORG_OWNER,
+      expectedRevision: 1,
+      script: 'npm install',
+    });
+
+    expect(fake.lockCounts()).toEqual({ orgShare: 1, runUpdate: 1, envUpdate: 1 });
+  });
+
+  test('resolveNetworkRequests locks the organization, run, and draft once', async () => {
+    const run = setupRunRow({
+      owned_by_organization_id: ORG_ID,
+      owned_by_user_id: null,
+      status: 'needs_input',
+      data: {
+        ...setupRunRow().data,
+        network_requests: [
+          {
+            host: 'api.example.com',
+            reason: 'Call the API',
+            evidence: { sessionId: 'session-1', requestCount: 1 },
+            state: 'pending',
+            requestedAt: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+      },
+    });
+    const draft = draftRow();
+    const fake = createLockFakeDatabase({
+      select: ({ table }) => {
+        if (table === organizations) return [activeOrganization()];
+        if (table === cloud_agent_environment_setup_runs) return [run];
+        if (table === cloud_agent_environments) return [draft];
+        return [];
+      },
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 2 }] : undefined,
+    });
+
+    const result = await resolveNetworkRequests(fake.db, '', {
+      runId: RUN_ID,
+      owner: ORG_OWNER,
+      approved: ['api.example.com'],
+      declined: [],
+    });
+
+    expect(result).toEqual({ resumed: true });
+    expect(fake.lockCounts()).toEqual({ orgShare: 1, runUpdate: 1, envUpdate: 1 });
+  });
+
+  test('completeSetupRun locks the organization, run, and draft once', async () => {
+    const run = setupRunRow({
+      owned_by_organization_id: ORG_ID,
+      owned_by_user_id: null,
+      data: {
+        ...setupRunRow().data,
+        last_verification: {
+          childSessionId: 'child-session-1',
+          childKiloSessionId: null,
+          configurationRevision: 1,
+          preparation: 'completed',
+          preparationError: null,
+          setupDurationMs: null,
+          egressMode: 'unrestricted',
+          checks: [{ name: 'tests', command: 'npm test', expect: 'pass' }],
+          results: [{ name: 'tests', passed: true, evidence: 'ok' }],
+          recordedAt: '2026-01-01T00:00:00.000Z',
+        },
+      },
+    });
+    const draft = draftRow({ configuration_revision: 1 });
+    const fake = createLockFakeDatabase({
+      select: ({ table }) => {
+        if (table === organizations) return [activeOrganization()];
+        if (table === cloud_agent_environment_setup_runs) return [run];
+        if (table === cloud_agent_environments) return [draft];
+        return [];
+      },
+    });
+
+    const result = await completeSetupRun(fake.db, {
+      runId: RUN_ID,
+      owner: ORG_OWNER,
+      summary: 'Environment setup complete',
+    });
+
+    expect(result).toEqual({
+      status: 'published',
+      environmentId: DRAFT_ENV_ID,
+      configurationRevision: 1,
+    });
+    expect(fake.lockCounts()).toEqual({ orgShare: 1, runUpdate: 1, envUpdate: 1 });
+  });
+});
 
 describe('createSetupRunWithDraft egress required hosts', () => {
   test.each([

@@ -540,7 +540,10 @@ function createCloudAgentSession(config: CloudAgentSessionConfig): CloudAgentSes
         return createCliLiveTransport({
           kiloSessionId: resolved.kiloSessionId,
           userWebConnection: config.transport.userWebConnection,
-          hasPartBaseline: (messageId, partId) => storage.getPart(messageId, partId) !== undefined,
+          hasPartBaseline: (messageId, partId) =>
+            storage.hasPart
+              ? storage.hasPart(messageId, partId)
+              : storage.getPart(messageId, partId) !== undefined,
           fetchSnapshot: config.transport.fetchSnapshot,
           ...(config.transport.fetchSnapshotPage
             ? { fetchSnapshotPage: config.transport.fetchSnapshotPage }

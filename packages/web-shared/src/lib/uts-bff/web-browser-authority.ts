@@ -1483,12 +1483,76 @@ async function consumeSignOutContinuationCte(
   return claimed;
 }
 
+/**
+ * Consumes a `uts_start` continuation and reserves its authority for an `issue` in one
+ * autocommit statement. `locked_auth` takes the authority row lock `FOR NO KEY UPDATE` before
+ * the continuation delete, preserving the user → authority → continuation lock order; the
+ * delete is scoped by the optional declarative subject fence (`facts IS NULL` and matching
+ * `user_id`) and the claimability predicate, so a refused claim deletes nothing.
+ */
+async function consumeUtsStartContinuationCte(
+  proof: string,
+  expected: BrowserAuthority,
+  operation: string,
+  userId: string | null | undefined,
+  protectRotatedEndAll: boolean
+): Promise<BrowserContinuation | undefined> {
+  const scopeFence =
+    userId === undefined
+      ? sql`true`
+      : userId === null
+        ? sql`c.facts IS NULL AND c.user_id IS NULL`
+        : sql`c.facts IS NULL AND c.user_id = ${userId}`;
+  const result = await db.execute(sql`
+    WITH locked_auth AS (
+      SELECT a.binding_hash, a.generation, a.reservation_hash, a.reservation_action,
+        a.reservation_rotated, a.reservation_expires_at
+      FROM web_browser_authorities a
+      WHERE a.binding_hash = ${expected.binding_hash}
+        AND a.generation = ${expected.generation}::uuid
+        AND a.binding_expires_at > now()
+      FOR NO KEY UPDATE
+    ), claimed AS (
+      DELETE FROM web_browser_continuations c
+      USING locked_auth a
+      WHERE c.proof_hash = ${hash(proof)}
+        AND c.binding_hash = a.binding_hash
+        AND c.generation = a.generation
+        AND c.kind = 'uts_start'
+        AND c.expires_at > now()
+        AND ${scopeFence}
+        AND ${claimableReservationSql(sql`'issue'`, protectRotatedEndAll)}
+      RETURNING c.proof_hash, c.binding_hash, c.generation, c.kind, c.user_id,
+        c.captcha_guid, c.facts, c.expires_at
+    ), updated AS (
+      UPDATE web_browser_authorities auth
+      SET reservation_hash = ${hash(operation)},
+        reservation_action = 'issue',
+        reservation_rotated = false,
+        reservation_expires_at = claimed.expires_at
+      FROM claimed, locked_auth a
+      WHERE auth.binding_hash = a.binding_hash
+        AND auth.generation = a.generation
+        AND auth.binding_expires_at > now()
+      RETURNING auth.generation
+    )
+    SELECT claimed.proof_hash, claimed.binding_hash, claimed.generation, claimed.kind,
+      claimed.user_id, claimed.captcha_guid, claimed.facts, claimed.expires_at
+    FROM claimed JOIN updated ON true
+  `);
+  const [claimed] = z.array(continuationRowSchema).parse(result.rows);
+  return claimed;
+}
+
 export async function consumeBrowserContinuation(
   proof: string,
   expected: BrowserAuthority,
   kind: BrowserContinuation['kind'],
   action: BrowserAuthorityAction | null | 'sign_out_facts',
-  operation: string | { onClaim: (row: BrowserContinuation) => string | null } = proof,
+  operation:
+    | string
+    | { onClaim: (row: BrowserContinuation) => string | null }
+    | { operation: string; facts: null; userId: string | null } = proof,
   replaceOperation?: string,
   protectRotatedEndAll = true
 ): Promise<BrowserContinuation | undefined> {
@@ -1497,6 +1561,26 @@ export async function consumeBrowserContinuation(
       throw new Error('sign_out_facts requires kind=sign_out with a string operation');
     }
     return consumeSignOutContinuationCte(proof, expected, operation, protectRotatedEndAll);
+  }
+  if (kind === 'uts_start' && action === 'issue' && replaceOperation === undefined) {
+    if (typeof operation === 'string') {
+      return consumeUtsStartContinuationCte(
+        proof,
+        expected,
+        operation,
+        undefined,
+        protectRotatedEndAll
+      );
+    }
+    if (!('onClaim' in operation)) {
+      return consumeUtsStartContinuationCte(
+        proof,
+        expected,
+        operation.operation,
+        operation.userId,
+        protectRotatedEndAll
+      );
+    }
   }
   // Match deletion's user → authority → continuation lock order for owned conversions.
   return db
@@ -1518,8 +1602,17 @@ export async function consumeBrowserContinuation(
       const [claimed] = await tx.delete(web_browser_continuations).where(claimable).returning();
       if (claimed === undefined) throw claimLost;
       // Select the final operation under the same lock; refusal rolls back the claim.
-      const claimedOperation =
-        typeof operation === 'string' ? operation : operation.onClaim(claimed);
+      let claimedOperation: string | null;
+      if (typeof operation === 'string') {
+        claimedOperation = operation;
+      } else if ('onClaim' in operation) {
+        claimedOperation = operation.onClaim(claimed);
+      } else {
+        claimedOperation =
+          claimed.facts === null && claimed.user_id === operation.userId
+            ? operation.operation
+            : null;
+      }
       if (claimedOperation === null) throw claimLost;
       const reservationClaimable = (reservationAction: BrowserAuthorityAction) =>
         replaceOperation === undefined

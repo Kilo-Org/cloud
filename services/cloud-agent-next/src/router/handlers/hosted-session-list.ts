@@ -70,7 +70,7 @@ export const listHostedSessions = protectedProcedure
         message: 'Organization access denied',
       });
     }
-    const page = await listHostedRootSessions(ctx.env, undefined, {
+    const page = await listHostedRootSessions(ctx.env, ctx.executionCtx, {
       userId: ctx.userId,
       organizationId: tenant === undefined ? undefined : tenant.organizationId,
       limit: input.limit,

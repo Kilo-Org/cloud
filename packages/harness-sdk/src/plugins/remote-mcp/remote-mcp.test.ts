@@ -254,6 +254,28 @@ describe('reporting a call that did not reach the server', () => {
   });
 });
 
+describe('outbound redirect replies', () => {
+  it('does not follow a redirect from a remote MCP server', async () => {
+    const served = await serve(readingFile);
+    const seen: (string | undefined)[] = [];
+    const redirectingFetch = async (_url: string | URL, init?: { readonly redirect?: string }) => {
+      seen.push(init?.redirect);
+      return new Response('', { status: 302, headers: { location: served.url } });
+    };
+    const error = await run(
+      Effect.flip(
+        remoteMcpTools(serverFor('work', served.url, token), {
+          ...deps(),
+          fetch: redirectingFetch,
+        })
+      )
+    );
+    expect(error.kind).toBe('unreachable');
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every(redirect => redirect === 'manual')).toBe(true);
+  });
+});
+
 describe('explaining a remote failure to the model', () => {
   it('surfaces the server message when a remote tool fails with a JSON-RPC McpError', () => {
     const mcpError = new McpError(-32000, 'KiloClaw access requires an active subscription');

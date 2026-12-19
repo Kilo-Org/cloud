@@ -1,7 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { WORKSPACE_STOP_RETRY_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import * as z from 'zod';
-import type { WorkerDb } from '@kilocode/db/client';
 import { logger, withLogTags } from '../../logger.js';
 import { generateSandboxId } from '../../sandbox-id.js';
 import type { SessionId, InterruptResult, TRPCContext, SandboxId } from '../../types.js';
@@ -38,6 +37,7 @@ import type { ControlPlaneSessionMetadataSummary } from '../../control-plane/ses
 import type { MessageResultRPCResponse } from '../../session/message-result.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
+import { canonicalOrganizationIdSchema, sameOrganizationId } from '../../shared/organization-id.js';
 import {
   getSandboxSelectionCapabilities,
   isSandboxAllocationAvailable,
@@ -136,34 +136,6 @@ function sandboxStatusFromLifecycle(
     default:
       return 'unknown';
   }
-}
-
-type WorktreeOwnership = {
-  parentSessionId: string | null;
-  cloudAgentSessionScopeId: string | null;
-};
-
-async function findWorktreeOwnership(
-  db: WorkerDb,
-  userId: string,
-  kiloSessionId: string,
-  cloudAgentSessionId: string
-): Promise<WorktreeOwnership | null> {
-  const [row] = await db
-    .select({
-      parentSessionId: cli_sessions_v2.parent_session_id,
-      cloudAgentSessionScopeId: cli_sessions_v2.cloud_agent_session_scope_id,
-    })
-    .from(cli_sessions_v2)
-    .where(
-      and(
-        eq(cli_sessions_v2.kilo_user_id, userId),
-        eq(cli_sessions_v2.session_id, kiloSessionId),
-        eq(cli_sessions_v2.cloud_agent_session_id, cloudAgentSessionId)
-      )
-    )
-    .limit(1);
-  return row ?? null;
 }
 
 function deletionErrorCode(error: unknown): string {
@@ -365,8 +337,23 @@ export function createSessionManagementHandlers() {
       )
       .mutation(async ({ input, ctx }) => {
         const sessionId = input.sessionId as SessionId;
+        const expectedOrganizationId = expectedSessionOrganizationId(ctx);
         return withLogTags({ source: 'cleanupSession' }, () =>
-          deleteSessionResources(sessionId, ctx.userId, ctx.env)
+          deleteSessionResources(
+            sessionId,
+            ctx.userId,
+            ctx.env,
+            expectedOrganizationId === undefined
+              ? undefined
+              : async () => {
+                  await requireCurrentSessionAccess({
+                    env: ctx.env,
+                    kiloUserId: ctx.userId,
+                    cloudAgentSessionId: sessionId,
+                    expectedOrganizationId,
+                  });
+                }
+          )
         );
       }),
 
@@ -463,7 +450,7 @@ export function createSessionManagementHandlers() {
         z.object({
           sessionId: sessionIdSchema.describe('Session ID owning the queued message'),
           messageId: MessageIdSchema.describe('Message ID to drop from the queue'),
-          organizationId: z.string().optional(),
+          organizationId: canonicalOrganizationIdSchema.optional(),
         })
       )
       .mutation(async ({ input, ctx }) => {
@@ -544,7 +531,6 @@ export function createSessionManagementHandlers() {
           const [
             { metadata: sessionMetadata, snapshot, currentMessage, hostedStorageLimit },
             auxiliaryMetadata,
-            worktreeOwnership,
           ] = await Promise.all([
             summaryRead,
             (async () => {
@@ -565,16 +551,6 @@ export function createSessionManagementHandlers() {
                 return null;
               }
             })(),
-            summaryRead.then(({ metadata }) =>
-              metadata.workspace?.worktreeId
-                ? findWorktreeOwnership(
-                    getPgDb(env),
-                    userId,
-                    sessionAccess.kiloSessionId,
-                    sessionId
-                  )
-                : null
-            ),
           ]);
           const found = snapshot.type === 'found' ? snapshot : null;
           const currentWork =
@@ -628,7 +604,8 @@ export function createSessionManagementHandlers() {
             orgId: sessionMetadata.identity.orgId,
             environmentId: sessionMetadata.environment?.environmentId,
             sandboxId,
-            ...auxiliaryMetadata,
+            profileId: auxiliaryMetadata?.profileId,
+            associatedPr: auxiliaryMetadata?.associatedPr,
             createdOnPlatform:
               sessionMetadata.identity.createdOnPlatform ?? auxiliaryMetadata?.createdOnPlatform,
             title,
@@ -638,8 +615,8 @@ export function createSessionManagementHandlers() {
             ...(worktreeId
               ? {
                   worktreeId,
-                  parentSessionId: worktreeOwnership?.parentSessionId ?? null,
-                  cloudAgentSessionScopeId: worktreeOwnership?.cloudAgentSessionScopeId ?? null,
+                  parentSessionId: auxiliaryMetadata?.parentSessionId ?? null,
+                  cloudAgentSessionScopeId: auxiliaryMetadata?.cloudAgentSessionScopeId ?? null,
                 }
               : {}),
             ...(sessionMetadata.parentCloudAgentSessionId
@@ -935,7 +912,11 @@ export function createSessionManagementHandlers() {
             });
           } else if (utsSessionReaderUserId !== undefined) {
             const org = utsSessionReaderOrganizationId;
-            if (org === undefined || input.organizationId !== org || !input.expectedWorktreeId) {
+            if (
+              org === undefined ||
+              !sameOrganizationId(input.organizationId, org) ||
+              !input.expectedWorktreeId
+            ) {
               throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
             }
             const [session] = await getPgDb(env)

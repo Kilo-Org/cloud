@@ -46,6 +46,8 @@ function catalogRow() {
   return {
     createdOnPlatform: 'cloud-agent-web',
     profileId: 'profile-123',
+    parentSessionId: 'ses_parent' as string | null,
+    cloudAgentSessionScopeId: 'scope-123' as string | null,
     session: {
       platform: 'github' as string | null,
       pr_url: 'https://github.com/acme/repo/pull/7' as string | null,
@@ -69,10 +71,11 @@ function database(rows = [catalogRow()]) {
   const limit = vi.fn().mockResolvedValue(rows);
   const where = vi.fn().mockReturnValue({ limit });
   const leftJoinLateral = vi.fn().mockReturnValue({ where });
-  const from = vi.fn().mockReturnValue({ leftJoinLateral });
+  const leftJoin = vi.fn().mockReturnValue({ leftJoinLateral });
+  const from = vi.fn().mockReturnValue({ leftJoin, leftJoinLateral });
   const select = vi.fn().mockReturnValue({ from });
   const db = { select } as unknown as WorkerDb;
-  return { db, select, leftJoinLateral, where, limit };
+  return { db, select, from, leftJoin, leftJoinLateral, where, limit };
 }
 
 function setup(createdOnPlatform: string | undefined = 'slack', id = sessionId) {
@@ -190,6 +193,27 @@ it('does not require session access to delete a session that was never reserved'
 
   await expect(caller.deleteSession({ sessionId })).resolves.toMatchObject({ success: true });
   expect(access).not.toHaveBeenCalled();
+  expect(stub.deleteSession).not.toHaveBeenCalled();
+});
+
+it('checks session tenant ownership before cleaning up for an organization-bound legacy token', async () => {
+  const { context, stub } = setup();
+  const organizationId = '11111111-1111-4111-8111-111111111111';
+  access.mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN' }));
+  const caller = router(createSessionManagementHandlers()).createCaller({
+    ...context,
+    legacyTokenOrganizationId: organizationId,
+    request: { headers: new Headers({ 'x-internal-api-key': 'internal-secret' }) } as Request,
+    env: { ...context.env, INTERNAL_API_SECRET: 'internal-secret' },
+  });
+
+  await expect(caller.cleanupSession({ sessionId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  expect(access).toHaveBeenCalledWith(
+    expect.objectContaining({
+      cloudAgentSessionId: sessionId,
+      expectedOrganizationId: organizationId,
+    })
+  );
   expect(stub.deleteSession).not.toHaveBeenCalled();
 });
 
@@ -809,6 +833,34 @@ describe('getSession environment facts', () => {
 });
 
 describe('getSession safe auxiliary metadata', () => {
+  it('returns worktree ownership from the single auxiliary metadata query', async () => {
+    const harness = setup();
+    const metadata = await harness.stub.getMetadata();
+    const worktreeId = 'worktree_cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    metadata.workspace = { ...metadata.workspace, worktreeId };
+    const pg = database();
+    getPgDb.mockReturnValue(pg.db);
+
+    const result = await harness.caller.getSession({ cloudAgentSessionId: sessionId });
+
+    expect(result).toMatchObject({
+      worktreeId,
+      parentSessionId: 'ses_parent',
+      cloudAgentSessionScopeId: 'scope-123',
+    });
+    expect(pg.select).toHaveBeenCalledOnce();
+    expect(pg.limit).toHaveBeenCalledOnce();
+  });
+
+  it('keeps worktree ownership out of non-worktree responses', async () => {
+    const harness = setup();
+    const result = await harness.caller.getSession({ cloudAgentSessionId: sessionId });
+    expect(result).not.toHaveProperty('worktreeId');
+    expect(result).not.toHaveProperty('parentSessionId');
+    expect(result).not.toHaveProperty('cloudAgentSessionScopeId');
+    expect(result).toMatchObject({ profileId: 'profile-123' });
+  });
+
   it('preserves safe auxiliary metadata alongside DO title and cost', async () => {
     const harness = setup();
     const result = await harness.caller.getSession({ cloudAgentSessionId: sessionId });
@@ -1002,19 +1054,34 @@ describe('getSessionAuxiliaryMetadata', () => {
     expect(query.params).toEqual([userId, kiloSessionId, sessionId, ...(orgId ? [orgId] : [])]);
     expect(query.sql).toContain('"cli_sessions_v2"."organization_id"');
     expect(query.sql).toContain(orgId === null ? 'is null' : '= $4');
+    const outerJoin = mock.leftJoin.mock.calls[0][1] as SQL;
+    const outerJoinSql = new PgDialect().sqlToQuery(outerJoin).sql;
+    expect(outerJoinSql).toContain(
+      '"cloud_agent_worktrees"."worktree_id" = "cli_sessions_v2"."cloud_agent_worktree_id"'
+    );
+    expect(outerJoinSql).toContain('"cloud_agent_worktrees"."deletion_started_at" is null');
     const lateral = mock.leftJoinLateral.mock.calls[0][0] as { _: { sql: SQL } };
     const join = new PgDialect().sqlToQuery(lateral._.sql).sql;
     expect(join).toContain(
       '"github_branch_pull_requests"."pr_number" = "cli_sessions_v2"."pr_number"'
     );
-    expect(join).toContain(
-      '"cloud_agent_worktrees"."worktree_id" = "cli_sessions_v2"."cloud_agent_worktree_id"'
-    );
+    expect(join).toContain('"cloud_agent_worktrees"."git_url"');
+    expect(join).toContain('"cloud_agent_worktrees"."git_branch"');
+    expect(join).not.toMatch(/from\s+"?cloud_agent_worktrees"?/i);
+    expect(join.match(/\bselect\b/gi)?.length ?? 0).toBeLessThanOrEqual(1);
     expect(join).toContain('"owned_by_organization_id" = "cli_sessions_v2"."organization_id"');
     expect(join).toContain('"owned_by_user_id" = "cli_sessions_v2"."kilo_user_id"');
     expect(join).toContain('"cli_sessions_v2"."organization_id" is null');
     expect(join).toContain('"cli_sessions_v2"."pr_link_verified_at" is not null');
     expect(mock.limit).toHaveBeenCalledWith(1);
+  });
+
+  it('projects worktree ownership from the same catalog lookup', async () => {
+    const result = await getSessionAuxiliaryMetadata(database().db, input);
+    expect(result).toMatchObject({
+      parentSessionId: 'ses_parent',
+      cloudAgentSessionScopeId: 'scope-123',
+    });
   });
 
   it("shows the workspace's PR without a link of the session's own", async () => {

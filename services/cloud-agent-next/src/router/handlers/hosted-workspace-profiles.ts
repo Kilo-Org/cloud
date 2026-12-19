@@ -12,6 +12,7 @@ import { z } from 'zod';
 import { getPgDb } from '../../db/pg.js';
 import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
 import { protectedProcedure } from '../auth.js';
+import { canonicalOrganizationUuidSchema } from '../../shared/organization-id.js';
 
 const hostedWorkspaceProfileSummarySchema = z
   .object({
@@ -26,7 +27,7 @@ const hostedWorkspaceProfileSummarySchema = z
 
 export const listHostedWorkspaceProfilesInput = z
   .object({
-    kilocodeOrganizationId: z.uuid().optional(),
+    kilocodeOrganizationId: canonicalOrganizationUuidSchema.optional(),
   })
   .strict();
 

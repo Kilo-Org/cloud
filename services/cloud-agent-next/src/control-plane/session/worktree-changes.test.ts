@@ -6,7 +6,7 @@ import {
   type WorktreeChangesSnapshot,
   type WorktreeFileRecord,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
-import type { EventQueries } from '../../session/queries/index.js';
+import type { SessionEventQueries } from './event-queries.js';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
 import {
   WORKTREE_CHANGES_KEY,
@@ -130,7 +130,7 @@ function fixture(options: { metadata?: SessionMetadata | null } = {}) {
   const changes = createControlPlaneWorktreeChanges({
     storage,
     sessionId: SESSION_ID,
-    eventQueries: { insertUnique: () => null } as unknown as EventQueries,
+    eventQueries: { insertUnique: () => null } as unknown as SessionEventQueries,
     broadcast: () => undefined,
     getMetadata,
     getDirectory: () => '/app',

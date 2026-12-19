@@ -6,6 +6,7 @@ import {
   type AccessibleCloudAgentSession,
 } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { requireInteractiveSessionSso } from './interactive-session-sso.js';
+import { canonicalOrganizationId, sameOrganizationId } from './shared/organization-id.js';
 import type { Env, ValidatedSessionAccess } from './types.js';
 
 type CurrentSessionAccessRequest = {
@@ -28,7 +29,7 @@ function matchesExpectedSession(
 ): boolean {
   return (
     (request.expectedOrganizationId === undefined ||
-      session.organizationId === request.expectedOrganizationId) &&
+      sameOrganizationId(session.organizationId, request.expectedOrganizationId)) &&
     (request.expectedKiloSessionId === undefined ||
       session.kiloSessionId === request.expectedKiloSessionId)
   );
@@ -97,7 +98,11 @@ export async function resolveCurrentSessionsAccess(
   const organizationIds = [
     ...new Set(
       accessible
-        .map(entry => entry.session.organizationId)
+        .map(entry =>
+          entry.session.organizationId === null
+            ? null
+            : canonicalOrganizationId(entry.session.organizationId)
+        )
         .filter((organizationId): organizationId is string => organizationId !== null)
     ),
   ];
@@ -125,7 +130,7 @@ export async function resolveCurrentSessionsAccess(
   for (const { cloudAgentSessionId, session } of accessible) {
     if (
       session.organizationId !== null &&
-      forbiddenOrganizations?.has(session.organizationId) === true
+      forbiddenOrganizations?.has(canonicalOrganizationId(session.organizationId)) === true
     ) {
       continue;
     }

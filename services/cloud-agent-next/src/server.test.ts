@@ -3823,7 +3823,7 @@ describe('server preview host dispatch', () => {
   it('routes a preview hostname away from /health, /trpc and /terminal', async () => {
     const env = previewEnv('preview.test');
     for (const path of ['/health', '/trpc/anything', '/terminal']) {
-      const response = await fetchWorker(new Request(`http://${HOST}${path}`), env);
+      const response = await fetchWorker(new Request(`https://${HOST}${path}`), env);
       expect(response.status).toBe(401);
     }
   });
@@ -3831,7 +3831,7 @@ describe('server preview host dispatch', () => {
   it('serves a preview-host /terminal WebSocket upgrade from the preview path', async () => {
     const env = previewEnv('preview.test');
     const response = await fetchWorker(
-      new Request(`http://${HOST}/terminal`, {
+      new Request(`https://${HOST}/terminal`, {
         headers: { Upgrade: 'websocket', Connection: 'Upgrade' },
       }),
       env
@@ -3843,7 +3843,7 @@ describe('server preview host dispatch', () => {
   it('serves a preview-host /stream request from the preview path', async () => {
     const env = previewEnv('preview.test');
     const response = await fetchWorker(
-      new Request(`http://${HOST}/stream?cloudAgentSessionId=${PREVIEW_SESSION_ID}`),
+      new Request(`https://${HOST}/stream?cloudAgentSessionId=${PREVIEW_SESSION_ID}`),
       env
     );
     expect(response.status).toBe(401);
@@ -3852,7 +3852,7 @@ describe('server preview host dispatch', () => {
 
   it('serves a preview-host tunnel path from the preview route, never from tunnel admission', async () => {
     const env = previewEnv('preview.test');
-    const path = `http://${HOST}/sandbox-preview-tunnel/sbx_test`;
+    const path = `https://${HOST}/sandbox-preview-tunnel/sbx_test`;
     const upgrade = await fetchWorker(
       new Request(path, {
         headers: { Upgrade: 'websocket', Connection: 'Upgrade', Authorization: 'Bearer x' },
@@ -3869,7 +3869,7 @@ describe('server preview host dispatch', () => {
 
   it('serves the preview reserved path from the preview route', async () => {
     const env = previewEnv('preview.test');
-    const response = await fetchWorker(new Request(`http://${HOST}/.kilo-preview/other`), env);
+    const response = await fetchWorker(new Request(`https://${HOST}/.kilo-preview/other`), env);
     expect(response.status).toBe(404);
   });
 
@@ -3891,7 +3891,7 @@ describe('server preview host dispatch', () => {
     expect(workerHost.status).toBe(401);
     expect(workerHost.headers.get('cache-control')).toBe('no-store');
 
-    const previewHost = await fetchWorker(new Request(`http://${HOST}/preview/open`), env);
+    const previewHost = await fetchWorker(new Request(`https://${HOST}/preview/open`), env);
     expect(previewHost.status).toBe(401);
     expect(previewHost.headers.get('cache-control')).toBeNull();
   });

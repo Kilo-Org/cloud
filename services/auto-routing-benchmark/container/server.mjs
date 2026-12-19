@@ -63,6 +63,11 @@ const MODEL_REQUEST_ID_HEADER = 'x-kilo-benchmark-model-request-id';
 // The Worker-origin-only stop marker. It is trusted only on a refusal (never on an admitted
 // upstream reply), never taken from provider text, and it is never forwarded to the CLI.
 const CASE_STOP_HEADER = 'x-kilo-benchmark-stop';
+// The case-result capability headers. The bearer token is signed over the execution claim in
+// the second header; both are sent on the callback, never logged, and verified by the Worker
+// before it reads the callback body or queries D1.
+const CASE_RESULT_CLAIM_HEADER = 'x-kilo-benchmark-case-result';
+const PERMANENT_RESULT_REJECTION_STATUSES = new Set([400, 401, 403, 404, 413]);
 // Distinguishes a synchronous `/run` response whose callback delivery already settled (or
 // has no callback delivery pending) from one answered early while `deliverResult` retries in
 // the background. The worker only arms its prompt idle shutdown on the former.
@@ -670,6 +675,13 @@ function logCaseEvent(event, context, details, level = 'log') {
 // attempt fails, `onRetrying` lets the caller answer while later attempts continue.
 async function deliverResult(callback, outcome, context, onRetrying) {
   const body = JSON.stringify({ execution: callback.execution, outcome });
+  const headers = { 'content-type': 'application/json' };
+  if (typeof callback.authorization === 'string' && callback.authorization.length > 0) {
+    headers.authorization = callback.authorization;
+  }
+  if (typeof callback.claim === 'string' && callback.claim.length > 0) {
+    headers[CASE_RESULT_CLAIM_HEADER] = callback.claim;
+  }
   let category = 'http_error';
   for (let attempt = 1; attempt <= RESULT_DELIVERY_ATTEMPTS; attempt++) {
     const details = { attempt, outcome: outcome.kind };
@@ -680,7 +692,7 @@ async function deliverResult(callback, outcome, context, onRetrying) {
     try {
       const response = await fetch(callback.url, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers,
         body,
         signal: AbortSignal.timeout(10_000),
       });
@@ -691,11 +703,11 @@ async function deliverResult(callback, outcome, context, onRetrying) {
         });
         return;
       }
-      if (response.status === 404) {
+      if (PERMANENT_RESULT_REJECTION_STATUSES.has(response.status)) {
         logCaseEvent(
           'benchmark_container_result_rejected',
           context,
-          { ...details, category: 'not_found' },
+          { ...details, category: response.status === 404 ? 'not_found' : 'rejected' },
           'warn'
         );
         return;

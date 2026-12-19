@@ -843,6 +843,8 @@ describe('paid generation header', () => {
       resultCallback: {
         url: 'https://bench.test/container/case-result',
         execution: { ...generation, token: 'claim-token' },
+        authorization: 'Bearer case-result-capability',
+        claim: 'case-result-claim',
       },
     });
 

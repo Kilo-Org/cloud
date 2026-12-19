@@ -13,6 +13,11 @@ import type { HonoEnv } from './hono-env';
 import { fetchProductionAutoMetrics, reevaluateSystemOptimalSettings } from './system-optimal';
 import { isRetryableContainerAvailabilityError } from './cli-runner';
 import {
+  verifyCaseResultCapability,
+  type BenchmarkCaseResultClaim,
+} from './case-inference-capability';
+import { readOptionalAutoRoutingBenchmarkSecret, requestContext } from './secrets';
+import {
   processDeadLetter,
   acceptContainerCaseResult,
   processJob,
@@ -212,10 +217,92 @@ function d1DriverCode(error: unknown): string | null {
 
 export const app = new Hono<HonoEnv>();
 
-// Containers cannot hold the backend secret; the paid-execution claim token
-// authenticates their result instead, so this route precedes the auth middleware.
+const CASE_RESULT_BODY_MAX_BYTES = 8 * 1024 * 1024;
+
+function claimMatchesResultBody(claim: BenchmarkCaseResultClaim, body: unknown): boolean {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return false;
+  const execution = (body as { execution?: unknown }).execution;
+  if (typeof execution !== 'object' || execution === null || Array.isArray(execution)) return false;
+  const value = execution as Record<string, unknown>;
+  return (
+    value.runId === claim.runId &&
+    value.model === claim.model &&
+    value.variant === claim.variant &&
+    value.rep === claim.rep &&
+    value.caseId === claim.caseId &&
+    value.token === claim.token &&
+    value.attemptStartedAt === claim.attemptStartedAt
+  );
+}
+
+async function readBoundedJsonBody(
+  request: Request
+): Promise<{ ok: true; body: unknown } | { ok: false; status: 400 | 413 }> {
+  const contentLength = request.headers.get('content-length');
+  if (contentLength !== null) {
+    const declared = Number(contentLength);
+    if (Number.isFinite(declared) && declared > CASE_RESULT_BODY_MAX_BYTES)
+      return { ok: false, status: 413 };
+  }
+  const stream = request.body;
+  if (stream === null) return { ok: false, status: 400 };
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value === undefined) continue;
+      total += value.byteLength;
+      if (total > CASE_RESULT_BODY_MAX_BYTES) {
+        await reader.cancel().catch(() => {});
+        return { ok: false, status: 413 };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    return { ok: true, body: JSON.parse(text) as unknown };
+  } catch {
+    return { ok: false, status: 400 };
+  }
+}
+
+// Containers cannot hold the backend secret; a purpose-separated case-result capability
+// authenticates their result instead. The headers are verified before the request body is
+// read or any D1 query runs, so unauthenticated callers cannot exhaust isolate memory or the
+// shared database. This route therefore precedes the auth middleware.
 app.post('/container/case-result', async c => {
-  const accepted = await acceptContainerCaseResult(c.env, await c.req.json().catch(() => null));
+  let secret: string | undefined;
+  try {
+    secret = await readOptionalAutoRoutingBenchmarkSecret(
+      c.env,
+      'BENCHMARK_CASE_CAPABILITY_SECRET',
+      requestContext(c)
+    );
+  } catch {
+    return c.body(null, 503);
+  }
+  if (secret === undefined || secret.trim().length === 0) return c.body(null, 503);
+
+  const claim = await verifyCaseResultCapability([secret], c.req.raw.headers);
+  if (claim === null) return c.body(null, 401);
+
+  const read = await readBoundedJsonBody(c.req.raw);
+  if (!read.ok) return c.body(null, read.status);
+  if (!claimMatchesResultBody(claim, read.body)) return c.body(null, 403);
+
+  const accepted = await acceptContainerCaseResult(c.env, read.body);
   return c.body(null, accepted ? 204 : 404);
 });
 // The same is true of inference: the case capability (an HMAC over the exact paid

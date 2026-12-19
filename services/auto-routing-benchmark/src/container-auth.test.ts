@@ -94,6 +94,8 @@ const runBody = {
 
 const resultCallback = {
   url: 'https://bench.test/container/case-result',
+  authorization: 'Bearer case-result-capability',
+  claim: 'case-result-claim',
   execution: {
     runId: 'test-run',
     model: runBody.model,
@@ -797,6 +799,11 @@ it('persists completed output before answering a connected caller', async () => 
   await flushServer();
   expect(fetch).toHaveBeenCalledOnce();
   expect(pending.res.end).not.toHaveBeenCalled();
+  expect(fetch.mock.calls[0][1].headers).toEqual({
+    'content-type': 'application/json',
+    authorization: resultCallback.authorization,
+    'x-kilo-benchmark-case-result': resultCallback.claim,
+  });
   expect(JSON.parse(fetch.mock.calls[0][1].body as string)).toMatchObject({
     execution: resultCallback.execution,
     outcome: { kind: 'completed', response: { exitCode: 0 } },
@@ -1010,6 +1017,8 @@ it.each(['http_error', 'network_error', 'timeout'] as const)(
       runBody.prompt,
       resultCallback.url,
       resultCallback.execution.token,
+      resultCallback.authorization,
+      resultCallback.claim,
       'private model output',
       'private raw stderr',
     ];
@@ -1090,6 +1099,40 @@ it('stops callback retries on a stale execution without reporting exhaustion', a
   expect(fetch).toHaveBeenCalledOnce();
   expect(mocks.spawn).toHaveBeenCalledOnce();
 });
+
+it.each([400, 401, 403, 413])(
+  'stops callback retries on a permanent %s rejection without reporting exhaustion',
+  async status => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fetch = vi.fn().mockResolvedValue(new Response(null, { status }));
+    vi.stubGlobal('fetch', fetch);
+    await loadServer();
+    const pending = request('/run', { ...runBody, resultCallback });
+    await flushServer();
+    pending.res.emit('close');
+    mocks.children[0].emit('close', 0);
+    await pending.done;
+    await flushServer();
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(warning).toHaveBeenCalledExactlyOnceWith(
+      JSON.stringify({
+        event: 'benchmark_container_result_rejected',
+        ...caseContext,
+        attempt: 1,
+        outcome: 'completed',
+        category: 'rejected',
+      })
+    );
+    expect(error).not.toHaveBeenCalled();
+    stopServer();
+    expect(mocks.exit).toHaveBeenCalledExactlyOnceWith(0);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(mocks.spawn).toHaveBeenCalledOnce();
+  }
+);
 
 it.each(['mkdtemp', 'spawn'] as const)(
   'persists not_started proof for a %s failure before returning its error',

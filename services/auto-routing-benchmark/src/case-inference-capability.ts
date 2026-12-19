@@ -1,3 +1,4 @@
+import * as z from 'zod';
 import {
   BENCHMARK_CASE_CAPABILITY_SCOPE,
   BenchmarkCaseInvocationSchema,
@@ -76,6 +77,92 @@ export async function verifyCaseInferenceCapability(
       })
     )
       return invocation.data;
+  }
+  return null;
+}
+
+export const BENCHMARK_CASE_RESULT_HEADER = 'x-kilo-benchmark-case-result';
+export const BENCHMARK_CASE_RESULT_SCOPE = 'auto-routing-benchmark:case-result';
+
+export const BenchmarkCaseResultClaimSchema = z.object({
+  runId: z.string().min(1).max(256),
+  model: z.string().min(1).max(200),
+  variant: z.string().max(100),
+  rep: z.int().nonnegative(),
+  caseId: z.string().min(1).max(256),
+  token: z.string().min(1).max(4096),
+  attemptStartedAt: z.int().nonnegative(),
+});
+export type BenchmarkCaseResultClaim = z.infer<typeof BenchmarkCaseResultClaimSchema>;
+
+export function benchmarkCaseResultCapabilityParts(claim: BenchmarkCaseResultClaim): string[] {
+  return [
+    claim.runId,
+    claim.model,
+    claim.variant,
+    String(claim.rep),
+    claim.caseId,
+    claim.token,
+    String(claim.attemptStartedAt),
+  ];
+}
+
+export async function issueCaseResultCapability(
+  secret: string,
+  claim: BenchmarkCaseResultClaim
+): Promise<{ authorization: string; claimHeader: string }> {
+  const token = await deriveCallbackToken({
+    secret,
+    scope: BENCHMARK_CASE_RESULT_SCOPE,
+    resourceParts: benchmarkCaseResultCapabilityParts(claim),
+  });
+  return {
+    authorization: `Bearer ${token}`,
+    claimHeader: bytesToBase64url(new TextEncoder().encode(JSON.stringify(claim))),
+  };
+}
+
+export async function verifyCaseResultCapability(
+  secrets: readonly string[],
+  headers: Headers,
+  now = Date.now()
+): Promise<BenchmarkCaseResultClaim | null> {
+  const encoded = headers.get(BENCHMARK_CASE_RESULT_HEADER);
+  const authorization = headers.get('authorization');
+  if (
+    !encoded ||
+    encoded.length > MAX_ENCODED_INVOCATION_LENGTH ||
+    !/^[A-Za-z0-9_-]+$/.test(encoded) ||
+    !authorization?.startsWith('Bearer ')
+  )
+    return null;
+
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(utf8.decode(base64urlToBytes(encoded)));
+  } catch {
+    return null;
+  }
+  const claim = BenchmarkCaseResultClaimSchema.safeParse(decoded);
+  if (!claim.success) return null;
+  if (
+    claim.data.attemptStartedAt > now + WORKER_CLOCK_SKEW_MS ||
+    now - claim.data.attemptStartedAt >= BENCHMARK_CASE_CAPABILITY_TTL_MS
+  )
+    return null;
+
+  const token = authorization.slice('Bearer '.length);
+  for (const secret of secrets) {
+    if (secret.trim().length === 0) continue;
+    if (
+      await verifyCallbackToken({
+        secret,
+        token,
+        scope: BENCHMARK_CASE_RESULT_SCOPE,
+        resourceParts: benchmarkCaseResultCapabilityParts(claim.data),
+      })
+    )
+      return claim.data;
   }
   return null;
 }

@@ -176,6 +176,7 @@ import {
   parseContainerRunResponse,
   runDeciderCaseViaCli,
   warmUpCliContainer,
+  type PaidLaunchExecutionKey,
 } from './cli-runner';
 import { variantFromStorage, variantToStorage } from './reasoning-effort';
 import {
@@ -260,7 +261,11 @@ import {
   type MeasuredCase,
 } from './measurement-revision';
 import { isProbeCase } from './datasets/probe-cases';
-import { BENCHMARK_CASE_HEADER, issueCaseInferenceCapability } from './case-inference-capability';
+import {
+  BENCHMARK_CASE_HEADER,
+  issueCaseInferenceCapability,
+  issueCaseResultCapability,
+} from './case-inference-capability';
 import { BENCHMARK_CASE_INFERENCE_PATH } from '@kilocode/auto-routing-contracts';
 import { applyProbeActivations } from './probe-activation';
 import { BenchmarkProbeFamilyError, runCancellableProbeCase } from './probe/executor';
@@ -3685,6 +3690,34 @@ async function caseInferenceProxy(
 }
 
 /**
+ * Issues the result-callback capability for one exact paid attempt. It binds the callback
+ * body's execution identity (including the claim token and the attempt start) to the signed
+ * headers, so the Worker can authenticate and authorize `/container/case-result` before
+ * reading the body or querying D1.
+ */
+async function caseResultCallback(
+  env: Env,
+  capabilitySecret: string,
+  execution: PaidLaunchExecutionKey & { attemptStartedAt: number }
+) {
+  const issued = await issueCaseResultCapability(capabilitySecret, {
+    runId: execution.runId,
+    model: execution.model,
+    variant: execution.variant,
+    rep: execution.rep,
+    caseId: execution.caseId,
+    token: execution.token,
+    attemptStartedAt: execution.attemptStartedAt,
+  });
+  return {
+    url: env.BENCH_RESULT_URL,
+    execution,
+    authorization: issued.authorization,
+    claim: issued.claimHeader,
+  };
+}
+
+/**
  * Open the global case run for this exact slot and report whether this invocation may
  * infer.
  *
@@ -4269,8 +4302,17 @@ async function processDeciderJob(
                     deliveryWindowMs,
                   });
                 })
-            : async () =>
-                runDeciderCaseViaCli(env, {
+            : async () => {
+                const resultCallback = await caseResultCallback(env, capabilitySecret, {
+                  ...execution,
+                  attemptStartedAt: startedAt,
+                  retried,
+                  priorCostUsd,
+                  priorUsage,
+                  canonicalGeneration,
+                  engineIdentity: state.engineIdentity,
+                });
+                return runDeciderCaseViaCli(env, {
                   instanceName,
                   model: message.model,
                   benchCase: launch.benchCase,
@@ -4279,18 +4321,7 @@ async function processDeciderJob(
                   orgId: benchmarkOrgId,
                   variant: cliVariant,
                   inferenceProxy: inference,
-                  resultCallback: {
-                    url: env.BENCH_RESULT_URL,
-                    execution: {
-                      ...execution,
-                      attemptStartedAt: startedAt,
-                      retried,
-                      priorCostUsd,
-                      priorUsage,
-                      canonicalGeneration,
-                      engineIdentity: state.engineIdentity,
-                    },
-                  },
+                  resultCallback,
                 }).catch((error: unknown) => {
                   if (
                     isRetryableContainerAvailabilityError(error) ||
@@ -4300,6 +4331,7 @@ async function processDeciderJob(
                     throw error;
                   throw new AmbiguousBenchmarkExecutionError(startedAt, { cause: error });
                 });
+              };
         const first = await invokeCase();
         // A trusted Worker stop is authoritative and independent of prior calls, cost and
         // output: it is handled before the empty-output retry and before the user

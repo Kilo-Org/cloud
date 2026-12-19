@@ -19,6 +19,7 @@ const cursor = encodeCloudAgentRootSessionsCursor({
  */
 const hostedRoots = vi.hoisted(() => ({
   params: [] as Array<Record<string, unknown>>,
+  contexts: [] as Array<unknown>,
   page: { items: [] as unknown[], nextCursor: null as string | null },
 }));
 
@@ -28,8 +29,9 @@ const organizationAccess = vi.hoisted(() => ({
 }));
 
 vi.mock('../../session-sync-root-sessions.js', () => ({
-  listHostedRootSessions: async (_env: unknown, _ctx: unknown, params: Record<string, unknown>) => {
+  listHostedRootSessions: async (_env: unknown, ctx: unknown, params: Record<string, unknown>) => {
     hostedRoots.params.push(params);
+    hostedRoots.contexts.push(ctx);
     return hostedRoots.page;
   },
 }));
@@ -46,9 +48,11 @@ function fixture(
     legacyTokenOrganizationId?: string;
     hostedTenant?: HostedTenant;
     botId?: string;
+    executionCtx?: TRPCContext['executionCtx'];
   } = {}
 ) {
   hostedRoots.params = [];
+  hostedRoots.contexts = [];
   organizationAccess.getPgDb.mockReset();
   organizationAccess.getPgDb.mockReturnValue('pg-db');
   organizationAccess.hasOrganizationAccess.mockReset();
@@ -92,6 +96,7 @@ function fixture(
       : { legacyTokenOrganizationId: options.legacyTokenOrganizationId }),
     ...(options.hostedTenant === undefined ? {} : { hostedTenant: options.hostedTenant }),
     ...(options.botId === undefined ? {} : { botId: options.botId }),
+    ...(options.executionCtx === undefined ? {} : { executionCtx: options.executionCtx }),
   } satisfies TRPCContext;
   return {
     caller: router({ listHostedSessions }).createCaller(ctx),
@@ -202,6 +207,25 @@ describe('listHostedSessions', () => {
       organizationId,
     });
     expect(hostedRoots.params).toEqual([]);
+  });
+
+  it('forwards the execution context so STS token renewals run in the background', async () => {
+    const executionCtx = { waitUntil: vi.fn() } as unknown as TRPCContext['executionCtx'];
+    const test = fixture({ executionCtx });
+
+    await expect(test.caller.listHostedSessions({ limit: 25, cursor })).resolves.toMatchObject({
+      nextCursor: cursor,
+    });
+    expect(hostedRoots.contexts).toEqual([executionCtx]);
+  });
+
+  it('passes no execution context when the caller has none', async () => {
+    const test = fixture();
+
+    await expect(test.caller.listHostedSessions({ limit: 25, cursor })).resolves.toMatchObject({
+      nextCursor: cursor,
+    });
+    expect(hostedRoots.contexts).toEqual([undefined]);
   });
 
   it('rejects a client-supplied owner and invalid cursor before reading any root source', async () => {

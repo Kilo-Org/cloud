@@ -439,18 +439,23 @@ export class SessionRelayDO extends DurableObject<Env> {
   }
 
   private saveAttachment(ws: WebSocket, state: Attachment): void {
-    if (state.closed) {
-      try {
+    try {
+      if (state.closed) {
+        try {
+          ws.serializeAttachment(state);
+        } catch {
+          // A socket that already disconnected may reject attachment writes during cleanup.
+        }
+        this.attachments.delete(ws);
+      } else {
         ws.serializeAttachment(state);
-      } catch {
-        // A socket that already disconnected may reject attachment writes during cleanup.
+        this.attachments.set(ws, state);
       }
-      this.attachments.delete(ws);
-    } else {
-      ws.serializeAttachment(state);
-      this.attachments.set(ws, state);
+    } finally {
+      // Callers may mutate the cached attachment before persisting it; keep deadlines coherent even
+      // when persistence rejects because the peer just disconnected.
+      this.recomputeSocketDeadlines();
     }
-    this.recomputeSocketDeadlines();
   }
 
   private hydrateSockets(): void {

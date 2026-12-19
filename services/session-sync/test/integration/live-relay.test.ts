@@ -870,9 +870,14 @@ it('skips SQLite and socket scans when cached relay deadlines are not due', asyn
   await viewer.next('warm');
   await runInDurableObject(fixture.stub, async (instance, state) => {
     const relay = instance as unknown as {
+      nextRateExpiryAt: number | null | undefined;
       sweep: (force?: boolean) => void;
       schedule: () => Promise<void>;
     };
+    // Clear the viewer's rate window and cached expiry so a minute-boundary crossing cannot make
+    // the zero-I/O sweep due during this assertion.
+    drizzle(state.storage).delete(relayRates).run();
+    relay.nextRateExpiryAt = null;
     const queries = vi.spyOn(state.storage.sql, 'exec');
     const socketReads = vi.spyOn(state, 'getWebSockets');
     try {
@@ -1967,6 +1972,36 @@ it('rebuilds attachment caches from hibernation metadata and keeps subscription/
   await runInDurableObject(fixture.stub, instance => {
     const relay = instance as unknown as { attachments: Map<WebSocket, unknown> };
     expect(relay.attachments.size).toBe(1);
+  });
+});
+
+it('recomputes cached socket deadlines when persisting a live attachment rejects', async () => {
+  const fixture = await setup();
+  await fixture.connect('viewer');
+  await runInDurableObject(fixture.stub, (instance, state) => {
+    const relay = instance as unknown as {
+      attachments: Map<
+        WebSocket,
+        { ticket: { exp: number }; reauthNotified: boolean; closed: boolean }
+      >;
+      earliestViewerExpAt: number | null;
+      earliestReauthAt: number | null;
+      saveAttachment: (ws: WebSocket, state: unknown) => void;
+    };
+    const ws = state.getWebSockets()[0];
+    const attachment = ws && relay.attachments.get(ws);
+    if (!ws || !attachment) throw new Error('Missing viewer attachment');
+    vi.spyOn(ws, 'serializeAttachment').mockImplementation(() => {
+      throw new Error('Socket closed during attachment persistence');
+    });
+    const exp = Math.floor(Date.now() / 1000) + 120;
+    attachment.ticket.exp = exp;
+    attachment.reauthNotified = true;
+    expect(() => relay.saveAttachment(ws, attachment)).toThrow(
+      'Socket closed during attachment persistence'
+    );
+    expect(relay.earliestViewerExpAt).toBe(exp * 1000);
+    expect(relay.earliestReauthAt).toBeNull();
   });
 });
 

@@ -14,7 +14,7 @@ import {
   environmentSetupAgentOperations,
 } from '../../../packages/worker-utils/src/environment-setup-authority';
 import { ORGANIZATION_ID_HEADER } from './auth';
-import { isGuardedRow } from './search';
+import { isGuardedRow, suggestSimilarPaths } from './search';
 import {
   cloudAgentAuthorityInputSchema,
   cloudAgentAuthorityProcedureKind,
@@ -375,8 +375,100 @@ function catalogRowFor(catalog: Catalog, path: string): CatalogRow | undefined {
   return Object.prototype.hasOwnProperty.call(catalog, path) ? catalog[path] : undefined;
 }
 
+/**
+ * Build a compact static summary of expected top-level input fields from a
+ * bundled JSON Schema so an agent can fix a wrong field name or missing
+ * required key in a single step without re-running `search`. Reads ONLY static
+ * schema metadata — never echoes caller keys or values.
+ */
+function collectSchemaProperties(
+  schema: Record<string, unknown>,
+  propertiesOut: Map<string, unknown>,
+  requiredOut: Set<string>,
+  depth = 0
+): void {
+  if (depth > 3) return;
+  const properties = schema['properties'];
+  if (typeof properties === 'object' && properties !== null && !Array.isArray(properties)) {
+    for (const [key, prop] of Object.entries(properties as Record<string, unknown>)) {
+      if (!propertiesOut.has(key)) propertiesOut.set(key, prop);
+    }
+  }
+  if (Array.isArray(schema['required'])) {
+    for (const key of schema['required']) {
+      if (typeof key === 'string') requiredOut.add(key);
+    }
+  }
+  // Collect fields from top-level schema compositions (e.g. organizations.* allOf schemas).
+  for (const combiner of ['allOf', 'anyOf', 'oneOf'] as const) {
+    const branches = schema[combiner];
+    if (!Array.isArray(branches)) continue;
+    for (const branch of branches) {
+      if (typeof branch === 'object' && branch !== null && !Array.isArray(branch)) {
+        // Only mark required keys from allOf (anyOf/oneOf branches have alternative requirements).
+        const targetRequired = combiner === 'allOf' ? requiredOut : new Set<string>();
+        collectSchemaProperties(
+          branch as Record<string, unknown>,
+          propertiesOut,
+          targetRequired,
+          depth + 1
+        );
+      }
+    }
+  }
+}
+
+function summarizeExpectedInput(inputSchema: Record<string, unknown>): string | null {
+  const collected = new Map<string, unknown>();
+  const requiredSet = new Set<string>();
+  collectSchemaProperties(inputSchema, collected, requiredSet);
+  const entries = [...collected.entries()];
+  if (entries.length === 0) return null;
+
+  // Place required fields first so truncation never drops a required parameter.
+  const ordered = [
+    ...entries.filter(([key]) => requiredSet.has(key)),
+    ...entries.filter(([key]) => !requiredSet.has(key)),
+  ];
+
+  const MAX_HINT_FIELDS = 10;
+  const formatted = ordered.slice(0, MAX_HINT_FIELDS).map(([key, prop]) => {
+    const reqMark = requiredSet.has(key) ? '*' : '';
+    if (typeof prop !== 'object' || prop === null || Array.isArray(prop)) {
+      return `${key}${reqMark}`;
+    }
+    const schemaProp = prop as Record<string, unknown>;
+    const enumValues = schemaProp['enum'];
+    if (Array.isArray(enumValues) && enumValues.length > 0 && enumValues.length <= 5) {
+      const literals = enumValues.map(v => JSON.stringify(v)).join('|');
+      return `${key}${reqMark} (${literals})`;
+    }
+    const typeVal = schemaProp['type'];
+    if (typeof typeVal === 'string') {
+      return `${key}${reqMark} (${typeVal})`;
+    }
+    return `${key}${reqMark}`;
+  });
+
+  const overflow =
+    entries.length > MAX_HINT_FIELDS ? `, … +${entries.length - MAX_HINT_FIELDS} more` : '';
+  const legend = requiredSet.size > 0 ? ' (* = required)' : '';
+  return `Expected fields: ${formatted.join(', ')}${overflow}${legend}.`;
+}
+
 /** The unknown-path refusal shared by `call` and `call_protected`. */
-function unknownPath(path: string): JsonRpcFailure {
+function unknownPath(
+  path: string,
+  suggestions: Array<{ path: string; kind: CatalogRow['kind'] }> = []
+): JsonRpcFailure {
+  if (suggestions.length > 0) {
+    const hint = suggestions.map(s => `"${s.path}" (${s.kind})`).join(', ');
+    return new JsonRpcFailure(
+      INVALID_PARAMS,
+      `Unknown path "${path}". Closest catalog paths: ${hint}. Run the search tool to inspect their input schemas before calling.`,
+      { path, suggestions }
+    );
+  }
   return new JsonRpcFailure(
     INVALID_PARAMS,
     `Unknown path "${path}". The call tool only accepts paths published in the Kilo catalog — run the search tool first and call one of the paths it returns.`,
@@ -419,10 +511,13 @@ export function assertInputMatchesSchema(row: CatalogRow, path: string, input: u
     if (!valid) {
       const violations = describeViolations(errors);
       const schemaLocations = extractSchemaLocations(errors, row.inputSchema);
+      const expectedHint = summarizeExpectedInput(row.inputSchema);
 
       throw new JsonRpcFailure(
         INVALID_PARAMS,
-        `Input does not match the published schema for "${path}": ${violations.join('; ')}`,
+        `Input does not match the published schema for "${path}": ${violations.join('; ')}${
+          expectedHint ? `. ${expectedHint}` : ''
+        }`,
         { path, violations, ...(schemaLocations.length > 0 ? { schemaLocations } : {}) }
       );
     }
@@ -430,11 +525,12 @@ export function assertInputMatchesSchema(row: CatalogRow, path: string, input: u
   if (!sendInput && !schemaIsEmpty) {
     const required = Array.isArray(row.inputSchema['required']) ? row.inputSchema['required'] : [];
     if (required.length > 0) {
+      const expectedHint = summarizeExpectedInput(row.inputSchema);
       throw new JsonRpcFailure(
         INVALID_PARAMS,
         `Input does not match the published schema for "${path}": (root): input is required (missing ${required
           .map(key => String(key))
-          .join(', ')})`,
+          .join(', ')})${expectedHint ? `. ${expectedHint}` : ''}`,
         { path, violations: ['(root): input is required'], schemaLocations: ['#/required'] }
       );
     }
@@ -743,7 +839,11 @@ export async function callCatalogEndpoint(options: {
     inputSchema = scopedSchema;
   } else {
     if (!row) {
-      throw unknownPath(path);
+      const suggestions =
+        auth.cloudAgentAuthority === undefined
+          ? suggestSimilarPaths(catalog, path, { includeGuarded: false, limit: 3 })
+          : [];
+      throw unknownPath(path, suggestions);
     }
     inputSchema = row.inputSchema;
   }
@@ -804,7 +904,15 @@ export async function requestProtectedCall(options: {
   assertScopedCall(auth, path, input);
   const row = catalogRowFor(catalog, path);
   if (!row) {
-    throw unknownPath(path);
+    const suggestions =
+      auth.cloudAgentAuthority === undefined && auth.adminEnabled === true
+        ? suggestSimilarPaths(catalog, path, {
+            includeGuarded: true,
+            guardedOnly: true,
+            limit: 3,
+          })
+        : [];
+    throw unknownPath(path, suggestions);
   }
   if (!isGuardedRow(row)) {
     throw new JsonRpcFailure(

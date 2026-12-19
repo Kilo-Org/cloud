@@ -76,6 +76,29 @@ describe('createKilo2Reads', () => {
     ]);
   });
 
+  it('skips listing sessions when no sessions are active', async () => {
+    const requests: RecordedRequest[] = [];
+    const signal = new AbortController().signal;
+    const api = {
+      async request(path: string, options?: { signal?: AbortSignal }) {
+        requests.push({ path, signal: options?.signal });
+        return { data: [], cursor: {} };
+      },
+      async data(path: string, options?: { signal?: AbortSignal }) {
+        requests.push({ path, signal: options?.signal });
+        return {};
+      },
+    } as unknown as Kilo2Api;
+
+    const statuses = await createKilo2Reads(api, '/workspace').reads.getSessionStatuses(
+      '/workspace',
+      signal
+    );
+
+    expect(statuses).toEqual({});
+    expect(requests).toEqual([{ path: '/api/session/active', signal }]);
+  });
+
   it('rejects a malformed message page', async () => {
     const requests: RecordedRequest[] = [];
     const api = createMockApi({ data: 'not-an-array', cursor: {} }, requests);

@@ -2,6 +2,7 @@ import type {
   BrowserInheritedMembership,
   DeviceGrant,
   UtsEnvironment,
+  UtsOAuthProvider,
   UtsTicketPurpose,
 } from '@kilocode/uts-contracts';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
@@ -17,6 +18,7 @@ import {
 import { mintBrowserToken } from '../token/browser-store';
 import type { JtiUse } from './client-auth';
 import { listWebDevices } from './devices';
+import { openWebMethodAdd } from './method-add';
 import { endAllWebSessions, endWebSession, revokeWebDevice } from './session-end';
 import { currentHandleSession, exchangeWebCode } from './session-exchange';
 import { codeSessionTarget, liveHandleAuthorityTarget } from '../sso-authority/prefetch';
@@ -113,6 +115,18 @@ export type MintResult =
         | 'temporarily_unavailable';
     };
 
+/** A Tier A `method_add` pass for a `kilo-web` link start of `provider`. */
+export type MethodAddInput = HandleInput & { provider: UtsOAuthProvider };
+export type MethodAddResult =
+  | {
+      outcome: 'opened';
+      gatePassId: string;
+      sessionId: string;
+      accountId: string;
+      expiresAt: Date;
+    }
+  | { outcome: 'invalid_session' | 'assertion_replay' | 'temporarily_unavailable' };
+
 /** A revoking call's outcome and the feed entries to publish (also on a repeat). */
 export type EndResult =
   | { outcome: 'ended'; sessionId: string; feedEntries: FeedEntry[] }
@@ -135,6 +149,7 @@ export type WebSessionStore = {
   exchangeCode(input: WebCodeInput): Promise<WebCodeResult>;
   read(input: Omit<HandleInput, 'environment'>): Promise<ReadResult>;
   issueTicket(input: IssueTicketInput): Promise<IssueTicketResult>;
+  openMethodAdd(input: MethodAddInput): Promise<MethodAddResult>;
   mint(input: MintInput): Promise<MintResult>;
   end(input: HandleInput): Promise<EndResult>;
   endAll(input: HandleInput): Promise<EndAllResult>;
@@ -241,6 +256,14 @@ export function identityStoreWebSessions(
       return store.transaction(tx =>
         issueWebSessionTicket(tx, input, resolvedAuthority, sessionSso)
       );
+    },
+
+    async openMethodAdd(input) {
+      const sessionSso = await sessionSsoOf(
+        ports,
+        await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash))
+      );
+      return store.transaction(tx => openWebMethodAdd(tx, input, sessionSso));
     },
 
     async mint(input) {

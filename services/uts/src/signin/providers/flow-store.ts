@@ -31,6 +31,8 @@ import { auditSessionGateRefusal, liveBrowserSession } from '../passkey/store';
 import { claimAccountDeniedAudit } from '../rate-store';
 import { writeSignInAudit } from '../store-effects';
 import type {
+  ClaimWebLinkInput,
+  ClaimWebLinkResult,
   CompleteFlowInput,
   CompleteFlowResult,
   StartFlowInput,
@@ -40,6 +42,38 @@ import type {
 const now = sql<string>`now()`;
 const f = signInFlows;
 const g = gatePasses;
+
+/**
+ * The live link session a flow or handoff names, read FOR SHARE once the account is locked, with
+ * the subject-revocation fence: a sign-out, revocation, expiry or blocked account between the
+ * handoff and this statement refuses the link.
+ */
+async function liveLinkSession(tx: UtsDb, sessionId: string, accountId: string) {
+  const b = browserSessions;
+  const [live] = await tx
+    .select({
+      id: b.id,
+      accountId: b.accountId,
+      importedAt: accounts.importedAt,
+      ssoConnectionId: b.ssoConnectionId,
+      ssoOrganizationId: b.ssoOrganizationId,
+    })
+    .from(b)
+    .innerJoin(accounts, eq(accounts.id, b.accountId))
+    .where(
+      and(
+        eq(b.id, sessionId),
+        eq(b.accountId, accountId),
+        eq(b.status, 'active'),
+        gt(b.idleExpiresAt, now),
+        gt(b.expiresAt, now),
+        eq(accounts.status, 'active'),
+        subjectNotRevoked(tx, b.accountId, b.createdAt)
+      )
+    )
+    .for('share');
+  return live;
+}
 
 function linkPass(id: string, accountId: string, sessionId: string) {
   return and(
@@ -201,7 +235,39 @@ export async function startFlow(
   }
   let sessionId: string | null = null;
   let gatePassId: string | null = null;
-  if (input.intent.kind === 'link') {
+  if (input.intent.kind === 'web_link') {
+    if (input.provider === 'workos') return { outcome: 'gate_required' };
+    const { accountId } = input.intent;
+    if (!(await lockAccount(tx, accountId))) return { outcome: 'no_session' };
+    // Require the starting browser's own issuer session cookie to name the exact live session and
+    // account inside the sealed handoff, preventing forced account-linking (OAuth link CSRF).
+    const cookieSession = await liveBrowserSession(tx, input.intent.sessionTokenHash);
+    if (
+      !cookieSession ||
+      cookieSession.id !== input.intent.sessionId ||
+      cookieSession.accountId !== accountId
+    ) {
+      return { outcome: 'no_session' };
+    }
+    const live = await liveLinkSession(tx, input.intent.sessionId, accountId);
+    if (!live) return { outcome: 'no_session' };
+    // The handoff's pass, still open and locked through the insert. A handoff starts one flow
+    // only: any flow already stored for the pass (issued or spent) means the handoff was used,
+    // so a copied link-start URL can never start a second link on the same pass.
+    const pass = await tx
+      .select({ id: g.id })
+      .from(g)
+      .where(linkPass(input.intent.gatePassId, live.accountId, live.id))
+      .for('update');
+    const used = await tx
+      .select({ stateHash: f.stateHash })
+      .from(f)
+      .where(eq(f.gatePassId, input.intent.gatePassId))
+      .limit(1);
+    if (pass.length === 0 || used.length !== 0) return { outcome: 'gate_required' };
+    sessionId = live.id;
+    gatePassId = input.intent.gatePassId;
+  } else if (input.intent.kind === 'link') {
     const live = await liveBrowserSession(tx, input.intent.sessionTokenHash);
     if (!live) return { outcome: 'no_session' };
     // The pass row is locked through the insert, so concurrent starts on one pass run one at a
@@ -245,7 +311,7 @@ export async function startFlow(
       ${col(f.linkSessionId)}, ${col(f.gatePassId)},
       ${col(f.workosConnectionId)}, ${col(f.workosOrganizationId)}, ${col(f.appOrganizationId)},
       ${col(f.selectedSsoActivation)}, ${col(f.returnTo)}, ${col(f.expiresAt)})
-    values (${bytes(input.stateHash)}, ${input.provider}, ${bytes(input.binderHash)}, ${input.intent.kind},
+    values (${bytes(input.stateHash)}, ${input.provider}, ${bytes(input.binderHash)}, ${input.intent.kind === 'sign_in' ? 'sign_in' : 'link'},
       ${sessionId}, ${gatePassId}, ${connection?.workosConnectionId ?? null},
       ${connection?.workosOrganizationId ?? null}, ${connection?.appOrganizationId ?? null},
       ${null}, ${input.returnTo}, now() + interval '10 minutes')
@@ -346,6 +412,63 @@ export async function consumeFlow(
     .where(and(liveFlow(state, binder, provider), intent && eq(f.intent, intent)))
     .returning({ stateHash: f.stateHash });
   return consumed.length === 1;
+}
+
+/**
+ * Claims a `kilo-web` link flow of a Web-managed account (src/signin/link-handoff.ts) before the
+ * callback asks Web to attach the method. The flow is locked first, then the account, then the
+ * session is re-read live and the open pass spent: the same flow-then-account-then-pass order
+ * `completeFlow` takes, so the two never deadlock. A flow whose account UTS manages itself is
+ * left issued (`local`) for `completeFlow`, which adds the method in its own statement. Spending
+ * the flow and the pass before the Web call means one handoff reaches Web at most once.
+ */
+export async function claimWebLink(
+  tx: UtsDb,
+  input: ClaimWebLinkInput,
+  sessionSso?: OrgAuthority | null
+): Promise<ClaimWebLinkResult> {
+  const [flow] = await tx
+    .select({
+      intent: f.intent,
+      returnTo: f.returnTo,
+      linkSessionId: f.linkSessionId,
+      gatePassId: f.gatePassId,
+    })
+    .from(f)
+    .where(liveFlow(input.stateHash, input.binderHash, input.provider))
+    .for('update');
+  if (!flow || flow.intent !== 'link' || flow.linkSessionId === null || flow.gatePassId === null)
+    return { outcome: 'invalid_state' };
+  const returnTo = flow.returnTo;
+  const [candidate] = await tx
+    .select({ accountId: browserSessions.accountId, importedAt: accounts.importedAt })
+    .from(browserSessions)
+    .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
+    .where(eq(browserSessions.id, flow.linkSessionId));
+  if (!candidate) return { outcome: 'no_session', returnTo };
+  if (candidate.importedAt === null) return { outcome: 'local' };
+  await tx
+    .update(f)
+    .set({
+      status: 'consumed',
+      consumedAt: now,
+      methodProofHash: sql`sha256(convert_to(jsonb_build_array(${input.subject}::text, ${input.verifiedEmail}::text)::text, 'UTF8'))`,
+    })
+    .where(eq(f.stateHash, bytes(input.stateHash)));
+  if (!(await lockAccount(tx, candidate.accountId))) return { outcome: 'no_session', returnTo };
+  const live = await liveLinkSession(tx, flow.linkSessionId, candidate.accountId);
+  if (!live || live.importedAt === null) return { outcome: 'no_session', returnTo };
+  if (sessionSso !== undefined && live.ssoConnectionId !== null) {
+    if (sessionSso === null || sessionSso.kind === 'unavailable') orgAuthorityUnavailable();
+    if (!browserSessionProofMatches(sessionSso, live)) return { outcome: 'no_session', returnTo };
+  }
+  const [pass] = await tx
+    .update(g)
+    .set({ status: 'consumed', consumedAt: now })
+    .where(linkPass(flow.gatePassId, live.accountId, live.id))
+    .returning({ id: g.id });
+  if (!pass) return { outcome: 'gate_required', returnTo };
+  return { outcome: 'claimed', accountId: live.accountId, returnTo };
 }
 
 export async function completeFlow(

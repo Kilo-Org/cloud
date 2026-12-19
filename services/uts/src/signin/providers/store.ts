@@ -1,7 +1,8 @@
+import { Buffer } from 'node:buffer';
 import type { UtsEnvironment, UtsOAuthProvider } from '@kilocode/uts-contracts';
 import type { RecoveryTransfer } from '../email/recovery';
 import { and, eq } from 'drizzle-orm';
-import { accounts, signInMethods } from '../../db/schema';
+import { accounts, browserSessions, signInFlows, signInMethods } from '../../db/schema';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../../db/client';
 import type { CliOrgSsoBinding } from '../cli-org-continuation';
 import {
@@ -35,6 +36,7 @@ import {
   ssoRequiredForSignIn,
 } from '../identity-settlement';
 import {
+  claimWebLink,
   completeFlow,
   consumeFlow,
   readFlow,
@@ -50,7 +52,20 @@ export type FlowProvider = UtsOAuthProvider | 'workos';
 export type FlowIntent =
   | { kind: 'sign_in'; cliOrgSso?: CliOrgSsoSource }
   /** Adds the method to the session's account; consumes the session's tier A pass. */
-  | { kind: 'link'; sessionTokenHash: Uint8Array; gatePassId: string };
+  | { kind: 'link'; sessionTokenHash: Uint8Array; gatePassId: string }
+  /**
+   * The same link, started by `kilo-web` through a sealed `method-add` handoff: the start binds
+   * the handoff's session, account and open pass to the browser's own `SameSite=Lax` issuer
+   * session cookie (`sessionTokenHash`) so a leaked handoff URL cannot be opened in another
+   * browser. Stored as a `link` flow whose return path names the app page (`appLinkReturnTo`).
+   */
+  | {
+      kind: 'web_link';
+      sessionId: string;
+      accountId: string;
+      gatePassId: string;
+      sessionTokenHash: Uint8Array;
+    };
 
 type CliOrgSsoSource = CliOrgSsoBinding & { sessionTokenHash: Uint8Array };
 
@@ -199,6 +214,21 @@ export type CompleteFlowResult =
         | 'account_managed_by_web';
       returnTo: string;
     };
+
+export type ClaimWebLinkInput = {
+  stateHash: Uint8Array;
+  binderHash: Uint8Array;
+  provider: UtsOAuthProvider;
+  subject: string;
+  /** The provider address only when the provider proved it; null otherwise. */
+  verifiedEmail: string | null;
+};
+
+export type ClaimWebLinkResult =
+  | { outcome: 'claimed'; accountId: string; returnTo: string }
+  | { outcome: 'local' }
+  | { outcome: 'invalid_state' }
+  | { outcome: 'no_session' | 'gate_required'; returnTo: string };
 
 export type StartEmailInput = {
   environment: UtsEnvironment;
@@ -435,6 +465,13 @@ export type ProviderSignInStore = {
     tokenHash: Uint8Array
   ): Promise<{ sessionId: string; accountId: string } | null>;
   completeFlow(input: CompleteFlowInput): Promise<CompleteFlowResult>;
+  /**
+   * Claims a `kilo-web` link flow of a Web-managed account before UTS asks Web to attach the
+   * method: spends the flow and its open Tier A pass under lock after re-reading the live session.
+   * `local` leaves the flow issued for `completeFlow`: the account is not Web-managed. A store
+   * without it (a test stand-in) completes every link through `completeFlow`.
+   */
+  claimWebLink?(input: ClaimWebLinkInput): Promise<ClaimWebLinkResult>;
   localSignInOwner(provider: FlowProvider | 'email', subject: string): Promise<string | undefined>;
   /**
    * Settles one stored start once its mailer answered: a delivered start supersedes the
@@ -576,6 +613,29 @@ export function identityStoreProviderSignIn(
     },
     readFlow: (state, binder, provider) =>
       store.drizzle(db => readFlow(db, state, binder, provider)),
+    claimWebLink: async input => {
+      let sessionSso: OrgAuthority | null | undefined;
+      if (freshSso !== null) {
+        const connection = await store.drizzle(async db => {
+          const [row] = await db
+            .select({ connection: browserSessions.ssoConnectionId })
+            .from(signInFlows)
+            .innerJoin(browserSessions, eq(browserSessions.id, signInFlows.linkSessionId))
+            .where(
+              and(
+                eq(signInFlows.stateHash, Buffer.from(input.stateHash)),
+                eq(signInFlows.binderHash, Buffer.from(input.binderHash)),
+                eq(signInFlows.provider, input.provider),
+                eq(signInFlows.status, 'issued')
+              )
+            );
+          return row?.connection ?? null;
+        });
+        sessionSso =
+          connection === null ? null : await ssoAuthorityForConnection(freshSso, connection);
+      }
+      return await store.transaction(tx => claimWebLink(tx, input, sessionSso));
+    },
     reserveExchangeAttempt: (state, binder, provider) =>
       store.drizzle(db => reserveExchangeAttempt(db, state, binder, provider)),
     consumeFlow: (state, binder, provider) =>

@@ -140,6 +140,7 @@ import { type CredentialNotices, credentialNotices } from './notices/credential'
 import { deliverClaimed } from './notices/dispatch';
 import { noticesAccess } from './notices/store';
 import { type UtsSecrets, requestSecrets } from './secrets';
+import { signInConfigFor } from './signin/providers/config';
 import { noticeEmailTransport, platformFetch } from './signin/email/delivery';
 import type { SignInMailer } from './signin/email/mailer';
 import {
@@ -387,6 +388,7 @@ function browserSessionDeps(
     orgs: input => builtPorts().orgs(input),
     sso: input => builtPorts().sso(input),
   };
+  const secrets = requestSecrets(env, config, ctx);
   return {
     config,
     keys: () => webClientKeys(env),
@@ -394,6 +396,11 @@ function browserSessionDeps(
     sign: options?.signer ?? signerAccess(env, config, ctx),
     scopes: gatedScopes(config, options?.scopes ?? utsScopeEntry),
     publish: feedPublisher(env, config, ctx),
+    sealKey: async () => {
+      const { emailHashKey } = signInConfigFor(env, await secrets(), config);
+      if (emailHashKey.status === 'on') return { status: 'on', key: emailHashKey.hashKey };
+      return emailHashKey.status === 'unavailable' ? { status: 'unavailable' } : undefined;
+    },
     windows: browserSessionWindows,
     now: Date.now,
   };

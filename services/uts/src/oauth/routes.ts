@@ -64,8 +64,8 @@ import {
 import { emailSignIn, platformFetch } from '../signin/email/delivery';
 import { turnstileCheck } from '../signin/email/turnstile';
 import { handleEmailRequest } from '../signin/email/routes';
-import { signInChoices } from '../signin/flows';
-import { signInResolver, signUpCreator } from '../signin/lazy-import';
+import { type SignInMethods, signInChoices } from '../signin/flows';
+import { signInLinker, signInResolver, signUpCreator } from '../signin/lazy-import';
 import { requestSession, signInHandoff } from '../signin/handoff';
 import { anonymousWriteRetryAfter } from '../signin/limits';
 import { handleNativeSignInRequest } from '../signin/native/routes';
@@ -316,6 +316,9 @@ export function oauthService(
     const create = signUpCreator(env.STS, config, ctx, () =>
       brokerProofFromEnv(env, 'uts', config.environment)
     );
+    const link = signInLinker(env.STS, config, ctx, () =>
+      brokerProofFromEnv(env, 'uts', config.environment)
+    );
     const signIn: SignInDeps = {
       config,
       signIn: signInStore,
@@ -329,6 +332,7 @@ export function oauthService(
         signupJa4,
         resolve,
         create,
+        link,
         // A live read, bounded to one authority call and no database connection: the device
         // approval page asks it only where it will offer the SSO recovery.
         ssoStartAvailable: async domain => (await ssoConnectionOf(liveSso, domain)) !== undefined,
@@ -442,6 +446,8 @@ export function oauthService(
         publish,
         windows: handleWindows,
         now: Date.now,
+        // Only `method-add` reads it, so every other browser-session call never waits for STS.
+        sealKey: async () => sealKeyOf((await service.deps.secretDeps()).signIn.methods),
       },
       clients: thirdPartyClients({
         store: thirdParty,
@@ -584,6 +590,18 @@ export function isOAuthPath(pathname: string): boolean {
   );
 }
 
+/**
+ * The server seal key of `/authorize`, `/par` and the `method-add` handoff: absent only where it
+ * is not configured; while STS gave no usable bundle it is `unavailable`, and each answers a
+ * retryable 503.
+ */
+function sealKeyOf(methods: SignInMethods): SealKey | undefined {
+  if (methods.emailHashKey !== undefined) return { status: 'on', key: methods.emailHashKey };
+  return methods.settings.emailHashKey.status === 'unavailable'
+    ? { status: 'unavailable' }
+    : undefined;
+}
+
 /** The response for an endpoint, or null when `pathname` names none that is served. */
 export async function handleOAuthRequest(
   request: Request,
@@ -689,14 +707,7 @@ async function handleOtherOAuthRequest(
     (await handleEmailRequest(request, pathname, signIn.methods)) ??
     (await handleSignUpRequest(request, pathname, signIn.methods));
   if (signInMethod !== null) return signInMethod;
-  // The seal key of `/authorize` and `/par`: absent only where it is not configured; while STS
-  // gave no usable bundle it is `unavailable`, and both answer a retryable 503.
-  const sealKey: SealKey | undefined =
-    signIn.methods.emailHashKey !== undefined
-      ? { status: 'on', key: signIn.methods.emailHashKey }
-      : signIn.methods.settings.emailHashKey.status === 'unavailable'
-        ? { status: 'unavailable' }
-        : undefined;
+  const sealKey = sealKeyOf(signIn.methods);
   switch (pathname) {
     case UTS_SIGNED_IN_PATH:
       return await handleSignedInPage(request, signIn);

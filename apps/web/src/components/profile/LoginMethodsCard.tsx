@@ -63,6 +63,11 @@ export function LoginMethodsCard({
   const linkMutation = useMutation(
     trpc.user.linkAuthProvider.mutationOptions({
       onSuccess: (data, variables) => {
+        // A UTS browser session links on the issuer: follow its provider start.
+        if (data.redirectUrl !== undefined) {
+          window.location.assign(data.redirectUrl);
+          return;
+        }
         void signIn(variables.provider, {
           callbackUrl: `${callbackPath}?linked=${variables.provider}`,
           ...(variables.provider === 'openai' ? { openAiIntent: 'link' } : {}),
@@ -129,7 +134,12 @@ export function LoginMethodsCard({
           onError={onError}
           onVerified={async (code, challengeId) => {
             if (codeProvider === null) return;
-            await linkMutation.mutateAsync({ provider: codeProvider, code, challengeId });
+            await linkMutation.mutateAsync({
+              provider: codeProvider,
+              code,
+              challengeId,
+              callbackPath,
+            });
           }}
         />
       )}

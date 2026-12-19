@@ -10,6 +10,7 @@ import {
   assertGenerator,
   assertManifestIdentity,
   assertUnusedLimiters,
+  credentialFreeEnvironment,
   currentDeployment,
   inspectLive,
   inventory,
@@ -184,6 +185,31 @@ test('escaped/account-external operator paths never resolve credentials or reach
   } finally {
     await local.close();
   }
+});
+
+test('credential environment sanitization strips all credentials without mutating source', () => {
+  const source = {
+    SESSION_SYNC_LOADTEST_CF_TOKEN: 'cf-token',
+    SESSION_SYNC_LOADTEST_OPERATOR_TOKEN: 'operator-token',
+    CLOUDFLARE_API_TOKEN: 'api-token',
+    CLOUDFLARE_API_KEY: 'api-key',
+    CLOUDFLARE_EMAIL: 'email',
+    PATH: '/usr/bin',
+    UNRELATED: 'value',
+  };
+  const environment = credentialFreeEnvironment(source);
+  for (const key of [
+    'SESSION_SYNC_LOADTEST_CF_TOKEN',
+    'SESSION_SYNC_LOADTEST_OPERATOR_TOKEN',
+    'CLOUDFLARE_API_TOKEN',
+    'CLOUDFLARE_API_KEY',
+    'CLOUDFLARE_EMAIL',
+  ])
+    assert.equal(Object.hasOwn(environment, key), false, `expected ${key} to be stripped`);
+  assert.equal(environment.PATH, '/usr/bin');
+  assert.equal(environment.UNRELATED, 'value');
+  assert.equal(source.CLOUDFLARE_EMAIL, 'email');
+  assert.equal(Object.keys(source).length, 7);
 });
 
 test('memoized operator credentials resolve once for concurrent and repeated lookups', async () => {

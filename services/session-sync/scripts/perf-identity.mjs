@@ -444,6 +444,19 @@ export function memoizeCredentials(resolve) {
   };
 }
 
+export function credentialFreeEnvironment(source = process.env) {
+  const environment = { ...source };
+  for (const key of [
+    'SESSION_SYNC_LOADTEST_CF_TOKEN',
+    'SESSION_SYNC_LOADTEST_OPERATOR_TOKEN',
+    'CLOUDFLARE_API_TOKEN',
+    'CLOUDFLARE_API_KEY',
+    'CLOUDFLARE_EMAIL',
+  ])
+    delete environment[key];
+  return environment;
+}
+
 export async function resolveOperatorToken(wrangler, deadline = Infinity) {
   assert(
     wrangler.endsWith('/node_modules/.bin/wrangler'),
@@ -453,15 +466,7 @@ export async function resolveOperatorToken(wrangler, deadline = Infinity) {
   // Set only by the parent's private wrapper on the reviewed control VM, never a generator.
   if (process.env.SESSION_SYNC_LOADTEST_OPERATOR_TOKEN)
     return process.env.SESSION_SYNC_LOADTEST_OPERATOR_TOKEN;
-  const environment = { ...process.env, WRANGLER_SEND_METRICS: 'false' };
-  for (const key of [
-    'SESSION_SYNC_LOADTEST_CF_TOKEN',
-    'SESSION_SYNC_LOADTEST_OPERATOR_TOKEN',
-    'CLOUDFLARE_API_TOKEN',
-    'CLOUDFLARE_API_KEY',
-    'CLOUDFLARE_EMAIL',
-  ])
-    delete environment[key];
+  const environment = { ...credentialFreeEnvironment(), WRANGLER_SEND_METRICS: 'false' };
   try {
     const { stdout } = await execute(wrangler, ['auth', 'token', '--json'], {
       env: environment,

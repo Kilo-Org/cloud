@@ -101,6 +101,8 @@ export async function assertOwnerProfileLimit(
 /**
  * Like {@link verifyProfileOwnership} but takes a row lock so a concurrent
  * delete, bind, or settings write serializes on the profile row.
+ * Requires an open transaction: outside one Postgres releases the FOR UPDATE
+ * lock at the end of this statement.
  */
 export async function lockProfileOwnership(
   db: ProfileDatabase,

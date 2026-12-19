@@ -1,7 +1,7 @@
 /* eslint-disable max-lines -- the persisted-event migration table is one cohesive unit; splitting it would scatter the union's cases. */
 import { storage } from '#imports';
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { conversationEventsSchema, storedConversationsSchema } from './agent-conversation-schemas';
 import type { ParsedConversationEvent } from './agent-conversation-schemas';
@@ -397,6 +397,10 @@ const flushConversationWrites = async (
   }
 };
 
+export type SetTransientConversationStore = (
+  update: SetStateAction<StoredAgentConversationStore>
+) => void;
+
 export const useStoredAgentConversations = (
   createDefaultEvents: () => AgentConversationEvent[]
 ): readonly [
@@ -404,8 +408,10 @@ export const useStoredAgentConversations = (
   Dispatch<SetStateAction<StoredAgentConversationStore>>,
   boolean,
   boolean,
+  SetTransientConversationStore,
+  () => void,
 ] => {
-  const [store, setStore] = useState<StoredAgentConversationStore>(() =>
+  const [store, setStoreState] = useState<StoredAgentConversationStore>(() =>
     normalizeStoredConversations({ defaultEvents: createDefaultEvents() })
   );
   const [isLoaded, setIsLoaded] = useState(false);
@@ -420,21 +426,19 @@ export const useStoredAgentConversations = (
   });
   const needsLegacyCleanupRef = useRef(false);
   const writeStateRef = useRef<ConversationWriteState>({ inFlight: false, pending: undefined });
-  useEffect(() => {
-    if (isSuccess && loadedStore !== undefined) {
-      needsLegacyCleanupRef.current = loadedStore.needsLegacyCleanup;
-      setStore(loadedStore.store);
-      setIsLoaded(true);
-    }
-  }, [isSuccess, loadedStore]);
-  useEffect(() => {
-    if (!isLoaded) {
+  const storeRef = useRef(store);
+  const isLoadedRef = useRef(false);
+  const pendingPersistRef = useRef(false);
+  const pendingTransientRef = useRef(false);
+
+  const enqueueWrite = useCallback((snapshot: StoredAgentConversationStore): void => {
+    if (!isLoadedRef.current) {
       return;
     }
     const request: PendingConversationWrite = {
       generation: accountScopeGeneration(),
       legacyKey: legacyConversationStoreKey(),
-      store,
+      store: snapshot,
       storeKey: conversationStoreKey(),
     };
     const state = writeStateRef.current;
@@ -444,6 +448,88 @@ export const useStoredAgentConversations = (
     }
     state.inFlight = true;
     void flushConversationWrites(state, needsLegacyCleanupRef);
-  }, [isLoaded, store]);
-  return [store, setStore, isLoaded, isSuccess || isError];
+  }, []);
+
+  const applyUpdate = useCallback(
+    (update: SetStateAction<StoredAgentConversationStore>, persist: boolean): void => {
+      const previous = storeRef.current;
+      const next = typeof update === 'function' ? update(previous) : update;
+      if (next === previous) {
+        return;
+      }
+      storeRef.current = next;
+      if (persist) {
+        pendingPersistRef.current = true;
+      } else {
+        pendingTransientRef.current = true;
+      }
+      setStoreState(next);
+    },
+    []
+  );
+
+  const setStore = useCallback<Dispatch<SetStateAction<StoredAgentConversationStore>>>(
+    update => {
+      applyUpdate(update, true);
+    },
+    [applyUpdate]
+  );
+
+  const setTransient = useCallback<SetTransientConversationStore>(
+    update => {
+      applyUpdate(update, false);
+    },
+    [applyUpdate]
+  );
+
+  const flush = useCallback((): void => {
+    if (!pendingPersistRef.current && !pendingTransientRef.current) {
+      return;
+    }
+    pendingPersistRef.current = false;
+    pendingTransientRef.current = false;
+    enqueueWrite(storeRef.current);
+  }, [enqueueWrite]);
+
+  useEffect(() => {
+    if (isSuccess && loadedStore !== undefined) {
+      needsLegacyCleanupRef.current = loadedStore.needsLegacyCleanup;
+      storeRef.current = loadedStore.store;
+      pendingPersistRef.current = true;
+      setStoreState(loadedStore.store);
+      isLoadedRef.current = true;
+      setIsLoaded(true);
+    }
+  }, [isSuccess, loadedStore]);
+
+  useEffect(() => {
+    if (!isLoaded) {
+      return;
+    }
+    if (!pendingPersistRef.current) {
+      // Transient streaming updates render from React state without scheduling a storage write.
+      return;
+    }
+    pendingPersistRef.current = false;
+    pendingTransientRef.current = false;
+    enqueueWrite(storeRef.current);
+  }, [enqueueWrite, isLoaded, store]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return () => {
+        flush();
+      };
+    }
+    const handlePageHide = (): void => {
+      flush();
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+      flush();
+    };
+  }, [flush]);
+
+  return [store, setStore, isLoaded, isSuccess || isError, setTransient, flush];
 };

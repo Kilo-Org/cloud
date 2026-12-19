@@ -68,10 +68,7 @@ import {
   stagePaidBenchmarkRequest,
 } from './paid-benchmark';
 import { benchmarkErrorHandler, isD1OverloadError } from './index';
-import {
-  listPaidBenchmarkAdminRequests,
-  readPaidBenchmarkAdminRequest,
-} from './paid-benchmark-admin';
+import { listPaidBenchmarkAdminRequests } from './paid-benchmark-admin';
 import type { PaidBenchmarkPlan } from './paid-benchmark-plan';
 import { checkPaidCaseAdmission } from './cli-runner';
 
@@ -1976,7 +1973,7 @@ describe('paid benchmark admin query plans', () => {
     }
   }
 
-  it('drives list and single payer splits from IX_paid_model_requests_pool_payer without touching request cases', async () => {
+  it('drives list payer splits from IX_paid_model_requests_pool_payer without touching request cases', async () => {
     seedPaidRequests();
 
     const listCaptured: string[] = [];
@@ -1994,22 +1991,6 @@ describe('paid benchmark admin query plans', () => {
     expect(listDetail).not.toContain('paid_benchmark_request_cases');
     expect(listDetail).not.toMatch(/\bSCAN m\b/);
     expect(listDetail).not.toContain('TEMP B-TREE');
-
-    const singleCaptured: string[] = [];
-    await readPaidBenchmarkAdminRequest(capturingD1(singleCaptured), 'req-admin-1');
-    const singlePayerSql = singleCaptured.find(sql => sql.includes('FROM paid_model_requests m'));
-    expect(singlePayerSql).toBeDefined();
-
-    const singleDetail = plan(singlePayerSql as string);
-    expect(singleDetail).toContain(
-      'SEARCH m USING COVERING INDEX IX_paid_model_requests_pool_payer (pool_request_id=?)'
-    );
-    expect(singleDetail).toContain(
-      'SEARCH r USING INDEX UQ_paid_attempt_usage_model_request (model_request_id=?) LEFT-JOIN'
-    );
-    expect(singleDetail).not.toContain('paid_benchmark_request_cases');
-    expect(singleDetail).not.toMatch(/\bSCAN m\b/);
-    expect(singleDetail).not.toContain('TEMP B-TREE');
   });
 
   it('gates platform coverage by materialized non-reused covered pairs and seeks receipts by exact five-column case key', async () => {

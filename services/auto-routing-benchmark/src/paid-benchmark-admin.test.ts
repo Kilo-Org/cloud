@@ -18,7 +18,6 @@ import {
   listPaidBenchmarkAdminRequests,
   pausePaidBenchmarkAdminRequest,
   readPaidBenchmarkAdminProgress,
-  readPaidBenchmarkAdminRequest,
 } from './paid-benchmark-admin';
 
 const ENGINE = 'engine-admin-test';
@@ -211,6 +210,11 @@ beforeEach(() => {
   applyBenchmarkMigrations(sqlite);
   db = sqliteD1(sqlite);
 });
+
+async function readAdminRequest(id: string) {
+  const listed = await listPaidBenchmarkAdminRequests(db, { router: 'efficient' });
+  return listed.requests.find(request => request.id === id);
+}
 
 describe('admin request reads', () => {
   it('reports billed model requests, spend and the payer split from usage receipts', async () => {
@@ -452,9 +456,9 @@ describe('admin request reads', () => {
       kiloCoveredMicrodollars: 1_000,
     });
 
-    // The single-request read agrees with the list read for every one of the three.
+    // The list read returns each request once with the same shape.
     for (const expected of [a, b, c]) {
-      expect(await readPaidBenchmarkAdminRequest(db, expected.id)).toEqual(expected);
+      expect(await readAdminRequest(expected.id)).toEqual(expected);
     }
   });
 
@@ -473,7 +477,7 @@ describe('admin request reads', () => {
       requestId: '',
     });
 
-    const request = await readPaidBenchmarkAdminRequest(db, REQUEST);
+    const request = await readAdminRequest(REQUEST);
     expect(request?.kiloCoveredModelRequests).toBe(0);
     expect(request?.kiloCoveredMicrodollars).toBe(0);
     expect(request?.chargedMicrodollars).toBe(0);
@@ -541,8 +545,8 @@ describe('admin request reads', () => {
       )
       .run('2026-11-20T12:00:00.000Z', '2026-11-20T12:00:00.000Z');
 
-    const a = await readPaidBenchmarkAdminRequest(db, REQUEST);
-    const b = await readPaidBenchmarkAdminRequest(db, 'request-b');
+    const a = await readAdminRequest(REQUEST);
+    const b = await readAdminRequest('request-b');
     // The winner's request shows no detach trail: nothing of its own was refused.
     expect(a?.payers).toEqual([
       expect.objectContaining({ kind: 'user', ownerId: 'u1', chargedMicrodollars: 400 }),
@@ -597,7 +601,7 @@ describe('admin request reads', () => {
       .prepare(`UPDATE paid_attempt_usage SET generation = 2 WHERE usage_id = 'usage-new'`)
       .run();
 
-    const request = await readPaidBenchmarkAdminRequest(db, REQUEST);
+    const request = await readAdminRequest(REQUEST);
     // Only its own generation-2 charge; the cancelled generation's Kilo spend is not cover.
     expect(request?.chargedMicrodollars).toBe(120);
     expect(request?.billedModelRequests).toBe(1);
@@ -628,7 +632,7 @@ describe('admin request reads', () => {
           'refused', 'insufficient_balance', 0, ?, ?)`
       )
       .run('2026-11-20T12:00:00.000Z', '2026-11-20T12:00:00.000Z');
-    const b = await readPaidBenchmarkAdminRequest(db, 'request-b');
+    const b = await readAdminRequest('request-b');
     // The earlier detachment is the only payer evidence for b, and it bills nothing.
     expect(b?.payers).toEqual([
       expect.objectContaining({
@@ -665,8 +669,8 @@ describe('admin request reads', () => {
       .prepare(`UPDATE paid_attempt_usage SET generation = 3 WHERE usage_id = 'usage-cov'`)
       .run();
 
-    const a = await readPaidBenchmarkAdminRequest(db, REQUEST);
-    const b = await readPaidBenchmarkAdminRequest(db, 'request-b');
+    const a = await readAdminRequest(REQUEST);
+    const b = await readAdminRequest('request-b');
     expect(a?.kiloCoveredModelRequests).toBe(0);
     expect(a?.kiloCoveredMicrodollars).toBe(0);
     expect(a?.chargedMicrodollars).toBe(0);
@@ -697,7 +701,7 @@ describe('admin request reads', () => {
       .prepare(`UPDATE paid_attempt_usage SET generation = 1 WHERE usage_id = 'usage-cov'`)
       .run();
 
-    const request = await readPaidBenchmarkAdminRequest(db, REQUEST);
+    const request = await readAdminRequest(REQUEST);
     expect(request?.kiloCoveredModelRequests).toBe(0);
     expect(request?.kiloCoveredMicrodollars).toBe(0);
     // The list read agrees.
@@ -729,7 +733,7 @@ describe('admin request reads', () => {
       .run();
 
     for (const id of [REQUEST, 'request-b']) {
-      const request = await readPaidBenchmarkAdminRequest(db, id);
+      const request = await readAdminRequest(id);
       expect(request?.kiloCoveredModelRequests).toBe(1);
       expect(request?.kiloCoveredMicrodollars).toBe(90);
       expect(request?.chargedMicrodollars).toBe(0);
@@ -868,8 +872,7 @@ describe('admin request reads', () => {
     expect(empty?.kiloCoveredModelRequests).toBe(0);
     expect(empty?.kiloCoveredMicrodollars).toBe(0);
 
-    const single = await readPaidBenchmarkAdminRequest(db, REQUEST);
-    expect(single).toEqual(main);
+    expect(await readAdminRequest(REQUEST)).toEqual(main);
   });
 
   it('rejects a cursor that is not this reader’s keyset', async () => {
@@ -1213,7 +1216,7 @@ describe('admin pause', () => {
     // The admitted call's receipt arrives after the pause; it is still this request's
     // spend, so the console reports it instead of dropping it.
     insertUsage('usage-1', MODEL_REQUEST, 'case-1', { microdollars: 700 });
-    const afterPause = await readPaidBenchmarkAdminRequest(db, REQUEST);
+    const afterPause = await readAdminRequest(REQUEST);
     expect(afterPause?.chargedMicrodollars).toBe(700);
     expect(afterPause?.billedModelRequests).toBe(1);
   });

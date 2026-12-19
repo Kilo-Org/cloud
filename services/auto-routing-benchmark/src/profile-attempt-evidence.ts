@@ -105,30 +105,6 @@ FROM (
 ORDER BY attempt.model ASC, attempt.variant ASC, attempt.started_at DESC, attempt.run_id DESC`;
 }
 
-function sqliteStringLiteral(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`;
-}
-
-/**
- * The same query with its five values inlined as quoted SQL literals, for a read-only
- * rehearsal shell (`wrangler d1 execute --local --command`). Values are escaped as SQLite
- * string literals; nothing here writes.
- */
-export function provenAttemptHistorySqlFor(input: {
-  router: AutoRouter;
-  engineIdentity: string;
-  sinceIso: string;
-  model?: string;
-  variant?: string;
-}): string {
-  return provenAttemptHistorySql()
-    .replaceAll('?1', sqliteStringLiteral(input.router))
-    .replaceAll('?2', sqliteStringLiteral(input.engineIdentity))
-    .replaceAll('?3', sqliteStringLiteral(input.sinceIso))
-    .replaceAll('?4', input.model === undefined ? 'NULL' : sqliteStringLiteral(input.model))
-    .replaceAll('?5', input.variant === undefined ? 'NULL' : sqliteStringLiteral(input.variant));
-}
-
 type RawProvenAttempt = {
   model: string;
   variant: string;

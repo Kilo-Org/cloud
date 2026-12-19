@@ -1,5 +1,6 @@
 import {
   UTS_ACCESS_TOKEN_TYPE_URN,
+  UTS_DPOP_ALGORITHMS,
   UTS_TOKEN_PATH,
   WORKLOAD_OIDC_CLIENT_ID,
   resourceOriginOf,
@@ -173,7 +174,7 @@ export async function handleIdJagGrant(
       signInferenceToken: inferenceTokenSigner(deps),
     })
   );
-  return mintResponse(result, {});
+  return mintResponse(result, {}, idJagChallenge());
 }
 
 /**
@@ -189,9 +190,11 @@ export async function handleClientCredentialsGrant(
 ): Promise<Response> {
   const authorizationHeader = request.headers.get('Authorization');
   if (authorizationHeader !== null || params.all('client_secret').length > 0) {
-    const challenge = authorizationHeader?.trim().toLowerCase().startsWith('basic ')
-      ? { 'WWW-Authenticate': 'Basic realm="uts"' }
-      : undefined;
+    const challenge = {
+      'WWW-Authenticate': authorizationHeader?.trim().toLowerCase().startsWith('basic ')
+        ? 'Basic realm="uts"'
+        : 'Bearer realm="uts"',
+    };
     return oauthError(
       'invalid_client',
       401,
@@ -282,20 +285,26 @@ function inferenceTokenSigner(deps: OAuthDeps): SignWorkloadInferenceToken {
   };
 }
 
+function idJagChallenge(): string {
+  return `DPoP realm="uts", error="invalid_client", algs="${UTS_DPOP_ALGORITHMS.join(' ')}"`;
+}
+
 function mintResponse(
   result: WorkloadOidcMintResult | WorkloadOidcMintError,
-  extra: { issued_token_type?: string }
+  extra: { issued_token_type?: string },
+  challenge = 'Bearer realm="uts"'
 ): Response {
   if (!result.ok && result.error === 'invalid_dpop_proof') {
     return invalidDpopProof(result.description);
   }
   if (!result.ok) {
-    return oauthError(
-      result.error,
-      result.status,
-      result.description,
-      result.status === 503 ? { 'Retry-After': '2' } : undefined
-    );
+    const headers: Record<string, string> =
+      result.status === 503
+        ? { 'Retry-After': '2' }
+        : result.status === 401
+          ? { 'WWW-Authenticate': challenge }
+          : {};
+    return oauthError(result.error, result.status, result.description, headers);
   }
   return jsonResponse(
     {

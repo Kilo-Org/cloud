@@ -1069,12 +1069,9 @@ describe('per-model request payer selection', () => {
     const run = await caseRun(db);
     await db.batch(platformCoverageStatements(db, { key: key() }));
     const spent = seedExecutedModelRequest(sqlite, { generation: run.generation });
-    seedModelRequestUsage(
-      sqlite,
-      spent,
-      CASE_INFERENCE_MAX_SPEND_MICRODOLLARS - 3_000_000,
-      { generation: run.generation }
-    );
+    seedModelRequestUsage(sqlite, spent, CASE_INFERENCE_MAX_SPEND_MICRODOLLARS - 3_000_000, {
+      generation: run.generation,
+    });
     const first = await selectModelRequest(db, {
       generation: run.generation,
       modelRequestId: UUID_1,

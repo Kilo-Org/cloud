@@ -391,8 +391,11 @@ export type MetadataFetchOutcome =
       etag: string | null;
       cacheSeconds: number;
     }
-  /** A revalidation whose cached copy stands, for another `cacheSeconds`. */
-  | { kind: 'not_modified'; cacheSeconds: number }
+  /**
+   * A revalidation whose cached copy stands, for another `cacheSeconds`; a qualified `private`
+   * that names `etag` clears the stored ETag.
+   */
+  | { kind: 'not_modified'; cacheSeconds: number; omitEtag: boolean }
   /** The document is missing or not acceptable; no retry soon will change that. */
   | { kind: 'refused'; reason: string }
   /** The host did not answer in time or failed; a retry can succeed. */
@@ -579,10 +582,11 @@ async function fetchClientMetadataWithSignal(
   if (response.status === 304) {
     void response.body?.cancel().catch(() => undefined);
     if (etag === null) return { kind: 'refused', reason: 'unexpected 304' };
-    const cacheSeconds = cacheSecondsOf(cacheControl);
+    const cachePolicy = cachePolicyOf(cacheControl);
+    const cacheSeconds = cachePolicy.seconds;
     return cacheSeconds === null
       ? { kind: 'refused', reason: CLIENT_METADATA_NOT_CACHEABLE_REASON }
-      : { kind: 'not_modified', cacheSeconds };
+      : { kind: 'not_modified', cacheSeconds, omitEtag: cachePolicy.omitEtag };
   }
 
   if (response.status !== 200) {

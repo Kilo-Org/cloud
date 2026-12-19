@@ -232,6 +232,7 @@ describe('metadata fetch', () => {
     expect(await fetchClientMetadata(CLIENT_ID, '"v1"', fetcher)).toEqual({
       kind: 'not_modified',
       cacheSeconds: 1200,
+      omitEtag: false,
     });
     expect(new Headers(requests[0].init.headers).get('If-None-Match')).toBe('"v1"');
   });
@@ -243,7 +244,7 @@ describe('metadata fetch', () => {
         '"v1"',
         answering(new Response(null, { status: 304 })).fetcher
       )
-    ).toEqual({ kind: 'not_modified', cacheSeconds: 3600 });
+    ).toEqual({ kind: 'not_modified', cacheSeconds: 3600, omitEtag: false });
     expect(
       await fetchClientMetadata(
         CLIENT_ID,
@@ -281,6 +282,33 @@ describe('metadata fetch', () => {
       });
       expect(cancelled).toBe(true);
     }
+  });
+
+  it('clears the ETag on a 304 whose qualified private names etag', async () => {
+    expect(
+      await fetchClientMetadata(
+        CLIENT_ID,
+        '"v1"',
+        answering(
+          new Response(null, {
+            status: 304,
+            headers: { 'Cache-Control': 'private="etag", max-age=900' },
+          })
+        ).fetcher
+      )
+    ).toEqual({ kind: 'not_modified', cacheSeconds: 900, omitEtag: true });
+    expect(
+      await fetchClientMetadata(
+        CLIENT_ID,
+        '"v1"',
+        answering(
+          new Response(null, {
+            status: 304,
+            headers: { 'Cache-Control': 'private="set-cookie", max-age=900' },
+          })
+        ).fetcher
+      )
+    ).toEqual({ kind: 'not_modified', cacheSeconds: 900, omitEtag: false });
   });
 
   it('drops the ETag when qualified private names it, but keeps it otherwise', async () => {

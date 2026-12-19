@@ -206,14 +206,16 @@ export type ThirdPartyStore = {
   saveClient(input: SaveClientInput): Promise<CachedClient>;
   /**
    * Moves the cache time of a document its host revalidated with `304`, but only while the row is
-   * still active and still carries the ETag that was revalidated. Answers the authoritative row:
-   * a client blocked (or a document replaced) while the revalidation was in flight keeps its
-   * current status and redirect URIs. Null when the row no longer exists.
+   * still active and still carries the ETag that was revalidated. A qualified `private` that names
+   * `etag` (`omitEtag`) clears the stored ETag (RFC 9111 sections 4.3.4 and 5.2). Answers the
+   * authoritative row: a client blocked (or a document replaced) while the revalidation was in
+   * flight keeps its current status and redirect URIs. Null when the row no longer exists.
    */
   extendClient(
     clientId: string,
     cacheSeconds: number,
-    expectedEtag: string | null
+    expectedEtag: string | null,
+    omitEtag?: boolean
   ): Promise<CachedClient | null>;
   /**
    * The account's organizations, each with its name, and the most recent active organization
@@ -514,15 +516,16 @@ function identityStoreThirdPartyWithRunner(
       });
     },
 
-    async extendClient(clientId, cacheSeconds, expectedEtag) {
+    async extendClient(clientId, cacheSeconds, expectedEtag, omitEtag = false) {
       const { cacheExpiresAt } = cacheWindow(cacheSeconds);
       return transaction(async tx => {
         const [extended] = await tx
           .update(thirdPartyClients)
           // A 304 says the document is the one the row already holds: the cache window moves, and
           // `fetched_at` stays the generation `saveClient`'s compare-and-set replaces, so a fetch
-          // that started from it still replaces this row.
-          .set({ cacheExpiresAt })
+          // that started from it still replaces this row. A qualified `private` naming `etag`
+          // forbids a shared cache from storing that field, so the ETag clears with the extension.
+          .set(omitEtag ? { cacheExpiresAt, etag: null } : { cacheExpiresAt })
           .where(
             and(
               eq(thirdPartyClients.clientId, clientId),

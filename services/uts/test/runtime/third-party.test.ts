@@ -380,7 +380,30 @@ describe('the third-party client resolver', () => {
     expect(
       (await thirdPartyClients(resolverDeps(stale.access, fetcher))(CLIENT_ID, ADDRESS)).kind
     ).toBe('client');
-    expect(revalidated).toEqual(['"v1"', [CLIENT_ID, 3600, '"v1"']]);
+    expect(revalidated).toEqual(['"v1"', [CLIENT_ID, 3600, '"v1"', false]]);
+  });
+
+  it('clears the cached ETag when a 304 private directive names etag', async () => {
+    const extended: unknown[] = [];
+    const stale = fakeStore({
+      readClient: async () => activeClient(false),
+      extendClient: async (...input) => {
+        extended.push(input);
+        return activeClient(true);
+      },
+    });
+    const result = await thirdPartyClients(
+      resolverDeps(
+        stale.access,
+        async () =>
+          new Response(null, {
+            status: 304,
+            headers: { 'Cache-Control': 'private="etag", max-age=900' },
+          })
+      )
+    )(CLIENT_ID, ADDRESS);
+    expect(result.kind).toBe('client');
+    expect(extended).toEqual([[CLIENT_ID, 900, '"v1"', true]]);
   });
 
   it('refuses no-store and private metadata documents without saving or extending a client', async () => {
@@ -439,7 +462,7 @@ describe('the third-party client resolver', () => {
       resolverDeps(stale.access, async () => new Response(null, { status: 304 }))
     );
     expect(await resolve(CLIENT_ID, ADDRESS)).toEqual({ kind: 'refused', reason: 'blocked' });
-    expect(extended).toEqual([[CLIENT_ID, 3600, '"v1"']]);
+    expect(extended).toEqual([[CLIENT_ID, 3600, '"v1"', false]]);
   });
 
   it('keeps a blocked client blocked when a refetch finds its row blocked', async () => {

@@ -219,7 +219,7 @@ async function refresh(
         );
       }
       const extended = await deps.store(store =>
-        store.extendClient(clientId, fetched.cacheSeconds, cached.etag)
+        store.extendClient(clientId, fetched.cacheSeconds, cached.etag, fetched.omitEtag)
       );
       deps.failures.delete(clientId);
       // The row the conditional extension read is authoritative: a client blocked or a document

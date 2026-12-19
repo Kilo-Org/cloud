@@ -52,3 +52,21 @@ export function isAdminAuthorized(
   if (!presented) return false;
   return timingSafeEqual(presented, adminToken);
 }
+
+export const FAKE_ADMIN_REQUEST_TIMEOUT_MS = 10_000;
+
+export function fakeAdminHeaders(env: FakeAdminEnv = process.env): Record<string, string> {
+  return { Authorization: `Bearer ${resolveFakeAdminToken(env)}` };
+}
+
+export function fakeAdminFetch(
+  url: string,
+  init: RequestInit = {},
+  env: FakeAdminEnv = process.env
+): Promise<Response> {
+  return fetch(url, {
+    ...init,
+    headers: fakeAdminHeaders(env),
+    signal: init.signal ?? AbortSignal.timeout(FAKE_ADMIN_REQUEST_TIMEOUT_MS),
+  });
+}

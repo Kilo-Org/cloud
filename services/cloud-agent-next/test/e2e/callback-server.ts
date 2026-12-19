@@ -16,6 +16,7 @@
 
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { createPredicateWaiterQueue } from './predicate-waiters.js';
 
 export type CallbackRecord = {
   method: string;
@@ -67,11 +68,9 @@ function headersToObject(headers: IncomingMessage['headers']): Record<string, st
 export async function startCallbackServer(opts?: { host?: string }): Promise<CallbackServerHandle> {
   const host = opts?.host ?? '127.0.0.1';
   const received: CallbackRecord[] = [];
-  type Listener = {
-    predicate: (record: CallbackRecord) => boolean;
-    resolve: (record: CallbackRecord | null) => void;
-  };
-  const listeners: Listener[] = [];
+  const waiters = createPredicateWaiterQueue<CallbackRecord>({
+    findExisting: predicate => received.find(predicate),
+  });
 
   const server: Server = createServer((req, res) => {
     readBody(req)
@@ -97,13 +96,7 @@ export async function startCallbackServer(opts?: { host?: string }): Promise<Cal
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end('{"ok":true}');
 
-        for (let i = listeners.length - 1; i >= 0; i--) {
-          const listener = listeners[i];
-          if (listener && listener.predicate(record)) {
-            listener.resolve(record);
-            listeners.splice(i, 1);
-          }
-        }
+        waiters.notify(record);
       })
       .catch(err => {
         console.error('callback-server read error:', err);
@@ -126,26 +119,11 @@ export async function startCallbackServer(opts?: { host?: string }): Promise<Cal
     predicate: (record: CallbackRecord) => boolean,
     timeoutMs: number
   ): Promise<CallbackRecord | null> {
-    const existing = received.find(predicate);
-    if (existing) return Promise.resolve(existing);
-    return new Promise(resolve => {
-      const timer = setTimeout(() => {
-        const idx = listeners.findIndex(l => l.resolve === resolveOnce);
-        if (idx >= 0) listeners.splice(idx, 1);
-        resolve(null);
-      }, timeoutMs);
-      function resolveOnce(record: CallbackRecord | null): void {
-        clearTimeout(timer);
-        resolve(record);
-      }
-      listeners.push({ predicate, resolve: resolveOnce });
-    });
+    return waiters.waitFor(predicate, timeoutMs);
   }
 
   function close(): Promise<void> {
-    for (const listener of listeners.splice(0)) {
-      listener.resolve(null);
-    }
+    waiters.cancelAll();
     return new Promise(resolve => server.close(() => resolve()));
   }
 

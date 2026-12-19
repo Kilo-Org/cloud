@@ -59,7 +59,7 @@ import {
   type RunIdentity,
 } from './fixture-resources.js';
 import { discoverLocalStack } from './fixture-stack.js';
-import { resolveFakeAdminToken } from './fake-llm-admin.js';
+import { fakeAdminFetch } from './fake-llm-admin.js';
 
 export const DEFAULT_GIT_URL = 'https://github.com/octocat/Hello-World.git';
 
@@ -686,9 +686,8 @@ async function observe(flags: Flags): Promise<void> {
   const tag = typeof flags.tag === 'string' ? flags.tag : undefined;
   if (tag !== undefined) assertScopedTag(descriptor.fakeLlmScope, tag);
   const base = descriptor.origins.fakeLlm.replace(/\/$/, '');
-  const requests = await fetch(
-    `${base}/test/requests?scope=${encodeURIComponent(descriptor.fakeLlmScope)}`,
-    { headers: fakeAdminHeaders(), signal: AbortSignal.timeout(10_000) }
+  const requests = await fakeAdminFetch(
+    `${base}/test/requests?scope=${encodeURIComponent(descriptor.fakeLlmScope)}`
   );
   if (!requests.ok) {
     throw new FixtureProviderError(
@@ -705,10 +704,7 @@ async function observe(flags: Flags): Promise<void> {
     chatCompletions: typeof counts.chatCompletions === 'number' ? counts.chatCompletions : 0,
   };
   if (tag !== undefined) {
-    const status = await fetch(`${base}/test/gate-status?tag=${encodeURIComponent(tag)}`, {
-      headers: fakeAdminHeaders(),
-      signal: AbortSignal.timeout(10_000),
-    });
+    const status = await fakeAdminFetch(`${base}/test/gate-status?tag=${encodeURIComponent(tag)}`);
     if (!status.ok) {
       throw new FixtureProviderError(
         'protocol',
@@ -731,10 +727,7 @@ async function gate(flags: Flags): Promise<void> {
   const deadline = Date.now() + waitMs;
   let engaged = false;
   while (Date.now() < deadline) {
-    const status = await fetch(`${base}/test/gate-status?tag=${encodeURIComponent(tag)}`, {
-      headers: fakeAdminHeaders(),
-      signal: AbortSignal.timeout(10_000),
-    });
+    const status = await fakeAdminFetch(`${base}/test/gate-status?tag=${encodeURIComponent(tag)}`);
     if (status.ok) {
       const body = (await status.json()) as { engaged?: unknown };
       if (body.engaged === true) {
@@ -753,10 +746,8 @@ async function release(flags: Flags): Promise<void> {
   const tag = requiredString(flags, 'tag');
   assertScopedTag(descriptor.fakeLlmScope, tag);
   const base = descriptor.origins.fakeLlm.replace(/\/$/, '');
-  const response = await fetch(`${base}/test/release?tag=${encodeURIComponent(tag)}`, {
+  const response = await fakeAdminFetch(`${base}/test/release?tag=${encodeURIComponent(tag)}`, {
     method: 'POST',
-    headers: fakeAdminHeaders(),
-    signal: AbortSignal.timeout(10_000),
   });
   if (!response.ok && response.status !== 404) {
     throw new FixtureProviderError(
@@ -777,10 +768,6 @@ async function directives(flags: Flags): Promise<void> {
       2
     )
   );
-}
-
-function fakeAdminHeaders(): Record<string, string> {
-  return { Authorization: `Bearer ${resolveFakeAdminToken()}` };
 }
 
 async function readPrivateDescriptor(file: string): Promise<FixtureDescriptor> {

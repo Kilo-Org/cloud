@@ -43,6 +43,8 @@ function fakeKmsBinding() {
           name: `${key}/cryptoKeyVersions/1`,
           ciphertext,
           ciphertextCrc32c: crc32c(unb64(ciphertext)),
+          verifiedPlaintextCrc32c: true,
+          verifiedAdditionalAuthenticatedDataCrc32c: true,
         });
       }
       const entry = wrapped.get(body.ciphertext);

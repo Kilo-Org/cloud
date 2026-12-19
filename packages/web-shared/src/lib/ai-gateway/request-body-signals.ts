@@ -1,3 +1,4 @@
+import { isReasoningEffort } from '@kilocode/app-shared/model-variants';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { GatewayChatApiKind } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
@@ -154,19 +155,7 @@ export function extractReasoningSetting(body: unknown): string | null {
   const effort =
     outputConfig?.effort ?? body.reasoning_effort ?? reasoning?.effort ?? thinkingLevel;
   if (typeof effort === 'string') {
-    switch (effort) {
-      case 'none':
-      case 'minimal':
-      case 'low':
-      case 'medium':
-      case 'high':
-      case 'xhigh':
-      case 'max':
-        labels.push(`effort:${effort}`);
-        break;
-      default:
-        labels.push('effort:other');
-    }
+    labels.push(isReasoningEffort(effort) ? `effort:${effort}` : 'effort:other');
   }
 
   if (reasoning?.enabled === false) labels.push('reasoning:disabled');

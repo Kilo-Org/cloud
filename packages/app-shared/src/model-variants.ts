@@ -32,7 +32,7 @@ export type ModelVariantSource<V = unknown> = {
   variants?: Readonly<Record<string, V>> | null;
 };
 
-function isReasoningEffort(value: unknown): value is ReasoningEffort {
+export function isReasoningEffort(value: unknown): value is ReasoningEffort {
   return typeof value === 'string' && (REASONING_EFFORTS as readonly string[]).includes(value);
 }
 

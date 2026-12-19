@@ -1,3 +1,4 @@
+import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import { describe, expect, it, test } from '@jest/globals';
 import { z } from 'zod';
 import {
@@ -16,6 +17,7 @@ import {
   OpenRouterPricing,
   OpenRouterProvider,
   ReasoningDetailsTransformSchema,
+  ReasoningEffortSchema,
   OrganizationBrowserAllowedOriginSchema,
   OrganizationSettingsSchema,
   normalizeOrganizationBrowserOrigin,
@@ -1534,5 +1536,13 @@ describe('ByokPrivateProviderIdSchema', () => {
     expect(pattern.test('venice')).toBe(false);
     expect(pattern.test('xprivate-a1b2c3d4e5')).toBe(false);
     expect(pattern.test('private-a1b2c3d4e5x')).toBe(false);
+  });
+});
+
+describe('ReasoningEffortSchema', () => {
+  it('accepts exactly the canonical app-shared reasoning efforts in order', () => {
+    expect(ReasoningEffortSchema.options).toEqual(REASONING_EFFORTS);
+    expect(ReasoningEffortSchema.safeParse('xhigh').success).toBe(true);
+    expect(ReasoningEffortSchema.safeParse('ultra').success).toBe(false);
   });
 });

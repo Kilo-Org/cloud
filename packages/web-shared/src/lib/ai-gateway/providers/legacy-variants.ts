@@ -1,4 +1,4 @@
-import { REASONING_EFFORTS, type ReasoningEffort } from '@kilocode/app-shared/model-variants';
+import { isReasoningEffort, type ReasoningEffort } from '@kilocode/app-shared/model-variants';
 import type { OpenCodeSettings, ReasoningOption } from '@kilocode/db/schema-types';
 
 const VERBOSITIES = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -21,10 +21,6 @@ type VariantEffort = {
 
 const thinkingVariant = (): VariantEffort => ({ key: 'thinking', effort: 'high', isEffort: false });
 const instantVariant = (): VariantEffort => ({ key: 'instant', effort: 'none', isEffort: false });
-
-function isReasoningEffort(value: unknown): value is ReasoningEffort {
-  return typeof value === 'string' && (REASONING_EFFORTS as readonly string[]).includes(value);
-}
 
 function isVerbosity(value: string): value is Verbosity {
   return (VERBOSITIES as readonly string[]).includes(value);

@@ -10,6 +10,7 @@ import {
 } from '@kilocode/app-shared/code-review';
 import { RESERVED_AGENT_SLUGS } from '@kilocode/app-shared/agent-profile';
 import { AUDIT_REGION_TAGS } from '@kilocode/app-shared/organizations';
+import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import * as z from 'zod';
 
 export const watchPrPolicySchema = z
@@ -3362,15 +3363,7 @@ export const VerbositySchema = z.enum(['low', 'medium', 'high', 'xhigh', 'max'])
 
 export type Verbosity = z.infer<typeof VerbositySchema>;
 
-export const ReasoningEffortSchema = z.enum([
-  'none',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-]);
+export const ReasoningEffortSchema = z.enum(REASONING_EFFORTS);
 
 export type ReasoningEffort = z.infer<typeof ReasoningEffortSchema>;
 

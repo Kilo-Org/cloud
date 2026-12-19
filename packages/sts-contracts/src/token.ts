@@ -12,6 +12,13 @@ export const ACCESS_TOKEN_ALGORITHM = 'EdDSA';
 /** JWS `typ` of every access token (RFC 9068 section 2.1). */
 export const ACCESS_TOKEN_TYPE = 'at+jwt';
 
+/**
+ * STS stops waiting for the token signer after this long and answers `unavailable`. A mint signs at
+ * most 8 tokens and appends one row, with no call out of the object, so 5 s covers a cold start of
+ * the object in the EU with room to spare; a caller cannot cancel an RPC (see serveBundle).
+ */
+export const TOKEN_SIGNER_DEADLINE_MS = 5_000;
+
 /** STS service tokens live 5 minutes, capped by STS at the source attestation's own `exp`. */
 export const SERVICE_TOKEN_LIFETIME_SECONDS = 300;
 /** A service-token client renews at 80 % of the token lifetime. */

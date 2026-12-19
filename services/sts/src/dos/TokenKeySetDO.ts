@@ -1,5 +1,5 @@
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
-import { ACCESS_TOKEN_ALGORITHM } from '@kilocode/sts-contracts';
+import { ACCESS_TOKEN_ALGORITHM, TOKEN_SIGNER_DEADLINE_MS } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { CompactSign, compactVerify, importJWK, importPKCS8 } from 'jose';
 import { z } from 'zod';
@@ -9,7 +9,6 @@ import {
   TOKEN_JWKS_CACHE_MS,
   TOKEN_KEY_SET_REFRESH_AHEAD_MS,
   TOKEN_KEY_SET_RETRY_MS,
-  TOKEN_SIGNER_DEADLINE_MS,
   TOKEN_SIGNER_SHARDS,
 } from '../constants';
 import {

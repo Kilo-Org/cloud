@@ -955,6 +955,8 @@ describe('legacy v1 manifest compatibility', () => {
     const hostAmi = 'ami-0123456789abcdef0';
     const kiloRoleArn = 'arn:aws:iam::999999999999:role/kilo';
     const sha256 = 'a'.repeat(64);
+    const configure = vi.fn(async () => true);
+    let approvedImageReads = 0;
     const env = {
       BYOC_AWS_IDS: owner.userId,
       WORKER_URL: 'https://worker.example.com',
@@ -963,7 +965,6 @@ describe('legacy v1 manifest compatibility', () => {
         accessKeyId: 'TESTBOOTSTRAP00001',
         secretAccessKey: 'bootstrap-secret',
       }),
-      AWS_EC2_HOST_AMI_IDS: hostAmi,
       AWS_EC2_BYOC_RELEASE: JSON.stringify({
         format: 1,
         templateVersion: 1,
@@ -974,11 +975,19 @@ describe('legacy v1 manifest compatibility', () => {
       AGENT_ENV_VARS_PRIVATE_KEY: privateKey,
       AWS_STACK_PROXY: {
         getByName: vi.fn(() => ({
-          configure: vi.fn(async () => true),
+          configure,
           disconnect: vi.fn(async () => {}),
         })),
       },
     } as unknown as Env;
+    Object.defineProperty(env, 'AWS_EC2_HOST_AMI_IDS', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        approvedImageReads += 1;
+        return hostAmi;
+      },
+    });
 
     const intent = await createAwsEc2SetupIntent(
       env,
@@ -1046,12 +1055,16 @@ describe('legacy v1 manifest compatibility', () => {
       })
     );
 
+    approvedImageReads = 0;
     const result = await createAwsEc2SetupService(env).validate(
       { owner, credentialId, generation },
       envelope
     );
     expect(result.state).toBe('connected');
     if (result.state !== 'connected') throw new Error('expected a connected draft');
+    expect(approvedImageReads).toBe(1);
+    expect(configure).toHaveBeenCalledTimes(1);
+    expect(configure).toHaveBeenCalledWith({ region: 'us-east-1', accountId });
     expect(result.egressIp).toBe('203.0.113.10');
     expect(legacyDraftSchema.parse(result.configuration)).toEqual(result.configuration);
     expect(Object.keys(result.configuration).sort()).toEqual([

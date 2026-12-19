@@ -414,6 +414,13 @@
       "when": 1798300000000,
       "tag": "0058_benchmark_profiles_ready_pairs_index",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "6",
+      "when": 1798400000000,
+      "tag": "0059_client_case_grading_claim_attempts",
+      "breakpoints": true
     }
   ]
 }

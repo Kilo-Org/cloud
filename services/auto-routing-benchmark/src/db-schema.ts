@@ -829,6 +829,8 @@ export const clientCaseGradingClaims = sqliteTable(
     token: text('token').notNull(),
     // Epoch milliseconds after which a vanished holder's claim no longer blocks a retry.
     lease_until: integer('lease_until').notNull(),
+    // Judged grading attempts used in this claim's attempt window; retained across failures.
+    attempts: integer('attempts').notNull().default(1),
     created_at: text('created_at').notNull(),
   },
   table => [primaryKey({ columns: [table.profile_id, table.case_id, table.rep] })]

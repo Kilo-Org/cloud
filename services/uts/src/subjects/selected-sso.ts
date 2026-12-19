@@ -440,6 +440,20 @@ export function browserSessionSatisfiesOrgSso(
 }
 
 /**
+ * Whether an already share-locked browser session row admits the account to the selected
+ * organization. Same decision as {@link browserSessionSatisfiesOrgSsoById}, for a caller that
+ * read and locked the session row itself within the same transaction.
+ */
+export function browserSessionSatisfiesOrgSsoLocked(
+  answer: OrgAuthorityAnswer | null,
+  session: { ssoConnectionId: string | null; ssoOrganizationId: string | null }
+): boolean {
+  const sso = requiredSsoOf(answer);
+  if (sso === null) return selectedOrgSsoRequirement(answer) !== 'not_member';
+  return browserSessionProofMatches(sso, session);
+}
+
+/**
  * The same browser-session check for a caller that holds only the session id: the session row is
  * UTS's own, so it is read here and its proof compared with the organization's live authority.
  */
@@ -505,6 +519,42 @@ export async function selectedOrgSsoFromBrowser(
     )
     .for('share', { noWait: true });
   if (!proof || proof.connection === null || proof.organization === null) return null;
+  const sso = enforcedSsoOf(answer);
+  if (sso !== null && !proofMatches(sso, proof)) return null;
+  return {
+    connection: proof.connection,
+    organization: proof.organization,
+    activation: proof.activation ?? localSsoActivation(browserSessionId, orgId),
+  };
+}
+
+/**
+ * The SSO proof an already share-locked browser session row carries, where the organization
+ * admits it. Same decision as {@link selectedOrgSsoFromBrowser}, for a caller that read and
+ * locked the row itself: the auth-time match and `sso` AMR are checked here instead of in the
+ * row's WHERE clause.
+ */
+export function selectedOrgSsoFromLockedBrowserSession(
+  answer: OrgAuthorityAnswer | null,
+  browserSessionId: string,
+  orgId: string,
+  session: {
+    ssoConnectionId: string | null;
+    ssoOrganizationId: string | null;
+    selectedSsoActivation: string | null;
+    authTimeMatches: boolean;
+    amr: readonly string[];
+  }
+): OrgProof | null {
+  if (answer?.kind === 'unavailable') orgAuthorityUnavailable();
+  if (answer?.kind === 'not_member') return null;
+  if (!session.authTimeMatches || !session.amr.includes('sso')) return null;
+  if (session.ssoConnectionId === null || session.ssoOrganizationId === null) return null;
+  const proof = {
+    connection: session.ssoConnectionId,
+    organization: session.ssoOrganizationId,
+    activation: session.selectedSsoActivation,
+  };
   const sso = enforcedSsoOf(answer);
   if (sso !== null && !proofMatches(sso, proof)) return null;
   return {

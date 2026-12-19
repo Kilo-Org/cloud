@@ -29,12 +29,13 @@ import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockSubjectShared } from '../subjects/authority-locks';
 import {
   authorityForBoundRow,
-  browserSessionSatisfiesOrgSsoById,
+  browserSessionSatisfiesOrgSsoLocked,
   cliOrgAuthorityIsCurrent,
   isCliOrgPermissionPolicy,
   selectedCliOrgAuthority,
   selectedOrgAuthorityIsCurrent,
   selectedOrgSsoFromBrowser,
+  selectedOrgSsoFromLockedBrowserSession,
   selectedOrgSsoRequirement,
   type OrgProof,
 } from '../subjects/selected-sso';
@@ -93,6 +94,16 @@ export async function issueCode(
     return { outcome: 'access_denied' };
   // A browser approval is only as live as the session that rendered it, so an ended or expired
   // session cannot mint a code even where the request needs no organization proof.
+  let browserSession:
+    | {
+        id: string;
+        authTimeMatches: boolean;
+        amr: readonly string[];
+        ssoConnectionId: string | null;
+        ssoOrganizationId: string | null;
+        selectedSsoActivation: string | null;
+      }
+    | undefined;
   let sessionAuthTimeMatches = false;
   let personalProof: OrgProof | null = null;
   if (browserSessionId !== null) {
@@ -116,6 +127,7 @@ export async function issueCode(
       )
       .for('share');
     if (!session) return { outcome: 'access_denied' };
+    browserSession = session;
     sessionAuthTimeMatches = session.authTimeMatches;
     if (orgId === null && sessionAuthTimeMatches)
       personalProof = personalSsoFromBrowser(session, sessionSso);
@@ -195,20 +207,13 @@ export async function issueCode(
   const requiresProof = mcp || mobile || orgRequired || cliOrg?.kind === 'required';
   if (
     orgRequired &&
-    (browserSessionId === null ||
-      !(await browserSessionSatisfiesOrgSsoById(tx, authority, browserSessionId, accountId)))
+    (browserSession === undefined ||
+      !browserSessionSatisfiesOrgSsoLocked(authority, browserSession))
   )
     return { outcome: 'access_denied' };
   const proof =
-    requiresProof && browserSessionId !== null && orgId !== null
-      ? await selectedOrgSsoFromBrowser(
-          tx,
-          authority,
-          browserSessionId,
-          accountId,
-          input.authTime.toISOString(),
-          orgId
-        )
+    requiresProof && browserSession !== undefined && orgId !== null
+      ? selectedOrgSsoFromLockedBrowserSession(authority, browserSession.id, orgId, browserSession)
       : personalProof;
   if (requiresProof && (orgId === null || proof === null)) return { outcome: 'access_denied' };
   if (
@@ -291,27 +296,6 @@ const EMPTY_BROWSER_ORIGIN: BrowserSessionOrigin = {
   providerClientId: null,
   providerSid: null,
 };
-
-/**
- * The SSO organization and upstream OIDC session binding the browser session behind an
- * authorization code proved. The device session the code creates inherits both so refreshes can
- * emit `sso_org` and an upstream OIDC Back-Channel Logout targeting `sid` revokes derived devices.
- */
-async function browserSessionOrigin(
-  tx: UtsDb,
-  browserSessionId: string
-): Promise<BrowserSessionOrigin> {
-  const [session] = await tx
-    .select({
-      ssoOrganizationId: browserSessions.ssoOrganizationId,
-      providerIssuer: browserSessions.providerIssuer,
-      providerClientId: browserSessions.providerClientId,
-      providerSid: browserSessions.providerSid,
-    })
-    .from(browserSessions)
-    .where(eq(browserSessions.id, browserSessionId));
-  return session ?? EMPTY_BROWSER_ORIGIN;
-}
 
 async function consumeFreshCode(tx: UtsDb, key: SQL, grantId: string): Promise<boolean> {
   const updated = await tx
@@ -423,6 +407,7 @@ export async function exchangeCode(
     }
     return { outcome: 'invalid_grant', feedEntries: [] };
   }
+  let sessionLockedBySsoCheck = false;
   if (
     binding.kind === 'third_party' &&
     code.clientId === clientId &&
@@ -447,6 +432,7 @@ export async function exchangeCode(
       proof.activation !== code.selectedSsoActivation
     )
       return { outcome: 'invalid_grant', feedEntries: [] };
+    sessionLockedBySsoCheck = true;
   } else if (binding.kind === 'first_party' && code.clientId === clientId && code.orgId !== null) {
     // A CLI permission-policy code keeps the strict predicate it was issued under: one live
     // connection with a verified domain, not merely a proof that names a live one.
@@ -463,10 +449,19 @@ export async function exchangeCode(
   }
   if (!same) return { outcome: 'invalid_grant', feedEntries: [] };
   // A code issued just before its browser session ended (sign-out, Apple consent revocation)
-  // must not redeem into a new long-lived grant: the issuing session must still be live.
-  if (code.browserSessionId !== null) {
+  // must not redeem into a new long-lived grant: the issuing session must still be live. The
+  // same share-locked row supplies the SSO organization and upstream OIDC session binding the
+  // grant inherits; an MCP code already locked that live row through its SSO proof.
+  let browserOrigin = EMPTY_BROWSER_ORIGIN;
+  if (code.browserSessionId !== null && !sessionLockedBySsoCheck) {
     const [liveSession] = await tx
-      .select({ id: browserSessions.id })
+      .select({
+        id: browserSessions.id,
+        ssoOrganizationId: browserSessions.ssoOrganizationId,
+        providerIssuer: browserSessions.providerIssuer,
+        providerClientId: browserSessions.providerClientId,
+        providerSid: browserSessions.providerSid,
+      })
       .from(browserSessions)
       .where(
         and(
@@ -478,6 +473,7 @@ export async function exchangeCode(
       )
       .for('share');
     if (!liveSession) return { outcome: 'invalid_grant', feedEntries: [] };
+    browserOrigin = liveSession;
   }
   // A personal code re-checks its stored proof against the original connection and the
   // account's primary-email domain before copying that proof into the grant.
@@ -549,10 +545,7 @@ export async function exchangeCode(
     }
     const { clientClass, device } = binding;
     const { idleDays, absoluteDays: maxDays } = FIRST_PARTY_REFRESH_LIFETIMES[clientClass];
-    const origin =
-      code.browserSessionId === null
-        ? EMPTY_BROWSER_ORIGIN
-        : await browserSessionOrigin(tx, code.browserSessionId);
+    const origin = code.browserSessionId === null ? EMPTY_BROWSER_ORIGIN : browserOrigin;
     ssoOrganizationId = origin.ssoOrganizationId;
     const { rows } = await tx.execute(sql`INSERT INTO ${deviceSessions} (
         account_id, client_class, device_label, platform, auth_time, amr, client_ip, asn, country, city,
@@ -622,7 +615,7 @@ export async function exchangeCode(
       ? code.selectedSsoOrganization
       : code.browserSessionId === null
         ? null
-        : (await browserSessionOrigin(tx, code.browserSessionId)).ssoOrganizationId;
+        : browserOrigin.ssoOrganizationId;
     await createThirdPartyFamily(tx, {
       refreshable: activeConsent.refreshToken,
       id: grantId,

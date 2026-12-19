@@ -19,7 +19,6 @@ import {
   infisicalAuditEvent,
   infisicalExportErrorDetail,
   infisicalHourlyKey,
-  infisicalJsonl,
   parseInfisicalJsonl,
   sha256Hex,
   utcDayStart,
@@ -84,6 +83,7 @@ type WindowExport = {
 
 const AXIOM_TOKEN_SECRET = 'AUDIT_RELAY_AXIOM_TOKEN';
 const AXIOM_EVENTS_PER_POST = 500;
+const UTF8_ENCODER = new TextEncoder();
 
 function environmentFor(env: Pick<Env, 'AUDIT_ENVIRONMENT'>): 'development' | 'production' {
   if (env.AUDIT_ENVIRONMENT === 'production') return 'production';
@@ -172,8 +172,8 @@ async function verifyExisting(
 }
 
 /** The canonical JSONL digest used for every archive key and replay check. */
-async function digestOf(logs: readonly SanitizedInfisicalAuditLog[]): Promise<string> {
-  return sha256Hex(new TextEncoder().encode(infisicalJsonl(logs)));
+async function digestOfJsonl(jsonl: string): Promise<string> {
+  return sha256Hex(UTF8_ENCODER.encode(jsonl));
 }
 
 /** Saves one immutable gzip JSONL object and verifies an existing copy. */
@@ -184,7 +184,7 @@ async function putJsonl(
   budget: FetchBudget
 ): Promise<'written' | 'existing'> {
   assertDeadline(budget);
-  const jsonlBytes = new TextEncoder().encode(jsonl);
+  const jsonlBytes = UTF8_ENCODER.encode(jsonl);
   if (jsonlBytes.byteLength > MAX_ARCHIVE_EXPANDED_BYTES) {
     throw new InfisicalAuditFetchError('size');
   }
@@ -254,7 +254,7 @@ async function readArchivedPart(
     MAX_ARCHIVE_EXPANDED_BYTES
   );
   if (text === null) throw new Error('daily_part_corrupt');
-  if ((await sha256Hex(new TextEncoder().encode(text))) !== digest) throw new Error(mismatch);
+  if ((await sha256Hex(UTF8_ENCODER.encode(text))) !== digest) throw new Error(mismatch);
   return parseInfisicalJsonl(text);
 }
 
@@ -309,8 +309,8 @@ async function ensureDailyPart(
         http,
         budget
       );
-      const jsonl = infisicalJsonl(fetched.logs);
-      const digest = await sha256Hex(new TextEncoder().encode(jsonl));
+      const jsonl = fetched.jsonl;
+      const digest = await digestOfJsonl(jsonl);
       const key = dailyPartKey(day, label, digest);
       await putJsonl(env, key, jsonl, budget);
       progress.hours[label] = {
@@ -360,13 +360,13 @@ async function ensureDailyPart(
   // the caller records it and the finished slices stay archived as evidence.
   if (result.gaps.length > 0) throw new InfisicalAuditFetchError('size');
   const manifest = JSON.stringify({ hour: hourIso, slices: result.entries, gaps: [] });
-  const digest = await sha256Hex(new TextEncoder().encode(manifest));
+  const digest = await sha256Hex(UTF8_ENCODER.encode(manifest));
   const key = `${dailyDir(day)}hour-${label}-manifest-${digest}.json`;
   assertDeadline(budget);
   const stored = await putImmutable(
     env.AUDIT_ARCHIVE,
     key,
-    new TextEncoder().encode(manifest),
+    UTF8_ENCODER.encode(manifest),
     'application/json'
   );
   if (stored === 'existing') await verifyExisting(env, key, manifest, 'json');
@@ -401,13 +401,13 @@ async function finishDay(
   if (hours.length + gaps.length !== 24) throw new Error('daily_progress_incomplete');
   const events = hours.reduce((total, hour) => total + hour.events, 0);
   const manifest = JSON.stringify({ day: dayKey(day), hours, gaps }, null, 0);
-  const digest = await sha256Hex(new TextEncoder().encode(manifest));
+  const digest = await sha256Hex(UTF8_ENCODER.encode(manifest));
   const key = manifestKey(day, digest);
   assertDeadline(budget);
   const stored = await putImmutable(
     env.AUDIT_ARCHIVE,
     key,
-    new TextEncoder().encode(manifest),
+    UTF8_ENCODER.encode(manifest),
     'application/json'
   );
   if (stored === 'existing') await verifyExisting(env, key, manifest, 'json');
@@ -682,8 +682,8 @@ async function fetchSlicedHour(
         http,
         budget
       );
-      const jsonl = infisicalJsonl(fetched.logs);
-      const digest = await sha256Hex(new TextEncoder().encode(jsonl));
+      const jsonl = fetched.jsonl;
+      const digest = await digestOfJsonl(jsonl);
       const key = sliceKeyFor(label, digest);
       // The archive write is part of the slice: a permanent archive size failure gaps
       // only this slice, never the whole hour.
@@ -787,13 +787,13 @@ async function deliverHourSliced(
     budget
   );
   const manifest = JSON.stringify({ hour: hourIso, slices: result.entries, gaps: result.gaps });
-  const digest = await sha256Hex(new TextEncoder().encode(manifest));
+  const digest = await sha256Hex(UTF8_ENCODER.encode(manifest));
   const key = hourlyManifestKey(hour, digest);
   assertDeadline(budget);
   const archive = await putImmutable(
     env.AUDIT_ARCHIVE,
     key,
-    new TextEncoder().encode(manifest),
+    UTF8_ENCODER.encode(manifest),
     'application/json'
   );
   if (archive === 'existing') await verifyExisting(env, key, manifest, 'json');
@@ -827,8 +827,8 @@ async function deliverHourWhole(
     http,
     budget
   );
-  const jsonl = infisicalJsonl(fetched.logs);
-  const digest = await digestOf(fetched.logs);
+  const jsonl = fetched.jsonl;
+  const digest = await digestOfJsonl(jsonl);
   const key = infisicalHourlyKey(hour, digest);
   const archive = await putJsonl(env, key, jsonl, budget);
   cursor.pendingHourly = { hourStart: hour.toISOString(), key, digest };

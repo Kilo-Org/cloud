@@ -786,6 +786,60 @@ describe('runInfisicalAuditExport', () => {
     expect(daily.some(key => key.includes('/2026-12-08/hour-00-manifest-'))).toBe(true);
   }, 180_000);
 
+  it('assembles canonical JSONL once and accounts for multi-byte UTF-8 bytes without per-log encoders', async () => {
+    const START = Date.parse('2026-12-08T13:10:00.000Z');
+    const raws = [
+      rawLog('cccccccc-cccc-4ccc-8ccc-cccccccccccc', new Date(START + 2000).toISOString(), {
+        projectName: 'caf\u00e9',
+      }),
+      rawLog('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', new Date(START).toISOString(), {
+        projectName: '\u03c0\u20ac',
+      }),
+      rawLog('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', new Date(START + 1000).toISOString(), {
+        projectName: 'wave \u{1f300}',
+      }),
+    ];
+    const body = new TextEncoder().encode(JSON.stringify({ auditLogs: raws }));
+    const http = async (): Promise<Response> =>
+      new Response(body, { headers: { 'content-type': 'application/json' } });
+    const OriginalTextEncoder = TextEncoder;
+    let constructions = 0;
+    class CountingTextEncoder extends OriginalTextEncoder {
+      constructor() {
+        super();
+        constructions += 1;
+      }
+    }
+    const stringify = vi.spyOn(JSON, 'stringify');
+    vi.stubGlobal('TextEncoder', CountingTextEncoder);
+    try {
+      const fetched = await fetchInfisicalAuditWindow(
+        'https://infisical.test',
+        'token',
+        new Date(START),
+        new Date(START + 60_000),
+        http,
+        createFetchBudget(10)
+      );
+      const stringifyCalls = stringify.mock.calls.length;
+      const encoderConstructions = constructions;
+      vi.unstubAllGlobals();
+      stringify.mockRestore();
+      expect(fetched.jsonl).toBe(infisicalJsonl(fetched.logs));
+      expect(fetched.logs.map(log => log.id)).toEqual([
+        'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      ]);
+      expect(fetched.bytes).toBe(new OriginalTextEncoder().encode(fetched.jsonl).byteLength);
+      expect(encoderConstructions).toBe(0);
+      expect(stringifyCalls).toBe(raws.length);
+    } finally {
+      vi.unstubAllGlobals();
+      stringify.mockRestore();
+    }
+  });
+
   it('reads a single short page at the floor in one request and defers on cross-page duplicates', async () => {
     const START = Date.parse('2026-12-08T13:10:00.000Z');
     const few = Array.from({ length: 10 }, (_, index) =>

@@ -268,6 +268,8 @@ export type InfisicalPage = {
 
 export type InfisicalWindow = {
   logs: SanitizedInfisicalAuditLog[];
+  /** The canonical sorted JSONL body of `logs`, assembled once from the retained lines. */
+  jsonl: string;
   bytes: number;
 };
 
@@ -435,13 +437,29 @@ export async function fetchInfisicalAuditPage(
   return { logs, bytes, more: parsed.data.auditLogs.length >= limit };
 }
 
-type RangeResult = { logs: SanitizedInfisicalAuditLog[]; bytes: number };
+type SerializedLog = { log: SanitizedInfisicalAuditLog; line: string };
+type RangeResult = { entries: SerializedLog[]; bytes: number };
 
-/** The retained-window charge of accepted logs: their sanitized JSONL bytes, never raw pages. */
-function sanitizedBytes(logs: readonly SanitizedInfisicalAuditLog[]): number {
-  const encoder = new TextEncoder();
+/** The UTF-8 byte length of `text`, exactly as `TextEncoder` would encode it, without allocating. */
+function utf8ByteLength(text: string): number {
   let bytes = 0;
-  for (const log of logs) bytes += encoder.encode(`${JSON.stringify(log)}\n`).byteLength;
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = index + 1 < text.length ? text.charCodeAt(index + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        index += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      // A non-BMP pair was handled above; a lone low surrogate encodes as U+FFFD (3 bytes).
+      bytes += 3;
+    }
+  }
   return bytes;
 }
 
@@ -472,15 +490,17 @@ async function fetchRange(
 ): Promise<RangeResult> {
   const rangeStartBytes = retained.bytes;
   let budgetExceeded = false;
-  /** Charges one unique row against the remaining window budget before it is retained. */
-  const charge = (log: SanitizedInfisicalAuditLog): void => {
-    const cost = sanitizedBytes([log]);
+  /** Charges one unique row against the remaining window budget and retains its JSONL line. */
+  const charge = (log: SanitizedInfisicalAuditLog): SerializedLog => {
+    const line = JSON.stringify(log);
+    const cost = utf8ByteLength(line) + 1;
     if (retained.bytes + cost > INFISICAL_AUDIT_MAX_WINDOW_BYTES) {
       retained.bytes = rangeStartBytes;
       budgetExceeded = true;
       throw new InfisicalAuditFetchError('size');
     }
     retained.bytes += cost;
+    return { log, line };
   };
   const pageAt = (offset: number, limit?: number) =>
     fetchInfisicalAuditPage(
@@ -496,14 +516,14 @@ async function fetchRange(
   if (!pageByOffset) {
     const result = await pageAt(0);
     if (result.more) throw new InfisicalAuditFetchError('split');
-    for (const log of result.logs) charge(log);
-    return { logs: result.logs, bytes: retained.bytes - rangeStartBytes };
+    const entries = result.logs.map(log => charge(log));
+    return { entries, bytes: retained.bytes - rangeStartBytes };
   }
   let limit: number = INFISICAL_AUDIT_PAGE_LIMIT;
   let unstableAttempts = 0;
   while (unstableAttempts < 2) {
     retained.bytes = rangeStartBytes;
-    const byId = new Map<string, SanitizedInfisicalAuditLog>();
+    const byId = new Map<string, SerializedLog>();
     let firstPageIds: string[] = [];
     let firstPageMore = false;
     let duplicated = false;
@@ -522,8 +542,7 @@ async function fetchRange(
         for (const log of result.logs) {
           if (byId.has(log.id)) duplicated = true;
           else {
-            charge(log);
-            byId.set(log.id, log);
+            byId.set(log.id, charge(log));
           }
         }
         if (duplicated) break;
@@ -536,8 +555,8 @@ async function fetchRange(
       }
       // One short page: the range is complete as read; no offset walk happened to verify.
       if (pages === 1 && !firstPageMore && !duplicated) {
-        const logs = [...byId.values()];
-        return { logs, bytes: retained.bytes - rangeStartBytes };
+        const entries = [...byId.values()];
+        return { entries, bytes: retained.bytes - rangeStartBytes };
       }
       const again = await pageAt(0, limit);
       const againIds = again.logs.map(log => log.id);
@@ -547,8 +566,8 @@ async function fetchRange(
         againIds.length === firstPageIds.length &&
         againIds.every((id, index) => id === firstPageIds[index]);
       if (stable) {
-        const logs = [...byId.values()];
-        return { logs, bytes: retained.bytes - rangeStartBytes };
+        const entries = [...byId.values()];
+        return { entries, bytes: retained.bytes - rangeStartBytes };
       }
       unstableAttempts++;
     } catch (error) {
@@ -626,7 +645,7 @@ async function fetchAdaptive(
       budget,
       retained
     );
-    return { logs: [...left.logs, ...right.logs], bytes: left.bytes + right.bytes };
+    return { entries: [...left.entries, ...right.entries], bytes: left.bytes + right.bytes };
   }
 }
 
@@ -656,9 +675,13 @@ export async function fetchInfisicalAuditWindow(
     budget,
     retained
   );
-  const byId = new Map<string, SanitizedInfisicalAuditLog>();
-  for (const log of fetched.logs) if (!byId.has(log.id)) byId.set(log.id, log);
-  return { logs: [...byId.values()], bytes: retained.bytes };
+  const byId = new Map<string, SerializedLog>();
+  for (const entry of fetched.entries) {
+    if (!byId.has(entry.log.id)) byId.set(entry.log.id, entry);
+  }
+  const entries = [...byId.values()].sort((left, right) => left.log.id.localeCompare(right.log.id));
+  const jsonl = entries.length === 0 ? '' : `${entries.map(entry => entry.line).join('\n')}\n`;
+  return { logs: entries.map(entry => entry.log), jsonl, bytes: retained.bytes };
 }
 
 const SanitizedLogSchema = z.object({

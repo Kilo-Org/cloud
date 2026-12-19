@@ -7,6 +7,7 @@ const readInterruptFence = vi.hoisted(() => vi.fn());
 const instanceForSelection = vi.hoisted(() => vi.fn());
 const dispatchInterrupt = vi.hoisted(() => vi.fn());
 const consumeInterrupt = vi.hoisted(() => vi.fn());
+const mintInterrupt = vi.hoisted(() => vi.fn());
 
 vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn(() => ({})) }));
 vi.mock('../services/live-roster', () => ({ readInterruptFence }));
@@ -24,8 +25,9 @@ const INSTANCE = '33333333-3333-4333-8333-333333333333';
 const env = {
   HYPERDRIVE: { connectionString: 'postgres://test' },
   CONNECTION_TICKET_DO: {
+    newUniqueId: () => ({ toString: () => 'a'.repeat(64) }),
     idFromString: () => ({}),
-    get: () => ({ consumeInterrupt }),
+    get: () => ({ consumeInterrupt, mintInterrupt }),
   },
 } as unknown as Env;
 
@@ -55,6 +57,18 @@ const selection = {
 function interrupt(body: unknown = selection) {
   return app.request(
     '/sessions/active/scoped/interrupt',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+    env
+  );
+}
+
+function mintTicket(body: unknown = selection) {
+  return app.request(
+    '/sessions/active/scoped/interrupt-ticket',
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -148,10 +162,27 @@ describe('scoped interrupt dispatch', () => {
     readInterruptFence.mockResolvedValue(null);
     expect((await interrupt()).status).toBe(409);
 
+    readInterruptFence.mockResolvedValue({ leaseExpiresAt: Date.now() - 1 });
+    expect((await interrupt()).status).toBe(409);
+
     readInterruptFence.mockResolvedValue({ leaseExpiresAt: Date.now() + 60_000 });
     instanceForSelection.mockResolvedValue(null);
     expect((await interrupt()).status).toBe(409);
 
     expect(dispatchInterrupt).not.toHaveBeenCalled();
+  });
+
+  it('mints tickets with the lease-bounded expiry and rejects a stale fence', async () => {
+    const now = Date.now();
+    const leaseExpiresAt = now + 2_000;
+    readInterruptFence.mockResolvedValue({ leaseExpiresAt });
+
+    expect((await mintTicket()).status).toBe(201);
+    expect(mintInterrupt.mock.calls[0]?.[0]?.expiresAt).toBeGreaterThan(now);
+    expect(mintInterrupt.mock.calls[0]?.[0]?.expiresAt).toBeLessThanOrEqual(leaseExpiresAt);
+
+    readInterruptFence.mockResolvedValue(null);
+    expect((await mintTicket()).status).toBe(409);
+    expect(mintInterrupt).toHaveBeenCalledTimes(1);
   });
 });

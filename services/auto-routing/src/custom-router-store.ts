@@ -10,10 +10,7 @@ import {
   getWorkerDb,
   type AutoRoutingCustomRouter,
 } from '@kilocode/db';
-import {
-  GatewayModelListConfigSchema,
-  LatestAliasTargetsConfigSchema,
-} from '@kilocode/db/schema-types';
+import { GatewayModelListConfigSchema, parseLatestAliasTargetMap } from '@kilocode/db/schema-types';
 import { isDirectByokModelId } from '@kilocode/worker-utils/direct-byok-model';
 import { and, eq, sql, type SQL } from 'drizzle-orm';
 
@@ -164,13 +161,6 @@ type AuthoritativeCustomRouter = {
   observedAtMs: number;
 };
 
-function storedAliasTargets(config: unknown): ReadonlyMap<string, string> {
-  if (config === null || config === undefined) return new Map();
-  const parsed = LatestAliasTargetsConfigSchema.safeParse(config);
-  if (!parsed.success) return new Map();
-  return new Map(parsed.data.aliases.map(alias => [alias.alias, alias.target] as const));
-}
-
 /**
  * The saved pool and the stored alias targets read in one statement, so a caller signs what one
  * database snapshot said: a promotion writes the observed pin and the new target in one
@@ -203,7 +193,7 @@ async function findAuthoritativeCustomRouter(
   const router = toCustomRouterDefinition(row.router);
   return {
     router,
-    aliasTargets: hasGatewayAlias(router) ? storedAliasTargets(row.aliasTargets) : new Map(),
+    aliasTargets: hasGatewayAlias(router) ? parseLatestAliasTargetMap(row.aliasTargets) : new Map(),
     observedAtMs,
   };
 }

@@ -265,7 +265,7 @@ describe('the account protected resource', () => {
     expect(await metadata.json()).toEqual({
       resource: config.endpoints.issuer,
       authorization_servers: [config.endpoints.issuer],
-      scopes_supported: ['uts:pats.manage', 'uts:bot-keys.manage'],
+      scopes_supported: ['uts:pats.manage', 'uts:bot-keys.manage', 'openid', 'email'],
       bearer_methods_supported: ['header'],
       resource_name: 'Kilo account API',
     });

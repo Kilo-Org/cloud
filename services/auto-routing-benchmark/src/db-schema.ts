@@ -353,6 +353,20 @@ export const schedulerChunks = sqliteTable(
     index('IX_scheduler_chunks_pending_attempts')
       .on(table.status, table.attempts)
       .where(sql`${table.status} = 'pending'`),
+    // Live-chunk pair guard: `noLiveBenchmarkChunks` seeks the small live-only B-tree by
+    // `(model, variant)` and probes the run by primary key only when a live chunk matches.
+    index('IX_scheduler_chunks_live_pair')
+      .on(table.model, table.variant, table.run_id, table.status)
+      .where(sql`${table.status} IN ('queued', 'active')`),
+    // Covers the initializer's per-lane aggregation: filters by run, groups by lane, and
+    // reads only narrow index entries instead of wide chunk rows.
+    index('IX_scheduler_chunks_run_lane').on(
+      table.run_id,
+      table.model,
+      table.variant,
+      table.rep,
+      table.chunk
+    ),
   ]
 );
 
@@ -431,26 +445,32 @@ export const schedulerSettings = sqliteTable('scheduler_settings', {
   updated_by: text('updated_by'),
 });
 
-export const routingTables = sqliteTable('routing_tables', {
-  run_id: text('run_id').primaryKey(),
-  router: text('router').$type<AutoRouter>().notNull().default('efficient'),
-  published_at: text('published_at').notNull(),
-  generated_at: text('generated_at').notNull(),
-  min_accuracy: real('min_accuracy').notNull(),
-  accuracy_noise_band: real('accuracy_noise_band'),
-  switch_cost_factor: real('switch_cost_factor').notNull(),
-  best_accuracy_switch_threshold: real('best_accuracy_switch_threshold').notNull().default(0.05),
-  production_token_profile: text('production_token_profile', {
-    mode: 'json',
-  }).$type<ProductionTokenProfile>(),
-  switch_horizon_turns: integer('switch_horizon_turns'),
-  low_confidence_threshold: real('low_confidence_threshold'),
-  effort_by_complexity: text('effort_by_complexity', { mode: 'json' }).$type<EffortByComplexity>(),
-  source: text('source').notNull(),
-  // Exact published platform membership, so a republish is gated on a real desired-set
-  // change rather than on ranked routes (a configured-but-ineligible pair is absent).
-  desired_pairs: text('desired_pairs', { mode: 'json' }).$type<string[]>(),
-});
+export const routingTables = sqliteTable(
+  'routing_tables',
+  {
+    run_id: text('run_id').primaryKey(),
+    router: text('router').$type<AutoRouter>().notNull().default('efficient'),
+    published_at: text('published_at').notNull(),
+    generated_at: text('generated_at').notNull(),
+    min_accuracy: real('min_accuracy').notNull(),
+    accuracy_noise_band: real('accuracy_noise_band'),
+    switch_cost_factor: real('switch_cost_factor').notNull(),
+    best_accuracy_switch_threshold: real('best_accuracy_switch_threshold').notNull().default(0.05),
+    production_token_profile: text('production_token_profile', {
+      mode: 'json',
+    }).$type<ProductionTokenProfile>(),
+    switch_horizon_turns: integer('switch_horizon_turns'),
+    low_confidence_threshold: real('low_confidence_threshold'),
+    effort_by_complexity: text('effort_by_complexity', {
+      mode: 'json',
+    }).$type<EffortByComplexity>(),
+    source: text('source').notNull(),
+    // Exact published platform membership, so a republish is gated on a real desired-set
+    // change rather than on ranked routes (a configured-but-ineligible pair is absent).
+    desired_pairs: text('desired_pairs', { mode: 'json' }).$type<string[]>(),
+  },
+  table => [index('IX_routing_tables_router_published_at').on(table.router, table.published_at)]
+);
 
 /**
  * Single row (id = 1) marking the first scheduler pass after the paid cutover. Pending
@@ -557,10 +577,20 @@ export const benchmarkProfiles = sqliteTable(
       .where(
         sql`${table.status} = 'ready' AND ${table.run_id} IS NOT NULL AND ${table.run_id} <> ''`
       ),
+    // Ready platform listing reads distinct (model, variant) pairs per router without
+    // table lookups. run_id is included so SQLite treats matching partial-index rows
+    // as covering the `run_id IS NOT NULL` predicate too.
+    index('IX_benchmark_profiles_ready_pairs')
+      .on(table.router, table.model, table.variant, table.run_id)
+      .where(sql`${table.status} = 'ready' AND ${table.run_id} IS NOT NULL`),
     // Run claim/release transitions look up live running profiles by their run id.
     index('IX_benchmark_profiles_running_run')
       .on(table.run_id)
       .where(sql`${table.status} = 'running'`),
+    // Run finalization reads the permanently-unavailable rows for one run.
+    index('IX_benchmark_profiles_unavailable_run')
+      .on(table.run_id, table.model, table.variant)
+      .where(sql`${table.status} = 'unavailable'`),
   ]
 );
 
@@ -1381,7 +1411,14 @@ export const paidBillingOutbox = sqliteTable(
     delivered_at: integer('delivered_at'),
     last_error: text('last_error'),
   },
-  table => [index('IX_paid_benchmark_billing_outbox_pending').on(table.status, table.available_at)]
+  table => [
+    index('IX_paid_benchmark_billing_outbox_pending').on(table.status, table.available_at),
+    // Claim predecessor probe: find an earlier pending intent for the same request without
+    // scanning every pending or historical row of the outbox.
+    index('IX_paid_benchmark_billing_outbox_request_pending')
+      .on(table.request_id, table.seq)
+      .where(sql`${table.status} = 'pending'`),
+  ]
 );
 
 /**
@@ -1415,6 +1452,17 @@ export const profileAttemptHistory = sqliteTable(
       table.variant,
       table.engine_identity,
       table.attempted_at
+    ),
+    // Failure streaks count failed attempts after the newest marker by
+    // (attempted_at, run_id) for one pair, covering every referenced column.
+    index('IX_profile_attempt_history_pair_outcome_time').on(
+      table.router,
+      table.model,
+      table.variant,
+      table.engine_identity,
+      table.outcome,
+      table.attempted_at,
+      table.run_id
     ),
   ]
 );

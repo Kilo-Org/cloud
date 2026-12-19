@@ -372,6 +372,48 @@
       "when": 1797700000000,
       "tag": "0052_benchmark_case_runs_settlement_index",
       "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "6",
+      "when": 1797800000000,
+      "tag": "0053_scheduler_chunks_live_pair_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "6",
+      "when": 1797900000000,
+      "tag": "0054_routing_tables_router_published_at_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "6",
+      "when": 1798000000000,
+      "tag": "0055_scheduler_chunks_run_lane_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "6",
+      "when": 1798100000000,
+      "tag": "0056_paid_billing_outbox_request_pending_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "6",
+      "when": 1798200000000,
+      "tag": "0057_profile_failure_history_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "6",
+      "when": 1798300000000,
+      "tag": "0058_benchmark_profiles_ready_pairs_index",
+      "breakpoints": true
     }
   ]
 }

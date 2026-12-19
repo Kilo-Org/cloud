@@ -6,11 +6,13 @@ const ticketStateSchema = z.object({
   deviceSessionId: z.string().min(1).optional(),
   secret: z.string().min(1),
   expiresAt: z.number().int(),
+  mintedAt: z.number().int().optional(),
 });
 
 export const connectionTicketConsumeResponseSchema = z.object({
   userId: z.string().min(1),
   deviceSessionId: z.string().min(1).optional(),
+  mintedAt: z.number().int().optional(),
 });
 
 type TicketState = z.infer<typeof ticketStateSchema>;
@@ -64,6 +66,7 @@ export class ConnectionTicketDO extends DurableObject<Env> {
     return {
       userId: parsed.data.userId,
       ...(parsed.data.deviceSessionId ? { deviceSessionId: parsed.data.deviceSessionId } : {}),
+      ...(parsed.data.mintedAt !== undefined ? { mintedAt: parsed.data.mintedAt } : {}),
     };
   }
 

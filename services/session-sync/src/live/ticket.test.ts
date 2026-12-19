@@ -1,5 +1,7 @@
 import {
   SESSION_SYNC_LIVE_AUDIENCE,
+  SESSION_SYNC_NOTIFICATION_RESOURCE,
+  sessionSyncPresenceResource,
   sessionSyncRelayResource,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
@@ -7,6 +9,7 @@ import { SignJWT } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { app } from '../app';
+import * as auth from '../auth';
 import { authorize, verifyGrant } from '../auth';
 import type { Env } from '../env';
 import type { Principal } from '../protocol';
@@ -391,6 +394,12 @@ describe('UTS one-use live tickets', () => {
     };
   }
 
+  async function socketResource(name: 'relay' | 'presence' | 'notifications') {
+    if (name === 'relay') return sessionSyncRelayResource('viewer', SESSION);
+    if (name === 'presence') return sessionSyncPresenceResource('viewer');
+    return SESSION_SYNC_NOTIFICATION_RESOURCE;
+  }
+
   it('recognises only a 32-byte opaque credential as a UTS ticket', () => {
     expect(isUtsTicket(OPAQUE)).toBe(true);
     expect(isUtsTicket(`${OPAQUE}A`)).toBe(false);
@@ -634,6 +643,63 @@ describe('UTS one-use live tickets', () => {
         SESSION
       )
     ).toEqual({ ok: false, retryable });
+  });
+
+  it.each([
+    ['relay', `/v1/sessions/${SESSION}/live?role=viewer`],
+    ['presence', '/v1/presence?role=viewer'],
+    ['notifications', '/v1/notifications'],
+  ] as const)('rejects a rate-limited redeemed ticket on the %s socket', async (name, path) => {
+    const authorizeSpy = vi.spyOn(auth, 'authorizeUtsAccount').mockResolvedValue(undefined);
+    const limiter = {
+      limit: vi.fn(async () => ({ success: false })),
+    } as unknown as Env['USER_REQUEST_LIMITER'];
+    const response = await app.request(
+      path,
+      { headers: { upgrade: 'websocket', authorization: `Bearer ${OPAQUE}` } },
+      {
+        ...utsEnv,
+        UTS_TICKETS: redeemer('redeemed', redeemed(await socketResource(name))),
+        USER_REQUEST_LIMITER: limiter,
+      }
+    );
+    expect(response.status).toBe(429);
+    expect(await response.json()).toMatchObject({ error: { code: 'rate_limited' } });
+    expect(authorizeSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['relay', `/v1/sessions/${SESSION}/live?role=viewer`],
+    ['presence', '/v1/presence?role=viewer'],
+    ['notifications', '/v1/notifications'],
+  ] as const)('rejects an account-denied redeemed ticket on the %s socket', async (name, path) => {
+    const limiter = {
+      limit: vi.fn(async () => ({ success: true })),
+    } as unknown as Env['USER_REQUEST_LIMITER'];
+    const authorizeSpy = vi
+      .spyOn(auth, 'authorizeUtsAccount')
+      .mockResolvedValue(
+        Response.json(
+          { error: { code: 'account_denied', message: 'Account denied' } },
+          { status: 403 }
+        )
+      );
+    const response = await app.request(
+      path,
+      { headers: { upgrade: 'websocket', authorization: `Bearer ${OPAQUE}` } },
+      {
+        ...utsEnv,
+        UTS_TICKETS: redeemer('redeemed', redeemed(await socketResource(name))),
+        USER_REQUEST_LIMITER: limiter,
+      }
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: { code: 'account_denied' } });
+    expect(authorizeSpy).toHaveBeenCalledOnce();
+    expect(authorizeSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ userID: USER })
+    );
   });
 
   it('never accepts a signed socket handoff on the public upgrade or on renewal', async () => {

@@ -1,7 +1,7 @@
 import { runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 
-import { sendableCloseCode, sendableCloseReason } from '../live/close';
+import { sendableCloseCode, sendableCloseReason } from '@kilocode/worker-utils/websocket-close';
 import { getSessionNotificationsDOStub } from './SessionNotificationsDO';
 import { testEnv } from '../../test/helpers';
 

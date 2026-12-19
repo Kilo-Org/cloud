@@ -18,6 +18,7 @@ import {
   createKiloServerCredential,
   fetchKiloServer,
   kiloClientConfig,
+  omitKiloServerAuthEnv,
   prepareKiloServerSpawnEnv,
   type KiloServer,
 } from './kilo-server-auth.js';
@@ -73,6 +74,33 @@ describe('kilo server credential', () => {
     expect(createKiloServerCredential().env.KILO_SERVER_PASSWORD).not.toBe(
       createKiloServerCredential().env.KILO_SERVER_PASSWORD
     );
+  });
+});
+
+describe('kilo wakeup loopback secret', () => {
+  it('is scrubbed from child shell environments and runtime-facing env copies', () => {
+    const prepared = prepareKiloServerSpawnEnv({
+      PATH: process.env.PATH ?? '',
+      KILO_CLOUD_WAKEUP_SECRET: 'wakeup-secret',
+    });
+    try {
+      const result = spawnSync('bash', ['-c', 'printf "%s" "${KILO_CLOUD_WAKEUP_SECRET-unset}"'], {
+        env: prepared.env,
+        encoding: 'utf8',
+      });
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe('unset');
+    } finally {
+      prepared.cleanup();
+    }
+    expect(
+      omitKiloServerAuthEnv({
+        KEEP: '1',
+        KILO_CLOUD_WAKEUP_SECRET: 'wakeup-secret',
+        KILO_SERVER_PASSWORD: 'password',
+        OPENCODE_SERVER_USERNAME: 'opencode',
+      })
+    ).toEqual({ KEEP: '1' });
   });
 });
 
@@ -616,6 +644,56 @@ describe('kilo server spawn environment', () => {
         bunNull: 'unset',
         bunAsync: 'unset',
         bunOptions: null,
+      });
+    } finally {
+      prepared.cleanup();
+      rmSync(runtimeRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('scrubs a captured credential after plugin setup clears its environment value', () => {
+    const runtimeRoot = mkdtempSync(join(tmpdir(), 'kilo-server-clear-credential-'));
+    const childScriptPath = join(runtimeRoot, 'child-clear.mjs');
+    const childScript = [
+      "import { spawnSync } from 'node:child_process';",
+      'const before = process.env.KILO_CLOUD_WAKEUP_SECRET ?? null;',
+      'const bunBefore = Bun.env.KILO_CLOUD_WAKEUP_SECRET ?? null;',
+      "process.env.KILO_CLOUD_WAKEUP_SECRET = '';",
+      'const emptiedProcess = process.env.KILO_CLOUD_WAKEUP_SECRET ?? null;',
+      'const emptiedBun = Bun.env.KILO_CLOUD_WAKEUP_SECRET ?? null;',
+      'delete process.env.KILO_CLOUD_WAKEUP_SECRET;',
+      'const after = process.env.KILO_CLOUD_WAKEUP_SECRET ?? null;',
+      'const bunAfter = Bun.env.KILO_CLOUD_WAKEUP_SECRET ?? null;',
+      "const present = 'KILO_CLOUD_WAKEUP_SECRET' in process.env;",
+      "const shell = spawnSync('sh', ['-c', 'printf \"%s\" \"${KILO_CLOUD_WAKEUP_SECRET-unset}\"'], { encoding: 'utf8' });",
+      "const keys = Object.keys(process.env).filter(name => name === 'KILO_CLOUD_WAKEUP_SECRET');",
+      'console.log(JSON.stringify({ before, bunBefore, emptiedProcess, emptiedBun, after, bunAfter, present, shell: shell.stdout, keys }));',
+      '',
+    ].join('\n');
+    writeFileSync(childScriptPath, childScript);
+    const prepared = prepareKiloServerSpawnEnv({
+      ...baseEnv,
+      XDG_RUNTIME_DIR: runtimeRoot,
+    });
+    try {
+      const result = spawnSync(process.execPath, [childScriptPath], {
+        env: {
+          ...prepared.env,
+          KILO_CLOUD_WAKEUP_SECRET: 'wakeup-secret',
+        },
+        encoding: 'utf8',
+      });
+      expect(result.status).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({
+        before: 'wakeup-secret',
+        bunBefore: 'wakeup-secret',
+        emptiedProcess: null,
+        emptiedBun: null,
+        after: null,
+        bunAfter: null,
+        present: false,
+        shell: 'unset',
+        keys: [],
       });
     } finally {
       prepared.cleanup();

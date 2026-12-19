@@ -13,7 +13,7 @@ import {
 } from '../types/tenant-roster';
 import { checkUtsSession } from '../uts-user-gate';
 import { errorClass } from '../util/error-class';
-import { closeWebSocketQuietly } from './websocket-close';
+import { closeWebSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 
 const attachmentSchema = rosterGrantSchema.extend({
   incarnation: z.uuid(),

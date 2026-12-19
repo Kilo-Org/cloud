@@ -45,10 +45,10 @@ export type ChangelogSection = Readonly<{
 }>;
 
 /** How many features one version lists; the rest ship their note in the areas line. */
-const NEW_NOTE_LIMIT = 6;
+const NEW_NOTE_LIMIT = areas.limits.new;
 
 /** How many policy changes one version lists; the workflow caps them the same way. */
-const CHANGE_NOTE_LIMIT = 6;
+const CHANGE_NOTE_LIMIT = areas.limits.changes;
 
 const RELEASE_HEADING = /^## (.+)$/;
 const GROUP_HEADING = /^### (.+)$/;
@@ -76,15 +76,7 @@ const AREAS_LINE = /^areas:\s*(.*)$/;
  * The commit types whose work a reader cannot see in the app. The rest — `feat`,
  * `fix`, `perf`, and any subject with no conventional prefix — ship a change.
  */
-const INTERNAL_TYPES = {
-  build: true,
-  chore: true,
-  ci: true,
-  docs: true,
-  refactor: true,
-  style: true,
-  test: true,
-} satisfies Readonly<Record<string, true>>;
+const INTERNAL_TYPES = new Set(areas.internalTypes);
 
 /** The feature types: what belongs in the New list. */
 const FEATURE_TYPES = { feat: true } satisfies Readonly<Record<string, true>>;
@@ -93,10 +85,7 @@ const FEATURE_TYPES = { feat: true } satisfies Readonly<Record<string, true>>;
 const GROUPS = ['new', 'changes', 'fixes'] as const;
 
 /** The workflow's bodies for a section that carries no reader-facing change. */
-const NO_CHANGE_NOTES = {
-  'Initial release: no earlier build to compare against.': true,
-  'No user-visible changes since the previous build.': true,
-} satisfies Readonly<Record<string, true>>;
+const NO_CHANGE_NOTES = new Set(areas.noChangeNotes);
 
 /**
  * Subjects a reader cannot see a change in even though their commit type ships
@@ -104,25 +93,14 @@ const NO_CHANGE_NOTES = {
  * that only move a card's padding or drop a section label. Matched against the
  * subject after its conventional prefix comes off.
  */
-const UNSEEN_WORK = [
-  /\bdemo\b/i,
-  /\bflag[- ]gated\b/i,
-  /\bnative sync\b/i,
-  /\bsocket generation\b/i,
-  /\btransport failures?\b/i,
-  /\bcard padding\b/i,
-  /\bsection label\b/i,
-  /^align .*\bpadding\b/i,
-];
+const UNSEEN_WORK = areas.unseenWorkPatterns.map(pattern => new RegExp(pattern, 'i'));
 
 /**
  * Shipped subjects that name no change in a sentence. The file is generated
  * output, so an ungrammatical subject cannot be rewritten at its source after
  * it landed; the screen leaves it out instead of printing it as news.
  */
-const UNREADABLE_NOTES = {
-  'answer the request a glanceable approval names': true,
-} satisfies Readonly<Record<string, true>>;
+const UNREADABLE_NOTES = new Set(areas.unreadableSubjects);
 
 /**
  * The policy the NEW group and the Release composer share: the scopes that
@@ -136,7 +114,7 @@ const DROP_SUBJECT_PATTERNS = areas.newGroup.dropSubjectPatterns.map(
 const CHANGE_PREFIX = new RegExp(`^(?:${areas.newGroup.changePrefixes.join('|')})\\b`, 'i');
 
 /** How many areas the fixes line names; the rest are the polish behind them. */
-const FIXES_AREA_LIMIT = 3;
+const FIXES_AREA_LIMIT = areas.limits.areas;
 
 /** `1.0.16` from its heading; the heading's own words when it names no version. */
 function versionOf(heading: string): string {
@@ -174,12 +152,12 @@ type ReaderNote = Readonly<{ kind: 'new' | 'fix'; text: string; scope?: string }
 
 function readerFacingNote(bullet: string): ReaderNote | null {
   const line = bullet.trim();
-  if (Object.hasOwn(NO_CHANGE_NOTES, line) || line.startsWith('(') || SLASHED_TYPE.test(line)) {
+  if (NO_CHANGE_NOTES.has(line) || line.startsWith('(') || SLASHED_TYPE.test(line)) {
     return null;
   }
   const conventional = CONVENTIONAL_PREFIX.exec(line);
   const type = conventional?.[1];
-  if (type !== undefined && Object.hasOwn(INTERNAL_TYPES, type)) {
+  if (type !== undefined && INTERNAL_TYPES.has(type)) {
     return null;
   }
   const scope = conventional?.[2];
@@ -194,7 +172,7 @@ function readerFacingNote(bullet: string): ReaderNote | null {
   ) {
     return null;
   }
-  if (Object.hasOwn(UNREADABLE_NOTES, subject.toLocaleLowerCase('en'))) {
+  if (UNREADABLE_NOTES.has(subject.toLocaleLowerCase('en'))) {
     return null;
   }
   // A removal or a restriction is a change the reader should see, but it is

@@ -6,7 +6,7 @@ import {
   COPIED_CASE_RESULT_COLUMNS,
   PROFILE_ATTEMPT_SKIP_REASONS,
   classifyProfileAttempt,
-  profileAdmissionResetStatement,
+  profileAdmissionResetBatchStatement,
   settleProfileRunAttempts,
   type CaseResultRow,
   type ProfileAttemptClassificationInput,
@@ -645,6 +645,19 @@ describe('profile failure history (production migrations and real SQLite)', () =
     await settleFailure(3);
     expect(stored().failure_attempts).toBe(3);
 
+    await db.batch([
+      profileAdmissionResetBatchStatement(db, {
+        router: 'efficient',
+        engineIdentity: ENGINE,
+        repetitions: 1,
+        mode: 'readmit',
+        selectionJson: JSON.stringify([
+          { model: MODEL, variant: '', available: true, repairRunId: null },
+        ]),
+        admittedAt: iso(T0 + 4 * HOUR),
+        batchId: 'readmit-1',
+      }),
+    ]);
     sqlite
       .prepare(
         `UPDATE benchmark_profiles SET status = 'pending', run_id = NULL, failure_class = NULL,
@@ -653,17 +666,6 @@ describe('profile failure history (production migrations and real SQLite)', () =
          WHERE model = ?`
       )
       .run(iso(T0 + 4 * HOUR), iso(T0 + 4 * HOUR), MODEL);
-    await db.batch([
-      profileAdmissionResetStatement(db, {
-        router: 'efficient',
-        model: MODEL,
-        variant: '',
-        engineIdentity: ENGINE,
-        repetitions: 1,
-        admittedAt: iso(T0 + 4 * HOUR),
-        requestId: 'readmit-1',
-      }),
-    ]);
 
     const settled = await settleFailure(5, { at: T0 + 5 * HOUR });
     expect(settled[0]).toMatchObject({ outcome: 'failed', permanent: false });
@@ -1008,5 +1010,76 @@ describe('profile failure history (production migrations and real SQLite)', () =
       attempts: [{ entry: { model: positiveModel, variant: null }, failure: null }],
     });
     expect(included[0]).toMatchObject({ outcome: 'skip', reason: 'copied_only' });
+  });
+
+  it('breaks attempted_at ties between streak attempts and markers by run_id', async () => {
+    const insertAttempt = sqlite.prepare(
+      `INSERT INTO profile_attempt_history (router, model, variant, engine_identity, run_id,
+        repetitions, outcome, failure_class, failure_reason, attempted_at)
+       VALUES ('efficient', ?, '', ?, ?, 1, ?, ?, ?, ?)`
+    );
+    const pairs = [
+      ['vendor/before-marker', 'run-a'],
+      ['vendor/after-marker', 'run-c'],
+    ] as const;
+    for (const [model, failedRunId] of pairs) {
+      insertAttempt.run(model, ENGINE, 'run-b', 'progress', null, null, iso(T0));
+      insertAttempt.run(
+        model,
+        ENGINE,
+        failedRunId,
+        'failed',
+        'provider_unavailable',
+        'down',
+        iso(T0)
+      );
+    }
+
+    await settleFailure(1, { at: T0 + HOUR, model: 'vendor/before-marker' });
+    await settleFailure(2, { at: T0 + HOUR, model: 'vendor/after-marker' });
+
+    expect(stored('vendor/before-marker').failure_attempts).toBe(1);
+    expect(stored('vendor/after-marker').failure_attempts).toBe(2);
+  });
+
+  it('serves failure streaks and permanent-unavailable lookups from covering indexes', async () => {
+    const plan = (sqlText: string) =>
+      (sqlite.prepare(`EXPLAIN QUERY PLAN ${sqlText}`).all() as { detail: string }[])
+        .map(row => row.detail)
+        .join('\n');
+
+    const probe = captureStatements();
+    db = probe.db;
+    await settleFailure(1);
+
+    const updateSql = probe.statements.find(
+      sql => /update\s+"?benchmark_profiles"?/i.test(sql) && sql.includes('profile_attempt_history')
+    );
+    expect(updateSql).toBeDefined();
+    const updatePlan = plan(updateSql!);
+    expect(updatePlan).toContain(
+      'SEARCH attempt USING COVERING INDEX IX_profile_attempt_history_pair_outcome_time'
+    );
+    expect(updatePlan).toMatch(
+      /\(router=\? AND model=\? AND variant=\? AND engine_identity=\? AND outcome=\? AND \(attempted_at,run_id\)>\(\?,\?\)\)/
+    );
+    expect(
+      updatePlan.match(
+        /SEARCH marker USING COVERING INDEX IX_profile_attempt_history_pair_outcome_time/g
+      )?.length
+    ).toBeGreaterThanOrEqual(4);
+    expect(updatePlan).not.toContain('TEMP B-TREE');
+    expect(updatePlan).not.toMatch(/\bSCAN (?:attempt|marker|profile_attempt_history)\b/);
+    expect((updateSql!.match(/\?/g) ?? []).length).toBeLessThan(100);
+
+    const unavailableSql = probe.statements.find(
+      sql => /^\s*select\b/i.test(sql) && sql.includes('benchmark_profiles')
+    );
+    expect(unavailableSql).toBeDefined();
+    const unavailablePlan = plan(unavailableSql!);
+    expect(unavailablePlan).toContain(
+      'SEARCH benchmark_profiles USING COVERING INDEX IX_benchmark_profiles_unavailable_run (run_id=?)'
+    );
+    expect(unavailablePlan).not.toMatch(/\bSCAN benchmark_profiles\b/);
   });
 });

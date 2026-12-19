@@ -1,9 +1,9 @@
-import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import * as z from 'zod';
 import { BenchmarkPairSchema, benchmarkPairKey } from '@kilocode/auto-routing-contracts';
 import type { DeciderCase } from '../datasets/decider-cases';
+import { promptText } from '../decider-prompt';
 import { materializeLongContext } from '../datasets/long-context';
 import { parseKiloRunEvents } from '../kilo-events';
 import { createDeciderJudge } from '../decider-judge';
@@ -12,6 +12,7 @@ import { OPENROUTER_APP_TITLE, OPENROUTER_HTTP_REFERER } from '../openrouter';
 import { OfflineSweepSchema, type OfflineSweep } from './schema';
 import { createScreenCheckpoint } from './screen-runtime';
 import {
+  caseSplitForId,
   containerTtftMs,
   requestDirectSweepCompletion,
   selectSweepCases,
@@ -38,15 +39,6 @@ const containerResponseSchema = z.object({
   stdoutLines: z.array(z.string()),
   timedOut: z.boolean().optional(),
 });
-
-const FINAL_ANSWER_SUFFIX =
-  '\n\nIMPORTANT: Your final message must contain ONLY the answer in the exact requested format - no explanations, no preamble, no extra words.';
-
-type SweepResult = OfflineSweep['pairs'][number]['results'][number];
-
-function caseSplit(caseId: string): SweepResult['split'] {
-  return createHash('sha256').update(caseId).digest().readUInt8(0) % 2 === 0 ? 'train' : 'heldOut';
-}
 
 export type OfflineSweepRun = {
   sweep: OfflineSweep;
@@ -186,7 +178,7 @@ export async function runOfflineSweep(
         !benchCase ||
         result.rep >= reps ||
         result.routeKey !== `${benchCase.taskType}/${benchCase.subtaskType}` ||
-        result.split !== caseSplit(result.caseId) ||
+        result.split !== caseSplitForId(result.caseId) ||
         done.has(key)
       ) {
         throw new Error('Resume sweep has incompatible or duplicate case results');
@@ -241,7 +233,7 @@ export async function runOfflineSweep(
       const body = agentic
         ? JSON.stringify({
             model: pair.model,
-            prompt: `${prompts.systemPrompt}\n\n${prompts.userPrompt}${FINAL_ANSWER_SUFFIX}`,
+            prompt: promptText(prompts),
             kiloToken,
             kiloApiUrl: cliApiUrl,
             orgId: env.KILO_ORG_ID ?? null,
@@ -335,7 +327,7 @@ export async function runOfflineSweep(
         caseId: benchCase.id,
         rep,
         routeKey: `${benchCase.taskType}/${benchCase.subtaskType}`,
-        split: caseSplit(benchCase.id),
+        split: caseSplitForId(benchCase.id),
         score,
         costUsd: modelCostUsd,
         graderCostUsd,

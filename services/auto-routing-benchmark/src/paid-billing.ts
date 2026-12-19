@@ -196,7 +196,13 @@ export async function publishPaidPoolPins(
   );
   // Neither shape can know whether the plan was pin-only, so neither reports a withdrawn claim.
   if (!quote) return { outcome: 'abandoned', reason: 'quote_missing', applied: 0, pinOnly: false };
-  const plan = PaidBenchmarkPlanSchema.safeParse(JSON.parse(quote.plan));
+  let parsedPlan: unknown;
+  try {
+    parsedPlan = JSON.parse(quote.plan);
+  } catch {
+    return { outcome: 'abandoned', reason: 'plan_invalid', applied: 0, pinOnly: false };
+  }
+  const plan = PaidBenchmarkPlanSchema.safeParse(parsedPlan);
   if (!plan.success)
     return { outcome: 'abandoned', reason: 'plan_invalid', applied: 0, pinOnly: false };
   // A pin-only plan measures nothing, so completing it claims the pool now serves the confirmed
@@ -205,11 +211,19 @@ export async function publishPaidPoolPins(
   const pinOnly = isPinOnlyPlan(plan.data);
   // A plan with no alias moves nothing, so this intent has no effect to lose.
   if (plan.data.aliases.length === 0) return { outcome: 'nothing' };
+  // Probe only the plan's deduplicated alias targets. Each target stops at its first completed
+  // row through the covering pair index, instead of scanning and deduplicating every completed
+  // case row in a wide request.
+  const targetModels = [...new Set(plan.data.aliases.map(alias => alias.target))];
   const usable = await env.BENCH_DB.prepare(
-    `SELECT DISTINCT model FROM paid_benchmark_request_cases
-    WHERE request_id = ? AND status IN ('done', 'reused')`
+    `SELECT target.value AS model FROM json_each(?) AS target
+    WHERE EXISTS (
+      SELECT 1 FROM paid_benchmark_request_cases AS request_case
+      WHERE request_case.request_id = ? AND request_case.model = target.value
+        AND request_case.status IN ('done', 'reused')
+    )`
   )
-    .bind(request.id)
+    .bind(JSON.stringify(targetModels), request.id)
     .all<{ model: string }>();
   const usableModels = new Set(usable.results.map(row => row.model));
   const aliases = plan.data.aliases.filter(alias => usableModels.has(alias.target));

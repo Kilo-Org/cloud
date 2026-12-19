@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   clearKiloSessionTokenCache,
   forwardedAuthFromProps,
-  invalidateKiloSessionTokenCache,
   ORGANIZATION_ID_HEADER,
   verifyKiloSessionToken,
 } from './auth';
@@ -256,15 +255,13 @@ describe('verifyKiloSessionToken (apps/web is the trust anchor)', () => {
     expect(calls).toHaveLength(301);
   });
 
-  it('supports explicit invalidation and clearing', async () => {
+  it('supports explicit clearing', async () => {
     const { calls, fetchImpl } = fetchStub(async () => Response.json({ id: 'user-7' }));
-    const options = { webBaseUrl: 'https://app.kilo.ai', token: 'invalidate-token', fetchImpl };
-    await verifyKiloSessionToken(options);
-    await invalidateKiloSessionTokenCache(options);
+    const options = { webBaseUrl: 'https://app.kilo.ai', token: 'clear-token', fetchImpl };
     await verifyKiloSessionToken(options);
     clearKiloSessionTokenCache();
     await verifyKiloSessionToken(options);
-    expect(calls).toHaveLength(3);
+    expect(calls).toHaveLength(2);
   });
 
   it('a non-2xx response yields null', async () => {

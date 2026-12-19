@@ -8,7 +8,7 @@ import migrations from '../../drizzle-relay/migrations';
 import { relayCommands, relayRates, relayState, relayWatches } from '../db/relay-sqlite-schema';
 import type { Env } from '../env';
 import { commandFrame } from '../live/command-frame';
-import { closeSocketQuietly } from '../live/close';
+import { closeWebSocketQuietly as closeSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 import {
   LIVE_LIMITS,
   liveMetric,

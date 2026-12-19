@@ -255,6 +255,20 @@ export type ProfileFailurePair = {
  * failures recorded on a sibling repetition row.
  */
 export function profileFailureStreakExpression(pair: ProfileFailurePair): SQL<number> {
+  const latestMarker = (outcome: 'progress' | 'reset', column: 'attempted_at' | 'run_id') => sql`
+    (SELECT marker.${sql.raw(column)}
+     FROM ${profileAttemptHistory} AS marker
+     WHERE marker.router = attempt.router
+       AND marker.model = attempt.model
+       AND marker.variant = attempt.variant
+       AND marker.engine_identity = attempt.engine_identity
+       AND marker.outcome = '${sql.raw(outcome)}'
+     ORDER BY marker.attempted_at DESC, marker.run_id DESC
+     LIMIT 1)`;
+  // Each marker outcome is a separate DESC LIMIT 1 seek so the covering index
+  // (pair, outcome, attempted_at, run_id) supplies the newest marker for both
+  // without a temp sort, and the row-value predicate keeps the failed-attempt scan
+  // on the same index as a (attempted_at, run_id) range seek.
   return sql<number>`(
     SELECT COUNT(*) FROM ${profileAttemptHistory} AS attempt
     WHERE attempt.router = ${pair.router}
@@ -262,17 +276,32 @@ export function profileFailureStreakExpression(pair: ProfileFailurePair): SQL<nu
       AND attempt.variant = ${pair.variant}
       AND attempt.engine_identity = ${pair.engineIdentity}
       AND attempt.outcome = 'failed'
-      AND (attempt.attempted_at || char(31) || attempt.run_id) > COALESCE((
-        SELECT marker.attempted_at || char(31) || marker.run_id
-        FROM ${profileAttemptHistory} AS marker
-        WHERE marker.router = ${pair.router}
-          AND marker.model = ${pair.model}
-          AND marker.variant = ${pair.variant}
-          AND marker.engine_identity = ${pair.engineIdentity}
-          AND marker.outcome IN ('progress', 'reset')
-        ORDER BY marker.attempted_at DESC, marker.run_id DESC
-        LIMIT 1
-      ), '')
+      AND (attempt.attempted_at, attempt.run_id) > (
+        SELECT
+          CASE
+            WHEN p.progress_at IS NULL AND p.reset_at IS NULL THEN ''
+            WHEN p.reset_at IS NULL THEN p.progress_at
+            WHEN p.progress_at IS NULL THEN p.reset_at
+            WHEN (p.progress_at, p.progress_run_id) >= (p.reset_at, p.reset_run_id)
+              THEN p.progress_at
+            ELSE p.reset_at
+          END,
+          CASE
+            WHEN p.progress_at IS NULL AND p.reset_at IS NULL THEN ''
+            WHEN p.reset_at IS NULL THEN p.progress_run_id
+            WHEN p.progress_at IS NULL THEN p.reset_run_id
+            WHEN (p.progress_at, p.progress_run_id) >= (p.reset_at, p.reset_run_id)
+              THEN p.progress_run_id
+            ELSE p.reset_run_id
+          END
+        FROM (
+          SELECT
+            ${latestMarker('progress', 'attempted_at')} AS progress_at,
+            ${latestMarker('progress', 'run_id')} AS progress_run_id,
+            ${latestMarker('reset', 'attempted_at')} AS reset_at,
+            ${latestMarker('reset', 'run_id')} AS reset_run_id
+        ) AS p
+      )
   )`;
 }
 
@@ -309,60 +338,29 @@ export function profileAttemptInsertStatement(
   return orm.insert(profileAttemptHistory).values(attemptRow(input)).onConflictDoNothing();
 }
 
-/**
- * Explicit re-admission marker: moves the streak's lower bound forward. Not an attempt.
- * It only writes when the same batch's profile UPDATE actually re-admitted the pair: the
- * update sets `status='pending'` and stamps `requested_at`/`updated_at` with the
- * re-admission time, so a pair a concurrent claim kept out of the update gets no marker.
- * The guard deliberately ignores `invalidated_at`: re-admission must not discard
- * compatible prior results, so it no longer invalidates them.
- */
-export const PROFILE_ATTEMPT_RESET_INSERT_SQL = `
-INSERT INTO profile_attempt_history (
-  router, model, variant, engine_identity, run_id, repetitions, outcome,
-  failure_class, failure_reason, attempted_at
-)
-SELECT ?1, ?2, ?3, ?4, ?5, ?6, 'reset', NULL, NULL, ?7
-WHERE EXISTS (
-  SELECT 1 FROM benchmark_profiles
-  WHERE router = ?1 AND model = ?2 AND variant = ?3
-    AND engine_identity = ?4 AND repetitions = ?6
-    AND status = 'pending' AND requested_at = ?7 AND updated_at = ?7
-)
-ON CONFLICT (router, model, variant, engine_identity, run_id) DO NOTHING`;
-
-/**
- * The one write an explicit re-admission makes to the attempt history. It must be applied
- * in the same batch as the profile UPDATE that clears the failure history: the UPDATE's
- * streak read uses the row's pre-update `first_failed_at`, which the re-admission sets to
- * NULL, so without this marker the next failure would count the pre-admission streak.
- *
- * The post-update form checks the `requested_at`/`updated_at` stamp the batch's UPDATE
- * writes, so the marker only writes for a row carrying this stamp.
- */
-export function profileAdmissionResetStatement(
-  db: D1Database,
-  input: ProfileFailurePair & {
-    repetitions: number;
-    /** The re-admission time written to the profile by the batch's UPDATE. */
-    admittedAt: string;
-    /** Distinguishes a re-admission from an earlier one at the same instant. */
-    requestId: string;
-  }
-): D1PreparedStatement {
-  return db
-    .prepare(PROFILE_ATTEMPT_RESET_INSERT_SQL)
-    .bind(
-      input.router,
-      input.model,
-      input.variant,
-      input.engineIdentity,
-      `admit:${input.admittedAt}:${input.requestId}`,
-      input.repetitions,
-      input.admittedAt
-    );
+/** Running/queued-chunk guard for requested pairs (`?1` router, `?2` engine, `?3` reps, `?4` selection). */
+export const PROFILE_REFRESH_RUNNING_CONFLICT_SQL = `EXISTS (
+  SELECT 1 FROM json_each(?4) AS checked
+  CROSS JOIN benchmark_profiles AS running ON running.router = ?1
+    AND running.model = json_extract(checked.value, '$.model')
+    AND running.variant = json_extract(checked.value, '$.variant')
+    AND running.engine_identity = ?2 AND running.repetitions = ?3
+  WHERE running.status = 'running' OR EXISTS (SELECT 1 FROM scheduler_chunks AS chunk
+    WHERE chunk.run_id = running.run_id AND chunk.model = running.model
+      AND chunk.variant = running.variant AND chunk.status IN ('queued', 'active')))`;
+/** Shared row-selection predicate; `readmit` only takes failed/unavailable, repair proves `repairRunIdSql`. */
+export function profileAdmissionSelectionWhereSql(repairRunIdSql: string): string {
+  return `CASE WHEN ?5 = 'readmit' THEN +profile.status IN ('failed', 'unavailable')
+      ELSE +profile.status != 'running' END AND NOT (${PROFILE_REFRESH_RUNNING_CONFLICT_SQL})
+    AND (?5 IN ('refresh', 'readmit') OR profile.run_id = ${repairRunIdSql})`;
 }
-
+/** Shared reset-marker key: `admit:<admittedAt>:<batchId>:<model>:<variant>`. */
+export const profileAdmissionResetRunIdSql = (
+  at: string,
+  batch: string,
+  model: string,
+  variant: string
+): string => `'admit:' || ${at} || ':' || ${batch} || ':' || ${model} || ':' || ${variant}`;
 export type ProfileAdmissionResetBatchInput = {
   router: AutoRouter;
   engineIdentity: string;
@@ -380,7 +378,7 @@ INSERT INTO profile_attempt_history (
   failure_class, failure_reason, attempted_at
 )
 SELECT profile.router, profile.model, profile.variant, profile.engine_identity,
-  'admit:' || ?6 || ':' || ?7 || ':' || profile.model || ':' || profile.variant,
+  ${profileAdmissionResetRunIdSql('?6', '?7', 'profile.model', 'profile.variant')},
   profile.repetitions, 'reset', NULL, NULL, ?6
 FROM json_each(?4) AS requested
 CROSS JOIN benchmark_profiles AS profile
@@ -390,24 +388,7 @@ CROSS JOIN benchmark_profiles AS profile
  AND profile.engine_identity = ?2
  AND profile.repetitions = ?3
 WHERE json_extract(requested.value, '$.available') = 1
-  AND profile.status != 'running'
-  AND NOT EXISTS (
-    SELECT 1 FROM json_each(?4) AS checked
-    CROSS JOIN benchmark_profiles AS running
-      ON running.router = ?1
-     AND running.model = json_extract(checked.value, '$.model')
-     AND running.variant = json_extract(checked.value, '$.variant')
-     AND running.engine_identity = ?2
-     AND running.repetitions = ?3
-    WHERE running.status = 'running' OR EXISTS (
-      SELECT 1 FROM scheduler_chunks AS chunk
-      WHERE chunk.run_id = running.run_id AND chunk.model = running.model
-        AND chunk.variant = running.variant AND chunk.status IN ('queued', 'active')
-    )
-  )
-  AND (?5 <> 'readmit' OR profile.status IN ('failed', 'unavailable'))
-  AND (?5 IN ('refresh', 'readmit')
-    OR profile.run_id = json_extract(requested.value, '$.repairRunId'))
+  AND ${profileAdmissionSelectionWhereSql("json_extract(requested.value, '$.repairRunId')")}
 ON CONFLICT (router, model, variant, engine_identity, run_id) DO NOTHING`;
 
 /**
@@ -660,7 +641,10 @@ export async function settleProfileRunAttempts(
       .select({ model: benchmarkProfiles.model, variant: benchmarkProfiles.variant })
       .from(benchmarkProfiles)
       .where(
-        and(eq(benchmarkProfiles.run_id, input.runId), eq(benchmarkProfiles.status, 'unavailable'))
+        and(
+          eq(benchmarkProfiles.run_id, input.runId),
+          sql`${benchmarkProfiles.status} = 'unavailable'`
+        )
       );
     const permanentKeys = new Set(permanent.map(row => JSON.stringify([row.model, row.variant])));
     for (const item of settled) {

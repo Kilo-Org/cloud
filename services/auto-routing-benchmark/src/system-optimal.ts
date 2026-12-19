@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   estimateRequestCostUsd,
   benchmarkPairKey,
@@ -32,7 +31,7 @@ import {
   loadSubscriptionSnapshot,
   snapshotPairs,
 } from './subscriptions';
-import { isGradedSweepResult, summarizeSweep } from './scoreboard/sweep';
+import { caseSplitForId, isGradedSweepResult, summarizeSweep } from './scoreboard/sweep';
 import type { OfflineSweep, OfflineSweepSummary } from './scoreboard/schema';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { ACTIVE_MEASUREMENT_REVISION, PROBE_REVISION } from './measurement-revision';
@@ -57,11 +56,6 @@ export type ThresholdOptimization = {
   routes: number;
   evidence: string;
 };
-
-/** Same deterministic train/held-out split the offline sweep uses. */
-export function caseSplitForId(caseId: string): 'train' | 'heldOut' {
-  return createHash('sha256').update(caseId).digest().readUInt8(0) % 2 === 0 ? 'train' : 'heldOut';
-}
 
 type GridPoint = {
   minAccuracy: number;

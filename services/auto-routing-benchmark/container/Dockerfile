@@ -12,8 +12,15 @@ ENV KILO_DISABLE_AUTOUPDATE=1
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git python3 g++ make \
   && update-ca-certificates \
   && rm -rf /var/lib/apt/lists/* \
-  && npm install -g "@kilocode/cli@${KILO_CLI_VERSION}"
+  && npm install -g "@kilocode/cli@${KILO_CLI_VERSION}" \
+  && groupadd --gid 10001 bench \
+  && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin bench
 WORKDIR /app
 COPY server.mjs ./
+# The untrusted CLI runs as uid/gid 10001: it must not be able to read or modify the root
+# server that holds PID 1's credentials and proxy state.
+RUN chown root:root /app /app/server.mjs \
+  && chmod 0755 /app \
+  && chmod 0600 /app/server.mjs
 EXPOSE 3000
 CMD ["node", "server.mjs"]

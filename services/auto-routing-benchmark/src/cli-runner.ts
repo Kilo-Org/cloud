@@ -43,6 +43,9 @@ export const BENCHMARK_CASE_STOP_REASONS = [
   'no_payer',
   'cancelled',
   'not_live',
+  // A per-case inference limit ended this generation: no grade, no unfunded pause, no
+  // failure streak and no retry.
+  'case_limit_exceeded',
   // The Worker could not verify its own billing or gateway infrastructure before any
   // provider call. Transient: no grade, no pause, no charge, no ledger clear; the lane is
   // re-admitted normally. `costUsd` stays truthful so a caller can tell whether this attempt
@@ -314,6 +317,10 @@ type ContainerRunRequest = {
   resultCallback?: {
     url: string;
     execution: PaidLaunchExecutionKey;
+    /** `issueCaseResultCapability().authorization`, i.e. `Bearer <token>`. */
+    authorization: string;
+    /** `issueCaseResultCapability().claimHeader`: base64url JSON execution claim. */
+    claim: string;
   };
 };
 

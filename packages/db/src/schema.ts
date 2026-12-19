@@ -3230,6 +3230,7 @@ export const auto_routing_usage_hourly = pgTable(
   },
   table => [
     index('IDX_auto_routing_usage_hourly_hour').using('brin', table.hour),
+    index('IDX_auto_routing_usage_hourly_hour_btree').using('btree', table.hour).concurrently(),
     index('IDX_auto_routing_usage_hourly_user_hour').on(table.user_numeric_id, table.hour),
     index('IDX_auto_routing_usage_hourly_org_hour')
       .on(table.organization_numeric_id, table.hour)
@@ -3386,6 +3387,10 @@ export const microdollar_usage_metadata = pgTable(
     index('idx_microdollar_usage_metadata_session_id')
       .using('btree', table.session_id)
       .where(isNotNull(table.session_id)),
+    index('idx_microdollar_usage_metadata_auto_model_id_created_at')
+      .using('btree', table.auto_model_id, table.created_at)
+      .where(isNotNull(table.auto_model_id))
+      .concurrently(),
   ]
 );
 
@@ -8059,6 +8064,22 @@ export const cloud_agent_worktrees = pgTable(
     index('IDX_cloud_agent_worktrees_live_user')
       .on(table.kilo_user_id, table.organization_id)
       .where(sql`${table.deletion_started_at} IS NULL AND ${table.deletion_completed_at} IS NULL`)
+      .concurrently(),
+    // Supports the recurring in-flight deletion sweep and hot active owner reads.
+    index('IDX_cloud_agent_worktrees_deletion_in_flight')
+      .on(table.deletion_started_at)
+      .where(
+        sql`${table.deletion_started_at} IS NOT NULL AND ${table.deletion_completed_at} IS NULL`
+      )
+      .concurrently(),
+    index('IDX_cloud_agent_worktrees_active_owner_created')
+      .on(
+        table.kilo_user_id,
+        table.organization_id,
+        table.created_at.desc().nullsFirst(),
+        table.worktree_id.desc().nullsFirst()
+      )
+      .where(sql`${table.deletion_completed_at} IS NULL`)
       .concurrently(),
     index('IDX_cloud_agent_worktrees_folder_id')
       .on(table.folder_id)

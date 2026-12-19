@@ -843,6 +843,8 @@ describe('paid generation header', () => {
       resultCallback: {
         url: 'https://bench.test/container/case-result',
         execution: { ...generation, token: 'claim-token' },
+        authorization: 'Bearer case-result-capability',
+        claim: 'case-result-claim',
       },
     });
 
@@ -942,6 +944,7 @@ describe('trusted case stop', () => {
       'no_payer',
       'cancelled',
       'not_live',
+      'case_limit_exceeded',
       'infra_unavailable',
       'server_misconfigured',
       'model_permanently_failed',
@@ -953,6 +956,7 @@ describe('trusted case stop', () => {
     ['no_payer', 402],
     ['cancelled', 499],
     ['not_live', 409],
+    ['case_limit_exceeded', 403],
     ['infra_unavailable', 503],
     ['server_misconfigured', 500],
     ['model_permanently_failed', 409],

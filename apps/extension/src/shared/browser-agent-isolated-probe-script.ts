@@ -41,10 +41,71 @@ export const runIsolatedAgentProbe = (
   // `tagName` is upper case only for HTML documents; an XHTML page reports `iframe`, so names come from the namespace.
   const htmlNameOf = (element: Element): string =>
     element.namespaceURI === 'http://www.w3.org/1999/xhtml' ? element.localName : '';
-  // Firefox gives content scripts `openOrClosedShadowRoot`, so a closed root is read like an open one, as the debugger's pierced DOM is.
-  const shadowRootOf = (element: Element): ShadowRoot | null =>
-    (element as Element & { readonly openOrClosedShadowRoot?: ShadowRoot | null })
-      .openOrClosedShadowRoot ?? element.shadowRoot;
+  // Firefox gives content scripts `openOrClosedShadowRoot` and Chrome gives `chrome.dom.openOrClosedShadowRoot`, so a closed root is read like an open one, as the debugger's pierced DOM is.
+  // A failed read means the world lacks closed-root access, so the walk treats unreadable custom elements as possibly closed.
+  let closedRootReadFailed = false;
+  const openOrClosedShadowRootOf = (element: Element): ShadowRoot | null => {
+    try {
+      return (
+        (element as Element & { readonly openOrClosedShadowRoot?: ShadowRoot | null })
+          .openOrClosedShadowRoot ?? null
+      );
+    } catch {
+      // A world without closed-root access falls back to the open root below.
+      closedRootReadFailed = true;
+      return null;
+    }
+  };
+  const shadowRootOf = (element: Element): ShadowRoot | null => {
+    const openOrClosed = openOrClosedShadowRootOf(element);
+
+    if (openOrClosed !== null) {
+      return openOrClosed;
+    }
+
+    const chromeDom = (
+      globalThis as typeof globalThis & {
+        chrome?: { dom?: { openOrClosedShadowRoot?: (node: Node) => ShadowRoot | null } };
+      }
+    ).chrome?.dom;
+
+    // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates the injected browser API at the world boundary
+    if (typeof chromeDom?.openOrClosedShadowRoot === 'function') {
+      try {
+        const root = chromeDom.openOrClosedShadowRoot(element);
+
+        if (root !== undefined && root !== null) {
+          return root;
+        }
+      } catch {
+        // A world without closed-root access falls back to the open root below.
+        closedRootReadFailed = true;
+      }
+    }
+
+    return element.shadowRoot;
+  };
+  const closedRootsReadable = (): boolean => {
+    if (closedRootReadFailed) {
+      return false;
+    }
+
+    const root = document.documentElement;
+
+    if (root !== null && 'openOrClosedShadowRoot' in root) {
+      openOrClosedShadowRootOf(root);
+      return !closedRootReadFailed;
+    }
+
+    const chromeDom = (
+      globalThis as typeof globalThis & {
+        chrome?: { dom?: { openOrClosedShadowRoot?: (node: Node) => ShadowRoot | null } };
+      }
+    ).chrome?.dom;
+
+    // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates the injected browser API at the world boundary
+    return typeof chromeDom?.openOrClosedShadowRoot === 'function';
+  };
   // The serialized probe receives the page window as `window`, not as `globalThis`.
   const computedStyleOf = (element: Element): CSSStyleDeclaration =>
     // oxlint-disable-next-line unicorn/prefer-global-this -- `window` is the page window passed into the probe
@@ -407,24 +468,30 @@ export const runIsolatedAgentProbe = (
       const name = htmlNameOf(element);
 
       if (name !== 'iframe' && name !== 'frame') {
-        return JSON.stringify({ probe: classify(element) });
+        const inner = shadowRootOf(element)?.activeElement ?? null;
+
+        if (inner === null || inner === element) {
+          return JSON.stringify({ probe: classify(element) });
+        }
+
+        element = inner;
+      } else {
+        let inner: Document | null = null;
+
+        try {
+          // eslint-disable-next-line typescript/no-unsafe-type-assertion -- only iframe/frame elements reach this branch
+          inner = (element as HTMLIFrameElement).contentDocument;
+        } catch {
+          inner = null;
+        }
+
+        if (inner === null) {
+          return JSON.stringify({ frameId: frameIdOf(element) });
+        }
+
+        current = inner;
+        element = current.activeElement;
       }
-
-      let inner: Document | null = null;
-
-      try {
-        // eslint-disable-next-line typescript/no-unsafe-type-assertion -- only iframe/frame elements reach this branch
-        inner = (element as HTMLIFrameElement).contentDocument;
-      } catch {
-        inner = null;
-      }
-
-      if (inner === null) {
-        return JSON.stringify({ frameId: frameIdOf(element) });
-      }
-
-      current = inner;
-      element = current.activeElement;
     }
 
     return JSON.stringify({});
@@ -432,18 +499,29 @@ export const runIsolatedAgentProbe = (
 
   if (kind === 'values') {
     const values: string[] = [];
-    const inputs = [...document.querySelectorAll('input, textarea, select')];
+    const scan = (root: Document | ShadowRoot): void => {
+      for (const element of root.querySelectorAll('*')) {
+        if (
+          ['input', 'textarea', 'select'].includes(htmlNameOf(element)) &&
+          kindOf(element) !== null
+        ) {
+          // eslint-disable-next-line typescript/no-unsafe-type-assertion -- input, textarea and select all carry value
+          const value = String((element as HTMLInputElement).value);
 
-    for (const input of inputs) {
-      if (kindOf(input) !== null) {
-        // eslint-disable-next-line typescript/no-unsafe-type-assertion -- input, textarea and select all carry value
-        const value = String((input as HTMLInputElement).value);
+          if (value !== '') {
+            values.push(value);
+          }
+        }
 
-        if (value !== '') {
-          values.push(value);
+        const shadow = shadowRootOf(element);
+
+        if (shadow !== null) {
+          scan(shadow);
         }
       }
-    }
+    };
+
+    scan(document);
 
     return JSON.stringify({ values });
   }
@@ -461,18 +539,26 @@ export const runIsolatedAgentProbe = (
   if (kind === 'field-boxes') {
     // eslint-disable-next-line id-length -- a frame box carries x/y, like the CDP box model it comes from
     const boxes: { height: number; width: number; x: number; y: number }[] = [];
-    const inputs = [...document.querySelectorAll('input')];
+    const scan = (root: Document | ShadowRoot): void => {
+      for (const element of root.querySelectorAll('*')) {
+        if (htmlNameOf(element) === 'input' && kindOf(element) !== null) {
+          const rect = element.getBoundingClientRect();
 
-    for (const input of inputs) {
-      if (kindOf(input) !== null) {
-        const rect = input.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            // eslint-disable-next-line id-length -- a frame box carries x/y, like the CDP box model it comes from
+            boxes.push({ height: rect.height, width: rect.width, x: rect.left, y: rect.top });
+          }
+        }
 
-        if (rect.width > 0 && rect.height > 0) {
-          // eslint-disable-next-line id-length -- a frame box carries x/y, like the CDP box model it comes from
-          boxes.push({ height: rect.height, width: rect.width, x: rect.left, y: rect.top });
+        const shadow = shadowRootOf(element);
+
+        if (shadow !== null) {
+          scan(shadow);
         }
       }
-    }
+    };
+
+    scan(document);
 
     // oxlint-disable-next-line unicorn/prefer-global-this -- the debugger probe expression runs with the page's `window`.
     return JSON.stringify({ boxes, scrollX: window.scrollX || 0, scrollY: window.scrollY || 0 });
@@ -488,11 +574,13 @@ export const runIsolatedAgentProbe = (
       }
 
       for (const element of root.querySelectorAll('*')) {
-        if (element.shadowRoot !== null) {
-          if (scan(element.shadowRoot)) {
+        const shadow = shadowRootOf(element);
+
+        if (shadow !== null) {
+          if (scan(shadow)) {
             return true;
           }
-        } else if (element.tagName.includes('-')) {
+        } else if (htmlNameOf(element).includes('-') && !closedRootsReadable()) {
           closed = true;
         }
       }
@@ -505,7 +593,6 @@ export const runIsolatedAgentProbe = (
   }
 
   if (kind === 'boxes') {
-    const readsClosedRoots = 'openOrClosedShadowRoot' in document.documentElement;
     const fields: ProbeBox[] = [];
     const owners: {
       readonly box: ProbeBox;
@@ -534,7 +621,7 @@ export const runIsolatedAgentProbe = (
 
         if (shadow !== null) {
           scan(shadow);
-        } else if (!readsClosedRoots && element.tagName.includes('-')) {
+        } else if (htmlNameOf(element).includes('-') && !closedRootsReadable()) {
           // A custom element may hold a closed root this world cannot open, so its whole box is masked.
           fields.push(boxOf(element));
         }

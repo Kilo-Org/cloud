@@ -646,6 +646,10 @@ async function main(
         spec.kiloSessionId
       ),
   });
+  const releaseRuntime = (key: string) => {
+    runtimes.remove(key);
+    wakeups.releaseKey(key);
+  };
   const connection = createControlPlaneConnection({
     url,
     credential,
@@ -772,8 +776,8 @@ async function main(
         return !runtime || runtime.isUnavailable();
       },
       getLiveClient: key => liveRuntimeClient(runtimes.get(key)),
-      remove: key => runtimes.remove(key),
-      release: key => runtimes.remove(key),
+      remove: releaseRuntime,
+      release: releaseRuntime,
     },
     // Route preparation output (progress/ready/failed) out over the connection.
     emit: frame => connection.send(frame),

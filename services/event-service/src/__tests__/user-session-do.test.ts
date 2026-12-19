@@ -484,7 +484,7 @@ describe('UserSessionDO device session closure', () => {
 
   it.each(['device', 'all'])('does not attach a socket after an in-flight %s close', async mode => {
     const deviceSessionId = crypto.randomUUID();
-    const id = env.USER_SESSION_DO.idFromName('user-1');
+    const id = env.USER_SESSION_DO.idFromName(`user-in-flight-${mode}`);
     const stub = env.USER_SESSION_DO.get(id);
     const started = Promise.withResolvers<void>();
     const lookup = Promise.withResolvers<Awaited<ReturnType<typeof selectAccountRows>>>();
@@ -574,5 +574,37 @@ describe('UserSessionDO device session closure', () => {
       code: 1000,
       reason: 'device session revoked',
     });
+  });
+
+  it('rejects upgrades without deviceSessionId minted at or before the revocation watermark', async () => {
+    const userId = 'user-revocation-watermark';
+    const id = env.USER_SESSION_DO.idFromName(userId);
+    const stub = env.USER_SESSION_DO.get(id);
+    const revokedAt = Date.now();
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(revokedAt);
+    try {
+      await stub.closeAllSockets();
+    } finally {
+      nowSpy.mockRestore();
+    }
+    const upgrade = (mintedAt?: string) => {
+      const url = new URL('https://do/connect');
+      if (mintedAt !== undefined) url.searchParams.set('mintedAt', mintedAt);
+      return stub.fetch(url.toString(), { headers: { Upgrade: 'websocket' } });
+    };
+    for (const mintedAt of [
+      undefined,
+      '',
+      'abc',
+      '1.5',
+      String(revokedAt - 1),
+      String(revokedAt),
+    ]) {
+      expect((await upgrade(mintedAt)).status, String(mintedAt)).toBe(401);
+    }
+    const accepted = await upgrade(String(revokedAt + 1));
+    expect(accepted.status).toBe(101);
+    accepted.webSocket?.accept();
+    accepted.webSocket?.close();
   });
 });

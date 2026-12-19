@@ -6,7 +6,6 @@ import {
   queryErrorRateBaseline,
   queryErrorRates,
   queryTtfbBaseline,
-  queryTtfbExceedRates,
   queryTtfbExceedRatesByThresholds,
 } from '../src/alerting/query';
 import { registerAlertingConfigRoutes } from '../src/alerting/config-routes';
@@ -36,9 +35,9 @@ let lastSqlBody = '';
 
 function mockAeResponse(data: unknown[]): ReturnType<typeof vi.fn> {
   return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-    const jwks = await stsJwks(input as RequestInfo | URL);
+    const jwks = await stsJwks(input);
     if (jwks) return jwks;
-    lastSqlBody = String(init?.body ?? '');
+    lastSqlBody = typeof init?.body === 'string' ? init.body : '';
     return new Response(JSON.stringify({ data }), { status: 200 });
   });
 }
@@ -110,6 +109,62 @@ describe('baseline query builders', () => {
     expect(lastSqlBody).toContain("'openai/gpt-4o-mini'");
     fetchSpy.mockRestore();
   });
+
+  it('queryErrorRateBaseline returns null when the baseline row is malformed', async () => {
+    const fetchSpy = mockAeResponse([
+      {
+        weighted_total_1d: 10,
+        weighted_errors_1d: 'not-a-number',
+        weighted_total_3d: 20,
+        weighted_errors_3d: 2,
+        weighted_total_7d: 30,
+        weighted_errors_7d: 3,
+      },
+    ]);
+    const row = await queryErrorRateBaseline('anthropic/claude-sonnet-4.5', makeAeEnv());
+
+    expect(row).toBeNull();
+    fetchSpy.mockRestore();
+  });
+
+  it('queryTtfbBaseline returns a zero-filled baseline when the row is malformed', async () => {
+    const fetchSpy = mockAeResponse([
+      { p50_ttfb: 'bad', p95_ttfb: 200, p99_ttfb: 300, weighted_total: 5 },
+    ]);
+    const row = await queryTtfbBaseline('openai/gpt-4o-mini', makeAeEnv());
+
+    expect(row).toEqual({
+      p50_ttfb_3d: 0,
+      p95_ttfb_3d: 0,
+      p99_ttfb_3d: 0,
+      weighted_total_3d: 0,
+    });
+    fetchSpy.mockRestore();
+  });
+
+  it('queryErrorRateBaseline parses decimal numeric strings', async () => {
+    const fetchSpy = mockAeResponse([
+      {
+        weighted_total_1d: '10.5',
+        weighted_errors_1d: '1.25',
+        weighted_total_3d: 20,
+        weighted_errors_3d: 2,
+        weighted_total_7d: 30,
+        weighted_errors_7d: 3,
+      },
+    ]);
+    const row = await queryErrorRateBaseline('anthropic/claude-sonnet-4.5', makeAeEnv());
+
+    expect(row).toEqual({
+      weighted_total_1d: 10.5,
+      weighted_errors_1d: 1.25,
+      weighted_total_3d: 20,
+      weighted_errors_3d: 2,
+      weighted_total_7d: 30,
+      weighted_errors_7d: 3,
+    });
+    fetchSpy.mockRestore();
+  });
 });
 
 describe('model-filtered alert queries', () => {
@@ -159,30 +214,6 @@ describe('model-filtered alert queries', () => {
     await expect(
       queryErrorRates(5, 1, makeAeEnv(), undefined, ['gpt-4', 'bad model'])
     ).rejects.toThrow('Invalid model id');
-    expect(fetchSpy).not.toHaveBeenCalled();
-    fetchSpy.mockRestore();
-  });
-
-  it('queryTtfbExceedRates emits a deduplicated predicate and short-circuits on empty', async () => {
-    const fetchSpy = mockAeResponse([]);
-
-    await queryTtfbExceedRates(5, 1, 1000, makeAeEnv(), undefined, ['gpt-4', 'gpt-4o', 'gpt-4']);
-    expect(lastSqlBody).toContain("AND blob2 IN ('gpt-4', 'gpt-4o')");
-
-    fetchSpy.mockClear();
-    const fetchCount = fetchSpy.mock.calls.length;
-    const rows = await queryTtfbExceedRates(5, 1, 1000, makeAeEnv(), undefined, new Set());
-    expect(rows).toEqual([]);
-    expect(fetchSpy.mock.calls.length).toBe(fetchCount);
-    fetchSpy.mockRestore();
-  });
-
-  it('queryTtfbExceedRates rejects an invalid model id before fetching', async () => {
-    const fetchSpy = vi.spyOn(globalThis, 'fetch');
-
-    await expect(queryTtfbExceedRates(5, 1, 1000, makeAeEnv(), undefined, ["x'"])).rejects.toThrow(
-      'Invalid model id'
-    );
     expect(fetchSpy).not.toHaveBeenCalled();
     fetchSpy.mockRestore();
   });
@@ -240,7 +271,7 @@ describe('baseline route validation', () => {
       STS: stsBundle({
         CF_ANALYTICS_ENGINE_TOKEN: 'test-ae-token',
       }),
-    } as unknown as Env;
+    };
   }
 
   async function get(url: string): Promise<Response> {

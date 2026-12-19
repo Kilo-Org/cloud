@@ -4273,6 +4273,9 @@ importers:
       '@kilocode/secrets-client':
         specifier: workspace:*
         version: link:../../packages/secrets-client
+      '@kilocode/session-ingest-contracts':
+        specifier: workspace:*
+        version: link:../../packages/session-ingest-contracts
       '@kilocode/sts-contracts':
         specifier: workspace:*
         version: link:../../packages/sts-contracts

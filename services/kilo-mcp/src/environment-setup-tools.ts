@@ -17,6 +17,8 @@ import {
   type ForwardedAuth,
 } from './types';
 import type { TraceContext } from './trace';
+import { isCloudAgentAuthorityBound } from './auth';
+import { createToolSchemaCache } from './tool-schema-cache';
 
 const ENVIRONMENT_SETUP_MUTATION_RESULT_BYTES =
   MAX_RESULT_BYTES + 3 * SETUP_SCRIPT_LIMITS.MAX_LENGTH;
@@ -84,15 +86,10 @@ const environmentSetupUpdateDraftToolSchema =
     requiredHosts: true,
   });
 
-const ENVIRONMENT_SETUP_TOOL_SCHEMA_CACHE_MAX_ENTRIES = 32;
-const ENVIRONMENT_SETUP_TOOL_SCHEMA_CACHE_TTL_MS = 5 * 60 * 1000;
-
-type CachedSetupToolSchema = {
-  inputSchema: Record<string, unknown>;
-  expiresAt: number;
-};
-
-const environmentSetupToolSchemaCache = new Map<string, CachedSetupToolSchema>();
+const environmentSetupToolSchemaCache = createToolSchemaCache({
+  maxEntries: 32,
+  ttlMs: 5 * 60 * 1000,
+});
 
 /** Drop every cached environment setup tool schema; used by tests and scope invalidation. */
 export function clearEnvironmentSetupToolSchemaCache(): void {
@@ -106,28 +103,11 @@ function setupToolInputSchema(
   if (!authority.environmentSetup) {
     throw new Error('Cloud Agent authority does not permit this procedure');
   }
-  const now = Date.now();
-  const cached = environmentSetupToolSchemaCache.get(procedure);
-  if (cached && cached.expiresAt > now) {
-    // Refresh recency so the Map insertion order remains a bounded LRU.
-    environmentSetupToolSchemaCache.delete(procedure);
-    environmentSetupToolSchemaCache.set(procedure, cached);
-    return cached.inputSchema;
-  }
-  if (cached) environmentSetupToolSchemaCache.delete(procedure);
-  const inputSchema =
+  return environmentSetupToolSchemaCache.getOrBuild(procedure, () =>
     procedure === 'updateDraft'
       ? z.toJSONSchema(environmentSetupUpdateDraftToolSchema, { io: 'input' })
-      : cloudAgentAuthorityInputSchema(authority, environmentSetupProcedure(procedure));
-  if (environmentSetupToolSchemaCache.size >= ENVIRONMENT_SETUP_TOOL_SCHEMA_CACHE_MAX_ENTRIES) {
-    const oldestKey = environmentSetupToolSchemaCache.keys().next().value;
-    if (oldestKey !== undefined) environmentSetupToolSchemaCache.delete(oldestKey);
-  }
-  environmentSetupToolSchemaCache.set(procedure, {
-    inputSchema,
-    expiresAt: now + ENVIRONMENT_SETUP_TOOL_SCHEMA_CACHE_TTL_MS,
-  });
-  return inputSchema;
+      : cloudAgentAuthorityInputSchema(authority, environmentSetupProcedure(procedure))
+  );
 }
 
 export function environmentSetupTools(authority: CloudAgentAuthority) {
@@ -161,11 +141,7 @@ export async function runEnvironmentSetupTool(options: {
   if (!authority?.environmentSetup) {
     throw new UnknownToolFailure(`Unknown tool "${name}".`);
   }
-  if (
-    authority.ownerId !== auth.kiloUserId ||
-    authority.organizationId !== (auth.organizationId ?? null) ||
-    authority.expiresAt <= Math.floor(Date.now() / 1000)
-  ) {
+  if (!isCloudAgentAuthorityBound(authority, auth)) {
     throw new ProtocolAuthorityFailure('Environment setup authority required.');
   }
   const inputSchema = setupToolInputSchema(authority, operation.procedure);

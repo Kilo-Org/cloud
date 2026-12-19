@@ -6,6 +6,7 @@
  * the index it was introduced for. The plan checks are the load bound: a scan is the bug.
  */
 import { Hono } from 'hono';
+import { drizzle } from 'drizzle-orm/d1';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
@@ -32,6 +33,8 @@ import {
   exactPairKey,
   getClassifierWinner,
   getConfigRows,
+  getLatestRoutingTable,
+  getLatestRoutingTablePublication,
   getLatestSummariesByModel,
   laneCancelledCaseCounts,
   listPaidRequestedPairs,
@@ -45,8 +48,15 @@ import {
   releaseProfileClaims,
   releaseProfileClaimsForEntries,
   releaseUncommittedRunClaimsStatement,
+  requeueRetryableCurrentProfiles,
   syncPlatformRegistryRows,
 } from './db';
+import {
+  buildPendingUpsertValues,
+  chargedEventInsertStatement,
+  pendingRegisterUpsertStatement,
+} from './profiles';
+import { applyProbeActivations } from './probe-activation';
 import { COPIED_VALID_CASE_SLOTS_SQL } from './profile-failure-history';
 import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measurement-revision';
 import { dispatchScheduler, paidRunIdForRequest } from './run';
@@ -58,10 +68,7 @@ import {
   stagePaidBenchmarkRequest,
 } from './paid-benchmark';
 import { benchmarkErrorHandler, isD1OverloadError } from './index';
-import {
-  listPaidBenchmarkAdminRequests,
-  readPaidBenchmarkAdminRequest,
-} from './paid-benchmark-admin';
+import { listPaidBenchmarkAdminRequests } from './paid-benchmark-admin';
 import type { PaidBenchmarkPlan } from './paid-benchmark-plan';
 import { checkPaidCaseAdmission } from './cli-runner';
 
@@ -627,6 +634,164 @@ describe('paid case-run writes', () => {
 });
 
 describe('new indexes serve their production queries', () => {
+  it('live-chunk guards use the live-pair partial index before and after ANALYZE', async () => {
+    const index = sqlite
+      .prepare(
+        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'IX_scheduler_chunks_live_pair'"
+      )
+      .get() as { sql: string } | undefined;
+    expect(index?.sql).toContain(
+      'CREATE INDEX `IX_scheduler_chunks_live_pair` ON `scheduler_chunks` (`model`,`variant`,`run_id`,`status`)'
+    );
+    expect(index?.sql).toContain(`WHERE "scheduler_chunks"."status" IN ('queued', 'active')`);
+
+    // Seed representative history so ANALYZE has statistics to plan with.
+    for (let i = 0; i < 20; i++) {
+      insertRun(`history-run-${i}`, { status: 'completed' });
+      insertChunk(`history-chunk-${i}`, {
+        runId: `history-run-${i}`,
+        model: 'vendor/unrelated',
+        caseIds: '[]',
+        status: i % 2 === 0 ? 'completed' : 'failed',
+      });
+    }
+    for (let i = 0; i < 4; i++) {
+      insertRun(`live-run-${i}`, { status: 'running' });
+      insertChunk(`live-chunk-${i}`, {
+        runId: `live-run-${i}`,
+        model: 'vendor/unrelated',
+        caseIds: '[]',
+        status: 'queued',
+      });
+    }
+    sqlite
+      .prepare(
+        `INSERT INTO probe_activations (router, action, required_revision, model, variant,
+          engine_identity, repetitions, requested_at)
+         VALUES ('efficient', 'readmit', 0, 'vendor/alpha', '', ?, 1, ?)`
+      )
+      .run(ENGINE, AT);
+
+    const current = { router: 'efficient' as const, engineIdentity: ENGINE, repetitions: 1 };
+    const countCaptured: string[] = [];
+    await countRequeueableCurrentProfiles(capturingD1(countCaptured), current, 'both');
+    const requeueCaptured: string[] = [];
+    await requeueRetryableCurrentProfiles(capturingD1(requeueCaptured), current, 'both');
+    const activationCaptured: string[] = [];
+    await applyProbeActivations(capturingD1(activationCaptured));
+    const closeCaptured: string[] = [];
+    closeTerminalIncompletePaidRequestStatements(capturingD1(closeCaptured), {
+      requestId: 'request-1',
+      router: 'efficient',
+      runId: 'run-1',
+      currentEngineIdentity: ENGINE,
+      reason: 'terminal',
+      now: Date.parse(AT),
+    });
+
+    const orm = drizzle({} as D1Database);
+    const values = buildPendingUpsertValues({ model: 'vendor/alpha', variant: '' }, current, AT);
+    const upsertSql = pendingRegisterUpsertStatement(orm, values).toSQL().sql;
+    const chargedSql = chargedEventInsertStatement(orm, {
+      owner_type: 'user',
+      owner_id: 'owner-a',
+      router: 'efficient',
+      model: 'vendor/alpha',
+      variant: '',
+      engine_identity: ENGINE,
+      repetitions: 1,
+      admitted_at: AT,
+    }).toSQL().sql;
+
+    const noLiveStatements = [
+      countCaptured.find(sql => sql.includes('live_chunk')),
+      requeueCaptured.find(sql => sql.includes('live_chunk')),
+      activationCaptured.find(
+        sql => sql.toLowerCase().includes('update') && sql.includes('live_chunk')
+      ),
+      upsertSql,
+      chargedSql,
+    ];
+    const closeSql = closeCaptured.find(sql => sql.includes('live_chunk'));
+    for (const statement of [...noLiveStatements, closeSql]) {
+      expect(statement).toBeDefined();
+      expect(statement).toContain('scheduler_chunks AS live_chunk');
+    }
+
+    for (const analyzed of [false, true]) {
+      if (analyzed) sqlite.exec('ANALYZE');
+      for (const statement of noLiveStatements) {
+        const detail = plan(statement as string);
+        expect(detail).toContain(
+          'SEARCH live_chunk USING COVERING INDEX IX_scheduler_chunks_live_pair ' +
+            '(model=? AND variant=?)'
+        );
+        expect(detail).toContain(
+          'SEARCH live_run USING INDEX sqlite_autoindex_benchmark_runs_1 (id=?)'
+        );
+        expect(detail).not.toMatch(/\bSCAN live_chunk\b/);
+      }
+      const closeDetail = plan(closeSql as string);
+      expect(closeDetail).toContain(
+        'SEARCH live_chunk USING COVERING INDEX IX_scheduler_chunks_live_pair ' +
+          '(model=? AND variant=?)'
+      );
+      expect(closeDetail).toContain(
+        'SEARCH chunk_run USING INDEX sqlite_autoindex_benchmark_runs_1 (id=?)'
+      );
+      expect(closeDetail).not.toMatch(/\bSCAN live_chunk\b/);
+    }
+  });
+  it('routing table lookups seek the router/published_at index', async () => {
+    const index = sqlite
+      .prepare(
+        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'IX_routing_tables_router_published_at'"
+      )
+      .get() as { sql: string } | undefined;
+    expect(index?.sql).toContain(
+      'CREATE INDEX `IX_routing_tables_router_published_at` ON `routing_tables` (`router`,`published_at`)'
+    );
+
+    const insert = sqlite.prepare(
+      `INSERT INTO routing_tables (run_id, router, published_at, generated_at, min_accuracy,
+        switch_cost_factor, source)
+       VALUES (?, ?, ?, ?, 0.7, 3, 'benchmark')`
+    );
+    insert.run('efficient-old', 'efficient', '2026-11-01T00:00:00.000Z', AT);
+    insert.run('efficient-new', 'efficient', '2026-12-01T00:00:00.000Z', AT);
+    insert.run('frontier-newest', 'frontier', '2026-12-15T00:00:00.000Z', AT);
+
+    const publicationCaptured: string[] = [];
+    await expect(
+      getLatestRoutingTablePublication(capturingD1(publicationCaptured), 'efficient')
+    ).resolves.toEqual({ version: 'efficient-new', publishedAt: '2026-12-01T00:00:00.000Z' });
+    const latestCaptured: string[] = [];
+    await expect(
+      getLatestRoutingTable(capturingD1(latestCaptured), 'efficient')
+    ).resolves.toMatchObject({
+      table: { version: 'efficient-new' },
+      publishedAt: '2026-12-01T00:00:00.000Z',
+      desiredPairs: null,
+    });
+
+    for (const sql of [publicationCaptured[0], latestCaptured[0]]) {
+      expect(sql).toBeDefined();
+      const detail = plan(sql as string);
+      expect(detail).toContain(
+        'SEARCH routing_tables USING INDEX IX_routing_tables_router_published_at (router=?)'
+      );
+      expect(detail).not.toMatch(/\bSCAN routing_tables\b/);
+      expect(detail).not.toContain('TEMP B-TREE');
+    }
+
+    await expect(getLatestRoutingTablePublication(capturingD1([]), 'frontier')).resolves.toEqual({
+      version: 'frontier-newest',
+      publishedAt: '2026-12-15T00:00:00.000Z',
+    });
+    sqlite.prepare("DELETE FROM routing_tables WHERE router = 'frontier'").run();
+    await expect(getLatestRoutingTablePublication(capturingD1([]), 'frontier')).resolves.toBeNull();
+    await expect(getLatestRoutingTable(capturingD1([]), 'frontier')).resolves.toBeNull();
+  });
   it('receipt acceptance uses the assignment index', () => {
     const captured: string[] = [];
     const db = capturingD1(captured);
@@ -1808,7 +1973,7 @@ describe('paid benchmark admin query plans', () => {
     }
   }
 
-  it('drives list and single payer splits from IX_paid_model_requests_pool_payer without touching request cases', async () => {
+  it('drives list payer splits from IX_paid_model_requests_pool_payer without touching request cases', async () => {
     seedPaidRequests();
 
     const listCaptured: string[] = [];
@@ -1826,22 +1991,6 @@ describe('paid benchmark admin query plans', () => {
     expect(listDetail).not.toContain('paid_benchmark_request_cases');
     expect(listDetail).not.toMatch(/\bSCAN m\b/);
     expect(listDetail).not.toContain('TEMP B-TREE');
-
-    const singleCaptured: string[] = [];
-    await readPaidBenchmarkAdminRequest(capturingD1(singleCaptured), 'req-admin-1');
-    const singlePayerSql = singleCaptured.find(sql => sql.includes('FROM paid_model_requests m'));
-    expect(singlePayerSql).toBeDefined();
-
-    const singleDetail = plan(singlePayerSql as string);
-    expect(singleDetail).toContain(
-      'SEARCH m USING COVERING INDEX IX_paid_model_requests_pool_payer (pool_request_id=?)'
-    );
-    expect(singleDetail).toContain(
-      'SEARCH r USING INDEX UQ_paid_attempt_usage_model_request (model_request_id=?) LEFT-JOIN'
-    );
-    expect(singleDetail).not.toContain('paid_benchmark_request_cases');
-    expect(singleDetail).not.toMatch(/\bSCAN m\b/);
-    expect(singleDetail).not.toContain('TEMP B-TREE');
   });
 
   it('gates platform coverage by materialized non-reused covered pairs and seeks receipts by exact five-column case key', async () => {

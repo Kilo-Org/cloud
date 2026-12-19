@@ -904,6 +904,21 @@ describe('shared exchanged token (D10)', () => {
       expect(calls).toEqual([]);
     });
 
+    it('treats a token carrying custom_environment_id as custom even when environment is production', async () => {
+      const { cache, calls } = watchedCache();
+      const { exchange } = fakeExchange({ budget: 100 });
+      const result = await new SharedExchangedToken(cache).get(
+        baseToken({
+          environment: 'production',
+          custom_environment_id: 'env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b',
+        }),
+        AUDIENCE,
+        exchange
+      );
+      expect(result.report.source).toBe('exchanged');
+      expect(calls).toEqual([]);
+    });
+
     it('fails at once on a 429, with no poll', async () => {
       const { cache, calls } = watchedCache();
       const { exchange } = fakeExchange({ budget: 0 });

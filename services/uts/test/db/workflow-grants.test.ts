@@ -1,17 +1,21 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { AuditEventSchema } from '@kilocode/sts-contracts';
+import { AuditEventSchema, LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import {
   BITBUCKET_CODE_REVIEW_SCOPES,
   SANDBOX_V1_SCOPES,
   UTS_ENDPOINTS,
   UTS_FACTORY_WORKFLOW_VERIFY_PATH,
   UTS_SANDBOX_WORKLOAD,
+  UTS_WORKFLOW_TOKENS_PATH,
+  UTS_WORKFLOW_TOKEN_MINT_SCOPE,
+  WorkflowTokenResponseSchema,
   readSandboxV1Allowlist,
   deriveMigratedGitForgeGrantId,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
+import { decodeJwt, exportJWK, generateKeyPair, SignJWT } from 'jose';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -25,7 +29,13 @@ import {
 } from '../../src/bff/store';
 import { IdentityStore } from '../../src/db/client';
 import { workflowGrants } from '../../src/db/schema';
-import { handleFactoryWorkflowVerifyRequest } from '../../src/workflow-grants/routes';
+import { newExchangeWindows } from '../../src/exchange/limits';
+import { deployedStsCallers } from '../../src/sts-callers';
+import {
+  handleFactoryWorkflowVerifyRequest,
+  handleWorkflowTokenRequest,
+  type WorkflowTokenDeps,
+} from '../../src/workflow-grants/routes';
 import {
   type WorkflowGrantStore,
   identityStoreWorkflowGrants,
@@ -547,7 +557,7 @@ describe('Factory grant binding', () => {
     expect(creation[1]?.event.data.attributes).not.toHaveProperty('sessionId');
   });
 
-  it('survives sign-out, verifies without issuing, and ends with device revocation', async () => {
+  it('mints and renews the same Factory grant after sign-out until device revocation', async () => {
     const { consent, mint, verify } = await enroll();
     const { accountId, orgId, grantId } = verify;
     const app = await db.connect('uts_app_a');
@@ -564,14 +574,102 @@ describe('Factory grant binding', () => {
     expect(
       (await auditRows(accountId)).filter(row => row.type === 'ai.kilo.uts.workflow_token.issued')
     ).toHaveLength(0);
-    for (let i = 0; i < 2; i++) {
-      expect(await grants.mint(mint)).toMatchObject({
-        outcome: 'issued',
-        subjectId: accountId,
-        orgId,
-        grantId,
-      });
+    for (const [request, outcome] of [
+      [{ ...mint, grantId: randomUUID() }, 'grant_inactive'],
+      [{ ...mint, scope: SANDBOX_V1_SCOPES.config }, 'scope_not_granted'],
+      [{ ...mint, workload: UTS_SANDBOX_WORKLOAD }, 'wrong_workload'],
+    ] as const) {
+      expect(await grants.mint(request)).toEqual({ outcome });
     }
+    const endpoints = UTS_ENDPOINTS[environment];
+    const config: WorkflowTokenDeps['config'] = {
+      environment,
+      endpoints,
+      sandboxV1EnabledIds: mint.sandboxV1EnabledIds,
+      jurisdiction: 'none',
+      relyingParty: { rpId: 'localhost', origins: [endpoints.issuer], androidOrigins: [] },
+      managerBaseUrl: null,
+      loginRotation: { status: 'off' },
+    };
+    const stsKey = await generateKeyPair('EdDSA', { extractable: true });
+    const utsKey = await generateKeyPair('EdDSA');
+    const stsHeader = { alg: 'EdDSA', typ: 'at+jwt', kid: 'sts-factory-fixture' };
+    const stsJwk = {
+      ...(await exportJWK(stsKey.publicKey)),
+      alg: stsHeader.alg,
+      kid: stsHeader.kid,
+      use: 'sig',
+    };
+    const callers = deployedStsCallers(config, { waitUntil: () => {} }, () => async () => ({
+      body: { keys: [stsJwk] },
+      age: null,
+      oldestAge: null,
+    })).botTokenCallers;
+    const windows = newExchangeWindows();
+    const requestMint = async (id: string, workload: string | null = 'factory') => {
+      const now = Math.floor(Date.now() / 1000);
+      const headers = new Headers({ 'content-type': 'application/json' });
+      if (workload !== null) {
+        const token = await new SignJWT({
+          client_id: workload,
+          req: workload,
+          scope: UTS_WORKFLOW_TOKEN_MINT_SCOPE,
+          env: environment,
+        })
+          .setProtectedHeader(stsHeader)
+          .setIssuer(LOCAL_STS_ISSUER)
+          .setAudience('uts')
+          .setSubject(`service:${workload}`)
+          .setJti(randomUUID())
+          .setIssuedAt(now)
+          .setExpirationTime(now + 300)
+          .sign(stsKey.privateKey);
+        headers.set('authorization', `Bearer ${token}`);
+      }
+      return handleWorkflowTokenRequest(
+        new Request(`${endpoints.issuer}${UTS_WORKFLOW_TOKENS_PATH}`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ grant_id: id, scope: SANDBOX_V1_SCOPES.use }),
+        }),
+        {
+          config,
+          callers,
+          windows,
+          scopes: utsScopeEntry,
+          grants: work => work(grants),
+          policies: {
+            status: 'on',
+            policies: [
+              { workload: 'factory', purpose: 'factory-workflow', scopes: [SANDBOX_V1_SCOPES.use] },
+            ],
+          },
+          nowSeconds: () => now,
+          sign: async (_, claims) => ({
+            status: 'signed',
+            tokens: await Promise.all(
+              claims.map(claim =>
+                new SignJWT(claim).setProtectedHeader({ alg: 'EdDSA' }).sign(utsKey.privateKey)
+              )
+            ),
+          }),
+        }
+      );
+    };
+    expect((await requestMint(grantId, null)).status).toBe(401);
+    expect((await requestMint(grantId, 'web')).status).toBe(400);
+    expect((await requestMint(randomUUID())).status).toBe(403);
+    const tokenIds = new Set<string>();
+    for (const response of [await requestMint(grantId), await requestMint(grantId)]) {
+      expect(response.status).toBe(200);
+      const issued = WorkflowTokenResponseSchema.parse(await response.json());
+      expect(issued.scope).toBe(SANDBOX_V1_SCOPES.use);
+      const claims = decodeJwt(issued.access_token);
+      expect(claims).toMatchObject({ sid: grantId, sub: accountId, org: orgId, req: 'factory' });
+      if (claims.jti === undefined) throw new Error('Expected a token ID');
+      tokenIds.add(claims.jti);
+    }
+    expect(tokenIds.size).toBe(2);
     const session = await sessionFor(accountId);
     const revoked = await sessions.revokeDevice({
       environment,
@@ -584,7 +682,12 @@ describe('Factory grant binding', () => {
       feedEntries: [{ kind: 'workflow_grant', id: grantId }],
     });
     expect(await grants.verifyFactory(verify)).toBeNull();
-    expect((await grants.mint(mint)).outcome).toBe('grant_inactive');
+    const blocked = await requestMint(grantId);
+    expect(blocked.status).toBe(403);
+    expect(await blocked.json()).toMatchObject({
+      error: 'access_denied',
+      error_description: 'grant_inactive',
+    });
   });
 
   it('rechecks rollout, membership, SSO and account standing on both operations', async () => {

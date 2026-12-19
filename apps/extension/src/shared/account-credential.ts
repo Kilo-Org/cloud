@@ -135,8 +135,8 @@ export function cloudAgentScopeFor(path: string): ExtensionUtsScope {
 export function trpcScopeFor(path: string): ExtensionUtsScope {
   if (path.startsWith('modelPreferences.')) {
     return Object.hasOwn(MODEL_PREFERENCE_WRITE_PROCEDURES, path)
-      ? 'kilo-api:model-preferences.write'
-      : 'kilo-api:model-preferences.read';
+      ? EXTENSION_UTS_SCOPES.modelPreferencesWrite
+      : EXTENSION_UTS_SCOPES.modelPreferencesRead;
   }
   return cloudAgentScopeFor(path);
 }

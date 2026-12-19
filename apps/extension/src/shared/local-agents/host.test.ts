@@ -482,6 +482,36 @@ describe('local agents host over a loopback endpoint', () => {
     host.stop();
   });
 
+  it('ends and remembers the sessions of a controller that disconnected', async () => {
+    const harness = createHarness();
+    seedEnabledWithEndpoint(harness.storage);
+    const host = startHost(harness);
+    await host.ready;
+    const socket = await connectSocketIfNeeded(harness);
+    await completeHandshake(socket);
+    const sessionHandle = sessionHandleOf(
+      await openSession(socket, { cliVersion: '1', cwd: '/tmp', title: 'Work' })
+    );
+
+    socket.handlers.onText(
+      JSON.stringify({ controllerId: CONTROLLER_ID, type: 'controller.disconnected' })
+    );
+
+    await vi.waitFor(() => {
+      expect(harness.bridge.endSessions).toHaveBeenCalledWith([
+        { controllerId: CONTROLLER_ID, sessionHandle },
+      ]);
+    });
+    await expect(loadLocalAgentControllers(harness.storage)).resolves.toStrictEqual([]);
+    const stored = localAgentControllersSchema.parse(
+      harness.storage.items.get(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY)
+    );
+    expect(stored.endedSessions).toStrictEqual([
+      expect.objectContaining({ sessionHandle, title: 'Work' }),
+    ]);
+    host.stop();
+  });
+
   it('does not rewrite unchanged endpoint status for RPC requests or watchdog ticks', async () => {
     const harness = createHarness();
     seedEnabledWithEndpoint(harness.storage);

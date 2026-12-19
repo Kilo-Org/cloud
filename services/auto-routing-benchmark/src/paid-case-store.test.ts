@@ -13,6 +13,8 @@ import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import type { PaidCaseKey, PaidCaseRunRow, PaidCreditOwner } from './paid-case-store';
 import { completePaidCaseStatements } from './db';
 import {
+  CASE_INFERENCE_MAX_REQUESTS,
+  CASE_INFERENCE_MAX_SPEND_MICRODOLLARS,
   PAID_CASE_UNUSABLE_REASON,
   acceptPaidAttemptUsageStatements,
   activatePaidBenchmarkRequestStatements,
@@ -82,6 +84,60 @@ function key(overrides: Partial<PaidCaseKey> = {}): PaidCaseKey {
     caseId: CASE,
     ...overrides,
   };
+}
+
+function seedExecutedModelRequest(
+  sqlite: DatabaseSync,
+  input: { id?: string; generation: number; state?: string; caseKey?: PaidCaseKey }
+): string {
+  const id = input.id ?? crypto.randomUUID();
+  const caseKey = input.caseKey ?? key();
+  sqlite
+    .prepare(
+      `INSERT INTO paid_model_requests
+        (id, engine_identity, model, variant, rep, case_id, generation, state, created_at,
+          updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`
+    )
+    .run(
+      id,
+      caseKey.engineIdentity,
+      caseKey.model,
+      caseKey.variant,
+      caseKey.rep,
+      caseKey.caseId,
+      input.generation,
+      input.state ?? 'admitted'
+    );
+  return id;
+}
+
+function seedModelRequestUsage(
+  sqlite: DatabaseSync,
+  modelRequestId: string,
+  microdollars: number,
+  input: { generation: number; caseKey?: PaidCaseKey }
+): void {
+  const caseKey = input.caseKey ?? key();
+  sqlite
+    .prepare(
+      `INSERT INTO paid_attempt_usage
+        (usage_id, model_request_id, request_id, engine_identity, model, variant, rep, case_id,
+          generation, owner_type, owner_id, microdollars, platform_covered, created_at)
+      VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, 'user', 'alice', ?, 0,
+        '2026-01-01T00:00:00.000Z')`
+    )
+    .run(
+      crypto.randomUUID(),
+      modelRequestId,
+      caseKey.engineIdentity,
+      caseKey.model,
+      caseKey.variant,
+      caseKey.rep,
+      caseKey.caseId,
+      input.generation,
+      microdollars
+    );
 }
 
 type BatchResult = { results: Record<string, unknown>[]; meta: { changes: number } };
@@ -967,6 +1023,130 @@ describe('per-model request payer selection', () => {
     expect(await admitModelRequest(db, second)).toMatchObject({
       state: 'admitted',
       project_id: secondProject,
+    });
+  });
+
+  it('refuses pool selection once the generation exhausted its request cap', async () => {
+    const run = await caseRun(db);
+    for (let index = 0; index < CASE_INFERENCE_MAX_REQUESTS; index += 1)
+      seedExecutedModelRequest(sqlite, { generation: run.generation });
+    const selected = await selectModelRequest(db, {
+      generation: run.generation,
+      modelRequestId: UUID_1,
+    });
+    expect(selected).toMatchObject({
+      state: 'refused',
+      reason: 'case_request_limit_exceeded',
+    });
+    expect(selected?.pool_request_id).toBeNull();
+  });
+
+  it('refuses platform selection once the generation exhausted its spend cap', async () => {
+    const run = await caseRun(db);
+    await db.batch(platformCoverageStatements(db, { key: key() }));
+    const prior = seedExecutedModelRequest(sqlite, { generation: run.generation });
+    seedModelRequestUsage(sqlite, prior, CASE_INFERENCE_MAX_SPEND_MICRODOLLARS, {
+      generation: run.generation,
+    });
+    const selected = await selectModelRequest(db, {
+      generation: run.generation,
+      modelRequestId: UUID_1,
+      platformOrganizationId: 'org-benchmark',
+    });
+    expect(selected).toMatchObject({
+      state: 'refused',
+      reason: 'case_spend_limit_exceeded',
+      owner_type: null,
+      owner_id: null,
+      pool_request_id: null,
+      platform_covered: 0,
+      platform_organization_id: null,
+      project_id: null,
+    });
+  });
+
+  it('reserves estimated spend for admitted-but-unbooked requests', async () => {
+    const run = await caseRun(db);
+    await db.batch(platformCoverageStatements(db, { key: key() }));
+    const spent = seedExecutedModelRequest(sqlite, { generation: run.generation });
+    seedModelRequestUsage(sqlite, spent, CASE_INFERENCE_MAX_SPEND_MICRODOLLARS - 3_000_000, {
+      generation: run.generation,
+    });
+    const first = await selectModelRequest(db, {
+      generation: run.generation,
+      modelRequestId: UUID_1,
+      platformOrganizationId: 'org-benchmark',
+    });
+    expect(first).toMatchObject({ state: 'selecting', platform_covered: 1 });
+    expect(
+      await admitModelRequest(db, {
+        generation: run.generation,
+        modelRequestId: UUID_1,
+        assignmentId: ASSIGNMENT_1,
+      })
+    ).toMatchObject({ state: 'admitted' });
+
+    const second = await selectModelRequest(db, {
+      generation: run.generation,
+      modelRequestId: UUID_2,
+      assignmentId: ASSIGNMENT_2,
+      usageId: USAGE_2,
+      platformOrganizationId: 'org-benchmark',
+    });
+    expect(second).toMatchObject({ state: 'refused', reason: 'case_spend_limit_exceeded' });
+    expect(second.platform_covered).toBe(0);
+  });
+
+  it('refuses pool admission at the request cap after selection', async () => {
+    const run = await caseRun(db);
+    const verified = await selectModelRequest(db, {
+      generation: run.generation,
+      modelRequestId: UUID_1,
+    });
+    expect(verified?.state).toBe('selecting');
+    for (let index = 0; index < CASE_INFERENCE_MAX_REQUESTS; index += 1)
+      seedExecutedModelRequest(sqlite, { generation: run.generation });
+    const results = await db.batch(
+      admitPaidModelRequestStatements(db, {
+        key: key(),
+        generation: run.generation,
+        runId: 'run-1',
+        modelRequestId: UUID_1,
+        assignmentId: ASSIGNMENT_1,
+        verified,
+      })
+    );
+    expect(paidModelRequestAdmission(results)).toEqual({ changed: false, row: null });
+    expect(await readPaidModelRequest(db, UUID_1)).toMatchObject({ state: 'selecting' });
+  });
+
+  it('refuses platform admission at the spend cap after selection', async () => {
+    const run = await caseRun(db);
+    await db.batch(platformCoverageStatements(db, { key: key() }));
+    const verified = await selectModelRequest(db, {
+      generation: run.generation,
+      modelRequestId: UUID_1,
+      platformOrganizationId: 'org-benchmark',
+    });
+    expect(verified).toMatchObject({ state: 'selecting', platform_covered: 1 });
+    const prior = seedExecutedModelRequest(sqlite, { generation: run.generation });
+    seedModelRequestUsage(sqlite, prior, CASE_INFERENCE_MAX_SPEND_MICRODOLLARS, {
+      generation: run.generation,
+    });
+    const results = await db.batch(
+      admitPaidModelRequestStatements(db, {
+        key: key(),
+        generation: run.generation,
+        runId: 'run-1',
+        modelRequestId: UUID_1,
+        assignmentId: ASSIGNMENT_1,
+        verified,
+      })
+    );
+    expect(paidModelRequestAdmission(results)).toEqual({ changed: false, row: null });
+    expect(await readPaidModelRequest(db, UUID_1)).toMatchObject({
+      state: 'selecting',
+      platform_covered: 1,
     });
   });
 });

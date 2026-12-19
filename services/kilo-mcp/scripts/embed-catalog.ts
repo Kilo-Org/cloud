@@ -175,13 +175,16 @@ async function cfRequest(
         ...init?.headers,
       },
     });
-    let body: CfEnvelope = {};
+    let parsed: unknown;
+    let parseFailed = false;
     try {
-      body = (await response.json()) as CfEnvelope;
+      parsed = await response.json();
     } catch {
-      // A non-JSON body is reported through the status check below.
+      parseFailed = true;
     }
-    if (!response.ok || body.success === false) {
+    const isObject = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed);
+    const body: CfEnvelope = isObject ? (parsed as CfEnvelope) : {};
+    if (!response.ok || (isObject && body.success === false)) {
       const apiError = new CfApiError(
         `Cloudflare API ${init?.method ?? 'GET'} ${path} failed (HTTP ${response.status}): ${errorDetail(body) || 'no error detail'}`,
         response.status
@@ -200,6 +203,13 @@ async function cfRequest(
         throw apiError;
       }
     } else {
+      if (!isObject) {
+        const reason = parseFailed ? 'body is not valid JSON' : 'body is not a JSON object';
+        throw new CfApiError(
+          `Cloudflare API ${init?.method ?? 'GET'} ${path} returned an invalid response (HTTP ${response.status}): ${reason}`,
+          response.status
+        );
+      }
       return body.result;
     }
   }

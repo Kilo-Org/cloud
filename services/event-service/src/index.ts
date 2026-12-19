@@ -336,11 +336,13 @@ async function mintConnectionTicket(
     });
     return { kind: 'rejected' };
   }
+  const mintedAt = Date.now();
   const body = {
     userId,
     ...(deviceSessionId ? { deviceSessionId } : {}),
     secret: crypto.randomUUID(),
-    expiresAt: Date.now() + CONNECTION_TICKET_TTL_MS,
+    expiresAt: mintedAt + CONNECTION_TICKET_TTL_MS,
+    mintedAt,
   } satisfies TicketMintRequest;
   try {
     const id = env.CONNECTION_TICKET_DO.newUniqueId();
@@ -356,7 +358,7 @@ async function mintConnectionTicket(
 }
 
 type ConnectionTicketConsume =
-  | { kind: 'ok'; userId: string; deviceSessionId?: string }
+  | { kind: 'ok'; userId: string; deviceSessionId?: string; mintedAt: number }
   | { kind: 'invalid' }
   | { kind: 'secret_unavailable' }
   | { kind: 'unavailable'; reason: DurableObjectFailureReason };
@@ -402,7 +404,12 @@ async function consumeConnectionTicket(
   }
   try {
     const consumed = await stub.consume(secret);
-    return consumed ? { kind: 'ok', ...consumed } : { kind: 'invalid' };
+    if (!consumed) return { kind: 'invalid' };
+    return {
+      kind: 'ok',
+      ...consumed,
+      mintedAt: consumed.mintedAt ?? parsed.expiresAt - CONNECTION_TICKET_TTL_MS,
+    };
   } catch (error) {
     if (isTransientDurableObjectFailure(error) || isDurableObjectRetryDeadline(error)) {
       return { kind: 'unavailable', reason: durableObjectFailureReason(error) };
@@ -602,7 +609,7 @@ app.get('/connect', async c => {
     logger.debug('connect: ticket consume failed');
     return c.json({ error: 'Unauthorized' }, 401);
   }
-  const { userId, deviceSessionId } = consumed;
+  const { userId, deviceSessionId, mintedAt } = consumed;
   logger.setTags({ userId });
   logger.debug('connect: websocket upgrade', { userId });
 
@@ -612,9 +619,11 @@ app.get('/connect', async c => {
 
   const upstreamUrl = new URL(c.req.raw.url);
   upstreamUrl.searchParams.delete('deviceSessionId');
+  upstreamUrl.searchParams.delete('mintedAt');
   if (deviceSessionId) {
     upstreamUrl.searchParams.set('deviceSessionId', deviceSessionId);
   }
+  upstreamUrl.searchParams.set('mintedAt', String(mintedAt));
   const upstreamHeaders = new Headers(c.req.raw.headers);
   if (shouldEchoProtocol) {
     upstreamHeaders.set('Sec-WebSocket-Protocol', ACCEPTED_WEBSOCKET_PROTOCOL);

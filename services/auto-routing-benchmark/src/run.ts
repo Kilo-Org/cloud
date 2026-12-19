@@ -132,6 +132,7 @@ import {
   readPaidBenchmarkRequest,
   readPaidCaseRun,
   releasePaidCaseGenerationStatements,
+  terminalizeCaseGenerationStatements,
   type LivePendingRecoveryRow,
   type PaidCaseGeneration,
   type PaidCaseKey,
@@ -176,6 +177,7 @@ import {
   parseContainerRunResponse,
   runDeciderCaseViaCli,
   warmUpCliContainer,
+  type PaidLaunchExecutionKey,
 } from './cli-runner';
 import { variantFromStorage, variantToStorage } from './reasoning-effort';
 import {
@@ -260,7 +262,11 @@ import {
   type MeasuredCase,
 } from './measurement-revision';
 import { isProbeCase } from './datasets/probe-cases';
-import { BENCHMARK_CASE_HEADER, issueCaseInferenceCapability } from './case-inference-capability';
+import {
+  BENCHMARK_CASE_HEADER,
+  issueCaseInferenceCapability,
+  issueCaseResultCapability,
+} from './case-inference-capability';
 import { BENCHMARK_CASE_INFERENCE_PATH } from '@kilocode/auto-routing-contracts';
 import { applyProbeActivations } from './probe-activation';
 import { BenchmarkProbeFamilyError, runCancellableProbeCase } from './probe/executor';
@@ -268,6 +274,7 @@ import { agenticEligibilityView, pairsMissingProbeResults } from './probe/eligib
 import { pauseUnfundedPaidRequests } from './paid-benchmark';
 import { PaidBenchmarkPlanSchema } from './paid-benchmark-plan';
 import { readAutoRoutingBenchmarkSecret } from './secrets';
+import { SummaryGroup } from './summary-stats';
 
 /** One exact Pool entry identity used throughout a decider/classifier run. */
 export type RunModelEntry = {
@@ -3685,6 +3692,34 @@ async function caseInferenceProxy(
 }
 
 /**
+ * Issues the result-callback capability for one exact paid attempt. It binds the callback
+ * body's execution identity (including the claim token and the attempt start) to the signed
+ * headers, so the Worker can authenticate and authorize `/container/case-result` before
+ * reading the body or querying D1.
+ */
+async function caseResultCallback(
+  env: Env,
+  capabilitySecret: string,
+  execution: PaidLaunchExecutionKey & { attemptStartedAt: number }
+) {
+  const issued = await issueCaseResultCapability(capabilitySecret, {
+    runId: execution.runId,
+    model: execution.model,
+    variant: execution.variant,
+    rep: execution.rep,
+    caseId: execution.caseId,
+    token: execution.token,
+    attemptStartedAt: execution.attemptStartedAt,
+  });
+  return {
+    url: env.BENCH_RESULT_URL,
+    execution,
+    authorization: issued.authorization,
+    claim: issued.claimHeader,
+  };
+}
+
+/**
  * Open the global case run for this exact slot and report whether this invocation may
  * infer.
  *
@@ -4269,8 +4304,17 @@ async function processDeciderJob(
                     deliveryWindowMs,
                   });
                 })
-            : async () =>
-                runDeciderCaseViaCli(env, {
+            : async () => {
+                const resultCallback = await caseResultCallback(env, capabilitySecret, {
+                  ...execution,
+                  attemptStartedAt: startedAt,
+                  retried,
+                  priorCostUsd,
+                  priorUsage,
+                  canonicalGeneration,
+                  engineIdentity: state.engineIdentity,
+                });
+                return runDeciderCaseViaCli(env, {
                   instanceName,
                   model: message.model,
                   benchCase: launch.benchCase,
@@ -4279,18 +4323,7 @@ async function processDeciderJob(
                   orgId: benchmarkOrgId,
                   variant: cliVariant,
                   inferenceProxy: inference,
-                  resultCallback: {
-                    url: env.BENCH_RESULT_URL,
-                    execution: {
-                      ...execution,
-                      attemptStartedAt: startedAt,
-                      retried,
-                      priorCostUsd,
-                      priorUsage,
-                      canonicalGeneration,
-                      engineIdentity: state.engineIdentity,
-                    },
-                  },
+                  resultCallback,
                 }).catch((error: unknown) => {
                   if (
                     isRetryableContainerAvailabilityError(error) ||
@@ -4300,6 +4333,7 @@ async function processDeciderJob(
                     throw error;
                   throw new AmbiguousBenchmarkExecutionError(startedAt, { cause: error });
                 });
+              };
         const first = await invokeCase();
         // A trusted Worker stop is authoritative and independent of prior calls, cost and
         // output: it is handled before the empty-output retry and before the user
@@ -4643,6 +4677,43 @@ async function processDeciderJob(
             if (outcome === 'quarantined') return;
           }
           throw new BenchmarkInfraUnavailableError('Case inference infrastructure is unavailable.');
+        }
+        if (result.stop?.reason === 'case_limit_exceeded') {
+          // A per-case request, spend or output-token limit ended this generation. Close the
+          // exact canonical generation so the run settles without grading it, pausing the
+          // request as unfunded, or counting this slot as a missing lane failure.
+          if (canonicalGeneration !== undefined) {
+            await env.BENCH_DB.batch(
+              terminalizeCaseGenerationStatements(env.BENCH_DB, {
+                key: caseKey,
+                generation: {
+                  runId: execution.runId,
+                  token: execution.token,
+                  generation: canonicalGeneration,
+                },
+                reason: 'This case reached its per-generation inference limit.',
+                transitionId: `case-limit:${execution.runId}:${benchCase.id}:${canonicalGeneration}`,
+              })
+            ).catch((error: unknown) => {
+              console.warn(
+                JSON.stringify({
+                  event: 'benchmark_case_limit_terminalize_failed',
+                  runId: message.runId,
+                  caseId: benchCase.id,
+                  errorCategory: benchmarkErrorCategory(error),
+                })
+              );
+            });
+          }
+          console.log(
+            JSON.stringify({
+              event: 'benchmark_case_limit_exceeded',
+              runId: message.runId,
+              caseId: benchCase.id,
+              generation: canonicalGeneration ?? null,
+            })
+          );
+          return;
         }
         if (result.stop?.reason === 'not_live') {
           // The generation is gone (paused elsewhere, closed, superseded). Not a measurement,
@@ -5996,69 +6067,45 @@ export async function finalizeRunIfComplete(
 export function summarize(rows: CaseResultRow[], kind: BenchmarkKind): BenchmarkModelSummary[] {
   // Group by (model, variant, routeKey). Classifier rows use '*' because
   // classification has no decider taxonomy route. variant '' → null on emit.
-  const groups = new Map<string, CaseResultRow[]>();
+  const groups = new Map<string, { stats: SummaryGroup; rows: CaseResultRow[] }>();
   for (const row of rows) {
     const routeKey = kind === 'classifier' ? '*' : (row.route_key ?? '*');
-    const storedVariant = row.variant ?? '';
-    const key = `${row.model}\0${storedVariant}\0${routeKey}`;
-    const existing = groups.get(key);
-    if (existing) {
-      existing.push(row);
-    } else {
-      groups.set(key, [row]);
+    const key = `${row.model}\0${row.variant ?? ''}\0${routeKey}`;
+    let entry = groups.get(key);
+    if (!entry) {
+      entry = { stats: new SummaryGroup(), rows: [] };
+      groups.set(key, entry);
     }
+    entry.rows.push(row);
+    const { score, cost_usd, latency_ms, error, timed_out } = row;
+    entry.stats.add(score, cost_usd, latency_ms, error !== null, Boolean(timed_out));
   }
-
-  return [...groups.entries()].map(([key, group]) => {
+  return [...groups.entries()].map(([key, { stats, rows: group }]) => {
     const [model, storedVariant, routeKey] = key.split('\0');
-    const latencies = group.map(r => r.latency_ms).toSorted((a, b) => a - b);
-    const costs = group.filter(r => r.cost_usd !== null);
     // Only classifier rows carry route_hit; decider groups stay null.
     const routeGraded = group.filter(r => r.route_hit !== null);
-    const p95LatencyMs =
-      latencies.length > 0
-        ? (latencies[Math.min(latencies.length - 1, Math.ceil(0.95 * latencies.length) - 1)] ??
-          null)
-        : null;
-    const averageTokens = (
+    const avg = (
       field: 'input_tokens' | 'cached_input_tokens' | 'output_tokens' | 'reasoning_tokens'
-    ): number | null => {
+    ) => {
       let total = 0;
       let count = 0;
       for (const row of group) {
-        const value = row[field];
-        if (value !== null) {
-          total += value;
+        if (row[field] !== null) {
+          total += row[field];
           count++;
         }
       }
       return count > 0 ? total / count : null;
     };
-    return {
-      model,
-      variant: variantFromStorage(storedVariant),
-      routeKey: routeKey as BenchmarkModelSummary['routeKey'],
-      accuracy: Number((group.reduce((a, r) => a + r.score, 0) / group.length).toFixed(4)),
-      avgCostUsd: costs.length
-        ? Number((costs.reduce((a, r) => a + (r.cost_usd ?? 0), 0) / costs.length).toFixed(8))
-        : null,
-      avgInputTokens: averageTokens('input_tokens'),
-      avgCachedInputTokens: averageTokens('cached_input_tokens'),
-      avgOutputTokens: averageTokens('output_tokens'),
-      avgReasoningTokens: averageTokens('reasoning_tokens'),
-      avgLatencyMs: Math.round(group.reduce((a, r) => a + r.latency_ms, 0) / group.length),
-      p50LatencyMs: latencies[Math.floor(latencies.length / 2)] ?? null,
-      p95LatencyMs,
-      cases: group.length,
-      // `avgCostUsd` above divides by exactly this many rows. The console needs
-      // it to report a route's total without charging its unpriced cases.
-      costedCases: costs.length,
-      errors: group.filter(r => r.error !== null).length,
-      timeouts: group.filter(r => r.timed_out).length,
+    return stats.summarize(model, variantFromStorage(storedVariant), routeKey, {
+      avgInputTokens: avg('input_tokens'),
+      avgCachedInputTokens: avg('cached_input_tokens'),
+      avgOutputTokens: avg('output_tokens'),
+      avgReasoningTokens: avg('reasoning_tokens'),
       routeAccuracy: routeGraded.length
         ? Number((routeGraded.filter(r => r.route_hit).length / routeGraded.length).toFixed(4))
         : null,
-    };
+    });
   });
 }
 

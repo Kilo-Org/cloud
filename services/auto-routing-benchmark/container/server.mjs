@@ -8,7 +8,7 @@
 
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { chmod, chown, lstat, mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { addAbortSignal, Readable } from 'node:stream';
@@ -18,6 +18,26 @@ const PORT = 3000;
 const DEFAULT_TIMEOUT_MS = 180_000;
 const STDOUT_CAP_BYTES = 2 * 1024 * 1024; // 2MB
 const STDERR_CAP_BYTES = 4 * 1024; // 4KB tail
+// The untrusted CLI runs as this unprivileged user, never as root (PID 1). The image
+// creates the same uid/gid and locks /app/server.mjs so the child cannot read or modify it.
+const BENCH_UID = 10001;
+const BENCH_GID = 10001;
+// Shared writable directories where an untrusted child could leave state between cases.
+const SHARED_TEMP_DIRS = ['/tmp', '/var/tmp', '/dev/shm'];
+// The child gets a minimal allowlisted environment instead of inheriting PID 1's secrets.
+const CHILD_ENV_ALLOWLIST = [
+  'PATH',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'TZ',
+  'TERM',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'NODE_EXTRA_CA_CERTS',
+  'KILO_DISABLE_AUTOUPDATE',
+  'PWD',
+];
 
 // The only paths the CLI sends for inference, mapped to the worker's case-inference api.
 // The CLI's paths are fixed literals, so the proxy can hold an exact table instead of
@@ -63,6 +83,11 @@ const MODEL_REQUEST_ID_HEADER = 'x-kilo-benchmark-model-request-id';
 // The Worker-origin-only stop marker. It is trusted only on a refusal (never on an admitted
 // upstream reply), never taken from provider text, and it is never forwarded to the CLI.
 const CASE_STOP_HEADER = 'x-kilo-benchmark-stop';
+// The case-result capability headers. The bearer token is signed over the execution claim in
+// the second header; both are sent on the callback, never logged, and verified by the Worker
+// before it reads the callback body or queries D1.
+const CASE_RESULT_CLAIM_HEADER = 'x-kilo-benchmark-case-result';
+const PERMANENT_RESULT_REJECTION_STATUSES = new Set([400, 401, 403, 404, 413]);
 // Distinguishes a synchronous `/run` response whose callback delivery already settled (or
 // has no callback delivery pending) from one answered early while `deliverResult` retries in
 // the background. The worker only arms its prompt idle shutdown on the former.
@@ -73,6 +98,8 @@ const CASE_STOP_REASONS = new Set([
   'no_payer',
   'cancelled',
   'not_live',
+  // case_limit_exceeded: a per-case inference limit ended this generation.
+  'case_limit_exceeded',
   // infra_unavailable: Worker could not verify billing/gateway before any provider call.
   // model_permanently_failed: the pair is terminally failed. Both are the shared names.
   'infra_unavailable',
@@ -82,10 +109,19 @@ const CASE_STOP_REASONS = new Set([
 const PROXY_DROPPED_HEADERS = new Set([
   'authorization',
   'x-api-key',
+  'cookie',
+  'proxy-authorization',
+  'forwarded',
+  'x-internal-api-key',
   'host',
   'connection',
-  'content-length',
+  'keep-alive',
+  'proxy-connection',
+  'te',
+  'trailer',
   'transfer-encoding',
+  'upgrade',
+  'content-length',
   'accept-encoding',
   'expect',
   'x-kilo-benchmark-case',
@@ -95,6 +131,9 @@ const PROXY_DROPPED_HEADERS = new Set([
   'x-kilo-benchmark-stop',
   'x-kilo-benchmark-admission',
 ]);
+// Untrusted CLI headers in these families can carry tenant routing, forwarding or internal
+// credentials; no legitimate CLI protocol header uses them.
+const PROXY_DROPPED_HEADER_PREFIXES = ['x-kilocode-', 'x-kilo-', 'x-forwarded-'];
 const PROXY_BODY_CAP_BYTES = 8 * 1024 * 1024;
 const DEBUG_ROUTER_LIST_PATH = '/api/auto-routing/custom-routers';
 // Matches DEFAULT_BENCHMARK_ORG_ID in @kilocode/auto-routing-contracts.
@@ -114,6 +153,8 @@ const PROXY_FORWARDED_RESPONSE_HEADERS = new Set([
 let caseProxy = null; // normalized CaseInferenceProxy
 let proxyPort = null;
 let proxyStart = null;
+// Once post-case cleanup cannot be verified, this container slot must never run another case.
+let slotRetired = null; // null or cleanup failure detail
 
 function sendJson(res, status, body, headers) {
   const payload = JSON.stringify(body);
@@ -136,7 +177,13 @@ function proxyHeaders(req, extra) {
   const headers = {};
   for (const [name, value] of Object.entries(req.headers)) {
     const lowered = name.toLowerCase();
-    if (PROXY_DROPPED_HEADERS.has(lowered) || !PROXY_HEADER_NAME.test(lowered)) continue;
+    if (
+      PROXY_DROPPED_HEADERS.has(lowered) ||
+      PROXY_DROPPED_HEADER_PREFIXES.some(prefix => lowered.startsWith(prefix)) ||
+      !PROXY_HEADER_NAME.test(lowered)
+    ) {
+      continue;
+    }
     if (typeof value !== 'string') continue;
     headers[lowered] = value;
   }
@@ -510,6 +557,16 @@ function exitWhenIdle() {
   }
 }
 
+// Stop accepting new work and exit once every in-flight response and result delivery has
+// settled. The container runtime starts a fresh instance for the next request, so a
+// retired slot is never reused.
+function beginShutdown() {
+  if (stopRequested) return;
+  stopRequested = true;
+  server.close();
+  exitWhenIdle();
+}
+
 function serializeCli(run) {
   activeCliJobs += 1;
   const next = runChain.then(run).finally(() => {
@@ -615,24 +672,41 @@ function cancelCase(execution) {
 // case can never swap the capability out from under the running one.
 function runCaseSerialized(params, job, proxy, debug = null) {
   return serializeCli(async () => {
-    if (stopRequested) throw new NotStartedError('container is stopping', 'shutdown');
+    if (stopRequested && slotRetired === null) {
+      throw new NotStartedError('container is stopping', 'shutdown');
+    }
     if (job?.cancelled) throw new NotStartedError('case cancelled', 'cancelled');
-    if (debug !== null) {
-      const listener = await startDebugProxy(debug);
-      try {
-        return await runCase({ ...params, debugProxyOrigin: listener.origin }, job);
-      } finally {
-        await listener.close();
-      }
-    }
-    if (proxy === null) return runCase(params, job);
-    await ensureProxy();
-    caseProxy = proxy;
+    assertSlotUsable();
+    let result;
+    let runError = null;
     try {
-      return await runCase(params, job);
-    } finally {
-      if (caseProxy === proxy) caseProxy = null;
+      if (debug !== null) {
+        const listener = await startDebugProxy(debug);
+        try {
+          result = await runCase({ ...params, debugProxyOrigin: listener.origin }, job);
+        } finally {
+          await listener.close();
+        }
+      } else if (proxy === null) {
+        result = await runCase(params, job);
+      } else {
+        await ensureProxy();
+        caseProxy = proxy;
+        result = await runCase(params, job);
+      }
+    } catch (error) {
+      runError = error;
     }
+    // Drop the inference capability before reaping any surviving child processes.
+    if (caseProxy === proxy) caseProxy = null;
+    try {
+      await resetCaseState();
+    } catch {
+      // resetCaseState already retired the slot and started draining this container. A
+      // cleanup failure must never replace the case result that already completed.
+    }
+    if (runError !== null) throw runError;
+    return result;
   });
 }
 
@@ -670,6 +744,13 @@ function logCaseEvent(event, context, details, level = 'log') {
 // attempt fails, `onRetrying` lets the caller answer while later attempts continue.
 async function deliverResult(callback, outcome, context, onRetrying) {
   const body = JSON.stringify({ execution: callback.execution, outcome });
+  const headers = { 'content-type': 'application/json' };
+  if (typeof callback.authorization === 'string' && callback.authorization.length > 0) {
+    headers.authorization = callback.authorization;
+  }
+  if (typeof callback.claim === 'string' && callback.claim.length > 0) {
+    headers[CASE_RESULT_CLAIM_HEADER] = callback.claim;
+  }
   let category = 'http_error';
   for (let attempt = 1; attempt <= RESULT_DELIVERY_ATTEMPTS; attempt++) {
     const details = { attempt, outcome: outcome.kind };
@@ -680,8 +761,9 @@ async function deliverResult(callback, outcome, context, onRetrying) {
     try {
       const response = await fetch(callback.url, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers,
         body,
+        redirect: 'manual',
         signal: AbortSignal.timeout(10_000),
       });
       if (response.ok) {
@@ -691,11 +773,14 @@ async function deliverResult(callback, outcome, context, onRetrying) {
         });
         return;
       }
-      if (response.status === 404) {
+      if (
+        PERMANENT_RESULT_REJECTION_STATUSES.has(response.status) ||
+        (response.status >= 300 && response.status < 400)
+      ) {
         logCaseEvent(
           'benchmark_container_result_rejected',
           context,
-          { ...details, category: 'not_found' },
+          { ...details, category: response.status === 404 ? 'not_found' : 'rejected' },
           'warn'
         );
         return;
@@ -845,15 +930,22 @@ function executionContext(callback, model, variant) {
 let warmup = null;
 function warmUpOnce() {
   if (!warmup) {
-    const env = { ...process.env, KILO_DISABLE_SESSION_INGEST: '1', NO_COLOR: '1' };
-    delete env.KILO_AUTH_CONTENT;
-    delete env.KILO_API_URL;
-    delete env.KILO_ORG_ID;
-    warmup = serializeCli(() =>
-      withWorkspace(cwd =>
-        runCli({ args: ['db', 'path'], cwd, env, timeoutMs: DEFAULT_TIMEOUT_MS })
-      )
-    ).then(
+    warmup = serializeCli(async () => {
+      assertSlotUsable();
+      try {
+        return await withWorkspace(({ cwd, env: caseEnv }) => {
+          const env = {
+            ...sanitizedChildEnv(),
+            ...caseEnv,
+            KILO_DISABLE_SESSION_INGEST: '1',
+            NO_COLOR: '1',
+          };
+          return runCli({ args: ['db', 'path'], cwd, env, timeoutMs: DEFAULT_TIMEOUT_MS });
+        });
+      } finally {
+        await resetCaseState();
+      }
+    }).then(
       result => {
         if (result.exitCode !== 0) warmup = null;
         return result;
@@ -867,6 +959,28 @@ function warmUpOnce() {
   return warmup;
 }
 
+function sanitizedChildEnv() {
+  const env = {};
+  for (const key of CHILD_ENV_ALLOWLIST) {
+    const value = process.env[key];
+    if (typeof value === 'string') env[key] = value;
+  }
+  return env;
+}
+
+const activeCaseDirs = new Set();
+
+function caseEnvironment(dirs) {
+  return {
+    HOME: dirs.home,
+    XDG_CONFIG_HOME: dirs.config,
+    XDG_DATA_HOME: dirs.data,
+    XDG_CACHE_HOME: dirs.cache,
+    XDG_STATE_HOME: dirs.state,
+    TMPDIR: dirs.tmp,
+  };
+}
+
 async function withWorkspace(run) {
   let dir;
   try {
@@ -877,10 +991,229 @@ async function withWorkspace(run) {
       'workspace_error'
     );
   }
+  activeCaseDirs.add(dir);
+  const home = join(dir, 'home');
+  const local = join(home, '.local');
+  const dirs = {
+    home,
+    config: join(home, '.config'),
+    data: join(local, 'share'),
+    cache: join(home, '.cache'),
+    state: join(local, 'state'),
+    tmp: join(home, 'tmp'),
+  };
   try {
-    return await run(dir);
-  } finally {
-    await rm(dir, { recursive: true, force: true }).catch(() => {});
+    for (const path of [
+      dir,
+      home,
+      local,
+      dirs.config,
+      dirs.data,
+      dirs.cache,
+      dirs.state,
+      dirs.tmp,
+    ]) {
+      await mkdir(path, { recursive: true, mode: 0o700 });
+      await chmod(path, 0o700);
+      await chown(path, BENCH_UID, BENCH_GID);
+    }
+  } catch (error) {
+    throw new NotStartedError(
+      error instanceof Error ? error.message : 'case workspace failed',
+      'workspace_error'
+    );
+  }
+  return await run({ cwd: dir, env: caseEnvironment(dirs) });
+}
+
+function isMissingPathError(error) {
+  return error instanceof Error && error.code === 'ENOENT';
+}
+
+function isGoneProcessError(error) {
+  return error instanceof Error && (error.code === 'ESRCH' || error.code === 'ENOENT');
+}
+
+function cleanupFailure(message, error) {
+  const detail = error instanceof Error ? error.message : String(error);
+  const failure = new Error(`${message}: ${detail}`);
+  if (error instanceof Error && typeof error.code === 'string') failure.code = error.code;
+  return failure;
+}
+
+function assertSlotUsable() {
+  if (slotRetired !== null) {
+    throw new NotStartedError(`container slot retired: ${slotRetired}`, 'cleanup_failed');
+  }
+}
+
+async function benchProcessIds() {
+  let entries;
+  try {
+    entries = await readdir('/proc');
+  } catch (error) {
+    throw cleanupFailure('failed to scan /proc', error);
+  }
+  const pids = [];
+  for (const rawEntry of entries) {
+    const entry = typeof rawEntry === 'string' ? rawEntry : rawEntry?.name;
+    if (typeof entry !== 'string' || !/^\d+$/.test(entry)) continue;
+    let status;
+    try {
+      status = await readFile(`/proc/${entry}/status`, 'utf8');
+    } catch (error) {
+      if (isGoneProcessError(error)) continue;
+      throw cleanupFailure(`failed to read /proc/${entry}/status`, error);
+    }
+    const match = /^Uid:\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)/m.exec(status);
+    if (!match) continue;
+    if (!match.slice(1).some(uid => Number(uid) === BENCH_UID)) continue;
+    // A zombie/dead child remains in /proc until reaped but is no longer running.
+    const state = /^State:\s*(\S)/m.exec(status)?.[1]?.toUpperCase();
+    if (state === 'Z' || state === 'X') continue;
+    pids.push(Number(entry));
+  }
+  return pids;
+}
+
+async function killBenchProcesses() {
+  // Stop every surviving child-user process first (including setsid-detached daemons),
+  // then kill them, bounded so an unkillable entry cannot stall the next case.
+  let signalFailure = null;
+  for (let round = 0; round < 5; round += 1) {
+    const pids = await benchProcessIds();
+    if (pids.length === 0) {
+      if (signalFailure !== null) throw signalFailure;
+      return;
+    }
+    for (const pid of pids) {
+      try {
+        process.kill(pid, 'SIGSTOP');
+      } catch (error) {
+        if (!isGoneProcessError(error)) {
+          signalFailure ??= cleanupFailure(`failed to stop process ${pid}`, error);
+        }
+      }
+    }
+    for (const pid of pids) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch (error) {
+        if (!isGoneProcessError(error)) {
+          signalFailure ??= cleanupFailure(`failed to kill process ${pid}`, error);
+        }
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  const remaining = await benchProcessIds();
+  if (remaining.length > 0) {
+    const detail = signalFailure === null ? '' : ` (${signalFailure.message})`;
+    throw new Error(`child processes still alive after cleanup: ${remaining.join(', ')}${detail}`);
+  }
+  if (signalFailure !== null) throw signalFailure;
+}
+
+// Removes bench-owned entries under a shared temp directory without following symlinks or
+// deleting entries owned by any other user. Returns whether anything still remains below it.
+async function purgeSharedDirectory(dir, errors) {
+  let entries;
+  try {
+    entries = await readdir(dir);
+  } catch (error) {
+    if (isMissingPathError(error)) return false;
+    errors.push(cleanupFailure(`failed to scan shared temp directory ${dir}`, error));
+    return true;
+  }
+  let remains = false;
+  for (const rawEntry of entries) {
+    const name = typeof rawEntry === 'string' ? rawEntry : rawEntry?.name;
+    if (typeof name !== 'string' || name.length === 0 || name === '.' || name === '..') continue;
+    const path = join(dir, name);
+    let info;
+    try {
+      info = await lstat(path);
+    } catch (error) {
+      if (isMissingPathError(error)) continue;
+      errors.push(cleanupFailure(`failed to inspect shared temp entry ${path}`, error));
+      remains = true;
+      continue;
+    }
+    const owned = info.uid === BENCH_UID;
+    const isSymlink = typeof info.isSymbolicLink === 'function' && info.isSymbolicLink();
+    const isDirectory =
+      !isSymlink &&
+      (typeof info.isDirectory === 'function' ? info.isDirectory() : info.isDirectory === true);
+    if (isDirectory) {
+      const childRemains = await purgeSharedDirectory(path, errors);
+      if (!owned) {
+        remains = true;
+        continue;
+      }
+      if (childRemains) {
+        remains = true;
+        continue;
+      }
+      try {
+        await rm(path, { recursive: true, force: true });
+      } catch (error) {
+        if (isMissingPathError(error)) continue;
+        errors.push(cleanupFailure(`failed to remove shared temp entry ${path}`, error));
+        remains = true;
+      }
+    } else if (owned) {
+      try {
+        await rm(path, { recursive: true, force: true });
+      } catch (error) {
+        if (isMissingPathError(error)) continue;
+        errors.push(cleanupFailure(`failed to remove shared temp entry ${path}`, error));
+        remains = true;
+      }
+    } else {
+      remains = true;
+    }
+  }
+  return remains;
+}
+
+async function purgeSharedTemp() {
+  const errors = [];
+  for (const dir of SHARED_TEMP_DIRS) {
+    await purgeSharedDirectory(dir, errors);
+  }
+  if (errors.length > 0) {
+    throw new Error(errors.map(error => error.message).join('; '));
+  }
+}
+
+async function resetCaseState() {
+  const errors = [];
+  try {
+    await killBenchProcesses();
+  } catch (error) {
+    errors.push(error);
+  }
+  for (const dir of [...activeCaseDirs]) {
+    try {
+      await rm(dir, { recursive: true, force: true });
+      activeCaseDirs.delete(dir);
+    } catch (error) {
+      if (isMissingPathError(error)) activeCaseDirs.delete(dir);
+      else errors.push(cleanupFailure(`failed to remove case workspace ${dir}`, error));
+    }
+  }
+  try {
+    await purgeSharedTemp();
+  } catch (error) {
+    errors.push(error);
+  }
+  if (errors.length > 0) {
+    const detail = errors
+      .map(error => (error instanceof Error ? error.message : String(error)))
+      .join('; ');
+    slotRetired = detail;
+    beginShutdown();
+    throw new Error(`container cleanup failed: ${detail}`);
   }
 }
 
@@ -913,27 +1246,28 @@ function runCase(
   const args = ['run', '--format', 'json', '--auto', '-m', `kilo/${model}`];
   if (typeof variant === 'string' && variant.length > 0) args.push('--variant', variant);
   const proxyUrl = caseProxy ? proxyOrigin() : debugProxyOrigin;
-  const runEnv = {
-    ...process.env,
-    KILO_AUTH_CONTENT: JSON.stringify({
-      kilo: {
-        type: 'api',
-        key: proxyUrl ? 'benchmark-proxy' : kiloToken,
-        ...(resolvedOrgId ? { organizationId: resolvedOrgId } : {}),
-      },
-    }),
-    KILO_API_URL: proxyUrl ?? kiloApiUrl,
-    // The CLI has independent gateway and decision transports. Keep both on the
-    // run listener; the decision route is deliberately not allowed there.
-    ...(debugProxyOrigin && {
-      KILO_AI_GATEWAY_URL: `${debugProxyOrigin}/api/gateway/v1`,
-      KILO_AUTO_ROUTING_URL: debugProxyOrigin,
-    }),
-    KILO_DISABLE_SESSION_INGEST: '1',
-    ...(resolvedOrgId ? { KILO_ORG_ID: resolvedOrgId } : {}),
-    NO_COLOR: '1',
-  };
-  return withWorkspace(async cwd => {
+  return withWorkspace(({ cwd, env: caseEnv }) => {
+    const runEnv = {
+      ...sanitizedChildEnv(),
+      ...caseEnv,
+      KILO_AUTH_CONTENT: JSON.stringify({
+        kilo: {
+          type: 'api',
+          key: proxyUrl ? 'benchmark-proxy' : kiloToken,
+          ...(resolvedOrgId ? { organizationId: resolvedOrgId } : {}),
+        },
+      }),
+      KILO_API_URL: proxyUrl ?? kiloApiUrl,
+      // The CLI has independent gateway and decision transports. Keep both on the
+      // run listener; the decision route is deliberately not allowed there.
+      ...(debugProxyOrigin && {
+        KILO_AI_GATEWAY_URL: `${debugProxyOrigin}/api/gateway/v1`,
+        KILO_AUTO_ROUTING_URL: debugProxyOrigin,
+      }),
+      KILO_DISABLE_SESSION_INGEST: '1',
+      ...(resolvedOrgId ? { KILO_ORG_ID: resolvedOrgId } : {}),
+      NO_COLOR: '1',
+    };
     const env = isolated ? { ...runEnv, PWD: cwd } : runEnv;
     return runCli({ args, cwd, stdin: prompt, env, timeoutMs, kiloToken, context }, job);
   });
@@ -976,6 +1310,8 @@ async function runCli({ args, cwd, stdin, env, timeoutMs, kiloToken, context }, 
         env,
         stdio: [stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
         detached: true,
+        uid: BENCH_UID,
+        gid: BENCH_GID,
       });
     } catch (error) {
       throw new NotStartedError(
@@ -1398,8 +1734,5 @@ server.listen(PORT, () => {
 
 // Node is PID 1, so SIGTERM needs an explicit handler.
 process.on('SIGTERM', () => {
-  if (stopRequested) return;
-  stopRequested = true;
-  server.close();
-  exitWhenIdle();
+  beginShutdown();
 });

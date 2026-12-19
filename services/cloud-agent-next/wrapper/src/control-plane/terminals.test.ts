@@ -180,6 +180,7 @@ describe('control-plane terminal adapter (B10)', () => {
       KILO_SERVER_PASSWORD: 'inherited',
       OPENCODE_SERVER_USERNAME: 'inherited',
       OPENCODE_SERVER_PASSWORD: 'inherited',
+      KILO_CLOUD_WAKEUP_SECRET: 'inherited',
     });
     try {
       const created = await terminals.handle({
@@ -196,6 +197,7 @@ describe('control-plane terminal adapter (B10)', () => {
         KILO_SERVER_PASSWORD: '',
         OPENCODE_SERVER_USERNAME: '',
         OPENCODE_SERVER_PASSWORD: '',
+        KILO_CLOUD_WAKEUP_SECRET: '',
         BASH_ENV: '',
         ENV: '',
       });

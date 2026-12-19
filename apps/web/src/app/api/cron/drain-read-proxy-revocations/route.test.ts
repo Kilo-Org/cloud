@@ -42,6 +42,10 @@ test.each([undefined, 'Token fixture', 'Bearer', 'Bearer '])(
   async authorization => {
     const response = await GET(request(authorization));
     expect(response.status).toBe(401);
+    expect(response.headers.get('WWW-Authenticate')).toBe('Bearer');
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(response.headers.get('Content-Type')).toContain('application/json');
+    expect(await response.json()).toEqual({ error: 'Unauthorized' });
     expect(readServerSecret).not.toHaveBeenCalled();
     expect(drainPendingReadProxyRevocations).not.toHaveBeenCalled();
     expect(sentryLogger).not.toHaveBeenCalled();
@@ -51,6 +55,10 @@ test.each([undefined, 'Token fixture', 'Bearer', 'Bearer '])(
 test('a well-formed but wrong bearer is a quiet 401 with no Sentry warning spam', async () => {
   const response = await GET(request('Bearer wrong-secret'));
   expect(response.status).toBe(401);
+  expect(response.headers.get('WWW-Authenticate')).toBe('Bearer');
+  expect(response.headers.get('Cache-Control')).toBe('no-store');
+  expect(response.headers.get('Content-Type')).toContain('application/json');
+  expect(await response.json()).toEqual({ error: 'Unauthorized' });
   expect(readServerSecret).toHaveBeenCalledTimes(1);
   expect(drainPendingReadProxyRevocations).not.toHaveBeenCalled();
   expect(sentryLogger).not.toHaveBeenCalled();

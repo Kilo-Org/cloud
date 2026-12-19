@@ -12,7 +12,7 @@ import {
   GitHubRuntimeAuthorizationError,
 } from '@/lib/integrations/github/runtime-authorization';
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
-import { getDevelopmentGitHubAppBotUserId } from '@/lib/integrations/platforms/github/app-identity';
+import { getStandardGitHubAppBotUserIdForEnv } from '@/lib/integrations/platforms/github/app-identity';
 import {
   normalizeWatchPrEvent,
   projectWatchPrEvent,
@@ -115,13 +115,7 @@ export async function observeWatchPrWebhook(input: {
       if (receipt) return;
       const now = new Date().toISOString();
       const selfActorIds =
-        input.appType === 'standard'
-          ? [
-              process.env.NODE_ENV === 'development'
-                ? (getDevelopmentGitHubAppBotUserId('standard') ?? '367816113')
-                : '240665456',
-            ]
-          : [];
+        input.appType === 'standard' ? [getStandardGitHubAppBotUserIdForEnv()] : [];
       let next =
         new Date(current.expires_at).getTime() <= Date.now()
           ? {

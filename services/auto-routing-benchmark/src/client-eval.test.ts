@@ -1074,4 +1074,21 @@ describe('rollUpClientCases', () => {
       )
     ).toMatchObject({ status: 'ready' });
   });
+
+  it('computes rounded accuracy, cost, and p50/p95 latencies', () => {
+    const rows = Array.from({ length: 21 }, (_, i) => ({
+      ...failedCase(`c${i}`),
+      timed_out: false,
+      exit_code: 0,
+      score: i < 7 ? 1 : 0,
+      cost_usd: 0.00001234,
+      duration_ms: (i + 1) * 100,
+    }));
+    expect(rollUpClientCases(profile, rows, 21)).toMatchObject({
+      accuracy: 0.3333,
+      avg_cost_usd: 0.00001234,
+      p50_latency_ms: 1100,
+      p95_latency_ms: 2000,
+    });
+  });
 });

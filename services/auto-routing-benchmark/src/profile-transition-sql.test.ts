@@ -7,34 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { drizzle } from 'drizzle-orm/d1';
 import { markProfilesFailedForRunStatement, markProfilesReadyForRunStatement } from './db';
-
-const SCHEMA_SQL = `
-  CREATE TABLE benchmark_profiles (
-    model TEXT NOT NULL,
-    variant TEXT NOT NULL DEFAULT '',
-    engine_identity TEXT NOT NULL,
-    repetitions INTEGER NOT NULL,
-    status TEXT NOT NULL,
-    run_id TEXT,
-    failure_reason TEXT,
-    failure_class TEXT,
-    failure_attempts INTEGER NOT NULL DEFAULT 0,
-    model_failure_attempts INTEGER NOT NULL DEFAULT 0,
-    first_failed_at TEXT,
-    retry_after TEXT,
-    requested_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    completed_at TEXT,
-    platform_requested INTEGER NOT NULL DEFAULT 0,
-    user_requested INTEGER NOT NULL DEFAULT 1,
-    PRIMARY KEY (model, variant, engine_identity, repetitions)
-  );
-  CREATE TABLE scheduler_dispatch_lock (
-    id INTEGER PRIMARY KEY NOT NULL,
-    token TEXT,
-    lease_until INTEGER NOT NULL DEFAULT 0
-  );
-`;
+import { applyBenchmarkMigrations } from '../test/sqlite-d1';
 
 type SqlQuery = { sql: string; params: unknown[] };
 
@@ -109,7 +82,7 @@ describe('markProfilesReadyForRunStatement (real SQLite)', () => {
 
   beforeEach(() => {
     db = new DatabaseSync(':memory:');
-    db.exec(SCHEMA_SQL);
+    applyBenchmarkMigrations(db);
   });
 
   it('transitions running rows owned by this run_id to ready', () => {
@@ -124,6 +97,27 @@ describe('markProfilesReadyForRunStatement (real SQLite)', () => {
         run_id: 'run-old',
         failure_reason: null,
         completed_at: now,
+      },
+    ]);
+  });
+
+  it('does not update a non-running row owned by the same run_id', () => {
+    insertProfile(db, {
+      model: 'm/ready',
+      status: 'ready',
+      run_id: 'run-old',
+      completed_at: '2026-07-28T09:00:00.000Z',
+    });
+
+    runQuery(db, toSql(markProfilesReadyForRunStatement(orm, 'run-old', now, 0)));
+
+    expect(allProfiles(db)).toEqual([
+      {
+        model: 'm/ready',
+        status: 'ready',
+        run_id: 'run-old',
+        failure_reason: null,
+        completed_at: '2026-07-28T09:00:00.000Z',
       },
     ]);
   });
@@ -181,7 +175,7 @@ describe('markProfilesFailedForRunStatement (real SQLite)', () => {
 
   beforeEach(() => {
     db = new DatabaseSync(':memory:');
-    db.exec(SCHEMA_SQL);
+    applyBenchmarkMigrations(db);
   });
 
   it('transitions running rows owned by this run_id to failed', () => {

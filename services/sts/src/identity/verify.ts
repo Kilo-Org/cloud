@@ -1,4 +1,6 @@
 import {
+  isVercelCustomEnvironment,
+  isVercelExchangedFunctionToken,
   type CallerDeniedReason,
   type StsEnvironment,
   type WorkloadName,
@@ -330,22 +332,9 @@ function isListedVercelEnvironment(
   payload: JWTPayload,
   listed: readonly VercelEnvironment[]
 ): boolean {
-  if (payload.custom_environment_id !== undefined) return false;
+  if (isVercelCustomEnvironment(payload)) return false;
   const environment = claim(payload, 'environment');
   return listed.some(entry => entry === environment);
-}
-
-/**
- * An exchanged function token's `act` names the base token's audience, the team default
- * `https://vercel.com/<team slug>`, and nothing nested: a token exchanged from an already exchanged
- * token, or one without `act`, did not come from a function's own token.
- */
-function isExchangedFromFunctionToken(payload: JWTPayload, issuer: string): boolean {
-  const act = payload.act;
-  if (typeof act !== 'object' || act === null || Array.isArray(act)) return false;
-  if ('act' in act) return false;
-  const teamSlug = issuer.slice(VERCEL_ISSUER_PREFIX.length);
-  return 'aud' in act && act.aud === `https://vercel.com/${teamSlug}`;
 }
 
 /**
@@ -728,7 +717,7 @@ export class IdentityVerifier {
       // A person's `vercel env pull` or `vercel dev` token carries `user_id`; a deployment's
       // function token does not. Refused in every environment, naming the person.
       if (payload.user_id !== undefined) return rejected(null, 'identity_rejected');
-      if (!isExchangedFromFunctionToken(payload, issuer)) {
+      if (!isVercelExchangedFunctionToken(payload, issuer)) {
         return rejected(null, 'identity_rejected');
       }
     }

@@ -608,12 +608,12 @@ function parseAnthropic(stream: string, reply: MutableReply): void {
         const index = typeof event.index === 'number' ? event.index : 0;
         const delta = isObject(event.delta) ? event.delta : null;
         if (delta) {
-          if (delta.text !== undefined) reply.text += delta.text as string;
-          if (delta.partial_json !== undefined) {
+          if (typeof delta.text === 'string') reply.text += delta.text;
+          if (typeof delta.partial_json === 'string') {
             const current = calls.get(index) ?? { name: '', arguments: '' };
             calls.set(index, {
               name: current.name,
-              arguments: current.arguments + (delta.partial_json as string),
+              arguments: current.arguments + delta.partial_json,
             });
           }
         }

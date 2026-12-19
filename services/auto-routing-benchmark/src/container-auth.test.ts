@@ -27,6 +27,11 @@ const mocks = vi.hoisted(() => ({
   mkdir: vi.fn(),
   writeFile: vi.fn(),
   rm: vi.fn(),
+  chmod: vi.fn(),
+  chown: vi.fn(),
+  lstat: vi.fn(),
+  readdir: vi.fn(),
+  readFile: vi.fn(),
   close: vi.fn(),
   proxyClose: vi.fn(),
   proxyCloseAll: vi.fn(),
@@ -69,6 +74,11 @@ vi.mock('node:fs/promises', () => ({
   mkdir: mocks.mkdir,
   writeFile: mocks.writeFile,
   rm: mocks.rm,
+  chmod: mocks.chmod,
+  chown: mocks.chown,
+  lstat: mocks.lstat,
+  readdir: mocks.readdir,
+  readFile: mocks.readFile,
 }));
 
 function createChild() {
@@ -94,6 +104,8 @@ const runBody = {
 
 const resultCallback = {
   url: 'https://bench.test/container/case-result',
+  authorization: 'Bearer case-result-capability',
+  claim: 'case-result-claim',
   execution: {
     runId: 'test-run',
     model: runBody.model,
@@ -231,6 +243,11 @@ beforeEach(() => {
   mocks.mkdir.mockReset().mockResolvedValue(undefined);
   mocks.writeFile.mockReset().mockResolvedValue(undefined);
   mocks.rm.mockReset().mockResolvedValue(undefined);
+  mocks.chmod.mockReset().mockResolvedValue(undefined);
+  mocks.chown.mockReset().mockResolvedValue(undefined);
+  mocks.lstat.mockReset().mockResolvedValue({ uid: 0 });
+  mocks.readdir.mockReset().mockResolvedValue([]);
+  mocks.readFile.mockReset().mockRejectedValue(new Error('missing'));
   mocks.close.mockReset();
   mocks.proxyClose.mockClear();
   mocks.proxyCloseAll.mockClear();
@@ -288,6 +305,240 @@ it('/run sends the prompt on stdin and disables automatic ingest while preservin
   });
   mocks.children[0].emit('close', 0);
   expect((await pending.done).status).toBe(200);
+});
+
+it('drops privileges and gives each case a sanitized environment and private state directories', async () => {
+  vi.stubEnv('INHERITED_SECRET', 'do-not-leak');
+  vi.stubEnv('KILO_AUTH_CONTENT', 'inherited-auth');
+  vi.stubEnv('KILO_DISABLE_AUTOUPDATE', '1');
+  await loadServer();
+  const pending = request('/run', runBody);
+  await flushServer();
+  expect(mocks.spawn).toHaveBeenCalledOnce();
+  const options = mocks.spawn.mock.calls[0][2];
+  expect(options.uid).toBe(10001);
+  expect(options.gid).toBe(10001);
+  expect(options.env.INHERITED_SECRET).toBeUndefined();
+  expect(options.env.KILO_AUTH_CONTENT).not.toContain('inherited-auth');
+  expect(options.env.KILO_DISABLE_AUTOUPDATE).toBe('1');
+  const home = '/tmp/benchmark-auth-test/home';
+  expect(options.env).toMatchObject({
+    HOME: home,
+    XDG_CONFIG_HOME: `${home}/.config`,
+    XDG_DATA_HOME: `${home}/.local/share`,
+    XDG_CACHE_HOME: `${home}/.cache`,
+    XDG_STATE_HOME: `${home}/.local/state`,
+    TMPDIR: `${home}/tmp`,
+  });
+  for (const dir of [
+    '/tmp/benchmark-auth-test',
+    home,
+    `${home}/.local`,
+    `${home}/.config`,
+    `${home}/.local/share`,
+    `${home}/.cache`,
+    `${home}/.local/state`,
+    `${home}/tmp`,
+  ]) {
+    expect(mocks.chown).toHaveBeenCalledWith(dir, 10001, 10001);
+    expect(mocks.chmod).toHaveBeenCalledWith(dir, 0o700);
+  }
+  mocks.children[0].emit('close', 0);
+  expect((await pending.done).status).toBe(200);
+  expect(mocks.rm).toHaveBeenCalledWith('/tmp/benchmark-auth-test', {
+    recursive: true,
+    force: true,
+  });
+});
+
+it('reaps surviving child-user processes and purges shared temp state after a case settles', async () => {
+  let processReaped = false;
+  mocks.readdir.mockImplementation(async path => {
+    if (path === '/proc') {
+      return processReaped ? ['1', '201', '202', '300'] : ['1', '200', '201', '202', '300'];
+    }
+    if (path === '/tmp') return ['leftover', 'root-dir', 'link'];
+    if (path === '/tmp/root-dir') return ['nested'];
+    if (path === '/dev/shm') return ['shared-leftover'];
+    return [];
+  });
+  mocks.readFile.mockImplementation(async path => {
+    if (path === '/proc/200/status') {
+      return 'Name:\tkilo\nUid:\t10001\t10001\t10001\t10001\nState:\tS (sleeping)\n';
+    }
+    if (path === '/proc/201/status') {
+      return 'Name:\tkilo-helper\nUid:\t0\t0\t0\t0\nState:\tS (sleeping)\n';
+    }
+    if (path === '/proc/202/status') {
+      return 'Name:\tkilo-zombie\nUid:\t10001\t10001\t10001\t10001\nState:\tZ (zombie)\n';
+    }
+    if (path === '/proc/1/status') {
+      return 'Name:\tinit\nUid:\t0\t0\t0\t0\nState:\tS (sleeping)\n';
+    }
+    throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+  });
+  mocks.lstat.mockImplementation(async path => {
+    if (
+      path === '/tmp/leftover' ||
+      path === '/tmp/root-dir/nested' ||
+      path === '/dev/shm/shared-leftover'
+    ) {
+      return { uid: 10001 };
+    }
+    if (path === '/tmp/root-dir') return { uid: 0, isDirectory: () => true };
+    if (path === '/tmp/link') return { uid: 10001, isSymbolicLink: () => true };
+    return { uid: 0 };
+  });
+  mocks.kill.mockImplementation((pid, signal) => {
+    if (pid === 200 && signal === 'SIGKILL') processReaped = true;
+    return true;
+  });
+  await loadServer();
+  const pending = request('/run', runBody);
+  await flushServer();
+  mocks.children[0].emit('close', 0);
+  expect((await pending.done).status).toBe(200);
+  expect(mocks.kill).toHaveBeenCalledWith(200, 'SIGSTOP');
+  expect(mocks.kill).toHaveBeenCalledWith(200, 'SIGKILL');
+  expect(mocks.kill).not.toHaveBeenCalledWith(201, 'SIGKILL');
+  expect(mocks.kill).not.toHaveBeenCalledWith(202, 'SIGKILL');
+  expect(mocks.kill).not.toHaveBeenCalledWith(1, 'SIGKILL');
+  expect(mocks.rm).toHaveBeenCalledWith('/tmp/leftover', { recursive: true, force: true });
+  expect(mocks.rm).toHaveBeenCalledWith('/tmp/root-dir/nested', {
+    recursive: true,
+    force: true,
+  });
+  expect(mocks.rm).toHaveBeenCalledWith('/tmp/link', { recursive: true, force: true });
+  expect(mocks.rm).toHaveBeenCalledWith('/dev/shm/shared-leftover', {
+    recursive: true,
+    force: true,
+  });
+  expect(mocks.rm).not.toHaveBeenCalledWith('/tmp/root-dir', expect.anything());
+});
+
+it('retires the slot, drains after the completed case, and never starts a queued CLI when a child-user process survives cleanup', async () => {
+  mocks.readdir.mockImplementation(async path => {
+    if (path === '/proc') return ['1', '200'];
+    return [];
+  });
+  mocks.readFile.mockImplementation(async path => {
+    if (path === '/proc/200/status') {
+      return 'Name:\tkilo\nUid:\t10001\t10001\t10001\t10001\nState:\tS (sleeping)\n';
+    }
+    if (path === '/proc/1/status') {
+      return 'Name:\tinit\nUid:\t0\t0\t0\t0\nState:\tS (sleeping)\n';
+    }
+    throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+  });
+  await loadServer();
+  const first = request('/run', runBody);
+  const second = request('/run', runBody);
+  await flushServer();
+  expect(mocks.spawn).toHaveBeenCalledOnce();
+  mocks.children[0].emit('close', 0);
+  // The queued case must stay behind cleanup while the surviving process is reaped.
+  await flushServer();
+  expect(mocks.spawn).toHaveBeenCalledOnce();
+  expect(await first.done).toEqual({
+    status: 200,
+    body: {
+      exitCode: 0,
+      durationMs: expect.any(Number),
+      stdoutLines: [],
+      stderrTail: '',
+      timedOut: false,
+    },
+  });
+  expect(await second.done).toEqual({
+    status: 503,
+    body: { error: 'container is stopping' },
+  });
+  expect(mocks.close).toHaveBeenCalledOnce();
+  expect(mocks.exit).toHaveBeenCalledExactlyOnceWith(0);
+  expect(mocks.spawn).toHaveBeenCalledOnce();
+  expect(mocks.mkdtemp).toHaveBeenCalledOnce();
+});
+
+it('retires the slot and refuses a queued case when case workspace removal fails', async () => {
+  mocks.rm.mockImplementation(async path => {
+    if (path === '/tmp/benchmark-auth-test') {
+      throw Object.assign(new Error('permission denied'), { code: 'EPERM' });
+    }
+  });
+  await loadServer();
+  const first = request('/run', runBody);
+  const second = request('/run', runBody);
+  await flushServer();
+  mocks.children[0].emit('close', 0);
+  expect(await first.done).toEqual({
+    status: 200,
+    body: {
+      exitCode: 0,
+      durationMs: expect.any(Number),
+      stdoutLines: [],
+      stderrTail: '',
+      timedOut: false,
+    },
+  });
+  expect(await second.done).toEqual({
+    status: 503,
+    body: { error: 'container is stopping' },
+  });
+  expect(mocks.close).toHaveBeenCalledOnce();
+  expect(mocks.exit).toHaveBeenCalledExactlyOnceWith(0);
+  expect(mocks.spawn).toHaveBeenCalledOnce();
+  expect(mocks.mkdtemp).toHaveBeenCalledOnce();
+});
+
+it('delivers a completed paid result and drains when post-case cleanup fails', async () => {
+  const fetch = vi.fn(
+    async (_url: string, _init: RequestInit) => new Response(null, { status: 204 })
+  );
+  vi.stubGlobal('fetch', fetch);
+  mocks.rm.mockImplementation(async path => {
+    if (path === '/tmp/benchmark-auth-test') {
+      throw Object.assign(new Error('permission denied'), { code: 'EPERM' });
+    }
+  });
+  await loadServer();
+  const pending = request('/run', { ...runBody, resultCallback });
+  await flushServer();
+  mocks.children[0].emit('close', 0);
+  expect(await pending.done).toMatchObject({
+    status: 200,
+    body: { exitCode: 0, timedOut: false },
+  });
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(JSON.parse(fetch.mock.calls[0][1].body as string)).toEqual({
+    execution: resultCallback.execution,
+    outcome: {
+      kind: 'completed',
+      response: {
+        exitCode: 0,
+        durationMs: expect.any(Number),
+        stdoutLines: [],
+        stderrTail: '',
+        timedOut: false,
+      },
+    },
+  });
+  await flushServer();
+  expect(mocks.close).toHaveBeenCalledOnce();
+  expect(mocks.exit).toHaveBeenCalledExactlyOnceWith(0);
+});
+
+it('treats an already-absent workspace as cleaned and still runs the queued case', async () => {
+  mocks.rm.mockRejectedValueOnce(Object.assign(new Error('not found'), { code: 'ENOENT' }));
+  await loadServer();
+  const first = request('/run', runBody);
+  const second = request('/run', runBody);
+  await flushServer();
+  mocks.children[0].emit('close', 0);
+  expect((await first.done).status).toBe(200);
+  await flushServer();
+  expect(mocks.spawn).toHaveBeenCalledTimes(2);
+  mocks.children[1].emit('close', 0);
+  expect((await second.done).status).toBe(200);
 });
 
 it.each([
@@ -797,6 +1048,12 @@ it('persists completed output before answering a connected caller', async () => 
   await flushServer();
   expect(fetch).toHaveBeenCalledOnce();
   expect(pending.res.end).not.toHaveBeenCalled();
+  expect(fetch.mock.calls[0][1].redirect).toBe('manual');
+  expect(fetch.mock.calls[0][1].headers).toEqual({
+    'content-type': 'application/json',
+    authorization: resultCallback.authorization,
+    'x-kilo-benchmark-case-result': resultCallback.claim,
+  });
   expect(JSON.parse(fetch.mock.calls[0][1].body as string)).toMatchObject({
     execution: resultCallback.execution,
     outcome: { kind: 'completed', response: { exitCode: 0 } },
@@ -1010,6 +1267,8 @@ it.each(['http_error', 'network_error', 'timeout'] as const)(
       runBody.prompt,
       resultCallback.url,
       resultCallback.execution.token,
+      resultCallback.authorization,
+      resultCallback.claim,
       'private model output',
       'private raw stderr',
     ];
@@ -1090,6 +1349,40 @@ it('stops callback retries on a stale execution without reporting exhaustion', a
   expect(fetch).toHaveBeenCalledOnce();
   expect(mocks.spawn).toHaveBeenCalledOnce();
 });
+
+it.each([302, 307, 400, 401, 403, 413])(
+  'stops callback retries on a permanent %s rejection without reporting exhaustion',
+  async status => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fetch = vi.fn().mockResolvedValue(new Response(null, { status }));
+    vi.stubGlobal('fetch', fetch);
+    await loadServer();
+    const pending = request('/run', { ...runBody, resultCallback });
+    await flushServer();
+    pending.res.emit('close');
+    mocks.children[0].emit('close', 0);
+    await pending.done;
+    await flushServer();
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(warning).toHaveBeenCalledExactlyOnceWith(
+      JSON.stringify({
+        event: 'benchmark_container_result_rejected',
+        ...caseContext,
+        attempt: 1,
+        outcome: 'completed',
+        category: 'rejected',
+      })
+    );
+    expect(error).not.toHaveBeenCalled();
+    stopServer();
+    expect(mocks.exit).toHaveBeenCalledExactlyOnceWith(0);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(mocks.spawn).toHaveBeenCalledOnce();
+  }
+);
 
 it.each(['mkdtemp', 'spawn'] as const)(
   'persists not_started proof for a %s failure before returning its error',
@@ -2147,6 +2440,86 @@ it('strips a CLI-supplied model request id and mints one per outbound call', asy
 
   mocks.children[0].emit('close', 0);
   await running.done;
+});
+
+it('strips untrusted routing and auth headers from proxied requests while preserving protocol headers', async () => {
+  const fetch = vi.fn(async () => new Response('{}', { status: 200 }));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+
+  const untrusted = {
+    cookie: 'session=secret',
+    'x-internal-api-key': 'internal-secret',
+    'proxy-authorization': 'Basic secret',
+    forwarded: 'for=untrusted',
+    'x-forwarded-for': '203.0.113.9',
+    'x-kilocode-organizationid': 'org-secret',
+    'x-kilo-session': 'session-secret',
+  };
+  const protocol = {
+    'content-type': 'application/json',
+    accept: 'application/json',
+    'anthropic-version': '2023-06-01',
+    'anthropic-beta': 'tools-2024',
+    'openai-beta': 'assistants=v2',
+  };
+
+  const runningCase = request('/run', { ...runBody, inferenceProxy: caseInferenceProxy });
+  await flushServer();
+  expect(
+    await beginProxyRequest('POST', '/api/gateway/v1/responses', '{}', {
+      ...untrusted,
+      ...protocol,
+    }).done
+  ).toEqual({ status: 200, body: '{}' });
+  expect(
+    await beginProxyRequest('GET', '/api/openrouter/models', '', {
+      ...untrusted,
+      ...protocol,
+    }).done
+  ).toEqual({ status: 200, body: '{}' });
+  for (const [, init] of fetch.mock.calls as unknown as [URL, RequestInit][]) {
+    const headers = init.headers as Record<string, string>;
+    for (const name of Object.keys(untrusted)) {
+      expect(headers).not.toHaveProperty(name);
+    }
+    expect(headers).toMatchObject(protocol);
+  }
+  const [inferenceTarget, inferenceInit] = fetch.mock.calls[0] as unknown as [URL, RequestInit];
+  expect(String(inferenceTarget)).toBe('https://worker.test/case-inference/responses');
+  expect((inferenceInit.headers as Record<string, string>).authorization).toBe(
+    'Bearer capability-token'
+  );
+  expect(
+    (inferenceInit.headers as Record<string, string>)['x-kilo-benchmark-model-request-id']
+  ).toBeDefined();
+  const [catalogTarget, catalogInit] = fetch.mock.calls[1] as unknown as [URL, RequestInit];
+  expect(String(catalogTarget)).toBe('https://catalog.test/api/openrouter/models');
+  expect((catalogInit.headers as Record<string, string>).authorization).toBe('Bearer bot-token');
+
+  mocks.children[0].emit('close', 0);
+  await runningCase.done;
+
+  const runningDebug = request('/run', splitDebug);
+  await flushServer();
+  expect(
+    await beginProxyRequest('GET', '/api/gateway/v1/models', '', {
+      ...untrusted,
+      ...protocol,
+    }).done
+  ).toEqual({ status: 200, body: '{}' });
+  const [, debugInit] = fetch.mock.calls[2] as unknown as [URL, RequestInit];
+  const debugHeaders = debugInit.headers as Record<string, string>;
+  for (const name of Object.keys(untrusted)) {
+    expect(debugHeaders).not.toHaveProperty(name);
+  }
+  expect(debugHeaders).toEqual({
+    ...protocol,
+    authorization: `Bearer ${splitDebug.debugCatalogToken}`,
+  });
+
+  mocks.children[1].emit('close', 0);
+  await runningDebug.done;
 });
 
 it('revokes only that case generation after an ambiguous transport failure', async () => {

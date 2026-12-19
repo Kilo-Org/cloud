@@ -12,7 +12,7 @@ import {
   presenceCommandRoutes,
 } from '../db/presence-sqlite-schema';
 import type { Env } from '../env';
-import { closeSocketQuietly } from '../live/close';
+import { closeWebSocketQuietly as closeSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 import {
   LIVE_LIMITS,
   liveMetric,

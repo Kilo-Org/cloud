@@ -4,21 +4,14 @@ import {
   type MirrorPayload,
 } from '@kilocode/auto-routing-contracts';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import {
-  UsageRecordRequestSchema,
-  toUsageRecordWireBody,
-  type UsageRecordRequest,
-} from '@kilocode/usage-contracts';
+import { toUsageRecordWireBody, type UsageRecordRequest } from '@kilocode/usage-contracts';
+import { buildDefaultedLlmUsageRecord } from '@kilocode/worker-utils/llm-usage-record';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import { deterministicUuidV7 } from '@kilocode/worker-utils/usage-id';
-import {
-  recordLlmUsage,
-  type LlmUsageWriteOutcome,
-} from '@kilocode/worker-utils/usage-writer-client';
+import type { LlmUsageWriteOutcome } from '@kilocode/worker-utils/usage-writer-client';
+import { writeWebInternalLlmUsage } from '@kilocode/worker-utils/web-internal-llm-usage';
 import {
   STS_WEB_USAGE_RECORD_CLASSIFIER,
-  webInternalSender,
-  resolveWebInternalCredential,
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
 import { ZodError } from 'zod';
@@ -81,64 +74,31 @@ export async function buildClassifierUsage(
   const id = deterministicUuidV7(requestStartMilliseconds(identity.requestStart), hash);
   const cost = Math.round(costUsd * 1_000_000);
   const spendWatch = identity.bouncerSpendWatch;
-  return UsageRecordRequestSchema.parse({
-    core: {
-      id,
-      kilo_user_id: clean(payload.userId),
-      cost,
-      input_tokens: 0,
-      output_tokens: 0,
-      cache_write_tokens: 0,
-      cache_hit_tokens: 0,
-      created_at: createdAt,
-      provider: 'openrouter',
-      model: 'auto-routing/classifier',
-      requested_model: clean(identity.requestedModel.toLowerCase()),
-      has_error: false,
-      organization_id: payload.organizationId ?? null,
-      inference_provider: null,
-      project_id: null,
-    },
+  const requestedModel = clean(identity.requestedModel.toLowerCase());
+  return buildDefaultedLlmUsageRecord({
+    id,
+    createdAt,
+    costUsd,
+    kiloUserId: clean(payload.userId),
+    organizationId: payload.organizationId ?? null,
+    model: 'auto-routing/classifier',
+    requestedModel,
     metadata: {
-      id,
-      created_at: createdAt,
-      http_x_forwarded_for: null,
-      http_x_vercel_ip_city: null,
-      http_x_vercel_ip_country: null,
-      http_x_vercel_ja4_digest: null,
       http_user_agent: cleanBoundedMetadata(payload.userAgent),
-      status_code: 200,
-      finish_reason: null,
-      latency: null,
-      generation_time: null,
-      is_byok: false,
-      is_user_byok: false,
-      streamed: false,
-      cancelled: false,
-      editor_name: null,
       api_kind: payload.input.apiKind,
-      has_tools: false,
       machine_id: cleanBoundedMetadata(payload.machineId),
       feature: clean(payload.feature ?? null),
       session_id: cleanBoundedMetadata(payload.sessionId),
       parent_session_id: clean(payload.parentSessionId ?? null),
       mode: cleanBoundedMetadata(payload.mode),
-      auto_model: clean(identity.requestedModel.toLowerCase()),
-      reasoning_setting: null,
-      inference_region: null,
-      market_cost: cost,
-      non_inference_cost: null,
-      is_free: false,
-      system_prompt_kind: null,
+      auto_model: requestedModel,
     },
-    prior_microdollar_usage: 0,
-    posthog_distinct_id: null,
-    ...(spendWatch && {
-      bouncer_usage_event: {
-        request_id: spendWatch.requestId,
-        payload: { ...spendWatch, costMicrodollars: cost },
-      },
-    }),
+    bouncerUsageEvent: spendWatch
+      ? {
+          request_id: spendWatch.requestId,
+          payload: { ...spendWatch, costMicrodollars: cost },
+        }
+      : undefined,
   });
 }
 
@@ -150,24 +110,14 @@ export async function writeClassifierUsage(
   ctx?: SecretsExecutionContext
 ): Promise<LlmUsageWriteOutcome> {
   try {
-    const url = new URL('/api/internal/usage/record', env.KILO_WEB_API_BASE_URL).href;
     // Production and the local stack send a `web:usage.classifier.record` STS token; any other
     // development deployment sends the internal secret. Without either the DO keeps the event
     // and retries.
-    const credential = await resolveWebInternalCredential(
-      webInternalSender(env, env.STS_ENVIRONMENT === 'production'),
-      STS_WEB_USAGE_RECORD_CLASSIFIER,
-      () => readAutoRoutingSecret(env, 'INTERNAL_API_SECRET', ctx),
-      url,
-      { brokerProof: () => stsBrokerProof(env) }
-    );
-    if (credential.kind === 'unavailable') return { kind: 'unavailable', reason: 'missing_config' };
-    return await recordLlmUsage(
-      usage,
-      credential.kind === 'sts'
-        ? { url, serviceToken: credential.token }
-        : { url, secret: credential.secret }
-    );
+    return await writeWebInternalLlmUsage(env, usage, {
+      scope: STS_WEB_USAGE_RECORD_CLASSIFIER,
+      readSecret: () => readAutoRoutingSecret(env, 'INTERNAL_API_SECRET', ctx),
+      brokerProof: () => stsBrokerProof(env),
+    });
   } catch {
     return { kind: 'unavailable', reason: 'missing_config' };
   }

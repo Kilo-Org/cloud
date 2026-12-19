@@ -32,6 +32,15 @@ import {
 } from '@kilocode/verify';
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { SignJWT, base64url, decodeJwt, exportJWK, generateKeyPair, type JWK } from 'jose';
+import { sql } from 'drizzle-orm';
+import {
+  getTableConfig,
+  index,
+  integer,
+  primaryKey,
+  sqliteTable,
+  text,
+} from 'drizzle-orm/sqlite-core';
 import { SecretsBroker } from '../../src/broker';
 import {
   FolderCopySchema,
@@ -67,6 +76,13 @@ import {
 } from '../../src/secret-crud/gates';
 import { bundleDeliveredEvent } from '../../src/audit/events';
 import { projectBundleDeliveredKeys } from '../../src/audit/log';
+import {
+  AUDIT_TABLE_SPECS,
+  auditEvent,
+  auditPrune,
+  auditWatermark,
+  sqliteTableSpec,
+} from '../../src/db/audit-tables';
 import {
   secretCrudAttemptedAction,
   secretCrudRequiredScope,
@@ -4134,6 +4150,197 @@ describe('secret-crud serve flow', () => {
         })
     );
     expect(result).toEqual({ ok: false, reason: 'not_configured' });
+  });
+
+  it('cold-start audit tables match the canonical audit-tables schema', async () => {
+    expect(AUDIT_TABLE_SPECS).toEqual([
+      {
+        name: 'audit_event',
+        columns: [
+          ['seq', 'INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL'],
+          ['event', 'TEXT NOT NULL'],
+          ['created_at', 'INTEGER NOT NULL'],
+        ],
+      },
+      {
+        name: 'audit_watermark',
+        columns: [
+          ['id', 'INTEGER PRIMARY KEY NOT NULL'],
+          ['relayed_seq', 'INTEGER NOT NULL'],
+        ],
+      },
+      {
+        name: 'audit_prune',
+        columns: [
+          ['id', 'INTEGER PRIMARY KEY NOT NULL'],
+          ['pruned_at', 'INTEGER NOT NULL'],
+        ],
+      },
+    ]);
+
+    const stub = getSecretCrudStub(env, config);
+    const schema = await runInDurableObject(stub, (_instance, state) => {
+      return Object.fromEntries(
+        [auditEvent, auditWatermark, auditPrune].map(table => {
+          const tableConfig = getTableConfig(table);
+          const columns = tableConfig.columns as unknown as readonly {
+            name: string;
+            getSQLType(): string;
+            notNull: boolean;
+            primary: boolean;
+            autoIncrement?: boolean;
+          }[];
+          const create = state.storage.sql
+            .exec<{ sql: string }>(
+              "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+              tableConfig.name
+            )
+            .toArray();
+          const actualColumns = [
+            ...state.storage.sql.exec<{
+              name: string;
+              type: string;
+              notnull: number;
+              pk: number;
+            }>(`PRAGMA table_info(${tableConfig.name})`),
+          ].map(({ name, type, notnull, pk }) => ({
+            name,
+            type: type.toUpperCase(),
+            notnull: notnull === 1,
+            primaryKey: pk > 0,
+          }));
+          return [
+            tableConfig.name,
+            {
+              createSql: create[0]?.sql ?? null,
+              actualColumns,
+              expectedColumns: columns.map(column => ({
+                name: column.name,
+                type: column.getSQLType().toUpperCase(),
+                notnull: column.notNull || column.primary,
+                primaryKey: column.primary,
+              })),
+              requiresAutoIncrement: columns.some(column => column.autoIncrement === true),
+            },
+          ] as const;
+        })
+      );
+    });
+
+    for (const table of Object.values(schema)) {
+      expect(table.createSql).not.toBeNull();
+      expect(table.actualColumns).toEqual(table.expectedColumns);
+      expect(/\bAUTOINCREMENT\b/i.test(table.createSql ?? '')).toBe(table.requiresAutoIncrement);
+    }
+    expect(schema.audit_event.createSql).toMatch(
+      /\bseq\s+INTEGER\s+PRIMARY KEY\s+AUTOINCREMENT\s+NOT NULL\b/i
+    );
+  });
+
+  it('sqliteTableSpec derives additive columns, literal defaults, indexes and composite primary keys', () => {
+    const future = sqliteTable(
+      'future_audit_shape',
+      {
+        tenant: text('tenant').notNull(),
+        seq: integer('seq').notNull(),
+        note: text('note').default('none'),
+        count: integer('count').default(0),
+      },
+      table => [
+        primaryKey({ columns: [table.tenant, table.seq] }),
+        index('idx_future_note_count').on(table.note, table.count),
+      ]
+    );
+    expect(sqliteTableSpec(future)).toEqual({
+      name: 'future_audit_shape',
+      columns: [
+        ['tenant', 'TEXT NOT NULL'],
+        ['seq', 'INTEGER NOT NULL'],
+        ['note', "TEXT DEFAULT 'none'"],
+        ['count', 'INTEGER DEFAULT 0'],
+      ],
+      primaryKey: ['tenant', 'seq'],
+      indexes: [{ name: 'idx_future_note_count', columns: ['note', 'count'] }],
+    });
+  });
+
+  it('sqliteTableSpec rejects non-literal defaults and expression indexes', () => {
+    const expressionDefault = sqliteTable('expression_default', {
+      id: integer('id').primaryKey(),
+      created_at: integer('created_at')
+        .notNull()
+        .default(sql`(unixepoch())`),
+    });
+    expect(() => sqliteTableSpec(expressionDefault)).toThrow(/non-literal default/);
+
+    const generatedDefault = sqliteTable('generated_default', {
+      id: integer('id').$defaultFn(() => 1),
+    });
+    expect(() => sqliteTableSpec(generatedDefault)).toThrow(/non-literal default/);
+
+    const expressionIndex = sqliteTable(
+      'expression_index',
+      {
+        id: integer('id').primaryKey(),
+        name: text('name').notNull(),
+      },
+      table => [index('idx_lower_name').on(sql`lower(${table.name})`)]
+    );
+    expect(() => sqliteTableSpec(expressionIndex)).toThrow(/non-column expression/);
+  });
+
+  it('cold-start reconciliation preserves existing audit tables and rows without migration', async () => {
+    const stub = getSecretCrudStub(env, config);
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(`
+        DROP TABLE IF EXISTS audit_event;
+        DROP TABLE IF EXISTS audit_watermark;
+        DROP TABLE IF EXISTS audit_prune;
+        CREATE TABLE audit_event (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+          event TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        CREATE TABLE audit_watermark (
+          id INTEGER PRIMARY KEY NOT NULL,
+          relayed_seq INTEGER NOT NULL
+        );
+        CREATE TABLE audit_prune (
+          id INTEGER PRIMARY KEY NOT NULL,
+          pruned_at INTEGER NOT NULL
+        );
+        INSERT INTO audit_event (event, created_at) VALUES ('{"legacy":true}', 123);
+        INSERT INTO audit_watermark (id, relayed_seq) VALUES (1, 7);
+        INSERT INTO audit_prune (id, pruned_at) VALUES (1, 99);
+      `);
+    });
+    await runInDurableObject(stub, (_instance, state) => state.abort('test restart')).catch(
+      () => undefined
+    );
+
+    const fresh = getSecretCrudStub(env, config);
+    const stored = await runInDurableObject(fresh, (_instance, state) => ({
+      events: [
+        ...state.storage.sql.exec<{ seq: number; event: string; created_at: number }>(
+          'SELECT seq, event, created_at FROM audit_event ORDER BY seq'
+        ),
+      ],
+      watermark: state.storage.sql
+        .exec<{ relayed_seq: number }>('SELECT relayed_seq FROM audit_watermark WHERE id = 1')
+        .one(),
+      prune: state.storage.sql
+        .exec<{ pruned_at: number }>('SELECT pruned_at FROM audit_prune WHERE id = 1')
+        .one(),
+      eventSql: state.storage.sql
+        .exec<{ sql: string }>(
+          "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'audit_event'"
+        )
+        .one().sql,
+    }));
+    expect(stored.events).toEqual([{ seq: 1, event: '{"legacy":true}', created_at: 123 }]);
+    expect(stored.watermark).toEqual({ relayed_seq: 7 });
+    expect(stored.prune).toEqual({ pruned_at: 99 });
+    expect(stored.eventSql).toMatch(/\bAUTOINCREMENT\b/i);
   });
 
   it('cold-start migration adds missing columns to legacy ledger tables and preserves upsert semantics', async () => {

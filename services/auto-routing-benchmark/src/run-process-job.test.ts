@@ -250,6 +250,10 @@ import { createSystemOneClient } from './openrouter';
 import type { DeciderJudge } from './grading';
 import { deciderCasesForRouter, MEASUREMENT_REVISION } from './measurement-revision';
 import { isProbeCase } from './datasets/probe-cases';
+import {
+  BENCHMARK_CASE_RESULT_HEADER,
+  verifyCaseResultCapability,
+} from './case-inference-capability';
 import { runCancellableProbeCase } from './probe/executor';
 import {
   getPaidCasePromptRevision,
@@ -987,6 +991,8 @@ describe('processJob — scheduler-owned execution', () => {
         orgId: DEFAULT_BENCHMARK_ORG_ID,
         resultCallback: {
           url: env.BENCH_RESULT_URL,
+          authorization: expect.stringMatching(/^Bearer \S+$/),
+          claim: expect.any(String),
           execution: expect.objectContaining({
             runId,
             model,
@@ -3443,6 +3449,28 @@ describe('processJob — scheduler waits and paid-call safety', () => {
           }),
         })
       );
+      const resultCallback = invocation?.[1].resultCallback;
+      expect(resultCallback?.authorization).toMatch(/^Bearer \S+$/);
+      expect(resultCallback?.claim).toEqual(expect.any(String));
+      const execution = resultCallback?.execution;
+      if (!resultCallback || !execution) throw new Error('missing result callback capability');
+      await expect(
+        verifyCaseResultCapability(
+          ['capability-secret'],
+          new Headers({
+            authorization: resultCallback.authorization,
+            [BENCHMARK_CASE_RESULT_HEADER]: resultCallback.claim,
+          })
+        )
+      ).resolves.toEqual({
+        runId: execution.runId,
+        model: execution.model,
+        variant: execution.variant,
+        rep: execution.rep,
+        caseId: execution.caseId,
+        token: execution.token,
+        attemptStartedAt: execution.attemptStartedAt,
+      });
     }
     const firstExecution = firstInvocation?.[1].resultCallback?.execution;
     const retryExecution = retryInvocation?.[1].resultCallback?.execution;

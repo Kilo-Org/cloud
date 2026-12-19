@@ -2097,11 +2097,51 @@ describe('scheduler (production migrations and real SQLite)', () => {
     // Materialization stays one insert per row: the block guard is a run-scoped read done
     // once per pass, not a per-row scan over the chunk table.
     expect(insertPlan).not.toContain('scheduler_chunks');
-    const lanesPlan = explainPlan(sqlite, SCHEDULER_MATERIALIZED_LANES_SQL);
-    expect(lanesPlan).toContain(
-      'SEARCH scheduler_chunks USING INDEX IX_scheduler_chunks_run_id (run_id=?)'
-    );
-    expect(lanesPlan).not.toContain('SCAN scheduler_chunks');
+    // Seed representative history so ANALYZE has statistics to plan with.
+    insertRun(sqlite, 'plan-run');
+    for (let i = 0; i < 20; i += 1) {
+      insertRun(sqlite, `history-run-${i}`);
+    }
+    const insertChunkRow = sqlite.prepare(`
+      INSERT INTO scheduler_chunks (
+        id, run_id, model, variant, providers, rep, chunk, case_ids, status
+      ) VALUES (?, ?, ?, ?, '[]', ?, ?, '[]', ?)
+    `);
+    for (let i = 0; i < 20; i += 1) {
+      for (let model = 0; model < 4; model += 1) {
+        insertChunkRow.run(
+          `history-${i}-${model}`,
+          `history-run-${i}`,
+          `history/model-${model}`,
+          '',
+          0,
+          model,
+          i % 2 === 0 ? 'completed' : 'failed'
+        );
+      }
+    }
+    for (let model = 0; model < 8; model += 1) {
+      for (let chunk = 0; chunk < 5; chunk += 1) {
+        insertChunkRow.run(
+          `plan-${model}-${chunk}`,
+          'plan-run',
+          `plan/model-${model}`,
+          chunk % 2 === 0 ? '' : 'high',
+          chunk % 2,
+          Math.floor(chunk / 2),
+          chunk === 4 ? 'queued' : 'pending'
+        );
+      }
+    }
+    for (const analyzed of [false, true]) {
+      if (analyzed) sqlite.exec('ANALYZE');
+      const lanesPlan = explainPlan(sqlite, SCHEDULER_MATERIALIZED_LANES_SQL);
+      expect(lanesPlan).toContain(
+        'SEARCH scheduler_chunks USING COVERING INDEX IX_scheduler_chunks_run_lane (run_id=?)'
+      );
+      expect(lanesPlan).not.toContain('SCAN scheduler_chunks');
+      expect(lanesPlan).not.toContain('USE TEMP B-TREE FOR GROUP BY');
+    }
   });
 
   it('folds setup reads and the run status read into materialization batches', async () => {

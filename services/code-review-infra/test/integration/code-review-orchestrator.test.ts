@@ -4238,7 +4238,7 @@ describe('native Durable Object retry policy', () => {
   ];
 
   function fakeOrchestrator(
-    method: 'start' | 'cancel',
+    method: 'start' | 'cancel' | 'retryFreshAfterInfraFailure',
     failure: { retryable?: boolean; overloaded?: boolean }
   ) {
     const operation = vi
@@ -4340,4 +4340,160 @@ describe('native Durable Object retry policy', () => {
     await expect(response.json()).resolves.toMatchObject({ error: 'Invalid cancel request body' });
     expect(operation).not.toHaveBeenCalled();
   });
+
+  type TestBody = Record<string, unknown>;
+  const withSessionInput = (body: TestBody, overrides: TestBody) => ({
+    ...body,
+    sessionInput: { ...(body.sessionInput as TestBody), ...overrides },
+  });
+
+  it.each([
+    ['null', 'null'],
+    ['an array', '[]'],
+    ['a string', '"review"'],
+  ])(
+    'rejects a dispatch body that is %s without calling the orchestrator',
+    async (_label, body) => {
+      const { namespace, operation } = fakeOrchestrator('start', {});
+
+      const response = await fetchReviewWithOrchestrator(
+        'dispatch',
+        '/review',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body,
+        },
+        namespace
+      );
+
+      expect(response.status).toBe(400);
+      expect(operation).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['a non-object sessionInput', (body: TestBody) => ({ ...body, sessionInput: 'review' })],
+    ['an invalid sessionInput mode', (body: TestBody) => withSessionInput(body, { mode: 'chat' })],
+    [
+      'an invalid sessionInput platform',
+      (body: TestBody) => withSessionInput(body, { platform: 'sourcehut' }),
+    ],
+    [
+      'a non-numeric PR ID',
+      (body: TestBody) => withSessionInput(body, { githubPullRequestNumber: '42' }),
+    ],
+    [
+      'an invalid gate threshold',
+      (body: TestBody) => withSessionInput(body, { gateThreshold: 'strict' }),
+    ],
+    [
+      'an invalid runtime agent',
+      (body: TestBody) =>
+        withSessionInput(body, {
+          runtimeAgents: [{ slug: 'specialist', name: 'Specialist', config: { mode: 'invalid' } }],
+        }),
+    ],
+    [
+      'an invalid sandbox allocation',
+      (body: TestBody) => withSessionInput(body, { sandboxAllocation: 'vercel-custom' }),
+    ],
+    [
+      'malformed mcpServers',
+      (body: TestBody) => withSessionInput(body, { mcpServers: { server: 'invalid' } }),
+    ],
+    [
+      'an invalid owner',
+      (body: TestBody) => ({
+        ...body,
+        owner: { type: 'team', id: 'id', userId: 'user' },
+      }),
+    ],
+    [
+      'invalid review agents',
+      (body: TestBody) => ({
+        ...body,
+        reviewAgents: { reviewType: 'unknown', agents: [] },
+      }),
+    ],
+    ['a numeric repositorySize', (body: TestBody) => ({ ...body, repositorySize: 42 })],
+  ])('rejects dispatch with %s before calling the orchestrator', async (_label, mutate) => {
+    const { namespace, operation } = fakeOrchestrator('start', {});
+    const payload = mutate({
+      reviewId: crypto.randomUUID(),
+      authToken: 'test-auth-token',
+      sessionInput: sessionInput(),
+      owner: personalOwner(),
+    });
+
+    const response = await fetchReviewWithOrchestrator(
+      'dispatch',
+      '/review',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      namespace
+    );
+
+    expect(response.status).toBe(400);
+    expect(operation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['null', 'null'],
+    ['an array', '[]'],
+    ['a string', '"retry"'],
+  ])(
+    'rejects a retry-fresh body that is %s without calling the orchestrator',
+    async (_label, body) => {
+      const { namespace, operation } = fakeOrchestrator('retryFreshAfterInfraFailure', {});
+
+      const response = await fetchReviewWithOrchestrator(
+        'retryFresh',
+        `/reviews/${crypto.randomUUID()}/retry-fresh`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body,
+        },
+        namespace
+      );
+
+      expect(response.status).toBe(400);
+      expect(operation).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['a non-string sessionId', { sessionId: 42 }],
+    ['a non-string failedAttemptId', { failedAttemptId: 42 }],
+    ['a non-string retryAttemptId', { retryAttemptId: 42 }],
+  ])(
+    'rejects retry-fresh with %s without calling the orchestrator',
+    async (_label, invalidField) => {
+      const { namespace, operation } = fakeOrchestrator('retryFreshAfterInfraFailure', {});
+
+      const response = await fetchReviewWithOrchestrator(
+        'retryFresh',
+        `/reviews/${crypto.randomUUID()}/retry-fresh`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sessionId: 'agent-old',
+            reason: 'Wrapper failed',
+            failedAttemptId: crypto.randomUUID(),
+            retryAttemptId: crypto.randomUUID(),
+            ...invalidField,
+          }),
+        },
+        namespace
+      );
+
+      expect(response.status).toBe(400);
+      expect(operation).not.toHaveBeenCalled();
+    }
+  );
 });

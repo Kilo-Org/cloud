@@ -5,10 +5,6 @@ import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AuthProvider, useAuth } from './auth-context';
-import {
-  isSignOutTeardownActive,
-  setSignOutTeardownActive,
-} from '@/lib/auth/auth-transition-state';
 import { isSignOutActive, setSignOutActive } from '@/lib/auth/sign-out-state';
 import { writeOrganizationSelection } from '@/lib/organization-selection-storage';
 import { ORGANIZATION_PERSONAL_STORAGE_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
@@ -185,7 +181,6 @@ const session = {
 beforeEach(() => {
   vi.clearAllMocks();
   setSignOutActive(false);
-  setSignOutTeardownActive(false);
   hoisted.metadata.clear();
   hoisted.setAccountMetadata.mockImplementation((key: string, value: string) => {
     hoisted.metadata.set(key, value);
@@ -210,7 +205,6 @@ afterEach(() => {
     ui.unmount();
   }
   setSignOutActive(false);
-  setSignOutTeardownActive(false);
 });
 
 describe('AuthProvider organization-selection cleanup', () => {
@@ -248,7 +242,7 @@ describe('AuthProvider organization-selection cleanup', () => {
     let oldSaveSettled = false;
     hoisted.persistMobileGrant.mockImplementationOnce(
       async (_session: unknown, _signal: unknown, prepare?: () => Promise<void>) => {
-        fencedBeforeClear = isSignOutActive() && isSignOutTeardownActive();
+        fencedBeforeClear = isSignOutActive();
         await prepare?.();
         await writeOrganizationSelection('org-previous', () => true);
         oldSaveSettled = true;
@@ -275,7 +269,7 @@ describe('AuthProvider organization-selection cleanup', () => {
     hoisted.deleteAccountMetadata.mockImplementation((key: string) => {
       hoisted.metadata.delete(key);
       if (key === ORGANIZATION_STORAGE_KEY) {
-        fencedDuringClear = isSignOutActive() && isSignOutTeardownActive();
+        fencedDuringClear = isSignOutActive();
         oldSaveScheduled = true;
         oldSave = writeOrganizationSelection('org-current', () => true);
       }

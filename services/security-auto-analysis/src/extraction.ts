@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { SecurityFindingRecord } from './db/queries.js';
+import { extractJsonContent } from './json-content.js';
 import { logger } from './logger.js';
 import type { SecurityFindingSandboxAnalysis } from './types.js';
 
@@ -59,15 +60,6 @@ function buildExtractionPrompt(finding: SecurityFindingRecord, rawMarkdown: stri
 ${rawMarkdown}
 
 Please extract structured analysis and call submit_analysis_extraction. If tool calls are unavailable, return only a JSON object matching the tool parameters, without markdown or prose.`;
-}
-
-function extractJsonContent(content: string | null | undefined): string | null {
-  const trimmed = content?.trim();
-  if (!trimmed) return null;
-  if (trimmed.startsWith('{') && trimmed.endsWith('}')) return trimmed;
-
-  const fencedJson = trimmed.match(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i);
-  return fencedJson?.[1]?.trim() || null;
 }
 
 function fallbackExtraction(rawMarkdown: string, reason: string): SecurityFindingSandboxAnalysis {

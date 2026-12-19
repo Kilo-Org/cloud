@@ -317,6 +317,161 @@ function caseKeyPredicate(prefix = ''): string {
     = ? AND ${column('rep')} = ? AND ${column('case_id')} = ?`;
 }
 
+/** Executed model requests one case generation may admit. */
+export const CASE_INFERENCE_MAX_REQUESTS = 50;
+
+/** Cumulative recorded spend one case generation may incur, in microdollars ($10.00). */
+export const CASE_INFERENCE_MAX_SPEND_MICRODOLLARS = 10_000_000;
+
+/**
+ * Estimated cost reserved for each admitted model request whose receipt has not booked
+ * yet. The reservation is counted against the generation's spend cap so concurrent
+ * requests cannot all read an unchanged spend total and each open a provider call.
+ */
+export const CASE_INFERENCE_ADMITTED_RESERVE_MICRODOLLARS = 2_000_000;
+
+/** Prior executed requests of the same case generation, excluding the request being selected. */
+function caseRequestCountSql(alias: string): string {
+  return `(SELECT COUNT(*) FROM paid_model_requests AS prior
+    WHERE prior.engine_identity = ${alias}.engine_identity
+      AND prior.model = ${alias}.model
+      AND prior.variant = ${alias}.variant
+      AND prior.rep = ${alias}.rep
+      AND prior.case_id = ${alias}.case_id
+      AND prior.generation = ${alias}.generation
+      AND prior.state IN ('admitted', 'used', 'completed')
+      AND prior.id <> ${alias}.id)`;
+}
+
+/** Recorded usage of the same case generation across all its model requests. */
+function caseSpendSql(alias: string): string {
+  return `(SELECT COALESCE(SUM(usage.microdollars), 0)
+    FROM paid_model_requests AS prior
+    JOIN paid_attempt_usage AS usage ON usage.model_request_id = prior.id
+    WHERE prior.engine_identity = ${alias}.engine_identity
+      AND prior.model = ${alias}.model
+      AND prior.variant = ${alias}.variant
+      AND prior.rep = ${alias}.rep
+      AND prior.case_id = ${alias}.case_id
+      AND prior.generation = ${alias}.generation)`;
+}
+
+/** Admitted-and-unbooked request predicate over the `prior` alias. */
+function isUnbookedCaseRequest(): string {
+  return `(prior.state = 'admitted'
+    AND NOT EXISTS (
+      SELECT 1 FROM paid_attempt_usage AS booked
+      WHERE booked.model_request_id = prior.id
+    ))`;
+}
+
+/** Spend already committed or reserved by admitted-but-unbooked requests of this generation. */
+function caseReservedSpendSql(alias: string): string {
+  return `((SELECT COUNT(*) FROM paid_model_requests AS prior
+    WHERE prior.engine_identity = ${alias}.engine_identity
+      AND prior.model = ${alias}.model
+      AND prior.variant = ${alias}.variant
+      AND prior.rep = ${alias}.rep
+      AND prior.case_id = ${alias}.case_id
+      AND prior.generation = ${alias}.generation
+      AND prior.id <> ${alias}.id
+      AND ${isUnbookedCaseRequest()}) * ${CASE_INFERENCE_ADMITTED_RESERVE_MICRODOLLARS})`;
+}
+
+/** Whether this exact case generation is inside both request and effective spend caps. */
+function withinCaseBudgetSql(alias: string): string {
+  return `(${caseRequestCountSql(alias)} < ${CASE_INFERENCE_MAX_REQUESTS}
+    AND ${caseSpendSql(alias)} + ${caseReservedSpendSql(alias)}
+      + ${CASE_INFERENCE_ADMITTED_RESERVE_MICRODOLLARS} < ${CASE_INFERENCE_MAX_SPEND_MICRODOLLARS})`;
+}
+
+export type PaidCaseBudget = {
+  executedRequests: number;
+  spendMicrodollars: number;
+  reservedMicrodollars: number;
+};
+
+type PaidCaseBudgetRowLike = {
+  executed_requests?: number | null;
+  spend_microdollars?: number | null;
+  reserved_microdollars?: number | null;
+};
+
+function isPaidCaseBudgetRowLike(value: unknown): value is PaidCaseBudgetRowLike {
+  return typeof value === 'object' && value !== null;
+}
+
+/** Read a stored request/spend budget row shape into numbers. */
+export function paidCaseBudgetFromRow(row: unknown): PaidCaseBudget {
+  const value = isPaidCaseBudgetRowLike(row) ? row : null;
+  return {
+    executedRequests: Number(value?.executed_requests ?? 0),
+    spendMicrodollars: Number(value?.spend_microdollars ?? 0),
+    reservedMicrodollars: Number(value?.reserved_microdollars ?? 0),
+  };
+}
+
+/** Whether the generation has no headroom left for another estimated request. */
+export function paidCaseBudgetExhausted(budget: PaidCaseBudget): boolean {
+  if (budget.executedRequests >= CASE_INFERENCE_MAX_REQUESTS) return true;
+  const committed =
+    budget.spendMicrodollars +
+    budget.reservedMicrodollars +
+    CASE_INFERENCE_ADMITTED_RESERVE_MICRODOLLARS;
+  return committed >= CASE_INFERENCE_MAX_SPEND_MICRODOLLARS;
+}
+
+/** One statement reading the request and spend budget a case generation has consumed. */
+export function paidCaseBudgetStatement(
+  db: D1Database,
+  input: { key: PaidCaseKey; generation: number; excludeModelRequestId?: string }
+): D1PreparedStatement {
+  const key = keyParams(input.key);
+  return db
+    .prepare(
+      `SELECT
+        (SELECT COUNT(*) FROM paid_model_requests AS model
+          WHERE ${caseKeyPredicate('model')} AND model.generation = ?
+            AND model.state IN ('admitted', 'used', 'completed')
+            AND model.id <> ?) AS executed_requests,
+        (SELECT COALESCE(SUM(usage.microdollars), 0)
+          FROM paid_model_requests AS model
+          JOIN paid_attempt_usage AS usage ON usage.model_request_id = model.id
+          WHERE ${caseKeyPredicate('model')} AND model.generation = ?) AS spend_microdollars,
+        (SELECT COUNT(*) * ${CASE_INFERENCE_ADMITTED_RESERVE_MICRODOLLARS}
+          FROM paid_model_requests AS model
+          WHERE ${caseKeyPredicate('model')} AND model.generation = ?
+            AND model.id <> ?
+            AND model.state = 'admitted'
+            AND NOT EXISTS (
+              SELECT 1 FROM paid_attempt_usage AS booked
+              WHERE booked.model_request_id = model.id
+            )) AS reserved_microdollars`
+    )
+    .bind(
+      ...key,
+      input.generation,
+      input.excludeModelRequestId ?? '',
+      ...key,
+      input.generation,
+      ...key,
+      input.generation,
+      input.excludeModelRequestId ?? ''
+    );
+}
+
+/** Read the request and spend budget a case generation has already consumed. */
+export async function readPaidCaseBudget(
+  db: D1Database,
+  input: { key: PaidCaseKey; generation: number; excludeModelRequestId?: string }
+): Promise<PaidCaseBudget> {
+  const row = await paidCaseBudgetStatement(db, input).first<{
+    executed_requests: number;
+    spend_microdollars: number;
+  }>();
+  return paidCaseBudgetFromRow(row);
+}
+
 /**
  * The scheduler guard a paid call must still satisfy: the chunk that owns this case is
  * the caller's, it is active with an unexpired lease, it lists this case, its run is
@@ -1435,6 +1590,7 @@ export function selectPaidModelRequestPayerStatements(
           owner_type = NULL, owner_id = NULL, project_id = ?, updated_at = ?
         WHERE id = ? AND state = 'selecting'
           AND ${runGuard} AND ${platformCovered}
+          AND ${withinCaseBudgetSql('paid_model_requests')}
           -- A platform-covered call is only signable with the paying organization:
           -- emitting a half-built platform assignment makes the gateway throw before
           -- it can post the admit request. Refuse the selection instead.
@@ -1483,7 +1639,8 @@ export function selectPaidModelRequestPayerStatements(
           ORDER BY candidate.load, candidate.rank
           LIMIT 1
         ) AS chosen
-        WHERE id = ? AND state = 'selecting'`
+        WHERE id = ? AND state = 'selecting'
+          AND ${withinCaseBudgetSql('paid_model_requests')}`
       )
       .bind(
         at,
@@ -1514,9 +1671,29 @@ export function selectPaidModelRequestPayerStatements(
            WHERE prior.model_request_id = model.id), ?, ?
         FROM paid_model_requests AS model
         WHERE model.id = ? AND model.state = 'selecting' AND ${runGuard}
+          AND ${withinCaseBudgetSql('model')}
         ON CONFLICT DO NOTHING`
       )
       .bind(input.assignmentId, at, at, input.modelRequestId, ...key, input.generation),
+    // The case generation exhausted its request or spend cap: refuse this selection with
+    // the exact cap named, instead of signing an assignment the admit guard would refuse.
+    db
+      .prepare(
+        `UPDATE paid_model_requests
+        SET state = 'refused',
+          reason = CASE
+            WHEN ${caseRequestCountSql('paid_model_requests')} >= ${CASE_INFERENCE_MAX_REQUESTS}
+              THEN 'case_request_limit_exceeded'
+            ELSE 'case_spend_limit_exceeded'
+          END,
+          owner_type = NULL, owner_id = NULL, pool_request_id = NULL,
+          platform_covered = 0, platform_organization_id = NULL, project_id = NULL,
+          updated_at = ?
+        WHERE id = ? AND state = 'selecting'
+          AND NOT ${withinCaseBudgetSql('paid_model_requests')}
+          AND ${runGuard}`
+      )
+      .bind(at, input.modelRequestId, ...key, input.generation),
     // No eligible candidate: answer as refused, keeping the gateway assignment so the
     // caller can report "no funded payer" rather than sign a stale selection.
     db
@@ -1665,6 +1842,7 @@ export function admitPaidModelRequestStatements(
               AND run.executor_run_id = ? AND run.status = 'running'
               AND run.platform_covered = paid_model_requests.platform_covered
           )
+          AND ${withinCaseBudgetSql('paid_model_requests')}
           AND (
             (
               paid_model_requests.platform_covered = 1
@@ -2372,14 +2550,94 @@ export async function readPoolRequestActorUserId(
   return row?.actor_user_id ?? null;
 }
 
+export function readPaidCaseRunStatement(db: D1Database, key: PaidCaseKey): D1PreparedStatement {
+  return db
+    .prepare(`SELECT * FROM benchmark_case_runs WHERE ${caseKeyPredicate()}`)
+    .bind(...keyParams(key));
+}
+
 export async function readPaidCaseRun(
   db: D1Database,
   key: PaidCaseKey
 ): Promise<PaidCaseRunRow | null> {
-  return db
-    .prepare(`SELECT * FROM benchmark_case_runs WHERE ${caseKeyPredicate()}`)
-    .bind(...keyParams(key))
-    .first<PaidCaseRunRow>();
+  return readPaidCaseRunStatement(db, key).first<PaidCaseRunRow>();
+}
+
+/** Read the live-run fence and this generation's consumed budget in one round trip. */
+export async function readPaidCaseRunWithBudget(
+  db: D1Database,
+  input: { key: PaidCaseKey; generation: number; excludeModelRequestId?: string }
+): Promise<{ run: PaidCaseRunRow | null; budget: PaidCaseBudget }> {
+  const results = await db.batch([
+    readPaidCaseRunStatement(db, input.key),
+    paidCaseBudgetStatement(db, input),
+  ]);
+  const run = (results[0]?.results?.[0] as PaidCaseRunRow | undefined) ?? null;
+  return { run, budget: paidCaseBudgetFromRow(results[1]?.results?.[0]) };
+}
+
+/**
+ * End one exact running generation because its per-case request or spend cap was reached.
+ * The case run closes as `cancelled` (not `paused`, so it is never read as an unfunded
+ * request) and the staged request rows show a terminal failure. This is fenced on the
+ * caller's run, token and generation: a stale caller can never close another attempt.
+ */
+export function terminalizeCaseGenerationStatements(
+  db: D1Database,
+  input: {
+    key: PaidCaseKey;
+    generation: PaidCaseGeneration;
+    reason: string;
+    transitionId: string;
+    now?: number;
+  }
+): D1PreparedStatement[] {
+  const at = iso(input.now ?? Date.now());
+  const key = keyParams(input.key);
+  const stopped = `EXISTS (
+    SELECT 1 FROM benchmark_case_runs AS stopped
+    WHERE stopped.engine_identity = ? AND stopped.model = ? AND stopped.variant = ?
+      AND stopped.rep = ? AND stopped.case_id = ?
+      AND stopped.status = 'cancelled' AND stopped.settlement_id = ?
+  )`;
+  return [
+    db
+      .prepare(
+        `UPDATE benchmark_case_runs
+        SET status = 'cancelled', failure_reason = ?, settled_at = ?, settlement_id = ?,
+          updated_at = ?
+        WHERE ${caseKeyPredicate()} AND status = 'running'
+          AND executor_run_id = ? AND executor_token = ? AND generation = ?
+          AND result_usable = 0`
+      )
+      .bind(
+        input.reason,
+        at,
+        input.transitionId,
+        at,
+        ...key,
+        input.generation.runId,
+        input.generation.token,
+        input.generation.generation
+      ),
+    db
+      .prepare(
+        `UPDATE benchmark_case_payers SET status = 'closed', updated_at = ?
+        WHERE ${caseKeyPredicate()} AND generation = ?
+          AND status IN ('eligible', 'accepted')
+          AND ${stopped}`
+      )
+      .bind(at, ...key, input.generation.generation, ...key, input.transitionId),
+    db
+      .prepare(
+        `UPDATE paid_benchmark_request_cases
+        SET status = 'failed', reason = ?, updated_at = ?
+        WHERE engine_identity = ? AND model = ? AND variant = ? AND rep = ? AND case_id = ?
+          AND status IN ('queued', 'running')
+          AND ${stopped}`
+      )
+      .bind(input.reason, at, ...key, ...key, input.transitionId),
+  ];
 }
 
 export async function readPaidCasePayers(

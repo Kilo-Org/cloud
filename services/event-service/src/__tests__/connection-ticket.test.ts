@@ -219,6 +219,26 @@ describe('event-service WebSocket connection tickets', () => {
     plainUpgrade.webSocket?.close();
   });
 
+  it('rejects a non-device ticket minted before closeAllSockets even when mintedAt is spoofed', async () => {
+    const userId = 'user-ticket-revocation-watermark';
+    const ticket = await mintTicket(userId);
+    const session = env.USER_SESSION_DO.get(env.USER_SESSION_DO.idFromName(userId));
+    await session.closeAllSockets();
+    const spoofedMintedAt = Date.now() + 60_000;
+    const refused = await SELF.fetch(
+      `https://events.test/connect?ticket=${ticket}&mintedAt=${spoofedMintedAt}`,
+      { headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': ACCEPTED_PROTOCOL } }
+    );
+    expect(refused.status).toBe(401);
+
+    await new Promise(resolve => setTimeout(resolve, 5));
+    const freshTicket = await mintTicket(userId);
+    const accepted = await connect(freshTicket);
+    expect(accepted.status).toBe(101);
+    accepted.webSocket?.accept();
+    accepted.webSocket?.close();
+  });
+
   it('accepts a fresh ticket once and echoes only the constant subprotocol', async () => {
     const ticket = await mintTicket('user-ticket-fresh');
 

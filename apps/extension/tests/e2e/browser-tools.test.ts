@@ -20,6 +20,8 @@ import {
   seedExtensionAuth,
   startFixtureServer,
 } from './extension-context-fixture';
+import { runFixtureCleanups } from './fixture-cleanup';
+import type { FixtureCleanup } from './fixture-cleanup';
 
 /*
  * The end-to-end proof for the exposure request: with the extension running,
@@ -57,18 +59,22 @@ const launchFixturePage = async (
     ...(options.pathText === undefined ? {} : { pathText: options.pathText }),
     title: fixtureTitle,
   });
-  const cleanups: (() => Promise<void>)[] = [fixture.close];
+  const cleanups: FixtureCleanup[] = [() => fixture.close()];
   try {
     const { context, extensionId, userDataDir } = await launchExtensionContext();
-    cleanups.push(() =>
-      context.close().finally(() => rm(userDataDir, { force: true, recursive: true }))
-    );
+    cleanups.push(async () => {
+      try {
+        await context.close();
+      } finally {
+        await rm(userDataDir, { force: true, recursive: true });
+      }
+    });
     const page = await context.newPage();
     await page.goto(fixture.url);
 
     return { context, extensionId, fixture, page, userDataDir };
   } catch (error) {
-    await Promise.allSettled(cleanups.map(cleanup => cleanup()));
+    await runFixtureCleanups(cleanups, { error });
     throw error;
   }
 };

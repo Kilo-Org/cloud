@@ -2,6 +2,7 @@
 import { expect, test } from '@playwright/test';
 import { rm } from 'node:fs/promises';
 import { launchExtensionContext, startFixtureServer } from './extension-context-fixture';
+import { withFixtureCleanups } from './fixture-cleanup';
 import { mockKiloApi } from './kilo-api-fixture';
 import { startFakeHub } from './local-agents-hub-fixture';
 import { activateTab, openPairedAgentSession } from './local-agents-fixture';
@@ -48,18 +49,21 @@ const refOf = (snapshotText: string, name: string): string => {
 
 test('a click that opens a dialog returns its modal state, and browser_handle_dialog answers it', async () => {
   test.setTimeout(120_000);
-  const cleanups: (() => Promise<void>)[] = [];
-  try {
+  await withFixtureCleanups(async cleanups => {
     const fixture = await startFixtureServer({ bodyHtml: DIALOG_PAGE_HTML });
-    cleanups.push(fixture.close);
+    cleanups.push(() => fixture.close());
     const hub = await startFakeHub();
-    cleanups.push(hub.close);
+    cleanups.push(() => hub.close());
     const { context, extensionId, userDataDir } = await launchExtensionContext({
       grantPermissions: ['downloads'],
     });
-    cleanups.push(() =>
-      context.close().finally(() => rm(userDataDir, { force: true, recursive: true }))
-    );
+    cleanups.push(async () => {
+      try {
+        await context.close();
+      } finally {
+        await rm(userDataDir, { force: true, recursive: true });
+      }
+    });
 
     await mockKiloApi(context, {});
     await context.addInitScript({
@@ -115,7 +119,5 @@ test('a click that opens a dialog returns its modal state, and browser_handle_di
     expect(asked).toContain('["prompt" dialog with message "Your name?"]');
     await call('browser_handle_dialog', { accept: true, promptText: 'Ada' });
     expect(await call('browser_snapshot')).toContain('Hello Ada');
-  } finally {
-    await Promise.allSettled(cleanups.map(cleanup => cleanup()));
-  }
+  });
 });

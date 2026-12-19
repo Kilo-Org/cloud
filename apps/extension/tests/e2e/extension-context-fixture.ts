@@ -451,7 +451,9 @@ const installUtsRoutes = (
       status: 200,
     })
   );
-  state.ready = Promise.all([tokenRoute, revokeRoute, profileRoute]).then(() => undefined);
+  state.ready = (async () => {
+    await Promise.all([tokenRoute, revokeRoute, profileRoute]);
+  })();
 
   return state.ready;
 };

@@ -6,6 +6,7 @@ import { DOWNLOAD_HOLD_STATE_KEY } from '../../src/shared/browser-download-hold-
 import { LOCAL_AGENT_ERROR_CODES } from '../../src/shared/local-agents/jsonrpc';
 import { DISPOSE_BROWSER_CALLER_MESSAGE } from '../../src/shared/tab-debugger';
 import { ONCE_DOWNLOAD_PATH, startDownloadFixture } from './download-fixture';
+import { withFixtureCleanups } from './fixture-cleanup';
 import { mockKiloApi } from './kilo-api-fixture';
 import { startFakeHub } from './local-agents-hub-fixture';
 import { activateTab, openPairedAgentSession } from './local-agents-fixture';
@@ -174,14 +175,13 @@ const expectNothingSaved = async (downloadsPath: string): Promise<void> => {
 
 test('a session whose browser caller was disposed keeps no tab or approval of its own', async () => {
   test.setTimeout(180_000);
-  const cleanups: (() => Promise<void>)[] = [];
-  try {
+  await withFixtureCleanups(async cleanups => {
     const fixture = await startDownloadFixture();
-    cleanups.push(fixture.close);
+    cleanups.push(() => fixture.close());
     const hub = await startFakeHub();
-    cleanups.push(hub.close);
+    cleanups.push(() => hub.close());
     const launch = await launchRealDownloadBrowser();
-    cleanups.push(launch.close);
+    cleanups.push(() => launch.close());
     const { context, downloadsPath, extensionId } = launch;
     await mockKiloApi(context, {});
     await context.addInitScript({
@@ -279,7 +279,5 @@ test('a session whose browser caller was disposed keeps no tab or approval of it
 
     // The repeat's own request is answered with a page, so no file was written at all.
     await expectNothingSaved(downloadsPath);
-  } finally {
-    await Promise.allSettled(cleanups.map(cleanup => cleanup()));
-  }
+  });
 });

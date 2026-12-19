@@ -34,7 +34,9 @@ function scriptedQueryChain(results: QueryResults[]) {
   const chain = {
     from: () => chain,
     innerJoin: () => chain,
+    leftJoin: () => chain,
     where: () => chain,
+    groupBy: () => chain,
     orderBy: () => chain,
     all: () => results.shift() ?? [],
   };
@@ -105,8 +107,11 @@ describe('AttributionTrackerDO reads', () => {
 
   it('counts any stored branch string as data', () => {
     const rows = [metadata('constructor', 1), metadata('__proto__', 2), metadata('main', 3)];
-    const lineRows = [{ line_hash: 'constructor', line_number: 1 }];
-    const tracker = trackerWith([rows, lineRows, [], [], [], [], []]);
+    const addedCounts = [{ attributions_metadata_id: 1, count: 1 }];
+    const addedLines = [
+      { id: 1, attributions_metadata_id: 1, line_number: 1, line_hash: 'constructor' },
+    ];
+    const tracker = trackerWith([rows, addedCounts, [], addedLines, []]);
 
     const { summary } = tracker.getDebugData(TARGET);
 

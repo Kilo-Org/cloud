@@ -9,7 +9,9 @@ function isR2ChecksumMismatch(error: unknown): boolean {
   if (code === 10037 || code === '10037') return true;
   return (
     typeof message === 'string' &&
-    /(?:sha-?256|checksum).*(?:mismatch|did not match|does not match)/i.test(message)
+    /(?:(?:sha-?256|checksum).*(?:mismatch|did not match|does not match)|(?:mismatch|did not match|does not match).*(?:sha-?256|checksum))/i.test(
+      message
+    )
   );
 }
 

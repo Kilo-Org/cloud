@@ -124,6 +124,27 @@ describe('uploadBlob', () => {
     });
   });
 
+  it('maps a message-only mismatch-before-checksum rejection', async () => {
+    const bytes = encoder.encode('body');
+    const hash = await sha256(bytes);
+    const { bucket } = fakeBucket(async () => {
+      throw new Error('The body does not match its SHA-256 checksum');
+    });
+
+    const result = await uploadBlob(
+      bucket,
+      { key: 'blob/message', deadline: Date.now() + 60_000 },
+      streamOf(bytes),
+      hash,
+      bytes.byteLength
+    );
+
+    expect(result).toEqual({
+      ok: false,
+      error: { code: 'blob_hash_mismatch', message: 'The body does not match its SHA-256 hash' },
+    });
+  });
+
   it('maps a code 10037 rejection without a checksum message', async () => {
     const bytes = encoder.encode('body');
     const hash = await sha256(bytes);

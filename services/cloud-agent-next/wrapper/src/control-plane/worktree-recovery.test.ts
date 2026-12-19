@@ -164,4 +164,32 @@ describe('local worktree recovery', () => {
       await fs.rm(outside, { recursive: true, force: true });
     }
   });
+
+  it('rejects when the recovery signal is already aborted', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'local-recovery-test-'));
+    try {
+      await exec('git', ['init', root]);
+      const controller = new AbortController();
+      const reason = new Error('recovery cancelled');
+      controller.abort(reason);
+      const rejection = await restoreWorktreeRecovery(
+        root,
+        { files: [{ path: 'added.txt', status: 'added', patch: added('added.txt') }] },
+        process.env,
+        controller.signal
+      ).then(
+        () => undefined,
+        error => error
+      );
+      expect(rejection).toBe(reason);
+      expect(
+        await fs.access(path.join(root, 'added.txt')).then(
+          () => true,
+          () => false
+        )
+      ).toBe(false);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 });

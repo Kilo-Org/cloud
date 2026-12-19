@@ -195,6 +195,59 @@ describe('workspace artifact index', () => {
     ).toEqual({ status: 'absent', revision: 2 });
   });
 
+  it('short-circuits an unchanged upload with a matching content hash and size', async () => {
+    const sandboxId = `artifacts_${crypto.randomUUID()}`;
+    const stub = newSandbox(sandboxId);
+    const who = identity(sandboxId);
+    await setAllocation(stub, {
+      state: 'connected',
+      allocationId: 'allocation-1',
+      wrapperId: 'wrapper-1',
+    });
+
+    const reserved = await stub.reserveWorkspaceArtifactUpload(who, {
+      relativePath: 'reports/summary.pdf',
+      sizeBytes: 12,
+    });
+    if (reserved.status !== 'ok') throw new Error('reserve failed');
+    expect(
+      await stub.commitWorkspaceArtifact(who, {
+        relativePath: 'reports/summary.pdf',
+        objectKey: reserved.objectKey,
+        contentHash: HASH_A,
+        sizeBytes: 12,
+        contentType: 'application/pdf',
+      })
+    ).toEqual({ status: 'committed', revision: 1 });
+
+    expect(
+      await stub.reserveWorkspaceArtifactUpload(who, {
+        relativePath: 'reports/summary.pdf',
+        sizeBytes: 12,
+        contentHash: HASH_A,
+      })
+    ).toEqual({ status: 'unchanged', revision: 1 });
+    expect((await rows(stub)).orphans).toEqual([]);
+    const reservationKeys = await runInDurableObject(
+      stub,
+      (_instance, state) =>
+        [...state.storage.kv.list({ prefix: 'workspace_artifact_reservation:' })].length
+    );
+    expect(reservationKeys).toBe(0);
+
+    const sizeMismatch = await stub.reserveWorkspaceArtifactUpload(who, {
+      relativePath: 'reports/summary.pdf',
+      sizeBytes: 11,
+      contentHash: HASH_A,
+    });
+    expect(sizeMismatch.status).toBe('ok');
+    if (sizeMismatch.status === 'ok') {
+      expect((await rows(stub)).orphans.map(row => row.object_key)).toEqual([
+        sizeMismatch.objectKey,
+      ]);
+    }
+  });
+
   it('notifies every route in the workspace after a real index change', async () => {
     const sandboxId = `artifacts_${crypto.randomUUID()}`;
     const stub = newSandbox(sandboxId);

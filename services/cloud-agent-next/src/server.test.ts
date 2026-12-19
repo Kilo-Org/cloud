@@ -4132,6 +4132,7 @@ describe('server workspace artifact transfer routes', () => {
     expect(reserve).toHaveBeenCalledWith(identity, {
       relativePath: 'reports/report.txt',
       sizeBytes: 4,
+      contentHash,
     });
     expect(commit).toHaveBeenCalledWith(identity, {
       relativePath: 'reports/report.txt',
@@ -4140,6 +4141,41 @@ describe('server workspace artifact transfer routes', () => {
       sizeBytes: 4,
       contentType: 'text/plain',
     });
+    expect(env.WORKSPACE_ARTIFACTS_BUCKET.delete).not.toHaveBeenCalled();
+  });
+
+  it('short-circuits an unchanged upload without streaming or committing', async () => {
+    const env = artifactEnv();
+    const reserve = vi.fn().mockResolvedValue({ status: 'unchanged', revision: 3 });
+    const commit = vi.fn();
+    env.SANDBOX_CONTROL.getByName.mockReturnValue({
+      reserveWorkspaceArtifactUpload: reserve,
+      commitWorkspaceArtifact: commit,
+    });
+
+    const response = await fetchWorker(
+      new Request(url('path=reports%2Freport.txt'), {
+        method: 'PUT',
+        headers: {
+          Authorization: authorization,
+          'Content-Type': 'text/plain',
+          'Content-Length': '4',
+          'X-Content-SHA256': contentHash,
+        },
+        body: 'test',
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ status: 'unchanged', revision: 3 });
+    expect(reserve).toHaveBeenCalledWith(identity, {
+      relativePath: 'reports/report.txt',
+      sizeBytes: 4,
+      contentHash,
+    });
+    expect(env.WORKSPACE_ARTIFACTS_BUCKET.put).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
     expect(env.WORKSPACE_ARTIFACTS_BUCKET.delete).not.toHaveBeenCalled();
   });
 

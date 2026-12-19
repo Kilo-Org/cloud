@@ -17,6 +17,10 @@ export const MAX_CUSTOM_ROUTER_ENTRIES = 20;
 export const MAX_CUSTOM_ROUTER_NAME_LENGTH = 100;
 export const CUSTOM_ROUTER_SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
 
+// Matches the gateway's GATEWAY_HEADER_VALUE_MAX_LENGTH: client metadata headers are capped there,
+// and bounded fields keep serialized classifier usage records compact for Durable Object storage.
+export const MAX_DECIDE_METADATA_LENGTH = 500;
+
 // Entry fields are client-supplied and stored verbatim, so each one carries an explicit bound.
 // Every limit sits far above the real catalogs: gateway and CLI provider/model IDs are well under
 // half of them, real context windows stay under 2M tokens, and real prices under $1k per MTok.
@@ -495,7 +499,13 @@ export const CustomRouterErrorResponseSchema = z.object({
 });
 export type CustomRouterErrorResponse = z.infer<typeof CustomRouterErrorResponseSchema>;
 
-const OptionalIdSchema = z.string().trim().min(1).nullable().optional();
+const OptionalIdSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(MAX_DECIDE_METADATA_LENGTH)
+  .nullable()
+  .optional();
 
 export const CustomRouterDecideRequestSchema = z.object({
   model: z
@@ -503,7 +513,7 @@ export const CustomRouterDecideRequestSchema = z.object({
     .refine(model => parseCustomRouterModelId(model) !== null, 'Not a custom router model ID'),
   messages: z.array(z.unknown()),
   tools: z.array(z.unknown()).optional(),
-  sessionId: z.string().trim().min(1).nullable(),
+  sessionId: z.string().trim().min(1).max(MAX_DECIDE_METADATA_LENGTH).nullable(),
   machineId: OptionalIdSchema,
   clientRequestId: OptionalIdSchema,
   // CLI session mode, mirrored from the gateway payload. It never overrides the router's mode.

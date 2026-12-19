@@ -1,4 +1,8 @@
-import type { AutoRoutingPreviewRequest, MirrorPayload } from '@kilocode/auto-routing-contracts';
+import {
+  MAX_DECIDE_METADATA_LENGTH,
+  type AutoRoutingPreviewRequest,
+  type MirrorPayload,
+} from '@kilocode/auto-routing-contracts';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   UsageRecordRequestSchema,
@@ -42,6 +46,12 @@ type ClassifierUsageEnv = Pick<Env, 'AUTO_ROUTING_DECISION_CACHE' | 'KILO_WEB_AP
 
 function clean(value: string | null): string | null {
   return value?.replaceAll('\u0000', '') ?? null;
+}
+
+// Caller-supplied metadata is stored in a Durable Object value; bound it after NUL stripping so
+// oversized payloads (the decide body allows up to 32 MB) cannot fail usage persistence.
+function cleanBoundedMetadata(value: string | null): string | null {
+  return clean(value)?.slice(0, MAX_DECIDE_METADATA_LENGTH) ?? null;
 }
 
 function requestStartMilliseconds(requestStart: string): number {
@@ -96,7 +106,7 @@ export async function buildClassifierUsage(
       http_x_vercel_ip_city: null,
       http_x_vercel_ip_country: null,
       http_x_vercel_ja4_digest: null,
-      http_user_agent: clean(payload.userAgent),
+      http_user_agent: cleanBoundedMetadata(payload.userAgent),
       status_code: 200,
       finish_reason: null,
       latency: null,
@@ -108,11 +118,11 @@ export async function buildClassifierUsage(
       editor_name: null,
       api_kind: payload.input.apiKind,
       has_tools: false,
-      machine_id: clean(payload.machineId),
+      machine_id: cleanBoundedMetadata(payload.machineId),
       feature: clean(payload.feature ?? null),
-      session_id: clean(payload.sessionId),
+      session_id: cleanBoundedMetadata(payload.sessionId),
       parent_session_id: clean(payload.parentSessionId ?? null),
-      mode: clean(payload.mode),
+      mode: cleanBoundedMetadata(payload.mode),
       auto_model: clean(identity.requestedModel.toLowerCase()),
       reasoning_setting: null,
       inference_region: null,

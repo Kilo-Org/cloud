@@ -1396,3 +1396,37 @@ export const isTabDebuggerRequest = (value: unknown): value is TabDebuggerReques
 
 export const isTabDebuggerResponse = (value: unknown): value is TabDebuggerResponse =>
   tabDebuggerResponseSchema.safeParse(value).success;
+
+type TabDebuggerSuccessResponse = Extract<TabDebuggerResponse, { readonly ok: true }>;
+type TabDebuggerResponseOfType<Type extends TabDebuggerSuccessResponse['type']> = Extract<
+  TabDebuggerSuccessResponse,
+  { readonly type: Type }
+>;
+
+export type ParsedTabDebuggerResponse<Type extends TabDebuggerSuccessResponse['type']> =
+  | { readonly ok: true; readonly response: TabDebuggerResponseOfType<Type> }
+  | { readonly error: string; readonly ok: false };
+
+const isTabDebuggerResponseOfType = <Type extends TabDebuggerSuccessResponse['type']>(
+  response: TabDebuggerSuccessResponse,
+  expectedType: Type
+): response is TabDebuggerResponseOfType<Type> => response.type === expectedType;
+
+export const parseTabDebuggerResponse = <Type extends TabDebuggerSuccessResponse['type']>(
+  value: unknown,
+  expectedType: Type
+): ParsedTabDebuggerResponse<Type> => {
+  if (!isTabDebuggerResponse(value)) {
+    return { error: 'Extension background returned an invalid response.', ok: false };
+  }
+
+  if (!value.ok) {
+    return { error: value.error, ok: false };
+  }
+
+  if (!isTabDebuggerResponseOfType(value, expectedType)) {
+    return { error: 'Extension background returned the wrong response.', ok: false };
+  }
+
+  return { ok: true, response: value };
+};

@@ -10,7 +10,7 @@ import { releaseBrowserCaller } from './browser-tool-runtime';
 import {
   CLAIM_TAB_MESSAGE,
   EVAL_TAB_MESSAGE,
-  isTabDebuggerResponse,
+  parseTabDebuggerResponse,
 } from '@/src/shared/tab-debugger';
 import type { EvalTabResult } from '@/src/shared/tab-debugger';
 
@@ -74,11 +74,9 @@ export const claimTab = async (
         type: CLAIM_TAB_MESSAGE,
       });
 
-      if (!isTabDebuggerResponse(response) || !response.ok) {
-        return false;
-      }
+      const parsedResponse = parseTabDebuggerResponse(response, CLAIM_TAB_MESSAGE);
 
-      return response.type === CLAIM_TAB_MESSAGE && response.granted;
+      return parsedResponse.ok && parsedResponse.response.granted;
     })();
 
     const granted = await Promise.race([claim, cancelled]);
@@ -132,19 +130,12 @@ export const evalInTab = async (
       type: EVAL_TAB_MESSAGE,
     });
 
-    if (!isTabDebuggerResponse(response)) {
-      return { error: 'Extension background returned an invalid response.', ok: false };
+    const parsedResponse = parseTabDebuggerResponse(response, EVAL_TAB_MESSAGE);
+    if (!parsedResponse.ok) {
+      return { error: parsedResponse.error, ok: false };
     }
 
-    if (!response.ok) {
-      return { error: response.error, ok: false };
-    }
-
-    if (response.type !== EVAL_TAB_MESSAGE) {
-      return { error: 'Extension background returned the wrong response.', ok: false };
-    }
-
-    return response.result;
+    return parsedResponse.response.result;
   } catch (error) {
     return {
       error: error instanceof Error ? error.message : 'Failed to run eval.',

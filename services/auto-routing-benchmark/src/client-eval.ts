@@ -69,7 +69,8 @@ import { CLIENT_EVAL_REVISION, deciderCasesForRouter } from './measurement-revis
 export class ClientEvalError extends Error {
   constructor(
     readonly code: CustomRouterErrorCode,
-    message: string
+    message: string,
+    readonly retryAt?: string
   ) {
     super(message);
     this.name = 'ClientEvalError';
@@ -253,7 +254,8 @@ export async function gradeClientEvalResult(
     if (claim.status === 'exhausted') {
       throw new ClientEvalError(
         'quota_exceeded',
-        `This case has reached its judged grading attempt limit; retry after ${claim.retryAt}.`
+        `This case has reached its judged grading attempt limit; retry after ${claim.retryAt}.`,
+        claim.retryAt
       );
     }
     if (claim.status === 'busy') {
@@ -427,8 +429,12 @@ async function requireConfig(db: D1Database, router: AutoRouter): Promise<Policy
   return config;
 }
 
-function errorBody(code: CustomRouterErrorCode, message: string): CustomRouterErrorResponse {
-  return { error: { code, message } };
+function errorBody(
+  code: CustomRouterErrorCode,
+  message: string,
+  retryAt?: string
+): CustomRouterErrorResponse {
+  return { error: retryAt === undefined ? { code, message } : { code, message, retryAt } };
 }
 
 export function registerClientEvalRoutes(app: Hono<HonoEnv>): void {
@@ -447,7 +453,7 @@ export function registerClientEvalRoutes(app: Hono<HonoEnv>): void {
       } catch (error) {
         if (error instanceof ClientEvalError) {
           return c.json(
-            errorBody(error.code, error.message),
+            errorBody(error.code, error.message, error.retryAt),
             CUSTOM_ROUTER_ERROR_HTTP_STATUS[error.code]
           );
         }

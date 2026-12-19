@@ -174,6 +174,10 @@ function countingDb(db: D1Database): {
   };
 }
 
+async function clientEvalAuthorization(): Promise<string> {
+  return ['Bearer', await stsBearer('POST', CUSTOM_ROUTER_EVAL_RESULT_PATH)].join(' ');
+}
+
 function upload(
   partial: Partial<InternalClientEvalResultRequest> = {}
 ): InternalClientEvalResultRequest {
@@ -611,6 +615,7 @@ describe('client eval (real SQLite)', () => {
     }
     await expect(gradeClientEvalResult(db, CONFIG, judgedUpload, deps)).rejects.toMatchObject({
       code: 'quota_exceeded',
+      retryAt: '2026-10-17T12:00:00.000Z',
     });
     expect(createJudge).toHaveBeenCalledTimes(3);
     expect(judge).toHaveBeenCalledTimes(3);
@@ -712,7 +717,7 @@ describe('client eval (real SQLite)', () => {
       {
         method: 'POST',
         headers: {
-          authorization: `Bearer ${await stsBearer('POST', CUSTOM_ROUTER_EVAL_RESULT_PATH)}`,
+          authorization: await clientEvalAuthorization(),
           'content-type': 'application/json',
         },
         body: JSON.stringify(upload({ engineIdentity: 'efficient:v0:old' })),
@@ -726,9 +731,60 @@ describe('client eval (real SQLite)', () => {
       } as unknown as Env
     );
     expect(response.status).toBe(409);
-    expect(CustomRouterErrorResponseSchema.parse(await response.json()).error.code).toBe(
-      'stale_engine_identity'
+    const body = CustomRouterErrorResponseSchema.parse(await response.json());
+    expect(body.error.code).toBe('stale_engine_identity');
+    expect(body.error.retryAt).toBeUndefined();
+  });
+
+  it('returns retryAt with a quota-limited grading rejection over HTTP', async () => {
+    await saveBenchmarkConfig(db, CONFIG, 'test');
+    const createdAt = new Date().toISOString();
+    const retryAt = new Date(Date.parse(createdAt) + 24 * 60 * 60 * 1000).toISOString();
+    const profile = await ensureClientProfile(
+      db,
+      {
+        ownerType: context.ownerType,
+        ownerId: context.ownerId,
+        router: 'efficient',
+        entry: toCustomRouterEntryRef(localModel),
+        variant: 'low',
+        engineIdentity: ENGINE,
+        repetitions: 3,
+      },
+      createdAt
     );
+    sqlite
+      .prepare(`INSERT INTO client_case_grading_claims
+        (profile_id, case_id, rep, token, lease_until, attempts, created_at)
+        VALUES (?, ?, 0, 'spent', 0, 3, ?)`)
+      .run(profile.id, judgedCase.id, createdAt);
+    const response = await app.request(
+      `https://bench.example.com${CUSTOM_ROUTER_EVAL_RESULT_PATH}`,
+      {
+        method: 'POST',
+        headers: {
+          authorization: await clientEvalAuthorization(),
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(upload({ caseId: judgedCase.id })),
+      },
+      {
+        ...STS_ENV,
+        BENCH_DB: db,
+        INTERNAL_API_SECRET_PROD: { get: async () => 'bench-token' },
+        STS: stsBinding({ INTERNAL_API_SECRET: 'bench-token' }),
+        KILO_WEB_API_BASE_URL: 'https://app.test',
+      } as unknown as Env
+    );
+    expect(response.status).toBe(429);
+    await expect(response.json()).resolves.toEqual({
+      error: {
+        code: 'quota_exceeded',
+        message: `This case has reached its judged grading attempt limit; retry after ${retryAt}.`,
+        retryAt,
+      },
+    });
+    expect(judge).not.toHaveBeenCalled();
   });
 
   it('checks client-eval config availability without loading catalog model rows', async () => {
@@ -747,7 +803,7 @@ describe('client eval (real SQLite)', () => {
       {
         method: 'POST',
         headers: {
-          authorization: `Bearer ${await stsBearer('POST', CUSTOM_ROUTER_EVAL_RESULT_PATH)}`,
+          authorization: await clientEvalAuthorization(),
           'content-type': 'application/json',
         },
         body: JSON.stringify(upload({ engineIdentity: 'efficient:v0:old' })),

@@ -1,3 +1,4 @@
+import { createHash, createPrivateKey, type KeyObject } from 'node:crypto';
 import { z } from 'zod';
 import type { MCPServerConfig } from './persistence/types.js';
 import type { MCPSecretValue } from './router/schemas.js';
@@ -144,6 +145,8 @@ export function mcpValidationMessage(reason: string | undefined): string {
   );
 }
 
+const sessionAttachMcpPayloadSchema = z.object({ mcp: sessionAttachMcpServersSchema });
+
 /**
  * Validates a materialized MCP map and returns either the parsed map or a fixed
  * reason. Wrapping in `{ mcp }` roots the schema's refine issues at `mcp`, which
@@ -152,7 +155,7 @@ export function mcpValidationMessage(reason: string | undefined): string {
 export function parseSessionAttachMcpServers(
   mcp: Record<string, CliMcpServer>
 ): { success: true; data: Record<string, CliMcpServer> } | { success: false; reason: string } {
-  const parsed = z.object({ mcp: sessionAttachMcpServersSchema }).safeParse({ mcp });
+  const parsed = sessionAttachMcpPayloadSchema.safeParse({ mcp });
   if (parsed.success) return { success: true, data: parsed.data.mcp };
   return {
     success: false,
@@ -160,9 +163,55 @@ export function parseSessionAttachMcpServers(
   };
 }
 
+export const MCP_PRIVATE_KEY_CACHE_MAX = 8;
+export const MCP_PRIVATE_KEY_CACHE_TTL_MS = 5 * 60 * 1000;
+
+type CachedPrivateKey = { key: KeyObject; expiresAt: number };
+
+const mcpPrivateKeyCache = new Map<string, CachedPrivateKey>();
+
+/** Clears the bounded RSA private-key cache. */
+export function clearMcpPrivateKeyCache(): void {
+  mcpPrivateKeyCache.clear();
+}
+
+function resolveMcpPrivateKey(privateKeyPem: string): KeyObject {
+  const now = Date.now();
+  const fingerprint = createHash('sha256').update(privateKeyPem).digest('hex');
+  const cached = mcpPrivateKeyCache.get(fingerprint);
+  if (cached) {
+    mcpPrivateKeyCache.delete(fingerprint);
+    if (cached.expiresAt > now) {
+      mcpPrivateKeyCache.set(fingerprint, cached);
+      return cached.key;
+    }
+  }
+
+  const key = createPrivateKey(privateKeyPem);
+  mcpPrivateKeyCache.set(fingerprint, {
+    key,
+    expiresAt: now + MCP_PRIVATE_KEY_CACHE_TTL_MS,
+  });
+  while (mcpPrivateKeyCache.size > MCP_PRIVATE_KEY_CACHE_MAX) {
+    const oldest = mcpPrivateKeyCache.keys().next().value;
+    if (oldest === undefined) break;
+    mcpPrivateKeyCache.delete(oldest);
+  }
+  return key;
+}
+
+function createMcpPrivateKeyResolver(privateKeyPem: string): () => KeyObject {
+  let resolved: KeyObject | undefined;
+  return () => {
+    if (resolved === undefined) resolved = resolveMcpPrivateKey(privateKeyPem);
+    return resolved;
+  };
+}
+
 function materializeSecretValueRecord(
   values: Record<string, MCPSecretValue> | undefined,
   privateKey: string | undefined,
+  resolveKey: (() => KeyObject) | undefined,
   label: string
 ): Record<string, string> | undefined {
   if (!values || Object.keys(values).length === 0) return undefined;
@@ -172,14 +221,14 @@ function materializeSecretValueRecord(
       out[key] = value;
       continue;
     }
-    if (!privateKey) {
+    if (!privateKey || !resolveKey) {
       throw new McpConfigurationError(
         `${label} cannot be decrypted because the worker decryption key is unavailable`,
         'key_unavailable'
       );
     }
     try {
-      out[key] = decryptWithPrivateKey(value, privateKey);
+      out[key] = decryptWithPrivateKey(value, resolveKey());
     } catch {
       throw new McpConfigurationError(
         `${label} contains an invalid encrypted value`,
@@ -195,11 +244,13 @@ export function materializeMcpServers(
   privateKey: string | undefined
 ): Record<string, CliMcpServer> {
   const out: Record<string, CliMcpServer> = {};
+  const resolveKey = privateKey ? createMcpPrivateKeyResolver(privateKey) : undefined;
   for (const [name, server] of Object.entries(mcpServers)) {
     if (server.type === 'local') {
       const environment = materializeSecretValueRecord(
         server.environment,
         privateKey,
+        resolveKey,
         `MCP server "${name}" environment`
       );
       out[name] = {
@@ -214,6 +265,7 @@ export function materializeMcpServers(
     const headers = materializeSecretValueRecord(
       server.headers,
       privateKey,
+      resolveKey,
       `MCP server "${name}" headers`
     );
     out[name] = {

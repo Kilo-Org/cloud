@@ -2247,7 +2247,9 @@ describe('Kilo API protected-resource metadata', () => {
     await expect(response.json()).resolves.toEqual({
       resource: UTS_FIXTURE_RESOURCE,
       authorization_servers: [UTS_FIXTURE_ISSUER],
-      scopes_supported: Object.values(KILO_API_UTS_SCOPES),
+      scopes_supported: Object.values(KILO_API_UTS_SCOPES).filter(
+        scope => utsScopeEntry(scope)?.issuance === 'grant'
+      ),
       bearer_methods_supported: ['header'],
       resource_name: 'Kilo API',
     });

@@ -18,7 +18,7 @@ const { requireCurrentSessionAccessMock, validateUtsWriteAdmissionMock, loggerWa
   }));
 
 let actualRequireCurrentSessionAccess:
-  | typeof import('../session-access.js').requireCurrentSessionAccess
+  | typeof SessionAccessModule.requireCurrentSessionAccess
   | undefined;
 
 vi.mock('../uts-write-admission.js', () => ({
@@ -1102,16 +1102,12 @@ describe('balanceMiddleware', () => {
     }));
     const { app, calls } = createTrpcApp();
 
-    const response = await postTrpcApp(
-      app,
-      '/trpc/send,send,reuseAccess,reuseAccess?batch=1',
-      {
-        0: { cloudAgentSessionId: 'agent-first' },
-        1: { cloudAgentSessionId: 'agent-second' },
-        2: { cloudAgentSessionId: 'agent-first' },
-        3: { cloudAgentSessionId: 'agent-second' },
-      }
-    );
+    const response = await postTrpcApp(app, '/trpc/send,send,reuseAccess,reuseAccess?batch=1', {
+      0: { cloudAgentSessionId: 'agent-first' },
+      1: { cloudAgentSessionId: 'agent-second' },
+      2: { cloudAgentSessionId: 'agent-first' },
+      3: { cloudAgentSessionId: 'agent-second' },
+    });
 
     expect(response.status).toBe(200);
     expect(requireCurrentSessionAccessMock).toHaveBeenCalledTimes(2);

@@ -5,9 +5,7 @@ import {
   ALARM_FAILURE_BACKOFF_MS,
   SANDBOX_ALARM_OBLIGATIONS,
 } from '../../src/control-plane/alarm-failure-backoff.js';
-import {
-  writeWorkspaceSnapshotAllocation,
-} from '../../src/control-plane/sandbox/workspace-snapshot.js';
+import { writeWorkspaceSnapshotAllocation } from '../../src/control-plane/sandbox/workspace-snapshot.js';
 import type { ProviderAdapter } from '../../src/sandbox-control/provider.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import {

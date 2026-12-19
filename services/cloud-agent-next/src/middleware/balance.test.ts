@@ -6,6 +6,7 @@ import type { HonoContext } from '../hono-context.js';
 import type { Env } from '../types.js';
 import type * as BalanceValidationModule from '../balance-validation.js';
 import type * as LoggerModule from '../logger.js';
+import type * as SessionAccessModule from '../session-access.js';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
 import { serviceToken, stubKeySet, testSigner } from '../internal-service-auth.test-fixture.js';
 
@@ -15,6 +16,10 @@ const { requireCurrentSessionAccessMock, validateUtsWriteAdmissionMock, loggerWa
     validateUtsWriteAdmissionMock: vi.fn(),
     loggerWarnMock: vi.fn(),
   }));
+
+let actualRequireCurrentSessionAccess:
+  | typeof SessionAccessModule.requireCurrentSessionAccess
+  | undefined;
 
 vi.mock('../uts-write-admission.js', () => ({
   validateUtsWriteAdmission: validateUtsWriteAdmissionMock,
@@ -37,10 +42,15 @@ vi.mock('../logger.js', async importOriginal => ({
   },
 }));
 
-vi.mock('../session-access.js', () => ({
-  requireCurrentSessionAccess: requireCurrentSessionAccessMock,
-  projectSessionAccessHttpError: () => new Response('Session access denied', { status: 403 }),
-}));
+vi.mock('../session-access.js', async importOriginal => {
+  const original = await importOriginal<typeof SessionAccessModule>();
+  actualRequireCurrentSessionAccess = original.requireCurrentSessionAccess;
+  return {
+    ...original,
+    requireCurrentSessionAccess: requireCurrentSessionAccessMock,
+    projectSessionAccessHttpError: () => new Response('Session access denied', { status: 403 }),
+  };
+});
 
 const { balanceMiddleware } = await import('./balance.js');
 const { validateBalanceOnly } = await import('../balance-validation.js');
@@ -138,6 +148,17 @@ describe('balanceMiddleware', () => {
           calls.push('sendMessageV2');
           sendInputs.push(input);
           return { ok: true, validatedSessionAccess: ctx.validatedSessionAccess };
+        }),
+      reuseAccess: protectedProcedure
+        .input(value => value as { cloudAgentSessionId: string })
+        .mutation(async ({ ctx, input }) => {
+          calls.push('reuseAccess');
+          return actualRequireCurrentSessionAccess!({
+            env: ctx.env,
+            kiloUserId: ctx.userId,
+            cloudAgentSessionId: input.cloudAgentSessionId,
+            validatedSessionAccess: ctx.validatedSessionAccess,
+          });
         }),
       deleteSession: protectedProcedure.mutation(() => {
         calls.push('deleteSession');
@@ -1039,6 +1060,66 @@ describe('balanceMiddleware', () => {
         message: 'Cloud Agent write admission is unavailable',
         data: { clientError: { retryable: true } },
       },
+    });
+  });
+
+  it('deduplicates session access checks for the same session and case-normalized organization in a batch', async () => {
+    const { app, calls } = createTrpcApp();
+
+    const response = await postTrpcApp(app, '/trpc/send,send?batch=1', {
+      0: { cloudAgentSessionId: 'agent-shared', kilocodeOrganizationId: 'ORG-A' },
+      1: { cloudAgentSessionId: 'agent-shared', kilocodeOrganizationId: 'org-a' },
+    });
+
+    expect(response.status).toBe(200);
+    expect(requireCurrentSessionAccessMock).toHaveBeenCalledTimes(1);
+    expect(requireCurrentSessionAccessMock).toHaveBeenCalledWith({
+      env,
+      kiloUserId: 'user-123',
+      cloudAgentSessionId: 'agent-shared',
+      expectedOrganizationId: 'ORG-A',
+    });
+    expect(calls).toEqual(['send', 'send']);
+  });
+
+  it('keeps distinct session access scopes separate for the same session in a batch', async () => {
+    const { app } = createTrpcApp();
+
+    const response = await postTrpcApp(app, '/trpc/send,send?batch=1', {
+      0: { cloudAgentSessionId: 'agent-shared', kilocodeOrganizationId: 'org-a' },
+      1: { cloudAgentSessionId: 'agent-shared' },
+    });
+
+    expect(response.status).toBe(200);
+    expect(requireCurrentSessionAccessMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('propagates all batch-validated session access records to downstream handlers', async () => {
+    requireCurrentSessionAccessMock.mockImplementation(async ({ cloudAgentSessionId }) => ({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: null,
+      cloudAgentSessionId,
+    }));
+    const { app, calls } = createTrpcApp();
+
+    const response = await postTrpcApp(app, '/trpc/send,send,reuseAccess,reuseAccess?batch=1', {
+      0: { cloudAgentSessionId: 'agent-first' },
+      1: { cloudAgentSessionId: 'agent-second' },
+      2: { cloudAgentSessionId: 'agent-first' },
+      3: { cloudAgentSessionId: 'agent-second' },
+    });
+
+    expect(response.status).toBe(200);
+    expect(requireCurrentSessionAccessMock).toHaveBeenCalledTimes(2);
+    expect(calls).toEqual(['send', 'send', 'reuseAccess', 'reuseAccess']);
+    const body = (await response.json()) as Array<{ result: { data: unknown } }>;
+    expect(body[2]?.result.data).toEqual({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: null,
+    });
+    expect(body[3]?.result.data).toEqual({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: null,
     });
   });
 

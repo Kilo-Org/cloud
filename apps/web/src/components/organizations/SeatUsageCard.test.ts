@@ -6,7 +6,6 @@ import {
   useOrganizationTrial,
   useOrganizationWithMembers,
 } from '@/app/api/organizations/hooks';
-import { ErrorCard } from '../ErrorCard';
 import { SeatUsageCard } from './SeatUsageCard';
 
 jest.mock('@/app/api/organizations/hooks');
@@ -97,6 +96,10 @@ describe('SeatUsageCard', () => {
 
     expect(element.props.error).toBeInstanceOf(Error);
     expect((element.props.error as Error).message).toBe('Trial status unavailable');
+
+    const html = renderToStaticMarkup(element);
+    expect(html).toContain('Trial status unavailable');
+    expect(html).not.toContain('An unexpected error occurred');
   });
 
   it('refetches seats, org, and trial status when retrying a trial error', () => {
@@ -115,6 +118,9 @@ describe('SeatUsageCard', () => {
 
     const element = renderCard();
     expect(element?.props.error).toBeInstanceOf(Error);
+    const html = renderToStaticMarkup(element as React.ReactElement);
+    expect(html).toContain('Seats unavailable');
+    expect(html).not.toContain('An unexpected error occurred');
     element?.props.onRetry?.();
 
     expect(seatRefetch).toHaveBeenCalledTimes(1);
@@ -154,21 +160,5 @@ describe('SeatUsageCard', () => {
     const html = renderToStaticMarkup(element as React.ReactElement);
     expect(html).toContain('Seat Usage');
     expect(html).toContain('2 of 5 seats used');
-  });
-});
-
-describe('ErrorCard', () => {
-  it('renders a non-empty string error message directly', () => {
-    const html = renderToStaticMarkup(
-      React.createElement(ErrorCard, {
-        title: 'Seat Usage',
-        description: 'Error loading seat usage information',
-        error: 'Error loading trial status',
-        onRetry: () => {},
-      })
-    );
-
-    expect(html).toContain('Error loading trial status');
-    expect(html).not.toContain('An unexpected error occurred');
   });
 });

@@ -1399,7 +1399,25 @@ export const userRouter = createTRPCRouter({
           const parsedUtsProvider = utsLink
             ? UtsOAuthProviderSchema.safeParse(utsProviderIdForWebProvider(input.provider))
             : null;
+          if (utsLink && !parsedUtsProvider?.success) {
+            throw new TRPCError({
+              code: 'BAD_REQUEST',
+              message: 'Unsupported sign-in provider.',
+            });
+          }
           const utsProvider = parsedUtsProvider?.success ? parsedUtsProvider.data : null;
+          // Reject an unscoped or in-flight UTS session before spending the one-time emailed code.
+          if (
+            utsProvider !== null &&
+            (ctx.utsBrowserSession == null ||
+              ctx.utsBrowserSession.generation === null ||
+              ctx.utsBrowserSession.reservationLive)
+          ) {
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message: 'Adding a sign-in method is unavailable. Try again in a moment.',
+            });
+          }
 
           const refusal = await spendSignInMethodChangeCode(binding, input.code, input.challengeId);
           if (refusal) throw refusal;

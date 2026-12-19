@@ -51,7 +51,13 @@ const g = gatePasses;
 async function liveLinkSession(tx: UtsDb, sessionId: string, accountId: string) {
   const b = browserSessions;
   const [live] = await tx
-    .select({ id: b.id, accountId: b.accountId, importedAt: accounts.importedAt })
+    .select({
+      id: b.id,
+      accountId: b.accountId,
+      importedAt: accounts.importedAt,
+      ssoConnectionId: b.ssoConnectionId,
+      ssoOrganizationId: b.ssoOrganizationId,
+    })
     .from(b)
     .innerJoin(accounts, eq(accounts.id, b.accountId))
     .where(
@@ -418,7 +424,8 @@ export async function consumeFlow(
  */
 export async function claimWebLink(
   tx: UtsDb,
-  input: ClaimWebLinkInput
+  input: ClaimWebLinkInput,
+  sessionSso?: OrgAuthority | null
 ): Promise<ClaimWebLinkResult> {
   const [flow] = await tx
     .select({
@@ -451,6 +458,10 @@ export async function claimWebLink(
   if (!(await lockAccount(tx, candidate.accountId))) return { outcome: 'no_session', returnTo };
   const live = await liveLinkSession(tx, flow.linkSessionId, candidate.accountId);
   if (!live || live.importedAt === null) return { outcome: 'no_session', returnTo };
+  if (sessionSso !== undefined && live.ssoConnectionId !== null) {
+    if (sessionSso === null || sessionSso.kind === 'unavailable') orgAuthorityUnavailable();
+    if (!browserSessionProofMatches(sessionSso, live)) return { outcome: 'no_session', returnTo };
+  }
   const [pass] = await tx
     .update(g)
     .set({ status: 'consumed', consumedAt: now })

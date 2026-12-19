@@ -196,8 +196,39 @@ describe('the link start of a sealed method-add handoff', () => {
     expect(startFlow).not.toHaveBeenCalled();
   });
 
+  it('accepts max-length handoff claims and small cross-isolate clock skew', async () => {
+    const { methods, startFlow } = methodsWith({
+      startFlow: async () => ({ outcome: 'started', workosConnectionId: null }),
+    });
+    const maxReturnPath = `/${'a'.repeat(511)}`;
+    const { sealed } = await sealLinkHandoff(
+      SEAL_KEY,
+      {
+        gatePassId: GATE_PASS_ID,
+        sessionId: SESSION_ID,
+        accountId: 'u'.repeat(255),
+        provider: 'google',
+        returnPath: maxReturnPath,
+      },
+      Date.now() + 2_000
+    );
+    const response = await handleProviderRequest(
+      start(sealed),
+      '/signin/oauth/google/start',
+      methods
+    );
+    expect(response?.status).toBe(303);
+    expect(startFlow).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
-    ['an altered handoff', async () => `${(await handoff()).slice(0, -2)}AA`],
+    [
+      'an altered handoff',
+      async () => {
+        const s = await handoff();
+        return `${s.slice(0, 10)}${s[10] === 'A' ? 'B' : 'A'}${s.slice(11)}`;
+      },
+    ],
     ['an expired handoff', async () => await handoff({ nowMs: Date.now() - 121_000 })],
     ['a handoff for another provider', async () => await handoff({ provider: 'github' })],
     ['a handoff with no seal', async () => 'not-a-handoff'],

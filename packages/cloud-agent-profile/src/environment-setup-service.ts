@@ -42,9 +42,9 @@ import {
 } from './environment-contracts';
 import {
   assertEffectiveAllowlistWithinLimit,
-  createEnvironment,
+  createEnvironmentWithLockedOwner,
   lockActiveOrganization,
-  updateEnvironment,
+  updateLockedEnvironment,
   type EnvironmentTransaction,
 } from './environment-service';
 import {
@@ -457,7 +457,7 @@ export async function createSetupRunWithDraft(
 
   const initialSecrets = input.initialSecrets ?? {};
   const egressMode = input.egressMode ?? target?.egress_mode ?? 'unrestricted';
-  const { id: draftEnvironmentId } = await createEnvironment(tx, publicKeyBase64, {
+  const { id: draftEnvironmentId } = await createEnvironmentWithLockedOwner(tx, publicKeyBase64, {
     owner: input.owner,
     createdByUserId: input.createdByUserId,
     name: input.name ?? target?.name ?? repositoryLeaf(input.repositories[0].repoFullName),
@@ -748,17 +748,23 @@ export async function updateDraftByAgent(
     }
   }
 
-  const { configurationRevision } = await updateEnvironment(tx, publicKeyBase64, {
-    owner: input.owner,
-    environmentId: draft.id,
-    ...(input.script === undefined ? {} : { commands: input.script.trim() ? [input.script] : [] }),
-    ...(input.plainVars === undefined ? {} : { plainVars: input.plainVars }),
-    ...(input.secrets === undefined ? {} : { secrets: input.secrets }),
-    ...(input.sandboxAllocation === undefined
-      ? {}
-      : { sandboxAllocation: input.sandboxAllocation }),
-    ...(input.requiredHosts === undefined ? {} : { requiredHosts: input.requiredHosts }),
-  });
+  const { configurationRevision } = await updateLockedEnvironment(
+    tx,
+    publicKeyBase64,
+    {
+      owner: input.owner,
+      ...(input.script === undefined
+        ? {}
+        : { commands: input.script.trim() ? [input.script] : [] }),
+      ...(input.plainVars === undefined ? {} : { plainVars: input.plainVars }),
+      ...(input.secrets === undefined ? {} : { secrets: input.secrets }),
+      ...(input.sandboxAllocation === undefined
+        ? {}
+        : { sandboxAllocation: input.sandboxAllocation }),
+      ...(input.requiredHosts === undefined ? {} : { requiredHosts: input.requiredHosts }),
+    },
+    draft
+  );
 
   const revisionChanged = configurationRevision !== draft.configuration_revision;
   for (const change of input.secrets ?? []) {
@@ -1071,11 +1077,12 @@ export async function resolveNetworkRequests(
       ...(draft.egress_required_hosts ?? []),
       ...resolvedHosts,
     ]);
-    const { configurationRevision } = await updateEnvironment(tx, publicKeyBase64, {
-      owner: input.owner,
-      environmentId: draft.id,
-      requiredHosts,
-    });
+    const { configurationRevision } = await updateLockedEnvironment(
+      tx,
+      publicKeyBase64,
+      { owner: input.owner, requiredHosts },
+      draft
+    );
     revisionChanged = configurationRevision !== draft.configuration_revision;
   }
 
@@ -1391,7 +1398,11 @@ export async function completeSetupRun(
       }),
     })
     .where(eq(runs.id, run.id));
-  return publishSetupRun(tx, { runId: run.id, owner: input.owner, mode: 'gate' });
+  const updatedRun: CloudAgentEnvironmentSetupRun = {
+    ...run,
+    data: { ...run.data, summary: input.summary },
+  };
+  return publishLockedSetupRun(tx, { runId: run.id, owner: input.owner, mode: 'gate' }, updatedRun);
 }
 
 export async function publishSetupRun(
@@ -1400,6 +1411,14 @@ export async function publishSetupRun(
 ): Promise<PublishSetupRunResult> {
   await lockOwnerOrganization(tx, input.owner);
   const run = await lockSetupRun(tx, input.runId, input.owner);
+  return publishLockedSetupRun(tx, input, run);
+}
+
+async function publishLockedSetupRun(
+  tx: EnvironmentTransaction,
+  input: PublishSetupRunInput,
+  run: CloudAgentEnvironmentSetupRun
+): Promise<PublishSetupRunResult> {
   if (run.status === 'cancelled' && run.data.status_reason === 'draft_deleted') {
     return { status: 'draft_missing' };
   }

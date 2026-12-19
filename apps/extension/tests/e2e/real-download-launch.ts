@@ -256,100 +256,111 @@ export const launchRealDownloadBrowser = async (
   } = {}
 ): Promise<RealDownloadBrowser> => {
   const userDataDir = await mkdtemp(join(tmpdir(), 'kilo-real-download-profile-'));
-  const downloadsPath = options.downloadsPath ?? (await mkdtemp(join(tmpdir(), 'kilo-downloads-')));
-  const extensionDir =
-    options.extensionPath ??
-    (await copyExtensionWithGrantedPermissions(options.grantPermissions ?? ['downloads']));
-
-  await writePreferences(userDataDir, downloadsPath, options.automaticDownloads === true);
-
-  const executablePath = process.env['EXTENSION_E2E_EXECUTABLE_PATH'] ?? chromium.executablePath();
-  const args = [
-    `--user-data-dir=${userDataDir}`,
-    `--disable-extensions-except=${extensionDir}`,
-    `--load-extension=${extensionDir}`,
-    '--remote-debugging-port=0',
-    '--no-first-run',
-    '--no-default-browser-check',
-    // Playwright launches Chromium with `chromiumSandbox: false`. Without the same switch this
-    // Launch refuses to start on hosts whose kernel disables unprivileged user namespaces —
-    // Every Ubuntu 23.10+ runner and this VM included. The profile is throwaway, holding no data.
-    '--no-sandbox',
-    `--user-agent=${EXTENSION_E2E_USER_AGENT}`,
-    ...EXTENSION_E2E_LAUNCH_ARGS,
-    ...(options.extraLaunchArgs ?? []),
-  ];
-
-  const child = spawn(executablePath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
-  let stderr = '';
-  child.stderr?.on('data', chunk => {
-    stderr = `${stderr}${String(chunk)}`.slice(-4000);
-  });
+  let downloadsPath = '';
 
   const removeDirs = async (): Promise<void> => {
     // Chrome's zygote and renderer children can outlive the browser and keep writing in the profile for a moment.
     // A plain rm then loses an ENOTEMPTY race, so retry until the tree is quiet.
-    await rm(userDataDir, { force: true, maxRetries: 20, recursive: true, retryDelay: 100 });
-    await rm(downloadsPath, { force: true, maxRetries: 20, recursive: true, retryDelay: 100 });
+    try {
+      await rm(userDataDir, { force: true, maxRetries: 20, recursive: true, retryDelay: 100 });
+    } finally {
+      if (downloadsPath !== '') {
+        await rm(downloadsPath, { force: true, maxRetries: 20, recursive: true, retryDelay: 100 });
+      }
+    }
   };
 
-  const endpoint = await waitForEndpoint(userDataDir, child, () => stderr).catch(async error => {
-    child.kill('SIGKILL');
-    await removeDirs();
+  let child: ChildProcess | null = null;
+  let browser: Browser | null = null;
+  let closePromise: Promise<void> | null = null;
+  const close = (): Promise<void> => {
+    closePromise ??= (async () => {
+      try {
+        if (browser !== null) {
+          await browser.close().catch(() => null);
+        }
 
-    throw error;
-  });
+        if (
+          child !== null &&
+          child.pid !== undefined &&
+          child.exitCode === null &&
+          child.signalCode === null
+        ) {
+          const exited = Promise.withResolvers<void>();
 
-  const browser = await chromium
-    .connectOverCDP(endpoint, { isLocal: true, noDefaults: true })
-    .catch(async error => {
-      child.kill('SIGKILL');
-      await removeDirs();
+          child.once('exit', () => {
+            exited.resolve();
+          });
+          if (child.kill('SIGKILL')) {
+            await exited.promise;
+          }
+        }
+      } finally {
+        await removeDirs();
+      }
+    })();
 
-      throw error;
+    return closePromise;
+  };
+
+  try {
+    downloadsPath = options.downloadsPath ?? (await mkdtemp(join(tmpdir(), 'kilo-downloads-')));
+    const extensionDir =
+      options.extensionPath ??
+      (await copyExtensionWithGrantedPermissions(options.grantPermissions ?? ['downloads']));
+
+    await writePreferences(userDataDir, downloadsPath, options.automaticDownloads === true);
+
+    const executablePath =
+      process.env['EXTENSION_E2E_EXECUTABLE_PATH'] ?? chromium.executablePath();
+    const args = [
+      `--user-data-dir=${userDataDir}`,
+      `--disable-extensions-except=${extensionDir}`,
+      `--load-extension=${extensionDir}`,
+      '--remote-debugging-port=0',
+      '--no-first-run',
+      '--no-default-browser-check',
+      // Playwright launches Chromium with `chromiumSandbox: false`. Without the same switch this
+      // Launch refuses to start on hosts whose kernel disables unprivileged user namespaces —
+      // Every Ubuntu 23.10+ runner and this VM included. The profile is throwaway, holding no data.
+      '--no-sandbox',
+      `--user-agent=${EXTENSION_E2E_USER_AGENT}`,
+      ...EXTENSION_E2E_LAUNCH_ARGS,
+      ...(options.extraLaunchArgs ?? []),
+    ];
+
+    child = spawn(executablePath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    const launchedChild = child;
+    let stderr = '';
+    launchedChild.stderr?.on('data', chunk => {
+      stderr = `${stderr}${String(chunk)}`.slice(-4000);
     });
 
-  const [context] = browser.contexts();
+    const endpoint = await waitForEndpoint(userDataDir, launchedChild, () => stderr);
 
-  if (context === undefined) {
-    child.kill('SIGKILL');
-    await removeDirs();
+    browser = await chromium.connectOverCDP(endpoint, { isLocal: true, noDefaults: true });
 
-    throw new Error('the browser reported no default context');
+    const [context] = browser.contexts();
+
+    if (context === undefined) {
+      throw new Error('the browser reported no default context');
+    }
+
+    await applyPosthogE2eBrowserWorkarounds(context);
+    const posthogRecorder = await installPosthogStub(context);
+    const extensionId = await waitForExtensionId(context, extensionDir);
+
+    return {
+      browser,
+      close,
+      context,
+      downloadsPath,
+      extensionId,
+      posthogRequests: posthogRecorder.events,
+    };
+  } catch (error) {
+    await close().catch(() => null);
+
+    throw error;
   }
-
-  await applyPosthogE2eBrowserWorkarounds(context);
-  const posthogRecorder = await installPosthogStub(context);
-  const extensionId = await waitForExtensionId(context, extensionDir);
-
-  let closed = false;
-  const close = async (): Promise<void> => {
-    if (closed) {
-      return;
-    }
-
-    closed = true;
-    await browser.close().catch(() => null);
-
-    if (child.exitCode === null && child.signalCode === null) {
-      const exited = Promise.withResolvers<void>();
-
-      child.once('exit', () => {
-        exited.resolve();
-      });
-      child.kill('SIGKILL');
-      await exited.promise;
-    }
-
-    await removeDirs();
-  };
-
-  return {
-    browser,
-    close,
-    context,
-    downloadsPath,
-    extensionId,
-    posthogRequests: posthogRecorder.events,
-  };
 };

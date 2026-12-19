@@ -1,4 +1,5 @@
 import { getByokProviderDisplayName } from '@/lib/byok/provider-names';
+import type { RouteFailoverAttempt } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-decision';
 import type { RequestLogRouteFailoverAttempt } from '@/lib/request-logs/routing-details';
 import { capitalize } from '@/lib/utils';
 import { DetailSection, ToneBadge } from './detail-primitives';
@@ -13,7 +14,9 @@ import {
   type StepTone,
 } from './routing-labels';
 
-const OUTCOMES: Record<string, { label: string; tone: StepTone }> = {
+type FailoverOutcome = RouteFailoverAttempt['outcome'];
+
+const OUTCOMES: Record<FailoverOutcome, { label: string; tone: StepTone }> = {
   'failed-over': { label: 'Failed, tried next key', tone: 'rejected' },
   served: { label: 'Served', tone: 'selected' },
   failed: { label: 'Failed', tone: 'rejected' },
@@ -21,18 +24,18 @@ const OUTCOMES: Record<string, { label: string; tone: StepTone }> = {
 
 function outcomeOf(outcome: string) {
   return Object.hasOwn(OUTCOMES, outcome)
-    ? OUTCOMES[outcome]
+    ? OUTCOMES[outcome as FailoverOutcome]
     : { label: outcome, tone: 'info' as const };
 }
 
-const PARTNER_OUTCOMES: Record<string, { label: string; tone: StepTone }> = {
+const PARTNER_OUTCOMES: Record<FailoverOutcome, { label: string; tone: StepTone }> = {
   ...OUTCOMES,
   'failed-over': { label: 'Failed, fell back', tone: 'rejected' },
 };
 
 function partnerOutcomeOf(outcome: string) {
   return Object.hasOwn(PARTNER_OUTCOMES, outcome)
-    ? PARTNER_OUTCOMES[outcome]
+    ? PARTNER_OUTCOMES[outcome as FailoverOutcome]
     : { label: outcome, tone: 'info' as const };
 }
 

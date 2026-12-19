@@ -220,7 +220,6 @@ export const INERT_ENVIRONMENT_KEYS: readonly string[] = [
   'containers',
   'd1_databases',
   'define',
-  'federated_credentials',
   'find_additional_modules',
   'first_party_worker',
   'flagship',
@@ -238,7 +237,6 @@ export const INERT_ENVIRONMENT_KEYS: readonly string[] = [
   'minify',
   'mtls_certificates',
   'no_bundle',
-  'oidc_tokens',
   'pipelines',
   'placement',
   'preserve_file_names',
@@ -396,6 +394,28 @@ const HyperdriveBindingSchema = z.strictObject({
   remote: z.boolean().optional(),
 });
 
+/** A federated credential: the Worker's own Cloudflare identity exchanged for a cloud role. */
+const FederatedCredentialSchema = z.strictObject({
+  binding: z.string(),
+  provider: z.string(),
+  role_arn: z.string().optional(),
+  region: z.string().optional(),
+  workload_identity_provider: z.string().optional(),
+  service_account: z.string().optional(),
+  scopes: z.array(z.string()).optional(),
+  subject: z.string().optional(),
+  target_url: z.string().optional(),
+  audience: z.string().optional(),
+  identity_provider_id: z.string().optional(),
+});
+
+/** An OIDC token binding: the Worker mints ID tokens for its own identity. */
+const OidcTokenSchema = z.strictObject({
+  binding: z.string(),
+  audience: z.string(),
+  alg: z.string().optional(),
+});
+
 const RouteObjectSchema = z.strictObject({
   pattern: z.string(),
   zone_id: z.string().optional(),
@@ -439,6 +459,8 @@ const BINDING_SHAPE = {
   observability: ObservabilitySchema.optional(),
   secrets_store_secrets: z.array(SecretsStoreSecretSchema).optional(),
   hyperdrive: z.array(HyperdriveBindingSchema).optional(),
+  federated_credentials: z.array(FederatedCredentialSchema).optional(),
+  oidc_tokens: z.array(OidcTokenSchema).optional(),
 };
 
 const ENVIRONMENT_SHAPE = {
@@ -1153,6 +1175,30 @@ function routeProblems(block: Block, owner: string | undefined): string[] {
   return problems;
 }
 
+/**
+ * Federated credentials and OIDC tokens carry the Worker's production identity, and Wrangler
+ * inherits neither into a named environment. Only the top level of a deployed config may bind them:
+ * a preview runs unreviewed code, and a named env, dev, test or fixture config is not production.
+ */
+function identityBindingProblems(path: string, block: Block): string[] {
+  const production =
+    !block.preview &&
+    block.env === null &&
+    isDeployedWorkerConfig({ path, directory: false }) &&
+    !/(^|\/)test\//.test(path);
+  if (production) return [];
+  return [
+    ...(block.bindings.federated_credentials ?? []).map(
+      credential =>
+        `${block.where}: federated credential ${credential.binding} binds a production identity outside a deployed top level`
+    ),
+    ...(block.bindings.oidc_tokens ?? []).map(
+      token =>
+        `${block.where}: OIDC token ${token.binding} binds a production identity outside a deployed top level`
+    ),
+  ];
+}
+
 /** A preview binds no STS, so only the deployed blocks count. */
 function bindsStsAnywhere(blocks: readonly Block[]): boolean {
   return blocks.some(
@@ -1221,6 +1267,7 @@ export function workerConfigProblems(
       problems.push(...internalReferenceProblems(block));
       problems.push(...auditQueueProblems(block));
       problems.push(...archiveBucketProblems(block));
+      problems.push(...identityBindingProblems(worker.path, block));
       if (!worker.path.startsWith('services/sts/')) {
         for (const object of block.bindings.durable_objects?.bindings ?? []) {
           if (STS_CLASS_NAMES.includes(object.class_name)) {

@@ -369,6 +369,47 @@ describe('reading a Worker config', () => {
   });
 });
 
+describe('federated credential and OIDC token bindings', () => {
+  const identity = {
+    federated_credentials: [
+      {
+        binding: 'KMS',
+        provider: 'aws',
+        role_arn: 'arn:aws:iam::000000000000:role/signer',
+        region: 'eu-central-1',
+      },
+    ],
+    oidc_tokens: [{ binding: 'OIDC', audience: 'https://example.test' }],
+  };
+  const problems = (where: string) => [
+    `${where}: federated credential KMS binds a production identity outside a deployed top level`,
+    `${where}: OIDC token OIDC binds a production identity outside a deployed top level`,
+  ];
+
+  it('allows them on the top level of a deployed config', () => {
+    expect(problemsOf(consumer(identity))).toEqual([]);
+  });
+
+  it('refuses them in previews', () => {
+    expect(problemsOf(consumer({ previews: identity }))).toEqual(
+      problems(`${PATH} (top level) previews`)
+    );
+  });
+
+  it('refuses them in a named environment', () => {
+    expect(problemsOf(consumer({ env: { local: identity } }))).toEqual(
+      problems(`${PATH} (env.local)`)
+    );
+  });
+
+  it.each(['services/consumer/wrangler.dev.jsonc', 'services/consumer/wrangler.test.jsonc'])(
+    'refuses them in %s',
+    path => {
+      expect(problemsOf(consumer(identity, path))).toEqual(problems(`${path} (top level)`));
+    }
+  );
+});
+
 describe('Worker-to-Worker caller props', () => {
   const admission = { ...utsAdmission, props: { caller: 'cloud-agent-next' } };
   const uts = (services: unknown[]) =>

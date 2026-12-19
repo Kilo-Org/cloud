@@ -102,14 +102,14 @@ describe('grantIssueFailure', () => {
     }
   );
 
-  it('names GitHub integration_mismatch as a changed-connection denial', () => {
+  it('names GitHub integration_mismatch with its own connection-mismatch reason', () => {
     expect(
       grantIssueFailure(
         new ScmCapabilityIssueError('github', 'integration_mismatch'),
         'credential_grant_failed'
       )
     ).toEqual({
-      reason: 'github_integration_changed',
+      reason: 'github_integration_mismatch',
       stage: 'credential_grant_failed',
     });
   });

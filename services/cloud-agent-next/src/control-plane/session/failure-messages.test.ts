@@ -44,9 +44,9 @@ describe('immediateFailureText', () => {
     );
   });
 
-  it('shows the changed-connection copy before a message settles', () => {
-    expect(immediateFailureText('github_integration_changed')).toBe(
-      'Your GitHub connection changed since this session started. Start a new session to use your current GitHub connection.'
+  it('shows the connection-mismatch copy before a message settles', () => {
+    expect(immediateFailureText('github_integration_mismatch')).toBe(
+      'This session can no longer use its original GitHub connection. Check that the Kilo GitHub App can access this repository on GitHub, or start a new session if you reconnected GitHub.'
     );
   });
 
@@ -125,12 +125,12 @@ describe('messageFailureText', () => {
     );
   });
 
-  it('names the changed GitHub connection and tells the user to start a new session', () => {
-    expect(messageFailureText('github_integration_changed')).toBe(
-      'Your GitHub connection changed since this session started. Start a new session to use your current GitHub connection.'
+  it('names the GitHub connection mismatch and both recovery actions', () => {
+    expect(messageFailureText('github_integration_mismatch')).toBe(
+      'This session can no longer use its original GitHub connection. Check that the Kilo GitHub App can access this repository on GitHub, or start a new session if you reconnected GitHub.'
     );
-    expect(storedDiagnosticText('github_integration_changed')).toBe(
-      'Your GitHub connection changed since this session started. Start a new session to use your current GitHub connection.'
+    expect(storedDiagnosticText('github_integration_mismatch')).toBe(
+      'This session can no longer use its original GitHub connection. Check that the Kilo GitHub App can access this repository on GitHub, or start a new session if you reconnected GitHub.'
     );
   });
 

@@ -338,10 +338,10 @@ describe('projectSettledMessageFailure', () => {
     expect(report?.run.workspaceFailureSubtype).toBeUndefined();
   });
 
-  it('attributes a changed GitHub connection denial to the user and stores its sentence', () => {
+  it('attributes a GitHub connection mismatch denial to the user and stores its sentence', () => {
     const report = buildControlPlaneMessageReport({
       cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
-      message: message({ state: 'failed', reason: 'github_integration_changed' }),
+      message: message({ state: 'failed', reason: 'github_integration_mismatch' }),
     });
 
     expect(report?.run).toMatchObject({
@@ -352,7 +352,7 @@ describe('projectSettledMessageFailure', () => {
       failureReason: 'source_control_authentication',
       diagnostic: {
         errorMessageRedacted:
-          'Your GitHub connection changed since this session started. Start a new session to use your current GitHub connection.',
+          'This session can no longer use its original GitHub connection. Check that the Kilo GitHub App can access this repository on GitHub, or start a new session if you reconnected GitHub.',
       },
     });
     expect(report?.run.workspaceFailureSubtype).toBeUndefined();

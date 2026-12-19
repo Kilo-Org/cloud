@@ -2561,7 +2561,7 @@ describe('SandboxControlV2 cold grant rejection diagnostics', () => {
 
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({
-      reason: 'github_integration_changed',
+      reason: 'github_integration_mismatch',
       grantPhase: 'broker_authorization',
       grantFailureReason: 'integration_mismatch',
     });

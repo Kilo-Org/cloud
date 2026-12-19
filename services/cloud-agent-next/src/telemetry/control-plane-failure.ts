@@ -126,7 +126,7 @@ export function classifyControlPlaneFailure(
     case 'factory_authorization_unavailable':
     case 'repository_access_failed':
     case 'github_repository_access_denied':
-    case 'github_integration_changed':
+    case 'github_integration_mismatch':
     case 'github_installation_token_rejected':
     case 'github_ip_allow_list':
       return { stage: 'pre_dispatch', code: 'workspace_setup_failed' };
@@ -233,7 +233,7 @@ function classifierWorkspaceSubtype(
     case 'github_ip_allow_list':
       return 'git_ip_allow_list_blocked';
     case 'github_repository_access_denied':
-    case 'github_integration_changed':
+    case 'github_integration_mismatch':
       return 'git_authentication_failed';
     default:
       return undefined;

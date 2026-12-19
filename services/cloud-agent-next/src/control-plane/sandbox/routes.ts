@@ -504,16 +504,17 @@ export async function failCurrentAttempt(
 }
 
 /**
- * The route reason for a GitHub denial. A disconnected or replaced integration
- * pins the old session permanently, so `integration_mismatch` gets its own
- * reason telling the user to start a new session; the other installation-lookup
- * denials share the repository-access reason, and capability denials keep their
- * own reasons.
+ * The route reason for a GitHub denial. `integration_mismatch` fires when the
+ * session's pinned GitHub connection is no longer valid for the repository (for
+ * example after reinstalling the app or removing the repository from the
+ * installation), so it gets its own reason with guidance for both cases; the
+ * other installation-lookup denials share the repository-access reason, and
+ * capability denials keep their own reasons.
  */
 function githubDenialFailureReason(
   reason: GitHubCapabilityDenialReason
 ): ControlPlaneFailureReason {
-  if (reason === 'integration_mismatch') return 'github_integration_changed';
+  if (reason === 'integration_mismatch') return 'github_integration_mismatch';
   return isGitHubRepositoryAccessDenialReason(reason) ? 'github_repository_access_denied' : reason;
 }
 

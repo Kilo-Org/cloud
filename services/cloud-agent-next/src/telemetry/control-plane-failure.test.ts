@@ -145,13 +145,19 @@ const cases: ReadonlyArray<
     'workspace_setup_failed',
   ],
   [
-    'github_integration_changed',
+    'github_integration_mismatch',
     'pre_dispatch',
     'failed',
     'pre_dispatch',
     'workspace_setup_failed',
   ],
-  ['github_integration_changed', 'accepted', 'failed', 'pre_dispatch', 'workspace_setup_failed'],
+  [
+    'github_integration_mismatch',
+    'accepted',
+    'failed',
+    'pre_dispatch',
+    'workspace_setup_failed',
+  ],
   ['billing_blocked', 'pre_dispatch', 'failed', 'pre_dispatch', 'payment_required'],
   ['billing_blocked', 'accepted', 'failed', 'pre_dispatch', 'payment_required'],
   ['container_limit_reached', 'pre_dispatch', 'failed', 'pre_dispatch', 'container_limit_reached'],
@@ -386,10 +392,10 @@ describe('classifyControlPlaneFailure', () => {
     });
   });
 
-  it('attributes a changed GitHub connection grant denial to the user', () => {
+  it('attributes a GitHub connection mismatch grant denial to the user', () => {
     expect(
       classifyControlPlaneRunFailure({
-        reason: 'github_integration_changed',
+        reason: 'github_integration_mismatch',
         dispatchState: 'pre_dispatch',
         status: 'failed',
       })

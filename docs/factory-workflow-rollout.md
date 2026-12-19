@@ -80,6 +80,26 @@ The five-minute window limits browser consent, not Redis retention. The developm
 
 On disable, delete, supersession, or owner or repository change, fence dispatch first and send the same request with `action: "revoke"`. Use the original Web origin and deployment identity: they let Web find or cancel the same grant even if Redis loses the approval. Retry until revoked; `202` with `status: "revoking"` is not proof of revocation. If the Factory-side activation commit fails, use the same revoke path for the orphan. The initiating user can also withdraw consent from the approval page. Do not store the grant reference in the browser or enable an obsolete activation if a late approval arrives.
 
+### Browser regression test
+
+Use the disposable Web, UTS, PostgreSQL and Redis setup above, including the synthetic `example-alpha/first` repository and organization membership. Block non-loopback network egress for the fixture stack and Chrome, including during sign-in and test execution. The separate Factory worker and D1 setup are not needed: the test sends Factory's authenticated `begin` and `status` requests directly to local Web. Nothing dispatches a workflow. With `FACTORY_IDENTITY_DEV_SECRET` unset, the test can use the seeded repository inventory without a GitHub service.
+
+Use a fresh Chrome profile to sign in with the synthetic account via UTS, not fake login. The Chrome test and the recorder command below send non-loopback traffic to an unused local proxy port; keep port 1 unused. Exit the recorder after sign-in. Use the actual local Web port. Keep the storage state private and outside Git; it contains session cookies.
+
+```sh
+pnpm --filter web exec playwright codegen --channel=chrome \
+  --proxy-server=http://127.0.0.1:1 --proxy-bypass=localhost,127.0.0.1 \
+  --save-storage=/private/path/factory-auth.json 'http://localhost:3000/users/sign_in?uts=1'
+```
+
+In a private environment file set the same `FACTORY_WORKFLOW_DEV_DEPLOYMENT`, `FACTORY_WORKFLOW_DEV_ORGANIZATION_ID`, and `FACTORY_WORKFLOW_DEV_HANDOFF_SECRET` as Web. Also set `FACTORY_WORKFLOW_E2E_USER_ID` to the seeded account's Kilo subject, `FACTORY_WORKFLOW_E2E_STORAGE_STATE` to the saved storage state path, and `FACTORY_WORKFLOW_E2E_BASE_URL` to the local Web origin if it is not `http://localhost:3000`. Then run:
+
+```sh
+pnpm --filter web exec node --env-file=/private/path/factory-test.env node_modules/@playwright/test/cli.js test --config=playwright.factory-approval.config.ts
+```
+
+The test uses a fresh activation each run. It checks the native approval and withdrawal POSTs and the cookie-free handoff status of that same activation. It also follows a browser link from the approval page to a separate loopback origin and checks that the receiver sees no `Referer`. Share only inspected, sanitized evidence, not raw Playwright diagnostics or browser state. Dispose of the fixture data, private settings and browser state after testing.
+
 ## Dispatch And Recovery
 
 Factory owns the activation, attempt fence, scheduling, and authorization of the human responder. Cloud owns consent, grant issuance and verification, and Sandbox execution and cleanup. Persist the verified binding server-side. Do not put grant references, bearer credentials, prompts, or answers into queue messages or logs.

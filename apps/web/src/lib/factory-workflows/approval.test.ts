@@ -471,7 +471,8 @@ it('rejects foreign service and browser credentials, tenants, sessions, and chan
   expect((await browserSubmit('approve', undefined, { Origin: 'http://other.local' })).status).toBe(
     403
   );
-  expect((await browserSubmit('approve', secret)).status).toBe(403);
+  expect((await browserSubmit('approve', undefined, { Origin: 'null' })).status).toBe(403);
+  expect((await browserSubmit('approve', 'x'.repeat(43))).status).toBe(403);
   jest
     .mocked(approvalBrowserAuth)
     .mockResolvedValueOnce(makeSession({ ...session.user, id: 'wrong-account' }));
@@ -479,6 +480,7 @@ it('rejects foreign service and browser credentials, tenants, sessions, and chan
   jest.mocked(approvalBrowserAuth).mockResolvedValueOnce(makeSession(session.user));
   expect((await browserSubmit('approve')).status).toBe(403);
   expect(createGrant).not.toHaveBeenCalled();
+  await expect((await handoff('status')).json()).resolves.toEqual({ status: 'pending' });
 });
 
 it('checks current SSO, membership and the exact organization repository again at consent', async () => {

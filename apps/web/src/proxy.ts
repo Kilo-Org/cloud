@@ -87,7 +87,11 @@ function baseProxy(request: NextRequest) {
     response.headers.set('X-Frame-Options', isDenyFrame ? 'DENY' : 'SAMEORIGIN');
     response.headers.set(
       'Referrer-Policy',
-      isNoReferrer ? 'no-referrer' : 'strict-origin-when-cross-origin'
+      normalizedPath === '/factory-workflow-approval'
+        ? 'same-origin'
+        : isNoReferrer
+          ? 'no-referrer'
+          : 'strict-origin-when-cross-origin'
     );
   }
   const skipGenericCsp =

@@ -37,6 +37,19 @@ const localNetworkDevOrigins = [
   ...(process.env.APP_URL_OVERRIDE ? [new URL(process.env.APP_URL_OVERRIDE).hostname] : []),
 ];
 
+// Next tests these expressions against the raw request URL, before path decoding.
+const privateDevRequestPaths = [
+  '/factory-workflow-approval',
+  '/api/auth/factory/workflow-approval',
+  '/api/internal/factory/workflow-approval',
+  '/api/auth/uts/callback',
+].map(path => {
+  const rawPath = Array.from(path, char => `(?:${char}|%${char.charCodeAt(0).toString(16)})`).join(
+    ''
+  );
+  return new RegExp(`^${rawPath}(?:/|%2f)*(?:\\?|$)`, 'i');
+});
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
@@ -66,7 +79,11 @@ const nextConfig = {
   // e.g. the final lines of the Terms paragraph. Hide it; compile and runtime
   // errors are still surfaced without the indicator.
   devIndicators: false,
-  logging: { incomingRequests: { ignore: [/factory-auth/i] } },
+  logging: {
+    incomingRequests: {
+      ignore: [/factory-auth/i, ...privateDevRequestPaths],
+    },
+  },
 
   // Matches the gateway routes' 1800s maxDuration. Next's default of 30s cuts off
   // AI gateway requests proxied to a local apps/ai-gateway. Vercel ignores this

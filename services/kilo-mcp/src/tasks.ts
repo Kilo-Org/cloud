@@ -14,9 +14,12 @@ import type { TraceContext } from './trace';
  *
  * Advertised only on parent-scoped Cloud Agent connections (`auth.cloudAgentAuthority`)
  * so every task maps 1:1 onto a real persistent child session using the exact
- * upstream tRPC output schemas (`listChildSessionsOutput`, `baseGetSessionNextOutputSchema`,
- * and `interruptSession`). Calls `fetchCatalogCall` directly (bypassing the 16 KiB text
- * truncation cap) so sessions with large prompts always parse reliably.
+ * upstream tRPC output schemas:
+ * - `listChildSessions`: `{ sessions: [{ cloudAgentSessionId, initialMessageId? }], nextCursor? }`
+ * - `getSession`: `{ sessionId, title?, initialMessageId?, execution: { status: 'pending' | 'running', ... } | null }`
+ * - `getMessageResult`: authoritative terminal status (`queued | running | completed | failed | interrupted`),
+ *   `assistant` outcome, and `failure` details keyed by `initialMessageId`
+ * - `interruptSession`: `{ success, message, processesFound }`
  */
 
 export const TASKS_EXTENSION_ID = 'io.modelcontextprotocol/tasks';
@@ -63,10 +66,15 @@ const ListChildSessionsOutputSchema = z.looseObject({
   nextCursor: z.string().optional(),
 });
 
-/** Matches `baseGetSessionNextOutputSchema` in `apps/web/src/routers/cloud-agent-next-schemas.ts`. */
+/**
+ * Matches `baseGetSessionNextOutputSchema` in `apps/web/src/routers/cloud-agent-next-schemas.ts`.
+ * Note: `getSession` builds `execution` only from active `currentMessage` (`pending` | `running`)
+ * or `null` when idle; terminal outcomes live on `getMessageResult`.
+ */
 const GetSessionOutputSchema = z.looseObject({
   sessionId: z.string().min(1),
   title: z.string().nullable().optional(),
+  initialMessageId: z.string().optional(),
   execution: z
     .looseObject({
       id: z.string(),
@@ -76,6 +84,31 @@ const GetSessionOutputSchema = z.looseObject({
       error: z.string().nullable(),
     })
     .nullable()
+    .optional(),
+});
+
+/** Matches `GetMessageResultOutput` in `services/cloud-agent-next/src/router/schemas.ts`. */
+const GetMessageResultOutputSchema = z.looseObject({
+  cloudAgentSessionId: z.string().min(1),
+  messageId: z.string().min(1),
+  status: z.enum(['queued', 'running', 'completed', 'failed', 'interrupted']),
+  createdAt: z.number().optional(),
+  queuedAt: z.number().optional(),
+  acceptedAt: z.number().optional(),
+  terminalAt: z.number().optional(),
+  assistant: z
+    .looseObject({
+      messageId: z.string().optional(),
+      text: z.string().optional(),
+    })
+    .optional(),
+  failure: z
+    .looseObject({
+      stage: z.string(),
+      code: z.string(),
+      retryable: z.boolean(),
+      attempts: z.number().optional(),
+    })
     .optional(),
 });
 
@@ -89,7 +122,7 @@ export function isTerminalTaskStatus(status: McpTaskStatus): boolean {
   return status === 'completed' || status === 'failed' || status === 'cancelled';
 }
 
-/** Map a Cloud Agent `execution.status` onto the SEP-1686 `TaskStatus` enum. */
+/** Map a Cloud Agent `getMessageResult` / `execution` status onto SEP-1686 `TaskStatus`. */
 export function mapExecutionStatus(raw: unknown): McpTaskStatus {
   const normalized = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
   switch (normalized) {
@@ -109,14 +142,45 @@ export function mapExecutionStatus(raw: unknown): McpTaskStatus {
   }
 }
 
+function isNotFoundError(error: unknown): boolean {
+  return (
+    error instanceof JsonRpcFailure &&
+    (error.data?.['trpcCode'] === 'NOT_FOUND' || error.data?.['httpStatus'] === 404)
+  );
+}
+
 function epochMsToIso(value: number | null | undefined): string | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return undefined;
   return new Date(value).toISOString();
 }
 
-function getSessionToTask(session: z.infer<typeof GetSessionOutputSchema>): McpTask {
+function messageResultToTask(
+  taskId: string,
+  msg: z.infer<typeof GetMessageResultOutputSchema>,
+  title?: string | null
+): McpTask {
+  const status = mapExecutionStatus(msg.status);
+  const failureSummary = msg.failure ? `${msg.failure.stage}: ${msg.failure.code}` : undefined;
+  const statusMessage =
+    failureSummary ?? (typeof title === 'string' && title.length > 0 ? title : undefined);
+  const createdAt = epochMsToIso(msg.createdAt ?? msg.queuedAt ?? msg.acceptedAt);
+  const lastUpdatedAt = epochMsToIso(msg.terminalAt ?? msg.acceptedAt ?? msg.queuedAt) ?? createdAt;
+  return {
+    taskId,
+    status,
+    ...(statusMessage !== undefined ? { statusMessage } : {}),
+    ...(createdAt !== undefined ? { createdAt } : {}),
+    ...(lastUpdatedAt !== undefined ? { lastUpdatedAt } : {}),
+    ttl: null,
+    ...(!isTerminalTaskStatus(status) ? { pollInterval: DEFAULT_POLL_INTERVAL_MS } : {}),
+  };
+}
+
+function sessionFallbackToTask(session: z.infer<typeof GetSessionOutputSchema>): McpTask {
   const exec = session.execution ?? null;
-  const status = mapExecutionStatus(exec?.status);
+  // When getSession has no initialMessageId and execution is null (idle), report completed;
+  // when execution is pending/running, report working.
+  const status: McpTaskStatus = exec === null ? 'completed' : mapExecutionStatus(exec.status);
   const statusMessage =
     (typeof exec?.error === 'string' && exec.error.length > 0 ? exec.error : undefined) ??
     (typeof session.title === 'string' && session.title.length > 0 ? session.title : undefined);
@@ -159,7 +223,7 @@ function assertValidCloudAgentAuthority(auth: ForwardedAuth) {
 
 async function fetchChildProcedure(
   options: TaskExecOptions,
-  procedure: 'listChildSessions' | 'getSession' | 'interruptSession',
+  procedure: 'listChildSessions' | 'getSession' | 'getMessageResult' | 'interruptSession',
   args: Record<string, unknown>
 ): Promise<unknown> {
   const authority = assertValidCloudAgentAuthority(options.auth);
@@ -185,6 +249,77 @@ async function fetchChildProcedure(
   });
 }
 
+type ResolvedTaskSnapshot = {
+  task: McpTask;
+  session?: z.infer<typeof GetSessionOutputSchema>;
+  messageResult?: z.infer<typeof GetMessageResultOutputSchema>;
+};
+
+async function resolveTaskSnapshot(
+  options: TaskExecOptions,
+  taskId: string,
+  knownInitialMessageId?: string
+): Promise<ResolvedTaskSnapshot> {
+  let messageId = knownInitialMessageId;
+  let session: z.infer<typeof GetSessionOutputSchema> | undefined;
+
+  if (messageId === undefined) {
+    let rawSession: unknown;
+    try {
+      rawSession = await fetchChildProcedure(options, 'getSession', {
+        cloudAgentSessionId: taskId,
+      });
+    } catch (error) {
+      if (isNotFoundError(error)) {
+        throw new JsonRpcFailure(-32602, `Task not found: "${taskId}".`, {
+          trpcCode: 'NOT_FOUND',
+          httpStatus: 404,
+        });
+      }
+      throw error;
+    }
+    const parsedSession = GetSessionOutputSchema.safeParse(rawSession);
+    if (!parsedSession.success) {
+      throw new JsonRpcFailure(-32000, 'Unexpected response shape from getSession.');
+    }
+    session = parsedSession.data;
+    messageId = session.initialMessageId;
+  }
+
+  if (messageId !== undefined) {
+    let rawMsg: unknown;
+    try {
+      rawMsg = await fetchChildProcedure(options, 'getMessageResult', {
+        cloudAgentSessionId: taskId,
+        messageId,
+      });
+    } catch (error) {
+      if (isNotFoundError(error)) {
+        throw new JsonRpcFailure(-32602, `Task not found: "${taskId}".`, {
+          trpcCode: 'NOT_FOUND',
+          httpStatus: 404,
+        });
+      }
+      throw error;
+    }
+    const parsedMsg = GetMessageResultOutputSchema.safeParse(rawMsg);
+    if (!parsedMsg.success) {
+      throw new JsonRpcFailure(-32000, 'Unexpected response shape from getMessageResult.');
+    }
+    return {
+      task: messageResultToTask(taskId, parsedMsg.data, session?.title),
+      ...(session ? { session } : {}),
+      messageResult: parsedMsg.data,
+    };
+  }
+
+  // Session has no initialMessageId recorded yet — fall back to getSession execution state.
+  return {
+    task: sessionFallbackToTask(session!),
+    session: session!,
+  };
+}
+
 export async function listMcpTasks(
   options: TaskExecOptions,
   cursor?: string
@@ -198,19 +333,14 @@ export async function listMcpTasks(
   if (!parsed.success) {
     throw new JsonRpcFailure(-32000, 'Unexpected response shape from listChildSessions.');
   }
-  // `listChildSessions` returns IDs only (no status), so hydrate each child's real
-  // `execution.status` from `getSession` in parallel. Drop children whose lookup fails
-  // as deleted/not-found instead of fabricating a `working` status; rethrow authority or
-  // retryable upstream failures.
   const hydrated = await Promise.all(
     parsed.data.sessions.map(async entry => {
       try {
-        return await getMcpTask(options, entry.cloudAgentSessionId);
+        return (
+          await resolveTaskSnapshot(options, entry.cloudAgentSessionId, entry.initialMessageId)
+        ).task;
       } catch (error) {
-        if (
-          error instanceof JsonRpcFailure &&
-          (error.data?.['trpcCode'] === 'NOT_FOUND' || error.data?.['httpStatus'] === 404)
-        ) {
+        if (isNotFoundError(error)) {
           return null;
         }
         throw error;
@@ -225,16 +355,10 @@ export async function listMcpTasks(
 }
 
 export async function getMcpTask(options: TaskExecOptions, taskId: string): Promise<McpTask> {
-  const raw = await fetchChildProcedure(options, 'getSession', { cloudAgentSessionId: taskId });
-  const parsed = GetSessionOutputSchema.safeParse(raw);
-  if (!parsed.success) {
-    throw new JsonRpcFailure(-32000, 'Unexpected response shape from getSession.');
-  }
-  return getSessionToTask(parsed.data);
+  return (await resolveTaskSnapshot(options, taskId)).task;
 }
 
 export async function cancelMcpTask(options: TaskExecOptions, taskId: string): Promise<McpTask> {
-  // SEP-1686: cancelling an already-terminal task MUST be rejected with -32602.
   const current = await getMcpTask(options, taskId);
   if (isTerminalTaskStatus(current.status)) {
     throw new JsonRpcFailure(
@@ -279,10 +403,9 @@ function delayMs(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 /**
- * SEP-1686 `tasks/result`: blocks until the child session reaches a terminal status
- * (`completed`, `failed`, or `cancelled`) within the Worker request wait budget.
- * If the task is still running when the wait budget expires, raises a retryable
- * `-32000` transport timeout (never `-32602` and never a non-terminal snapshot).
+ * SEP-1686 `tasks/result`: polls `getMessageResult` (via `initialMessageId`) until
+ * the child reaches a terminal status (`completed`, `failed`, or `cancelled`) within
+ * the Worker request wait budget, returning the assistant text or structured failure.
  */
 export async function getMcpTaskResult(
   options: TaskExecOptions,
@@ -295,24 +418,26 @@ export async function getMcpTaskResult(
   const pollMs = Math.max(10, options.resultPollIntervalMs ?? RESULT_WAIT_POLL_MS);
   const maxWaitMs = Math.max(0, options.resultMaxWaitMs ?? RESULT_WAIT_MAX_MS);
   const deadline = Date.now() + maxWaitMs;
+  let knownMessageId: string | undefined;
 
   while (true) {
-    const raw = await fetchChildProcedure(options, 'getSession', { cloudAgentSessionId: taskId });
-    const parsed = GetSessionOutputSchema.safeParse(raw);
-    if (!parsed.success) {
-      throw new JsonRpcFailure(-32000, 'Unexpected response shape from getSession.');
-    }
-    const task = getSessionToTask(parsed.data);
-    if (isTerminalTaskStatus(task.status)) {
-      const summaryPayload = {
-        sessionId: parsed.data.sessionId,
-        title: parsed.data.title ?? null,
-        status: task.status,
-        execution: parsed.data.execution ?? null,
-      };
+    const snapshot = await resolveTaskSnapshot(options, taskId, knownMessageId);
+    knownMessageId = snapshot.messageResult?.messageId ?? snapshot.session?.initialMessageId;
+    if (isTerminalTaskStatus(snapshot.task.status)) {
+      const msg = snapshot.messageResult;
+      const text =
+        snapshot.task.status === 'completed' && typeof msg?.assistant?.text === 'string'
+          ? msg.assistant.text
+          : JSON.stringify({
+              sessionId: taskId,
+              status: snapshot.task.status,
+              ...(msg?.assistant ? { assistant: msg.assistant } : {}),
+              ...(msg?.failure ? { failure: msg.failure } : {}),
+              ...(snapshot.session?.title ? { title: snapshot.session.title } : {}),
+            });
       return {
-        content: [{ type: 'text', text: JSON.stringify(summaryPayload) }],
-        ...(task.status === 'failed' ? { isError: true } : {}),
+        content: [{ type: 'text', text }],
+        ...(snapshot.task.status === 'failed' ? { isError: true } : {}),
         _meta: { [RELATED_TASK_META_KEY]: { taskId } },
       };
     }
@@ -320,8 +445,8 @@ export async function getMcpTaskResult(
     if (remaining <= 0) {
       throw new JsonRpcFailure(
         -32000,
-        `Task "${taskId}" is still "${task.status}" after waiting. Retry tasks/result or poll tasks/get.`,
-        { taskId, status: task.status, retryable: true }
+        `Task "${taskId}" is still "${snapshot.task.status}" after waiting. Retry tasks/result or poll tasks/get.`,
+        { taskId, status: snapshot.task.status, retryable: true }
       );
     }
     await delayMs(Math.min(pollMs, remaining), options.signal);

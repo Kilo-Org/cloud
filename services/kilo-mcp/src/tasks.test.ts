@@ -13,6 +13,9 @@ const CATALOG = catalogJson as Catalog;
 const CHILD_ID_1 = 'workspace_33333333-3333-4333-8333-333333333333';
 const CHILD_ID_2 = 'workspace_44444444-4444-4444-8444-444444444444';
 const CHILD_ID_3 = 'workspace_55555555-5555-4555-8555-555555555555';
+const MSG_ID_1 = 'msg_0123456789abABCDEFGHIJKLM1';
+const MSG_ID_2 = 'msg_0123456789abABCDEFGHIJKLM2';
+const MSG_ID_3 = 'msg_0123456789abABCDEFGHIJKLM3';
 const NEXT_CURSOR = '66666666-6666-4666-8666-666666666666';
 
 const CHILD_AUTH: ForwardedAuth = {
@@ -35,31 +38,62 @@ const GENERAL_AUTH: ForwardedAuth = {
   clientId: 'client_1',
 };
 
+/** Real `getSession` output only ever sets `execution.status` to `'pending' | 'running'` or `null` with `error: null`. */
 function realGetSessionPayload(
   sessionId: string,
-  execStatus: 'pending' | 'running' | 'completed' | 'failed' | 'interrupted',
-  opts: { title?: string; error?: string | null; prompt?: string } = {}
+  initialMessageId: string,
+  activeStatus: 'pending' | 'running' | null,
+  opts: { title?: string; prompt?: string } = {}
 ) {
   return {
     sessionId,
     userId: 'u_owner',
     title: opts.title ?? 'Child task',
+    initialMessageId,
     prompt: opts.prompt,
-    execution: {
-      id: `exec_${sessionId}`,
-      status: execStatus,
-      startedAt: 1766145600000,
-      lastHeartbeat: 1766145900000,
-      processId: null,
-      error: opts.error ?? null,
-      health: 'healthy' as const,
-    },
+    execution:
+      activeStatus === null
+        ? null
+        : {
+            id: initialMessageId,
+            status: activeStatus,
+            startedAt: 1766145600000,
+            lastHeartbeat: 1766145900000,
+            processId: null,
+            error: null,
+            health: 'healthy' as const,
+          },
+  };
+}
+
+/** Real `GetMessageResultOutput` carries authoritative terminal status, assistant text, and failure details. */
+function realMessageResultPayload(
+  cloudAgentSessionId: string,
+  messageId: string,
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted',
+  opts: {
+    assistantText?: string;
+    failure?: { stage: string; code: string; retryable: boolean };
+  } = {}
+) {
+  return {
+    cloudAgentSessionId,
+    messageId,
+    status,
+    createdAt: 1766145600000,
+    ...(status === 'completed' || status === 'failed' || status === 'interrupted'
+      ? { terminalAt: 1766145900000 }
+      : { acceptedAt: 1766145650000 }),
+    ...(opts.assistantText !== undefined
+      ? { assistant: { messageId: `assistant_${messageId}`, text: opts.assistantText } }
+      : {}),
+    ...(opts.failure ? { failure: opts.failure } : {}),
   };
 }
 
 describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
-  it('maps real baseGetSessionNextOutputSchema execution.status values to SEP-1686 TaskStatus', () => {
-    expect(mapExecutionStatus('pending')).toBe('working');
+  it('maps real getMessageResult statuses to SEP-1686 TaskStatus', () => {
+    expect(mapExecutionStatus('queued')).toBe('working');
     expect(mapExecutionStatus('running')).toBe('working');
     expect(mapExecutionStatus('completed')).toBe('completed');
     expect(mapExecutionStatus('failed')).toBe('failed');
@@ -109,16 +143,22 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
     expect(refused.error.code).toBe(-32601);
   });
 
-  it('bridges real listChildSessionsOutput, baseGetSessionNextOutputSchema (including >16KiB prompts), and SEP-1686 cancel/result rules', async () => {
-    const statuses: Record<string, ReturnType<typeof realGetSessionPayload>> = {
-      [CHILD_ID_1]: realGetSessionPayload(CHILD_ID_1, 'running', {
+  it('bridges real listChildSessions, getSession (>16KiB prompt), getMessageResult terminal outcomes, and SEP-1686 rules', async () => {
+    const sessions: Record<string, ReturnType<typeof realGetSessionPayload>> = {
+      [CHILD_ID_1]: realGetSessionPayload(CHILD_ID_1, MSG_ID_1, 'running', {
         title: 'Running child',
-        prompt: 'x'.repeat(24_000), // >16 KiB prompt must NOT truncate JSON parsing
+        prompt: 'x'.repeat(24_000),
       }),
-      [CHILD_ID_2]: realGetSessionPayload(CHILD_ID_2, 'completed', { title: 'Done child' }),
-      [CHILD_ID_3]: realGetSessionPayload(CHILD_ID_3, 'failed', {
-        title: 'Broken child',
-        error: 'Build failed',
+      [CHILD_ID_2]: realGetSessionPayload(CHILD_ID_2, MSG_ID_2, null, { title: 'Done child' }),
+      [CHILD_ID_3]: realGetSessionPayload(CHILD_ID_3, MSG_ID_3, null, { title: 'Broken child' }),
+    };
+    const messageResults: Record<string, ReturnType<typeof realMessageResultPayload>> = {
+      [MSG_ID_1]: realMessageResultPayload(CHILD_ID_1, MSG_ID_1, 'running'),
+      [MSG_ID_2]: realMessageResultPayload(CHILD_ID_2, MSG_ID_2, 'completed', {
+        assistantText: 'All checks passed and PR merged.',
+      }),
+      [MSG_ID_3]: realMessageResultPayload(CHILD_ID_3, MSG_ID_3, 'failed', {
+        failure: { stage: 'agent_activity', code: 'assistant_error', retryable: false },
       }),
     };
 
@@ -132,9 +172,9 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
             result: {
               data: {
                 sessions: [
-                  { cloudAgentSessionId: CHILD_ID_1 },
-                  { cloudAgentSessionId: CHILD_ID_2 },
-                  { cloudAgentSessionId: CHILD_ID_3 },
+                  { cloudAgentSessionId: CHILD_ID_1, initialMessageId: MSG_ID_1 },
+                  { cloudAgentSessionId: CHILD_ID_2, initialMessageId: MSG_ID_2 },
+                  { cloudAgentSessionId: CHILD_ID_3, initialMessageId: MSG_ID_3 },
                 ],
                 nextCursor: NEXT_CURSOR,
               },
@@ -148,8 +188,26 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
           cloudAgentSessionId?: string;
         };
         const payload = rawInput.cloudAgentSessionId
-          ? statuses[rawInput.cloudAgentSessionId]
+          ? sessions[rawInput.cloudAgentSessionId]
           : undefined;
+        if (!payload) {
+          return new Response(
+            JSON.stringify({
+              error: { message: 'Session not found', data: { code: 'NOT_FOUND', httpStatus: 404 } },
+            }),
+            { status: 404, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(JSON.stringify({ result: { data: payload } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.getMessageResult') {
+        const rawInput = JSON.parse(url.searchParams.get('input') ?? '{}') as {
+          messageId?: string;
+        };
+        const payload = rawInput.messageId ? messageResults[rawInput.messageId] : undefined;
         return new Response(JSON.stringify({ result: { data: payload } }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -182,7 +240,7 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
         CHILD_AUTH
       ).then(r => r.json());
 
-    // tasks/list reads real `cloudAgentSessionId` and hydrates real `execution.status`
+    // tasks/list reads real cloudAgentSessionId + initialMessageId -> hydrates authoritative status from getMessageResult
     const listed = (await rpc('tasks/list')) as {
       result: { tasks: Array<{ taskId: string; status: string }>; nextCursor?: string };
     };
@@ -193,7 +251,7 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
     ]);
     expect(listed.result.nextCursor).toBe(NEXT_CURSOR);
 
-    // tasks/get parses >16 KiB prompt session cleanly via fetchCatalogCall
+    // tasks/get parses >16 KiB prompt session cleanly and resolves status via getMessageResult
     const runningTask = (await rpc('tasks/get', { taskId: CHILD_ID_1 })) as {
       result: { taskId: string; status: string; pollInterval?: number };
     };
@@ -203,19 +261,35 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
       pollInterval: 5000,
     });
 
-    // tasks/result blocks while task is working and returns the final payload once terminal
+    // Unknown task ID maps upstream NOT_FOUND to -32602
+    const unknownTask = (await rpc('tasks/get', {
+      taskId: 'workspace_99999999-9999-4999-8999-999999999999',
+    })) as { error: { code: number } };
+    expect(unknownTask.error.code).toBe(-32602);
+
+    // tasks/result blocks while running and returns assistant answer once completed
     let pollCount = 0;
-    const transitioningFetch = vi.fn(async () => {
-      pollCount += 1;
-      const status = pollCount < 2 ? 'running' : 'completed';
-      return new Response(
-        JSON.stringify({
-          result: {
-            data: realGetSessionPayload(CHILD_ID_1, status, { title: 'Finished on poll 2' }),
-          },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
+    const transitioningFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
       );
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
+        return new Response(JSON.stringify({ result: { data: sessions[CHILD_ID_1] } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      pollCount += 1;
+      const msg =
+        pollCount < 2
+          ? realMessageResultPayload(CHILD_ID_1, MSG_ID_1, 'running')
+          : realMessageResultPayload(CHILD_ID_1, MSG_ID_1, 'completed', {
+              assistantText: 'Finished on poll 2',
+            });
+      return new Response(JSON.stringify({ result: { data: msg } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
     }) as unknown as typeof fetch;
     const waited = await getMcpTaskResult(
       {
@@ -230,9 +304,9 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
     );
     expect(pollCount).toBe(2);
     expect(waited._meta[RELATED_TASK_META_KEY]).toEqual({ taskId: CHILD_ID_1 });
-    expect(waited.content[0]!.text).toContain('Finished on poll 2');
+    expect(waited.content[0]!.text).toBe('Finished on poll 2');
 
-    // If task never reaches a terminal status within wait budget, tasks/result raises retryable -32000
+    // Wait budget exhausted -> retryable -32000
     await expect(
       getMcpTaskResult(
         {
@@ -247,7 +321,7 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
       )
     ).rejects.toMatchObject({ code: -32000, data: { retryable: true, status: 'working' } });
 
-    // tasks/result on a completed task returns final payload + related-task metadata
+    // tasks/result on completed task returns real assistant text
     const doneResult = (await rpc('tasks/result', { taskId: CHILD_ID_2 })) as {
       result: {
         content: Array<{ text: string }>;
@@ -257,16 +331,16 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
     };
     expect(doneResult.result._meta[RELATED_TASK_META_KEY]).toEqual({ taskId: CHILD_ID_2 });
     expect(doneResult.result.isError).toBeUndefined();
-    expect(doneResult.result.content[0]!.text).toContain('Done child');
+    expect(doneResult.result.content[0]!.text).toBe('All checks passed and PR merged.');
 
-    // tasks/result on a failed task sets isError: true
+    // tasks/result on failed task sets isError: true and surfaces failure details
     const failedResult = (await rpc('tasks/result', { taskId: CHILD_ID_3 })) as {
       result: { isError?: boolean; content: Array<{ text: string }> };
     };
     expect(failedResult.result.isError).toBe(true);
-    expect(failedResult.result.content[0]!.text).toContain('Build failed');
+    expect(failedResult.result.content[0]!.text).toContain('assistant_error');
 
-    // tasks/cancel on an already-terminal task rejects with -32602 per SEP-1686
+    // tasks/cancel on an already-completed task rejects with -32602 per SEP-1686
     const cancelTerminal = (await rpc('tasks/cancel', { taskId: CHILD_ID_2 })) as {
       error: { code: number };
     };
@@ -287,7 +361,9 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
       if (url.pathname === '/api/trpc/cloudAgentNext.listChildSessions') {
         return new Response(
           JSON.stringify({
-            result: { data: { sessions: [{ cloudAgentSessionId: CHILD_ID_1 }] } },
+            result: {
+              data: { sessions: [{ cloudAgentSessionId: CHILD_ID_1, initialMessageId: MSG_ID_1 }] },
+            },
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
@@ -324,7 +400,9 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
       if (url.pathname === '/api/trpc/cloudAgentNext.listChildSessions') {
         return new Response(
           JSON.stringify({
-            result: { data: { sessions: [{ cloudAgentSessionId: CHILD_ID_1 }] } },
+            result: {
+              data: { sessions: [{ cloudAgentSessionId: CHILD_ID_1, initialMessageId: MSG_ID_1 }] },
+            },
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );

@@ -434,17 +434,24 @@ export function IdleAuth({
 
   return (
     <View className={compact ? 'gap-3' : 'gap-6'}>
-      <View className={cn('gap-3', compact ? 'gap-2' : undefined)}>
+      {/* The controls split into a tight provider section and a roomier email
+          form, with the 'or' divider between them, so the provider actions and
+          the field read as distinct steps instead of one flat stack. */}
+      <View className={compact ? 'gap-3' : 'gap-4'}>
         {ssoBlock}
 
-        <ProviderButtons
-          showApple={showApple}
-          showGoogle={googleConfigured}
-          showPasskey={showPasskey}
-          busy={busy}
-          disabled={authBusy}
-          {...providerHandlers}
-        />
+        {showDivider && (
+          <View className={compact ? 'gap-2' : 'gap-2.5'}>
+            <ProviderButtons
+              showApple={showApple}
+              showGoogle={googleConfigured}
+              showPasskey={showPasskey}
+              busy={busy}
+              disabled={authBusy}
+              {...providerHandlers}
+            />
+          </View>
+        )}
 
         {showDivider && (
           // The border token is 7% white in dark, a hairline that all but
@@ -460,88 +467,95 @@ export function IdleAuth({
           </View>
         )}
 
-        <FormField
-          label={t('login.emailAddress')}
-          // The hook stores a catalog key, not a message: translating here keeps
-          // the inline error in the active language after the picker switches it.
-          error={emailErrorKey ? t(emailErrorKey) : undefined}
-          placeholder={t('login.emailPlaceholder')}
-          keyboardType="email-address"
-          autoCapitalize="none"
-          autoCorrect={false}
-          autoComplete="email"
-          textContentType="emailAddress"
-          // Seed from the live ref, not the mount-time draft: the field remounts
-          // when an address error (or SSO recovery) returns the view from OTP, and
-          // an uncontrolled field reads `defaultValue` only on mount. Using the
-          // ref keeps the rejected address visible under its own error instead of
-          // blanking the field while `emailRef` still holds it.
-          defaultValue={emailRef.current || undefined}
-          // Small-phone IME (Defect B / QB-A1): the IME's Go key must submit
-          // the same way the "Continue" button does, instead of only
-          // dismissing the keyboard as `actionDone` previously did.
-          returnKeyType="go"
-          onSubmitEditing={() => {
-            if (!authBusy) {
-              void handleSendCode(emailRef.current);
-            }
-          }}
-          onChangeText={value => {
-            emailRef.current = value;
-            setHasEmail(/\S/.test(value));
-            // Clear the validation message as soon as the user starts fixing it.
-            clearEmailError();
-            beginLoginEmail(value);
-          }}
-          // The field block grows when it renders a message under the input, and
-          // the input's own frame says where that message starts.
-          containerOnLayout={event => {
-            setEmailBlockHeight(event.nativeEvent.layout.height);
-          }}
-          onLayout={event => {
-            const { height, y } = event.nativeEvent.layout;
-            setEmailInputBottom(y + height);
-          }}
-        />
-        {/* The action's own box, so what the keyboard can cover below the input is
-            the message (the field block past the input) plus this action. The
-            legal row and the remaining options stay out of it, so they never lift
-            the field. */}
-        <View
-          onLayout={event => {
-            setEmailActionHeight(event.nativeEvent.layout.height);
-          }}
-        >
-          <Button
-            // While the field is empty the provider controls above are the
-            // immediately usable actions, so Continue stays neutral until an
-            // address is entered (or a send is already in flight) and then
-            // promotes in place without changing its size.
-            variant={hasEmail || busy === 'otp-send' ? 'default' : 'secondary'}
-            size="lg"
-            disabled={authBusy}
-            loading={busy === 'otp-send'}
-            onPress={() => void handleSendCode(emailRef.current)}
-            accessibilityLabel={t('login.continueWithEmail')}
+        <View className={compact ? 'gap-2' : 'gap-3'}>
+          <FormField
+            label={t('login.emailAddress')}
+            // The hook stores a catalog key, not a message: translating here keeps
+            // the inline error in the active language after the picker switches it.
+            error={emailErrorKey ? t(emailErrorKey) : undefined}
+            placeholder={t('login.emailPlaceholder')}
+            keyboardType="email-address"
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoComplete="email"
+            textContentType="emailAddress"
+            // Seed from the live ref, not the mount-time draft: the field remounts
+            // when an address error (or SSO recovery) returns the view from OTP, and
+            // an uncontrolled field reads `defaultValue` only on mount. Using the
+            // ref keeps the rejected address visible under its own error instead of
+            // blanking the field while `emailRef` still holds it.
+            defaultValue={emailRef.current || undefined}
+            // Small-phone IME (Defect B / QB-A1): the IME's Go key must submit
+            // the same way the "Continue" button does, instead of only
+            // dismissing the keyboard as `actionDone` previously did.
+            returnKeyType="go"
+            onSubmitEditing={() => {
+              if (!authBusy) {
+                void handleSendCode(emailRef.current);
+              }
+            }}
+            onChangeText={value => {
+              emailRef.current = value;
+              setHasEmail(/\S/.test(value));
+              // Clear the validation message as soon as the user starts fixing it.
+              clearEmailError();
+              beginLoginEmail(value);
+            }}
+            // The field block grows when it renders a message under the input, and
+            // the input's own frame says where that message starts.
+            containerOnLayout={event => {
+              setEmailBlockHeight(event.nativeEvent.layout.height);
+            }}
+            onLayout={event => {
+              const { height, y } = event.nativeEvent.layout;
+              setEmailInputBottom(y + height);
+            }}
+            className="bg-background dark:bg-background focus:bg-card dark:focus:bg-card"
+          />
+          {/* The action's own box, so what the keyboard can cover below the input is
+              the message (the field block past the input) plus this action. The
+              legal row and the remaining options stay out of it, so they never lift
+              the field. */}
+          <View
+            onLayout={event => {
+              setEmailActionHeight(event.nativeEvent.layout.height);
+            }}
           >
-            <Text>{t('common.continue')}</Text>
+            <Button
+              // While the field is empty the provider controls above are the
+              // immediately usable actions, so Continue stays neutral until an
+              // address is entered (or a send is already in flight) and then
+              // promotes in place without changing its size. The neutral face
+              // carries the shared input border so its boundary clears the 3:1
+              // non-text contrast floor off the light canvas; the primary face
+              // drops the border and keeps the same box.
+              variant={hasEmail || busy === 'otp-send' ? 'default' : 'secondary'}
+              size="lg"
+              className={hasEmail || busy === 'otp-send' ? undefined : 'border border-input'}
+              disabled={authBusy}
+              loading={busy === 'otp-send'}
+              onPress={() => void handleSendCode(emailRef.current)}
+              accessibilityLabel={t('login.continueWithEmail')}
+            >
+              <Text>{t('common.continue')}</Text>
+            </Button>
+          </View>
+          <Button
+            // A text action that opens the browser sign-in options. It wears the
+            // same muted underlined link treatment as the legal links below, so
+            // it reads as tappable rather than as plain bold text with no
+            // affordance, while staying secondary to the primary Continue action.
+            variant="link"
+            className="active:opacity-60"
+            disabled={authBusy}
+            onPress={() => {
+              void startBrowserAuth();
+            }}
+            accessibilityLabel={t('login.moreSignInOptions')}
+          >
+            <Text className="text-ink2 underline">{t('login.moreSignInOptions')}</Text>
           </Button>
         </View>
-        <Button
-          // A text action that opens the browser sign-in options. It wears the
-          // same muted underlined link treatment as the legal links below, so
-          // it reads as tappable rather than as plain bold text with no
-          // affordance, while staying secondary to the primary Continue action.
-          variant="link"
-          className="active:opacity-60"
-          disabled={authBusy}
-          onPress={() => {
-            void startBrowserAuth();
-          }}
-          accessibilityLabel={t('login.moreSignInOptions')}
-        >
-          <Text className="text-ink2 underline">{t('login.moreSignInOptions')}</Text>
-        </Button>
       </View>
       {/* The legal notice is its own trailing group spaced below the sign-in
           controls and scrolling clear of the form on compact screens and when

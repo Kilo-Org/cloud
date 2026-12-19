@@ -798,6 +798,8 @@ describe('IdleAuth email continue emphasis', () => {
     expect(empty.props.variant).toBe('secondary');
     expect(empty.props.size).toBe('lg');
     expect(empty.props.disabled).toBe(false);
+    expect(empty.props.className).toBe('border border-input');
+    expect(await compiledNumber(String(empty.props.className), 'borderWidth')).toBe(1);
 
     act(() => {
       (field.props.onChangeText as (value: string) => void)('   ');
@@ -805,6 +807,7 @@ describe('IdleAuth email continue emphasis', () => {
     const whitespace = findButton(renderer.root, 'Continue with email');
     expect(whitespace.props.variant).toBe('secondary');
     expect(whitespace.props.size).toBe('lg');
+    expect(whitespace.props.className).toBe('border border-input');
 
     act(() => {
       (field.props.onChangeText as (value: string) => void)('user@example.com');
@@ -812,6 +815,7 @@ describe('IdleAuth email continue emphasis', () => {
     const populated = findButton(renderer.root, 'Continue with email');
     expect(populated.props.variant).toBe('default');
     expect(populated.props.size).toBe('lg');
+    expect(populated.props.className).toBeUndefined();
 
     act(() => {
       (field.props.onChangeText as (value: string) => void)('');
@@ -819,6 +823,7 @@ describe('IdleAuth email continue emphasis', () => {
     const cleared = findButton(renderer.root, 'Continue with email');
     expect(cleared.props.variant).toBe('secondary');
     expect(cleared.props.size).toBe('lg');
+    expect(cleared.props.className).toBe('border border-input');
 
     act(() => {
       renderer.unmount();
@@ -833,7 +838,9 @@ describe('IdleAuth email continue emphasis', () => {
     const field = renderer.root.findByType('FormField');
     expect(field.props.value).toBeUndefined();
     expect(field.props.defaultValue).toBe('draft@example.com');
-    expect(findButton(renderer.root, 'Continue with email').props.variant).toBe('default');
+    const continueButton = findButton(renderer.root, 'Continue with email');
+    expect(continueButton.props.variant).toBe('default');
+    expect(continueButton.props.className).toBeUndefined();
 
     act(() => {
       renderer.unmount();
@@ -847,6 +854,7 @@ describe('IdleAuth email continue emphasis', () => {
     const button = findButton(renderer.root, 'Continue with email');
     expect(button.props.variant).toBe('default');
     expect(button.props.size).toBe('lg');
+    expect(button.props.className).toBeUndefined();
     expect(button.props.disabled).toBe(true);
     expect(button.props.loading).toBe(true);
 
@@ -1179,9 +1187,9 @@ describe('IdleAuth layout repairs', () => {
 
     const field = renderer.root.findByType('FormField');
     const button = findButton(renderer.root, 'Continue with email');
-    // The block under the field is its next sibling in the screen's `gap-3`
-    // column, so with no reserved slot the visible input-to-Continue space is
-    // still exactly `gap-3` (10.5pt / 21px at 2.02 px per point).
+    // The block under the field is its next sibling in the email form's
+    // `gap-3` column, so with no reserved slot the visible input-to-Continue
+    // space is still exactly `gap-3` (10.5pt / 21px at 2.02 px per point).
     expect(field.parent?.props.className).toBe('gap-3');
     const below = belowFieldBlock(renderer.root);
     expect(below.parent).toBe(field.parent);
@@ -1429,18 +1437,24 @@ describe('IdleAuth sign-in hierarchy', () => {
     }
 
     expect(column.props.className).toBe('gap-6');
-    expect(controls.props.className).toBe('gap-3');
+    expect(controls.props.className).toBe('gap-4');
     expect(footer.props.className).toBe('gap-1');
 
     const field = renderer.root.findByType('FormField');
     const below = belowFieldBlock(renderer.root);
     const continueButton = findButton(renderer.root, 'Continue with email');
     const more = findButton(renderer.root, 'More sign-in options');
+    const emailForm = field.parent;
+    if (!emailForm) {
+      throw new Error('expected the email form group');
+    }
 
-    expect(field.parent).toBe(controls);
-    expect(below.parent).toBe(controls);
+    expect(emailForm.props.className).toBe('gap-3');
+    expect(emailForm.parent).toBe(controls);
+    expect(below.parent).toBe(emailForm);
     expect(continueButton.parent).toBe(below);
-    const siblings = controls.children;
+    expect(more.parent).toBe(emailForm);
+    const siblings = emailForm.children;
     expect(siblings[siblings.indexOf(field) + 1]).toBe(below);
     expect(siblings.indexOf(more)).toBeGreaterThan(siblings.indexOf(below));
 
@@ -1449,25 +1463,91 @@ describe('IdleAuth sign-in hierarchy', () => {
     });
   });
 
-  it('tightens the controls rhythm on a compact viewport while preserving the footer grouping', async () => {
+  it('separates provider actions and the email form with the divider inside the controls column', async () => {
+    passkeySupport.supported = true;
+    providers.googleConfigured = true;
+    const renderer = await mountIdleAuth(vi.fn<StartFn>());
+    const column = mainColumn(renderer.root);
+    const [controls] = directViewChildren(column);
+    if (!controls) {
+      throw new Error('expected the sign-in controls group');
+    }
+    expect(controls.props.className).toBe('gap-4');
+
+    const sections = directViewChildren(controls);
+    expect(sections).toHaveLength(3);
+    const [providerGroup, divider, emailForm] = sections;
+    if (!providerGroup || !divider || !emailForm) {
+      throw new Error('expected provider, divider, and email form sections');
+    }
+    expect(providerGroup.props.className).toBe('gap-2.5');
+    expect(divider.props.className).toBe('flex-row items-center gap-3');
+    expect(texts(divider)).toEqual(['or']);
+    expect(emailForm.props.className).toBe('gap-3');
+
+    const google = findButton(renderer.root, 'Sign in with Google');
+    const passkey = findButton(renderer.root, 'Sign in with a passkey');
+    expect(providerGroup.findAll(n => n === google)).toHaveLength(1);
+    expect(providerGroup.findAll(n => n === passkey)).toHaveLength(1);
+
+    const field = renderer.root.findByType('FormField');
+    expect(emailForm.findAll(n => n === field)).toHaveLength(1);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('recesses the email field surface and raises it on focus', async () => {
+    providers.googleConfigured = true;
+    const renderer = await mountIdleAuth(vi.fn<StartFn>());
+    const field = renderer.root.findByType('FormField');
+    const fieldClasses = String(field.props.className).split(/\s+/);
+    expect(fieldClasses).toContain('bg-background');
+    expect(fieldClasses).toContain('dark:bg-background');
+    expect(fieldClasses).toContain('focus:bg-card');
+    expect(fieldClasses).toContain('dark:focus:bg-card');
+    expect(field.props.className).not.toContain('dark:bg-[#FFFFFF0A]');
+
+    const google = findButton(renderer.root, 'Sign in with Google');
+    expect(google.props.variant).toBe('outline');
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('tightens the section rhythm on a compact viewport while preserving the footer grouping', async () => {
+    passkeySupport.supported = true;
+    providers.googleConfigured = true;
     const renderer = await mountIdleAuth(vi.fn<StartFn>(), undefined, { compact: true });
-    const columns = renderer.root.findAll(
-      n =>
-        typeof n.type === 'string' && (n.type as string) === 'View' && n.props.className === 'gap-3'
-    );
-    expect(columns).toHaveLength(1);
-    const column = columns[0];
+    const field = renderer.root.findByType('FormField');
+    const emailForm = field.parent;
+    if (!emailForm) {
+      throw new Error('expected the email form group');
+    }
+    const controls = emailForm.parent;
+    if (!controls) {
+      throw new Error('expected the sign-in controls group');
+    }
+    const column = controls.parent;
     if (!column) {
       throw new Error('expected the sign-in column');
     }
-    expect(column.props.className).toBe('gap-3');
 
-    const [controls, footer] = directViewChildren(column);
-    if (!controls || !footer) {
-      throw new Error('expected sign-in controls and legal footer groups');
-    }
-    expect(controls.props.className).toBe('gap-2');
-    expect(footer.props.className).toBe('gap-1');
+    expect(column.props.className).toBe('gap-3');
+    expect(controls.props.className).toBe('gap-3');
+    expect(emailForm.props.className).toBe('gap-2');
+
+    const sections = directViewChildren(controls);
+    expect(sections).toHaveLength(3);
+    const [providerGroup, divider, emailSection] = sections;
+    expect(providerGroup?.props.className).toBe('gap-2');
+    expect(divider?.props.className).toBe('flex-row items-center gap-3');
+    expect(emailSection).toBe(emailForm);
+
+    const footer = directViewChildren(column)[1];
+    expect(footer?.props.className).toBe('gap-1');
 
     act(() => {
       renderer.unmount();

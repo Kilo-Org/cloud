@@ -158,6 +158,13 @@ export type SignerKeysRequest = z.infer<typeof SignerKeysRequestSchema>;
  * `SignerKeysReadSchema`). workerd gives the object an RPC call returns a disposer, and the call
  * stays open until it runs, so the caller disposes the result once it holds the validated copy.
  * https://developers.cloudflare.com/workers/runtime-apis/rpc/lifecycle/
+ *
+ * `auth` is the feed RPC HMAC proof for the `SignerKeys`/`jwks` operation. When a valid feed RPC
+ * HMAC key is configured, a call without a valid proof for the target `SignerKeys`/`jwks` is
+ * `refused`; a call without `auth` is admitted only outside production when no HMAC key is
+ * configured. A misconfigured HMAC key, or no HMAC key in production, does not refuse the call:
+ * it resolves to `answered` with every signer marked `unavailable`, plus every feed object marked
+ * `unavailable` only when the request asks for feeds (`feeds: true`).
  */
 export type SignerKeysBinding = {
   signerKeys(request?: SignerKeysRequest, auth?: string): Promise<unknown>;

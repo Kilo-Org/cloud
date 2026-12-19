@@ -1385,6 +1385,31 @@ describe('D1 batching and parallel reads', () => {
       rep: 0,
       costUsd: 0.03,
     });
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs
+          (id, router, kind, status, started_at, engine_identity, repetitions,
+            measurement_revision, min_accuracy, switch_cost_factor, max_concurrency)
+        VALUES ('run-pending-last', 'efficient', 'decider', 'completed',
+          '2026-01-01T00:00:00.000Z', ?, 3, 3, 0.7, 1, 80)`
+      )
+      .run(ENGINE);
+    sqlite
+      .prepare(
+        `INSERT INTO pending_decider_outputs
+          (run_id, model, variant, case_id, rep, payload, prompt_revision)
+        VALUES ('run-pending-last', ?, '', 'case-b', 0, ?, 3)`
+      )
+      .run(lastPair.model, JSON.stringify({ result: { exitCode: 0, timedOut: false } }));
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_case_runs
+          (engine_identity, model, variant, rep, case_id, status, platform_covered,
+            result_usable, created_at, updated_at)
+        VALUES (?, ?, '', 0, 'case-a', 'running', 0, 0,
+          '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`
+      )
+      .run(ENGINE, lastPair.model);
     const { db, queries } = instrumentedPlanDb(sqlite);
     const bindings = {
       router: 'efficient' as const,
@@ -1420,8 +1445,19 @@ describe('D1 batching and parallel reads', () => {
     expect(draws.get(exactPairKey(lastPair.model, null))).toEqual([
       { case_id: 'case-a', rep: 0, cost_usd: 0.03 },
     ]);
-    expect(pendings.get(exactPairKey(lastPair.model, null))).toEqual([]);
-    expect(openRuns.get(exactPairKey(lastPair.model, null))).toEqual([]);
+    expect(pendings.get(exactPairKey(lastPair.model, null))).toEqual([
+      { case_id: 'case-b', rep: 0 },
+    ]);
+    expect(openRuns.get(exactPairKey(lastPair.model, null))).toEqual([
+      {
+        case_id: 'case-a',
+        rep: 0,
+        status: 'running',
+        platform_covered: 0,
+        result_usable: 0,
+        payers: 0,
+      },
+    ]);
   });
 
   it('skips platform-ownership and pair-evidence reads when every resolved pair already serves', async () => {

@@ -56,13 +56,29 @@ function pwdBaseCase(): DeciderCase {
   return { ...found, requiredToolCalls: 1, check: PWD_BASE_CHECK };
 }
 
+// The revision-3 efficient case list swaps only the pwd-base grading; build it once
+// without touching any probe transcript.
+const PROBE_ERA_DECIDER_CASES: readonly DeciderCase[] = DECIDER_CASES.map(benchCase =>
+  benchCase.id === PWD_BASE_CASE_ID ? pwdBaseCase() : benchCase
+);
+
+const DECIDER_CASE_IDS: readonly string[] = DECIDER_CASES.map(benchCase => benchCase.id);
+const FRONTIER_CASE_IDS: readonly string[] = FRONTIER_CASES.map(benchCase => benchCase.id);
+const PROBE_ERA_EFFICIENT_CASE_IDS: readonly string[] = [...DECIDER_CASE_IDS, ...PROBE_CASE_IDS];
+
 function getEfficientProbeCases(): readonly MeasuredCase[] {
-  return [
-    ...DECIDER_CASES.map(benchCase =>
-      benchCase.id === PWD_BASE_CASE_ID ? pwdBaseCase() : benchCase
-    ),
-    ...getProbeCases(),
-  ];
+  return [...PROBE_ERA_DECIDER_CASES, ...getProbeCases()];
+}
+
+/** Case ids for the router and revision, resolvable without building probe transcripts. */
+export function deciderCaseIdsForRouter(router: AutoRouter, revision: number): readonly string[] {
+  if (router === 'frontier') return FRONTIER_CASE_IDS;
+  return revision >= PROBE_REVISION ? PROBE_ERA_EFFICIENT_CASE_IDS : DECIDER_CASE_IDS;
+}
+
+/** Cases one model repetition runs, counted without building probe transcripts. */
+export function deciderCaseCountForRouter(router: AutoRouter, revision: number): number {
+  return deciderCaseIdsForRouter(router, revision).length;
 }
 
 export function deciderCasesForRouter(

@@ -20,6 +20,26 @@ describe('metadata-only probe accessors', () => {
     for (const caseId of probeCases.PROBE_CASE_IDS) {
       expect(minimums[caseId]).toBe(revisions.PROBE_REVISION);
     }
+    const efficientIds = revisions.deciderCaseIdsForRouter(
+      'efficient',
+      revisions.MEASUREMENT_REVISION
+    );
+    const frontierIds = revisions.deciderCaseIdsForRouter(
+      'frontier',
+      revisions.MEASUREMENT_REVISION
+    );
+    const efficientCount = revisions.deciderCaseCountForRouter(
+      'efficient',
+      revisions.MEASUREMENT_REVISION
+    );
+    const frontierCount = revisions.deciderCaseCountForRouter(
+      'frontier',
+      revisions.MEASUREMENT_REVISION
+    );
+    const probeIds = probeCases.PROBE_CASE_IDS;
+    expect(efficientIds.slice(-probeIds.length)).toEqual(probeIds);
+    expect(efficientCount).toBe(efficientIds.length);
+    expect(frontierCount).toBe(frontierIds.length);
     expect(transcripts.getProbeTranscriptBuildCount()).toBe(0);
   });
 });

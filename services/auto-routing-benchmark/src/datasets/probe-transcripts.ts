@@ -2536,12 +2536,21 @@ const PROBE_TRANSCRIPT_BUILDERS: Readonly<Record<string, () => ProbeTranscript>>
 /** How long a built transcript stays cached before it is rebuilt on next access. */
 export const PROBE_TRANSCRIPT_CACHE_TTL_MS = 5 * 60 * 1000;
 
-/** The cache holds every defined transcript at most once, enforcing the bound explicitly. */
-const PROBE_TRANSCRIPT_CACHE_MAX_ENTRIES = 9;
+/** Holds every defined transcript at most once; derived from the dataset so it cannot drift. */
+const PROBE_TRANSCRIPT_CACHE_MAX_ENTRIES = Math.max(
+  PROBE_TRANSCRIPT_METADATA.length,
+  Object.keys(PROBE_TRANSCRIPT_BUILDERS).length
+);
 
 type CachedProbeTranscript = { value: ProbeTranscript; expiresAt: number };
 
 const probeTranscriptCache = new Map<string, CachedProbeTranscript>();
+
+function evictExpiredProbeTranscripts(now: number): void {
+  for (const [id, cached] of probeTranscriptCache) {
+    if (cached.expiresAt <= now) probeTranscriptCache.delete(id);
+  }
+}
 
 /** Builds or returns the cached transcript for `id`, constructing it only on demand. */
 export function getProbeTranscript(id: string): ProbeTranscript {
@@ -2550,9 +2559,9 @@ export function getProbeTranscript(id: string): ProbeTranscript {
     : undefined;
   if (!builder) throw new Error(`unknown probe transcript: ${id}`);
   const now = Date.now();
+  evictExpiredProbeTranscripts(now);
   const cached = probeTranscriptCache.get(id);
-  if (cached && cached.expiresAt > now) return cached.value;
-  if (cached) probeTranscriptCache.delete(id);
+  if (cached) return cached.value;
   const value = builder();
   probeTranscriptCache.set(id, { value, expiresAt: now + PROBE_TRANSCRIPT_CACHE_TTL_MS });
   while (probeTranscriptCache.size > PROBE_TRANSCRIPT_CACHE_MAX_ENTRIES) {

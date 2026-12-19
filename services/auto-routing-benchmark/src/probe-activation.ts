@@ -20,10 +20,7 @@ export const PROBE_ACTIVATION_REQUESTED_AT = '2026-11-20T00:00:00.000Z';
  * The cases a revision-3 run of a pair already measured re-runs: the probe cuts and the one
  * decider case whose grading changed, mirrored from `minimumCaseRevisions`.
  */
-export const PROBE_ACTIVATION_CASE_IDS: readonly string[] = [
-  ...PROBE_CASE_IDS,
-  PWD_BASE_CASE_ID,
-];
+export const PROBE_ACTIVATION_CASE_IDS: readonly string[] = [...PROBE_CASE_IDS, PWD_BASE_CASE_ID];
 
 /**
  * Ready pairs queued in `profile_remeasures` by migration `0035_probe_activation`: a run

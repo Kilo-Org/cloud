@@ -6,7 +6,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { runDeciderCheck } from '../grading';
 import { DECIDER_CASES, FRONTIER_CASES } from './decider-cases';
 import {
-  getProbeTranscript,
   getProbeTranscriptBuildCount,
   getProbeTranscripts,
   PROBE_TRANSCRIPT_METADATA,
@@ -465,8 +464,43 @@ describe('probe transcript lazy construction', () => {
     }
   });
 
+  it('evicts every expired entry when any transcript is accessed', async () => {
+    vi.resetModules();
+    const fresh = await import('./probe-transcripts');
+    const [firstEntry, secondEntry] = fresh.PROBE_TRANSCRIPT_METADATA;
+    if (!firstEntry || !secondEntry) throw new Error('expected at least two probe transcripts');
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    const deletes = vi.spyOn(Map.prototype, 'delete');
+    try {
+      fresh.getProbeTranscript(firstEntry.id);
+      fresh.getProbeTranscript(secondEntry.id);
+      deletes.mockClear();
+      now.mockReturnValue(1_000 + fresh.PROBE_TRANSCRIPT_CACHE_TTL_MS);
+      fresh.getProbeTranscript(firstEntry.id);
+      expect(deletes).toHaveBeenCalledWith(secondEntry.id);
+    } finally {
+      deletes.mockRestore();
+      now.mockRestore();
+    }
+  });
+
+  it('fits every transcript in the cache so a warm dataset read builds nothing', async () => {
+    vi.resetModules();
+    const fresh = await import('./probe-transcripts');
+    const first = fresh.getProbeTranscripts();
+    expect(first).toHaveLength(fresh.PROBE_TRANSCRIPT_METADATA.length);
+    expect(fresh.getProbeTranscriptBuildCount()).toBe(first.length);
+    const second = fresh.getProbeTranscripts();
+    expect(second).toHaveLength(first.length);
+    expect(second[0]).toBe(first[0]);
+    expect(fresh.getProbeTranscriptBuildCount()).toBe(first.length);
+  });
+
   it('keeps metadata aligned with every generated transcript', () => {
+    const buildsBefore = getProbeTranscriptBuildCount();
     const transcripts = getProbeTranscripts();
+    expect(getProbeTranscriptBuildCount()).toBe(buildsBefore);
+    expect(transcripts).toHaveLength(PROBE_TRANSCRIPT_METADATA.length);
     expect(
       PROBE_TRANSCRIPT_METADATA.map(({ id, taskType, subtaskType }) => ({
         id,
@@ -480,7 +514,6 @@ describe('probe transcript lazy construction', () => {
         subtaskType,
       }))
     );
-    expect(getProbeTranscriptBuildCount()).toBeGreaterThanOrEqual(transcripts.length);
   });
 });
 

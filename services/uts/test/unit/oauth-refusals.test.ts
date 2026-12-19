@@ -45,7 +45,7 @@ function parsedObjects(queries: RecordedQuery[]): Record<string, unknown>[] {
   return objects;
 }
 
-function refusal(clientKind: 'first_party' | 'third_party', clientId: string) {
+function refusal(clientKind: 'first_party' | 'confidential_web' | 'third_party', clientId: string) {
   return {
     grantType: 'refresh_token',
     clientKind,
@@ -110,6 +110,21 @@ describe('auditTokenRefusal', () => {
       'https://one.example.com/metadata.json',
     ]);
     expect(recorder.refusals.windows.size).toBe(1);
+  });
+
+  it('keeps independent windows across distinct confidential web clients', async () => {
+    const recorder = auditRecorder();
+    for (const clientId of ['web-one.example', 'web-two.example']) {
+      auditTokenRefusal(recorder.refusals, 'development', refusal('confidential_web', clientId));
+      auditTokenRefusal(recorder.refusals, 'development', refusal('confidential_web', clientId));
+    }
+    await recorder.settled();
+
+    expect(recorder.written.map(entry => entry.clientId)).toEqual([
+      'web-one.example',
+      'web-two.example',
+    ]);
+    expect(recorder.refusals.windows.size).toBe(2);
   });
 
   it('keeps independent windows across grant types, reasons, and first-party clients', async () => {

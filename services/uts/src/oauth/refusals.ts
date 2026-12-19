@@ -131,14 +131,14 @@ export function auditTokenRefusal(
   environment: UtsEnvironment,
   refusal: TokenRefusal
 ): void {
-  // A first-party client id stands in the in-isolate window key only, so one registered client's
-  // refusals never suppress another's row; the written row still carries only its hashed
-  // reference. A third-party client id is an unverified caller-supplied URL, so third-party
-  // refusals share one window per refusal kind rather than letting distinct URLs bypass the
-  // window and evict live first-party windows. The window is taken synchronously before the
-  // write, so concurrent refusals write one row.
+  // A registered client id (first-party or confidential web) stands in the in-isolate window key
+  // only, so one registered client's refusals never suppress another's row; the written row
+  // still carries only its hashed reference. A third-party client id is an unverified
+  // caller-supplied URL, so third-party refusals share one window per refusal kind rather than
+  // letting distinct URLs bypass the window and evict live registered-client windows. The window
+  // is taken synchronously before the write, so concurrent refusals write one row.
   const key =
-    refusal.clientKind === 'first_party'
+    refusal.clientKind !== 'third_party'
       ? `${refusal.grantType} ${refusal.clientKind} ${refusal.reason} ${refusal.clientId}`
       : `${refusal.grantType} ${refusal.clientKind} ${refusal.reason}`;
   const now = refusals.now();

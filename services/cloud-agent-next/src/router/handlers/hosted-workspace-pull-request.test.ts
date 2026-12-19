@@ -24,7 +24,6 @@ vi.mock('../../scm-broker/github-egress.js', async importOriginal => ({
 }));
 
 import { router } from '../auth.js';
-import { GitHubEgressStsBindingMissingError } from '../../scm-broker/github-egress.js';
 import {
   getHostedWorkspacePullRequest,
   getHostedWorkspacePullRequestFile,
@@ -864,9 +863,9 @@ describe('hosted workspace pull request egress route', () => {
     expect(refusals()).toEqual([]);
   });
 
-  it('logs one refusal when the STS binding is missing', async () => {
+  it('does not duplicate the shared egress client log when the STS binding is missing', async () => {
     egressMocks.create.mockImplementation(() => {
-      throw new GitHubEgressStsBindingMissingError();
+      throw new Error('The STS service binding is missing');
     });
     const directFetch = fetchMock();
     const test = fixture({
@@ -880,13 +879,8 @@ describe('hosted workspace pull request egress route', () => {
       { status: 'unavailable', reason: 'github_unavailable' }
     );
     expect(directFetch).not.toHaveBeenCalled();
-    expect(refusals()).toEqual([
-      {
-        event: 'hosted_workspace_pull_request_egress_refused',
-        code: 'egress_sts_binding_missing',
-        caller: 'cloud-agent-next',
-      },
-    ]);
+    // The shared egress client already emits github_egress_client_failed for the missing binding.
+    expect(refusals()).toEqual([]);
   });
 
   it('fails closed without user fallback when the route lookup fails', async () => {

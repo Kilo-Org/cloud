@@ -161,6 +161,13 @@ function patternsMayCover(
   return leftTokens.some(left => rightTokens.some(right => globsOverlap(left, right)));
 }
 
+/** Caps that keep the NFA-by-DFA subset search bounded for adversarial patterns. */
+const MAX_NFA_TRIMMED_TOKENS = 256;
+const MAX_NFA_WORK_PER_CALL = 10_000;
+const MAX_NFA_WORK_PER_CONTEXT = 50_000;
+
+type NfaWorkBudget = { remaining: number };
+
 /**
  * Every command the left glob matches is also matched by the right one.
  *
@@ -173,8 +180,15 @@ function patternsMayCover(
  * A state where the left glob accepts and the right bitmask does not is a
  * command the right pattern misses, so the walk reports the pair as not
  * covered; exhausting the search without one reports it as covered.
+ *
+ * Patterns that exceed the trimmed token cap or the search work budget report
+ * not covered conservatively, so callers fail closed instead of hanging.
  */
-function globCoveredBy(left: readonly GlobToken[], right: readonly GlobToken[]): boolean {
+function globCoveredBy(
+  left: readonly GlobToken[],
+  right: readonly GlobToken[],
+  contextBudget: NfaWorkBudget
+): boolean {
   if (tokensEqual(left, right)) return true;
   if (isWildcardAll(right)) return true;
   if (isWildcardAll(left)) return false;
@@ -254,6 +268,22 @@ function globCoveredBy(left: readonly GlobToken[], right: readonly GlobToken[]):
   const trimmedLeftLength = leftLength - prefix - suffix;
   const rightStart = prefix;
   const trimmedRightLength = rightLength - prefix - suffix;
+  if (
+    trimmedLeftLength < 0 ||
+    trimmedRightLength < 0 ||
+    trimmedLeftLength > MAX_NFA_TRIMMED_TOKENS ||
+    trimmedRightLength > MAX_NFA_TRIMMED_TOKENS
+  ) {
+    return false;
+  }
+
+  let callRemaining = MAX_NFA_WORK_PER_CALL;
+  const spendWork = (): boolean => {
+    if (callRemaining <= 0 || contextBudget.remaining <= 0) return false;
+    callRemaining -= 1;
+    contextBudget.remaining -= 1;
+    return true;
+  };
 
   let runMask = 0n;
   let oneMask = 0n;
@@ -283,6 +313,7 @@ function globCoveredBy(left: readonly GlobToken[], right: readonly GlobToken[]):
     let closed = mask;
     let frontier = mask & runMask;
     while (frontier !== 0n) {
+      if (!spendWork()) return 0n;
       const added = (frontier << 1n) & ~closed;
       if (added === 0n) break;
       closed |= added;
@@ -291,6 +322,7 @@ function globCoveredBy(left: readonly GlobToken[], right: readonly GlobToken[]):
     return closed;
   };
   const stepRight = (mask: bigint, classIndex: number): bigint => {
+    if (!spendWork()) return 0n;
     let next = mask & runMask;
     next |= (mask & oneMask) << 1n;
     const literalMask = classMasks[classIndex];
@@ -307,6 +339,7 @@ function globCoveredBy(left: readonly GlobToken[], right: readonly GlobToken[]):
   const stackPosition: number[] = [0];
   const stackMask: bigint[] = [startMask];
   while (stackPosition.length > 0) {
+    if (!spendWork()) return false;
     const position = stackPosition.pop() as number;
     const mask = stackMask.pop() as bigint;
     if (position === trimmedLeftLength) {
@@ -318,6 +351,7 @@ function globCoveredBy(left: readonly GlobToken[], right: readonly GlobToken[]):
     const masks = seen[position];
     let subsumed = false;
     for (const existing of masks) {
+      if (!spendWork()) return false;
       if ((mask & existing) === existing) {
         subsumed = true;
         break;
@@ -326,6 +360,7 @@ function globCoveredBy(left: readonly GlobToken[], right: readonly GlobToken[]):
     if (subsumed) continue;
     let kept = 0;
     for (const existing of masks) {
+      if (!spendWork()) return false;
       if ((mask & existing) === mask) continue;
       masks[kept++] = existing;
     }
@@ -363,9 +398,10 @@ function globCoveredBy(left: readonly GlobToken[], right: readonly GlobToken[]):
 /** Every command the left pattern matches is also matched by the right pattern. */
 function patternIsCoveredBy(
   leftTokens: readonly GlobToken[][],
-  rightTokens: readonly GlobToken[][]
+  rightTokens: readonly GlobToken[][],
+  budget: NfaWorkBudget
 ): boolean {
-  return leftTokens.every(left => rightTokens.some(right => globCoveredBy(left, right)));
+  return leftTokens.every(left => rightTokens.some(right => globCoveredBy(left, right, budget)));
 }
 
 type ActiveDeny = { index: number; pattern: string };
@@ -401,6 +437,7 @@ function createPolicyContext(session: PermissionMap): PolicyContext {
     return result;
   };
   const coveredCache = new Map<string, Map<string, boolean>>();
+  const nfaBudget: NfaWorkBudget = { remaining: MAX_NFA_WORK_PER_CONTEXT };
   const coveredBy = (left: string, right: string): boolean => {
     let row = coveredCache.get(left);
     if (row === undefined) {
@@ -409,7 +446,7 @@ function createPolicyContext(session: PermissionMap): PolicyContext {
     }
     let result = row.get(right);
     if (result === undefined) {
-      result = patternIsCoveredBy(tokens(left), tokens(right));
+      result = patternIsCoveredBy(tokens(left), tokens(right), nfaBudget);
       row.set(right, result);
     }
     return result;

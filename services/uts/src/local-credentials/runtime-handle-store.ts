@@ -4,11 +4,16 @@ import {
   UTS_RUNTIME_HANDLE_AUDIENCE,
   type RuntimeHandleBinding,
 } from '@kilocode/uts-contracts';
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, gt, isNull, lt, or, sql } from 'drizzle-orm';
 import { writeSessionAudit } from '../bff/session-audit';
-import { subjectNotRevoked } from '../bff/session-queries';
 import type { UtsDb } from '../db/client';
-import { accounts, runtimeHandles, sandboxGrants } from '../db/schema';
+import {
+  accounts,
+  revocations,
+  runtimeHandles,
+  sandboxGrants,
+  subjectOperations,
+} from '../db/schema';
 import {
   resolveOrgAuthorityOrNull,
   type AuthorityPorts,
@@ -16,17 +21,22 @@ import {
 } from '../sso-authority/ports';
 import {
   assertAuthorityFence,
-  authorityAnswerFenced,
   authorityForBoundRow,
   orgAuthorityIsMember,
   selectedOrgSsoRequirement,
 } from '../subjects/selected-sso';
 
 /** The account and its revocation cut-off still admit the handle's grant. */
-function liveSubject(db: UtsDb) {
+function liveSubject() {
   return and(
     eq(accounts.status, 'active'),
-    subjectNotRevoked(db, accounts.id, sandboxGrants.createdAt)
+    or(isNull(accounts.revokedBefore), lt(accounts.revokedBefore, sandboxGrants.createdAt)),
+    sql`NOT EXISTS (
+      SELECT 1 FROM ${revocations}
+      WHERE ${revocations.kind} = 'subject'
+        AND ${revocations.subjectId} = ${accounts.id}
+        AND ${revocations.revokedBefore} >= ${sandboxGrants.createdAt}
+    )`
   );
 }
 
@@ -80,7 +90,7 @@ export async function issueRuntimeHandle(
     .select({ id: accounts.id })
     .from(sandboxGrants)
     .innerJoin(accounts, eq(accounts.id, sandboxGrants.accountId))
-    .where(and(eq(sandboxGrants.id, grant.id), liveSubject(tx)));
+    .where(and(eq(sandboxGrants.id, grant.id), liveSubject()));
   if (!live) return null;
   authorityForBoundRow(grant.orgId, authority);
   if (grant.orgId !== null) await assertAuthorityFence(tx, grant.accountId, authority);
@@ -152,7 +162,7 @@ export async function verifyRuntimeHandle(
     gt(runtimeHandles.expiresAt, sql`statement_timestamp()`),
     gt(sandboxGrants.expiresAt, sql`statement_timestamp()`),
     eq(sandboxGrants.status, 'active'),
-    liveSubject(db)
+    liveSubject()
   );
   const [row] = await db
     .select({ binding: runtimeHandles.binding, accountId: accounts.id, orgId: sandboxGrants.orgId })
@@ -168,15 +178,28 @@ export async function verifyRuntimeHandle(
   if (expiryOnly) return claims(row.binding, row.accountId, row.orgId);
   if (row.orgId === null) return claims(row.binding, row.accountId, row.orgId);
   const authority = await resolveOrgAuthorityOrNull(ports, row.accountId, row.orgId);
+  // A definitive refusal needs no liveness recheck: nothing it could read would admit the handle.
+  if (selectedOrgSsoRequirement(authority) !== 'open') return null;
+  const authorityVersion =
+    authority === null || authority.kind === 'unavailable' ? undefined : authority.authorityVersion;
   const [live] = await db
     .select({ binding: runtimeHandles.binding })
     .from(runtimeHandles)
     .innerJoin(sandboxGrants, eq(sandboxGrants.id, runtimeHandles.sandboxGrantId))
     .innerJoin(accounts, eq(accounts.id, sandboxGrants.accountId))
-    .where(and(eq(runtimeHandles.credentialHash, hash), livePredicates));
+    .where(
+      and(
+        eq(runtimeHandles.credentialHash, hash),
+        livePredicates,
+        authorityVersion === undefined
+          ? undefined
+          : sql`NOT EXISTS (
+              SELECT 1 FROM ${subjectOperations}
+              WHERE ${subjectOperations.target} = ${row.accountId}
+                AND ${subjectOperations.sourceVersion} > ${String(authorityVersion)}::bigint
+            )`
+      )
+    );
   if (live === undefined) return null;
-  // Read-only handle verification: a fenced (stale) answer verifies nothing.
-  if (await authorityAnswerFenced(db, row.accountId, authority)) return null;
-  if (selectedOrgSsoRequirement(authority) === 'required') return null;
   return orgAuthorityIsMember(authority) ? claims(live.binding, row.accountId, row.orgId) : null;
 }

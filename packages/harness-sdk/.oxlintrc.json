@@ -108,6 +108,7 @@
       "files": [
         "src/plugins/store/node.ts",
         "src/plugins/store/*.test.ts",
+        "src/plugins/store/sqlite-inserts-cases.ts",
         "src/plugins/store/expo-fixture.ts",
         "src/plugins/remote-mcp/remote-mcp-fixture.ts",
         "src/plugins/remote-mcp/remote-mcp-oauth-fixture.ts",
@@ -120,9 +121,20 @@
       }
     },
     {
-      "files": ["src/plugins/remote-mcp/app.ts"],
+      "files": [
+        "src/plugins/remote-mcp/app.ts",
+        "src/plugins/store/sqlite.ts",
+        "src/plugins/store/*.test.ts",
+        "src/plugins/store/sqlite-inserts-cases.ts"
+      ],
       "rules": {
         "unicorn/no-null": "off"
+      }
+    },
+    {
+      "files": ["src/plugins/store/sqlite.test.ts"],
+      "rules": {
+        "import/no-unassigned-import": "off"
       }
     },
     {

@@ -67,10 +67,7 @@ export type GcpKmsIntegrityReason = 'envelope_auth' | 'kms_crc32c';
 export class GcpKmsIntegrityError extends GcpKmsError {
   readonly reason: GcpKmsIntegrityReason;
 
-  constructor(
-    message = 'Envelope authentication failed',
-    reason: GcpKmsIntegrityReason = 'envelope_auth'
-  ) {
+  constructor(message: string, reason: GcpKmsIntegrityReason) {
     super('integrity', message);
     this.name = 'GcpKmsIntegrityError';
     this.reason = reason;

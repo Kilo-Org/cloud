@@ -552,7 +552,7 @@ async function openPayload(
       )
     );
   } catch {
-    throw new GcpKmsIntegrityError();
+    throw new GcpKmsIntegrityError('Envelope authentication failed', 'envelope_auth');
   }
   try {
     return UTF8_DECODER.decode(plaintext);

@@ -107,7 +107,7 @@ function createInstructionServiceDb(options: {
         state.lockCalls += 1;
         return result;
       },
-      limit: () => Promise.resolve(resolveRows()),
+      limit: () => result,
       then: (onFulfilled?: (value: unknown) => unknown, onRejected?: (error: unknown) => unknown) =>
         Promise.resolve(resolveRows()).then(onFulfilled, onRejected),
     };
@@ -269,6 +269,16 @@ describe('createInstruction validation', () => {
     await expect(
       createInstruction(db, PROFILE_ID, { name: 'repo-rules', content: 'body' }, OWNER)
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(state.inserted).toHaveLength(0);
+  });
+
+  test('locks the profile ownership row in the create transaction', async () => {
+    const { db, state } = createInstructionServiceDb({ profileExists: false });
+
+    await expect(
+      createInstruction(db, PROFILE_ID, { name: 'repo-rules', content: 'body' }, OWNER)
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(state.lockCalls).toBe(1);
     expect(state.inserted).toHaveLength(0);
   });
 });

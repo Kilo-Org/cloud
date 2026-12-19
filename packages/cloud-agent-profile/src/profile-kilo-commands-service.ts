@@ -1,13 +1,12 @@
 import type { WorkerDb } from '@kilocode/db';
 import {
   agent_environment_profile_kilo_commands,
-  agent_environment_profiles,
   type AgentEnvironmentProfileKiloCommand,
 } from '@kilocode/db/schema';
 import { and, eq, count, asc, inArray, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import type { ProfileOwner, ProfileKiloCommandResponse } from './types';
-import { verifyProfileOwnership } from './profile-utils';
+import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
 import {
   MAX_PROFILE_KILO_COMMANDS,
   MAX_KILO_COMMAND_NAME_LENGTH,
@@ -132,16 +131,10 @@ export async function createKiloCommand(
   input: KiloCommandCreateInput,
   owner: ProfileOwner
 ): Promise<{ id: string }> {
-  await verifyProfileOwnership(db, profileId, owner);
-
   return await db.transaction(async tx => {
-    // Lock the owning profile row so the cap count and the insert are one
-    // serialized unit, keeping concurrent creates within the per-profile cap.
-    await tx
-      .select({ id: agent_environment_profiles.id })
-      .from(agent_environment_profiles)
-      .where(eq(agent_environment_profiles.id, profileId))
-      .for('update');
+    // Lock the owning profile row so ownership, the cap count and the insert
+    // are one serialized unit, keeping concurrent creates within the cap.
+    await lockProfileOwnership(tx, profileId, owner);
 
     await assertCommandLimit(tx, profileId);
 

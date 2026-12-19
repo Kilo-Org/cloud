@@ -1,7 +1,6 @@
 import type { WorkerDb } from '@kilocode/db';
 import {
   agent_environment_profile_agents,
-  agent_environment_profiles,
   type AgentEnvironmentProfileAgent,
 } from '@kilocode/db/schema';
 import { AgentConfigSchema, type AgentConfig } from '@kilocode/db/schema-types';
@@ -9,7 +8,7 @@ import { isReservedAgentSlug } from '@kilocode/app-shared/agent-profile';
 import { and, eq, count } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import type { ProfileOwner, ProfileAgentResponse } from './types';
-import { verifyProfileOwnership } from './profile-utils';
+import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
 import {
   MAX_PROFILE_AGENTS,
   MAX_AGENT_NAME_LENGTH,
@@ -122,16 +121,10 @@ export async function createAgent(
   input: AgentCreateInput,
   owner: ProfileOwner
 ): Promise<{ id: string }> {
-  await verifyProfileOwnership(db, profileId, owner);
-
   return await db.transaction(async tx => {
-    // Lock the owning profile row so the cap count and the insert are one
-    // serialized unit, keeping concurrent creates within the per-profile cap.
-    await tx
-      .select({ id: agent_environment_profiles.id })
-      .from(agent_environment_profiles)
-      .where(eq(agent_environment_profiles.id, profileId))
-      .for('update');
+    // Lock the owning profile row so ownership, the cap count and the insert
+    // are one serialized unit, keeping concurrent creates within the cap.
+    await lockProfileOwnership(tx, profileId, owner);
 
     await assertAgentLimit(tx, profileId);
 

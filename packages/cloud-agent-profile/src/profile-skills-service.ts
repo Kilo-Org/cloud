@@ -1,13 +1,12 @@
 import type { WorkerDb } from '@kilocode/db';
 import {
   agent_environment_profile_skills,
-  agent_environment_profiles,
   type AgentEnvironmentProfileSkill,
 } from '@kilocode/db/schema';
 import { and, eq, count } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import type { ProfileOwner, ProfileSkillResponse } from './types';
-import { verifyProfileOwnership } from './profile-utils';
+import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
 import {
   MAX_PROFILE_SKILLS,
   MAX_SKILL_NAME_LENGTH,
@@ -76,6 +75,27 @@ async function assertSkillLimit(tx: SkillWriteTransaction, profileId: string): P
   }
 }
 
+async function insertSkill(
+  db: WorkerDb,
+  profileId: string,
+  owner: ProfileOwner,
+  values: Omit<typeof agent_environment_profile_skills.$inferInsert, 'profile_id'>
+): Promise<{ id: string }> {
+  return await db.transaction(async tx => {
+    // Lock the owning profile row so ownership, the cap count and the insert
+    // are one serialized unit, keeping concurrent creates within the cap.
+    await lockProfileOwnership(tx, profileId, owner);
+    await assertSkillLimit(tx, profileId);
+
+    const [row] = await tx
+      .insert(agent_environment_profile_skills)
+      .values({ profile_id: profileId, ...values })
+      .returning({ id: agent_environment_profile_skills.id });
+
+    return { id: row.id };
+  });
+}
+
 async function fetchSkill(
   db: WorkerDb,
   skillId: string,
@@ -133,34 +153,14 @@ export async function createCustomSkill(
   input: SkillCustomInput,
   owner: ProfileOwner
 ): Promise<{ id: string }> {
-  await verifyProfileOwnership(db, profileId, owner);
-
-  return await db.transaction(async tx => {
-    // Lock the owning profile row so the cap count and the insert are one
-    // serialized unit, keeping concurrent creates within the per-profile cap.
-    await tx
-      .select({ id: agent_environment_profiles.id })
-      .from(agent_environment_profiles)
-      .where(eq(agent_environment_profiles.id, profileId))
-      .for('update');
-
-    await assertSkillLimit(tx, profileId);
-
-    const [row] = await tx
-      .insert(agent_environment_profile_skills)
-      .values({
-        profile_id: profileId,
-        name: input.name,
-        description: input.description ?? null,
-        source_type: 'custom',
-        source_url: null,
-        raw_markdown: input.rawMarkdown,
-        files: input.files ?? {},
-        enabled: input.enabled ?? true,
-      })
-      .returning({ id: agent_environment_profile_skills.id });
-
-    return { id: row.id };
+  return await insertSkill(db, profileId, owner, {
+    name: input.name,
+    description: input.description ?? null,
+    source_type: 'custom',
+    source_url: null,
+    raw_markdown: input.rawMarkdown,
+    files: input.files ?? {},
+    enabled: input.enabled ?? true,
   });
 }
 
@@ -170,32 +170,14 @@ export async function createSkillsShSkill(
   input: SkillsShInput,
   owner: ProfileOwner
 ): Promise<{ id: string }> {
-  await verifyProfileOwnership(db, profileId, owner);
-
-  return await db.transaction(async tx => {
-    await tx
-      .select({ id: agent_environment_profiles.id })
-      .from(agent_environment_profiles)
-      .where(eq(agent_environment_profiles.id, profileId))
-      .for('update');
-
-    await assertSkillLimit(tx, profileId);
-
-    const [row] = await tx
-      .insert(agent_environment_profile_skills)
-      .values({
-        profile_id: profileId,
-        name: input.source.skill,
-        description: null,
-        source_type: 'skills-sh',
-        source_url: input.source.sourceUrl,
-        raw_markdown: '',
-        files: {},
-        enabled: input.enabled ?? true,
-      })
-      .returning({ id: agent_environment_profile_skills.id });
-
-    return { id: row.id };
+  return await insertSkill(db, profileId, owner, {
+    name: input.source.skill,
+    description: null,
+    source_type: 'skills-sh',
+    source_url: input.source.sourceUrl,
+    raw_markdown: '',
+    files: {},
+    enabled: input.enabled ?? true,
   });
 }
 

@@ -1,10 +1,10 @@
 import type { WorkerDb } from '@kilocode/db';
-import { agent_environment_profile_vars, agent_environment_profiles } from '@kilocode/db/schema';
+import { agent_environment_profile_vars } from '@kilocode/db/schema';
 import { eq, and, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { encryptWithPublicKey } from '@kilocode/encryption';
 import type { ProfileOwner, ProfileVarResponse } from './types';
-import { verifyProfileOwnership } from './profile-utils';
+import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
 import { ENVIRONMENT_LIMITS, assertValidEnvironmentKey } from './environment-contracts';
 import {
   assertNetworkSecretKeySpace,
@@ -94,17 +94,12 @@ export async function setVar(
   owner: ProfileOwner,
   networkSecret?: ProfileNetworkSecretPolicy
 ): Promise<void> {
-  await verifyProfileOwnership(db, profileId, owner);
   const columns = profileVarColumns(publicKeyBase64, { key, value, isSecret, networkSecret });
 
   await db.transaction(async tx => {
-    // Lock the owning profile row so the key lookup, the cap check and the
-    // write are one serialized unit, keeping concurrent writes within the cap.
-    await tx
-      .select({ id: agent_environment_profiles.id })
-      .from(agent_environment_profiles)
-      .where(eq(agent_environment_profiles.id, profileId))
-      .for('update');
+    // Lock the owning profile row so ownership, the key lookup, the cap check
+    // and the write are one serialized unit, keeping concurrent writes within the cap.
+    await lockProfileOwnership(tx, profileId, owner);
 
     const heldKeys = await tx
       .select({

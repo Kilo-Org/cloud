@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { extractJsonContent } from './json-content.js';
 import { logger } from './logger.js';
 import type { SecurityFindingRecord } from './db/queries.js';
 import type { SecurityFindingTriage } from './types.js';
@@ -108,15 +109,6 @@ ${escapeUntrustedJson(metadata)}
 </untrusted_vulnerability_metadata>
 
 Please analyze this vulnerability and call the submit_triage_result tool with your assessment. If tool calls are unavailable, return only a JSON object matching the tool parameters, without markdown or prose.`;
-}
-
-function extractJsonContent(content: string | null | undefined): string | null {
-  const trimmed = content?.trim();
-  if (!trimmed) return null;
-  if (trimmed.startsWith('{') && trimmed.endsWith('}')) return trimmed;
-
-  const fencedJson = trimmed.match(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i);
-  return fencedJson?.[1]?.trim() || null;
 }
 
 function enforceTriageGuardrails(

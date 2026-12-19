@@ -74,10 +74,15 @@ function cursor(rows: SqlRow[], columns: string[]) {
   };
 }
 
-function sqlStorage(database: DatabaseSync) {
+function sqlStorage(database: DatabaseSync, onQuery: () => void) {
   return {
     sql: {
       exec: (query: string, ...params: SQLInputValue[]) => {
+        onQuery();
+        // Cloudflare Durable Objects SQLite allows at most 100 bound parameters.
+        if (params.length > 100) {
+          throw new Error(`too many SQL variables: ${params.length}`);
+        }
         const statement = database.prepare(query);
         const columns = statement.columns().map(column => column.name);
         if (columns.length === 0) {
@@ -105,12 +110,16 @@ function openTracker(): {
   tracker: AttributionTrackerDO;
   ready: Promise<unknown>;
   database: DatabaseSync;
+  queryCount: () => number;
 } {
   const database = new DatabaseSync(':memory:');
   database.exec('PRAGMA foreign_keys = ON');
+  let queries = 0;
   let ready: Promise<unknown> = Promise.resolve();
   const ctx = {
-    storage: sqlStorage(database),
+    storage: sqlStorage(database, () => {
+      queries += 1;
+    }),
     blockConcurrencyWhile: (run: () => Promise<unknown>) => {
       ready = run();
       return ready;
@@ -120,7 +129,7 @@ function openTracker(): {
     ctx as unknown as ConstructorParameters<typeof AttributionTrackerDO>[0],
     {} as ConstructorParameters<typeof AttributionTrackerDO>[1]
   );
-  return { tracker, ready, database };
+  return { tracker, ready, database, queryCount: () => queries };
 }
 
 /** Every stored row, read straight from the SQLite file the tracker writes. */
@@ -282,6 +291,95 @@ describe('attribution target scoping', () => {
 
     expect(tracker.getAttributionEvents(TARGET_B)).toEqual([]);
     expect(tracker.deleteAttribution(TARGET_B, 1)).toBe(false);
+  });
+
+  it('keeps the query count bounded as attributions grow', async () => {
+    const { tracker, ready, queryCount } = openTracker();
+    await ready;
+    for (let i = 0; i < 6; i += 1) {
+      const target = i % 2 === 0 ? TARGET_A : TARGET_B;
+      tracker.trackAttribution({
+        ...target,
+        user_id: `user-${i}`,
+        branch: 'main',
+        status: 'accepted',
+        task_id: `task-${i}`,
+        lines_added: [
+          { line_number: 2, line_hash: `${i}`.repeat(40) },
+          { line_number: 1, line_hash: `${i + 1}`.repeat(40) },
+        ],
+        lines_removed: [{ line_number: 4, line_hash: `${i + 2}`.repeat(40) }],
+      });
+    }
+    tracker.trackAttribution({
+      ...TARGET_A,
+      user_id: 'user-empty',
+      branch: 'main',
+      status: 'accepted',
+      task_id: 'task-empty',
+      lines_added: [],
+      lines_removed: [],
+    });
+
+    const beforeEvents = queryCount();
+    const events = tracker.getAttributionEvents(TARGET_A);
+    expect(queryCount() - beforeEvents).toBeLessThanOrEqual(1);
+    expect(events.map(event => event.taskId)).toEqual(['task-0', 'task-2', 'task-4', 'task-empty']);
+    expect(events.map(event => event.lineHashes)).toEqual([
+      ['1111'.repeat(10), '0000'.repeat(10)],
+      ['3333'.repeat(10), '2222'.repeat(10)],
+      ['5555'.repeat(10), '4444'.repeat(10)],
+      [],
+    ]);
+
+    const beforeDebug = queryCount();
+    const debug = tracker.getDebugData(TARGET_A);
+    expect(queryCount() - beforeDebug).toBeLessThanOrEqual(5);
+    expect(debug.attributions.map(row => row.task_id)).toEqual([
+      'task-empty',
+      'task-4',
+      'task-2',
+      'task-0',
+    ]);
+    expect(debug.attributions.map(row => row.lines_added.map(line => line.line_number))).toEqual([
+      [],
+      [1, 2],
+      [1, 2],
+      [1, 2],
+    ]);
+    expect(debug.summary.total_attributions).toBe(4);
+    expect(debug.summary.total_lines_added).toBe(6);
+    expect(debug.summary.total_lines_removed).toBe(3);
+    expect(debug.instance_summary.total_attributions).toBe(7);
+    expect(debug.instance_summary.total_lines_added).toBe(12);
+    expect(debug.instance_summary.total_lines_removed).toBe(6);
+  });
+
+  it('reads debug line rows for a target with more than 100 attributions', async () => {
+    const { tracker, ready } = openTracker();
+    await ready;
+    for (let i = 0; i < 105; i += 1) {
+      const target = i < 101 ? TARGET_A : TARGET_B;
+      tracker.trackAttribution({
+        ...target,
+        user_id: `user-${i}`,
+        branch: 'main',
+        status: 'accepted',
+        task_id: `task-${i}`,
+        lines_added: [{ line_number: 1, line_hash: `${i}`.padStart(40, '0') }],
+        lines_removed: [{ line_number: 2, line_hash: `${i}`.padStart(40, '1') }],
+      });
+    }
+
+    const debug = tracker.getDebugData(TARGET_A);
+
+    expect(debug.attributions).toHaveLength(101);
+    expect(debug.attributions.every(row => row.lines_added.length === 1)).toBe(true);
+    expect(debug.attributions.every(row => row.lines_removed.length === 1)).toBe(true);
+    expect(debug.summary.total_attributions).toBe(101);
+    expect(debug.summary.total_lines_added).toBe(101);
+    expect(debug.summary.total_lines_removed).toBe(101);
+    expect(debug.instance_summary.total_attributions).toBe(105);
   });
 });
 

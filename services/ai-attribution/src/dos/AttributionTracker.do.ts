@@ -2,7 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { retryable } from 'cloudflare:durable-objects';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
-import { eq, and, sql, desc } from 'drizzle-orm';
+import { eq, and, sql, desc, count, getTableColumns } from 'drizzle-orm';
 import { logger } from '../util/logger';
 import {
   attributionsMetadata,
@@ -250,12 +250,14 @@ export class AttributionTrackerDO extends DurableObject<Env> {
   ): Array<{ id: number; taskId: string | null; lineHashes: string[] }> {
     const branchPattern = branch ?? '*';
 
-    const metadataRows = this.db
+    const rows = this.db
       .select({
         id: attributionsMetadata.id,
         task_id: attributionsMetadata.task_id,
+        line_hash: linesAdded.line_hash,
       })
       .from(attributionsMetadata)
+      .leftJoin(linesAdded, eq(linesAdded.attributions_metadata_id, attributionsMetadata.id))
       .where(
         and(
           eq(attributionsMetadata.status, 'accepted'),
@@ -265,27 +267,23 @@ export class AttributionTrackerDO extends DurableObject<Env> {
           sql`${attributionsMetadata.branch} GLOB ${branchPattern}`
         )
       )
-      .orderBy(attributionsMetadata.created_at)
+      .orderBy(attributionsMetadata.created_at, attributionsMetadata.id, linesAdded.line_number)
       .all();
 
-    const result: Array<{ id: number; taskId: string | null; lineHashes: string[] }> = [];
+    const events = new Map<number, { id: number; taskId: string | null; lineHashes: string[] }>();
 
-    for (const metadata of metadataRows) {
-      const lineRows = this.db
-        .select({ line_hash: linesAdded.line_hash })
-        .from(linesAdded)
-        .where(eq(linesAdded.attributions_metadata_id, metadata.id))
-        .orderBy(linesAdded.line_number)
-        .all();
-
-      result.push({
-        id: metadata.id,
-        taskId: metadata.task_id,
-        lineHashes: lineRows.map(r => r.line_hash),
-      });
+    for (const row of rows) {
+      let event = events.get(row.id);
+      if (!event) {
+        event = { id: row.id, taskId: row.task_id, lineHashes: [] };
+        events.set(row.id, event);
+      }
+      if (row.line_hash !== null) {
+        event.lineHashes.push(row.line_hash);
+      }
     }
 
-    return result;
+    return [...events.values()];
   }
 
   /**
@@ -305,37 +303,103 @@ export class AttributionTrackerDO extends DurableObject<Env> {
       .orderBy(desc(attributionsMetadata.created_at))
       .all();
 
+    const linesAddedCountRows = this.db
+      .select({
+        attributions_metadata_id: linesAdded.attributions_metadata_id,
+        count: count(),
+      })
+      .from(linesAdded)
+      .groupBy(linesAdded.attributions_metadata_id)
+      .all();
+    const linesRemovedCountRows = this.db
+      .select({
+        attributions_metadata_id: linesRemoved.attributions_metadata_id,
+        count: count(),
+      })
+      .from(linesRemoved)
+      .groupBy(linesRemoved.attributions_metadata_id)
+      .all();
+
+    const linesAddedCounts = new Map(
+      linesAddedCountRows.map(row => [row.attributions_metadata_id, Number(row.count)])
+    );
+    const linesRemovedCounts = new Map(
+      linesRemovedCountRows.map(row => [row.attributions_metadata_id, Number(row.count)])
+    );
+
+    const linesAddedByAttribution = new Map<number, LinesAddedSelect[]>();
+    const linesRemovedByAttribution = new Map<number, LinesRemovedSelect[]>();
+
+    const targetLinesAdded = this.db
+      .select(getTableColumns(linesAdded))
+      .from(linesAdded)
+      .innerJoin(
+        attributionsMetadata,
+        eq(linesAdded.attributions_metadata_id, attributionsMetadata.id)
+      )
+      .where(
+        and(
+          eq(attributionsMetadata.organization_id, target.organization_id),
+          eq(attributionsMetadata.project_id, target.project_id),
+          eq(attributionsMetadata.file_path, target.file_path)
+        )
+      )
+      .orderBy(linesAdded.attributions_metadata_id, linesAdded.line_number)
+      .all();
+    for (const line of targetLinesAdded) {
+      const group = linesAddedByAttribution.get(line.attributions_metadata_id);
+      if (group) {
+        group.push(line);
+      } else {
+        linesAddedByAttribution.set(line.attributions_metadata_id, [line]);
+      }
+    }
+
+    const targetLinesRemoved = this.db
+      .select(getTableColumns(linesRemoved))
+      .from(linesRemoved)
+      .innerJoin(
+        attributionsMetadata,
+        eq(linesRemoved.attributions_metadata_id, attributionsMetadata.id)
+      )
+      .where(
+        and(
+          eq(attributionsMetadata.organization_id, target.organization_id),
+          eq(attributionsMetadata.project_id, target.project_id),
+          eq(attributionsMetadata.file_path, target.file_path)
+        )
+      )
+      .orderBy(linesRemoved.attributions_metadata_id, linesRemoved.line_number)
+      .all();
+    for (const line of targetLinesRemoved) {
+      const group = linesRemovedByAttribution.get(line.attributions_metadata_id);
+      if (group) {
+        group.push(line);
+      } else {
+        linesRemovedByAttribution.set(line.attributions_metadata_id, [line]);
+      }
+    }
+
     const attributions: AttributionDebugRow[] = [];
     const targetCounts = emptyCounts();
     const instanceCounts = emptyCounts();
 
     for (const metadata of metadataRows) {
-      const linesAddedRows = this.db
-        .select()
-        .from(linesAdded)
-        .where(eq(linesAdded.attributions_metadata_id, metadata.id))
-        .orderBy(linesAdded.line_number)
-        .all();
+      const addedCount = linesAddedCounts.get(metadata.id) ?? 0;
+      const removedCount = linesRemovedCounts.get(metadata.id) ?? 0;
 
-      const linesRemovedRows = this.db
-        .select()
-        .from(linesRemoved)
-        .where(eq(linesRemoved.attributions_metadata_id, metadata.id))
-        .orderBy(linesRemoved.line_number)
-        .all();
-
-      countRow(instanceCounts, metadata, linesAddedRows.length, linesRemovedRows.length);
+      countRow(instanceCounts, metadata, addedCount, removedCount);
 
       if (!matchesTarget(metadata, target)) {
         continue;
       }
 
-      countRow(targetCounts, metadata, linesAddedRows.length, linesRemovedRows.length);
+      countRow(targetCounts, metadata, addedCount, removedCount);
 
       attributions.push({
         ...metadata,
-        lines_added: linesAddedRows,
-        lines_removed: linesRemovedRows,
+        lines_added: linesAddedByAttribution.get(metadata.id) ?? [],
+        lines_removed: linesRemovedByAttribution.get(metadata.id) ?? [],
       });
     }
 

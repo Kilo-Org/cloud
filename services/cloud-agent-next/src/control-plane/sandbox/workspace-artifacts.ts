@@ -223,6 +223,22 @@ export function createWorkspaceArtifactIndex(input: {
       }
       const parsed = workspaceArtifactReserveInputSchema.safeParse(reserveInput);
       if (!parsed.success) return { status: 'invalid_path' };
+      if (parsed.data.contentHash !== undefined) {
+        const existing = input.db
+          .select({
+            contentHash: workspaceArtifacts.content_hash,
+            sizeBytes: workspaceArtifacts.size_bytes,
+          })
+          .from(workspaceArtifacts)
+          .where(eq(workspaceArtifacts.relative_path, parsed.data.relativePath))
+          .get();
+        if (
+          existing?.contentHash === parsed.data.contentHash &&
+          existing.sizeBytes === parsed.data.sizeBytes
+        ) {
+          return { status: 'unchanged', revision: revision() };
+        }
+      }
       const at = now();
       return input.db.transaction(tx => {
         const existing = tx

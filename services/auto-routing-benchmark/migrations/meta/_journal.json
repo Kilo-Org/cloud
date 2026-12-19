@@ -351,6 +351,13 @@
       "when": 1797400000000,
       "tag": "0049_benchmark_profiles_ready_lookup_index",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "6",
+      "when": 1797500000000,
+      "tag": "0050_d1_query_path_indexes",
+      "breakpoints": true
     }
   ]
 }

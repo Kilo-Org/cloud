@@ -6,7 +6,7 @@ import {
   type CustomRouterEntryRef,
   type OwnerType,
 } from '@kilocode/auto-routing-contracts';
-import { and, eq, getTableColumns, inArray, lte, not, sql } from 'drizzle-orm';
+import { and, eq, getTableColumns, inArray, lt, lte, not, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import {
   clientCaseGradingClaims,
@@ -360,13 +360,26 @@ export async function saveClientCaseResult(
 // lease outlives the judge request (8 s) and the writes that follow it; a holder that vanishes
 // leaves a claim the next upload takes over.
 export const CLIENT_GRADING_LEASE_MS = 60_000;
+export const MAX_CLIENT_GRADING_ATTEMPTS = 3;
 
 type ClientCaseGradingKey = { profileId: string; caseId: string; rep: number };
 
+export type ClientCaseGradingClaim = 'claimed' | 'held' | 'exhausted';
+
+function clientCaseGradingWhere(key: ClientCaseGradingKey, token: string) {
+  return and(
+    eq(clientCaseGradingClaims.profile_id, key.profileId),
+    eq(clientCaseGradingClaims.case_id, key.caseId),
+    eq(clientCaseGradingClaims.rep, key.rep),
+    eq(clientCaseGradingClaims.token, token)
+  );
+}
+
 /**
- * Take the grading claim for one case identity. Returns whether this call holds it: a live
- * claim held by another request means it does not. The caller re-reads the stored case after
- * winning, because a grading that finished just before the claim leaves a result to return.
+ * Take the grading claim for one case identity. `held` means a live claim held by another
+ * request; `exhausted` means the claim is inactive but every judged attempt was used. The
+ * caller re-reads the stored case after winning, because a grading that finished just
+ * before the claim leaves a result to return.
  */
 export async function claimClientCaseGrading(
   db: D1Database,
@@ -374,9 +387,10 @@ export async function claimClientCaseGrading(
   token: string,
   nowIso: string,
   nowMs: number
-): Promise<boolean> {
+): Promise<ClientCaseGradingClaim> {
   const lease = { token, lease_until: nowMs + CLIENT_GRADING_LEASE_MS, created_at: nowIso };
-  const [claimed] = await drizzle(db)
+  const orm = drizzle(db);
+  const [claimed] = await orm
     .insert(clientCaseGradingClaims)
     .values({ profile_id: key.profileId, case_id: key.caseId, rep: key.rep, ...lease })
     .onConflictDoUpdate({
@@ -385,29 +399,52 @@ export async function claimClientCaseGrading(
         clientCaseGradingClaims.case_id,
         clientCaseGradingClaims.rep,
       ],
-      set: lease,
-      setWhere: lte(clientCaseGradingClaims.lease_until, nowMs),
+      set: { ...lease, attempts: sql`${clientCaseGradingClaims.attempts} + 1` },
+      setWhere: and(
+        lte(clientCaseGradingClaims.lease_until, nowMs),
+        lt(clientCaseGradingClaims.attempts, MAX_CLIENT_GRADING_ATTEMPTS)
+      ),
     })
     .returning({ token: clientCaseGradingClaims.token });
-  return claimed?.token === token;
+  if (claimed?.token === token) return 'claimed';
+  const [current] = await orm
+    .select({
+      lease_until: clientCaseGradingClaims.lease_until,
+      attempts: clientCaseGradingClaims.attempts,
+    })
+    .from(clientCaseGradingClaims)
+    .where(
+      and(
+        eq(clientCaseGradingClaims.profile_id, key.profileId),
+        eq(clientCaseGradingClaims.case_id, key.caseId),
+        eq(clientCaseGradingClaims.rep, key.rep)
+      )
+    );
+  if (current && current.lease_until <= nowMs && current.attempts >= MAX_CLIENT_GRADING_ATTEMPTS) {
+    return 'exhausted';
+  }
+  return 'held';
 }
 
-/** Release the grading claim this token holds; another holder's claim stays untouched. */
+/** Release the lease on this token's claim so a later retry can take it over; attempts stay. */
 export async function releaseClientCaseGrading(
   db: D1Database,
   key: ClientCaseGradingKey,
   token: string
 ): Promise<void> {
   await drizzle(db)
-    .delete(clientCaseGradingClaims)
-    .where(
-      and(
-        eq(clientCaseGradingClaims.profile_id, key.profileId),
-        eq(clientCaseGradingClaims.case_id, key.caseId),
-        eq(clientCaseGradingClaims.rep, key.rep),
-        eq(clientCaseGradingClaims.token, token)
-      )
-    );
+    .update(clientCaseGradingClaims)
+    .set({ lease_until: 0 })
+    .where(clientCaseGradingWhere(key, token));
+}
+
+/** Remove the completed grading claim this token holds; another holder's claim stays untouched. */
+export async function deleteClientCaseGrading(
+  db: D1Database,
+  key: ClientCaseGradingKey,
+  token: string
+): Promise<void> {
+  await drizzle(db).delete(clientCaseGradingClaims).where(clientCaseGradingWhere(key, token));
 }
 
 /** Remove one upload, matched by its revision, after its grading could not be billed. */

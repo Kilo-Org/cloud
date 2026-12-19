@@ -573,14 +573,71 @@ describe('client eval (real SQLite)', () => {
     await expect(gradeClientEvalResult(db, CONFIG, judgedUpload, deps)).rejects.toMatchObject({
       code: 'internal_error',
     });
-    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM client_case_grading_claims').get()).toEqual({
-      n: 0,
-    });
+    expect(
+      sqlite
+        .prepare('SELECT COUNT(*) AS n, attempts, lease_until FROM client_case_grading_claims')
+        .get()
+    ).toEqual({ n: 1, attempts: 1, lease_until: 0 });
 
     await expect(gradeClientEvalResult(db, CONFIG, judgedUpload, deps)).resolves.toEqual({
       score: 0.75,
     });
     expect(judge).toHaveBeenCalledTimes(2);
+    expect(writeUsage).toHaveBeenCalledOnce();
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM client_case_grading_claims').get()).toEqual({
+      n: 0,
+    });
+  });
+
+  it('rejects a judged case with quota_exceeded after the maximum grading attempts fail', async () => {
+    const judgedUpload = upload({ caseId: judgedCase.id });
+    judge.mockRejectedValue(new Error('judge down'));
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await expect(gradeClientEvalResult(db, CONFIG, judgedUpload, deps)).rejects.toMatchObject({
+        code: 'internal_error',
+      });
+    }
+    expect(judge).toHaveBeenCalledTimes(3);
+    expect(
+      sqlite
+        .prepare('SELECT COUNT(*) AS n, attempts, lease_until FROM client_case_grading_claims')
+        .get()
+    ).toEqual({ n: 1, attempts: 3, lease_until: 0 });
+
+    await expect(gradeClientEvalResult(db, CONFIG, judgedUpload, deps)).rejects.toMatchObject({
+      code: 'quota_exceeded',
+    });
+    expect(judge).toHaveBeenCalledTimes(3);
+    expect(createJudge).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps a parallel upload held, not exhausted, while the final attempt is active', async () => {
+    const judgedUpload = upload({ caseId: judgedCase.id });
+    judge.mockRejectedValueOnce(new Error('judge down')).mockRejectedValueOnce(new Error('down'));
+    await expect(gradeClientEvalResult(db, CONFIG, judgedUpload, deps)).rejects.toMatchObject({
+      code: 'internal_error',
+    });
+    await expect(gradeClientEvalResult(db, CONFIG, judgedUpload, deps)).rejects.toMatchObject({
+      code: 'internal_error',
+    });
+
+    const grading = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
+    judge.mockImplementationOnce(async () => {
+      grading.resolve();
+      await held.promise;
+      return { probability: 0.75, costUsd: 0.0021 };
+    });
+
+    const winner = gradeClientEvalResult(db, CONFIG, judgedUpload, deps);
+    await grading.promise;
+    await expect(gradeClientEvalResult(db, CONFIG, judgedUpload, deps)).rejects.toMatchObject({
+      code: 'internal_error',
+    });
+    expect(judge).toHaveBeenCalledTimes(3);
+
+    held.resolve();
+    await expect(winner).resolves.toEqual({ score: 0.75 });
     expect(writeUsage).toHaveBeenCalledOnce();
   });
 
@@ -763,6 +820,15 @@ describe('client eval (real SQLite)', () => {
     expect(sqlite.prepare('SELECT length(output) AS n FROM client_case_results').get()).toEqual({
       n: 200_000,
     });
+  });
+
+  it('truncates judged output to JUDGE_OUTPUT_MAX_LENGTH before invoking the judge', async () => {
+    const output = 'x'.repeat(40_000);
+    await expect(
+      gradeClientEvalResult(db, CONFIG, upload({ caseId: judgedCase.id, output }), deps)
+    ).resolves.toEqual({ score: 0.75 });
+    expect(judge).toHaveBeenCalledOnce();
+    expect(judge.mock.calls[0]?.[0].output).toBe('x'.repeat(32_000));
   });
 
   it('stores nothing when building the usage record fails before the write', async () => {

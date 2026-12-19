@@ -37,6 +37,7 @@ import {
   clearPendingGraderUsage,
   clientCaseKey,
   clientPairKey,
+  deleteClientCaseGrading,
   deleteClientCaseUpload,
   ensureClientProfile,
   getClientCase,
@@ -177,6 +178,9 @@ export function clientEvalCase(request: InternalClientEvalCaseRequest): ClientEv
 // below it. The output is kept for diagnostics; grading uses the full upload.
 const STORED_OUTPUT_MAX_LENGTH = 200_000;
 
+// Untrusted client output is truncated before it reaches the shared platform LLM judge.
+export const JUDGE_OUTPUT_MAX_LENGTH = 32_000;
+
 /**
  * Grade one uploaded case with the platform graders and roll it into the owner's
  * client profile. The graded case is stored before judged grading is billed to the
@@ -247,34 +251,46 @@ export async function gradeClientEvalResult(
   const ran = request.exitCode === 0 && !request.timedOut && request.output.length > 0;
   // Only a judged check pays for a grading call, so only it needs the claim.
   const gradingToken = ran && benchCase.check.kind === 'judged' ? crypto.randomUUID() : null;
-  if (
-    gradingToken !== null &&
-    !(await claimClientCaseGrading(db, caseKey, gradingToken, nowIso, now.getTime()))
-  ) {
-    // Another upload holds the claim. If it already stored the case, its score settles this
-    // one too; otherwise this upload must not start a second grading.
-    const concurrent = await getClientCase(db, caseKey);
-    if (concurrent?.ran) {
-      return settleStoredClientCase(db, caseKey, concurrent, deps);
+  if (gradingToken !== null) {
+    const claim = await claimClientCaseGrading(db, caseKey, gradingToken, nowIso, now.getTime());
+    if (claim === 'exhausted') {
+      throw new ClientEvalError(
+        'quota_exceeded',
+        'This case has reached the maximum number of grading attempts; request a new plan.'
+      );
     }
-    throw new ClientEvalError(
-      'internal_error',
-      'This case is already being graded; retry the upload.'
-    );
+    if (claim === 'held') {
+      // Another upload holds the claim. If it already stored the case, its score settles this
+      // one too; otherwise this upload must not start a second grading.
+      const concurrent = await getClientCase(db, caseKey);
+      if (concurrent?.ran) {
+        return settleStoredClientCase(db, caseKey, concurrent, deps);
+      }
+      throw new ClientEvalError(
+        'internal_error',
+        'This case is already being graded; retry the upload.'
+      );
+    }
   }
+  let gradingSucceeded = false;
   try {
     if (gradingToken !== null) {
       // A grading that finished between the first read and the claim leaves a score to return.
       const claimed = await getClientCase(db, caseKey);
       if (claimed?.ran) {
-        return settleStoredClientCase(db, caseKey, claimed, deps);
+        const settled = await settleStoredClientCase(db, caseKey, claimed, deps);
+        gradingSucceeded = true;
+        return settled;
       }
     }
 
     const grade = ran
       ? await gradeDeciderOutput(benchCase.check, {
           userPrompt: benchCase.userPrompt,
-          output: request.output,
+          output:
+            benchCase.check.kind === 'judged'
+              ? request.output.slice(0, JUDGE_OUTPUT_MAX_LENGTH)
+              : request.output,
           judge: benchCase.check.kind === 'judged' ? await deps.createJudge() : null,
         })
       : { score: 0, costUsd: 0, graderError: null };
@@ -322,7 +338,9 @@ export async function gradeClientEvalResult(
       pending_grader_usage: usage === null ? null : JSON.stringify(toUsageRecordWireBody(usage)),
     });
     if (revision === null) {
-      return { score: (await getClientCase(db, caseKey))?.score ?? grade.score };
+      const storedScore = (await getClientCase(db, caseKey))?.score ?? grade.score;
+      gradingSucceeded = true;
+      return { score: storedScore };
     }
 
     if (usage !== null) {
@@ -333,12 +351,17 @@ export async function gradeClientEvalResult(
       await clearPendingGraderUsage(db, { ...caseKey, revision });
     }
 
+    gradingSucceeded = true;
     return { score: grade.score };
   } finally {
-    // A failed or unbilled grading releases the claim so a retry can grade again. A failed
-    // release only leaves the claim to expire, so it must not fail a finished grading.
+    // A failed or unbilled grading releases the lease so a retry can grade again while its
+    // attempt count stays recorded. A successful grading removes the claim. A failed claim
+    // write only leaves the claim to expire, so it must not fail a finished grading.
     if (gradingToken !== null) {
-      await releaseClientCaseGrading(db, caseKey, gradingToken).catch(() => {
+      const settleClaim = gradingSucceeded
+        ? deleteClientCaseGrading(db, caseKey, gradingToken)
+        : releaseClientCaseGrading(db, caseKey, gradingToken);
+      await settleClaim.catch(() => {
         console.warn(
           JSON.stringify({
             event: 'client_eval_grading_claim_release_failed',

@@ -65,7 +65,10 @@ export async function listDirectoriesOnConnection(
   connectionId: string,
   path?: string
 ): Promise<ListDirectoriesResult> {
-  const outcome = await runListCommand({
+  const outcome = await runListCommand<{
+    path: string;
+    directories: ListDirectoriesV1['directories'];
+  }>({
     send: () =>
       connection.sendCommandToConnection({
         command: 'list_directories',

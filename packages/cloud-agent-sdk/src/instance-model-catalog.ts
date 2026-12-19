@@ -63,7 +63,7 @@ export async function listInstanceModels(
   connection: Pick<UserWebConnection, 'sendCommandToConnection'>,
   connectionId: string
 ): Promise<InstanceModelCatalogResult> {
-  const outcome = await runListCommand({
+  const outcome = await runListCommand<RemoteModelCatalogV1>({
     send: () =>
       connection.sendCommandToConnection({
         command: 'list_models',

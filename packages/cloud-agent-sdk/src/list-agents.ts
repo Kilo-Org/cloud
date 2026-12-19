@@ -59,7 +59,7 @@ export async function listAgents(
   connection: Pick<UserWebConnection, 'sendCommand' | 'sendCommandToConnection'>,
   target: ListAgentsTarget
 ): Promise<ListAgentsResult> {
-  const outcome = await runListCommand({
+  const outcome = await runListCommand<ListAgentsV1['agents']>({
     send: () =>
       'sessionId' in target
         ? connection.sendCommand(

@@ -301,9 +301,13 @@ function environmentToLayer(environment: EnvironmentSessionLayer | undefined): L
 
 /**
  * Reduce layers into a single result. Precedence: later layer wins per key.
- * A later layer's key deletes the opposite representation of the same key from
- * earlier layers, so an environment secret cannot outlive a higher plaintext
- * override (and the reverse). Within one layer the secret representation wins.
+ * `envVars`, `secrets`, and `networkSecrets` are mutually exclusive
+ * representations of the same key space. A key contributed by a later layer in
+ * any representation deletes that key from the other two representations in
+ * earlier layers, so a lower-priority value cannot outlive a higher override.
+ * Within one layer the precedence is `networkSecrets` over `secrets` over
+ * `envVars`: `envVars` entries are skipped when `secrets` or `networkSecrets`
+ * has the key, and `networkSecrets` delete same-key `secrets`.
  *
  * Disabled MCP servers (`enabled === false`) are skipped — they neither
  * contribute nor shadow an enabled entry of the same name in an earlier

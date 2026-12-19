@@ -370,4 +370,35 @@ describe('the Web and session resolution', () => {
     expect(merged.envVars).toEqual({ BINDING_VAR: 'binding', EXPLICIT_VAR: 'explicit' });
     expect(merged.resolvedProfileId).toBe(PROFILE_ID);
   });
+
+  it('starts the repository binding and default lookups concurrently', async () => {
+    let resolveBinding!: (profileId: string | null) => void;
+    const bindingLookup = new Promise<string | null>(resolve => {
+      resolveBinding = resolve;
+    });
+    let resolveDefault!: (profileId: string | null) => void;
+    const defaultLookup = new Promise<string | null>(resolve => {
+      resolveDefault = resolve;
+    });
+    getBindingForRepo.mockReturnValue(bindingLookup);
+    getEffectiveDefaultProfileId.mockReturnValue(defaultLookup);
+
+    const mergedPromise = mergeProfileConfiguration(fakeDb(), {
+      owner: { type: 'organization', id: 'org-1' },
+      userId: 'user-1',
+      repoFullName: 'o/r',
+      platform: 'github',
+    });
+
+    await Promise.resolve();
+    expect(getBindingForRepo).toHaveBeenCalledTimes(1);
+    expect(getEffectiveDefaultProfileId).toHaveBeenCalledTimes(1);
+
+    resolveBinding(null);
+    resolveDefault(DEFAULT_PROFILE_ID);
+    await expect(mergedPromise).resolves.toMatchObject({
+      envVars: { DEFAULT_VAR: 'default' },
+      resolvedProfileId: DEFAULT_PROFILE_ID,
+    });
+  });
 });

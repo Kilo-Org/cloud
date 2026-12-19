@@ -158,6 +158,43 @@ describe('awaited watch PR durable observation', () => {
     );
   });
 
+  it('filters feedback authored by the configured standard GitHub App bot user', async () => {
+    const env = process.env as Record<string, string | undefined>;
+    const previousNodeEnv = env.NODE_ENV;
+    env.NODE_ENV = 'test';
+    try {
+      await observeWatchPrWebhook({
+        eventType: 'pull_request_review_comment',
+        deliveryId: 'delivery-self',
+        appType: 'standard',
+        payload: {
+          installation: { id: 123 },
+          repository: { id: 456 },
+          action: 'created',
+          pull_request: { number: 42 },
+          comment: {
+            id: 77,
+            body: 'bot review comment',
+            user: { id: 240665456, type: 'Bot' },
+            updated_at: '2026-10-14T12:00:00Z',
+            commit_id: head,
+          },
+        },
+      });
+    } finally {
+      env.NODE_ENV = previousNodeEnv;
+    }
+    expect(mockInsert).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: 'unchanged', delivery_id: 'delivery-self' })
+    );
+    expect(mockUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pending_revision: 0,
+        projection: expect.objectContaining({ evidence: [] }),
+      })
+    );
+  });
+
   it('does not let saved repair category preferences hide failed observations', async () => {
     mockLockedWatch.mockResolvedValue([
       {

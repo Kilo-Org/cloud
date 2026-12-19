@@ -12,6 +12,8 @@
  * (`GITHUB_APP_BOT_USER_ID`, `GITHUB_LITE_APP_BOT_USER_ID`); they survive an
  * app rename, which changes the slug.
  */
+import { KILO_GITHUB_APP_BOT_USER_IDS } from '@/lib/integrations/platforms/github/app-identity';
+
 export const KILO_GITHUB_BOT_SLUGS: Record<string, true> = {
   'kiloconnect-lite': true,
   'kilo-code': true,
@@ -21,12 +23,12 @@ export const KILO_GITHUB_BOT_SLUGS: Record<string, true> = {
 };
 
 export const KILO_GITHUB_BOT_USER_IDS: Record<string, true> = {
-  '240665456': true, // kilo-code-bot[bot]
-  '257753004': true, // kiloconnect-lite[bot]
+  [KILO_GITHUB_APP_BOT_USER_IDS.standard.production]: true, // kilo-code-bot[bot]
+  [KILO_GITHUB_APP_BOT_USER_IDS.lite.production]: true, // kiloconnect-lite[bot]
 };
 
 const DEV_GITHUB_BOT_SLUG = 'kilo-code-local-dev';
-const DEV_GITHUB_BOT_USER_ID = '367816113';
+const DEV_GITHUB_BOT_USER_ID = KILO_GITHUB_APP_BOT_USER_IDS.standard.development;
 
 export function normalizeGitHubLogin(login: string): string {
   return login

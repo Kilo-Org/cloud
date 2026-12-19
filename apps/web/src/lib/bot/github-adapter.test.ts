@@ -77,4 +77,19 @@ describe('getGitHubAdapter', () => {
       'GitHub standard app webhook secret is not configured'
     );
   });
+
+  test('resolves the canonical standard bot user id for the environment', async () => {
+    (process.env as Record<string, string | undefined>).NODE_ENV = 'production';
+    await getGitHubAdapter();
+    expect(jest.mocked(createGitHubAdapter).mock.lastCall?.[0]?.botUserId).toBe(240665456);
+
+    (process.env as Record<string, string | undefined>).NODE_ENV = 'development';
+    delete process.env.GITHUB_APP_BOT_USER_ID;
+    await getGitHubAdapter();
+    expect(jest.mocked(createGitHubAdapter).mock.lastCall?.[0]?.botUserId).toBe(367816113);
+
+    process.env.GITHUB_APP_BOT_USER_ID = '555555555';
+    await getGitHubAdapter();
+    expect(jest.mocked(createGitHubAdapter).mock.lastCall?.[0]?.botUserId).toBe(555555555);
+  });
 });

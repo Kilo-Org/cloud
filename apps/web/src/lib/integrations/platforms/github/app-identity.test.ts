@@ -1,5 +1,6 @@
 import {
   getGitHubAppBotUserId,
+  getStandardGitHubAppBotUserIdForEnv,
   GitHubAppIdentityError,
   type GitHubAppIdentityFailure,
 } from './app-identity';
@@ -124,5 +125,30 @@ describe('getGitHubAppBotUserId', () => {
     process.env.GITHUB_APP_ID = '2745442';
     process.env.GITHUB_APP_BOT_USER_ID = '123456789';
     expect(failureReason(() => getGitHubAppBotUserId('standard'))).toBe('app_id_unknown');
+  });
+});
+
+describe('getStandardGitHubAppBotUserIdForEnv', () => {
+  it('returns the canonical standard production bot user id outside development', () => {
+    for (const env of ['production', 'test']) {
+      setNodeEnv(env);
+      process.env.GITHUB_APP_BOT_USER_ID = '123456789';
+      expect(getStandardGitHubAppBotUserIdForEnv()).toBe('240665456');
+    }
+  });
+
+  it('returns the canonical standard development bot user id in development', () => {
+    setNodeEnv('development');
+    delete process.env.GITHUB_APP_BOT_USER_ID;
+    expect(getStandardGitHubAppBotUserIdForEnv()).toBe('367816113');
+  });
+
+  it('honors a valid numeric GITHUB_APP_BOT_USER_ID override in development only', () => {
+    setNodeEnv('development');
+    process.env.GITHUB_APP_BOT_USER_ID = '123456789';
+    expect(getStandardGitHubAppBotUserIdForEnv()).toBe('123456789');
+
+    process.env.GITHUB_APP_BOT_USER_ID = 'dev-app[bot]';
+    expect(getStandardGitHubAppBotUserIdForEnv()).toBe('367816113');
   });
 });

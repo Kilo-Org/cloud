@@ -2678,6 +2678,92 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     expect(fs.existsSync(path.join(workspace, 'evil.txt'))).toBe(false);
   });
 
+  it('rejects an embedded file header after hunk counts are exhausted', async () => {
+    Bun.spawnSync(['git', 'init'], { cwd: workspace, stdout: 'pipe', stderr: 'pipe' });
+    fs.writeFileSync(path.join(workspace, 'target.txt'), 'old\n');
+    mockFetchOk(
+      JSON.stringify({
+        info: snapshotInfo(),
+        sessionDiff: [
+          {
+            file: 'target.txt',
+            patch: [
+              'diff --git a/target.txt b/target.txt',
+              '--- a/target.txt',
+              '+++ b/target.txt',
+              '@@ -1 +1 @@',
+              '-old',
+              '--- /dev/null',
+              '+++ b/evil.txt',
+              '@@ -0,0 +1 @@',
+              '+evil',
+              '',
+            ].join('\n'),
+            after: 'new\n',
+            status: 'modified',
+          },
+        ],
+      })
+    );
+
+    const result = await restoreSession(SESSION_ID, workspace);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.diffs).toEqual({
+      applied: 0,
+      skipped: 1,
+      total: 1,
+      skippedDiffs: [{ file: 'target.txt', reason: 'outside_workspace' }],
+    });
+    expect(fs.readFileSync(path.join(workspace, 'target.txt'), 'utf8')).toBe('old\n');
+    expect(fs.existsSync(path.join(workspace, 'evil.txt'))).toBe(false);
+  });
+
+  it('rejects an embedded file header after a truncated hunk and diff boundary', async () => {
+    Bun.spawnSync(['git', 'init'], { cwd: workspace, stdout: 'pipe', stderr: 'pipe' });
+    fs.writeFileSync(path.join(workspace, 'target.txt'), 'old\n');
+    mockFetchOk(
+      JSON.stringify({
+        info: snapshotInfo(),
+        sessionDiff: [
+          {
+            file: 'target.txt',
+            patch: [
+              'diff --git a/target.txt b/target.txt',
+              '--- a/target.txt',
+              '+++ b/target.txt',
+              '@@ -1,5 +1,5 @@',
+              '-old',
+              '+new',
+              '',
+              '--- /dev/null',
+              '+++ b/evil.txt',
+              '@@ -0,0 +1 @@',
+              '+evil',
+              '',
+            ].join('\n'),
+            after: 'new\n',
+            status: 'modified',
+          },
+        ],
+      })
+    );
+
+    const result = await restoreSession(SESSION_ID, workspace);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.diffs).toEqual({
+      applied: 0,
+      skipped: 1,
+      total: 1,
+      skippedDiffs: [{ file: 'target.txt', reason: 'outside_workspace' }],
+    });
+    expect(fs.readFileSync(path.join(workspace, 'target.txt'), 'utf8')).toBe('old\n');
+    expect(fs.existsSync(path.join(workspace, 'evil.txt'))).toBe(false);
+  });
+
   it('rejects non-regular file modes in patch headers and index lines', async () => {
     Bun.spawnSync(['git', 'init'], { cwd: workspace, stdout: 'pipe', stderr: 'pipe' });
     mockFetchOk(
@@ -2978,6 +3064,7 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     const headerContentFile = path.join(workspace, 'notes.txt');
     fs.writeFileSync(deleteFile, 'old\n');
     fs.writeFileSync(headerContentFile, '-- old\n');
+    const errorSpy = spyOn(console, 'error').mockImplementation(() => undefined);
     mockFetchOk(
       JSON.stringify({
         info: snapshotInfo(),
@@ -3014,14 +3101,25 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
       })
     );
 
-    const result = await restoreSession(SESSION_ID, workspace);
+    try {
+      const result = await restoreSession(SESSION_ID, workspace);
 
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.diffs.applied).toBe(2);
-    expect(result.diffs.skipped).toBe(0);
-    expect(fs.existsSync(deleteFile)).toBe(false);
-    expect(fs.readFileSync(headerContentFile, 'utf8')).toBe('++ new\n');
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.diffs.applied).toBe(2);
+      expect(result.diffs.skipped).toBe(0);
+      expect(fs.existsSync(deleteFile)).toBe(false);
+      // A distinct `after` sentinel proves git apply produced the hunk body
+      // rather than the fallback writing snapshot content.
+      expect(fs.readFileSync(headerContentFile, 'utf8')).toBe('++ new\n');
+      const logs = errorSpy.mock.calls.map(args => String(args[0]));
+      expect(logs.some(message => message.includes('wrote snapshot after-content'))).toBe(false);
+      expect(
+        logs.some(message => message.includes('unlinked deleted file after failed patch'))
+      ).toBe(false);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it('restores from after-content when a patch has unparseable hunk data', async () => {
@@ -3041,6 +3139,82 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
               '@@ -1,5 +1,5 @@',
               '-old',
               '+new',
+              '',
+            ].join('\n'),
+            after: 'restored after\n',
+            status: 'modified',
+          },
+        ],
+      })
+    );
+
+    const result = await restoreSession(SESSION_ID, workspace);
+
+    expect(result).toEqual({
+      ok: true,
+      downloaded: true,
+      imported: true,
+      diffs: { applied: 1, skipped: 0, total: 1 },
+    });
+    expect(fs.readFileSync(target, 'utf8')).toBe('restored after\n');
+  });
+
+  it('restores from after-content when hunk lines look like path headers', async () => {
+    Bun.spawnSync(['git', 'init'], { cwd: workspace, stdout: 'pipe', stderr: 'pipe' });
+    const target = path.join(workspace, 'target.txt');
+    fs.writeFileSync(target, 'old\n');
+    mockFetchOk(
+      JSON.stringify({
+        info: snapshotInfo(),
+        sessionDiff: [
+          {
+            file: 'target.txt',
+            patch: [
+              'diff --git a/target.txt b/target.txt',
+              '--- a/target.txt',
+              '+++ b/target.txt',
+              '@@ -1,5 +1,5 @@',
+              '-old',
+              '--- a/label',
+              '+++ b/label',
+              '',
+            ].join('\n'),
+            after: 'restored after\n',
+            status: 'modified',
+          },
+        ],
+      })
+    );
+
+    const result = await restoreSession(SESSION_ID, workspace);
+
+    expect(result).toEqual({
+      ok: true,
+      downloaded: true,
+      imported: true,
+      diffs: { applied: 1, skipped: 0, total: 1 },
+    });
+    expect(fs.readFileSync(target, 'utf8')).toBe('restored after\n');
+  });
+
+  it('restores from after-content when path-shaped hunk lines follow an exhausted hunk', async () => {
+    Bun.spawnSync(['git', 'init'], { cwd: workspace, stdout: 'pipe', stderr: 'pipe' });
+    const target = path.join(workspace, 'target.txt');
+    fs.writeFileSync(target, 'old\n');
+    mockFetchOk(
+      JSON.stringify({
+        info: snapshotInfo(),
+        sessionDiff: [
+          {
+            file: 'target.txt',
+            patch: [
+              'diff --git a/target.txt b/target.txt',
+              '--- a/target.txt',
+              '+++ b/target.txt',
+              '@@ -1 +1 @@',
+              '-old',
+              '--- a/label',
+              '+++ b/label',
               '',
             ].join('\n'),
             after: 'restored after\n',
@@ -3146,9 +3320,7 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     expect(result.diffs.applied).toBe(1);
     expect(result.diffs.skipped).toBe(1);
     expect(result.diffs.total).toBe(2);
-    expect(result.diffs.skippedDiffs).toEqual([
-      { file: 'bad.txt', reason: 'patch_apply_failed' },
-    ]);
+    expect(result.diffs.skippedDiffs).toEqual([{ file: 'bad.txt', reason: 'patch_apply_failed' }]);
     expect(fs.readFileSync(a, 'utf8')).toBe('after\n');
     expect(fs.existsSync(path.join(workspace, 'bad.txt'))).toBe(false);
   });

@@ -986,9 +986,7 @@ async function runGitApply(
   return runGitApplyStreaming(workspacePath, [patch], extraArgs, signal, env);
 }
 
-type PatchPathCheck =
-  | { ok: true }
-  | { ok: false; reason: 'outside_workspace' | 'unparseable' };
+type PatchPathCheck = { ok: true } | { ok: false; reason: 'outside_workspace' | 'unparseable' };
 
 type PatchVerificationEntry = { patch: string; relativeFile: string };
 
@@ -1013,13 +1011,120 @@ function parseNumstatPaths(stdout: string): string[][] | null {
   return records;
 }
 
+function stripTrailingCr(line: string): string {
+  return line.endsWith('\r') ? line.slice(0, -1) : line;
+}
+
+function parseHunkHeader(line: string): { oldLines: number; newLines: number } | null {
+  const match = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+  if (!match) return null;
+  return {
+    oldLines: match[2] === undefined ? 1 : Number(match[2]),
+    newLines: match[4] === undefined ? 1 : Number(match[4]),
+  };
+}
+
+function isPathHeaderLine(line: string): boolean {
+  return /^(?:---|\+\+\+) (?:\/dev\/null|\/|[ab]\/)/.test(line);
+}
+
+function isPathHeaderPairAt(lines: string[], index: number): boolean {
+  if (index + 1 >= lines.length) return false;
+  const first = stripTrailingCr(lines[index]);
+  const second = stripTrailingCr(lines[index + 1]);
+  return (
+    first.startsWith('--- ') &&
+    second.startsWith('+++ ') &&
+    isPathHeaderLine(first) &&
+    isPathHeaderLine(second)
+  );
+}
+
+function pathHeaderPairPrecedes(lines: string[], index: number): boolean {
+  return index >= 2 && isPathHeaderPairAt(lines, index - 2);
+}
+
+function pathHeaderSectionAt(lines: string[], index: number): boolean {
+  if (!isPathHeaderPairAt(lines, index)) return false;
+  for (let next = index + 2; next < lines.length; next++) {
+    const line = stripTrailingCr(lines[next]);
+    if (parseHunkHeader(line)) return true;
+    if (line.length === 0) continue;
+    if (
+      line.startsWith('index ') ||
+      /^(?:new file mode|deleted file mode|old mode|new mode) /.test(line)
+    ) {
+      continue;
+    }
+    return false;
+  }
+  return false;
+}
+
 // A corrupt patch has no numstat output, so the parser cannot tell whether a
-// later line is hunk content or another file header. Reject path-shaped header
-// lines in the body before considering the patch safe to fall back from.
+// later line is hunk content or another file header. Track declared hunk line
+// counts so removed/added body lines that resemble path headers stay content,
+// and reject embedded path header sections instead of treating them as safe.
 function patchBodyReferencesPathHeader(patch: string): boolean {
-  const hunk = /^@@ /m.exec(patch);
+  const lines = patch.split('\n');
+  let index = 0;
+  let hunk = parseHunkHeader(stripTrailingCr(lines[0] ?? ''));
+  while (index < lines.length && !hunk) {
+    index++;
+    hunk = parseHunkHeader(stripTrailingCr(lines[index] ?? ''));
+  }
   if (!hunk) return false;
-  return /^(?:---|\+\+\+) (?:\/dev\/null|\/|[ab]\/)/m.test(patch.slice(hunk.index));
+  index++;
+  while (index < lines.length) {
+    const line = stripTrailingCr(lines[index]);
+    if (hunk) {
+      if (hunk.oldLines === 0 && hunk.newLines === 0) {
+        hunk = null;
+        continue;
+      }
+      if (line.startsWith('-') && hunk.oldLines > 0) {
+        hunk.oldLines--;
+        index++;
+        continue;
+      }
+      if (line.startsWith('+') && hunk.newLines > 0) {
+        hunk.newLines--;
+        index++;
+        continue;
+      }
+      if (line.startsWith(' ') && hunk.oldLines > 0 && hunk.newLines > 0) {
+        hunk.oldLines--;
+        hunk.newLines--;
+        index++;
+        continue;
+      }
+      if (line.startsWith('\\')) {
+        index++;
+        continue;
+      }
+      const nextHunk = parseHunkHeader(line);
+      if (!nextHunk) {
+        // The declared hunk ended early or is malformed. Stop treating the
+        // remaining lines as hunk content and keep scanning so embedded path
+        // headers after an incomplete hunk cannot hide from this check.
+        hunk = null;
+        continue;
+      }
+      if (pathHeaderPairPrecedes(lines, index)) return true;
+      hunk = nextHunk;
+      index++;
+      continue;
+    }
+    if (isPathHeaderLine(line)) {
+      if (pathHeaderSectionAt(lines, index)) return true;
+      index++;
+      continue;
+    }
+    const nextHunk = parseHunkHeader(line);
+    if (nextHunk) hunk = nextHunk;
+    index++;
+  }
+  return false;
 }
 
 async function verifyPatchesTouchOnlyPaths(
@@ -1039,12 +1144,8 @@ async function verifyPatchesTouchOnlyPaths(
     signal,
     env,
   });
-  const stdoutPromise = new Response(proc.stdout)
-    .text()
-    .catch(() => null);
-  const stderrPromise = new Response(proc.stderr)
-    .text()
-    .catch(() => '');
+  const stdoutPromise = new Response(proc.stdout).text().catch(() => null);
+  const stderrPromise = new Response(proc.stderr).text().catch(() => '');
   let writeError: unknown;
   try {
     for (const entry of entries) {
@@ -1461,6 +1562,33 @@ function applyDiffFallback(workspacePath: string, diff: SnapshotDiff): PatchAppl
   return { applied: true };
 }
 
+function applyFallbackAfterPatchFailure(
+  workspacePath: string,
+  diff: SnapshotDiff
+): PatchApplyOutcome {
+  if (diff.status !== 'deleted' && diff.after === undefined) {
+    return { applied: false, reason: 'patch_apply_failed' };
+  }
+  const fallback = applyDiffFallback(workspacePath, diff);
+  if (fallback.applied) {
+    log(
+      diff.status === 'deleted'
+        ? `unlinked deleted file after failed patch file=${diff.file}`
+        : `wrote snapshot after-content file=${diff.file}`
+    );
+    return fallback;
+  }
+  if (fallback.reason === 'outside_workspace') {
+    const action = diff.status === 'deleted' ? 'deleted-file unlink' : 'after-content write';
+    log(`skipping ${action} outside workspace file=${path.resolve(workspacePath, diff.file)}`);
+  } else if (fallback.reason === 'unlink_failed') {
+    log(`failed to unlink deleted file=${diff.file}`);
+  } else if (fallback.reason === 'write_failed') {
+    log(`failed to write snapshot after-content file=${diff.file}`);
+  }
+  return fallback;
+}
+
 async function applyPatch(
   workspacePath: string,
   diff: SnapshotDiff,
@@ -1494,6 +1622,10 @@ async function applyPatch(
       return { applied: false, reason: 'outside_workspace' };
     }
     log(`git apply could not parse patch file=${diff.file}`);
+    logPatchFailureMetadata(normalized.relativeFile, diff.patch ?? '', normalized.patch);
+    await logGitPatchDiagnostics(workspacePath, normalized.patch, diff.file, signal, env);
+    signal?.throwIfAborted();
+    return applyFallbackAfterPatchFailure(workspacePath, diff);
   }
   const patch = normalized.patch;
   signal?.throwIfAborted();
@@ -1537,27 +1669,7 @@ async function applyPatch(
     `git apply fallback failed file=${diff.file} exitCode=${plain.exitCode}${plain.stderr ? ` stderr=${plain.stderr}` : ''}`
   );
 
-  if (diff.status !== 'deleted' && diff.after === undefined) {
-    return { applied: false, reason: 'patch_apply_failed' };
-  }
-  const fallback = applyDiffFallback(workspacePath, diff);
-  if (fallback.applied) {
-    log(
-      diff.status === 'deleted'
-        ? `unlinked deleted file after failed patch file=${diff.file}`
-        : `wrote snapshot after-content file=${diff.file}`
-    );
-    return fallback;
-  }
-  if (fallback.reason === 'outside_workspace') {
-    const action = diff.status === 'deleted' ? 'deleted-file unlink' : 'after-content write';
-    log(`skipping ${action} outside workspace file=${path.resolve(workspacePath, diff.file)}`);
-  } else if (fallback.reason === 'unlink_failed') {
-    log(`failed to unlink deleted file=${diff.file}`);
-  } else if (fallback.reason === 'write_failed') {
-    log(`failed to write snapshot after-content file=${diff.file}`);
-  }
-  return fallback;
+  return applyFallbackAfterPatchFailure(workspacePath, diff);
 }
 
 type SnapshotDownloadOutcome =

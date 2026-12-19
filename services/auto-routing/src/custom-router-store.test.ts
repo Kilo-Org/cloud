@@ -187,7 +187,8 @@ describe('serving definition read', () => {
     expect((await findServingCustomRouter(env, OWNER, 'mine'))?.router.entries).toEqual([
       aliasEntry,
     ]);
-    expect(state.reads).toBe(2);
+    // A cold cache miss reads the authoritative statement once, never the TTL read first.
+    expect(state.reads).toBe(1);
 
     // The promotion landed in PostgreSQL after the cached read; the next request must serve it.
     state.rows = [storedRow([pinnedAliasEntry])];
@@ -195,7 +196,38 @@ describe('serving definition read', () => {
     expect((await findServingCustomRouter(env, OWNER, 'mine'))?.router.entries).toEqual([
       pinnedAliasEntry,
     ]);
-    expect(state.reads).toBe(3);
+    expect(state.reads).toBe(2);
+  });
+
+  it('reads once on a cold cache miss for non-alias pools and missing slugs', async () => {
+    state.rows = [storedRow([concreteEntry])];
+    expect((await findServingCustomRouter(env, OWNER, 'mine'))?.aliasTargets.size).toBe(0);
+    expect(state.reads).toBe(1);
+
+    clearCustomRouterCache();
+    state.reads = 0;
+    state.rows = [];
+    expect(await findServingCustomRouter(env, OWNER, 'missing')).toBeNull();
+    expect(state.reads).toBe(1);
+  });
+
+  it('reads once after an alias pool TTL expires', async () => {
+    let clock = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    state.rows = [storedRow([aliasEntry])];
+
+    await findServingCustomRouter(env, OWNER, 'mine');
+    expect(state.reads).toBe(1);
+
+    clock += 31_000;
+    await findServingCustomRouter(env, OWNER, 'mine');
+    expect(state.reads).toBe(2);
+  });
+
+  it('does not parse alias targets for a pool with no gateway alias entry', async () => {
+    state.rows = [storedRow([concreteEntry])];
+    state.aliasTargets = { aliases: [{ alias: ALIAS, target: SONNET }] };
+    expect((await findServingCustomRouter(env, OWNER, 'mine'))?.aliasTargets.size).toBe(0);
   });
 
   it('reads the stored alias targets in the same statement as the row', async () => {
@@ -287,6 +319,86 @@ describe('serving definition read', () => {
     expect(await findServingCustomRouter(env, OWNER, 'mine')).toBeNull();
     expect(await findServingCustomRouter(env, OWNER, 'mine')).toBeNull();
     expect(state.reads).toBe(1);
+  });
+
+  it('does not let an older in-flight null read replace a newer cached entry', async () => {
+    const held = Promise.withResolvers<void>();
+    state.holdRead = held.promise;
+    state.rows = [];
+    const slow = findServingCustomRouter(env, OWNER, 'mine');
+
+    state.rows = [storedRow([concreteEntry])];
+    const fresh = await findServingCustomRouter(env, OWNER, 'mine');
+    expect(fresh?.router.slug).toBe('mine');
+
+    held.resolve();
+    expect(await slow).toBeNull();
+    expect((await findServingCustomRouter(env, OWNER, 'mine'))?.router).toBe(fresh?.router);
+    expect(state.reads).toBe(2);
+  });
+
+  it('does not let an older in-flight non-null read replace a newer cached null', async () => {
+    const held = Promise.withResolvers<void>();
+    state.holdRead = held.promise;
+    state.rows = [storedRow([concreteEntry])];
+    const slow = findServingCustomRouter(env, OWNER, 'mine');
+
+    state.rows = [];
+    expect(await findServingCustomRouter(env, OWNER, 'mine')).toBeNull();
+
+    held.resolve();
+    expect((await slow)?.router.slug).toBe('mine');
+    // The deleted pool stays revoked: the newer cached null was not overwritten.
+    expect(await findServingCustomRouter(env, OWNER, 'mine')).toBeNull();
+    expect(state.reads).toBe(2);
+  });
+
+  it('lets a newer cached null replace an older non-null observation read', async () => {
+    state.rows = [storedRow([concreteEntry])];
+    const older = findServingCustomRouter(env, OWNER, 'mine');
+
+    const held = Promise.withResolvers<void>();
+    state.holdRead = held.promise;
+    state.rows = [];
+    const newer = findServingCustomRouter(env, OWNER, 'mine');
+
+    expect((await older)?.router.slug).toBe('mine');
+    held.resolve();
+    expect(await newer).toBeNull();
+
+    expect(await findServingCustomRouter(env, OWNER, 'mine')).toBeNull();
+    expect(state.reads).toBe(2);
+  });
+
+  it('does not let an older observation replace a newer one when the database clock ties', async () => {
+    const held = Promise.withResolvers<void>();
+    state.holdRead = held.promise;
+    state.rows = [storedRow([aliasEntry])];
+    const slow = findServingCustomRouter(env, OWNER, 'mine');
+
+    state.rows = [storedRow([pinnedAliasEntry])];
+    const newer = await findServingCustomRouter(env, OWNER, 'mine');
+    expect(newer?.router.entries).toEqual([pinnedAliasEntry]);
+
+    held.resolve();
+    expect((await slow)?.router.entries).toEqual([aliasEntry]);
+    // The newer observation keeps the cached definition even though both reads saw the same clock.
+    expect((await findCustomRouter(env, OWNER, 'mine'))?.entries).toEqual([pinnedAliasEntry]);
+    expect(state.reads).toBe(2);
+  });
+
+  it('keeps a newer database observation when a later-started read sees an older clock', async () => {
+    state.rows = [storedRow([pinnedAliasEntry])];
+    state.observedAtMs = 1_766_000_100_000;
+    await findServingCustomRouter(env, OWNER, 'mine');
+
+    state.rows = [storedRow([aliasEntry])];
+    state.observedAtMs = 1_766_000_000_000;
+    await findServingCustomRouter(env, OWNER, 'mine');
+
+    // The cached observation's database clock is newer, so the older snapshot is not cached.
+    expect((await findCustomRouter(env, OWNER, 'mine'))?.entries).toEqual([pinnedAliasEntry]);
+    expect(state.reads).toBe(2);
   });
 
   it('fails closed when the freshness read returns no database clock', async () => {

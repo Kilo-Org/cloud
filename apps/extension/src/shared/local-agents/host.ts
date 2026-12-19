@@ -43,6 +43,7 @@ import { createPairingConsumption } from './pairing-consumption';
 import type { LocalAgentPairingConsumption } from './pairing-consumption';
 import type { LocalAgentPairingEndpoint } from './pairing';
 import { createLocalAgentControllerRegistry } from './registry';
+import type { LocalAgentControllerRegistry } from './registry';
 import { LOCAL_AGENT_SETTINGS_STORAGE_KEY, loadLocalAgentSettings } from './settings';
 import type { LocalAgentStorageArea, LocalAgentStorageWatch } from './storage';
 import { saveLocalAgentStatus } from './status';
@@ -114,6 +115,8 @@ export type LocalAgentsHostApis = {
   createSocket?: LoopbackSocketConnect;
   fetch?: LocalAgentFetch;
   now?: () => number;
+  /** Shared with the browser runtime so both halves mutate one serialized canonical store. */
+  registry?: LocalAgentControllerRegistry;
   runtime?: LocalAgentRuntimeApi;
   storage: LocalAgentStorageArea;
   tabs?: LocalAgentTabsApi;
@@ -269,7 +272,9 @@ export const startLocalAgentsHost = (
   const timers = options.timers ?? localAgentTimers;
   const connectSocket = options.createSocket ?? connectLoopbackSocket;
   const fetchImpl: LocalAgentFetch = options.fetch ?? ((url, init) => globalThis.fetch(url, init));
-  const registry = createLocalAgentControllerRegistry({ createHandle: createId, now, storage });
+  const registry =
+    options.registry ??
+    createLocalAgentControllerRegistry({ createHandle: createId, now, storage });
   const bridge = options.bridge ?? createUnavailableBrowserBridge();
   const dispatcher = createLocalAgentDispatcher({ bridge, registry });
   const hello = createLocalAgentHello({
@@ -505,7 +510,18 @@ export const startLocalAgentsHost = (
       controllerConnections.delete(envelope.controllerId);
       removePendingForController(envelope.controllerId);
       runTask(async () => {
-        await registry.removeController(envelope.controllerId);
+        const removed = await registry.removeController(envelope.controllerId);
+        const sessions = removed?.sessions ?? [];
+
+        // A controller the CLI ended still has browser sessions to release (groups, leases, refs).
+        if (sessions.length > 0) {
+          await bridge.endSessions(
+            sessions.map(session => ({
+              controllerId: envelope.controllerId,
+              sessionHandle: session.sessionHandle,
+            }))
+          );
+        }
       });
 
       return;

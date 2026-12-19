@@ -4,11 +4,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   BROWSER_TAB_GROUP_COLOR,
-  TAB_GROUP_SESSIONS_STORAGE_KEY,
   browserTabGroupEndedTitle,
   browserTabGroupTitle,
   createBrowserTabGroupController,
-  createStorageSessionTabGroupPersistence,
 } from './browser-tab-groups';
 import type {
   BrowserTabGroupPersistence,
@@ -275,8 +273,16 @@ describe('browser tab groups', () => {
       color: 'grey',
       title: 'Kilo · ended',
     });
-    await closing;
+    let settled = false;
+    const tracked = (async () => {
+      await closing;
+      settled = true;
+    })();
+    await flushPendingWork();
+    // The close waits for the persisted ended state before resolving.
+    expect(settled).toBe(false);
     firstWrite.resolve();
+    await tracked;
     await flushPendingWork();
     // eslint-disable-next-line vitest/prefer-called-once -- close persists ended state once.
     expect(write).toHaveBeenCalledTimes(1);
@@ -625,23 +631,19 @@ describe('browser tab groups across a service-worker restart', () => {
   });
 
   it('restores nothing from unreadable storage, and still answers', async () => {
-    const items = new Map<string, unknown>([[TAB_GROUP_SESSIONS_STORAGE_KEY, [{ tabs: 'x' }]]]);
-    const persistence = createStorageSessionTabGroupPersistence({
-      getItem: key => items.get(key),
-      setItem: (key, value) => {
-        items.set(key, value);
-      },
-    });
     const failing = createBrowserTabGroupController({
       api: {},
       persistence: { read: () => Promise.reject(new Error('storage gone')), write: async () => {} },
     });
-    const garbled = createBrowserTabGroupController({ api: {}, persistence });
+    const empty = createBrowserTabGroupController({
+      api: {},
+      persistence: { read: async () => undefined, write: async () => {} },
+    });
 
     await expect(failing.restore()).resolves.toBe(false);
-    await expect(garbled.restore()).resolves.toBe(true);
+    await expect(empty.restore()).resolves.toBe(true);
     expect(failing.listSessions()).toStrictEqual([]);
-    expect(garbled.listSessions()).toStrictEqual([]);
+    expect(empty.listSessions()).toStrictEqual([]);
   });
 
   it('keeps the stored sessions through a failed read: writes wait, and the next call reads again', async () => {

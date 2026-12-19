@@ -8,10 +8,7 @@ import type { DownloadHold } from '@/src/shared/browser-download-hold';
 import type { DownloadHoldPermissionsApi } from '@/src/shared/browser-download-hold-listener';
 import { createBrowserRuntime } from '@/src/shared/browser-runtime';
 import type { BrowserDownloadsApi, BrowserRuntime } from '@/src/shared/browser-runtime';
-import {
-  createBrowserTabGroupController,
-  createStorageSessionTabGroupPersistence,
-} from '@/src/shared/browser-tab-groups';
+import { createBrowserTabGroupController } from '@/src/shared/browser-tab-groups';
 import type { BrowserTabGroupsApi } from '@/src/shared/browser-tab-groups';
 import {
   createStorageSessionLeasePersistence,
@@ -19,6 +16,11 @@ import {
 } from '@/src/shared/browser-tab-leases';
 import { createRuntimeBrowserBridge } from '@/src/shared/local-agents/browser-bridge';
 import { readLocalAgentsHostApis, startLocalAgentsHost } from '@/src/shared/local-agents/host';
+import {
+  createLocalAgentControllerRegistry,
+  createRegistryTabGroupPersistence,
+} from '@/src/shared/local-agents/registry';
+import type { LocalAgentStorageArea } from '@/src/shared/local-agents/storage';
 import {
   ADD_TO_MEMORY_MENU_ID,
   enableActionClickSidePanel,
@@ -146,6 +148,19 @@ const browserRuntimes = new WeakMap<BrowserTabsApi, BrowserRuntime>();
 // One onRemoved listener per tabs API, wired lazily on the first message; the WeakSet keeps a second registration a no-op.
 const runtimeCleanupWiredTabsApis = new WeakSet<BrowserTabsApi>();
 
+const localAgentStorage: LocalAgentStorageArea = {
+  getItem: key => storage.getItem(key),
+  removeItem: key => storage.removeItem(key),
+  setItem: (key, value) => storage.setItem(key, value),
+};
+
+// One shared registry persists session rows and their tab groups for the host and runtime.
+const localAgentRegistry = createLocalAgentControllerRegistry({
+  createHandle: () => crypto.randomUUID(),
+  now: () => Date.now(),
+  storage: localAgentStorage,
+});
+
 /** `chrome.tabs.group` is the one tab-group call that lives on the tabs API; the rest are `chrome.tabGroups`. */
 type NativeTabsApi = BrowserTabsApi & Pick<BrowserTabGroupsApi, 'group'>;
 
@@ -204,7 +219,7 @@ export const getBrowserRuntime = ({
                     },
                   }),
             },
-      persistence: createStorageSessionTabGroupPersistence(storage),
+      persistence: createRegistryTabGroupPersistence(localAgentRegistry),
     }),
     tabsApi,
   });
@@ -533,6 +548,7 @@ export default defineBackground(() => {
   // Cancels a file after it starts, and the runtime arms that tier when it is given no hold.
   startLocalAgentsHost({
     ...readLocalAgentsHostApis(),
+    registry: localAgentRegistry,
     ...(tabsApi === undefined
       ? {}
       : {

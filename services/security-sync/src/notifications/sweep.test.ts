@@ -284,9 +284,7 @@ describe('runSecurityNotificationSweep', () => {
 
     expect(result).toMatchObject({ stagedRecovered: 2, cancelled: 0 });
     expect(operations.filter(op => op === 'canonicalize')).toHaveLength(1);
-    const auditInserts = operations.filter(
-      op => op === 'insert-audit:security.finding.superseded'
-    );
+    const auditInserts = operations.filter(op => op === 'insert-audit:security.finding.superseded');
     expect(auditInserts).toHaveLength(2);
     expect(operations.filter(op => op === 'publish-staged')).toHaveLength(2);
   });

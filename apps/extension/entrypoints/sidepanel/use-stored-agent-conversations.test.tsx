@@ -129,7 +129,7 @@ const removedKeys = (callIndex = -1): readonly string[] =>
 let hook: ReturnType<typeof useStoredAgentConversations> | undefined;
 
 const Harness = (): null => {
-  hook = useStoredAgentConversations(() => []);
+  hook = useStoredAgentConversations();
   return null;
 };
 
@@ -711,7 +711,7 @@ describe('useStoredAgentConversations persistence', () => {
     clearWrites();
 
     await act(async () => {
-      hook![1](current => deleteStoredConversation(current, 'b', []));
+      hook![1](current => deleteStoredConversation(current, 'b'));
     });
     await waitFor(() => {
       expect(mockRemoveItems).toHaveBeenCalledTimes(1);

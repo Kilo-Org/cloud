@@ -598,14 +598,11 @@ interface LoadedConversationStore extends ConversationStoreScope {
   readonly store: StoredAgentConversationStore;
 }
 
-const emptyLoadedConversationStore = (
-  createDefaultEvents: () => AgentConversationEvent[],
-  scope: ConversationStoreScope
-): LoadedConversationStore => ({
+const emptyLoadedConversationStore = (scope: ConversationStoreScope): LoadedConversationStore => ({
   ...scope,
   needsLegacyCleanup: false,
   persistedSnapshot: undefined,
-  store: normalizeStoredConversations({ defaultEvents: createDefaultEvents() }),
+  store: normalizeStoredConversations(),
 });
 
 const loadPartitionedConversationStore = async (
@@ -675,9 +672,7 @@ const loadPartitionedConversationStore = async (
   };
 };
 
-const loadStoredConversationStore = async (
-  createDefaultEvents: () => AgentConversationEvent[]
-): Promise<LoadedConversationStore> => {
+const loadStoredConversationStore = async (): Promise<LoadedConversationStore> => {
   const scope: ConversationStoreScope = {
     account: accountScope(),
     generation: accountScopeGeneration(),
@@ -686,7 +681,7 @@ const loadStoredConversationStore = async (
   };
   const storedValue = await storage.getItem(scope.storeKey);
   if (accountScopeGeneration() !== scope.generation) {
-    return emptyLoadedConversationStore(createDefaultEvents, scope);
+    return emptyLoadedConversationStore(scope);
   }
   const parsedIndex = storedConversationIndexSchema.safeParse(storedValue);
   if (parsedIndex.success) {
@@ -694,7 +689,7 @@ const loadStoredConversationStore = async (
     if (partitioned !== undefined) {
       return partitioned;
     }
-    return emptyLoadedConversationStore(createDefaultEvents, scope);
+    return emptyLoadedConversationStore(scope);
   }
   const storedConversations = normalizeStoredConversationStore(storedValue);
   if (storedConversations !== undefined) {
@@ -709,7 +704,7 @@ const loadStoredConversationStore = async (
   }
   const legacyValue = await storage.getItem(scope.legacyKey);
   if (accountScopeGeneration() !== scope.generation) {
-    return emptyLoadedConversationStore(createDefaultEvents, scope);
+    return emptyLoadedConversationStore(scope);
   }
   const legacyEvents = normalizeConversationEvents(legacyValue);
 
@@ -718,7 +713,6 @@ const loadStoredConversationStore = async (
     needsLegacyCleanup: legacyValue !== null && legacyValue !== undefined,
     persistedSnapshot: undefined,
     store: normalizeStoredConversations({
-      defaultEvents: createDefaultEvents(),
       legacyEvents,
       store: storedConversations,
     }),
@@ -871,9 +865,7 @@ export type SetTransientConversationStore = (
   update: SetStateAction<StoredAgentConversationStore>
 ) => void;
 
-export const useStoredAgentConversations = (
-  createDefaultEvents: () => AgentConversationEvent[]
-): readonly [
+export const useStoredAgentConversations = (): readonly [
   StoredAgentConversationStore,
   Dispatch<SetStateAction<StoredAgentConversationStore>>,
   boolean,
@@ -882,7 +874,7 @@ export const useStoredAgentConversations = (
   () => void,
 ] => {
   const [storeState, setStoreState] = useState<StoredAgentConversationStore>(() =>
-    normalizeStoredConversations({ defaultEvents: createDefaultEvents() })
+    normalizeStoredConversations()
   );
   const [isLoaded, setIsLoaded] = useState(false);
   const {
@@ -891,7 +883,7 @@ export const useStoredAgentConversations = (
     isSuccess,
   } = useQuery({
     gcTime: 0,
-    queryFn: () => loadStoredConversationStore(createDefaultEvents),
+    queryFn: () => loadStoredConversationStore(),
     queryKey: conversationStoreQueryKey,
   });
   const needsLegacyCleanupRef = useRef(false);

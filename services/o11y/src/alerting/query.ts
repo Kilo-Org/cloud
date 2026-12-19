@@ -32,6 +32,20 @@ const WeightedDimension = z.object({
 
 const ErrorRateRowSchema = WeightedDimension.extend({ weighted_errors: WeightedCount });
 const TtfbExceedRowSchema = WeightedDimension.extend({ weighted_slow: WeightedCount });
+const ErrorRateBaselineRowSchema = z.object({
+  weighted_total_1d: WeightedCount,
+  weighted_errors_1d: WeightedCount,
+  weighted_total_3d: WeightedCount,
+  weighted_errors_3d: WeightedCount,
+  weighted_total_7d: WeightedCount,
+  weighted_errors_7d: WeightedCount,
+});
+const TtfbBaseline3dRowSchema = z.object({
+  p50_ttfb: WeightedCount,
+  p95_ttfb: WeightedCount,
+  p99_ttfb: WeightedCount,
+  weighted_total: WeightedCount,
+});
 
 export type ErrorRateRow = {
   provider: string;
@@ -53,11 +67,11 @@ export type ErrorRateBaselineRow = {
 // _sample_interval scales rows back to full volume when AE sampling is enabled.
 // https://developers.cloudflare.com/analytics/analytics-engine/sql-api/#sampling
 
-async function queryAnalyticsEngine<T>(
+async function queryAnalyticsEngine(
   sql: string,
   env: AeQueryEnv,
   ctx?: SecretsExecutionContext
-): Promise<T[]> {
+): Promise<Record<string, unknown>[]> {
   const apiToken = await readO11yAnalyticsToken(env, ctx);
   const url = `https://api.cloudflare.com/client/v4/accounts/${env.O11Y_CF_ACCOUNT_ID}/analytics_engine/sql`;
 
@@ -75,7 +89,7 @@ async function queryAnalyticsEngine<T>(
   const { data } = z
     .object({ data: z.array(z.record(z.string(), z.unknown())) })
     .parse(await response.json());
-  return data as T[];
+  return data;
 }
 
 async function queryWeightedRows<T>(
@@ -84,7 +98,7 @@ async function queryWeightedRows<T>(
   env: AeQueryEnv,
   ctx?: SecretsExecutionContext
 ): Promise<T[]> {
-  const rows = await queryAnalyticsEngine<unknown>(sql, env, ctx);
+  const rows = await queryAnalyticsEngine(sql, env, ctx);
   const result: T[] = [];
   for (const row of rows) {
     const sample = schema.safeParse(row);
@@ -195,7 +209,7 @@ export async function queryErrorRateBaseline(
 		FORMAT JSON
 	`;
 
-  const rows = await queryAnalyticsEngine<ErrorRateBaselineRow>(sql, env, ctx);
+  const rows = await queryWeightedRows(sql, ErrorRateBaselineRowSchema, env, ctx);
   return rows[0] ?? null;
 }
 
@@ -285,13 +299,6 @@ export type TtfbBaselineRow = {
   weighted_total_3d: number;
 };
 
-type TtfbBaseline3dRow = {
-  p50_ttfb: number;
-  p95_ttfb: number;
-  p99_ttfb: number;
-  weighted_total: number;
-};
-
 /**
  * Query p50/p95/p99 TTFB baselines and request count for a model over the last 3 days.
  * Uses quantileExactWeighted for correct results under AE sampling.
@@ -315,13 +322,13 @@ export async function queryTtfbBaseline(
 		FORMAT JSON
 	`;
 
-  const rows = await queryAnalyticsEngine<TtfbBaseline3dRow>(sql, env, ctx);
+  const rows = await queryWeightedRows(sql, TtfbBaseline3dRowSchema, env, ctx);
   const row = rows[0];
 
   return {
-    p50_ttfb_3d: Number(row?.p50_ttfb || 0),
-    p95_ttfb_3d: Number(row?.p95_ttfb || 0),
-    p99_ttfb_3d: Number(row?.p99_ttfb || 0),
-    weighted_total_3d: Number(row?.weighted_total || 0),
+    p50_ttfb_3d: row?.p50_ttfb ?? 0,
+    p95_ttfb_3d: row?.p95_ttfb ?? 0,
+    p99_ttfb_3d: row?.p99_ttfb ?? 0,
+    weighted_total_3d: row?.weighted_total ?? 0,
   };
 }

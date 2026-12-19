@@ -109,6 +109,62 @@ describe('baseline query builders', () => {
     expect(lastSqlBody).toContain("'openai/gpt-4o-mini'");
     fetchSpy.mockRestore();
   });
+
+  it('queryErrorRateBaseline returns null when the baseline row is malformed', async () => {
+    const fetchSpy = mockAeResponse([
+      {
+        weighted_total_1d: 10,
+        weighted_errors_1d: 'not-a-number',
+        weighted_total_3d: 20,
+        weighted_errors_3d: 2,
+        weighted_total_7d: 30,
+        weighted_errors_7d: 3,
+      },
+    ]);
+    const row = await queryErrorRateBaseline('anthropic/claude-sonnet-4.5', makeAeEnv());
+
+    expect(row).toBeNull();
+    fetchSpy.mockRestore();
+  });
+
+  it('queryTtfbBaseline returns a zero-filled baseline when the row is malformed', async () => {
+    const fetchSpy = mockAeResponse([
+      { p50_ttfb: 'bad', p95_ttfb: 200, p99_ttfb: 300, weighted_total: 5 },
+    ]);
+    const row = await queryTtfbBaseline('openai/gpt-4o-mini', makeAeEnv());
+
+    expect(row).toEqual({
+      p50_ttfb_3d: 0,
+      p95_ttfb_3d: 0,
+      p99_ttfb_3d: 0,
+      weighted_total_3d: 0,
+    });
+    fetchSpy.mockRestore();
+  });
+
+  it('queryErrorRateBaseline parses decimal numeric strings', async () => {
+    const fetchSpy = mockAeResponse([
+      {
+        weighted_total_1d: '10.5',
+        weighted_errors_1d: '1.25',
+        weighted_total_3d: 20,
+        weighted_errors_3d: 2,
+        weighted_total_7d: 30,
+        weighted_errors_7d: 3,
+      },
+    ]);
+    const row = await queryErrorRateBaseline('anthropic/claude-sonnet-4.5', makeAeEnv());
+
+    expect(row).toEqual({
+      weighted_total_1d: 10.5,
+      weighted_errors_1d: 1.25,
+      weighted_total_3d: 20,
+      weighted_errors_3d: 2,
+      weighted_total_7d: 30,
+      weighted_errors_7d: 3,
+    });
+    fetchSpy.mockRestore();
+  });
 });
 
 describe('model-filtered alert queries', () => {

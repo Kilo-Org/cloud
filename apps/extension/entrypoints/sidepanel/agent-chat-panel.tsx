@@ -69,10 +69,11 @@ import { ContextDonut } from './context-donut';
 import { runAgentLlmTurn } from './agent-llm-turn-runner';
 import { createWorkflowToolDefinitions } from '@/src/shared/agent-llm-harness';
 import { formatAgentWorkflowIndex } from '@/src/shared/agent-workflows';
-import type { AgentWorkflow } from '@/src/shared/agent-workflows';
+import type { AgentWorkflow, AgentWorkflowSettings } from '@/src/shared/agent-workflows';
 import { loadWorkflowSettings } from '@/src/shared/agent-workflows-storage';
 import { loadWebMcpSettings } from '@/src/shared/web-mcp-settings';
 import { executeWorkflowToolCall } from './agent-workflow-tool-runtime';
+import type { WorkflowToolContext } from './agent-workflow-tool-runtime';
 import { claimTab, evalInTab, getTabUrl, navigateTab } from './agent-workflow-runtime';
 import { disposeBrowserCaller, releaseBrowserCaller } from './browser-tool-runtime';
 import { BrowserTabTakeOverCard } from './browser-tab-takeover-card';
@@ -307,6 +308,40 @@ export const abortRunsWithoutInspectableTab = ({
   }
 };
 
+interface WorkflowToolRunTab {
+  readonly selectedTabId: number;
+  readonly selectedTabTitle: string;
+  readonly selectedTabUrl: string;
+}
+
+const createWorkflowToolContext = ({
+  allowWorkflowsInSafeMode,
+  browserCaller,
+  mode,
+  runTab,
+  signal,
+}: {
+  readonly allowWorkflowsInSafeMode: boolean;
+  readonly browserCaller: BrowserCaller;
+  readonly mode: AgentMode;
+  readonly runTab: WorkflowToolRunTab;
+  readonly signal: AbortSignal;
+}): WorkflowToolContext => ({
+  allowWorkflowsInSafeMode,
+  claimTab: (tabId, caller) => claimTab(tabId, caller, { from: browserCaller, signal }),
+  disposeBrowserCaller,
+  evalInTab,
+  getTabUrl,
+  mode,
+  navigateTab,
+  requestApproval: (kind, draft) => requestApproval(storage, kind, draft, signal),
+  selectedTabId: runTab.selectedTabId,
+  selectedTabTitle: runTab.selectedTabTitle,
+  selectedTabUrl: runTab.selectedTabUrl,
+  signal,
+  storage,
+});
+
 const getSendBlockedReason = ({
   isCompacting,
   isModelSelected,
@@ -366,9 +401,6 @@ export const AgentChatPanel = ({
   const runStatesRef = useRef(new Map<string, ConversationRunState>());
   const runTokenRef = useRef(0);
   const [remoteMcpToolWarning, setRemoteMcpToolWarning] = useState<string>();
-  const [pendingCreateDefaultConversationId, setPendingCreateDefaultConversationId] = useState<
-    string | undefined
-  >();
   const { activeTabId, inspectableTabs, isLoadingTabs, tabDebuggerError } = useTabDebugger({
     enabled: isVisible || runningConversationIds.length > 0,
   });
@@ -652,10 +684,6 @@ export const AgentChatPanel = ({
       return;
     }
 
-    if (pendingCreateDefaultConversationId === activeConversationId) {
-      return;
-    }
-
     const initialTabId = getInitialInspectableTabId({ activeTabId, inspectableTabs });
 
     if (initialTabId === undefined) {
@@ -681,7 +709,6 @@ export const AgentChatPanel = ({
     activeTabId,
     inspectableTabs,
     isConversationStoreLoaded,
-    pendingCreateDefaultConversationId,
     setConversationStore,
   ]);
 
@@ -831,21 +858,37 @@ export const AgentChatPanel = ({
     };
   };
 
+  const clearRunState = (conversationId: string): void => {
+    store.set(streamingMessageIdAtomFamily(conversationId), undefined);
+    runStatesRef.current.delete(conversationId);
+    setRunningConversationIds(currentIds =>
+      currentIds.filter(currentId => currentId !== conversationId)
+    );
+  };
+
+  const dropQueuedMessageIfAborted = (conversationId: string, aborted: boolean): void => {
+    if (
+      !shouldSendQueuedMessage({
+        aborted,
+        queued: store.get(queuedMessageAtomFamily(conversationId)),
+      })
+    ) {
+      store.set(queuedMessageAtomFamily(conversationId), undefined);
+    }
+  };
+
   const startTurn = async (
     conversationId: string,
     conversationEventsForGateway: AgentConversationEvent[],
-    runState: RunState
+    runState: RunState,
+    preloadedWorkflowSettings?: AgentWorkflowSettings
   ): Promise<void> => {
     const cleanupRun = (): void => {
       if (!runState.isCurrentRun()) {
         return;
       }
 
-      store.set(streamingMessageIdAtomFamily(conversationId), undefined);
-      runStatesRef.current.delete(conversationId);
-      setRunningConversationIds(currentIds =>
-        currentIds.filter(currentId => currentId !== conversationId)
-      );
+      clearRunState(conversationId);
     };
 
     const conversation = conversationStoreRef.current.conversations.find(
@@ -882,19 +925,20 @@ export const AgentChatPanel = ({
       } = buildRemoteMcpToolDefinitions({ mode: runMode, servers: remoteMcpServers });
       setRemoteMcpToolWarning(remoteMcpWarning);
 
-      const settings = await loadWorkflowSettings(storage);
+      let allowWorkflowsInSafeMode = false;
+      let allowWebMcpInSafeMode = false;
+      if (runMode === 'safe') {
+        const [settings, webMcpSettings] = await Promise.all([
+          preloadedWorkflowSettings ?? loadWorkflowSettings(storage),
+          loadWebMcpSettings(storage).catch(() => undefined),
+        ]);
+        allowWorkflowsInSafeMode = settings.allowWorkflowsInSafeMode;
+        allowWebMcpInSafeMode = webMcpSettings?.allowWebMcpInSafeMode ?? false;
+      }
       if (!runState.isCurrentRun() || runState.abort.signal.aborted) {
         return;
       }
 
-      let allowWebMcpInSafeMode = false;
-      try {
-        ({ allowWebMcpInSafeMode } = await loadWebMcpSettings(storage));
-      } catch {
-        allowWebMcpInSafeMode = false;
-      }
-
-      const { allowWorkflowsInSafeMode } = settings;
       const workflowTools = createWorkflowToolDefinitions({
         allowWorkflows: allowWorkflowsInSafeMode,
         mode: runMode,
@@ -936,23 +980,17 @@ export const AgentChatPanel = ({
         thinkingEffort: runThinkingEffort,
         updateAssistantMessage: runState.updateRunAssistantMessage,
         updateThinkingBlock: runState.updateRunThinkingBlock,
-        workflowToolContext: {
+        workflowToolContext: createWorkflowToolContext({
           allowWorkflowsInSafeMode,
-          claimTab: (tabId, caller) =>
-            claimTab(tabId, caller, { from: browserCaller, signal: runState.abort.signal }),
-          disposeBrowserCaller,
-          evalInTab,
-          getTabUrl,
+          browserCaller,
           mode: runMode,
-          navigateTab,
-          requestApproval: (kind, draft) =>
-            requestApproval(storage, kind, draft, runState.abort.signal),
-          selectedTabId: runSelectedTabId,
-          selectedTabTitle: runStateEntry.selectedTabTitle,
-          selectedTabUrl: runStateEntry.selectedTabUrl,
+          runTab: {
+            selectedTabId: runSelectedTabId,
+            selectedTabTitle: runStateEntry.selectedTabTitle,
+            selectedTabUrl: runStateEntry.selectedTabUrl,
+          },
           signal: runState.abort.signal,
-          storage,
-        },
+        }),
         workflowTools,
       });
     } finally {
@@ -984,14 +1022,7 @@ export const AgentChatPanel = ({
 
         // A stopped or aborted run drops its pending message. A clean end leaves it for the
         // Drain effect, which runs after this run's last events are committed to the store.
-        if (
-          !shouldSendQueuedMessage({
-            aborted: runState.abort.signal.aborted,
-            queued: store.get(queuedMessageAtomFamily(conversationId)),
-          })
-        ) {
-          store.set(queuedMessageAtomFamily(conversationId), undefined);
-        }
+        dropQueuedMessageIfAborted(conversationId, runState.abort.signal.aborted);
 
         if (runState.currentRunHasUsage() && ratio !== undefined && ratio >= AUTO_COMPACT_RATIO) {
           void compactConversation(conversationId);
@@ -1216,22 +1247,11 @@ export const AgentChatPanel = ({
           return;
         }
 
-        runStatesRef.current.delete(conversationId);
-        setRunningConversationIds(currentIds =>
-          currentIds.filter(currentId => currentId !== conversationId)
-        );
-        store.set(streamingMessageIdAtomFamily(conversationId), undefined);
+        clearRunState(conversationId);
         flushConversationStore();
 
         // Same rule as startTurn's finally: an aborted run drops its pending message.
-        if (
-          !shouldSendQueuedMessage({
-            aborted: runState.abort.signal.aborted,
-            queued: store.get(queuedMessageAtomFamily(conversationId)),
-          })
-        ) {
-          store.set(queuedMessageAtomFamily(conversationId), undefined);
-        }
+        dropQueuedMessageIfAborted(conversationId, runState.abort.signal.aborted);
       };
 
       // Build user message with system environment including workflows index.
@@ -1265,27 +1285,26 @@ export const AgentChatPanel = ({
 
       // eslint-disable-next-line init-declarations -- assigned in try block before any use; catch path returns.
       let result: Awaited<ReturnType<typeof executeWorkflowToolCall>>;
+      let workflowSettings: AgentWorkflowSettings | undefined;
+      const runMode = conversation.mode ?? defaultMode;
       try {
-        const settings = await loadWorkflowSettings(storage);
-        const runMode = conversation.mode ?? defaultMode;
+        workflowSettings =
+          runMode === 'dangerous' ? undefined : await loadWorkflowSettings(storage);
         const runPanelCaller: BrowserCaller = { conversationId, kind: 'panel', panelId };
-        result = await executeWorkflowToolCall(toolCall, {
-          allowWorkflowsInSafeMode: settings.allowWorkflowsInSafeMode,
-          claimTab: (tabId, caller) =>
-            claimTab(tabId, caller, { from: runPanelCaller, signal: runState.abort.signal }),
-          disposeBrowserCaller,
-          evalInTab,
-          getTabUrl: tabId => getTabUrl(tabId),
-          mode: runMode,
-          navigateTab: (tabId, url) => navigateTab(tabId, url),
-          requestApproval: (kind, draft) =>
-            requestApproval(storage, kind, draft, runState.abort.signal),
-          selectedTabId: runSelectedTabId,
-          selectedTabTitle: runSelectedTab.title,
-          selectedTabUrl: runSelectedTab.url,
-          signal: runState.abort.signal,
-          storage,
-        });
+        result = await executeWorkflowToolCall(
+          toolCall,
+          createWorkflowToolContext({
+            allowWorkflowsInSafeMode: workflowSettings?.allowWorkflowsInSafeMode ?? false,
+            browserCaller: runPanelCaller,
+            mode: runMode,
+            runTab: {
+              selectedTabId: runSelectedTabId,
+              selectedTabTitle: runSelectedTab.title,
+              selectedTabUrl: runSelectedTab.url,
+            },
+            signal: runState.abort.signal,
+          })
+        );
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
         if (runState.isCurrentRun()) {
@@ -1324,7 +1343,12 @@ export const AgentChatPanel = ({
         toolCall,
         resultEvent,
       ];
-      void startTurn(conversationId, conversationEventsWithToolExchange, runState);
+      void startTurn(
+        conversationId,
+        conversationEventsWithToolExchange,
+        runState,
+        workflowSettings
+      );
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps — createRunState/startTurn/appendEvents are intentionally defined at component scope and use Refs for latest values; adding them as deps would cause an infinite render loop.
   }, [
@@ -1387,24 +1411,7 @@ export const AgentChatPanel = ({
     }
 
     captureEvent(CONVERSATION_CREATED_EVENT);
-
-    const settings = {
-      mode,
-      model,
-      thinkingEffort,
-    };
-
-    conversationStoreRef.current = createNextStoredConversation(
-      conversationStoreRef.current,
-      emptyDefaultConversationEvents(),
-      settings
-    );
-    setConversationStore(conversationStoreRef.current);
-
-    const newConversationId = conversationStoreRef.current.activeConversationId;
-
     isCreateDefaultInFlightRef.current = true;
-    setPendingCreateDefaultConversationId(newConversationId);
 
     void (async (): Promise<void> => {
       try {
@@ -1414,26 +1421,19 @@ export const AgentChatPanel = ({
           inspectableTabs: inspectableTabsRef.current,
         });
 
-        if (initialTabId !== undefined) {
-          setConversationStore(currentStore => {
-            const conversation = currentStore.conversations.find(
-              item => item.id === newConversationId
-            );
-
-            if (conversation === undefined || conversation.selectedTabId !== undefined) {
-              return currentStore;
-            }
-
-            return updateStoredConversationSettings(currentStore, newConversationId, {
-              selectedTabId: initialTabId,
-            });
-          });
-        }
+        conversationStoreRef.current = createNextStoredConversation(
+          conversationStoreRef.current,
+          emptyDefaultConversationEvents(),
+          {
+            mode,
+            model,
+            thinkingEffort,
+            ...(initialTabId === undefined ? {} : { selectedTabId: initialTabId }),
+          }
+        );
+        setConversationStore(conversationStoreRef.current);
       } finally {
         isCreateDefaultInFlightRef.current = false;
-        setPendingCreateDefaultConversationId(current =>
-          current === newConversationId ? undefined : current
-        );
       }
     })();
   };
@@ -1453,21 +1453,19 @@ export const AgentChatPanel = ({
   const abortConversationRun = useCallback(
     (conversationId: string): void => {
       runStatesRef.current.get(conversationId)?.abort.abort();
-      runStatesRef.current.delete(conversationId);
       // The aborted run's finally cannot tell it still owes the tab lease (its state is gone).
       // A stopped turn must not keep the tab until its last command unwinds.
       // Another conversation would queue on it with no timeout.
       void releaseBrowserCaller({ conversationId, kind: 'panel', panelId });
       // Required: deleting run-state makes the run's later finally see isCurrentRun() === false
       // And skip cleanup; without this, close/delete mid-stream leaks a stale streaming id.
-      store.set(streamingMessageIdAtomFamily(conversationId), undefined);
+      clearRunState(conversationId);
       // A closed, deleted or signed-out conversation can never drain its pending message.
       store.set(queuedMessageAtomFamily(conversationId), undefined);
-      setRunningConversationIds(currentIds =>
-        currentIds.filter(currentId => currentId !== conversationId)
-      );
     },
-    [setRunningConversationIds, store]
+    // clearRunState reads refs and stable setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [store]
   );
 
   const closeConversation = useCallback(

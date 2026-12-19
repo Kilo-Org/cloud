@@ -52,6 +52,10 @@ export type ArenaSnapshot = z.infer<typeof ArenaSnapshotSchema>;
 
 export type AdmissionSource = 'aa' | 'arena-overall' | 'arena-coding';
 
+export type ValidatedAaSnapshot = { snapshot: AaSnapshot; sha256: string };
+
+export type ValidatedArenaSnapshot = { snapshot: ArenaSnapshot; sha256: string };
+
 export type MatchedArenaCandidateInput = {
   kiloId: string;
   board: 'overall' | 'coding' | 'multimodal';
@@ -221,15 +225,7 @@ export function computeArenaSnapshotHash(
     .digest('hex');
 }
 
-export function validateArenaSnapshot(
-  raw: unknown,
-  minArenaRows = 10
-): { snapshot: ArenaSnapshot; sha256: string } {
-  const parsed = ArenaSnapshotSchema.safeParse(raw);
-  if (!parsed.success) {
-    throw new Error(`Invalid Arena snapshot schema: ${parsed.error.message}`);
-  }
-  const snapshot = parsed.data;
+function assertArenaRowMinimums(snapshot: ArenaSnapshot, minArenaRows: number): void {
   for (const [board, rows] of [
     ['overall', snapshot.overall],
     ['coding', snapshot.coding],
@@ -240,6 +236,29 @@ export function validateArenaSnapshot(
         `Arena snapshot board '${board}' has ${rows.length} rows, below minimum ${minArenaRows} (possible truncated scrape)`
       );
     }
+  }
+}
+
+function assertAaRowMinimum(snapshot: AaSnapshot, minRows: number): void {
+  if (snapshot.rows.length < minRows) {
+    throw new Error(
+      `AA snapshot truncated: expected at least ${minRows} rows, got ${snapshot.rows.length}`
+    );
+  }
+}
+
+export function validateArenaSnapshot(raw: unknown, minArenaRows = 10): ValidatedArenaSnapshot {
+  const parsed = ArenaSnapshotSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new Error(`Invalid Arena snapshot schema: ${parsed.error.message}`);
+  }
+  const snapshot = parsed.data;
+  assertArenaRowMinimums(snapshot, minArenaRows);
+  for (const [board, rows] of [
+    ['overall', snapshot.overall],
+    ['coding', snapshot.coding],
+    ['multimodal', snapshot.multimodal],
+  ] as const) {
     const seenSlugs = new Set<string>();
     for (const row of rows) {
       if (seenSlugs.has(row.slug)) {
@@ -264,10 +283,7 @@ export function computeAaSnapshotHash(
   return createHash('sha256').update(JSON.stringify({ headers, rows })).digest('hex');
 }
 
-export function validateAaSnapshot(
-  raw: unknown,
-  minRows = 100
-): { snapshot: AaSnapshot; sha256: string } {
+export function validateAaSnapshot(raw: unknown, minRows = 100): ValidatedAaSnapshot {
   const snapshot = AaSnapshotSchema.parse(raw);
   const missingHeaders = REQUIRED_AA_HEADERS.filter(h => !snapshot.headers.includes(h));
   if (missingHeaders.length > 0) {
@@ -275,11 +291,7 @@ export function validateAaSnapshot(
       `AA snapshot schema mismatch: missing required columns: ${missingHeaders.join(', ')}`
     );
   }
-  if (snapshot.rows.length < minRows) {
-    throw new Error(
-      `AA snapshot truncated: expected at least ${minRows} rows, got ${snapshot.rows.length}`
-    );
-  }
+  assertAaRowMinimum(snapshot, minRows);
   const sha256 = computeAaSnapshotHash(snapshot.headers, snapshot.rows);
   if (snapshot.sha256 && snapshot.sha256 !== sha256) {
     throw new Error(`AA snapshot hash mismatch: expected ${snapshot.sha256}, computed ${sha256}`);
@@ -526,10 +538,12 @@ export type MatchedCandidateInput = {
 };
 
 export function auditPlatformPools(params: {
-  aaSnapshot: unknown;
+  aaSnapshot?: unknown;
+  validatedAaSnapshot?: ValidatedAaSnapshot;
   catalog: z.infer<typeof PoolAuditCatalogSchema>;
   matchedCandidates: readonly MatchedCandidateInput[];
   arenaSnapshot?: unknown;
+  validatedArenaSnapshot?: ValidatedArenaSnapshot | null;
   matchedArenaCandidates?: readonly MatchedArenaCandidateInput[];
   efficientTable: RoutingTable | null;
   frontierTable: RoutingTable | null;
@@ -554,11 +568,21 @@ export function auditPlatformPools(params: {
   const arenaFrontierMaxCostPerTaskUsd = opts.arenaFrontierMaxCostPerTaskUsd ?? 15.0;
   const arenaMultimodalTopN = opts.arenaMultimodalTopN ?? 15;
 
-  const { snapshot, sha256 } = validateAaSnapshot(params.aaSnapshot, minAaRows);
-  const validatedArena =
-    params.arenaSnapshot !== undefined
-      ? validateArenaSnapshot(params.arenaSnapshot, minArenaRows)
-      : null;
+  const validatedAa =
+    params.validatedAaSnapshot ?? validateAaSnapshot(params.aaSnapshot, minAaRows);
+  if (params.validatedAaSnapshot) {
+    assertAaRowMinimum(validatedAa.snapshot, minAaRows);
+  }
+  const { snapshot, sha256 } = validatedAa;
+  let validatedArena: ValidatedArenaSnapshot | null;
+  if (params.validatedArenaSnapshot != null) {
+    validatedArena = params.validatedArenaSnapshot;
+    assertArenaRowMinimums(validatedArena.snapshot, minArenaRows);
+  } else if (params.arenaSnapshot !== undefined) {
+    validatedArena = validateArenaSnapshot(params.arenaSnapshot, minArenaRows);
+  } else {
+    validatedArena = null;
+  }
   const modelsById = new Map(params.catalog.data.map(m => [m.id, m]));
   const excluded: Array<{ kiloId: string; reason: string }> = [];
   const excludedKeys = new Set<string>();

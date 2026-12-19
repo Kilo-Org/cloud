@@ -3230,6 +3230,7 @@ export const auto_routing_usage_hourly = pgTable(
   },
   table => [
     index('IDX_auto_routing_usage_hourly_hour').using('brin', table.hour),
+    index('IDX_auto_routing_usage_hourly_hour_btree').using('btree', table.hour).concurrently(),
     index('IDX_auto_routing_usage_hourly_user_hour').on(table.user_numeric_id, table.hour),
     index('IDX_auto_routing_usage_hourly_org_hour')
       .on(table.organization_numeric_id, table.hour)

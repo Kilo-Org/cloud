@@ -117,8 +117,7 @@ export async function signApnsJwt(
   credentials: ApnsCredentials,
   nowSeconds: number
 ): Promise<string> {
-  const jwtCacheKey =
-    `${credentials.teamId}\u0000${credentials.keyId}\u0000${credentials.privateKeyPem}`;
+  const jwtCacheKey = `${credentials.teamId}\u0000${credentials.keyId}\u0000${credentials.privateKeyPem}`;
   const cachedJwt = apnsJwtCache.get(jwtCacheKey);
   if (
     cachedJwt &&

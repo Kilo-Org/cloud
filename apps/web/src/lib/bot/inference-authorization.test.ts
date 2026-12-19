@@ -30,7 +30,7 @@ const binding = {
 };
 const issuer = 'http://localhost:8800';
 const gateway = 'http://localhost:3010';
-const completions = `${gateway}/api/openrouter/chat/completions`;
+const completions = `${gateway}/api/v1/chat/completions`;
 const localCaller = 'fixture-caller';
 let now: number;
 
@@ -156,6 +156,9 @@ it.each([
     await expect(
       sender.fetch('http://localhost:3010/api/unrelated', { method: 'POST' })
     ).rejects.toThrow('unavailable');
+    await expect(
+      sender.fetch('http://localhost:3010/api/openrouter/chat/completions', { method: 'POST' })
+    ).rejects.toThrow('unavailable');
     expect(net).toHaveBeenCalledTimes(6);
   }
 );
@@ -225,7 +228,7 @@ it('turns a Gateway bot-link refusal into reconnect and never signs a legacy tok
   await expect(
     sender.fetch(`${sender.baseURL}/chat/completions`, { method: 'POST', body: '{}' })
   ).rejects.toBeInstanceOf(BotInferenceReconnectRequired);
-  expect(sent).toEqual([`${issuer}/token`, `${gateway}/api/openrouter/chat/completions`]);
+  expect(sent).toEqual([`${issuer}/token`, `${gateway}/api/v1/chat/completions`]);
 });
 
 it('returns a non-matching 403 untouched so the caller still reads its body', async () => {

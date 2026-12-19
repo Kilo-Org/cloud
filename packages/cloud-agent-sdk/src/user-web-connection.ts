@@ -13,6 +13,12 @@ import {
   type SessionEventPayload,
   type WebInboundMessage,
 } from './schemas';
+import {
+  VIEWER_KEEPALIVE_NONCE,
+  VIEWER_PING_MESSAGE,
+  VIEWER_PONG_MESSAGE,
+} from './user-web-keepalive';
+export { VIEWER_KEEPALIVE_NONCE, VIEWER_PING_MESSAGE, VIEWER_PONG_MESSAGE };
 
 const COMMAND_TIMEOUT_MS = 30_000;
 const GENERIC_COMMAND_ERROR_MESSAGE = 'Command failed';
@@ -217,8 +223,9 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
   // ingest ticket was consumed at the upgrade). Drives the pre-connect auth
   // refresh so only reconnects mint a fresh ticket, not the initial connect.
   let hasEverOpened = false;
-  let pingInterval: ReturnType<typeof setInterval> | null = null;
+  let pingTimer: ReturnType<typeof setTimeout> | null = null;
   let pongTimeout: ReturnType<typeof setTimeout> | null = null;
+  let lastInboundAt = 0;
   let initialAuthRetryTimeout: ReturnType<typeof setTimeout> | null = null;
   // Deadline on the in-flight pre-socket token request this generation owns.
   let initialAuthTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -289,11 +296,15 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
     outstandingPingNonce = null;
   }
 
-  function clearLiveness(): void {
-    if (pingInterval !== null) {
-      clearInterval(pingInterval);
-      pingInterval = null;
+  function clearPingTimer(): void {
+    if (pingTimer !== null) {
+      clearTimeout(pingTimer);
+      pingTimer = null;
     }
+  }
+
+  function clearLiveness(): void {
+    clearPingTimer();
     clearPongTimeout();
   }
 
@@ -423,25 +434,44 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
 
   function replaceUnresponsiveSocket(): void {
     if (destroyed || !hasLifetime()) return;
-    clearPongTimeout();
+    clearLiveness();
     currentWs = null;
     baseConnection?.reconnectWithRefreshedAuth?.();
   }
 
   function sendPing(): void {
-    if (destroyed || !hasLifetime() || outstandingPingNonce !== null) return;
+    if (destroyed || !hasLifetime() || pongTimeout !== null) return;
     if (!currentWs || currentWs.readyState !== WebSocket.OPEN) return;
 
-    const nonce = cloudAgentSdkRuntime.randomUUID();
-    outstandingPingNonce = nonce;
-    sendWire({ type: 'ping', nonce });
+    clearPingTimer();
+    outstandingPingNonce = VIEWER_KEEPALIVE_NONCE;
+    currentWs.send(VIEWER_PING_MESSAGE);
     pongTimeout = setTimeout(replaceUnresponsiveSocket, VIEWER_PONG_TIMEOUT_MS);
+  }
+
+  function armPingTimer(delayMs: number): void {
+    pingTimer = setTimeout(() => {
+      pingTimer = null;
+      if (destroyed || !hasLifetime() || pongTimeout !== null) return;
+      const remainingMs = lastInboundAt + VIEWER_PING_INTERVAL_MS - Date.now();
+      if (remainingMs > 0) {
+        armPingTimer(remainingMs);
+        return;
+      }
+      sendPing();
+    }, delayMs);
+  }
+
+  function schedulePing(): void {
+    if (destroyed || !hasLifetime()) return;
+    clearPingTimer();
+    lastInboundAt = Date.now();
+    armPingTimer(VIEWER_PING_INTERVAL_MS);
   }
 
   function startLiveness(): void {
     clearLiveness();
-    if (!hasLifetime()) return;
-    pingInterval = setInterval(sendPing, VIEWER_PING_INTERVAL_MS);
+    schedulePing();
   }
 
   function rejectPending(message: string): void {
@@ -508,8 +538,19 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
 
   function handleInboundMessage(msg: WebInboundMessage): void {
     if (msg.type === 'pong') {
-      if (msg.nonce === outstandingPingNonce) clearPongTimeout();
+      if (msg.nonce === outstandingPingNonce) {
+        clearPongTimeout();
+        schedulePing();
+      }
       return;
+    }
+    // Active traffic proves the socket is alive, so an idle probe is not due
+    // yet. An in-flight probe keeps its deadline until its pong or timeout.
+    // Record the timestamp instead of re-arming the timer on every frame; the
+    // timer itself checks how much idle time remains when it fires.
+    if (pongTimeout === null) {
+      lastInboundAt = Date.now();
+      if (pingTimer === null) schedulePing();
     }
 
     if (msg.type === 'event') {

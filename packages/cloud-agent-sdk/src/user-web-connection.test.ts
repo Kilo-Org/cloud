@@ -8,6 +8,8 @@ import {
   createUserWebConnection,
   UserWebCommandError,
   VIEWER_PING_INTERVAL_MS,
+  VIEWER_PING_MESSAGE,
+  VIEWER_PONG_MESSAGE,
   VIEWER_PONG_TIMEOUT_MS,
 } from './user-web-connection';
 
@@ -215,11 +217,35 @@ describe('createUserWebConnection', () => {
       open();
 
       jest.advanceTimersByTime(VIEWER_PING_INTERVAL_MS);
-      expect(sockets[0].send).toHaveBeenCalledWith(
-        JSON.stringify({ type: 'ping', nonce: 'uuid-2' })
-      );
+      expect(sockets[0].send).toHaveBeenCalledWith(VIEWER_PING_MESSAGE);
 
-      inbound({ type: 'pong', nonce: 'uuid-2' });
+      inbound(JSON.parse(VIEWER_PONG_MESSAGE));
+      jest.advanceTimersByTime(VIEWER_PONG_TIMEOUT_MS);
+      expect(sockets).toHaveLength(1);
+
+      release();
+      client.destroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('sends a static keepalive frame and defers idle pings during active traffic', () => {
+    jest.useFakeTimers();
+    try {
+      const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
+      const release = client.retain();
+      open();
+
+      expect(JSON.parse(VIEWER_PING_MESSAGE)).toEqual({ type: 'ping', nonce: 'keepalive' });
+      jest.advanceTimersByTime(VIEWER_PING_INTERVAL_MS - 1_000);
+      inbound({ type: 'system', event: 'sessions.list', data: { sessions: [] } });
+      jest.advanceTimersByTime(VIEWER_PING_INTERVAL_MS - 1_000);
+      expect(sockets[0].send).not.toHaveBeenCalledWith(VIEWER_PING_MESSAGE);
+
+      jest.advanceTimersByTime(1_000);
+      expect(sockets[0].send).toHaveBeenCalledWith(VIEWER_PING_MESSAGE);
+      inbound(JSON.parse(VIEWER_PONG_MESSAGE));
       jest.advanceTimersByTime(VIEWER_PONG_TIMEOUT_MS);
       expect(sockets).toHaveLength(1);
 
@@ -242,7 +268,7 @@ describe('createUserWebConnection', () => {
       open();
 
       jest.advanceTimersByTime(VIEWER_PING_INTERVAL_MS);
-      inbound({ type: 'pong', nonce: 'uuid-2' });
+      inbound(JSON.parse(VIEWER_PONG_MESSAGE));
 
       expect(systemListener).not.toHaveBeenCalled();
       expect(sessionListener).not.toHaveBeenCalled();
@@ -1430,7 +1456,7 @@ describe('createUserWebConnection', () => {
     expect(activeOnlineHandlers.size).toBe(1);
     expect(webSocketConstructor).toHaveBeenCalledTimes(1);
     expect(sockets[0].send).toHaveBeenCalledTimes(1);
-    expect(sockets[0].send).toHaveBeenCalledWith(JSON.stringify({ type: 'ping', nonce: 'uuid-2' }));
+    expect(sockets[0].send).toHaveBeenCalledWith(VIEWER_PING_MESSAGE);
     release();
     expect(activeOnlineHandlers.size).toBe(0);
     client.destroy();

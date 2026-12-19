@@ -28,6 +28,7 @@ type LoginMethodsWrapperProps = {
   shell?: boolean;
   /** The UTS browser session reference for passkey enrollment re-authentication. */
   sessionRef?: string | null;
+  claudeSignInConfigured?: boolean;
 };
 
 export function LoginMethodsWrapper({
@@ -35,6 +36,7 @@ export function LoginMethodsWrapper({
   callbackPath,
   shell = false,
   sessionRef = null,
+  claudeSignInConfigured = false,
 }: LoginMethodsWrapperProps) {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -219,6 +221,7 @@ export function LoginMethodsWrapper({
           readOnly={shell}
           codeChallenge={codeChallenge}
           onCodeChallengeChange={setCodeChallenge}
+          claudeSignInConfigured={claudeSignInConfigured}
         />
         <ConnectedAccountsCard
           providers={providers}

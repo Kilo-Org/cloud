@@ -153,8 +153,6 @@ export type StopOwners = {
   stop: WorkspaceStopState;
   allocation: {
     read(): Promise<AllocationState>;
-    /** Consumes a reconnect deadline: the next authenticated hello opens a new window. */
-    clearLastFrame(state: AllocationState): Promise<void>;
   };
   wrapper: {
     bound(state: AllocationState): WebSocket | null;
@@ -446,41 +444,50 @@ export function startWorkspaceStop(
       })
       .then(async stopped => {
         await platform.enqueue(async () => {
-          const state = await owners.allocation.read();
-          if (
-            stopped !== true &&
-            reason.kind === 'reconnect' &&
-            sameDisconnection(state, reason.expired) &&
-            workspaceMutable(db) &&
-            state.lastFrameAt !== null
-          ) {
-            const retries = owners.stop.reconnectRetry(state)?.retries ?? 0;
-            const pause = platform.timers().providerStopLadderMs[retries];
-            if (stopped === 'retry-verification' && pause !== undefined) {
-              owners.stop.setReconnectRetry({
-                allocationId: state.allocationId,
-                providerRef: state.providerRef,
-                connectionId: state.connectionId,
-                lastFrameAt: state.lastFrameAt,
-                retries: retries + 1,
-                nextAt: Date.now() + pause,
-              });
-            } else {
-              // Consume this reconnect deadline. An authenticated hello starts a new window.
-              owners.stop.setReconnectRetry(null);
-              await owners.allocation.clearLastFrame(state);
-              logControlDiagnostic(
-                'sandbox_v1_reconnect_disk_unverified',
-                {
-                  sandboxId: platform.sandboxId,
+          try {
+            const state = await owners.allocation.read();
+            if (
+              stopped !== true &&
+              reason.kind === 'reconnect' &&
+              sameDisconnection(state, reason.expired) &&
+              workspaceMutable(db) &&
+              state.lastFrameAt !== null
+            ) {
+              const now = Date.now();
+              const reconnectMs = platform.timers().reconnectMs;
+              const holdDeadlineAt =
+                state.lastFrameAt + reconnectMs + owners.workspace.idleTimeoutMs(state);
+              if (now >= holdDeadlineAt) {
+                owners.stop.setReconnectRetry(null);
+                owners.snapshots.abortCapture();
+                logControlDiagnostic(
+                  'sandbox_v1_reconnect_disk_unverified',
+                  {
+                    sandboxId: platform.sandboxId,
+                    allocationId: state.allocationId,
+                  },
+                  'warn'
+                );
+                await commitWorkspaceStop(platform, db, owners);
+              } else {
+                const retries = owners.stop.reconnectRetry(state)?.retries ?? 0;
+                const pause = platform.timers().providerStopLadderMs[retries];
+                const delay =
+                  stopped === 'retry-verification' && pause !== undefined ? pause : reconnectMs;
+                owners.stop.setReconnectRetry({
                   allocationId: state.allocationId,
-                },
-                'warn'
-              );
+                  providerRef: state.providerRef,
+                  connectionId: state.connectionId,
+                  lastFrameAt: state.lastFrameAt,
+                  retries: retries + 1,
+                  nextAt: Math.min(now + delay, holdDeadlineAt),
+                });
+              }
             }
+          } finally {
+            settle();
+            await platform.reschedule();
           }
-          settle();
-          await platform.reschedule();
         });
         return stopped === true;
       })

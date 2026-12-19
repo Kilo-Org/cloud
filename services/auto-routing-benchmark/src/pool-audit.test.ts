@@ -1,0 +1,376 @@
+import { describe, expect, it } from 'vitest';
+import type { RoutingTable } from '@kilocode/auto-routing-contracts';
+import {
+  REQUIRED_AA_HEADERS,
+  auditPlatformPools,
+  computeAaSnapshotHash,
+  isWithinParetoBand,
+  parseAaRows,
+  validateAaSnapshot,
+  type PoolAuditCatalogSchema,
+} from './pool-audit';
+import type * as z from 'zod';
+
+type Catalog = z.infer<typeof PoolAuditCatalogSchema>;
+
+function makeSnapshot(rows: string[][]) {
+  const headers = [...REQUIRED_AA_HEADERS];
+  return {
+    scrapedAt: '2026-12-19T00:00:00.000Z',
+    headers,
+    rows,
+    sha256: computeAaSnapshotHash(headers, rows),
+  };
+}
+
+function makeCatalog(): Catalog {
+  return {
+    data: [
+      {
+        id: 'expensive/flagship',
+        supported_parameters: ['tools'],
+        context_length: 1_000_000,
+        pricing: { prompt: 15e-6, completion: 75e-6, input_cache_read: 1.5e-6 },
+        architecture: { input_modalities: ['text', 'image', 'file'] },
+      },
+      {
+        id: 'balanced/flagship',
+        supported_parameters: ['tools'],
+        context_length: 1_000_000,
+        pricing: { prompt: 3e-6, completion: 15e-6, input_cache_read: 0.3e-6 },
+        architecture: { input_modalities: ['text', 'image', 'file'] },
+        opencode: { variants: { low: {}, high: {} } },
+      },
+      {
+        id: 'concise/cached-mid',
+        supported_parameters: ['tools'],
+        context_length: 256_000,
+        // Above old $1/M prompt cap, but strong 90% cache discount
+        pricing: { prompt: 1.2e-6, completion: 4e-6, input_cache_read: 0.12e-6 },
+        architecture: { input_modalities: ['text', 'image', 'file'] },
+      },
+      {
+        id: 'dominated/cheap',
+        supported_parameters: ['tools'],
+        context_length: 128_000,
+        // Higher cost and lower score than ultra/cheap
+        pricing: { prompt: 0.9e-6, completion: 3e-6, input_cache_read: 0.9e-6 },
+        architecture: { input_modalities: ['text'] },
+      },
+      {
+        id: 'ultra/cheap',
+        supported_parameters: ['tools'],
+        context_length: 200_000,
+        pricing: { prompt: 0.15e-6, completion: 0.6e-6, input_cache_read: 0.03e-6 },
+        architecture: { input_modalities: ['text', 'image'] },
+      },
+      {
+        id: 'tiny/context',
+        supported_parameters: ['tools'],
+        context_length: 16_000,
+        pricing: { prompt: 0.1e-6, completion: 0.4e-6, input_cache_read: 0.01e-6 },
+      },
+      {
+        id: 'free/model:free',
+        supported_parameters: ['tools'],
+        context_length: 200_000,
+        pricing: { prompt: 0, completion: 0, input_cache_read: 0 },
+      },
+    ],
+  };
+}
+
+describe('pool-audit', () => {
+  it('fails closed when required AA columns are missing or rows are truncated', () => {
+    expect(() =>
+      validateAaSnapshot({ scrapedAt: '2026-12-19T00:00:00Z', headers: ['Model'], rows: [] }, 1)
+    ).toThrow(/missing required columns/i);
+
+    const small = makeSnapshot([['Model A', '50', '$2.00', '5.0', '1.2', '200k']]);
+    expect(() => validateAaSnapshot(small, 100)).toThrow(/truncated/i);
+  });
+
+  it('is scale-invariant under AA index rescaling and enforces frontier budget + efficient Pareto', () => {
+    const baseRows = [
+      ['Expensive Flagship Max', '62', '$32.63', '51.4', '263.28', '1M'],
+      ['Balanced Flagship High', '59', '$7.52', '21.3', '53.46', '1M'],
+      ['Concise Cached Mid', '50', '$2.10', '8.0', '4.0', '256k'],
+      ['Dominated Cheap', '32', '$1.50', '10.0', '5.0', '128k'],
+      ['Ultra Cheap', '35', '$0.40', '3.0', '1.1', '200k'],
+      ['Tiny Context', '40', '$0.30', '2.0', '1.0', '16k'],
+      ['Free Model', '45', '$0.00', '2.0', '1.0', '200k'],
+    ];
+
+    const run = (scale: number) => {
+      const rows = baseRows.map(r => [r[0], String(Number(r[1]) * scale), ...r.slice(2)]);
+      const snapshot = makeSnapshot(rows);
+      const parsed = parseAaRows(snapshot);
+      const ids = [
+        'expensive/flagship',
+        'balanced/flagship',
+        'concise/cached-mid',
+        'dominated/cheap',
+        'ultra/cheap',
+        'tiny/context',
+        'free/model:free',
+      ];
+      return auditPlatformPools({
+        aaSnapshot: snapshot,
+        catalog: makeCatalog(),
+        matchedCandidates: ids.map((kiloId, i) => ({ kiloId, aaRow: parsed[i]! })),
+        efficientTable: null,
+        frontierTable: null,
+        currentEfficientModels: ['dominated/cheap'],
+        currentFrontierModels: ['balanced/flagship'],
+        options: { minAaRows: 1, frontierMaxCostPerTaskUsd: 15.0 },
+      });
+    };
+
+    const r1 = run(1);
+    const r2 = run(1.5);
+
+    // Frontier excludes $32.63/task model despite top AA score, keeps balanced flagship + Pareto mid
+    expect(r1.frontier.selected.map(c => c.kiloId)).toEqual([
+      'balanced/flagship',
+      'concise/cached-mid',
+    ]);
+    // Efficient admits concise cached model (> $1/M prompt) and ultra/cheap, prunes dominated/cheap
+    // and excludes unbounded top-right Pareto flagships ($32.63/task)
+    expect(r1.efficient.selected.map(c => c.kiloId)).toContain('concise/cached-mid');
+    expect(r1.efficient.selected.map(c => c.kiloId)).toContain('ultra/cheap');
+    expect(r1.efficient.selected.map(c => c.kiloId)).not.toContain('dominated/cheap');
+    expect(r1.efficient.selected.map(c => c.kiloId)).not.toContain('expensive/flagship');
+
+    // Excluded gates
+    expect(r1.excluded).toEqual(
+      expect.arrayContaining([
+        { kiloId: 'tiny/context', reason: 'context_too_small' },
+        { kiloId: 'free/model:free', reason: 'free_or_unpriced' },
+      ])
+    );
+
+    // Scale-invariance: rescaling all AA scores by 1.5x produces identical pool membership
+    expect(r2.efficient.selected.map(c => c.kiloId)).toEqual(
+      r1.efficient.selected.map(c => c.kiloId)
+    );
+    expect(r2.frontier.selected.map(c => c.kiloId)).toEqual(
+      r1.frontier.selected.map(c => c.kiloId)
+    );
+  });
+
+  it('flags zero-route incumbents from live routing table', () => {
+    const rows = [['Balanced Flagship High', '59', '$7.52', '21.3', '53.46', '1M']];
+    const snapshot = makeSnapshot(rows);
+    const parsed = parseAaRows(snapshot);
+    const table = {
+      version: 'v1',
+      generatedAt: '2026-12-19T00:00:00Z',
+      minAccuracy: 0.7,
+      switchCostFactor: 3,
+      bestAccuracySwitchThreshold: 0.05,
+      source: 'benchmark',
+      routes: {
+        'implementation/code_generation': [
+          {
+            model: 'balanced/flagship',
+            accuracy: 0.9,
+            avgCostUsd: 0.01,
+            meetsThreshold: true,
+          },
+        ],
+      },
+    } as unknown as RoutingTable;
+
+    const result = auditPlatformPools({
+      aaSnapshot: snapshot,
+      catalog: makeCatalog(),
+      matchedCandidates: [{ kiloId: 'balanced/flagship', aaRow: parsed[0]! }],
+      efficientTable: null,
+      frontierTable: table,
+      currentEfficientModels: [],
+      currentFrontierModels: ['balanced/flagship', 'unused/incumbent'],
+      options: { minAaRows: 1 },
+    });
+
+    expect(result.frontier.incumbentUsage).toEqual([
+      { model: 'balanced/flagship', winsCount: 1, top3Count: 1, zeroRouteCandidate: false },
+      { model: 'unused/incumbent', winsCount: 0, top3Count: 0, zeroRouteCandidate: true },
+    ]);
+  });
+
+  it('parses AA rows by validated header index even when columns are reordered', () => {
+    const reorderedHeaders = [
+      'Rank',
+      'Model',
+      'Context Window',
+      'First Answer Token (s)',
+      'Cost per Task USD',
+      'Time per Task Minutes',
+      'Artificial Analysis Intelligence Index',
+    ];
+    const rows = [['1', 'Balanced Flagship High', '1M', '53.46', '$7.52', '21.3', '59']];
+    const parsed = parseAaRows({
+      scrapedAt: '2026-12-19T00:00:00.000Z',
+      headers: reorderedHeaders,
+      rows,
+    });
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]).toMatchObject({
+      modelName: 'Balanced Flagship High',
+      aaScore: 59,
+      costPerTaskUsd: 7.52,
+      timePerTaskMin: 21.3,
+      ttftSec: 53.46,
+      contextWindowTokens: 1_000_000,
+    });
+  });
+
+  it('enforces frontierBudgetMultiplier against live frontier reference cost', () => {
+    const rows = [
+      ['Balanced Flagship High', '59', '$7.52', '21.3', '53.46', '1M'],
+      ['Concise Cached Mid', '50', '$2.10', '8.0', '4.0', '256k'],
+    ];
+    const snapshot = makeSnapshot(rows);
+    const parsed = parseAaRows(snapshot);
+    const table = {
+      version: 'v1',
+      generatedAt: '2026-12-19T00:00:00Z',
+      minAccuracy: 0.7,
+      switchCostFactor: 3,
+      bestAccuracySwitchThreshold: 0.05,
+      source: 'benchmark',
+      routes: {
+        'implementation/code_generation': [
+          {
+            model: 'concise/cached-mid',
+            accuracy: 0.9,
+            avgCostUsd: 0.02,
+            estimatedRequestCostUsd: 0.02,
+            meetsThreshold: true,
+          },
+        ],
+      },
+    } as unknown as RoutingTable;
+
+    const runWithMultiplier = (frontierBudgetMultiplier: number) =>
+      auditPlatformPools({
+        aaSnapshot: snapshot,
+        catalog: makeCatalog(),
+        matchedCandidates: [
+          { kiloId: 'balanced/flagship', aaRow: parsed[0]! },
+          { kiloId: 'concise/cached-mid', aaRow: parsed[1]! },
+        ],
+        efficientTable: null,
+        frontierTable: table,
+        currentEfficientModels: [],
+        currentFrontierModels: [],
+        // balanced/flagship prod cost is ~$0.048: excluded at 2.0x ($0.04), included at 3.0x ($0.06)
+        options: { minAaRows: 1, frontierBudgetMultiplier },
+      });
+
+    const tight = runWithMultiplier(2.0);
+    expect(tight.frontier.effectiveProdCostCapUsd).toBeCloseTo(0.04);
+    expect(tight.frontier.selected.map(c => c.kiloId)).toEqual(['concise/cached-mid']);
+
+    const defaultCap = runWithMultiplier(3.0);
+    expect(defaultCap.frontier.effectiveProdCostCapUsd).toBeCloseTo(0.06);
+    expect(defaultCap.frontier.selected.map(c => c.kiloId)).toEqual([
+      'balanced/flagship',
+      'concise/cached-mid',
+    ]);
+  });
+
+  it('resolves aliased incumbents, deduplicates top3Count per route, and rejects negative metrics', () => {
+    const catalog: Catalog = {
+      data: [
+        ...makeCatalog().data,
+        {
+          id: '~balanced/flagship-latest',
+          alias_target: 'balanced/flagship',
+        },
+      ],
+    };
+    const rows = [
+      ['Balanced Flagship High', '59', '$7.52', '21.3', '53.46', '1M'],
+      ['Bad Negative Row', '-5', '$1.00', '1.0', '1.0', '1M'],
+    ];
+    const snapshot = makeSnapshot(rows);
+    const parsed = parseAaRows(snapshot);
+    expect(parsed).toHaveLength(1);
+
+    const table = {
+      version: 'v1',
+      generatedAt: '2026-12-19T00:00:00Z',
+      minAccuracy: 0.7,
+      switchCostFactor: 3,
+      bestAccuracySwitchThreshold: 0.05,
+      source: 'benchmark',
+      routes: {
+        'implementation/code_generation': [
+          {
+            model: 'balanced/flagship',
+            variant: 'high',
+            accuracy: 0.9,
+            avgCostUsd: 0.01,
+            meetsThreshold: true,
+          },
+          {
+            model: 'balanced/flagship',
+            variant: 'low',
+            accuracy: 0.85,
+            avgCostUsd: 0.008,
+            meetsThreshold: true,
+          },
+        ],
+      },
+    } as unknown as RoutingTable;
+
+    const result = auditPlatformPools({
+      aaSnapshot: snapshot,
+      catalog,
+      matchedCandidates: [{ kiloId: '~balanced/flagship-latest', aaRow: parsed[0]! }],
+      efficientTable: null,
+      frontierTable: table,
+      currentEfficientModels: [],
+      currentFrontierModels: ['~balanced/flagship-latest'],
+      options: { minAaRows: 1 },
+    });
+
+    expect(result.frontier.incumbentUsage).toEqual([
+      {
+        model: '~balanced/flagship-latest',
+        winsCount: 1,
+        top3Count: 1,
+        zeroRouteCandidate: false,
+      },
+    ]);
+  });
+
+  it('preserves epsilon-Pareto tolerance while rejecting equal-cost dominance at epsilon=1', () => {
+    const items = [
+      { score: 51, cost: 1.0 },
+      { score: 50, cost: 1.1 },
+      { score: 50, cost: 1.0 },
+    ];
+    // At epsilon=1.25, 50/$1.10 stays within 1.25x of 51/$1.00 (1.0 * 1.25 = 1.25 > 1.10)
+    expect(
+      isWithinParetoBand(
+        items[1]!,
+        items,
+        x => x.score,
+        x => x.cost,
+        1.25
+      )
+    ).toBe(true);
+    // At epsilon=1.0, equal-cost lower-score 50/$1.00 is strictly dominated by 51/$1.00
+    expect(
+      isWithinParetoBand(
+        items[2]!,
+        items,
+        x => x.score,
+        x => x.cost,
+        1.0
+      )
+    ).toBe(false);
+  });
+});

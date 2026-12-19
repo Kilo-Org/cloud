@@ -14,6 +14,9 @@ interface SseScan {
   cr: number;
 }
 
+type SseSink = (data: string) => void;
+type SseFeed = (chunk: string, onData: SseSink) => void;
+
 const nextBreak = (lf: number, cr: number, length: number): number => {
   if (lf === -1) {
     return cr === -1 ? length : cr;
@@ -86,7 +89,7 @@ const scan = (state: SseScan, chunk: string): void => {
  * stop in the middle of an event, a data field may run over several lines, and
  * a comment carries nothing.
  *
- * The reader holds state, so make one per stream. `[DONE]` is not part of the
+ * The feed holds state, so make one per stream. `[DONE]` is not part of the
  * event stream standard; it is how OpenAI marks the end, and it carries nothing.
  *
  * A provider that never sends a newline can make the parser hold an unbounded
@@ -94,8 +97,7 @@ const scan = (state: SseScan, chunk: string): void => {
  * frame. Counting the characters since the last blank line bounds both and
  * fails the stream before feeding more than the limit.
  */
-const sseReader = (maxFrameChars = maxSseFrameChars): ((chunk: string) => readonly string[]) => {
-  let events: string[] = [];
+const sseFeed = (maxFrameChars = maxSseFrameChars): SseFeed => {
   const fail = (): never => {
     throw new ModelError({
       reason: 'stream',
@@ -111,17 +113,38 @@ const sseReader = (maxFrameChars = maxSseFrameChars): ((chunk: string) => readon
     lf: -1,
     cr: -1,
   };
+  const target: { sink: SseSink | undefined } = { sink: undefined };
   const parser = createParser({
     onEvent: event => {
-      events.push(event.data);
+      const { data } = event;
+      if (data !== '' && data !== '[DONE]') {
+        target.sink?.(data);
+      }
     },
   });
-  return chunk => {
-    events = [];
-    scan(state, chunk);
-    parser.feed(chunk);
-    return events.filter(data => data !== '' && data !== '[DONE]');
+  return (chunk, onData) => {
+    target.sink = onData;
+    try {
+      scan(state, chunk);
+      parser.feed(chunk);
+    } finally {
+      target.sink = undefined;
+    }
   };
 };
 
-export { sseReader };
+const sseReader = (maxFrameChars = maxSseFrameChars): ((chunk: string) => readonly string[]) => {
+  let events: string[] = [];
+  const feed = sseFeed(maxFrameChars);
+  const collect = (data: string): void => {
+    events.push(data);
+  };
+  return chunk => {
+    events = [];
+    feed(chunk, collect);
+    return events;
+  };
+};
+
+export { sseFeed, sseReader };
+export type { SseFeed };

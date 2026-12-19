@@ -410,7 +410,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       this.prototype.getWorkspaceArtifact,
       this.prototype.previewTarget,
       this.prototype.getAcceptedHandleIssuerLocator,
-      this.prototype.workspaceNetworkSecretPins
+      this.prototype.workspaceNetworkSecretPins,
+      this.prototype.getSavedWorktreeChanges,
+      this.prototype.getSavedWorktreeFile
     );
     /* oxlint-enable typescript/unbound-method */
   }
@@ -1276,6 +1278,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.initialized;
     this.subscribeToWorktreeChanges(input.context);
     return this.worktreeChanges.savedStates(input);
+  }
+
+  async getSavedWorktreeChanges(worktreeId: string): Promise<GetWorktreeChangesOutput> {
+    await this.initialized;
+    return { snapshot: this.worktreeChanges.getSavedSnapshot(worktreeId) };
+  }
+
+  async getSavedWorktreeFile(worktreeId: string, query: unknown): Promise<GetWorktreeFileOutput> {
+    await this.initialized;
+    return this.worktreeChanges.getSavedFile(worktreeId, query);
   }
 
   async refreshWorktreeChanges(

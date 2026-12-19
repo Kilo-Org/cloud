@@ -3,10 +3,12 @@ import { jsonResponse } from '../responses';
 
 /**
  * Credential-change gates (design 5.11). The identity store decides every gate inside the
- * statement of the gated action (migration 0005): tier B, for creating a PAT or an org bot key, is
- * a sign-in within 10 minutes or a passkey step-up of the same session within 10 minutes. The
- * action's statement records the pass as consumed by its one row, so a pass serves one action of
- * its own account once.
+ * statement of the gated action. Tier B covers creating a PAT, creating an org bot key, and
+ * keeping a flagged org bot key; it accepts a sign-in within 10 minutes or a passkey step-up of
+ * the same session within 10 minutes. A credential create records a consumed gate pass bound to
+ * its one credential row, which the fresh-gate trigger from Drizzle migration 0008 enforces; a
+ * keep re-reads the tier B check after locking its key and session rows so a gate that aged out
+ * while waiting cannot keep the key.
  *
  * A refusal answers with the RFC 9470 step-up challenge: the client signs in again (or completes a
  * passkey check) and retries. `max_age` is the 10-minute window, so an RFC 9470 client asks the

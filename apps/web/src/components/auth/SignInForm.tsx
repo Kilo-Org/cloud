@@ -20,7 +20,6 @@ import { SquareUserRound } from 'lucide-react';
 import React from 'react';
 import type { SignInFormInitialState } from '@/hooks/useSignInFlow';
 import { OAuthProviderIds } from '@/lib/auth/provider-metadata';
-import { useClaudeSignInConfigured } from '@/lib/auth/claude/use-claude-sign-in-configured';
 import { buildEnterpriseSsoHref, buildNormalSignInHref } from '@/lib/auth/sign-in-navigation';
 import { SIGNUP_STEP_UP_METHODS_PARAM } from '@/lib/auth/redirect-urls';
 import type { SsoAccountMismatch } from '@/lib/auth/sso-account-mismatch';
@@ -44,6 +43,7 @@ type SignInFormProps = {
    * "back to sign in options" link is the one exit this form renders.
    */
   shell?: boolean;
+  claudeSignInConfigured?: boolean;
 };
 
 export function SignInForm({
@@ -59,6 +59,7 @@ export function SignInForm({
   checkPasskeyBrowserSession,
   storybookInitialState,
   shell = false,
+  claudeSignInConfigured = false,
 }: SignInFormProps) {
   const browserMode = useBrowserSessionMode();
   const scopedPasskey = checkPasskeyBrowserSession || browserMode === 'uts';
@@ -69,9 +70,8 @@ export function SignInForm({
     isSignUp,
     storybookInitialState,
   });
-  const claudeConfigured = useClaudeSignInConfigured();
   const offeredOAuthProviderIds = OAuthProviderIds.filter(
-    id => id !== 'claude' || claudeConfigured
+    id => id !== 'claude' || claudeSignInConfigured
   );
 
   // An Enterprise SSO request for a different address than the signed-in
@@ -251,7 +251,7 @@ export function SignInForm({
                 // The remembered provider is the whole list; "see other
                 // sign-in methods" below opens the full group.
                 const displayedProviders =
-                  lastAuthMethod === 'claude' && !claudeConfigured ? [] : [lastAuthMethod];
+                  lastAuthMethod === 'claude' && !claudeSignInConfigured ? [] : [lastAuthMethod];
 
                 return (
                   <div className="mx-auto max-w-md space-y-4">

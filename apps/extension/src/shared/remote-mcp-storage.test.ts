@@ -12,7 +12,6 @@ import {
   loadRemoteMcpStore,
   normalizeRemoteMcpStore,
   remoteMcpStoreMutationVersion,
-  saveRemoteMcpStore,
   updateRemoteMcpOAuthState,
   updateRemoteMcpServerStatus,
   updateRemoteMcpStore,
@@ -239,7 +238,7 @@ describe('remote MCP storage', () => {
     const storage = createStorage({ servers: [savedServer] });
 
     await expect(loadRemoteMcpStore(storage)).resolves.toStrictEqual({ servers: [savedServer] });
-    await saveRemoteMcpStore(storage, { servers: [] });
+    await updateRemoteMcpStore(storage, () => ({ result: undefined, store: { servers: [] } }));
 
     expect(storage.value).toStrictEqual({ servers: [] });
     expect(storage.values.get(REMOTE_MCP_TOOLS_STORAGE_KEY)).toStrictEqual({ tools: {} });
@@ -260,7 +259,10 @@ describe('remote MCP storage', () => {
       url: savedServer.url,
     };
 
-    await saveRemoteMcpStore(storage, { servers: [savedServer] });
+    await updateRemoteMcpStore(storage, () => ({
+      result: undefined,
+      store: { servers: [savedServer] },
+    }));
 
     expect(storage.values.get(REMOTE_MCP_STORAGE_KEY)).toStrictEqual({ servers: [serverRecord] });
     expect(storage.values.get(REMOTE_MCP_TOOLS_STORAGE_KEY)).toStrictEqual({
@@ -322,9 +324,35 @@ describe('remote MCP storage', () => {
     });
   });
 
+  it('persists a full store replacement through the serialized update path', async () => {
+    const storage = createStorage({ servers: [savedServer] });
+    const replacement = {
+      ...savedServer,
+      displayName: 'Renamed Server',
+      status: 'connected' as const,
+    };
+
+    const outcome = await updateRemoteMcpStore(storage, () => ({
+      result: 'ok',
+      store: { servers: [replacement] },
+    }));
+
+    expect(outcome).toStrictEqual({ result: 'ok', status: 'applied' });
+    expect(storage.values.get(REMOTE_MCP_STORAGE_KEY)).toMatchObject({
+      servers: [{ displayName: 'Renamed Server', status: 'connected' }],
+    });
+    expect(storage.values.get(REMOTE_MCP_TOOLS_STORAGE_KEY)).toStrictEqual({
+      tools: { [savedServer.id]: savedServer.cachedTools },
+    });
+    await expect(loadRemoteMcpStore(storage)).resolves.toStrictEqual({ servers: [replacement] });
+  });
+
   it('skips rewriting cached tools when an update leaves them unchanged', async () => {
     const storage = createStorage();
-    await saveRemoteMcpStore(storage, { servers: [savedServer] });
+    await updateRemoteMcpStore(storage, () => ({
+      result: undefined,
+      store: { servers: [savedServer] },
+    }));
     storage.writes.length = 0;
 
     const outcome = await updateRemoteMcpStore(storage, store => ({
@@ -391,7 +419,10 @@ describe('remote MCP storage', () => {
 
   it('normalizes oauth state updates and resets connection state when switching from bearer', async () => {
     const storage = createStorage();
-    await saveRemoteMcpStore(storage, { servers: [savedServer] });
+    await updateRemoteMcpStore(storage, () => ({
+      result: undefined,
+      store: { servers: [savedServer] },
+    }));
 
     const outcome = await updateRemoteMcpOAuthState(storage, savedServer.id, {
       futureStateField: true,
@@ -438,7 +469,10 @@ describe('remote MCP storage', () => {
 
   it('removes tool entries for deleted servers whose cached tools were cleared', async () => {
     const storage = createStorage();
-    await saveRemoteMcpStore(storage, { servers: [{ ...savedServer, cachedTools: [] }] });
+    await updateRemoteMcpStore(storage, () => ({
+      result: undefined,
+      store: { servers: [{ ...savedServer, cachedTools: [] }] },
+    }));
     storage.writes.length = 0;
 
     await updateRemoteMcpStore(storage, () => ({
@@ -583,7 +617,10 @@ describe('remote MCP storage', () => {
   it('reports a mutation version for every persisted store change', async () => {
     const storage = createStorage();
     const beforeSave = remoteMcpStoreMutationVersion();
-    await saveRemoteMcpStore(storage, { servers: [savedServer] });
+    await updateRemoteMcpStore(storage, () => ({
+      result: undefined,
+      store: { servers: [savedServer] },
+    }));
     expect(remoteMcpStoreMutationVersion()).toBe(beforeSave + 1);
 
     const beforeOAuth = remoteMcpStoreMutationVersion();

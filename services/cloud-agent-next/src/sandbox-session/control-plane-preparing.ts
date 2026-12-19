@@ -1,11 +1,11 @@
-import type { EventQueries } from '../session/queries/index.js';
+import type { SessionEventQueries } from '../control-plane/session/event-queries.js';
 import { materializePreparationEvent } from '../session/preparation-history.js';
 import type { StoredEvent } from '../websocket/types.js';
 
 export function applyControlPlanePreparingEvent(params: {
   sessionId: string;
   data: unknown;
-  eventQueries: EventQueries;
+  eventQueries: SessionEventQueries;
   broadcast: (event: StoredEvent) => void;
 }): boolean {
   const record = isRecord(params.data) ? params.data : {};

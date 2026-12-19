@@ -218,7 +218,8 @@ the session is about to answer. So a queued message has been answered in full on
 the first `done` whose stop is anything else:
 
 ```ts
-const over = ({ event }: Continued) => event.kind === 'done' && event.stop !== 'tools';
+const over = (one: Continued): boolean =>
+  !('failed' in one) && one.event.kind === 'done' && one.event.stop !== 'tools';
 ```
 
 The rounds happen whether or not anybody reads `continued`. A caller that does
@@ -272,8 +273,10 @@ The calls of one turn run at once, and the session serialises nothing. A tool
 that holds one thing — a terminal, a file, a person — holds a permit beside it:
 
 ```ts
+import { Semaphore } from 'effect';
+
 const oneAtATime = (run: Tool['run']): Tool['run'] => {
-  const permit = Effect.unsafeMakeSemaphore(1);
+  const permit = Semaphore.makeUnsafe(1);
   return call => permit.withPermits(1)(run(call));
 };
 ```
@@ -329,7 +332,8 @@ const weather: Tool = {
 };
 ```
 
-The two tools this package ships say opposite things, and both are right.
+The two shipped tools that set `wait` explicitly say opposite things, and both
+are right.
 `question` says true, because a model asks in order to find something out.
 `subagent` says false, because handing a task over is how a model carries on.
 Either can be changed by the harness that wires it.
@@ -424,6 +428,30 @@ list as it now stands.
 The list belongs to the tool, not to a session, so a registry shared by a parent
 and its subagents shares one list. Build a tool per session where that is wrong.
 
+### The settings tools
+
+An app's settings are things a person can change in a menu, and an agent may
+need to change them on request. `settingsTools` turns a description of the
+settings and how to read and write them into two tools, `settings_list` and
+`settings_set`, so a chat and the menu share one store.
+
+```ts
+import { settingsTools } from '@kilocode/harness-sdk/plugins/tools';
+
+const tools = settingsTools({
+  settings: [
+    { name: 'theme', description: 'The app theme.', kind: 'enum', options: ['light', 'dark'] },
+  ],
+  read: name => Effect.succeed(currentSettings[name]),
+  write: (name, value) => saveSetting(name, value),
+});
+```
+
+It takes an optional second argument: `enabled` is read at call time and
+refuses calls while it returns false; `confirm` asks the person to approve a
+destructive setting, which without it is refused outright; `listName` and
+`setName` change the names the model calls them by.
+
 ### The question tool
 
 No harness can do without this one and none can write it for itself. Everything about the question is the model's — how many,
@@ -453,7 +481,7 @@ Interrupt the fiber reading the stream. That aborts the request through the
 `signal` your `fetch` adapter passes on, so the provider stops sending.
 
 ```ts
-const reading = yield* Effect.fork(Stream.runDrain(session.ask('Count to 300.')));
+const reading = yield* Effect.forkChild(Stream.runDrain(session.ask('Count to 300.')));
 // ...a stop button, a timeout, a closed tab
 yield* Fiber.interrupt(reading);
 ```
@@ -517,18 +545,28 @@ build its prefix again. Both take the options from the store, never from the
 caller: a system prompt that differs by one byte drops the whole cached prefix,
 and the only symptom is the bill.
 
-The exception is the model, and it is the exception because a session freezes
-one. Moving a conversation to another model is a copy of it:
+The exceptions are what a session freezes into its cached prefix — its model,
+its effort and the tools it offers — and they are why a caller clones rather
+than continues. Moving a conversation to another model, changing its effort, or
+changing its tool set is a copy of it:
 
 ```ts
-const onGlm = yield* cloneSession(id, { model: 'z-ai/glm-5.3-flash' });
+const onGlm = yield* cloneSession(id, {
+  model: 'z-ai/glm-5.3-flash',
+  effort: 'default',
+  tools: ['weather', 'mcp_notes_search'],
+});
 ```
 
-`model` and `effort` are all a clone takes, and they are what a person changing
-the model picker asks for. The thinking does not come across — a provider reads
-back the signature it issued and refuses one it did not — so the copy carries
-what was said, what was shown and what the tools did, and leaves the reasoning
-with the model that made it.
+`CloneOptions` has those three fields and no others: `model` moves the copy to
+another model; `effort` sets its effort, and `'default'` clears the stored
+effort so the copy uses the model's own default; and `tools` changes the tool
+names the copy offers. Omitted fields keep the stored values, never clearing
+them. Only changing `model` drops reasoning: thinking blocks and redacted
+thinking are signed by the model that issued them, so a copy with a different
+model leaves the reasoning behind, while a copy that keeps the model and changes
+only effort or tools carries them across with everything the model said, was
+shown, and called.
 
 A reopened session knows how full it is: the store keeps the provider's count of
 the last request beside the session, so one reopened onto a conversation that
@@ -626,19 +664,19 @@ fault in your wiring.
 
 ## Plugin points
 
-Each of these is a `Context.Tag`, and each ships a default the package owns.
+Each of these is a `Context.Service`, and each ships a default the package owns.
 
 | Point | What it decides | This package ships |
 |---|---|---|
 | `ModelClient` | How a request leaves and a reply comes back | `layerKiloGateway` |
-| `ToolRegistry` | Every tool the harness has. A session names the ones it may use | `questionTool`, `subagentTool`, `timeTool`, `todoTool` |
+| `ToolRegistry` | Every tool the harness has. A session names the ones it may use | `questionTool`, `settingsTools`, `subagentTool`, `timeTool`, `todoTool` |
 | `PromptAssembler` | What the prompt looks like, and where the breakpoints go | `layerAssembler` |
 | `ModelCatalog` | Which shapes a model speaks, its output limit, its window | `layerTableCatalog` |
 | `SessionStore` | Where the conversation is kept | `layerNodeStore`, `layerExpoStore` |
 | `TokenSource` | The credential for one call | `layerStaticToken` |
 | `RetryPolicy` | What is tried again, and how often | `layerBackoff`, `layerNoRetry` |
 | `EntropySource` | Where random bytes come from | `layerWebCrypto`, `layerSeededEntropy` |
-| `FetchLike` | Not a tag: the caller passes `fetch` to the gateway | — |
+| `FetchLike` | Not a service: the caller passes `fetch` to the gateway | — |
 
 The catalog must be one instance shared by the session and the gateway. Building
 it twice typechecks and answers the same, and the two then disagree about a
@@ -753,7 +791,7 @@ both drive this host bridge over the same messages.
 
 | Import | Holds |
 |---|---|
-| `@kilocode/harness-sdk` | What a caller uses: the layers, the tags, the errors, and the types they carry |
+| `@kilocode/harness-sdk` | What a caller uses: the layers, the services, the errors, and the types they carry |
 | `@kilocode/harness-sdk/core` | The contracts and the pure domain, no plugin. Wider than the root: it also holds the machinery a session runs on, which a plugin author sometimes needs |
 | `@kilocode/harness-sdk/plugins/fetch` | `webFetch`, for a runtime with a WHATWG `fetch` |
 | `@kilocode/harness-sdk/plugins/gateway` | The gateway plugin on its own |

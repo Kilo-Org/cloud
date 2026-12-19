@@ -2,9 +2,11 @@
  * Shared needs-input notification contract.
  *
  * The server and the mobile app must agree byte for byte on these ids: the
- * server registers the per-raise category (its id and the buttons it carries)
- * and the app's background action handler dispatches on the action id. Neither
- * side may derive an id from user copy, and no id may change with a translation.
+ * server derives the per-raise category id and sends it in the push payload,
+ * while the mobile app registers the OS notification categories on launch (from
+ * `needsInputCategoryDescriptors()`) and dispatches button actions on the action
+ * id. Neither side may derive an id from user copy, and no id may change with a
+ * translation.
  */
 
 /** Action ids attached to a needs-input notification button. */
@@ -66,7 +68,7 @@ const NEEDS_INPUT_ACTIONS_BY_KIND: Record<NeedsInputKind, readonly NeedsInputAct
 
 /**
  * The full category registry: one descriptor per (kind × hasPr) pair, each with
- * the exact id and ordered action ids the server must register.
+ * the exact id and ordered action ids the mobile app registers on launch.
  */
 export function needsInputCategoryDescriptors(): readonly NeedsInputCategoryDescriptor[] {
   return NEEDS_INPUT_KINDS.flatMap(kind =>

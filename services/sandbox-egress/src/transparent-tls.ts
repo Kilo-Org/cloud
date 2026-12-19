@@ -93,6 +93,7 @@ export function createTransparentTlsServer(input: TransparentTlsOptions) {
     }
     perSource.set(source, active + 1);
     clients.add(client);
+    diagnostics.connectionOpened('https');
     const controller = new AbortController();
     const { signal } = controller;
     let lease: EgressLease | undefined;
@@ -103,7 +104,7 @@ export function createTransparentTlsServer(input: TransparentTlsOptions) {
     client.once('close', () => {
       controller.abort();
       lease?.release();
-      clients.delete(client);
+      if (clients.delete(client)) diagnostics.connectionClosed('https');
       if (released) return;
       released = true;
       const remaining = (perSource.get(source) ?? 1) - 1;
@@ -194,6 +195,7 @@ export function createTransparentTlsServer(input: TransparentTlsOptions) {
     });
   });
   server.maxConnections = maxConnections;
+  diagnostics.registerListener('https', server.maxConnections);
   server.on('drop', () => diagnostics.record('listener_max_connections', undefined, 'https'));
   return {
     server,

@@ -17,10 +17,12 @@ import { MAX_GITHUB_LEGACY_GRAPHQL_BYTES, STANDARD_SCM_HOSTS } from './scm-capab
 export const AWS_STACK_PROXY_MIN_PROTOCOL_VERSION = 1;
 /** Protocol 3 adds the signing-only `git_sign` message pair. */
 export const AWS_STACK_PROXY_GIT_SIGN_MIN_PROTOCOL_VERSION = 3;
-/** Protocol 4 adds bounded egress failure diagnostics from the proxy. */
-export const AWS_STACK_PROXY_PROTOCOL_VERSION = 4;
 /** The first protocol that sends `egress_diagnostics`. Older proxies never send it. */
 export const AWS_STACK_PROXY_EGRESS_DIAGNOSTICS_MIN_PROTOCOL_VERSION = 4;
+/** Protocol 5 adds per-listener socket capacity metrics to `egress_diagnostics`. */
+export const AWS_STACK_PROXY_EGRESS_CAPACITY_MIN_PROTOCOL_VERSION = 5;
+export const AWS_STACK_PROXY_PROTOCOL_VERSION = 5;
+
 /** The stack proxy's bounded egress failure reasons. Never carries payloads or identifiers. */
 export const awsStackProxyEgressFailureReasonSchema = z.enum([
   'listener_max_connections',
@@ -50,11 +52,32 @@ export const awsStackProxyEgressCountSchema = z
   })
   .strict();
 export type AwsStackProxyEgressCount = z.infer<typeof awsStackProxyEgressCountSchema>;
+export const awsStackProxyListenerCapacitySchema = z
+  .object({
+    protocol: awsStackProxyEgressProtocolSchema,
+    limit: z.number().int().min(1).max(1_000_000),
+    activeSockets: z.number().int().min(0).max(1_000_000),
+    peakSockets: z.number().int().min(0).max(1_000_000),
+    peakUtilization: z.number().min(0).max(1),
+    rejected: z.number().int().min(0).max(1_000_000),
+    sustainedHighUtilization: z.boolean(),
+  })
+  .strict();
+export type AwsStackProxyListenerCapacity = z.infer<typeof awsStackProxyListenerCapacitySchema>;
+export const awsStackProxyListenerCapacityListSchema = z
+  .array(awsStackProxyListenerCapacitySchema)
+  .max(2)
+  .refine(
+    entries => new Set(entries.map(entry => entry.protocol)).size === entries.length,
+    'duplicate protocol'
+  );
 export const awsStackProxyEgressDiagnosticsSchema = z
   .object({
     intervalMs: z.number().int().min(1).max(3_600_000),
     endedAt: z.iso.datetime({ precision: 3 }),
     counts: z.array(awsStackProxyEgressCountSchema).max(64),
+    /** Present from protocol 5; older proxies send only failure counts. */
+    capacity: awsStackProxyListenerCapacityListSchema.optional(),
   })
   .strict();
 export type AwsStackProxyEgressDiagnostics = z.infer<typeof awsStackProxyEgressDiagnosticsSchema>;

@@ -99,19 +99,32 @@ Sandbox VMs hold no Worker credential. The proxy sends SCM credential headers ov
 each request, applies the headers the Worker returns, and sends the request from its own address.
 The proxy CA lives in SSM, so a proxy restart keeps sandbox trust.
 
-The proxy sends one bounded egress failure diagnostics message per minute over the link
-(protocol 4). Each counter names only the failure layer (`listener_max_connections`,
+The proxy sends one bounded diagnostics message per minute over the link (protocol 5). Each
+failure counter names only the failure layer (`listener_max_connections`,
 `tls_client_hello_timeout`, `grant_connection_limit`, `grant_unavailable`, `audit_failed`,
 `doh_resolution_failed`, `upstream_connect_or_tls_failed` or
-`tunnel_closed_before_response`), the destination host
-family (`kilo_worker`, `models_dev`, `scm`, `other` or `unknown`) and the protocol. It carries
-no hostnames, URLs, headers, tokens or payloads. The Worker logs every nonzero counter with
-`logTag: aws_stack_proxy_egress_failures` and the interval's `endedAt` time; the proxy also writes
-the aggregate and one rate-limited first-failure line per key to its journal
+`tunnel_closed_before_response`), the destination host family (`kilo_worker`, `models_dev`,
+`scm`, `other` or `unknown`) and the protocol. It carries no hostnames, URLs, headers, tokens or
+payloads. The message also reports one capacity entry per listener (`http` and `https`), also in
+quiet intervals with no failures or rejections: the listener's actual `limit`, `activeSockets` at
+the interval end, `peakSockets` and `peakUtilization` (peak divided by limit) within the interval,
+`rejected` listener-cap rejections, and whether utilization was sustained high. `rejected` counts
+the same rejections as the `listener_max_connections` failure counter, so a rejection is never
+counted twice. A listener is warned when peak utilization stays at or above 80% for two
+consecutive intervals (2 minutes at the default 60 second interval); the proxy writes
+`aws_stack_proxy_listener_capacity_warning` to its journal while the condition holds.
+
+The Worker logs every nonzero failure counter with `logTag: aws_stack_proxy_egress_failures` and
+the interval's `endedAt` time. It logs each capacity entry with
+`logTag: aws_stack_proxy_listener_capacity` at info level, and a sustained high interval also logs
+`logTag: aws_stack_proxy_listener_capacity_warning` at warn level. The proxy also writes the
+aggregate and one rate-limited first-failure line per key to its journal
 (`aws_stack_proxy_egress_failures` and `aws_stack_proxy_egress_failure`). Diagnostics change no
-listener cap, policy decision or timeout. Unsent intervals are retained in memory across a brief
-Worker link outage, including sends attempted while the socket is closing, and sent after
-reconnect up to ten intervals.
+listener cap, policy decision or timeout, and the reported limit comes from the listener rather
+than a fixed constant. Unsent intervals are retained in memory across a brief Worker link outage,
+including sends attempted while the socket is closing, and sent after reconnect up to ten
+intervals. See
+[Axiom capacity monitoring](aws-stack-proxy-capacity-observability.md) for queries and alert setup.
 
 ## Personal commit signing
 
@@ -134,21 +147,26 @@ sandbox only posts raw commit bytes.
 
 ### Rollout order
 
-1. Deploy `cloud-agent-next` first. It accepts stack-proxy protocol 4, projects
+1. Deploy `cloud-agent-next` first. It accepts stack-proxy protocol 5, still
+   accepts protocol 4 `egress_diagnostics` without capacity fields, projects
    `git.signing` for EC2 when the connected proxy reports protocol 3 or later, and
-   accepts `egress_diagnostics` from protocol 4.
-2. Then publish the signed SSM stack-proxy release (protocol 4). A proxy release
-   that sends protocol 4 to an older Worker fails the proof contract and closes the
-   link, which drops the stack's egress until the Worker is current. A protocol 3
-   proxy keeps egress and signing after the Worker update but sends no diagnostics;
-   a protocol 1 or 2 proxy keeps egress only and receives no signing projection.
-3. A protocol 4 proxy needs a Worker that accepts protocol 4. To roll back the
-   Worker while a protocol 4 proxy is connected, restore that proxy to protocol 3
-   first or roll the Worker only to a release that still accepts protocol 4. A
-   protocol 3 proxy keeps egress and signing on any Worker that accepts protocol 3
-   and sends no egress diagnostics. A protocol 1 or 2 proxy keeps egress only; it
-   has no signing projection, so commits fail closed until the proxy is updated. A
-   runtime that is already running keeps its signing configuration until it restarts.
+   accepts `egress_diagnostics` from protocol 4 and capacity entries from protocol 5.
+2. Then publish the signed SSM stack-proxy release (protocol 5). A proxy release
+   that sends protocol 5 to an older Worker fails the proof contract and closes the
+   link, which drops the stack's egress until the Worker is current. A protocol 4
+   proxy keeps egress, signing and failure diagnostics (without capacity) after the
+   Worker update; a protocol 3 proxy keeps egress and signing after the Worker update
+   but sends no diagnostics; a protocol 1 or 2 proxy keeps egress only and receives
+   no signing projection.
+3. A protocol 5 proxy needs a Worker that accepts protocol 5. To roll back the
+   Worker while a protocol 5 proxy is connected, restore that proxy to protocol 4 or
+   roll the Worker only to a release that still accepts protocol 5. A protocol 4
+   proxy keeps egress, signing and failure diagnostics on any Worker that accepts
+   protocol 4 and sends no capacity diagnostics. A protocol 3 proxy keeps egress and
+   signing on any Worker that accepts protocol 3 and sends no egress diagnostics. A
+   protocol 1 or 2 proxy keeps egress only; it has no signing projection, so commits
+   fail closed until the proxy is updated. A runtime that is already running keeps
+   its signing configuration until it restarts.
 
 ## Network secrets
 

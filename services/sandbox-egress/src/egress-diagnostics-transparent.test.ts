@@ -574,7 +574,7 @@ describe('egress failure diagnostics at the transparent listeners', () => {
       cancelled.destroy();
       await aborted.promise;
       await new Promise(resolve => setTimeout(resolve, 50));
-      expect(c.diagnostics.flush()).toBeUndefined();
+      expect(c.diagnostics.flush()?.counts).toEqual([]);
 
       expect(await statusOf(port, 'example.com')).toBe(503);
       await expectDiagnostic(c, {
@@ -617,7 +617,7 @@ describe('egress failure diagnostics at the transparent listeners', () => {
       await accepted.promise;
       socket.destroy();
       await new Promise(resolve => setTimeout(resolve, 100));
-      expect(c.diagnostics.flush()).toBeUndefined();
+      expect(c.diagnostics.flush()?.counts).toEqual([]);
     } finally {
       socket.destroy();
       proxy.close();
@@ -670,7 +670,7 @@ describe('egress failure diagnostics at the transparent listeners', () => {
       await accepted.promise;
       cancelledClient.destroy();
       await new Promise(resolve => setTimeout(resolve, 100));
-      expect(c.diagnostics.flush()).toBeUndefined();
+      expect(c.diagnostics.flush()?.counts).toEqual([]);
     } finally {
       failedClient.destroy();
       cancelledClient?.destroy();
@@ -735,7 +735,7 @@ describe('egress failure diagnostics at the transparent listeners', () => {
     try {
       await accepted.promise;
       await new Promise(resolve => setTimeout(resolve, 100));
-      expect(c.diagnostics.flush()).toBeUndefined();
+      expect(c.diagnostics.flush()?.counts).toEqual([]);
     } finally {
       socket.destroy();
       proxy.close();
@@ -775,11 +775,253 @@ describe('egress failure diagnostics at the transparent listeners', () => {
       const chunks: Buffer[] = [];
       for await (const chunk of socket) chunks.push(chunk as Buffer);
       expect(Buffer.concat(chunks).toString()).toContain('tunnel-response');
-      expect(c.diagnostics.flush()).toBeUndefined();
+      expect(c.diagnostics.flush()?.counts).toEqual([]);
     } finally {
       socket.destroy();
       proxy.close();
       upstream.close();
+      f.leases.close();
+      c.diagnostics.close();
+    }
+  });
+
+  it('reports quiet TLS and HTTP listener capacity with zero failures and zero rejections', async () => {
+    const f = fixture();
+    const c = diagnosticCollector();
+    const tls = createTransparentTlsServer({
+      leases: f.leases,
+      resolve: async () => [publicAddress],
+      certificate: host => certificates.certificate(host),
+      diagnostics: c.diagnostics,
+      maxConnections: 4,
+    });
+    const http = createTransparentHttpServer({
+      leases: f.leases,
+      resolve: async () => [publicAddress],
+      diagnostics: c.diagnostics,
+      maxConnections: 3,
+      maxConnectionsPerSource: 3,
+    });
+    await Promise.all([listen(tls.server), listen(http.server)]);
+    try {
+      const report = c.diagnostics.flush();
+      expect(report?.counts).toEqual([]);
+      expect(report?.capacity).toEqual([
+        {
+          protocol: 'http',
+          limit: 3,
+          activeSockets: 0,
+          peakSockets: 0,
+          peakUtilization: 0,
+          rejected: 0,
+          sustainedHighUtilization: false,
+        },
+        {
+          protocol: 'https',
+          limit: 4,
+          activeSockets: 0,
+          peakSockets: 0,
+          peakUtilization: 0,
+          rejected: 0,
+          sustainedHighUtilization: false,
+        },
+      ]);
+    } finally {
+      tls.close();
+      http.close();
+      f.leases.close();
+      c.diagnostics.close();
+    }
+  });
+
+  it('reports busy HTTP capacity from real sockets and counts each rejection once', async () => {
+    const f = fixture({ allowlist: ['example.com'] });
+    const c = diagnosticCollector();
+    const proxy = createTransparentHttpServer({
+      leases: f.leases,
+      resolve: async () => [publicAddress],
+      diagnostics: c.diagnostics,
+      maxConnections: 2,
+      maxConnectionsPerSource: 2,
+    });
+    const port = await listen(proxy.server);
+    const accepted = [
+      connectTcp({ host: '127.0.0.1', port }),
+      connectTcp({ host: '127.0.0.1', port }),
+    ];
+    for (const socket of accepted) socket.on('error', () => {});
+    let rejected: Socket | undefined;
+    try {
+      await Promise.all(accepted.map(socket => once(socket, 'connect')));
+      await new Promise(resolve => setTimeout(resolve, 50));
+      rejected = connectTcp({ host: '127.0.0.1', port });
+      rejected.on('error', () => {});
+      await vi.waitFor(
+        () =>
+          expect(
+            c.logs
+              .map(line => JSON.parse(line) as Record<string, unknown>)
+              .some(
+                line =>
+                  line.event === 'aws_stack_proxy_egress_failure' &&
+                  line.reason === 'listener_max_connections' &&
+                  line.protocol === 'http'
+              )
+          ).toBe(true),
+        { timeout: 5_000, interval: 20 }
+      );
+      const busy = c.diagnostics.flush();
+      expect(busy?.counts).toEqual([
+        {
+          reason: 'listener_max_connections',
+          destinationBucket: 'unknown',
+          protocol: 'http',
+          count: 1,
+        },
+      ]);
+      expect(busy?.capacity).toEqual([
+        {
+          protocol: 'http',
+          limit: 2,
+          activeSockets: 2,
+          peakSockets: 2,
+          peakUtilization: 1,
+          rejected: 1,
+          sustainedHighUtilization: false,
+        },
+      ]);
+      // The rejection is mirrored in capacity, not counted as an extra connection or failure.
+      expect(busy?.capacity?.[0].rejected).toBe(busy?.counts[0].count);
+      expect(busy?.capacity?.[0].peakSockets).toBe(2);
+
+      for (const socket of accepted) socket.destroy();
+      rejected?.destroy();
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(c.diagnostics.flush()?.capacity?.[0]).toMatchObject({
+        activeSockets: 0,
+        peakSockets: 2,
+        peakUtilization: 1,
+        rejected: 0,
+      });
+      expect(c.diagnostics.flush()?.capacity?.[0]).toMatchObject({
+        activeSockets: 0,
+        peakSockets: 0,
+        peakUtilization: 0,
+        rejected: 0,
+      });
+    } finally {
+      for (const socket of accepted) socket.destroy();
+      rejected?.destroy();
+      proxy.close();
+      f.leases.close();
+      c.diagnostics.close();
+    }
+  });
+
+  it('reports busy TLS capacity from real sockets and warns before drops', async () => {
+    const f = fixture();
+    const c = diagnosticCollector();
+    const proxy = createTransparentTlsServer({
+      leases: f.leases,
+      resolve: async () => [publicAddress],
+      certificate: host => certificates.certificate(host),
+      diagnostics: c.diagnostics,
+      maxConnections: 5,
+      maxConnectionsPerSource: 5,
+    });
+    const port = await listen(proxy.server);
+    const sockets = Array.from({ length: 4 }, () => {
+      const socket = connectTcp({ host: '127.0.0.1', port });
+      socket.on('error', () => {});
+      return socket;
+    });
+    let fifth: Socket | undefined;
+    let overCap: Socket | undefined;
+    try {
+      await Promise.all(sockets.map(socket => once(socket, 'connect')));
+      await new Promise(resolve => setTimeout(resolve, 50));
+      const first = c.diagnostics.flush();
+      expect(first?.counts).toEqual([]);
+      expect(first?.capacity).toEqual([
+        {
+          protocol: 'https',
+          limit: 5,
+          activeSockets: 4,
+          peakSockets: 4,
+          peakUtilization: 0.8,
+          rejected: 0,
+          sustainedHighUtilization: false,
+        },
+      ]);
+      expect(c.logs).toEqual([]);
+      const second = c.diagnostics.flush();
+      expect(second?.capacity?.[0].sustainedHighUtilization).toBe(true);
+      expect(
+        c.logs
+          .map(line => JSON.parse(line) as Record<string, unknown>)
+          .some(
+            line =>
+              line.event === 'aws_stack_proxy_listener_capacity_warning' &&
+              line.protocol === 'https'
+          )
+      ).toBe(true);
+
+      fifth = connectTcp({ host: '127.0.0.1', port });
+      fifth.on('error', () => {});
+      await once(fifth, 'connect');
+      overCap = connectTcp({ host: '127.0.0.1', port });
+      overCap.on('error', () => {});
+      await vi.waitFor(
+        () =>
+          expect(
+            c.logs
+              .map(line => JSON.parse(line) as Record<string, unknown>)
+              .some(
+                line =>
+                  line.event === 'aws_stack_proxy_egress_failure' &&
+                  line.reason === 'listener_max_connections' &&
+                  line.protocol === 'https'
+              )
+          ).toBe(true),
+        { timeout: 5_000, interval: 20 }
+      );
+      const busy = c.diagnostics.flush();
+      expect(busy?.counts).toEqual([
+        {
+          reason: 'listener_max_connections',
+          destinationBucket: 'unknown',
+          protocol: 'https',
+          count: 1,
+        },
+      ]);
+      expect(busy?.capacity?.[0]).toMatchObject({
+        limit: 5,
+        activeSockets: 5,
+        peakSockets: 5,
+        peakUtilization: 1,
+        rejected: 1,
+        sustainedHighUtilization: true,
+      });
+      expect(busy?.capacity?.[0].rejected).toBe(busy?.counts[0].count);
+
+      for (const socket of [...sockets, fifth, overCap]) socket?.destroy();
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(c.diagnostics.flush()?.capacity?.[0]).toMatchObject({
+        activeSockets: 0,
+        peakSockets: 5,
+        rejected: 0,
+      });
+      const idle = c.diagnostics.flush();
+      expect(idle?.counts).toEqual([]);
+      expect(idle?.capacity?.[0]).toMatchObject({
+        activeSockets: 0,
+        peakSockets: 0,
+        peakUtilization: 0,
+        rejected: 0,
+      });
+    } finally {
+      for (const socket of [...sockets, fifth, overCap]) socket?.destroy();
+      proxy.close();
       f.leases.close();
       c.diagnostics.close();
     }

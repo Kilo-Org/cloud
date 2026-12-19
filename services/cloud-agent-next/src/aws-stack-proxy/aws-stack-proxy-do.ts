@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { awsRegionSchema } from '@kilocode/worker-utils/aws-byoc';
 import { awsEc2AccountIdSchema } from '@kilocode/worker-utils/aws-ec2';
 import {
+  AWS_STACK_PROXY_EGRESS_CAPACITY_MIN_PROTOCOL_VERSION,
   AWS_STACK_PROXY_EGRESS_DIAGNOSTICS_MIN_PROTOCOL_VERSION,
   AWS_STACK_PROXY_FRESHNESS_MS,
   AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BASE64_CHARS,
@@ -176,6 +177,41 @@ export class AwsStackProxy extends DurableObject<Env> {
               endedAt: message.diagnostics.endedAt,
             })
             .warn('AWS stack proxy egress failure diagnostics');
+        }
+        if (
+          link.protocolVersion >= AWS_STACK_PROXY_EGRESS_CAPACITY_MIN_PROTOCOL_VERSION &&
+          message.diagnostics.capacity
+        ) {
+          for (const capacity of message.diagnostics.capacity) {
+            logger
+              .withFields({
+                logTag: 'aws_stack_proxy_listener_capacity',
+                protocol: capacity.protocol,
+                limit: capacity.limit,
+                activeSockets: capacity.activeSockets,
+                peakSockets: capacity.peakSockets,
+                peakUtilization: capacity.peakUtilization,
+                rejected: capacity.rejected,
+                sustainedHighUtilization: capacity.sustainedHighUtilization,
+                intervalMs: message.diagnostics.intervalMs,
+                endedAt: message.diagnostics.endedAt,
+              })
+              .info('AWS stack proxy listener capacity');
+            if (!capacity.sustainedHighUtilization) continue;
+            logger
+              .withFields({
+                logTag: 'aws_stack_proxy_listener_capacity_warning',
+                protocol: capacity.protocol,
+                limit: capacity.limit,
+                activeSockets: capacity.activeSockets,
+                peakSockets: capacity.peakSockets,
+                peakUtilization: capacity.peakUtilization,
+                rejected: capacity.rejected,
+                intervalMs: message.diagnostics.intervalMs,
+                endedAt: message.diagnostics.endedAt,
+              })
+              .warn('AWS stack proxy listener capacity high');
+          }
         }
         return;
       }

@@ -34,17 +34,25 @@ type IoOwners = ControlOwners &
     snapshots: { fence(reason?: string): void };
   };
 
+/** A mutation's workspace activity touch, deferred until after its reply. */
+type PendingActivity = {
+  generation: string | null | undefined;
+  allocationId: string | null;
+  connectionId: string | null;
+  /** How many times this touch has failed and been restored for retry. */
+  retries: number;
+};
+
+/** Failed deferred touches are retried this many times before they are dropped. */
+const MAX_ACTIVITY_TOUCH_RETRIES = 2;
+
 /**
  * Sandbox v1 workspace I/O: how a file or process request is admitted, fenced and sent to the
  * wrapper, and the workspace file API on top of it.
  */
 export class WorkspaceIo {
   private activityTouchRunning = false;
-  private pendingActivity: {
-    generation: string | null | undefined;
-    allocationId: string | null;
-    connectionId: string | null;
-  } | null = null;
+  private pendingActivity: PendingActivity | null = null;
 
   /**
    * The workspace file API, confined by the wrapper to the workspace root: assembled read frames
@@ -160,15 +168,29 @@ export class WorkspaceIo {
       generation,
       allocationId: expected.allocationId,
       connectionId: expected.connectionId,
+      retries: 0,
     };
-    if (this.activityTouchRunning) return;
+    this.drainWorkspaceActivity();
+  }
+
+  /**
+   * Drains coalesced activity touches on the serial queue. A failed touch is restored and retried
+   * a bounded number of times; a newer mutation's touch supersedes it.
+   */
+  private drainWorkspaceActivity(): void {
+    if (this.activityTouchRunning || this.pendingActivity === null) return;
     this.activityTouchRunning = true;
+    let failed: PendingActivity | null = null;
     const work = this.platform
       .enqueue(async () => {
         try {
-          while (this.pendingActivity !== null) {
-            const activity = this.pendingActivity;
-            this.pendingActivity = null;
+          for (;;) {
+            if (failed === null) {
+              if (this.pendingActivity === null) return;
+              failed = this.pendingActivity;
+              this.pendingActivity = null;
+            }
+            const activity = failed;
             const state = await this.owners.allocation.read();
             if (
               this.owners.prepare.ready(activity.generation) &&
@@ -177,6 +199,7 @@ export class WorkspaceIo {
             ) {
               await touchWorkspaceActivity(this.platform, this.db, this.owners, state.allocationId);
             }
+            failed = null;
           }
         } finally {
           this.activityTouchRunning = false;
@@ -192,8 +215,14 @@ export class WorkspaceIo {
           },
           'warn'
         );
-        const pending = this.pendingActivity;
-        if (pending !== null) this.scheduleWorkspaceActivityTouch(pending.generation, pending);
+        const pending =
+          this.pendingActivity ??
+          (failed !== null && failed.retries < MAX_ACTIVITY_TOUCH_RETRIES
+            ? { ...failed, retries: failed.retries + 1 }
+            : null);
+        if (pending === null) return;
+        this.pendingActivity = pending;
+        this.drainWorkspaceActivity();
       });
     this.platform.waitUntil(work);
   }

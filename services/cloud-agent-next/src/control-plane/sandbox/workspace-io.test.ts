@@ -12,6 +12,7 @@ import { createPendingRequests } from './control-requests.js';
 import migrations from './drizzle/migrations.js';
 import type { Platform } from './platform.js';
 import { WorkspaceIo } from './workspace-io.js';
+import { createWorkspacePrepareState } from './workspace-prepare.js';
 
 const SPEC_MARKER = 'spec-marker-unique';
 
@@ -81,7 +82,7 @@ async function sqliteFixture(input: {
       input.allocationGeneration,
       input.allocationGeneration
     );
-  return { db, statements };
+  return { db, sqlite, statements };
 }
 
 function deferred() {
@@ -104,11 +105,19 @@ async function createFixture(
   const contract = input.contract ?? 'sandbox_v1';
   const desiredState = input.desiredState ?? 'ready';
   const allocationGeneration = input.allocationGeneration ?? 'gen-1';
-  const { db, statements } = await sqliteFixture({
+  const { db, sqlite, statements } = await sqliteFixture({
     contract,
     desiredState,
     allocationGeneration,
   });
+  if (input.prepareReady === false) {
+    sqlite
+      .prepare(`UPDATE workspace_spec SET desired_state = 'preparing' WHERE id = 'current'`)
+      .run();
+  }
+  const prepare = createWorkspacePrepareState(
+    db as unknown as Parameters<typeof createWorkspacePrepareState>[0]
+  );
 
   let state: AllocationState = {
     ...initialAllocationState(),
@@ -130,9 +139,9 @@ async function createFixture(
   const leaseJoins: Array<{ allocationId: string; renew: boolean }> = [];
   const fences: string[] = [];
   let touchCount = 0;
+  let touchAttempts = 0;
+  let failTouches = 0;
   let enqueueCount = 0;
-  let prepareReady = input.prepareReady ?? true;
-  let readyGeneration = allocationGeneration;
   let holdReplies = false;
   let failRequests = false;
   let holdReschedules = false;
@@ -186,6 +195,11 @@ async function createFixture(
     allocation: {
       read: async () => state,
       touch: async (at: number) => {
+        touchAttempts += 1;
+        if (failTouches > 0) {
+          failTouches -= 1;
+          throw new Error('touch failed');
+        }
         touchCount += 1;
         state = { ...state, lastActivityAt: at };
         return state;
@@ -206,10 +220,7 @@ async function createFixture(
         fences.push(reason ?? '');
       },
     },
-    prepare: {
-      ready: (generation: string | null | undefined) =>
-        prepareReady && generation === readyGeneration,
-    },
+    prepare,
     provider: {
       kind: () => input.providerKind ?? 'vercel',
       adapter: () => ({}) as never,
@@ -245,6 +256,9 @@ async function createFixture(
     get touchCount() {
       return touchCount;
     },
+    get touchAttempts() {
+      return touchAttempts;
+    },
     get enqueueCount() {
       return enqueueCount;
     },
@@ -255,10 +269,17 @@ async function createFixture(
       state = next;
     },
     setPrepareReady(value: boolean) {
-      prepareReady = value;
+      sqlite
+        .prepare(`UPDATE workspace_spec SET desired_state = ? WHERE id = 'current'`)
+        .run(value ? 'ready' : 'preparing');
     },
     setReadyGeneration(value: string) {
-      readyGeneration = value;
+      sqlite
+        .prepare(`UPDATE workspace_spec SET allocation_generation = ? WHERE id = 'current'`)
+        .run(value);
+    },
+    setFailTouches(count: number) {
+      failTouches = count;
     },
     setHoldReplies(value: boolean) {
       holdReplies = value;
@@ -344,6 +365,37 @@ describe('WorkspaceIo activity touch', () => {
     await waitFor(() => fixture.touchCount === 2, 'coalesced follow-up touch');
     expect(fixture.waitUntilPromises).toHaveLength(1);
     expect(fixture.touchCount).toBe(2);
+  });
+
+  it('retries a failed deferred activity touch so the mutation still moves activity', async () => {
+    const fixture = await createFixture({ providerKind: 'cloudflare-containers' });
+    fixture.setFailTouches(1);
+
+    await expect(fixture.io.request(removeFrame('req-retry'), 1_000)).resolves.toMatchObject({
+      ok: true,
+    });
+    await drainWaitUntil(fixture.waitUntilPromises);
+
+    expect(fixture.touchAttempts).toBe(2);
+    expect(fixture.touchCount).toBe(1);
+    expect(fixture.state.lastActivityAt).toBeGreaterThan(10);
+    expect(fixture.rescheduleCalls).toHaveLength(1);
+    expect(fixture.leaseJoins).toEqual([{ allocationId: 'alloc-1', renew: true }]);
+  });
+
+  it('drops a deferred activity touch after bounded retries', async () => {
+    const fixture = await createFixture();
+    fixture.setFailTouches(Number.POSITIVE_INFINITY);
+
+    await expect(fixture.io.request(removeFrame('req-drop'), 1_000)).resolves.toMatchObject({
+      ok: true,
+    });
+    await drainWaitUntil(fixture.waitUntilPromises);
+
+    expect(fixture.touchAttempts).toBe(3);
+    expect(fixture.touchCount).toBe(0);
+    expect(fixture.rescheduleCalls).toHaveLength(0);
+    expect(fixture.waitUntilPromises).toHaveLength(3);
   });
 
   it('does not touch on failed mutations or non-mutating operations', async () => {

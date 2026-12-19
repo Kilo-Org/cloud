@@ -2,6 +2,8 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 const mockUseOrganizationWithMembers = jest.fn();
+let mockIsKiloAdmin = false;
+let mockAssumedRole: 'owner' | 'admin' | 'member' | 'billing_manager' | 'KILO ADMIN' | null = null;
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -10,11 +12,11 @@ jest.mock('@/hooks/useUser', () => ({
 }));
 jest.mock('next/navigation', () => ({ usePathname: () => '/organizations/test-org' }));
 jest.mock('@/components/auth/UtsSessionProvider', () => ({
-  useBrowserViewer: () => ({ isAdmin: false }),
+  useBrowserViewer: () => ({ isAdmin: mockIsKiloAdmin }),
 }));
 jest.mock('@/contexts/RoleTestingContext', () => ({
   useRoleTestingSafe: () => ({
-    assumedRole: null,
+    assumedRole: mockAssumedRole,
   }),
 }));
 jest.mock('@/app/api/organizations/hooks', () => ({
@@ -50,6 +52,8 @@ function renderSidebar(OrganizationAppSidebar: React.ComponentType<{ organizatio
 describe('OrganizationAppSidebar Request Logs entry', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockIsKiloAdmin = false;
+    mockAssumedRole = null;
   });
 
   it.each([
@@ -77,4 +81,47 @@ describe('OrganizationAppSidebar Request Logs entry', () => {
       expect(html).toContain('/organizations/test-org/byok');
     }
   );
+
+  it('keeps owner-level links tied to the effective organization role for platform admins', async () => {
+    mockIsKiloAdmin = true;
+    mockUseOrganizationWithMembers.mockReturnValue({
+      data: {
+        callerRole: 'member',
+        plan: 'enterprise',
+        parent_organization_id: null,
+      },
+    });
+
+    const { default: OrganizationAppSidebar } = await import('./OrganizationAppSidebar');
+    const html = renderSidebar(OrganizationAppSidebar);
+
+    expect(html).not.toContain('/organizations/test-org/request-logs');
+    expect(html).not.toContain('/organizations/test-org/sub-organizations');
+    expect(html).not.toContain('/organizations/test-org/subscriptions');
+    expect(html).not.toContain('/organizations/test-org/service-accounts');
+    expect(html).not.toContain('/organizations/test-org/providers-and-models');
+    expect(html).not.toContain('/organizations/test-org/audit-logs');
+    expect(html).not.toContain('/organizations/test-org/payment-details');
+  });
+
+  it('keeps owner-level links for an assumed KILO ADMIN override', async () => {
+    mockAssumedRole = 'KILO ADMIN';
+    mockUseOrganizationWithMembers.mockReturnValue({
+      data: {
+        callerRole: 'member',
+        plan: 'enterprise',
+        parent_organization_id: null,
+      },
+    });
+
+    const { default: OrganizationAppSidebar } = await import('./OrganizationAppSidebar');
+    const html = renderSidebar(OrganizationAppSidebar);
+
+    expect(html).toContain('/organizations/test-org/request-logs');
+    expect(html).toContain('/organizations/test-org/subscriptions');
+    expect(html).toContain('/organizations/test-org/service-accounts');
+    expect(html).toContain('/organizations/test-org/providers-and-models');
+    expect(html).toContain('/organizations/test-org/audit-logs');
+    expect(html).toContain('/organizations/test-org/payment-details');
+  });
 });

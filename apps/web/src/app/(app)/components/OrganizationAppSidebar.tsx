@@ -56,7 +56,7 @@ export default function OrganizationAppSidebar({
   const actualRole = currentOrg?.callerRole;
 
   // Use the canonical effective role so sidebar gates agree with page gates.
-  const { userRole: currentRole, isKiloAdmin } = useEffectiveOrganizationRole(actualRole);
+  const { userRole: currentRole } = useEffectiveOrganizationRole(actualRole);
 
   // Show welcome if organization was created less than a week ago OR if currently on welcome page
   const showWelcome = useMemo(() => {
@@ -70,7 +70,7 @@ export default function OrganizationAppSidebar({
     return orgCreationDate > oneWeekAgo;
   }, [currentOrg?.created_at, pathname]);
 
-  const hasOwnerLevelAccess = canManageOrganizationBilling(currentRole) || isKiloAdmin;
+  const hasOwnerLevelAccess = canManageOrganizationBilling(currentRole);
 
   // Dashboard group
   const dashboardItems: Array<{
@@ -216,7 +216,7 @@ export default function OrganizationAppSidebar({
       icon: Cable,
       url: `/organizations/${organizationId}/integrations`,
     },
-    ...(isKiloAdmin || currentRole === 'owner' || currentRole === 'admin'
+    ...(currentRole === 'owner' || currentRole === 'admin'
       ? [
           {
             title: 'Service Accounts',

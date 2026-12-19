@@ -30,7 +30,8 @@ type RoleTestingProviderProps = {
 };
 
 export function RoleTestingProvider({ children }: RoleTestingProviderProps) {
-  const { isAdmin } = useBrowserViewer();
+  const viewer = useBrowserViewer();
+  const { isAdmin } = viewer;
   const organizationId = useUrlOrganizationId();
   const { data: organization } = useOrganizationWithMembers(organizationId ?? '', {
     enabled: isAdmin && organizationId !== null,
@@ -39,13 +40,22 @@ export function RoleTestingProvider({ children }: RoleTestingProviderProps) {
   const [assumedRoleState, setAssumedRoleState] = useState<ScopedAssumedRole | null>(null);
   const [showRoleDropdown, setShowRoleDropdown] = useState(true);
 
+  // While the viewer read is waiting or unavailable (for example during a
+  // stale-session revalidation), it names no identity and is not evidence of
+  // losing admin status. Only a settled viewer confirms a non-admin or
+  // signed-out session.
+  const viewerSettledNonAdmin =
+    viewer.status === 'unauthenticated' ||
+    (viewer.status === 'authenticated' && !viewer.identityPending && !viewer.isAdmin);
+  const canHoldRoleOverride = !viewerSettledNonAdmin;
+
   // Derive the caller's real role from the query cache for the active URL org.
   const originalRole = organizationId !== null ? (organization?.callerRole ?? null) : null;
 
   // Scope the role-testing override to the organization it was set for. This
   // guarantees a stale override is never applied to a different organization.
   const assumedRole =
-    isAdmin &&
+    canHoldRoleOverride &&
     organizationId !== null &&
     assumedRoleState !== null &&
     assumedRoleState.organizationId === organizationId
@@ -54,28 +64,29 @@ export function RoleTestingProvider({ children }: RoleTestingProviderProps) {
 
   const setAssumedRole = useCallback(
     (role: AssumedRole | null) => {
-      if (!isAdmin || role === null || organizationId === null) {
+      if (role === null || organizationId === null || viewerSettledNonAdmin) {
         setAssumedRoleState(null);
         return;
       }
+      if (!isAdmin) return;
       setAssumedRoleState({ organizationId, role });
     },
-    [isAdmin, organizationId]
+    [isAdmin, organizationId, viewerSettledNonAdmin]
   );
 
-  // Drop the stored override when leaving the organization or losing admin
-  // status so returning later cannot resurrect it.
+  // Drop the stored override when leaving the organization or after a settled
+  // viewer confirms admin status is gone, so returning later cannot resurrect it.
   useEffect(() => {
-    if (!isAdmin || organizationId === null) {
+    if (viewerSettledNonAdmin || organizationId === null) {
       setAssumedRoleState(null);
       return;
     }
     setAssumedRoleState(current =>
       current !== null && current.organizationId !== organizationId ? null : current
     );
-  }, [isAdmin, organizationId]);
+  }, [viewerSettledNonAdmin, organizationId]);
 
-  const isRoleTestingActive = isAdmin && assumedRole !== null;
+  const isRoleTestingActive = assumedRole !== null;
 
   return (
     <RoleTestingContext.Provider

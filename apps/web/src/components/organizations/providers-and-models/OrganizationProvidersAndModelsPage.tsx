@@ -90,12 +90,14 @@ function compareRecommendedThenSourceIndex(
 }
 
 export function OrganizationProvidersAndModelsPage({ organizationId, role }: Props) {
-  const { userRole: currentRole, isKiloAdmin } = useEffectiveOrganizationRole(role);
-  const canEdit = isKiloAdmin || canManageOrganization(currentRole);
-  // Auto routing card: owners, admins, billing managers, and platform admins may edit.
+  const { userRole: currentRole } = useEffectiveOrganizationRole(role);
+  // Gate writes on the effective organization role so the controls match the
+  // server's organization membership checks; assumed KILO ADMIN resolves to owner.
+  const canEdit = canManageOrganization(currentRole);
+  // Auto routing card: owners, admins, and billing managers may edit.
   // Do not widen page-level canEdit (provider allow-list stays owner/admin only).
   const canEditAutoRouting =
-    isKiloAdmin || canManageOrganization(currentRole) || currentRole === 'billing_manager';
+    canManageOrganization(currentRole) || currentRole === 'billing_manager';
 
   const updateOrganizationSettings = useUpdateOrganizationSettings();
   const canEditLists = canEdit && !updateOrganizationSettings.isPending;

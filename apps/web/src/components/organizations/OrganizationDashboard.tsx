@@ -76,7 +76,7 @@ export function OrganizationDashboard({
   const [showNewOrgWelcome, setShowNewOrgWelcome] = useState(false);
   const [showTopupSuccess, setShowTopupSuccess] = useState(topupAmount !== 0);
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
-  const { userRole: currentRole, isKiloAdmin } = useEffectiveOrganizationRole(role);
+  const { userRole: currentRole } = useEffectiveOrganizationRole(role);
 
   const trpc = useTRPC();
   const canBilling = canManageOrganizationBilling(currentRole);
@@ -173,18 +173,18 @@ export function OrganizationDashboard({
                 ) : (
                   <OrganizationProvidersAndModelsConfigurationCard
                     organizationId={organizationId}
-                    readonly={!(canManageOrganization(currentRole) || isKiloAdmin)}
+                    readonly={!canManageOrganization(currentRole)}
                   />
                 )}
               </>
             )}
-            {isGuardrailsEnabled && (canManageOrganization(currentRole) || isKiloAdmin) && (
+            {isGuardrailsEnabled && canManageOrganization(currentRole) && (
               <OrganizationGuardrailsCard organizationId={organizationId} />
             )}
             {organizationData && (
               <OrganizationBrowserControlCard
                 organizationId={organizationId}
-                readonly={!(canManageOrganization(currentRole) || isKiloAdmin)}
+                readonly={!canManageOrganization(currentRole)}
               />
             )}
             {organizationData && showLocalSessionSync && (
@@ -192,7 +192,7 @@ export function OrganizationDashboard({
                 <OrganizationLocalSessionSyncCard
                   organizationId={organizationId}
                   localSessionSync={organizationData.settings.localSessionSync}
-                  readonly={!(canManageOrganization(currentRole) || isKiloAdmin)}
+                  readonly={!canManageOrganization(currentRole)}
                 />
               </LockableContainer>
             )}
@@ -214,7 +214,7 @@ export function OrganizationDashboard({
                 <SSOSignupCard organization={organizationData} role={currentRole} />
               </LockableContainer>
             )}
-            {(canManageOrganization(currentRole) || isKiloAdmin) && (
+            {canManageOrganization(currentRole) && (
               <OrganizationEmailPreferencesCard organizationId={organizationId} />
             )}
             <SupportCard forOrganization />

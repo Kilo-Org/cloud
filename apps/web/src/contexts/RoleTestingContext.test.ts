@@ -7,14 +7,18 @@ import type { useUrlOrganizationId as UseUrlOrganizationId } from '@/hooks/useUr
 
 const mockUseOrganizationWithMembers = jest.fn();
 let mockPathname: string | null = '/organizations/aaaaaaaa-1111-4111-8111-111111111111';
-let mockIsAdmin = true;
+let mockViewer: {
+  status: 'authenticated' | 'unauthenticated' | 'loading';
+  identityPending: boolean;
+  isAdmin: boolean;
+} = { status: 'authenticated', identityPending: false, isAdmin: true };
 
 jest.mock('next/navigation', () => ({
   usePathname: () => mockPathname,
 }));
 
 jest.mock('@/components/auth/UtsSessionProvider', () => ({
-  useBrowserViewer: () => ({ isAdmin: mockIsAdmin }),
+  useBrowserViewer: () => mockViewer,
 }));
 
 jest.mock('@/app/api/organizations/hooks', () => ({
@@ -57,7 +61,7 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  mockIsAdmin = true;
+  mockViewer = { status: 'authenticated', identityPending: false, isAdmin: true };
   mockPathname = ORG_A_PATH;
   mockUseOrganizationWithMembers.mockReset().mockReturnValue({ data: { callerRole: 'member' } });
 
@@ -98,9 +102,24 @@ afterEach(() => {
   restoreGlobals?.();
 });
 
-function renderProvider(pathname: string | null = mockPathname, isAdmin = mockIsAdmin) {
+function renderProvider(pathname: string | null = mockPathname, isAdmin = true) {
+  renderWithViewer(pathname, {
+    status: isAdmin ? 'authenticated' : 'unauthenticated',
+    identityPending: false,
+    isAdmin,
+  });
+}
+
+function renderWithViewer(
+  pathname: string | null,
+  viewer: {
+    status: 'authenticated' | 'unauthenticated' | 'loading';
+    identityPending: boolean;
+    isAdmin: boolean;
+  }
+) {
   mockPathname = pathname;
-  mockIsAdmin = isAdmin;
+  mockViewer = viewer;
   act(() => root.render(createElement(mod.RoleTestingProvider, null, createElement(Probe))));
 }
 
@@ -151,6 +170,80 @@ describe('RoleTestingProvider', () => {
 
     renderProvider(ORG_A_PATH, true);
     expect(latest.assumedRole).toBeNull();
+  });
+
+  it.each([
+    {
+      label: 'waiting/unavailable',
+      viewer: { status: 'authenticated' as const, identityPending: true, isAdmin: false },
+    },
+    {
+      label: 'loading',
+      viewer: { status: 'loading' as const, identityPending: true, isAdmin: false },
+    },
+  ])(
+    'keeps a role override while the viewer is $label and clears it once settled non-admin',
+    ({ viewer }) => {
+      renderProvider(ORG_A_PATH, true);
+      act(() => latest.setAssumedRole('KILO ADMIN'));
+      expect(latest.assumedRole).toBe('KILO ADMIN');
+
+      renderWithViewer(ORG_A_PATH, viewer);
+      expect(latest.assumedRole).toBe('KILO ADMIN');
+      expect(latest.isRoleTestingActive).toBe(true);
+
+      renderProvider(ORG_A_PATH, true);
+      expect(latest.assumedRole).toBe('KILO ADMIN');
+
+      renderWithViewer(ORG_A_PATH, {
+        status: 'authenticated',
+        identityPending: false,
+        isAdmin: false,
+      });
+      expect(latest.assumedRole).toBeNull();
+      expect(latest.isRoleTestingActive).toBe(false);
+
+      renderProvider(ORG_A_PATH, true);
+      expect(latest.assumedRole).toBeNull();
+    }
+  );
+
+  it('clears a role override when a settled viewer confirms the session signed out', () => {
+    renderProvider(ORG_A_PATH, true);
+    act(() => latest.setAssumedRole('owner'));
+    expect(latest.assumedRole).toBe('owner');
+
+    renderWithViewer(ORG_A_PATH, {
+      status: 'unauthenticated',
+      identityPending: true,
+      isAdmin: false,
+    });
+
+    expect(latest.assumedRole).toBeNull();
+    expect(latest.isRoleTestingActive).toBe(false);
+  });
+
+  it('refuses to set a new override before admin status is confirmed, while allowing clear during pending', () => {
+    renderWithViewer(ORG_A_PATH, {
+      status: 'loading',
+      identityPending: true,
+      isAdmin: false,
+    });
+    act(() => latest.setAssumedRole('KILO ADMIN'));
+    expect(latest.assumedRole).toBeNull();
+
+    renderProvider(ORG_A_PATH, true);
+    act(() => latest.setAssumedRole('owner'));
+    expect(latest.assumedRole).toBe('owner');
+
+    renderWithViewer(ORG_A_PATH, {
+      status: 'authenticated',
+      identityPending: true,
+      isAdmin: false,
+    });
+    act(() => latest.setAssumedRole(null));
+    expect(latest.assumedRole).toBeNull();
+    expect(latest.isRoleTestingActive).toBe(false);
   });
 
   it('does not resurrect a role override after leaving and returning to an organization route', () => {

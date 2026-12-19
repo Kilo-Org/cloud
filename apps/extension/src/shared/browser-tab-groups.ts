@@ -175,45 +175,53 @@ export const createBrowserTabGroupController = ({
   let dirty = false;
   let writing = false;
   let writingPromise: Promise<void> = Promise.resolve();
-  /* Ended handles adopted into a live session; the next write retires their canonical rows. */
-  const pendingAdopted = new Set<string>();
+  /* Ended handles adopted into a live session, with their ended order; the next write retires their canonical rows. */
+  const pendingAdopted = new Map<string, number>();
   /* Handles whose close is still updating the browser group, so adoption waits for it. */
   const closing = new Set<string>();
 
   const trimPendingAdopted = (): void => {
     while (pendingAdopted.size > ENDED_SESSION_LIMIT) {
-      const oldest = pendingAdopted.values().next().value;
+      let oldestHandle: string | undefined;
+      let oldestEndedAt = Number.POSITIVE_INFINITY;
 
-      if (oldest === undefined) {
+      for (const [sessionHandle, endedAt] of pendingAdopted) {
+        if (endedAt < oldestEndedAt) {
+          oldestEndedAt = endedAt;
+          oldestHandle = sessionHandle;
+        }
+      }
+
+      if (oldestHandle === undefined) {
         break;
       }
 
-      pendingAdopted.delete(oldest);
+      pendingAdopted.delete(oldestHandle);
     }
   };
 
   /** Bounds the retirement list to the ended rows a canonical store can still hold. */
-  const rememberAdopted = (sessionHandle: string): void => {
+  const rememberAdopted = (sessionHandle: string, endedAt: number): void => {
     pendingAdopted.delete(sessionHandle);
-    pendingAdopted.add(sessionHandle);
+    pendingAdopted.set(sessionHandle, endedAt);
     trimPendingAdopted();
   };
 
   /**
    * Puts a failed batch back ahead of adoptions that arrived while its write
-   * was in flight, so the bounded list still drops the oldest handles first.
+   * was in flight, so the bounded list still drops the oldest ended rows first.
    */
-  const restoreAdopted = (sessionHandles: readonly string[]): void => {
-    const pending = new Set<string>(sessionHandles);
+  const restoreAdopted = (adopted: readonly (readonly [string, number])[]): void => {
+    const pending = new Map<string, number>(adopted);
 
-    for (const sessionHandle of pendingAdopted) {
-      pending.add(sessionHandle);
+    for (const [sessionHandle, endedAt] of pendingAdopted) {
+      pending.set(sessionHandle, endedAt);
     }
 
     pendingAdopted.clear();
 
-    for (const sessionHandle of pending) {
-      pendingAdopted.add(sessionHandle);
+    for (const [sessionHandle, endedAt] of pending) {
+      pendingAdopted.set(sessionHandle, endedAt);
     }
 
     trimPendingAdopted();
@@ -364,7 +372,12 @@ export const createBrowserTabGroupController = ({
 
         try {
           // eslint-disable-next-line no-await-in-loop -- one write at a time, always the newest state
-          const canonical = await store.write(sent, adopted.length === 0 ? undefined : { adopted });
+          const canonical = await store.write(
+            sent,
+            adopted.length === 0
+              ? undefined
+              : { adopted: adopted.map(([sessionHandle]) => sessionHandle) }
+          );
 
           syncCanonical(sent, canonical);
         } catch (error) {
@@ -600,13 +613,14 @@ export const createBrowserTabGroupController = ({
 
     // The group outlives its session's handle: re-key it to the caller, or the caller could not reach a single tab in it.
     const adoptedHandle = adopted.sessionHandle;
+    const adoptedEndedAt = adopted.endedAt ?? 0;
     sessions.delete(adoptedHandle);
     adopted.sessionHandle = sessionHandle;
     sessions.set(sessionHandle, adopted);
     adopted.ended = false;
     delete adopted.endedAt;
     if (persistence !== undefined) {
-      rememberAdopted(adoptedHandle);
+      rememberAdopted(adoptedHandle, adoptedEndedAt);
     }
     await persist();
     if (adopted.groupId === undefined) {

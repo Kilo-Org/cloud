@@ -755,6 +755,52 @@ describe('browser tab groups across a service-worker restart', () => {
     expect(writes.at(-1)?.length).toBeLessThanOrEqual(64);
   });
 
+  it('evicts the oldest ended handle when failed writes hold more adoptions than the limit', async () => {
+    let failWrites = true;
+    const writes: (readonly string[] | undefined)[] = [];
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const restored = Array.from({ length: 64 }, (_, index) => ({
+      ended: true,
+      endedAt: index + 1,
+      sessionHandle: `restored-${index + 1}`,
+      tabs: [index + 1],
+      title: `Restored ${index + 1}`,
+    }));
+    const controller = createBrowserTabGroupController({
+      api: {},
+      persistence: {
+        read: async () => restored,
+        write: async (_sessions, options) => {
+          writes.push(options?.adopted);
+          if (failWrites) {
+            throw new Error('storage busy');
+          }
+        },
+      },
+    });
+    await controller.restore();
+
+    // Restored ended rows are adopted newest-first, so insertion order is not ended order.
+    for (let index = 64; index > 0; index -= 1) {
+      // eslint-disable-next-line no-await-in-loop -- adoptions arrive newest-first
+      await controller.adoptEnded({ sessionHandle: `target-${index}` });
+    }
+
+    await controller.openSession({ controllerId: 'c1', sessionHandle: 'newest', title: 'Newest' });
+    await controller.closeSession({ sessionHandle: 'newest' });
+    await controller.adoptEnded({ sessionHandle: 'newer-target' });
+
+    failWrites = false;
+    await controller.openSession({ controllerId: 'c1', sessionHandle: 'flush', title: 'Flush' });
+
+    expect(writes.at(-1)).toHaveLength(64);
+    expect(writes.at(-1)).not.toContain('restored-1');
+    expect(writes.at(-1)).toContain('restored-2');
+    expect(writes.at(-1)).toContain('restored-64');
+    expect(writes.at(-1)).toContain('newest');
+    warn.mockRestore();
+  });
+
   it('retries a failed adoption batch ahead of adoptions that arrived while it failed', async () => {
     const gate = Promise.withResolvers<void>();
     const writes: (readonly string[] | undefined)[] = [];

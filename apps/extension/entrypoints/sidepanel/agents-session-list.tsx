@@ -35,6 +35,8 @@ const activeSessionsListInput = (organizationId: string | null) => ({
 });
 
 const HISTORY_PAGE_LIMIT = 30;
+const HISTORY_STALE_TIME_MS = 60_000;
+const HISTORY_MAX_PAGES = 5;
 const SEARCH_LIMIT = 50;
 const MIN_SEARCH_LENGTH = 2;
 const ACTIVE_POLL_CONNECTED_MS = 30_000;
@@ -701,8 +703,10 @@ const HistorySessionsSection = ({
     isRefetching: isHistoryRefetching,
   } = useInfiniteQuery({
     enabled: isActive && !isSearching,
-    getNextPageParam: lastPage => lastPage.nextCursor ?? undefined,
+    getNextPageParam: (lastPage, allPages) =>
+      allPages.length >= HISTORY_MAX_PAGES ? undefined : (lastPage.nextCursor ?? undefined),
     initialPageParam: undefined as string | undefined,
+    maxPages: HISTORY_MAX_PAGES,
     queryFn: ({ pageParam }: { pageParam: string | undefined }) =>
       trpcClient.cliSessionsV2.list.query({
         includeChildren: false,
@@ -712,6 +716,7 @@ const HistorySessionsSection = ({
         ...(pageParam === undefined ? {} : { cursor: pageParam }),
       }),
     queryKey: sessionHistoryQueryKey({ organizationId, token }),
+    staleTime: HISTORY_STALE_TIME_MS,
   });
 
   const allHistoryRows: HistorySessionRow[] = useMemo(

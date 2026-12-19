@@ -124,7 +124,7 @@ export function listResources(): ResourceEntry[] {
   return [
     {
       uri: KILO_MCP_SKILL_URI,
-      name: 'kilo-mcp/SKILL.md',
+      name: SKILL_FRONTMATTER['name'] ?? 'kilo-mcp',
       title: 'Kilo MCP Skill',
       description: SKILL_FRONTMATTER['description'] ?? 'Kilo MCP usage instructions.',
       mimeType: 'text/markdown',

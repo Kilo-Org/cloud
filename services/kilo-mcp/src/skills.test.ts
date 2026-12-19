@@ -147,6 +147,7 @@ describe('Skills over MCP (io.modelcontextprotocol/skills, SEP-2640)', () => {
     expect(resourcesBody.result.cacheScope).toBe('public');
     expect(resourcesBody.result.resources[0]).toMatchObject({
       uri: KILO_MCP_SKILL_URI,
+      name: 'kilo-mcp',
       mimeType: 'text/markdown',
       size: expectedSize,
     });

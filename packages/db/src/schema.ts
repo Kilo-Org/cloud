@@ -8060,6 +8060,22 @@ export const cloud_agent_worktrees = pgTable(
       .on(table.kilo_user_id, table.organization_id)
       .where(sql`${table.deletion_started_at} IS NULL AND ${table.deletion_completed_at} IS NULL`)
       .concurrently(),
+    // Supports the recurring in-flight deletion sweep and hot active owner reads.
+    index('IDX_cloud_agent_worktrees_deletion_in_flight')
+      .on(table.deletion_started_at)
+      .where(
+        sql`${table.deletion_started_at} IS NOT NULL AND ${table.deletion_completed_at} IS NULL`
+      )
+      .concurrently(),
+    index('IDX_cloud_agent_worktrees_active_owner_created')
+      .on(
+        table.kilo_user_id,
+        table.organization_id,
+        table.created_at.desc().nullsFirst(),
+        table.worktree_id.desc().nullsFirst()
+      )
+      .where(sql`${table.deletion_completed_at} IS NULL`)
+      .concurrently(),
     index('IDX_cloud_agent_worktrees_folder_id')
       .on(table.folder_id)
       .where(isNotNull(table.folder_id)),

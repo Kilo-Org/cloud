@@ -80,6 +80,33 @@ export function resolveWebKmsEncrypter(
 }
 
 /**
+ * A credential sealed before a lock names a row id or version that a concurrent writer
+ * replaced before the lock was taken. Writers throw it instead of calling Cloud KMS
+ * under the lock; `retryStaleCredentialSeal` seals again outside it.
+ */
+export class StaleCredentialSealError extends Error {
+  constructor() {
+    super('Credential changed while it was being sealed');
+    this.name = 'StaleCredentialSealError';
+  }
+}
+
+const STALE_SEAL_ATTEMPTS = 2;
+
+/** Runs a seal-then-lock write again when its seal went stale, up to two attempts. */
+export async function retryStaleCredentialSeal<T>(write: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await write();
+    } catch (error) {
+      if (!(error instanceof StaleCredentialSealError) || attempt >= STALE_SEAL_ATTEMPTS) {
+        throw error;
+      }
+    }
+  }
+}
+
+/**
  * The single Web decrypter, pinned to `slack-oauth`. It takes no key name, so
  * no caller can widen it to another CryptoKey; an envelope wrapped under any
  * other key fails before a Cloud KMS call.

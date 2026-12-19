@@ -25,6 +25,7 @@ const database = vi.hoisted(() => ({
   leaseDenied: false,
   releaseDenied: false,
   leaseReleases: 0,
+  leaseClaims: 0,
   accountBlocked: false,
   accountConditions: [] as unknown[],
   hasBlockedColumn: (value: unknown, seen = new Set<object>()): boolean => {
@@ -118,8 +119,10 @@ vi.mock('@kilocode/db/client', () => ({
       insert: () => ({
         values: (values: Record<string, unknown>) => ({
           onConflictDoUpdate: () => ({
-            returning: async () =>
-              database.leaseDenied ? [] : [{ attemptId: values.attempt_id as string }],
+            returning: async () => {
+              database.leaseClaims += 1;
+              return database.leaseDenied ? [] : [{ attemptId: values.attempt_id as string }];
+            },
           }),
           onConflictDoNothing: async () => undefined,
         }),
@@ -1692,6 +1695,7 @@ describe('GitHubUserAuthorizationService KMS refresh writer', () => {
     database.leaseDenied = false;
     database.releaseDenied = false;
     database.leaseReleases = 0;
+    database.leaseClaims = 0;
     database.accountBlocked = false;
     database.accountConditions = [];
     vi.restoreAllMocks();
@@ -1714,7 +1718,7 @@ describe('GitHubUserAuthorizationService KMS refresh writer', () => {
     fetchMock.mock.calls.filter(([input]) => String(input) === TOKEN_URL);
 
   it.each([403, 503])(
-    'never spends the refresh token when Cloud KMS fails the pre-wrap with %s',
+    'never claims the lease or spends the refresh token when the Cloud KMS pre-wrap fails with %s',
     async status => {
       const kms = fakeKmsBinding();
       kms.failWith(status);
@@ -1728,7 +1732,9 @@ describe('GitHubUserAuthorizationService KMS refresh writer', () => {
         })
       ).resolves.toEqual({ selected: false, reason: 'refresh_failed' });
       expect(tokenRequests(fetchMock)).toEqual([]);
-      expect(database.leaseReleases).toBe(1);
+      // The pre-wrap runs before the lease, so a failure never claims one.
+      expect(database.leaseClaims).toBe(0);
+      expect(database.leaseReleases).toBe(0);
       expect(database.updates).toEqual([]);
     }
   );
@@ -1758,6 +1764,40 @@ describe('GitHubUserAuthorizationService KMS refresh writer', () => {
     });
   });
 
+  it('wraps the disconnect refresh before its transaction and makes no KMS call inside it', async () => {
+    const kms = fakeKmsBinding();
+    database.updatedRow = { ...makeRow(), credential_version: 2 };
+    let kmsCallsInTransaction = 0;
+    let kmsCallsBefore = -1;
+    const base = providerFetch();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown) => {
+        if (String(input) === TOKEN_URL) kmsCallsBefore = kms.calls.length;
+        return String(input).includes('/grant')
+          ? new Response(null, { status: 204 })
+          : base(input);
+      })
+    );
+    const binding = {
+      fetch: (input: RequestInfo | URL, init?: RequestInit) => {
+        if (database.depth > 0) kmsCallsInTransaction += 1;
+        return kms.binding.fetch(input, init);
+      },
+    };
+
+    await makeService({ KMS_GCP: binding }).disconnectUserAuthorization('user_1', {
+      authorizationId: 'authorization_1',
+      credentialVersion: 1,
+    });
+
+    expect(kmsCallsBefore).toBe(2);
+    expect(kmsCallsInTransaction).toBe(0);
+    expect(JSON.parse(String(database.updates[0].access_token_encrypted))).toMatchObject({
+      scheme: 'gcp-kms-aes-256-gcm',
+    });
+  });
+
   it('fails a disconnect as retryable before GitHub rotates the grant when Cloud KMS is down', async () => {
     const kms = fakeKmsBinding();
     kms.failWith(503);
@@ -1771,7 +1811,7 @@ describe('GitHubUserAuthorizationService KMS refresh writer', () => {
       })
     ).rejects.toMatchObject({ name: 'GitHubCredentialTemporaryError' });
     expect(tokenRequests(fetchMock)).toEqual([]);
-    expect(database.leaseReleases).toBe(1);
+    expect(database.leaseClaims).toBe(0);
     expect(database.updates).toEqual([]);
     expect(database.deleted).toBe(false);
   });

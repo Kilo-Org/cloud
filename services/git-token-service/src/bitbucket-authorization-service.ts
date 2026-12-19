@@ -356,25 +356,17 @@ export class BitbucketAuthorizationService {
     candidate: ActiveAuthorization,
     minimumValidityMs: number
   ): Promise<BitbucketRefreshOutcome> {
-    const attemptId = newRefreshLeaseAttemptId();
-    const decision = await db.transaction(tx =>
-      this.readRefreshDecision(tx, candidate, attemptId, minimumValidityMs)
-    );
-    if (decision.status !== 'refresh') return decision;
-
-    const writer = await this.prepareCredentialWriter(decision.authorization);
-    if (!writer) {
-      // Nothing was exchanged: give the lease back and keep the stored generation.
-      await db.transaction(tx =>
-        releaseRefreshLease(tx, {
-          kind: 'platform-oauth-credential',
-          credentialId: candidate.credential.id,
-          attemptId,
-        })
-      );
-      return { status: 'temporarily_unavailable' };
-    }
+    // Wrap before claiming the exchange lease: a Cloud KMS failure after the exchange
+    // would discard Bitbucket's rotated refresh token, and Cloud KMS latency inside the
+    // lease would eat the window the exchange needs. The candidate names the AAD.
+    const writer = await this.prepareCredentialWriter(candidate);
+    if (!writer) return { status: 'temporarily_unavailable' };
     try {
+      const attemptId = newRefreshLeaseAttemptId();
+      const decision = await db.transaction(tx =>
+        this.readRefreshDecision(tx, candidate, attemptId, minimumValidityMs)
+      );
+      if (decision.status !== 'refresh') return decision;
       const refreshed = await this.requestRefreshToken(decision.inputs);
       return await db.transaction(tx =>
         this.commitRefresh(tx, candidate, decision.inputs, refreshed, attemptId, writer)
@@ -402,10 +394,7 @@ export class BitbucketAuthorizationService {
     candidate: ActiveAuthorization,
     attemptId: string,
     minimumValidityMs: number
-  ): Promise<
-    | { status: 'refresh'; inputs: BitbucketRefreshInputs; authorization: ActiveAuthorization }
-    | BitbucketRefreshOutcome
-  > {
+  ): Promise<{ status: 'refresh'; inputs: BitbucketRefreshInputs } | BitbucketRefreshOutcome> {
     const lease = {
       kind: 'platform-oauth-credential' as const,
       credentialId: candidate.credential.id,
@@ -460,11 +449,7 @@ export class BitbucketAuthorizationService {
         status: !clientId || !clientSecret ? 'temporarily_unavailable' : 'reconnect_required',
       };
     }
-    return {
-      status: 'refresh',
-      inputs: { clientId, clientSecret, refreshToken },
-      authorization: current.authorization,
-    };
+    return { status: 'refresh', inputs: { clientId, clientSecret, refreshToken } };
   }
 
   private async requestRefreshToken(

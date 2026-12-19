@@ -53,11 +53,13 @@ jest.mock('@slack/web-api', () => ({
   })),
 }));
 
-const mockWriteSlackCredential = jest.fn();
+const mockSealSlackCredential = jest.fn();
+const mockWriteSealedSlackCredential = jest.fn();
 const mockGetSlackCredentialByIntegrationId = jest.fn();
 const mockDecryptSlackBotToken = jest.fn();
 jest.mock('@/lib/integrations/platforms/slack/credential-store', () => ({
-  writeSlackCredential: (...args: unknown[]) => mockWriteSlackCredential(...args),
+  sealSlackCredential: (...args: unknown[]) => mockSealSlackCredential(...args),
+  writeSealedSlackCredential: (...args: unknown[]) => mockWriteSealedSlackCredential(...args),
   getSlackCredentialByIntegrationId: (...args: unknown[]) =>
     mockGetSlackCredentialByIntegrationId(...args),
   decryptSlackBotToken: (...args: unknown[]) => mockDecryptSlackBotToken(...args),
@@ -81,6 +83,7 @@ import type { Owner } from '@/lib/integrations/core/types';
 import type { SlackInstallation } from '@chat-adapter/slack';
 import type * as SlackWebApi from '@slack/web-api';
 import type { PlatformIntegration } from '@kilocode/db/schema';
+import { StaleCredentialSealError } from '@/lib/gcp/kms-envelope';
 import {
   SLACK_DISCONNECT_NEEDS_SUPPORT_MESSAGE,
   SLACK_DISCONNECT_UNCONFIRMED_MESSAGE,
@@ -771,10 +774,12 @@ describe('upsertSlackInstallation', () => {
     mockInsertReturning.mockReset();
     mockInsertValues.mockReturnValue({ returning: mockInsertReturning });
     mockInsertReturning.mockResolvedValue([buildSlackIntegration()]);
-    mockWriteSlackCredential.mockReset();
+    mockSealSlackCredential.mockReset();
+    mockWriteSealedSlackCredential.mockReset();
     mockGetSlackCredentialByIntegrationId.mockReset();
     mockDecryptSlackBotToken.mockReset();
-    mockWriteSlackCredential.mockResolvedValue({ id: 'credential-1' });
+    mockSealSlackCredential.mockImplementation(async (input: unknown) => ({ input }));
+    mockWriteSealedSlackCredential.mockResolvedValue({ id: 'credential-1' });
     mockCaptureException.mockReset();
     // The upsert wraps both writes in one transaction and awaits its callback.
     mockTransaction.mockReset();
@@ -969,14 +974,22 @@ describe('upsertSlackInstallation', () => {
 
     await upsertSlackInstallation({ owner, teamId: 'T123', installation });
 
-    expect(mockWriteSlackCredential).toHaveBeenCalledWith(
-      {
-        integrationId: 'integration-1',
-        slackTeamId: 'T123',
-        owner,
-        botToken: 'xoxb-new-token',
-        botUserId: 'U_NEW_BOT',
-      },
+    // The credential is sealed before the transaction, for the id the insert then uses.
+    const sealedInput = {
+      integrationId: expect.any(String),
+      slackTeamId: 'T123',
+      owner,
+      botToken: 'xoxb-new-token',
+      botUserId: 'U_NEW_BOT',
+    };
+    expect(mockSealSlackCredential).toHaveBeenCalledWith(sealedInput, expect.anything());
+    const insertedId = (mockInsertValues.mock.calls[0][0] as { id: string }).id;
+    expect(mockSealSlackCredential.mock.calls[0][0]).toMatchObject({ integrationId: insertedId });
+    expect(mockTransaction.mock.invocationCallOrder[0]).toBeGreaterThan(
+      mockSealSlackCredential.mock.invocationCallOrder[0]
+    );
+    expect(mockWriteSealedSlackCredential).toHaveBeenCalledWith(
+      { input: sealedInput },
       expect.objectContaining({ insert: expect.any(Function) })
     );
   });
@@ -992,8 +1005,16 @@ describe('upsertSlackInstallation', () => {
 
     await upsertSlackInstallation({ owner, teamId: 'T123', installation });
 
-    expect(mockWriteSlackCredential).toHaveBeenCalledWith(
-      expect.objectContaining({ botToken: 'xoxb-rotated-token', slackTeamId: 'T123' }),
+    expect(mockSealSlackCredential).toHaveBeenCalledWith(
+      expect.objectContaining({
+        integrationId: 'integration-1',
+        botToken: 'xoxb-rotated-token',
+        slackTeamId: 'T123',
+      }),
+      expect.anything()
+    );
+    expect(mockWriteSealedSlackCredential).toHaveBeenCalledWith(
+      { input: expect.objectContaining({ slackTeamId: 'T123' }) },
       expect.objectContaining({ update: expect.any(Function) })
     );
   });
@@ -1001,7 +1022,7 @@ describe('upsertSlackInstallation', () => {
   // A failed credential write fails the install.
   it('fails the install when the credential store write fails', async () => {
     mockLimit.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
-    mockWriteSlackCredential.mockRejectedValue(new Error('encryption not configured'));
+    mockSealSlackCredential.mockRejectedValue(new Error('encryption not configured'));
 
     const installation = {
       botToken: 'xoxb-new-token',
@@ -1012,6 +1033,31 @@ describe('upsertSlackInstallation', () => {
     await expect(upsertSlackInstallation({ owner, teamId: 'T123', installation })).rejects.toThrow(
       'encryption not configured'
     );
+    expect(mockTransaction).not.toHaveBeenCalled();
+  });
+
+  it('refuses a credential sealed for another installation row without opening a transaction', async () => {
+    mockLimit.mockResolvedValue([buildSlackIntegration()]);
+    const installation = {
+      botToken: 'xoxb-new-token',
+      botUserId: 'U_NEW_BOT',
+      teamName: 'Kilo Team',
+    } satisfies SlackInstallation;
+
+    await expect(
+      upsertSlackInstallation({
+        owner,
+        teamId: 'T123',
+        installation,
+        prepared: {
+          integrationId: 'integration-2',
+          integrationExisted: false,
+          credential: { input: { slackTeamId: 'T123' } } as never,
+        },
+      })
+    ).rejects.toBeInstanceOf(StaleCredentialSealError);
+    expect(mockSealSlackCredential).not.toHaveBeenCalled();
+    expect(mockTransaction).not.toHaveBeenCalled();
   });
 });
 
@@ -1045,8 +1091,10 @@ describe('upsertSlackInstallation organization workspace binding', () => {
     mockUpdateSet.mockReturnValue({ where: mockUpdateWhere });
     mockUpdateWhere.mockReturnValue({ returning: mockUpdateReturning });
     mockUpdateReturning.mockResolvedValue([buildSlackIntegration()]);
-    mockWriteSlackCredential.mockReset();
-    mockWriteSlackCredential.mockResolvedValue({ id: 'credential-1' });
+    mockSealSlackCredential.mockReset();
+    mockWriteSealedSlackCredential.mockReset();
+    mockSealSlackCredential.mockImplementation(async (input: unknown) => ({ input }));
+    mockWriteSealedSlackCredential.mockResolvedValue({ id: 'credential-1' });
     mockGetDefaultAllowedModel.mockReset();
     mockGetDefaultAllowedModel.mockResolvedValue(DEFAULT_BOT_MODEL);
   });

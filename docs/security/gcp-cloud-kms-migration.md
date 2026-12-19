@@ -74,13 +74,15 @@ the access token, refresh token, and a custom client secret). It holds
 `cryptoKeyEncrypter` on `scm-oauth` (`GIT_TOKEN_SERVICE_REFRESH_WRITES=1`, the
 default), so with `KMS_GCP` bound every refresh writes a `gcp-kms` envelope.
 
-Every refresh wraps its new DEKs before the provider exchange
-(`GcpKmsEncrypter.prepareSeal`): GitHub refresh tokens are single-use and GitLab
-and Bitbucket rotate theirs, so a Cloud KMS failure after the exchange would
-discard the rotated grant. When the pre-wrap fails, the refresh gives its lease
-back, never calls the provider, and leaves the stored generation untouched. The
-commit transaction then seals locally with AES-256-GCM and makes no Cloud KMS
-call under its lock; each prepared DEK is one-shot and zeroed after use or abort.
+Every refresh wraps its new DEKs (`GcpKmsEncrypter.prepareSeal`) before it claims
+the refresh lease, so the lease window covers only the provider exchange and the
+local commit. GitHub refresh tokens are single-use and GitLab and Bitbucket rotate
+theirs, so a Cloud KMS failure after the exchange would discard the rotated grant.
+When the pre-wrap fails, the refresh claims no lease, never calls the provider, and
+leaves the stored generation untouched. The commit transaction then seals locally
+with AES-256-GCM and makes no Cloud KMS call under its lock; each prepared DEK is
+one-shot and zeroed after use or abort. A GitHub disconnect prepares its writer
+from an unlocked read before it opens its transaction.
 
 ### Wave 1 readers (`IMP-19` Phase 2)
 
@@ -95,8 +97,11 @@ AAD builders: `apps/web` on a confirmed Vercel production deployment, and
 `git-token-service` refreshes wherever `KMS_GCP` is bound. Neither path loads an
 RSA public key, and a KMS failure fails the write closed with no RSA fallback.
 Elsewhere (local, preview, tests) the RSA writers are unchanged. `apps/web`
-writers seal before they take an advisory or row lock and re-seal under the lock
-only when a concurrent writer moved the credential id or version in between.
+writers seal before they open a transaction or take an advisory or row lock (the
+Slack install callback seals before the workspace installation lock). When a
+concurrent writer moved the credential id or version in between, the locked write
+throws `StaleCredentialSealError` and the whole write seals again outside the
+lock, up to two attempts; no Cloud KMS call ever runs under a lock.
 
 `git-token-service` validates the stored envelope and its CryptoKey before any
 Cloud KMS call (`decryptGitTokenKmsEnvelope`), then sorts every failure into one

@@ -16,6 +16,7 @@ const database = vi.hoisted(() => ({
   leaseDenied: false,
   releaseDenied: false,
   leaseReleases: 0,
+  leaseClaims: 0,
 }));
 
 vi.mock('@kilocode/db/client', async importOriginal => {
@@ -63,8 +64,10 @@ vi.mock('@kilocode/db/client', async importOriginal => {
         insert: () => ({
           values: (values: Record<string, unknown>) => ({
             onConflictDoUpdate: () => ({
-              returning: async () =>
-                database.leaseDenied ? [] : [{ attemptId: values.attempt_id as string }],
+              returning: async () => {
+                database.leaseClaims += 1;
+                return database.leaseDenied ? [] : [{ attemptId: values.attempt_id as string }];
+              },
             }),
           }),
         }),
@@ -644,6 +647,7 @@ describe('BitbucketAuthorizationService dual-read', () => {
     database.leaseDenied = false;
     database.releaseDenied = false;
     database.leaseReleases = 0;
+    database.leaseClaims = 0;
     vi.restoreAllMocks();
   });
 
@@ -730,13 +734,19 @@ describe('BitbucketAuthorizationService dual-read', () => {
   it('gives back the exchange lease when a KMS refresh token is temporarily unreadable', async () => {
     const kms = fakeKmsBinding();
     database.row = await kmsRow(kms, { expiresInMs: -1 });
-    kms.failWith(503);
+    // The pre-wrap succeeds; only the unwrap of the stored refresh token is unavailable.
+    const decryptOutage = {
+      fetch: (input: RequestInfo | URL, init?: RequestInit) =>
+        String(input).endsWith(':decrypt')
+          ? Promise.resolve(new Response('{}', { status: 503, headers: { 'Retry-After': '0' } }))
+          : kms.binding.fetch(input, init),
+    };
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
 
     await expect(
       kmsService({
-        KMS_GCP: kms.binding,
+        KMS_GCP: decryptOutage,
         STS: testSts({ BITBUCKET_CLIENT_SECRET: 'client-secret' }),
       }).getAuthorization({ userId: 'user-1' }, BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS)
     ).resolves.toEqual({ status: 'temporarily_unavailable' });
@@ -801,7 +811,7 @@ describe('BitbucketAuthorizationService dual-read', () => {
   });
 
   it.each([403, 503])(
-    'never calls Bitbucket when Cloud KMS fails the pre-wrap with %s: lease released, row untouched',
+    'never claims the lease or calls Bitbucket when the Cloud KMS pre-wrap fails with %s',
     async status => {
       const kms = fakeKmsBinding();
       // An RSA row opens without Cloud KMS, so only the pre-wrap of the new generation fails.
@@ -820,7 +830,9 @@ describe('BitbucketAuthorizationService dual-read', () => {
         }).getAuthorization({ userId: 'user-1' }, BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS)
       ).resolves.toEqual({ status: 'temporarily_unavailable' });
       expect(providerFetch).not.toHaveBeenCalled();
-      expect(database.leaseReleases).toBe(1);
+      // The pre-wrap runs before the lease, so a failure never claims one.
+      expect(database.leaseClaims).toBe(0);
+      expect(database.leaseReleases).toBe(0);
       expect(database.locks).toBe(0);
       expect(database.updates).toEqual([]);
     }

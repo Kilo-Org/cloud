@@ -87,6 +87,11 @@ type RefreshInputs = {
 
 type RefreshPhase = { status: 'refresh'; inputs: RefreshInputs } | RefreshResult;
 type OAuthSecretKind = 'access' | 'refresh' | 'oauth-client-secret';
+const TOKEN_SECRET_KINDS: readonly OAuthSecretKind[] = ['access', 'refresh'];
+const OAUTH_SECRET_KINDS: readonly OAuthSecretKind[] = [
+  ...TOKEN_SECRET_KINDS,
+  'oauth-client-secret',
+];
 
 async function readBoundedJson(response: Response): Promise<unknown> {
   const stream = response.body;
@@ -140,26 +145,25 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
     const now = (this.dependencies.now ?? (() => new Date()))();
     const attemptId = newRefreshLeaseAttemptId();
     try {
-      const phase = await db.transaction(tx => this.readRefreshPhase(tx, input, now, attemptId));
-      if (phase.status !== 'refresh') return phase;
-
-      // Wrap the next generation's DEKs before the exchange: GitLab rotates the refresh
-      // token on use, so a Cloud KMS failure afterwards would discard the new grant.
+      // Wrap the next generation's DEKs before claiming the exchange lease: GitLab
+      // rotates the refresh token on use, so a Cloud KMS failure after the exchange
+      // would discard the new grant, and Cloud KMS latency inside the lease would eat
+      // the window the exchange needs. The candidate row already names every AAD input.
+      const candidate = input.credential;
       const prepared = await this.crypto.prepareSeals({
         scheme: GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
-        aads: this.nextVersionAads(phase.inputs, input),
+        aads: this.nextVersionAads(
+          candidate,
+          input,
+          candidate.oauth_client_secret_encrypted ? OAUTH_SECRET_KINDS : TOKEN_SECRET_KINDS
+        ),
       });
-      if (prepared.status !== 'available') {
-        await db.transaction(tx =>
-          releaseRefreshLease(tx, {
-            kind: 'platform-oauth-credential',
-            credentialId: phase.inputs.credential.id,
-            attemptId,
-          })
-        );
-        return { status: 'temporarily_unavailable' };
-      }
+      if (prepared.status !== 'available') return { status: 'temporarily_unavailable' };
       try {
+        const phase = await db.transaction(tx =>
+          this.readRefreshPhase(tx, input, now, attemptId)
+        );
+        if (phase.status !== 'refresh') return phase;
         const refreshed = await this.requestOAuthRefresh({
           instanceUrl: phase.inputs.instanceUrl,
           clientId: phase.inputs.clientId,
@@ -378,9 +382,14 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
     if (refreshed.status !== 'available') return { status: 'temporarily_unavailable' };
 
     const nextVersion = credential.credential_version + 1;
-    // Both maps come from `nextVersionAads`, so equal rows serialize identically.
-    const expectedAads = this.nextVersionAads({ credential, metadata: inputs.metadata }, input);
-    if (JSON.stringify(seals.aads) !== JSON.stringify(expectedAads)) {
+    // Every secret this generation stores must have been prepared under the locked
+    // row's identity; a seal prepared for a kind this write does not store goes unused.
+    const expectedAads = this.nextVersionAads(
+      credential,
+      input,
+      inputs.metadata.client_id ? OAUTH_SECRET_KINDS : TOKEN_SECRET_KINDS
+    );
+    if (Object.entries(expectedAads).some(([kind, aad]) => seals.aads[kind] !== aad)) {
       return { status: 'temporarily_unavailable' };
     }
     let accessTokenEncrypted: string;
@@ -527,13 +536,10 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
 
   /** The AAD of each secret the refreshed generation (`credential_version + 1`) stores. */
   private nextVersionAads(
-    inputs: Pick<RefreshInputs, 'credential' | 'metadata'>,
-    input: RefreshInput
+    credential: z.infer<typeof GitLabOAuthCredentialRowSchema>,
+    input: RefreshInput,
+    kinds: readonly OAuthSecretKind[]
   ): Record<string, string> {
-    const { credential } = inputs;
-    const kinds: OAuthSecretKind[] = inputs.metadata.client_id
-      ? ['access', 'refresh', 'oauth-client-secret']
-      : ['access', 'refresh'];
     return Object.fromEntries(
       kinds.map(kind => [
         kind,

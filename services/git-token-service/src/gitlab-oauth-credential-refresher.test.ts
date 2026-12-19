@@ -105,6 +105,7 @@ function installDatabase(rows: Array<Record<string, unknown> | undefined>) {
     credentialUpdates: [] as Record<string, unknown>[],
     integrationUpdates: [] as Record<string, unknown>[],
     leases: new Map<string, string>(),
+    leaseClaims: 0,
     releaseDenied: false,
   };
   const tx = {
@@ -116,6 +117,7 @@ function installDatabase(rows: Array<Record<string, unknown> | undefined>) {
         onConflictDoUpdate: vi.fn(() => ({
           returning: vi.fn(async () => {
             if (table !== oauth_refresh_exchange_leases) throw new Error('Unexpected table');
+            state.leaseClaims += 1;
             const credentialId = values.platform_oauth_credential_id as string;
             const attemptId = values.attempt_id as string;
             if (state.leases.has(credentialId)) return [];
@@ -254,10 +256,14 @@ describe('GitLabOAuthCredentialRefresher', () => {
       transaction: (callback: (transaction: typeof tx) => unknown) => callback(tx),
     });
 
+    const crypto = new GitLabCredentialCrypto({});
+    stubSeals(crypto);
+
     await expect(
-      new GitLabOAuthCredentialRefresher({
-        HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
-      }).refresh(input)
+      new GitLabOAuthCredentialRefresher(
+        { HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive },
+        { crypto }
+      ).refresh(input)
     ).resolves.toEqual({ status: 'reconnect_required' });
   });
 
@@ -311,8 +317,8 @@ describe('GitLabOAuthCredentialRefresher', () => {
       transaction: (callback: (transaction: typeof tx) => unknown) => callback(tx),
     });
     const crypto = new GitLabCredentialCrypto({});
-    vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
     stubSeals(crypto);
+    vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
 
     await expect(
       new GitLabOAuthCredentialRefresher(
@@ -451,8 +457,8 @@ describe('GitLabOAuthCredentialRefresher', () => {
     const row = loadedRow(input);
     const state = installDatabase([row]);
     const crypto = new GitLabCredentialCrypto({});
-    vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
     stubSeals(crypto);
+    vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
     const depthDuringCall: number[] = [];
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
       depthDuringCall.push(state.depth);
@@ -484,8 +490,8 @@ describe('GitLabOAuthCredentialRefresher', () => {
     const row = loadedRow(input);
     const state = installDatabase([row]);
     const crypto = new GitLabCredentialCrypto({});
-    vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
     stubSeals(crypto);
+    vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
     vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
       const controller = new AbortController();
       controller.abort(new DOMException('The operation timed out.', 'TimeoutError'));
@@ -536,6 +542,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
     });
     const state = installDatabase([candidate, winner]);
     const crypto = new GitLabCredentialCrypto({});
+    stubSeals(crypto);
     // The refresh token is only read once the exchange already owns the
     // credential, and here the winner's row replaces it before that.
     vi.spyOn(crypto, 'decrypt').mockResolvedValueOnce({
@@ -577,6 +584,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
     });
     const state = installDatabase([candidate, winner]);
     const crypto = new GitLabCredentialCrypto({});
+    stubSeals(crypto);
     vi.spyOn(crypto, 'decrypt').mockResolvedValueOnce({
       status: 'available',
       token: 'winner-token',
@@ -608,8 +616,8 @@ describe('GitLabOAuthCredentialRefresher', () => {
     const row = loadedRow(input);
     const state = installDatabase([row]);
     const crypto = new GitLabCredentialCrypto({});
-    vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
     stubSeals(crypto);
+    vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
 
     await expect(
       new GitLabOAuthCredentialRefresher(
@@ -645,8 +653,8 @@ describe('GitLabOAuthCredentialRefresher', () => {
     const row = loadedRow(input);
     const state = installDatabase([row]);
     const crypto = new GitLabCredentialCrypto({});
-    vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
     stubSeals(crypto);
+    vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
 
     const stalled = Promise.withResolvers<Response>();
     let providerCalls = 0;
@@ -691,8 +699,8 @@ describe('GitLabOAuthCredentialRefresher', () => {
     const state = installDatabase([row]);
     state.releaseDenied = true;
     const crypto = new GitLabCredentialCrypto({});
-    vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
     stubSeals(crypto);
+    vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
 
     await expect(
       new GitLabOAuthCredentialRefresher(
@@ -719,7 +727,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
   });
 
   it.each([403, 503])(
-    'never spends the refresh token when Cloud KMS fails the pre-wrap with %s',
+    'never claims the lease or spends the refresh token when the Cloud KMS pre-wrap fails with %s',
     async status => {
       const input = refreshInput();
       const state = installDatabase([loadedRow(input)]);
@@ -748,6 +756,8 @@ describe('GitLabOAuthCredentialRefresher', () => {
         ).refresh(input)
       ).resolves.toEqual({ status: 'temporarily_unavailable' });
       expect(providerFetch).not.toHaveBeenCalled();
+      // The pre-wrap runs before the lease, so a failure never claims one.
+      expect(state.leaseClaims).toBe(0);
       expect(state.leases.size).toBe(0);
       expect(state.credentialUpdates).toEqual([]);
       expect(state.integrationUpdates).toEqual([]);

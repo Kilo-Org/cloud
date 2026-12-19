@@ -90,7 +90,7 @@ describe('decodeConfigArchive', () => {
     }
   });
 
-  test('rejects a deflated member with a forged under-declared expanded size', () => {
+  test('rejects a deflated member whose declared expanded size is too small', () => {
     const zip = buildZip({
       'instructions/big.md': 'x'.repeat(MAX_IMPORT_ENTRY_EXPANDED_BYTES + 1),
     });
@@ -101,6 +101,18 @@ describe('decodeConfigArchive', () => {
     view.setUint32(centralOffset + 24, 1, true);
 
     expectArchiveError(() => decodeConfigArchive(zip), 'invalid-archive');
+  });
+
+  test('decodes an entry name with invalid UTF-8 bytes without aborting', () => {
+    const zip = buildStoredZip([{ path: 'a', content: 'x' }]);
+    const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+    const centralOffset = view.getUint32(zip.byteLength - 6, true);
+    const localOffset = view.getUint32(centralOffset + 42, true);
+    zip[localOffset + 30] = 0xff;
+    zip[centralOffset + 46] = 0xff;
+
+    const decoded = decodeConfigArchive(zip);
+    expect(decoded.entries).toEqual([{ path: '\uFFFD', content: 'x' }]);
   });
 
   test('keeps an unwrapped single-category archive at its root', () => {

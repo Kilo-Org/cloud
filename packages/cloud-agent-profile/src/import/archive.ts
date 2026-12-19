@@ -135,7 +135,7 @@ type CentralDirectory = {
   offset: number;
 };
 
-const nameDecoder = new TextDecoder('utf-8', { ignoreBOM: false });
+const nameDecoder = new TextDecoder('utf-8', { fatal: false, ignoreBOM: false });
 const INFLATE_INPUT_CHUNK_BYTES = 512;
 
 function invalidArchive(message: string): ImportArchiveError {

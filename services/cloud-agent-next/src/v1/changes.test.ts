@@ -138,9 +138,7 @@ describe('the passive change capture', () => {
 
   it('refuses a blank sandbox without asking any Durable Object', async () => {
     const control = controlStub();
-    const error = await failure(
-      readChangesCapture(env, auth, control, worktreeId, blankWorkspace)
-    );
+    const error = await failure(readChangesCapture(env, auth, control, worktreeId, blankWorkspace));
     expect(error).toMatchObject({ status: 400, code: 'sandbox_has_no_repository' });
     expect(await error.response().json()).toMatchObject({
       error: { code: 'sandbox_has_no_repository', retryable: false },

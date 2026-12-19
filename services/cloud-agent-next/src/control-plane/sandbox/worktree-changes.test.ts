@@ -53,7 +53,7 @@ function listedFile(path: string, revision: number) {
 function snapshot(
   revision: number,
   capturedAt = '2026-08-26T12:00:00.000Z',
-  files = [listedFile('src/example.ts', revision)]
+  files: WorktreeChangesSnapshot['files'] = [listedFile('src/example.ts', revision)]
 ): WorktreeChangesSnapshot {
   return {
     schemaVersion: WORKTREE_CHANGES_SCHEMA_VERSION,

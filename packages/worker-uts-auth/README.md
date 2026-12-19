@@ -77,8 +77,8 @@ challenge names it. When the same Worker also serves an STS metadata document at
   `authorizeCaller` replaces the default registry `allowedClients` check with its callback (the
   registry entry must still exist); `runtimeActor` skips the client check because its workload was
   checked above. Failures get 403 `insufficient_scope`.
-- `exp - iat` must not exceed the scope's `maxLifetimeSeconds` (else 401); delegated workflow
-  tokens use the smaller of `maxLifetimeSeconds` and `UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS`.
+- `exp - iat` must not exceed the scope's `maxLifetimeSeconds` (else 401); delegated tokens use
+  the smaller of `maxLifetimeSeconds` and `UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS`.
   Runtime-lease tokens must be strictly unexpired with no clock-skew grace (else 401).
 - A missing environment mapping, resource origin or feed binding answers 500 (fail closed).
   Library failures keep their status and headers: 401/403 with the challenge, 503 with

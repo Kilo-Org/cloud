@@ -8,15 +8,9 @@ import {
 import { createAwsCloudformationClient } from '@kilocode/worker-utils/aws-cloudformation';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { assumeAwsKiloRole } from './aws-account-access.js';
-import { AwsSetupError } from './aws-errors.js';
+import { AwsSetupError, isTransientAwsRequestError } from './aws-errors.js';
 import type { CloudAgentNextSecretsEnv } from '../secrets.js';
 
-function transient(error: unknown): boolean {
-  return (
-    error instanceof AwsRequestError &&
-    (error.status === 0 || error.status === 429 || error.status >= 500)
-  );
-}
 async function safeRead<T>(read: () => Promise<T>, signal: AbortSignal): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
@@ -24,7 +18,7 @@ async function safeRead<T>(read: () => Promise<T>, signal: AbortSignal): Promise
       return await read();
     } catch (error) {
       signal.throwIfAborted();
-      if (!transient(error) || attempt >= 2) throw error;
+      if (!isTransientAwsRequestError(error) || attempt >= 2) throw error;
       await new Promise(resolve => setTimeout(resolve, [100, 250][attempt]));
     }
   }
@@ -70,7 +64,8 @@ export function createAwsSetupService(
       granted = await safeRead(() => role(externalId), signal);
     } catch (error) {
       // A timeout or AWS outage is not a trust-policy problem the customer can fix.
-      if (signal.aborted || transient(error)) throw new AwsSetupError('byoc_aws_setup_unavailable');
+      if (signal.aborted || isTransientAwsRequestError(error))
+        throw new AwsSetupError('byoc_aws_setup_unavailable');
       throw new AwsSetupError('byoc_aws_role_unavailable');
     }
     const bytes = crypto.getRandomValues(new Uint8Array(64));
@@ -87,7 +82,7 @@ export function createAwsSetupService(
       throw new AwsSetupError('byoc_aws_external_id_not_enforced');
     if (
       signal.aborted ||
-      probes.some(probe => probe.status === 'rejected' && transient(probe.reason))
+      probes.some(probe => probe.status === 'rejected' && isTransientAwsRequestError(probe.reason))
     )
       throw new AwsSetupError('byoc_aws_setup_unavailable');
     if (

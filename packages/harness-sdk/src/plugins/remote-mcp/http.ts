@@ -154,13 +154,14 @@ const parseUrl = (value: string): URL | undefined => {
 };
 
 /**
- * Parses a request URL, requires `http:` or `https:`, applies the destination
- * policy, and strips its fragment.
+ * Parses a destination URL, requires `http:` or `https:`, applies the
+ * destination policy, and strips its fragment. Shared by outbound requests and
+ * OAuth authorization redirects, which must follow the same policy.
  */
-const canonicalRequestUrl = async (
+const validatedDestinationUrl = async (
   requested: string | URL,
   policy: DestinationPolicy
-): Promise<string> => {
+): Promise<URL> => {
   const parsed = parseUrl(typeof requested === 'string' ? requested : requested.href);
   if (parsed === undefined) {
     throw new Error('remote MCP request URL is invalid');
@@ -170,7 +171,7 @@ const canonicalRequestUrl = async (
   }
   await assertAllowedResolvedDestination(parsed, policy);
   parsed.hash = '';
-  return parsed.href;
+  return parsed;
 };
 
 /** A response URL without its fragment, or `undefined` when it cannot be parsed. */
@@ -227,29 +228,35 @@ const discard = (response: Response): void => {
  * 3xx or opaque redirect uniformly across runtimes, and the reply is refused
  * before the transport reads it.
  */
+const destinationPolicyFor = (
+  host: RemoteMcpFetchHost,
+  deadline: Deadline,
+  serverUrl?: string
+): DestinationPolicy => ({
+  loopbackOrigin: loopbackOriginOf(serverUrl),
+  resolveHostAddresses: host.resolveHostAddresses?.bind(host),
+  signal: deadline.signal,
+});
+
 const bounded = (
   host: RemoteMcpFetchHost,
   deadline: Deadline,
   serverUrl?: string
 ): RemoteMcpFetch => {
-  const policy: DestinationPolicy = {
-    loopbackOrigin: loopbackOriginOf(serverUrl),
-    resolveHostAddresses: host.resolveHostAddresses?.bind(host),
-    signal: deadline.signal,
-  };
+  const policy = destinationPolicyFor(host, deadline, serverUrl);
   return async (url, init) => {
     const upstream = init?.signal;
     if (upstream !== undefined && upstream !== null) {
       deadline.link(upstream);
     }
-    const asked = await canonicalRequestUrl(url, policy);
-    const response = await host.fetch(asked, {
+    const asked = await validatedDestinationUrl(url, policy);
+    const response = await host.fetch(asked.href, {
       ...init,
       signal: deadline.signal,
       redirect: 'manual',
       credentials: 'omit',
     });
-    if (redirected(response, asked)) {
+    if (redirected(response, asked.href)) {
       discard(response);
       throw new Error(`remote MCP request was redirected (${String(response.status)})`);
     }
@@ -277,4 +284,12 @@ export type {
   RemoteMcpHostResolver,
   RemoteMcpRequest,
 };
-export { bounded, defaultCallTimeoutMs, defaultTimeoutMs, headersFor, makeDeadline };
+export {
+  bounded,
+  defaultCallTimeoutMs,
+  defaultTimeoutMs,
+  destinationPolicyFor,
+  headersFor,
+  makeDeadline,
+  validatedDestinationUrl,
+};

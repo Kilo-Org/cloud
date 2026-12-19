@@ -964,6 +964,31 @@ describe('environment secrets sealed with Cloud KMS', () => {
     expect(fake.state.events.filter(event => event.startsWith('lock:'))).toEqual([]);
   });
 
+  test('a secret update for a soft-deleted organization makes no Cloud KMS call', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table }) => {
+        if (table === organizations) {
+          return [{ id: ORG_ID, deletedAt: new Date('2026-12-01T00:00:00.000Z') }];
+        }
+        if (table === cloud_agent_environments) {
+          return [environmentRow({ owned_by_user_id: null, owned_by_organization_id: ORG_ID })];
+        }
+        return [];
+      },
+    });
+    const { sealer } = kmsSealer(fake.state.events);
+
+    await expect(
+      updateEnvironment(fake.db, sealer, {
+        owner: ORG_OWNER,
+        environmentId: ENV_ID,
+        secrets: [{ key: 'TOKEN', value: 'rotated-secret' }],
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(fake.state.events).not.toContain('kms-seal');
+    expect(fake.state.events.filter(event => event.startsWith('lock:'))).toEqual([]);
+  });
+
   test('a Cloud KMS failure fails the write and never falls back to RSA', async () => {
     const fake = createFakeDatabase({
       select: ({ table }) => (table === organizations ? [{ id: ORG_ID, deletedAt: null }] : []),

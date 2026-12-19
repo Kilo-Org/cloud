@@ -675,6 +675,16 @@ async function updateEnvironmentInternal(
   // A caller that does not hold the environment is refused before any Cloud KMS call; the locked
   // read below still decides the write. A locked caller already holds the row.
   if (sealsWithKms(encryption) && lockedEnvironment === undefined && secretUpserts.length > 0) {
+    if (input.owner.type === 'organization') {
+      const [organization] = await tx
+        .select({ id: organizations.id, deletedAt: organizations.deleted_at })
+        .from(organizations)
+        .where(and(eq(organizations.id, input.owner.id), isNull(organizations.deleted_at)))
+        .limit(1);
+      if (!organization || organization.deletedAt !== null) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+      }
+    }
     const [owned] = await tx
       .select({ id: cloud_agent_environments.id })
       .from(cloud_agent_environments)

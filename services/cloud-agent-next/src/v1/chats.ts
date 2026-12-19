@@ -646,6 +646,8 @@ function interactionRefusal(
   outcome: Exclude<AnswerAdmissionOutcome, { outcome: 'sent' }>
 ): V1Failure {
   switch (outcome.outcome) {
+    case 'not_found':
+      return notFound('No such chat');
     case 'not_pending':
       return invalid('interaction_not_accepted', 'The interaction is no longer pending');
     case 'queue-full':

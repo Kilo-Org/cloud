@@ -253,6 +253,8 @@ import {
 } from './scheduler';
 import {
   ACTIVE_MEASUREMENT_REVISION,
+  deciderCaseCountForRouter,
+  deciderCaseIdsForRouter,
   deciderCasesForRouter,
   ENGINE_IDENTITY_REVISION,
   minimumCaseRevisions,
@@ -326,7 +328,7 @@ export function expectedCaseCount(
 ): number {
   return kind === 'classifier'
     ? CLASSIFIER_CASES.length
-    : deciderCasesForRouter(router, measurementRevision).length;
+    : deciderCaseCountForRouter(router, measurementRevision);
 }
 
 const DECIDER_CHUNK_SIZE = 1;
@@ -1798,9 +1800,7 @@ async function initializeScheduledRun(env: Env, runId: string): Promise<boolean>
       throw error;
     }
   }
-  const caseIds = deciderCasesForRouter(run.router, run.measurement_revision).map(
-    benchCase => benchCase.id
-  );
+  const caseIds = deciderCaseIdsForRouter(run.router, run.measurement_revision);
   // A user-purpose run exists only for an explicit funded request. Its lanes measure
   // the slots that request still has queued (plus whatever reuse already copied), never
   // the whole catalog: nobody admitted those other cases, so inferring them would spend

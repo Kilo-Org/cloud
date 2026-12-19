@@ -9,7 +9,7 @@ import {
 } from '../cli-runner';
 import { BENCHMARK_CASE_HEADER, issueCaseInferenceCapability } from '../case-inference-capability';
 import { gradeProbeOutput } from '../grading';
-import { PROBE_CASES } from '../datasets/probe-cases';
+import { getProbeCases } from '../datasets/probe-cases';
 import {
   BenchmarkProbeFamilyError,
   PROBE_TIMEOUT_MS,
@@ -20,7 +20,7 @@ import {
 import { PROBE_TEMPLATES, probeTemplate } from './request';
 import { probeFamily } from './family';
 
-const probeCase = PROBE_CASES[0]!;
+const probeCase = getProbeCases()[0]!;
 
 type Reply = {
   status: number;

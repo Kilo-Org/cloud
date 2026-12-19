@@ -1,6 +1,48 @@
-import { describe, expect, it } from 'vitest';
-import { PROBE_CASES, probeCaseId, probeTranscriptFor } from './probe-cases';
-import { PROBE_TRANSCRIPTS } from './probe-transcripts';
+import { describe, expect, it, vi } from 'vitest';
+import { getProbeCases, PROBE_CASE_IDS, probeCaseId, probeTranscriptFor } from './probe-cases';
+import { getProbeTranscripts } from './probe-transcripts';
+
+const PROBE_CASES = getProbeCases();
+const PROBE_TRANSCRIPTS = getProbeTranscripts();
+
+describe('metadata-only probe accessors', () => {
+  it('resolves ids and route keys without building any transcript', async () => {
+    vi.resetModules();
+    const transcripts = await import('./probe-transcripts');
+    const probeCases = await import('./probe-cases');
+    const eligibility = await import('../probe/eligibility');
+    const activation = await import('../probe-activation');
+    const revisions = await import('../measurement-revision');
+    expect(probeCases.PROBE_CASE_IDS).toHaveLength(21);
+    expect(eligibility.PROBE_ROUTE_KEYS).toHaveLength(3);
+    expect(activation.PROBE_ACTIVATION_CASE_IDS).toHaveLength(22);
+    const minimums = revisions.minimumCaseRevisions('efficient', revisions.MEASUREMENT_REVISION);
+    for (const caseId of probeCases.PROBE_CASE_IDS) {
+      expect(minimums[caseId]).toBe(revisions.PROBE_REVISION);
+    }
+    const efficientIds = revisions.deciderCaseIdsForRouter(
+      'efficient',
+      revisions.MEASUREMENT_REVISION
+    );
+    const frontierIds = revisions.deciderCaseIdsForRouter(
+      'frontier',
+      revisions.MEASUREMENT_REVISION
+    );
+    const efficientCount = revisions.deciderCaseCountForRouter(
+      'efficient',
+      revisions.MEASUREMENT_REVISION
+    );
+    const frontierCount = revisions.deciderCaseCountForRouter(
+      'frontier',
+      revisions.MEASUREMENT_REVISION
+    );
+    const probeIds = probeCases.PROBE_CASE_IDS;
+    expect(efficientIds.slice(-probeIds.length)).toEqual(probeIds);
+    expect(efficientCount).toBe(efficientIds.length);
+    expect(frontierCount).toBe(frontierIds.length);
+    expect(transcripts.getProbeTranscriptBuildCount()).toBe(0);
+  });
+});
 
 describe('PROBE_CASES', () => {
   it('cuts every transcript at the end of each step it ran, 21 cases in all', () => {
@@ -9,6 +51,7 @@ describe('PROBE_CASES', () => {
       transcript.session.steps.map((_, index) => probeCaseId(transcript.id, index + 1))
     );
     expect(PROBE_CASES.map(entry => entry.id)).toEqual(expected);
+    expect(PROBE_CASE_IDS).toEqual(expected);
   });
 
   it('keeps ids unique and disjoint from the measured decider cases', () => {

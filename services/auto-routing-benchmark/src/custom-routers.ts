@@ -71,7 +71,7 @@ import { variantFromStorage } from './reasoning-effort';
 import {
   ACTIVE_MEASUREMENT_REVISION,
   CLIENT_EVAL_REVISION,
-  deciderCasesForRouter,
+  deciderCaseCountForRouter,
   PROBE_REVISION,
 } from './measurement-revision';
 import {
@@ -298,7 +298,7 @@ const platformMeasuredAt = (row: Pick<ProfileRow, 'completed_at' | 'updated_at'>
 const clientMeasuredAt = (row: ClientProfileRow) => row.updated_at;
 
 function clientProfileComplete(router: AutoRouter, repetitions: number) {
-  const planned = deciderCasesForRouter(router, CLIENT_EVAL_REVISION).length * repetitions;
+  const planned = deciderCaseCountForRouter(router, CLIENT_EVAL_REVISION) * repetitions;
   return (row: ClientProfileRow) => row.results >= planned;
 }
 

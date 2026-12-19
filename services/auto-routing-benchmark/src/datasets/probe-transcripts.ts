@@ -1,6 +1,8 @@
 import type { ClassifierSubtaskType, ClassifierTaskType } from '@kilocode/auto-routing-contracts';
 import type { ProbeAnswerCheck } from '../grading';
 
+let probeTranscriptBuildCount = 0;
+
 /** One bash call an earlier assistant step made, with exactly what the tool returned. */
 export type ProbeToolCall = { tool: 'bash'; command: string; description: string; output: string };
 
@@ -203,6 +205,7 @@ const ROLLUP_JS = joinLines([
 ]);
 
 function invoiceRollupCase(): ProbeTranscript {
+  probeTranscriptBuildCount += 1;
   const rng = new Rng(0x1d0c1);
   const currencies = ['EUR', 'EUR', 'EUR', 'USD', 'USD', 'GBP', 'CHF', 'SEK'] as const;
   const rows = ['invoice_id,customer,currency,amount_minor,status,issued_on'];
@@ -392,6 +395,7 @@ function accessLog(seed: number, lineCount: number): { text: string; entries: Ac
 type AccessEntry = { line: string; method: string; path: string; status: number };
 
 function accessLatencyCase(): ProbeTranscript {
+  probeTranscriptBuildCount += 1;
   const logs = [
     { name: 'logs/edge-01.log', ...accessLog(0xed6e01, 1200) },
     { name: 'logs/edge-02.log', ...accessLog(0xed6e02, 1200) },
@@ -634,6 +638,7 @@ function i18nValue(leaf: string, column: number, words: readonly number[]): stri
 }
 
 function i18nSyncCase(): ProbeTranscript {
+  probeTranscriptBuildCount += 1;
   const rng = new Rng(0x118a);
   const combos: string[] = [];
   for (const section of I18N_SECTIONS) {
@@ -866,6 +871,7 @@ function envFile(rng: Rng, service: string, env: string, port: number): string {
 }
 
 function envRolloutCase(): ProbeTranscript {
+  probeTranscriptBuildCount += 1;
   const rng = new Rng(0xe7e);
   const files: Record<string, string> = {};
   ENV_SERVICES.forEach((service, index) => {
@@ -1076,6 +1082,7 @@ function grepAfter(text: string, needle: string, after: number): string[] {
 }
 
 function logSplitCase(): ProbeTranscript {
+  probeTranscriptBuildCount += 1;
   const log = appLog();
   const files = {
     'var/log/app.log': log,
@@ -1359,6 +1366,7 @@ const VERIFY_MIGRATIONS_JS = joinLines([
 ]);
 
 function migrationRenumberCase(): ProbeTranscript {
+  probeTranscriptBuildCount += 1;
   const rng = new Rng(0xdb0113);
   const used = new Set<string>();
   const main: Migration[] = [];
@@ -1724,6 +1732,7 @@ function randomOrder(rng: Rng): PricedOrder {
 }
 
 function pricingFixCase(): ProbeTranscript {
+  probeTranscriptBuildCount += 1;
   const rng = new Rng(0x9a1c);
   const named: [string, PricedOrder][] = [
     [
@@ -1995,6 +2004,7 @@ const VALIDATE_V2_JS = joinLines([
 ]);
 
 function userMigrationCase(): ProbeTranscript {
+  probeTranscriptBuildCount += 1;
   const rng = new Rng(0x05e7);
   const records: string[] = [];
   let id = 1000;
@@ -2341,6 +2351,7 @@ function etlEvents(): { files: Record<string, string>; byFile: EtlEvent[][] } {
 }
 
 function etlDedupeCase(): ProbeTranscript {
+  probeTranscriptBuildCount += 1;
   const { files: rawFiles, byFile } = etlEvents();
   const files: Record<string, string> = {
     ...rawFiles,
@@ -2458,14 +2469,120 @@ function etlDedupeCase(): ProbeTranscript {
   };
 }
 
-export const PROBE_TRANSCRIPTS: readonly ProbeTranscript[] = [
-  invoiceRollupCase(),
-  accessLatencyCase(),
-  i18nSyncCase(),
-  envRolloutCase(),
-  logSplitCase(),
-  migrationRenumberCase(),
-  pricingFixCase(),
-  userMigrationCase(),
-  etlDedupeCase(),
+/** Static metadata for every probe transcript, without building its session. */
+export type ProbeTranscriptMetadata = Pick<ProbeTranscript, 'id' | 'taskType' | 'subtaskType'>;
+
+/** Ordered metadata for all probe transcripts, aligned with the generated transcripts. */
+export const PROBE_TRANSCRIPT_METADATA: readonly ProbeTranscriptMetadata[] = [
+  {
+    id: 'cont-agent-tool-invoice-rollup',
+    taskType: 'agentic_execution',
+    subtaskType: 'tool_usage',
+  },
+  {
+    id: 'cont-agent-tool-access-latency',
+    taskType: 'agentic_execution',
+    subtaskType: 'tool_usage',
+  },
+  {
+    id: 'cont-agent-tool-i18n-sync',
+    taskType: 'agentic_execution',
+    subtaskType: 'tool_usage',
+  },
+  {
+    id: 'cont-agent-term-env-rollout',
+    taskType: 'agentic_execution',
+    subtaskType: 'terminal_operations',
+  },
+  {
+    id: 'cont-agent-term-log-split',
+    taskType: 'agentic_execution',
+    subtaskType: 'terminal_operations',
+  },
+  {
+    id: 'cont-agent-term-migration-renumber',
+    taskType: 'agentic_execution',
+    subtaskType: 'terminal_operations',
+  },
+  {
+    id: 'cont-agent-multi-pricing-fix',
+    taskType: 'agentic_execution',
+    subtaskType: 'multi_step_execution',
+  },
+  {
+    id: 'cont-agent-multi-user-migration',
+    taskType: 'agentic_execution',
+    subtaskType: 'multi_step_execution',
+  },
+  {
+    id: 'cont-agent-multi-etl-dedupe',
+    taskType: 'agentic_execution',
+    subtaskType: 'multi_step_execution',
+  },
 ];
+
+const PROBE_TRANSCRIPT_BUILDERS: Readonly<Record<string, () => ProbeTranscript>> = {
+  'cont-agent-tool-invoice-rollup': invoiceRollupCase,
+  'cont-agent-tool-access-latency': accessLatencyCase,
+  'cont-agent-tool-i18n-sync': i18nSyncCase,
+  'cont-agent-term-env-rollout': envRolloutCase,
+  'cont-agent-term-log-split': logSplitCase,
+  'cont-agent-term-migration-renumber': migrationRenumberCase,
+  'cont-agent-multi-pricing-fix': pricingFixCase,
+  'cont-agent-multi-user-migration': userMigrationCase,
+  'cont-agent-multi-etl-dedupe': etlDedupeCase,
+};
+
+/** How long a built transcript stays cached before it is rebuilt on next access. */
+export const PROBE_TRANSCRIPT_CACHE_TTL_MS = 5 * 60 * 1000;
+
+/** Holds every defined transcript at most once; derived from the dataset so it cannot drift. */
+const PROBE_TRANSCRIPT_CACHE_MAX_ENTRIES = Math.max(
+  PROBE_TRANSCRIPT_METADATA.length,
+  Object.keys(PROBE_TRANSCRIPT_BUILDERS).length
+);
+
+type CachedProbeTranscript = { value: ProbeTranscript; expiresAt: number };
+
+const probeTranscriptCache = new Map<string, CachedProbeTranscript>();
+
+function evictExpiredProbeTranscripts(now: number): void {
+  for (const [id, cached] of probeTranscriptCache) {
+    if (cached.expiresAt <= now) probeTranscriptCache.delete(id);
+  }
+}
+
+/** Builds or returns the cached transcript for `id`, constructing it only on demand. */
+export function getProbeTranscript(id: string): ProbeTranscript {
+  const builder = Object.hasOwn(PROBE_TRANSCRIPT_BUILDERS, id)
+    ? PROBE_TRANSCRIPT_BUILDERS[id]
+    : undefined;
+  if (!builder) throw new Error(`unknown probe transcript: ${id}`);
+  const now = Date.now();
+  evictExpiredProbeTranscripts(now);
+  const cached = probeTranscriptCache.get(id);
+  if (cached) return cached.value;
+  const value = builder();
+  probeTranscriptCache.set(id, { value, expiresAt: now + PROBE_TRANSCRIPT_CACHE_TTL_MS });
+  while (probeTranscriptCache.size > PROBE_TRANSCRIPT_CACHE_MAX_ENTRIES) {
+    const oldest = probeTranscriptCache.keys().next().value;
+    if (oldest === undefined) break;
+    probeTranscriptCache.delete(oldest);
+  }
+  return value;
+}
+
+/** Returns every probe transcript, building any that are not cached. */
+export function getProbeTranscripts(): readonly ProbeTranscript[] {
+  return PROBE_TRANSCRIPT_METADATA.map(metadata => getProbeTranscript(metadata.id));
+}
+
+/** Drop cached transcripts so later accessors rebuild them from their builders. */
+export function clearProbeTranscriptCache(): void {
+  probeTranscriptCache.clear();
+}
+
+/** Number of transcript builder invocations since this module was loaded. */
+export function getProbeTranscriptBuildCount(): number {
+  return probeTranscriptBuildCount;
+}

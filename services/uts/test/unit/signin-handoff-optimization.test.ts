@@ -21,12 +21,13 @@ import type {
   OrgsDirectory,
   SsoAuthority,
 } from '../../src/sso-authority/ports';
+import type * as FlowStore from '../../src/signin/providers/flow-store';
 import { signInInput } from '../secrets-support';
 
 const flowStartSpy = vi.hoisted(() => vi.fn());
 
 vi.mock('../../src/signin/providers/flow-store', async importOriginal => {
-  const actual = await importOriginal<typeof import('../../src/signin/providers/flow-store')>();
+  const actual = await importOriginal<typeof FlowStore>();
   return { ...actual, startFlow: flowStartSpy };
 });
 

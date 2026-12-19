@@ -2820,6 +2820,7 @@ export const runtimeHandles = uts.table(
       name: 'runtime_handles_sandbox_grant_id_fkey',
     }).onDelete('cascade'),
     unique('runtime_handles_credential_hash_key').on(table.credentialHash),
+    index('runtime_handles_expires_at_idx').using('btree', table.expiresAt),
     check('runtime_handles_credential_hash_check', sql`(octet_length(credential_hash) = 32)`),
   ]
 );

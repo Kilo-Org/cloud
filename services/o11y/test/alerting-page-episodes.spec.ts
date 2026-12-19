@@ -313,6 +313,41 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function makeConcurrencyTracker() {
+  let active = 0;
+  let peak = 0;
+  return {
+    get peak() {
+      return peak;
+    },
+    async track<T>(fn: () => Promise<T>): Promise<T> {
+      active += 1;
+      peak = Math.max(peak, active);
+      try {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        return await fn();
+      } finally {
+        active -= 1;
+      }
+    },
+  };
+}
+
+function trackKvIo(kv: KVNamespace) {
+  const getTracker = makeConcurrencyTracker();
+  const putTracker = makeConcurrencyTracker();
+  const typed = kv as unknown as {
+    get: (key: string) => Promise<string | null>;
+    put: (key: string, value: string, options?: unknown) => Promise<void>;
+  };
+  const baseGet = typed.get;
+  const basePut = typed.put;
+  typed.get = (key: string) => getTracker.track(() => baseGet(key));
+  typed.put = (key: string, value: string, options?: unknown) =>
+    putTracker.track(() => basePut(key, value, options));
+  return { getPeak: () => getTracker.peak, putPeak: () => putTracker.peak };
+}
+
 describe('evaluateAlerts SLO page episodes', () => {
   it('filters error-rate and TTFB Analytics Engine queries by configured models in SQL', async () => {
     const kv = makeKv();
@@ -963,5 +998,147 @@ describe('evaluateAlerts SLO page episodes', () => {
     kv.failPuts.clear();
     await evaluateAlerts(env);
     expect(slackMessages.filter(message => message.webhook === PAGE_WEBHOOK)).toHaveLength(2);
+  });
+
+  it('runs per-dimension page KV and Slack I/O concurrently within the bound and isolates failures', async () => {
+    const models = ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7'];
+    const failingModel = 'm3';
+    const kv = makeKv();
+    const { getPeak } = trackKvIo(kv);
+    const slackTracker = makeConcurrencyTracker();
+    const aboveRows = (sql: string) =>
+      sql.includes("blob4 = '1'")
+        ? models.map(model => ({
+            provider: 'openai',
+            model,
+            client_name: 'kilo-gateway',
+            weighted_errors: 1_000,
+            weighted_total: 10_000,
+          }))
+        : [];
+    const { fetchFn, slackMessages } = makeFetch({
+      mode: 'empty',
+      backlog: 0,
+      rows: aboveRows,
+      failSlack: body => body.includes('PAGE') && body.includes(failingModel),
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.startsWith('https://hooks.slack.com/')) {
+          return slackTracker.track(() => fetchFn(input, init));
+        }
+        return fetchFn(input, init);
+      })
+    );
+    const configs = models.map(model => ({ ...errorConfig, model }));
+    const env = makeEnv(kv, makeConfigNamespace(configs, []));
+
+    await expect(evaluateAlerts(env)).rejects.toThrow(
+      /error_rate page episode \(openai\/m3\/kilo-gateway\)/
+    );
+
+    expect(getPeak()).toBe(6);
+    expect(slackTracker.peak).toBe(6);
+    for (const model of models) {
+      const key = `o11y:episode:page:error_rate:openai:${model}:kilo-gateway`;
+      expect(kv.store.has(key), model).toBe(model !== failingModel);
+    }
+    expect(
+      slackMessages
+        .filter(message => message.webhook === PAGE_WEBHOOK)
+        .map(message => JSON.stringify(message.body))
+    ).toHaveLength(models.length - 1);
+  });
+
+  it('runs per-dimension ticket KV and Slack I/O concurrently within the bound', async () => {
+    const models = ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7'];
+    const kv = makeKv();
+    const { getPeak, putPeak } = trackKvIo(kv);
+    const slackTracker = makeConcurrencyTracker();
+    const aboveRows = models.map(model => ({
+      provider: 'openai',
+      model,
+      client_name: 'kilo-gateway',
+      weighted_errors: 1_000,
+      weighted_total: 10_000,
+    }));
+    let ticketLongSeen = false;
+    const { fetchFn, slackMessages } = makeFetch({
+      mode: 'empty',
+      backlog: 0,
+      rows: sql => {
+        if (!sql.includes("blob4 = '1'")) return [];
+        if (sql.includes("INTERVAL '360' MINUTE")) {
+          ticketLongSeen = true;
+          return aboveRows;
+        }
+        if (sql.includes("INTERVAL '30' MINUTE")) return ticketLongSeen ? aboveRows : [];
+        return [];
+      },
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.startsWith('https://hooks.slack.com/')) {
+          return slackTracker.track(() => fetchFn(input, init));
+        }
+        return fetchFn(input, init);
+      })
+    );
+    const configs = models.map(model => ({ ...errorConfig, model }));
+    const env = makeEnv(kv, makeConfigNamespace(configs, []));
+
+    await evaluateAlerts(env);
+
+    expect(getPeak()).toBe(6);
+    expect(putPeak()).toBe(6);
+    expect(slackTracker.peak).toBe(6);
+    expect(slackMessages.filter(message => message.webhook === TICKET_WEBHOOK)).toHaveLength(
+      models.length
+    );
+  });
+
+  it('runs per-dimension recovery KV I/O concurrently within the bound', async () => {
+    const models = ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7'];
+    const kv = makeKv();
+    const { getPeak, putPeak } = trackKvIo(kv);
+    for (const model of models) {
+      kv.store.set(
+        `o11y:episode:page:error_rate:openai:${model}:kilo-gateway`,
+        JSON.stringify({ active: true, consecutiveBelowCount: 0 })
+      );
+    }
+    const { fetchFn } = makeFetch({
+      mode: 'empty',
+      backlog: 0,
+      rows: sql =>
+        sql.includes("blob4 = '1'")
+          ? models.map(model => ({
+              provider: 'openai',
+              model,
+              client_name: 'kilo-gateway',
+              weighted_errors: 0,
+              weighted_total: 10_000,
+            }))
+          : [],
+    });
+    vi.stubGlobal('fetch', fetchFn);
+    const configs = models.map(model => ({ ...errorConfig, model }));
+    const env = makeEnv(kv, makeConfigNamespace(configs, []));
+
+    await evaluateAlerts(env);
+
+    expect(getPeak()).toBe(6);
+    expect(putPeak()).toBe(6);
+    for (const model of models) {
+      expect(kv.store.get(`o11y:episode:page:error_rate:openai:${model}:kilo-gateway`)).toBe(
+        JSON.stringify({ active: true, consecutiveBelowCount: 1 })
+      );
+    }
   });
 });

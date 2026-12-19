@@ -63,6 +63,28 @@ function isUsableSample(total: number, bad: number, minRequests: number): boolea
   return total >= minRequests && total > 0 && bad <= total;
 }
 
+/**
+ * Per-dimension alert I/O runs with bounded concurrency, matching Cloudflare
+ * Workers' simultaneous outbound connection limit.
+ */
+const ALERT_IO_CONCURRENCY = 6;
+
+async function forEachWithConcurrency<T>(
+  items: readonly T[],
+  run: (item: T) => Promise<void>
+): Promise<void> {
+  if (items.length === 0) return;
+
+  let next = 0;
+  const workers = Array.from({ length: Math.min(ALERT_IO_CONCURRENCY, items.length) }, async () => {
+    while (next < items.length) {
+      const item = items[next++];
+      await run(item);
+    }
+  });
+  await Promise.all(workers);
+}
+
 /** Episode reads at most once per dimension per tick, reused by every phase. */
 type EpisodeReadCache = Map<string, Promise<AlertEpisodeRead>>;
 
@@ -484,12 +506,21 @@ async function applyPageCrossings(
   deliveredPages: Set<string>,
   episodeReads: EpisodeReadCache
 ): Promise<void> {
+  const eligible: Array<{
+    key: DimensionKey;
+    sample: WindowSample;
+    alert: SloAlertPayload;
+  }> = [];
   for (const [key, sample] of outcome) {
     // Error rate and TTFB share dimension keys, so the in-tick guard is scoped
     // by alert type as well.
     const guard = `${alertType}:${key}`;
     if (sample.alert === null || pagedThisTick.has(guard)) continue;
+    eligible.push({ key, sample, alert: sample.alert });
+  }
 
+  await forEachWithConcurrency(eligible, async ({ key, sample, alert }) => {
+    const guard = `${alertType}:${key}`;
     try {
       const scope = `page:${alertType}`;
       const current = await readEpisodeCached(
@@ -525,7 +556,7 @@ async function applyPageCrossings(
             transition.state
           );
         }
-        continue;
+        return;
       }
 
       pagedThisTick.add(guard);
@@ -543,7 +574,7 @@ async function applyPageCrossings(
           sample.clientName
         ));
       if (!alreadyPaged) {
-        await sendAlertNotification(sample.alert, env);
+        await sendAlertNotification(alert, env);
       }
       // Slack accepted the page: record it before any storage write, so a
       // failed state or marker write cannot let an alternate ticket repeat it.
@@ -584,7 +615,7 @@ async function applyPageCrossings(
         )
       );
     }
-  }
+  });
 }
 
 /**
@@ -603,10 +634,14 @@ async function applyPageRecovery(
   errors: unknown[],
   episodeReads: EpisodeReadCache
 ): Promise<void> {
+  const eligible: Array<WindowSample & { observedWindows: number }> = [];
   for (const sample of evidence.samples.values()) {
     if (sample.alert !== null) continue;
     if (sample.observedWindows < evidence.pageWindowCount) continue;
+    eligible.push(sample);
+  }
 
+  await forEachWithConcurrency(eligible, async sample => {
     try {
       const scope = `page:${alertType}`;
       const current = await readEpisodeCached(
@@ -631,7 +666,7 @@ async function applyPageRecovery(
           sample.model,
           sample.clientName
         );
-        if (!legacyPaged) continue;
+        if (!legacyPaged) return;
 
         const seeded = transitionAlertEpisode({ active: true, consecutiveBelowCount: 0 }, 'below');
         await writeAlertEpisodeState(
@@ -650,7 +685,7 @@ async function applyPageRecovery(
           sample.clientName,
           seeded.state
         );
-        continue;
+        return;
       }
 
       const transition = transitionAlertEpisode(current.state, 'below');
@@ -680,7 +715,7 @@ async function applyPageRecovery(
         )
       );
     }
-  }
+  });
 }
 
 function pageBreachKeys(evidence: PageEvidence): Set<DimensionKey> {
@@ -708,15 +743,22 @@ async function fireWindowAlerts(
   deliveredPages: Set<string>,
   errors: unknown[]
 ): Promise<void> {
+  const eligible: Array<{
+    key: DimensionKey;
+    sample: WindowSample;
+    alert: SloAlertPayload;
+  }> = [];
   for (const [key, sample] of outcome) {
-    const alert = sample.alert;
-    if (alert === null) continue;
+    if (sample.alert === null) continue;
+    eligible.push({ key, sample, alert: sample.alert });
+  }
 
+  await forEachWithConcurrency(eligible, async ({ key, sample, alert }) => {
     try {
       const pageGuard = `${alertType}:${key}`;
       // Only a confirmed page delivery suppresses the alternate ticket; an
       // observed breach with no confirmed outcome keeps its cooldown check.
-      if (pageBreaches.has(key) && deliveredPages.has(pageGuard)) continue;
+      if (pageBreaches.has(key) && deliveredPages.has(pageGuard)) return;
 
       const suppressed = await shouldSuppress(
         env.O11Y_ALERT_STATE,
@@ -726,7 +768,7 @@ async function fireWindowAlerts(
         sample.model,
         sample.clientName
       );
-      if (suppressed) continue;
+      if (suppressed) return;
 
       await sendAlertNotification(alert, env);
       await recordAlertFired(
@@ -745,7 +787,7 @@ async function fireWindowAlerts(
         )
       );
     }
-  }
+  });
 }
 
 /**

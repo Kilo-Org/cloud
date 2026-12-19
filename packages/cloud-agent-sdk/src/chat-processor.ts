@@ -82,7 +82,9 @@ function acceptVersion(sessionStorage: SessionStorage, event: ChatEvent): boolea
         const rowPresent =
           partId === undefined
             ? sessionStorage.getMessageInfo(messageId) !== undefined
-            : sessionStorage.getPart(messageId, partId) !== undefined;
+            : sessionStorage.hasPart
+              ? sessionStorage.hasPart(messageId, partId)
+              : sessionStorage.getPart(messageId, partId) !== undefined;
         if (rowPresent) return false;
       }
     } else if (current.eventId !== undefined && version.eventId === undefined) {

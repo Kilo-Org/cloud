@@ -12,7 +12,7 @@ import {
   reportHomeWidgetRefreshError as report,
 } from '../../../modules/home-widget-refresh/bridge';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { isSignOutTeardownActive } from '@/lib/auth/token-owner';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import { type MobileWidgetGrant, revokeMobileGrant } from '@/lib/auth/uts-protocol';
 import { issueMobileWidgetGrant, widgetGrantOwner } from '@/lib/auth/uts-session';
@@ -176,7 +176,7 @@ async function configureHomeWidget(
   if (clearPromise !== null) {
     await clearPromise;
   }
-  if (isGlanceableFixtureHeld() || isSignOutTeardownActive()) {
+  if (isGlanceableFixtureHeld() || isSignOutActive()) {
     return;
   }
   const data = getLastHomeWidgetData();
@@ -184,7 +184,7 @@ async function configureHomeWidget(
     data === null ||
     data.snapshot.status === 'signed_out' ||
     data.snapshot.status === 'privacy' ||
-    isSignOutTeardownActive() ||
+    isSignOutActive() ||
     isGlanceableOrgLost()
   ) {
     await clearHomeWidgetRefresh();
@@ -202,7 +202,7 @@ async function configureHomeWidget(
     configurationEpoch !== epoch ||
     currentAuthEpoch() !== authEpoch ||
     getTerminalBlankEpoch() !== blankEpoch ||
-    isSignOutTeardownActive() ||
+    isSignOutActive() ||
     isGlanceableOrgLost() ||
     isGlanceableFixtureHeld() ||
     getLastHomeWidgetData()?.snapshot.scopeKey !== scopeKey;

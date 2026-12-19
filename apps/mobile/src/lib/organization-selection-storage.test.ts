@@ -5,7 +5,6 @@ import {
   readOrganizationSelection,
   writeOrganizationSelection,
 } from './organization-selection-storage';
-import { setSignOutTeardownActive } from '@/lib/auth/auth-transition-state';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { ORGANIZATION_PERSONAL_STORAGE_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
@@ -27,7 +26,6 @@ vi.mock('@/lib/auth/account-metadata-write', () => ({
 beforeEach(() => {
   vi.clearAllMocks();
   setSignOutActive(false);
-  setSignOutTeardownActive(false);
   hoisted.getItemAsync.mockResolvedValue(null);
   hoisted.setAccountMetadata.mockResolvedValue(undefined);
   hoisted.deleteAccountMetadata.mockResolvedValue(undefined);
@@ -35,7 +33,6 @@ beforeEach(() => {
 
 afterEach(() => {
   setSignOutActive(false);
-  setSignOutTeardownActive(false);
 });
 
 describe('readOrganizationSelection', () => {
@@ -252,21 +249,14 @@ describe('writeOrganizationSelection', () => {
 });
 
 describe('sign-out and account-switch fencing', () => {
-  it.each(['sign-out', 'teardown'] as const)(
-    'drops a selection write scheduled while %s is active',
-    async state => {
-      if (state === 'sign-out') {
-        setSignOutActive(true);
-      } else {
-        setSignOutTeardownActive(true);
-      }
+  it('drops a selection write scheduled while the auth-transition fence is active', async () => {
+    setSignOutActive(true);
 
-      await writeOrganizationSelection('org-previous', () => true);
+    await writeOrganizationSelection('org-previous', () => true);
 
-      expect(hoisted.setAccountMetadata).not.toHaveBeenCalled();
-      expect(hoisted.deleteAccountMetadata).not.toHaveBeenCalled();
-    }
-  );
+    expect(hoisted.setAccountMetadata).not.toHaveBeenCalled();
+    expect(hoisted.deleteAccountMetadata).not.toHaveBeenCalled();
+  });
 
   it('drops a queued write that would otherwise land after a clear', async () => {
     const gate = Promise.withResolvers<undefined>();
@@ -294,7 +284,7 @@ describe('sign-out and account-switch fencing', () => {
     await vi.waitFor(() => {
       expect(hoisted.setAccountMetadata).toHaveBeenCalled();
     });
-    setSignOutTeardownActive(true);
+    setSignOutActive(true);
     gate.resolve(undefined);
     await write;
 

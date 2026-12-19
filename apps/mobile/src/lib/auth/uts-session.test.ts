@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
-import { setSignOutTeardownActive } from './auth-transition-state';
+import { setSignOutActive } from './sign-out-state';
 import {
   CLOUD_AGENT_SESSIONS_READ_SCOPE,
   EVENT_SCOPE,
@@ -182,7 +182,7 @@ function scopeOrigin(scope: string): string {
 beforeEach(() => {
   vi.stubGlobal('__DEV__', true);
   bumpAuthEpoch();
-  setSignOutTeardownActive(false);
+  setSignOutActive(false);
   deps.store.clear();
   deps.requestUtsTokens.mockReset();
   deps.revokeMobileGrant.mockReset().mockResolvedValue(undefined);

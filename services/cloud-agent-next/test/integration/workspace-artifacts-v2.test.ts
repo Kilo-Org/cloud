@@ -96,6 +96,29 @@ async function reservationExists(
   );
 }
 
+type SqlExec = DurableObjectState['storage']['sql']['exec'];
+type CapturedSql = { query: string; params: unknown[]; cursor: ReturnType<SqlExec> };
+
+function captureSql(state: DurableObjectState) {
+  const exec = state.storage.sql.exec.bind(state.storage.sql);
+  const captured: CapturedSql[] = [];
+  state.storage.sql.exec = ((query: string, ...params: unknown[]) => {
+    const cursor = exec(query, ...params);
+    captured.push({ query, params, cursor });
+    return cursor;
+  }) as SqlExec;
+  return {
+    captured,
+    restore: () => {
+      state.storage.sql.exec = exec;
+    },
+    explain: (entry: CapturedSql) =>
+      [...exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${entry.query}`, ...entry.params)]
+        .map(row => row.detail)
+        .join(' | '),
+  };
+}
+
 afterEach(async () => {
   await reset();
 });
@@ -563,6 +586,11 @@ describe('workspace artifact index', () => {
       const reservation = state.storage.kv.get<{ expiresAt: number }>(key);
       if (reservation === undefined) throw new Error('missing reservation');
       state.storage.kv.put(key, { ...reservation, expiresAt: Date.now() - 1 });
+      const db = drizzle(state.storage, { logger: false });
+      db.update(workspaceArtifactOrphans)
+        .set({ queued_at: Date.now() - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS - 1 })
+        .where(eq(workspaceArtifactOrphans.object_key, reserved.objectKey))
+        .run();
     });
 
     expect(
@@ -838,6 +866,7 @@ describe('workspace artifact index', () => {
 
     await runInDurableObject(stub, (_instance, state) => {
       const db = drizzle(state.storage, { logger: false });
+      const dueAt = Date.now() - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS - 1;
       for (const row of db
         .select({ objectKey: workspaceArtifactOrphans.object_key })
         .from(workspaceArtifactOrphans)
@@ -848,6 +877,7 @@ describe('workspace artifact index', () => {
           state.storage.kv.put(key, { ...reservation, expiresAt: Date.now() - 1 });
         }
       }
+      db.update(workspaceArtifactOrphans).set({ queued_at: dueAt }).run();
     });
     expect(
       await stub.reserveWorkspaceArtifactUpload(who, {
@@ -995,5 +1025,252 @@ describe('workspace artifact index', () => {
       reserved.objectKey
     );
     expect(await reservationExists(stub, reserved.objectKey)).toBe(true);
+  });
+
+  it('skips KV reads and uses the queued_at index when no orphan is due', async () => {
+    const sandboxId = `artifacts_${crypto.randomUUID()}`;
+    const stub = newSandbox(sandboxId);
+    await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      const now = Date.now();
+      const freshKey = `${sandboxId}/fresh`;
+      const dueKey = `${sandboxId}/due`;
+      db.insert(workspaceArtifactOrphans).values({ object_key: freshKey, queued_at: now }).run();
+      state.storage.kv.put(`workspace_artifact_reservation:${freshKey}`, {
+        sandboxId,
+        expiresAt: now + WORKSPACE_ARTIFACT_RESERVATION_TTL_MS,
+        sizeBytes: 1,
+      });
+
+      let kvReads = 0;
+      const storage = {
+        kv: {
+          get: (...args: Parameters<typeof state.storage.kv.get>) => {
+            kvReads += 1;
+            return state.storage.kv.get(...args);
+          },
+          put: (...args: Parameters<typeof state.storage.kv.put>) => state.storage.kv.put(...args),
+          delete: (...args: Parameters<typeof state.storage.kv.delete>) =>
+            state.storage.kv.delete(...args),
+          list: (...args: Parameters<typeof state.storage.kv.list>) =>
+            state.storage.kv.list(...args),
+        },
+      } as unknown as Pick<DurableObjectStorage, 'kv'>;
+      const index = createWorkspaceArtifactIndex({ db, storage, sandboxId });
+
+      const capture = captureSql(state);
+      let claimed: string[] = [];
+      try {
+        claimed = index.claimOrphans(100, now);
+      } finally {
+        capture.restore();
+      }
+      expect(claimed).toEqual([]);
+      expect(kvReads).toBe(0);
+      const claimQuery = capture.captured.find(
+        entry =>
+          entry.query.includes('"workspace_artifact_orphans"') &&
+          entry.query.includes('queued_at') &&
+          entry.query.toLowerCase().includes('order by')
+      );
+      if (claimQuery === undefined) throw new Error('claim query not captured');
+      expect(capture.explain(claimQuery)).toMatch(
+        /SEARCH workspace_artifact_orphans USING (COVERING )?INDEX workspace_artifact_orphans_queued_at_idx/i
+      );
+
+      db.insert(workspaceArtifactOrphans)
+        .values({
+          object_key: dueKey,
+          queued_at: now - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS - 1,
+        })
+        .run();
+      expect(index.claimOrphans(100, now)).toEqual([dueKey]);
+      expect(kvReads).toBe(1);
+    });
+  });
+
+  it('uses primary-key range predicates for literal replay prefixes', async () => {
+    const sandboxId = `artifacts_${crypto.randomUUID()}`;
+    const stub = newSandbox(sandboxId);
+    await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      let clock = 1000;
+      const index = createWorkspaceArtifactIndex({
+        db,
+        storage: state.storage,
+        sandboxId,
+        now: () => clock,
+      });
+      const prefix = 'v1-idempotency/worktree_a/';
+      const matching = `${prefix}row/one.json`;
+      const underscoreWildcard = 'v1-idempotency/worktreeXa/row/one.json';
+      const neighbor = 'v1-idempotency/worktree_b/row/one.json';
+      for (const objectKey of [matching, underscoreWildcard, neighbor]) {
+        db.insert(workspaceArtifactOrphans)
+          .values({ object_key: objectKey, queued_at: 5000 })
+          .run();
+      }
+
+      const capture = captureSql(state);
+      try {
+        index.expireReplayArtifacts(prefix);
+      } finally {
+        capture.restore();
+      }
+      const expireQuery = capture.captured.find(
+        entry =>
+          entry.query.toLowerCase().includes('update') &&
+          entry.query.includes('"workspace_artifact_orphans"')
+      );
+      if (expireQuery === undefined) throw new Error('expire query not captured');
+      expect(capture.explain(expireQuery)).toMatch(
+        /SEARCH workspace_artifact_orphans USING (COVERING )?INDEX sqlite_autoindex_workspace_artifact_orphans_1/i
+      );
+      const rowsByKey = new Map(
+        db
+          .select({
+            objectKey: workspaceArtifactOrphans.object_key,
+            queuedAt: workspaceArtifactOrphans.queued_at,
+          })
+          .from(workspaceArtifactOrphans)
+          .all()
+          .map(row => [row.objectKey, row.queuedAt] as const)
+      );
+      expect(rowsByKey.get(matching)).toBe(clock);
+      expect(rowsByKey.get(underscoreWildcard)).toBe(5000);
+      expect(rowsByKey.get(neighbor)).toBe(5000);
+
+      const reserveCapture = captureSql(state);
+      let reserved: ReturnType<typeof index.reserve> | undefined;
+      try {
+        reserved = index.reserve({ relativePath: 'notes.txt', sizeBytes: 4 });
+      } finally {
+        reserveCapture.restore();
+      }
+      expect(reserved?.status).toBe('ok');
+      const countQuery = reserveCapture.captured.find(
+        entry =>
+          entry.query.includes('"workspace_artifact_orphans"') &&
+          entry.query.toLowerCase().includes('select count(*)')
+      );
+      if (countQuery === undefined) throw new Error('queued orphan count query not captured');
+      expect(reserveCapture.explain(countQuery)).toMatch(
+        /sqlite_autoindex_workspace_artifact_orphans_1/i
+      );
+    });
+  });
+
+  it('counts only non-replay orphans across the primary-key prefix boundary', async () => {
+    const sandboxId = `artifacts_${crypto.randomUUID()}`;
+    const stub = newSandbox(sandboxId);
+    const who = identity(sandboxId);
+    await setAllocation(stub, {
+      state: 'connected',
+      allocationId: 'allocation-1',
+      wrapperId: 'wrapper-1',
+    });
+    await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      const replayPrefix = 'v1-idempotency/';
+      const belowPrefixCount = Math.floor(WORKSPACE_ARTIFACT_MAX_FILES / 2);
+      const atUpperBoundCount = WORKSPACE_ARTIFACT_MAX_FILES - belowPrefixCount;
+      for (let i = 0; i < belowPrefixCount; i += 1) {
+        db.insert(workspaceArtifactOrphans)
+          .values({ object_key: `v1-idempotency.${i}`, queued_at: Date.now() })
+          .run();
+      }
+      for (let i = 0; i < atUpperBoundCount; i += 1) {
+        db.insert(workspaceArtifactOrphans)
+          .values({ object_key: `v1-idempotency0/${i}`, queued_at: Date.now() })
+          .run();
+      }
+      for (let i = 0; i < WORKSPACE_ARTIFACT_MAX_FILES; i += 1) {
+        db.insert(workspaceArtifactOrphans)
+          .values({
+            object_key: `${replayPrefix}worktree_${i}/row.json`,
+            queued_at: Date.now(),
+          })
+          .run();
+      }
+    });
+    expect(
+      await stub.reserveWorkspaceArtifactUpload(who, {
+        relativePath: 'notes/boundary.txt',
+        sizeBytes: 4,
+      })
+    ).toEqual({ status: 'quota_exceeded' });
+  });
+
+  it('caches workspace artifact totals by revision and TTL across mutations', async () => {
+    const sandboxId = `artifacts_${crypto.randomUUID()}`;
+    const stub = newSandbox(sandboxId);
+    await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      let clock = 100_000;
+      const index = createWorkspaceArtifactIndex({
+        db,
+        storage: state.storage,
+        sandboxId,
+        now: () => clock,
+      });
+      const capture = captureSql(state);
+      const totalsScans = () =>
+        capture.captured.filter(
+          entry =>
+            entry.query.includes('workspace_artifacts') &&
+            /coalesce\(sum\(.*size_bytes/i.test(entry.query)
+        ).length;
+      try {
+        const first = index.reserve({ relativePath: 'a.txt', sizeBytes: 4 });
+        const second = index.reserve({ relativePath: 'b.txt', sizeBytes: 4 });
+        expect(first.status).toBe('ok');
+        expect(second.status).toBe('ok');
+        expect(totalsScans()).toBe(1);
+        if (first.status !== 'ok') throw new Error('reserve failed');
+        expect(
+          index.commit({
+            relativePath: 'a.txt',
+            objectKey: first.objectKey,
+            contentHash: HASH_A,
+            sizeBytes: 4,
+            contentType: 'text/plain',
+          }).status
+        ).toBe('committed');
+        expect(index.reserve({ relativePath: 'c.txt', sizeBytes: 4 }).status).toBe('ok');
+        expect(totalsScans()).toBe(1);
+
+        clock += 60_000;
+        expect(index.reserve({ relativePath: 'd.txt', sizeBytes: 4 }).status).toBe('ok');
+        expect(totalsScans()).toBe(2);
+
+        state.storage.kv.put('workspace_artifacts_revision', 99);
+        expect(index.reserve({ relativePath: 'e.txt', sizeBytes: 4 }).status).toBe('ok');
+        expect(totalsScans()).toBe(3);
+
+        if (second.status !== 'ok') throw new Error('second reserve failed');
+        expect(
+          index.commit({
+            relativePath: 'b.txt',
+            objectKey: second.objectKey,
+            contentHash: HASH_B,
+            sizeBytes: 4,
+            contentType: 'text/plain',
+          }).status
+        ).toBe('committed');
+        expect(totalsScans()).toBe(3);
+
+        expect(index.deleteForUser({ relativePath: 'a.txt', expectedHash: HASH_A }).status).toBe(
+          'deleted'
+        );
+        expect(index.reserve({ relativePath: 'f.txt', sizeBytes: 4 }).status).toBe('ok');
+        expect(totalsScans()).toBe(4);
+
+        expect(index.clear()).toBeGreaterThan(0);
+        expect(index.reserve({ relativePath: 'g.txt', sizeBytes: 4 }).status).toBe('ok');
+        expect(totalsScans()).toBe(5);
+      } finally {
+        capture.restore();
+      }
+    });
   });
 });

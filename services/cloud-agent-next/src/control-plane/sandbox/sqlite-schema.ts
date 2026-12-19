@@ -92,10 +92,14 @@ export const workspaceArtifacts = sqliteTable('workspace_artifacts', {
   updated_at: integer('updated_at').notNull(),
 });
 
-export const workspaceArtifactOrphans = sqliteTable('workspace_artifact_orphans', {
-  object_key: text('object_key').primaryKey(),
-  queued_at: integer('queued_at').notNull(),
-});
+export const workspaceArtifactOrphans = sqliteTable(
+  'workspace_artifact_orphans',
+  {
+    object_key: text('object_key').primaryKey(),
+    queued_at: integer('queued_at').notNull(),
+  },
+  table => [index('workspace_artifact_orphans_queued_at_idx').on(table.queued_at, table.object_key)]
+);
 
 /**
  * The workspace the sandbox serves, independent of any chat route. A workspace

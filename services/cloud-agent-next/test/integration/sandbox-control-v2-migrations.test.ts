@@ -95,6 +95,7 @@ const CREATE_STORAGE_RETRY_MIGRATION_AT = 1796671364196;
 const SANDBOX_WORKSPACE_RUNTIME_MIGRATION_AT = 1796846466529;
 const STARTUP_FAILURE_RETRY_MIGRATION_AT = 1797065220349;
 const WORKSPACE_SCM_GRANT_MIGRATION_AT = 1797453917992;
+const WORKSPACE_ARTIFACT_ORPHANS_INDEX_MIGRATION_AT = 1797460000000;
 
 const OLD_FOUR_MIGRATIONS = {
   journal: {
@@ -320,11 +321,17 @@ describe('sandbox control V2 consolidated migrations', () => {
         { hash: '', created_at: SANDBOX_WORKSPACE_RUNTIME_MIGRATION_AT },
         { hash: '', created_at: STARTUP_FAILURE_RETRY_MIGRATION_AT },
         { hash: '', created_at: WORKSPACE_SCM_GRANT_MIGRATION_AT },
+        { hash: '', created_at: WORKSPACE_ARTIFACT_ORPHANS_INDEX_MIGRATION_AT },
       ]);
       expect(db.all<{ name: string }>(sql`PRAGMA index_list(sandbox_processes)`)).toEqual(
         expect.arrayContaining([
           expect.objectContaining({ name: 'sandbox_processes_idempotency_key_idx' }),
           expect.objectContaining({ name: 'sandbox_processes_status_ended_at_idx' }),
+        ])
+      );
+      expect(db.all<{ name: string }>(sql`PRAGMA index_list(workspace_artifact_orphans)`)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: 'workspace_artifact_orphans_queued_at_idx' }),
         ])
       );
       const applied = appliedMigrations(db);
@@ -374,6 +381,7 @@ describe('sandbox control V2 consolidated migrations', () => {
         { hash: '', created_at: SANDBOX_WORKSPACE_RUNTIME_MIGRATION_AT },
         { hash: '', created_at: STARTUP_FAILURE_RETRY_MIGRATION_AT },
         { hash: '', created_at: WORKSPACE_SCM_GRANT_MIGRATION_AT },
+        { hash: '', created_at: WORKSPACE_ARTIFACT_ORPHANS_INDEX_MIGRATION_AT },
       ]);
       expect(db.select().from(scopeGrants).all()).toEqual([]);
       expect(columnSignatures(db, 'allocation')).toEqual(EXPECTED_ALLOCATION_COLUMNS);

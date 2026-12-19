@@ -649,29 +649,23 @@ export const AgentChatPanel = ({
      * flushing from a render that predates the create commit has a store without that new
      * conversation, so it waits instead of capturing the previous active conversation.
      */
-    const createdConversationId =
-      isCreateDefaultInFlightRef.current &&
-      conversationStore !== createRequestStoreRef.current &&
-      !createRequestStoreRef.current.conversations.some(
-        conversation => conversation.id === activeConversationId
-      )
-        ? activeConversationId
-        : null;
+    if (isCreateDefaultInFlightRef.current && pendingCreateConversationIdRef.current === null) {
+      const createdConversationId =
+        conversationStore !== createRequestStoreRef.current &&
+        !createRequestStoreRef.current.conversations.some(
+          conversation => conversation.id === activeConversationId
+        )
+          ? activeConversationId
+          : null;
 
-    if (
-      isCreateDefaultInFlightRef.current &&
-      pendingCreateConversationIdRef.current === null &&
-      createdConversationId === null
-    ) {
-      return;
-    }
+      if (createdConversationId === null) {
+        return;
+      }
 
-    if (createdConversationId !== null && pendingCreateConversationIdRef.current === null) {
-      const conversationId = createdConversationId;
       const freshActiveTabPromise =
         freshActiveTabPromiseRef.current ?? getActiveTabId(browser.tabs);
       freshActiveTabPromiseRef.current = null;
-      pendingCreateConversationIdRef.current = conversationId;
+      pendingCreateConversationIdRef.current = createdConversationId;
       void (async (): Promise<void> => {
         try {
           const freshActiveTabId = await freshActiveTabPromise;
@@ -686,19 +680,19 @@ export const AgentChatPanel = ({
 
           setConversationStore(currentStore => {
             const conversation = currentStore.conversations.find(
-              item => item.id === conversationId
+              item => item.id === createdConversationId
             );
 
             if (conversation === undefined || conversation.selectedTabId !== undefined) {
               return currentStore;
             }
 
-            return updateStoredConversationSettings(currentStore, conversationId, {
+            return updateStoredConversationSettings(currentStore, createdConversationId, {
               selectedTabId: initialTabId,
             });
           });
         } finally {
-          if (pendingCreateConversationIdRef.current === conversationId) {
+          if (pendingCreateConversationIdRef.current === createdConversationId) {
             pendingCreateConversationIdRef.current = null;
             isCreateDefaultInFlightRef.current = false;
           }
@@ -747,6 +741,7 @@ export const AgentChatPanel = ({
     activeConversation.selectedTabId,
     activeConversationId,
     activeTabId,
+    conversationStore,
     inspectableTabs,
     isConversationStoreLoaded,
     setConversationStore,

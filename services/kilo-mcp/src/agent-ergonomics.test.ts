@@ -1,0 +1,202 @@
+import { describe, expect, it } from 'vitest';
+import catalogJson from '../catalog.json';
+import { assertInputMatchesSchema, callCatalogEndpoint, requestProtectedCall } from './call';
+import { searchCatalog, stemToken, suggestSimilarPaths } from './search';
+import type { Catalog, ForwardedAuth } from './types';
+
+const liveCatalog = catalogJson as unknown as Catalog;
+
+const DEV_BENCHMARK: Array<{ query: string; expect: string[] }> = [
+  { query: 'check my credit balance', expect: ['user.getBalance', 'user.getContextBalance'] },
+  {
+    query: 'get remaining credits for my org',
+    expect: ['user.getContextBalance', 'organizations.getCreditBlocks'],
+  },
+  { query: 'list my credit blocks', expect: ['user.getCreditBlocks'] },
+  {
+    query: 'check auto topup settings',
+    expect: ['user.getAutoTopUpPaymentMethod', 'organizations.autoTopUp.getConfig'],
+  },
+  { query: 'list linked oauth providers', expect: ['user.getAuthProviders'] },
+  { query: 'remove passkey from my account', expect: ['user.deletePasskey'] },
+  {
+    query: 'list available ai models',
+    expect: ['models.list', 'models.preferred', 'models.selectorList'],
+  },
+  { query: 'list my organizations', expect: ['organizations.list'] },
+  { query: 'get organization audit logs', expect: ['organizations.auditLogs.list'] },
+  { query: 'list child cloud agent sessions', expect: ['cloudAgentNext.listChildSessions'] },
+  { query: 'prepare a new cloud agent session', expect: ['cloudAgentNext.prepareSession'] },
+  { query: 'stop running cloud agent session', expect: ['cloudAgentNext.interruptSession'] },
+  { query: 'list cloud environments', expect: ['cloudEnvironments.list'] },
+  { query: 'create webhook trigger', expect: ['webhookTriggers.create'] },
+  { query: 'delete a webhook', expect: ['webhookTriggers.delete'] },
+  { query: 'add my own api key byok', expect: ['byok.create', 'byok.upsertPrivateProvider'] },
+  { query: 'list byok api keys', expect: ['byok.list'] },
+  { query: 'set spend alert threshold', expect: ['spendAlerts.save'] },
+  { query: 'get usage analytics summary', expect: ['usageAnalytics.getSummary'] },
+  { query: 'list my code reviews', expect: ['codeReviews.listForUser'] },
+  { query: 'retry failed code review', expect: ['codeReviews.retrigger'] },
+  { query: 'list github pr ci checks', expect: ['githubPrReview.listChecks'] },
+  { query: 'test slack connection', expect: ['slack.testConnection'] },
+  { query: 'create a todo item', expect: ['todos.items.create'] },
+  {
+    query: 'check my kilo pass billing history',
+    expect: ['kiloPass.getBillingHistory', 'kiloPass.getState'],
+  },
+];
+
+const HELDOUT_BENCHMARK: Array<{ query: string; expect: string[] }> = [
+  { query: 'cancel my coding plan subscription', expect: ['codingPlans.cancel'] },
+  { query: 'list available coding plans and pricing', expect: ['codingPlans.catalog'] },
+  { query: 'check coding plan usage limits', expect: ['codingPlans.getUsage'] },
+  { query: 'add favorite model', expect: ['modelPreferences.addFavorite'] },
+  { query: 'get my favorite models', expect: ['modelPreferences.get'] },
+  { query: 'create workspace folder', expect: ['workspaceFolders.create'] },
+  { query: 'move chat session to folder', expect: ['workspaceFolders.moveSession'] },
+  { query: 'check linear integration installed', expect: ['linear.getInstallation'] },
+  { query: 'test discord integration', expect: ['discord.testConnection'] },
+  { query: 'connect gitlab with personal access token', expect: ['gitlab.connectWithPAT'] },
+  { query: 'resync gitlab repos', expect: ['gitlab.refreshRepositories'] },
+  { query: 'block github user', expect: ['moderation.blockUser'] },
+  {
+    query: 'start manual code review on pr',
+    expect: ['personalReviewAgent.createManualReviewJob'],
+  },
+  { query: 'request account data export', expect: ['userExports.request'] },
+  { query: 'disconnect chatgpt account', expect: ['openAiChatGpt.disconnect'] },
+];
+
+const UNKNOWN_PATH_RECOVERY: Array<{ bad: string; expect: string[] }> = [
+  { bad: 'credits.balance', expect: ['user.getBalance', 'user.getContextBalance'] },
+  { bad: 'org.auditLogs.list', expect: ['organizations.auditLogs.list'] },
+  { bad: 'webhooks.create', expect: ['webhookTriggers.create'] },
+  { bad: 'webhook.delete', expect: ['webhookTriggers.delete'] },
+  { bad: 'todos.create', expect: ['todos.items.create'] },
+  { bad: 'byok.add', expect: ['byok.create'] },
+  { bad: 'byok.keys', expect: ['byok.list'] },
+  { bad: 'slack.test', expect: ['slack.testConnection'] },
+  { bad: 'gitlab.repos', expect: ['gitlab.listRepositories'] },
+  { bad: 'codingPlan.usage', expect: ['codingPlans.getUsage'] },
+  { bad: 'github.pr.checks', expect: ['githubPrReview.listChecks'] },
+  { bad: 'chatgpt.disconnect', expect: ['openAiChatGpt.disconnect'] },
+];
+
+const USER_AUTH: ForwardedAuth = {
+  authorization: 'Bearer tok_test',
+  kiloUserId: 'user_1',
+  clientId: 'client_1',
+};
+
+describe('agent-friendliness ergonomics', () => {
+  it('stems plural and verb forms consistently', () => {
+    expect(stemToken('webhooks')).toBe('webhook');
+    expect(stemToken('repositories')).toBe('repository');
+    expect(stemToken('deleting')).toBe('delet');
+    expect(stemToken('linked')).toBe('link');
+    expect(stemToken('pass')).toBe('pass');
+    expect(stemToken('status')).toBe('status');
+  });
+
+  it('achieves high Recall@1 (>=80%) and Recall@5 (100%) on natural-language dev queries against live catalog.json', async () => {
+    let r1 = 0;
+    const misses: Array<{ query: string; got: string[] }> = [];
+    for (const item of DEV_BENCHMARK) {
+      const results = await searchCatalog(item.query, { catalog: liveCatalog, limit: 5 });
+      const paths = results.map(r => r.path);
+      if (item.expect.includes(paths[0] ?? '')) r1 += 1;
+      if (!paths.some(p => item.expect.includes(p))) {
+        misses.push({ query: item.query, got: paths });
+      }
+    }
+    expect(misses).toEqual([]);
+    expect(r1 / DEV_BENCHMARK.length).toBeGreaterThanOrEqual(0.8);
+  });
+
+  it('generalizes to unseen held-out domains (Recall@1 >=90%, Recall@5 = 100%)', async () => {
+    let r1 = 0;
+    let r5 = 0;
+    for (const item of HELDOUT_BENCHMARK) {
+      const results = await searchCatalog(item.query, { catalog: liveCatalog, limit: 5 });
+      const paths = results.map(r => r.path);
+      if (item.expect.includes(paths[0] ?? '')) r1 += 1;
+      if (paths.some(p => item.expect.includes(p))) r5 += 1;
+    }
+    expect(r1 / HELDOUT_BENCHMARK.length).toBeGreaterThanOrEqual(0.9);
+    expect(r5 / HELDOUT_BENCHMARK.length).toBe(1);
+  });
+
+  it('recovers guessed/misspelled catalog paths in top-3 suggestions (>=90%) and never leaks guarded paths', async () => {
+    let recovered = 0;
+    for (const item of UNKNOWN_PATH_RECOVERY) {
+      const suggestions = suggestSimilarPaths(liveCatalog, item.bad, {
+        includeGuarded: false,
+        limit: 3,
+      });
+      if (suggestions.some(s => item.expect.includes(s.path))) recovered += 1;
+    }
+    expect(recovered / UNKNOWN_PATH_RECOVERY.length).toBeGreaterThanOrEqual(0.9);
+
+    await expect(
+      callCatalogEndpoint({
+        catalog: liveCatalog,
+        path: 'credits.balance',
+        input: undefined,
+        auth: USER_AUTH,
+        webBaseUrl: 'https://app.kilo.ai',
+      })
+    ).rejects.toMatchObject({
+      code: -32602,
+      message: expect.stringContaining('Closest catalog paths:'),
+      data: {
+        path: 'credits.balance',
+        suggestions: expect.arrayContaining([
+          expect.objectContaining({ path: 'user.getBalance', kind: 'query' }),
+        ]),
+      },
+    });
+
+    // Guarded admin/debug rows must never leak in unknown-path suggestions on `call`.
+    const adminSuggestions = suggestSimilarPaths(liveCatalog, 'admin.users', {
+      includeGuarded: false,
+      limit: 5,
+    });
+    for (const s of adminSuggestions) {
+      const row = liveCatalog[s.path];
+      expect(row?.admin).not.toBe(true);
+      expect(row?.debug).not.toBe(true);
+    }
+
+    // `call_protected` without adminEnabled also never suggests guarded paths.
+    await expect(
+      requestProtectedCall({
+        catalog: liveCatalog,
+        path: 'admin.nope',
+        input: undefined,
+        auth: USER_AUTH,
+        webBaseUrl: 'https://app.kilo.ai',
+      })
+    ).rejects.toMatchObject({
+      code: -32602,
+      data: { path: 'admin.nope' },
+    });
+  });
+
+  it('includes a static expected-fields summary on schema mismatch without echoing caller values', () => {
+    const row = liveCatalog['webhookTriggers.create'];
+    if (!row) throw new Error('Expected webhookTriggers.create in catalog.json');
+    let caught: unknown;
+    try {
+      assertInputMatchesSchema(row, 'webhookTriggers.create', {
+        secretCallerKey: 'SECRET_CALLER_VALUE_12345',
+      });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    const message = (caught as Error).message;
+    expect(message).toContain('Expected fields:');
+    expect(message).toContain('* = required');
+    expect(message).not.toContain('SECRET_CALLER_VALUE_12345');
+  });
+});

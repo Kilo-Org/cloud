@@ -1285,6 +1285,27 @@ resolve that answered `retry`) log `uts.signin.lazy_import_failed` with the step
 fixed error category (`timeout`, `network`, `invalid_json`, `invalid_schema`) and the elapsed
 time, and never the token, the sign-in input or an error's own message.
 
+**Lazy import resolve.** When a provider sign-in finds no local identity, UTS asks Web's
+`POST /api/internal/uts/sign-in/resolve` to copy the account on demand (`src/signin/lazy-import.ts`).
+The request names the resolve capabilities this Worker understands in `x-uts-resolve-capabilities`
+as a comma-separated list, so a newer Web keeps answering with the older refusal an older Worker
+understands instead of an outcome that Worker would fail to parse as invalid: `mailbox_unverified`
+asks Web to answer `mailbox_unverified` for a proven provider method whose primary mailbox that
+method does not prove; `bound_mailbox_recovery_v1` adds the bound account's `accountId` to that
+answer; and `oauth_step_up_v1` lets Web answer `mailbox_step_up` for an email enrollment step-up
+and disclose the colliding account's sign-in `providers` on `email_in_use` for an OAuth
+collision. The OAuth client behind the provider exchange and the instant that exchange completed
+ride in `x-uts-provider-client` and `x-uts-provider-observed-at`, so Web records the real
+observation time for the proof it keeps.
+
+A bound account's primary mailbox recovery rides in `x-uts-mailbox-recovery`, as base64url UTF-8
+JSON `{ accountId, email }` (`UtsMailboxRecoveryClaimsSchema`), only for an OAuth provider resolve
+without `emailHint` and only when both `mailbox_unverified` and `bound_mailbox_recovery_v1` are
+named. Web requires a fresh `x-uts-provider-observed-at` (at most ten minutes old and not in the
+future), then resolves the request as an email sign-in for `claims.email` and answers a `ready`
+result with `mailboxRecovery: true`; any precondition it cannot prove answers HTTP 400
+`invalid_request`.
+
 **Secrets in request URLs.** Workers Trace Events Logpush is explicitly disabled (`logpush: false`
 in `services/uts/wrangler.jsonc`) because it ignores `observability.redact_query_string: true` and
 exports raw `Event.Request.URL` query strings. Workers Observability logs stay on with

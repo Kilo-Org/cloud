@@ -1,6 +1,11 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { EMBEDDING_DIMENSIONS, EMBEDDING_MODEL } from './embedding';
-import { createSemanticCandidates, type SearchKnnEnv } from './search-knn';
+import {
+  clearSemanticCandidatesCache,
+  createSemanticCandidates,
+  invalidateSemanticCandidatesCache,
+  type SearchKnnEnv,
+} from './search-knn';
 
 const VECTOR_768 = Array.from({ length: EMBEDDING_DIMENSIONS }, (_, i) => (i % 97) / 97);
 
@@ -23,6 +28,9 @@ function fakeEnv(overrides?: { run?: RunFn; query?: QueryFn }): {
 }
 
 describe('createSemanticCandidates', () => {
+  beforeEach(() => {
+    clearSemanticCandidatesCache();
+  });
   it('embeds the search query with the pinned model and queries the index with that vector', async () => {
     const { env, run, query } = fakeEnv();
     const candidates = createSemanticCandidates(env);
@@ -85,12 +93,90 @@ describe('createSemanticCandidates', () => {
   it('logs a non-fatal note and returns no candidates when the index is empty or unpopulated', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      const { env } = fakeEnv({ query: async () => ({ matches: [] }) });
+      const { env, query } = fakeEnv({ query: async () => ({ matches: [] }) });
       await expect(createSemanticCandidates(env)('q', 10)).resolves.toEqual([]);
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('no candidates'));
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('token-only results'));
+      await expect(createSemanticCandidates(env)('q', 10)).resolves.toEqual([]);
+      expect(query).toHaveBeenCalledTimes(2);
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it('caches successful lookups and shares entries across limits that clamp to the same topK', async () => {
+    const { env, run, query } = fakeEnv();
+    const candidates = createSemanticCandidates(env);
+    const first = await candidates('refund', 3);
+    first[0]!.score = 0;
+    const second = await candidates('refund', 10);
+    expect(second[0]!.score).toBe(0.9);
+    await candidates('refund', 500);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(query).toHaveBeenNthCalledWith(1, expect.anything(), {
+      topK: 20,
+      returnMetadata: 'none',
+    });
+    expect(query).toHaveBeenNthCalledWith(2, expect.anything(), {
+      topK: 100,
+      returnMetadata: 'none',
+    });
+  });
+
+  it('does not cache failures', async () => {
+    let attempts = 0;
+    const { env, run, query } = fakeEnv({
+      run: async () => {
+        attempts += 1;
+        if (attempts === 1) throw new Error('AI binding unavailable');
+        return { data: [VECTOR_768], shape: [1, EMBEDDING_DIMENSIONS] };
+      },
+    });
+    const candidates = createSemanticCandidates(env);
+    await expect(candidates('q', 10)).rejects.toThrow('AI binding unavailable');
+    await expect(candidates('q', 10)).resolves.toEqual([{ path: 'user.getBalance', score: 0.9 }]);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(query).toHaveBeenCalledOnce();
+  });
+
+  it('expires cached candidates after the TTL', async () => {
+    let now = 1_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const { env, run } = fakeEnv();
+      const candidates = createSemanticCandidates(env);
+      await candidates('q', 10);
+      now += 5 * 60 * 1000 + 1;
+      await candidates('q', 10);
+      expect(run).toHaveBeenCalledTimes(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('evicts the least recently used entry when the cache is full', async () => {
+    const { env, run, query } = fakeEnv();
+    const candidates = createSemanticCandidates(env);
+    for (let index = 0; index < 256; index += 1) {
+      await candidates(`query-${index}`, 20);
+    }
+    await candidates('query-0', 20);
+    expect(run).toHaveBeenCalledTimes(256);
+    await candidates('query-256', 20);
+    await candidates('query-0', 20);
+    expect(run).toHaveBeenCalledTimes(257);
+    await candidates('query-1', 20);
+    expect(run).toHaveBeenCalledTimes(258);
+    expect(query).toHaveBeenCalledTimes(258);
+  });
+
+  it('supports explicit invalidation', async () => {
+    const { env, run } = fakeEnv();
+    const candidates = createSemanticCandidates(env);
+    await candidates('q', 3);
+    invalidateSemanticCandidatesCache('q', 20);
+    await candidates('q', 10);
+    expect(run).toHaveBeenCalledTimes(2);
   });
 });

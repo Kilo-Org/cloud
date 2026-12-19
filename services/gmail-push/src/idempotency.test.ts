@@ -16,6 +16,7 @@ import { GmailPushIdempotency } from './idempotency';
 
 function createFakeStorage() {
   const store = new Map<string, unknown>();
+  let alarm: number | null = null;
   return {
     get: vi.fn((key: string) => Promise.resolve(store.get(key))),
     put: vi.fn((key: string, value: unknown) => {
@@ -38,8 +39,18 @@ function createFakeStorage() {
       }
       return Promise.resolve(result);
     }),
-    setAlarm: vi.fn(),
+    getAlarm: vi.fn(() => Promise.resolve(alarm)),
+    setAlarm: vi.fn((ts: number) => {
+      alarm = ts;
+      return Promise.resolve();
+    }),
     _store: store,
+    get _alarm() {
+      return alarm;
+    },
+    set _alarm(ts: number | null) {
+      alarm = ts;
+    },
   };
 }
 
@@ -88,6 +99,86 @@ describe('GmailPushIdempotency', () => {
       await instance.checkAndMark('msg-6');
       expect(storage.setAlarm).toHaveBeenCalled();
     });
+
+    it('does not schedule a new alarm when one is already armed', async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(1_700_000_000_000);
+        const storage = createFakeStorage();
+        storage._alarm = 1_700_003_600_000;
+        const { instance } = createInstance(storage);
+
+        await instance.checkAndMark('msg-existing-alarm');
+
+        expect(storage.getAlarm).toHaveBeenCalledTimes(1);
+        expect(storage.setAlarm).not.toHaveBeenCalled();
+        expect(storage._alarm).toBe(1_700_003_600_000);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not overwrite pre-existing future or overdue alarms', async () => {
+      vi.useFakeTimers();
+      try {
+        const now = 1_700_000_000_000;
+        vi.setSystemTime(now);
+        for (const alarmTime of [now + 3_600_000, now - 1_000]) {
+          const storage = createFakeStorage();
+          storage._alarm = alarmTime;
+          const { instance } = createInstance(storage);
+
+          await instance.checkAndMark('msg-preserve');
+
+          expect(storage.setAlarm).not.toHaveBeenCalled();
+          expect(storage._alarm).toBe(alarmTime);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('coalesces concurrent marks into a single alarm read and write', async () => {
+      const storage = createFakeStorage();
+      const { instance } = createInstance(storage);
+
+      const results = await Promise.all(
+        Array.from({ length: 20 }, (_, i) => instance.checkAndMark(`msg-burst-${i}`))
+      );
+
+      expect(results.every((r) => r === false)).toBe(true);
+      expect(storage.getAlarm).toHaveBeenCalledTimes(1);
+      expect(storage.setAlarm).toHaveBeenCalledTimes(1);
+    });
+
+    it('schedules only one alarm across sequential marks', async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(1_700_000_000_000);
+        const storage = createFakeStorage();
+        const { instance } = createInstance(storage);
+
+        await instance.checkAndMark('msg-seq-0');
+        await instance.checkAndMark('msg-seq-1');
+        await instance.checkAndMark('msg-seq-2');
+
+        expect(storage.setAlarm).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not touch alarm state for duplicate messageIds', async () => {
+      const storage = createFakeStorage();
+      const { instance } = createInstance(storage);
+      await instance.checkAndMark('msg-dup');
+
+      storage.setAlarm.mockClear();
+      storage.getAlarm.mockClear();
+      expect(await instance.checkAndMark('msg-dup')).toBe(true);
+      expect(storage.getAlarm).not.toHaveBeenCalled();
+      expect(storage.setAlarm).not.toHaveBeenCalled();
+    });
   });
 
   describe('alarm', () => {
@@ -123,6 +214,47 @@ describe('GmailPushIdempotency', () => {
       await instance.alarm();
 
       expect(storage.setAlarm).not.toHaveBeenCalled();
+    });
+
+    it('re-arms the alarm on the next mark after an empty sweep', async () => {
+      const storage = createFakeStorage();
+      const { instance } = createInstance(storage);
+      storage._store.set('msg:old', Date.now() - 86_400_000 - 1000);
+      await instance.alarm();
+      expect(storage.setAlarm).not.toHaveBeenCalled();
+
+      await instance.checkAndMark('msg-fresh');
+
+      expect(storage.setAlarm).toHaveBeenCalledTimes(1);
+    });
+
+    it('fires hourly cleanup under steady traffic instead of starving it', async () => {
+      vi.useFakeTimers();
+      try {
+        const start = 1_700_000_000_000;
+        vi.setSystemTime(start);
+        const storage = createFakeStorage();
+        const { instance } = createInstance(storage);
+
+        await instance.checkAndMark('first');
+        expect(storage._alarm).toBe(start + 3_600_000);
+
+        // One message every 30 minutes for 25 hours.
+        for (let i = 1; i <= 50; i++) {
+          vi.setSystemTime(start + i * 1_800_000);
+          if (storage._alarm !== null && Date.now() >= storage._alarm) {
+            // The runtime clears the fired alarm before invoking the handler.
+            storage._alarm = null;
+            await instance.alarm();
+          }
+          await instance.checkAndMark(`steady-${i}`);
+        }
+
+        expect(storage._store.has('msg:first')).toBe(false);
+        expect(storage._store.has('msg:steady-50')).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

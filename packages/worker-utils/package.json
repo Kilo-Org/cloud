@@ -18,6 +18,7 @@
     "./ai-attribution-contracts": "./src/ai-attribution-contracts.ts",
     "./device-session-auth": "./src/device-session-auth.ts",
     "./device-session-close": "./src/device-session-close.ts",
+    "./websocket-close": "./src/websocket-close.ts",
     "./kilo-token-auth": "./src/kilo-token-auth.ts",
     "./kilo-token": "./src/kilo-token.ts",
     "./kilo-token-policy": "./src/kilo-token-policy.ts",

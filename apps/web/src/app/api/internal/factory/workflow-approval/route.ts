@@ -151,7 +151,7 @@ async function verifyDispatch(setup: FactoryApprovalSetup, request: DispatchVeri
       if (Date.now() < record.expiresAt) authority = 'unavailable';
     } else if (record.repository.liveInventory) {
       try {
-        const grantId = await recoverFactoryGrant(setup, record, { requireExplicitRefusal: true });
+        const grantId = await recoverFactoryGrant(setup, record);
         if (grantId === expectedGrantId) {
           const current = await currentRepository(record.binding, record.repository);
           if (

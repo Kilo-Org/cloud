@@ -17,11 +17,11 @@ export async function clearSessionLocalState(
   sessionId: string,
   scope?: CallScope
 ): Promise<void> {
-  const call = <TResult>(operation: () => Promise<TResult>): Promise<TResult> =>
-    scope ? withCallScope(scope, operation) : operation();
-  await call(() => getSessionAccessCacheDO(env, { kiloUserId }).remove(sessionId));
-  await call(() =>
-    getSessionIngestDO(env, { kiloUserId, sessionId }).clear({ kiloUserId, sessionId })
-  );
-  await call(() => getUserConnectionDO(env, { kiloUserId }).clearSession(sessionId));
+  const clearAll = () =>
+    Promise.all([
+      getSessionAccessCacheDO(env, { kiloUserId }).remove(sessionId),
+      getSessionIngestDO(env, { kiloUserId, sessionId }).clear({ kiloUserId, sessionId }),
+      getUserConnectionDO(env, { kiloUserId }).clearSession(sessionId),
+    ]);
+  await (scope ? withCallScope(scope, clearAll) : clearAll());
 }

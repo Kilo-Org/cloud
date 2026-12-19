@@ -269,3 +269,16 @@ it('fails the stream on an oversized SSE frame or line and aborts the request', 
     expect(item.calls[0]?.request.signal?.aborted).toBe(true);
   }
 });
+
+it('reads several frames in one chunk and ends with a single done event', async () => {
+  const chunk = sse(
+    { type: 'message_start', message: { usage: { input_tokens: 1 } } },
+    { type: 'content_block_delta', delta: { text: 'a' } },
+    { type: 'content_block_delta', delta: { text: 'b' } },
+    { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 2 } }
+  ).join('');
+  const { events } = await collect(['messages'], [chunk]);
+  expect(textOf(events)).toBe('ab');
+  expect(events.at(-1)).toEqual({ kind: 'done', usage: usage(1, 2), stop: 'end' });
+  expect(events.filter(event => event.kind === 'done')).toHaveLength(1);
+});

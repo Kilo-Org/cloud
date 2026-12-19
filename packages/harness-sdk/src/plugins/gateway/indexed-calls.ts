@@ -14,6 +14,13 @@ interface IndexedCalls {
   buffered: number;
 }
 
+/** The call state shared by sequential and indexed collection. */
+interface CallState extends IndexedCalls {
+  open: OpenCall | undefined;
+}
+
+type CallStart = Extract<WirePart, { readonly kind: 'callStart' }>;
+
 const callChars = (held: OpenCall): number => held.id.length + held.name.length + held.text.length;
 
 /** Generous bounds on what one stream may keep buffered for open tool calls. */
@@ -49,10 +56,88 @@ const checkCallSize = (next: number, name: number, text: number): number => {
   return next;
 };
 
-const closed = (held: OpenCall | undefined): readonly ModelEvent[] =>
+const closedEvent = (held: OpenCall | undefined): ModelEvent | undefined =>
   held === undefined
-    ? nothing
-    : [{ kind: 'toolCall', call: { id: held.id, name: held.name, arguments: held.text } }];
+    ? undefined
+    : { kind: 'toolCall', call: { id: held.id, name: held.name, arguments: held.text } };
+
+const closed = (held: OpenCall | undefined): readonly ModelEvent[] => {
+  const event = closedEvent(held);
+  return event === undefined ? nothing : [event];
+};
+
+/** Closes whatever call is open, and leaves nothing open behind it. */
+const endingEvent = (tally: CallState): ModelEvent | undefined => {
+  const held = tally.open;
+  tally.open = undefined;
+  if (held !== undefined) {
+    tally.buffered -= callChars(held);
+  }
+  return closedEvent(held);
+};
+
+const startSequential = (tally: CallState, part: CallStart): ModelEvent | undefined => {
+  const ended = endingEvent(tally);
+  const text = part.text ?? '';
+  const next = tally.buffered + part.id.length + part.name.length + text.length;
+  tally.buffered = checkCallSize(next, part.name.length, text.length);
+  tally.open = { id: part.id, name: part.name, text };
+  tally.called = true;
+  return ended;
+};
+
+const appendSequential = (tally: CallState, held: OpenCall, text: string): void => {
+  const next = tally.buffered + text.length;
+  tally.buffered = checkCallSize(next, held.name.length, held.text.length + text.length);
+  held.text += text;
+};
+
+const collectSequentialEvent = (tally: CallState, part: WirePart): ModelEvent | undefined => {
+  switch (part.kind) {
+    case 'callStart': {
+      return startSequential(tally, part);
+    }
+    case 'callArguments': {
+      const held = tally.open;
+      if (held === undefined) {
+        return undefined;
+      }
+      appendSequential(tally, held, part.text);
+      return undefined;
+    }
+    case 'callEnd': {
+      return endingEvent(tally);
+    }
+    case 'delta':
+    case 'reasoning':
+    case 'redacted': {
+      return part;
+    }
+  }
+};
+
+/** Collects each tool call's pieces into one event; everything else passes through. */
+const collectEvent = (tally: CallState, part: WirePart): ModelEvent | undefined => {
+  if (
+    (part.kind === 'callStart' || part.kind === 'callArguments' || part.kind === 'callEnd') &&
+    part.key !== undefined
+  ) {
+    return indexedCallEvent(tally, part, part.key);
+  }
+  return collectSequentialEvent(tally, part);
+};
+
+/** Closes every interleaved call still open at the end of a stream. */
+const closeIndexed = (tally: IndexedCalls, ended: ModelEvent[]): void => {
+  for (const held of tally.indexed?.values() ?? []) {
+    const event = closedEvent(held);
+    if (event !== undefined) {
+      ended.push(event);
+    }
+    tally.buffered -= callChars(held);
+  }
+  tally.indexed?.clear();
+};
 
 const openIndexed = (tally: IndexedCalls, key: string): Map<string, OpenCall> => {
   const indexed = tally.indexed ?? new Map<string, OpenCall>();
@@ -70,7 +155,7 @@ const startIndexed = (
   tally: IndexedCalls,
   part: Extract<CallPart, { readonly kind: 'callStart' }>,
   key: string
-): readonly ModelEvent[] => {
+): ModelEvent | undefined => {
   const indexed = openIndexed(tally, key);
   const held = indexed.get(key);
   const text = part.text ?? '';
@@ -79,14 +164,14 @@ const startIndexed = (
   tally.buffered = checkCallSize(next, part.name.length, text.length);
   tally.called = true;
   indexed.set(key, { id: part.id, name: part.name, text });
-  return closed(held);
+  return closedEvent(held);
 };
 
 const endIndexed = (
   tally: IndexedCalls,
   part: Extract<CallPart, { readonly kind: 'callEnd' }>,
   key: string
-): readonly ModelEvent[] => {
+): ModelEvent | undefined => {
   const held = tally.indexed?.get(key);
   if (held !== undefined && held.text.length === 0 && part.emptyArguments !== undefined) {
     const text = part.emptyArguments;
@@ -97,14 +182,14 @@ const endIndexed = (
     tally.buffered -= callChars(held);
     tally.indexed?.delete(key);
   }
-  return closed(held);
+  return closedEvent(held);
 };
 
 const appendIndexed = (
   tally: IndexedCalls,
   held: OpenCall,
   part: Extract<CallPart, { readonly kind: 'callArguments' }>
-): readonly ModelEvent[] => {
+): void => {
   const name = part.name ?? '';
   const next = tally.buffered + name.length + part.text.length;
   tally.buffered = checkCallSize(
@@ -114,17 +199,24 @@ const appendIndexed = (
   );
   held.name += name;
   held.text += part.text;
-  return nothing;
 };
 
-const indexedCall = (tally: IndexedCalls, part: CallPart, key: string): readonly ModelEvent[] => {
+const indexedCallEvent = (
+  tally: IndexedCalls,
+  part: CallPart,
+  key: string
+): ModelEvent | undefined => {
   switch (part.kind) {
     case 'callStart': {
       return startIndexed(tally, part, key);
     }
     case 'callArguments': {
       const held = tally.indexed?.get(key);
-      return held === undefined ? nothing : appendIndexed(tally, held, part);
+      if (held === undefined) {
+        return undefined;
+      }
+      appendIndexed(tally, held, part);
+      return undefined;
     }
     case 'callEnd': {
       return endIndexed(tally, part, key);
@@ -132,5 +224,21 @@ const indexedCall = (tally: IndexedCalls, part: CallPart, key: string): readonly
   }
 };
 
+const indexedCall = (tally: IndexedCalls, part: CallPart, key: string): readonly ModelEvent[] => {
+  const event = indexedCallEvent(tally, part, key);
+  return event === undefined ? nothing : [event];
+};
+
 export type { OpenCall };
-export { callChars, checkCallSize, closed, indexedCall, limits };
+export {
+  callChars,
+  checkCallSize,
+  closeIndexed,
+  closed,
+  closedEvent,
+  collectEvent,
+  endingEvent,
+  indexedCall,
+  indexedCallEvent,
+  limits,
+};

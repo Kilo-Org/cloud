@@ -5,6 +5,7 @@ import worker, {
   canUseProtectedActions,
   canUseSendFeedback,
   createMcpHandler,
+  resolveUtsStepUpScope,
 } from './index';
 import { ANONYMOUS_DISTINCT_ID, createMcpAnalytics, type McpAnalytics } from './analytics';
 import { ORGANIZATION_ID_HEADER } from './auth';
@@ -236,6 +237,28 @@ async function rpc(
 async function rpcResult(body: unknown, fetchImpl?: typeof fetch, auth: ForwardedAuth = AUTH) {
   const response = await rpc(makeHandler(fetchImpl), body, auth);
   return { response, json: (await response.json()) as Record<string, unknown> };
+}
+
+type ToolErrorPayload = {
+  isError: true;
+  content: Array<{ type: 'text'; text: string }>;
+  _meta?: { 'ai.kilo/error'?: Record<string, unknown> };
+};
+
+function toolErrorOf(json: Record<string, unknown>): {
+  code: number;
+  message: string;
+  data: Record<string, unknown>;
+} {
+  expect(json['error']).toBeUndefined();
+  const result = json['result'] as ToolErrorPayload;
+  expect(result.isError).toBe(true);
+  const meta = result._meta?.['ai.kilo/error'] ?? {};
+  return {
+    code: meta['code'] as number,
+    message: result.content[0]!.text,
+    data: meta,
+  };
 }
 
 describe('routing and transport', () => {
@@ -511,14 +534,14 @@ describe('tools/call params and arguments validation (zod)', () => {
     }
   });
 
-  it('rejects search without a query and call without a path', async () => {
+  it('rejects search without a query and call without a path as SEP-1303 tool execution errors', async () => {
     const noQuery = await rpcResult({
       jsonrpc: '2.0',
       id: 23,
       method: 'tools/call',
       params: { name: 'search', arguments: {} },
     });
-    expect((noQuery.json as { error: { code: number } }).error.code).toBe(-32602);
+    expect(toolErrorOf(noQuery.json).code).toBe(-32602);
 
     const noPath = await rpcResult({
       jsonrpc: '2.0',
@@ -526,7 +549,7 @@ describe('tools/call params and arguments validation (zod)', () => {
       method: 'tools/call',
       params: { name: 'call', arguments: {} },
     });
-    expect((noPath.json as { error: { code: number } }).error.code).toBe(-32602);
+    expect(toolErrorOf(noPath.json).code).toBe(-32602);
   });
 
   it('call accepts the scalar input a published schema describes and forwards exactly it', async () => {
@@ -615,7 +638,7 @@ describe('tools/call params and arguments validation (zod)', () => {
       },
       fetchImpl
     );
-    expect((json as { error: { code: number } }).error.code).toBe(-32602);
+    expect(toolErrorOf(json).code).toBe(-32602);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
@@ -781,7 +804,7 @@ describe('tools/call search', () => {
         method: 'tools/call',
         params: { name: 'search', arguments: { query: 'organizations', limit } },
       });
-      expect((json as { error: { code: number } }).error.code).toBe(-32602);
+      expect(toolErrorOf(json).code).toBe(-32602);
     }
   });
 
@@ -1072,10 +1095,15 @@ describe('tools/call search', () => {
     );
     const result = (
       (await response.json()) as {
-        result: { content: Array<{ text: string }>; truncated?: boolean };
+        result: {
+          content: Array<{ text: string }>;
+          structuredContent?: Record<string, unknown>;
+          _meta?: Record<string, unknown>;
+        };
       }
     ).result;
-    expect(result.truncated).toBe(true);
+    expect(result._meta?.['ai.kilo/truncated']).toBe(true);
+    expect('truncated' in result).toBe(false);
     expect(new TextEncoder().encode(result.content[0]!.text).byteLength).toBeLessThanOrEqual(
       16 * 1024
     );
@@ -1085,6 +1113,7 @@ describe('tools/call search', () => {
       truncated: boolean;
       message: string;
     };
+    expect(result.structuredContent).toEqual(payload);
     expect(payload.truncated).toBe(true);
     expect(payload.results).toEqual([]);
     expect(payload.message).toContain('Dropped 1 of 1');
@@ -1120,10 +1149,10 @@ describe('tools/call search', () => {
     });
     const result = (
       (await response.json()) as {
-        result: { content: Array<{ text: string }>; truncated?: boolean };
+        result: { content: Array<{ text: string }>; _meta?: Record<string, unknown> };
       }
     ).result;
-    expect(result.truncated).toBe(true);
+    expect(result._meta?.['ai.kilo/truncated']).toBe(true);
     const text = result.content[0]!.text;
     expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(16 * 1024);
     const payload = JSON.parse(text) as {
@@ -1152,9 +1181,9 @@ describe('tools/call search', () => {
       method: 'tools/call',
       params: { name: 'search', arguments: { query: 'z'.repeat(MAX_SEARCH_QUERY_LENGTH + 1) } },
     });
-    const json = (await response.json()) as { error: { code: number; message: string } };
-    expect(json.error.code).toBe(-32602);
-    expect(json.error.message).toContain(`at most ${MAX_SEARCH_QUERY_LENGTH} characters`);
+    const error = toolErrorOf((await response.json()) as Record<string, unknown>);
+    expect(error.code).toBe(-32602);
+    expect(error.message).toContain(`at most ${MAX_SEARCH_QUERY_LENGTH} characters`);
     // A rejected query spends no allowance unit and starts no search pass.
     expect(semanticCandidates).not.toHaveBeenCalled();
     expect(searchAllowance.limit).not.toHaveBeenCalled();
@@ -1314,7 +1343,7 @@ describe('tools/call call', () => {
       },
       fetchImpl
     );
-    const error = (json as { error: { code: number; message: string } }).error;
+    const error = toolErrorOf(json);
     expect(error.code).toBe(-32602);
     expect(error.message).toContain('name');
     expect(error.message).toContain('minLength');
@@ -1333,7 +1362,7 @@ describe('tools/call call', () => {
       },
       fetchImpl
     );
-    const error = (json as { error: { code: number; message: string } }).error;
+    const error = toolErrorOf(json);
     expect(error.code).toBe(-32602);
     expect(error.message).toContain('Unknown path');
     expect(error.message).not.toContain('may or may not');
@@ -1367,7 +1396,7 @@ describe('tools/call call', () => {
     expect((init.headers as Record<string, string>)['Authorization']).toBe('Bearer kilo-token');
   });
 
-  it('non-retryable: unknown path is a JSON-RPC error before any upstream request', async () => {
+  it('non-retryable: unknown path is a SEP-1303 tool error before any upstream request', async () => {
     const fetchImpl = vi.fn();
     const { json } = await rpcResult(
       {
@@ -1378,12 +1407,13 @@ describe('tools/call call', () => {
       },
       fetchImpl
     );
-    expect((json as { error: { code: number } }).error.code).toBe(-32602);
-    expect((json as { error: { message: string } }).error.message).toMatch(/catalog/);
+    const error = toolErrorOf(json);
+    expect(error.code).toBe(-32602);
+    expect(error.message).toMatch(/catalog/);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it('non-retryable: schema-invalid input is a JSON-RPC error listing violations, no upstream', async () => {
+  it('non-retryable: schema-invalid input is a SEP-1303 tool error listing violations, no upstream', async () => {
     const fetchImpl = vi.fn();
     const { json } = await rpcResult(
       {
@@ -1394,8 +1424,9 @@ describe('tools/call call', () => {
       },
       fetchImpl
     );
-    expect((json as { error: { code: number } }).error.code).toBe(-32602);
-    expect((json as { error: { message: string } }).error.message).toContain('query');
+    const error = toolErrorOf(json);
+    expect(error.code).toBe(-32602);
+    expect(error.message).toContain('query');
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
@@ -1411,7 +1442,7 @@ describe('tools/call call', () => {
         },
         fetchImpl
       );
-      const error = (json as { error: { code: number; message: string } }).error;
+      const error = toolErrorOf(json);
       expect(error.code).toBe(-32602);
       expect(error.message).toBe(
         `"${path}" is an admin or debug endpoint. Reconnect the Kilo MCP server and tick "Enable admin and debug actions" at sign-in to allow admin and debug actions.`
@@ -1434,7 +1465,7 @@ describe('tools/call call', () => {
         },
         AUTH_ADMIN
       );
-      const error = ((await response.json()) as { error: { code: number; message: string } }).error;
+      const error = toolErrorOf((await response.json()) as Record<string, unknown>);
       expect(error.code).toBe(-32602);
       expect(error.message).toBe(
         `"${path}" is an admin or debug endpoint. Use the call_protected tool, then submit_otp with the code from your authenticator app, to run it.`
@@ -1464,7 +1495,7 @@ describe('tools/call call', () => {
         },
         AUTH_ADMIN
       );
-      return ((await response.json()) as { error: { code: number; message: string } }).error;
+      return toolErrorOf((await response.json()) as Record<string, unknown>);
     };
 
     const unknown = await refusal('nope.goes.here');
@@ -1555,13 +1586,13 @@ describe('tools/call call', () => {
       },
       AUTH_ADMIN
     );
-    const json = (await response.json()) as { error: { code: number; data: unknown } };
-    expect(json.error.code).toBe(-32000);
-    expect(json.error.data).toMatchObject({ path: 'admin.getMetrics', retryable: true });
+    const error = toolErrorOf((await response.json()) as Record<string, unknown>);
+    expect(error.code).toBe(-32000);
+    expect(error.data).toMatchObject({ path: 'admin.getMetrics', retryable: true });
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it('retryable: an upstream tRPC error becomes a JSON-RPC error carrying code and httpStatus, and a corrected retry succeeds', async () => {
+  it('retryable: an upstream tRPC error becomes a SEP-1303 tool error carrying code and httpStatus, and a corrected retry succeeds', async () => {
     const failing = vi.fn(
       async () =>
         new Response(
@@ -1584,9 +1615,7 @@ describe('tools/call call', () => {
       },
       failing
     );
-    const error = (
-      json as { error: { code: number; message: string; data: Record<string, unknown> } }
-    ).error;
+    const error = toolErrorOf(json);
     expect(error.code).toBe(-32000);
     expect(error.message).toBe('You are not signed in');
     expect(error.data).toMatchObject({ trpcCode: 'UNAUTHORIZED', httpStatus: 401 });
@@ -1610,7 +1639,7 @@ describe('tools/call call', () => {
     expect('result' in (ok.json as Record<string, unknown>)).toBe(true);
   });
 
-  it('truncates results over 16 KiB with a marker and truncated metadata', async () => {
+  it('truncates results over 16 KiB with a marker and _meta truncation metadata', async () => {
     const big = 'y'.repeat(20_000);
     const fetchImpl = vi.fn(
       async () =>
@@ -1628,9 +1657,11 @@ describe('tools/call call', () => {
       },
       fetchImpl
     );
-    const result = (json as { result: { content: Array<{ text: string }>; truncated?: boolean } })
-      .result;
-    expect(result.truncated).toBe(true);
+    const result = (
+      json as { result: { content: Array<{ text: string }>; _meta?: Record<string, unknown> } }
+    ).result;
+    expect(result._meta?.['ai.kilo/truncated']).toBe(true);
+    expect('truncated' in result).toBe(false);
     expect(result.content[0]!.text.endsWith('[truncated]')).toBe(true);
     expect(new TextEncoder().encode(result.content[0]!.text).byteLength).toBeLessThanOrEqual(
       16 * 1024
@@ -1699,7 +1730,7 @@ describe('tools/call submit_otp', () => {
         request_id: 'req-1',
         otp: '123456',
       });
-      const error = json['error'] as { code: number; message: string };
+      const error = toolErrorOf(json);
       expect(error.code).toBe(-32602);
       expect(error.message).toBe(message);
       // The wrong-code refusal states the attempts without the code.
@@ -1717,7 +1748,7 @@ describe('tools/call submit_otp', () => {
       request_id: 'never-issued',
       otp: '123456',
     });
-    expect((json['error'] as { message: string }).message).toBe(
+    expect(toolErrorOf(json).message).toBe(
       'This request is no longer pending. Start a new admin or debug call with call_protected.'
     );
     expect(fetchImpl).not.toHaveBeenCalled();
@@ -1732,7 +1763,7 @@ describe('tools/call submit_otp', () => {
       request_id: 'req-1',
       otp: '123456',
     });
-    const error = json['error'] as { code: number; message: string };
+    const error = toolErrorOf(json);
     expect(error.code).toBe(-32602);
     expect(error.message).toBe(
       'Too many incorrect codes were submitted for this Kilo account. Try again in 15 minutes, then start a new admin or debug call with call_protected.'
@@ -1751,7 +1782,7 @@ describe('tools/call submit_otp', () => {
       request_id: 'req-1',
       otp: '123456',
     });
-    const error = json['error'] as { code: number; message: string };
+    const error = toolErrorOf(json);
     expect(error.code).toBe(-32602);
     expect(error.message).toBe(
       'Your Kilo account does not have admin access, so this admin or debug call cannot run. Reconnect the Kilo MCP server if that is unexpected.'
@@ -1770,7 +1801,7 @@ describe('tools/call submit_otp', () => {
       request_id: 'req-1',
       otp: '123456',
     });
-    const error = json['error'] as { code: number; message: string };
+    const error = toolErrorOf(json);
     expect(error.code).toBe(-32000);
     expect(error.message).toBe(
       'Could not check admin access for this admin or debug call. Retry; if it keeps failing, reconnect the Kilo MCP server.'
@@ -1784,7 +1815,7 @@ describe('tools/call submit_otp', () => {
       request_id: 'req-1',
       otp: '123456',
     });
-    const error = json['error'] as { code: number; data: unknown };
+    const error = toolErrorOf(json);
     expect(error.code).toBe(-32000);
     expect(error.data).toMatchObject({ retryable: true });
     expect(fetchImpl).not.toHaveBeenCalled();
@@ -1796,7 +1827,7 @@ describe('tools/call submit_otp', () => {
       { request_id: 'req-1', otp: '123456', input: { verbose: true } },
     ]) {
       const { json } = await submit(protectedHandler({ requests: fakeRequestsStore() }), args);
-      const error = json['error'] as { code: number; message: string };
+      const error = toolErrorOf(json);
       expect(error.code).toBe(-32602);
       expect(error.message).toContain('Invalid submit_otp arguments');
     }
@@ -2172,10 +2203,10 @@ describe('api handler (props-based auth)', () => {
       ctx
     );
     expect(response.status).toBe(200);
-    const json = (await response.json()) as { error: { code: number; message: string } };
-    expect(json.error.code).toBe(-32602);
-    expect(json.error.message).toContain('is an admin or debug endpoint');
-    expect(json.error.message).toContain('Enable admin and debug actions');
+    const error = toolErrorOf((await response.json()) as Record<string, unknown>);
+    expect(error.code).toBe(-32602);
+    expect(error.message).toContain('is an admin or debug endpoint');
+    expect(error.message).toContain('Enable admin and debug actions');
     expect(upstream).not.toHaveBeenCalled();
   });
 
@@ -3130,37 +3161,44 @@ describe('send_feedback tool and feedback pointer gating', () => {
       webBaseUrl: 'https://app.kilo.ai',
     });
 
-    const badCall = (await (
-      await rpc(withFeedback, {
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'tools/call',
-        params: { name: 'call', arguments: { path: 'nope.missing' } },
-      })
-    ).json()) as { error: { data?: { feedback?: string } } };
-    expect(badCall.error.data?.feedback).toContain('send_feedback');
-    expect(badCall.error.data?.feedback).not.toContain('https://app.kilo.ai/feedback');
+    const badCall = toolErrorOf(
+      (await (
+        await rpc(withFeedback, {
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'call', arguments: { path: 'nope.missing' } },
+        })
+      ).json()) as Record<string, unknown>
+    );
+    expect(badCall.data['feedback']).toContain('send_feedback');
+    expect(badCall.message).toContain('send_feedback');
+    expect(String(badCall.data['feedback'])).not.toContain('https://app.kilo.ai/feedback');
 
-    const badFeedback = (await (
-      await rpc(withFeedback, {
-        jsonrpc: '2.0',
-        id: 2,
-        method: 'tools/call',
-        params: { name: 'send_feedback', arguments: { feedback_text: '   ' } },
-      })
-    ).json()) as { error: { code: number; data?: { feedback?: string } } };
-    expect(badFeedback.error.code).toBe(-32602);
-    expect(badFeedback.error.data?.feedback).toBeUndefined();
+    const badFeedback = toolErrorOf(
+      (await (
+        await rpc(withFeedback, {
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: { name: 'send_feedback', arguments: { feedback_text: '   ' } },
+        })
+      ).json()) as Record<string, unknown>
+    );
+    expect(badFeedback.code).toBe(-32602);
+    expect(badFeedback.data['feedback']).toBeUndefined();
 
-    const badCallNoFeedback = (await (
-      await rpc(withoutFeedback, {
-        jsonrpc: '2.0',
-        id: 3,
-        method: 'tools/call',
-        params: { name: 'call', arguments: { path: 'nope.missing' } },
-      })
-    ).json()) as { error: { data?: { feedback?: string } } };
-    expect(badCallNoFeedback.error.data?.feedback).toBeUndefined();
+    const badCallNoFeedback = toolErrorOf(
+      (await (
+        await rpc(withoutFeedback, {
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: { name: 'call', arguments: { path: 'nope.missing' } },
+        })
+      ).json()) as Record<string, unknown>
+    );
+    expect(badCallNoFeedback.data['feedback']).toBeUndefined();
 
     const hiddenCall = (await (
       await rpc(withoutFeedback, {
@@ -3174,5 +3212,264 @@ describe('send_feedback tool and feedback pointer gating', () => {
     expect(hiddenCall.error.message).toBe(
       'Unknown tool "send_feedback". Available tools: search, call.'
     );
+  });
+});
+
+describe('MCP 2025-11-25 conformance, metadata, scope step-up, and trace propagation', () => {
+  it('defaults initialize to 2025-11-25, negotiates supported versions, and includes SEP-973 serverInfo metadata', async () => {
+    const defaulted = await rpcResult({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { capabilities: {} },
+    });
+    const res = defaulted.json['result'] as Record<string, unknown>;
+    expect(res['protocolVersion']).toBe('2025-11-25');
+    expect(res['serverInfo']).toMatchObject({
+      name: 'kilo-mcp',
+      title: 'Kilo MCP',
+      version: '1.0.0',
+      websiteUrl: 'https://kilo.ai',
+    });
+    expect(typeof (res['serverInfo'] as Record<string, unknown>)['description']).toBe('string');
+    expect(
+      ((res['serverInfo'] as Record<string, unknown>)['icons'] as Array<{ mimeType: string }>).map(
+        icon => icon.mimeType
+      )
+    ).toEqual(['image/png', 'image/svg+xml']);
+
+    const unknownVersion = await rpcResult({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'initialize',
+      params: { protocolVersion: '1999-01-01', capabilities: {} },
+    });
+    expect((unknownVersion.json['result'] as Record<string, unknown>)['protocolVersion']).toBe(
+      '2025-11-25'
+    );
+  });
+
+  it('rejects non-JSON Content-Type with 415 and unsupported MCP-Protocol-Version header with 400', async () => {
+    const handler = makeHandler();
+    const textRes = await handler(
+      new Request('https://kilo-mcp.test/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+      }),
+      AUTH
+    );
+    expect(textRes.status).toBe(415);
+
+    const noTypeRes = await handler(
+      new Request('https://kilo-mcp.test/mcp', {
+        method: 'POST',
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+      }),
+      AUTH
+    );
+    expect(noTypeRes.status).toBe(415);
+
+    const badVersion = await rpc(handler, { jsonrpc: '2.0', id: 1, method: 'ping' }, AUTH, {
+      'MCP-Protocol-Version': '2024-01-01',
+    });
+    expect(badVersion.status).toBe(400);
+
+    const okVersion = await rpc(handler, { jsonrpc: '2.0', id: 1, method: 'ping' }, AUTH, {
+      'MCP-Protocol-Version': '2025-11-25',
+    });
+    expect(okVersion.status).toBe(200);
+
+    const preflight = await handler(
+      new Request('https://kilo-mcp.test/mcp', { method: 'OPTIONS' }),
+      AUTH
+    );
+    expect(preflight.headers.get('Access-Control-Allow-Headers')).toContain('MCP-Protocol-Version');
+  });
+
+  it('publishes accurate tool annotations, titles, and search outputSchema', async () => {
+    const response = await rpc(
+      makeHandler(),
+      { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+      AUTH_ADMIN
+    );
+    const tools = (
+      (await response.json()) as {
+        result: {
+          tools: Array<{
+            name: string;
+            title?: string;
+            outputSchema?: Record<string, unknown>;
+            annotations?: Record<string, unknown>;
+          }>;
+        };
+      }
+    ).result.tools;
+    const byName = new Map(tools.map(t => [t.name, t]));
+    expect(byName.get('search')?.title).toBe('Search Kilo API Catalog');
+    expect(byName.get('search')?.annotations).toEqual({
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+    expect(byName.get('search')?.outputSchema).toMatchObject({
+      type: 'object',
+      required: ['results'],
+    });
+    expect(byName.get('call')?.annotations).toEqual({
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
+    });
+    expect(byName.get('call_protected')?.annotations?.['readOnlyHint']).toBe(false);
+    expect(byName.get('submit_otp')?.annotations?.['destructiveHint']).toBe(true);
+  });
+
+  it('returns structuredContent matching text payload for search results', async () => {
+    const { json } = await rpcResult({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'search', arguments: { query: 'organizations list' } },
+    });
+    const result = json['result'] as {
+      content: Array<{ text: string }>;
+      structuredContent: { results: Array<{ path: string }> };
+    };
+    expect(result.structuredContent).toEqual(JSON.parse(result.content[0]!.text));
+    expect(result.structuredContent.results[0]?.path).toBe('organizations.list');
+  });
+
+  it('emits HTTP 403 WWW-Authenticate insufficient_scope when UTS step-up resolver names a required scope', async () => {
+    const handler = createMcpHandler({
+      catalog: {},
+      webBaseUrl: 'https://app.kilo.ai',
+      resolveStepUpScope: path =>
+        path === 'organizations.list' ? 'kilo-mcp:catalog.invoke' : null,
+    });
+    const utsAuth: ForwardedAuth = {
+      credential: 'uts',
+      kiloUserId: 'user-1',
+      clientId: 'https://client.example/meta.json',
+      catalogScope: 'kilo-mcp:catalog.read',
+      kiloApiAuthorization: async () => 'Bearer delegated',
+    };
+    const stepUpRes = await rpc(
+      handler,
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'call', arguments: { path: 'organizations.list' } },
+      },
+      utsAuth
+    );
+    expect(stepUpRes.status).toBe(403);
+    const challenge = stepUpRes.headers.get('WWW-Authenticate') ?? '';
+    expect(challenge).toContain('error="insufficient_scope"');
+    expect(challenge).toContain('scope="kilo-mcp:catalog.invoke"');
+    expect(challenge).toContain(
+      'resource_metadata="https://kilo-mcp.test/.well-known/oauth-protected-resource/mcp"'
+    );
+
+    const unknownRes = await rpc(
+      handler,
+      {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'call', arguments: { path: 'admin.getMetrics' } },
+      },
+      utsAuth
+    );
+    expect(unknownRes.status).toBe(200);
+    expect(toolErrorOf((await unknownRes.json()) as Record<string, unknown>).code).toBe(-32602);
+
+    // Real resolver: narrow org-pending scope wins over broad catalog.invoke when enabled,
+    // decodes stringified JSON inputs identically to enforcement, and refuses guarded/cross-org/unknown paths.
+    const orgId = '26ef646a-13d5-4ca7-95e8-4a52a4d47e50';
+    const otherOrgId = '9d732542-d82f-4fa7-9c11-fd89239fd677';
+    const orgReadAuth: ForwardedAuth = { ...utsAuth, organizationId: orgId };
+    expect(
+      resolveUtsStepUpScope(
+        'organizations.cloudAgentNext.getPendingInteractions',
+        { organizationId: orgId, cloudAgentSessionId: 'ses-1' },
+        orgReadAuth,
+        true
+      )
+    ).toBe('kilo-mcp:cloud-agent.pending-interactions.read');
+    expect(
+      resolveUtsStepUpScope(
+        'organizations.cloudAgentNext.getPendingInteractions',
+        JSON.stringify({ organizationId: orgId, cloudAgentSessionId: 'ses-1' }),
+        orgReadAuth,
+        true
+      )
+    ).toBe('kilo-mcp:cloud-agent.pending-interactions.read');
+    expect(
+      resolveUtsStepUpScope(
+        'organizations.cloudAgentNext.getPendingInteractions',
+        { organizationId: otherOrgId, cloudAgentSessionId: 'ses-1' },
+        orgReadAuth,
+        true
+      )
+    ).toBeNull();
+    // Personal read caller passing stringified JSON naming an org gets null (matches enforcement).
+    expect(
+      resolveUtsStepUpScope(
+        'organizations.cloudAgentNext.getPendingInteractions',
+        JSON.stringify({ organizationId: orgId, cloudAgentSessionId: 'ses-1' }),
+        utsAuth,
+        false
+      )
+    ).toBeNull();
+    expect(resolveUtsStepUpScope('admin.users.list', undefined, orgReadAuth, true)).toBeNull();
+    expect(resolveUtsStepUpScope('does.not.exist', undefined, orgReadAuth, true)).toBeNull();
+  });
+
+  it('forwards valid SEP-414 traceparent/tracestate from params._meta upstream and ignores invalid ones', async () => {
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ result: { data: [] } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+    );
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const tracestate = 'kilo=1';
+    await rpcResult(
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'call',
+          arguments: { path: 'organizations.list' },
+          _meta: { traceparent, tracestate },
+        },
+      },
+      fetchImpl
+    );
+    const [, init1] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    expect((init1.headers as Record<string, string>)['traceparent']).toBe(traceparent);
+    expect((init1.headers as Record<string, string>)['tracestate']).toBe(tracestate);
+
+    await rpcResult(
+      {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: {
+          name: 'call',
+          arguments: { path: 'organizations.list' },
+          _meta: { traceparent: 'invalid-header' },
+        },
+      },
+      fetchImpl
+    );
+    const [, init2] = fetchImpl.mock.calls[1] as unknown as [string, RequestInit];
+    expect((init2.headers as Record<string, string>)['traceparent']).toBeUndefined();
   });
 });

@@ -97,6 +97,7 @@ export function persistConversationEvent(input: {
       if (bufferedEntry !== undefined) {
         if (bufferedEntry.properties.sessionID !== parsed.data.sessionID) {
           input.partText.flush();
+          input.partText.delete(messageEntityId);
           return stored(0);
         }
         // Write this row once from the buffered state instead of flushing it
@@ -141,16 +142,17 @@ export function persistConversationEvent(input: {
     type = 'conversation.message.updated';
     properties = next;
   } else return null;
-  return stored(
-    queries.upsert({
-      executionId: '',
-      sessionId,
-      streamEventType: 'kilocode',
-      payload: payload(type, properties),
-      timestamp,
-      entityId,
-    })
-  );
+  const id = queries.upsert({
+    executionId: '',
+    sessionId,
+    streamEventType: 'kilocode',
+    payload: payload(type, properties),
+    timestamp,
+    entityId,
+  });
+  // This full write supersedes any warm pre-flush row for the same entity.
+  input.partText.delete(entityId);
+  return stored(id);
 }
 
 function payload(name: string, data: Record<string, unknown>) {

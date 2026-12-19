@@ -145,6 +145,13 @@ export type SessionEventQueryOptions = {
   onPrunableOverflow?: (() => void) | undefined;
 };
 
+/** One buffered text row update, addressed by primary key. */
+export type BufferedTextRowUpdate = {
+  id: number;
+  payload: string;
+  timestamp: number;
+};
+
 export function createSessionEventQueries(
   db: DrizzleSqliteDODatabase,
   storage: DurableObjectStorage,
@@ -263,13 +270,13 @@ export function createSessionEventQueries(
     return true;
   }
 
-  const advanceCursor = (): number => {
+  const advanceCursor = (by = 1): number => {
     const { cursor } = db
       .insert(eventMutationCursor)
-      .values({ id: 1, cursor: 1 })
+      .values({ id: 1, cursor: by })
       .onConflictDoUpdate({
         target: eventMutationCursor.id,
-        set: { cursor: sql`${eventMutationCursor.cursor} + 1` },
+        set: { cursor: sql`${eventMutationCursor.cursor} + ${by}` },
       })
       .returning({ cursor: eventMutationCursor.cursor })
       .get();
@@ -368,6 +375,36 @@ export function createSessionEventQueries(
     },
     insertUnique(params: UpsertEventParams): number | null {
       return write(params, true, true);
+    },
+    /**
+     * Rewrite existing buffered rows in one transaction, each by primary key
+     * with its own strictly increasing mutation cursor. Streamed text deltas
+     * never insert rows, change an entity id, or change cost fields, so this
+     * skips cost-accounting payload reads. A missing row rejects the whole
+     * transaction so the caller drops the stale buffer instead of committing a
+     * cursor no row carries.
+     */
+    updateBufferedTextRows(rows: readonly BufferedTextRowUpdate[]): void {
+      if (rows.length === 0) return;
+      storage.transactionSync(() => {
+        const lastCursor = advanceCursor(rows.length);
+        const firstCursor = lastCursor - rows.length + 1;
+        rows.forEach((row, index) => {
+          const updated = db
+            .update(events)
+            .set({
+              payload: row.payload,
+              timestamp: row.timestamp,
+              mutation_cursor: firstCursor + index,
+            })
+            .where(eq(events.id, row.id))
+            .returning({ id: events.id })
+            .all();
+          if (updated.length !== 1) {
+            throw new Error(`Buffered text update found no event row ${row.id}`);
+          }
+        });
+      });
     },
     findById(id: number): StoredEvent | null {
       return db.select(columns).from(events).where(eq(events.id, id)).get() ?? null;

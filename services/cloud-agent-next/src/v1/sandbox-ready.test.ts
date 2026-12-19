@@ -8,7 +8,12 @@ import type * as AdmissionModule from './admission.js';
 import { getPgDb } from '../db/pg.js';
 import { hashToSandboxId } from '../sandbox-id.js';
 import { getV1WorkspaceControl } from './workspace-peer.js';
-import { loadWorkspaceDeletionForOwner, loadWorkspaceForOwner } from './admission.js';
+import { V1Failure } from './errors.js';
+import {
+  assertWorkspaceEntitled,
+  loadWorkspaceDeletionForOwner,
+  loadWorkspaceForOwner,
+} from './admission.js';
 
 vi.mock('../db/pg.js', () => ({
   getPgDb: vi.fn(() => {
@@ -27,6 +32,7 @@ vi.mock('./admission.js', async importOriginal => {
   const actual = await importOriginal<typeof AdmissionModule>();
   return {
     ...actual,
+    assertWorkspaceEntitled: vi.fn(actual.assertWorkspaceEntitled),
     loadWorkspaceDeletionForOwner: vi.fn(),
     loadWorkspaceForOwner: vi.fn(),
   };
@@ -149,6 +155,11 @@ describe('reading readiness without re-resolving ownership', () => {
     const control = makeControl(summary('active'));
     const handle = makeHandle('running', control, summary('active'));
     await expect(requireReady(env, auth, handle, request())).resolves.toBe(handle);
+    expect(assertWorkspaceEntitled).toHaveBeenCalledExactlyOnceWith(
+      env,
+      auth.principal,
+      handle.runtime?.workspace ?? null
+    );
     expect(control.getV1WorkspaceSummary).not.toHaveBeenCalled();
     expect(control.wakeWorkspaceSandbox).not.toHaveBeenCalled();
     expect(loadWorkspaceDeletionForOwner).not.toHaveBeenCalled();
@@ -159,6 +170,11 @@ describe('reading readiness without re-resolving ownership', () => {
     const handle = makeHandle('stopped', control, summary('sleeping'));
     const ready = await requireReady(env, auth, handle, request());
     expect(ready.status).toBe('running');
+    expect(assertWorkspaceEntitled).toHaveBeenCalledExactlyOnceWith(
+      env,
+      auth.principal,
+      handle.runtime?.workspace ?? null
+    );
     expect(control.wakeWorkspaceSandbox).toHaveBeenCalledOnce();
     expect(control.getV1WorkspaceSummary).toHaveBeenCalledOnce();
     expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledExactlyOnceWith(
@@ -203,6 +219,21 @@ describe('reading readiness without re-resolving ownership', () => {
     expect(getPgDb).not.toHaveBeenCalled();
     expect(hashToSandboxId).not.toHaveBeenCalled();
     expect(getV1WorkspaceControl).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unentitled stopped sandbox without waking it', async () => {
+    const control = makeControl(summary('active'));
+    const handle = makeHandle('stopped', control, summary('sleeping'));
+    vi.mocked(assertWorkspaceEntitled).mockRejectedValueOnce(
+      new V1Failure(403, 'byoc_or_paid_compute_required', 'Compute entitlement is required')
+    );
+    await expect(requireReady(env, auth, handle, request())).rejects.toMatchObject({
+      status: 403,
+      code: 'byoc_or_paid_compute_required',
+    });
+    expect(assertWorkspaceEntitled).toHaveBeenCalledOnce();
+    expect(control.wakeWorkspaceSandbox).not.toHaveBeenCalled();
+    expect(control.getV1WorkspaceSummary).not.toHaveBeenCalled();
   });
 
   it('caps polling RPCs during a 20 second wait', async () => {

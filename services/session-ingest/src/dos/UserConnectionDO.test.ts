@@ -13576,3 +13576,43 @@ it.each(['web', 'cli'])(
     }
   }
 );
+
+it('replaces an empty CLI connectionId query parameter with a generated UUID so it survives hibernation', async () => {
+  const mockCtx = createMockCtx();
+  const doInstance = new UserConnectionDO(mockCtx.build() as never, mockEnv);
+  const server = { ...createMockWs(), accept: vi.fn() };
+  vi.stubGlobal(
+    'WebSocketPair',
+    class {
+      0 = createMockWs();
+      1 = server;
+    }
+  );
+  vi.stubGlobal(
+    'Response',
+    class {
+      status: number;
+      constructor(_body: unknown, init: ResponseInit) {
+        this.status = init.status ?? 200;
+      }
+    }
+  );
+  try {
+    const res = await doInstance.fetch(
+      new Request('https://internal/cli?connectionId=&kiloUserId=user-1', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+    expect(res.status).toBe(101);
+    const attachment = server.deserializeAttachment() as { connectionId?: string } | null;
+    expect(typeof attachment?.connectionId).toBe('string');
+    expect((attachment?.connectionId ?? '').length).toBeGreaterThan(0);
+
+    // Reconstruct a fresh DO instance over the same hibernated socket and confirm it is not evicted.
+    const woken = new UserConnectionDO(mockCtx.build() as never, mockEnv);
+    expect(await woken.getActiveSessions()).toEqual([]);
+    expect(server.close).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

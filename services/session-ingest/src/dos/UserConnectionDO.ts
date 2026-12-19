@@ -975,7 +975,7 @@ export class UserConnectionDO extends DurableObject<Env> {
 
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
-    const connectionId = url.searchParams.get('connectionId') ?? crypto.randomUUID();
+    const connectionId = url.searchParams.get('connectionId') || crypto.randomUUID();
     const deviceSessionId = url.searchParams.get('deviceSessionId') ?? undefined;
 
     if (role === 'cli') {

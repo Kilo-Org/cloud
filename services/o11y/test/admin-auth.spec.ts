@@ -553,6 +553,18 @@ describe('POST /ingest/api-metrics on the Worker', () => {
     expect(result.bundleCalls()).toBe(0);
   });
 
+  it('verifies a reused api-metrics token only once across repeated requests', async () => {
+    stubFetch();
+    const authorization = `Bearer ${await token({}, 'ai-gateway', METRICS_SCOPE)}`;
+    const verify = vi.spyOn(crypto.subtle, 'verify');
+    const first = await ingest({ Authorization: authorization });
+    expect(first.response.status).toBe(204);
+    expect(verify).toHaveBeenCalledTimes(1);
+    const second = await ingest({ Authorization: authorization });
+    expect(second.response.status).toBe(204);
+    expect(verify).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ['an alerting.write token from web', 'web', ADMIN_ROUTES.alertingWrite.scope, 'scope_mismatch'],
     ['the metrics scope from usage-ingest', 'usage-ingest', METRICS_SCOPE, 'workload_not_allowed'],

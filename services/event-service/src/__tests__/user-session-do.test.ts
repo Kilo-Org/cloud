@@ -1,6 +1,11 @@
 import { selectAccountRows } from './setup';
 import { env, runInDurableObject } from 'cloudflare:test';
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import {
+  createUtsFixture,
+  FIXTURE_REVOKED_SESSION,
+  FIXTURE_SESSION,
+} from '@kilocode/worker-uts-auth/testing';
 
 // Helper: connect a WebSocket to a DO stub for a given userId
 async function connectWs(
@@ -606,5 +611,255 @@ describe('UserSessionDO device session closure', () => {
     expect(accepted.status).toBe(101);
     accepted.webSocket?.accept();
     accepted.webSocket?.close();
+  });
+});
+
+describe('UserSessionDO UTS session enforcement', () => {
+  const feedDescriptor = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
+  const stsDescriptor = Object.getOwnPropertyDescriptor(env, 'STS');
+
+  afterEach(() => {
+    if (feedDescriptor === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
+    else Object.defineProperty(env, 'UTS_FEED', feedDescriptor);
+    if (stsDescriptor === undefined) Reflect.deleteProperty(env, 'STS');
+    else Object.defineProperty(env, 'STS', stsDescriptor);
+  });
+
+  function serveFeed(feed: unknown): void {
+    Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: feed });
+    // The feed fixture reads without STS auth; use a bundle-only binding so the production
+    // feed-auth path does not try to mint a service token through the test STS stub.
+    Object.defineProperty(env, 'STS', { configurable: true, value: {} });
+  }
+
+  function utsHeaders(
+    userId: string,
+    overrides: {
+      sub?: string;
+      sid?: string;
+      issuedAt?: number;
+      expiresAt?: number;
+      kid?: string;
+    } = {}
+  ): Record<string, string> {
+    const now = Math.floor(Date.now() / 1000);
+    const headers: Record<string, string> = {
+      Upgrade: 'websocket',
+      'x-kilo-uts-sub': overrides.sub ?? userId,
+      'x-kilo-uts-sid': overrides.sid ?? FIXTURE_SESSION,
+      'x-kilo-uts-issued-at': String(overrides.issuedAt ?? now),
+      'x-kilo-uts-expires-at': String(overrides.expiresAt ?? now + 600),
+    };
+    if (overrides.kid !== undefined) headers['x-kilo-uts-kid'] = overrides.kid;
+    return headers;
+  }
+
+  async function connectUts(
+    userId: string,
+    headers: Record<string, string>
+  ): Promise<{
+    stub: ReturnType<typeof env.USER_SESSION_DO.get>;
+    res: Response;
+    ws: WebSocket | null;
+  }> {
+    const stub = env.USER_SESSION_DO.get(env.USER_SESSION_DO.idFromName(userId));
+    const res = await stub.fetch('https://do/connect', { headers });
+    const ws = res.webSocket;
+    ws?.accept();
+    return { stub, res, ws };
+  }
+
+  function closeEvent(ws: WebSocket): Promise<{ code: number; reason: string }> {
+    return new Promise(resolve => {
+      ws.addEventListener('close', event => resolve({ code: event.code, reason: event.reason }), {
+        once: true,
+      });
+    });
+  }
+
+  it('rejects a UTS upgrade bound to another user or carrying an expired token', async () => {
+    const fixture = await createUtsFixture('production');
+    serveFeed(fixture.feed);
+    const userId = 'user-uts-admission';
+    const now = Math.floor(Date.now() / 1000);
+    const mismatch = await connectUts(userId, utsHeaders(userId, { sub: 'other-user' }));
+    expect(mismatch.res.status).toBe(401);
+    mismatch.ws?.close();
+
+    const expired = await connectUts(
+      userId,
+      utsHeaders(userId, { issuedAt: now - 100, expiresAt: now - 1 })
+    );
+    expect(expired.res.status).toBe(401);
+    expired.ws?.close();
+  });
+
+  it.each<[string, { sid?: string; kid?: string }, boolean]>([
+    ['revoked session with key', { sid: FIXTURE_REVOKED_SESSION, kid: 'uts-token-fixture' }, false],
+    ['revoked session without key', { sid: FIXTURE_REVOKED_SESSION }, false],
+    ['revoked signing key', { sid: FIXTURE_SESSION, kid: 'uts-token-revoked' }, true],
+  ])('rejects a %s at upgrade with 401', async (_name, record, revokeKey) => {
+    const fixture = await createUtsFixture('production');
+    if (revokeKey) await fixture.setRevokedKids(['uts-token-revoked']);
+    serveFeed(fixture.feed);
+    const userId = 'user-uts-revoked-admission';
+    const { res, ws } = await connectUts(userId, utsHeaders(userId, record));
+    expect(res.status).toBe(401);
+    ws?.close();
+  });
+
+  it('answers 503 Retry-After when the UTS feed is unavailable at upgrade', async () => {
+    const fixture = await createUtsFixture('production');
+    fixture.setAvailable(false);
+    serveFeed(fixture.feed);
+    const userId = 'user-uts-feed-unavailable';
+    const { res, ws } = await connectUts(userId, utsHeaders(userId, { kid: 'uts-token-fixture' }));
+    expect(res.status).toBe(503);
+    expect(res.headers.get('retry-after')).toBe('5');
+    ws?.close();
+  });
+
+  it('closes an expired UTS socket with 1008 before delivering events', async () => {
+    const fixture = await createUtsFixture('production');
+    serveFeed(fixture.feed);
+    const userId = 'user-uts-expired-push';
+    const now = Math.floor(Date.now() / 1000);
+    const { stub, ws } = await connectUts(
+      userId,
+      utsHeaders(userId, { issuedAt: now, expiresAt: now + 60, kid: 'uts-token-fixture' })
+    );
+    expect(ws).not.toBeNull();
+    const socket = ws!;
+    socket.send(JSON.stringify({ type: 'context.subscribe', contexts: ['project:uts'] }));
+    await new Promise(r => setTimeout(r, 50));
+
+    const closed = closeEvent(socket);
+    let received = false;
+    socket.addEventListener('message', () => {
+      received = true;
+    });
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => (now + 61) * 1000);
+    try {
+      await expect(stub.pushEvent('project:uts', 'sample', {})).resolves.toBe(false);
+      await expect(closed).resolves.toEqual({ code: 1008, reason: 'Session expired' });
+      expect(received).toBe(false);
+    } finally {
+      clock.mockRestore();
+      socket.close();
+    }
+  });
+
+  it('closes an expired UTS socket when hasContext checks liveness', async () => {
+    const fixture = await createUtsFixture('production');
+    serveFeed(fixture.feed);
+    const userId = 'user-uts-expired-has-context';
+    const now = Math.floor(Date.now() / 1000);
+    const { stub, ws } = await connectUts(
+      userId,
+      utsHeaders(userId, { issuedAt: now, expiresAt: now + 60, kid: 'uts-token-fixture' })
+    );
+    expect(ws).not.toBeNull();
+    const socket = ws!;
+    socket.send(JSON.stringify({ type: 'context.subscribe', contexts: ['project:has'] }));
+    await new Promise(r => setTimeout(r, 50));
+
+    const closed = closeEvent(socket);
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => (now + 61) * 1000);
+    try {
+      await expect(stub.hasContext('project:has')).resolves.toBe(false);
+      await expect(closed).resolves.toEqual({ code: 1008, reason: 'Session expired' });
+    } finally {
+      clock.mockRestore();
+      socket.close();
+    }
+  });
+
+  it('rechecks revocation before pushEvent and closes a revoked socket with 1008', async () => {
+    const fixture = await createUtsFixture('production');
+    serveFeed(fixture.feed);
+    const userId = 'user-uts-revoked-push';
+    const now = Math.floor(Date.now() / 1000);
+    const { stub, ws } = await connectUts(
+      userId,
+      utsHeaders(userId, { issuedAt: now, expiresAt: now + 3600, kid: 'uts-token-fixture' })
+    );
+    expect(ws).not.toBeNull();
+    const socket = ws!;
+    socket.send(JSON.stringify({ type: 'context.subscribe', contexts: ['project:revoke'] }));
+    await new Promise(r => setTimeout(r, 50));
+
+    const closed = closeEvent(socket);
+    let received = false;
+    socket.addEventListener('message', () => {
+      received = true;
+    });
+    const realNow = Date.now.bind(Date);
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + 31_000);
+    try {
+      await fixture.setRevokedSessions([FIXTURE_SESSION]);
+      await expect(stub.pushEvent('project:revoke', 'sample', {})).resolves.toBe(false);
+      await expect(closed).resolves.toEqual({ code: 1008, reason: 'Session revoked' });
+      expect(received).toBe(false);
+    } finally {
+      clock.mockRestore();
+      socket.close();
+    }
+  });
+
+  it('closes with 1013 before pushEvent when the revocation recheck is unavailable', async () => {
+    const fixture = await createUtsFixture('production');
+    serveFeed(fixture.feed);
+    const userId = 'user-uts-unavailable-push';
+    const now = Math.floor(Date.now() / 1000);
+    const { stub, ws } = await connectUts(
+      userId,
+      utsHeaders(userId, { issuedAt: now, expiresAt: now + 3600, kid: 'uts-token-fixture' })
+    );
+    expect(ws).not.toBeNull();
+    const socket = ws!;
+    socket.send(JSON.stringify({ type: 'context.subscribe', contexts: ['project:unavailable'] }));
+    await new Promise(r => setTimeout(r, 50));
+
+    const closed = closeEvent(socket);
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => (now + 31) * 1000);
+    try {
+      fixture.setAvailable(false);
+      await expect(stub.pushEvent('project:unavailable', 'sample', {})).resolves.toBe(false);
+      await expect(closed).resolves.toEqual({ code: 1013, reason: 'Session check unavailable' });
+    } finally {
+      clock.mockRestore();
+      socket.close();
+    }
+  });
+
+  it('closes an expired UTS socket when the Durable Object alarm runs', async () => {
+    const fixture = await createUtsFixture('production');
+    serveFeed(fixture.feed);
+    const userId = 'user-uts-alarm';
+    const now = Math.floor(Date.now() / 1000);
+    const { stub, ws } = await connectUts(
+      userId,
+      utsHeaders(userId, { issuedAt: now, expiresAt: now + 60, kid: 'uts-token-fixture' })
+    );
+    expect(ws).not.toBeNull();
+    const socket = ws!;
+    socket.send(JSON.stringify({ type: 'context.subscribe', contexts: ['project:alarm'] }));
+    await new Promise(r => setTimeout(r, 50));
+
+    const closed = closeEvent(socket);
+    await runInDurableObject(stub, async (_instance, state) => {
+      expect(await state.storage.getAlarm()).not.toBeNull();
+    });
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => (now + 61) * 1000);
+    try {
+      await runInDurableObject(stub, async instance => {
+        await instance.alarm();
+      });
+      await expect(closed).resolves.toEqual({ code: 1008, reason: 'Session expired' });
+      await expect(stub.pushEvent('project:alarm', 'sample', {})).resolves.toBe(false);
+    } finally {
+      clock.mockRestore();
+      socket.close();
+    }
   });
 });

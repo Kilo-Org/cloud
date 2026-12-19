@@ -6,6 +6,22 @@ import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import { clientMessageSchema, MAX_CONTEXTS } from '@kilocode/event-service';
 import { configureDevLogging, logger, withLogTags } from '../util/logger';
+import { eventServiceUserGate } from '../auth';
+import {
+  checkUtsSocketRevocation,
+  gateUtsSocketFrame,
+  hasUtsSocketHeaders,
+  nextUtsLivenessAlarm,
+  UTS_SOCKET_RETRY_CLOSE_CODE,
+  utsSocketAuthorizationExpired,
+  utsSocketLiveness,
+  utsSocketRecheckDue,
+  utsSocketRecordFromHeaders,
+  utsSocketRecordFromLiveness,
+  utsSocketUncheckedGap,
+  type UtsSocketLivenessState,
+  type UtsSessionRecord,
+} from '../uts-socket';
 import type { ServerMessage } from '../types';
 
 /** Number of unacked events before a socket is closed as a zombie. */
@@ -13,6 +29,9 @@ const UNACKED_THRESHOLD = 1000;
 
 /** Close code for a socket that fell too far behind on acknowledgements. */
 const ZOMBIE_CLOSE_CODE = 4002;
+
+/** Seconds a client waits before retrying a socket whose UTS revocation check could not run. */
+const UNAVAILABLE_RETRY_AFTER_SECONDS = '5';
 
 /** Monotonic timestamp of the last user-wide socket revocation. */
 const REVOCATION_WATERMARK_KEY = 'revokedAllAt';
@@ -23,8 +42,16 @@ function parseMintedAt(raw: string | null): number | null {
   return Number.isSafeInteger(value) ? value : null;
 }
 
-type SerializedState = {
+type SerializedState = UtsSocketLivenessState & {
   contexts: string[];
+  seq: number;
+  acked: number;
+  ackReceived: boolean;
+  deviceSessionId?: string;
+};
+
+type SocketState = UtsSocketLivenessState & {
+  contexts: Set<string>;
   seq: number;
   acked: number;
   ackReceived: boolean;
@@ -39,6 +66,7 @@ export class UserSessionDO extends DurableObject<Env> {
   }
 
   private readonly deviceAdmission = createDeviceSocketAdmission('event-service');
+  private readonly utsRechecks = new WeakMap<WebSocket, Promise<boolean>>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -56,15 +84,37 @@ export class UserSessionDO extends DurableObject<Env> {
 
       const url = new URL(request.url);
       const deviceSessionId = url.searchParams.get('deviceSessionId');
-      const revokedAllAt = this.ctx.storage.kv.get<unknown>(REVOCATION_WATERMARK_KEY);
-      if (typeof revokedAllAt === 'number') {
+      const watermarkRejects = (): boolean => {
+        const revokedAllAt = this.ctx.storage.kv.get<unknown>(REVOCATION_WATERMARK_KEY);
+        if (typeof revokedAllAt !== 'number') return false;
         const mintedAt = parseMintedAt(url.searchParams.get('mintedAt'));
-        if (mintedAt === null || mintedAt <= revokedAllAt) {
-          logger.debug('fetch: rejecting ticket minted before revocation');
+        return mintedAt === null || mintedAt <= revokedAllAt;
+      };
+      if (watermarkRejects()) {
+        logger.debug('fetch: rejecting ticket minted before revocation');
+        return new Response('Unauthorized', { status: 401 });
+      }
+
+      const utsSession = utsSocketRecordFromHeaders(request.headers);
+      if (utsSession === null && hasUtsSocketHeaders(request.headers)) {
+        return new Response('Unauthorized', { status: 401 });
+      }
+      if (utsSession !== null) {
+        if (utsSession.sub !== (this.ctx.id.name ?? '')) {
+          logger.debug('fetch: rejecting UTS session bound to another user');
+          return new Response('Unauthorized', { status: 401 });
+        }
+        if (utsSession.expiresAt * 1000 <= Date.now()) {
+          logger.debug('fetch: rejecting expired UTS ticket');
           return new Response('Unauthorized', { status: 401 });
         }
       }
+
       const accept = () => {
+        if (watermarkRejects()) {
+          logger.debug('fetch: rejecting ticket minted before revocation');
+          return new Response('Unauthorized', { status: 401 });
+        }
         const pair = new WebSocketPair();
         const [client, server] = [pair[0], pair[1]];
 
@@ -75,30 +125,61 @@ export class UserSessionDO extends DurableObject<Env> {
           acked: 0,
           ackReceived: false,
           ...(deviceSessionId ? { deviceSessionId } : {}),
+          ...(utsSession ? utsSocketLiveness(utsSession) : {}),
         } satisfies SerializedState);
 
         logger.debug('fetch: accepted websocket');
         return new Response(null, { status: 101, webSocket: client });
       };
-      if (!deviceSessionId) return accept();
-      return this.deviceAdmission.admit(
-        deviceSessionId,
-        () =>
-          findActiveDeviceSession(
-            this.env.HYPERDRIVE.connectionString,
-            deviceSessionId,
-            this.ctx.id.name ?? ''
-          ),
-        accept,
-        () => new Response('Unauthorized', { status: 401 })
-      );
+
+      const admitUts = async (record: UtsSessionRecord): Promise<Response | null> => {
+        const outcome = await checkUtsSocketRevocation(
+          eventServiceUserGate,
+          this.env,
+          promise => this.ctx.waitUntil(promise),
+          record
+        );
+        if (outcome === 'live') return null;
+        if (outcome === 'revoked') {
+          logger.debug('fetch: rejecting revoked UTS session');
+          return new Response('Unauthorized', { status: 401 });
+        }
+        return new Response('Service temporarily unavailable', {
+          status: 503,
+          headers: { 'retry-after': UNAVAILABLE_RETRY_AFTER_SECONDS },
+        });
+      };
+
+      const admit = async (): Promise<Response> => {
+        if (utsSession !== null) {
+          const refused = await admitUts(utsSession);
+          if (refused !== null) return refused;
+        }
+        if (!deviceSessionId) return accept();
+        return this.deviceAdmission.admit(
+          deviceSessionId,
+          () =>
+            findActiveDeviceSession(
+              this.env.HYPERDRIVE.connectionString,
+              deviceSessionId,
+              this.ctx.id.name ?? ''
+            ),
+          accept,
+          () => new Response('Unauthorized', { status: 401 })
+        );
+      };
+
+      const response = await admit();
+      if (response.status === 101 && utsSession !== null) await this.scheduleUtsAlarm();
+      return response;
     });
   }
 
   async webSocketMessage(ws: WebSocket, rawMessage: string | ArrayBuffer): Promise<void> {
-    return withLogTags({ source: 'UserSessionDO.webSocketMessage' }, () => {
+    return withLogTags({ source: 'UserSessionDO.webSocketMessage' }, async () => {
       configureDevLogging(this.env);
       if (typeof rawMessage !== 'string') return;
+      if (!(await this.ensureUtsLiveness(ws))) return;
 
       let parsed: unknown;
       try {
@@ -176,7 +257,7 @@ export class UserSessionDO extends DurableObject<Env> {
     event: Name,
     payload: unknown
   ): Promise<boolean> {
-    return withLogTags({ source: 'UserSessionDO.pushEvent' }, () => {
+    return withLogTags({ source: 'UserSessionDO.pushEvent' }, async () => {
       configureDevLogging(this.env);
       logger.setTags({ userId: this.ctx.id.name, context, event });
 
@@ -184,6 +265,7 @@ export class UserSessionDO extends DurableObject<Env> {
       let delivered = false;
 
       for (const ws of sockets) {
+        if (!(await this.ensureUtsLiveness(ws))) continue;
         const state = this.getState(ws);
         if (!state.contexts.has(context)) continue;
 
@@ -214,11 +296,12 @@ export class UserSessionDO extends DurableObject<Env> {
   }
 
   async hasContext(context: string): Promise<boolean> {
-    return withLogTags({ source: 'UserSessionDO.hasContext' }, () => {
+    return withLogTags({ source: 'UserSessionDO.hasContext' }, async () => {
       configureDevLogging(this.env);
       logger.setTags({ userId: this.ctx.id.name, context });
       let present = false;
       for (const ws of this.ctx.getWebSockets()) {
+        if (!(await this.ensureUtsLiveness(ws))) continue;
         const state = this.getState(ws);
         if (state.contexts.has(context)) {
           present = true;
@@ -227,6 +310,16 @@ export class UserSessionDO extends DurableObject<Env> {
       }
       logger.debug('hasContext', { present });
       return present;
+    });
+  }
+
+  async alarm(): Promise<void> {
+    return withLogTags({ source: 'UserSessionDO.alarm' }, async () => {
+      configureDevLogging(this.env);
+      for (const ws of this.ctx.getWebSockets()) {
+        await this.ensureUtsLiveness(ws);
+      }
+      await this.scheduleUtsAlarm();
     });
   }
 
@@ -262,6 +355,73 @@ export class UserSessionDO extends DurableObject<Env> {
   // ── Helpers ────────────────────────────────────────────────────────
 
   /**
+   * Enforce a UTS socket's lifetime and revocation state before any frame crosses it.
+   * A due revocation recheck is awaited; expired or revoked sockets close with 1008, and a
+   * socket whose check could not run or has gone unchecked too long closes with 1013.
+   */
+  private async ensureUtsLiveness(ws: WebSocket): Promise<boolean> {
+    const state = this.getState(ws);
+    if (state.utsSid === undefined) return true;
+    if (ws.readyState !== WebSocket.OPEN) return false;
+    const now = Date.now();
+    if (utsSocketAuthorizationExpired(state, now)) {
+      ws.close(1008, 'Session expired');
+      return false;
+    }
+    if (utsSocketUncheckedGap(state, now)) {
+      ws.close(UTS_SOCKET_RETRY_CLOSE_CODE, 'Session revalidation required');
+      return false;
+    }
+    if (!utsSocketRecheckDue(state, now)) return true;
+
+    const existing = this.utsRechecks.get(ws);
+    if (existing !== undefined) return existing;
+    const record = utsSocketRecordFromLiveness(state);
+    const pending = (async () => {
+      if (record === null) {
+        ws.close(1008, 'Session expired');
+        return false;
+      }
+      const result = await gateUtsSocketFrame(state, () =>
+        checkUtsSocketRevocation(
+          eventServiceUserGate,
+          this.env,
+          promise => this.ctx.waitUntil(promise),
+          record
+        )
+      );
+      if (result.action === 'close') {
+        ws.close(result.closeCode, result.reason);
+        return false;
+      }
+      if (ws.readyState !== WebSocket.OPEN) return false;
+      if (result.patch.utsRevocationCheckedAt !== undefined) {
+        const latest = this.getState(ws);
+        this.saveState(ws, {
+          ...latest,
+          utsRevocationCheckedAt: result.patch.utsRevocationCheckedAt,
+        });
+      }
+      return true;
+    })().finally(() => this.utsRechecks.delete(ws));
+    this.utsRechecks.set(ws, pending);
+    return pending;
+  }
+
+  private async scheduleUtsAlarm(): Promise<void> {
+    let next: number | null = null;
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      const state = this.getState(ws);
+      if (state.utsSid === undefined) continue;
+      const at = nextUtsLivenessAlarm(state);
+      if (at !== null && (next === null || at < next)) next = at;
+    }
+    if (next === null) await this.ctx.storage.deleteAlarm();
+    else await this.ctx.storage.setAlarm(next);
+  }
+
+  /**
    * Close a socket that has acknowledged at least once but is
    * too far behind (seq - acked > UNACKED_THRESHOLD).
    * A socket that has never acknowledged is never closed by this rule.
@@ -277,13 +437,7 @@ export class UserSessionDO extends DurableObject<Env> {
     }
   }
 
-  private getState(ws: WebSocket): {
-    contexts: Set<string>;
-    seq: number;
-    acked: number;
-    ackReceived: boolean;
-    deviceSessionId?: string;
-  } {
+  private getState(ws: WebSocket): SocketState {
     const raw = ws.deserializeAttachment() as SerializedState | null;
     return {
       contexts: new Set(raw?.contexts ?? []),
@@ -291,25 +445,34 @@ export class UserSessionDO extends DurableObject<Env> {
       acked: raw?.acked ?? 0,
       ackReceived: raw?.ackReceived ?? false,
       ...(raw?.deviceSessionId ? { deviceSessionId: raw.deviceSessionId } : {}),
+      ...(raw?.utsSid !== undefined ? { utsSid: raw.utsSid } : {}),
+      ...(raw?.utsSub !== undefined ? { utsSub: raw.utsSub } : {}),
+      ...(raw?.utsIssuedAt !== undefined ? { utsIssuedAt: raw.utsIssuedAt } : {}),
+      ...(raw?.utsExpiresAt !== undefined ? { utsExpiresAt: raw.utsExpiresAt } : {}),
+      ...(raw?.utsKid !== undefined ? { utsKid: raw.utsKid } : {}),
+      ...(raw?.utsAuthorizedAt !== undefined ? { utsAuthorizedAt: raw.utsAuthorizedAt } : {}),
+      ...(raw?.utsRevocationCheckedAt !== undefined
+        ? { utsRevocationCheckedAt: raw.utsRevocationCheckedAt }
+        : {}),
     };
   }
 
-  private saveState(
-    ws: WebSocket,
-    state: {
-      contexts: Set<string>;
-      seq: number;
-      acked: number;
-      ackReceived: boolean;
-      deviceSessionId?: string;
-    }
-  ): void {
+  private saveState(ws: WebSocket, state: SocketState): void {
     ws.serializeAttachment({
       contexts: [...state.contexts],
       seq: state.seq,
       acked: state.acked,
       ackReceived: state.ackReceived,
       ...(state.deviceSessionId ? { deviceSessionId: state.deviceSessionId } : {}),
+      ...(state.utsSid !== undefined ? { utsSid: state.utsSid } : {}),
+      ...(state.utsSub !== undefined ? { utsSub: state.utsSub } : {}),
+      ...(state.utsIssuedAt !== undefined ? { utsIssuedAt: state.utsIssuedAt } : {}),
+      ...(state.utsExpiresAt !== undefined ? { utsExpiresAt: state.utsExpiresAt } : {}),
+      ...(state.utsKid !== undefined ? { utsKid: state.utsKid } : {}),
+      ...(state.utsAuthorizedAt !== undefined ? { utsAuthorizedAt: state.utsAuthorizedAt } : {}),
+      ...(state.utsRevocationCheckedAt !== undefined
+        ? { utsRevocationCheckedAt: state.utsRevocationCheckedAt }
+        : {}),
     } satisfies SerializedState);
   }
 }

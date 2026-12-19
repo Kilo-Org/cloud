@@ -6,6 +6,7 @@ import { createUtsUserGate } from '@kilocode/worker-uts-auth';
 import {
   FIXTURE_CLIENT,
   FIXTURE_REVOKED_SUBJECT,
+  FIXTURE_SESSION,
   createUtsFixture,
   fixtureScopeRegistry,
   type FixtureClaims,
@@ -383,10 +384,26 @@ describe('authenticateBearer', () => {
       ...claims,
     });
 
-  it('admits a UTS token for the subscribe scope', async () => {
-    await expect(authenticate(await mint())).resolves.toEqual({
+  it('admits a UTS token for the subscribe scope and preserves its session metadata', async () => {
+    const iat = Math.floor(Date.now() / 1000);
+    const exp = iat + 600;
+    const token = await mint({ iat, exp });
+    const header = JSON.parse(
+      atob(
+        token.split('.')[0]!.replace(/-/g, '+').replace(/_/g, '/') +
+          '='.repeat((4 - (token.split('.')[0]!.length % 4)) % 4)
+      )
+    ) as { kid: string };
+    await expect(authenticate(token)).resolves.toEqual({
       outcome: 'user',
       userId: 'user-uts-1',
+      utsSession: {
+        sub: 'user-uts-1',
+        sid: FIXTURE_SESSION,
+        issuedAt: iat,
+        expiresAt: exp,
+        kid: header.kid,
+      },
     });
   });
 
@@ -427,7 +444,10 @@ describe('authenticateBearer', () => {
   it('refuses a bad signature from a known key without reading the account', async () => {
     const lookup = vi.fn(getUserPepper);
     const valid = await mint();
-    await expect(authenticate(valid)).resolves.toEqual({ outcome: 'user', userId: 'user-uts-1' });
+    await expect(authenticate(valid)).resolves.toMatchObject({
+      outcome: 'user',
+      userId: 'user-uts-1',
+    });
     const signatureStart = valid.lastIndexOf('.') + 1;
     const replacement = valid[signatureStart] === 'A' ? 'B' : 'A';
     const token = valid.slice(0, signatureStart) + replacement + valid.slice(signatureStart + 1);

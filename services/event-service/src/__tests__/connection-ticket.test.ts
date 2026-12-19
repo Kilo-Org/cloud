@@ -3,7 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BundleBinding } from '@kilocode/secrets-client';
 import { signKiloToken } from '@kilocode/worker-utils';
 import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
-import { createUtsFixture, FIXTURE_REVOKED_SUBJECT } from '@kilocode/worker-uts-auth/testing';
+import {
+  createUtsFixture,
+  FIXTURE_REVOKED_SUBJECT,
+  FIXTURE_SESSION,
+} from '@kilocode/worker-uts-auth/testing';
 import type { ConnectionTicketDO } from '../do/connection-ticket-do';
 import type { UserSessionDO } from '../do/user-session-do';
 import { TICKET_MINT_BUDGET_MS } from '../ticket-mint-budget';
@@ -389,6 +393,49 @@ describe('event-service WebSocket connection tickets', () => {
       clock.mockRestore();
       selectAccountRows.mockReset();
       mint.mockRestore();
+      if (feed === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
+      else Object.defineProperty(env, 'UTS_FEED', feed);
+    }
+  });
+
+  it('strips spoofed UTS headers and binds a UTS ticket socket to its redeemed session', async () => {
+    const userId = 'user-uts-header-binding';
+    const fixture = await createUtsFixture('production');
+    const feed = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
+    try {
+      Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: fixture.feed });
+      const token = await fixture.mint({
+        aud: 'event-service',
+        scope: 'event-service:events.subscribe',
+        sub: userId,
+      });
+      const minted = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(minted.status).toBe(200);
+      const { ticket } = await minted.json<{ ticket: string }>();
+      const upgrade = await SELF.fetch(`https://events.test/connect?ticket=${ticket}`, {
+        headers: {
+          Upgrade: 'websocket',
+          'Sec-WebSocket-Protocol': ACCEPTED_PROTOCOL,
+          'x-kilo-uts-sub': 'spoofed-user',
+          'x-kilo-uts-sid': '00000000-0000-4000-8000-000000000000',
+          'x-kilo-uts-issued-at': '1',
+          'x-kilo-uts-expires-at': String(Math.floor(Date.now() / 1000) + 3600),
+          'x-kilo-uts-kid': 'spoofed-kid',
+        },
+      });
+      expect(upgrade.status).toBe(101);
+      const stub = env.USER_SESSION_DO.get(env.USER_SESSION_DO.idFromName(userId));
+      const attachment = await runInDurableObject(stub, (_instance, state) =>
+        state.getWebSockets()[0]?.deserializeAttachment()
+      );
+      expect(attachment).toMatchObject({ utsSub: userId, utsSid: FIXTURE_SESSION });
+      expect(attachment).not.toMatchObject({ utsKid: 'spoofed-kid' });
+      upgrade.webSocket?.accept();
+      upgrade.webSocket?.close();
+    } finally {
       if (feed === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
       else Object.defineProperty(env, 'UTS_FEED', feed);
     }

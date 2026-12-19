@@ -2090,6 +2090,9 @@ describe('scheduler (production migrations and real SQLite)', () => {
     expect(insertPlan).toContain(
       'SEARCH case_results USING COVERING INDEX sqlite_autoindex_case_results_1 (run_id=? AND model=? AND variant=? AND case_id=? AND rep=?)'
     );
+    expect(insertPlan).toContain(
+      'SEARCH benchmark_runs USING INDEX sqlite_autoindex_benchmark_runs_1 (id=?)'
+    );
     expect(insertPlan).not.toContain('SCAN case_results');
     // Materialization stays one insert per row: the block guard is a run-scoped read done
     // once per pass, not a per-row scan over the chunk table.
@@ -2099,6 +2102,174 @@ describe('scheduler (production migrations and real SQLite)', () => {
       'SEARCH scheduler_chunks USING INDEX IX_scheduler_chunks_run_id (run_id=?)'
     );
     expect(lanesPlan).not.toContain('SCAN scheduler_chunks');
+  });
+
+  it('folds setup reads and the run status read into materialization batches', async () => {
+    insertRun(sqlite, 'batch-status');
+    const caseIds = Array.from({ length: 101 }, (_, index) => `case-${index}`);
+    let roundTrips = 0;
+    const counted = sqliteD1(sqlite, () => {
+      roundTrips += 1;
+    });
+    const scheduled = await scheduleRunChunks(counted, {
+      runId: 'batch-status',
+      entries: [{ model: 'batch/model', variant: '' }],
+      repetitions: 1,
+      caseIds,
+      chunkSize: 1,
+    });
+    expect(scheduled).toBe(true);
+    expect(storedChunks(sqlite)).toHaveLength(101);
+    // One batched setup read (marker, materialized lanes) plus one round trip per batch (50, 50, 1).
+    expect(roundTrips).toBe(4);
+
+    // An exact batch-size multiple commits its final batch with the scheduler_runs marker
+    // without an extra empty trailing batch.
+    insertRun(sqlite, 'batch-exact');
+    let exactRoundTrips = 0;
+    const countedExact = sqliteD1(sqlite, () => {
+      exactRoundTrips += 1;
+    });
+    const exactScheduled = await scheduleRunChunks(countedExact, {
+      runId: 'batch-exact',
+      entries: [{ model: 'batch/model', variant: '' }],
+      repetitions: 1,
+      caseIds: Array.from({ length: 100 }, (_, index) => `exact-${index}`),
+      chunkSize: 1,
+    });
+    expect(exactScheduled).toBe(true);
+    expect(
+      sqlite
+        .prepare("SELECT COUNT(*) AS n FROM scheduler_chunks WHERE run_id = 'batch-exact'")
+        .get()
+    ).toEqual({ n: 100 });
+    expect(
+      sqlite.prepare("SELECT run_id FROM scheduler_runs WHERE run_id = 'batch-exact'").get()
+    ).toEqual({ run_id: 'batch-exact' });
+    // One batched setup read plus two write batches (50, 50 + marker).
+    expect(exactRoundTrips).toBe(3);
+  });
+
+  it("guards every materialization write atomically on the run's status", async () => {
+    insertRun(sqlite, 'status-race');
+    const block = { model: 'guard/model', variant: 'high' };
+    let batchCalls = 0;
+    const racing = {
+      prepare(sqlText: string) {
+        return db.prepare(sqlText);
+      },
+      exec(sqlText: string) {
+        return db.exec(sqlText);
+      },
+      batch(list: D1PreparedStatement[]) {
+        batchCalls += 1;
+        // Let the setup batch observe `running`, then transition out of `running` right
+        // before the write batch commits: the guards inside the batch must make every write a no-op.
+        if (batchCalls >= 2) {
+          sqlite
+            .prepare("UPDATE benchmark_runs SET status = 'failed' WHERE id = 'status-race'")
+            .run();
+        }
+        return db.batch(list);
+      },
+    } as unknown as D1Database;
+    const scheduled = await scheduleRunChunks(racing, {
+      runId: 'status-race',
+      entries: [block],
+      repetitions: 1,
+      caseIds: ['case-a'],
+      chunkSize: 1,
+    });
+    expect(scheduled).toBe(false);
+    expect(storedChunks(sqlite)).toEqual([]);
+    expect(sqlite.prepare('SELECT * FROM scheduler_runs').all()).toEqual([]);
+  });
+
+  it("guards a first plan's fingerprint persistence on the run's status", async () => {
+    insertRun(sqlite, 'persist-race');
+    const block = { model: 'guard/model', variant: 'high' };
+    const laneKey = JSON.stringify([block.model, block.variant, 0]);
+    let batchCalls = 0;
+    const racing = {
+      prepare(sqlText: string) {
+        return db.prepare(sqlText);
+      },
+      exec(sqlText: string) {
+        return db.exec(sqlText);
+      },
+      batch(list: D1PreparedStatement[]) {
+        batchCalls += 1;
+        // The run leaves `running` just before its first write batch would persist the plan
+        // version and write its chunks; every write in the batch must be a no-op.
+        if (batchCalls >= 2) {
+          sqlite
+            .prepare("UPDATE benchmark_runs SET status = 'failed' WHERE id = 'persist-race'")
+            .run();
+        }
+        return db.batch(list);
+      },
+    } as unknown as D1Database;
+    const scheduled = await scheduleRunChunks(racing, {
+      runId: 'persist-race',
+      entries: [block],
+      repetitions: 1,
+      caseIds: ['case-a'],
+      chunkSize: 1,
+      laneCaseIds: new Map([[laneKey, ['case-a']]]),
+    });
+    expect(scheduled).toBe(false);
+    expect(storedChunks(sqlite)).toEqual([]);
+    expect(sqlite.prepare('SELECT * FROM scheduler_runs').all()).toEqual([]);
+    expect(
+      sqlite.prepare("SELECT plan_fingerprint FROM benchmark_runs WHERE id = 'persist-race'").get()
+    ).toEqual({ plan_fingerprint: null });
+  });
+
+  it("guards a replan's fingerprint invalidation on the run's status", async () => {
+    insertRun(sqlite, 'replan-race');
+    sqlite
+      .prepare(
+        "UPDATE benchmark_runs SET plan_fingerprint = 'previous-plan' WHERE id = 'replan-race'"
+      )
+      .run();
+    const block = { model: 'guard/model', variant: 'high' };
+    const laneKey = JSON.stringify([block.model, block.variant, 0]);
+    const caseIds = Array.from({ length: 51 }, (_, index) => `replan-case-${index}`);
+    let batchCalls = 0;
+    const racing = {
+      prepare(sqlText: string) {
+        return db.prepare(sqlText);
+      },
+      exec(sqlText: string) {
+        return db.exec(sqlText);
+      },
+      batch(list: D1PreparedStatement[]) {
+        batchCalls += 1;
+        // The first non-final write batch would clear the old plan version and write its 50
+        // relocated chunks; transitioning out of `running` just before it commits must leave
+        // both the old fingerprint and the chunk table untouched.
+        if (batchCalls >= 2) {
+          sqlite
+            .prepare("UPDATE benchmark_runs SET status = 'failed' WHERE id = 'replan-race'")
+            .run();
+        }
+        return db.batch(list);
+      },
+    } as unknown as D1Database;
+    const scheduled = await scheduleRunChunks(racing, {
+      runId: 'replan-race',
+      entries: [block],
+      repetitions: 1,
+      caseIds,
+      chunkSize: 1,
+      laneCaseIds: new Map([[laneKey, caseIds]]),
+    });
+    expect(scheduled).toBe(false);
+    expect(storedChunks(sqlite)).toEqual([]);
+    expect(sqlite.prepare('SELECT * FROM scheduler_runs').all()).toEqual([]);
+    expect(
+      sqlite.prepare("SELECT plan_fingerprint FROM benchmark_runs WHERE id = 'replan-race'").get()
+    ).toEqual({ plan_fingerprint: 'previous-plan' });
   });
 
   it('terminalizes a pending block already over its cap, for a platform and a user run', async () => {

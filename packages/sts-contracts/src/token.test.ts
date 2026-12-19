@@ -107,6 +107,8 @@ import {
   AudienceSchema,
   ScopeSchema,
   ServiceTokenClaimsSchema,
+  isVercelCustomEnvironment,
+  isVercelExchangedFunctionToken,
   mintResultHttpStatus,
   scopeAudience,
 } from './token';
@@ -946,6 +948,74 @@ describe('signing keys', () => {
     ['use enc', { kty: 'OKP', crv: 'Ed25519', x, kid: 'k1', use: 'enc' }, false],
   ])('%s', (_name, jwk, accepted) => {
     expect(Ed25519PublicJwkSchema.safeParse(jwk).success).toBe(accepted);
+  });
+});
+
+describe('Vercel exchanged function tokens', () => {
+  const base = {
+    iss: 'https://oidc.vercel.com/acme',
+    owner: 'acme',
+    act: { aud: 'https://vercel.com/acme' },
+  };
+
+  it.each([
+    ['matching issuer, owner and act audience', base, true],
+    [
+      'a nested act',
+      { ...base, act: { aud: 'https://vercel.com/acme', act: { sub: 'x' } } },
+      false,
+    ],
+    ['a missing act', { iss: base.iss, owner: base.owner }, false],
+    ['an array act', { ...base, act: ['https://vercel.com/acme'] }, false],
+    ['a mismatched act audience', { ...base, act: { aud: 'https://vercel.com/other' } }, false],
+    ['a mismatched issuer', { ...base, iss: 'https://oidc.vercel.com/other' }, false],
+    ['a slash in owner', { ...base, owner: 'acme/other' }, false],
+    ['an empty owner', { ...base, owner: '' }, false],
+  ])('without expected issuer: %s', (_name, claims, accepted) => {
+    expect(isVercelExchangedFunctionToken(claims)).toBe(accepted);
+  });
+
+  it.each([
+    ['matching expected issuer', base, 'https://oidc.vercel.com/acme', true],
+    ['an issuer naming another team', base, 'https://oidc.vercel.com/other', false],
+    ['a non-Vercel expected issuer', base, 'https://oidc.example.com/acme', false],
+    ['a slash in the expected issuer slug', base, 'https://oidc.vercel.com/acme/other', false],
+    ['an empty expected issuer slug', base, 'https://oidc.vercel.com/', false],
+    [
+      'a token issuer differing from the expected issuer',
+      { ...base, iss: 'https://oidc.vercel.com/other' },
+      'https://oidc.vercel.com/acme',
+      false,
+    ],
+    [
+      'a nested act with an expected issuer',
+      { ...base, act: { aud: 'https://vercel.com/acme', act: { sub: 'x' } } },
+      'https://oidc.vercel.com/acme',
+      false,
+    ],
+  ])('with expected issuer: %s', (_name, claims, expectedIssuer, accepted) => {
+    expect(isVercelExchangedFunctionToken(claims, expectedIssuer)).toBe(accepted);
+  });
+});
+
+describe('Vercel custom environments', () => {
+  it.each([
+    ['preview without custom_environment_id', { environment: 'preview' }, false],
+    ['production without custom_environment_id', { environment: 'production' }, false],
+    [
+      'preview with custom_environment_id',
+      { environment: 'preview', custom_environment_id: 'env_1' },
+      true,
+    ],
+    [
+      'production with custom_environment_id',
+      { environment: 'production', custom_environment_id: 'env_1' },
+      true,
+    ],
+    ['a non-standard environment', { environment: 'qa' }, true],
+    ['a missing environment', {}, true],
+  ])('%s', (_name, claims, custom) => {
+    expect(isVercelCustomEnvironment(claims)).toBe(custom);
   });
 });
 

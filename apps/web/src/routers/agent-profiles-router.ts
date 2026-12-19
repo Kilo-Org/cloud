@@ -29,7 +29,7 @@ import {
 import { AgentConfigSchema } from '@kilocode/db/schema-types';
 import type { ProfileOwner } from '@kilocode/cloud-agent-profile';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { AGENT_ENV_VARS_PUBLIC_KEY } from '@kilocode/web-shared/lib/config.server';
+import { agentSecretEncryption } from '@/lib/cloud-agent/secret-encryption';
 import {
   getPostgresErrorCode,
   getUniqueViolationConstraint,
@@ -352,13 +352,6 @@ function decodeImportArchive(encoded: string): Uint8Array {
 }
 
 /**
- * The agent env vars public key, base64-encoded. Empty string when not
- * configured — the package helpers throw a clear error if encryption is
- * attempted in that case, matching the pre-refactor behavior.
- */
-const publicKey = AGENT_ENV_VARS_PUBLIC_KEY ?? '';
-
-/**
  * Agent Environment Profiles Router
  *
  * Supports both user-owned and organization-owned profiles.
@@ -560,7 +553,7 @@ export const agentProfilesRouter = createTRPCRouter({
       try {
         return await profileService.createProfileWithContent(
           db,
-          publicKey,
+          agentSecretEncryption(),
           owner,
           ctx.user.id,
           input
@@ -683,7 +676,7 @@ export const agentProfilesRouter = createTRPCRouter({
       const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileVarsService.setVar(
         db,
-        publicKey,
+        agentSecretEncryption(),
         input.profileId,
         input.key,
         input.value,
@@ -806,7 +799,7 @@ export const agentProfilesRouter = createTRPCRouter({
       try {
         return await profileMcpService.createMcpServer(
           db,
-          publicKey,
+          agentSecretEncryption(),
           input.profileId,
           input.server,
           owner
@@ -843,7 +836,7 @@ export const agentProfilesRouter = createTRPCRouter({
       try {
         await profileMcpService.updateMcpServer(
           db,
-          publicKey,
+          agentSecretEncryption(),
           input.profileId,
           input.mcpServerId,
           input.server,

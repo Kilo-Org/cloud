@@ -3,8 +3,10 @@ import {
   createGcpKmsDecrypter,
   createGcpKmsEncrypter,
   createVercelWifAccessTokenSource,
+  parseGcpKmsEnvelope,
   type GcpKmsDecrypter,
   type GcpKmsEncrypter,
+  type GcpKmsEnvelope,
   type GcpKmsTokenSourceAuth,
   type VercelWifTokenMinter,
 } from '@kilocode/encryption';
@@ -30,6 +32,7 @@ export const WEB_KMS_KEY_NAMES = {
   'slack-oauth': `${KEY_RING}/cryptoKeys/slack-oauth`,
   'byoc-credentials': `${KEY_RING}/cryptoKeys/byoc-credentials`,
   'cloud-agent-env': `${KEY_RING}/cryptoKeys/cloud-agent-env`,
+  'kiloclaw-env': `${KEY_RING}/cryptoKeys/kiloclaw-env`,
 } as const;
 
 export type WebKmsKeyName = keyof typeof WEB_KMS_KEY_NAMES;
@@ -61,6 +64,29 @@ export function createWebKmsEncrypter(
   options?: WebKmsClientOptions
 ): GcpKmsEncrypter {
   return createGcpKmsEncrypter({ keyName: WEB_KMS_KEY_NAMES[key], ...webKmsAuth(options) });
+}
+
+/** Seals one secret under its row-identity AAD and returns the parsed envelope. */
+export type WebKmsEnvelopeSealer = {
+  seal(plaintext: string, aad: string): Promise<GcpKmsEnvelope>;
+};
+
+/**
+ * The Cloud KMS sealer of one key, or `undefined` where Web holds no Cloud KMS identity (local,
+ * preview), so the caller keeps its legacy RSA writer. `encrypter` is a test seam; a sealer it
+ * builds never falls back to RSA.
+ */
+export function createWebKmsEnvelopeSealer(
+  key: WebKmsKeyName,
+  encrypter?: Pick<GcpKmsEncrypter, 'encrypt'>
+): WebKmsEnvelopeSealer | undefined {
+  if (!encrypter && !isWebGcpKmsEnabled()) return undefined;
+  const kms = encrypter ?? createWebKmsEncrypter(key);
+  return {
+    async seal(plaintext, aad) {
+      return parseGcpKmsEnvelope(await kms.encrypt(plaintext, aad));
+    },
+  };
 }
 
 /**

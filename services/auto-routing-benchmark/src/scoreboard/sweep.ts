@@ -1,8 +1,14 @@
+import { createHash } from 'node:crypto';
 import * as z from 'zod';
 import { DECIDER_CASES, FRONTIER_CASES } from '../datasets/decider-cases';
 import type { OfflineSweep } from './schema';
 
 type SweepResult = OfflineSweep['pairs'][number]['results'][number];
+
+/** Same deterministic train/held-out split the offline sweep uses. */
+export function caseSplitForId(caseId: string): SweepResult['split'] {
+  return createHash('sha256').update(caseId).digest().readUInt8(0) % 2 === 0 ? 'train' : 'heldOut';
+}
 
 export type SweepTokenUsage = {
   promptTokens: number | null;

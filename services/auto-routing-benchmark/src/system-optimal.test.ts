@@ -11,8 +11,8 @@ import type * as ConfigModule from './config';
 import type * as SubscriptionsModule from './subscriptions';
 import type * as EligibilityModule from './probe/eligibility';
 import type { OfflineSweep } from './scoreboard/schema';
+import { caseSplitForId } from './scoreboard/sweep';
 import {
-  caseSplitForId,
   fetchProductionAutoMetrics,
   optimizeThresholdPolicy,
   reevaluateSystemOptimalSettings,

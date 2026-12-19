@@ -36,9 +36,19 @@ const READ_ROUTES = [HEALTH, ATTRIBUTIONS, READ, DEBUG];
 const ADMIN_ROUTES = [...READ_ROUTES, DELETE];
 
 const tracker = {
-  getAttributionEvents: jest.fn(async () => []),
-  getDebugData: jest.fn(async () => ({ summary: { total_attributions: 0 } })),
-  getLinesAddedByHash: jest.fn(async () => ({})),
+  getAttributionEvents: jest.fn(async () => ({ events: [], next_cursor: null, has_more: false })),
+  getDebugData: jest.fn(async () => ({
+    attributions: [],
+    summary: { total_attributions: 0 },
+    instance_summary: { total_attributions: 0 },
+    next_cursor: null,
+    has_more: false,
+  })),
+  getLinesAddedByHash: jest.fn(async () => ({
+    lines_added: {},
+    next_cursor: null,
+    has_more: false,
+  })),
   deleteAttribution: jest.fn(async () => true),
 };
 

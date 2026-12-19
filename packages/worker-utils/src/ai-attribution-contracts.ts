@@ -105,14 +105,19 @@ export const OrganizationJWTPayload = z.object({
   exp: z.number().optional(),
 });
 
+export const DEFAULT_ADMIN_READ_LIMIT = 200;
+export const MAX_ADMIN_READ_LIMIT = 500;
+
 // Admin reads resolve identity from the same fields, so they are left exactly
 // as stored.
 export type AdminAttributionsQueryParams = z.infer<typeof AdminAttributionsQueryParams>;
 export const AdminAttributionsQueryParams = z.object({
-  organization_id: z.string().min(1),
-  project_id: z.string().min(1),
-  file_path: z.string().min(1),
-  branch: z.string().min(1).optional(),
+  organization_id: z.string().min(1).max(MAX_TRACK_ID_LENGTH),
+  project_id: z.string().min(1).max(MAX_TRACK_PROJECT_ID_LENGTH),
+  file_path: z.string().min(1).max(MAX_TRACK_FILE_PATH_LENGTH),
+  branch: z.string().min(1).max(MAX_TRACK_ID_LENGTH).optional(),
+  limit: z.coerce.number().int().min(1).max(MAX_ADMIN_READ_LIMIT).default(DEFAULT_ADMIN_READ_LIMIT),
+  cursor: z.coerce.number().int().positive().optional(),
 });
 
 export type AttributionEventResponse = z.infer<typeof AttributionEventResponse>;

@@ -31,13 +31,15 @@ const TARGET = { organization_id: 'org-1', project_id: 'project-1', file_path: '
 type QueryResults = unknown[];
 
 function scriptedQueryChain(results: QueryResults[]) {
-  const chain = {
+  const chain: Record<string, (...args: unknown[]) => unknown> = {
     from: () => chain,
     innerJoin: () => chain,
     leftJoin: () => chain,
     where: () => chain,
     groupBy: () => chain,
     orderBy: () => chain,
+    limit: () => chain,
+    as: () => chain,
     all: () => results.shift() ?? [],
   };
   return { select: () => chain };
@@ -76,14 +78,14 @@ describe('AttributionTrackerDO reads', () => {
   it('groups line numbers under any stored hash string', () => {
     const tracker = trackerWith([
       [
-        { line_hash: 'constructor', line_number: 4 },
-        { line_hash: 'constructor', line_number: 9 },
-        { line_hash: '__proto__', line_number: 2 },
-        { line_hash: '9f2c0b7d1e4a5c6b8d0f1a2b3c4d5e6f7a8b9c0d', line_number: 7 },
+        { id: 1, line_hash: 'constructor', line_number: 4 },
+        { id: 1, line_hash: 'constructor', line_number: 9 },
+        { id: 1, line_hash: '__proto__', line_number: 2 },
+        { id: 1, line_hash: '9f2c0b7d1e4a5c6b8d0f1a2b3c4d5e6f7a8b9c0d', line_number: 7 },
       ],
     ]);
 
-    const linesAdded = tracker.getLinesAddedByHash(TARGET);
+    const { lines_added: linesAdded } = tracker.getLinesAddedByHash(TARGET);
 
     expect(Object.keys(linesAdded)).toEqual([
       'constructor',
@@ -107,11 +109,27 @@ describe('AttributionTrackerDO reads', () => {
 
   it('counts any stored branch string as data', () => {
     const rows = [metadata('constructor', 1), metadata('__proto__', 2), metadata('main', 3)];
-    const addedCounts = [{ attributions_metadata_id: 1, count: 1 }];
+    const summaryGroups = [
+      {
+        status: 'accepted',
+        branch: 'constructor',
+        attributions: 1,
+        lines_added: 1,
+        lines_removed: 0,
+      },
+      {
+        status: 'accepted',
+        branch: '__proto__',
+        attributions: 1,
+        lines_added: 0,
+        lines_removed: 0,
+      },
+      { status: 'accepted', branch: 'main', attributions: 1, lines_added: 0, lines_removed: 0 },
+    ];
     const addedLines = [
       { id: 1, attributions_metadata_id: 1, line_number: 1, line_hash: 'constructor' },
     ];
-    const tracker = trackerWith([rows, addedCounts, [], addedLines, []]);
+    const tracker = trackerWith([rows, summaryGroups, summaryGroups, addedLines, []]);
 
     const { summary } = tracker.getDebugData(TARGET);
 
@@ -142,8 +160,8 @@ describe('admin attribution routes', () => {
   it('serves stored hash strings as they are stored', async () => {
     mockTracker = trackerWith([
       [
-        { line_hash: 'constructor', line_number: 1 },
-        { line_hash: '__proto__', line_number: 2 },
+        { id: 1, line_hash: 'constructor', line_number: 1 },
+        { id: 1, line_hash: '__proto__', line_number: 2 },
       ],
     ]);
 
@@ -162,7 +180,16 @@ describe('admin attribution routes', () => {
 
   it('serves branch counts as numbers for any stored branch string', async () => {
     const rows = [metadata('constructor', 1), metadata('constructor', 2)];
-    mockTracker = trackerWith([rows, [], [], [], []]);
+    const summaryGroups = [
+      {
+        status: 'accepted',
+        branch: 'constructor',
+        attributions: 2,
+        lines_added: 0,
+        lines_removed: 0,
+      },
+    ];
+    mockTracker = trackerWith([rows, summaryGroups, summaryGroups, [], []]);
 
     const response = await request(
       '/admin/debug-data?organization_id=org-1&project_id=project-1&file_path=src%2Findex.ts'
@@ -173,5 +200,72 @@ describe('admin attribution routes', () => {
       data: { summary: { by_branch: Record<string, number> } };
     };
     expect(body.data.summary.by_branch).toEqual({ constructor: 2 });
+  });
+
+  it.each(['/admin/attributions', '/admin/attribution-events', '/admin/debug-data'])(
+    'rejects an invalid limit or cursor on %s',
+    async path => {
+      const base = `${path}?organization_id=org-1&project_id=project-1&file_path=src%2Findex.ts`;
+      for (const invalid of [
+        'limit=0',
+        'limit=501',
+        'limit=abc',
+        'cursor=0',
+        'cursor=-1',
+        'cursor=x',
+      ]) {
+        const response = await request(`${base}&${invalid}`);
+        expect(response.status).toBe(400);
+      }
+    }
+  );
+
+  it('forwards pagination and branch to the tracker and returns page metadata', async () => {
+    const page = { next_cursor: 7, has_more: true };
+    const stub = {
+      getLinesAddedByHash: jest.fn(async () => ({ lines_added: { abc: [1] }, ...page })),
+      getAttributionEvents: jest.fn(async () => ({
+        events: [{ id: 7, taskId: 'task', lineHashes: ['abc'] }],
+        ...page,
+      })),
+      getDebugData: jest.fn(async () => ({
+        attributions: [],
+        summary: { total_attributions: 0 },
+        instance_summary: { total_attributions: 0 },
+        ...page,
+      })),
+    };
+    mockTracker = stub;
+    const query =
+      'organization_id=org-1&project_id=project-1&file_path=src%2Findex.ts&branch=main&limit=10&cursor=5';
+
+    const attributions = await request(`/admin/attributions?${query}`);
+    expect(attributions.status).toBe(200);
+    expect(((await attributions.json()) as { data: unknown }).data).toEqual({
+      lines_added: { abc: [1] },
+      next_cursor: 7,
+      has_more: true,
+    });
+    expect(stub.getLinesAddedByHash).toHaveBeenCalledWith(TARGET, 'main', { limit: 10, cursor: 5 });
+
+    const events = await request(`/admin/attribution-events?${query}`);
+    expect(events.status).toBe(200);
+    expect(((await events.json()) as { data: unknown }).data).toEqual({
+      events: [{ id: 7, taskId: 'task', lineHashes: ['abc'] }],
+      next_cursor: 7,
+      has_more: true,
+    });
+    expect(stub.getAttributionEvents).toHaveBeenCalledWith(TARGET, 'main', {
+      limit: 10,
+      cursor: 5,
+    });
+
+    const debug = await request(`/admin/debug-data?${query}`);
+    expect(debug.status).toBe(200);
+    expect(((await debug.json()) as { data: unknown }).data).toMatchObject({
+      next_cursor: 7,
+      has_more: true,
+    });
+    expect(stub.getDebugData).toHaveBeenCalledWith(TARGET, 'main', { limit: 10, cursor: 5 });
   });
 });

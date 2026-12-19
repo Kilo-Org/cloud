@@ -74,11 +74,10 @@ function cursor(rows: SqlRow[], columns: string[]) {
   };
 }
 
-function sqlStorage(database: DatabaseSync, onQuery: () => void) {
+function sqlStorage(database: DatabaseSync, onQuery: (rowCount: number) => void) {
   return {
     sql: {
       exec: (query: string, ...params: SQLInputValue[]) => {
-        onQuery();
         // Cloudflare Durable Objects SQLite allows at most 100 bound parameters.
         if (params.length > 100) {
           throw new Error(`too many SQL variables: ${params.length}`);
@@ -87,9 +86,12 @@ function sqlStorage(database: DatabaseSync, onQuery: () => void) {
         const columns = statement.columns().map(column => column.name);
         if (columns.length === 0) {
           statement.run(...params);
+          onQuery(0);
           return cursor([], []);
         }
-        return cursor(statement.all(...params) as SqlRow[], columns);
+        const rows = statement.all(...params) as SqlRow[];
+        onQuery(rows.length);
+        return cursor(rows, columns);
       },
     },
     transactionSync: <T>(run: () => T): T => {
@@ -111,14 +113,18 @@ function openTracker(): {
   ready: Promise<unknown>;
   database: DatabaseSync;
   queryCount: () => number;
+  maxQueryRows: () => number;
+  resetQueryStats: () => void;
 } {
   const database = new DatabaseSync(':memory:');
   database.exec('PRAGMA foreign_keys = ON');
   let queries = 0;
+  let maxRows = 0;
   let ready: Promise<unknown> = Promise.resolve();
   const ctx = {
-    storage: sqlStorage(database, () => {
+    storage: sqlStorage(database, rowCount => {
       queries += 1;
+      maxRows = Math.max(maxRows, rowCount);
     }),
     blockConcurrencyWhile: (run: () => Promise<unknown>) => {
       ready = run();
@@ -129,7 +135,17 @@ function openTracker(): {
     ctx as unknown as ConstructorParameters<typeof AttributionTrackerDO>[0],
     {} as ConstructorParameters<typeof AttributionTrackerDO>[1]
   );
-  return { tracker, ready, database, queryCount: () => queries };
+  return {
+    tracker,
+    ready,
+    database,
+    queryCount: () => queries,
+    maxQueryRows: () => maxRows,
+    resetQueryStats: () => {
+      queries = 0;
+      maxRows = 0;
+    },
+  };
 }
 
 /** Every stored row, read straight from the SQLite file the tracker writes. */
@@ -199,31 +215,38 @@ describe('attribution target scoping', () => {
     const eventsA = tracker.getAttributionEvents(TARGET_A);
     const eventsB = tracker.getAttributionEvents(TARGET_B);
 
-    expect(eventsA.map(event => event.taskId)).toEqual(['task-a', 'task-a-feature']);
-    expect(eventsA.map(event => event.lineHashes)).toEqual([[HASH_A], [HASH_A_FEATURE]]);
-    expect(eventsB.map(event => event.taskId)).toEqual(['task-b']);
-    expect(eventsB.map(event => event.lineHashes)).toEqual([[HASH_B]]);
+    expect(eventsA.events.map(event => event.taskId)).toEqual(['task-a', 'task-a-feature']);
+    expect(eventsA.events.map(event => event.lineHashes)).toEqual([[HASH_A], [HASH_A_FEATURE]]);
+    expect(eventsB.events.map(event => event.taskId)).toEqual(['task-b']);
+    expect(eventsB.events.map(event => event.lineHashes)).toEqual([[HASH_B]]);
+    expect(eventsA.has_more).toBe(false);
+    expect(eventsA.next_cursor).toBeNull();
   });
 
   it('returns only the accepted line hashes stored for the requested target', async () => {
     const { tracker } = await sharedInstance();
 
     expect(tracker.getLinesAddedByHash(TARGET_A)).toEqual({
-      [HASH_A]: [3],
-      [HASH_A_FEATURE]: [3],
+      lines_added: { [HASH_A]: [3], [HASH_A_FEATURE]: [3] },
+      next_cursor: null,
+      has_more: false,
     });
-    expect(tracker.getLinesAddedByHash(TARGET_B)).toEqual({ [HASH_B]: [3] });
+    expect(tracker.getLinesAddedByHash(TARGET_B)).toEqual({
+      lines_added: { [HASH_B]: [3] },
+      next_cursor: null,
+      has_more: false,
+    });
   });
 
   it('keeps the branch filter inside the requested target', async () => {
     const { tracker } = await sharedInstance();
 
-    expect(tracker.getAttributionEvents(TARGET_A, 'main').map(event => event.taskId)).toEqual([
-      'task-a',
-    ]);
-    expect(tracker.getAttributionEvents(TARGET_A, 'feature').map(event => event.taskId)).toEqual([
-      'task-a-feature',
-    ]);
+    expect(
+      tracker.getAttributionEvents(TARGET_A, 'main').events.map(event => event.taskId)
+    ).toEqual(['task-a']);
+    expect(
+      tracker.getAttributionEvents(TARGET_A, 'feature').events.map(event => event.taskId)
+    ).toEqual(['task-a-feature']);
   });
 
   it('lists and summarizes only the requested target, and keeps the instance totals apart', async () => {
@@ -257,11 +280,13 @@ describe('attribution target scoping', () => {
     expect(tracker.deleteAttribution(TARGET_B, idOfA)).toBe(false);
     expect(tracker.deleteAttribution(TARGET_A, idOfB)).toBe(false);
 
-    expect(tracker.getAttributionEvents(TARGET_A).map(event => event.taskId)).toEqual([
+    expect(tracker.getAttributionEvents(TARGET_A).events.map(event => event.taskId)).toEqual([
       'task-a',
       'task-a-feature',
     ]);
-    expect(tracker.getAttributionEvents(TARGET_B).map(event => event.taskId)).toEqual(['task-b']);
+    expect(tracker.getAttributionEvents(TARGET_B).events.map(event => event.taskId)).toEqual([
+      'task-b',
+    ]);
   });
 
   it('removes the row and its line records through its own target', async () => {
@@ -269,11 +294,13 @@ describe('attribution target scoping', () => {
 
     expect(tracker.deleteAttribution(TARGET_A, idOfA)).toBe(true);
 
-    expect(tracker.getAttributionEvents(TARGET_A).map(event => event.taskId)).toEqual([
+    expect(tracker.getAttributionEvents(TARGET_A).events.map(event => event.taskId)).toEqual([
       'task-a-feature',
     ]);
-    expect(tracker.getLinesAddedByHash(TARGET_A)).toEqual({ [HASH_A_FEATURE]: [3] });
-    expect(tracker.getAttributionEvents(TARGET_B).map(event => event.taskId)).toEqual(['task-b']);
+    expect(tracker.getLinesAddedByHash(TARGET_A).lines_added).toEqual({ [HASH_A_FEATURE]: [3] });
+    expect(tracker.getAttributionEvents(TARGET_B).events.map(event => event.taskId)).toEqual([
+      'task-b',
+    ]);
   });
 
   it('does not return rows stored without an organization label', async () => {
@@ -289,7 +316,7 @@ describe('attribution target scoping', () => {
       task_id: 'task-unlabelled',
     });
 
-    expect(tracker.getAttributionEvents(TARGET_B)).toEqual([]);
+    expect(tracker.getAttributionEvents(TARGET_B).events).toEqual([]);
     expect(tracker.deleteAttribution(TARGET_B, 1)).toBe(false);
   });
 
@@ -322,7 +349,7 @@ describe('attribution target scoping', () => {
     });
 
     const beforeEvents = queryCount();
-    const events = tracker.getAttributionEvents(TARGET_A);
+    const events = tracker.getAttributionEvents(TARGET_A).events;
     expect(queryCount() - beforeEvents).toBeLessThanOrEqual(1);
     expect(events.map(event => event.taskId)).toEqual(['task-0', 'task-2', 'task-4', 'task-empty']);
     expect(events.map(event => event.lineHashes)).toEqual([
@@ -381,6 +408,107 @@ describe('attribution target scoping', () => {
     expect(debug.summary.total_lines_removed).toBe(101);
     expect(debug.instance_summary.total_attributions).toBe(105);
   });
+
+  it('paginates events losslessly and bounds rows materialized per query', async () => {
+    const { tracker, ready, resetQueryStats, maxQueryRows } = openTracker();
+    await ready;
+    for (let i = 0; i < 5; i += 1) {
+      track(tracker, TARGET_A, `task-${i}`, 'main', `${i}`.repeat(40));
+    }
+
+    const seen: string[] = [];
+    let cursor: number | undefined;
+    for (let page = 0; page < 10; page += 1) {
+      resetQueryStats();
+      const result = tracker.getAttributionEvents(TARGET_A, undefined, { limit: 2, cursor });
+      expect(result.events.length).toBeLessThanOrEqual(2);
+      expect(maxQueryRows()).toBeLessThanOrEqual(3);
+      seen.push(...result.events.map(event => event.taskId ?? ''));
+      if (!result.has_more) {
+        expect(result.next_cursor).toBeNull();
+        break;
+      }
+      expect(result.next_cursor).toBe(result.events.at(-1)?.id ?? null);
+      cursor = result.next_cursor ?? undefined;
+    }
+
+    expect(seen).toEqual(['task-0', 'task-1', 'task-2', 'task-3', 'task-4']);
+  });
+
+  it('paginates line hashes losslessly with a bounded page', async () => {
+    const { tracker, ready, resetQueryStats, maxQueryRows } = openTracker();
+    await ready;
+    const hashes: string[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      const hash = `${i + 1}`.repeat(40);
+      hashes.push(hash);
+      track(tracker, TARGET_A, `task-${i}`, 'main', hash);
+    }
+
+    const seen: string[] = [];
+    let cursor: number | undefined;
+    for (let page = 0; page < 10; page += 1) {
+      resetQueryStats();
+      const result = tracker.getLinesAddedByHash(TARGET_A, undefined, { limit: 2, cursor });
+      expect(Object.keys(result.lines_added).length).toBeLessThanOrEqual(2);
+      expect(maxQueryRows()).toBeLessThanOrEqual(3);
+      seen.push(...Object.keys(result.lines_added));
+      if (!result.has_more) {
+        expect(result.next_cursor).toBeNull();
+        break;
+      }
+      cursor = result.next_cursor ?? undefined;
+    }
+
+    expect(seen).toEqual(hashes);
+  });
+
+  it('filters debug rows by branch and paginates by attribution id', async () => {
+    const { tracker, ready, resetQueryStats, queryCount, maxQueryRows } = openTracker();
+    await ready;
+    for (let i = 0; i < 5; i += 1) {
+      track(tracker, TARGET_A, `task-${i}`, i % 2 === 0 ? 'main' : 'feature', `${i}`.repeat(40));
+    }
+    track(tracker, TARGET_B, 'task-b', 'main', HASH_B);
+
+    resetQueryStats();
+    const first = tracker.getDebugData(TARGET_A, 'main', { limit: 2 });
+    expect(queryCount()).toBeLessThanOrEqual(5);
+    expect(maxQueryRows()).toBeLessThanOrEqual(3);
+    expect(first.attributions.map(row => row.task_id)).toEqual(['task-4', 'task-2']);
+    expect(first.summary).toEqual({
+      total_attributions: 3,
+      total_lines_added: 3,
+      total_lines_removed: 0,
+      by_status: { accepted: 3 },
+      by_branch: { main: 3 },
+    });
+    expect(first.instance_summary.total_attributions).toBe(6);
+    expect(first.has_more).toBe(true);
+    expect(first.next_cursor).toBe(first.attributions.at(-1)?.id ?? null);
+
+    const second = tracker.getDebugData(TARGET_A, 'main', {
+      limit: 2,
+      cursor: first.next_cursor ?? undefined,
+    });
+    expect(second.attributions.map(row => row.task_id)).toEqual(['task-0']);
+    expect(second.has_more).toBe(false);
+    expect(second.next_cursor).toBeNull();
+    expect(second.summary.total_attributions).toBe(3);
+  });
+
+  it('stays within three queries on an empty debug page', async () => {
+    const { tracker, ready, resetQueryStats, queryCount } = openTracker();
+    await ready;
+    track(tracker, TARGET_B, 'task-b', 'main', HASH_B);
+
+    resetQueryStats();
+    const debug = tracker.getDebugData(TARGET_A);
+    expect(queryCount()).toBeLessThanOrEqual(3);
+    expect(debug.attributions).toEqual([]);
+    expect(debug.summary.total_attributions).toBe(0);
+    expect(debug.instance_summary.total_attributions).toBe(1);
+  });
 });
 
 describe('attribution native retries', () => {
@@ -395,8 +523,8 @@ describe('attribution native retries', () => {
     const events = tracker.getAttributionEvents(TARGET_A);
     const debug = tracker.getDebugData(TARGET_A);
 
-    expect(lines).toEqual({ [HASH_A]: [3], [HASH_A_FEATURE]: [3] });
-    expect(events.map(event => event.taskId)).toEqual(['task-a', 'task-a-feature']);
+    expect(lines.lines_added).toEqual({ [HASH_A]: [3], [HASH_A_FEATURE]: [3] });
+    expect(events.events.map(event => event.taskId)).toEqual(['task-a', 'task-a-feature']);
     expect(debug.attributions.map(row => row.task_id)).toEqual(['task-a-feature', 'task-a']);
     expect(tracker.getLinesAddedByHash(TARGET_A)).toEqual(lines);
     expect(tracker.getAttributionEvents(TARGET_A)).toEqual(events);

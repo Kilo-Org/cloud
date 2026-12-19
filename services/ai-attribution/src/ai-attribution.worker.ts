@@ -227,6 +227,8 @@ app.get('/admin/attributions', async c => {
       project_id: query.project_id,
       file_path: query.file_path,
       branch: query.branch || undefined,
+      limit: query.limit,
+      cursor: query.cursor,
     });
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : String(error);
@@ -241,8 +243,11 @@ app.get('/admin/attributions', async c => {
   const stub = getAttributionTrackerDO(env, target);
 
   try {
-    const linesAddedByHash = await stub.getLinesAddedByHash(target, params.branch);
-    return c.json(resSuccess({ lines_added: linesAddedByHash }));
+    const linesPage = await stub.getLinesAddedByHash(target, params.branch, {
+      limit: params.limit,
+      cursor: params.cursor,
+    });
+    return c.json(resSuccess(linesPage));
   } catch (error) {
     console.error(error);
     logger.error('Failed to get attributions', {
@@ -264,6 +269,8 @@ app.get('/admin/attribution-events', async c => {
       project_id: query.project_id,
       file_path: query.file_path,
       branch: query.branch || undefined,
+      limit: query.limit,
+      cursor: query.cursor,
     });
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : String(error);
@@ -278,9 +285,18 @@ app.get('/admin/attribution-events', async c => {
   const stub = getAttributionTrackerDO(env, target);
 
   try {
-    const events = await stub.getAttributionEvents(target, params.branch);
-    const validatedEvents = events.map(e => AttributionEventResponse.parse(e));
-    return c.json(resSuccess({ events: validatedEvents }));
+    const page = await stub.getAttributionEvents(target, params.branch, {
+      limit: params.limit,
+      cursor: params.cursor,
+    });
+    const validatedEvents = page.events.map(e => AttributionEventResponse.parse(e));
+    return c.json(
+      resSuccess({
+        events: validatedEvents,
+        next_cursor: page.next_cursor,
+        has_more: page.has_more,
+      })
+    );
   } catch (error) {
     console.error(error);
     logger.error('Failed to get attribution events', {
@@ -302,6 +318,8 @@ app.get('/admin/debug-data', async c => {
       project_id: query.project_id,
       file_path: query.file_path,
       branch: query.branch || undefined,
+      limit: query.limit,
+      cursor: query.cursor,
     });
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : String(error);
@@ -316,7 +334,10 @@ app.get('/admin/debug-data', async c => {
   const stub = getAttributionTrackerDO(env, target);
 
   try {
-    const debugData = await stub.getDebugData(target);
+    const debugData = await stub.getDebugData(target, params.branch, {
+      limit: params.limit,
+      cursor: params.cursor,
+    });
     const doKey = attributionTrackerKey(target);
     return c.json(resSuccess({ doKey, ...debugData }));
   } catch (error) {

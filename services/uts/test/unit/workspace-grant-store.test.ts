@@ -1,5 +1,5 @@
-import { getTableName, sql, type SQL } from 'drizzle-orm';
-import { PgDialect } from 'drizzle-orm/pg-core';
+import { and, getTableName, sql, Table, type SQL } from 'drizzle-orm';
+import { getTableConfig, PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { IdentityStore, UtsDb } from '../../src/db/client';
 import { sidebarGrant, worktreeGrant } from '../../src/exchange/workspace-grant-store';
@@ -27,6 +27,7 @@ const state = {
   sidebarRetired: false,
   sidebarUpdateCalls: 0,
   proofRevokedKid: undefined as string | undefined,
+  authorityFenced: false,
   source: undefined as Source | null | undefined,
   organizationId: null as string | null,
   rowLive: true,
@@ -46,6 +47,7 @@ function reset() {
   state.sidebarRetired = false;
   state.sidebarUpdateCalls = 0;
   state.proofRevokedKid = undefined;
+  state.authorityFenced = false;
   state.source = undefined;
   state.organizationId = null;
   state.rowLive = true;
@@ -81,30 +83,49 @@ function sidebarAdmissionMatches(row: Row): boolean {
   );
 }
 
-function selectBuilder(_fields: Record<string, unknown>) {
+const isAliasSymbol = (Table as unknown as { Symbol: { IsAlias: symbol } }).Symbol.IsAlias;
+
+function lockOfName(table: unknown): string {
+  const config = getTableConfig(table as never);
+  if ((table as Record<symbol, unknown>)[isAliasSymbol] === true) return config.name;
+  return config.schema === undefined ? config.name : `${config.schema}.${config.name}`;
+}
+
+function selectBuilder(fields: Record<string, unknown>) {
   const tables: string[] = [];
   let condition: SQL | undefined;
+  let lockMode: string | undefined;
+  let lockOf: string | undefined;
   const builder = {
     from(table: unknown) {
       tables.push(tableName(table));
       return builder;
     },
-    innerJoin(table: unknown) {
+    innerJoin(table: unknown, onCondition?: SQL) {
       tables.push(tableName(table));
+      if (onCondition !== undefined)
+        condition = condition === undefined ? onCondition : and(condition, onCondition);
       return builder;
     },
-    leftJoin(table: unknown) {
+    leftJoin(table: unknown, onCondition?: SQL) {
       tables.push(tableName(table));
+      if (onCondition !== undefined)
+        condition = condition === undefined ? onCondition : and(condition, onCondition);
       return builder;
     },
     where(where: SQL) {
-      condition = where;
+      condition = condition === undefined ? where : and(condition, where);
       return builder;
     },
     limit() {
       return builder;
     },
-    for() {
+    for(mode?: string, config?: { of?: unknown }) {
+      lockMode = mode;
+      if (config?.of !== undefined) {
+        const of = Array.isArray(config.of) ? config.of : [config.of];
+        lockOf = of.map(lockOfName).join(', ');
+      }
       return builder;
     },
     getSQL() {
@@ -114,16 +135,42 @@ function selectBuilder(_fields: Record<string, unknown>) {
       onFulfilled?: (value: Row[]) => Result,
       onRejected?: (reason: unknown) => unknown
     ) {
-      return Promise.resolve(resolveSelect(tables, condition)).then(onFulfilled, onRejected);
+      return Promise.resolve(resolveSelect(tables, condition, lockMode, fields, lockOf)).then(
+        onFulfilled,
+        onRejected
+      );
     },
   };
   return builder;
 }
 
-function resolveSelect(tables: string[], condition: SQL | undefined): Row[] {
+function selectedFieldSql(fields: Record<string, unknown>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(fields).map(([name, value]) => [
+      name,
+      value !== null && typeof value === 'object' && 'queryChunks' in value
+        ? dialect.sqlToQuery(value as SQL).sql
+        : name,
+    ])
+  );
+}
+
+function resolveSelect(
+  tables: string[],
+  condition: SQL | undefined,
+  lockMode: string | undefined,
+  fields: Record<string, unknown>,
+  lockOf?: string
+): Row[] {
   const compiled = dialect.sqlToQuery(condition ?? sql`true`);
+  const fieldSql = selectedFieldSql(fields);
   const table = tables[0] ?? '';
-  state.queries.push({ kind: 'select', table, sqlText: compiled.sql });
+  const fieldText = Object.values(fieldSql).join(', ');
+  state.queries.push({
+    kind: 'select',
+    table,
+    sqlText: `${fieldText} where ${compiled.sql}${lockMode === undefined ? '' : ` for ${lockMode}${lockOf === undefined ? '' : ` of ${lockOf}`}`}`,
+  });
   if (tables.includes('browser_sessions')) {
     state.browserDeadlineCalls++;
     const browser = state.browserRow;
@@ -136,12 +183,49 @@ function resolveSelect(tables: string[], condition: SQL | undefined): Row[] {
       compiled.params.includes(state.proofRevokedKid)
     )
       return [];
+    const fenced =
+      (fieldSql.fenced?.includes('authority_holds') ||
+        fieldSql.fenced?.includes('subject_operations')) &&
+      state.authorityFenced;
+    const revoked =
+      fieldSql.revoked?.includes('worktree_runtime_grant_revocations') === true &&
+      state.worktreeRetired;
+    if (tables.includes('worktree_runtime_grants')) {
+      const row = state.worktreeStored;
+      if (row === undefined) return [];
+      return [
+        {
+          ...row,
+          admissionMatches: worktreeAdmissionMatches(row),
+          ssoConnectionId: browser.ssoConnectionId,
+          ssoOrganizationId: browser.ssoOrganizationId,
+          revoked,
+          fenced,
+        },
+      ];
+    }
+    if (tables.includes('workspace_sidebar_grants')) {
+      const row = state.sidebarStored;
+      if (row === undefined) return [];
+      return [
+        {
+          ...row,
+          admissionMatches: sidebarAdmissionMatches(row),
+          ssoConnectionId: browser.ssoConnectionId,
+          ssoOrganizationId: browser.ssoOrganizationId,
+          revoked,
+          fenced,
+        },
+      ];
+    }
     return [
       {
         deadline: browser.deadline,
         qualifies: state.timingQualifies,
         ssoConnectionId: browser.ssoConnectionId,
         ssoOrganizationId: browser.ssoOrganizationId,
+        revoked,
+        fenced,
       },
     ];
   }
@@ -293,7 +377,13 @@ const tx = {
     state.queries.push({ kind: 'execute', table: '', sqlText: compiled.sql });
     if (compiled.sql.includes('as qualifies'))
       return { rows: [{ qualifies: state.timingQualifies }] };
-    if (compiled.sql.toLowerCase().includes('as fenced')) return { rows: [{ fenced: false }] };
+    if (
+      compiled.sql.toLowerCase().includes('as fenced') &&
+      compiled.sql.includes('worktree_runtime_grant_revocations')
+    )
+      return { rows: [{ revoked: state.worktreeRetired, fenced: state.authorityFenced }] };
+    if (compiled.sql.toLowerCase().includes('as fenced'))
+      return { rows: [{ fenced: state.authorityFenced }] };
     if (compiled.sql.includes('pg_try_advisory_xact_lock_shared'))
       return { rows: [{ locked: true }] };
     return { rows: [] };
@@ -501,6 +591,151 @@ describe('worktreeGrant query and admission optimization', () => {
       )
     ).rejects.toMatchObject({ name: 'IdentityStoreError' });
   });
+
+  it('takes the shared subject lock before the exclusive grant lock and reads rows FOR SHARE', async () => {
+    const source = { id: crypto.randomUUID(), issuedAt, kid };
+    state.source = source;
+    state.browserRow = browserRow();
+    const { destination, input } = worktreeFixture();
+    state.worktreeStored = {
+      browser_session_id: source.id,
+      accountId: ownerId,
+      orgId: null,
+      subjectIssuedAt: source.issuedAt.toISOString(),
+      subjectKid: source.kid,
+      destination,
+      live: true,
+      issued_at: 1000,
+      deadline: 5000,
+    };
+
+    const result = await worktreeGrant(
+      store,
+      environment,
+      input,
+      destination,
+      source,
+      null,
+      undefined
+    );
+
+    expect(result).not.toBeNull();
+    const locks = state.queries.filter(
+      query => query.kind === 'execute' && query.sqlText.includes('worktree_runtime_grant:')
+    );
+    expect(locks).toHaveLength(1);
+    const lockText = locks[0]!.sqlText;
+    const subjectAt = lockText.indexOf(
+      "pg_advisory_xact_lock_shared(hashtextextended('uts.subject:'"
+    );
+    const grantAt = lockText.indexOf(
+      "pg_advisory_xact_lock(hashtextextended('worktree_runtime_grant:'"
+    );
+    expect(subjectAt).toBeGreaterThanOrEqual(0);
+    expect(grantAt).toBeGreaterThan(subjectAt);
+
+    const rowSelect = state.queries.find(
+      query => query.kind === 'select' && query.table === 'worktree_runtime_grants'
+    );
+    expect(rowSelect?.sqlText).toContain('for share');
+    expect(rowSelect?.sqlText).not.toContain('for update');
+    expect(rowSelect?.sqlText).not.toContain('of uts.');
+
+    const probe = state.queries.find(query =>
+      query.sqlText.includes('worktree_runtime_grant_revocations')
+    );
+    const probeIndex = state.queries.indexOf(probe!);
+    const lockIndex = state.queries.findIndex(
+      query => query.kind === 'execute' && query.sqlText.includes('worktree_runtime_grant:')
+    );
+    expect(probe?.sqlText).toContain('authority_holds');
+    expect(probeIndex).toBeGreaterThan(lockIndex);
+    expect(probe?.table).not.toBe('worktree_runtime_grant_revocations');
+  });
+
+  it('uses shared subject and grant locks for a worktree renewal', async () => {
+    const source = { id: crypto.randomUUID(), issuedAt, kid };
+    state.source = source;
+    state.browserRow = browserRow();
+    const { destination, input } = worktreeFixture();
+    state.worktreeStored = {
+      browser_session_id: source.id,
+      accountId: ownerId,
+      orgId: null,
+      subjectIssuedAt: source.issuedAt.toISOString(),
+      subjectKid: source.kid,
+      destination,
+      live: true,
+      issued_at: 1000,
+      deadline: 5000,
+    };
+
+    const result = await worktreeGrant(
+      store,
+      environment,
+      { action: 'renew', binding: input.binding },
+      destination,
+      null,
+      null
+    );
+
+    expect(result).not.toBeNull();
+    const lock = state.queries.find(
+      query => query.kind === 'execute' && query.sqlText.includes('worktree_runtime_grant:')
+    );
+    expect(lock?.sqlText).toContain("pg_advisory_xact_lock_shared(hashtextextended('uts.subject:'");
+    expect(lock?.sqlText).toContain(
+      "pg_advisory_xact_lock_shared(hashtextextended('worktree_runtime_grant:'"
+    );
+    const rowSelect = state.queries.find(
+      query => query.kind === 'select' && query.table === 'worktree_runtime_grants'
+    );
+    expect(rowSelect?.sqlText).toContain('for share');
+    expect(rowSelect?.sqlText).not.toContain('for update');
+    expect(rowSelect?.sqlText).toContain('for share of worktree_runtime_grants');
+    expect(rowSelect?.sqlText).not.toContain('of uts.');
+  });
+
+  it('returns null for a retired renewal even when the authority fence would also reject', async () => {
+    const source = { id: crypto.randomUUID(), issuedAt, kid };
+    state.source = source;
+    state.browserRow = browserRow();
+    state.worktreeRetired = true;
+    state.authorityFenced = true;
+    const { destination, input } = worktreeFixture();
+
+    await expect(
+      worktreeGrant(
+        store,
+        environment,
+        { action: 'renew', binding: input.binding },
+        destination,
+        null,
+        null
+      )
+    ).resolves.toBeNull();
+    const probe = state.queries.find(query =>
+      query.sqlText.includes('worktree_runtime_grant_revocations')
+    );
+    expect(probe?.sqlText).toContain('authority_holds');
+    const lockIndex = state.queries.findIndex(
+      query => query.kind === 'execute' && query.sqlText.includes('worktree_runtime_grant:')
+    );
+    expect(state.queries.indexOf(probe!)).toBeGreaterThan(lockIndex);
+  });
+
+  it('returns null for an existing tombstone before applying a rejecting authority fence', async () => {
+    const source = { id: crypto.randomUUID(), issuedAt, kid };
+    state.source = source;
+    state.browserRow = browserRow();
+    state.worktreeRetired = true;
+    state.authorityFenced = true;
+    const { destination, input } = worktreeFixture();
+
+    await expect(
+      worktreeGrant(store, environment, input, destination, source, null, undefined)
+    ).resolves.toBeNull();
+  });
 });
 
 describe('sidebarGrant query and admission optimization', () => {
@@ -661,7 +896,7 @@ describe('sidebarGrant query and admission optimization', () => {
     expect(state.browserDeadlineCalls).toBe(1);
   });
 
-  it('folds distinct proofKid revocation checks into the deadline query', async () => {
+  it('folds distinct proofKid revocation checks into the deadline query under shared verify locks', async () => {
     const source = { id: crypto.randomUUID(), issuedAt, kid };
     state.source = source;
     state.browserRow = browserRow();
@@ -682,5 +917,191 @@ describe('sidebarGrant query and admission optimization', () => {
     ).toBeNull();
     expect(state.browserDeadlineCalls).toBe(1);
     expect(countQueries('select', 'runtime_delegation_revoked_keys')).toBe(0);
+    const lock = state.queries.find(
+      query => query.kind === 'execute' && query.sqlText.includes('workspace_sidebar_grant:')
+    );
+    expect(lock?.sqlText).toContain("pg_advisory_xact_lock_shared(hashtextextended('uts.subject:'");
+    expect(lock?.sqlText).toContain(
+      "pg_advisory_xact_lock_shared(hashtextextended('workspace_sidebar_grant:'"
+    );
+    const rowSelect = state.queries.find(
+      query => query.kind === 'select' && query.table === 'workspace_sidebar_grants'
+    );
+    expect(rowSelect?.sqlText).toContain('for share of workspace_sidebar_grants');
+  });
+
+  it('serializes sidebar mutations under a shared subject lock before the exclusive grant lock', async () => {
+    const source = { id: crypto.randomUUID(), issuedAt, kid };
+    state.source = source;
+    state.browserRow = browserRow();
+    const { parent } = sidebarFixture();
+
+    const result = await sidebarGrant(
+      store,
+      environment,
+      { action: 'register', parent, admission: 'admit' },
+      source,
+      null
+    );
+
+    expect(result).not.toBeNull();
+    const locks = state.queries.filter(
+      query => query.kind === 'execute' && query.sqlText.includes('workspace_sidebar_grant:')
+    );
+    expect(locks).toHaveLength(1);
+    const lockText = locks[0]!.sqlText;
+    const subjectAt = lockText.indexOf(
+      "pg_advisory_xact_lock_shared(hashtextextended('uts.subject:'"
+    );
+    const grantAt = lockText.indexOf(
+      "pg_advisory_xact_lock(hashtextextended('workspace_sidebar_grant:'"
+    );
+    expect(subjectAt).toBeGreaterThanOrEqual(0);
+    expect(grantAt).toBeGreaterThan(subjectAt);
+  });
+
+  it('uses shared subject and grant locks plus FOR SHARE reads for sidebar derive and status', async () => {
+    const source = { id: crypto.randomUUID(), issuedAt, kid };
+    state.source = source;
+    state.browserRow = browserRow();
+    const { parent } = sidebarFixture();
+    state.sidebarStored = sidebarStored({ parent });
+
+    expect(
+      await sidebarGrant(
+        store,
+        environment,
+        { action: 'derive', parent, operation: { type: 'list' } },
+        undefined,
+        null
+      )
+    ).not.toBeNull();
+    const lockIndex = state.queries.findIndex(
+      query => query.kind === 'execute' && query.sqlText.includes('workspace_sidebar_grant:')
+    );
+    expect(lockIndex).toBeGreaterThanOrEqual(0);
+    expect(state.queries[lockIndex]!.sqlText).toContain(
+      "pg_advisory_xact_lock_shared(hashtextextended('uts.subject:'"
+    );
+    expect(state.queries[lockIndex]!.sqlText).toContain(
+      "pg_advisory_xact_lock_shared(hashtextextended('workspace_sidebar_grant:'"
+    );
+    const fenceIndex = state.queries.findIndex(query => query.sqlText.includes('authority_holds'));
+    expect(fenceIndex).toBeGreaterThan(lockIndex);
+    const rowSelect = state.queries.find(
+      query => query.kind === 'select' && query.table === 'workspace_sidebar_grants'
+    );
+    expect(rowSelect?.sqlText).toContain('for share');
+    expect(rowSelect?.sqlText).not.toContain('for update');
+    expect(rowSelect?.sqlText).toContain('for share of workspace_sidebar_grants');
+    expect(rowSelect?.sqlText).not.toContain('of uts.');
+
+    state.queries.length = 0;
+    expect(
+      await sidebarGrant(store, environment, { action: 'status', parent }, undefined, null)
+    ).toEqual({ allowed: true });
+    const statusLock = state.queries.find(
+      query => query.kind === 'execute' && query.sqlText.includes('workspace_sidebar_grant:')
+    );
+    expect(statusLock?.sqlText).toContain(
+      "pg_advisory_xact_lock_shared(hashtextextended('uts.subject:'"
+    );
+    expect(statusLock?.sqlText).toContain(
+      "pg_advisory_xact_lock_shared(hashtextextended('workspace_sidebar_grant:'"
+    );
+    const statusSelect = state.queries.find(
+      query => query.kind === 'select' && query.table === 'workspace_sidebar_grants'
+    );
+    expect(statusSelect?.sqlText).toContain('for share');
+    expect(statusSelect?.sqlText).toContain('for share of workspace_sidebar_grants');
+  });
+
+  it('returns null from a fenced status without an authority version', async () => {
+    const source = { id: crypto.randomUUID(), issuedAt, kid };
+    state.source = source;
+    state.browserRow = browserRow();
+    state.authorityFenced = true;
+    const { parent } = sidebarFixture();
+    state.sidebarStored = sidebarStored({ parent });
+
+    expect(
+      await sidebarGrant(store, environment, { action: 'status', parent }, undefined, {
+        kind: 'not_member',
+      })
+    ).toBeNull();
+    const rowSelect = state.queries.find(
+      query => query.kind === 'select' && query.table === 'workspace_sidebar_grants'
+    );
+    expect(rowSelect?.sqlText).toContain('for share of workspace_sidebar_grants');
+  });
+
+  it('enforces the authority fence before refusing a missing registration admission', async () => {
+    const { parent } = sidebarFixture();
+
+    expect(
+      await sidebarGrant(
+        store,
+        environment,
+        { action: 'register', parent, admission: 'admit' },
+        undefined,
+        null
+      )
+    ).toBeNull();
+
+    state.queries.length = 0;
+    state.authorityFenced = true;
+    await expect(
+      sidebarGrant(
+        store,
+        environment,
+        { action: 'register', parent, admission: 'admit' },
+        undefined,
+        null
+      )
+    ).rejects.toMatchObject({ name: 'IdentityStoreError' });
+    const lockIndex = state.queries.findIndex(
+      query => query.kind === 'execute' && query.sqlText.includes('workspace_sidebar_grant:')
+    );
+    const fenceIndex = state.queries.findIndex(query => query.sqlText.includes('authority_holds'));
+    expect(lockIndex).toBeGreaterThanOrEqual(0);
+    expect(fenceIndex).toBeGreaterThan(lockIndex);
+  });
+
+  it('revokes a live sidebar grant with a single returning update and no fallback select', async () => {
+    const source = { id: crypto.randomUUID(), issuedAt, kid };
+    state.source = source;
+    const { parent } = sidebarFixture();
+    state.sidebarStored = sidebarStored({ parent });
+
+    expect(
+      await sidebarGrant(store, environment, { action: 'revoke', parent }, undefined, null)
+    ).toBeNull();
+    expect(countQueries('select', 'workspace_sidebar_grants')).toBe(0);
+    expect(state.sidebarUpdateCalls).toBe(1);
+    expect(countQueries('insert', 'workspace_sidebar_grant_revocations')).toBe(0);
+    expect((state.sidebarStored as Row).endedAt).toBe('ended-at');
+    const lock = state.queries.find(
+      query => query.kind === 'execute' && query.sqlText.includes('workspace_sidebar_grant:')
+    );
+    const lockText = lock?.sqlText ?? '';
+    const subjectAt = lockText.indexOf(
+      "pg_advisory_xact_lock_shared(hashtextextended('uts.subject:'"
+    );
+    const grantAt = lockText.indexOf(
+      "pg_advisory_xact_lock(hashtextextended('workspace_sidebar_grant:'"
+    );
+    expect(subjectAt).toBeGreaterThanOrEqual(0);
+    expect(grantAt).toBeGreaterThan(subjectAt);
+  });
+
+  it('tombstones a sidebar revoke with no live row without a fallback select', async () => {
+    const { parent } = sidebarFixture();
+
+    expect(
+      await sidebarGrant(store, environment, { action: 'revoke', parent }, undefined, null)
+    ).toBeNull();
+    expect(countQueries('select', 'workspace_sidebar_grants')).toBe(0);
+    expect(countQueries('insert', 'workspace_sidebar_grant_revocations')).toBe(1);
+    expect(state.sidebarRetired).toBe(true);
   });
 });

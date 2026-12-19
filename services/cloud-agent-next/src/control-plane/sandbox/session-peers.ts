@@ -42,7 +42,7 @@ import {
   type SandboxNotification,
   type WorkspaceArtifactsChanged,
 } from './notifications.js';
-import { listRoutes, type RouteDatabase } from './routes.js';
+import { listRouteSessionIds, type RouteDatabase } from './routes.js';
 import type { ScopeGrantView } from './scope-view.js';
 import { worktreeSubscriberKey } from './worktree-changes.js';
 
@@ -441,15 +441,15 @@ export function createSessionPeers(
     if (incarnation === null) return;
     const ownerId = await readStoredOwner(storage);
     if (ownerId === null) return;
-    const routes = await listRoutes(db);
+    const sessionIds = await listRouteSessionIds(db);
     // One shared deadline for the whole hello: a multi-chat worktree binds its chats with
     // bounded concurrency, and a slow Session Sync cannot delay readiness by one timeout per
     // chat. A route not reached in time stays unbound and retries on its next upload.
     const { skipped } = await bindWithinDeadline({
-      items: routes,
+      items: sessionIds,
       deadlineAt: Date.now() + SESSION_SYNC_LEASE_BIND_MS,
-      bind: (route, timeoutMs) =>
-        bindSessionLease(ownerId, route.sessionId, incarnation, timeoutMs),
+      bind: (sessionId, timeoutMs) =>
+        bindSessionLease(ownerId, sessionId, incarnation, timeoutMs),
     });
     if (skipped > 0) {
       logger
@@ -458,7 +458,7 @@ export function createSessionPeers(
           sandboxId,
           allocationId: incarnation.allocationID,
           skipped,
-          routeCount: routes.length,
+          routeCount: sessionIds.length,
         })
         .info('Session Sync lease binds left for later uploads after the hello deadline');
     }

@@ -98,7 +98,6 @@ describe('network secret allowed targets', () => {
     withUsername.username = 'user';
     expect(isNetworkSecretAllowedTarget(withUsername, ['api.example.com'])).toBe(false);
     const withPassword = new URL('https://api.example.com');
-    withPassword.username = 'user';
     withPassword.password = 'pass';
     expect(isNetworkSecretAllowedTarget(withPassword, ['api.example.com'])).toBe(false);
   });

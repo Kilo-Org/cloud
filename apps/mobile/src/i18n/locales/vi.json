@@ -256,7 +256,8 @@
     "codeSent": "Đã gửi mã",
     "signInCodeField": "Mã đăng nhập",
     "pleaseEnterEmail": "Vui lòng nhập địa chỉ email của bạn.",
-    "or": "hoặc"
+    "or": "hoặc",
+    "subtitle": "Đăng nhập để tiếp tục đến Kilo."
   },
   "pendingLink": {
     "description": "Đã có tài khoản sử dụng {{email}}. Hãy đăng nhập bằng một trong các phương thức của tài khoản đó để thêm {{provider}}.",

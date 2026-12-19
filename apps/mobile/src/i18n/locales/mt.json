@@ -259,7 +259,8 @@
     "codeSent": "Kodiċi mibgħut",
     "pleaseEnterEmail": "Jekk jogħġbok daħħal l-indirizz tal-email tiegħek.",
     "signInCodeField": "Kodiċi tad-dħul",
-    "or": "jew"
+    "or": "jew",
+    "subtitle": "Idħol biex tkompli lejn Kilo."
   },
   "pendingLink": {
     "description": "Diġà hemm kont li juża {{email}}. Idħol b'wieħed mill-metodi tiegħu biex iżżid {{provider}}.",

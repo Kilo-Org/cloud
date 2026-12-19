@@ -1,7 +1,39 @@
 import { i18n } from '@/i18n';
+import { LANGUAGE_ENDONYMS, type SupportedLanguage } from '@/i18n/languages';
 import { type DeviceAuthError } from '@/lib/auth/device-auth-state';
 import { type MobileBrowserSignInHint } from '@/lib/auth/uts-login';
 import { MIN_BOTTOM_CHROME_HEIGHT } from '@/lib/toast-offset';
+
+/**
+ * Viewports this tall or shorter (for example a 360x640 phone) are compact:
+ * the sign-in screen tightens its header and body spacing so the primary
+ * controls stay above the fold.
+ */
+const COMPACT_VIEWPORT_HEIGHT_DP = 700;
+
+/** Whether a viewport height should use the sign-in screen's compact spacing. */
+export function isCompactViewportHeight(viewportHeight: number): boolean {
+  return viewportHeight <= COMPACT_VIEWPORT_HEIGHT_DP;
+}
+
+/** Header padding above the language pill, reduced on compact viewports. */
+export function resolveLoginHeaderPaddingTop({
+  topInset,
+  viewportHeight,
+}: {
+  topInset: number;
+  viewportHeight: number;
+}): number {
+  return topInset + (isCompactViewportHeight(viewportHeight) ? 4 : 8);
+}
+
+/** The active language's name in that language, falling back to English. */
+export function resolveLanguageEndonym(language: string | undefined): string {
+  if (language !== undefined && Object.hasOwn(LANGUAGE_ENDONYMS, language)) {
+    return LANGUAGE_ENDONYMS[language as SupportedLanguage];
+  }
+  return LANGUAGE_ENDONYMS.en;
+}
 
 /**
  * Bottom padding that keeps the login content clear of the device's bottom

@@ -256,7 +256,8 @@
     "codeSent": "کد ارسال شد",
     "pleaseEnterEmail": "لطفاً نشانی ایمیل خود را وارد کنید.",
     "signInCodeField": "کد ورود",
-    "or": "یا"
+    "or": "یا",
+    "subtitle": "برای ادامه به Kilo وارد شوید."
   },
   "pendingLink": {
     "description": "حسابی از قبل از {{email}} استفاده می‌کند. برای افزودن {{provider}} با یکی از روش‌های ورود آن وارد شوید.",

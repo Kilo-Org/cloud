@@ -256,7 +256,8 @@
     "codeSent": "کوډ ولېږل شو",
     "pleaseEnterEmail": "مهرباني وکړئ د خپل برېښنالیک پته ولیکئ.",
     "signInCodeField": "د ننوتلو کوډ",
-    "or": "یا"
+    "or": "یا",
+    "subtitle": "Kilo ته د دوام ورکولو لپاره ننوځئ."
   },
   "pendingLink": {
     "description": "یو حساب دمخه {{email}} کاروي. د {{provider}} د زیاتولو لپاره د هغه له یوې طریقې سره ننوځئ.",

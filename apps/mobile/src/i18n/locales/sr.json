@@ -257,7 +257,8 @@
     "codeSent": "Kod poslat",
     "pleaseEnterEmail": "Unesi svoju adresu e-pošte.",
     "signInCodeField": "Kod za prijavu",
-    "or": "ili"
+    "or": "ili",
+    "subtitle": "Prijavi se da nastaviš ka Kilo."
   },
   "pendingLink": {
     "description": "Nalog već koristi {{email}}. Prijavi se jednim od njegovih načina da dodaš {{provider}}.",

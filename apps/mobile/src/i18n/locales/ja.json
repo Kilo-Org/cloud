@@ -255,7 +255,8 @@
     "codeSent": "コードを送信しました。",
     "signInCodeField": "サインインコード",
     "pleaseEnterEmail": "メールアドレスを入力してください。",
-    "or": "または"
+    "or": "または",
+    "subtitle": "Kiloを続けるにはサインインしてください。"
   },
   "pendingLink": {
     "description": "{{email}} を使用するアカウントがすでにあります。{{provider}} を追加するには、そのアカウントのいずれかの方法でサインインしてください。",

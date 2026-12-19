@@ -3,7 +3,7 @@ import { type Href } from 'expo-router';
 import { Globe } from '@/components/ui/icons';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Pressable, View } from 'react-native';
+import { Pressable, useWindowDimensions, View } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 
 import logo from '@/../assets/images/logo.png';
@@ -11,13 +11,16 @@ import { BootstrapLoadingSurface } from '@/components/bootstrap-loading-surface'
 import { IdleAuth } from '@/components/login/idle-auth';
 import {
   browserSignInHint,
+  isCompactViewportHeight,
   resolveBottomChromePadding,
   resolveFieldActionReserve,
+  resolveLanguageEndonym,
+  resolveLoginHeaderPaddingTop,
 } from '@/components/login-screen-state';
 import { Image } from '@/components/ui/image';
 import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
-import { ICON_TARGET_BOX_CLASS } from '@/lib/a11y/tap-target';
+import { TAB_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { cn } from '@/lib/utils';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useAuth } from '@/lib/auth/auth-context';
@@ -48,7 +51,10 @@ export function LoginScreen() {
   const colors = useThemeColors();
   const insets = useScreenInsets();
   const sideInsetStyle = useSideInsetStyle();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const { height: windowHeight } = useWindowDimensions();
+  const compactViewport = isCompactViewportHeight(windowHeight);
+  const languageEndonym = resolveLanguageEndonym(i18n.language);
   const fontScale = useLiveFontScale();
   const [belowFieldHeight, setBelowFieldHeight] = useState(0);
   const fieldActionReserve = resolveFieldActionReserve({ fontScale, belowFieldHeight });
@@ -167,7 +173,13 @@ export function LoginScreen() {
 
   const bottomPadding = resolveBottomChromePadding({ bottomInset: insets.bottom });
   const globeDisabled = isLoading || authFormBusy;
-  const headerRowStyle = { paddingTop: insets.top + 8, paddingEnd: 16 } as const;
+  const headerRowStyle = {
+    paddingTop: resolveLoginHeaderPaddingTop({
+      topInset: insets.top,
+      viewportHeight: windowHeight,
+    }),
+    paddingEnd: 16,
+  } as const;
   const restoredDraft = draft !== null && (draft.email !== '' || draft.ssoRecovery !== null);
 
   return (
@@ -187,24 +199,40 @@ export function LoginScreen() {
           accessibilityLabel={t('common.language')}
           accessibilityState={{ disabled: globeDisabled }}
           className={cn(
-            ICON_TARGET_BOX_CLASS,
-            'rounded-full active:opacity-70 disabled:opacity-50'
+            TAB_TARGET_CLASS,
+            'flex-row items-center justify-center gap-2 rounded-full border border-border bg-secondary px-4 active:opacity-70 disabled:opacity-50'
           )}
         >
-          <Globe size={22} color={colors.foreground} />
+          <Globe size={20} color={colors.foreground} />
+          <Text variant="small" className="text-foreground">
+            {languageEndonym}
+          </Text>
         </Pressable>
       </View>
       <KeyboardAwareScrollView
         className="flex-1 bg-background"
-        contentContainerClassName={cn(SCREEN_BODY_CLASS, 'flex-grow items-center pb-8')}
+        contentContainerClassName={
+          compactViewport
+            ? 'flex-grow items-center gap-3 px-4 pt-1 pb-4'
+            : cn(SCREEN_BODY_CLASS, 'flex-grow items-center pb-8')
+        }
         keyboardShouldPersistTaps="handled"
         bottomOffset={fieldActionReserve}
         mode="layout"
       >
-        <View className="w-full max-w-sm flex-row items-center justify-center gap-2">
-          <Image source={logo} className="size-12 shrink-0" accessibilityLabel={t('login.logo')} />
-          <Text variant="h3" className="shrink text-center">
-            {t('login.welcome')}
+        <View className={cn('w-full max-w-sm items-center', compactViewport ? 'gap-0.5' : 'gap-1')}>
+          <View className="w-full flex-row items-center justify-center gap-2">
+            <Image
+              source={logo}
+              className="size-12 shrink-0"
+              accessibilityLabel={t('login.logo')}
+            />
+            <Text variant="h3" className="shrink text-center">
+              {t('login.welcome')}
+            </Text>
+          </View>
+          <Text variant="muted" className="max-w-xs text-center">
+            {t('login.subtitle')}
           </Text>
         </View>
 

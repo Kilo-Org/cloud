@@ -57,7 +57,7 @@ beforeAll(() => {
   // The card renders this exact constant, so the assertion follows the copy
   // rather than restating it.
   readOnlyNote = actual.LINEAR_MANAGEMENT_REQUIRED_MESSAGE;
-  expect(readOnlyNote).toMatch(/Only organization owners, admins, and billing managers/);
+  expect(readOnlyNote).toMatch(/Only organization owners and admins/);
 });
 
 const activeInstallation = {

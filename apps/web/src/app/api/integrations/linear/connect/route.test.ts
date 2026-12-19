@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
-import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { NextRequest } from 'next/server';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
@@ -102,7 +102,7 @@ describe('GET /api/integrations/linear/connect', () => {
     );
   });
 
-  test('authorizes org-scoped installs for owners and billing managers with an active subscription', async () => {
+  test('authorizes org-scoped installs for owners and admins with an active subscription', async () => {
     await callLinearConnect(
       makeRequest('/api/integrations/linear/connect?organizationId=org-linear-123')
     );
@@ -110,7 +110,7 @@ describe('GET /api/integrations/linear/connect', () => {
     expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
       expect.objectContaining({ id: USER_ID }),
       'org-linear-123',
-      ORGANIZATION_BILLING_ROLES
+      ORGANIZATION_MANAGE_ROLES
     );
     expect(mockedRequireActiveSubscriptionOrTrial).toHaveBeenCalledWith('org-linear-123');
     const state = mockedGetLinearOAuthUrl.mock.calls[0]?.[0];
@@ -157,7 +157,7 @@ describe('GET /api/integrations/linear/connect', () => {
     expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
       expect.objectContaining({ id: USER_ID }),
       'ORG-LINEAR-123',
-      ORGANIZATION_BILLING_ROLES
+      ORGANIZATION_MANAGE_ROLES
     );
     expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
       expect.objectContaining({ browserSso: {} }),

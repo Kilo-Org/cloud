@@ -7,7 +7,7 @@ import {
   assertSignedOrganizationScope,
   ensureMemberOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { safeCallbackContext } from '@/lib/integrations/oauth/callback-safety';
 import {
@@ -370,7 +370,7 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
     // completing an install can move the connection to another workspace, so this
     // completion requires the organization role that governs the integration.
     if (owner.type === 'org') {
-      await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_BILLING_ROLES);
+      await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_MANAGE_ROLES);
       await assertOAuthOrganizationSso(ssoContext, owner.id);
     } else if (user.id !== owner.id) {
       return NextResponse.redirect(

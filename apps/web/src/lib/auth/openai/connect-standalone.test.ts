@@ -8,6 +8,10 @@ import {
   OPENAI_RESOURCE,
   OPENAI_TOKEN_SHARING_SCOPE,
 } from '@kilocode/web-shared/lib/auth/openai/config';
+import {
+  isUtsOpenAiWebConnectState,
+  utsOpenAiWebConnectRedirectUri,
+} from '@kilocode/uts-contracts';
 import type {
   BrowserAuthority,
   BrowserContinuation,
@@ -745,5 +749,101 @@ describe('standalone OpenAI BYOK connect flow', () => {
     expect(mockAssertOrgAuthorized).toHaveBeenCalledTimes(1);
     expect(connections.saveOpenAiChatGptConnection).not.toHaveBeenCalled();
     expect(eligibility).not.toHaveBeenCalled();
+  });
+
+  it('routes production standalone connect through UTS OpenAI callback and exchanges with the same redirect_uri', async () => {
+    const prior = process.env;
+    process.env = { ...prior, VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' };
+    try {
+      await authorizeConnect();
+
+      const startRes = await startRoute(
+        new NextRequest(`${APP_ORIGIN}/api/auth/openai/connect/start`, {
+          method: 'POST',
+          headers: { origin: APP_ORIGIN, host: 'app.kilo.ai', cookie: BINDING_COOKIE },
+        })
+      );
+      expect(startRes.status).toBe(200);
+      const { url } = (await startRes.json()) as { url: string };
+      const authUrl = new URL(url);
+      const expectedUtsCallback = utsOpenAiWebConnectRedirectUri('production');
+      expect(authUrl.searchParams.get('redirect_uri')).toBe(expectedUtsCallback);
+      const state = authUrl.searchParams.get('state')!;
+      expect(isUtsOpenAiWebConnectState(state)).toBe(true);
+      const binder = extractBinderCookie(startRes);
+
+      // Simulate UTS 303-forwarding OpenAI's callback to Web /auth/openai/callback
+      const callbackRes = await callbackRoute(
+        new NextRequest(`${APP_ORIGIN}/auth/openai/callback?code=uts-relayed-code&state=${state}`, {
+          headers: { cookie: `${BINDING_COOKIE}; ${binder}` },
+        }),
+        {}
+      );
+      expect(callbackRes.status).toBe(302);
+      expect(callbackRes.headers.get('location')).toBe(`${APP_ORIGIN}/byok`);
+      expect(lastTokenRequestBody?.get('redirect_uri')).toBe(expectedUtsCallback);
+      expect(connections.saveOpenAiChatGptConnection).toHaveBeenCalledTimes(1);
+    } finally {
+      process.env = prior;
+    }
+  });
+
+  it('falls back to OPENAI_REDIRECT_URI for legacy continuations without redirectUri and rejects unallowlisted URIs', async () => {
+    await authorizeConnect();
+
+    const startRes = await startRoute(
+      new NextRequest(`${APP_ORIGIN}/api/auth/openai/connect/start`, {
+        method: 'POST',
+        headers: { origin: APP_ORIGIN, host: 'app.kilo.ai', cookie: BINDING_COOKIE },
+      })
+    );
+    const { url } = (await startRes.json()) as { url: string };
+    const state = new URL(url).searchParams.get('state')!;
+    const binder = extractBinderCookie(startRes);
+
+    // Strip redirectUri from stored continuation to simulate an in-flight flow from before rollout
+    const key = Array.from(continuations.keys())[0];
+    const stored = continuations.get(key)!;
+    const { redirectUri: _removed, ...legacyFacts } = stored.facts as Record<string, unknown>;
+    continuations.set(key, { ...stored, facts: legacyFacts });
+
+    const legacyRes = await callbackRoute(
+      new NextRequest(`${APP_ORIGIN}/auth/openai/callback?code=legacy-flight&state=${state}`, {
+        headers: { cookie: `${BINDING_COOKIE}; ${binder}` },
+      }),
+      {}
+    );
+    expect(legacyRes.status).toBe(302);
+    expect(legacyRes.headers.get('location')).toBe(`${APP_ORIGIN}/byok`);
+    expect(lastTokenRequestBody?.get('redirect_uri')).toBe(OPENAI_REDIRECT_URI);
+
+    // Tampered/unallowlisted redirectUri in continuation facts must fail schema validation
+    await authorizeConnect();
+    const startRes2 = await startRoute(
+      new NextRequest(`${APP_ORIGIN}/api/auth/openai/connect/start`, {
+        method: 'POST',
+        headers: { origin: APP_ORIGIN, host: 'app.kilo.ai', cookie: BINDING_COOKIE },
+      })
+    );
+    const startJson2: { url: string } = await startRes2.json();
+    const state2 = new URL(startJson2.url).searchParams.get('state')!;
+    const binder2 = extractBinderCookie(startRes2);
+    const key2 = Array.from(continuations.keys()).find(k => k.endsWith(state2))!;
+    const stored2 = continuations.get(key2)!;
+    continuations.set(key2, {
+      ...stored2,
+      facts: {
+        ...(stored2.facts as Record<string, unknown>),
+        redirectUri: 'https://evil.example/auth/openai/callback',
+      },
+    });
+    const tamperedRes = await callbackRoute(
+      new NextRequest(`${APP_ORIGIN}/auth/openai/callback?code=bad&state=${state2}`, {
+        headers: { cookie: `${BINDING_COOKIE}; ${binder2}` },
+      }),
+      {}
+    );
+    expect(tamperedRes.status).toBe(302);
+    expect(tamperedRes.headers.get('location')).toContain('openai_error=OAuthCallback');
   });
 });

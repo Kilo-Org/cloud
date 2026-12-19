@@ -24,7 +24,10 @@ import {
   type OpenAiChatGptSealingKey,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import type { AuthErrorType } from '@kilocode/web-shared/lib/auth/constants';
-import { isOpenAiTokenSharingGrant } from '@kilocode/web-shared/lib/auth/openai/config';
+import {
+  isOpenAiTokenSharingGrant,
+  OPENAI_REDIRECT_URI,
+} from '@kilocode/web-shared/lib/auth/openai/config';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
@@ -159,7 +162,7 @@ async function handleStandaloneOpenAiConnectCallbackInner(
     return redirectWithClearedCookie(request, fallbackReturnPath, secure, DEFAULT_ERROR_CODE);
   }
 
-  const { codeVerifier, nonce, returnPath, openAiLink } = parsedFacts.data;
+  const { codeVerifier, nonce, redirectUri, returnPath, openAiLink } = parsedFacts.data;
   setReturnPath(returnPath);
 
   const providerError = request.nextUrl.searchParams.get('error');
@@ -254,6 +257,7 @@ async function handleStandaloneOpenAiConnectCallbackInner(
       code,
       codeVerifier,
       expectedNonce: nonce,
+      redirectUri: redirectUri ?? OPENAI_REDIRECT_URI,
     });
   } catch {
     await auditConnectFailure(

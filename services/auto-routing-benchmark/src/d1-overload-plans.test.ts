@@ -14,7 +14,9 @@ import {
   acceptPaidAttemptUsageStatements,
   advanceStagedSlotsStatement,
   closeTerminalIncompletePaidRequestStatements,
+  completePaidBenchmarkRequestStatements,
   enqueuePaidCaseBatchStatements,
+  failUnavailablePaidRequestStatements,
   failUnreconciledServingPairStatements,
   platformCoverageStatements,
   readLiveRequestPairStatement,
@@ -642,6 +644,78 @@ describe('new indexes serve their production queries', () => {
       },
     });
     expect(plan(captured[0] as string)).toContain('IX_paid_model_requests_assignment');
+  });
+
+  it('receipt acceptance charges by primary-key delta without rescanning request usage', () => {
+    const captured: string[] = [];
+    const db = capturingD1(captured);
+    acceptPaidAttemptUsageStatements(db, {
+      assignmentId: 'assignment-1',
+      usageId: 'usage-1',
+      microdollars: 1,
+      expected: {
+        owner: { ownerType: 'user', ownerId: 'user-1' },
+        model: 'vendor/alpha',
+        variant: '',
+        caseId: 'case-a',
+        generation: 1,
+        projectId: 'project-1',
+      },
+    });
+    expect(captured).toHaveLength(3);
+    const detail = plan(captured[1] as string);
+    expect(detail).toContain(
+      'SEARCH usage USING INDEX sqlite_autoindex_paid_attempt_usage_1 (usage_id=?)'
+    );
+    expect(detail).toContain(
+      'SEARCH paid_benchmark_requests USING INDEX ' +
+        'sqlite_autoindex_paid_benchmark_requests_1 (id=?)'
+    );
+    expect(detail).not.toContain('paid_model_requests');
+    expect(detail).not.toContain('IX_paid_attempt_usage_request');
+    expect(detail).not.toContain('SUM(');
+    // Statement 2 transitions the model request by primary key.
+    const applied = plan(captured[2] as string);
+    expect(applied).toContain(
+      'SEARCH paid_attempt_usage USING INDEX sqlite_autoindex_paid_attempt_usage_1 (usage_id=?)'
+    );
+    expect(applied).toContain('SEARCH paid_model_requests USING INDEX');
+    expect(applied).not.toContain('IX_paid_attempt_usage_request');
+    expect(applied).not.toContain('SCAN paid_attempt_usage');
+  });
+
+  it('request close drives case-run updates by primary key and seeks the settlement index', () => {
+    const captured: string[] = [];
+    const db = capturingD1(captured);
+    completePaidBenchmarkRequestStatements(db, { requestId: 'request-1' });
+    expect(captured).toHaveLength(5);
+    const update = plan(captured[2] as string);
+    expectCaseRunKeySeek(update, 'benchmark_case_runs');
+    expect(update).not.toContain('IX_benchmark_case_runs_uncovered');
+    expect(update).not.toContain('IX_benchmark_case_runs_status');
+    const cancellation = plan(captured[3] as string);
+    expect(cancellation).toContain(
+      'SEARCH benchmark_case_runs USING INDEX IX_benchmark_case_runs_settlement (settlement_id=?)'
+    );
+  });
+
+  it('guarded request failure seeks the settlement index for cancellation intents', () => {
+    const captured: string[] = [];
+    const db = capturingD1(captured);
+    failUnavailablePaidRequestStatements(db, {
+      requestId: 'request-1',
+      runId: 'run-1',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      pairs: [{ model: 'vendor/alpha', variant: '' }],
+      reason: 'unavailable',
+    });
+    expect(captured).toHaveLength(5);
+    const cancellation = plan(captured[3] as string);
+    expect(cancellation).toContain(
+      'SEARCH run USING INDEX IX_benchmark_case_runs_settlement (settlement_id=?)'
+    );
   });
 
   it('payer receipt reconciliation uses the admitted-owner index', async () => {

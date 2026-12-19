@@ -16,6 +16,8 @@ export interface StoredAgentConversationStore {
   readonly activeConversationId: string;
   readonly conversations: StoredAgentConversation[];
   readonly openConversationIds: string[];
+  /** IDs retained for unreadable persisted items; never reused for a new conversation. */
+  readonly reservedConversationIds?: readonly string[];
 }
 type StoredConversationSettings = Partial<
   Pick<StoredAgentConversation, 'mode' | 'model' | 'thinkingEffort'>
@@ -77,11 +79,34 @@ const getConversationNumber = (id: string): number => {
   return Number.isInteger(value) && value > 0 ? value : 0;
 };
 
-const getNextConversationNumber = (conversations: StoredAgentConversation[]): number =>
-  conversations.reduce(
-    (maxNumber, conversation) => Math.max(maxNumber, getConversationNumber(conversation.id)),
-    0
-  ) + 1;
+const getNextConversationNumber = ({
+  conversations,
+  reservedConversationIds = [],
+}: StoredAgentConversationStore): number => {
+  let maxNumber = 0;
+  for (const conversation of conversations) {
+    maxNumber = Math.max(maxNumber, getConversationNumber(conversation.id));
+  }
+  for (const conversationId of reservedConversationIds) {
+    maxNumber = Math.max(maxNumber, getConversationNumber(conversationId));
+  }
+  return maxNumber + 1;
+};
+
+const mergeReservedConversationIds = (
+  ...lists: readonly (readonly string[] | undefined)[]
+): readonly string[] | undefined => {
+  const merged = new Set<string>();
+  for (const list of lists) {
+    if (list === undefined) {
+      continue;
+    }
+    for (const conversationId of list) {
+      merged.add(conversationId);
+    }
+  }
+  return merged.size === 0 ? undefined : [...merged];
+};
 
 const createConversationId = (number: number): string => `${conversationIdPrefix}${number}`;
 const createConversationTitle = (number: number): string =>
@@ -129,9 +154,16 @@ const getOpenConversationIds = (store: StoredAgentConversationStore): string[] =
   );
 
 export const createDefaultStoredConversations = (
-  defaultEvents: AgentConversationEvent[] = []
+  defaultEvents: AgentConversationEvent[] = [],
+  reservedConversationIds?: readonly string[]
 ): StoredAgentConversationStore => {
-  const conversationId = createConversationId(1);
+  const number = getNextConversationNumber({
+    activeConversationId: '',
+    conversations: [],
+    openConversationIds: [],
+    reservedConversationIds,
+  });
+  const conversationId = createConversationId(number);
 
   return {
     activeConversationId: conversationId,
@@ -144,6 +176,9 @@ export const createDefaultStoredConversations = (
       },
     ],
     openConversationIds: [conversationId],
+    ...(reservedConversationIds === undefined || reservedConversationIds.length === 0
+      ? {}
+      : { reservedConversationIds }),
   };
 };
 
@@ -167,7 +202,7 @@ const createFallbackOpenConversation = (
   store: StoredAgentConversationStore,
   defaultEvents: AgentConversationEvent[] = []
 ): StoredAgentConversation => {
-  const nextNumber = getNextConversationNumber(store.conversations);
+  const nextNumber = getNextConversationNumber(store);
 
   return createStoredConversation({ defaultEvents, number: nextNumber, titleNumber: 1 });
 };
@@ -211,6 +246,7 @@ const ensureOpenConversation = (
   const conversation = createFallbackOpenConversation(store, defaultEvents);
 
   return {
+    ...store,
     activeConversationId: conversation.id,
     conversations: [...store.conversations, conversation],
     openConversationIds: [conversation.id],
@@ -222,10 +258,11 @@ export const createNextStoredConversation = (
   defaultEvents: AgentConversationEvent[] = [],
   settings: StoredConversationSettings = {}
 ): StoredAgentConversationStore => {
-  const nextNumber = getNextConversationNumber(store.conversations);
+  const nextNumber = getNextConversationNumber(store);
   const conversation = createStoredConversation({ defaultEvents, number: nextNumber, settings });
 
   return {
+    ...store,
     activeConversationId: conversation.id,
     conversations: [...store.conversations, conversation],
     openConversationIds: [...getOpenConversationIds(store), conversation.id],
@@ -242,7 +279,7 @@ export const getActiveStoredConversation = (
   return (
     activeConversation ??
     getOpenStoredConversations(store)[0] ??
-    createStoredConversation({ number: 1 })
+    createStoredConversation({ number: getNextConversationNumber(store), titleNumber: 1 })
   );
 };
 
@@ -338,6 +375,7 @@ export const deleteStoredConversation = (
     const conversation = createFallbackOpenConversation(store, defaultEvents);
 
     return {
+      ...store,
       activeConversationId: conversation.id,
       conversations: [conversation],
       openConversationIds: [conversation.id],
@@ -378,6 +416,7 @@ export const openStoredConversation = ({
 
   if (isActiveConversationEmpty && activeConversationId !== conversationId) {
     return {
+      ...store,
       activeConversationId: conversationId,
       conversations: store.conversations.filter(
         conversation => conversation.id !== activeConversationId
@@ -405,12 +444,18 @@ export const closeStoredConversation = (
 export const normalizeStoredConversations = ({
   defaultEvents = [],
   legacyEvents,
+  reservedConversationIds,
   store,
 }: {
   readonly defaultEvents?: AgentConversationEvent[];
   readonly legacyEvents?: AgentConversationEvent[] | undefined;
+  readonly reservedConversationIds?: readonly string[] | undefined;
   readonly store?: StoredAgentConversationStore | undefined;
 } = {}): StoredAgentConversationStore => {
+  const mergedReservedConversationIds = mergeReservedConversationIds(
+    store?.reservedConversationIds,
+    reservedConversationIds
+  );
   if (store !== undefined && store.conversations.length > 0) {
     const strippedConversations = store.conversations.map(conversation =>
       withStrippedLegacyGreeting({
@@ -433,11 +478,15 @@ export const normalizeStoredConversations = ({
       activeConversationId: store.activeConversationId,
       conversations,
       openConversationIds,
+      ...(mergedReservedConversationIds === undefined
+        ? {}
+        : { reservedConversationIds: mergedReservedConversationIds }),
     });
   }
 
   return createDefaultStoredConversations(
-    stripLegacyLeadingGreeting(legacyEvents ?? defaultEvents)
+    stripLegacyLeadingGreeting(legacyEvents ?? defaultEvents),
+    mergedReservedConversationIds
   );
 };
 

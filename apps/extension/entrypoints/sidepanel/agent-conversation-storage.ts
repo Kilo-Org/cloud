@@ -659,6 +659,7 @@ const loadPartitionedConversationStore = async (
     ),
   };
   const hydrated = normalizeStoredConversations({
+    reservedConversationIds: skippedConversations.map(metadata => metadata.id),
     store: {
       activeConversationId: index.activeConversationId,
       conversations: loadedConversations,

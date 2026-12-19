@@ -409,6 +409,42 @@ describe('agent conversation tabs', () => {
       expect(store.openConversationIds).toStrictEqual(['conversation-2']);
       expect(store.activeConversationId).toBe('conversation-2');
     });
+
+    it('reserves skipped conversation ids when allocating fallback and new conversations', () => {
+      const store = normalizeStoredConversations({
+        reservedConversationIds: ['conversation-2'],
+        store: {
+          activeConversationId: 'conversation-2',
+          conversations: [
+            {
+              events: [createUserMessage('Kept history')],
+              id: 'conversation-1',
+              title: 'Conversation 1',
+              updatedAt: '2026-06-24T10:00:00.000Z',
+            },
+          ],
+          openConversationIds: ['conversation-2'],
+        },
+      });
+
+      expect(store.activeConversationId).toBe('conversation-3');
+      expect(store.reservedConversationIds).toStrictEqual(['conversation-2']);
+      expect(createNextStoredConversation(store).activeConversationId).toBe('conversation-4');
+    });
+
+    it('allocates the default conversation past reserved ids when no conversations load', () => {
+      const store = normalizeStoredConversations({
+        reservedConversationIds: ['conversation-1'],
+        store: {
+          activeConversationId: 'conversation-1',
+          conversations: [],
+          openConversationIds: ['conversation-1'],
+        },
+      });
+
+      expect(store.activeConversationId).toBe('conversation-2');
+      expect(createNextStoredConversation(store).activeConversationId).toBe('conversation-3');
+    });
   });
 
   it('creates new conversations with zero events', () => {

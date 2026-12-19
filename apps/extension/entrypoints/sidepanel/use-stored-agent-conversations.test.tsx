@@ -26,6 +26,7 @@ import type { StoredAgentConversationStore } from '@/src/shared/agent-conversati
 import { storedConversationIndexSchema } from './agent-conversation-schemas';
 import {
   MAX_STORED_EVENTS_PER_CONVERSATION,
+  createNextStoredConversation,
   deleteStoredConversation,
   updateStoredConversationEvents,
   updateStoredConversationSettings,
@@ -785,6 +786,81 @@ describe('useStoredAgentConversations persistence', () => {
     expect(storedValues.get(itemKey('b'))).toBe(brokenItem);
     const storedIndex = storedConversationIndexSchema.parse(storedValues.get(conversationKey));
     expect(storedIndex.conversations.map(conversation => conversation.id)).toContain('b');
+  });
+
+  it('does not reuse a skipped conversation id for a fallback conversation', async () => {
+    const partitionedStore: StoredAgentConversationStore = {
+      activeConversationId: 'conversation-2',
+      conversations: [
+        {
+          events: [{ id: 'a-1', role: 'user', text: 'first', type: 'message' }],
+          id: 'conversation-1',
+          title: 'A',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+        {
+          events: [{ id: 'b-1', role: 'user', text: 'second', type: 'message' }],
+          id: 'conversation-2',
+          title: 'B',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-2'],
+    };
+    seedPartitionedStore(partitionedStore);
+    const brokenItem = { events: 'not-an-array' };
+    storedValues.set(itemKey('conversation-2'), brokenItem);
+
+    renderHook();
+    await waitForInitialSync();
+
+    expect(hook![0].activeConversationId).toBe('conversation-3');
+    expect(hook![0].openConversationIds).toStrictEqual(['conversation-3']);
+    expect(storedValues.get(itemKey('conversation-2'))).toBe(brokenItem);
+    expect(writtenKeys()).not.toContain(itemKey('conversation-2'));
+    const storedIndex = storedConversationIndexSchema.parse(storedValues.get(conversationKey));
+    expect(storedIndex.conversations.map(conversation => conversation.id).toSorted()).toStrictEqual(
+      ['conversation-1', 'conversation-2', 'conversation-3']
+    );
+  });
+
+  it('does not reuse a skipped conversation id for a new conversation', async () => {
+    const partitionedStore: StoredAgentConversationStore = {
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events: [{ id: 'a-1', role: 'user', text: 'first', type: 'message' }],
+          id: 'conversation-1',
+          title: 'A',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+        {
+          events: [{ id: 'b-1', role: 'user', text: 'second', type: 'message' }],
+          id: 'conversation-2',
+          title: 'B',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    };
+    seedPartitionedStore(partitionedStore);
+    const brokenItem = { events: 'not-an-array' };
+    storedValues.set(itemKey('conversation-2'), brokenItem);
+
+    renderHook();
+    await waitForInitialSync();
+    clearWrites();
+
+    await act(async () => {
+      hook![1](current => createNextStoredConversation(current));
+    });
+    await waitFor(() => {
+      expect(mockSetItems).toHaveBeenCalledTimes(1);
+    });
+
+    expect(hook![0].activeConversationId).toBe('conversation-3');
+    expect(storedValues.get(itemKey('conversation-2'))).toBe(brokenItem);
+    expect(writtenKeys()).not.toContain(itemKey('conversation-2'));
   });
 
   it('removes the per-conversation key for an evicted conversation', async () => {

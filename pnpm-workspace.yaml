@@ -13,7 +13,7 @@ catalog:
   # The OAuth 2.1 provider the kilo-mcp worker delegates its hand-rolled
   # authorization/token server to. Pinned exactly; adopted with the KV binding
   # and zod schemas in the same change.
-  '@cloudflare/workers-oauth-provider': 0.10.3
+  '@cloudflare/workers-oauth-provider': 1.4.2
   '@cloudflare/workers-types': 5.20261210.1
   # Workers-compatible JSON Schema validator for the kilo-mcp call tool.
   # AJV cannot run on Workerd: it compiles schemas with `new Function`, which

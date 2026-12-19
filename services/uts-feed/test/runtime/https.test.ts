@@ -603,7 +603,8 @@ describe('the production feed as deployed', () => {
     expect(reads.calls).toEqual(['head 0', 'list 0', 'list 1']);
 
     const ctx = Object.assign(createExecutionContext(), { props: { caller: 'session-sync' } });
-    expect(await new FeedReader(ctx, env).list(listHash)).toEqual({
+    const readerToken = await stsToken({ issuer, environment: 'production', workload: 'session-sync' });
+    expect(await new FeedReader(ctx, env).list(listHash, readerToken)).toEqual({
       status: 'ok',
       list: new TextEncoder().encode(LIST),
     });

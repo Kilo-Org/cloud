@@ -115,20 +115,28 @@ export async function revokeFirstPartyGrants(
   ): Promise<RevokedFirstPartyGrant[]> =>
     (
       await tx.execute<RevokedFirstPartyGrant>(sql`
-        WITH RECURSIVE descendants(id) AS (
-          SELECT id FROM ${refreshGrants}
+        WITH RECURSIVE descendants(id, depth, path) AS (
+          SELECT id, 0, ARRAY[id] FROM ${refreshGrants}
           WHERE parent_grant_id = ANY(${sql.param(parentIds)}::uuid[])
             AND status = 'active'
-          UNION
-          SELECT child.id FROM ${refreshGrants} AS child
+          UNION ALL
+          SELECT child.id, d.depth + 1, d.path || child.id
+          FROM ${refreshGrants} AS child
           JOIN descendants AS d ON child.parent_grant_id = d.id
-          WHERE child.status = 'active'
+          WHERE child.status = 'active' AND NOT (child.id = ANY(d.path))
+        ),
+        descendant_depths AS (
+          SELECT id, MAX(depth) AS depth
+          FROM descendants
+          GROUP BY id
         ),
         locked AS (
-          SELECT id FROM ${refreshGrants}
-          WHERE status = 'active' AND id IN (SELECT id FROM descendants)
-          ORDER BY id
-          FOR UPDATE
+          SELECT rg.id
+          FROM ${refreshGrants} AS rg
+          JOIN descendant_depths AS d ON d.id = rg.id
+          WHERE rg.status = 'active'
+          ORDER BY d.depth, rg.id
+          FOR UPDATE OF rg
         )
         UPDATE ${refreshGrants} AS g
         SET ${revokeSet}

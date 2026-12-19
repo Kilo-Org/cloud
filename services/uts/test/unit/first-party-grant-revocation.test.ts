@@ -125,6 +125,41 @@ function boundArray(query: Compiled, pattern: RegExp): string[] {
   return value.map(String);
 }
 
+/**
+ * The fake database derives the recursive closure itself, so validate the complete production
+ * query: the active anchor, the active-only recursive member with its cycle guard, the
+ * per-id depth deduplication and parent-before-child lock order must all be present for the
+ * simulated cascade to mean anything.
+ */
+function assertRecursiveCascadeShape(query: Compiled): void {
+  for (const fragment of [
+    'WITH RECURSIVE descendants(id, depth, path) AS (',
+    'SELECT id, 0, ARRAY[id] FROM "uts"."refresh_grants"',
+    'UNION ALL',
+    'SELECT child.id, d.depth + 1, d.path || child.id',
+    'FROM "uts"."refresh_grants" AS child',
+    'JOIN descendants AS d ON child.parent_grant_id = d.id',
+    "WHERE child.status = 'active' AND NOT (child.id = ANY(d.path))",
+    'descendant_depths AS (',
+    'SELECT id, MAX(depth) AS depth',
+    'FROM descendants',
+    'GROUP BY id',
+    'JOIN descendant_depths AS d ON d.id = rg.id',
+    "WHERE rg.status = 'active'",
+    'ORDER BY d.depth, rg.id',
+    'FOR UPDATE OF rg',
+  ]) {
+    if (!query.text.includes(fragment))
+      throw new Error(`recursive cascade query is missing: ${fragment}`);
+  }
+  if (!/WHERE parent_grant_id = ANY\(\$\d+::uuid\[\]\)\s+AND status = 'active'/.test(query.text))
+    throw new Error('recursive cascade query anchor does not filter active children of the roots');
+  if (!/SELECT id, MAX\(depth\) AS depth\s+FROM descendants\s+GROUP BY id/.test(query.text))
+    throw new Error('recursive cascade query does not deduplicate descendant ids by max depth');
+  if (query.text.includes('(SELECT d.depth'))
+    throw new Error('recursive cascade query uses a correlated depth subquery');
+}
+
 function makeResponder(config: {
   roots?: Row[];
   children?: Row[];
@@ -161,6 +196,7 @@ function makeResponder(config: {
           row => row.parentGrantId != null && parents.has(rowId(row.parentGrantId))
         );
         if (text.includes('WITH RECURSIVE')) {
+          assertRecursiveCascadeShape(query);
           const found = new Set(selected.map(row => String(row.id)));
           let added = true;
           while (added) {
@@ -320,10 +356,13 @@ describe('bulk first-party grant revocation', () => {
     expect(auditIndex).toBeLessThan(deviceIndex);
     expect(deviceIndex).toBeLessThan(feedIndex);
 
-    for (const index of [rootIndex, childIndex, widgetIndex]) {
+    for (const index of [rootIndex, widgetIndex]) {
       expect(queries[index]?.text).toContain('ORDER BY id');
       expect(queries[index]?.text).toContain('FOR UPDATE');
     }
+    assertRecursiveCascadeShape(queries[childIndex] as Compiled);
+    expect(queries[childIndex]?.text).not.toContain('ORDER BY id');
+    expect(queries[childIndex]?.text).not.toMatch(/FOR UPDATE(?! OF rg)/);
     expect(queries[parentLockIndex]?.text).toContain('ORDER BY id');
 
     const audits = auditInserts(queries);
@@ -393,7 +432,7 @@ describe('bulk first-party grant revocation', () => {
         query.text.includes('UPDATE "uts"."refresh_grants"') &&
         query.text.includes('parent_grant_id = ANY(')
     );
-    expect(descendantQuery?.text).toContain('WITH RECURSIVE');
+    assertRecursiveCascadeShape(descendantQuery as Compiled);
     expect(boundArray(descendantQuery as Compiled, /parent_grant_id = ANY\(\$(\d+)/)).toEqual([
       'root-1',
     ]);

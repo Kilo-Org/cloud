@@ -338,14 +338,34 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     // A ticket minted for a UTS `live.connect` grant is one-use and short-lived, but the grant
     // may be revoked in the seconds between mint and redemption. Recheck it against the live
     // feed before the socket exists; an unverifiable feed is retryable, never admitted.
-    if (consumed.session) {
-      const ctx = requestContext(c);
-      const check = await checkUtsSession(
-        c.env,
-        consumed.session,
-        promise => ctx?.waitUntil(promise),
-        'refresh'
-      );
+    // The independent device-session lookup starts alongside it; its result is consumed only
+    // after the feed check so a refusal keeps its precedence and its failure is never unhandled.
+    const session = consumed.session;
+    const ctx = requestContext(c);
+    const waitUntil = (promise: Promise<unknown>) => ctx?.waitUntil(promise);
+    const sessionCheck = session ? checkUtsSession(c.env, session, waitUntil, 'refresh') : null;
+    let deviceCheck: Promise<{ ok: true; active: boolean } | { ok: false }> | null = null;
+    if (consumed.deviceSessionId) {
+      let lookup: Promise<{ ok: true; active: boolean } | { ok: false }>;
+      try {
+        lookup = findActiveDeviceSession(
+          c.env.HYPERDRIVE.connectionString,
+          consumed.deviceSessionId,
+          consumed.userId
+        ).then(
+          active => ({ ok: true as const, active }),
+          () => ({ ok: false as const })
+        );
+      } catch {
+        lookup = Promise.resolve({ ok: false as const });
+      }
+      deviceCheck = lookup;
+      // Keep the independent lookup alive if the feed check refuses before it is consumed.
+      waitUntil(lookup);
+    }
+
+    if (session && sessionCheck) {
+      const check = await sessionCheck;
       if (!check.ok) {
         console.warn({ event: 'session_ingest_relay_ticket_refused', reason: check.reason });
         if (check.status === 503) {
@@ -361,18 +381,12 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
           'cache-control': 'no-store',
         });
       }
-      c.set('ticketSession', { ...consumed.session, confirmedAt: check.feedHeadAt });
+      c.set('ticketSession', { ...session, confirmedAt: check.feedHeadAt });
     }
 
-    if (consumed.deviceSessionId) {
-      let active: boolean;
-      try {
-        active = await findActiveDeviceSession(
-          c.env.HYPERDRIVE.connectionString,
-          consumed.deviceSessionId,
-          consumed.userId
-        );
-      } catch {
+    if (deviceCheck && consumed.deviceSessionId) {
+      const result = await deviceCheck;
+      if (!result.ok) {
         console.error(
           JSON.stringify({
             event: 'device_session_check_failed',
@@ -382,7 +396,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         );
         return c.json({ success: false, error: 'Service temporarily unavailable' }, 503);
       }
-      if (!active) {
+      if (!result.active) {
         console.warn(
           JSON.stringify({
             event: 'device_session_revoked',
@@ -458,6 +472,37 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       }
 
       const userId = decision.caller.userId;
+      // An interactive user token acting for an organization answers to that organization's
+      // live SSO policy. A runtime or delegated token carries none of the interactive claims
+      // and keeps its grant-based admission. Start the independent SSO decision alongside the
+      // account read; the account result is consumed first so its refusal keeps precedence and
+      // the SSO failure is never unhandled.
+      let organizationAdmission: Promise<{ ok: true; admitted: boolean } | { ok: false }> | null =
+        null;
+      if (decision.caller.org !== null && isInteractiveUserUtsGrant(decision.claims)) {
+        try {
+          organizationAdmission = admitsInteractiveOrganizationCredential(
+            getWorkerDb(c.env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
+            {
+              organizationId: decision.caller.org,
+              amr: decision.claims.amr,
+              ...(decision.claims.org !== undefined && {
+                tokenOrganizationId: decision.claims.org,
+              }),
+              ...(decision.claims.sso_org !== undefined && {
+                ssoOrganizationId: decision.claims.sso_org,
+              }),
+            }
+          ).then(
+            admitted => ({ ok: true as const, admitted }),
+            () => ({ ok: false as const })
+          );
+        } catch {
+          organizationAdmission = Promise.resolve({ ok: false as const });
+        }
+        // Keep the independent SSO decision alive if the account read refuses first.
+        waitUntil(organizationAdmission);
+      }
       let account;
       try {
         account = await readKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
@@ -473,32 +518,15 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
           'cache-control': 'no-store',
         });
       }
-      // An interactive user token acting for an organization answers to that organization's
-      // live SSO policy. A runtime or delegated token carries none of the interactive claims
-      // and keeps its grant-based admission.
-      if (decision.caller.org !== null && isInteractiveUserUtsGrant(decision.claims)) {
-        let admitted: boolean;
-        try {
-          admitted = await admitsInteractiveOrganizationCredential(
-            getWorkerDb(c.env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
-            {
-              organizationId: decision.caller.org,
-              amr: decision.claims.amr,
-              ...(decision.claims.org !== undefined && {
-                tokenOrganizationId: decision.claims.org,
-              }),
-              ...(decision.claims.sso_org !== undefined && {
-                ssoOrganizationId: decision.claims.sso_org,
-              }),
-            }
-          );
-        } catch {
+      if (organizationAdmission) {
+        const admission = await organizationAdmission;
+        if (!admission.ok) {
           return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
             'cache-control': 'no-store',
             'retry-after': '5',
           });
         }
-        if (!admitted) {
+        if (!admission.admitted) {
           return c.json({ success: false, error: 'sso_required' }, 403, {
             'cache-control': 'no-store',
           });

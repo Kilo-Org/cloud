@@ -596,6 +596,30 @@ describe('Cloud KMS error handling', () => {
     await expect(decrypter(mock).decrypt(raw, AAD)).resolves.toBe('value');
   });
 
+  test('calls the default global fetch without a receiver', async () => {
+    const mock = createKmsMock();
+    vi.stubGlobal(
+      'fetch',
+      function (this: unknown, input: RequestInfo | URL, init?: RequestInit) {
+        if (this !== undefined && this !== globalThis) throw new TypeError('Illegal invocation');
+        return mock.fetch(input, init);
+      }
+    );
+    try {
+      const raw = await createGcpKmsEncrypter({
+        keyName: KEY_NAME,
+        getAccessToken: tokenSource(),
+        baseRetryDelayMs: 0,
+        maxAttempts: 1,
+      }).encrypt('value', AAD);
+
+      expect(mock.calls).toHaveLength(1);
+      await expect(decrypter(mock).decrypt(raw, AAD)).resolves.toBe('value');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   test('retries a response body that cannot be read', async () => {
     const mock = createKmsMock();
     const broken = {
@@ -786,9 +810,11 @@ describe('Cloudflare federated binding', () => {
   });
 
   test.each([
-    'gcp_token_exchange_denied',
+    'gcp_exchange_denied',
     'gcp_impersonation_denied',
+    'gcp_delegation_denied',
     'gcp_identity_provider_invalid',
+    'gcp_some_other_error',
   ])('does not retry %s and reports the auth kind', async code => {
     const mock = createKmsMock();
     throwFederated(mock, `${code}: Google refused the federated credential`);
@@ -796,7 +822,7 @@ describe('Cloudflare federated binding', () => {
     const error = await captureRejection(federatedEncrypter(mock).encrypt('value', AAD));
 
     expect(error).toBeInstanceOf(GcpKmsAuthError);
-    expect(error).toMatchObject({ retryable: false });
+    expect(error).toMatchObject({ retryable: false, message: expect.stringContaining(code) });
     expect(mock.calls).toHaveLength(1);
   });
 

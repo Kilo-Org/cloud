@@ -267,9 +267,9 @@ smaller batch and the same conditional update.
 | Empty | No envelope returns no secret. Never invent or cache an empty secret. |
 | Happy | Encrypt, then unwrap or open. Zero the DEK after use, including a cache copy. |
 | Retryable (429, 5xx, transport, response body read) | Up to 3 attempts with Retry-After (seconds or HTTP-date) or exponential backoff (capped at 5 s), then `GcpKmsTransientError`. The caller may retry the request. |
-| Retryable federated failure (`gcp_unavailable`, `Internal error`, timeout, other transport errors) | Same bound as other transport failures, then `GcpKmsTransientError`. |
+| Retryable federated failure (`gcp_unavailable`, or a message without a `gcp_*` code such as `Internal error`, a timeout, or another transport error) | Same bound as other transport failures, then `GcpKmsTransientError`. |
 | Non-retryable (401/403) | `GcpKmsAuthError`, one attempt, fail closed. Alert; do not retry. |
-| Non-retryable federated refusal (`gcp_*_denied`, `gcp_identity_provider_invalid`) | `GcpKmsAuthError`, one attempt, fail closed. Check the WIF provider and impersonation grant. |
+| Non-retryable federated refusal (`gcp_exchange_denied`, `gcp_impersonation_denied`, `gcp_delegation_denied`, `gcp_identity_provider_invalid`, or any other `gcp_*` code) | `GcpKmsAuthError`, one attempt, fail closed. Check the WIF provider and impersonation grant. |
 | Non-retryable federated misconfiguration (`gcp_host_not_allowed`, `authorization_error`) | `GcpKmsConfigurationError`, one attempt, fail closed. Fix the binding's allowed hosts or identity. |
 | Non-retryable (400, AAD mismatch, CRC mismatch) | `GcpKmsRejectedError` or `GcpKmsIntegrityError`, fail closed. Treat as tampering or misconfiguration; log the table and row id only. |
 | Redirect (3xx) | Refused as non-retryable. The OAuth exchange and KMS transport both request `redirect: "manual"`. |

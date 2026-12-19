@@ -253,7 +253,8 @@ async function aadFingerprint(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
 }
 
 function assertFetch(fetchImpl: GcpFetch | undefined): GcpFetch {
-  if (fetchImpl === undefined) return fetch;
+  // workerd rejects a global `fetch` invoked with any other receiver.
+  if (fetchImpl === undefined) return (input, init) => fetch(input, init);
   if (typeof fetchImpl !== 'function') {
     throw new GcpKmsConfigurationError('fetch must be a function');
   }
@@ -385,9 +386,10 @@ async function acquireAccessToken(getAccessToken: GcpAccessTokenSource): Promise
 
 /**
  * Cloudflare `federated_credentials` throws an `Error` whose message starts with
- * a stable code. A refused credential or a misconfigured binding stays refused on
- * every attempt; `gcp_unavailable`, `Internal error`, and timeouts return
- * `undefined` so the caller retries them like any transport failure.
+ * a stable code. Only `gcp_unavailable` is retryable; every other `gcp_*` code
+ * and `authorization_error` stays refused on every attempt. A message without a
+ * code (`Internal error`, timeouts) returns `undefined` so the caller retries it
+ * like any transport failure.
  */
 function federatedRefusal(
   error: unknown,
@@ -395,16 +397,13 @@ function federatedRefusal(
 ): GcpKmsError | undefined {
   if (!(error instanceof Error)) return undefined;
   const code = /^(gcp_[a-z0-9_]+|authorization_error)(?![a-z0-9_])/u.exec(error.message)?.[1];
-  if (code === undefined) return undefined;
+  if (code === undefined || code === 'gcp_unavailable') return undefined;
   if (code === 'gcp_host_not_allowed' || code === 'authorization_error') {
     return new GcpKmsConfigurationError(
       `Cloud KMS ${operation} federated binding is misconfigured (${code})`
     );
   }
-  if (code.endsWith('_denied') || code === 'gcp_identity_provider_invalid') {
-    return new GcpKmsAuthError(`Cloud KMS ${operation} federated credential was refused (${code})`);
-  }
-  return undefined;
+  return new GcpKmsAuthError(`Cloud KMS ${operation} federated credential was refused (${code})`);
 }
 
 const JSON_HEADERS = { 'Content-Type': 'application/json', Accept: 'application/json' };
@@ -445,11 +444,14 @@ function createKmsTransport(options: GcpKmsCommonOptions): KmsTransport {
       };
       let response: Response;
       try {
-        // A Workers `Fetcher` must be invoked as a method on its binding.
-        response =
-          auth.kind === 'federated'
-            ? await auth.binding.fetch(url, init)
-            : await auth.fetch(url, init);
+        if (auth.kind === 'federated') {
+          // A Workers `Fetcher` must be invoked as a method on its binding.
+          response = await auth.binding.fetch(url, init);
+        } else {
+          // Called unbound so a caller-supplied global `fetch` keeps its receiver.
+          const fetchImpl = auth.fetch;
+          response = await fetchImpl(url, init);
+        }
       } catch (error) {
         if (auth.kind === 'federated') {
           const refusal = federatedRefusal(error, operation);

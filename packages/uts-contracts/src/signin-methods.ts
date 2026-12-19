@@ -136,6 +136,35 @@ export const UTS_SIGN_IN_RESOLVE_PATH = '/api/internal/uts/sign-in/resolve';
  * `mailbox_unverified` only to a caller that names that capability, records the OAuth client
  * UTS authenticated with for the proof it may keep, and records the instant UTS's provider
  * exchange completed rather than its own lock time.
+ *
+ * Capability tokens are a comma-separated list in `x-uts-resolve-capabilities`. Each token gates
+ * an answer that a caller deployed before it existed would not understand, so an older caller
+ * keeps the refusal it already knows:
+ * - `mailbox_unverified` lets Web answer `mailbox_unverified` for a proven provider method whose
+ *   primary mailbox the method does not prove; without it that condition settles as a refusal.
+ * - `bound_mailbox_recovery_v1` adds `accountId` to a `mailbox_unverified` answer, naming the
+ *   bound account whose mailbox recovery UTS may request. Without it the answer carries no
+ *   account id.
+ * - `oauth_step_up_v1` lets Web answer `mailbox_step_up` (email enrollment step-up) and disclose
+ *   the colliding account's sign-in `providers` on `email_in_use` (OAuth collision step-up).
+ *   Without it an email step-up degrades to a plain refusal (`primary_unverified`) and an OAuth
+ *   collision answers `email_in_use` without `providers`.
+ *
+ * `x-uts-mailbox-recovery` requests recovery of a bound account's primary mailbox, and Web
+ * enforces fail-closed preconditions before honoring it. Any violation answers HTTP 400
+ * `invalid_request`:
+ * - The request must be an OAuth provider resolve (not email, WorkOS, or passkey) and must not
+ *   carry `emailHint`.
+ * - Both the `mailbox_unverified` and `bound_mailbox_recovery_v1` capabilities must be named.
+ * - `x-uts-provider-observed-at` must be present, parse to an instant that equals its raw value,
+ *   not be in the future, and fall within Web's freshness window (it accepts 10 minutes in the
+ *   past through 1 minute ahead, then the route rejects future instants); an unparsed, stale, or
+ *   future value rejects the request.
+ * - The header value must be a valid base64url string of 1 to 4096 characters encoding UTF-8 JSON
+ *   that strictly matches `UtsMailboxRecoveryClaimsSchema` ({ accountId, email }).
+ *
+ * A valid recovery request rewrites the resolve to email sign-in for `claims.email` and marks a
+ * `ready` answer with `mailboxRecovery: true`.
  */
 export const UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER = 'x-uts-resolve-capabilities';
 export const UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED = 'mailbox_unverified';
@@ -158,7 +187,14 @@ const WebEmail = z.email().max(UTS_WEB_EMAIL_MAX_LENGTH);
 const ExactSubject = z.string().min(1).max(1024);
 const AccountId = z.string().min(1).max(256);
 const StepUpProviders = z.array(z.string().min(1).max(64)).min(1).max(16);
+/**
+ * The `x-uts-mailbox-recovery` header value: base64url of UTF-8 JSON holding the strict
+ * `UtsMailboxRecoveryClaimsSchema`. Web rejects a value that is not valid base64url, does not
+ * decode to strict `{ accountId, email }` claims, or fails its fail-closed recovery preconditions
+ * with HTTP 400 `invalid_request`.
+ */
 export const UtsMailboxRecoveryHeaderSchema = z.base64url().min(1).max(4096);
+/** The claims a mailbox-recovery request proves: the bound account id and its primary mailbox. */
 export const UtsMailboxRecoveryClaimsSchema = z.strictObject({
   accountId: AccountId,
   email: WebEmail,

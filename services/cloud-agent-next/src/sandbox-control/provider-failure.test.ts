@@ -32,6 +32,17 @@ describe('providerFailureReason', () => {
     );
   });
 
+  it('defines creation errors directly without a sandbox failure classification', () => {
+    const error = new ProviderCreationError('invalid_configuration');
+    expect(error).toBeInstanceOf(Error);
+    expect(Object.getPrototypeOf(error)).toBe(ProviderCreationError.prototype);
+    expect(Object.getPrototypeOf(ProviderCreationError.prototype)).toBe(Error.prototype);
+    expect('failure' in error).toBe(false);
+    expect(error.name).toBe('ProviderCreationError');
+    expect(error.message).toBe('Sandbox configuration is invalid or unsupported');
+    expect(error.permanentReason).toBe('invalid_configuration');
+  });
+
   it('classifies permanent creation and stopped sandboxes', () => {
     expect(providerFailureReason(new ProviderCreationError('invalid_configuration'))).toBe(
       'invalid_configuration'

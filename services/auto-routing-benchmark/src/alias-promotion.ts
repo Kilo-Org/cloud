@@ -75,7 +75,6 @@ export const ALIAS_PROMOTION_READY_PAIRS_SQL = `
   ORDER BY profile.router, profile.model
 `;
 
-
 type AliasPromotionRow = {
   token?: unknown;
   lease_until?: unknown;

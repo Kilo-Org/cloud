@@ -51,7 +51,11 @@ type Storage = {
 
 /** The token minted last, held in the Session DO's memory only. */
 export type HeldRuntimeToken = { parentId: string; token: string; renewAt: number } | null;
-type HeldRuntimeTokenContainer = { current: HeldRuntimeToken };
+export type HeldRuntimeTokenContainer = {
+  current: HeldRuntimeToken;
+  /** Bumped on storage reset so a mint begun before it cannot restore the old token. */
+  generation?: number;
+};
 
 function heldRuntimeToken(held: HeldRuntimeTokenContainer): HeldRuntimeToken {
   return held.current;
@@ -69,22 +73,47 @@ type ParentCacheEntry = {
     expiresAt: number;
   } | null;
   inflight: { version: number; promise: Promise<ParentRead> } | null;
+  storageRef: WeakRef<Storage>;
 };
 
-const parentCaches = new Map<Storage, ParentCacheEntry>();
+/** Weakly keyed so evicted or hibernated Session DO storage objects can be reclaimed. */
+const parentCaches = new WeakMap<Storage, ParentCacheEntry>();
+/** LRU order of cache keys without strongly retaining the storage objects. */
+const parentCacheOrder = new Set<WeakRef<Storage>>();
 
-function parentCacheEntryFor(storage: Storage): ParentCacheEntry {
+/** Drops dead storage keys and expired cached parents so live entries hold no stale state. */
+function pruneParentCacheEntries(now: number): void {
+  for (const ref of parentCacheOrder) {
+    const storage = ref.deref();
+    if (storage === undefined) {
+      parentCacheOrder.delete(ref);
+      continue;
+    }
+    const entry = parentCaches.get(storage);
+    if (entry !== undefined && entry.cached !== null && entry.cached.expiresAt <= now) {
+      entry.cached = null;
+    }
+  }
+}
+
+function parentCacheEntryFor(storage: Storage, now: number = Date.now()): ParentCacheEntry {
   let entry = parentCaches.get(storage);
   if (entry === undefined) {
-    entry = { version: 0, cached: null, inflight: null };
+    const storageRef = new WeakRef(storage);
+    entry = { version: 0, cached: null, inflight: null, storageRef };
+    parentCaches.set(storage, entry);
+    parentCacheOrder.add(storageRef);
   } else {
-    parentCaches.delete(storage);
+    parentCacheOrder.delete(entry.storageRef);
+    parentCacheOrder.add(entry.storageRef);
   }
-  parentCaches.set(storage, entry);
-  while (parentCaches.size > SESSION_INGEST_PARENT_CACHE_MAX_ENTRIES) {
-    const oldest = parentCaches.keys().next().value;
+  pruneParentCacheEntries(now);
+  while (parentCacheOrder.size > SESSION_INGEST_PARENT_CACHE_MAX_ENTRIES) {
+    const oldest = parentCacheOrder.values().next().value;
     if (oldest === undefined) break;
-    parentCaches.delete(oldest);
+    parentCacheOrder.delete(oldest);
+    const oldestStorage = oldest.deref();
+    if (oldestStorage !== undefined) parentCaches.delete(oldestStorage);
   }
   return entry;
 }
@@ -94,6 +123,19 @@ function invalidateParentCache(storage: Storage): void {
   entry.version += 1;
   entry.cached = null;
   entry.inflight = null;
+}
+
+/**
+ * Drops cached parent state and the held token after the durable storage is wiped. The Session DO
+ * calls this whenever it resets session storage, since the storage object outlives the wipe.
+ */
+export function clearSessionIngestRuntimeState(
+  storage: Storage,
+  held: HeldRuntimeTokenContainer
+): void {
+  invalidateParentCache(storage);
+  held.generation = (held.generation ?? 0) + 1;
+  held.current = null;
 }
 
 /**
@@ -120,9 +162,12 @@ export async function recordSessionIngestRuntimeParent(
 }
 
 async function readParentState(storage: Storage, now: () => number): Promise<ParentRead> {
-  const entry = parentCacheEntryFor(storage);
-  if (entry.cached !== null && entry.cached.expiresAt > now()) {
-    return { parent: entry.cached.parent, version: entry.version };
+  const entry = parentCacheEntryFor(storage, now());
+  if (entry.cached !== null) {
+    if (entry.cached.expiresAt > now()) {
+      return { parent: entry.cached.parent, version: entry.version };
+    }
+    entry.cached = null;
   }
   const version = entry.version;
   if (entry.inflight !== null && entry.inflight.version === version) {
@@ -226,23 +271,26 @@ function mintSessionIngestRuntimeToken(
     now?: () => number;
   },
   parent: SessionIngestRuntimeTokenRequest,
-  version: number
+  version: number,
+  generation: number
 ): Promise<string> {
   const existingMap = inFlightMints.get(input.held);
   const byParent = existingMap ?? new Map<string, Promise<string>>();
   if (existingMap === undefined) inFlightMints.set(input.held, byParent);
-  const key = `${version}\u0000${parent.parent_id}`;
+  const key = `${version}\u0000${generation}\u0000${parent.parent_id}`;
   const existing = byParent.get(key);
   if (existing !== undefined) return existing;
   const startedAt = (input.now ?? Date.now)();
   const promise = (async () => {
     const answer = await mintFromParent(input.env, parent, input.ctx);
     if (answer.status === 'denied') throw new SessionIngestRuntimeDeniedError();
-    input.held.current = {
-      parentId: parent.parent_id,
-      token: answer.token,
-      renewAt: startedAt + answer.expiresIn * 1000 - RENEW_BEFORE_MS,
-    };
+    if ((input.held.generation ?? 0) === generation) {
+      input.held.current = {
+        parentId: parent.parent_id,
+        token: answer.token,
+        renewAt: startedAt + answer.expiresIn * 1000 - RENEW_BEFORE_MS,
+      };
+    }
     return answer.token;
   })();
   byParent.set(key, promise);
@@ -268,25 +316,29 @@ export async function sessionIngestRuntimeToken(input: {
   env: SessionIngestRuntimeEnv;
   ctx?: SecretsExecutionContext;
   storage: Storage;
-  held: { current: HeldRuntimeToken };
+  held: HeldRuntimeTokenContainer;
   /** Re-checks the caller's own admission before a new token is minted. */
   beforeMint?: () => Promise<boolean>;
   now?: () => number;
 }): Promise<string | undefined> {
   const now = input.now ?? Date.now;
+  const generation = input.held.generation ?? 0;
   const { parent, version } = await readParentState(input.storage, now);
+  if ((input.held.generation ?? 0) !== generation) return undefined;
   if (parent === null) return undefined;
   const held = input.held.current;
   if (held !== null && held.parentId === parent.parent_id && held.renewAt > now()) {
     return held.token;
   }
   input.held.current = null;
-  if (input.beforeMint && !(await input.beforeMint())) {
-    throw new SessionIngestRuntimeDeniedError();
+  if (input.beforeMint) {
+    const admitted = await input.beforeMint();
+    if ((input.held.generation ?? 0) !== generation) return undefined;
+    if (!admitted) throw new SessionIngestRuntimeDeniedError();
   }
   const renewed = heldRuntimeToken(input.held);
   if (renewed !== null && renewed.parentId === parent.parent_id && renewed.renewAt > now()) {
     return renewed.token;
   }
-  return mintSessionIngestRuntimeToken(input, parent, version);
+  return mintSessionIngestRuntimeToken(input, parent, version, generation);
 }

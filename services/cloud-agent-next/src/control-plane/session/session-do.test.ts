@@ -17,6 +17,11 @@ import {
   verifyRuntimeCredentialProxyHandle,
 } from '../../runtime-credential-proxy.js';
 import { MAINTENANCE_ALARM_AT_KEY } from '../socket-alarm.js';
+import {
+  recordSessionIngestRuntimeParent,
+  type HeldRuntimeTokenContainer,
+  sessionIngestRuntimeToken,
+} from '../../session-ingest-runtime-token.js';
 import { SandboxSessionV2 } from './session-do.js';
 
 const { UTS_SOCKET_RECHECK_INTERVAL_MS } = utsSocketRevocation;
@@ -101,6 +106,51 @@ it('clears cached UTS handle verifications when runtime delegation revocation re
 
   await expect(verifyRuntimeCredentialProxyHandle(env, handle)).resolves.toEqual(claims);
   expect(verify).toHaveBeenCalledTimes(3);
+});
+
+it('clears cached session-ingest parent state and the held runtime token on storage wipe', async () => {
+  const stored = new Map<string, unknown>();
+  const storage = {
+    get: async <T>(key: string) => stored.get(key) as T | undefined,
+    put: async (key: string, value: unknown) => void stored.set(key, value),
+  };
+  const parent = {
+    parentId: '0f1e2d3c-4b5a-4968-8776-655443322110',
+    rootSessionId: 'ses_0123456789abcdefghijklmnop',
+    orgId: null,
+  };
+  await recordSessionIngestRuntimeParent(storage, parent);
+  const held: HeldRuntimeTokenContainer = {
+    current: {
+      parentId: parent.parentId,
+      token: 'held-token',
+      renewAt: Number.MAX_SAFE_INTEGER,
+    },
+  };
+  // Read the recorded parent once so it is held in the in-memory cache.
+  await expect(sessionIngestRuntimeToken({ env: {} as never, storage, held })).resolves.toBe(
+    'held-token'
+  );
+
+  stored.clear();
+  const invalidate = vi.fn();
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    ctx: { storage },
+    sessionIngestRuntimeHeld: held,
+    chatEventWaiters: { wake: vi.fn() },
+    botRuntime: { invalidate },
+    reportOutbox: { invalidate },
+    messageCallbacks: { invalidate },
+    historyHydrations: new Map(),
+    preparationRecorders: new Map(),
+  });
+  (instance as unknown as { clearSessionInMemoryState(): void }).clearSessionInMemoryState();
+
+  expect(held.current).toBeNull();
+  expect(invalidate).toHaveBeenCalled();
+  await expect(
+    sessionIngestRuntimeToken({ env: {} as never, storage, held, beforeMint: async () => false })
+  ).resolves.toBeUndefined();
 });
 
 it('forwards the Durable Object waitUntil when revoking a runtime delegation', async () => {

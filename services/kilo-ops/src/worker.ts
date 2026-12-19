@@ -1,6 +1,7 @@
 import { Container, ContainerProxy } from '@cloudflare/containers';
 import { Hono } from 'hono';
 import { withCloudflareAccess } from './cf-access.middleware';
+import { deriveGrafanaProxySecret, withGrafanaProxySecret } from './proxy-secret';
 import { readSecretState, type KiloOpsSecretsEnv } from './secrets';
 
 export { ContainerProxy };
@@ -24,29 +25,35 @@ const AE_PROXY_HOST = 'cf-ae';
 export class GrafanaContainer extends Container<WorkerEnv> {
   defaultPort = 3000;
   sleepAfter = '1h';
+  private proxySecret?: Promise<string>;
 
   override async fetch(request: Request): Promise<Response> {
     const state = await this.getState();
     const needsStart =
       state.status !== 'running' && state.status !== 'healthy' && state.status !== 'stopping';
 
-    if (needsStart) {
+    let proxySecret = this.proxySecret;
+    if (needsStart || proxySecret === undefined) {
       const gfSecretKey = await readSecretState(this.env, 'GF_SECRET_KEY', this.ctx);
       if (gfSecretKey.state !== 'value' || !gfSecretKey.value) {
-        return new Response('Grafana secrets unavailable; cannot start container', {
-          status: 503,
-        });
+        return new Response('Grafana secrets unavailable', { status: 503 });
       }
-      this.envVars = {
-        // Datasource URL points at the fake internal host; outbound handler
-        // proxies to the real Cloudflare AE SQL API and injects the token.
-        CF_CLICKHOUSE_URL: `http://${AE_PROXY_HOST}/client/v4/accounts/${this.env.CF_ACCOUNT_ID}/analytics_engine/sql`,
-        CF_ACCOUNT_ID: this.env.CF_ACCOUNT_ID,
-        GF_SECURITY_SECRET_KEY: gfSecretKey.value,
-      };
+      if (needsStart) {
+        this.envVars = {
+          // Datasource URL points at the fake internal host; outbound handler
+          // proxies to the real Cloudflare AE SQL API and injects the token.
+          CF_CLICKHOUSE_URL: `http://${AE_PROXY_HOST}/client/v4/accounts/${this.env.CF_ACCOUNT_ID}/analytics_engine/sql`,
+          CF_ACCOUNT_ID: this.env.CF_ACCOUNT_ID,
+          GF_SECURITY_SECRET_KEY: gfSecretKey.value,
+        };
+      }
+      proxySecret = deriveGrafanaProxySecret(gfSecretKey.value);
+      this.proxySecret = proxySecret;
     }
 
-    return super.fetch(request);
+    // The container's reverse proxy only forwards requests that carry this
+    // header, derived from the Grafana secret the container was started with.
+    return super.fetch(withGrafanaProxySecret(request, await proxySecret));
   }
 }
 
@@ -132,6 +139,7 @@ app.use('/*', async (c, next) => {
 
 const STRIPPED_REQUEST_HEADERS = new Set([
   'x-webauth-user',
+  'x-kilo-ops-proxy-secret',
   'authorization',
   'cf-access-jwt-assertion',
   'cookie',

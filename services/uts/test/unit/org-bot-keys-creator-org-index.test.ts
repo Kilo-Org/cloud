@@ -75,6 +75,7 @@ describe('org_bot_keys (created_by, org_id) partial index', () => {
       'org_bot_keys_creator_idx',
       'org_bot_keys_creator_org_idx',
       'org_bot_keys_org_created_idx',
+      'org_bot_keys_org_expires_live_idx',
     ]);
     const config = indexes.find(({ config }) => config.name === INDEX)?.config;
     expect(config).toBeDefined();

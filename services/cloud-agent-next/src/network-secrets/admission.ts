@@ -317,8 +317,7 @@ export async function admitNetworkSecretCredential<
       if (match === null || 'type' in match) return match;
       const { secret } = match;
       if (!('envelope' in secret)) return null;
-      if ('scheme' in secret.envelope) return { pending: secret };
-      return resolvedFrom(secret, await openNetworkSecretEnvelope(secret.envelope, keys, now()));
+      return { pending: secret };
     }
   );
   if (first === null || !('pending' in first)) return first && 'type' in first ? first : null;
@@ -326,7 +325,7 @@ export async function admitNetworkSecretCredential<
   const pending = first.pending;
   if (!('envelope' in pending)) return null;
   const value = await openNetworkSecretEnvelope(pending.envelope, keys, now());
-  // The grant may have expired, been revoked or been replaced while Cloud KMS answered.
+  // The grant may have expired, been revoked or been replaced while the envelope opened.
   const confirmed = await withCredentialAdmission(
     deps,
     async (context, currentGrants): Promise<NetworkSecretResolution | null> => {

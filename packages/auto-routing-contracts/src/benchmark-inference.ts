@@ -188,9 +188,13 @@ export type BenchmarkCaseInferenceMisconfigured = z.infer<
 >;
 
 /**
- * Why the gateway refused before any provider call, or why it could not admit. `payment_refused`
- * and `payer_unavailable` are decided by the gateway itself (authoritative balance/membership);
- * the rest come from the Worker's admit callback.
+ * Why the gateway refused before any provider call, or why it could not admit. The gateway itself
+ * decides `payment_refused` and `payer_unavailable` (authoritative balance/membership),
+ * `pre_upstream_refused` (its pre-upstream guard), `assignment_invalid` (assignment
+ * envelope/credential verification), and `admission_unavailable` when the admit callback is
+ * unreachable or unusable. The Worker's admit callback supplies the remaining reasons, including
+ * `payer_changed`, `platform_joined`, `case_paused`, `attempt_superseded`, `duplicate_attempt`,
+ * `outstanding_receipt`, and callback-originated `admission_unavailable`.
  */
 export const BenchmarkAdmissionRefusalReasonSchema = z.enum([
   /** The payer cannot spend and the model is not free; no provider call, no usage row. */

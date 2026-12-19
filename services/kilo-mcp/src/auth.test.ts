@@ -194,14 +194,17 @@ describe('verifyKiloSessionToken (apps/web is the trust anchor)', () => {
     expect(calls).toHaveLength(2);
   });
 
-  it('refreshes after the short cache TTL expires', async () => {
+  it('reuses within the 5s TTL and refreshes right after it expires', async () => {
     let nowMs = 1_000_000;
     vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
     const { calls, fetchImpl } = fetchStub(async () => Response.json({ id: 'user-7' }));
     const options = { webBaseUrl: 'https://app.kilo.ai', token: 'ttl-token', fetchImpl };
     await verifyKiloSessionToken(options);
-    nowMs += 60_000;
-    await verifyKiloSessionToken(options);
+    nowMs += 4_999;
+    expect(await verifyKiloSessionToken(options)).toEqual({ kiloUserId: 'user-7' });
+    expect(calls).toHaveLength(1);
+    nowMs += 2;
+    expect(await verifyKiloSessionToken(options)).toEqual({ kiloUserId: 'user-7' });
     expect(calls).toHaveLength(2);
   });
 

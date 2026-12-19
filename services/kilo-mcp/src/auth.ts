@@ -66,8 +66,14 @@ export function forwardedAuthFromProps(props: GrantProps): LegacyForwardedAuth {
 /** How long to wait for apps/web to answer before treating a token as unresolved. */
 const VERIFY_TOKEN_TIMEOUT_MS = 5_000;
 
-/** How long a verified identity may be reused before asking apps/web again. */
-const VERIFY_TOKEN_CACHE_TTL_MS = 30_000;
+/**
+ * How long a verified identity may be reused before asking apps/web again.
+ * Deliberately short: revocation, blocked accounts, and token-pepper rotation
+ * happen in apps/web, and this worker-local cache has no cross-isolate
+ * invalidation path, so the TTL bounds the stale-auth window while still
+ * collapsing the duplicate verification within one request and short bursts.
+ */
+const VERIFY_TOKEN_CACHE_TTL_MS = 5_000;
 
 /** Upper bound on cached identities so a long-lived isolate cannot grow unbounded. */
 const VERIFY_TOKEN_CACHE_MAX_ENTRIES = 256;
@@ -266,10 +272,12 @@ export function clearKiloSessionTokenCache(): void {
  * `null`.
  *
  * Positive identities are cached briefly (bounded LRU, clamped to any
- * `cloudAgentAuthority.expiresAt`) so repeated verification in the same request
- * and shortly after reuses one upstream lookup. Failures are never cached and
- * evict any entry for the key. Expired entries always fall through to a fresh
- * upstream verification.
+ * `cloudAgentAuthority.expiresAt`, and at most VERIFY_TOKEN_CACHE_TTL_MS) so
+ * repeated verification in the same request and shortly after reuses one
+ * upstream lookup. The short TTL bounds the stale-auth window because apps/web
+ * remains the trust anchor for revocation and pepper rotation and the cache
+ * lives per isolate. Failures are never cached and evict any entry for the key.
+ * Expired entries always fall through to a fresh upstream verification.
  *
  * The token is never logged, and the thrown cause is swallowed into `null`
  * rather than put on the wire, so the worker's error responses stay generic.

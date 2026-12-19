@@ -1,5 +1,5 @@
 import {
-  brokerProofFromEnv,
+  brokerProofForWorker,
   SecretUnavailableError,
   readLegacyBinding,
   secretsSource as sharedSecretsSource,
@@ -14,8 +14,7 @@ import {
 export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; STS_ENVIRONMENT?: string };
 
 export function stsBrokerProof(env: StsBrokerEnv) {
-  const environment = env.STS_ENVIRONMENT === 'development' ? 'development' : 'production';
-  return brokerProofFromEnv(env, 'cloud-agent-next', environment);
+  return brokerProofForWorker(env, 'cloud-agent-next', env.STS_ENVIRONMENT);
 }
 
 /**

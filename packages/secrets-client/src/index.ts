@@ -1,6 +1,7 @@
 export { SecretUnavailableError } from './errors';
 export type { SecretUnavailableReason } from './errors';
 export {
+  brokerProofForWorker,
   brokerProofFromEnv,
   createWorkerSecrets,
   readLegacyBinding,

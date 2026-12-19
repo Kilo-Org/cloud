@@ -1,5 +1,5 @@
 import {
-  brokerProofFromEnv,
+  brokerProofForWorker,
   readLegacyBinding,
   secretsSource as sharedSecretsSource,
   workerSecretsFor,
@@ -13,8 +13,7 @@ export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; ENVIRONMENT?: 
 export type Env = CloudflareEnv & StsBrokerEnv;
 
 export function stsBrokerProof(env: StsBrokerEnv) {
-  const environment = env.ENVIRONMENT === 'development' ? 'development' : 'production';
-  return brokerProofFromEnv(env, 'security-auto-analysis', environment);
+  return brokerProofForWorker(env, 'security-auto-analysis', env.ENVIRONMENT);
 }
 
 /**

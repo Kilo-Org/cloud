@@ -1,5 +1,5 @@
 import {
-  brokerProofFromEnv,
+  brokerProofForWorker,
   workerSecretsFor,
   type BundleBinding,
   type SecretsExecutionContext,
@@ -8,8 +8,7 @@ import {
 export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; STS_ENVIRONMENT?: string };
 
 export function stsBrokerProof(env: StsBrokerEnv) {
-  const environment = env.STS_ENVIRONMENT === 'development' ? 'development' : 'production';
-  return brokerProofFromEnv(env, 'session-ingest', environment);
+  return brokerProofForWorker(env, 'session-ingest', env.STS_ENVIRONMENT);
 }
 
 /**

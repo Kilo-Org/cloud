@@ -1,5 +1,5 @@
 import {
-  brokerProofFromEnv,
+  brokerProofForWorker,
   SecretUnavailableError,
   workerSecretsFor,
   type BundleBinding,
@@ -9,8 +9,7 @@ import {
 export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; ENVIRONMENT?: string };
 
 export function stsBrokerProof(env: StsBrokerEnv) {
-  const environment = env.ENVIRONMENT === 'development' ? 'development' : 'production';
-  return brokerProofFromEnv(env, 'cloudflare-scim-sync', environment);
+  return brokerProofForWorker(env, 'cloudflare-scim-sync', env.ENVIRONMENT);
 }
 
 /**

@@ -1,5 +1,5 @@
 import {
-  brokerProofFromEnv,
+  brokerProofForWorker,
   SecretUnavailableError,
   secretsSource as sharedSecretsSource,
   workerSecretsFor,
@@ -14,8 +14,7 @@ import { getSecretValue } from './util/secret';
 export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; ENVIRONMENT?: string };
 
 export function stsBrokerProof(env: StsBrokerEnv) {
-  const environment = env.ENVIRONMENT === 'development' ? 'development' : 'production';
-  return brokerProofFromEnv(env, 'cloudflare-webhook-agent-ingest', environment);
+  return brokerProofForWorker(env, 'cloudflare-webhook-agent-ingest', env.ENVIRONMENT);
 }
 
 /**

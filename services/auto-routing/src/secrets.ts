@@ -1,5 +1,5 @@
 import {
-  brokerProofFromEnv,
+  brokerProofForWorker,
   workerSecretsFor,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
@@ -8,8 +8,7 @@ import { honoExecutionCtx, type StsBinding } from '@kilocode/worker-utils/sts-se
 export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; STS_ENVIRONMENT?: string };
 
 export function stsBrokerProof(env: StsBrokerEnv) {
-  const environment = env.STS_ENVIRONMENT === 'development' ? 'development' : 'production';
-  return brokerProofFromEnv(env, 'auto-routing', environment);
+  return brokerProofForWorker(env, 'auto-routing', env.STS_ENVIRONMENT);
 }
 
 /**

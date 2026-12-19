@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FIRST_LOAD_DEADLINE_MS } from '../src/client';
 import { SecretUnavailableError } from '../src/errors';
 import {
+  brokerProofForWorker,
   brokerProofFromEnv,
   createWorkerSecrets,
   secretsSource,
@@ -187,6 +188,28 @@ describe('createWorkerSecrets', () => {
     expect(() => workerSecretsFor(binding, { brokerProof: { ...proof, caller: 'uts' } })).toThrow(
       /mismatched broker proof options/
     );
+  });
+});
+
+describe('brokerProofForWorker', () => {
+  it('maps only an exact development flag to the development STS environment', () => {
+    expect(
+      brokerProofForWorker({ STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY }, 'o11y', 'development')
+    ).toEqual({ key: BROKER_KEY, caller: 'o11y', environment: 'development' });
+    for (const flag of ['production', 'Development', '', undefined, 'staging']) {
+      expect(
+        brokerProofForWorker({ STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY }, 'o11y', flag)
+      ).toEqual({ key: BROKER_KEY, caller: 'o11y', environment: 'production' });
+    }
+  });
+
+  it('still throws on a missing or malformed broker key', () => {
+    expect(() => brokerProofForWorker({}, 'o11y', 'production')).toThrow(
+      /STS_BROKER_CALLER_HMAC_KEY is missing/
+    );
+    expect(() =>
+      brokerProofForWorker({ STS_BROKER_CALLER_HMAC_KEY: 'short' }, 'o11y', 'production')
+    ).toThrow(/STS_BROKER_CALLER_HMAC_KEY is malformed/);
   });
 });
 

@@ -1,5 +1,5 @@
 import {
-  brokerProofFromEnv,
+  brokerProofForWorker,
   workerSecretsFor,
   type BundleBinding,
   type SecretsExecutionContext,
@@ -9,10 +9,10 @@ export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; WORKER_ENV?: s
 
 export function stsBrokerProof(env: StsBrokerEnv) {
   const development = env.WORKER_ENV === 'development';
-  return brokerProofFromEnv(
+  return brokerProofForWorker(
     env,
     development ? 'git-token-service-dev' : 'git-token-service',
-    development ? 'development' : 'production'
+    env.WORKER_ENV
   );
 }
 

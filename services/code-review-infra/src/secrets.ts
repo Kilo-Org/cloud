@@ -1,5 +1,5 @@
 import {
-  brokerProofFromEnv,
+  brokerProofForWorker,
   readLegacyBinding,
   secretsSource as sharedSecretsSource,
   workerSecretsFor,
@@ -11,8 +11,7 @@ import {
 export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; ENVIRONMENT?: string };
 
 export function stsBrokerProof(env: StsBrokerEnv) {
-  const environment = env.ENVIRONMENT === 'development' ? 'development' : 'production';
-  return brokerProofFromEnv(env, 'kilo-code-review-worker', environment);
+  return brokerProofForWorker(env, 'kilo-code-review-worker', env.ENVIRONMENT);
 }
 
 /**

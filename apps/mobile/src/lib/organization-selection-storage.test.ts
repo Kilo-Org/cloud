@@ -1,10 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   clearOrganizationSelection,
   readOrganizationSelection,
   writeOrganizationSelection,
 } from './organization-selection-storage';
+import { setSignOutTeardownActive } from '@/lib/auth/auth-transition-state';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { ORGANIZATION_PERSONAL_STORAGE_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
 const hoisted = vi.hoisted(() => ({
@@ -24,9 +26,16 @@ vi.mock('@/lib/auth/account-metadata-write', () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  setSignOutActive(false);
+  setSignOutTeardownActive(false);
   hoisted.getItemAsync.mockResolvedValue(null);
   hoisted.setAccountMetadata.mockResolvedValue(undefined);
   hoisted.deleteAccountMetadata.mockResolvedValue(undefined);
+});
+
+afterEach(() => {
+  setSignOutActive(false);
+  setSignOutTeardownActive(false);
 });
 
 describe('readOrganizationSelection', () => {
@@ -74,6 +83,77 @@ describe('readOrganizationSelection', () => {
       kind: 'organization',
       organizationId: 'org-a',
     });
+  });
+
+  it('retries when a write is scheduled between the two key reads', async () => {
+    const stored = new Map<string, string>([[ORGANIZATION_PERSONAL_STORAGE_KEY, 'personal']]);
+    const markerRead = Promise.withResolvers<string | null>();
+    let firstMarkerRead = true;
+    hoisted.getItemAsync.mockImplementation((key: string) => {
+      if (key === ORGANIZATION_PERSONAL_STORAGE_KEY && firstMarkerRead) {
+        firstMarkerRead = false;
+        return markerRead.promise;
+      }
+      return Promise.resolve(stored.get(key) ?? null);
+    });
+    hoisted.setAccountMetadata.mockImplementation((key: string, value: string) => {
+      stored.set(key, value);
+      return Promise.resolve();
+    });
+    hoisted.deleteAccountMetadata.mockImplementation((key: string) => {
+      stored.delete(key);
+      return Promise.resolve();
+    });
+
+    const read = readOrganizationSelection();
+    await vi.waitFor(() => {
+      expect(hoisted.getItemAsync).toHaveBeenCalledWith(ORGANIZATION_PERSONAL_STORAGE_KEY);
+    });
+
+    await writeOrganizationSelection('org-a', () => true);
+    expect(stored.get(ORGANIZATION_STORAGE_KEY)).toBe('org-a');
+
+    markerRead.resolve('personal');
+    await expect(read).resolves.toEqual({ kind: 'organization', organizationId: 'org-a' });
+  });
+
+  it('does not hold the queue while an earlier read is still pending', async () => {
+    const stored = new Map<string, string>();
+    const firstRead = Promise.withResolvers<string | null>();
+    let firstGetter = true;
+    hoisted.getItemAsync.mockImplementation((key: string) => {
+      if (key === ORGANIZATION_STORAGE_KEY && firstGetter) {
+        firstGetter = false;
+        return firstRead.promise;
+      }
+      return Promise.resolve(stored.get(key) ?? null);
+    });
+    hoisted.setAccountMetadata.mockImplementation((key: string, value: string) => {
+      stored.set(key, value);
+      return Promise.resolve();
+    });
+    hoisted.deleteAccountMetadata.mockImplementation((key: string) => {
+      stored.delete(key);
+      return Promise.resolve();
+    });
+
+    const read = readOrganizationSelection();
+    await vi.waitFor(() => {
+      expect(hoisted.getItemAsync).toHaveBeenCalledWith(ORGANIZATION_STORAGE_KEY);
+    });
+
+    await writeOrganizationSelection('org-a', () => true);
+    expect(hoisted.setAccountMetadata).toHaveBeenCalledWith(ORGANIZATION_STORAGE_KEY, 'org-a');
+
+    let result: Awaited<ReturnType<typeof readOrganizationSelection>> | undefined = undefined;
+    void (async () => {
+      result = await read;
+    })();
+    await Promise.resolve();
+    expect(result).toBeUndefined();
+
+    firstRead.resolve(null);
+    await expect(read).resolves.toEqual({ kind: 'organization', organizationId: 'org-a' });
   });
 });
 
@@ -168,6 +248,57 @@ describe('writeOrganizationSelection', () => {
     await writeOrganizationSelection('org-a', () => true);
 
     expect(hoisted.setAccountMetadata).toHaveBeenCalledWith(ORGANIZATION_STORAGE_KEY, 'org-a');
+  });
+});
+
+describe('sign-out and account-switch fencing', () => {
+  it.each(['sign-out', 'teardown'] as const)(
+    'drops a selection write scheduled while %s is active',
+    async state => {
+      if (state === 'sign-out') {
+        setSignOutActive(true);
+      } else {
+        setSignOutTeardownActive(true);
+      }
+
+      await writeOrganizationSelection('org-previous', () => true);
+
+      expect(hoisted.setAccountMetadata).not.toHaveBeenCalled();
+      expect(hoisted.deleteAccountMetadata).not.toHaveBeenCalled();
+    }
+  );
+
+  it('drops a queued write that would otherwise land after a clear', async () => {
+    const gate = Promise.withResolvers<undefined>();
+    hoisted.deleteAccountMetadata.mockImplementationOnce(async () => {
+      await gate.promise;
+    });
+
+    const clear = clearOrganizationSelection();
+    const write = writeOrganizationSelection('org-previous', () => true);
+    setSignOutActive(true);
+    gate.resolve(undefined);
+    await clear;
+    await write;
+
+    expect(hoisted.setAccountMetadata).not.toHaveBeenCalled();
+  });
+
+  it('stops an in-flight write between keys when teardown begins', async () => {
+    const gate = Promise.withResolvers<undefined>();
+    hoisted.setAccountMetadata.mockImplementationOnce(async () => {
+      await gate.promise;
+    });
+
+    const write = writeOrganizationSelection('org-a', () => true);
+    await vi.waitFor(() => {
+      expect(hoisted.setAccountMetadata).toHaveBeenCalled();
+    });
+    setSignOutTeardownActive(true);
+    gate.resolve(undefined);
+    await write;
+
+    expect(hoisted.deleteAccountMetadata).not.toHaveBeenCalled();
   });
 });
 

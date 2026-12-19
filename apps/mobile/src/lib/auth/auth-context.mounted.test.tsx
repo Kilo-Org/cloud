@@ -5,10 +5,18 @@ import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AuthProvider, useAuth } from './auth-context';
+import {
+  isSignOutTeardownActive,
+  setSignOutTeardownActive,
+} from '@/lib/auth/auth-transition-state';
+import { isSignOutActive, setSignOutActive } from '@/lib/auth/sign-out-state';
+import { writeOrganizationSelection } from '@/lib/organization-selection-storage';
 import { ORGANIZATION_PERSONAL_STORAGE_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
 const hoisted = vi.hoisted(() => ({
   metadata: new Map<string, string>(),
+  setAccountMetadata: vi.fn(),
+  deleteAccountMetadata: vi.fn(),
   restoreMobileGrant: vi.fn(),
   persistMobileGrant: vi.fn(),
   publishMobileGrant: vi.fn(),
@@ -23,14 +31,8 @@ vi.mock('expo-secure-store', () => ({
 }));
 
 vi.mock('@/lib/auth/account-metadata-write', () => ({
-  setAccountMetadata: vi.fn((key: string, value: string) => {
-    hoisted.metadata.set(key, value);
-    return Promise.resolve();
-  }),
-  deleteAccountMetadata: vi.fn((key: string) => {
-    hoisted.metadata.delete(key);
-    return Promise.resolve();
-  }),
+  setAccountMetadata: hoisted.setAccountMetadata,
+  deleteAccountMetadata: hoisted.deleteAccountMetadata,
 }));
 
 vi.mock('@/lib/auth/uts-session', () => ({
@@ -77,16 +79,6 @@ vi.mock('@/lib/auth/legacy-upgrade-retire', () => ({
   tombstoneLegacyUpgradePushRegistration: vi.fn(() => Promise.resolve(undefined)),
 }));
 vi.mock('@/lib/query-client', () => ({ queryClient: { clear: vi.fn() } }));
-vi.mock('@/lib/auth/token-owner', () => ({
-  clearActiveToken: vi.fn(),
-  isSignOutTeardownActive: () => false,
-  setSignOutTeardownActive: vi.fn(),
-}));
-vi.mock('@/lib/auth/sign-out-state', () => ({
-  isSignOutActive: () => false,
-  setSignOutActive: vi.fn(),
-  subscribeSignOutActive: () => () => undefined,
-}));
 vi.mock('@/lib/auth/secure-store-value', () => ({
   deleteStoredValueWithRetry: vi.fn(() => Promise.resolve(undefined)),
 }));
@@ -192,7 +184,17 @@ const session = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  setSignOutActive(false);
+  setSignOutTeardownActive(false);
   hoisted.metadata.clear();
+  hoisted.setAccountMetadata.mockImplementation((key: string, value: string) => {
+    hoisted.metadata.set(key, value);
+    return Promise.resolve();
+  });
+  hoisted.deleteAccountMetadata.mockImplementation((key: string) => {
+    hoisted.metadata.delete(key);
+    return Promise.resolve();
+  });
   captured = undefined;
   hoisted.restoreMobileGrant.mockResolvedValue(null);
   hoisted.persistMobileGrant.mockImplementation(
@@ -207,6 +209,8 @@ afterEach(() => {
   for (const ui of mounted.splice(0)) {
     ui.unmount();
   }
+  setSignOutActive(false);
+  setSignOutTeardownActive(false);
 });
 
 describe('AuthProvider organization-selection cleanup', () => {
@@ -232,6 +236,59 @@ describe('AuthProvider organization-selection cleanup', () => {
       await auth.signOut();
     });
 
+    expect(hoisted.metadata.has(ORGANIZATION_STORAGE_KEY)).toBe(false);
+    expect(hoisted.metadata.has(ORGANIZATION_PERSONAL_STORAGE_KEY)).toBe(false);
+  });
+
+  it('fences an old-account selection save during a direct account switch', async () => {
+    const auth = await mount();
+    hoisted.metadata.set(ORGANIZATION_STORAGE_KEY, 'org-previous');
+    hoisted.metadata.set(ORGANIZATION_PERSONAL_STORAGE_KEY, 'personal');
+    let fencedBeforeClear = false;
+    let oldSaveSettled = false;
+    hoisted.persistMobileGrant.mockImplementationOnce(
+      async (_session: unknown, _signal: unknown, prepare?: () => Promise<void>) => {
+        fencedBeforeClear = isSignOutActive() && isSignOutTeardownActive();
+        await prepare?.();
+        await writeOrganizationSelection('org-previous', () => true);
+        oldSaveSettled = true;
+      }
+    );
+
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+
+    expect(fencedBeforeClear).toBe(true);
+    expect(oldSaveSettled).toBe(true);
+    expect(hoisted.metadata.has(ORGANIZATION_STORAGE_KEY)).toBe(false);
+    expect(hoisted.metadata.has(ORGANIZATION_PERSONAL_STORAGE_KEY)).toBe(false);
+  });
+
+  it('fences an old-account selection save while sign-out clears the pair', async () => {
+    const auth = await mount();
+    hoisted.metadata.set(ORGANIZATION_STORAGE_KEY, 'org-current');
+    hoisted.metadata.set(ORGANIZATION_PERSONAL_STORAGE_KEY, 'personal');
+    let fencedDuringClear = false;
+    let oldSaveScheduled = false;
+    let oldSave: Promise<void> = Promise.resolve();
+    hoisted.deleteAccountMetadata.mockImplementation((key: string) => {
+      hoisted.metadata.delete(key);
+      if (key === ORGANIZATION_STORAGE_KEY) {
+        fencedDuringClear = isSignOutActive() && isSignOutTeardownActive();
+        oldSaveScheduled = true;
+        oldSave = writeOrganizationSelection('org-current', () => true);
+      }
+      return Promise.resolve();
+    });
+
+    await act(async () => {
+      await auth.signOut();
+    });
+    await oldSave;
+
+    expect(fencedDuringClear).toBe(true);
+    expect(oldSaveScheduled).toBe(true);
     expect(hoisted.metadata.has(ORGANIZATION_STORAGE_KEY)).toBe(false);
     expect(hoisted.metadata.has(ORGANIZATION_PERSONAL_STORAGE_KEY)).toBe(false);
   });

@@ -44,7 +44,37 @@ export type Env = Omit<
 // Queues allow 128,000 bytes including internal metadata; leave 8,000 bytes of headroom.
 export const MAX_USAGE_BYTES = 120_000;
 
+// Leave headroom for bounded schema expansion (Zod defaults and canonical number formatting).
+const FAST_PATH_MAX_RAW_BYTES = Math.floor(MAX_USAGE_BYTES / 2);
+
 const HEDGE_DELAY_MS = 1000;
+
+/** Exact UTF-8 byte length check without allocating an encoded buffer. */
+function exceedsUtf8ByteLimit(text: string, limit: number): boolean {
+  // UTF-8 encodes every UTF-16 code unit in at least one byte.
+  if (text.length > limit) return true;
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+    if (bytes > limit) return true;
+  }
+  return false;
+}
 
 function errorResponse(error: string, status: number): Response {
   return Response.json({ error }, { status });
@@ -70,7 +100,7 @@ async function readUsageBody(request: Request) {
     const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(result.bytes);
     category = 'malformed_json';
     const value: unknown = JSON.parse(text);
-    return { value };
+    return { value, byteLength: result.bytes.byteLength };
   } catch {
     logSafely('warn', () => ({ event: 'usage_ingest_rejected', category }));
     return { error: errorResponse('Invalid JSON', 400) };
@@ -98,12 +128,16 @@ async function handlePublishUsage(
     return errorResponse('Invalid usage payload', 400);
   }
 
-  try {
-    if (new TextEncoder().encode(JSON.stringify(result.data)).byteLength > MAX_USAGE_BYTES) {
+  const needsSerializationCheck =
+    body.byteLength > FAST_PATH_MAX_RAW_BYTES || result.data.bouncer_usage_event != null;
+  if (needsSerializationCheck) {
+    try {
+      if (exceedsUtf8ByteLimit(JSON.stringify(result.data), MAX_USAGE_BYTES)) {
+        return errorResponse('Usage payload too large', 413);
+      }
+    } catch {
       return errorResponse('Usage payload too large', 413);
     }
-  } catch {
-    return errorResponse('Usage payload too large', 413);
   }
 
   // The queued body, with the retired usage keys, so a rolled-back consumer still accepts it.

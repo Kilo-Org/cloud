@@ -1,6 +1,6 @@
 import { describe, expect, jest, test } from '@jest/globals';
 import { createBotKeyString, createPatString } from '@kilocode/verify';
-import { kiloApiBearerFamily, prewarmsFeedToken } from './kilo-api-bearer-family';
+import { decodeSegment, kiloApiBearerFamily, prewarmsFeedToken } from './kilo-api-bearer-family';
 
 function compact(header: Record<string, unknown>, payload: unknown = { sub: 'user' }): string {
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -57,6 +57,17 @@ describe('kiloApiBearerFamily', () => {
       expect(family.kiloApiBearerFamily(createPatString())).toBe('uts');
       expect(family.kiloApiBearerFamily('opaque-token')).toBe('legacy');
     });
+  });
+});
+
+describe('decodeSegment', () => {
+  test('decodes a canonical base64url JSON segment strictly', () => {
+    expect(decodeSegment(Buffer.from('{"alg":"EdDSA"}').toString('base64url'))).toEqual({
+      alg: 'EdDSA',
+    });
+    expect(decodeSegment('_w')).toBeNull();
+    expect(decodeSegment('not base64url!')).toBeNull();
+    expect(decodeSegment('')).toBeNull();
   });
 });
 

@@ -112,6 +112,17 @@ describe('bearer family', () => {
     expect(userBearerFamily('_w.e30.c2ln')).toBe('legacy');
     expect(userBearerFamily(utsToken)).toBe('uts');
   });
+
+  it('routes truncated and delimiter-less UTS headers to the UTS verifier', async () => {
+    const header = btoa(JSON.stringify({ alg: 'EdDSA', typ: 'at+jwt' }))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+    expect(userBearerFamily(`${header}.`)).toBe('uts');
+    expect(userBearerFamily(header)).toBe('uts');
+    expect(userBearerFamily('.e30.c2ln')).toBe('legacy');
+    expect(userBearerFamily(`${header}.e30.c2ln`, { alg: 'EdDSA', typ: 'at+jwt' })).toBe('uts');
+  });
 });
 
 describe('authorization length', () => {

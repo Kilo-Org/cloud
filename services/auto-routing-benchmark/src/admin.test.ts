@@ -127,6 +127,7 @@ vi.mock('./db', async importOriginal => {
     ...actual,
     getConfigRows: vi.fn(),
     replaceConfig: vi.fn(),
+    listAdminRunsPage: vi.fn(),
     listRuns: vi.fn(),
     listRunningRunIds: vi.fn(),
     listRunProgressCounts: vi.fn(),
@@ -198,6 +199,7 @@ import {
   listCurrentPlatformProfileStatuses,
   countCurrentProfilesByStatus,
   requeueRetryableCurrentProfiles,
+  listAdminRunsPage,
   listRuns,
   listRunningRunIds,
   listRunProgressCounts,
@@ -368,6 +370,13 @@ beforeEach(async () => {
     deciderModels: [],
   });
   vi.mocked(replaceConfig).mockResolvedValue(undefined);
+  vi.mocked(listAdminRunsPage).mockResolvedValue({
+    runs: [],
+    runningRunIds: [],
+    progressCounts: [],
+    totals: [],
+    models: new Map(),
+  });
   vi.mocked(listRuns).mockResolvedValue([]);
   vi.mocked(listRunningRunIds).mockResolvedValue([]);
   vi.mocked(listRunProgressCounts).mockResolvedValue([]);
@@ -1256,20 +1265,25 @@ describe('GET /admin/runs', () => {
       status: 'completed',
       completedAt: '2026-06-14T01:00:00.000Z',
     };
-    vi.mocked(listRuns).mockResolvedValue([running, completed]);
-    vi.mocked(listRunProgressCounts).mockResolvedValue([
-      {
-        runId: running.id,
-        kind: 'decider',
-        router: 'efficient',
-        repetitions: 2,
-        engineIdentity: computeEngineIdentity('decider', 'efficient'),
-        measurementRevision: MEASUREMENT_REVISION,
-        enqueuedModels: 3,
-        completedCases: 40,
-        failedCases: 3,
-      },
-    ]);
+    vi.mocked(listAdminRunsPage).mockResolvedValue({
+      runs: [running, completed],
+      runningRunIds: [],
+      progressCounts: [
+        {
+          runId: running.id,
+          kind: 'decider',
+          router: 'efficient',
+          repetitions: 2,
+          engineIdentity: computeEngineIdentity('decider', 'efficient'),
+          measurementRevision: MEASUREMENT_REVISION,
+          enqueuedModels: 3,
+          completedCases: 40,
+          failedCases: 3,
+        },
+      ],
+      totals: [],
+      models: new Map(),
+    });
 
     const res = await authedGet('/admin/runs');
 
@@ -1281,8 +1295,14 @@ describe('GET /admin/runs', () => {
       totalCases: 3 * deciderCasesForRouter('efficient', MEASUREMENT_REVISION).length * 2,
     });
     expect(body.runs[1].progress).toBeUndefined();
-    // Only runs that can still change are tallied.
-    expect(listRunProgressCounts).toHaveBeenCalledWith(env.BENCH_DB, [running.id]);
+    // Only runs that can still change are tallied, in the single batched page read.
+    expect(listAdminRunsPage).toHaveBeenCalledWith(
+      env.BENCH_DB,
+      20,
+      { kind: undefined, purpose: undefined, router: 'efficient' },
+      'efficient'
+    );
+    expect(listRunProgressCounts).not.toHaveBeenCalled();
   });
 
   it('attaches cost and case totals plus enqueued models to every listed run', async () => {
@@ -1306,27 +1326,24 @@ describe('GET /admin/runs', () => {
       id: 'decider-2026-06-12T00-00-00-000Z',
       startedAt: '2026-06-12T00:00:00.000Z',
     };
-    vi.mocked(listRuns).mockResolvedValue([completed, noCost, unmeasured]);
-    vi.mocked(listRunTotals).mockResolvedValue([
-      { runId: completed.id, totalCostUsd: 0.42, measuredCases: 60, erroredCases: 2 },
-      // A run whose cases reported no cost keeps a null total, not a fake zero.
-      { runId: noCost.id, totalCostUsd: null, measuredCases: 12, erroredCases: 0 },
-    ]);
-    vi.mocked(listRunModelIds).mockResolvedValue(
-      new Map([[completed.id, ['vendor/alpha', 'vendor/beta']]])
-    );
+    vi.mocked(listAdminRunsPage).mockResolvedValue({
+      runs: [completed, noCost, unmeasured],
+      runningRunIds: [],
+      progressCounts: [],
+      totals: [
+        { runId: completed.id, totalCostUsd: 0.42, measuredCases: 60, erroredCases: 2 },
+        // A run whose cases reported no cost keeps a null total, not a fake zero.
+        { runId: noCost.id, totalCostUsd: null, measuredCases: 12, erroredCases: 0 },
+      ],
+      models: new Map([[completed.id, ['vendor/alpha', 'vendor/beta']]]),
+    });
 
     const res = await authedGet('/admin/runs');
 
     expect(res.status).toBe(200);
     const body = (await res.json()) as { runs: BenchmarkRun[] };
-    // One aggregate for the whole page, never a request per run.
-    expect(listRunTotals).toHaveBeenCalledOnce();
-    expect(listRunTotals).toHaveBeenCalledWith(env.BENCH_DB, [
-      completed.id,
-      noCost.id,
-      unmeasured.id,
-    ]);
+    // One aggregate batch for the whole page, never a request per run.
+    expect(listAdminRunsPage).toHaveBeenCalledOnce();
     expect(body.runs[0].totals).toEqual({
       totalCostUsd: 0.42,
       measuredCases: 60,
@@ -1354,16 +1371,18 @@ describe('GET /admin/runs', () => {
       completedAt: '2026-06-15T01:00:00.000Z',
       error: null,
     };
+    vi.mocked(listAdminRunsPage).mockRejectedValue(new Error('D1 overloaded'));
     vi.mocked(listRuns).mockResolvedValue([run]);
-    vi.mocked(listRunTotals).mockRejectedValue(new Error('D1 overloaded'));
-    vi.mocked(listRunModelIds).mockRejectedValue(new Error('D1 overloaded'));
+    vi.mocked(listRunningRunIds).mockResolvedValue([]);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     const res = await authedGet('/admin/runs');
 
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { runs: BenchmarkRun[] };
+    const body = (await res.json()) as { runs: BenchmarkRun[]; runningRunIds: string[] };
     expect(body.runs.map(row => row.id)).toEqual([run.id]);
+    expect(body.runningRunIds).toEqual([]);
+    expect(body.runs[0].progress).toBeUndefined();
     expect(body.runs[0].totals).toBeUndefined();
     expect(body.runs[0].models).toBeUndefined();
   });
@@ -1379,15 +1398,17 @@ describe('GET /admin/runs', () => {
       completedAt: null,
       error: null,
     };
+    vi.mocked(listAdminRunsPage).mockRejectedValue(new Error('D1 overloaded'));
     vi.mocked(listRuns).mockResolvedValue([running]);
-    vi.mocked(listRunProgressCounts).mockRejectedValue(new Error('D1 overloaded'));
+    vi.mocked(listRunningRunIds).mockResolvedValue([running.id]);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     const res = await authedGet('/admin/runs');
 
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { runs: BenchmarkRun[] };
+    const body = (await res.json()) as { runs: BenchmarkRun[]; runningRunIds: string[] };
     expect(body.runs.map(run => run.id)).toEqual([running.id]);
+    expect(body.runningRunIds).toEqual([running.id]);
     expect(body.runs[0].progress).toBeUndefined();
   });
 
@@ -1406,23 +1427,25 @@ describe('GET /admin/runs', () => {
       completedAt: null,
       error: null,
     };
-    vi.mocked(listRuns).mockResolvedValue([
-      running,
-      { ...running, id: 'classifier-1', kind: 'classifier', status: 'completed' },
-    ]);
-    vi.mocked(listRunProgressCounts).mockResolvedValue([
-      {
-        runId: running.id,
-        kind: 'decider',
-        router: 'efficient',
-        repetitions: 1,
-        engineIdentity: computeEngineIdentity('decider', 'efficient'),
-        measurementRevision: MEASUREMENT_REVISION,
-        enqueuedModels: 1,
-        completedCases: 4,
-        failedCases: 0,
-      },
-    ]);
+    vi.mocked(listAdminRunsPage).mockResolvedValue({
+      runs: [running, { ...running, id: 'classifier-1', kind: 'classifier', status: 'completed' }],
+      runningRunIds: [],
+      progressCounts: [
+        {
+          runId: running.id,
+          kind: 'decider',
+          router: 'efficient',
+          repetitions: 1,
+          engineIdentity: computeEngineIdentity('decider', 'efficient'),
+          measurementRevision: MEASUREMENT_REVISION,
+          enqueuedModels: 1,
+          completedCases: 4,
+          failedCases: 0,
+        },
+      ],
+      totals: [],
+      models: new Map(),
+    });
 
     const res = await authedGet('/admin/runs');
 
@@ -1464,8 +1487,12 @@ describe('run list and per-run summaries against D1', () => {
 
   beforeEach(async () => {
     const actual = await vi.importActual<typeof DbModule>('./db');
+    vi.mocked(listAdminRunsPage).mockImplementation(actual.listAdminRunsPage);
     vi.mocked(listRuns).mockImplementation(actual.listRuns);
     vi.mocked(listRunningRunIds).mockImplementation(actual.listRunningRunIds);
+    vi.mocked(listRunProgressCounts).mockImplementation(actual.listRunProgressCounts);
+    vi.mocked(listRunTotals).mockImplementation(actual.listRunTotals);
+    vi.mocked(listRunModelIds).mockImplementation(actual.listRunModelIds);
     sqlite.close();
     sqlite = new DatabaseSync(':memory:');
     applyBenchmarkMigrations(sqlite);
@@ -1525,6 +1552,54 @@ describe('run list and per-run summaries against D1', () => {
     const body = (await res.json()) as { runs: { id: string }[]; runningRunIds: string[] };
     expect(body.runs.map(run => run.id)).toEqual(['classifier-shared']);
     expect(body.runningRunIds).toEqual(['decider-frontier', 'decider-frontier-user']);
+  });
+
+  it('loads the run list, progress, totals, and models in one D1 round trip', async () => {
+    const roundTrips: number[] = [];
+    env.BENCH_DB = sqliteD1(sqlite, () => {
+      roundTrips.push(1);
+    });
+    seedRun({
+      id: 'decider-running',
+      router: 'efficient',
+      kind: 'decider',
+      status: 'running',
+      startedAt: '2026-06-05T00:00:00.000Z',
+    });
+    const insertModel = sqlite.prepare(
+      `INSERT INTO run_models (run_id, model, variant, enqueued) VALUES (?, ?, ?, 1)`
+    );
+    insertModel.run('decider-running', 'vendor/alpha', '');
+    insertModel.run('decider-running', 'vendor/alpha', 'high');
+    insertModel.run('decider-running', 'vendor/beta', '');
+    const insertCase = sqlite.prepare(
+      `INSERT INTO case_results (
+        run_id, model, variant, case_id, route_key, score, latency_ms, cost_usd,
+        error, route_hit, rep, timed_out, exit_code, prompt_revision
+      ) VALUES (?, ?, ?, ?, 'debugging/bug_fixing', ?, 10, ?, ?, ?, 0, ?, 0, 2)`
+    );
+    insertCase.run('decider-running', 'vendor/alpha', '', 'case-1', 1, 0.05, null, 1, 0);
+    insertCase.run('decider-running', 'vendor/beta', '', 'case-2', 0, null, 'provider 503', 0, 1);
+
+    const res = await authedGet('/admin/runs');
+
+    expect(res.status).toBe(200);
+    expect(roundTrips).toHaveLength(1);
+    expect(listAdminRunsPage).toHaveBeenCalledOnce();
+    const body = (await res.json()) as {
+      runs: Array<{
+        id: string;
+        progress?: { completedCases: number; failedCases: number };
+        totals?: { totalCostUsd: number | null; measuredCases: number; erroredCases: number };
+        models?: string[];
+      }>;
+    };
+    expect(body.runs[0]).toMatchObject({
+      id: 'decider-running',
+      progress: { completedCases: 2, failedCases: 1 },
+      totals: { totalCostUsd: 0.05, measuredCases: 2, erroredCases: 1 },
+      models: ['vendor/alpha', 'vendor/beta'],
+    });
   });
 
   it('returns one run’s summaries', async () => {
@@ -3446,10 +3521,11 @@ describe('router selection', () => {
     await authedGet('/admin/runs?router=frontier');
     await authedGet('/admin/routing-table?router=frontier');
     expect(getConfigRows).toHaveBeenCalledWith(env.BENCH_DB, 'frontier');
-    expect(listRuns).toHaveBeenCalledWith(
+    expect(listAdminRunsPage).toHaveBeenCalledWith(
       env.BENCH_DB,
       20,
-      expect.objectContaining({ router: 'frontier' })
+      expect.objectContaining({ router: 'frontier' }),
+      'frontier'
     );
     expect(getLatestRoutingTable).toHaveBeenCalledWith(env.BENCH_DB, 'frontier');
   });

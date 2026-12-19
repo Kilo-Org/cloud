@@ -118,15 +118,15 @@ import {
   listCurrentPlatformProfileStatuses,
   getClassifierWinner,
   getRunSummariesForRouter,
-  listRunModelIds,
+  listAdminRunsPage,
   listRunningRunIds,
   listRuns,
   readBenchmarkCutover,
   readBenchmarkReadinessEpoch,
   requeueRetryableCurrentProfiles,
 } from './db';
-import { loadRunProgress } from './run-progress';
-import { loadRunModelTotals, loadRunTotals } from './run-totals';
+import { buildRunProgress } from './run-progress';
+import { buildRunTotals, loadRunModelTotals } from './run-totals';
 import { loadRoutingTableResponse } from './routing-table-response';
 import { getSchedulerOverrides, resolveSchedulerConfig, saveSchedulerOverrides } from './scheduler';
 import type { HonoEnv } from './hono-env';
@@ -582,45 +582,34 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     const limit = Math.min(Number(c.req.query('limit') ?? 20) || 20, 100);
     const kind = BenchmarkKindSchema.safeParse(c.req.query('kind'));
     const purpose = BenchmarkRunPurposeSchema.safeParse(c.req.query('purpose'));
-    const listRouter =
-      kind.success && kind.data === 'classifier' ? DEFAULT_AUTO_ROUTER : requestRouter(c);
-    const [runs, runningRunIds] = await Promise.all([
-      listRuns(c.env.BENCH_DB, limit, {
-        kind: kind.success ? kind.data : undefined,
-        purpose: purpose.success ? purpose.data : undefined,
-        router: listRouter,
-      }),
-      listRunningRunIds(c.env.BENCH_DB, requestRouter(c)),
-    ]);
-    // Progress is display-only: a failed count query must not hide the run list.
-    const progressByRunId = await loadRunProgress(
-      c.env.BENCH_DB,
-      runs.filter(run => run.status === 'running').map(run => run.id)
-    ).catch((error: unknown) => {
-      console.warn(
-        JSON.stringify({ event: 'benchmark_run_progress_failed', ...formatError(error) })
-      );
-      return new Map<string, BenchmarkRunProgress>();
-    });
-    // Totals are one bounded aggregate per page of runs, never their summaries.
-    // A failed aggregate leaves the list intact, without the cost columns.
-    const runIds = runs.map(run => run.id);
-    const [totalsByRunId, modelsByRunId] = await Promise.all([
-      loadRunTotals(c.env.BENCH_DB, runIds).catch((error: unknown) => {
-        console.warn(
-          JSON.stringify({ event: 'benchmark_run_totals_failed', ...formatError(error) })
-        );
-        return new Map<string, BenchmarkRunTotals>();
-      }),
-      listRunModelIds(c.env.BENCH_DB, runIds).catch((error: unknown) => {
-        console.warn(
-          JSON.stringify({ event: 'benchmark_run_models_failed', ...formatError(error) })
-        );
-        return new Map<string, string[]>();
-      }),
-    ]);
+    const router = requestRouter(c);
+    const listRouter = kind.success && kind.data === 'classifier' ? DEFAULT_AUTO_ROUTER : router;
+    const filter = {
+      kind: kind.success ? kind.data : undefined,
+      purpose: purpose.success ? purpose.data : undefined,
+      router: listRouter,
+    };
+    let page: Awaited<ReturnType<typeof listAdminRunsPage>>;
+    try {
+      page = await listAdminRunsPage(c.env.BENCH_DB, limit, filter, router);
+    } catch (error) {
+      // Display-only data must not hide the run list. Fall back to the page and
+      // running ids without progress, totals, or model lists.
+      console.warn(JSON.stringify({ event: 'benchmark_run_list_failed', ...formatError(error) }));
+      const [runs, runningRunIds] = await Promise.all([
+        listRuns(c.env.BENCH_DB, limit, filter),
+        listRunningRunIds(c.env.BENCH_DB, router),
+      ]);
+      return c.json({
+        runs: runs.map(run => withLegacyAdminRunFields(run)),
+        runningRunIds,
+      } satisfies BenchmarkRunsResponse);
+    }
+    const progressByRunId = buildRunProgress(page.progressCounts);
+    const totalsByRunId = buildRunTotals(page.totals);
+    const modelsByRunId = page.models;
     return c.json({
-      runs: runs.map(run => {
+      runs: page.runs.map(run => {
         const progress = progressByRunId.get(run.id);
         const totals = totalsByRunId.get(run.id);
         const models = modelsByRunId.get(run.id);
@@ -631,7 +620,7 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
           ...(models ? { models } : {}),
         });
       }),
-      runningRunIds,
+      runningRunIds: page.runningRunIds,
     } satisfies BenchmarkRunsResponse);
   });
 

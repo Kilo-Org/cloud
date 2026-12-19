@@ -338,9 +338,10 @@ describe('APNs auth caching', () => {
     const earlier = await signApnsJwt(credentials, 1_750_000_000);
 
     expect(earlier).not.toBe(first);
-    expect(JSON.parse(atob(earlier.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')))).toEqual(
-      { iss: TEAM_ID, iat: 1_750_000_000 }
-    );
+    expect(JSON.parse(atob(earlier.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')))).toEqual({
+      iss: TEAM_ID,
+      iat: 1_750_000_000,
+    });
   });
 
   it('bounds both caches and evicts the oldest entries', async () => {

@@ -209,7 +209,7 @@ describe('deliverExistingChatMessage', () => {
       message: 'Access to the target Cloud Agent chat was revoked.',
       retryable: false,
     });
-    expect(h.cache.delete).toHaveBeenCalledOnce();
+    expect(h.cache.delete).toHaveBeenCalledTimes(2);
     expect(h.sendCalls).toHaveLength(2);
   });
 
@@ -229,20 +229,26 @@ describe('deliverExistingChatMessage', () => {
     expect(h.sendCalls).toHaveLength(1);
   });
 
-  it('does not retry a freshly minted token rejected with 401', async () => {
-    const h = makeHarness();
-    h.sendStatus.mockReturnValueOnce(401);
+  it.each([401, 403])(
+    'evicts but does not retry a freshly minted token rejected with %s',
+    async status => {
+      const h = makeHarness();
+      h.sendStatus.mockReturnValueOnce(status);
 
-    await expect(
-      deliverExistingChatMessage(h.env, h.stub, h.request, h.config)
-    ).rejects.toMatchObject({
-      message: 'Access to the target Cloud Agent chat was revoked.',
-      retryable: false,
-    });
-    expect(h.cache.delete).not.toHaveBeenCalled();
-    expect(mockMintToken).toHaveBeenCalledOnce();
-    expect(h.sendCalls).toHaveLength(1);
-  });
+      await expect(
+        deliverExistingChatMessage(h.env, h.stub, h.request, h.config)
+      ).rejects.toMatchObject({
+        message: 'Access to the target Cloud Agent chat was revoked.',
+        retryable: false,
+      });
+      expect(h.cache.put).toHaveBeenCalledWith('webhook-token:modern:user-1', 'minted-token', {
+        expirationTtl: 30 * 60,
+      });
+      expect(h.cache.delete).toHaveBeenCalledWith('webhook-token:modern:user-1');
+      expect(mockMintToken).toHaveBeenCalledOnce();
+      expect(h.sendCalls).toHaveLength(1);
+    }
+  );
 
   it('caches a minted personal token in WEBHOOK_TOKEN_CACHE', async () => {
     const h = makeHarness();

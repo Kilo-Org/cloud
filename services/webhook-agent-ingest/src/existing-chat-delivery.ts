@@ -166,17 +166,21 @@ export async function deliverExistingChatMessage(
       body: sendBody,
     });
 
+  const isRejected = (res: Response) => res.status === 401 || res.status === 403;
   let response = await env.CLOUD_AGENT.fetch(sendRequest(token));
-  if (tokenCached && (response.status === 401 || response.status === 403)) {
+  if (isRejected(response)) {
     await response.body?.cancel();
     await evictCachedToken(env, config);
-    let refreshedToken: string;
-    try {
-      refreshedToken = (await mintAndCacheToken(env, config)).token;
-    } catch (error) {
-      throw mapTokenAcquisitionError(error);
+    if (tokenCached) {
+      let refreshedToken: string;
+      try {
+        refreshedToken = (await mintAndCacheToken(env, config)).token;
+      } catch (error) {
+        throw mapTokenAcquisitionError(error);
+      }
+      response = await env.CLOUD_AGENT.fetch(sendRequest(refreshedToken));
+      if (isRejected(response)) await evictCachedToken(env, config);
     }
-    response = await env.CLOUD_AGENT.fetch(sendRequest(refreshedToken));
   }
   if (!response.ok) {
     await response.body?.cancel();

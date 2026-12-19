@@ -774,9 +774,11 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `APNS_TOPIC` | `worker:notifications` | — | `com.kilocode.kiloapp` | Cloudflare Worker Wrangler non-secret variable `APNS_TOPIC`. |
 | `APPLE_APP_APPLE_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `6761193135` | Production non-secret Vercel config for APPLE_APP_APPLE_ID. |
 | `APPLE_APP_BUNDLE_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `com.kilocode.kiloapp` | Production non-secret Vercel config for APPLE_APP_BUNDLE_ID. |
+| `APPLE_CLIENT_ID` | `vercel:kilocode-app` | — | `ai.kilo.web` | Apple Sign-In service identifier (web client ID) used by NextAuth Apple provider and Apple notification audience validation. |
 | `APPLE_IAP_ENVIRONMENT` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `Production` | Production non-secret Vercel config for APPLE_IAP_ENVIRONMENT. |
 | `APPLE_IAP_ISSUER_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `cb10bd2a-79e4-4162-8485-241b42909f42` | Production non-secret Vercel config for APPLE_IAP_ISSUER_ID. |
 | `APPLE_IAP_KEY_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `KG897NQTQV` | Production non-secret Vercel config for APPLE_IAP_KEY_ID. |
+| `APPLE_KEY_ID` | `vercel:kilocode-app` | — | `QKYZS8396R` | Apple Sign-In private key ID paired with APPLE_TEAM_ID and APPLE_CLIENT_ID for NextAuth Apple JWT generation. |
 | `APPLE_TEAM_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `X96D76J65Z` | Production non-secret Vercel config for APPLE_TEAM_ID. |
 | `APPSFLYER_APP_ID` | `eas:shared` | — | `6761193135` | Public iOS App Store ID for AppsFlyer attribution. |
 | `APPSFLYER_DEV_KEY` | `eas:shared`, `local:mobile` | `jnoVs6KzXanpbKrqXckPu9` | `jnoVs6KzXanpbKrqXckPu9` | Public client-side AppsFlyer SDK key bundled into the mobile app binary. |
@@ -789,6 +791,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `AUDIT_DO_JURISDICTION` | `worker:audit-relay` | — | `none` | Cloudflare Worker Wrangler non-secret variable `AUDIT_DO_JURISDICTION`. |
 | `AUDIT_ENVIRONMENT` | `worker:audit-relay-local` | — | `development` | Cloudflare Worker Wrangler non-secret variable `AUDIT_ENVIRONMENT`. |
 | `AUDIT_ENVIRONMENT_AUDIT_RELAY` | `worker:audit-relay` (`AUDIT_ENVIRONMENT`) | — | `production` | Cloudflare Worker Wrangler non-secret variable `AUDIT_ENVIRONMENT`. |
+| `AUTO_ROUTING_WORKER_URL` | `vercel:kilocode-app`, `vercel:kilocode-ai-gateway` | — | `https://auto-routing.kiloapps.io` | Production Auto-Routing Cloudflare Worker base URL. |
 | `AWS_BYOC_RELEASE_BAKE_ROLE_ARN` | `github-env:byoc-image-bake` | — | `arn:aws:iam::481448018896:role/byoc-release-bootstrap-BakeRol…` | IAM role ARN assumed by the byoc-image-bake environment when baking BYOC release images. |
 | `AWS_BYOC_RELEASE_BAKE_SECURITY_GROUP_ID` | `github:repo` | — | `sg-08982d88be617ec6f` | Security group ID used when baking BYOC release images. |
 | `AWS_BYOC_RELEASE_BAKE_SUBNET_ID` | `github:repo` | — | `subnet-01081354c59379bc2` | Subnet ID used when baking BYOC release images. |
@@ -881,6 +884,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `DISCORD_OAUTH_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `1484640207750824058` | Production non-secret Vercel config for DISCORD_OAUTH_CLIENT_ID. |
 | `DISCORD_PUBLIC_KEY` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `187dcb945aa74a3fc2faa54e7a005a29054014eabf0d95bdd825276bef34e346` | Production non-secret Vercel config for DISCORD_PUBLIC_KEY. |
 | `DISCORD_SERVER_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `1349288496988160052` | Production non-secret Vercel config for DISCORD_SERVER_ID. |
+| `DOLTHUB_APP_CLIENT_ID` | `vercel:kilocode-app` | — | `dhoci.v1.1320r8h7r2baba33m2qhbkcf01l6egorkh2aq18q0c92pdkvtu6g` | DoltHub OAuth application client ID for DoltHub integration. |
 | `DO_JURISDICTION` | `worker:internal-read-proxy`, `worker:sts`, `worker:uts` | — | `eu` | Cloudflare Worker Wrangler non-secret variable `DO_JURISDICTION`. |
 | `DO_JURISDICTION_STS_LOCAL` | `worker:sts-local` (`DO_JURISDICTION`) | — | `none` | Cloudflare Worker Wrangler non-secret variable `DO_JURISDICTION`. |
 | `EMAIL_SIGNUPS_ENABLED` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `true` | Production non-secret Vercel config for EMAIL_SIGNUPS_ENABLED. |
@@ -1047,11 +1051,14 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT_AI_GATEWAY` | `vercel:kilocode-ai-gateway` (`NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT`) | — | `https://us-east-1.aws.edge.axiom.co/v1/integrations/vercel/in…` | Vercel Axiom integration web-vitals ingest endpoint for kilocode-ai-gateway. |
 | `NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT_APP` | `vercel:kilocode-app` (`NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT`) | — | `https://us-east-1.aws.edge.axiom.co/v1/integrations/vercel/in…` | Vercel Axiom integration web-vitals ingest endpoint for kilocode-app. |
 | `NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT_SECURE_PROXY` | `vercel:kilocode-ai-gateway-secure-proxy` (`NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT`) | — | `https://us-east-1.aws.edge.axiom.co/v1/integrations/vercel/in…` | Vercel Axiom integration web-vitals ingest endpoint for kilocode-ai-gateway-secure-proxy. |
+| `NEXT_PUBLIC_CHURNKEY_APP_ID` | `vercel:kilocode-app` | — | `a7cyl958k` | Public Churnkey application ID for subscription cancellation flows. |
 | `NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `wss://cloud-agent-next.kilosessions.ai` | Production non-secret Vercel config for NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL. |
+| `NEXT_PUBLIC_EVENT_SERVICE_URL` | `vercel:kilocode-app` | — | `wss://events.kiloapps.io` | Public WebSocket URL for the Kilo Event Service used by web browser clients. |
 | `NEXT_PUBLIC_GITHUB_APP_NAME` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `kilo-code-bot` | Production non-secret Vercel config for NEXT_PUBLIC_GITHUB_APP_NAME. |
 | `NEXT_PUBLIC_GITHUB_LITE_APP_NAME` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `KiloConnect-Lite` | Production non-secret Vercel config for NEXT_PUBLIC_GITHUB_LITE_APP_NAME. |
 | `NEXT_PUBLIC_GTM_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `GTM-MDRNZRFX` | Production non-secret Vercel config for NEXT_PUBLIC_GTM_ID. |
 | `NEXT_PUBLIC_IMPACT_UTT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `A7138521-9724-4b8f-95f4-1db2fbae81141` | Production non-secret Vercel config for NEXT_PUBLIC_IMPACT_UTT_ID. |
+| `NEXT_PUBLIC_KILO_CHAT_URL` | `vercel:kilocode-app` | — | `https://chat.kiloapps.io` | Public URL for the Kilo Chat Worker used by web browser clients. |
 | `NEXT_PUBLIC_POSTHOG_KEY` | `vercel:kilocode-ai-gateway` | — | `phc_GK2Pxl0HPj5ZPfwhLRjXrtdz8eD7e9MKnXiFrOqnB6z` | Production non-secret Vercel config for NEXT_PUBLIC_POSTHOG_KEY. |
 | `NEXT_PUBLIC_POSTHOG_KEY` | `worker:kilo-mcp`, `worker:kiloclaw`, `worker:security-auto-analysis` | — | `phc_GK2Pxl0HPj5ZPfwhLRjXrtdz8eD7e9MKnXiFrOqnB6z` | Cloudflare Worker Wrangler non-secret variable `NEXT_PUBLIC_POSTHOG_KEY`. |
 | `NEXT_PUBLIC_PYLON_APP_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `19cc3f23-67b7-4da5-b496-a8fa26adf313` | Production non-secret Vercel config for NEXT_PUBLIC_PYLON_APP_ID. |
@@ -1230,6 +1237,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `UTS_ACCOUNT_IMPORT_PROVIDERS` | `vercel:kilocode-app` | — | `apple,claude,openai,anaconda,linkedin` | Production non-secret Vercel config for UTS_ACCOUNT_IMPORT_PROVIDERS. |
 | `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS` | `worker:uts` | — | `{"apple":{"sourceEnvironment":"production","basis":"same_regi…` | Cloudflare Worker Wrangler non-secret variable `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS`. |
 | `UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS` | `worker:uts` | — | `{"apple":"sha256:2ad932c7c220f3d6c0a8b0a743f2f0cb0ae2c74fb70f…` | Cloudflare Worker Wrangler non-secret variable `UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS`. |
+| `UTS_BROWSER_DBSC` | `vercel:kilocode-app` | — | `on` | Feature flag enabling Device Bound Session Credentials (DBSC) registration on UTS browser sign-in callbacks. |
 | `UTS_BROWSER_SESSIONS` | `vercel:kilocode-app` | — | `on` | Production non-secret Vercel config for UTS_BROWSER_SESSIONS. |
 | `UTS_ENVIRONMENT` | `worker:uts`, `worker:uts-feed` | — | `production` | Cloudflare Worker Wrangler non-secret variable `UTS_ENVIRONMENT`. |
 | `UTS_ENVIRONMENT_UTS_FEED_LOCAL` | `worker:uts-feed-local` (`UTS_ENVIRONMENT`) | — | `development` | Cloudflare Worker Wrangler non-secret variable `UTS_ENVIRONMENT`. |

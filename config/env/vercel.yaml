@@ -23,6 +23,11 @@ vars:
     targets:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
+  APPLE_CLIENT_ID:
+    description: Apple Sign-In service identifier (web client ID) used by NextAuth Apple provider and Apple notification audience validation.
+    production: 'ai.kilo.web'
+    targets:
+      - vercel:kilocode-app
   APPLE_IAP_ENVIRONMENT:
     description: Production non-secret Vercel config for APPLE_IAP_ENVIRONMENT.
     production: Production
@@ -42,12 +47,23 @@ vars:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
     allowPublicName: Public non-secret Vercel configuration (APPLE_IAP_KEY_ID); verified not a secret.
+  APPLE_KEY_ID:
+    description: Apple Sign-In private key ID paired with APPLE_TEAM_ID and APPLE_CLIENT_ID for NextAuth Apple JWT generation.
+    production: 'QKYZS8396R'
+    targets:
+      - vercel:kilocode-app
   APPLE_TEAM_ID:
     description: Production non-secret Vercel config for APPLE_TEAM_ID.
     production: X96D76J65Z
     targets:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
+  AUTO_ROUTING_WORKER_URL:
+    description: Production Auto-Routing Cloudflare Worker base URL.
+    production: 'https://auto-routing.kiloapps.io'
+    targets:
+      - vercel:kilocode-app
+      - vercel:kilocode-ai-gateway
   BITBUCKET_CLIENT_ID:
     description: Production non-secret Vercel config for BITBUCKET_CLIENT_ID.
     production: Jc3XkYW8EsEw8wGIu5j8CE3J0HjFN2V5
@@ -282,6 +298,11 @@ vars:
     production: '1349288496988160052'
     targets:
       - vercel:kilocode-ai-gateway
+      - vercel:kilocode-app
+  DOLTHUB_APP_CLIENT_ID:
+    description: DoltHub OAuth application client ID for DoltHub integration.
+    production: 'dhoci.v1.1320r8h7r2baba33m2qhbkcf01l6egorkh2aq18q0c92pdkvtu6g'
+    targets:
       - vercel:kilocode-app
   EMAIL_SIGNUPS_ENABLED:
     description: Production non-secret Vercel config for EMAIL_SIGNUPS_ENABLED.
@@ -544,11 +565,21 @@ vars:
     targets:
       - target: vercel:kilocode-ai-gateway-secure-proxy
         as: NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT
+  NEXT_PUBLIC_CHURNKEY_APP_ID:
+    description: Public Churnkey application ID for subscription cancellation flows.
+    production: 'a7cyl958k'
+    targets:
+      - vercel:kilocode-app
   NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL:
     description: Production non-secret Vercel config for NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL.
     production: wss://cloud-agent-next.kilosessions.ai
     targets:
       - vercel:kilocode-ai-gateway
+      - vercel:kilocode-app
+  NEXT_PUBLIC_EVENT_SERVICE_URL:
+    description: Public WebSocket URL for the Kilo Event Service used by web browser clients.
+    production: 'wss://events.kiloapps.io'
+    targets:
       - vercel:kilocode-app
   NEXT_PUBLIC_GITHUB_APP_NAME:
     description: Production non-secret Vercel config for NEXT_PUBLIC_GITHUB_APP_NAME.
@@ -573,6 +604,11 @@ vars:
     production: A7138521-9724-4b8f-95f4-1db2fbae81141
     targets:
       - vercel:kilocode-ai-gateway
+      - vercel:kilocode-app
+  NEXT_PUBLIC_KILO_CHAT_URL:
+    description: Public URL for the Kilo Chat Worker used by web browser clients.
+    production: 'https://chat.kiloapps.io'
+    targets:
       - vercel:kilocode-app
   NEXT_PUBLIC_POSTHOG_KEY:
     description: Production non-secret Vercel config for NEXT_PUBLIC_POSTHOG_KEY.
@@ -939,6 +975,11 @@ vars:
   UTS_ACCOUNT_IMPORT_PROVIDERS:
     description: Production non-secret Vercel config for UTS_ACCOUNT_IMPORT_PROVIDERS.
     production: apple,claude,openai,anaconda,linkedin
+    targets:
+      - vercel:kilocode-app
+  UTS_BROWSER_DBSC:
+    description: Feature flag enabling Device Bound Session Credentials (DBSC) registration on UTS browser sign-in callbacks.
+    production: 'on'
     targets:
       - vercel:kilocode-app
   UTS_BROWSER_SESSIONS:

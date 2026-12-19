@@ -15,6 +15,12 @@ const fetchFromWindow: FetchLike = (input, init) => fetch(input, init);
 const selectedOrganizationIdSchema = z.string();
 const emptyOrganizationOptions: KiloOrganizationOption[] = [];
 
+const ignoreStorageFailure = (write: Promise<void>): void => {
+  // Persisting the selection is best-effort; a rejected write must not surface as an unhandled rejection.
+  // eslint-disable-next-line promise/prefer-await-to-then -- fire-and-forget storage persistence
+  void write.catch(() => {});
+};
+
 type StorageReadResult = { ok: true; storedOrganizationId: unknown } | { ok: false };
 
 interface UseOrganizationCreditAccountResult {
@@ -128,7 +134,7 @@ export const useOrganizationCreditAccount = (
       hasStoredOrganizationRef.current
     ) {
       hasStoredOrganizationRef.current = false;
-      void storage.removeItem(selectedOrganizationStorageKey).catch(() => {});
+      ignoreStorageFailure(storage.removeItem(selectedOrganizationStorageKey));
     }
   }, [reconciliationOrganizations]);
 
@@ -140,12 +146,12 @@ export const useOrganizationCreditAccount = (
 
     if (organizationId === '') {
       hasStoredOrganizationRef.current = false;
-      void storage.removeItem(selectedOrganizationStorageKey).catch(() => {});
+      ignoreStorageFailure(storage.removeItem(selectedOrganizationStorageKey));
       return;
     }
 
     hasStoredOrganizationRef.current = true;
-    void storage.setItem(selectedOrganizationStorageKey, organizationId).catch(() => {});
+    ignoreStorageFailure(storage.setItem(selectedOrganizationStorageKey, organizationId));
   };
 
   return {

@@ -477,7 +477,10 @@ describe('organization credit account hook', () => {
       });
       expect(hookResult?.selectedOrganizationId).toBe('');
 
-      await new Promise(resolve => setTimeout(resolve, 0));
+      // eslint-disable-next-line promise/avoid-new -- flush the macrotask queue so any unhandled rejection is reported
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
       expect(unhandledRejections).toStrictEqual([]);
     } finally {
       process.off('unhandledRejection', onUnhandledRejection);

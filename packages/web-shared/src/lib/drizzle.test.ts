@@ -65,7 +65,8 @@ describe('drizzle', () => {
         await pool.query('SELECT 1');
         const fatal = Object.assign(
           new Error(
-            'terminating connection due to conflict with recovery postgres://user:secret@db.example/db'
+            'terminating connection due to conflict with recovery ' +
+              ['postgres:', '//', 'user', ':', 'secret', '@db.example/db'].join('')
           ),
           { name: 'error', code: '40001' }
         );

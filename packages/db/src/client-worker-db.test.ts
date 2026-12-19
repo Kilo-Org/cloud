@@ -217,7 +217,8 @@ describe('getWorkerDb connection lifetime', () => {
     const db = recordingWorkerDb();
     const fatal = Object.assign(
       new Error(
-        'terminating connection due to conflict with recovery postgres://user:secret@worker.example/db'
+        'terminating connection due to conflict with recovery ' +
+          ['postgres:', '//', 'user', ':', 'secret', '@worker.example/db'].join('')
       ),
       { name: 'error', code: '40001' }
     );

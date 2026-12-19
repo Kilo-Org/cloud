@@ -1,6 +1,6 @@
 import type { ControlPlaneGitFailureClass } from '../../src/shared/control-plane-protocol.js';
 import type { WorkspaceFailureSubtype } from '../../src/shared/wrapper-bootstrap.js';
-import { stripAnsi } from './event-parser.js';
+import { stripVTControlCharacters } from 'node:util';
 import { redactSecrets } from './redact-output.js';
 import {
   createSafeProcessDiagnostic,
@@ -135,7 +135,7 @@ export function formatGitFailureProvenance(provenance: GitFailureProvenance): st
 }
 
 export function cleanTerminalOutput(text: string): string {
-  return stripAnsi(text)
+  return stripVTControlCharacters(text)
     .replace(/\r\n/g, '\n')
     .split('\n')
     .map(line => line.split('\r').at(-1) ?? '')

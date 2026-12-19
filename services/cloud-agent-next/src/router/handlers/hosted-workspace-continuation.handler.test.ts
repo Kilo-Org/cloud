@@ -535,6 +535,36 @@ describe('continueHostedWorkspace fresh success', () => {
     expect(mocks.createContinuedWorkspaceSibling).not.toHaveBeenCalled();
   });
 
+  it('skips the intermediate progress write and settles workspaceId for a single session', async () => {
+    mocks.getPgDb.mockReturnValue(makeDb([sourceRow(SOURCE_A)]));
+    const result = await caller().continueHostedWorkspace({
+      ...INPUT,
+      sessions: [SESSIONS[0]!],
+      activeSourceKiloSessionId: SOURCE_A,
+    });
+
+    expect(mocks.recordOperationProgress).not.toHaveBeenCalled();
+    expect(mocks.settleOperation).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        status: 'completed',
+        outcomeCode: 'ok',
+        canonicalResult: {
+          workspaceId: result.workspaceId,
+          destinations: [
+            {
+              sourceKiloSessionId: SOURCE_A,
+              kiloSessionId: SOURCE_A,
+              cloudAgentSessionId: WORKSPACE_A,
+              status: 'registered',
+              modeFallback: false,
+            },
+          ],
+        },
+      })
+    );
+  });
+
   it('records partial sibling destinations once and classifies the first failure in order', async () => {
     const sessions = [
       SESSIONS[0]!,

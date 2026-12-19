@@ -30,13 +30,20 @@ export type Env = {
   UTS_FEED_READS: FeedReadsBinding;
   /** The mint Worker's widget-grant status entrypoint, for long-lived widget registrations. */
   UTS_WIDGET_GRANTS?: WidgetGrantReadsBinding;
-  /** This deployment's version; its id keeps the feed's cache entries private (src/revocation.ts). */
+  /**
+   * This deployment's version; its id is the deployment-version namespace (`cacheSegment`) for
+   * isolate-local held head/list state and fill state (plus the non-list cache path). It is not a
+   * zone-cache privacy secret: list zone-cache entries are content-addressed by their verified
+   * hash and re-hashed on read, and heads are not zone-cached (src/revocation.ts).
+   */
   CF_VERSION_METADATA: WorkerVersionMetadata;
   /**
    * The STS issuer whose service tokens the HTTPS feed accepts: the `iss` it requires and the base
-   * of the key-set URL. It must be `STS_ISSUERS` of this Worker's environment, or a bare loopback
-   * origin, which the local end-to-end runs use.
-   * Absent or another value: 503.
+   * of the key-set URL. It must equal `STS_ISSUERS[environment]`; bare loopback `http:` origins are
+   * accepted only outside production (production rejects them), for the local end-to-end runs.
+   * An unconfigured issuer answers HTTPS routes with 503 `Retry-After: 60`, and a presented
+   * `FeedReader` auth token with retryable `unavailable` carrying `retryAfterSeconds`, while
+   * tokenless legacy RPC calls are unaffected.
    */
   STS_URL?: string;
   HTTPS_FEED_LIMITER?: RateLimit;
@@ -63,7 +70,10 @@ export type FeedRpcSigningKey =
 export type FeedConfig = {
   environment: UtsEnvironment;
   endpoints: UtsEndpoints;
-  /** A path segment no other Worker on the zone knows: this deployment's version id. */
+  /**
+   * Isolate-state namespace for held head/list state and fill state (plus the non-list cache path),
+   * taken from the deployment version id. Not a zone-cache secret.
+   */
   cacheSegment: string;
   https: FeedHttps;
   feedRpcKey: FeedRpcSigningKey;

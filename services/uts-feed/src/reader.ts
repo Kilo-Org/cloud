@@ -83,9 +83,11 @@ const PRODUCTION_READERS: Record<string, true> = {
   'user-data-export': true,
 };
 
-// Verifier-only callers (`kilo-ai-attribution` and `sts` across every environment) read the key
-// set, the feed head, lists and the bootstrap, and nothing else. Widget-grant revocation status
-// is never part of their contract, so they are restricted before non-production fallback admission.
+// Verifier-only callers are limited to `VERIFIER_ONLY_METHODS` (`jwks`, `head`, `list`, `lists`,
+// `bootstrap`) and never reach `widgetRevocations`: `kilo-ai-attribution` and `sts` in every
+// environment, `sts-local` outside production, `internal-read-proxy` in production only, and
+// `internal-read-proxy-local` in development only. They are restricted before non-production
+// fallback admission.
 const VERIFIER_ONLY_METHODS: Record<string, true> = {
   jwks: true,
   head: true,

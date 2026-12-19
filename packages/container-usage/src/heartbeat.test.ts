@@ -1662,16 +1662,18 @@ describe('installBillingHeartbeat', () => {
     }
   });
 
-  it('abandons a running generation when heartbeat delivery is rejected with sku_not_found', async () => {
+  it('stops and abandons a running generation when heartbeat delivery is rejected with sku_not_found', async () => {
     const storage = memoryStorage();
     await storedContext(storage);
     const schedule = vi.fn();
+    const deleteSchedules = vi.fn();
+    const enforceBudgetStop = vi.fn(async () => undefined);
     const onGenerationClosed = vi.fn();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
       const controller = installBillingHeartbeat(
         {
-          deleteSchedules: vi.fn(),
+          deleteSchedules,
           getState: vi.fn(async () => ({ status: 'healthy' as const, lastChange: Date.now() })),
           schedule: schedule as Container['schedule'],
         },
@@ -1682,19 +1684,28 @@ describe('installBillingHeartbeat', () => {
             throw new ContainerUsageAdmissionError('sku_not_found', 'Billing SKU not found');
           },
           onGenerationClosed,
-          enforceBudgetStop: vi.fn(),
+          enforceBudgetStop,
         }
       );
       schedule.mockClear();
 
       await expect(controller.billingHeartbeatTick()).resolves.toBeUndefined();
 
+      expect(enforceBudgetStop).toHaveBeenCalledWith(
+        { verdict: 'stop' },
+        { generation: expect.any(String), startEpochMs: 123 },
+        'BILLING_UNAVAILABLE'
+      );
+      expect(schedule).toHaveBeenCalledWith(300, BILLING_HEARTBEAT_CALLBACK, expect.any(String));
+      expect(schedule.mock.invocationCallOrder[0]).toBeLessThan(
+        enforceBudgetStop.mock.invocationCallOrder[0]
+      );
       expect(await getBillingContext(storage)).toBeUndefined();
       expect(onGenerationClosed).toHaveBeenCalledOnce();
       expect(onGenerationClosed).toHaveBeenCalledWith(expect.anything(), {
         nonRetryableSkuAdmissionCode: 'sku_not_found',
       });
-      expect(schedule).not.toHaveBeenCalled();
+      expect(deleteSchedules).toHaveBeenCalledWith(BILLING_HEARTBEAT_CALLBACK);
       expect(warn).toHaveBeenCalledWith(
         expect.any(String),
         expect.objectContaining({ code: 'sku_not_found' })
@@ -1704,11 +1715,132 @@ describe('installBillingHeartbeat', () => {
     }
   });
 
-  it('abandons a running generation when heartbeat delivery is rejected with shadow_not_admitted', async () => {
+  it.each([
+    'sku_not_found',
+    'sku_unit_mismatch',
+    'sku_not_accepting_new_usage',
+    'invalid_billing_attribution',
+  ] as const)(
+    'keeps a running generation active after %s stop when settlement is deferred',
+    async code => {
+      const storage = memoryStorage();
+      await storedContext(storage);
+      const schedule = vi.fn();
+      const enforceBudgetStop = vi.fn(async () => undefined);
+      const onGenerationClosed = vi.fn();
+      const controller = installBillingHeartbeat(
+        {
+          deleteSchedules: vi.fn(),
+          getState: vi.fn(async () => ({ status: 'healthy' as const, lastChange: Date.now() })),
+          schedule: schedule as Container['schedule'],
+        },
+        {
+          client: usageClient('continue'),
+          storage,
+          deferBudgetStopFinalSettlement: true,
+          beforeHeartbeatDelivery: async () => {
+            throw new ContainerUsageAdmissionError(code, 'Billing admission rejected');
+          },
+          enforceBudgetStop,
+          onGenerationClosed,
+        }
+      );
+
+      await expect(controller.billingHeartbeatTick()).resolves.toBeUndefined();
+
+      expect(enforceBudgetStop).toHaveBeenCalledWith(
+        { verdict: 'stop' },
+        { generation: expect.any(String), startEpochMs: 123 },
+        'BILLING_UNAVAILABLE'
+      );
+      expect(schedule).toHaveBeenCalledWith(300, BILLING_HEARTBEAT_CALLBACK, expect.any(String));
+      expect(await getBillingContext(storage)).toBeDefined();
+      expect(onGenerationClosed).not.toHaveBeenCalled();
+    }
+  );
+
+  it('propagates a failed budget stop after a non-Shadow SKU rejection with the alarm armed', async () => {
+    const storage = memoryStorage();
+    await storedContext(storage);
+    const schedule = vi.fn();
+    const enforceError = new Error('budget stop failed');
+    const enforceBudgetStop = vi.fn(async () => {
+      throw enforceError;
+    });
+    const onGenerationClosed = vi.fn();
+    const controller = installBillingHeartbeat(
+      {
+        deleteSchedules: vi.fn(),
+        getState: vi.fn(async () => ({ status: 'healthy' as const, lastChange: Date.now() })),
+        schedule: schedule as Container['schedule'],
+      },
+      {
+        client: usageClient('continue'),
+        storage,
+        beforeHeartbeatDelivery: async () => {
+          throw new ContainerUsageAdmissionError('sku_not_found', 'Billing SKU not found');
+        },
+        enforceBudgetStop,
+        onGenerationClosed,
+      }
+    );
+
+    await expect(controller.billingHeartbeatTick()).rejects.toBe(enforceError);
+
+    expect(enforceBudgetStop).toHaveBeenCalledOnce();
+    expect(schedule).toHaveBeenCalledWith(300, BILLING_HEARTBEAT_CALLBACK, expect.any(String));
+    expect(await getBillingContext(storage)).toBeDefined();
+    expect(onGenerationClosed).not.toHaveBeenCalled();
+  });
+
+  it('does not stop a replacement generation after a non-Shadow SKU rejection', async () => {
+    const storage = memoryStorage();
+    await storedContext(storage);
+    let replacement: BillingContext | undefined;
+    const schedule = vi.fn();
+    const deleteSchedules = vi.fn();
+    const enforceBudgetStop = vi.fn();
+    const onGenerationClosed = vi.fn();
+    const controller = installBillingHeartbeat(
+      {
+        deleteSchedules,
+        getState: vi.fn(async () => ({ status: 'healthy' as const, lastChange: Date.now() })),
+        schedule: schedule as Container['schedule'],
+      },
+      {
+        client: usageClient('continue'),
+        storage,
+        beforeHeartbeatDelivery: async () => {
+          replacement = await setBillingContext(storage, {
+            service: 'cloud-agent-next',
+            instanceId: 'instance-1',
+            startEpochMs: 456,
+            sku: 'cloud-agent-next:Sandbox',
+            subject: { type: 'user', id: 'user-1' },
+            actor: { type: 'user', id: 'user-1' },
+          });
+          throw new ContainerUsageAdmissionError('sku_not_found', 'Billing SKU not found');
+        },
+        enforceBudgetStop,
+        onGenerationClosed,
+      }
+    );
+
+    await expect(controller.billingHeartbeatTick()).resolves.toBeUndefined();
+
+    expect(await getBillingContext(storage)).toEqual(replacement);
+    expect(enforceBudgetStop).not.toHaveBeenCalled();
+    expect(onGenerationClosed).not.toHaveBeenCalled();
+    expect(deleteSchedules).not.toHaveBeenCalled();
+    expect(schedule).not.toHaveBeenCalled();
+  });
+
+  it('abandons a running generation without a budget stop when heartbeat delivery is rejected with shadow_not_admitted', async () => {
     const storage = memoryStorage();
     await storedContext(storage);
     const schedule = vi.fn();
     const onGenerationClosed = vi.fn();
+    const enforceBudgetStop = vi.fn();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
       const controller = installBillingHeartbeat(
@@ -1727,7 +1859,7 @@ describe('installBillingHeartbeat', () => {
             );
           },
           onGenerationClosed,
-          enforceBudgetStop: vi.fn(),
+          enforceBudgetStop,
         }
       );
       schedule.mockClear();
@@ -1735,6 +1867,7 @@ describe('installBillingHeartbeat', () => {
       await expect(controller.billingHeartbeatTick()).resolves.toBeUndefined();
 
       expect(await getBillingContext(storage)).toBeUndefined();
+      expect(enforceBudgetStop).not.toHaveBeenCalled();
       expect(onGenerationClosed).toHaveBeenCalledWith(expect.anything(), {
         nonRetryableSkuAdmissionCode: 'shadow_not_admitted',
       });

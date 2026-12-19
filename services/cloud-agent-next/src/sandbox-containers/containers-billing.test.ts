@@ -929,6 +929,43 @@ describe('ContainersBilling terminal shadow admission denial', () => {
   });
 });
 
+describe('ContainersBilling non-shadow admission rejection on running heartbeat', () => {
+  it('stops a running container when heartbeat admission is rejected with a terminal SKU code', async () => {
+    const { instance, container, storage, meter, pendingTasks, billingStopRequests } = setup();
+    await admit(instance, 'standard-4');
+    await launch(instance, REF_A, 'standard-4');
+    await flushPending(pendingTasks);
+    const heartbeat = readSchedules(storage)?.billingHeartbeatTick;
+    if (heartbeat === undefined) throw new Error('Expected a scheduled heartbeat');
+    await storage.delete(START_ACK_KEY);
+    meter.startResult = {
+      success: false,
+      error: { code: 'sku_not_found', message: 'Billing SKU not found' },
+    };
+
+    vi.setSystemTime(heartbeat.dueAtMs);
+    await instance.alarm();
+    await flushPending(pendingTasks);
+
+    expect(billingStopRequests).toHaveLength(1);
+    expect(billingStopRequests[0].billingFailure.code).toBe('BILLING_UNAVAILABLE');
+    expect(readBlock(storage)).toMatchObject({ code: 'BILLING_UNAVAILABLE' });
+    expect(container.running).toBe(false);
+    expect(container.destroyCalls).toBe(1);
+    expect(storage.map.get(BILLING_CONTEXT_KEY)).toBeDefined();
+    const recovery = readSchedules(storage)?.billingHeartbeatTick;
+    if (recovery === undefined) throw new Error('Expected a scheduled heartbeat recovery');
+
+    meter.startResult = { success: true, ack: recordAck() };
+    vi.setSystemTime(recovery.dueAtMs);
+    await instance.alarm();
+    await flushPending(pendingTasks);
+
+    expect(storage.map.get(BILLING_CONTEXT_KEY)).toBeUndefined();
+    expect(readSchedules(storage)?.billingHeartbeatTick).toBeUndefined();
+  });
+});
+
 describe('ContainersBilling physical lifecycle', () => {
   it.each([
     { budget: { verdict: 'stop' as const }, code: 'INSUFFICIENT_CREDITS' },

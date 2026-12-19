@@ -1160,7 +1160,7 @@ export function failUnreconciledServingPairStatements(
 export const SERVING_REUSE_CASE_MARKER = 'serving_reuse';
 
 /** Map a stored case reason to the wire form: the internal serving marker is never exposed. */
-function wireCaseReason(reason: string | null): string | null {
+export function wireCaseReason(reason: string | null): string | null {
   return reason === SERVING_REUSE_CASE_MARKER ? null : reason;
 }
 
@@ -3875,13 +3875,21 @@ type ProgressCaseRow = {
   reason: string | null;
 };
 
-function encodeCursor(row: ProgressCaseRow): string {
+export type PaidProgressCursorRow = {
+  engine_identity: string;
+  model: string;
+  variant: string;
+  rep: number;
+  case_id: string;
+};
+
+export function encodeProgressCursor(row: PaidProgressCursorRow): string {
   return encodeURIComponent(
     JSON.stringify([row.engine_identity, row.model, row.variant, row.rep, row.case_id])
   );
 }
 
-function decodeCursor(cursor: string): [string, string, string, number, string] {
+export function decodeProgressCursor(cursor: string): [string, string, string, number, string] {
   const parsed: unknown = JSON.parse(decodeURIComponent(cursor));
   if (
     !Array.isArray(parsed) ||
@@ -3894,6 +3902,98 @@ function decodeCursor(cursor: string): [string, string, string, number, string] 
   )
     throw new Error('invalid paid benchmark cursor');
   return [parsed[0], parsed[1], parsed[2], parsed[3] as number, parsed[4]];
+}
+
+/**
+ * Per-case usage for one request, merging this request's own user receipts and Kilo's
+ * cover of the cases it shares. Covered receipts carry no paying pool request, so shared
+ * coverage is found by case key through a materialized pair skip-scan gated to this
+ * request's genuinely non-reused pairs; unrelated covered receipts are never scanned.
+ */
+export function perCaseUsageCoverageSql(requestFilterSql: string): string {
+  return `WITH RECURSIVE req_pairs(request_id, engine_identity, model, variant) AS (
+    SELECT r.id, first_rc.engine_identity, first_rc.model, first_rc.variant
+    FROM paid_benchmark_requests AS r
+    JOIN paid_benchmark_request_cases AS first_rc ON first_rc.rowid = (
+      SELECT rc0.rowid FROM paid_benchmark_request_cases AS rc0
+      WHERE rc0.request_id = r.id
+      ORDER BY rc0.engine_identity, rc0.model, rc0.variant
+      LIMIT 1
+    )
+    WHERE ${requestFilterSql}
+    UNION ALL
+    SELECT next_rc.request_id, next_rc.engine_identity, next_rc.model, next_rc.variant
+    FROM req_pairs AS p
+    JOIN paid_benchmark_request_cases AS next_rc ON next_rc.rowid = COALESCE(
+      (SELECT rc2.rowid FROM paid_benchmark_request_cases AS rc2
+       WHERE rc2.request_id = p.request_id
+         AND rc2.engine_identity = p.engine_identity
+         AND rc2.model = p.model
+         AND rc2.variant > p.variant
+       ORDER BY rc2.variant LIMIT 1),
+      (SELECT rc2.rowid FROM paid_benchmark_request_cases AS rc2
+       WHERE rc2.request_id = p.request_id
+         AND rc2.engine_identity = p.engine_identity
+         AND rc2.model > p.model
+       ORDER BY rc2.model, rc2.variant LIMIT 1),
+      (SELECT rc2.rowid FROM paid_benchmark_request_cases AS rc2
+       WHERE rc2.request_id = p.request_id
+         AND rc2.engine_identity > p.engine_identity
+       ORDER BY rc2.engine_identity, rc2.model, rc2.variant LIMIT 1)
+    )
+  ),
+  covered_pairs(request_id, engine_identity, model, variant) AS MATERIALIZED (
+    SELECT p.request_id, p.engine_identity, p.model, p.variant
+    FROM req_pairs AS p
+    WHERE EXISTS (
+      SELECT 1 FROM paid_benchmark_request_cases AS live
+      WHERE live.request_id = p.request_id
+        AND live.model = p.model
+        AND live.variant = p.variant
+        AND live.status IN ('queued', 'running', 'done', 'failed', 'paused')
+    )
+    AND EXISTS (
+      SELECT 1 FROM paid_attempt_usage AS u0
+      WHERE u0.platform_covered = 1
+        AND u0.engine_identity = p.engine_identity
+        AND u0.model = p.model
+        AND u0.variant = p.variant
+    )
+  )
+  SELECT usage.engine_identity, usage.model, usage.variant, usage.rep,
+    usage.case_id, COUNT(*) AS billed,
+    COALESCE(SUM(usage.microdollars), 0) AS billed_microdollars,
+    0 AS covered, 0 AS covered_microdollars
+  FROM paid_attempt_usage AS usage
+  WHERE usage.request_id = ?1 AND usage.platform_covered = 0
+  GROUP BY usage.engine_identity, usage.model, usage.variant, usage.rep, usage.case_id
+  UNION ALL
+  -- Genuine live Kilo coverage for a case this request shares: a covered receipt
+  -- carries no paying pool request, so it is found by the case key. The staged row
+  -- must not be 'reused' (a historical result is not live coverage), and the partial
+  -- index keeps this a seek.
+  SELECT usage.engine_identity, usage.model, usage.variant, usage.rep,
+    usage.case_id, 0, 0, COUNT(*), SUM(usage.microdollars)
+  FROM covered_pairs AS p
+  CROSS JOIN paid_benchmark_request_cases AS rc
+    ON rc.request_id = p.request_id
+    AND rc.engine_identity = p.engine_identity
+    AND rc.model = p.model
+    AND rc.variant = p.variant
+    AND rc.status <> 'reused'
+    AND rc.generation IS NOT NULL
+  CROSS JOIN paid_attempt_usage AS usage
+    ON usage.engine_identity = rc.engine_identity
+    AND usage.model = rc.model
+    AND usage.variant = rc.variant
+    AND usage.rep = rc.rep
+    AND usage.case_id = rc.case_id
+    AND usage.platform_covered = 1
+    -- The generation THIS request's row joined, never the run's current one: a
+    -- reclaimed generation's Kilo receipts are not cover for the newer exclusive user
+    -- generation on the same slot, and an old paused row keeps its own generation.
+    AND usage.generation = rc.generation
+  GROUP BY usage.engine_identity, usage.model, usage.variant, usage.rep, usage.case_id`;
 }
 
 /** The contract progress view plus the one-time display backfill queue state. */
@@ -3930,10 +4030,10 @@ export async function readPaidBenchmarkProgressSnapshot(
   const limit = Math.min(Math.max(input.limit ?? 50, 1), 100);
   // A malformed cursor on a missing request must still answer `empty` (a 404), not a 500: the
   // decode error only means something once the request is known to exist.
-  let cursor: ReturnType<typeof decodeCursor> | null = null;
+  let cursor: ReturnType<typeof decodeProgressCursor> | null = null;
   if (input.cursor) {
     try {
-      cursor = decodeCursor(input.cursor);
+      cursor = decodeProgressCursor(input.cursor);
     } catch (error) {
       const exists = await readPaidBenchmarkRequest(db, input.requestId);
       if (!exists) return { progress: { status: 'empty' }, displayBackfillQueued: false };
@@ -3994,97 +4094,11 @@ export async function readPaidBenchmarkProgressSnapshot(
     // charge, and `model.pool_request_id` for an in-flight admitted call. A shared case
     // therefore never bills B for A's call, and B's pending never counts A's outstanding
     // admitted request.
-    db
-      .prepare(
-        // Covered receipts carry no paying pool request, so shared-case coverage is found
-        // by case key. The materialized pair skip-scan gates receipt seeks to this
-        // request's genuinely non-reused pairs, so unrelated covered receipts are never
-        // scanned and non-covered pairs do no work at all.
-        `WITH RECURSIVE req_pairs(request_id, engine_identity, model, variant) AS (
-          SELECT r.id, first_rc.engine_identity, first_rc.model, first_rc.variant
-          FROM paid_benchmark_requests AS r
-          JOIN paid_benchmark_request_cases AS first_rc ON first_rc.rowid = (
-            SELECT rc0.rowid FROM paid_benchmark_request_cases AS rc0
-            WHERE rc0.request_id = r.id
-            ORDER BY rc0.engine_identity, rc0.model, rc0.variant
-            LIMIT 1
-          )
-          WHERE r.id = ?1
-          UNION ALL
-          SELECT next_rc.request_id, next_rc.engine_identity, next_rc.model, next_rc.variant
-          FROM req_pairs AS p
-          JOIN paid_benchmark_request_cases AS next_rc ON next_rc.rowid = COALESCE(
-            (SELECT rc2.rowid FROM paid_benchmark_request_cases AS rc2
-             WHERE rc2.request_id = p.request_id
-               AND rc2.engine_identity = p.engine_identity
-               AND rc2.model = p.model
-               AND rc2.variant > p.variant
-             ORDER BY rc2.variant LIMIT 1),
-            (SELECT rc2.rowid FROM paid_benchmark_request_cases AS rc2
-             WHERE rc2.request_id = p.request_id
-               AND rc2.engine_identity = p.engine_identity
-               AND rc2.model > p.model
-             ORDER BY rc2.model, rc2.variant LIMIT 1),
-            (SELECT rc2.rowid FROM paid_benchmark_request_cases AS rc2
-             WHERE rc2.request_id = p.request_id
-               AND rc2.engine_identity > p.engine_identity
-             ORDER BY rc2.engine_identity, rc2.model, rc2.variant LIMIT 1)
-          )
-        ),
-        covered_pairs(request_id, engine_identity, model, variant) AS MATERIALIZED (
-          SELECT p.request_id, p.engine_identity, p.model, p.variant
-          FROM req_pairs AS p
-          WHERE EXISTS (
-            SELECT 1 FROM paid_benchmark_request_cases AS live
-            WHERE live.request_id = p.request_id
-              AND live.model = p.model
-              AND live.variant = p.variant
-              AND live.status IN ('queued', 'running', 'done', 'failed', 'paused')
-          )
-          AND EXISTS (
-            SELECT 1 FROM paid_attempt_usage AS u0
-            WHERE u0.platform_covered = 1
-              AND u0.engine_identity = p.engine_identity
-              AND u0.model = p.model
-              AND u0.variant = p.variant
-          )
-        )
-        SELECT usage.engine_identity, usage.model, usage.variant, usage.rep,
-          usage.case_id, COUNT(*) AS billed,
-          COALESCE(SUM(usage.microdollars), 0) AS billed_microdollars,
-          0 AS covered, 0 AS covered_microdollars
-        FROM paid_attempt_usage AS usage
-        WHERE usage.request_id = ?1 AND usage.platform_covered = 0
-        GROUP BY usage.engine_identity, usage.model, usage.variant, usage.rep, usage.case_id
-        UNION ALL
-        -- Genuine live Kilo coverage for a case this request shares: a covered receipt
-        -- carries no paying pool request, so it is found by the case key. The staged row
-        -- must not be 'reused' (a historical result is not live coverage), and the partial
-        -- index keeps this a seek.
-        SELECT usage.engine_identity, usage.model, usage.variant, usage.rep,
-          usage.case_id, 0, 0, COUNT(*), SUM(usage.microdollars)
-        FROM covered_pairs AS p
-        CROSS JOIN paid_benchmark_request_cases AS rc
-          ON rc.request_id = p.request_id
-          AND rc.engine_identity = p.engine_identity
-          AND rc.model = p.model
-          AND rc.variant = p.variant
-          AND rc.status <> 'reused'
-          AND rc.generation IS NOT NULL
-        CROSS JOIN paid_attempt_usage AS usage
-          ON usage.engine_identity = rc.engine_identity
-          AND usage.model = rc.model
-          AND usage.variant = rc.variant
-          AND usage.rep = rc.rep
-          AND usage.case_id = rc.case_id
-          AND usage.platform_covered = 1
-          -- The generation THIS request's row joined, never the run's current one: a
-          -- reclaimed generation's Kilo receipts are not cover for the newer exclusive user
-          -- generation on the same slot, and an old paused row keeps its own generation.
-          AND usage.generation = rc.generation
-        GROUP BY usage.engine_identity, usage.model, usage.variant, usage.rep, usage.case_id`
-      )
-      .bind(input.requestId),
+    // Covered receipts carry no paying pool request, so shared-case coverage is found
+    // by case key. The materialized pair skip-scan gates receipt seeks to this
+    // request's genuinely non-reused pairs, so unrelated covered receipts are never
+    // scanned and non-covered pairs do no work at all.
+    db.prepare(perCaseUsageCoverageSql('r.id = ?1')).bind(input.requestId),
     // Admitted calls this request owns (`model.pool_request_id`), without a native
     // receipt yet. `admitted` is only the small in-flight set, so
     // IX_paid_model_requests_state bounds it. Kilo-covered calls are excluded because
@@ -4185,7 +4199,9 @@ export async function readPaidBenchmarkProgressSnapshot(
       };
     }),
     nextCursor:
-      caseRows.length > limit && page.length > 0 ? encodeCursor(page[page.length - 1]) : null,
+      caseRows.length > limit && page.length > 0
+        ? encodeProgressCursor(page[page.length - 1])
+        : null,
   };
   let progress: PaidBenchmarkProgress;
   switch (request.status) {

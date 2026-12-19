@@ -871,6 +871,142 @@ describe('admin progress', () => {
     });
     expect(progress).toEqual({ status: 'empty', request: null, cases: [], nextCursor: null });
   });
+
+  it('reads the whole admin progress in one D1 batch of six statements', async () => {
+    insertRequest({ status: 'paused', pauseReason: 'no_funds' });
+    insertCase(REQUEST, 'case-1', 'paused', { covered: 1 });
+    insertCase(REQUEST, 'case-2', 'done');
+    sqlite
+      .prepare(`UPDATE paid_benchmark_request_cases SET reason = ? WHERE case_id = ?`)
+      .run('no_funds', 'case-1');
+    sqlite
+      .prepare(`UPDATE paid_benchmark_request_cases SET reason = ? WHERE case_id = ?`)
+      .run('serving_reuse', 'case-2');
+    insertModelRequest('model-request-1', 'case-1', { ownerId: 'u1' });
+    insertModelRequest('model-request-2', 'case-1', {
+      platformCovered: true,
+      state: 'completed',
+    });
+    insertModelRequest('model-request-3', 'case-2', { ownerId: 'u1' });
+    insertRefusedAttempt('model-request-3', 'assignment-refused-1', {
+      ownerId: 'u9',
+      reason: 'insufficient_balance',
+    });
+    insertUsage('usage-1', 'model-request-1', 'case-1', { microdollars: 500 });
+    insertUsage('usage-2', 'model-request-2', 'case-1', {
+      microdollars: 250,
+      platformCovered: true,
+      requestId: '',
+    });
+    insertUsage('usage-3', 'model-request-3', 'case-2', { microdollars: 700 });
+
+    let roundTrips = 0;
+    let prepared = 0;
+    const base = sqliteD1(sqlite, () => {
+      roundTrips += 1;
+    });
+    const counted = {
+      prepare(sql: string) {
+        prepared += 1;
+        return base.prepare(sql);
+      },
+      batch(statements: D1PreparedStatement[]) {
+        return base.batch(statements);
+      },
+      exec(sql: string) {
+        return base.exec(sql);
+      },
+    } as unknown as D1Database;
+
+    const first = await readPaidBenchmarkAdminProgress(counted, {
+      requestId: REQUEST,
+      limit: 1,
+    });
+    expect(roundTrips).toBe(1);
+    expect(prepared).toBe(6);
+    expect(first.status).toBe('paused');
+    // Request-level totals cover the whole request regardless of the case page limit.
+    expect(first.request).toMatchObject({
+      id: REQUEST,
+      status: 'paused',
+      billedModelRequests: 2,
+      chargedMicrodollars: 1200,
+      kiloCoveredModelRequests: 1,
+      kiloCoveredMicrodollars: 250,
+      counts: { queued: 0, running: 0, reused: 0, done: 1, failed: 0, paused: 1 },
+    });
+    expect(first.request?.payers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'user',
+          ownerId: 'u1',
+          billedModelRequests: 2,
+          chargedMicrodollars: 1200,
+        }),
+        expect.objectContaining({
+          kind: 'platform',
+          kiloCoveredModelRequests: 1,
+          kiloCoveredMicrodollars: 250,
+        }),
+        expect.objectContaining({
+          kind: 'user',
+          ownerId: 'u9',
+          billedModelRequests: 0,
+          chargedMicrodollars: 0,
+          detachReason: 'insufficient_balance',
+        }),
+      ])
+    );
+    expect(first.cases).toEqual([
+      expect.objectContaining({
+        caseId: 'case-1',
+        status: 'paused',
+        coveredByKilo: true,
+        billedModelRequests: 1,
+        chargedMicrodollars: 500,
+        reason: 'no_funds',
+      }),
+    ]);
+    expect(first.nextCursor).not.toBeNull();
+
+    roundTrips = 0;
+    prepared = 0;
+    const second = await readPaidBenchmarkAdminProgress(counted, {
+      requestId: REQUEST,
+      limit: 1,
+      cursor: first.nextCursor ?? undefined,
+    });
+    expect(roundTrips).toBe(1);
+    expect(prepared).toBe(6);
+    expect(second.request).toMatchObject({
+      billedModelRequests: 2,
+      chargedMicrodollars: 1200,
+      kiloCoveredModelRequests: 1,
+      kiloCoveredMicrodollars: 250,
+    });
+    expect(second.cases).toEqual([
+      expect.objectContaining({
+        caseId: 'case-2',
+        coveredByKilo: false,
+        billedModelRequests: 1,
+        chargedMicrodollars: 700,
+        reason: null,
+      }),
+    ]);
+    expect(second.nextCursor).toBeNull();
+
+    // A malformed cursor on an unknown request still answers empty, while a known request
+    // rejects the cursor as a client error.
+    await expect(
+      readPaidBenchmarkAdminProgress(counted, {
+        requestId: '99999999-9999-4999-8999-999999999999',
+        cursor: 'not-a-cursor',
+      })
+    ).resolves.toEqual({ status: 'empty', request: null, cases: [], nextCursor: null });
+    await expect(
+      readPaidBenchmarkAdminProgress(counted, { requestId: REQUEST, cursor: 'not-a-cursor' })
+    ).rejects.toThrow(/cursor/);
+  });
 });
 
 /** A worker env whose only external call is the billing ledger, answered by the stub. */

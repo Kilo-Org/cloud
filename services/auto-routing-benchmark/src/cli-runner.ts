@@ -2,7 +2,7 @@ import { stripVTControlCharacters } from 'node:util';
 import * as z from 'zod';
 import { BENCHMARK_CASE_HEADER } from './case-inference-capability';
 import type { PaidExecutionKey } from './scheduler';
-import { parseKiloRunEvents, type ToolEvidence } from './kilo-events';
+import { THROTTLE_DIAGNOSTIC, parseKiloRunEvents, type ToolEvidence } from './kilo-events';
 import type { DeciderCase } from './datasets/decider-cases';
 import { taskPrompt } from './decider-prompt';
 
@@ -213,7 +213,6 @@ export function catalogLoadFailureDetail(result: Pick<CliRunResult, 'stderrTail'
   return EMPTY_CATALOG_DIAGNOSTIC.test(diagnostic) ? 'empty' : null;
 }
 
-const THROTTLE_DIAGNOSTIC = /(?:\b429\b|rate.?limit|throttl)/i;
 const UNAVAILABLE_DIAGNOSTIC =
   /\b(?:internal server error|bad gateway|service unavailable|gateway timeout|temporarily unavailable|HTTP 5\d\d)\b/i;
 
@@ -463,21 +462,9 @@ export function parseContainerRunResponse(
     eventCount,
     lastEventTypes,
     tools,
+    hasThrottleError: providerThrottled,
+    notFoundModels,
   } = parseKiloRunEvents(body.stdoutLines ?? []);
-  const providerThrottled = (body.stdoutLines ?? []).some(line => {
-    try {
-      const event: unknown = JSON.parse(line);
-      return (
-        typeof event === 'object' &&
-        event !== null &&
-        'type' in event &&
-        event.type === 'error' &&
-        THROTTLE_DIAGNOSTIC.test(line)
-      );
-    } catch {
-      return false;
-    }
-  });
   let unavailableModelId: string | undefined;
   if (
     text.length === 0 &&
@@ -490,44 +477,9 @@ export function parseContainerRunResponse(
       timedOut: body.timedOut ?? false,
     })
   ) {
-    for (const line of body.stdoutLines ?? []) {
-      try {
-        const event: unknown = JSON.parse(line);
-        if (
-          typeof event !== 'object' ||
-          event === null ||
-          !('type' in event) ||
-          event.type !== 'error'
-        ) {
-          continue;
-        }
-        if (!('error' in event) || typeof event.error !== 'object' || event.error === null)
-          continue;
-        const error = event.error;
-        if (
-          !('name' in error && error.name === 'ProviderModelNotFoundError') &&
-          !('_tag' in error && error._tag === 'ProviderModelNotFoundError')
-        )
-          continue;
-        const data =
-          'data' in error && typeof error.data === 'object' && error.data !== null
-            ? error.data
-            : error;
-        if (
-          !('providerID' in data) ||
-          typeof data.providerID !== 'string' ||
-          !('modelID' in data) ||
-          typeof data.modelID !== 'string'
-        )
-          continue;
-        const model = `${data.providerID}/${data.modelID}`;
-        if (model !== requestedModel && model !== `kilo/${requestedModel}`) continue;
-        unavailableModelId = model;
-        break;
-      } catch {
-        continue;
-      }
-    }
+    unavailableModelId = notFoundModels.find(
+      model => model === requestedModel || model === `kilo/${requestedModel}`
+    );
   }
 
   const result: CliRunResult = {

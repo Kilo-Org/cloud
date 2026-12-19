@@ -12,7 +12,9 @@ import {
   CASE_INFERENCE_GATEWAY_PATH,
   caseInferenceApiFromPath,
   caseUpstreamHeaders,
+  forwardCaseInference,
   handleCaseInference,
+  readRequestBody,
   type CaseInferenceDeps,
   type CaseInferencePayer,
 } from './case-inference';
@@ -428,6 +430,86 @@ describe('case inference handler', () => {
     expect(upstream).toHaveLength(2);
     // One model request keeps one identity across the rotation.
     expect(new Set(resolved).size).toBe(1);
+  });
+
+  it('parses the request body once and serializes the gateway envelope once across payers', async () => {
+    const refused = new Response(
+      JSON.stringify({ error: { code: 'benchmark_payer_refused', reason: 'payment_refused' } }),
+      {
+        status: 402,
+        headers: { 'content-type': 'application/json', ...admissionHeaders('refused') },
+      }
+    );
+    gatewayReplies = [refused, sse()];
+    const payload = { model: 'vendor/alpha', messages: [{ role: 'user', content: 'hi' }] };
+    const rawBody = JSON.stringify(payload);
+    const requestValue = await request(payload);
+    let assignments = 0;
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    let parsedRequestBody = 0;
+    let serializedEnvelopes = 0;
+    try {
+      const response = await handleCaseInference(
+        deps({
+          resolvePayer: async () => {
+            assignments += 1;
+            return { ...PAYER, assignmentId: `assignment-${assignments}` };
+          },
+        }),
+        { api: 'chat/completions', request: requestValue, db }
+      );
+      expect(response.status).toBe(200);
+      expect(upstream).toHaveLength(2);
+      parsedRequestBody = parseSpy.mock.calls.filter(([value]) => value === rawBody).length;
+      serializedEnvelopes = stringifySpy.mock.calls.filter(
+        ([value]) =>
+          typeof value === 'object' && value !== null && 'api' in value && 'request' in value
+      ).length;
+    } finally {
+      parseSpy.mockRestore();
+      stringifySpy.mockRestore();
+    }
+    expect(parsedRequestBody).toBe(1);
+    expect(serializedEnvelopes).toBe(1);
+    for (const call of upstream) {
+      expect(typeof call.init.body).toBe('string');
+      expect(JSON.parse(call.init.body as string)).toEqual({
+        api: 'chat/completions',
+        request: payload,
+      });
+    }
+  });
+
+  it('returns only the parsed payload so the raw request body is released', async () => {
+    const payload = { model: 'vendor/alpha', messages: [{ role: 'user', content: 'hi' }] };
+    const result = await readRequestBody(await request(payload), INVOCATION);
+    expect(result).toEqual({ ok: true, payload });
+  });
+
+  it('forwards a raw body for direct callers of forwardCaseInference', async () => {
+    let forwarded: RequestInit | undefined;
+    const response = await forwardCaseInference(
+      {
+        gatewayBaseUrl: GATEWAY,
+        fetchImpl: (async (_url: string, init: RequestInit) => {
+          forwarded = init;
+          return new Response('ok', { status: 200, headers: { 'content-type': 'text/plain' } });
+        }) as unknown as typeof fetch,
+      },
+      {
+        api: 'chat/completions',
+        body: JSON.stringify({ model: 'vendor/alpha' }),
+        headers: { 'content-type': 'application/json' },
+        deadline: Date.now() + 1000,
+        signal: new AbortController().signal,
+      }
+    );
+    expect(response.status).toBe(200);
+    expect(JSON.parse(forwarded?.body as string)).toEqual({
+      api: 'chat/completions',
+      request: { model: 'vendor/alpha' },
+    });
   });
 
   it('tries every payer in turn, so A and B refusing still reaches C', async () => {

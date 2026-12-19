@@ -88,6 +88,14 @@ async function deviceSignIn(
       deviceSessionId: session.rows[0].id,
       dpopJkt: deviceKey,
       parentGrantId: null,
+      amr: ['passkey'],
+      clientClass: 'desktop',
+      deviceLabel: 'Kilo CLI 1.2.3',
+      platform: 'linux',
+      clientIp: network.ip,
+      asn: network.asn,
+      country: network.country ?? null,
+      city: network.city ?? null,
     });
   }
   return { sessionId: session.rows[0].id, grantId: grant.rows[0].id };

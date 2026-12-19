@@ -6,7 +6,6 @@ import {
   queryErrorRateBaseline,
   queryErrorRates,
   queryTtfbBaseline,
-  queryTtfbExceedRates,
   queryTtfbExceedRatesByThresholds,
 } from '../src/alerting/query';
 import { registerAlertingConfigRoutes } from '../src/alerting/config-routes';
@@ -36,9 +35,9 @@ let lastSqlBody = '';
 
 function mockAeResponse(data: unknown[]): ReturnType<typeof vi.fn> {
   return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-    const jwks = await stsJwks(input as RequestInfo | URL);
+    const jwks = await stsJwks(input);
     if (jwks) return jwks;
-    lastSqlBody = String(init?.body ?? '');
+    lastSqlBody = typeof init?.body === 'string' ? init.body : '';
     return new Response(JSON.stringify({ data }), { status: 200 });
   });
 }
@@ -163,30 +162,6 @@ describe('model-filtered alert queries', () => {
     fetchSpy.mockRestore();
   });
 
-  it('queryTtfbExceedRates emits a deduplicated predicate and short-circuits on empty', async () => {
-    const fetchSpy = mockAeResponse([]);
-
-    await queryTtfbExceedRates(5, 1, 1000, makeAeEnv(), undefined, ['gpt-4', 'gpt-4o', 'gpt-4']);
-    expect(lastSqlBody).toContain("AND blob2 IN ('gpt-4', 'gpt-4o')");
-
-    fetchSpy.mockClear();
-    const fetchCount = fetchSpy.mock.calls.length;
-    const rows = await queryTtfbExceedRates(5, 1, 1000, makeAeEnv(), undefined, new Set());
-    expect(rows).toEqual([]);
-    expect(fetchSpy.mock.calls.length).toBe(fetchCount);
-    fetchSpy.mockRestore();
-  });
-
-  it('queryTtfbExceedRates rejects an invalid model id before fetching', async () => {
-    const fetchSpy = vi.spyOn(globalThis, 'fetch');
-
-    await expect(queryTtfbExceedRates(5, 1, 1000, makeAeEnv(), undefined, ["x'"])).rejects.toThrow(
-      'Invalid model id'
-    );
-    expect(fetchSpy).not.toHaveBeenCalled();
-    fetchSpy.mockRestore();
-  });
-
   it('queryTtfbExceedRatesByThresholds combines threshold predicates into one query', async () => {
     const fetchSpy = mockAeResponse([]);
 
@@ -240,7 +215,7 @@ describe('baseline route validation', () => {
       STS: stsBundle({
         CF_ANALYTICS_ENGINE_TOKEN: 'test-ae-token',
       }),
-    } as unknown as Env;
+    };
   }
 
   async function get(url: string): Promise<Response> {

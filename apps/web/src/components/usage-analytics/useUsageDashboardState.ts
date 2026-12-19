@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { GranularitySchema, MetricSchema } from '@/routers/usage-analytics-schemas';
 import {
   parseCostSource,
   VALID_PERIODS,
@@ -73,7 +74,6 @@ export function serializeOrgScopeParam(
   }
 }
 
-const VALID_GRANULARITIES: Granularity[] = ['hour', 'day', 'week', 'month'];
 const VALID_DIMENSIONS: Dimension[] = ['feature', 'model', 'mode', 'user', 'provider', 'project'];
 
 const INCLUDE_DIM_KEYS: (keyof UsageFilters)[] = [
@@ -193,23 +193,6 @@ function deserializeFiltersFromParams(params: URLSearchParams): UsageFilters {
   return filters;
 }
 
-function isValidMetricKey(value: string): value is MetricKey {
-  return [
-    'cost',
-    'requests',
-    'tokens',
-    'inputTokens',
-    'outputTokens',
-    'costPerRequest',
-    'tokensPerRequest',
-    'errorRate',
-    'avgLatencyMs',
-    'avgGenerationTimeMs',
-    'cacheHitRatio',
-    'outputInputRatio',
-  ].includes(value);
-}
-
 function isValidDimension(value: string): value is Dimension {
   return VALID_DIMENSIONS.includes(value as Dimension);
 }
@@ -228,14 +211,16 @@ export function useUsageDashboardState(defaultState?: Partial<DashboardState>): 
       ? (params.get('period') as PeriodOption)
       : (defaultState?.period ?? ('7d' as PeriodOption));
 
-    const granularity = VALID_GRANULARITIES.includes(params.get('granularity') as Granularity)
-      ? (params.get('granularity') as Granularity)
+    const parsedGranularity = GranularitySchema.safeParse(params.get('granularity'));
+    const granularity = parsedGranularity.success
+      ? parsedGranularity.data
       : (defaultState?.granularity ?? defaultGranularityForPeriod(period));
 
     const costSource = parseCostSource(params.get('costSource'), defaultState?.costSource);
 
-    const chartMetric = isValidMetricKey(params.get('metric') ?? '')
-      ? (params.get('metric') as MetricKey)
+    const parsedMetric = MetricSchema.safeParse(params.get('metric'));
+    const chartMetric = parsedMetric.success
+      ? parsedMetric.data
       : (defaultState?.chartMetric ?? ('cost' as MetricKey));
 
     const groupByRaw = params.get('group');
@@ -311,13 +296,11 @@ export function useUsageDashboardState(defaultState?: Partial<DashboardState>): 
       const period = VALID_PERIODS.includes(params.get('period') as PeriodOption)
         ? (params.get('period') as PeriodOption)
         : state.period;
-      const granularity = VALID_GRANULARITIES.includes(params.get('granularity') as Granularity)
-        ? (params.get('granularity') as Granularity)
-        : state.granularity;
+      const parsedGranularity = GranularitySchema.safeParse(params.get('granularity'));
+      const granularity = parsedGranularity.success ? parsedGranularity.data : state.granularity;
       const costSource = parseCostSource(params.get('costSource'));
-      const chartMetric = isValidMetricKey(params.get('metric') ?? '')
-        ? (params.get('metric') as MetricKey)
-        : state.chartMetric;
+      const parsedMetric = MetricSchema.safeParse(params.get('metric'));
+      const chartMetric = parsedMetric.success ? parsedMetric.data : state.chartMetric;
       const groupByRaw = params.get('group');
       const groupBy =
         groupByRaw === 'none' || isValidDimension(groupByRaw ?? '')

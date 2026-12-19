@@ -106,31 +106,28 @@ describe('POST /push/user/:userId', () => {
     'oauth/apple:001.abc',
     'oauth/github|123',
     'oauth/github/123',
-  ])(
-    'enqueues delivery for valid userId %s',
-    async userId => {
-      mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
-      const kiloFetch = vi.fn(() =>
-        Promise.resolve(
-          new Response(JSON.stringify({ gmailPushOidcEmail: TEST_SA_EMAIL }), {
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-          })
-        )
-      );
-      const { app, mockQueue } = createApp(kiloFetch);
+  ])('enqueues delivery for valid userId %s', async userId => {
+    mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
+    const kiloFetch = vi.fn(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ gmailPushOidcEmail: TEST_SA_EMAIL }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      )
+    );
+    const { app, mockQueue } = createApp(kiloFetch);
 
-      const res = await app.request(`/push/user/${encodeURIComponent(userId)}`, {
-        method: 'POST',
-        headers: { authorization: 'Bearer valid-token' },
-        body: JSON.stringify({ message: { data: 'dGVzdA==', messageId: 'm' } }),
-      });
+    const res = await app.request(`/push/user/${encodeURIComponent(userId)}`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer valid-token' },
+      body: JSON.stringify({ message: { data: 'dGVzdA==', messageId: 'm' } }),
+    });
 
-      expect(res.status).toBe(200);
-      expect(kiloFetch).toHaveBeenCalledOnce();
-      expect(mockQueue.send).toHaveBeenCalledWith(expect.objectContaining({ userId }));
-    }
-  );
+    expect(res.status).toBe(200);
+    expect(kiloFetch).toHaveBeenCalledOnce();
+    expect(mockQueue.send).toHaveBeenCalledWith(expect.objectContaining({ userId }));
+  });
 
   it('acks request without authorization header', async () => {
     mockValidateOidc.mockResolvedValue({ valid: false, error: 'Missing authorization header' });

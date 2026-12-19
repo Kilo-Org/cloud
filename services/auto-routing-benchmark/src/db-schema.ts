@@ -682,7 +682,8 @@ export const profileRequestEvents = sqliteTable(
  * Owner-scoped measurements uploaded by the owner's CLI (ADR 0005). Never shared
  * with another owner, never read by the platform table, never promoted to
  * `benchmark_profiles`. The rollup columns summarize `client_case_results`;
- * `results` guards concurrent rollups so the most complete view wins.
+ * concurrent rollup updates are guarded by `upload_seq` plus the stored case
+ * count, revision sum, and revision max fingerprint.
  */
 export const clientProfiles = sqliteTable(
   'client_profiles',
@@ -857,7 +858,11 @@ export type PaidCaseCancellationStatus = 'pending' | 'delivered';
 /** The only billing-adjacent effect D1 still writes: post-completion pin bookkeeping. */
 export type PaidBillingOutboxKind = 'pins';
 
-/** No automatic terminal status: a monetary intent retries until it is delivered. */
+/**
+ * Zero-amount post-completion pin bookkeeping. The drain automatically closes
+ * impossible or bounded-wait intents as `abandoned`; no automatic monetary
+ * retry is implied.
+ */
 export type PaidBillingOutboxStatus = 'pending' | 'delivered' | 'abandoned';
 
 /**

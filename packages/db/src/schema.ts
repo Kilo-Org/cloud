@@ -3387,6 +3387,10 @@ export const microdollar_usage_metadata = pgTable(
     index('idx_microdollar_usage_metadata_session_id')
       .using('btree', table.session_id)
       .where(isNotNull(table.session_id)),
+    index('idx_microdollar_usage_metadata_auto_model_id_created_at')
+      .using('btree', table.auto_model_id, table.created_at)
+      .where(isNotNull(table.auto_model_id))
+      .concurrently(),
   ]
 );
 

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { getTableName } from 'drizzle-orm';
+import { getTableName, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 import {
   NOTIFICATION_HISTORY_PRUNE_MAX_BATCHES,
@@ -10,62 +11,52 @@ import type { WorkerDb } from '@kilocode/db/client';
 import type { DispatchPushInput } from '@kilocode/notifications';
 
 /**
- * Prune fake: it answers the two statements the job issues — the id page and
- * the delete of those ids. The predicate itself is `created_at < cutoff`, which
- * the E2E run exercises against PostgreSQL; here the point is the bounded
- * batching and the stop conditions.
+ * Prune fake: it answers the single statement the job issues — a bounded
+ * delete that joins the oldest expired ids and reports how many ids it
+ * selected alongside how many it actually removed.
  */
-function fakePruneDb(pages: string[][]) {
-  let page = 0;
-  const deleted: string[][] = [];
-  const db = {
-    select: () => ({
-      from: () => ({
-        where: () => ({
-          orderBy: () => ({
-            limit: async () => {
-              const ids = pages[page] ?? [];
-              page += 1;
-              return ids.map(id => ({ id }));
-            },
-          }),
-        }),
-      }),
-    }),
-    delete: () => ({
-      where: (predicate: unknown) => ({
-        returning: async () => {
-          // The predicate is an `inArray` over the ids handed to the delete.
-          expect(predicate).toBeDefined();
-          const ids = pages[deleted.length] ?? [];
-          deleted.push(ids);
-          return ids.map(id => ({ id }));
-        },
-      }),
-    }),
-  };
-  return { db: db as unknown as WorkerDb, deleted };
+function fakePruneDb(pages: { selected: number; removed: number }[]) {
+  const queries: SQL[] = [];
+  const execute = vi.fn(async (query: SQL) => {
+    const page = pages[queries.length] ?? { selected: 0, removed: 0 };
+    queries.push(query);
+    return { rows: [page] };
+  });
+  return { db: { execute } as unknown as WorkerDb, queries, execute };
 }
 
-const page = (count: number, prefix: string) =>
-  Array.from({ length: count }, (_unused, index) => `${prefix}-${index}`);
-
 describe('pruneNotificationHistory', () => {
-  it('stops as soon as a batch comes back short', async () => {
-    const { db, deleted } = fakePruneDb([page(1000, 'a'), page(5, 'b')]);
+  it('stops as soon as a batch selects fewer rows than the batch size', async () => {
+    const { db, queries, execute } = fakePruneDb([
+      { selected: 1000, removed: 1000 },
+      { selected: 5, removed: 5 },
+    ]);
 
     const result = await pruneNotificationHistory(db, Date.UTC(2026, 0, 1));
 
     expect(result).toEqual({ deleted: 1005, hasMore: false });
-    expect(deleted).toHaveLength(2);
+    expect(queries).toHaveLength(2);
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps draining when a concurrent delete removes part of a selected batch', async () => {
+    const { db, queries } = fakePruneDb([
+      { selected: 1000, removed: 400 },
+      { selected: 10, removed: 10 },
+    ]);
+
+    const result = await pruneNotificationHistory(db, Date.UTC(2026, 0, 1));
+
+    expect(result).toEqual({ deleted: 410, hasMore: false });
+    expect(queries).toHaveLength(2);
   });
 
   it('reports unfinished work when the batch cap is reached', async () => {
-    const fullPages = Array.from(
-      { length: NOTIFICATION_HISTORY_PRUNE_MAX_BATCHES },
-      (_unused, index) => page(1000, `b${index}`)
-    );
-    const { db, deleted } = fakePruneDb(fullPages);
+    const fullPages = Array.from({ length: NOTIFICATION_HISTORY_PRUNE_MAX_BATCHES }, () => ({
+      selected: 1000,
+      removed: 1000,
+    }));
+    const { db, queries, execute } = fakePruneDb(fullPages);
 
     const result = await pruneNotificationHistory(db, Date.UTC(2026, 0, 1));
 
@@ -73,16 +64,39 @@ describe('pruneNotificationHistory', () => {
       deleted: NOTIFICATION_HISTORY_PRUNE_MAX_BATCHES * 1000,
       hasMore: true,
     });
-    expect(deleted).toHaveLength(NOTIFICATION_HISTORY_PRUNE_MAX_BATCHES);
+    expect(queries).toHaveLength(NOTIFICATION_HISTORY_PRUNE_MAX_BATCHES);
+    expect(execute).toHaveBeenCalledTimes(NOTIFICATION_HISTORY_PRUNE_MAX_BATCHES);
   });
 
   it('does nothing when no row is past the retention window', async () => {
-    const { db, deleted } = fakePruneDb([[]]);
+    const { db, queries, execute } = fakePruneDb([{ selected: 0, removed: 0 }]);
 
     const result = await pruneNotificationHistory(db, Date.UTC(2026, 0, 1));
 
     expect(result).toEqual({ deleted: 0, hasMore: false });
-    expect(deleted).toHaveLength(0);
+    expect(queries).toHaveLength(1);
+    // One bounded delete statement selects zero rows, then the loop stops.
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('joins the bounded batch instead of an unindexable id subquery', async () => {
+    const { db, queries } = fakePruneDb([{ selected: 0, removed: 0 }]);
+
+    await pruneNotificationHistory(db, Date.UTC(2026, 0, 1));
+
+    const query = new PgDialect().sqlToQuery(queries[0]!);
+    expect(query.sql).toContain('WITH batch AS MATERIALIZED');
+    expect(query.sql).toContain(
+      'ORDER BY "user_notification_history"."created_at", "user_notification_history"."id"'
+    );
+    expect(query.sql).toContain('DELETE FROM');
+    expect(query.sql).toContain('USING batch');
+    expect(query.sql).toContain('WHERE history.id = batch.id');
+    expect(query.sql).not.toMatch(/IN\s*\(\s*SELECT/i);
+    expect(query.params).toContain(1000);
+    expect(query.params).toContain(
+      new Date(Date.UTC(2026, 0, 1) - 90 * 24 * 60 * 60 * 1000).toISOString()
+    );
   });
 });
 

@@ -36,6 +36,9 @@ export type {
   ExaUsageWriteResponse,
 } from './exa';
 export {
+  ENKRYPT_DETECTOR_IDS,
+  ENKRYPT_GUARDRAIL_DECISIONS,
+  ENKRYPT_GUARDRAIL_DIRECTIONS,
   ENKRYPT_REQUESTED_MODEL_MAX_LENGTH,
   ENKRYPT_USAGE_WRITE_PATH,
   EnkryptUsageQueueMessageSchema,
@@ -44,6 +47,9 @@ export {
   MAX_ENKRYPT_CREDITS_PER_CALL,
 } from './enkrypt';
 export type {
+  EnkryptDetectorId,
+  EnkryptGuardrailDecision,
+  EnkryptGuardrailDirection,
   EnkryptUsageQueueMessage,
   EnkryptUsageWrite,
   EnkryptUsageWriteInput,

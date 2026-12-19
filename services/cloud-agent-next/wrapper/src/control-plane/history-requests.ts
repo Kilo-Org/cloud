@@ -1,7 +1,6 @@
 import {
   workspaceHistorySessionsSchema,
   type WorkspaceHistorySession,
-  type ControlPlaneHistoryPageFrame,
   type ControlPlaneHistoryResultFrame,
   type ControlPlaneWrapperFrame,
 } from '../../../src/shared/control-plane-protocol.js';

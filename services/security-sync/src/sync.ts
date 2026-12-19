@@ -2255,9 +2255,18 @@ function selectedRepositoryId(
   return repositoryId;
 }
 
+type TokenCacheInvalidation = {
+  invalidateToken?: (
+    installationId: string,
+    appType?: 'standard' | 'lite',
+    expectedIntegrationId?: string,
+    allowAuthenticationRecovery?: boolean
+  ) => void;
+};
+
 export async function syncOwner(params: {
   db: WorkerDb;
-  gitTokenService: GitTokenService;
+  gitTokenService: GitTokenService & TokenCacheInvalidation;
   owner: SecurityReviewOwner;
   runId: string;
   trigger?: 'scheduled' | 'manual';
@@ -2806,7 +2815,7 @@ export async function syncOwner(params: {
 
 async function syncRepo(params: {
   db: WorkerDb;
-  gitTokenService: GitTokenService;
+  gitTokenService: GitTokenService & TokenCacheInvalidation;
   installationId: string;
   githubAppType: 'standard' | 'lite';
   owner: SecurityReviewOwner;
@@ -2908,6 +2917,7 @@ async function syncRepo(params: {
       installationId,
       repo_ref: redactedRepoRef(repoFullName),
     });
+    gitTokenService.invalidateToken?.(installationId, githubAppType, platformIntegrationId, true);
     await markIntegrationAuthInvalid(database, platformIntegrationId, 'github_dependabot_401');
     await recordSecurityAgentRepositorySyncFailure(database, {
       owner: commandOwner,

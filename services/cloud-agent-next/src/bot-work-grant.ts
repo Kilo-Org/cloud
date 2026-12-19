@@ -374,27 +374,29 @@ export async function authorizeBotSession(input: {
     if (read.kind !== 'token') throw botDependencyUnavailable();
     admissionAuth = read.token;
   }
-  const [webhook, web] = await Promise.allSettled([
-    (async () => {
-      const allowed = await binding
-        .authorizeDispatch(
-          {
-            source,
-            cloudAgentSessionId: BOT_SESSION_ID.parse(input.sessionId),
-            phase: input.phase,
-            ...(input.repository === undefined ? {} : { repository: input.repository }),
-          },
-          admissionAuth
-        )
-        .catch(() => {
-          throw botDependencyUnavailable();
-        });
-      if (!allowed) throw botGrantDenied();
-    })(),
-    authorizeWebSession(input),
-  ]);
-  if (webhook.status === 'rejected') throw webhook.reason;
-  if (web.status === 'rejected') throw web.reason;
+  const webhook = (async () => {
+    const allowed = await binding
+      .authorizeDispatch(
+        {
+          source,
+          cloudAgentSessionId: BOT_SESSION_ID.parse(input.sessionId),
+          phase: input.phase,
+          ...(input.repository === undefined ? {} : { repository: input.repository }),
+        },
+        admissionAuth
+      )
+      .catch(() => {
+        throw botDependencyUnavailable();
+      });
+    if (!allowed) throw botGrantDenied();
+  })();
+  const web = authorizeWebSession(input);
+  // A webhook denial is already final: reject without waiting for the web admission. Suppress
+  // the in-flight web rejection so it cannot surface as unhandled when the webhook wins.
+  web.catch(() => {});
+  // Await the webhook first to preserve its error precedence when the web check rejects first.
+  await webhook;
+  await web;
 }
 
 const runtimeResponseSchema = TokenExchangeResponseSchema.extend({

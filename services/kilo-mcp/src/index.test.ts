@@ -2273,6 +2273,96 @@ describe('api handler (props-based auth)', () => {
     }
   });
 
+  it('rejects an expired Cloud Agent authority handoff instead of reusing it', async () => {
+    let now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const scope = {
+        version: 1 as const,
+        ownerId: 'user-ca-expiry',
+        parentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+        organizationId: null,
+        authorizationId: '22222222-2222-4222-8222-222222222222',
+        expiresAt: Math.floor(now / 1000) + 5,
+      };
+      const token = `header.${btoa(JSON.stringify({ cloudAgentAuthority: scope }))}.expiry`;
+      const upstream = vi.fn(async () =>
+        Response.json({ id: scope.ownerId, cloudAgentAuthority: scope })
+      );
+      vi.stubGlobal('fetch', upstream);
+      const env = { WEB_BASE_URL: 'https://app.kilo.ai' } as unknown as Env;
+      const request = new Request('https://kilo-mcp.test/mcp', {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      });
+
+      const resolved = await resolveExternalToken({
+        request,
+        env,
+        token,
+      } as Parameters<typeof resolveExternalToken>[0]);
+      expect(resolved).not.toBeNull();
+
+      now += 6_000;
+      const { ctx } = apiContext(resolved!.props);
+      const response = await apiHandler.fetch!(request, env, ctx);
+      expect(response.status).toBe(401);
+      expect(upstream).toHaveBeenCalledTimes(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('does not record an external-token handoff when the organization header is rejected', async () => {
+    let now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const scope = {
+        version: 1 as const,
+        ownerId: 'user-ca-org',
+        parentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+        organizationId: 'org-a',
+        authorizationId: '22222222-2222-4222-8222-222222222222',
+        expiresAt: Math.floor(now / 1000) + 3600,
+      };
+      const token = `header.${btoa(JSON.stringify({ cloudAgentAuthority: scope }))}.org`;
+      const upstream = vi.fn(async (_input: string | URL) =>
+        Response.json({ id: scope.ownerId, cloudAgentAuthority: scope })
+      );
+      vi.stubGlobal('fetch', upstream);
+      const env = { WEB_BASE_URL: 'https://app.kilo.ai' } as unknown as Env;
+      const request = new Request('https://kilo-mcp.test/mcp', {
+        method: 'POST',
+        headers: { ...JSON_HEADERS, [ORGANIZATION_ID_HEADER]: 'org-b' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      });
+      const userVerifications = () =>
+        upstream.mock.calls.filter(call => String(call[0]).includes('/api/user'));
+
+      const resolved = await resolveExternalToken({
+        request,
+        env,
+        token,
+      } as Parameters<typeof resolveExternalToken>[0]);
+      expect(resolved).toBeNull();
+      expect(userVerifications()).toHaveLength(1);
+
+      now += 31_000;
+      const { ctx } = apiContext({
+        kiloToken: token,
+        kiloUserId: scope.ownerId,
+        organizationId: scope.organizationId,
+        cloudAgentAuthority: scope,
+      });
+      const response = await apiHandler.fetch!(request, env, ctx);
+      expect(response.status).toBe(200);
+      expect(userVerifications()).toHaveLength(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
   it('search omits bundled admin rows for a grant without the opt-in and returns them when it opted in', async () => {
     vi.stubGlobal(
       'fetch',

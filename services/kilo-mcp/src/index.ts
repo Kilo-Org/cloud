@@ -1187,15 +1187,18 @@ export const apiHandler = {
     if (props.cloudAgentAuthority !== undefined || hasCloudAgentAuthorityClaim(props.kiloToken)) {
       const handoff = verifiedRequestIdentities.get(request);
       if (handoff) verifiedRequestIdentities.delete(request);
-      const identity =
-        handoff &&
+      const authorityExpiresAt = handoff?.identity.cloudAgentAuthority?.expiresAt;
+      const handoffUsable =
+        handoff !== undefined &&
         handoff.webBaseUrl === env.WEB_BASE_URL &&
-        handoff.token === props.kiloToken
-          ? handoff.identity
-          : await verifyKiloSessionToken({
-              webBaseUrl: env.WEB_BASE_URL,
-              token: props.kiloToken,
-            });
+        handoff.token === props.kiloToken &&
+        (authorityExpiresAt === undefined || authorityExpiresAt > Math.floor(Date.now() / 1000));
+      const identity = handoffUsable
+        ? handoff.identity
+        : await verifyKiloSessionToken({
+            webBaseUrl: env.WEB_BASE_URL,
+            token: props.kiloToken,
+          });
       if (
         !identity?.cloudAgentAuthority ||
         identity.kiloUserId !== props.kiloUserId ||
@@ -1262,11 +1265,6 @@ export async function resolveExternalToken(
     token: input.token,
   });
   if (!identity) return null;
-  verifiedRequestIdentities.set(input.request, {
-    webBaseUrl: input.env.WEB_BASE_URL,
-    token: input.token,
-    identity,
-  });
 
   const requestedOrganizationId = input.request.headers.get(ORGANIZATION_ID_HEADER) ?? undefined;
   const scope = identity.cloudAgentAuthority;
@@ -1276,6 +1274,13 @@ export async function resolveExternalToken(
     requestedOrganizationId !== scope.organizationId
   )
     return null;
+  if (scope) {
+    verifiedRequestIdentities.set(input.request, {
+      webBaseUrl: input.env.WEB_BASE_URL,
+      token: input.token,
+      identity,
+    });
+  }
   const organizationId = scope ? (scope.organizationId ?? undefined) : requestedOrganizationId;
   return {
     props: {

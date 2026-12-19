@@ -625,17 +625,12 @@ describe('createUtsAuthGate', () => {
     ).toMatchObject({ kind: 'refused', status: 401, reason: 'pat_not_accepted' });
   });
 
-  it('sends a WWW-Authenticate Bearer challenge when a PAT request lacks a client address', async () => {
+  it('sends a WWW-Authenticate header when a PAT lacks a client address', async () => {
     const fixture = await createUtsFixture();
     const token = createPatString();
     const origin = 'https://cloud-agent.kilosessions.ai';
     const metadataUrl = `${origin}/.well-known/oauth-protected-resource`;
-    const missingAddresses: Array<string | null | undefined> = [
-      undefined,
-      null,
-      '',
-      '   ',
-    ];
+    const missingAddresses: Array<string | null | undefined> = [undefined, null, '', '   '];
 
     for (const configuredOrigin of [origin, null]) {
       const lookup = vi.fn(async () => ({ status: 'not_found' as const }));

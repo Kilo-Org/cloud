@@ -884,12 +884,38 @@ describe('workspace delegation and child registry', () => {
   it('delegates a callback chat in this worktree', async () => {
     const { workspace } = fixture();
     await expect(
-      workspace.authorizeChat({ chatSessionId: siblingSessionId })
+      workspace.authorizeChat({ chatSessionId: siblingSessionId, expectedOrganizationId: null })
     ).resolves.toMatchObject({ worktreeId, organizationId: null });
     vi.setSystemTime(now.getTime() + 24 * 3600_000 + 1_000);
-    await expect(workspace.authorizeChat({ chatSessionId: siblingSessionId })).rejects.toThrow(
-      'Cloud Agent parent authority denied'
-    );
+    await expect(
+      workspace.authorizeChat({ chatSessionId: siblingSessionId, expectedOrganizationId: null })
+    ).rejects.toThrow('Cloud Agent parent authority denied');
+  });
+
+  it('rejects a callback chat from another organization', async () => {
+    const { workspace, seed } = fixture();
+    seed.current!.metadata.identity.orgId = 'org-fixture';
+    seed.current!.authorization = { ...authorization(), organizationId: 'org-fixture' };
+    await expect(
+      workspace.authorizeChat({
+        chatSessionId: siblingSessionId,
+        expectedOrganizationId: 'other-org',
+      })
+    ).rejects.toThrow('Cloud Agent parent authority denied');
+    await expect(
+      workspace.authorizeChat({
+        chatSessionId: siblingSessionId,
+        expectedOrganizationId: 'org-fixture',
+      })
+    ).resolves.toMatchObject({ worktreeId, organizationId: 'org-fixture' });
+  });
+
+  it('rejects a callback chat for a workspace without a worktree', async () => {
+    const { workspace, seed } = fixture();
+    delete seed.current!.metadata.workspace;
+    await expect(
+      workspace.authorizeChat({ chatSessionId: siblingSessionId, expectedOrganizationId: null })
+    ).rejects.toThrow('Cloud Agent parent authority denied');
   });
 
   it('records, pages and forgets direct children idempotently', async () => {

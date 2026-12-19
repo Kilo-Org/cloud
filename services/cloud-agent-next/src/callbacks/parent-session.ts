@@ -55,6 +55,35 @@ export type CallbackWorkspace = {
   organizationId: string | null;
 };
 
+export type CallbackChildLineage = {
+  workspaceSessionId: string;
+  organizationId: string | null;
+};
+
+/**
+ * Resolves the child's stored lineage to the workspace that launched it. This
+ * reads only the child's metadata; workspace eligibility is checked separately
+ * against the authority owner that acts on it.
+ */
+export async function resolveCallbackChildLineage(
+  env: Env,
+  userId: string,
+  childSessionId: string
+): Promise<CallbackChildLineage> {
+  const child = await fetchSessionMetadata(env, userId, childSessionId);
+  const workspaceSessionId = child?.parentCloudAgentSessionId;
+  if (
+    !child ||
+    child.identity.userId !== userId ||
+    child.identity.sessionId !== childSessionId ||
+    !workspaceSessionId?.startsWith('workspace_') ||
+    workspaceSessionId === child.identity.sessionId
+  ) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Child session lineage unavailable' });
+  }
+  return { workspaceSessionId, organizationId: child.identity.orgId ?? null };
+}
+
 /**
  * Resolves the child's stored lineage to the workspace that launched it and
  * revalidates that workspace. Callbacks belong to the workspace, so they do not
@@ -67,26 +96,16 @@ export async function resolveCallbackWorkspace(
   userId: string,
   childSessionId: string
 ): Promise<CallbackWorkspace> {
-  const child = await fetchSessionMetadata(env, userId, childSessionId);
-  const workspaceSessionId = child?.parentCloudAgentSessionId;
-  if (
-    !child ||
-    child.identity.userId !== userId ||
-    child.identity.sessionId !== childSessionId ||
-    !workspaceSessionId?.startsWith('workspace_') ||
-    workspaceSessionId === child.identity.sessionId
-  ) {
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'Child session lineage unavailable' });
-  }
-  const workspace = await getWorkspaceStub(env, userId, workspaceSessionId).describe();
+  const lineage = await resolveCallbackChildLineage(env, userId, childSessionId);
+  const workspace = await getWorkspaceStub(env, userId, lineage.workspaceSessionId).describe();
   if (
     (workspace.state !== 'active' && workspace.state !== 'expired') ||
-    !sameOrganizationId(workspace.organizationId, child.identity.orgId)
+    !sameOrganizationId(workspace.organizationId, lineage.organizationId)
   ) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Parent session callback denied' });
   }
   return {
-    workspaceSessionId,
+    workspaceSessionId: lineage.workspaceSessionId,
     worktreeId: workspace.worktreeId,
     organizationId: workspace.organizationId,
   };

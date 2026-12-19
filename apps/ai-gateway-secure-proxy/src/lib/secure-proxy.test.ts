@@ -108,8 +108,23 @@ describe('handleSecureProxyRequest', () => {
     expect(response.headers.get('retry-after')).toBe('7');
     expect(response.headers.get('retry-after-ms')).toBe('6500');
     expect(response.headers.get('content-encoding')).toBe('identity');
+    expect(response.headers.get('cache-control')).toBe('no-cache, no-transform');
     expect(response.headers.get('set-cookie')).toBeNull();
     expect(response.headers.get('x-upstream-secret')).toBeNull();
+  });
+
+  it('sets no-cache, no-transform on relayed responses without mutating upstream headers', async () => {
+    const upstream = new Response('{"ok":true}', {
+      status: 200,
+      headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=3600' },
+    });
+    mockUpstream(upstream);
+
+    const response = await handleSecureProxyRequest(proxyRequest(VALID_UPSTREAM_BODY));
+
+    expect(response.headers.get('cache-control')).toBe('no-cache, no-transform');
+    expect(response.headers.get('content-encoding')).toBe('identity');
+    expect(upstream.headers.get('cache-control')).toBe('public, max-age=3600');
   });
 
   it.each([
@@ -127,6 +142,21 @@ describe('handleSecureProxyRequest', () => {
 
     expect(response.status).toBe(400);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('sets no-cache, no-transform on relayed SSE responses', async () => {
+    mockUpstream(
+      new Response('data: hello\n\n', {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream', 'cache-control': 'public, max-age=60' },
+      })
+    );
+
+    const response = await handleSecureProxyRequest(proxyRequest(VALID_UPSTREAM_BODY));
+
+    expect(response.headers.get('content-type')).toBe('text/event-stream');
+    expect(response.headers.get('cache-control')).toBe('no-cache, no-transform');
+    expect(response.headers.get('content-encoding')).toBe('identity');
   });
 
   it('turns an upstream redirect into an error without exposing the location', async () => {

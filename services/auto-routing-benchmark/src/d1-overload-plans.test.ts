@@ -18,6 +18,7 @@ import {
   enqueuePaidCaseBatchStatements,
   failUnavailablePaidRequestStatements,
   failUnreconciledServingPairStatements,
+  PARKED_REQUESTED_AT,
   platformCoverageStatements,
   readLiveRequestPairStatement,
   readPaidBenchmarkProgress,
@@ -204,6 +205,7 @@ function insertProfile(input: {
   status: string;
   runId?: string | null;
   platformRequested?: number;
+  requestedAt?: string;
 }): void {
   sqlite
     .prepare(
@@ -218,7 +220,7 @@ function insertProfile(input: {
       ENGINE,
       input.status,
       input.runId ?? null,
-      AT,
+      input.requestedAt ?? AT,
       AT,
       input.platformRequested ?? 0
     );
@@ -367,6 +369,37 @@ describe('platform coverage latch', () => {
     const db = capturingD1(captured);
     platformCoverageStatements(db, { key: key('vendor/alpha', 'case-a') });
     expectCaseRunKeySeek(plan(captured[0] as string), 'benchmark_case_runs');
+  });
+
+  it('never latches a parked platform-requested profile', async () => {
+    insertRun('run-1', { status: 'running' });
+    insertCaseRun({ model: 'vendor/alpha', caseId: 'case-a', status: 'queued' });
+    insertProfile({
+      model: 'vendor/alpha',
+      status: 'pending',
+      platformRequested: 1,
+      requestedAt: PARKED_REQUESTED_AT,
+    });
+    const db = sqliteD1(sqlite);
+    const latched = await db.batch(
+      platformCoverageStatements(db, {
+        membership: {
+          router: 'efficient',
+          engineIdentity: ENGINE,
+          model: 'vendor/alpha',
+          variant: '',
+          repetitions: 1,
+        },
+      })
+    );
+    expect(latched[0]?.meta.changes).toBe(0);
+    expect(
+      sqlite
+        .prepare(
+          "SELECT platform_covered FROM benchmark_case_runs WHERE model = 'vendor/alpha' AND case_id = 'case-a'"
+        )
+        .get()
+    ).toEqual({ platform_covered: 0 });
   });
 });
 
@@ -548,6 +581,37 @@ describe('paid staging', () => {
         sql.includes('SELECT status, COUNT(*) AS count FROM paid_benchmark_request_cases')
       )
     ).toHaveLength(0);
+  });
+
+  it('aborts a covered quote once its platform pair is parked', async () => {
+    const captured: string[] = [];
+    const db = capturingD1(captured);
+    insertRequest('request-1', { status: 'preparing', planCases: 4 });
+    insertProfile({
+      model: 'vendor/covered',
+      status: 'pending',
+      platformRequested: 1,
+      requestedAt: PARKED_REQUESTED_AT,
+    });
+
+    const staged = await stagePaidBenchmarkRequest(
+      { BENCH_DB: db } as unknown as Parameters<typeof stagePaidBenchmarkRequest>[0],
+      { id: 'request-1', plan_cases: 4 } as PaidBenchmarkRequestRow,
+      twoPairPlan(),
+      { budgetSlots: 100, now: Date.parse(AT) }
+    );
+
+    expect(staged).toEqual({
+      status: 'aborted',
+      reason: expect.stringContaining('Kilo platform coverage for vendor/covered changed'),
+    });
+    expect(
+      sqlite
+        .prepare(
+          "SELECT COUNT(*) AS n FROM paid_benchmark_request_cases WHERE request_id = 'request-1'"
+        )
+        .get()
+    ).toEqual({ n: 0 });
   });
 });
 

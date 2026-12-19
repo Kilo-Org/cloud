@@ -12,6 +12,7 @@ import {
   mapSummaryRow,
   markProfilesReadyForEntries,
   markProfilesRunningForRun,
+  PARKED_REQUESTED_AT,
   readRunLaneAccounting,
   releaseProfileClaimsForEntries,
   routingTableToRows,
@@ -1007,6 +1008,66 @@ describe('chunked profile finalization entry filters', () => {
       roundTrips = 0;
       await releaseProfileClaimsForEntries(db, 'run-1', []);
       expect(roundTrips).toBe(0);
+    } finally {
+      sqlite.close();
+    }
+  });
+});
+
+describe('parked platform profile claims', () => {
+  it('refuses parked platform pending rows unless explicitly opted in', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    const db = sqliteD1(sqlite);
+    const insert = sqlite.prepare(
+      `INSERT INTO benchmark_profiles
+        (router, model, variant, engine_identity, repetitions, status, run_id,
+          requested_at, updated_at, platform_requested, user_requested)
+       VALUES ('efficient', ?, '', 'engine-1', 1, 'pending', NULL, ?, ?, ?, ?)`
+    );
+    sqlite
+      .prepare("INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, ?)")
+      .run('2026-01-01T00:00:00.000Z');
+    try {
+      insert.run('live-platform', '2026-02-01T00:00:00.000Z', '2026-02-01T00:00:00.000Z', 1, 0);
+      insert.run('parked-epoch', PARKED_REQUESTED_AT, PARKED_REQUESTED_AT, 1, 0);
+      insert.run('pre-cutover', '2025-12-01T00:00:00.000Z', '2025-12-01T00:00:00.000Z', 1, 0);
+      insert.run('user-pending', PARKED_REQUESTED_AT, PARKED_REQUESTED_AT, 0, 1);
+      const current = { engineIdentity: 'engine-1', repetitions: 1 };
+      const entries = [
+        { model: 'live-platform', variant: null },
+        { model: 'parked-epoch', variant: null },
+        { model: 'pre-cutover', variant: null },
+        { model: 'user-pending', variant: null },
+      ];
+      const claimed = await markProfilesRunningForRun(db, 'run-1', entries, current);
+      expect(claimed).toEqual([
+        { model: 'live-platform', variant: null },
+        { model: 'user-pending', variant: null },
+      ]);
+      const statuses = sqlite
+        .prepare("SELECT model, status, requested_at FROM benchmark_profiles ORDER BY model")
+        .all() as { model: string; status: string; requested_at: string }[];
+      expect(statuses.find(row => row.model === 'parked-epoch')).toEqual({
+        model: 'parked-epoch',
+        status: 'pending',
+        requested_at: PARKED_REQUESTED_AT,
+      });
+      expect(statuses.find(row => row.model === 'pre-cutover')?.status).toBe('pending');
+
+      const parkedEntries = [
+        { model: 'parked-epoch', variant: null },
+        { model: 'pre-cutover', variant: null },
+      ];
+      const optedIn = await markProfilesRunningForRun(
+        db,
+        'run-2',
+        parkedEntries,
+        current,
+        undefined,
+        { allowParkedPlatform: true }
+      );
+      expect(optedIn).toEqual(parkedEntries);
     } finally {
       sqlite.close();
     }

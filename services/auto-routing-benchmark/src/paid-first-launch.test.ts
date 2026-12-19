@@ -10,7 +10,12 @@ import {
 } from './run';
 import { reconcilePaidBenchmarkRequests } from './paid-benchmark';
 import { SERVING_RECONCILE_INCOMPLETE_REASON, SERVING_REUSE_CASE_MARKER } from './paid-case-store';
-import { insertRun, markProfilesRunningForRun, releaseUncommittedRunClaimsStatement } from './db';
+import {
+  insertRun,
+  markProfilesRunningForRun,
+  PARKED_REQUESTED_AT,
+  releaseUncommittedRunClaimsStatement,
+} from './db';
 
 /**
  * A first paid request for a pool the platform has never measured — the R09 case. On real
@@ -85,7 +90,12 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
 
   function seedActiveRequest(
     pairs: { model: string; variant: string }[],
-    options: { status?: string; serving?: readonly string[]; stage?: boolean } = {}
+    options: {
+      status?: string;
+      serving?: readonly string[];
+      covered?: readonly string[];
+      stage?: boolean;
+    } = {}
   ): string {
     const requestId = 'req-first';
     const at = '2026-11-20T00:00:00.000Z';
@@ -93,6 +103,7 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
     // the repetition count, the engine identity and each pair's `serving` verdict all come
     // from here, and are what the launch is compared against.
     const serving = new Set(options.serving ?? []);
+    const covered = new Set(options.covered ?? []);
     const plan = {
       version: 1,
       router: 'efficient',
@@ -105,7 +116,7 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
         variant: pair.variant,
         serving: serving.has(pair.model),
         missing: bitset(cases.length * REPETITIONS, !serving.has(pair.model)),
-        covered: bitset(cases.length * REPETITIONS, false),
+        covered: bitset(cases.length * REPETITIONS, covered.has(pair.model)),
         cost: cases.map(() => (serving.has(pair.model) ? 0 : 1)),
       })),
       counts: { reused: 0, covered: 0, shared: 0, exclusive: 0 },
@@ -1309,6 +1320,123 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
     expect(runCount()).toBe(1);
     expect(sent).toEqual([]);
     expect(providerCalls).toBe(0);
+  });
+
+  it('refuses to claim a parked platform pair when any quoted slot is Kilo-covered', async () => {
+    const requestId = seedActiveRequest([{ model: 'vendor/alpha', variant: '' }], {
+      covered: ['vendor/alpha'],
+    });
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id,
+            requested_at, updated_at, platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'pending', NULL, ?, ?, 1, 0)`
+      )
+      .run(engineIdentity, PARKED_REQUESTED_AT, PARKED_REQUESTED_AT);
+
+    const result = await startPaidRequestRun(env, requestId);
+
+    expect(result).toEqual({ runId: null, claimed: 0, skipped: ['pairs_claimed'] });
+    expect(profileRow('vendor/alpha')).toEqual({
+      status: 'pending',
+      run_id: null,
+      platform_requested: 1,
+      user_requested: 0,
+    });
+    expect(runCount()).toBe(0);
+    expect(sent).toEqual([]);
+  });
+
+  it('refuses to claim a parked platform pair whose staged cases are Kilo-covered', async () => {
+    const requestId = seedActiveRequest([{ model: 'vendor/alpha', variant: '' }]);
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET covered_by_kilo = 1
+        WHERE request_id = ? AND model = 'vendor/alpha'`
+      )
+      .run(requestId);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id,
+            requested_at, updated_at, platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'pending', NULL, ?, ?, 1, 0)`
+      )
+      .run(engineIdentity, PARKED_REQUESTED_AT, PARKED_REQUESTED_AT);
+
+    const result = await startPaidRequestRun(env, requestId);
+
+    expect(result).toEqual({ runId: null, claimed: 0, skipped: ['pairs_claimed'] });
+    expect(profileRow('vendor/alpha')).toEqual({
+      status: 'pending',
+      run_id: null,
+      platform_requested: 1,
+      user_requested: 0,
+    });
+    expect(runCount()).toBe(0);
+    expect(sent).toEqual([]);
+  });
+
+  it('claims a parked platform pair at user cost when no quoted slot is Kilo-covered', async () => {
+    const requestId = seedActiveRequest([{ model: 'vendor/alpha', variant: '' }]);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id,
+            requested_at, updated_at, platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'pending', NULL, ?, ?, 1, 0)`
+      )
+      .run(engineIdentity, PARKED_REQUESTED_AT, PARKED_REQUESTED_AT);
+
+    const result = await startPaidRequestRun(env, requestId);
+    const runId = `user-paid-${requestId}`;
+
+    expect(result).toEqual({ runId, claimed: 1, skipped: [] });
+    expect(profileRow('vendor/alpha')).toEqual({
+      status: 'running',
+      run_id: runId,
+      platform_requested: 1,
+      user_requested: 0,
+    });
+    expect(runCount()).toBe(1);
+    expect(sent).toEqual([{ runId, kind: 'decider', model: 'vendor/alpha', schedulerWake: true }]);
+  });
+
+  it('keeps a parked platform row parked when retrying its failed measurement', async () => {
+    const requestId = seedActiveRequest([{ model: 'vendor/alpha', variant: '' }], {
+      covered: ['vendor/alpha'],
+    });
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id,
+            failure_reason, failure_class, failure_attempts, model_failure_attempts,
+            first_failed_at, retry_after, requested_at, updated_at, completed_at,
+            platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'failed', NULL,
+          'provider is unavailable', 'provider_unavailable', 1, 1,
+          '2026-01-02T00:00:00.000Z', '2026-01-03T00:00:00.000Z', ?, ?, ?, 1, 0)`
+      )
+      .run(
+        engineIdentity,
+        PARKED_REQUESTED_AT,
+        '2026-01-02T00:00:00.000Z',
+        '2026-01-02T00:00:00.000Z'
+      );
+
+    const result = await startPaidRequestRun(env, requestId);
+
+    expect(result).toEqual({ runId: null, claimed: 0, skipped: ['pairs_claimed'] });
+    const row = sqlite
+      .prepare(
+        `SELECT status, requested_at FROM benchmark_profiles
+        WHERE router = 'efficient' AND model = 'vendor/alpha' AND variant = ''
+          AND engine_identity = ? AND repetitions = 3`
+      )
+      .get(engineIdentity);
+    expect(row).toEqual({ status: 'pending', requested_at: PARKED_REQUESTED_AT });
+    expect(runCount()).toBe(0);
   });
 
   // --- launch concurrency fences ------------------------------------------------------

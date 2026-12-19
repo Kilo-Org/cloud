@@ -62,7 +62,9 @@ import {
 import type { OfflineSweep } from './scoreboard/schema';
 import { noLiveBenchmarkChunks } from './profile-entry-claims';
 import {
+  LIVE_PLATFORM_PROFILE_SQL,
   PAID_CASE_UNUSABLE_REASON,
+  PARKED_REQUESTED_AT,
   platformCoverageStatements,
   recoverablePendingOutputPayloadSql,
   settledMissingSettlementId,
@@ -101,6 +103,7 @@ type ModelSummaryRow = typeof modelSummaries.$inferSelect;
 
 // Every row-count constant below is bounded by this one number.
 export { D1_MAX_BOUND_PARAMETERS } from './d1-limits';
+export { PARKED_REQUESTED_AT } from './paid-case-store';
 
 // D1 rejects statements with too many bound variables. A model summary insert
 // binds 18 values per row (including variant), so 5 rows keeps each INSERT
@@ -1236,9 +1239,10 @@ export async function isPlatformPoolPair(
 ): Promise<boolean> {
   const row = await db
     .prepare(
-      `SELECT 1 FROM benchmark_profiles
-      WHERE router = ? AND model = ? AND variant = ? AND engine_identity = ?
-        AND repetitions = ? AND platform_requested = 1
+      `SELECT 1 FROM benchmark_profiles AS profile
+      WHERE profile.router = ? AND profile.model = ? AND profile.variant = ?
+        AND profile.engine_identity = ? AND profile.repetitions = ?
+        AND ${LIVE_PLATFORM_PROFILE_SQL}
       LIMIT 1`
     )
     .bind(
@@ -1303,13 +1307,6 @@ export async function ensureBenchmarkCutover(
   // out of `readBenchmarkCutover` (the caller then fails closed).
   return cutoverAt ?? nowIso;
 }
-
-/**
- * `requested_at` of work that is parked: earlier than any cutover, so the drain's
- * `requested_at >= cutover` filter never picks it up. An explicit admin requeue or a new
- * membership commit re-stamps it.
- */
-export const PARKED_REQUESTED_AT = '1970-01-01T00:00:00.000Z';
 
 /**
  * Park the registry claims of the given runs, without touching measurement rows or
@@ -3177,7 +3174,15 @@ export async function markProfilesRunningForRun(
   entries: readonly BenchmarkPair[],
   current: { router?: AutoRouter; engineIdentity: string; repetitions: number },
   nowIso: string = new Date().toISOString(),
-  options: { includeRemeasures?: boolean } = {}
+  options: {
+    includeRemeasures?: boolean;
+    /**
+     * Opt a pending parked platform claim into a user-funded paid launch. Default false:
+     * a parked `platform_requested = 1` row must not be re-claimed by a run that could
+     * resume Kilo-funded work. May be a predicate for per-entry opt-in.
+     */
+    allowParkedPlatform?: boolean | ((entry: BenchmarkPair) => boolean);
+  } = {}
 ): Promise<BenchmarkPair[]> {
   if (entries.length === 0) return [];
   const orm = drizzle(db);
@@ -3186,8 +3191,21 @@ export async function markProfilesRunningForRun(
   // already claimed by another run updates 0 rows and is dropped, so the pair
   // is measured once instead of being benchmarked (and billed) twice.
   const claimed = new Array<boolean>(entries.length).fill(false);
-  const claimStatements = entries.map(entry =>
-    orm
+  const livePlatformOrNonPlatform = sql`(
+    ${benchmarkProfiles.platform_requested} = 0
+    OR (
+      ${benchmarkProfiles.requested_at} <> ${PARKED_REQUESTED_AT}
+      AND ${benchmarkProfiles.requested_at} >= COALESCE(
+        (SELECT cutover_at FROM benchmark_cutover WHERE id = 1), ''
+      )
+    )
+  )`;
+  const claimStatements = entries.map(entry => {
+    const allowParked =
+      typeof options.allowParkedPlatform === 'function'
+        ? options.allowParkedPlatform(entry)
+        : options.allowParkedPlatform === true;
+    return orm
       .update(benchmarkProfiles)
       .set({
         status: 'running',
@@ -3204,12 +3222,14 @@ export async function markProfilesRunningForRun(
           eq(benchmarkProfiles.engine_identity, current.engineIdentity),
           eq(benchmarkProfiles.repetitions, current.repetitions),
           or(
-            eq(benchmarkProfiles.status, 'pending'),
+            allowParked
+              ? eq(benchmarkProfiles.status, 'pending')
+              : and(eq(benchmarkProfiles.status, 'pending'), livePlatformOrNonPlatform),
             and(eq(benchmarkProfiles.status, 'running'), eq(benchmarkProfiles.run_id, runId))
           )
         )
-      )
-  );
+      );
+  });
   const claimResults = (await orm.batch(
     claimStatements as unknown as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]
   )) as Array<{ meta: { changes?: number } }>;

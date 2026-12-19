@@ -266,7 +266,7 @@ import { applyProbeActivations } from './probe-activation';
 import { BenchmarkProbeFamilyError, runCancellableProbeCase } from './probe/executor';
 import { agenticEligibilityView, pairsMissingProbeResults } from './probe/eligibility';
 import { pauseUnfundedPaidRequests } from './paid-benchmark';
-import { PaidBenchmarkPlanSchema } from './paid-benchmark-plan';
+import { PaidBenchmarkPlanSchema, decodePlanPairBits } from './paid-benchmark-plan';
 import { readAutoRoutingBenchmarkSecret } from './secrets';
 
 /** One exact Pool entry identity used throughout a decider/classifier run. */
@@ -6170,7 +6170,8 @@ function reopenRetryableFailedPairStatements(
       .prepare(
         `UPDATE benchmark_profiles
         SET status = 'pending', run_id = NULL, failure_reason = NULL, retry_after = NULL,
-          requested_at = ?1, updated_at = ?1, completed_at = NULL
+          requested_at = CASE WHEN platform_requested = 1 THEN requested_at ELSE ?1 END,
+          updated_at = ?1, completed_at = NULL
         WHERE router = ?2 AND model = ?3 AND engine_identity = ?4 AND repetitions = ?5
           AND status = 'failed'
           AND variant IN (SELECT value FROM json_each(?6))
@@ -6343,6 +6344,27 @@ export async function startPaidRequestRun(
     ]);
     return { runId: null, claimed: 0, skipped: ['nothing_left'] };
   }
+  // Any pair with even one Kilo-covered slot in the frozen quote or its staged cases
+  // cannot claim a parked platform row: re-claiming it would resume Kilo-funded work
+  // after operator cancellation. A pair with zero covered slots is 100% user-funded and
+  // may still claim the parked row at user cost.
+  const coveredPairKeys = new Set<string>();
+  for (const pair of frozenPairs) {
+    if (decodePlanPairBits(pair).covered.some(byte => byte !== 0)) {
+      coveredPairKeys.add(exactPairKey(pair.model, variantFromStorage(pair.variant)));
+    }
+  }
+  {
+    const coveredRows = await env.BENCH_DB.prepare(
+      `SELECT DISTINCT model, variant FROM paid_benchmark_request_cases
+      WHERE request_id = ? AND covered_by_kilo = 1`
+    )
+      .bind(request.id)
+      .all<{ model: string; variant: string }>();
+    for (const row of coveredRows.results) {
+      coveredPairKeys.add(exactPairKey(row.model, variantFromStorage(row.variant)));
+    }
+  }
   const current = { router, engineIdentity, repetitions: policy.deciderRepetitions };
   const readyRows = await listReadyCurrentProfilesForEntries(env.BENCH_DB, current, entries);
   // Serving evidence is a ready row that names a real measuring run, the same rule the quote
@@ -6492,8 +6514,13 @@ export async function startPaidRequestRun(
     current,
     undefined,
     // A paid launch measures only the fresh slots this request paid for; remeasures are the
-    // platform's path to refresh a serving pair and must never be claimed here.
-    { includeRemeasures: false }
+    // platform's path to refresh a serving pair and must never be claimed here. A parked
+    // platform row may only be claimed for a pair with zero Kilo-covered slots.
+    {
+      includeRemeasures: false,
+      allowParkedPlatform: entry =>
+        !coveredPairKeys.has(exactPairKey(entry.model, entry.variant)),
+    }
   );
   if (claimed.length < measured.length) {
     // A run's snapshot must name every pair its plan stages, or initialization fails it

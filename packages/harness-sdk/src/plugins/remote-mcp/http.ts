@@ -155,27 +155,10 @@ const canonicalResponseUrl = (value: string): string | undefined => {
   return parsed.href;
 };
 
-/** Whether an error or its cause chain reports a redirect rejection from `fetch`. */
-const isRedirectError = (error: unknown, depth = 0): boolean => {
-  if (depth > 4) {
-    return false;
-  }
-  if (typeof error === 'string') {
-    return /redirect/iu.test(error);
-  }
-  if (!(error instanceof Error)) {
-    return false;
-  }
-  if (/redirect/iu.test(error.message)) {
-    return true;
-  }
-  return isRedirectError(error.cause, depth + 1);
-};
-
 /**
- * Whether a reply came from a URL other than the one requested: a 3xx a custom
- * `fetch` failed to follow as an error, an opaque redirect, or a `fetch` that
- * followed the redirect transparently and answered with the final URL.
+ * Whether a reply came from a URL other than the one requested: a 3xx from
+ * `redirect: 'manual'`, an opaque redirect, or a `fetch` that ignored the
+ * option, followed the redirect and answered with the final URL.
  */
 const redirected = (response: Response, asked: string): boolean => {
   if (
@@ -204,22 +187,6 @@ const discard = (response: Response): void => {
   }
 };
 
-/** Runs one request and turns redirect `TypeError` rejections into plain `Error`s. */
-const sendRequest = async (
-  host: RemoteMcpFetchHost,
-  url: string | URL,
-  init: RemoteMcpRequest
-): Promise<Response> => {
-  try {
-    return await host.fetch(url, init);
-  } catch (error) {
-    if (error instanceof TypeError && isRedirectError(error)) {
-      throw new Error('remote MCP request was redirected', { cause: error });
-    }
-    throw error;
-  }
-};
-
 /**
  * The `fetch` the transport is given: the caller's, under the deadline.
  *
@@ -228,8 +195,9 @@ const sendRequest = async (
  * open, and `fetch` resolves when the headers arrive, before the body is read.
  * So the link stays until the operation ends (`stop`), not until the request
  * resolves: removing it earlier would leave the server sending into nothing.
- * Requests must use HTTP(S), and a redirect reply is refused before the
- * transport reads it.
+ * Requests must use HTTP(S). Redirects are not followed: `manual` returns the
+ * 3xx or opaque redirect uniformly across runtimes, and the reply is refused
+ * before the transport reads it.
  */
 const bounded =
   (host: RemoteMcpFetchHost, deadline: Deadline): RemoteMcpFetch =>
@@ -239,10 +207,10 @@ const bounded =
     if (upstream !== undefined && upstream !== null) {
       deadline.link(upstream);
     }
-    const response = await sendRequest(host, url, {
+    const response = await host.fetch(url, {
       ...init,
       signal: deadline.signal,
-      redirect: 'error',
+      redirect: 'manual',
     });
     if (redirected(response, asked)) {
       discard(response);

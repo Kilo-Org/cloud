@@ -53,19 +53,8 @@ describe('request URL schemes', () => {
   });
 });
 
-describe('redirect errors thrown by fetch', () => {
-  it('converts a redirect TypeError into a plain Error', async () => {
-    const redirectRejection = new TypeError('fetch failed', {
-      cause: new Error('unexpected redirect'),
-    });
-    const caught = await caughtFrom(async () => {
-      throw redirectRejection;
-    });
-    expect(caught).toBeInstanceOf(Error);
-    expect(caught).not.toBeInstanceOf(TypeError);
-  });
-
-  it('keeps non-redirect TypeErrors unchanged', async () => {
+describe('errors thrown by fetch', () => {
+  it('keeps a generic TypeError rejection unchanged', async () => {
     const networkRejection = new TypeError('Failed to fetch');
     const caught = await caughtFrom(async () => {
       throw networkRejection;
@@ -104,7 +93,10 @@ describe('discovery redirect with an existing OAuth client registration', () => 
         remoteMcpSignIn(oauthServerFor(served.url), {
           fetch: async (_url, init) => {
             seen.push(init?.redirect);
-            throw new TypeError('fetch failed', { cause: new Error('unexpected redirect') });
+            return new Response('', {
+              status: 302,
+              headers: { location: 'https://elsewhere.test/' },
+            });
           },
           authProvider,
         })
@@ -112,6 +104,7 @@ describe('discovery redirect with an existing OAuth client registration', () => 
     );
     expect(error.kind).toBe('unreachable');
     expect(opened).toBe(0);
-    expect(seen.every(redirect => redirect === 'error')).toBe(true);
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every(redirect => redirect === 'manual')).toBe(true);
   });
 });

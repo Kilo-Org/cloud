@@ -12,9 +12,6 @@ const redirectingFetch =
   (seen: (string | undefined)[]) =>
   async (_url: string | URL, init?: { readonly redirect?: string }): Promise<Response> => {
     seen.push(init?.redirect);
-    if (init?.redirect === 'error') {
-      throw new TypeError('fetch failed: redirect');
-    }
     return redirectResponse('https://elsewhere.test/');
   };
 
@@ -71,7 +68,7 @@ describe('signing in to an OAuth server', () => {
 });
 
 describe('outbound redirect replies', () => {
-  it('asks fetch to reject redirects and overrides a caller asking to follow them', async () => {
+  it('asks fetch not to follow redirects and overrides a caller asking to follow them', async () => {
     const seen: (string | undefined)[] = [];
     const host = {
       fetch: async (_url: string | URL, init?: { readonly redirect?: string }) => {
@@ -85,7 +82,7 @@ describe('outbound redirect replies', () => {
     } finally {
       deadline.stop();
     }
-    expect(seen).toEqual(['error']);
+    expect(seen).toEqual(['manual']);
   });
 
   it('rejects a 3xx reply and an opaque redirect', async () => {
@@ -247,7 +244,7 @@ describe('redirect replies during OAuth sign-in', () => {
     );
     expect(error.kind).toBe('unreachable');
     expect(seen.length).toBeGreaterThan(0);
-    expect(seen.every(redirect => redirect === 'error')).toBe(true);
+    expect(seen.every(redirect => redirect === 'manual')).toBe(true);
   });
 });
 

@@ -272,7 +272,7 @@ describe('outbound redirect replies', () => {
     );
     expect(error.kind).toBe('unreachable');
     expect(seen.length).toBeGreaterThan(0);
-    expect(seen.every(redirect => redirect === 'error')).toBe(true);
+    expect(seen.every(redirect => redirect === 'manual')).toBe(true);
   });
 });
 

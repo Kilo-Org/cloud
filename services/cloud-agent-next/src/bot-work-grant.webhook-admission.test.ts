@@ -1,5 +1,6 @@
 import { STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION } from '@kilocode/sts-contracts';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { WEB_PRODUCTION_ORIGINS } from '@kilocode/worker-utils/web-internal-credential';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from './types.js';
 import { authorizeBotSession, type BotGrantBinding } from './bot-work-grant.js';
 
@@ -33,7 +34,18 @@ function envWith(sts: unknown, allowed: boolean) {
   return { env, authorizeDispatch };
 }
 
+function productionEnv(authorizeDispatch: unknown) {
+  return {
+    ENVIRONMENT: 'production',
+    KILOCODE_BACKEND_BASE_URL: WEB_PRODUCTION_ORIGINS[0],
+    STS: { mintTokens: vi.fn() },
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+    WEBHOOK_RUNTIME_ADMISSION: { authorizeDispatch },
+  } as unknown as Env;
+}
+
 beforeEach(() => readStsToken.mockReset());
+afterEach(() => vi.unstubAllGlobals());
 
 describe('webhook runtime admission sender', () => {
   it('passes the minted STS token to authorizeDispatch', async () => {
@@ -83,5 +95,70 @@ describe('webhook runtime admission sender', () => {
     ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
     expect(readStsToken).not.toHaveBeenCalled();
     expect(authorizeDispatch).toHaveBeenCalledExactlyOnceWith(dispatch, undefined);
+  });
+
+  it('starts the web admission request concurrently with webhook dispatch', async () => {
+    readStsToken.mockResolvedValue({ kind: 'token', token: 'admission-token' });
+    let resolveDispatch!: (allowed: boolean) => void;
+    const authorizeDispatch = vi.fn(
+      () => new Promise<boolean>(resolve => (resolveDispatch = resolve))
+    );
+    let resolveFetch!: (response: Response) => void;
+    const fetchMock = vi.fn(() => new Promise<Response>(resolve => (resolveFetch = resolve)));
+    vi.stubGlobal('fetch', fetchMock);
+    const env = productionEnv(authorizeDispatch);
+
+    const promise = authorizeBotSession({ env, binding: source, sessionId, phase: 'prepare' });
+    try {
+      await vi.waitFor(
+        () => {
+          expect(authorizeDispatch).toHaveBeenCalled();
+          expect(fetchMock).toHaveBeenCalled();
+        },
+        { timeout: 200 }
+      );
+    } finally {
+      resolveDispatch(true);
+      resolveFetch(new Response(null, { status: 204 }));
+    }
+    await expect(promise).resolves.toBeUndefined();
+  });
+
+  it('rejects a webhook denial without waiting for the web admission response', async () => {
+    readStsToken.mockResolvedValue({ kind: 'token', token: 'admission-token' });
+    const authorizeDispatch = vi.fn(async () => false);
+    let resolveFetch!: (response: Response) => void;
+    const fetchMock = vi.fn(() => new Promise<Response>(resolve => (resolveFetch = resolve)));
+    vi.stubGlobal('fetch', fetchMock);
+    const env = productionEnv(authorizeDispatch);
+
+    await expect(
+      authorizeBotSession({ env, binding: source, sessionId, phase: 'prepare' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(fetchMock).toHaveBeenCalled();
+    resolveFetch(new Response(null, { status: 403 }));
+    await Promise.resolve();
+  });
+
+  it('keeps webhook denial precedence when the web admission rejects first', async () => {
+    readStsToken.mockResolvedValue({ kind: 'token', token: 'admission-token' });
+    let resolveDispatch!: (allowed: boolean) => void;
+    const authorizeDispatch = vi.fn(
+      () => new Promise<boolean>(resolve => (resolveDispatch = resolve))
+    );
+    let rejectFetch!: (error: Error) => void;
+    const fetchMock = vi.fn(() => new Promise<Response>((_, reject) => (rejectFetch = reject)));
+    vi.stubGlobal('fetch', fetchMock);
+    const env = productionEnv(authorizeDispatch);
+
+    const promise = authorizeBotSession({ env, binding: source, sessionId, phase: 'prepare' });
+    promise.catch(() => {});
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled(), { timeout: 200 });
+    rejectFetch(new Error('web unavailable'));
+    await Promise.resolve();
+    await Promise.resolve();
+    resolveDispatch(false);
+
+    await expect(promise).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 });

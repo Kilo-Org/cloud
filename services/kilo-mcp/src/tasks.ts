@@ -183,21 +183,26 @@ function deriveHistoryOutcome(
   const errorVal = message?.['error'] ?? info?.['error'] ?? entry['error'];
 
   const errorRecord = asRecord(errorVal);
+  const errorData = asRecord(errorRecord?.['data']);
   const errorText =
     typeof errorVal === 'string' && errorVal.length > 0
       ? errorVal
       : typeof errorRecord?.['message'] === 'string' && errorRecord['message'].length > 0
         ? errorRecord['message']
-        : typeof errorRecord?.['name'] === 'string' && errorRecord['name'].length > 0
-          ? errorRecord['name']
-          : undefined;
+        : typeof errorData?.['message'] === 'string' && errorData['message'].length > 0
+          ? errorData['message']
+          : typeof errorRecord?.['name'] === 'string' && errorRecord['name'].length > 0
+            ? errorRecord['name']
+            : undefined;
 
   if (
     statusRaw === 'interrupted' ||
     statusRaw === 'cancelled' ||
     statusRaw === 'aborted' ||
     finishRaw === 'cancelled' ||
-    finishRaw === 'aborted'
+    finishRaw === 'aborted' ||
+    errorRecord?.['type'] === 'aborted' ||
+    errorRecord?.['name'] === 'MessageAbortedError'
   ) {
     return { status: 'cancelled', ...(errorText ? { statusMessage: errorText } : {}) };
   }

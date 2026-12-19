@@ -894,5 +894,70 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
       CHILD_ID_1
     );
     expect(retriedFallback.status).toBe('completed');
+
+    // Case F: interrupted native v2 (`error.type === 'aborted'`) and v1 (`MessageAbortedError` + `data.message`)
+    // classify as 'cancelled' instead of 'failed'.
+    for (const [entry, expectedMsg] of [
+      [
+        { message: { type: 'assistant', error: { type: 'aborted', message: 'Stopped by user' } } },
+        'Stopped by user',
+      ],
+      [
+        {
+          info: {
+            role: 'assistant',
+            error: { name: 'MessageAbortedError', data: { message: 'Aborted turn' } },
+          },
+        },
+        'Aborted turn',
+      ],
+    ] as const) {
+      const abortedFetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        );
+        if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
+          return new Response(
+            JSON.stringify({
+              result: {
+                data: {
+                  sessionId: CHILD_ID_1,
+                  title: 'Aborted sibling chat',
+                  execution: null,
+                },
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.pathname === '/api/trpc/cloudAgentNext.getSessionMessagesPage') {
+          return new Response(
+            JSON.stringify({
+              result: {
+                data: {
+                  kind: 'success',
+                  messages: [entry],
+                  nextCursor: null,
+                },
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response('not found', { status: 404 });
+      }) as unknown as typeof fetch;
+
+      const abortedTask = await getMcpTask(
+        {
+          auth: CHILD_AUTH,
+          catalog: CATALOG,
+          webBaseUrl: 'https://app.kilo.ai',
+          fetchImpl: abortedFetch,
+        },
+        CHILD_ID_1
+      );
+      expect(abortedTask.status).toBe('cancelled');
+      expect(abortedTask.statusMessage).toBe(expectedMsg);
+    }
   });
 });

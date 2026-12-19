@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { KILO_API_UTS_SCOPES, KILO_CLI_CLIENT_ID, type UtsOrgRole } from '@kilocode/uts-contracts';
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, gt, sql, type SQL } from 'drizzle-orm';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { browserSessions, subjectOperations } from '../db/schema';
 import {
@@ -97,6 +97,33 @@ export async function subjectsAuthorityFenced(
   return rows[0]?.fenced === true;
 }
 
+/** The `authorityVersion` carried by a prefetched answer, when one was checked. */
+export function authorityAnswerVersion(answer: OrgAuthorityAnswer | null): number | undefined {
+  return answer === null || answer.kind === 'unavailable' ? undefined : answer.authorityVersion;
+}
+
+/** The newer-operation predicate for an already locked subject. */
+export function authorityVersionFenceSql(
+  subject: string,
+  authorityVersion: number | undefined
+): SQL {
+  if (authorityVersion === undefined) return sql<boolean>`false`;
+  return sql`EXISTS (
+    SELECT 1 FROM uts.subject_operations
+    WHERE target = ${subject} AND source_version > ${String(authorityVersion)}::bigint
+  )`;
+}
+
+/** The prepared-hold (and optional newer-operation) predicate for an already locked subject. */
+export function authorityFenceSql(subject: string, authorityVersion: number | undefined): SQL {
+  const preparedHold = sql`EXISTS (
+    SELECT 1 FROM uts.authority_holds
+    WHERE subject = ${subject} AND state = 'prepared'
+  )`;
+  if (authorityVersion === undefined) return preparedHold;
+  return sql`(${preparedHold} OR ${authorityVersionFenceSql(subject, authorityVersion)})`;
+}
+
 /**
  * The subject's shared advisory lock, followed by its prepared hold and, when an
  * `authorityVersion` is present, the newer-operation check. The lock is a separate statement so
@@ -109,26 +136,8 @@ async function authorityFenced(
   authorityVersion: number | undefined
 ): Promise<boolean> {
   if (!(await tryLockSubjectShared(tx, subject))) return true;
-  if (authorityVersion === undefined) {
-    const { rows } = await tx.execute<{ fenced: boolean }>(sql`
-      SELECT EXISTS (
-        SELECT 1 FROM uts.authority_holds
-        WHERE subject = ${subject} AND state = 'prepared'
-      ) AS fenced
-    `);
-    return rows[0]?.fenced === true;
-  }
   const { rows } = await tx.execute<{ fenced: boolean }>(sql`
-    SELECT (
-      EXISTS (
-        SELECT 1 FROM uts.authority_holds
-        WHERE subject = ${subject} AND state = 'prepared'
-      )
-      OR EXISTS (
-        SELECT 1 FROM uts.subject_operations
-        WHERE target = ${subject} AND source_version > ${String(authorityVersion)}::bigint
-      )
-    ) AS fenced
+    SELECT (${authorityFenceSql(subject, authorityVersion)}) AS fenced
   `);
   return rows[0]?.fenced === true;
 }

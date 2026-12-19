@@ -1,5 +1,6 @@
 import { WorktreeGrantBindingSchema } from '@kilocode/worker-utils/worktree-runtime-grant';
 import { WorkspaceParentBindingSchema } from '@kilocode/worker-utils/workspace-sidebar-grant';
+import type pg from 'pg';
 import { expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import {
@@ -10,6 +11,35 @@ import {
 import { insertAccount, insertBrowserSession, randomHash, TestDatabase } from './harness';
 
 const environment = 'development';
+
+type CapturedQuery = { text: string; values: readonly unknown[] };
+
+/** Records each statement the client sends so a test can assert the SQL a store builds. */
+function captureQueries(client: pg.Client): CapturedQuery[] {
+  const captured: CapturedQuery[] = [];
+  const original = client.query.bind(client) as (...args: unknown[]) => unknown;
+  const query = (...args: unknown[]) => {
+    const [first, second] = args;
+    if (typeof first === 'string') {
+      captured.push({ text: first, values: Array.isArray(second) ? second : [] });
+    } else if (first !== null && typeof first === 'object') {
+      const config = first as { text?: unknown; values?: unknown };
+      if (typeof config.text === 'string') {
+        captured.push({
+          text: config.text,
+          values: Array.isArray(second)
+            ? second
+            : Array.isArray(config.values)
+              ? config.values
+              : [],
+        });
+      }
+    }
+    return original(...args);
+  };
+  client.query = query as typeof client.query;
+  return captured;
+}
 
 it('serializes workspace retirement against renewal and derivation on two connections', async () => {
   const db = await TestDatabase.create();
@@ -137,7 +167,12 @@ it('serializes workspace retirement against renewal and derivation on two connec
     expect(await renewal).toBeNull();
 
     await owner.query('BEGIN');
-    await owner.query('SELECT uts.lock_subject($1)', [account]);
+    // Revoke and derive both take the subject lock shared and serialize on the per-grant lock,
+    // so hold that lock to queue the revoke ahead of the derive deterministically.
+    await owner.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended('workspace_sidebar_grant:' || $1::uuid::text, 0))",
+      [parent.grantId]
+    );
     const sidebarStop = sidebarGrant(
       storeA,
       environment,
@@ -329,6 +364,76 @@ it('X-c2c8271a1d: refuses a sidebar verify proof issued before the parent renewa
     // …and a proof at or after the renewal verifies.
     expect(await verify(renewedAt)).not.toBeNull();
     expect(await verify(renewedAt + 60)).not.toBeNull();
+  } finally {
+    await db.drop();
+  }
+}, 30_000);
+
+it('folds the subject and proof revoked-key checks into one predicate on sidebar verify', async () => {
+  const db = await TestDatabase.create();
+  try {
+    const owner = await db.connectAsOwner();
+    const app = await db.connect('uts_app_a');
+    const captured = captureQueries(app);
+    const store = new IdentityStore(app);
+    const account = await insertAccount(owner);
+    const id = await insertBrowserSession(owner, account);
+    const issuedAt = new Date(Date.now() - 60_000);
+    const subjectKid = 'workspace-subject-kid';
+    const proofKid = 'workspace-proof-kid';
+    await owner.query(
+      "UPDATE uts.browser_sessions SET handle_hash=$3, handle_issued_at=$2, handle_auth_time=$2, handle_amr='{oauth}' WHERE id=$1",
+      [id, issuedAt, randomHash()]
+    );
+    const source = { id, issuedAt, kid: subjectKid };
+    const parent = WorkspaceParentBindingSchema.parse({
+      grantId: crypto.randomUUID(),
+      authorizationId: crypto.randomUUID(),
+      workspaceSessionId: `workspace_${crypto.randomUUID()}`,
+      worktreeId: `worktree_${crypto.randomUUID()}`,
+      ownerId: account,
+      organizationId: null,
+      deadline: Math.floor(issuedAt.getTime() / 1000) + 600,
+    });
+    expect(
+      await sidebarGrant(
+        store,
+        environment,
+        { action: 'register', admission: 'fixture', parent },
+        source,
+        null
+      )
+    ).not.toBeNull();
+    const proofIssuedAt = Math.floor(issuedAt.getTime() / 1000) + 30;
+    const verify = (kid: string) => {
+      captured.length = 0;
+      return sidebarGrant(
+        store,
+        environment,
+        { action: 'verify', parent, operation: { type: 'list' }, proof: 'fixture-proof' },
+        undefined,
+        null,
+        kid,
+        proofIssuedAt
+      );
+    };
+    const revokedKeyProbe = /from\s+(?:"uts"\.)?"?runtime_delegation_revoked_keys"?/g;
+    const deadlineQuery = () => {
+      const query = captured.find(entry => entry.text.includes('runtime_delegation_revoked_keys'));
+      expect(query).toBeDefined();
+      return query!;
+    };
+    for (const kid of [subjectKid, proofKid]) {
+      expect(await verify(kid)).not.toBeNull();
+      const query = deadlineQuery();
+      expect(query.text.match(revokedKeyProbe)).toHaveLength(1);
+      if (kid === proofKid) expect(query.values).toContain(proofKid);
+    }
+    // Revoking the proof key alone refuses the verify while the subject key remains live.
+    await owner.query('INSERT INTO uts.runtime_delegation_revoked_keys (kid) VALUES ($1)', [
+      proofKid,
+    ]);
+    expect(await verify(proofKid)).toBeNull();
   } finally {
     await db.drop();
   }

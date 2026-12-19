@@ -461,6 +461,177 @@ export function exportTrailer(failedSources: string[]): string {
   })}\n`;
 }
 
+export type StreamExportSourcesInput = {
+  adapters: SourceAdapter[];
+  initialAdapter: SourceAdapter;
+  subject: ExportSubject;
+  snapshotAt: string;
+  writer: ExportChunkWriter;
+  encoder: TextEncoder;
+  processingStartedAt: number;
+  deadlineError?: () => TerminalExportError | undefined;
+  now?: () => number;
+  onActiveSource?: (source: string) => void;
+  onSourceFailed?: (source: string, cause: unknown) => void;
+};
+
+export type StreamExportSourcesResult = {
+  failedSources: string[];
+  pageCount: number;
+  recordCount: number;
+  uncompressedBytes: number;
+};
+
+type SourceReadTarget = {
+  adapter: SourceAdapter;
+  cursor: ExportCursor | null;
+};
+
+type PageReadOutcome = { ok: true; page: SourcePage } | { ok: false; error: unknown };
+
+type StartedPageRead = {
+  adapter: SourceAdapter;
+  sourceName: string;
+  pageNumber: number;
+  outcome: Promise<PageReadOutcome>;
+};
+
+/**
+ * Read every selected source page into `writer`, keeping one page read in flight while
+ * the previous page is serialized, compressed, and uploaded. The lookahead is bounded to
+ * a single page and a single warehouse query, so it never contends for the warehouse's
+ * one-connection pool or buffers more than one page.
+ */
+export async function streamExportSources(
+  input: StreamExportSourcesInput
+): Promise<StreamExportSourcesResult> {
+  const { adapters, subject, snapshotAt, writer, encoder } = input;
+  const now = input.now ?? Date.now;
+  const failedSources: string[] = [];
+  let pageCount = 0;
+  let recordCount = 0;
+  let uncompressedBytes = 0;
+
+  const beginPageRead = (
+    adapter: SourceAdapter,
+    cursor: ExportCursor | null,
+    pageNumber: number
+  ): StartedPageRead => {
+    const readPage = adapter.readPage;
+    if (!readPage) throw new Error('Export job has an invalid current source');
+    const sourceName = adapter.name;
+    const pageLimit = adapter.pageSize ?? PAGE_SIZE;
+    // Every rejection is folded into an outcome so an abandoned lookahead can never
+    // surface as an unhandled rejection when a write fails or the deadline fires.
+    const outcome = (async (): Promise<PageReadOutcome> => {
+      try {
+        return {
+          ok: true,
+          page: await readPage({ subject, snapshotAt, cursor, limit: pageLimit }),
+        };
+      } catch (error) {
+        return { ok: false, error };
+      }
+    })();
+    return { adapter, sourceName, pageNumber, outcome };
+  };
+
+  const deadlineTriggered = () => input.deadlineError?.();
+  const sourceDeadlineExceeded = () => now() - input.processingStartedAt >= SOURCE_PROCESSING_MS;
+
+  let nextTarget: SourceReadTarget | null = { adapter: input.initialAdapter, cursor: null };
+  let pending: StartedPageRead | undefined;
+
+  while (nextTarget || pending) {
+    const expired = deadlineTriggered();
+    if (expired) throw expired;
+    if (sourceDeadlineExceeded()) {
+      throw deadlineTriggered() ?? exportDeadlineError();
+    }
+    if (!pending) {
+      if (!nextTarget) break;
+      pending = beginPageRead(nextTarget.adapter, nextTarget.cursor, pageCount + 1);
+      nextTarget = null;
+    }
+    const current = pending;
+    pending = undefined;
+    input.onActiveSource?.(current.sourceName);
+    // One span per page rather than per source: the loop advances cursors and adapters
+    // with continue/break, so a per-source span cannot wrap it without restructuring
+    // the control flow. Group by export.source to get per-source totals. The nested
+    // postgres_read_page span splits read time from compress-and-write time.
+    //
+    // Every key below stays a leaf under the export.page object. Setting a scalar at
+    // export.page alongside export.page.* silently loses the nested keys, because
+    // dotted attribute names are expanded into nested objects on export and a scalar
+    // cannot also be an object.
+    const processed = await withSpan(
+      'export_source_page',
+      { 'export.source': current.sourceName, 'export.page.number': current.pageNumber },
+      async span => {
+        const outcome = await current.outcome;
+        if (!outcome.ok) {
+          if (deadlineTriggered()) throw deadlineTriggered();
+          // A terminal error is a decision the adapter has already made about the
+          // whole export — `kilocode_users` raises one when the subject is absent
+          // from the snapshot, carrying the message the requester is meant to see.
+          // Wrapping it would demote that to a skipped source and hand back a file
+          // missing its identity section with nothing saying why.
+          if (outcome.error instanceof TerminalExportError) throw outcome.error;
+          throw new SourceReadError(current.sourceName, outcome.error);
+        }
+        const result = outcome.page;
+        let continuation: SourceReadTarget | null;
+        if (result.nextCursor) {
+          continuation = { adapter: current.adapter, cursor: result.nextCursor };
+        } else {
+          const nextAdapter = nextReadableAdapter(adapters, current.adapter);
+          continuation =
+            nextAdapter && nextAdapter.readPage ? { adapter: nextAdapter, cursor: null } : null;
+        }
+        if (continuation) {
+          if (!deadlineTriggered() && !sourceDeadlineExceeded()) {
+            pending = beginPageRead(continuation.adapter, continuation.cursor, pageCount + 2);
+          } else {
+            nextTarget = continuation;
+          }
+        }
+        // Only the read is wrapped: a failure here is one source's problem and the
+        // export moves on without it. Everything below writes to the stream, and a
+        // stream that cannot be written to is the export's problem, so those throw
+        // bare and stay fatal. See `SourceReadError`.
+        const pageBytes = await writeExportRecords(result.records, writer, { encoder });
+        // Records, not database rows: an adapter can fan one row out to several
+        // records, so this deliberately differs from db.response.returned_rows on the
+        // nested read span.
+        span.setAttribute('export.page.records', result.records.length);
+        span.setAttribute('export.page.uncompressed_bytes', pageBytes);
+        span.setAttribute('export.page.has_more', result.nextCursor !== null);
+        return { page: result, pageBytes };
+      }
+    ).catch(error => {
+      // A deadline is the export's, not a source's, and must not be absorbed here: the
+      // loop would carry on past it, one source at a time, until the outer timer fired.
+      if (deadlineTriggered()) throw deadlineTriggered();
+      if (!(error instanceof SourceReadError)) throw error;
+      failedSources.push(current.sourceName);
+      // The error itself never reaches the file; it is recorded here instead.
+      input.onSourceFailed?.(current.sourceName, error.cause);
+      const afterFailed = nextReadableAdapter(adapters, current.adapter);
+      nextTarget =
+        afterFailed && afterFailed.readPage ? { adapter: afterFailed, cursor: null } : null;
+      return null;
+    });
+    if (!processed) continue;
+
+    pageCount += 1;
+    recordCount += processed.page.records.length;
+    uncompressedBytes += processed.pageBytes;
+  }
+
+  return { failedSources, pageCount, recordCount, uncompressedBytes };
+}
+
 export async function processGenerateMessage(
   env: ExportEnv,
   message: ExportQueueMessage
@@ -569,7 +740,7 @@ export async function processGenerateMessage(
       );
     }
 
-    let adapter = resolveSourceAdapter(adapters, job.current_source);
+    const adapter = resolveSourceAdapter(adapters, job.current_source);
     if (!adapter || !adapter.readPage) {
       throw new Error('Export job has an invalid current source');
     }
@@ -627,125 +798,37 @@ export async function processGenerateMessage(
       void writer?.abort(deadlineError).catch(() => undefined);
     }, MAX_PROCESSING_MS);
     let uncompressedSize = 0;
-    let pageCount = 0;
     const header = encoder.encode(exportHeader(job, sources));
     await writer.write(header);
     uncompressedSize += header.byteLength;
-    // Annotated because the page span reads this inside a closure, which stops the
-    // implicit widening TypeScript would otherwise infer from the assignments below.
-    let cursor: ExportCursor | null = null;
-    let recordCount = 0;
-    // Sources that failed to read. Named in the trailer, so a file says what is missing
-    // from it rather than leaving a consumer to infer absence from silence.
-    const failedSources: string[] = [];
     // What could be read at all, which is what "everything failed" has to be measured
     // against. See the guard after the loop.
     const readableAdapters = adapters.filter(item => item.readPage);
-    let nextSource: string | null = adapter.name;
-
-    while (nextSource) {
-      if (Date.now() - processingStartedAt >= SOURCE_PROCESSING_MS) {
-        throw deadlineError ?? exportDeadlineError();
-      }
-      const readPage = adapter.readPage;
-      if (!readPage) throw new Error('Export job has an invalid current source');
-      phase = 'source_read';
-      activeSource = adapter.name;
-      // One span per page rather than per source: the loop advances cursors and adapters
-      // with continue/break, so a per-source span cannot wrap it without restructuring
-      // the control flow. Group by export.source to get per-source totals. The nested
-      // postgres_read_page span splits read time from compress-and-write time.
-      //
-      // Every key below stays a leaf under the export.page object. Setting a scalar at
-      // export.page alongside export.page.* silently loses the nested keys, because
-      // dotted attribute names are expanded into nested objects on export and a scalar
-      // cannot also be an object.
-      const pageNumber = pageCount + 1;
-      const pageLimit = adapter.pageSize ?? PAGE_SIZE;
-      // Captured because the loop reassigns `adapter`, which costs the narrowing inside
-      // the closure below.
-      const sourceName = adapter.name;
-      let page: SourcePage;
-      try {
-        page = await withSpan(
-          'export_source_page',
-          { 'export.source': adapter.name, 'export.page.number': pageNumber },
-          async span => {
-            // Only the read is wrapped: a failure here is one source's problem and the
-            // export moves on without it. Everything below writes to the stream, and a
-            // stream that cannot be written to is the export's problem, so those throw
-            // bare and stay fatal. See `SourceReadError`.
-            let result: SourcePage;
-            try {
-              result = await readPage({
-                subject,
-                snapshotAt: job.snapshot_at,
-                cursor,
-                limit: pageLimit,
-              });
-            } catch (error) {
-              // A terminal error is a decision the adapter has already made about the
-              // whole export — `kilocode_users` raises one when the subject is absent
-              // from the snapshot, carrying the message the requester is meant to see.
-              // Wrapping it would demote that to a skipped source and hand back a file
-              // missing its identity section with nothing saying why.
-              if (error instanceof TerminalExportError) throw error;
-              throw new SourceReadError(sourceName, error);
-            }
-            const pageBytes = await writeExportRecords(result.records, activeWriter, {
-              encoder,
-            });
-            uncompressedSize += pageBytes;
-            // Records, not database rows: an adapter can fan one row out to several
-            // records, so this deliberately differs from db.response.returned_rows on the
-            // nested read span.
-            span.setAttribute('export.page.records', result.records.length);
-            span.setAttribute('export.page.uncompressed_bytes', pageBytes);
-            span.setAttribute('export.page.has_more', result.nextCursor !== null);
-            return result;
-          }
-        );
-      } catch (error) {
-        // A deadline is the export's, not a source's, and must not be absorbed here: the
-        // loop would carry on past it, one source at a time, until the outer timer fired.
-        if (deadlineError) throw deadlineError;
-        if (!(error instanceof SourceReadError)) throw error;
-        failedSources.push(adapter.name);
+    phase = 'source_read';
+    const streamed = await streamExportSources({
+      adapters,
+      initialAdapter: adapter,
+      subject,
+      snapshotAt: job.snapshot_at,
+      writer: activeWriter,
+      encoder,
+      processingStartedAt,
+      deadlineError: () => deadlineError,
+      onActiveSource: source => {
+        activeSource = source;
+      },
+      onSourceFailed: (source, cause) => {
         logExportEvent('warn', 'export_source_failed', {
           exportId: job.id,
           generation: job.dispatch_generation,
-          source: adapter.name,
+          source,
           // The error itself never reaches the file; it is recorded here instead.
-          ...safeError(error.cause),
+          ...safeError(cause),
         });
-        const afterFailed = nextReadableAdapter(adapters, adapter);
-        if (!afterFailed) {
-          nextSource = null;
-          cursor = null;
-          break;
-        }
-        adapter = afterFailed;
-        cursor = null;
-        nextSource = adapter.name;
-        continue;
-      }
-      pageCount += 1;
-      recordCount += page.records.length;
-      if (page.nextCursor) {
-        cursor = page.nextCursor;
-        nextSource = adapter.name;
-        continue;
-      }
-      const nextAdapter = nextReadableAdapter(adapters, adapter);
-      if (!nextAdapter) {
-        nextSource = null;
-        cursor = null;
-        break;
-      }
-      adapter = nextAdapter;
-      cursor = null;
-      nextSource = adapter.name;
-    }
+      },
+    });
+    uncompressedSize += streamed.uncompressedBytes;
+    const { pageCount, recordCount, failedSources } = streamed;
     // Every source failing is not a partial export, it is a broken one. Completing here
     // would hand someone an empty file that claims to be their data, which is a worse
     // outcome than the failure the retry path exists for.

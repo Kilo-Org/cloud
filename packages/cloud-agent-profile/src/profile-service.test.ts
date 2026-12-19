@@ -50,11 +50,27 @@ function createSelectTestDb(rows: unknown[]) {
 
 function renderSubqueries(selection: Record<string, unknown>): string {
   const dialect = new PgDialect();
-  return Object.values(selection)
-    .filter((value): value is SQL => value instanceof SQL)
-    .map(value => dialect.sqlToQuery(value).sql)
-    .join('\n')
-    .toLowerCase();
+  const builder = dialect as unknown as {
+    buildSelection(
+      fields: { path: string[]; field: unknown }[],
+      options: { isSingleTable: boolean }
+    ): SQL;
+  };
+  const fields = Object.entries(selection)
+    .filter((entry): entry is [string, SQL] => entry[1] instanceof SQL)
+    .map(([name, field]) => ({ path: [name], field }));
+  return dialect
+    .sqlToQuery(builder.buildSelection(fields, { isSingleTable: true }))
+    .sql.toLowerCase();
+}
+
+function assertQualifiedCountSubqueries(rendered: string): void {
+  expect(rendered.match(/count\(\*\)::int/g)).toHaveLength(7);
+  for (const table of CHILD_TABLES) {
+    expect(rendered).toContain(
+      `(select count(*)::int from "${table}" where "${table}"."profile_id" = "agent_environment_profiles"."id")`
+    );
+  }
 }
 
 function assertOwnershipFilter(condition: unknown, profileId: string, owner: ProfileOwner) {
@@ -123,11 +139,7 @@ describe('profile listing queries', () => {
 
     expect(queries).toHaveLength(1);
     expect(queries[0].table).toBe(agent_environment_profiles);
-    const rendered = renderSubqueries(queries[0].selection);
-    expect(rendered.match(/count\(\*\)::int/g)).toHaveLength(7);
-    for (const table of CHILD_TABLES) {
-      expect(rendered).toContain(table);
-    }
+    assertQualifiedCountSubqueries(renderSubqueries(queries[0].selection));
   });
 
   test('listProfiles returns an empty list without extra queries', async () => {
@@ -164,11 +176,7 @@ describe('profile listing queries', () => {
     expect(queries).toHaveLength(1);
     expect(queries[0].table).toBe(agent_environment_profiles);
     assertOwnershipFilter(queries[0].where, metadataRow.id, OWNER);
-    const rendered = renderSubqueries(queries[0].selection);
-    expect(rendered.match(/count\(\*\)::int/g)).toHaveLength(7);
-    for (const table of CHILD_TABLES) {
-      expect(rendered).toContain(table);
-    }
+    assertQualifiedCountSubqueries(renderSubqueries(queries[0].selection));
   });
 
   test('getProfileOverview throws NOT_FOUND when the profile is absent or unowned', async () => {

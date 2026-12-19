@@ -12,7 +12,7 @@ import {
   cli_sessions_v2,
   type AgentEnvironmentProfile,
 } from '@kilocode/db/schema';
-import { eq, and, sql } from 'drizzle-orm';
+import { eq, and, getTableName, sql } from 'drizzle-orm';
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { TRPCError } from '@trpc/server';
 import type {
@@ -138,7 +138,12 @@ export async function deleteProfile(
 }
 
 function countForProfile(table: PgTable, profileId: AnyPgColumn) {
-  return sql<number>`(select count(*)::int from ${table} where ${profileId} = ${agent_environment_profiles.id})`;
+  // Keep both sides as quoted identifiers: a plain column reference becomes an
+  // unqualified `"id"` inside a single-table selection, resolving to the child
+  // table's own `id` instead of the outer profile row's.
+  const childProfileId = sql`${sql.identifier(getTableName(table))}.${sql.identifier(profileId.name)}`;
+  const profileRowId = sql`${sql.identifier(getTableName(agent_environment_profiles))}.${sql.identifier(agent_environment_profiles.id.name)}`;
+  return sql<number>`(select count(*)::int from ${table} where ${childProfileId} = ${profileRowId})`;
 }
 
 /** The metadata and collection counts a list row and the Overview screen render. */

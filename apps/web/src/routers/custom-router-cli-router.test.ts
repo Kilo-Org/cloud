@@ -32,7 +32,7 @@ const createCaller = createCallerFactory(
   createTRPCRouter({ customRouterCli: customRouterCliRouter })
 );
 
-const ORG_ID = '11111111-1111-4111-8111-111111111111';
+const ORG_ID = 'abcdef12-1234-4abc-8def-abcdef123456';
 const ROUTER_ID = '22222222-2222-4222-8222-222222222222';
 const MODEL = 'kilo-auto/custom/coding';
 const GATEWAY_MODEL = 'anthropic/claude-sonnet-4';

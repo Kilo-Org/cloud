@@ -207,9 +207,13 @@ export async function listMcpTasks(
       try {
         return await getMcpTask(options, entry.cloudAgentSessionId);
       } catch (error) {
-        if (error instanceof ProtocolAuthorityFailure) throw error;
-        if (error instanceof JsonRpcFailure && error.data?.['retryable'] === true) throw error;
-        return null;
+        if (
+          error instanceof JsonRpcFailure &&
+          (error.data?.['trpcCode'] === 'NOT_FOUND' || error.data?.['httpStatus'] === 404)
+        ) {
+          return null;
+        }
+        throw error;
       }
     })
   );

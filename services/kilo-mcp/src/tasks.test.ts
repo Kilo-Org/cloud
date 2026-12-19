@@ -278,4 +278,83 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
     };
     expect(cancelled.result).toMatchObject({ taskId: CHILD_ID_1, status: 'cancelled' });
   });
+
+  it('skips NOT_FOUND children in tasks/list but propagates 500 upstream errors instead of returning empty tasks', async () => {
+    const notFoundFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname === '/api/trpc/cloudAgentNext.listChildSessions') {
+        return new Response(
+          JSON.stringify({
+            result: { data: { sessions: [{ cloudAgentSessionId: CHILD_ID_1 }] } },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          error: { message: 'Not found', data: { code: 'NOT_FOUND', httpStatus: 404 } },
+        }),
+        { status: 404, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as unknown as typeof fetch;
+
+    const notFoundHandler = createMcpHandler({
+      catalog: CATALOG,
+      webBaseUrl: 'https://app.kilo.ai',
+      fetchImpl: notFoundFetch,
+    });
+    const skipped = (await (
+      await notFoundHandler(
+        new Request('https://mcp.kiloapps.io/mcp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'MCP-Protocol-Version': '2025-11-25' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tasks/list', params: {} }),
+        }),
+        CHILD_AUTH
+      )
+    ).json()) as { result: { tasks: unknown[] } };
+    expect(skipped.result.tasks).toEqual([]);
+
+    const errorFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname === '/api/trpc/cloudAgentNext.listChildSessions') {
+        return new Response(
+          JSON.stringify({
+            result: { data: { sessions: [{ cloudAgentSessionId: CHILD_ID_1 }] } },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          error: {
+            message: 'Internal failure',
+            data: { code: 'INTERNAL_SERVER_ERROR', httpStatus: 500 },
+          },
+        }),
+        { status: 500, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as unknown as typeof fetch;
+
+    const errorHandler = createMcpHandler({
+      catalog: CATALOG,
+      webBaseUrl: 'https://app.kilo.ai',
+      fetchImpl: errorFetch,
+    });
+    const failed = (await (
+      await errorHandler(
+        new Request('https://mcp.kiloapps.io/mcp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'MCP-Protocol-Version': '2025-11-25' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tasks/list', params: {} }),
+        }),
+        CHILD_AUTH
+      )
+    ).json()) as { error?: { code: number } };
+    expect(failed.error?.code).toBe(-32000);
+  });
 });

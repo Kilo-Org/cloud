@@ -144,6 +144,43 @@ describe('resolveCompletedCallbackMarkdown', () => {
 });
 
 describe('finalizeCompletedAnalysisCallback', () => {
+  it('falls back to finding and attempt lookups when preloaded state is omitted', async () => {
+    const selections: unknown[] = [];
+    const db = {
+      select: (fields: unknown) => {
+        selections.push(fields);
+        return {
+          from: () => ({
+            where: () => ({
+              limit: async () => [
+                {
+                  id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+                  session_id: 'agent-123',
+                  cli_session_id: 'ses-123',
+                  ignored_reason: null,
+                  analysis_status: 'running',
+                  claimToken: ATTEMPT_TOKEN,
+                  owned_by_organization_id: null,
+                  owned_by_user_id: 'user-1',
+                  analysis: { triggeredByUserId: 'user-1' },
+                },
+              ],
+            }),
+          }),
+        };
+      },
+    };
+
+    await expect(
+      finalizeFailedAnalysisCallback({
+        db: db as never,
+        findingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        attemptToken: ATTEMPT_TOKEN,
+        payload: failedPayload,
+      })
+    ).resolves.toEqual({ status: 'failed-finalized' });
+    expect(selections).toHaveLength(2);
+  });
   it('persists extracted sandbox analysis and terminal queue status for completed callbacks', async () => {
     const updates: unknown[] = [];
     const executes: unknown[] = [];
@@ -493,6 +530,67 @@ describe('finalizeCompletedAnalysisCallback', () => {
 
     expect(extractSandboxAnalysis).not.toHaveBeenCalled();
     expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
+  });
+});
+
+describe('preloaded analysis callback state', () => {
+  const findingId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const finding = {
+    id: findingId,
+    session_id: 'agent-123',
+    cli_session_id: 'ses-123',
+    ignored_reason: null,
+    analysis_status: 'running',
+    owned_by_organization_id: null,
+    owned_by_user_id: 'user-1',
+    analysis: { triggeredByUserId: 'user-1' },
+  } as never;
+  const preloaded = { finding, activeAttemptToken: ATTEMPT_TOKEN };
+
+  it('reuses preloaded finding and attempt state when finalizing a completed callback', async () => {
+    const select = vi.fn();
+    await expect(
+      finalizeCompletedAnalysisCallback({
+        db: { select } as never,
+        findingId,
+        attemptToken: ATTEMPT_TOKEN,
+        payload: {
+          sessionId: 'session-123',
+          cloudAgentSessionId: 'agent-123',
+          executionId: 'exec-123',
+          kiloSessionId: 'ses-123',
+          status: 'completed',
+          lastAssistantMessageText: '# Completed analysis',
+        },
+        preloaded,
+        extractSandboxAnalysis: async ({ rawMarkdown }) => ({
+          isExploitable: false,
+          extractionStatus: 'succeeded',
+          exploitabilityReasoning: 'No reachable usage',
+          usageLocations: [],
+          suggestedFix: 'Upgrade package',
+          suggestedAction: 'dismiss',
+          summary: 'Not exploitable.',
+          rawMarkdown,
+          analysisAt: '2026-05-18T08:05:00.000Z',
+        }),
+      })
+    ).resolves.toEqual({ status: 'completed-finalized' });
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it('reuses preloaded finding and attempt state when finalizing a failed callback', async () => {
+    const select = vi.fn();
+    await expect(
+      finalizeFailedAnalysisCallback({
+        db: { select } as never,
+        findingId,
+        attemptToken: ATTEMPT_TOKEN,
+        payload: failedPayload,
+        preloaded,
+      })
+    ).resolves.toEqual({ status: 'failed-finalized' });
+    expect(select).not.toHaveBeenCalled();
   });
 });
 

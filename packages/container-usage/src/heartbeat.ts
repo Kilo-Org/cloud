@@ -6,6 +6,7 @@ import type {
   RecordAck,
 } from './contracts';
 import {
+  ContainerUsageAdmissionError,
   ContainerUsageContractError,
   isNonRetryableAdmissionError,
   type ContainerUsageClient,
@@ -209,6 +210,31 @@ export function installBillingHeartbeat(
           generation: context.generation,
           instanceId: context.instanceId,
         });
+      }
+      return;
+    }
+    if (error instanceof ContainerUsageAdmissionError && error.code === 'insufficient_credits') {
+      if (options.abandonAfterStoppedTimeout) {
+        await abandonIfCurrent(context);
+        return;
+      }
+      const rescheduled = await rescheduleIfCurrent(context);
+      if (!rescheduled) return;
+      const budget: BudgetVerdict = {
+        verdict: 'stop',
+        ...(error.remainingMicrodollars !== undefined
+          ? { remainingMicrodollars: error.remainingMicrodollars }
+          : {}),
+        ...(error.minimumRequiredMicrodollars !== undefined
+          ? { minimumRequiredMicrodollars: error.minimumRequiredMicrodollars }
+          : {}),
+      };
+      await dependencies.enforceBudgetStop(budget, {
+        generation: context.generation,
+        startEpochMs: context.startEpochMs,
+      });
+      if (!dependencies.deferBudgetStopFinalSettlement) {
+        await abandonIfCurrent(context);
       }
       return;
     }

@@ -1,11 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getWorkerDb } from '@kilocode/db/client';
 import type { BundleBinding } from '@kilocode/secrets-client';
+import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { transitionAnalysisStartLifecycle } from './analysis-start-lifecycle.js';
 import {
   claimRowsForOwner,
   clearOwnerActorResolutionFailure,
-  getSecurityFindingById,
+  getSecurityFindingsByIds,
+  markOwnerActorResolutionFailure,
+  markOwnerCreditFailure,
   resolveAutoAnalysisActor,
   updateQueueFromPending,
 } from './db/queries.js';
@@ -23,7 +26,7 @@ vi.mock('./analysis-start-lifecycle.js', () => ({
 vi.mock('./db/queries.js', () => ({
   claimRowsForOwner: vi.fn(),
   clearOwnerActorResolutionFailure: vi.fn(),
-  getSecurityFindingById: vi.fn(),
+  getSecurityFindingsByIds: vi.fn(),
   markOwnerActorResolutionFailure: vi.fn(),
   markOwnerCreditFailure: vi.fn(),
   resolveAutoAnalysisActor: vi.fn(),
@@ -62,20 +65,29 @@ beforeEach(() => {
     autoAnalysisEnabledAt: '2026-05-19T08:00:00.000Z',
     blocked: false,
   } as never);
-  vi.mocked(getSecurityFindingById).mockResolvedValue({
-    id: findingId,
-    created_at: '2026-05-19T08:01:00.000Z',
-    status: 'open',
-    severity: 'high',
-    repo_full_name: 'kilo/repo',
-    provider_repository_id: '4242',
-    platform_integration_id: 'integration-a',
-  } as never);
+  vi.mocked(getSecurityFindingsByIds).mockResolvedValue(
+    new Map([
+      [
+        findingId,
+        {
+          id: findingId,
+          created_at: '2026-05-19T08:01:00.000Z',
+          status: 'open',
+          severity: 'high',
+          repo_full_name: 'kilo/repo',
+          provider_repository_id: '4242',
+          platform_integration_id: 'integration-a',
+        } as never,
+      ],
+    ])
+  );
   vi.mocked(resolveAutoAnalysisActor).mockResolvedValue({
     user: { id: userId, api_token_pepper: null },
     mode: 'owner',
   });
   vi.mocked(clearOwnerActorResolutionFailure).mockResolvedValue(undefined);
+  vi.mocked(markOwnerActorResolutionFailure).mockResolvedValue(undefined);
+  vi.mocked(markOwnerCreditFailure).mockResolvedValue(undefined);
   vi.mocked(updateQueueFromPending).mockResolvedValue({ updated: true, attemptCount: 1 });
   vi.mocked(transitionAnalysisStartLifecycle).mockResolvedValue({ transitioned: true });
   vi.mocked(startSecurityAnalysis).mockResolvedValue({ started: true, triageOnly: false });
@@ -185,15 +197,22 @@ describe('consumeOwnerBatch repository identity', () => {
   );
 
   it('analyzes the repository named by the finding ID, not a stale queued name', async () => {
-    vi.mocked(getSecurityFindingById).mockResolvedValue({
-      id: findingId,
-      created_at: '2026-05-19T08:01:00.000Z',
-      status: 'open',
-      severity: 'high',
-      repo_full_name: 'kilo/old-name',
-      provider_repository_id: '4242',
-      platform_integration_id: 'integration-a',
-    } as never);
+    vi.mocked(getSecurityFindingsByIds).mockResolvedValue(
+      new Map([
+        [
+          findingId,
+          {
+            id: findingId,
+            created_at: '2026-05-19T08:01:00.000Z',
+            status: 'open',
+            severity: 'high',
+            repo_full_name: 'kilo/old-name',
+            provider_repository_id: '4242',
+            platform_integration_id: 'integration-a',
+          } as never,
+        ],
+      ])
+    );
     vi.stubGlobal('fetch', githubStandIn({ '4242': 'kilo/new-name', '7': 'kilo/old-name' }));
     const getTokenForRepositoryId = vi.fn(async () => ({ success: true, token: 'github-token' }));
     const getTokenForRepo = vi.fn(async () => ({ success: true, token: 'github-token' }));
@@ -251,15 +270,22 @@ describe('consumeOwnerBatch repository identity', () => {
     ['a finding without a repository ID', null],
     ['a repository ID the installation cannot see', '9999'],
   ])('refuses %s', async (_label, providerRepositoryId) => {
-    vi.mocked(getSecurityFindingById).mockResolvedValue({
-      id: findingId,
-      created_at: '2026-05-19T08:01:00.000Z',
-      status: 'open',
-      severity: 'high',
-      repo_full_name: 'kilo/repo',
-      provider_repository_id: providerRepositoryId,
-      platform_integration_id: 'integration-a',
-    } as never);
+    vi.mocked(getSecurityFindingsByIds).mockResolvedValue(
+      new Map([
+        [
+          findingId,
+          {
+            id: findingId,
+            created_at: '2026-05-19T08:01:00.000Z',
+            status: 'open',
+            severity: 'high',
+            repo_full_name: 'kilo/repo',
+            provider_repository_id: providerRepositoryId,
+            platform_integration_id: 'integration-a',
+          } as never,
+        ],
+      ])
+    );
     const message = scheduledMessage();
 
     await consumeOwnerBatch(
@@ -439,7 +465,17 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
         } as unknown as CloudflareEnv
       );
       expect(transitionAnalysisStartLifecycle).toHaveBeenCalled();
-      expect(updateQueueFromPending).toHaveBeenCalledOnce();
+      expect(updateQueueFromPending).toHaveBeenCalledTimes(2);
+      expect(updateQueueFromPending).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          rowId: queueRowId,
+          claimToken: 'scheduled-claim-token',
+          status: 'queued',
+          failureCode: null,
+          incrementAttempt: false,
+        })
+      );
       expect(message.ack).not.toHaveBeenCalled();
       expect(message.retry).toHaveBeenCalledOnce();
       expect(log).toHaveBeenCalledWith(
@@ -680,15 +716,22 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
       autoAnalysisEnabledAt: '2026-05-19T08:00:00.000Z',
       blocked: false,
     } as never);
-    vi.mocked(getSecurityFindingById).mockResolvedValue({
-      id: findingId,
-      created_at: '2026-05-19T08:01:00.000Z',
-      status: 'open',
-      severity: 'unexpected',
-      repo_full_name: 'kilo/repo',
-      provider_repository_id: '4242',
-      platform_integration_id: 'integration-a',
-    } as never);
+    vi.mocked(getSecurityFindingsByIds).mockResolvedValue(
+      new Map([
+        [
+          findingId,
+          {
+            id: findingId,
+            created_at: '2026-05-19T08:01:00.000Z',
+            status: 'open',
+            severity: 'unexpected',
+            repo_full_name: 'kilo/repo',
+            provider_repository_id: '4242',
+            platform_integration_id: 'integration-a',
+          } as never,
+        ],
+      ])
+    );
     const message = {
       body: {
         ownerType: 'user',
@@ -839,6 +882,7 @@ describe('consumeOwnerBatch claim release', () => {
         failureCode: null,
         incrementAttempt: false,
         nextRetryAt: null,
+        preserveUnconfirmedRegistrationMarker: true,
       })
     );
     expect(startSecurityAnalysis).not.toHaveBeenCalled();
@@ -905,6 +949,126 @@ describe('consumeOwnerBatch claim release', () => {
     expect(message.retry).toHaveBeenCalledTimes(1);
   });
 
+  it('preserves a pending unconfirmed registration marker when releasing a failed batch', async () => {
+    const secondFindingId = secondClaim.finding_id;
+    vi.mocked(claimRowsForOwner).mockResolvedValue(claimedRows([scheduledClaim, secondClaim]));
+    vi.mocked(getSecurityFindingsByIds).mockResolvedValue(
+      new Map([
+        [
+          findingId,
+          {
+            id: findingId,
+            created_at: '2026-05-19T08:01:00.000Z',
+            status: 'open',
+            severity: 'high',
+            repo_full_name: 'kilo/repo',
+            provider_repository_id: '4242',
+            platform_integration_id: 'integration-a',
+          } as never,
+        ],
+        [
+          secondFindingId,
+          {
+            id: secondFindingId,
+            created_at: '2026-05-19T08:01:00.000Z',
+            status: 'open',
+            severity: 'high',
+            repo_full_name: 'kilo/repo',
+            provider_repository_id: '4242',
+            platform_integration_id: 'integration-a',
+          } as never,
+        ],
+      ])
+    );
+    const rowState = new Map([
+      [
+        queueRowId,
+        {
+          status: 'pending' as 'pending' | 'queued',
+          failureCode: null as string | null,
+          errorMessage: null as string | null,
+        },
+      ],
+      [
+        secondClaim.id,
+        {
+          status: 'pending' as 'pending' | 'queued',
+          failureCode: null as string | null,
+          errorMessage: null as string | null,
+        },
+      ],
+    ]);
+    vi.mocked(startSecurityAnalysis).mockImplementation(async params => {
+      if (params.lifecycleClaim.source !== 'scheduled') {
+        throw new Error('expected a scheduled lifecycle claim');
+      }
+      if (params.lifecycleClaim.queueRowId === queueRowId) {
+        const state = rowState.get(queueRowId)!;
+        state.failureCode = 'START_CALL_AMBIGUOUS';
+        state.errorMessage = UNCONFIRMED_SESSION_REGISTRATION_MESSAGE;
+        return {
+          started: false,
+          error: UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
+          registrationUnconfirmed: true,
+          failureNeedsLifecycleTransition: true,
+        };
+      }
+      return {
+        started: false,
+        error: 'prepareSession timed out',
+        failureNeedsLifecycleTransition: true,
+      };
+    });
+    vi.mocked(transitionAnalysisStartLifecycle).mockRejectedValue(
+      new Error('lifecycle write failed')
+    );
+    vi.mocked(updateQueueFromPending).mockImplementation(async (_db, params) => {
+      if (
+        params.rowId === secondClaim.id &&
+        params.failureCode === 'START_CALL_AMBIGUOUS' &&
+        params.errorMessage === 'lifecycle write failed'
+      ) {
+        throw new Error('queue write failed');
+      }
+      const state = rowState.get(params.rowId)!;
+      if (
+        params.preserveUnconfirmedRegistrationMarker &&
+        state.failureCode === 'START_CALL_AMBIGUOUS' &&
+        state.errorMessage === UNCONFIRMED_SESSION_REGISTRATION_MESSAGE
+      ) {
+        return { updated: false, attemptCount: null };
+      }
+      state.status = 'queued';
+      state.failureCode = params.failureCode;
+      state.errorMessage = params.errorMessage;
+      return { updated: true, attemptCount: 0 };
+    });
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const message = ownerMessage('dispatch-preserve-marker');
+
+    try {
+      await consumeOwnerBatch(
+        { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+        scheduledEnv()
+      );
+    } finally {
+      warn.mockRestore();
+    }
+
+    expect(rowState.get(queueRowId)).toEqual({
+      status: 'pending',
+      failureCode: 'START_CALL_AMBIGUOUS',
+      errorMessage: UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
+    });
+    expect(rowState.get(secondClaim.id)).toEqual({
+      status: 'queued',
+      failureCode: null,
+      errorMessage: null,
+    });
+    expect(message.ack).not.toHaveBeenCalled();
+    expect(message.retry).toHaveBeenCalledTimes(1);
+  });
+
   it('acks a message with no due rows without reading any secret', async () => {
     vi.mocked(claimRowsForOwner).mockResolvedValue(claimedRows([]));
     const message = ownerMessage('dispatch-no-work');
@@ -923,15 +1087,22 @@ describe('consumeOwnerBatch claim release', () => {
 
 describe('consumeOwnerBatch queue transition telemetry', () => {
   it('logs a guard-rejected transition as not applied instead of as a transition', async () => {
-    vi.mocked(getSecurityFindingById).mockResolvedValue({
-      id: findingId,
-      created_at: '2026-05-19T08:01:00.000Z',
-      status: 'open',
-      severity: 'high',
-      repo_full_name: 'kilo/repo',
-      provider_repository_id: null,
-      platform_integration_id: 'integration-a',
-    } as never);
+    vi.mocked(getSecurityFindingsByIds).mockResolvedValue(
+      new Map([
+        [
+          findingId,
+          {
+            id: findingId,
+            created_at: '2026-05-19T08:01:00.000Z',
+            status: 'open',
+            severity: 'high',
+            repo_full_name: 'kilo/repo',
+            provider_repository_id: null,
+            platform_integration_id: 'integration-a',
+          } as never,
+        ],
+      ])
+    );
     vi.mocked(updateQueueFromPending).mockResolvedValue({ updated: false, attemptCount: 1 });
     const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
@@ -1127,15 +1298,22 @@ describe('consumeOwnerBatch queue transition telemetry', () => {
   });
 
   it('records an ineligible completion as a skipped disposition instead of a completed count', async () => {
-    vi.mocked(getSecurityFindingById).mockResolvedValue({
-      id: findingId,
-      created_at: '2026-05-19T08:01:00.000Z',
-      status: 'open',
-      severity: 'high',
-      repo_full_name: 'kilo/repo',
-      provider_repository_id: null,
-      platform_integration_id: 'integration-a',
-    } as never);
+    vi.mocked(getSecurityFindingsByIds).mockResolvedValue(
+      new Map([
+        [
+          findingId,
+          {
+            id: findingId,
+            created_at: '2026-05-19T08:01:00.000Z',
+            status: 'open',
+            severity: 'high',
+            repo_full_name: 'kilo/repo',
+            provider_repository_id: null,
+            platform_integration_id: 'integration-a',
+          } as never,
+        ],
+      ])
+    );
     const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
 
     await consumeOwnerBatch(
@@ -1159,5 +1337,317 @@ describe('consumeOwnerBatch queue transition telemetry', () => {
       ([message]) => message === 'Processed owner auto-analysis message'
     );
     expect(counters?.[1]).toMatchObject({ completed: 0, skipped: 1 });
+  });
+});
+
+describe('consumeOwnerBatch batched processing', () => {
+  function findingRecord(id: string, providerRepositoryId: string) {
+    return {
+      id,
+      created_at: '2026-05-19T08:01:00.000Z',
+      status: 'open',
+      severity: 'high',
+      repo_full_name: 'kilo/repo',
+      provider_repository_id: providerRepositoryId,
+      platform_integration_id: 'integration-a',
+    } as never;
+  }
+
+  it('batches finding reads, resolves the actor once, and launches rows concurrently', async () => {
+    const secondFindingId = secondClaim.finding_id;
+    vi.mocked(claimRowsForOwner).mockResolvedValue(claimedRows([scheduledClaim, secondClaim]));
+    vi.mocked(getSecurityFindingsByIds).mockResolvedValue(
+      new Map([
+        [findingId, findingRecord(findingId, '4242')],
+        [secondFindingId, findingRecord(secondFindingId, '4242')],
+      ])
+    );
+    let active = 0;
+    let maxActive = 0;
+    vi.mocked(startSecurityAnalysis).mockImplementation(async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise(resolve => setImmediate(resolve));
+      active -= 1;
+      return { started: true, triageOnly: false };
+    });
+    const message = ownerMessage('dispatch-batched');
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      scheduledEnv()
+    );
+
+    expect(getSecurityFindingsByIds).toHaveBeenCalledTimes(1);
+    expect(getSecurityFindingsByIds).toHaveBeenCalledWith(expect.anything(), [
+      findingId,
+      secondFindingId,
+    ]);
+    expect(resolveAutoAnalysisActor).toHaveBeenCalledTimes(1);
+    expect(clearOwnerActorResolutionFailure).toHaveBeenCalledTimes(1);
+    expect(maxActive).toBe(2);
+    expect(startSecurityAnalysis).toHaveBeenCalledTimes(2);
+    expect(message.ack).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks owner actor resolution failure once and requeues every launchable row', async () => {
+    const secondFindingId = secondClaim.finding_id;
+    vi.mocked(claimRowsForOwner).mockResolvedValue(claimedRows([scheduledClaim, secondClaim]));
+    vi.mocked(getSecurityFindingsByIds).mockResolvedValue(
+      new Map([
+        [findingId, findingRecord(findingId, '4242')],
+        [secondFindingId, findingRecord(secondFindingId, '4242')],
+      ])
+    );
+    vi.mocked(resolveAutoAnalysisActor).mockResolvedValue(null);
+    const message = ownerMessage('dispatch-actor-failure');
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      scheduledEnv()
+    );
+
+    expect(resolveAutoAnalysisActor).toHaveBeenCalledTimes(1);
+    expect(markOwnerActorResolutionFailure).toHaveBeenCalledTimes(1);
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(updateQueueFromPending).toHaveBeenCalledTimes(2);
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'queued',
+        failureCode: 'ACTOR_RESOLUTION_FAILED',
+      })
+    );
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: secondClaim.id,
+        status: 'queued',
+        failureCode: 'ACTOR_RESOLUTION_FAILED',
+      })
+    );
+    expect(message.ack).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not resolve the actor when no claimed row can launch', async () => {
+    vi.mocked(claimRowsForOwner).mockResolvedValue(claimedRows([scheduledClaim, secondClaim]));
+    vi.mocked(getSecurityFindingsByIds).mockResolvedValue(
+      new Map([
+        [
+          findingId,
+          {
+            id: findingId,
+            created_at: '2026-05-19T08:01:00.000Z',
+            status: 'open',
+            severity: 'high',
+            repo_full_name: 'kilo/repo',
+            provider_repository_id: null,
+            platform_integration_id: 'integration-a',
+          } as never,
+        ],
+        // secondClaim's finding is missing, so that row fails before launch as well.
+      ])
+    );
+    const message = ownerMessage('dispatch-actor-eligible');
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      scheduledEnv()
+    );
+
+    expect(resolveAutoAnalysisActor).not.toHaveBeenCalled();
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'completed',
+        failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
+      })
+    );
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: secondClaim.id,
+        status: 'failed',
+        failureCode: 'STATE_GUARD_REJECTED',
+      })
+    );
+    expect(message.ack).toHaveBeenCalledTimes(1);
+  });
+
+  it('isolates transient actor lookup failures to rows that can launch', async () => {
+    const secondFindingId = secondClaim.finding_id;
+    vi.mocked(claimRowsForOwner).mockResolvedValue(claimedRows([scheduledClaim, secondClaim]));
+    vi.mocked(getSecurityFindingsByIds).mockResolvedValue(
+      new Map([
+        [findingId, findingRecord(findingId, '4242')],
+        [
+          secondFindingId,
+          {
+            id: secondFindingId,
+            created_at: '2026-05-19T08:01:00.000Z',
+            status: 'open',
+            severity: 'high',
+            repo_full_name: 'kilo/repo',
+            provider_repository_id: null,
+            platform_integration_id: 'integration-a',
+          } as never,
+        ],
+      ])
+    );
+    vi.mocked(resolveAutoAnalysisActor).mockRejectedValue(new Error('actor lookup failed'));
+    const message = ownerMessage('dispatch-actor-rejected');
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      scheduledEnv()
+    );
+
+    expect(resolveAutoAnalysisActor).toHaveBeenCalledTimes(1);
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: secondClaim.id,
+        status: 'completed',
+        failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
+      })
+    );
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'queued',
+        failureCode: 'REQUEUE_TEMPORARY_PRECONDITION',
+        incrementAttempt: false,
+        nextRetryAt: expect.any(String),
+      })
+    );
+    expect(message.ack).toHaveBeenCalledTimes(1);
+    expect(message.retry).not.toHaveBeenCalled();
+  });
+
+  it('requeues actor lookup failures without consuming the last launch attempt', async () => {
+    vi.mocked(claimRowsForOwner).mockResolvedValue(
+      claimedRows([
+        {
+          ...scheduledClaim,
+          attempt_count: AUTO_ANALYSIS_MAX_ATTEMPTS - 1,
+        },
+      ])
+    );
+    vi.mocked(resolveAutoAnalysisActor).mockRejectedValue(new Error('actor lookup timed out'));
+    const message = ownerMessage('dispatch-actor-lookup-retry');
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      scheduledEnv()
+    );
+
+    expect(resolveAutoAnalysisActor).toHaveBeenCalledTimes(1);
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(updateQueueFromPending).toHaveBeenCalledOnce();
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'queued',
+        failureCode: 'REQUEUE_TEMPORARY_PRECONDITION',
+        incrementAttempt: false,
+        nextRetryAt: expect.any(String),
+      })
+    );
+    expect(message.ack).toHaveBeenCalledTimes(1);
+    expect(message.retry).not.toHaveBeenCalled();
+  });
+
+  it('requeues the row when marking the owner actor resolution failure rejects', async () => {
+    vi.mocked(resolveAutoAnalysisActor).mockResolvedValue(null);
+    vi.mocked(markOwnerActorResolutionFailure).mockRejectedValue(
+      new Error('owner state write failed')
+    );
+    const message = ownerMessage('dispatch-actor-failure-write');
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      scheduledEnv()
+    );
+
+    expect(markOwnerActorResolutionFailure).toHaveBeenCalledTimes(1);
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'queued',
+        failureCode: 'ACTOR_RESOLUTION_FAILED',
+        incrementAttempt: false,
+      })
+    );
+    expect(message.ack).toHaveBeenCalledTimes(1);
+    expect(message.retry).not.toHaveBeenCalled();
+  });
+
+  it('requeues rows that have not started when another row is credit-gated', async () => {
+    const secondFindingId = secondClaim.finding_id;
+    vi.mocked(claimRowsForOwner).mockResolvedValue(claimedRows([scheduledClaim, secondClaim]));
+    vi.mocked(getSecurityFindingsByIds).mockResolvedValue(
+      new Map([
+        [findingId, findingRecord(findingId, '4242')],
+        [secondFindingId, findingRecord(secondFindingId, '4243')],
+      ])
+    );
+    let releaseSecondLookup!: () => void;
+    const secondLookupBlocked = new Promise<void>(resolve => {
+      releaseSecondLookup = resolve;
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown) => {
+        const match = /^https:\/\/api\.github\.com\/repositories\/(\d+)$/.exec(String(input));
+        const repositoryId = Number(match?.[1]);
+        if (repositoryId === 4243) await secondLookupBlocked;
+        return Response.json({ id: repositoryId, full_name: 'kilo/repo' });
+      })
+    );
+    vi.mocked(startSecurityAnalysis).mockImplementation(async params => {
+      if (params.findingId === findingId) {
+        throw new InsufficientCreditsError('Insufficient credits');
+      }
+      return { started: true, triageOnly: false };
+    });
+    vi.mocked(markOwnerCreditFailure).mockImplementation(async () => {
+      releaseSecondLookup();
+    });
+    const message = ownerMessage('dispatch-credit-gate');
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      scheduledEnv()
+    );
+
+    expect(startSecurityAnalysis).toHaveBeenCalledTimes(1);
+    expect(markOwnerCreditFailure).toHaveBeenCalledTimes(1);
+    expect(transitionAnalysisStartLifecycle).toHaveBeenCalledTimes(1);
+    expect(transitionAnalysisStartLifecycle).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        claim: expect.objectContaining({ queueRowId, claimToken: 'scheduled-claim-token' }),
+        outcome: expect.objectContaining({ failureCode: 'INSUFFICIENT_CREDITS' }),
+      })
+    );
+    expect(updateQueueFromPending).toHaveBeenCalledTimes(1);
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: secondClaim.id,
+        status: 'queued',
+        failureCode: 'INSUFFICIENT_CREDITS',
+        incrementAttempt: false,
+      })
+    );
+    expect(message.ack).toHaveBeenCalledTimes(1);
   });
 });

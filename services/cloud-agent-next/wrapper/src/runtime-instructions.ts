@@ -1,7 +1,15 @@
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import type { RuntimeInstructionInput } from '../../src/shared/runtime-profile.js';
+import {
+  closePinnedDescriptor,
+  ensureTrustedChildDirectory,
+  openTrustedFileAt,
+  pinTrustedHome,
+  readTrustedFileAt,
+  unlinkTrustedFileAt,
+  writeTrustedFileAt,
+} from './control-plane/sandbox-files.js';
 import { logToFile } from './utils.js';
 
 const profileRuleFileSchema = z
@@ -9,9 +17,13 @@ const profileRuleFileSchema = z
   .regex(/^[a-z0-9][a-z0-9-]*\.md$/)
   .refine(filename => filename !== 'cloud-agent.md');
 
-async function readProfileRuleFiles(manifest: string): Promise<string[]> {
+async function readProfileRuleFiles(kilocodeFd: number, kilocodePath: string): Promise<string[]> {
   try {
-    const entries = z.array(z.unknown()).parse(JSON.parse(await fs.readFile(manifest, 'utf8')));
+    const manifest = readTrustedFileAt(kilocodeFd, 'profile-instructions.json', {
+      lexicalParent: kilocodePath,
+    });
+    if (manifest === null) return [];
+    const entries = z.array(z.unknown()).parse(JSON.parse(manifest));
     const files: string[] = [];
     for (const entry of entries) {
       const result = profileRuleFileSchema.safeParse(entry);
@@ -35,42 +47,67 @@ export async function writeRuntimeInstructions(
   options: { replaceExisting?: boolean } = {}
 ): Promise<void> {
   if (!instructions?.length && !options.replaceExisting) return;
-  const rulesDir = path.join(home, '.kilocode', 'rules');
-  await fs.mkdir(rulesDir, { recursive: true });
-  const manifest = path.join(home, '.kilocode', 'profile-instructions.json');
-  const previous = await readProfileRuleFiles(manifest);
-  const retained = new Set<string>();
-  for (const instruction of instructions ?? []) {
-    // Backstop for callers bypassing profile validation; never replace built-in rules.
-    if (instruction.name === 'cloud-agent' || !/^[a-z0-9][a-z0-9-]*$/.test(instruction.name)) {
-      logToFile(`bootstrap rejected unsafe instruction name=${JSON.stringify(instruction.name)}`);
-      continue;
+  const homePin = pinTrustedHome(home);
+  let kilocodeFd: number | null = null;
+  let rulesFd: number | null = null;
+  try {
+    const kilocodePath = path.join(homePin.path, '.kilocode');
+    kilocodeFd = ensureTrustedChildDirectory(homePin.fd, '.kilocode', {
+      lexicalParent: homePin.path,
+    });
+    const rulesDir = path.join(kilocodePath, 'rules');
+    rulesFd = ensureTrustedChildDirectory(kilocodeFd, 'rules', { lexicalParent: kilocodePath });
+    const previous = await readProfileRuleFiles(kilocodeFd, kilocodePath);
+    const retained = new Set<string>();
+    for (const instruction of instructions ?? []) {
+      // Backstop for callers bypassing profile validation; never replace built-in rules.
+      if (instruction.name === 'cloud-agent' || !/^[a-z0-9][a-z0-9-]*$/.test(instruction.name)) {
+        logToFile(`bootstrap rejected unsafe instruction name=${JSON.stringify(instruction.name)}`);
+        continue;
+      }
+      const filename = `${instruction.name}.md`;
+      writeTrustedFileAt(rulesFd, filename, instruction.content, {
+        createMode: 0o600,
+        lexicalParent: rulesDir,
+      });
+      retained.add(filename);
     }
-    const filename = `${instruction.name}.md`;
-    await fs.writeFile(path.join(rulesDir, filename), instruction.content);
-    retained.add(filename);
-  }
-  if (options.replaceExisting) {
-    // HOME also contains setup/agent-created rules; only remove profile-owned files.
-    for (const filename of previous) {
-      if (retained.has(filename)) continue;
-      const file = path.join(rulesDir, filename);
-      try {
-        if (!(await fs.lstat(file)).isFile()) {
-          logToFile(`bootstrap skipped non-file stale instruction name=${filename}`);
-          continue;
+    if (options.replaceExisting) {
+      // HOME also contains setup/agent-created rules; only remove profile-owned files.
+      for (const filename of previous) {
+        if (retained.has(filename)) continue;
+        let fd: number;
+        try {
+          fd = openTrustedFileAt(rulesFd, filename, {
+            mode: 'read',
+            lexicalParent: rulesDir,
+          });
+        } catch (error) {
+          const code = error instanceof Error && 'code' in error ? error.code : undefined;
+          if (code === 'ENOENT' || code === 'ELOOP' || code === 'EISDIR' || code === 'ENOTDIR') {
+            logToFile(`bootstrap skipped non-file stale instruction name=${filename}`);
+            continue;
+          }
+          throw error;
         }
-        await fs.rm(file, { force: true });
-      } catch (error) {
-        if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
-        logToFile(`bootstrap stale instruction already removed name=${filename}`);
+        closePinnedDescriptor(fd);
+        const removed = unlinkTrustedFileAt(rulesFd, filename, { lexicalParent: rulesDir });
+        if (removed === 'missing') {
+          logToFile(`bootstrap stale instruction already removed name=${filename}`);
+        }
       }
     }
+    writeTrustedFileAt(
+      kilocodeFd,
+      'profile-instructions.json',
+      JSON.stringify(
+        options.replaceExisting ? [...retained] : [...new Set([...previous, ...retained])]
+      ),
+      { createMode: 0o600, lexicalParent: kilocodePath }
+    );
+  } finally {
+    if (rulesFd !== null) closePinnedDescriptor(rulesFd);
+    if (kilocodeFd !== null) closePinnedDescriptor(kilocodeFd);
+    closePinnedDescriptor(homePin.fd);
   }
-  await fs.writeFile(
-    manifest,
-    JSON.stringify(
-      options.replaceExisting ? [...retained] : [...new Set([...previous, ...retained])]
-    )
-  );
 }

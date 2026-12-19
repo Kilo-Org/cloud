@@ -1,10 +1,142 @@
 import { describe, expect, it, spyOn } from 'bun:test';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { writeRuntimeInstructions } from './runtime-instructions.js';
 
+async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
+  return promise.then(
+    () => {
+      throw new Error('Expected operation to reject');
+    },
+    (error: unknown) => error
+  );
+}
+
 describe('runtime instruction cleanup', () => {
+  it('rejects symlinked instruction directories and files without touching targets', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-instructions-links-'));
+    try {
+      const outside = path.join(root, 'outside');
+      const outsideFile = path.join(outside, 'keep.md');
+      await fs.mkdir(outside);
+      await fs.writeFile(outsideFile, 'Outside');
+
+      const home = path.join(root, 'home');
+      await fs.mkdir(home);
+      await fs.symlink(outside, path.join(home, '.kilocode'));
+      expect(
+        await rejectionOf(writeRuntimeInstructions(home, [{ name: 'one', content: 'One' }]))
+      ).toMatchObject({ code: 'ELOOP' });
+      expect(await fs.readdir(outside)).toEqual(['keep.md']);
+
+      const rulesHome = path.join(root, 'rules-home');
+      await fs.mkdir(path.join(rulesHome, '.kilocode'), { recursive: true });
+      await fs.symlink(outside, path.join(rulesHome, '.kilocode', 'rules'));
+      expect(
+        await rejectionOf(writeRuntimeInstructions(rulesHome, [{ name: 'one', content: 'One' }]))
+      ).toMatchObject({ code: 'ELOOP' });
+      expect(await fs.readdir(outside)).toEqual(['keep.md']);
+
+      const fileHome = path.join(root, 'file-home');
+      await fs.mkdir(path.join(fileHome, '.kilocode', 'rules'), { recursive: true });
+      await fs.symlink(outsideFile, path.join(fileHome, '.kilocode', 'rules', 'linked.md'));
+      expect(
+        await rejectionOf(
+          writeRuntimeInstructions(fileHome, [{ name: 'linked', content: 'Overwrite' }])
+        )
+      ).toMatchObject({ code: 'ELOOP' });
+      expect(await fs.readFile(outsideFile, 'utf8')).toBe('Outside');
+
+      const manifestHome = path.join(root, 'manifest-home');
+      await fs.mkdir(path.join(manifestHome, '.kilocode', 'rules'), { recursive: true });
+      await fs.symlink(
+        outsideFile,
+        path.join(manifestHome, '.kilocode', 'profile-instructions.json')
+      );
+      expect(
+        await rejectionOf(
+          writeRuntimeInstructions(manifestHome, [{ name: 'fresh', content: 'Fresh' }], {
+            replaceExisting: true,
+          })
+        )
+      ).toMatchObject({ code: 'ELOOP' });
+      expect(await fs.readdir(path.join(manifestHome, '.kilocode', 'rules'))).toEqual([]);
+      expect(await fs.readFile(outsideFile, 'utf8')).toBe('Outside');
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a writable HOME without creating instruction files', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-instructions-'));
+    try {
+      await fs.chmod(home, 0o777);
+      expect(
+        await rejectionOf(writeRuntimeInstructions(home, [{ name: 'rule', content: 'Content' }]))
+      ).toMatchObject({ code: 'EACCES' });
+      expect(await fs.readdir(home)).toEqual([]);
+    } finally {
+      await fs.chmod(home, 0o700).catch(() => undefined);
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('does not truncate an untrusted rule file before rejecting it', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-instructions-'));
+    const file = path.join(home, '.kilocode/rules/existing.md');
+    try {
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, 'Keep existing content');
+      await fs.chmod(file, 0o666);
+      expect(
+        await rejectionOf(
+          writeRuntimeInstructions(home, [{ name: 'existing', content: 'Replacement' }])
+        )
+      ).toMatchObject({ code: 'EACCES' });
+      expect(await fs.readFile(file, 'utf8')).toBe('Keep existing content');
+    } finally {
+      await fs.chmod(file, 0o600).catch(() => undefined);
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('restricts a new instruction file before writing its content', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-instructions-'));
+    const file = path.join(home, '.kilocode/rules/rule.md');
+    const writeError = new Error('write failed');
+    let observedMode: number | undefined;
+    const writeSpy = spyOn(fsSync, 'writeFileSync').mockImplementation(((fd: unknown) => {
+      if (typeof fd === 'number') {
+        observedMode = fsSync.fstatSync(fd).mode & 0o777;
+      }
+      throw writeError;
+    }) as typeof fsSync.writeFileSync);
+    try {
+      expect(
+        await rejectionOf(writeRuntimeInstructions(home, [{ name: 'rule', content: 'Content' }]))
+      ).toBe(writeError);
+      expect(observedMode).toBe(0o600);
+      expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
+    } finally {
+      writeSpy.mockRestore();
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('truncates a shorter replacement rule', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-instructions-'));
+    const file = path.join(home, '.kilocode/rules/rule.md');
+    try {
+      await writeRuntimeInstructions(home, [{ name: 'rule', content: 'Long original content' }]);
+      await writeRuntimeInstructions(home, [{ name: 'rule', content: 'Short' }]);
+      expect(await fs.readFile(file, 'utf8')).toBe('Short');
+    } finally {
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('still fails promptly when an enabled instruction cannot be written', async () => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-instructions-'));
     try {
@@ -142,31 +274,40 @@ describe('runtime instruction cleanup', () => {
     }
   });
 
-  it.each(['before stat', 'before removal'] as const)(
-    'tolerates a stale rule disappearing %s',
-    async timing => {
-      const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-instructions-'));
-      const file = path.join(home, '.kilocode/rules/stale.md');
-      try {
-        await writeRuntimeInstructions(home, [{ name: 'stale', content: 'Old' }]);
-        if (timing === 'before stat') await fs.rm(file);
-        const remove = fs.rm.bind(fs);
-        const removeSpy = spyOn(fs, 'rm').mockImplementation(async (target, options) => {
-          if (target === file && timing === 'before removal') await remove(file);
-          await remove(target, options);
-        });
-        try {
-          await writeRuntimeInstructions(home, undefined, { replaceExisting: true });
-          if (timing === 'before removal') {
-            expect(removeSpy).toHaveBeenCalledWith(file, { force: true });
-          }
-        } finally {
-          removeSpy.mockRestore();
-        }
-        expect(await fs.readdir(path.dirname(file))).toEqual([]);
-      } finally {
-        await fs.rm(home, { recursive: true, force: true });
-      }
+  it('tolerates a stale rule disappearing before cleanup', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-instructions-'));
+    const file = path.join(home, '.kilocode/rules/stale.md');
+    try {
+      await writeRuntimeInstructions(home, [{ name: 'stale', content: 'Old' }]);
+      await fs.rm(file);
+      await writeRuntimeInstructions(home, undefined, { replaceExisting: true });
+      expect(await fs.readdir(path.dirname(file))).toEqual([]);
+    } finally {
+      await fs.rm(home, { recursive: true, force: true });
     }
-  );
+  });
+
+  it('reports permission errors instead of ENOENT when creating instruction paths', async () => {
+    if (typeof process.geteuid === 'function' && process.geteuid() === 0) return;
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-instructions-'));
+    const rules = path.join(home, '.kilocode/rules');
+    try {
+      await fs.chmod(home, 0o500);
+      expect(
+        await rejectionOf(writeRuntimeInstructions(home, [{ name: 'rule', content: 'Content' }]))
+      ).toMatchObject({ code: 'EACCES' });
+      expect(await fs.readdir(home)).toEqual([]);
+      await fs.chmod(home, 0o700);
+      await fs.mkdir(rules, { recursive: true });
+      await fs.chmod(rules, 0o500);
+      expect(
+        await rejectionOf(writeRuntimeInstructions(home, [{ name: 'rule', content: 'Content' }]))
+      ).toMatchObject({ code: 'EACCES' });
+      expect(await fs.readdir(rules)).toEqual([]);
+    } finally {
+      await fs.chmod(rules, 0o700).catch(() => undefined);
+      await fs.chmod(home, 0o700).catch(() => undefined);
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
 });

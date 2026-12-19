@@ -9,6 +9,7 @@ import type { KiloOrganizationOption } from '@/src/shared/kilo-api-client';
 import { getSelectableOrganizationId } from '@/src/shared/organization-selection';
 import { getOrganizationsQueryKey } from '@/src/shared/side-panel-query-options';
 import type { AccountCredential } from '@/src/shared/account-credential';
+import { EXTENSION_UTS_SCOPES } from '@/src/shared/uts-scopes';
 
 const selectedOrganizationStorageKey = 'local:kiloSelectedOrganizationId';
 const fetchFromWindow: FetchLike = (input, init) => fetch(input, init);
@@ -47,7 +48,7 @@ export const useOrganizationCreditAccount = (
         apiBaseUrl: credential.apiBaseUrl,
         fetch: fetchFromWindow,
         signal,
-        token: await credential.tokenFor('kilo-api:organizations.read'),
+        token: await credential.tokenFor(EXTENSION_UTS_SCOPES.organizationsRead),
       }),
     queryKey: getOrganizationsQueryKey(token),
   });

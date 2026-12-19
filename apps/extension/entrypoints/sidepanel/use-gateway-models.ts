@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import type { QueryObserverResult, RefetchOptions } from '@tanstack/react-query';
 import type { SignedInAccount } from '@/src/shared/account-credential';
+import { EXTENSION_UTS_SCOPES } from '@/src/shared/uts-scopes';
 import { fetchKiloGatewayModels } from '@/src/shared/kilo-api-client';
 import type { KiloGatewayModelOption } from '@/src/shared/kilo-api-client';
 import { getGatewayModelsQueryKey } from '@/src/shared/side-panel-query-options';
@@ -38,7 +39,7 @@ export const useGatewayModels = ({
         fetch: fetchFromWindow,
         organizationId,
         signal,
-        token: await credential.tokenFor('kilo-gateway:inference'),
+        token: await credential.tokenFor(EXTENSION_UTS_SCOPES.gatewayInference),
       }),
     queryKey: getGatewayModelsQueryKey({ organizationId, token: auth.identity }),
     refetchOnReconnect: false,

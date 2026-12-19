@@ -4,12 +4,19 @@ import { fileURLToPath } from 'node:url';
 
 import {
   KILO_API_HOME_WIDGET_SCOPE,
+  KILO_API_UTS_SCOPES,
   KILO_MOBILE_CLIENT_ID,
   UTS_SCOPE_REGISTRY,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 
-import { MOBILE_SCOPES } from './uts-config';
+import {
+  ACCOUNT_SECURITY_WRITE_SCOPE,
+  CLOUD_AGENT_SESSIONS_READ_SCOPE,
+  EXA_SCOPE,
+  MOBILE_SCOPES,
+  ORGANIZATIONS_SCOPE,
+} from './uts-config';
 import { MOBILE_UTS_PROCEDURE_SCOPES, mobileUtsRoutedProcedures } from './uts-procedures';
 
 /**
@@ -284,6 +291,27 @@ describe('mobile UTS procedure coverage', () => {
         scope => !UTS_SCOPE_REGISTRY[scope]?.allowedClients.includes(KILO_MOBILE_CLIENT_ID)
       )
     ).toEqual([]);
+  });
+
+  it('derives exported mobile scopes from canonical UTS constants', () => {
+    expect(ORGANIZATIONS_SCOPE).toBe(KILO_API_UTS_SCOPES.organizationsRead);
+    expect(ACCOUNT_SECURITY_WRITE_SCOPE).toBe(KILO_API_UTS_SCOPES.accountSecurityWrite);
+    expect(EXA_SCOPE).toBe(KILO_API_UTS_SCOPES.exaSearch);
+    expect(CLOUD_AGENT_SESSIONS_READ_SCOPE).toBe(KILO_API_UTS_SCOPES.cloudAgentSessionsRead);
+    const canonical = new Set<string>(Object.values(KILO_API_UTS_SCOPES));
+    expect(
+      [...new Set(Object.values(MOBILE_UTS_PROCEDURE_SCOPES))].filter(
+        scope => !canonical.has(scope)
+      )
+    ).toEqual([]);
+  });
+
+  it('no production source hardcodes a Kilo API or gateway scope literal', () => {
+    const offenders = sourceFiles(SOURCE_ROOT)
+      .filter(file => !/\.test\.tsx?$/u.test(file))
+      .filter(file => /['"]kilo-(?:api|gateway):[^'"]*['"]/u.test(readFileSync(file, 'utf8')))
+      .map(file => file.slice(SOURCE_ROOT.length + 1));
+    expect(offenders).toEqual([]);
   });
 
   it('asks only for scopes a personal grant carries, so no sign-in needs an organization', () => {

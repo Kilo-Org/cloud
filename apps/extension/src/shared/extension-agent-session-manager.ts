@@ -17,6 +17,7 @@ import type {
 } from '@kilocode/cloud-agent-sdk';
 import type { MobileRouter, inferRouterOutputs } from '@kilocode/trpc/mobile';
 import type { ExtensionUtsScope } from './uts-scopes';
+import { EXTENSION_UTS_SCOPES } from './uts-scopes';
 import { rememberToolImage } from './agent-tool-images';
 import { getCloudAgentWsUrl } from './cloud-agent-config';
 
@@ -695,7 +696,7 @@ export function createExtensionAgentSessionManager({
     getTicket: async (
       sessionId: CloudAgentSessionId
     ): Promise<{ ticket: string; expiresAt: number }> => {
-      const token = await getToken('kilo-api:cloud-agent.sessions.read');
+      const token = await getToken(EXTENSION_UTS_SCOPES.cloudAgentRead);
       const body = {
         cloudAgentSessionId: sessionId,
         ...(organizationId === null ? {} : { organizationId }),

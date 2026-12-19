@@ -18,6 +18,7 @@ import { isProbeCase } from './datasets/probe-cases';
 import { CLIENT_EVAL_REVISION, deciderCasesForRouter } from './measurement-revision';
 import { variantFromStorage, variantToStorage } from './reasoning-effort';
 import type { OfflineSweep } from './scoreboard/schema';
+import { SummaryGroup } from './summary-stats';
 
 export type ClientProfileRow = typeof clientProfiles.$inferSelect;
 export type ClientCaseResultRow = typeof clientCaseResults.$inferSelect;
@@ -540,73 +541,13 @@ export type ClientProfileRollup = Pick<
   | 'route_summaries'
 >;
 
-type RollupGroup = {
-  count: number;
-  scoreSum: number;
-  costSum: number;
-  costCount: number;
-  latencySum: number;
-  errors: number;
-  timeouts: number;
-  latencies: number[];
-};
-
-function emptyRollupGroup(): RollupGroup {
-  return {
-    count: 0,
-    scoreSum: 0,
-    costSum: 0,
-    costCount: 0,
-    latencySum: 0,
-    errors: 0,
-    timeouts: 0,
-    latencies: [],
-  };
-}
-
-function addToRollupGroup(group: RollupGroup, row: GradedClientCase, error: string | null): void {
-  group.count += 1;
-  group.scoreSum += row.score;
-  if (row.cost_usd !== null) {
-    group.costSum += row.cost_usd;
-    group.costCount += 1;
-  }
-  group.latencySum += row.duration_ms;
-  if (error !== null) group.errors += 1;
-  if (row.timed_out) group.timeouts += 1;
-  group.latencies.push(row.duration_ms);
-}
-
 function summarizeRollupGroup(
-  group: RollupGroup,
+  group: SummaryGroup,
   model: string,
   variant: string | null,
   routeKey: string
 ): BenchmarkModelSummary {
-  const latencies = group.latencies.toSorted((a, b) => a - b);
-  const p95LatencyMs =
-    latencies.length > 0
-      ? (latencies[Math.min(latencies.length - 1, Math.ceil(0.95 * latencies.length) - 1)] ?? null)
-      : null;
-  return {
-    model,
-    variant,
-    routeKey: routeKey as BenchmarkModelSummary['routeKey'],
-    accuracy: Number((group.scoreSum / group.count).toFixed(4)),
-    avgCostUsd: group.costCount ? Number((group.costSum / group.costCount).toFixed(8)) : null,
-    avgInputTokens: null,
-    avgCachedInputTokens: null,
-    avgOutputTokens: null,
-    avgReasoningTokens: null,
-    avgLatencyMs: Math.round(group.latencySum / group.count),
-    p50LatencyMs: latencies[Math.floor(latencies.length / 2)] ?? null,
-    p95LatencyMs,
-    cases: group.count,
-    costedCases: group.costCount,
-    errors: group.errors,
-    timeouts: group.timeouts,
-    routeAccuracy: null,
-  };
+  return group.summarize(model, variant, routeKey);
 }
 
 function plannedClientResults(profile: Pick<ClientProfileRow, 'router' | 'repetitions'>): number {
@@ -658,19 +599,19 @@ export function rollUpClientCases(
 ): ClientProfileRollup {
   const model = customRouterCandidateModel(clientProfileEntry(profile));
   const variant = variantFromStorage(profile.variant);
-  const overall = emptyRollupGroup();
-  const routes = new Map<string, RollupGroup>();
+  const overall = new SummaryGroup();
+  const routes = new Map<string, SummaryGroup>();
   let succeeded = false;
   for (const row of rows) {
     const error = caseError(row);
     if (error === null) succeeded = true;
-    addToRollupGroup(overall, row, error);
+    overall.add(row.score, row.cost_usd, row.duration_ms, error !== null, row.timed_out);
     let route = routes.get(row.route_key);
     if (!route) {
-      route = emptyRollupGroup();
+      route = new SummaryGroup();
       routes.set(row.route_key, route);
     }
-    addToRollupGroup(route, row, error);
+    route.add(row.score, row.cost_usd, row.duration_ms, error !== null, row.timed_out);
   }
   const overallSummary = rows.length ? summarizeRollupGroup(overall, model, variant, '*') : null;
   const status: ClientProfileStatus = succeeded

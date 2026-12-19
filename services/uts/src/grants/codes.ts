@@ -575,6 +575,14 @@ export async function exchangeCode(
       deviceSessionId: sessionId,
       parentGrantId: null,
       dpopJkt: Buffer.from(binding.proof.jkt),
+      amr: code.amr,
+      clientClass,
+      deviceLabel: device.label,
+      platform: device.platform,
+      clientIp: device.clientIp,
+      asn: device.asn,
+      country: device.country,
+      city: device.city,
     });
     const idleExpiry: unknown = inserted.rows[0]?.deadline;
     if (typeof idleExpiry !== 'string')

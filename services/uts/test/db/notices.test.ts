@@ -88,6 +88,14 @@ async function deviceSignIn(
       deviceSessionId: session.rows[0].id,
       dpopJkt: deviceKey,
       parentGrantId: null,
+      amr: ['passkey'],
+      clientClass: 'desktop',
+      deviceLabel: 'Kilo CLI 1.2.3',
+      platform: 'linux',
+      clientIp: network.ip,
+      asn: network.asn,
+      country: network.country ?? null,
+      city: network.city ?? null,
     });
   }
   return { sessionId: session.rows[0].id, grantId: grant.rows[0].id };
@@ -381,6 +389,34 @@ describe('sign-in recording and new-device-and-network detection', () => {
   it('keeps the newest 50 sign-ins of an account', async () => {
     const { accountId, home } = await accountWithBaseline();
     for (let index = 0; index < 52; index += 1) await deviceSignIn(owner, accountId, home, BERLIN);
+    expect(await signIns(accountId)).toHaveLength(50);
+  });
+
+  it('prunes sign-ins as the app login at the 50-row cap', async () => {
+    const { accountId, home } = await accountWithBaseline();
+    for (let index = 0; index < 49; index += 1) await deviceSignIn(owner, accountId, home, BERLIN);
+    expect(await signIns(accountId)).toHaveLength(50);
+    const session = await owner.query<{ id: string }>(
+      `INSERT INTO uts.device_sessions
+         (account_id, client_class, device_label, platform, auth_time, amr, client_ip, asn, country, city)
+       VALUES ($1, 'desktop', 'Kilo CLI 1.2.3', 'linux', now(), '{passkey}', $2, $3, $4, $5)
+       RETURNING id`,
+      [accountId, BERLIN.ip, BERLIN.asn, BERLIN.country ?? null, BERLIN.city ?? null]
+    );
+    await recordDeviceSignIn(createUtsDb(app), {
+      accountId,
+      deviceSessionId: session.rows[0].id,
+      dpopJkt: home,
+      parentGrantId: null,
+      amr: ['passkey'],
+      clientClass: 'desktop',
+      deviceLabel: 'Kilo CLI 1.2.3',
+      platform: 'linux',
+      clientIp: BERLIN.ip,
+      asn: BERLIN.asn,
+      country: BERLIN.country ?? null,
+      city: BERLIN.city ?? null,
+    });
     expect(await signIns(accountId)).toHaveLength(50);
   });
 

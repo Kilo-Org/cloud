@@ -380,6 +380,14 @@ export async function exchangeDeviceCode(
     deviceSessionId: session.id,
     parentGrantId: null,
     dpopJkt: jkt,
+    amr: amr as typeof deviceSessions.$inferSelect.amr,
+    clientClass,
+    deviceLabel: device.label,
+    platform: device.platform,
+    clientIp: device.clientIp,
+    asn: device.asn,
+    country: device.country,
+    city: device.city,
   });
   const refreshExpiresAt = issued.idle_expires_at;
 

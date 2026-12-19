@@ -15,6 +15,7 @@ import {
 } from '../audit/events';
 import { AuditLog, scheduleAlarmAt } from '../audit/log';
 import { RELAY_DELAY_MS } from '../constants';
+import { auditTablesDdl } from '../db/audit-tables';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { policyIndex } from '../policy';
 import type { PolicyIndex } from '../policy/load';
@@ -196,19 +197,6 @@ const SECRET_CRUD_SCHEMA_DDL = `
           jti TEXT PRIMARY KEY,
           used_at INTEGER NOT NULL
         );
-        CREATE TABLE IF NOT EXISTS audit_event (
-          seq INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
-          event TEXT NOT NULL,
-          created_at INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS audit_watermark (
-          id INTEGER PRIMARY KEY NOT NULL,
-          relayed_seq INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS audit_prune (
-          id INTEGER PRIMARY KEY NOT NULL,
-          pruned_at INTEGER NOT NULL
-        );
       `;
 
 /**
@@ -251,6 +239,7 @@ export class SecretCrudDO extends DurableObject<Env> {
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     void ctx.blockConcurrencyWhile(async () => {
       ctx.storage.sql.exec(SECRET_CRUD_SCHEMA_DDL);
+      ctx.storage.sql.exec(auditTablesDdl());
       for (const { table, column, ddl } of SECRET_CRUD_ALTER_COLUMNS) {
         const columns = ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`);
         if (![...columns].some(existing => existing.name === column)) {

@@ -32,6 +32,7 @@ import {
 } from '@kilocode/verify';
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { SignJWT, base64url, decodeJwt, exportJWK, generateKeyPair, type JWK } from 'jose';
+import { getTableConfig, index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { SecretsBroker } from '../../src/broker';
 import {
   FolderCopySchema,
@@ -67,6 +68,13 @@ import {
 } from '../../src/secret-crud/gates';
 import { bundleDeliveredEvent } from '../../src/audit/events';
 import { projectBundleDeliveredKeys } from '../../src/audit/log';
+import {
+  auditEvent,
+  auditPrune,
+  auditTablesDdl,
+  auditWatermark,
+  sqliteTableDdl,
+} from '../../src/db/audit-tables';
 import {
   secretCrudAttemptedAction,
   secretCrudRequiredScope,
@@ -1387,6 +1395,156 @@ describe('UTS staff token verification', () => {
     await expect(verify(await sign(stale.tokenSigner, staffClaims()), stale)).resolves.toEqual({
       ok: false,
       kind: 'unavailable',
+    });
+  });
+});
+
+describe('secret-crud audit schema', () => {
+  it('derives idempotent audit table DDL from the canonical Drizzle audit schema', () => {
+    const ddl = auditTablesDdl();
+    expect(ddl).toBe(
+      [
+        'CREATE TABLE IF NOT EXISTS "audit_event" (',
+        '  "seq" integer PRIMARY KEY AUTOINCREMENT NOT NULL,',
+        '  "event" text NOT NULL,',
+        '  "created_at" integer NOT NULL',
+        ');',
+        'CREATE TABLE IF NOT EXISTS "audit_watermark" (',
+        '  "id" integer PRIMARY KEY NOT NULL,',
+        '  "relayed_seq" integer NOT NULL',
+        ');',
+        'CREATE TABLE IF NOT EXISTS "audit_prune" (',
+        '  "id" integer PRIMARY KEY NOT NULL,',
+        '  "pruned_at" integer NOT NULL',
+        ');',
+      ].join('\n')
+    );
+    for (const table of [auditEvent, auditWatermark, auditPrune].map(getTableConfig)) {
+      expect(ddl).toContain(`CREATE TABLE IF NOT EXISTS "${table.name}"`);
+      for (const column of table.columns) {
+        expect(ddl).toContain(`"${column.name}" ${column.getSQLType()}`);
+      }
+    }
+  });
+
+  it('reflects alternate Drizzle table metadata when generating DDL', () => {
+    const probe = sqliteTable('audit_probe', {
+      id: integer('id').primaryKey({ autoIncrement: true }),
+      label: text('label').notNull(),
+    });
+    expect(sqliteTableDdl(probe)).toBe(
+      [
+        'CREATE TABLE IF NOT EXISTS "audit_probe" (',
+        '  "id" integer PRIMARY KEY AUTOINCREMENT NOT NULL,',
+        '  "label" text NOT NULL',
+        ');',
+      ].join('\n')
+    );
+  });
+
+  it('fails fast on unsupported table or column constraints', () => {
+    const withDefault = sqliteTable('audit_probe_default', {
+      id: integer('id').primaryKey(),
+      label: text('label').notNull().default('x'),
+    });
+    expect(() => sqliteTableDdl(withDefault)).toThrow(/Unsupported DEFAULT constraint/);
+    const withIndex = sqliteTable(
+      'audit_probe_index',
+      { id: integer('id').primaryKey() },
+      table => [index('audit_probe_index_id').on(table.id)]
+    );
+    expect(() => sqliteTableDdl(withIndex)).toThrow(/Unsupported SQLite constraints/);
+  });
+
+  it('creates audit tables from the derived DDL and preserves rows and sequence across restarts', async () => {
+    await resetSecretCrudObject(getSecretCrudStub(env, config));
+    const stub = getSecretCrudStub(env, config);
+
+    await runInDurableObject(stub, (_instance, state) => {
+      const tableRows = state.storage.sql
+        .exec<{ name: string; sql: string }>(
+          "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name IN ('audit_event', 'audit_watermark', 'audit_prune') ORDER BY name"
+        )
+        .toArray();
+      expect(tableRows.map(row => row.name)).toEqual([
+        'audit_event',
+        'audit_prune',
+        'audit_watermark',
+      ]);
+      for (const table of [auditEvent, auditWatermark, auditPrune].map(getTableConfig)) {
+        const columns = state.storage.sql
+          .exec<{ name: string; type: string; notnull: number; pk: number }>(
+            `PRAGMA table_info("${table.name}")`
+          )
+          .toArray();
+        expect(
+          columns.map(column => ({
+            name: column.name,
+            type: column.type.toLowerCase(),
+            notNull: column.notnull === 1,
+            primary: column.pk === 1,
+          }))
+        ).toEqual(
+          table.columns.map(column => ({
+            name: column.name,
+            type: column.getSQLType().toLowerCase(),
+            notNull: column.notNull,
+            primary: column.primary,
+          }))
+        );
+      }
+      const eventTable = tableRows.find(row => row.name === 'audit_event');
+      expect(eventTable?.sql).toContain('AUTOINCREMENT');
+      expect(eventTable?.sql).toContain('"created_at" integer NOT NULL');
+
+      state.storage.sql.exec(
+        'INSERT INTO audit_event (event, created_at) VALUES (?, ?)',
+        '{"type":"test"}',
+        1
+      );
+      state.storage.sql.exec(
+        'INSERT INTO audit_event (event, created_at) VALUES (?, ?)',
+        '{"type":"test"}',
+        2
+      );
+      state.storage.sql.exec('INSERT INTO audit_watermark (id, relayed_seq) VALUES (1, 2)');
+      state.storage.sql.exec('INSERT INTO audit_prune (id, pruned_at) VALUES (1, 3)');
+    });
+
+    await runInDurableObject(stub, (_instance, state) => state.abort('test restart')).catch(
+      () => undefined
+    );
+    await runInDurableObject(getSecretCrudStub(env, config), (_instance, state) => {
+      expect(
+        state.storage.sql
+          .exec<{ seq: number; event: string; created_at: number }>(
+            'SELECT seq, event, created_at FROM audit_event ORDER BY seq'
+          )
+          .toArray()
+      ).toEqual([
+        { seq: 1, event: '{"type":"test"}', created_at: 1 },
+        { seq: 2, event: '{"type":"test"}', created_at: 2 },
+      ]);
+      expect(
+        state.storage.sql
+          .exec<{ relayed_seq: number }>('SELECT relayed_seq FROM audit_watermark WHERE id = 1')
+          .one()
+      ).toEqual({ relayed_seq: 2 });
+      expect(
+        state.storage.sql
+          .exec<{ pruned_at: number }>('SELECT pruned_at FROM audit_prune WHERE id = 1')
+          .one()
+      ).toEqual({ pruned_at: 3 });
+      state.storage.sql.exec(
+        'INSERT INTO audit_event (event, created_at) VALUES (?, ?)',
+        '{"type":"after-restart"}',
+        4
+      );
+      expect(
+        state.storage.sql
+          .exec<{ seq: number }>('SELECT seq FROM audit_event ORDER BY seq DESC LIMIT 1')
+          .one().seq
+      ).toBe(3);
     });
   });
 });

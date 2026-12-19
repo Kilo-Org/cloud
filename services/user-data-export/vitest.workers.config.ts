@@ -1,5 +1,7 @@
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
-import { mintBrokerCallerProof } from '@kilocode/sts-contracts';
+// A relative source import keeps Vite from externalizing the workspace package, which Node's
+// type-stripping loader cannot resolve without explicit extensions.
+import { mintBrokerCallerProof } from '../../packages/sts-contracts/src/broker-auth';
 import { defineConfig } from 'vitest/config';
 import { testSts } from './src/sts-test-fixture';
 import { workerTestSecrets } from './test/sts-fixture';

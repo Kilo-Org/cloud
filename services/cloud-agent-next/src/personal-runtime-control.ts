@@ -1,4 +1,4 @@
-import { DEFAULT_BACKEND_URL } from './constants.js';
+import { postBackendAdmission } from './backend-admission.js';
 import type { BalanceOnlyResult } from './balance-validation.js';
 import { getWorkerDb } from '@kilocode/db/client';
 import { queryPersonalRuntimeControlTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
@@ -157,39 +157,12 @@ export async function validatePersonalRuntimeControlBalance(
   env: Pick<Env, 'KILOCODE_BACKEND_BASE_URL'>,
   authority: PersonalRuntimeControlAuthority
 ): Promise<BalanceOnlyResult> {
-  const response = await fetch(
-    new URL('/api/cloud-agent-next/balance', env.KILOCODE_BACKEND_BASE_URL || DEFAULT_BACKEND_URL),
-    {
-      method: 'POST',
-      // Workerd rejects `redirect: 'error'`; a 3xx surfaces here and fails closed below.
-      redirect: 'manual',
-      headers: {
-        authorization: `Bearer ${authority.bearer}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({ operation: authority.operation, sessionId: authority.cloudSession }),
-    }
-  ).catch(() => null);
-  if (response !== null && response.status >= 300 && response.status < 400) {
-    return {
-      success: false,
-      status: 503,
-      message: 'Cloud Agent balance is temporarily unavailable',
-    };
-  }
-  switch (response?.status) {
-    case 204:
-      return { success: true };
-    case 402:
-      return { success: false, status: 402, message: 'Insufficient credits: $1 minimum required' };
-    case 401:
-    case 403:
-      return { success: false, status: 404, message: 'Session access denied' };
-    default:
-      return {
-        success: false,
-        status: 503,
-        message: 'Cloud Agent balance is temporarily unavailable',
-      };
-  }
+  return postBackendAdmission({
+    backendBaseUrl: env.KILOCODE_BACKEND_BASE_URL,
+    path: '/api/cloud-agent-next/balance',
+    bearer: authority.bearer,
+    body: { operation: authority.operation, sessionId: authority.cloudSession },
+    unavailableMessage: 'Cloud Agent balance is temporarily unavailable',
+    denied: { status: 404, message: 'Session access denied' },
+  });
 }

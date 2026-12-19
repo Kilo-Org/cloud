@@ -1,4 +1,4 @@
-import { DEFAULT_BACKEND_URL } from './constants.js';
+import { postBackendAdmission } from './backend-admission.js';
 import { dispatchedKilocodeModelId } from './shared/model-utils.js';
 import type { Env } from './types.js';
 
@@ -14,40 +14,17 @@ export async function validateUtsWriteAdmission(params: {
   requiresBalance: boolean;
   modelId?: string;
 }): Promise<WriteAdmission> {
-  const url = new URL(
-    '/api/cloud-agent-next/write-admission',
-    params.env.KILOCODE_BACKEND_BASE_URL || DEFAULT_BACKEND_URL
-  );
-  // Workerd rejects `redirect: 'error'` ("Invalid redirect value"), so a redirect is
-  // surfaced as a 3xx response and refused below like any other non-success.
-  const response = await fetch(url, {
-    method: 'POST',
-    redirect: 'manual',
-    headers: {
-      Authorization: `Bearer ${params.bearer}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
+  return postBackendAdmission({
+    backendBaseUrl: params.env.KILOCODE_BACKEND_BASE_URL,
+    path: '/api/cloud-agent-next/write-admission',
+    bearer: params.bearer,
+    body: {
       cloudAgentSessionId: params.cloudAgentSessionId,
       organizationId: params.organizationId,
       requiresBalance: params.requiresBalance,
       modelId: dispatchedKilocodeModelId(params.modelId) || undefined,
-    }),
-  }).catch(() => null);
-
-  if (response !== null && response.status >= 300 && response.status < 400) {
-    return { success: false, status: 503, message: 'Cloud Agent write admission is unavailable' };
-  }
-
-  switch (response?.status) {
-    case 204:
-      return { success: true };
-    case 402:
-      return { success: false, status: 402, message: 'Insufficient credits: $1 minimum required' };
-    case 401:
-    case 403:
-      return { success: false, status: 403, message: 'Cloud Agent write access denied' };
-    default:
-      return { success: false, status: 503, message: 'Cloud Agent write admission is unavailable' };
-  }
+    },
+    unavailableMessage: 'Cloud Agent write admission is unavailable',
+    denied: { status: 403, message: 'Cloud Agent write access denied' },
+  });
 }

@@ -464,7 +464,17 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
         } as unknown as CloudflareEnv
       );
       expect(transitionAnalysisStartLifecycle).toHaveBeenCalled();
-      expect(updateQueueFromPending).toHaveBeenCalledOnce();
+      expect(updateQueueFromPending).toHaveBeenCalledTimes(2);
+      expect(updateQueueFromPending).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          rowId: queueRowId,
+          claimToken: 'scheduled-claim-token',
+          status: 'queued',
+          failureCode: null,
+          incrementAttempt: false,
+        })
+      );
       expect(message.ack).not.toHaveBeenCalled();
       expect(message.retry).toHaveBeenCalledOnce();
       expect(log).toHaveBeenCalledWith(
@@ -1296,6 +1306,131 @@ describe('consumeOwnerBatch batched processing', () => {
       })
     );
     expect(message.ack).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not resolve the actor when no claimed row can launch', async () => {
+    vi.mocked(claimRowsForOwner).mockResolvedValue(claimedRows([scheduledClaim, secondClaim]));
+    vi.mocked(getSecurityFindingsByIds).mockResolvedValue(
+      new Map([
+        [
+          findingId,
+          {
+            id: findingId,
+            created_at: '2026-05-19T08:01:00.000Z',
+            status: 'open',
+            severity: 'high',
+            repo_full_name: 'kilo/repo',
+            provider_repository_id: null,
+            platform_integration_id: 'integration-a',
+          } as never,
+        ],
+        // secondClaim's finding is missing, so that row fails before launch as well.
+      ])
+    );
+    const message = ownerMessage('dispatch-actor-eligible');
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      scheduledEnv()
+    );
+
+    expect(resolveAutoAnalysisActor).not.toHaveBeenCalled();
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'completed',
+        failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
+      })
+    );
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: secondClaim.id,
+        status: 'failed',
+        failureCode: 'STATE_GUARD_REJECTED',
+      })
+    );
+    expect(message.ack).toHaveBeenCalledTimes(1);
+  });
+
+  it('isolates actor resolution failures to rows that can launch', async () => {
+    const secondFindingId = secondClaim.finding_id;
+    vi.mocked(claimRowsForOwner).mockResolvedValue(claimedRows([scheduledClaim, secondClaim]));
+    vi.mocked(getSecurityFindingsByIds).mockResolvedValue(
+      new Map([
+        [findingId, findingRecord(findingId, '4242')],
+        [
+          secondFindingId,
+          {
+            id: secondFindingId,
+            created_at: '2026-05-19T08:01:00.000Z',
+            status: 'open',
+            severity: 'high',
+            repo_full_name: 'kilo/repo',
+            provider_repository_id: null,
+            platform_integration_id: 'integration-a',
+          } as never,
+        ],
+      ])
+    );
+    vi.mocked(resolveAutoAnalysisActor).mockRejectedValue(new Error('actor lookup failed'));
+    const message = ownerMessage('dispatch-actor-rejected');
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      scheduledEnv()
+    );
+
+    expect(resolveAutoAnalysisActor).toHaveBeenCalledTimes(1);
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: secondClaim.id,
+        status: 'completed',
+        failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
+      })
+    );
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'queued',
+        failureCode: 'START_CALL_AMBIGUOUS',
+        incrementAttempt: true,
+      })
+    );
+    expect(message.ack).toHaveBeenCalledTimes(1);
+    expect(message.retry).not.toHaveBeenCalled();
+  });
+
+  it('requeues the row when marking the owner actor resolution failure rejects', async () => {
+    vi.mocked(resolveAutoAnalysisActor).mockResolvedValue(null);
+    vi.mocked(markOwnerActorResolutionFailure).mockRejectedValue(
+      new Error('owner state write failed')
+    );
+    const message = ownerMessage('dispatch-actor-failure-write');
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      scheduledEnv()
+    );
+
+    expect(markOwnerActorResolutionFailure).toHaveBeenCalledTimes(1);
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'queued',
+        failureCode: 'ACTOR_RESOLUTION_FAILED',
+        incrementAttempt: false,
+      })
+    );
+    expect(message.ack).toHaveBeenCalledTimes(1);
+    expect(message.retry).not.toHaveBeenCalled();
   });
 
   it('requeues rows that have not started when another row is credit-gated', async () => {

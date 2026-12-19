@@ -19,6 +19,7 @@ import {
   type SecurityFindingRecord,
 } from './db/queries.js';
 import { transitionAnalysisStartLifecycle } from './analysis-start-lifecycle.js';
+import { serializeWorkerDb } from './db/serialized-worker-db.js';
 import { logger, sanitizedExceptionName } from './logger.js';
 import { readSecurityAutoAnalysisSecret } from './secrets';
 import {
@@ -315,7 +316,9 @@ async function processOwnerMessage(params: {
   dispatchId: string;
   ctx?: ExecutionContext;
 }): Promise<ProcessCounters> {
-  const db = getWorkerDb(params.env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
+  const db = serializeWorkerDb(
+    getWorkerDb(params.env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 })
+  );
   const jobId = randomUUID();
   const counters: ProcessCounters = {
     processed: 0,
@@ -351,18 +354,12 @@ async function processOwnerMessage(params: {
 
   // The claim above marked every row `pending`; `claimRowsForOwner` only reads `queued`, so a
   // rejected read here would strand the rows until the 15 minute reconciliation. Release them for
-  // this message's retry before rethrowing.
+  // this message's retry before rethrowing. The serialized wrapper queues database operations on
+  // the single-connection pool; only the non-database secret reads overlap the batched finding read.
   let servingSecrets: [string, string | undefined];
   let findingsById: Map<string, SecurityFindingRecord>;
-  let actorsByOwner: Map<string, Awaited<ReturnType<typeof resolveAutoAnalysisActor>>>;
   try {
-    const launchOwners = new Map<string, QueueOwner>();
-    for (const row of claim.rows) {
-      const rowOwner = ownerFromQueueRow(row);
-      if (rowOwner) launchOwners.set(queueOwnerKey(rowOwner), rowOwner);
-    }
-
-    const [secrets, findings, actorEntries] = await Promise.all([
+    const [secrets, findings] = await Promise.all([
       Promise.all([
         readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
         params.env.ENVIRONMENT === 'development'
@@ -373,17 +370,10 @@ async function processOwnerMessage(params: {
         db,
         claim.rows.map(row => row.finding_id)
       ),
-      Promise.all(
-        [...launchOwners].map(async ([key, rowOwner]) => {
-          const resolution = await resolveAutoAnalysisActor(db, rowOwner);
-          return [key, resolution] as const;
-        })
-      ),
     ]);
 
     servingSecrets = secrets;
     findingsById = findings;
-    actorsByOwner = new Map(actorEntries);
   } catch (error) {
     await releasePendingClaims({
       db,
@@ -398,7 +388,23 @@ async function processOwnerMessage(params: {
   const clearFailurePromises = new Map<string, Promise<void>>();
   const actorFailurePromises = new Map<string, Promise<void>>();
   const creditFailurePromises = new Map<string, Promise<void>>();
+  const actorResolutionPromises = new Map<
+    string,
+    Promise<Awaited<ReturnType<typeof resolveAutoAnalysisActor>>>
+  >();
   const creditBlockedOwners = new Set<string>();
+
+  const ensureOwnerActorResolution = (
+    owner: QueueOwner
+  ): Promise<Awaited<ReturnType<typeof resolveAutoAnalysisActor>>> => {
+    const key = queueOwnerKey(owner);
+    let pending = actorResolutionPromises.get(key);
+    if (!pending) {
+      pending = resolveAutoAnalysisActor(db, owner);
+      actorResolutionPromises.set(key, pending);
+    }
+    return pending;
+  };
 
   const ensureClearOwnerActorResolutionFailure = (owner: QueueOwner): Promise<void> => {
     const key = queueOwnerKey(owner);
@@ -475,24 +481,45 @@ async function processOwnerMessage(params: {
     row: ClaimedQueueRow,
     finding: SecurityFindingRecord,
     providerRepositoryId: string,
-    launchOwner: QueueOwner,
-    actorResolution: NonNullable<Awaited<ReturnType<typeof resolveAutoAnalysisActor>>>
+    launchOwner: QueueOwner
   ): Promise<void> => {
     const ownerKey = queueOwnerKey(launchOwner);
-    const actorLog = {
-      userId: actorResolution.user.id,
-      mode: actorResolution.mode,
-    };
-
-    const requeueForCreditGate = () =>
-      settleClaim(row, launchOwner, {
-        status: 'queued',
-        failureCode: 'INSUFFICIENT_CREDITS',
-        nextRetryAt: new Date(Date.now() + 30 * 60 * 1000),
-        actor: actorLog,
-      });
 
     try {
+      const actorResolution = await ensureOwnerActorResolution(launchOwner);
+      if (!actorResolution) {
+        try {
+          await ensureMarkOwnerActorResolutionFailure(launchOwner);
+        } catch (error) {
+          logger.warn('Failed to mark owner actor resolution failure', {
+            owner_type: launchOwner.type,
+            owner_id: launchOwner.id,
+            finding_id: row.finding_id,
+            queue_id: row.id,
+            exception_name: sanitizedExceptionName(error),
+          });
+        }
+        await settleClaim(row, launchOwner, {
+          status: 'queued',
+          failureCode: 'ACTOR_RESOLUTION_FAILED',
+          nextRetryAt: new Date(Date.now() + 30 * 60 * 1000),
+        });
+        return;
+      }
+
+      const actorLog = {
+        userId: actorResolution.user.id,
+        mode: actorResolution.mode,
+      };
+
+      const requeueForCreditGate = () =>
+        settleClaim(row, launchOwner, {
+          status: 'queued',
+          failureCode: 'INSUFFICIENT_CREDITS',
+          nextRetryAt: new Date(Date.now() + 30 * 60 * 1000),
+          actor: actorLog,
+        });
+
       await ensureClearOwnerActorResolutionFailure(launchOwner);
 
       if (creditBlockedOwners.has(ownerKey)) {
@@ -833,29 +860,18 @@ async function processOwnerMessage(params: {
       continue;
     }
 
-    const actorResolution = actorsByOwner.get(queueOwnerKey(launchOwner)) ?? null;
-    if (!actorResolution) {
-      tasks.push(
-        (async () => {
-          await ensureMarkOwnerActorResolutionFailure(launchOwner);
-          await settleClaim(row, launchOwner, {
-            status: 'queued',
-            failureCode: 'ACTOR_RESOLUTION_FAILED',
-            nextRetryAt: new Date(Date.now() + 30 * 60 * 1000),
-          });
-        })()
-      );
-      continue;
-    }
-
-    tasks.push(
-      launchRow(row, finding, finding.provider_repository_id, launchOwner, actorResolution)
-    );
+    tasks.push(launchRow(row, finding, finding.provider_repository_id, launchOwner));
   }
 
   const results = await Promise.allSettled(tasks);
   const rejected = results.find(result => result.status === 'rejected');
   if (rejected?.status === 'rejected') {
+    await releasePendingClaims({
+      db,
+      rows: claim.rows,
+      jobId,
+      owner: params.owner,
+    });
     throw rejected.reason;
   }
 

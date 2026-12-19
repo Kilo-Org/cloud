@@ -845,34 +845,6 @@ export function finalizePreparationAttempt(
   return events;
 }
 
-export function finalizeOtherRunningAttemptsForMessage(
-  eventQueries: SessionEventQueries,
-  triggerMessageId: string,
-  keepAttemptId: string,
-  timestamp: number
-): StoredEvent[] {
-  const events: StoredEvent[] = [];
-  for (const row of getPreparationSnapshots(eventQueries)) {
-    const snapshot = parseSnapshot(row.payload);
-    if (snapshot?.action !== 'attempt_snapshot') continue;
-    const attempt = snapshot.attempt;
-    if (
-      attempt.status !== 'running' ||
-      attempt.triggerMessageId !== triggerMessageId ||
-      attempt.id === keepAttemptId
-    ) {
-      continue;
-    }
-    events.push(
-      ...finalizePreparationAttempt(eventQueries, attempt.id, {
-        status: 'completed',
-        timestamp,
-      })
-    );
-  }
-  return events;
-}
-
 export function getPreparationSnapshots(eventQueries: SessionEventQueries): StoredEvent[] {
   flushOutputBuffers(eventQueries);
   const rows = eventQueries.findByEntityPrefix('preparation/attempt/');

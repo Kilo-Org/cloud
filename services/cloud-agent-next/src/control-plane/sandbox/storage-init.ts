@@ -22,6 +22,7 @@ import { retireScopeGrants, scopeGrantsRequireColdStartRetirement } from './scop
 import { type SessionPeers } from './session-peers.js';
 import { armSandboxAlarmOnColdStart, type SandboxAlarmOwners } from './sandbox-alarm.js';
 import { type StoredProviderPin } from './provider-adapters.js';
+import { invalidateAcceptedHandlesCache } from './accepted-handles.js';
 
 const GENERATION_KEY = 'control_plane_generation';
 const GENERATION = 2;
@@ -69,6 +70,7 @@ export async function initializeStorage(
     const pin = cutoverPin(platform.sandboxId, cutover);
     const provider = owners.provider.build(pin);
     await storage.deleteAll();
+    invalidateAcceptedHandlesCache(storage);
     await storage.put(GENERATION_KEY, GENERATION);
     await migrate(db, migrations);
     for (const [key, value] of retainedBilling) await storage.put(key, value);

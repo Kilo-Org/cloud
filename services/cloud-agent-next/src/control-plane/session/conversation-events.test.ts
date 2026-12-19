@@ -101,6 +101,39 @@ function assistantUpdate(id: string, text: string, parentID?: string, sessionID 
   };
 }
 
+it('rejects a buffered text update whose row is missing and rolls back its batch', async () => {
+  const { queries } = await fixture();
+  const existingId = queries.insert({
+    executionId: 'exec_missing_row',
+    sessionId,
+    streamEventType: 'kilocode',
+    payload: '{"event":"conversation.message.updated"}',
+    timestamp: 1,
+  });
+  queries.insert({
+    executionId: 'exec_missing_row',
+    sessionId,
+    streamEventType: 'kilocode',
+    payload: '{"event":"message.part.updated"}',
+    timestamp: 2,
+  });
+  const beforeCursor = queries.getUpdateCursor();
+
+  expect(() =>
+    queries.updateBufferedTextRows([
+      {
+        id: existingId,
+        payload: '{"event":"conversation.message.updated","updated":true}',
+        timestamp: 3,
+      },
+      { id: 999_999, payload: '{}', timestamp: 4 },
+    ])
+  ).toThrow(/no event row 999999/);
+
+  expect(queries.getUpdateCursor()).toBe(beforeCursor);
+  expect(queries.findById(existingId)?.payload).toBe('{"event":"conversation.message.updated"}');
+});
+
 it('reports a buffered text delta before its text is stored', async () => {
   const { queries, publish } = await fixture();
   publish({

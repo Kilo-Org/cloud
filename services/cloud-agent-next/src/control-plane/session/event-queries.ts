@@ -380,7 +380,9 @@ export function createSessionEventQueries(
      * Rewrite existing buffered rows in one transaction, each by primary key
      * with its own strictly increasing mutation cursor. Streamed text deltas
      * never insert rows, change an entity id, or change cost fields, so this
-     * skips existence checks and cost-accounting payload reads.
+     * skips cost-accounting payload reads. A missing row rejects the whole
+     * transaction so the caller drops the stale buffer instead of committing a
+     * cursor no row carries.
      */
     updateBufferedTextRows(rows: readonly BufferedTextRowUpdate[]): void {
       if (rows.length === 0) return;
@@ -388,14 +390,19 @@ export function createSessionEventQueries(
         const lastCursor = advanceCursor(rows.length);
         const firstCursor = lastCursor - rows.length + 1;
         rows.forEach((row, index) => {
-          db.update(events)
+          const updated = db
+            .update(events)
             .set({
               payload: row.payload,
               timestamp: row.timestamp,
               mutation_cursor: firstCursor + index,
             })
             .where(eq(events.id, row.id))
-            .run();
+            .returning({ id: events.id })
+            .all();
+          if (updated.length !== 1) {
+            throw new Error(`Buffered text update found no event row ${row.id}`);
+          }
         });
       });
     },

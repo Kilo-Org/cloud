@@ -1,5 +1,5 @@
 import { base64url } from 'jose';
-import type { BundleSecrets } from '../types';
+import { serializeBundleSecretForEtag, type BundleSecrets } from '../types';
 
 const encoder = new TextEncoder();
 
@@ -29,17 +29,7 @@ export async function computeBundleEtagWithKey(
   const entries = Object.keys(secrets)
     .sort()
     .map(name => {
-      const secret = secrets[name];
-      const entry = [
-        name,
-        secret.id,
-        secret.version,
-        secret.value,
-        secret.source,
-        secret.sharedTarget,
-      ];
-      if (secret.aliasTarget !== undefined) entry.push(secret.aliasTarget);
-      return entry;
+      return [name, ...serializeBundleSecretForEtag(secrets[name])];
     });
   const material = JSON.stringify([policyHash, entries, [...missing].sort()]);
   const mac = await crypto.subtle.sign('HMAC', cryptoKey, encoder.encode(material));

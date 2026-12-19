@@ -19,6 +19,7 @@ import {
 } from '@kilocode/worker-utils/internal-auth-observation';
 import { KILOCLAW_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
+  STS_KILOCLAW_KMS_BACKFILL,
   STS_KILOCLAW_PLATFORM_GATEWAY_TOKEN_READ,
   STS_KILOCLAW_PLATFORM_GMAIL_HISTORY_WRITE,
   STS_KILOCLAW_PLATFORM_GMAIL_OIDC_READ,
@@ -65,6 +66,14 @@ const PLATFORM_LIFECYCLE_ROUTE: LegacyInternalRouteContract = {
   legacyHeader: 'x-internal-api-key',
 };
 
+/** IMP-19 Phase 4 operator backfill: only Web's dedicated scope, never `platform.web.call`. */
+const PLATFORM_KMS_BACKFILL_ROUTE: LegacyInternalRouteContract = {
+  label: 'platform_kms_backfill',
+  scope: STS_KILOCLAW_KMS_BACKFILL.scope,
+  workloads: ['web'],
+  legacyHeader: 'x-internal-api-key',
+};
+
 const PLATFORM_WEB_ROUTE: LegacyInternalRouteContract = {
   label: 'platform_web',
   scope: STS_KILOCLAW_PLATFORM_WEB_CALL.scope,
@@ -94,6 +103,8 @@ export function kiloclawPlatformRouteContract(
       return PLATFORM_GMAIL_OIDC_ROUTE;
     case 'POST /api/platform/inbound-email':
       return PLATFORM_INBOUND_EMAIL_ROUTE;
+    case 'POST /api/platform/operator/kms-backfill':
+      return PLATFORM_KMS_BACKFILL_ROUTE;
     case 'POST /api/platform/start':
     case 'POST /api/platform/start-async':
     case 'POST /api/platform/stop':
@@ -203,6 +214,7 @@ export const kiloclawServiceReceiver = createInternalServiceReceiver({
     PLATFORM_GMAIL_OIDC_ROUTE,
     PLATFORM_INBOUND_EMAIL_ROUTE,
     PLATFORM_LIFECYCLE_ROUTE,
+    PLATFORM_KMS_BACKFILL_ROUTE,
     PLATFORM_WEB_ROUTE,
   ],
   resourcePath: '/api/platform',

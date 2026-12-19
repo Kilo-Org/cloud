@@ -22,7 +22,7 @@ import {
   releaseRefreshLease,
 } from './lib/oauth-refresh-lease.js';
 
-const TOKEN_SCHEME = 'github-user-token-rsa-aes-256-gcm';
+export const GITHUB_USER_TOKEN_SCHEME = 'github-user-token-rsa-aes-256-gcm';
 const EXPIRY_BUFFER_MS = 5 * 60 * 1000;
 const RefreshResponseSchema = z.object({
   access_token: z.string().min(1),
@@ -53,8 +53,17 @@ export type GitHubUserAuthorizationEnv = CloudflareEnv &
     /** Comma-separated Kilo organization ids whose members may use personal commit signing. */
     GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS?: string;
   };
-type CredentialKind = 'access' | 'refresh' | 'signing_key';
+export type GitHubCredentialKind = 'access' | 'refresh' | 'signing_key';
 type RefreshedCredentialKind = 'access' | 'refresh';
+
+/** The AAD every reader, writer and the KMS backfill bind one stored GitHub user credential to. */
+export function buildGitHubUserAuthorizationAad(
+  authorization: Pick<AuthorizationRow, 'kilo_user_id' | 'github_app_type' | 'github_user_id'>,
+  kind: GitHubCredentialKind
+): string {
+  return `github-user-authorization:v1:${authorization.kilo_user_id}:${authorization.github_app_type}:${authorization.github_user_id}:${kind}`;
+}
+
 /**
  * Seals one refresh's access and refresh tokens. It is prepared before the provider
  * exchange, so a Cloud KMS failure never spends GitHub's single-use refresh token;
@@ -164,7 +173,10 @@ export class GitHubAppCredentialLifecycle {
     return `${this.getGitHubOAuthBaseUrl()}/login/oauth/access_token`;
   }
 
-  private storedCiphertext(authorization: AuthorizationRow, kind: CredentialKind): string | null {
+  private storedCiphertext(
+    authorization: AuthorizationRow,
+    kind: GitHubCredentialKind
+  ): string | null {
     return kind === 'access'
       ? authorization.access_token_encrypted
       : kind === 'refresh'
@@ -175,7 +187,7 @@ export class GitHubAppCredentialLifecycle {
   /** Opens a credential outside any lock or lease; the caller matches it to the locked row. */
   protected async preopenCredential(
     authorization: AuthorizationRow,
-    kind: CredentialKind
+    kind: GitHubCredentialKind
   ): Promise<PreopenedGitHubCredential> {
     const ciphertext = this.storedCiphertext(authorization, kind);
     try {
@@ -195,7 +207,7 @@ export class GitHubAppCredentialLifecycle {
   protected async openPreopened(
     preopened: PreopenedGitHubCredential | null,
     authorization: AuthorizationRow,
-    kind: CredentialKind
+    kind: GitHubCredentialKind
   ): Promise<string> {
     if (preopened && preopened.ciphertext === this.storedCiphertext(authorization, kind)) {
       if (preopened.result.status === 'failed') throw preopened.result.error;
@@ -206,7 +218,7 @@ export class GitHubAppCredentialLifecycle {
 
   protected async decryptCredential(
     authorization: AuthorizationRow,
-    kind: CredentialKind
+    kind: GitHubCredentialKind
   ): Promise<string> {
     const encrypted = this.storedCiphertext(authorization, kind);
     if (encrypted !== null && classifyEnvelope(encrypted) === 'gcp-kms') {
@@ -225,7 +237,7 @@ export class GitHubAppCredentialLifecycle {
       return decryptKeyedEnvelope(
         encrypted,
 
-        TOKEN_SCHEME,
+        GITHUB_USER_TOKEN_SCHEME,
         keys,
         this.getCredentialAad(authorization, kind)
       );
@@ -244,7 +256,7 @@ export class GitHubAppCredentialLifecycle {
   private async decryptKmsCredential(
     encrypted: string,
     authorization: AuthorizationRow,
-    kind: CredentialKind
+    kind: GitHubCredentialKind
   ): Promise<string> {
     const result = await decryptGitTokenKmsEnvelope(
       this.env,
@@ -262,7 +274,8 @@ export class GitHubAppCredentialLifecycle {
     }
   }
 
-  protected async getDecryptionKeys(): Promise<Parameters<typeof decryptKeyedEnvelope>[2]> {
+  /** The active RSA key and the decrypt-only ring every legacy envelope opens with. */
+  async getDecryptionKeys(): Promise<Parameters<typeof decryptKeyedEnvelope>[2]> {
     const activeKeyId = this.env.USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID;
     const activePrivateKeyEncoded = await readGitTokenServiceSecret(
       this.env,
@@ -347,7 +360,7 @@ export class GitHubAppCredentialLifecycle {
       aads,
       async seal(kind, value) {
         try {
-          return encryptKeyedEnvelope(value, TOKEN_SCHEME, key, aads[kind]);
+          return encryptKeyedEnvelope(value, GITHUB_USER_TOKEN_SCHEME, key, aads[kind]);
         } catch {
           throw new CredentialSelectionError('credential_configuration_error');
         }
@@ -403,8 +416,8 @@ export class GitHubAppCredentialLifecycle {
     );
   }
 
-  protected getCredentialAad(authorization: AuthorizationRow, kind: CredentialKind): string {
-    return `github-user-authorization:v1:${authorization.kilo_user_id}:${authorization.github_app_type}:${authorization.github_user_id}:${kind}`;
+  protected getCredentialAad(authorization: AuthorizationRow, kind: GitHubCredentialKind): string {
+    return buildGitHubUserAuthorizationAad(authorization, kind);
   }
 
   protected decodePemKey(encodedKey: string): string {

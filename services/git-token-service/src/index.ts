@@ -56,6 +56,7 @@ import {
   gitServiceResourceMetadata,
   type GitAssertionEnv,
 } from './git-assertion-auth.js';
+import { KMS_BACKFILL_PATH, handleKmsBackfillRequest } from './kms-backfill.js';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { DrizzleQueryError } from 'drizzle-orm';
@@ -2323,6 +2324,7 @@ export default {
     if (request.method === 'GET' && requestPath === gitServiceReceiver.metadataPath) {
       return gitServiceResourceMetadata(env) ?? new Response(null, { status: 404 });
     }
+    if (requestPath === KMS_BACKFILL_PATH) return handleKmsBackfillRequest(request, env, ctx);
     // The runtime fallback twin of a route: an old worker has no prefix handling, so it answers
     // 404 before admission and before any database read or provider mutation.
     const isUnenrolledFallbackRoute = requestPath.startsWith(

@@ -1,5 +1,6 @@
 import {
   STS_GIT_TOKEN_SERVICE_AUDIENCE,
+  STS_GIT_TOKEN_SERVICE_KMS_BACKFILL,
   STS_GIT_TOKEN_SERVICE_ROUTES,
   StsEnvironmentSchema,
 } from '@kilocode/sts-contracts';
@@ -61,12 +62,23 @@ const routes = new Map(
   ])
 );
 
+/**
+ * IMP-19 Phase 4 operator backfill (`POST /internal/operator/kms-backfill`): the web app's
+ * service token alone, never a user assertion. Removed with the route in Phase 5.
+ */
+const KMS_BACKFILL_ROUTE = {
+  label: STS_GIT_TOKEN_SERVICE_KMS_BACKFILL.scope,
+  scope: STS_GIT_TOKEN_SERVICE_KMS_BACKFILL.scope,
+  workloads: ['web'],
+  legacyHeader: 'authorization',
+} as const;
+
 export const gitServiceReceiver = createInternalServiceReceiver({
   audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
   receiver: 'git-token-service',
   resourcePath: '/internal',
   authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,
-  routes: [...routes.values()],
+  routes: [...routes.values(), KMS_BACKFILL_ROUTE],
 });
 
 /** The web app is the one workload that mints from `git-forge` workflow grants. */
@@ -227,6 +239,25 @@ function refused(status: number, error: string): Admission {
 /** The STS-protected resource document of the receiver. */
 export function gitServiceResourceMetadata(env: GitAssertionEnv): Response | null {
   return gitServiceReceiver.stsProtectedResourceMetadata(env);
+}
+
+/** Admits only `web`'s `kms.backfill` service token: null admits, a no-store response refuses. */
+export async function admitKmsBackfill(
+  request: Request,
+  env: GitAssertionEnv,
+  ctx?: ExecutionContext
+): Promise<Response | null> {
+  let refusal: Response | null;
+  try {
+    refusal = await gitServiceReceiver.admitSts(request, env, KMS_BACKFILL_ROUTE, {
+      waitUntil: promise => ctx?.waitUntil(promise),
+    });
+  } catch {
+    // A malformed credential header rejects inside the receiver; it is a refusal, not a fault.
+    return Response.json({ error: 'unauthorized' }, { status: 401, headers: noStore });
+  }
+  if (refusal) refusal.headers.set('Cache-Control', 'no-store');
+  return refusal;
 }
 
 let verifyingKeys: { source: string; keys: Promise<ReadonlyMap<string, CryptoKey>> } | undefined;

@@ -1,7 +1,11 @@
 import { reset, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
-import { ALARM_FAILURE_BACKOFF_MS } from '../../src/control-plane/alarm-failure-backoff.js';
+import {
+  ALARM_FAILURE_BACKOFF_MS,
+  SANDBOX_ALARM_OBLIGATIONS,
+} from '../../src/control-plane/alarm-failure-backoff.js';
+import { writeWorkspaceSnapshotAllocation } from '../../src/control-plane/sandbox/workspace-snapshot.js';
 import type { ProviderAdapter } from '../../src/sandbox-control/provider.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import {
@@ -11,15 +15,20 @@ import {
   failFirstSocketSweep,
   maintenanceAlarmAt,
   observeAlarmWrites,
+  readProcess,
   readWorkspaceDeletionRetry,
   readRetainedDeletion,
+  readWorkspaceObligations,
   rearm,
+  sandboxDb,
   seedAlarm,
   seedAllocation,
   seedPendingWorkspaceStop,
   seedProcessSignal,
   seedRetainedDeletion,
   seedWorkspaceDeletionRetry,
+  seedWorkspacePrepare,
+  seedWorkspacePrepareGrant,
   startConnectedSandbox,
   startSandbox,
 } from './helpers/sandbox-control.js';
@@ -32,6 +41,9 @@ import { waitFor } from './wait-for.js';
 
 const SANDBOX_ID = 'sbx__alarm_order';
 const SESSION = 'workspace_55555555-5555-5555-5555-555555555555';
+const WORKSPACE_ID = 'worktree_11111111-1111-4111-8111-111111111111';
+const WORKSPACE_DIRECTORY = `/workspace/${SESSION}`;
+const WORKSPACE_OWNER = 'user_123';
 
 function start() {
   return startConnectedSandbox(SANDBOX_ID, SESSION);
@@ -48,6 +60,37 @@ function rearmFromScratch(stub: DurableObjectStub<SandboxControlV2>) {
 
 function readAlarm(stub: DurableObjectStub<SandboxControlV2>) {
   return runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
+}
+
+function seedDueWorkspaceWork(state: DurableObjectState, allocationId: string, at: number) {
+  seedWorkspacePrepare(state, {
+    workspaceId: WORKSPACE_ID,
+    directory: WORKSPACE_DIRECTORY,
+    userId: WORKSPACE_OWNER,
+    allocationGeneration: allocationId,
+    deadlineAt: at,
+  });
+  seedWorkspacePrepareGrant(state, {
+    workspaceId: WORKSPACE_ID,
+    sandboxId: SANDBOX_ID,
+    expiresAt: at,
+  });
+  seedProcessSignal(state, 'proc-1', allocationId, at);
+}
+
+async function expectDueWorkspaceWorkCleaned(stub: DurableObjectStub<SandboxControlV2>) {
+  const obligations = await runInDurableObject(stub, (_instance, state) => ({
+    ...readWorkspaceObligations(state, WORKSPACE_ID),
+    process: readProcess(state, 'proc-1'),
+  }));
+  expect(obligations.workspace).toMatchObject({
+    desiredState: 'stopped',
+    prepareDeadlineAt: null,
+    lastError: 'prepare_timeout',
+  });
+  expect(obligations.grant).toBeNull();
+  expect(obligations.networkSecretGrants).toEqual([]);
+  expect(obligations.process?.pendingSignal).toBeNull();
 }
 
 /**
@@ -236,6 +279,134 @@ describe('one alarm run', () => {
     });
     await alarmAt(sandbox.stub, at);
     expect(retriesSeenByArms).toEqual([at + ALARM_FAILURE_BACKOFF_MS]);
+  });
+
+  it('still runs due workspace obligations while a create is in flight', async () => {
+    const sandbox = await startSandbox(SANDBOX_ID, SESSION, () => new Promise(() => {}));
+    await waitFor(async () =>
+      expect((await sandbox.stub.getAllocationState()).kind).toBe('creating')
+    );
+    const at = Date.now() + FUTURE_MS;
+    const creating = await runInDurableObject(sandbox.stub, async (instance, state) => {
+      const current = await instance.getAllocationState();
+      const allocationId = current.allocationId;
+      if (allocationId === null) throw new Error('creating allocation has no id');
+      const seeded = { ...current, createDeadlineAt: at };
+      seedAllocation(state, seeded);
+      seedDueWorkspaceWork(state, allocationId, at);
+      return seeded;
+    });
+
+    await alarmAt(sandbox.stub, at + 1);
+
+    await expectDueWorkspaceWorkCleaned(sandbox.stub);
+    expect(await sandbox.stub.getAllocationState()).toEqual(creating);
+    expect(await readAlarm(sandbox.stub)).toBeGreaterThan(at + 1);
+  });
+
+  it('still runs due workspace obligations after a failed restore check', async () => {
+    const sandbox = await startSandbox(SANDBOX_ID, SESSION);
+    await waitFor(async () =>
+      expect((await sandbox.stub.getAllocationState()).kind).toBe('starting')
+    );
+    const at = Date.now() + FUTURE_MS;
+    const starting = await runInDurableObject(sandbox.stub, async (instance, state) => {
+      const current = await instance.getAllocationState();
+      const allocationId = current.allocationId;
+      if (allocationId === null) throw new Error('starting allocation has no id');
+      const seeded = { ...current, firstConnectDeadlineAt: at };
+      seedAllocation(state, seeded);
+      seedDueWorkspaceWork(state, allocationId, at);
+      instance['alarmBackoff'].set(
+        SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline,
+        at + ALARM_FAILURE_BACKOFF_MS
+      );
+      return seeded;
+    });
+
+    await alarmAt(sandbox.stub, at + 1);
+
+    await expectDueWorkspaceWorkCleaned(sandbox.stub);
+    expect(await sandbox.stub.getAllocationState()).toEqual(starting);
+    expect(await readAlarm(sandbox.stub)).toBeGreaterThan(at + 1);
+  });
+
+  it('still runs due workspace obligations when a due restore fails', async () => {
+    const sandbox = await startSandbox(SANDBOX_ID, SESSION);
+    await waitFor(async () =>
+      expect((await sandbox.stub.getAllocationState()).kind).toBe('starting')
+    );
+    const at = Date.now() + FUTURE_MS;
+    await runInDurableObject(sandbox.stub, async (instance, state) => {
+      const current = await instance.getAllocationState();
+      const allocationId = current.allocationId;
+      if (allocationId === null) throw new Error('starting allocation has no id');
+      seedAllocation(state, { ...current, firstConnectDeadlineAt: at });
+      seedDueWorkspaceWork(state, allocationId, at);
+      writeWorkspaceSnapshotAllocation(sandboxDb(state), {
+        allocationId,
+        runtimeIdentity: 'runtime-identity-test',
+        owner: {
+          sandboxId: SANDBOX_ID,
+          workspaceId: WORKSPACE_ID,
+          directory: WORKSPACE_DIRECTORY,
+          userId: WORKSPACE_OWNER,
+        },
+        restore: {
+          sourceAllocationId: 'alloc-previous',
+          confirmed: false,
+          confirmation: 'hello',
+          attempt: 2,
+          selected: {
+            sandboxId: SANDBOX_ID,
+            workspaceId: WORKSPACE_ID,
+            directory: WORKSPACE_DIRECTORY,
+            userId: WORKSPACE_OWNER,
+            provider: 'cloudflare-containers',
+            sourceAllocationId: 'alloc-previous',
+            snapshotId: 'snapshot-1',
+            baseImage: 'image:1',
+            runtimeIdentity: 'runtime-identity-test',
+            capturedAt: Date.now(),
+          },
+        },
+      });
+    });
+
+    await alarmAt(sandbox.stub, at + 1);
+
+    await expectDueWorkspaceWorkCleaned(sandbox.stub);
+    expect(['stopping', 'stopped']).toContain((await sandbox.stub.getAllocationState()).kind);
+    const armed = await readAlarm(sandbox.stub);
+    expect(armed === null || armed > at + 1).toBe(true);
+  });
+
+  it('does not re-arm a due prepare deadline while its dispatch is still running', async () => {
+    const sandbox = await startConnectedSandbox(SANDBOX_ID, SESSION);
+    const at = Date.now() + FUTURE_MS;
+    await runInDurableObject(sandbox.stub, async (instance, state) => {
+      const allocationId = (await instance.getAllocationState()).allocationId;
+      if (allocationId === null) throw new Error('connected allocation has no id');
+      seedWorkspacePrepare(state, {
+        workspaceId: WORKSPACE_ID,
+        directory: WORKSPACE_DIRECTORY,
+        userId: WORKSPACE_OWNER,
+        allocationGeneration: allocationId,
+        deadlineAt: at,
+      });
+      instance['owners'].prepare.begin(1, allocationId);
+    });
+
+    await alarmAt(sandbox.stub, at);
+
+    const obligations = await runInDurableObject(sandbox.stub, (_instance, state) =>
+      readWorkspaceObligations(state, WORKSPACE_ID)
+    );
+    expect(obligations.workspace).toMatchObject({
+      desiredState: 'preparing',
+      prepareDeadlineAt: at,
+    });
+    expect(await readAlarm(sandbox.stub)).toBeGreaterThan(at);
   });
 
   it('arms the alarm before it destroys a due retained disk', async () => {

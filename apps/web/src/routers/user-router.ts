@@ -1413,10 +1413,7 @@ export const userRouter = createTRPCRouter({
               ctx.utsBrowserSession.generation === null ||
               ctx.utsBrowserSession.reservationLive)
           ) {
-            throw new TRPCError({
-              code: 'SERVICE_UNAVAILABLE',
-              message: 'Adding a sign-in method is unavailable. Try again in a moment.',
-            });
+            throw signInMethodChangeRefused('sessionReauthRequired');
           }
 
           const refusal = await spendSignInMethodChangeCode(binding, input.code, input.challengeId);

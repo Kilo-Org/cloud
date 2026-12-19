@@ -731,6 +731,7 @@ try {
             heartbeat(s, entryFor(s));
             entryFor(s).advertised = true;
           }
+        if (selected.every(s => entryFor(s).advertised)) clearInterval(initialHeartbeat);
       }, 25);
       done.add(initialHeartbeat);
     }

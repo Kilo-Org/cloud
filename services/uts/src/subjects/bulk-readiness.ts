@@ -63,19 +63,17 @@ export function bulkReadinessDeps(
     },
     async renew(heartbeat) {
       try {
-        const renewed = await withIdentityStore(binding.connectionString, context, store =>
-          renewReadiness(store, config.environment, heartbeat)
-        );
-        if (!renewed) return 'refused';
-        // Judge the answer by the committed row on the primary, not by this
-        // process's clock: the renewal may have committed after its cutoff.
-        const committed = await withIdentityStore(binding.connectionString, context, store =>
-          store.drizzle(
+        return await withIdentityStore(binding.connectionString, context, async store => {
+          const renewed = await renewReadiness(store, config.environment, heartbeat);
+          if (!renewed) return 'refused';
+          // Judge the answer by the committed row on the primary, not by this
+          // process's clock: the renewal may have committed after its cutoff.
+          const committed = await store.drizzle(
             async db =>
               (await freshReadiness(db, config.environment, heartbeat.generation)).length !== 0
-          )
-        );
-        return committed ? 'accepted' : 'refused';
+          );
+          return committed ? 'accepted' : 'refused';
+        });
       } catch {
         return null;
       }

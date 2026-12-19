@@ -34,6 +34,7 @@ import { resolveUsageDashboardState, usageQueryOutcome } from './usageDataState'
 import {
   PERSONAL_VIEW_ALL_USAGE,
   PERSONAL_VIEW_PERSONAL_ONLY,
+  resolvePersonalView,
   UsageAnalyticsSidebar,
   type PersonalView,
 } from './UsageAnalyticsSidebar';
@@ -253,6 +254,22 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   const childOrganizations = useMemo(() => scopeOrgs?.children ?? [], [scopeOrgs]);
   const isParentOrg = childOrganizations.length > 0;
 
+  // A personal-view org id that is absent from the loaded organization list
+  // (for example from a stale deep link) collapses to personal-only so the
+  // selector and the queries share the same scope.
+  const resolvedPersonalView = useMemo(
+    () =>
+      context === 'personal' && organizations
+        ? resolvePersonalView(personalView, organizations)
+        : personalView,
+    [context, organizations, personalView]
+  );
+  useEffect(() => {
+    if (resolvedPersonalView !== personalView) {
+      setState({ personalView: resolvedPersonalView });
+    }
+  }, [personalView, resolvedPersonalView, setState]);
+
   const dateRange = useMemo(() => periodToDateRange(period), [period]);
   const granularityOptions = useMemo(() => granularityOptionsForPeriod(period), [period]);
 
@@ -266,8 +283,9 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   // ---- Effective query scope ----------------------------------------------
   // Personal context: the org (if any) chosen in the personal Scope dropdown.
   const personalEffectiveOrgId =
-    personalView !== PERSONAL_VIEW_PERSONAL_ONLY && personalView !== PERSONAL_VIEW_ALL_USAGE
-      ? personalView
+    resolvedPersonalView !== PERSONAL_VIEW_PERSONAL_ONLY &&
+    resolvedPersonalView !== PERSONAL_VIEW_ALL_USAGE
+      ? resolvedPersonalView
       : null;
 
   // The set of scope values the caller is allowed to pick in org context:
@@ -339,7 +357,9 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     rangeStartsBeforeCoverage(dateRange, coverageState.coverage);
 
   const effectivePersonalScope: 'personal-only' | 'include-orgs' =
-    isOrgContext || personalView === PERSONAL_VIEW_ALL_USAGE ? 'include-orgs' : 'personal-only';
+    isOrgContext || resolvedPersonalView === PERSONAL_VIEW_ALL_USAGE
+      ? 'include-orgs'
+      : 'personal-only';
 
   // Any non-self org scope (a specific org or the all-orgs aggregate) is
   // org-wide. Personal context is always 'self'.
@@ -804,7 +824,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
       organizationIds={effectiveOrganizationIds}
       dateRange={dateRange}
       personalScope={effectivePersonalScope}
-      personalView={personalView}
+      personalView={resolvedPersonalView}
       onPersonalViewChange={(v: PersonalView) => setState({ personalView: v })}
       organizations={organizations ?? []}
       viewAs={effectiveViewAs}

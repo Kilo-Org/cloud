@@ -13,8 +13,8 @@ import {
   bindEnvelopeAad,
   buildAgentEnvVarAad,
   buildAgentNetworkSecretAad,
-  encryptWithPublicKey,
 } from '@kilocode/encryption';
+import { sealSecret, type SecretEncryption } from './secret-sealing';
 import {
   egressDomainSchema,
   egressPolicySchema,
@@ -119,15 +119,37 @@ function assertNoPlainSecretCollision(
   }
 }
 
-function encryptValue(publicKeyBase64: string, value: string): string {
-  if (!publicKeyBase64) {
-    throw new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: 'Agent environment encryption key not configured',
-    });
+/**
+ * Seals env secrets under their owner AAD, keyed by variable name. Callers seal before they take
+ * a row lock, so no lock is held across a Cloud KMS round trip.
+ */
+async function sealEnvironmentSecrets(
+  encryption: SecretEncryption,
+  owner: EnvironmentOwner,
+  secrets: Iterable<readonly [key: string, value: string]>
+): Promise<Map<string, string>> {
+  return new Map(
+    await Promise.all(
+      Array.from(
+        secrets,
+        async ([key, value]) =>
+          [
+            key,
+            JSON.stringify(
+              await sealSecret(encryption, value, () => buildAgentEnvVarAad(owner, key))
+            ),
+          ] as const
+      )
+    )
+  );
+}
+
+function sealedValueOf(sealed: ReadonlyMap<string, string>, key: string): string {
+  const value = sealed.get(key);
+  if (value === undefined) {
+    throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Secret was not sealed' });
   }
-  const publicKey = Buffer.from(publicKeyBase64, 'base64');
-  return JSON.stringify(encryptWithPublicKey(value, publicKey));
+  return value;
 }
 
 type EnvironmentEgressColumns = {
@@ -306,7 +328,7 @@ function finalSecretChangeByKey(
 async function applySecretChanges(
   tx: EnvironmentTransaction,
   environmentId: string,
-  publicKeyBase64: string,
+  sealed: ReadonlyMap<string, string>,
   changes: EnvironmentSecretChange[]
 ): Promise<boolean> {
   const finalChangeByKey = finalSecretChangeByKey(changes);
@@ -346,7 +368,7 @@ async function applySecretChanges(
         upserts.map(change => ({
           environment_id: environmentId,
           key: change.key,
-          value: encryptValue(publicKeyBase64, change.value),
+          value: sealedValueOf(sealed, change.key),
           is_secret: true,
         }))
       )
@@ -416,7 +438,7 @@ export type LockedEnvironmentCreateInput = DistributiveOmit<
  */
 async function createEnvironmentInternal(
   tx: EnvironmentTransaction,
-  publicKeyBase64: string,
+  encryption: SecretEncryption,
   input: DistributiveOmit<EnvironmentCreateInput, 'networkSecrets'>,
   networkSecretsInput: EnvironmentCreateInput['networkSecrets'],
   writes: NetworkSecretWrites | undefined,
@@ -453,13 +475,18 @@ async function createEnvironmentInternal(
   );
   const egress = resolveEnvironmentEgressPolicy(input);
 
-  // External SSM writes finish before any row lock is taken, so no lock is
-  // held across network I/O.
-  const networkRows = await Promise.all(
-    networkSecrets.map(secret =>
-      networkSecretRow(networkStore, publicKeyBase64, secret, undefined, writes)
-    )
-  );
+  // External SSM writes and Cloud KMS seals finish before any row lock is
+  // taken, so no lock is held across network I/O.
+  const [networkRows, sealedSecrets] = await Promise.all([
+    Promise.all(
+      networkSecrets.map(secret =>
+        networkSecretRow(networkStore, encryption, secret, undefined, writes, () =>
+          buildAgentNetworkSecretAad(input.owner, secret.key)
+        )
+      )
+    ),
+    sealEnvironmentSecrets(encryption, input.owner, Object.entries(secrets)),
+  ]);
 
   if (input.owner.type === 'organization' && !ownerAlreadyLocked) {
     await lockActiveOrganization(tx, input.owner.id);
@@ -501,10 +528,10 @@ async function createEnvironmentInternal(
       value,
       is_secret: false,
     })),
-    ...Object.entries(secrets).map(([key, value]) => ({
+    ...Object.keys(secrets).map(key => ({
       environment_id: environment.id,
       key,
-      value: encryptValue(publicKeyBase64, value),
+      value: sealedValueOf(sealedSecrets, key),
       is_secret: true,
     })),
     ...copiedSecrets.map(secret => ({
@@ -523,13 +550,13 @@ async function createEnvironmentInternal(
 
 export async function createEnvironment(
   tx: EnvironmentTransaction,
-  publicKeyBase64: string,
+  encryption: SecretEncryption,
   input: EnvironmentCreateInput,
   writes?: NetworkSecretWrites
 ): Promise<{ id: string }> {
   return createEnvironmentInternal(
     tx,
-    publicKeyBase64,
+    encryption,
     input,
     input.networkSecrets,
     writes,
@@ -542,18 +569,19 @@ export async function createEnvironment(
  * Package-private create for callers that already hold the organization
  * FOR SHARE lock. Not re-exported from the package root so external callers
  * cannot skip organization locking. Network secret writes are omitted so no
- * external SSM I/O runs while the locks are held.
+ * external SSM I/O runs while the locks are held; the caller passes an
+ * encryption from `presealSecrets` so no Cloud KMS call runs under them either.
  */
 export async function createEnvironmentWithLockedOwner(
   tx: EnvironmentTransaction,
-  publicKeyBase64: string,
+  encryption: SecretEncryption,
   input: LockedEnvironmentCreateInput
 ): Promise<{ id: string }> {
   // Pass no network secrets, so a caller bypassing the type cannot trigger
   // SSM I/O while the surrounding locks are held.
   return createEnvironmentInternal(
     tx,
-    publicKeyBase64,
+    encryption,
     input,
     undefined,
     undefined,
@@ -608,7 +636,7 @@ function sameNullableStrings(
  */
 async function updateEnvironmentInternal(
   tx: EnvironmentTransaction,
-  publicKeyBase64: string,
+  encryption: SecretEncryption,
   input: EnvironmentUpdateInput,
   writes: NetworkSecretWrites | undefined,
   lockedEnvironment: CloudAgentEnvironment | undefined
@@ -649,6 +677,14 @@ async function updateEnvironmentInternal(
     (secretChanges !== undefined && secretChanges.length > 0) ||
     networkChanges.length > 0;
   const hasNetworkUpserts = networkChanges.some(change => !('delete' in change));
+  // Sealed before any row lock is taken, so no lock is held across Cloud KMS.
+  const sealedSecrets = await sealEnvironmentSecrets(
+    encryption,
+    input.owner,
+    [...finalSecretChanges.values()].flatMap(change =>
+      'delete' in change ? [] : [[change.key, change.value] as const]
+    )
+  );
 
   const assertEnvironmentPolicy = (environment: CloudAgentEnvironment): void => {
     if (
@@ -810,10 +846,11 @@ async function updateEnvironmentInternal(
           : [
               networkSecretRow(
                 state.networkStore,
-                publicKeyBase64,
+                encryption,
                 change,
                 state.storedNetwork.get(change.key),
-                writes
+                writes,
+                () => buildAgentNetworkSecretAad(input.owner, change.key)
               ),
             ]
       )
@@ -916,7 +953,7 @@ async function updateEnvironmentInternal(
   }
 
   if (secretChanges !== undefined && secretChanges.length > 0) {
-    if (await applySecretChanges(tx, input.environmentId, publicKeyBase64, secretChanges)) {
+    if (await applySecretChanges(tx, input.environmentId, sealedSecrets, secretChanges)) {
       state.buildInputsChanged = true;
     }
   }
@@ -991,11 +1028,11 @@ async function updateEnvironmentInternal(
 
 export async function updateEnvironment(
   tx: EnvironmentTransaction,
-  publicKeyBase64: string,
+  encryption: SecretEncryption,
   input: EnvironmentUpdateInput,
   writes?: NetworkSecretWrites
 ): Promise<{ configurationRevision: number }> {
-  return updateEnvironmentInternal(tx, publicKeyBase64, input, writes, undefined);
+  return updateEnvironmentInternal(tx, encryption, input, writes, undefined);
 }
 
 export type LockedEnvironmentUpdateInput = Omit<
@@ -1007,17 +1044,18 @@ export type LockedEnvironmentUpdateInput = Omit<
  * Package-private update for callers that already hold the organization
  * FOR SHARE lock and the environment FOR UPDATE lock. The environment id is
  * derived from the locked row, and network secret writes are omitted so no
- * external SSM I/O runs while the locks are held.
+ * external SSM I/O runs while the locks are held; the caller passes an
+ * encryption from `presealSecrets` so no Cloud KMS call runs under them either.
  */
 export async function updateLockedEnvironment(
   tx: EnvironmentTransaction,
-  publicKeyBase64: string,
+  encryption: SecretEncryption,
   input: LockedEnvironmentUpdateInput,
   lockedEnvironment: CloudAgentEnvironment
 ): Promise<{ configurationRevision: number }> {
   return updateEnvironmentInternal(
     tx,
-    publicKeyBase64,
+    encryption,
     { ...input, environmentId: lockedEnvironment.id },
     undefined,
     lockedEnvironment

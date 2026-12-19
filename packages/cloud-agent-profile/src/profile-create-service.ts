@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { WorkerDb } from '@kilocode/db';
 import {
   agent_environment_profile_commands,
@@ -14,6 +15,7 @@ import {
 import { assertNetworkSecretKeySpace } from './network-secret-storage';
 import { writableCommands } from './profile-commands-service';
 import { applyDefaultProfile, insertProfileRow } from './profile-service';
+import type { SecretEncryption } from './secret-sealing';
 
 /** One variable offered at creation, before any at-rest transformation. */
 export type ProfileCreateVar = {
@@ -74,10 +76,14 @@ function assertCreatableVars(vars: readonly ProfileCreateVar[]): void {
  * — an invalid or duplicate key, an over-cap list, an encryption failure —
  * leaves no profile behind, secret rows included. The profile row insert keeps
  * the same owner creation lock and cap as a bare create.
+ *
+ * The profile id is fixed up front because each secret is sealed under an AAD
+ * that names it, and every secret is sealed before the transaction opens, so
+ * the owner creation lock is never held across Cloud KMS.
  */
 export async function createProfileWithContent(
   db: WorkerDb,
-  publicKeyBase64: string,
+  encryption: SecretEncryption,
   owner: ProfileOwner,
   createdByUserId: string,
   input: ProfileCreateInput
@@ -85,24 +91,19 @@ export async function createProfileWithContent(
   const vars = input.vars ?? [];
   assertCreatableVars(vars);
   const stored = writableCommands(input.commands ?? []);
+  const profileId = input.id ?? randomUUID();
+  const varRows = await Promise.all(
+    vars.map(async variable => ({
+      profile_id: profileId,
+      ...(await profileVarColumns(encryption, profileId, variable)),
+    }))
+  );
 
   return await db.transaction(async tx => {
-    const profileId = await insertProfileRow(
-      tx,
-      owner,
-      createdByUserId,
-      input.name,
-      input.description,
-      input.id
-    );
+    await insertProfileRow(tx, owner, createdByUserId, input.name, input.description, profileId);
 
-    if (vars.length > 0) {
-      await tx.insert(agent_environment_profile_vars).values(
-        vars.map(variable => ({
-          profile_id: profileId,
-          ...profileVarColumns(publicKeyBase64, variable),
-        }))
-      );
+    if (varRows.length > 0) {
+      await tx.insert(agent_environment_profile_vars).values(varRows);
     }
 
     if (stored.length > 0) {

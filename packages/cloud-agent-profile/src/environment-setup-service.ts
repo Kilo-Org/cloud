@@ -52,6 +52,8 @@ import {
 } from './environment-lookup';
 import { environmentRepositoriesSchema } from './environment-repository-entry';
 import { readRepositories } from './environment-repositories';
+import { buildAgentEnvVarAad } from '@kilocode/encryption';
+import { presealSecrets, type SecretEncryption } from './secret-sealing';
 
 export type EnvironmentSetupStatusReason = (typeof ENVIRONMENT_SETUP_STATUS_REASONS)[number];
 
@@ -428,7 +430,7 @@ export type CreateSetupRunWithDraftResult = {
  */
 export async function createSetupRunWithDraft(
   tx: EnvironmentTransaction,
-  publicKeyBase64: string,
+  encryption: SecretEncryption,
   input: CreateSetupRunWithDraftInput
 ): Promise<CreateSetupRunWithDraftResult> {
   const requirements = input.requirements?.trim() ?? '';
@@ -440,6 +442,18 @@ export async function createSetupRunWithDraft(
   if (input.repositories.length === 0 || input.repositories[0].platform !== 'github') {
     throw badRequest('The first repository must be a GitHub repository.');
   }
+
+  // Sealed before the owner lock, so no lock is held across Cloud KMS.
+  const sealing = await presealSecrets(
+    encryption,
+    Object.entries(input.initialSecrets ?? {}).map(([key, plaintext]) => ({
+      plaintext,
+      aad: () => {
+        assertValidEnvironmentKey(key);
+        return buildAgentEnvVarAad(input.owner, key);
+      },
+    }))
+  );
 
   await lockOwnerOrganization(tx, input.owner);
 
@@ -460,7 +474,7 @@ export async function createSetupRunWithDraft(
   const copiedSecrets = targetVars.filter(
     variable => variable.isSecret && !initialSecretKeys.has(variable.key)
   );
-  const { id: draftEnvironmentId } = await createEnvironmentWithLockedOwner(tx, publicKeyBase64, {
+  const { id: draftEnvironmentId } = await createEnvironmentWithLockedOwner(tx, sealing, {
     owner: input.owner,
     createdByUserId: input.createdByUserId,
     name: input.name ?? target?.name ?? repositoryLeaf(input.repositories[0].repoFullName),
@@ -667,9 +681,26 @@ export type UpdateDraftByAgentInput = {
 
 export async function updateDraftByAgent(
   tx: EnvironmentTransaction,
-  publicKeyBase64: string,
+  encryption: SecretEncryption,
   input: UpdateDraftByAgentInput
 ): Promise<{ configurationRevision: number }> {
+  // Sealed before the owner lock, so no lock is held across Cloud KMS.
+  const sealing = await presealSecrets(
+    encryption,
+    (input.secrets ?? []).flatMap(change =>
+      'delete' in change
+        ? []
+        : [
+            {
+              plaintext: change.value,
+              aad: () => {
+                assertValidEnvironmentKey(change.key);
+                return buildAgentEnvVarAad(input.owner, change.key);
+              },
+            },
+          ]
+    )
+  );
   await lockOwnerOrganization(tx, input.owner);
   const run = await lockSetupRun(tx, input.runId, input.owner);
   assertAgentWritable(run);
@@ -734,7 +765,7 @@ export async function updateDraftByAgent(
 
   const { configurationRevision } = await updateLockedEnvironment(
     tx,
-    publicKeyBase64,
+    sealing,
     {
       owner: input.owner,
       ...(input.script === undefined
@@ -1026,7 +1057,7 @@ export type ResolveNetworkRequestsInput = {
 
 export async function resolveNetworkRequests(
   tx: EnvironmentTransaction,
-  publicKeyBase64: string,
+  encryption: SecretEncryption,
   input: ResolveNetworkRequestsInput
 ): Promise<{ resumed: boolean }> {
   await lockOwnerOrganization(tx, input.owner);
@@ -1063,7 +1094,7 @@ export async function resolveNetworkRequests(
     ]);
     const { configurationRevision } = await updateLockedEnvironment(
       tx,
-      publicKeyBase64,
+      encryption,
       { owner: input.owner, requiredHosts },
       draft
     );

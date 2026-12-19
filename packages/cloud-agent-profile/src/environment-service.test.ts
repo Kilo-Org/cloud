@@ -28,45 +28,12 @@ import {
   createGcpKmsDecrypter,
   createGcpKmsEncrypter,
   GcpKmsRejectedError,
-  type GcpFederatedBinding,
+  GcpKmsTransientError,
+  parseGcpKmsEnvelope,
+  type GcpKmsDecrypter,
 } from '@kilocode/encryption';
-import { crc32c } from '@kilocode/encryption/gcp-kms';
-
-/** Cloud KMS stand-in: refuses an unwrap under any AAD other than the one it wrapped with. */
-function inMemoryKms(): GcpFederatedBinding {
-  const wrapped = new Map<string, { aad: string; dek: string }>();
-  const crc = (value: string) => String(crc32c(Buffer.from(value, 'base64')));
-  return {
-    async fetch(input, init) {
-      const url = String(input instanceof Request ? input.url : input);
-      const body = JSON.parse(typeof init?.body === 'string' ? init.body : '') as Record<
-        string,
-        string
-      >;
-      if (url.endsWith(':encrypt')) {
-        const ciphertext = Buffer.from(crypto.getRandomValues(new Uint8Array(48))).toString(
-          'base64'
-        );
-        wrapped.set(ciphertext, { aad: body.additionalAuthenticatedData, dek: body.plaintext });
-        return Response.json({
-          name: `${url.slice(url.indexOf('/v1/') + 4, -':encrypt'.length)}/cryptoKeyVersions/1`,
-          ciphertext,
-          ciphertextCrc32c: crc(ciphertext),
-          verifiedPlaintextCrc32c: true,
-          verifiedAdditionalAuthenticatedDataCrc32c: true,
-        });
-      }
-      const entry = wrapped.get(body.ciphertext);
-      if (!entry || entry.aad !== body.additionalAuthenticatedData) {
-        return Response.json(
-          { error: { code: 400, message: 'Decryption failed' } },
-          { status: 400 }
-        );
-      }
-      return Response.json({ plaintext: entry.dek, plaintextCrc32c: crc(entry.dek) });
-    },
-  };
-}
+import type { CloudAgentSecretSealer } from './secret-sealing';
+import { inMemoryKms, inMemoryKmsSealer } from './kms-test-double';
 
 const { publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const publicKeyBase64 = Buffer.from(publicKey.export({ type: 'spki', format: 'pem' })).toString(
@@ -855,5 +822,164 @@ describe('environment service statement work', () => {
     expect(fake.state.events.indexOf('lock:share')).toBeGreaterThan(ssmIndex);
     expect(fake.state.events.indexOf('lock:update')).toBeGreaterThan(ssmIndex);
     expect(removed).toEqual([PARAMETER]);
+  });
+});
+
+describe('environment secrets sealed with Cloud KMS', () => {
+  const kmsSealer = (events: string[]) => inMemoryKmsSealer(() => events.push('kms-seal'));
+
+  type InsertedVar = {
+    key: string;
+    value: string;
+    is_secret: boolean;
+    delivery?: string;
+    allowed_hosts?: string[] | null;
+    injection_locations?: string[] | null;
+  };
+
+  function insertedVars(statements: RecordedStatement[]): InsertedVar[] {
+    return statements.flatMap(statement =>
+      statement.kind === 'insert' && statement.table === cloud_agent_environment_vars
+        ? (statement.rows as InsertedVar[])
+        : []
+    );
+  }
+
+  async function openWithReader(
+    rows: InsertedVar[],
+    decrypter: GcpKmsDecrypter
+  ) {
+    const vars = rows.map(row => ({
+      key: row.key,
+      value: row.value,
+      isSecret: row.is_secret,
+      delivery: row.delivery ?? 'env',
+      allowedHosts: row.allowed_hosts ?? null,
+      locations: row.injection_locations ?? null,
+    }));
+    const environment = environmentRow({
+      owned_by_organization_id: ORG_ID,
+      owned_by_user_id: null,
+    });
+    const input = await loadEnvironmentBuildInput(
+      createFakeDatabase({
+        select: ({ table }) => (table === cloud_agent_environments ? [{ environment, vars }] : []),
+      }).db,
+      ENV_ID
+    );
+    const secret = input?.encryptedSecrets.TOKEN;
+    const network = input?.networkSecrets?.NPM_TOKEN;
+    if (!secret || !('aad' in secret) || !network || !('envelope' in network)) {
+      throw new Error('Expected KMS secrets bound to their AAD');
+    }
+    if (!('aad' in network.envelope)) throw new Error('Expected a bound network envelope');
+    const { aad: secretAad, ...secretEnvelope } = secret;
+    const { aad: networkAad, ...networkEnvelope } = network.envelope;
+    return [
+      await decrypter.decrypt(secretEnvelope, secretAad),
+      await decrypter.decrypt(networkEnvelope, networkAad),
+    ];
+  }
+
+  const createInput = {
+    owner: ORG_OWNER,
+    createdByUserId: 'user-1',
+    name: 'kms-env',
+    platform: 'github' as const,
+    repoFullName: 'acme/widgets',
+    secrets: { TOKEN: 'env-secret' },
+    networkSecrets: [
+      {
+        key: 'NPM_TOKEN',
+        value: 'network-secret',
+        allowedHosts: ['registry.npmjs.org'],
+        locations: ['header' as const],
+      },
+    ],
+  };
+
+  test('a created environment seals before the lock and its reader opens it with no RSA key', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table }) => (table === organizations ? [{ id: ORG_ID, deletedAt: null }] : []),
+      insert: ({ table }) => (table === cloud_agent_environments ? [{ id: ENV_ID }] : undefined),
+    });
+    const { sealer, decrypter } = kmsSealer(fake.state.events);
+
+    await createEnvironment(fake.db, sealer, createInput);
+
+    expect(fake.state.events.lastIndexOf('kms-seal')).toBeLessThan(
+      fake.state.events.indexOf('lock:share')
+    );
+    const rows = insertedVars(fake.state.statements);
+    expect(rows.map(row => JSON.stringify(row))).not.toContainEqual(
+      expect.stringContaining('rsa-aes-256-gcm')
+    );
+    await expect(openWithReader(rows, decrypter)).resolves.toEqual([
+      'env-secret',
+      'network-secret',
+    ]);
+  });
+
+  test('an updated secret is sealed before the row locks and reads back', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table }) => {
+        if (table === organizations) return [{ id: ORG_ID, deletedAt: null }];
+        if (table === cloud_agent_environments) {
+          return [environmentRow({ owned_by_user_id: null, owned_by_organization_id: ORG_ID })];
+        }
+        return [];
+      },
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 2 }] : undefined,
+    });
+    const { sealer, decrypter } = kmsSealer(fake.state.events);
+
+    await updateEnvironment(fake.db, sealer, {
+      owner: ORG_OWNER,
+      environmentId: ENV_ID,
+      secrets: [{ key: 'TOKEN', value: 'rotated-secret' }],
+    });
+
+    expect(fake.state.events.indexOf('kms-seal')).toBeLessThan(
+      fake.state.events.indexOf('lock:share')
+    );
+    const [row] = insertedVars(fake.state.statements);
+    const envelope = parseGcpKmsEnvelope(row?.value);
+    await expect(
+      decrypter.decrypt(envelope, buildAgentEnvVarAad(ORG_OWNER, 'TOKEN'))
+    ).resolves.toBe('rotated-secret');
+  });
+
+  test('a Cloud KMS failure fails the write and never falls back to RSA', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table }) => (table === organizations ? [{ id: ORG_ID, deletedAt: null }] : []),
+      insert: ({ table }) => (table === cloud_agent_environments ? [{ id: ENV_ID }] : undefined),
+    });
+    const failing: CloudAgentSecretSealer = {
+      seal: () => Promise.reject(new GcpKmsTransientError('Cloud KMS unavailable')),
+    };
+
+    await expect(createEnvironment(fake.db, failing, createInput)).rejects.toBeInstanceOf(
+      GcpKmsTransientError
+    );
+    expect(fake.state.statements.filter(statement => statement.kind === 'insert')).toEqual([]);
+    expect(fake.state.events).not.toContain('lock:share');
+  });
+
+  test('without a sealer the legacy RSA writer still stores RSA envelopes', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table }) => (table === organizations ? [{ id: ORG_ID, deletedAt: null }] : []),
+      insert: ({ table }) => (table === cloud_agent_environments ? [{ id: ENV_ID }] : undefined),
+    });
+
+    await createEnvironment(fake.db, publicKeyBase64, createInput);
+
+    const rows = insertedVars(fake.state.statements);
+    const token = rows.find(row => row.key === 'TOKEN');
+    const network = rows.find(row => row.key === 'NPM_TOKEN');
+    expect(JSON.parse(token?.value ?? '')).toMatchObject({ algorithm: 'rsa-aes-256-gcm' });
+    expect(JSON.parse(network?.value ?? '')).toMatchObject({
+      network: { algorithm: 'rsa-aes-256-gcm' },
+    });
   });
 });

@@ -52,9 +52,9 @@ customer BYOK; this keyring is only for Kilo-owned Postgres envelopes.
 | Principal | Token path | Key | Role |
 |:---|:---|:---|:---|
 | `apps/web` | Vercel OIDC -> GCP WIF (`mintVercelWifAccessToken`, Step 05 M2) wrapped by `createVercelWifAccessTokenSource` | `scm-oauth`, `slack-oauth`, `byoc-credentials`, `cloud-agent-env` | `roles/cloudkms.cryptoKeyEncrypter` |
-| `services/git-token-service` | Service-account JWT -> OAuth2 (`createServiceAccountJwtTokenSource`), 30-day Infisical auto-rotated key via STS (Step 05 M9) | `scm-oauth` | `roles/cloudkms.cryptoKeyDecrypter` |
+| `services/git-token-service` | Cloudflare Workers `federated_credentials` (`KMS_GCP`, `provider: "gcp"`) -> GCP WIF `cloudflare-workers/kilo-federated` -> `kilo-kms-git-token-service@kilocode.iam.gserviceaccount.com` | `scm-oauth` | `roles/cloudkms.cryptoKeyDecrypter` |
 | `services/git-token-service` (writer prerequisite) | same | `scm-oauth` | `roles/cloudkms.cryptoKeyEncrypter` once refreshes write KMS envelopes |
-| `services/cloud-agent-next` | same | `byoc-credentials`, `cloud-agent-env` | `roles/cloudkms.cryptoKeyDecrypter` |
+| `services/cloud-agent-next` | Cloudflare Workers `federated_credentials` (`KMS_GCP`, `provider: "gcp"`) -> GCP WIF `cloudflare-workers/kilo-federated` -> `kilo-kms-cloud-agent-next@kilocode.iam.gserviceaccount.com` | `byoc-credentials`, `cloud-agent-env` | `roles/cloudkms.cryptoKeyDecrypter` |
 
 `apps/web` uses the encrypter client only. It has no decrypter binding on any
 key, so a web compromise can write new credentials but cannot read existing SCM,
@@ -79,11 +79,19 @@ table on RSA until the client moves to a Worker, or record a reviewed, scoped
 `cryptoKeyDecrypter` exception for `apps/web` on `slack-oauth` alone. The script
 stays encrypt-only for web; no decrypter binding is added by default.
 
-Cloudflare Workers have no GCP-accepted OIDC issuer today (`sts.kilo-sts.dev`
-serves Ed25519, which GCP WIF rejects). The JWT source is the interim credential
-path for Workers.
+Both Workers authenticate with Cloudflare Workers native `federated_credentials`
+and hold zero static service-account JSON keys. The production top-level
+`KMS_GCP` binding (`provider: "gcp"`, scope
+`https://www.googleapis.com/auth/cloudkms`) exchanges the Worker's Cloudflare
+OIDC token through the Workload Identity Provider
+`projects/1000529458754/locations/global/workloadIdentityPools/cloudflare-workers/providers/kilo-federated`
+(issuer `https://oidc.cloudflare.com/accounts/e115e769bcdd4c3d66af59d3332cb394/federated`,
+condition `assertion.execution == 'deployed'`) and impersonates the Worker's
+service account, which holds `roles/iam.workloadIdentityUser` for that pool.
+`env.dev`, local, and preview configs carry no `KMS_GCP` binding, so the
+factories return `null` there.
 
-### Keyless Worker transport (prep)
+### Keyless Worker transport
 
 `createGcpKmsEncrypter` and `createGcpKmsDecrypter` accept exactly one
 credential path:
@@ -100,11 +108,10 @@ AAD, CRC32C, canonical key-version checks, and DEK zeroization. A federated
 failure never falls back to the RSA path.
 
 `federatedBinding` is the keyless transport for `git-token-service` and
-`cloud-agent-next`. It removes the service-account key from those Workers once
-they switch. The production cutover waits for Cloudflare `federated_credentials`
-GA and a deployed latency proof. This change adds no Worker binding and
-rewrites no row; both Workers keep `createServiceAccountJwtTokenSource` until
-the cutover.
+`cloud-agent-next`. `services/git-token-service/src/kms-envelope.ts` builds the
+`scm-oauth` encrypter and decrypter from `env.KMS_GCP`;
+`services/cloud-agent-next/src/kms-envelope.ts` builds decrypt-only clients for
+`byoc-credentials` and `cloud-agent-env`. Adding the binding rewrites no row.
 
 ## 3. Provisioning
 

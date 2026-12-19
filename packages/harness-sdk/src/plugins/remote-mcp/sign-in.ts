@@ -46,7 +46,7 @@ const remoteMcpSignIn = (
         Effect.sync(() => makeDeadline(deps.timeoutMs ?? defaultSignInTimeoutMs, deps.signal)),
         made => Effect.sync(made.stop)
       );
-      const options = { serverUrl: server.url, fetchFn: bounded(deps, deadline) };
+      const options = { serverUrl: server.url, fetchFn: bounded(deps, deadline, server.url) };
       /* Raced against the deadline, because the browser wait inside
          `redirectToAuthorization` is the caller's and no request signal reaches it. */
       const signedIn = Effect.tryPromise({

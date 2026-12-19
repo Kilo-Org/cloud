@@ -33,7 +33,7 @@ interface Opening {
 
 const open = ({ server, deps, credential, oauth, deadline }: Opening): Connection => {
   const transport: RemoteMcpTransport = new StreamableHTTPClientTransport(new URL(server.url), {
-    fetch: bounded(deps, deadline),
+    fetch: bounded(deps, deadline, server.url),
     requestInit: { headers: headersFor(server, credential) },
     ...oauth,
   });

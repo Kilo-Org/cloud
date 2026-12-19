@@ -1,4 +1,5 @@
 import type { RemoteMcpServer } from './server.js';
+import { assertAllowedDestination, loopbackOriginOf } from './url.js';
 
 /**
  * The runtime seam of the remote MCP plugin: the deadline, the request, and the
@@ -133,8 +134,14 @@ const parseUrl = (value: string): URL | undefined => {
   }
 };
 
-/** Parses a request URL, requires `http:` or `https:`, and strips its fragment. */
-const canonicalRequestUrl = (requested: string | URL): string => {
+/**
+ * Parses a request URL, requires `http:` or `https:`, applies the destination
+ * policy, and strips its fragment.
+ */
+const canonicalRequestUrl = (
+  requested: string | URL,
+  loopbackOrigin: string | undefined
+): string => {
   const parsed = parseUrl(typeof requested === 'string' ? requested : requested.href);
   if (parsed === undefined) {
     throw new Error('remote MCP request URL is invalid');
@@ -142,6 +149,7 @@ const canonicalRequestUrl = (requested: string | URL): string => {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error(`remote MCP request must use http or https (${parsed.protocol})`);
   }
+  assertAllowedDestination(parsed, loopbackOrigin);
   parsed.hash = '';
   return parsed.href;
 };
@@ -200,10 +208,14 @@ const discard = (response: Response): void => {
  * 3xx or opaque redirect uniformly across runtimes, and the reply is refused
  * before the transport reads it.
  */
-const bounded =
-  (host: RemoteMcpFetchHost, deadline: Deadline): RemoteMcpFetch =>
-  async (url, init) => {
-    const asked = canonicalRequestUrl(url);
+const bounded = (
+  host: RemoteMcpFetchHost,
+  deadline: Deadline,
+  serverUrl?: string
+): RemoteMcpFetch => {
+  const loopbackOrigin = loopbackOriginOf(serverUrl);
+  return async (url, init) => {
+    const asked = canonicalRequestUrl(url, loopbackOrigin);
     const upstream = init?.signal;
     if (upstream !== undefined && upstream !== null) {
       deadline.link(upstream);
@@ -220,6 +232,7 @@ const bounded =
     }
     return response;
   };
+};
 
 /**
  * What one request carries.

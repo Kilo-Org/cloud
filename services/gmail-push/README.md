@@ -28,11 +28,12 @@ Push requests are authenticated via **Google OIDC JWT** (mandatory). The Pub/Sub
 ### Local Secrets Setup
 
 ```bash
-pnpx wrangler secrets-store secret create 342a86d9e3a94da698e82d0c6e2a36f0 --name INTERNAL_API_SECRET_PROD --scopes workers
 cp .dev.vars.example .dev.vars
 ```
 
-Production sends KiloClaw platform calls with per-route STS bearer tokens (`src/platform-auth.ts`) and never reads `INTERNAL_API_SECRET`. `.dev.vars` sets `WORKER_ENV=development`, which keeps local `wrangler dev` on the legacy `x-internal-api-key` header from the Secrets Store binding above, since no local STS mint runs; set `KILOCLAW_PLATFORM_AUTH=sts` locally to mint instead.
+Set `INTERNAL_API_SECRET` in `.dev.vars` to your local KiloClaw shared secret.
+
+Production sends KiloClaw platform calls with per-route STS bearer tokens (`src/platform-auth.ts`) and never reads `INTERNAL_API_SECRET`. `.dev.vars` sets `WORKER_ENV=development`, which makes local `wrangler dev` read the plain `INTERNAL_API_SECRET` from `.dev.vars` and send it as the legacy `x-internal-api-key` header by default, since no local STS mint runs. Set `KILOCLAW_PLATFORM_AUTH=sts` locally to mint a bearer token over the `STS` binding instead.
 
 ### Running Tests
 
@@ -105,14 +106,14 @@ Production only: `deploy-workers.yml` runs `wrangler deploy` and deploys `cloudf
 
 | Secret | Description |
 |---|---|
-| `INTERNAL_API_SECRET` | Legacy shared secret for service binding auth in local dev only; production mints per-route STS bearer tokens over the `STS` binding and never reads it |
+| `INTERNAL_API_SECRET` | Legacy shared secret sent as the `x-internal-api-key` header to KiloClaw platform routes in local dev only; production mints per-route STS bearer tokens over the `STS` binding and never reads it |
 
 ## Environment Variables
 
 | Variable | Description |
 |---|---|
 | `OIDC_AUDIENCE_BASE` | Base URL for per-user OIDC audience claim validation |
-| `WORKER_ENV` | `production` (the deployed Worker) pins STS bearer senders and serves every secret read from the STS bundle, never the Secrets Store, and logs `gmail_push_secret_source_read` once per isolate on the first non-empty value; `development` (local `.dev.vars`) reads the Secrets Store binding; any other value refuses every read |
+| `WORKER_ENV` | `production` (the deployed Worker) pins STS bearer senders and serves every secret read from the STS bundle, never the Secrets Store, and logs `gmail_push_secret_source_read` once per isolate on the first non-empty value; `development` (local `.dev.vars`) reads the plain `INTERNAL_API_SECRET` value from `.dev.vars`; any other value refuses every read |
 
 ## Service Bindings
 

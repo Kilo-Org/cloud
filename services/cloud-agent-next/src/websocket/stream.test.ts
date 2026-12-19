@@ -4,7 +4,8 @@ import { parseStreamFilters } from './filters.js';
 import { WORKTREE_CHANGES_READY_EVENT } from '../shared/worktree-changes-wire.js';
 import type { StoredEvent, StreamFilters } from './types.js';
 import type { SessionId, EventId } from '../types/ids.js';
-import type { EventQueries, EventQueryFilters } from '../session/queries/index.js';
+import type { SessionEventQueries } from '../control-plane/session/event-queries.js';
+import type { EventQueryFilters } from '../session/queries/index.js';
 import { DEFAULT_SLASH_COMMANDS } from '../shared/default-slash-commands.generated';
 import { logger } from '../logger.js';
 import { setUtsSocketHeaders } from '../uts-socket-revocation.js';
@@ -33,8 +34,9 @@ function makePayload(bytes: number): string {
   return JSON.stringify({ text: 'x'.repeat(bytes) });
 }
 
-function makeFakeEventQueries(events: StoredEvent[]): EventQueries {
+function makeFakeEventQueries(events: StoredEvent[]): SessionEventQueries {
   return {
+    insert: vi.fn(),
     *iterateByFilters(filters: Omit<EventQueryFilters, 'limit'>) {
       for (const e of events) {
         if (filters.fromId !== undefined && e.id <= filters.fromId) continue;
@@ -60,21 +62,7 @@ function makeFakeEventQueries(events: StoredEvent[]): EventQueries {
         yield e;
       }
     },
-    findByFilters({ fromId, limit }: EventQueryFilters) {
-      let filtered = events;
-      if (fromId !== undefined) {
-        filtered = filtered.filter(e => e.id > fromId);
-      }
-      if (limit !== undefined) {
-        filtered = filtered.slice(0, limit);
-      }
-      return filtered;
-    },
-    insert: vi.fn(),
-    deleteOlderThan: vi.fn(),
-    countByExecutionId: vi.fn(),
-    getLatestEventId: vi.fn(),
-  } as unknown as EventQueries;
+  } as unknown as SessionEventQueries;
 }
 
 function makeKiloEvent(

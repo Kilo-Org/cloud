@@ -19,7 +19,7 @@ import type { SessionId, EventId } from '../types/ids.js';
 import { InvalidStreamFiltersError, parseStreamFilters, matchesFilters } from './filters.js';
 import { closeWebSocketQuietly } from '../shared/websocket-close.js';
 import { isTransientDurableObjectFailure } from '@kilocode/worker-utils';
-import type { EventQueries } from '../session/queries/index.js';
+import type { SessionEventQueries } from '../control-plane/session/event-queries.js';
 import type {
   CloudStatusData,
   ConnectedEventData,
@@ -190,7 +190,7 @@ export function getConnectedStreamClientCount(state: DurableObjectState): number
 
 export function createStreamHandler(
   state: DurableObjectState,
-  eventQueries: EventQueries,
+  eventQueries: SessionEventQueries,
   sessionId: SessionId,
   options?: StreamHandlerOptions
 ) {

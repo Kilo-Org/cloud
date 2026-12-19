@@ -4,7 +4,7 @@ import type {
   RefreshWorktreeChangesOutput,
   WorktreeChangesSnapshot,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
-import type { EventQueries } from '../../session/queries/index.js';
+import type { SessionEventQueries } from './event-queries.js';
 import { ingestKiloSessionId } from '../../sandbox-session/control-plane-ingest.js';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
 import {
@@ -49,7 +49,7 @@ const WORKTREE_CHANGE_EVENT_TYPES: ReadonlySet<string> = new Set([
 export type ControlPlaneWorktreeChangesDeps = {
   storage: DurableObjectStorage;
   sessionId: SessionId;
-  eventQueries: EventQueries;
+  eventQueries: SessionEventQueries;
   broadcast: (event: StoredEvent) => void;
   getMetadata: () => SessionMetadata | null;
   /** The registered route directory, set at registration (spec §3). */

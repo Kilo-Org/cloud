@@ -2,7 +2,11 @@ import type { BenchmarkIdentity } from '@kilocode/auto-routing-contracts';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import type * as z from 'zod';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { fetchBenchmarkUserToken, type BenchmarkBotTokenEnv } from './benchmark-token';
+import {
+  fetchBenchmarkUserToken,
+  invalidateBenchmarkBotTokenCache,
+  type BenchmarkBotTokenEnv,
+} from './benchmark-token';
 import { BenchmarkModelCatalogSchema, catalogModelSupportsTools } from './platform-models';
 
 // The organization catalog verifies the `kilo-api` audience, so it gets only a `kilo-api`
@@ -35,8 +39,10 @@ export async function fetchExecutableBenchmarkModelCatalog(
     signal: AbortSignal.timeout(10_000),
     redirect: 'manual',
   });
-  if (!response.ok)
+  if (!response.ok) {
+    if (response.status === 401) invalidateBenchmarkBotTokenCache();
     throw new Error(`benchmark executable model catalog failed: HTTP ${response.status}`);
+  }
   const catalog = BenchmarkModelCatalogSchema.parse(await response.json());
   return { data: catalog.data.filter(catalogModelSupportsTools) };
 }

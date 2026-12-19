@@ -1415,7 +1415,7 @@ describe('browser sessions by deployment', () => {
     const result = await getUserFromAuth({ adminOnly: false });
 
     expect(result.user?.id).toBe(user.id);
-    expect(result.credential).toBe('session');
+    expect(result.credential).toBe('uts_session');
   });
 
   describe('apps/ai-gateway', () => {
@@ -1499,7 +1499,7 @@ describe('credential issuance authentication guards', () => {
   test('returns the verified browser authority expiry when requested', async () => {
     const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
     const webSessionId = crypto.randomUUID();
-    const expiresAt = new Date(Date.now() + 60_000);
+    const expiresAt = new Date(Math.floor(Date.now() / 1000) * 1000 + 60_000);
     await mockBrowserSession(user, { webSessionId, expiresAt });
 
     await expect(

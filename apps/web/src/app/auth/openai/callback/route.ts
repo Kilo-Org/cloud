@@ -4,7 +4,7 @@ import { handleStandaloneOpenAiConnectCallback } from '@/lib/auth/openai/connect
 import type { NextRequest } from 'next/server';
 
 async function handler(request: NextRequest, _context: unknown) {
-  const secure = NEXTAUTH_URL.startsWith('https://') || process.env.VERCEL !== undefined;
+  const secure = NEXTAUTH_URL.startsWith('https://');
   return withAfterSignInAttributionProof(request, () =>
     handleStandaloneOpenAiConnectCallback(request, secure)
   );

@@ -35,21 +35,15 @@ describe('utsConnectedAppsUrl', () => {
     expect(utsConnectedAppsUrl('   ', production)).toBe('https://uts.kiloapps.io/signin/apps');
   });
 
-  it('returns null when UTS browser sessions are off', () => {
+  it('serves production regardless of UTS_BROWSER_SESSIONS and returns null locally when off', () => {
     expect(
       utsConnectedAppsUrl(undefined, {
         VERCEL: '1',
         VERCEL_ENV: 'production',
         VERCEL_TARGET_ENV: 'production',
       })
-    ).toBeNull();
-    expect(
-      utsConnectedAppsUrl('user-123', {
-        VERCEL: '1',
-        VERCEL_ENV: 'production',
-        VERCEL_TARGET_ENV: 'production',
-      })
-    ).toBeNull();
+    ).toBe('https://uts.kiloapps.io/signin/apps');
+    expect(utsConnectedAppsUrl('user-123', { UTS_BROWSER_SESSIONS: 'off' })).toBeNull();
   });
 
   it('returns null in a preview or retired staging target, which no UTS environment serves', () => {

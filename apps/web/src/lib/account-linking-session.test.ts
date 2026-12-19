@@ -126,7 +126,7 @@ describe('account linking session', () => {
       cookieHeader: null,
       lifetimeSeconds: 900,
       unboundSession: {
-        family: 'nextauth',
+        family: 'uts',
         userId: 'user-1',
         webSessionId: WEB_SESSION_ID,
         webSessionPepper: null,

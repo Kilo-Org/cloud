@@ -59,11 +59,11 @@ const DEFAULT_ERROR_CODE = 'OAuthCallback';
 const SAFE_ERROR_CODE = /^[A-Za-z0-9_-]{1,64}$/;
 const warnInSentry = sentryLogger('user.server', 'warning');
 
-function redirectWithClearedCookie(
+function redirectResponse(
   request: NextRequest,
   destinationPath: string,
-  secure: boolean,
-  errorCode?: string
+  errorCode?: string,
+  clearCookie?: { secure: boolean }
 ): Response {
   const url = new URL(destinationPath, request.nextUrl.origin);
   if (errorCode !== undefined) {
@@ -76,8 +76,19 @@ function redirectWithClearedCookie(
     'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'no-referrer',
   });
-  headers.append('Set-Cookie', clearStandaloneOpenAiConnectCookie(secure));
+  if (clearCookie !== undefined) {
+    headers.append('Set-Cookie', clearStandaloneOpenAiConnectCookie(clearCookie.secure));
+  }
   return new Response(null, { status: 302, headers });
+}
+
+function redirectWithClearedCookie(
+  request: NextRequest,
+  destinationPath: string,
+  secure: boolean,
+  errorCode?: string
+): Response {
+  return redirectResponse(request, destinationPath, errorCode, { secure });
 }
 
 async function auditConnectFailure(
@@ -136,7 +147,8 @@ async function handleStandaloneOpenAiConnectCallbackInner(
     !constantTimeStringEqual(cookieState, queryState)
   ) {
     await auditConnectFailure(request, 'invalid_state');
-    return redirectWithClearedCookie(request, fallbackReturnPath, secure, DEFAULT_ERROR_CODE);
+    // Never clear another in-flight flow's state binder when the callback state does not match.
+    return redirectResponse(request, fallbackReturnPath, DEFAULT_ERROR_CODE);
   }
 
   const selected = await readBrowserAuthority(cookieHeader, secure);

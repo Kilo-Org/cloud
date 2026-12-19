@@ -89,6 +89,54 @@ api.delete('/triggers/user/:userId/:triggerId', async c => {
   return handleDeleteTrigger(c, namespace, triggerId);
 });
 
+const MAX_EXECUTION_USER_LOOKUP_BATCH = 100;
+
+const executionUserBatchInput = z.object({
+  triggerIds: z.array(z.string().min(1)).min(1).max(MAX_EXECUTION_USER_LOOKUP_BATCH),
+});
+
+api.post('/org/:orgId/triggers/execution-users', async c => {
+  const { orgId } = c.req.param();
+  const namespace = `org/${orgId}`;
+
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json(resError('Invalid request body'), 400);
+  }
+
+  const parsed = executionUserBatchInput.safeParse(body);
+  if (!parsed.success) {
+    return c.json(resError('Invalid request body'), 400);
+  }
+
+  const uniqueTriggerIds = [...new Set(parsed.data.triggerIds)];
+  const results = await Promise.all(
+    uniqueTriggerIds.map(async triggerId => {
+      try {
+        const executionUserId = await triggerStub(
+          c,
+          buildDOKey(namespace, triggerId)
+        ).getExecutionUserId();
+        return [triggerId, executionUserId] as const;
+      } catch (error) {
+        logger.error('Failed to read trigger execution user', {
+          namespace,
+          triggerId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return [triggerId, null] as const;
+      }
+    })
+  );
+  const executionUsers: Record<string, string | null> = {};
+  for (const [triggerId, executionUserId] of results) {
+    executionUsers[triggerId] = executionUserId;
+  }
+  return c.json(resSuccess({ executionUsers }));
+});
+
 api.post('/triggers/org/:orgId/:triggerId', async c => {
   const { orgId, triggerId } = c.req.param();
   const namespace = `org/${orgId}`;

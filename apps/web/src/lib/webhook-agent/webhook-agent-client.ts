@@ -15,6 +15,7 @@ import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-servi
 import { encodeUserIdForPath } from '@kilocode/worker-utils/user-id-encoding';
 import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 import { TRPCError } from '@trpc/server';
+import pLimit from 'p-limit';
 import * as z from 'zod';
 import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
@@ -363,6 +364,79 @@ export async function getWorkerTrigger(
   }
 
   return { found: true, config: result.data };
+}
+
+const EXECUTION_USERS_BATCH_SIZE = 100;
+const EXECUTION_USERS_FALLBACK_CONCURRENCY = 4;
+
+export type WorkerTriggerExecutionUsers = Map<string, string | null>;
+
+/**
+ * Read the run-as-creator identity of many organization triggers in batches of
+ * at most 100. A rolling deployment whose worker lacks the batch endpoint (404)
+ * falls back to bounded-concurrency per-trigger reads; any other failure
+ * degrades the affected chunk to `null` so the caller can keep serving its
+ * database-backed list.
+ */
+export async function getWorkerTriggerExecutionUsers(
+  organizationId: string,
+  triggerIds: string[]
+): Promise<WorkerTriggerExecutionUsers> {
+  const executionUsers: WorkerTriggerExecutionUsers = new Map();
+  const uniqueTriggerIds = [...new Set(triggerIds)];
+  if (uniqueTriggerIds.length === 0) {
+    return executionUsers;
+  }
+
+  const path = `/api/org/${organizationId}/triggers/execution-users`;
+  for (let index = 0; index < uniqueTriggerIds.length; index += EXECUTION_USERS_BATCH_SIZE) {
+    const chunk = uniqueTriggerIds.slice(index, index + EXECUTION_USERS_BATCH_SIZE);
+    let result: WorkerResponse<{ executionUsers?: Record<string, string | null> }>;
+    try {
+      result = await workerFetch<{ executionUsers?: Record<string, string | null> }>(path, {
+        method: 'POST',
+        body: JSON.stringify({ triggerIds: chunk }),
+      });
+    } catch (error) {
+      console.error('Worker request failed while reading list editability', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      for (const triggerId of chunk) executionUsers.set(triggerId, null);
+      continue;
+    }
+
+    if (result.success) {
+      for (const triggerId of chunk) {
+        const executionUserId = result.data?.executionUsers?.[triggerId];
+        executionUsers.set(triggerId, typeof executionUserId === 'string' ? executionUserId : null);
+      }
+      continue;
+    }
+
+    if (result.status !== 404) {
+      for (const triggerId of chunk) executionUsers.set(triggerId, null);
+      continue;
+    }
+
+    const limit = pLimit(EXECUTION_USERS_FALLBACK_CONCURRENCY);
+    await Promise.all(
+      chunk.map(triggerId =>
+        limit(async () => {
+          try {
+            const workerResult = await getWorkerTrigger(undefined, organizationId, triggerId);
+            executionUsers.set(
+              triggerId,
+              workerResult.found === true ? (workerResult.config.executionUserId ?? null) : null
+            );
+          } catch {
+            executionUsers.set(triggerId, null);
+          }
+        })
+      )
+    );
+  }
+
+  return executionUsers;
 }
 
 export async function updateWorkerTrigger(

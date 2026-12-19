@@ -108,6 +108,7 @@ export class SandboxSessionV2TestDouble extends SandboxSessionV2 {
 export { SandboxSessionV2TestDouble as SandboxSessionV2 };
 export { CloudAgentWorkspaceDO } from '../src/control-plane/workspace/workspace-do.js';
 export { EnvironmentBuild } from '../src/environment-build/environment-build-do.js';
+export { StreamTicketNonceDO } from '../src/persistence/StreamTicketNonceDO.js';
 export { SandboxContainers } from '../src/sandbox-containers/SandboxContainers.js';
 export { PreviewPortTestDO } from './integration/helpers/preview-port-test-do.js';
 export { LegacyOutcomeSessionProbe } from './integration/helpers/legacy-outcome-session-probe.js';

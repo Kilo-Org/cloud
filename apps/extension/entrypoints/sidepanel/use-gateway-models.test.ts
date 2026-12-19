@@ -7,6 +7,7 @@ import { createElement } from 'react';
 import type { PropsWithChildren } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AccountCredential, SignedInAccount } from '@/src/shared/account-credential';
+import { getGatewayModelsQueryKey } from '@/src/shared/side-panel-query-options';
 import { AccountCredentialProvider } from './account-credential-context';
 import { useGatewayModels } from './use-gateway-models';
 
@@ -135,5 +136,104 @@ describe('useGatewayModels hook', () => {
       expect(result.current.modelLoadError).toBe('Could not load models.');
     });
     expect(result.current.modelOptions).toStrictEqual([]);
+  });
+
+  it('does not refetch on reconnect after the catalog becomes stale', async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(catalogResponse('kilo/auto')));
+    vi.stubGlobal('fetch', fetchMock);
+    const client = new QueryClient({
+      defaultOptions: { queries: { refetchOnWindowFocus: false, retry: false } },
+    });
+    const wrapper = createWrapper(client, createCredential());
+
+    const { unmount } = renderHook(
+      () => useGatewayModels({ auth: signedIn('grant-a'), organizationId: undefined }),
+      { wrapper }
+    );
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    await act(async () => {
+      window.dispatchEvent(new Event('offline'));
+      client.setQueryData(
+        getGatewayModelsQueryKey({ organizationId: undefined, token: 'grant-a' }),
+        [{ id: 'kilo/auto', name: 'kilo/auto' }],
+        { updatedAt: Date.now() - 10 * 60_000 }
+      );
+      window.dispatchEvent(new Event('online'));
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it('does not refetch on window focus after the catalog becomes stale', async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(catalogResponse('kilo/auto')));
+    vi.stubGlobal('fetch', fetchMock);
+    const client = new QueryClient({
+      defaultOptions: { queries: { refetchOnWindowFocus: true, retry: false } },
+    });
+    const wrapper = createWrapper(client, createCredential());
+    let visibilityState: DocumentVisibilityState = 'visible';
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibilityState,
+    });
+
+    const { unmount } = renderHook(
+      () => useGatewayModels({ auth: signedIn('grant-a'), organizationId: undefined }),
+      { wrapper }
+    );
+    try {
+      await waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      });
+
+      await act(async () => {
+        client.setQueryData(
+          getGatewayModelsQueryKey({ organizationId: undefined, token: 'grant-a' }),
+          [{ id: 'kilo/auto', name: 'kilo/auto' }],
+          { updatedAt: Date.now() - 10 * 60_000 }
+        );
+        visibilityState = 'hidden';
+        document.dispatchEvent(new Event('visibilitychange'));
+        visibilityState = 'visible';
+        document.dispatchEvent(new Event('visibilitychange'));
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+      unmount();
+    }
+  });
+
+  it('bounds the cached catalog staleTime and gcTime', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(catalogResponse('kilo/auto')))
+    );
+    const client = new QueryClient({
+      defaultOptions: { queries: { refetchOnWindowFocus: false, retry: false } },
+    });
+    const wrapper = createWrapper(client, createCredential());
+
+    const { result, unmount } = renderHook(
+      () => useGatewayModels({ auth: signedIn('grant-a'), organizationId: undefined }),
+      { wrapper }
+    );
+    await waitFor(() => {
+      expect(result.current.modelOptions).toHaveLength(1);
+    });
+
+    const query = client.getQueryCache().find({
+      queryKey: getGatewayModelsQueryKey({ organizationId: undefined, token: 'grant-a' }),
+    });
+    expect(query?.observers[0]?.options.staleTime).toBe(5 * 60_000);
+    expect(query?.observers[0]?.options.gcTime).toBe(10 * 60_000);
+    unmount();
   });
 });

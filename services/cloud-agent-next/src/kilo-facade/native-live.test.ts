@@ -51,9 +51,10 @@ describe('readNativeLiveOperation', () => {
         result: [{ content: 'Ship it', status: 'in_progress', priority: 'high' }],
       }))
     );
-    expect(outcome).toMatchObject({
+    expect(outcome).toEqual({
       kind: 'ok',
       body: [{ content: 'Ship it', status: 'in_progress', priority: 'high' }],
+      encodedBody: expect.any(Uint8Array),
     });
   });
 
@@ -77,7 +78,11 @@ describe('readNativeLiveOperation', () => {
         },
       }))
     );
-    expect(outcome).toMatchObject({ kind: 'ok', body: { [kiloSessionId]: { type: 'busy' } } });
+    expect(outcome).toEqual({
+      kind: 'ok',
+      body: { [kiloSessionId]: { type: 'busy' } },
+      encodedBody: expect.any(Uint8Array),
+    });
   });
 
   it('answers an empty status read when the runtime reports no entry for the session', async () => {
@@ -87,7 +92,7 @@ describe('readNativeLiveOperation', () => {
         result: { ses_ffffffffffffffffffffffffff: { type: 'busy' } },
       }))
     );
-    expect(outcome).toMatchObject({ kind: 'ok', body: {} });
+    expect(outcome).toEqual({ kind: 'ok', body: {}, encodedBody: expect.any(Uint8Array) });
   });
 
   it('returns only the board owned by the requested session', async () => {
@@ -96,7 +101,7 @@ describe('readNativeLiveOperation', () => {
       readNativeLiveOperation(
         readParams({ name: 'session.board' }, async () => ({ ok: true, result: board }))
       )
-    ).resolves.toMatchObject({ kind: 'ok', body: board });
+    ).resolves.toEqual({ kind: 'ok', body: board, encodedBody: expect.any(Uint8Array) });
     await expect(
       readNativeLiveOperation(
         readParams({ name: 'session.board' }, async () => ({
@@ -162,8 +167,9 @@ describe('readNativeLiveOperation', () => {
     const outcome = await readNativeLiveOperation(
       readParams({ name: 'permission.list' }, async () => ({ ok: true, result: [permission] }))
     );
-    expect(outcome).toMatchObject({
+    expect(outcome).toEqual({
       kind: 'ok',
+      encodedBody: expect.any(Uint8Array),
       body: [
         {
           ...permission,
@@ -217,8 +223,9 @@ describe('readNativeLiveOperation', () => {
       await readNativeLiveOperation(
         readParams({ name: 'session.messages' }, async () => ({ ok: true, result: messages }))
       )
-    ).toMatchObject({
+    ).toEqual({
       kind: 'ok',
+      encodedBody: expect.any(Uint8Array),
       body: [
         {
           info: { ...messages[0].info, path: { cwd: publicDirectory, root: publicDirectory } },
@@ -259,9 +266,10 @@ describe('readNativeLiveOperation', () => {
       await readNativeLiveOperation(
         readParams({ name: 'question.list' }, async () => ({ ok: true, result: [question] }))
       )
-    ).toMatchObject({
+    ).toEqual({
       kind: 'ok',
       body: [{ ...question, directory: publicCloudAgentDirectory(kiloSessionId) }],
+      encodedBody: expect.any(Uint8Array),
     });
   });
 
@@ -276,7 +284,7 @@ describe('readNativeLiveOperation', () => {
         result: messages,
       }))
     );
-    expect(outcome).toMatchObject({ kind: 'ok' });
+    expect(outcome.kind).toBe('ok');
     if (outcome.kind !== 'ok') throw new Error('expected ok');
     expect((outcome.body as Array<{ info: { id: string } }>).map(item => item.info.id)).toEqual([
       'msg_3',
@@ -305,8 +313,9 @@ describe('readNativeLiveOperation', () => {
       }))
     );
     const publicDirectory = publicCloudAgentDirectory(kiloSessionId);
-    expect(outcome).toMatchObject({
+    expect(outcome).toEqual({
       kind: 'ok',
+      encodedBody: expect.any(Uint8Array),
       body: [
         {
           info: { ...own.info, path: { cwd: publicDirectory, root: publicDirectory } },
@@ -325,7 +334,7 @@ describe('readNativeLiveOperation', () => {
         ],
       }))
     );
-    expect(outcome).toMatchObject({ kind: 'ok', body: [] });
+    expect(outcome).toEqual({ kind: 'ok', body: [], encodedBody: expect.any(Uint8Array) });
   });
 
   it('refuses a transcript row that carries no session identity', async () => {
@@ -365,7 +374,7 @@ describe('readNativeLiveOperation', () => {
         ],
       }))
     );
-    expect(outcome).toMatchObject({ kind: 'ok', body: [] });
+    expect(outcome).toEqual({ kind: 'ok', body: [], encodedBody: expect.any(Uint8Array) });
   });
 
   it('drops a transcript row whose parts belong to another session', async () => {
@@ -383,7 +392,7 @@ describe('readNativeLiveOperation', () => {
         ],
       }))
     );
-    expect(outcome).toMatchObject({ kind: 'ok', body: [] });
+    expect(outcome).toEqual({ kind: 'ok', body: [], encodedBody: expect.any(Uint8Array) });
   });
 
   it('reports a too-large native response as too_large', async () => {
@@ -483,8 +492,9 @@ describe('native todo and diff shapes', () => {
         ],
       }))
     );
-    expect(outcome).toMatchObject({
+    expect(outcome).toEqual({
       kind: 'ok',
+      encodedBody: expect.any(Uint8Array),
       body: [
         {
           file: 'src/app.ts',
@@ -514,8 +524,9 @@ describe('native todo and diff shapes', () => {
           ],
         }))
       )
-    ).toMatchObject({
+    ).toEqual({
       kind: 'ok',
+      encodedBody: expect.any(Uint8Array),
       body: [
         {
           additions: 1,

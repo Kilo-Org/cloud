@@ -1,7 +1,35 @@
+import {
+  KILO_WEB_CLIENT_ID,
+  UTS_AUTHORIZE_PATH,
+  UTS_ENDPOINTS,
+  firstPartyClient,
+} from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IdentityStore, type WaitUntil } from '../../src/db/client';
-import { signupJa4Access } from '../../src/signin/signup/ja4';
+import type { UtsConfig } from '../../src/env';
+import type * as Credentials from '../../src/token/credentials';
+import {
+  signupJa4Access,
+  signupJa4CookieName,
+  signupJa4ForProof,
+  signupJa4HashOfReturn,
+} from '../../src/signin/signup/ja4';
+
+const sha256Delay = vi.hoisted(() => ({ millis: 0 }));
+
+vi.mock('../../src/token/credentials', async importOriginal => {
+  const actual = await importOriginal<typeof Credentials>();
+  return {
+    ...actual,
+    sha256: async (value: string) => {
+      if (sha256Delay.millis > 0) {
+        await new Promise<void>(resolve => setTimeout(resolve, sha256Delay.millis));
+      }
+      return actual.sha256(value);
+    },
+  };
+});
 
 const CONNECTION_STRING = 'postgres://user@127.0.0.1:5432/db';
 const TX_HASH = new Uint8Array(32).fill(1);
@@ -34,6 +62,7 @@ beforeEach(() => {
   ends = 0;
   onQuery = undefined;
   onConnect = undefined;
+  sha256Delay.millis = 0;
   vi.spyOn(pg.Client.prototype, 'connect').mockImplementation(async function (this: pg.Client) {
     if (onConnect !== undefined) await onConnect();
   });
@@ -122,7 +151,16 @@ describe('IdentityStore transaction statement timeout', () => {
     };
     const store = new IdentityStore(client as unknown as pg.Client);
 
-    for (const invalid of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    for (const invalid of [
+      0,
+      -1,
+      1.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      2_147_483_648,
+      Number.MAX_SAFE_INTEGER,
+      1e21,
+    ]) {
       await expect(
         store.transaction(async () => undefined, { statementTimeoutMillis: invalid })
       ).rejects.toBeInstanceOf(RangeError);
@@ -130,9 +168,12 @@ describe('IdentityStore transaction statement timeout', () => {
     expect(queryCount).toBe(0);
 
     await expect(
+      store.transaction(async () => 'ok', { statementTimeoutMillis: 2_147_483_647 })
+    ).resolves.toBe('ok');
+    await expect(
       store.transaction(async () => 'ok', { statementTimeoutMillis: 250 })
     ).resolves.toBe('ok');
-    expect(queryCount).toBe(2);
+    expect(queryCount).toBe(4);
   });
 });
 
@@ -227,5 +268,53 @@ describe('signupJa4Access socket deadlines', () => {
     onQuery = undefined;
     await expect(access.register(TX_HASH, 'fake_ja4')).resolves.toBeUndefined();
     expect(ends).toBe(2);
+  });
+
+  it('leaves the outer signal budget after setup, connect, and operation deadlines', async () => {
+    vi.useFakeTimers();
+    const { context, promises } = collector();
+    const config: Pick<UtsConfig, 'endpoints' | 'environment'> = {
+      endpoints: UTS_ENDPOINTS.production,
+      environment: 'production',
+    };
+    const webClient = firstPartyClient(KILO_WEB_CLIENT_ID);
+    if (webClient?.kind !== 'confidential_web') throw new Error('missing Web client');
+    const callback = webClient.redirectUris.production[0];
+    const returnTo = `${UTS_AUTHORIZE_PATH}?${new URLSearchParams({
+      client_id: KILO_WEB_CLIENT_ID,
+      redirect_uri: callback,
+      code_challenge_method: 'S256',
+      state: 'A'.repeat(43),
+      code_challenge: 'B'.repeat(43),
+    }).toString()}`;
+    const hash = signupJa4HashOfReturn(config, returnTo);
+    if (hash === null) throw new Error('return target does not identify a Web transaction');
+    const cookieName = signupJa4CookieName(await hash);
+    const binder = 'C'.repeat(43);
+
+    // Hashing (~120ms) + connect (~190ms) + statement (~220ms) exceeds the old 500ms outer
+    // budget while staying inside both inner deadlines (200ms connect, 300ms operation).
+    sha256Delay.millis = 60;
+    onConnect = () => new Promise<void>(resolve => setTimeout(resolve, 190));
+    onQuery = query =>
+      /^\s*update\b/i.test(query.text)
+        ? new Promise<void>(resolve => setTimeout(resolve, 220))
+        : undefined;
+    const access = signupJa4Access(CONNECTION_STRING, context);
+    const pending = signupJa4ForProof(access, config, returnTo, name =>
+      name === cookieName ? binder : null
+    );
+    const unsettled = Symbol('unsettled');
+    let value: string | undefined | typeof unsettled = unsettled;
+    void pending.then(result => {
+      value = result;
+    });
+
+    await vi.advanceTimersByTimeAsync(501);
+    expect(value).toBe(unsettled);
+    await vi.advanceTimersByTimeAsync(30);
+    expect(value).toBe('fake_ja4');
+    await Promise.all(promises);
+    expect(ends).toBe(1);
   });
 });

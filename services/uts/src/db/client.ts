@@ -165,12 +165,18 @@ export type IdentityStoreTransactionOptions = {
   statementTimeoutMillis?: number;
 };
 
+const MAX_STATEMENT_TIMEOUT_MILLIS = 2_147_483_647;
+
 function validateStatementTimeout(statementTimeoutMillis: number | undefined): void {
   if (
     statementTimeoutMillis !== undefined &&
-    (!Number.isInteger(statementTimeoutMillis) || statementTimeoutMillis <= 0)
+    (!Number.isInteger(statementTimeoutMillis) ||
+      statementTimeoutMillis <= 0 ||
+      statementTimeoutMillis > MAX_STATEMENT_TIMEOUT_MILLIS)
   ) {
-    throw new RangeError('statementTimeoutMillis must be a positive integer');
+    throw new RangeError(
+      `statementTimeoutMillis must be a positive integer no greater than ${MAX_STATEMENT_TIMEOUT_MILLIS}`
+    );
   }
 }
 

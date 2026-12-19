@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stsBinding } from './test-support/sts-bundle';
 import {
+  ALIAS_PROMOTION_READY_PAIRS_SQL,
   ALIAS_READINESS_LEASE_ID,
   acquireAliasPromotionLease,
   releaseAliasPromotionLease,
@@ -287,6 +288,43 @@ describe('alias promotion readiness lease (real migrations)', () => {
     const busy = await acquire('token-b', ['vendor/measured']);
     expect(busy).toEqual({ status: 'busy' });
     expect(leaseRow()?.token).toBe('token-a');
+  });
+
+  it('seeks the ready-profile index from the asked model and live identity inputs', () => {
+    const detail = (
+      sqlite
+        .prepare(`EXPLAIN QUERY PLAN ${ALIAS_PROMOTION_READY_PAIRS_SQL}`)
+        .all({ '?1': '[]', '?2': '[]' }) as { detail: string }[]
+    )
+      .map(row => row.detail)
+      .join('\n');
+
+    expect(detail).toContain('SCAN wanted VIRTUAL TABLE');
+    expect(detail).toContain('SCAN current VIRTUAL TABLE');
+    expect(detail).toContain(
+      'SEARCH profile USING INDEX IX_benchmark_profiles_ready_model ' +
+        '(router=? AND engine_identity=? AND repetitions=? AND model=?)'
+    );
+    expect(detail).not.toMatch(/\bSCAN (?:profile|benchmark_profiles)\b/);
+  });
+
+  it('deduplicates variants and returns nothing for empty models or identities', async () => {
+    insertProfile({ model: 'vendor/multi-variant', variant: '', runId: 'run-default' });
+    insertProfile({ model: 'vendor/multi-variant', variant: 'high', runId: 'run-high' });
+    insertProfile({ model: 'vendor/measured' });
+
+    expect(await acquire('token-a', ['vendor/multi-variant'])).toMatchObject({
+      status: 'held',
+      ready: [{ router: 'efficient', model: 'vendor/multi-variant' }],
+    });
+    await releaseAliasPromotionLease(db, 'token-a');
+
+    expect(await acquire('token-b', [])).toMatchObject({ status: 'held', ready: [] });
+    await releaseAliasPromotionLease(db, 'token-b');
+
+    expect(
+      await acquireAliasPromotionLease(db, 'token-c', ['vendor/measured'], [])
+    ).toMatchObject({ status: 'held', ready: [] });
   });
 });
 

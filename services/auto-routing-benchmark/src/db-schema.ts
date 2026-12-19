@@ -532,6 +532,13 @@ export const benchmarkProfiles = sqliteTable(
       table.model,
       table.variant
     ),
+    // Ready provenance rows keyed by the live measurement identity and asked model, so the
+    // alias-promotion readiness join seeks ready profiles instead of scanning history.
+    index('IX_benchmark_profiles_ready_model')
+      .on(table.router, table.engine_identity, table.repetitions, table.model)
+      .where(
+        sql`${table.status} = 'ready' AND ${table.run_id} IS NOT NULL AND ${table.run_id} <> ''`
+      ),
   ]
 );
 

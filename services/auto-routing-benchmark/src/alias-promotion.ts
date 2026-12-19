@@ -63,18 +63,18 @@ export const RELEASE_ALIAS_PROMOTION_LEASE_SQL = `
  */
 export const ALIAS_PROMOTION_READY_PAIRS_SQL = `
   SELECT DISTINCT profile.router, profile.model
-  FROM benchmark_profiles AS profile
+  FROM json_each(?1) AS wanted
+  CROSS JOIN json_each(?2) AS current
+  JOIN benchmark_profiles AS profile
+    ON profile.router = json_extract(current.value, '$.router')
+   AND profile.engine_identity = json_extract(current.value, '$.engine_identity')
+   AND profile.repetitions = json_extract(current.value, '$.repetitions')
+   AND profile.model = wanted.value
   WHERE profile.status = 'ready'
     AND profile.run_id IS NOT NULL AND profile.run_id <> ''
-    AND profile.model IN (SELECT wanted.value FROM json_each(?1) AS wanted)
-    AND EXISTS (
-      SELECT 1 FROM json_each(?2) AS current
-      WHERE json_extract(current.value, '$.router') = profile.router
-        AND json_extract(current.value, '$.engine_identity') = profile.engine_identity
-        AND json_extract(current.value, '$.repetitions') = profile.repetitions
-    )
   ORDER BY profile.router, profile.model
 `;
+
 
 type AliasPromotionRow = {
   token?: unknown;

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFile, rename, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import * as z from 'zod';
 import { BenchmarkPairSchema, benchmarkPairKey } from '@kilocode/auto-routing-contracts';
@@ -10,6 +10,7 @@ import { createDeciderJudge } from '../decider-judge';
 import { gradeDeciderOutput } from '../grading';
 import { OPENROUTER_APP_TITLE, OPENROUTER_HTTP_REFERER } from '../openrouter';
 import { OfflineSweepSchema, type OfflineSweep } from './schema';
+import { createScreenCheckpoint } from './screen-runtime';
 import {
   containerTtftMs,
   requestDirectSweepCompletion,
@@ -82,9 +83,10 @@ export async function runOfflineSweep(
       );
     }
     const sweep = OfflineSweepSchema.parse(JSON.parse(await readFile(values.resume, 'utf8')));
-    sweep.summaries = summarizeSweep(sweep.pairs);
-    await writeFile(`${values.out}.partial`, `${JSON.stringify(sweep, null, 2)}\n`);
-    await rename(`${values.out}.partial`, values.out);
+    await createScreenCheckpoint(values.out, () => {
+      sweep.summaries = summarizeSweep(sweep.pairs);
+      return sweep;
+    })();
     return { sweep, out: values.out, mode: 'summarize' };
   }
   if (!values.pairs || !values.out || values['max-usd'] === undefined) {
@@ -212,17 +214,11 @@ export async function runOfflineSweep(
     sweep.graderCostUsd += result.costUsd;
     return result;
   };
-  let writes = Promise.resolve();
   const out = values.out;
-  const checkpoint = () => {
+  const checkpoint = createScreenCheckpoint(out, () => {
     sweep.summaries = summarizeSweep(sweep.pairs);
-    const snapshot = `${JSON.stringify(sweep, null, 2)}\n`;
-    writes = writes.then(async () => {
-      await writeFile(`${out}.partial`, snapshot);
-      await rename(`${out}.partial`, out);
-    });
-    return writes;
-  };
+    return sweep;
+  });
   await checkpoint();
   let completed = 0;
   let stopping = false;

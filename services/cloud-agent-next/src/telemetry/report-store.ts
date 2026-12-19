@@ -298,6 +298,22 @@ function isTerminalStatus(status: StoredRunRow['status']): boolean {
   return status === 'completed' || status === 'failed' || status === 'interrupted';
 }
 
+function sameValue(current: string | null | undefined, next: string | null | undefined): boolean {
+  return (current ?? null) === (next ?? null);
+}
+
+function sameTimestamp(
+  current: string | null | undefined,
+  next: string | null | undefined
+): boolean {
+  const currentValue = current ?? null;
+  const nextValue = next ?? null;
+  if (currentValue === nextValue) return true;
+  if (currentValue === null || nextValue === null) return false;
+  const currentTime = Date.parse(currentValue);
+  return Number.isFinite(currentTime) && currentTime === Date.parse(nextValue);
+}
+
 function executeRows(result: unknown): Record<string, unknown>[] {
   if (Array.isArray(result)) return result as Record<string, unknown>[];
   const rows = (result as { rows?: unknown } | null)?.rows;
@@ -485,44 +501,69 @@ export function createCloudAgentReportStore(db: WorkerDb) {
       : incomingTerminal || incoming.status === 'accepted'
         ? incoming.status
         : existing.status;
-    await tx
-      .update(cloud_agent_session_runs)
-      .set({
-        status,
-        wrapper_run_id: existing.wrapperRunId ?? incoming.wrapperRunId ?? null,
-        ...(existing.container == null ? { container } : {}),
-        queued_at: earliestTimestamp(existing.queuedAt, incoming.queuedAt),
-        dispatch_accepted_at: earliestTimestamp(
-          existing.dispatchAcceptedAt,
-          incoming.dispatchAcceptedAt
-        ),
-        agent_activity_observed_at: earliestTimestamp(
-          existing.agentActivityObservedAt,
-          incoming.agentActivityObservedAt
-        ),
-        terminal_at: mayApplyTerminalFacts
-          ? (incoming.terminalAt ?? null)
-          : incomingSameTerminal
-            ? (existing.terminalAt ?? incoming.terminalAt ?? null)
-            : existing.terminalAt,
-        failure_stage:
-          existing.failureStage ?? (mayFillTerminalFacts ? (incoming.failureStage ?? null) : null),
-        failure_code:
-          existing.failureCode ?? (mayFillTerminalFacts ? (incoming.failureCode ?? null) : null),
-        failure_responsibility:
-          existing.failureResponsibility ??
-          (mayFillFailureResponsibility ? (incoming.failureResponsibility ?? null) : null),
-        failure_reason:
-          existing.failureReason ??
-          (mayFillFailureResponsibility ? (incoming.failureReason ?? null) : null),
-        ...retainedDiagnostic,
-      })
-      .where(
-        and(
-          eq(cloud_agent_session_runs.cloud_agent_session_id, cloudAgentSessionId),
-          eq(cloud_agent_session_runs.message_id, incoming.messageId)
-        )
-      );
+    const wrapperRunId = existing.wrapperRunId ?? incoming.wrapperRunId ?? null;
+    const queuedAt = earliestTimestamp(existing.queuedAt ?? null, incoming.queuedAt);
+    const dispatchAcceptedAt = earliestTimestamp(
+      existing.dispatchAcceptedAt ?? null,
+      incoming.dispatchAcceptedAt
+    );
+    const agentActivityObservedAt = earliestTimestamp(
+      existing.agentActivityObservedAt ?? null,
+      incoming.agentActivityObservedAt
+    );
+    const terminalAt = mayApplyTerminalFacts
+      ? (incoming.terminalAt ?? null)
+      : incomingSameTerminal
+        ? (existing.terminalAt ?? incoming.terminalAt ?? null)
+        : (existing.terminalAt ?? null);
+    const failureStage =
+      existing.failureStage ?? (mayFillTerminalFacts ? (incoming.failureStage ?? null) : null);
+    const failureCode =
+      existing.failureCode ?? (mayFillTerminalFacts ? (incoming.failureCode ?? null) : null);
+    const failureResponsibility =
+      existing.failureResponsibility ??
+      (mayFillFailureResponsibility ? (incoming.failureResponsibility ?? null) : null);
+    const failureReason =
+      existing.failureReason ??
+      (mayFillFailureResponsibility ? (incoming.failureReason ?? null) : null);
+    const hasChanges =
+      !sameValue(existing.status, status) ||
+      !sameValue(existing.wrapperRunId, wrapperRunId) ||
+      (existing.container == null && container !== null) ||
+      !sameTimestamp(existing.queuedAt, queuedAt) ||
+      !sameTimestamp(existing.dispatchAcceptedAt, dispatchAcceptedAt) ||
+      !sameTimestamp(existing.agentActivityObservedAt, agentActivityObservedAt) ||
+      !sameTimestamp(existing.terminalAt, terminalAt) ||
+      !sameValue(existing.failureStage, failureStage) ||
+      !sameValue(existing.failureCode, failureCode) ||
+      !sameValue(existing.failureResponsibility, failureResponsibility) ||
+      !sameValue(existing.failureReason, failureReason) ||
+      !sameValue(existing.errorMessageRedacted, retainedDiagnostic.error_message_redacted) ||
+      !sameTimestamp(existing.errorExpiresAt, retainedDiagnostic.error_expires_at);
+    if (hasChanges) {
+      await tx
+        .update(cloud_agent_session_runs)
+        .set({
+          status,
+          wrapper_run_id: wrapperRunId,
+          ...(existing.container == null ? { container } : {}),
+          queued_at: queuedAt,
+          dispatch_accepted_at: dispatchAcceptedAt,
+          agent_activity_observed_at: agentActivityObservedAt,
+          terminal_at: terminalAt,
+          failure_stage: failureStage,
+          failure_code: failureCode,
+          failure_responsibility: failureResponsibility,
+          failure_reason: failureReason,
+          ...retainedDiagnostic,
+        })
+        .where(
+          and(
+            eq(cloud_agent_session_runs.cloud_agent_session_id, cloudAgentSessionId),
+            eq(cloud_agent_session_runs.message_id, incoming.messageId)
+          )
+        );
+    }
     return { outcome: 'applied', kiloSessionId: parent.kiloSessionId };
   }
 

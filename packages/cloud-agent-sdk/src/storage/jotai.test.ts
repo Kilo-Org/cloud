@@ -564,10 +564,11 @@ describe('createJotaiStorage', () => {
       // A no-op delta (targeting a non-text tool part) arrives before the flush.
       coalesced.applyPartDelta('msg-1', 'p-2', 'text', 'ignored');
 
+      const revisionBefore = store.get(coalesced.atoms.partsRevision);
       flush!();
 
       expect(partsCb).toHaveBeenCalledTimes(1);
-      expect(store.get(coalesced.atoms.partsRevision)).toBeGreaterThan(0);
+      expect(store.get(coalesced.atoms.partsRevision)).toBe(revisionBefore + 1);
     });
 
     test('no-op deltas do not bump the parts revision or notify subscribers', () => {

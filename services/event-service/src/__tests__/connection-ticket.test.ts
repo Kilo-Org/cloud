@@ -5,6 +5,7 @@ import { signKiloToken } from '@kilocode/worker-utils';
 import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
 import { createUtsFixture, FIXTURE_REVOKED_SUBJECT } from '@kilocode/worker-uts-auth/testing';
 import type { ConnectionTicketDO } from '../do/connection-ticket-do';
+import type { UserSessionDO } from '../do/user-session-do';
 import { TICKET_MINT_BUDGET_MS } from '../ticket-mint-budget';
 import { getWorkerDb } from '@kilocode/db/client';
 import { selectAccountRows } from './setup';
@@ -823,6 +824,127 @@ describe('event-service WebSocket connection tickets', () => {
       await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
     } finally {
       error.mockRestore();
+    }
+  });
+
+  it('answers 503 with Retry-After and a sanitized reason when the mint throws an internal reference error', async () => {
+    const namespace = ticketNamespace();
+    const realGet = namespace.get.bind(namespace);
+    const reference = 'reference-that-must-not-be-logged';
+    const get = vi.spyOn(namespace, 'get').mockImplementation((id, options) =>
+      id.name === undefined
+        ? ({
+            mint: async () => {
+              throw new Error(`internal error; reference = ${reference}`);
+            },
+          } as unknown as DurableObjectStub<ConnectionTicketDO>)
+        : realGet(id, options)
+    );
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const token = await chatToken('user-ticket-internal-error');
+    try {
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+
+      expect(res.status).toBe(503);
+      expect(res.headers.get('Retry-After')).toBe('5');
+      await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
+      const durations = log.mock.calls
+        .map(call => call[0])
+        .filter((line): line is string => typeof line === 'string')
+        .flatMap(line => {
+          try {
+            return [JSON.parse(line) as Record<string, unknown>];
+          } catch {
+            return [];
+          }
+        })
+        .filter(line => line.route === '/connect-ticket');
+      expect(durations).toEqual([
+        expect.objectContaining({
+          status: 503,
+          outcome: 'mint_unavailable',
+          stage: 'do_mint',
+          reason: 'do_internal_error',
+        }),
+      ]);
+      const serialized = JSON.stringify(log.mock.calls);
+      expect(serialized).not.toContain(reference);
+      expect(serialized).not.toContain(token);
+      expect(serialized).not.toContain('user-ticket-internal-error');
+    } finally {
+      get.mockRestore();
+      log.mockRestore();
+    }
+  });
+
+  it('answers 503 with Retry-After when ticket consume throws an internal reference error', async () => {
+    const { ticket } = await storeTicket({
+      userId: 'user-ticket-consume-internal-error',
+      expiresAt: Date.now() + 30_000,
+    });
+    const reference = 'ticket-reference-that-must-not-be-logged';
+    const get = vi.spyOn(ticketNamespace(), 'get').mockReturnValue({
+      consume: async () => {
+        throw new Error(`internal error; reference = ${reference}`);
+      },
+    } as unknown as DurableObjectStub<ConnectionTicketDO>);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const res = await connect(ticket);
+
+      expect(res.status).toBe(503);
+      expect(res.headers.get('Retry-After')).toBe('5');
+      await expect(res.json()).resolves.toEqual({ error: 'Service temporarily unavailable' });
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'ticket_do_unavailable',
+          receiver: 'event-service',
+          stage: 'ticket_consume',
+          reason: 'do_internal_error',
+        })
+      );
+      expect(JSON.stringify(error.mock.calls)).not.toContain(reference);
+    } finally {
+      get.mockRestore();
+      error.mockRestore();
+    }
+  });
+
+  it('answers 503 with Retry-After when USER_SESSION_DO.fetch throws an internal reference error', async () => {
+    const namespace = env.USER_SESSION_DO;
+    const reference = 'session-reference-that-must-not-be-logged';
+    const get = vi.spyOn(namespace, 'get').mockReturnValue({
+      fetch: async () => {
+        throw new Error(`internal error; reference = ${reference}`);
+      },
+    } as unknown as DurableObjectStub<UserSessionDO>);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const { ticket } = await storeTicket({
+        userId: 'user-ticket-transient-do-internal-error',
+        expiresAt: Date.now() + 30_000,
+      });
+
+      const res = await connect(ticket);
+
+      expect(res.status).toBe(503);
+      expect(res.headers.get('Retry-After')).toBe('5');
+      await expect(res.json()).resolves.toEqual({ error: 'Service temporarily unavailable' });
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'session_do_unavailable',
+          receiver: 'event-service',
+          stage: 'ticket_redeem',
+          errorClass: 'Error',
+        })
+      );
+      expect(JSON.stringify(error.mock.calls)).not.toContain(reference);
+    } finally {
+      error.mockRestore();
+      get.mockRestore();
     }
   });
 

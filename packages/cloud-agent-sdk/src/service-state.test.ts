@@ -1875,6 +1875,42 @@ describe('createServiceState', () => {
       expect(appended?.outputTail?.endsWith('done')).toBe(true);
     });
 
+    it('preserves server-reported truncation on a pre-trimmed step_output chunk', () => {
+      const state = createServiceState(makeConfig());
+      const base = {
+        type: 'preparing' as const,
+        version: 2 as const,
+        attemptId: 'attempt-1',
+        triggerMessageId: 'message-1',
+        step: 'setup_commands',
+        message: 'Running setup commands',
+      };
+      state.process({ ...base, action: 'attempt_started', revision: 1, timestamp: 1_000 });
+      state.process({
+        ...base,
+        action: 'step_started',
+        stepId: 'command:install',
+        kind: 'setup_command',
+        label: 'Install dependencies',
+        revision: 2,
+        timestamp: 2_000,
+      });
+      state.process({
+        ...base,
+        action: 'step_output',
+        stepId: 'command:install',
+        revision: 3,
+        timestamp: 3_000,
+        output: 'trimmed tail',
+        outputTruncated: true,
+      });
+
+      const step = state.getPreparationAttempts()[0]?.steps[0];
+      if (!step) throw new Error('Expected preparation step');
+      expect(step.outputTail).toBe('trimmed tail');
+      expect(step.outputTruncated).toBe(true);
+    });
+
     it('trims multi-byte step output on a code-point boundary', () => {
       const state = createServiceState(makeConfig());
       const base = {

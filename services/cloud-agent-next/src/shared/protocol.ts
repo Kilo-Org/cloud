@@ -220,7 +220,7 @@ export type PreparingEventDataV2 = PreparingEventDataV2Base &
         parentStepId?: string;
       }
     | { action: 'step_progress'; stepId: string; detail: string; snapshotCapturedAt?: number }
-    | { action: 'step_output'; stepId: string; output: string }
+    | { action: 'step_output'; stepId: string; output: string; outputTruncated?: boolean }
     | { action: 'step_completed'; stepId: string; exitCode?: number }
     | { action: 'step_failed'; stepId: string; safeError: string; exitCode?: number }
     | { action: 'attempt_completed' }

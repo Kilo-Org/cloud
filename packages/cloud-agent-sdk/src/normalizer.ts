@@ -198,6 +198,7 @@ export type ServiceEvent =
       detail?: string | undefined;
       snapshotCapturedAt?: number | undefined;
       output?: string | undefined;
+      outputTruncated?: boolean | undefined;
       safeError?: string | undefined;
       exitCode?: number | undefined;
       attempt?:
@@ -611,6 +612,9 @@ function normalizeInnerEvent(eventType: string, data: unknown): NormalizedEvent 
                 ? {}
                 : { snapshotCapturedAt: r.data.snapshotCapturedAt }),
               ...(r.data.output === undefined ? {} : { output: r.data.output }),
+              ...(r.data.outputTruncated === undefined
+                ? {}
+                : { outputTruncated: r.data.outputTruncated }),
               ...(r.data.safeError === undefined ? {} : { safeError: r.data.safeError }),
               ...(r.data.exitCode === undefined ? {} : { exitCode: r.data.exitCode }),
               ...(r.data.attempt === undefined ? {} : { attempt: r.data.attempt }),

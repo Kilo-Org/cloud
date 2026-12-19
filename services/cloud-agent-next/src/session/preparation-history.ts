@@ -227,7 +227,7 @@ export function appendUtf8Tail(
   };
 }
 
-export type PreparationOutputBufferEntry = { key: string; output: string };
+export type PreparationOutputBufferEntry = { key: string; output: string; truncated: boolean };
 
 export type PreparationOutputBuffer = {
   append(key: string, output: string): void;
@@ -243,8 +243,10 @@ export type PreparationOutputBuffer = {
  * bounds the buffer during a long delivery). Pending bytes per entry and the
  * number of pending entries are bounded, and a chunk that would exceed an
  * entry's byte cap flushes first so no buffered payload grows past the cap.
- * A failed flush keeps the batch buffered for the next flush instead of
- * dropping acknowledged output.
+ * Each entry carries whether the buffer truncated its output so the
+ * materialized step can preserve that flag. Entries are dropped as soon as
+ * their flush succeeds; a failed flush keeps only the entries that did not
+ * succeed so a retry never replays already-applied output.
  */
 export function createPreparationOutputBuffer(input: {
   flush: (entries: PreparationOutputBufferEntry[]) => void;
@@ -259,7 +261,7 @@ export function createPreparationOutputBuffer(input: {
   const onFlushError = input.onFlushError ?? (() => {});
   // Keep chunks separate and track the UTF-8 byte total incrementally so
   // appending a chunk never rescans or flattens the accumulated entry.
-  const entries = new Map<string, { chunks: string[]; bytes: number }>();
+  const entries = new Map<string, { chunks: string[]; bytes: number; truncated: boolean }>();
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   function joinChunks(chunks: string[]): string {
@@ -287,8 +289,8 @@ export function createPreparationOutputBuffer(input: {
   function flushKey(key: string): boolean {
     const entry = entries.get(key);
     if (entry === undefined) return true;
-    const output = joinChunks(entry.chunks);
-    if (!reportFlush([{ key, output }])) return false;
+    if (!reportFlush([{ key, output: joinChunks(entry.chunks), truncated: entry.truncated }]))
+      return false;
     entries.delete(key);
     if (entries.size === 0) {
       clearTimeout(timer);
@@ -301,20 +303,29 @@ export function createPreparationOutputBuffer(input: {
     clearTimeout(timer);
     timer = undefined;
     if (entries.size === 0) return;
-    const batch: PreparationOutputBufferEntry[] = [];
+    // Flush entries one at a time and drop each as soon as it succeeds, so a
+    // failure partway through the batch cannot replay earlier entries and
+    // duplicate their output on the next flush.
     for (const [key, entry] of entries) {
-      batch.push({ key, output: joinChunks(entry.chunks) });
+      if (reportFlush([{ key, output: joinChunks(entry.chunks), truncated: entry.truncated }])) {
+        entries.delete(key);
+      }
     }
-    if (!reportFlush(batch)) {
-      arm();
-      return;
-    }
-    entries.clear();
+    if (entries.size > 0) arm();
   }
 
-  function setBoundedTail(key: string, existing: string | undefined, output: string): void {
-    const { text } = appendUtf8Tail(existing, output, maxBytesPerEntry);
-    entries.set(key, { chunks: [text], bytes: scanUtf8(text).bytes });
+  function setBoundedTail(
+    key: string,
+    existing: string | undefined,
+    existingTruncated: boolean,
+    output: string
+  ): void {
+    const { text, truncated } = appendUtf8Tail(existing, output, maxBytesPerEntry);
+    entries.set(key, {
+      chunks: [text],
+      bytes: scanUtf8(text).bytes,
+      truncated: existingTruncated || truncated,
+    });
   }
 
   function makeRoom(): void {
@@ -335,14 +346,14 @@ export function createPreparationOutputBuffer(input: {
     const existing = entries.get(key);
     if (existing === undefined) {
       if (oversized) {
-        if (reportFlush([{ key, output }])) return;
+        if (reportFlush([{ key, output, truncated: false }])) return;
         makeRoom();
-        setBoundedTail(key, undefined, output);
+        setBoundedTail(key, undefined, false, output);
         arm();
         return;
       }
       makeRoom();
-      entries.set(key, { chunks: [output], bytes: outputBytes });
+      entries.set(key, { chunks: [output], bytes: outputBytes, truncated: false });
       arm();
       return;
     }
@@ -357,10 +368,10 @@ export function createPreparationOutputBuffer(input: {
     const flushed = flushKey(key);
     if (flushed) {
       if (oversized) {
-        if (reportFlush([{ key, output }])) return;
-        setBoundedTail(key, undefined, output);
+        if (reportFlush([{ key, output, truncated: false }])) return;
+        setBoundedTail(key, undefined, false, output);
       } else {
-        entries.set(key, { chunks: [output], bytes: outputBytes });
+        entries.set(key, { chunks: [output], bytes: outputBytes, truncated: false });
       }
       arm();
       return;
@@ -368,7 +379,7 @@ export function createPreparationOutputBuffer(input: {
     // The pending entry could not be flushed. Keep only the latest bounded
     // tail so repeated failures cannot exceed the byte cap, and avoid issuing
     // an out-of-order flush for a new oversized chunk.
-    setBoundedTail(key, joinChunks(existing.chunks), output);
+    setBoundedTail(key, joinChunks(existing.chunks), existing.truncated, output);
     arm();
   }
 
@@ -584,7 +595,8 @@ export function materializePreparationEvent(
       step = {
         ...step,
         outputTail: tail.text,
-        outputTruncated: step.outputTruncated === true || tail.truncated,
+        outputTruncated:
+          step.outputTruncated === true || tail.truncated || data.outputTruncated === true,
         revision: data.revision,
       };
     } else if (data.action === 'step_completed') {

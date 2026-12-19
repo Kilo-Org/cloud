@@ -1830,6 +1830,30 @@ describe('normalize', () => {
       expect(normalize(createRaw('preparing', { step: 42, message: 'Cloning...' }))).toBeNull();
     });
 
+    it('preserves outputTruncated on a pre-trimmed step_output delta', () => {
+      const result = normalize(
+        createRaw('preparing', {
+          step: 'setup_commands',
+          message: 'Installing dependencies',
+          version: 2,
+          attemptId: 'attempt-1',
+          triggerMessageId: 'msg-1',
+          revision: 6,
+          timestamp: 1000,
+          action: 'step_output',
+          stepId: 'command:install',
+          output: 'trimmed tail',
+          outputTruncated: true,
+        })
+      );
+      expect(result).toMatchObject({
+        type: 'preparing',
+        action: 'step_output',
+        output: 'trimmed tail',
+        outputTruncated: true,
+      });
+    });
+
     it('returns null when a step_output delta exceeds the wire limit', () => {
       const result = normalize(
         createRaw('preparing', {

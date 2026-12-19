@@ -8669,18 +8669,21 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       ) {
         continue;
       }
-      this.recordSetupEventNow({
-        type: CONTROL_PLANE_SETUP_EVENTS.output,
-        properties: {
-          command,
-          ...(kind === null ? {} : { kind: kind as SetupCommandKind }),
-          output: entry.output,
+      this.recordSetupEventNow(
+        {
+          type: CONTROL_PLANE_SETUP_EVENTS.output,
+          properties: {
+            command,
+            ...(kind === null ? {} : { kind: kind as SetupCommandKind }),
+            output: entry.output,
+          },
         },
-      });
+        entry.truncated
+      );
     }
   }
 
-  private recordSetupEventNow(event: ControlPlaneSetupEvent): void {
+  private recordSetupEventNow(event: ControlPlaneSetupEvent, outputTruncated = false): void {
     if (this.route.state !== 'preparing') return;
     const attemptId = this.route.attemptId;
     const attempt = readPreparationAttempt(this.eventQueries, attemptId);
@@ -8766,6 +8769,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         action: 'step_output',
         stepId,
         output: event.properties.output,
+        ...(outputTruncated ? { outputTruncated: true } : {}),
       });
     }
 

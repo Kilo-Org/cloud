@@ -355,15 +355,20 @@ it('flushes buffered output before opening the stream handler', async () => {
   expect(calls).toEqual(['history', 'part', 'preparation', 'handle']);
 });
 
-it('flushes buffered preparation output at the end of an event delivery', async () => {
-  const flush = vi.fn();
+it('buffers setup output during an event delivery and flushes it at the end', async () => {
+  const calls: string[] = [];
   const session = Object.assign(Object.create(SandboxSessionV2.prototype), {
     initialized: Promise.resolve(),
     registration: {},
     hasFactoryGrant: () => false,
     enqueue: (_operation: string, task: () => Promise<void>) => task(),
-    route: { state: 'unknown' },
-    preparationOutput: { flush },
+    route: { state: 'preparing', attemptId: 'attempt-1' },
+    preparationOutput: {
+      append: (key: string, output: string) => {
+        calls.push(`append:${key}:${output}`);
+      },
+      flush: () => calls.push('flush'),
+    },
     ctx: { storage: { kv: { list: () => [] } } },
   }) as { onEvents(notification: { events: unknown[] }): Promise<void> };
 
@@ -375,7 +380,7 @@ it('flushes buffered preparation output at the end of an event delivery', async 
       },
     ],
   });
-  expect(flush).toHaveBeenCalledOnce();
+  expect(calls).toEqual([`append:${JSON.stringify(['attempt-1', null, 1])}:setup output`, 'flush']);
 });
 
 it('flushes buffered preparation output before a restarted route replaces the current route', async () => {
@@ -385,9 +390,16 @@ it('flushes buffered preparation output before a restarted route replaces the cu
     initialized: Promise.resolve(),
     registration: {},
     workspaceStop: { epoch: 0 },
-    route: { state: 'unknown' as const },
+    route: { state: 'preparing' as const, attemptId: 'attempt-old' },
+    messages: [],
     preparationOutput: { flush: () => calls.push('flush') },
     enqueue: (_operation: string, task: () => Promise<void>) => task(),
+    settleMessages: async () => {
+      calls.push('settle');
+    },
+    clearPendingInteractions: async () => {
+      calls.push('clear');
+    },
     sandboxGrantSelected: async () => false,
     ctx: {
       storage: {
@@ -410,6 +422,6 @@ it('flushes buffered preparation output before a restarted route replaces the cu
     view,
     stopEpoch: 0,
   });
-  expect(calls).toEqual(['flush', 'put']);
+  expect(calls).toEqual(['flush', 'settle', 'clear', 'put']);
   expect(session.route).toEqual(view);
 });

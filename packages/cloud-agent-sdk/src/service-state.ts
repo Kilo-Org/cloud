@@ -792,7 +792,10 @@ function createServiceState(initialConfig: ServiceStateConfig): ServiceState {
         nextStep = {
           ...existingStep,
           outputTail: tail.text,
-          outputTruncated: existingStep.outputTruncated === true || tail.truncated,
+          outputTruncated:
+            existingStep.outputTruncated === true ||
+            tail.truncated ||
+            event.outputTruncated === true,
           revision: event.revision,
         };
       } else if (event.action === 'step_completed') {

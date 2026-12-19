@@ -1098,6 +1098,7 @@ export const preparingDataSchema = z
     detail: z.string().max(PREPARATION_MAX_DETAIL_LENGTH).optional(),
     snapshotCapturedAt: z.number().int().nonnegative().max(8_640_000_000_000_000).optional(),
     output: z.string().max(PREPARATION_OUTPUT_MAX_LENGTH).optional(),
+    outputTruncated: z.boolean().optional(),
     safeError: z.string().optional(),
     exitCode: z.number().optional(),
     attempt: preparationAttemptSchema.optional(),

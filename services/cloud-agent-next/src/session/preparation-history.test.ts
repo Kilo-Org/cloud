@@ -472,6 +472,29 @@ describe('UTF-8 output tail boundaries', () => {
     expect(third.outputTail).toBe(`${'😀'.repeat(16_383)}éok`);
     expect(third.outputTruncated).toBe(true);
   });
+
+  it('preserves truncation recorded for a pre-truncated step_output chunk', () => {
+    const eventQueries = createMemoryEventQueries();
+    const { attemptId } = seedRunningAttempt(eventQueries);
+
+    materializePreparationEvent(eventQueries, storedEvent(2000), {
+      version: 2,
+      attemptId,
+      triggerMessageId: 'msg-1',
+      revision: 3,
+      timestamp: 2000,
+      step: 'kilo_server',
+      message: 'Starting Kilo',
+      action: 'step_output',
+      stepId: 'phase:kilo_server',
+      output: 'trimmed tail',
+      outputTruncated: true,
+    });
+
+    const step = readStep(eventQueries, attemptId, 'phase:kilo_server');
+    expect(step.outputTail).toBe('trimmed tail');
+    expect(step.outputTruncated).toBe(true);
+  });
 });
 
 describe('createPreparationOutputBuffer', () => {
@@ -531,20 +554,20 @@ describe('createPreparationOutputBuffer', () => {
       expect(flushed).toEqual([]);
 
       buffer.append('c', 'z');
-      expect(flushed).toEqual([{ key: 'a', output: '12345678' }]);
+      expect(flushed).toEqual([{ key: 'a', output: '12345678', truncated: false }]);
 
       buffer.append('b', '12345678');
       expect(flushed).toEqual([
-        { key: 'a', output: '12345678' },
-        { key: 'b', output: 'xy' },
+        { key: 'a', output: '12345678', truncated: false },
+        { key: 'b', output: 'xy', truncated: false },
       ]);
 
       vi.advanceTimersByTime(50);
       expect(flushed).toEqual([
-        { key: 'a', output: '12345678' },
-        { key: 'b', output: 'xy' },
-        { key: 'c', output: 'z' },
-        { key: 'b', output: '12345678' },
+        { key: 'a', output: '12345678', truncated: false },
+        { key: 'b', output: 'xy', truncated: false },
+        { key: 'c', output: 'z', truncated: false },
+        { key: 'b', output: '12345678', truncated: false },
       ]);
 
       buffer.append('d', 'pending');
@@ -572,12 +595,14 @@ describe('createPreparationOutputBuffer', () => {
     // One more four-byte emoji crosses the cap, flushing the exact 100-byte
     // entry built from the 52 accumulated chunks without splitting a chunk.
     buffer.append('step', '😀');
-    expect(flushed).toEqual([{ key: 'step', output: `${'😀'.repeat(16)}${'a'.repeat(36)}` }]);
+    expect(flushed).toEqual([
+      { key: 'step', output: `${'😀'.repeat(16)}${'a'.repeat(36)}`, truncated: false },
+    ]);
 
     buffer.flush();
     expect(flushed).toEqual([
-      { key: 'step', output: `${'😀'.repeat(16)}${'a'.repeat(36)}` },
-      { key: 'step', output: '😀' },
+      { key: 'step', output: `${'😀'.repeat(16)}${'a'.repeat(36)}`, truncated: false },
+      { key: 'step', output: '😀', truncated: false },
     ]);
     buffer.clear();
   });
@@ -603,7 +628,57 @@ describe('createPreparationOutputBuffer', () => {
       fail = false;
       buffer.flush();
       expect(onFlushError).toHaveBeenCalledOnce();
-      expect(flushed).toEqual([{ key: 'step', output: 'out' }]);
+      expect(flushed).toEqual([{ key: 'step', output: 'out', truncated: false }]);
+    } finally {
+      buffer.clear();
+    }
+  });
+
+  it('drops entries that flushed before a later entry throws', () => {
+    const flushed: string[] = [];
+    let failingKey: string | null = null;
+    const buffer = createPreparationOutputBuffer({
+      flush: entries => {
+        for (const entry of entries) {
+          if (entry.key === failingKey) throw new Error('flush failed');
+          flushed.push(`${entry.key}:${entry.output}`);
+        }
+      },
+      flushMs: 60_000,
+    });
+    try {
+      buffer.append('a', '1');
+      buffer.append('b', '2');
+      failingKey = 'b';
+      buffer.flush();
+      expect(flushed).toEqual(['a:1']);
+
+      failingKey = null;
+      buffer.flush();
+      expect(flushed).toEqual(['a:1', 'b:2']);
+    } finally {
+      buffer.clear();
+    }
+  });
+
+  it('carries buffer-side truncation on the flushed entry', () => {
+    const flushed: PreparationOutputBufferEntry[] = [];
+    let fail = true;
+    const buffer = createPreparationOutputBuffer({
+      flush: entries => {
+        if (fail) throw new Error('flush failed');
+        flushed.push(...entries);
+      },
+      maxBytesPerEntry: 8,
+      flushMs: 60_000,
+    });
+    try {
+      buffer.append('step', '0123456789');
+      expect(flushed).toEqual([]);
+
+      fail = false;
+      buffer.flush();
+      expect(flushed).toEqual([{ key: 'step', output: '23456789', truncated: true }]);
     } finally {
       buffer.clear();
     }
@@ -634,7 +709,7 @@ describe('createPreparationOutputBuffer', () => {
 
       fail = false;
       buffer.flush();
-      expect(flushed).toEqual([{ key: 'step', output: 'efghijkl' }]);
+      expect(flushed).toEqual([{ key: 'step', output: 'efghijkl', truncated: true }]);
     } finally {
       buffer.clear();
     }
@@ -661,7 +736,7 @@ describe('createPreparationOutputBuffer', () => {
 
       fail = false;
       buffer.flush();
-      expect(flushed).toEqual([{ key: 'step', output: '23456789' }]);
+      expect(flushed).toEqual([{ key: 'step', output: '23456789', truncated: true }]);
       buffer.clear();
 
       fail = true;
@@ -671,8 +746,8 @@ describe('createPreparationOutputBuffer', () => {
       fail = false;
       buffer.flush();
       expect(flushed).toEqual([
-        { key: 'step', output: '23456789' },
-        { key: 'fresh', output: '23456789' },
+        { key: 'step', output: '23456789', truncated: true },
+        { key: 'fresh', output: '23456789', truncated: true },
       ]);
     } finally {
       buffer.clear();
@@ -702,8 +777,8 @@ describe('createPreparationOutputBuffer', () => {
       fail = false;
       buffer.flush();
       expect(flushed).toEqual([
-        { key: 'b', output: '2' },
-        { key: 'c', output: '3' },
+        { key: 'b', output: '2', truncated: false },
+        { key: 'c', output: '3', truncated: false },
       ]);
     } finally {
       buffer.clear();

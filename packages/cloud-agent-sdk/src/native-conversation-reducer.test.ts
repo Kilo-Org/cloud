@@ -726,3 +726,67 @@ test('late and out-of-state tool frames preserve no-op, incomplete, and error be
   expect(outOfState.changed?.[0]).toEqual(messages[0]);
   expect(outOfState.messages[0]).not.toBe(messages[0]);
 });
+
+test('a tail assistant delta exits the tail-first scan without reading earlier messages', () => {
+  const reads: number[] = [];
+  const guarded = Array.from({ length: 200 }, (_, index): NativeSnapshotMessage => {
+    const message = {
+      id: `msg_guard_${index}`,
+      type: 'user' as const,
+      text: 'unrelated',
+      time: { created: index },
+    };
+    return {
+      seq: index,
+      get message() {
+        reads.push(index);
+        return message;
+      },
+    } as NativeSnapshotMessage;
+  });
+  const answer = startAnswer([other], 1)[1];
+  if (!answer) throw new Error('Missing projected answer');
+  const messages = [...guarded, answer];
+  reads.length = 0;
+  const projection = projectNativeEvent(
+    messages,
+    frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal: 0, delta: 'x' }, 2)
+  );
+  expect(projection.changed).toHaveLength(1);
+  expect(reads).toEqual([]);
+});
+
+test('mutable projection updates the owned array in place only after validation succeeds', () => {
+  const messages = startAnswer([other], 1);
+  const projection = projectNativeEvent(
+    messages,
+    frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal: 0, delta: 'x' }, 2),
+    undefined,
+    { mutable: true }
+  );
+  expect(projection.messages).toBe(messages);
+  expect(messages[1]).toBe(projection.changed?.[0]);
+  expect(messages[1]?.message.content).toEqual([{ type: 'text', text: 'x' }]);
+
+  const immutable = startAnswer([other], 1);
+  const immutableContent = immutable[1]?.message.content;
+  const immutableProjection = projectNativeEvent(
+    immutable,
+    frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal: 0, delta: 'y' }, 2)
+  );
+  expect(immutableProjection.messages).not.toBe(immutable);
+  expect(immutable[1]?.message.content).toBe(immutableContent);
+
+  const malformed = startAnswer([other], 1);
+  const before = malformed[1];
+  expect(() =>
+    projectNativeEvent(
+      malformed,
+      frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal: 0, delta: 5 }, 2),
+      undefined,
+      { mutable: true }
+    )
+  ).toThrow();
+  expect(malformed[1]).toBe(before);
+  expect(malformed[1]?.message.content).toEqual(before?.message.content);
+});

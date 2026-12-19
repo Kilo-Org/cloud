@@ -871,6 +871,27 @@ describe('tab debugger helpers', () => {
     ).resolves.toStrictEqual({ ok: true, value: { documentId: 'doc-1', tools: [] } });
   });
 
+  it('reports an invalid result when the page returns a malformed tool descriptor array', async () => {
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: () => [
+        {
+          documentId: 'doc-1',
+          result: [{ description: 'D', name: 42, origin: 'https://example.com' }],
+        },
+      ],
+    };
+
+    await expect(
+      discoverWebMcpToolsInTab({
+        scriptingApi,
+        tabId: 7,
+      })
+    ).resolves.toStrictEqual({
+      error: 'WebMCP discovery returned an invalid result.',
+      ok: false,
+    });
+  });
+
   it('returns an empty tool list when the browser reports no document ID', async () => {
     setModelContext({
       getTools: () =>

@@ -399,6 +399,19 @@ const evalTabResultSchema = z.union([
     ok: z.literal(false),
   }),
 ]);
+const webMcpToolDescriptorSchema = z.object({
+  description: z.string(),
+  inputSchema: z.unknown(),
+  name: z.string(),
+  origin: z.string(),
+  title: z.string(),
+});
+const webMcpToolDescriptorsSchema = z.array(webMcpToolDescriptorSchema);
+export const webMcpDiscoveryResultSchema = z.object({
+  documentId: z.string(),
+  tabOrigin: z.string().optional(),
+  tools: webMcpToolDescriptorsSchema,
+});
 const webMcpDiscoveryPayloadSchema = z.object({
   origin: z.string(),
   tools: z.array(z.unknown()),
@@ -1206,9 +1219,6 @@ export const evalInTabWithScripting = async ({
   }
 };
 
-const isWebMcpToolDescriptorArray = (value: unknown): value is WebMcpToolDescriptor[] =>
-  Array.isArray(value);
-
 /*
  * A missing or malformed envelope means the injected function never reported
  * back (Chrome nulls a thrown injected result), so callers must not read it as
@@ -1241,6 +1251,10 @@ const readTabOrigin = async (
   }
 };
 
+export type WebMcpDiscoveryTabResult =
+  | { readonly ok: true; readonly value: WebMcpDiscoveryResult }
+  | { readonly error: string; readonly ok: false };
+
 export const discoverWebMcpToolsInTab = async ({
   scriptingApi,
   tabId,
@@ -1249,7 +1263,7 @@ export const discoverWebMcpToolsInTab = async ({
   readonly scriptingApi: BrowserScriptingApi;
   readonly tabId: number;
   readonly tabsApi?: BrowserTabsApi | undefined;
-}): Promise<EvalTabResult> => {
+}): Promise<WebMcpDiscoveryTabResult> => {
   try {
     const [response] = await withTimeout(
       Promise.resolve(
@@ -1283,7 +1297,13 @@ export const discoverWebMcpToolsInTab = async ({
       documentOrigin === undefined || documentOrigin !== tabUrlOrigin ? undefined : documentOrigin;
     const documentId = response?.documentId ?? '';
     const rawTools = payload.success ? payload.data.tools : rawResult;
-    const tools = isWebMcpToolDescriptorArray(rawTools) ? rawTools : [];
+    const parsedTools = webMcpToolDescriptorsSchema.safeParse(rawTools);
+
+    if (Array.isArray(rawTools) && !parsedTools.success) {
+      return { error: 'WebMCP discovery returned an invalid result.', ok: false };
+    }
+
+    const tools = parsedTools.success ? parsedTools.data : [];
 
     // The browser must report the target document; without it the tools cannot be bound to a page.
     if (documentId === '') {

@@ -34,6 +34,7 @@ import {
 import {
   enqueuePaidCaseBatchStatements,
   selectPaidModelRequestPayerStatements,
+  type PaidBenchmarkRequestRow,
 } from './paid-case-store';
 import { completePaidCaseStatements, failPaidCasesForUnavailablePairStatements } from './db';
 import {
@@ -228,6 +229,14 @@ function requestRow(): { status: string; maximum_microdollars: number } | null {
     .prepare('SELECT status, maximum_microdollars FROM paid_benchmark_requests')
     .get() as { status: string; maximum_microdollars: number } | undefined;
   return row ?? null;
+}
+
+function paidRequestRow(requestId: string): PaidBenchmarkRequestRow {
+  const row = sqlite
+    .prepare('SELECT * FROM paid_benchmark_requests WHERE id = ?')
+    .get(requestId) as PaidBenchmarkRequestRow | undefined;
+  if (!row) throw new Error('request row missing');
+  return row;
 }
 
 beforeEach(() => {
@@ -1042,8 +1051,23 @@ describe('pause durability', () => {
     const started = await startResult(await post(startRequest(quoted.id)));
     if (started.status !== 'started') throw new Error('start refused');
 
-    // The narrow cancellation delivery throws: the pause must still be committed and
-    // reported, and no run may be launched by the failure path.
+    // The narrow cancellation delivery throws after the pause batch commits: the pause must
+    // still be committed and reported, and no run may be launched by the failure path.
+    let cancellationListings = 0;
+    const failingDb = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            if (sql.includes('FROM paid_benchmark_cancellations AS cancellation')) {
+              cancellationListings += 1;
+              throw new Error('cancellation listing failed');
+            }
+            return target.prepare(sql);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
     const failingApp = new Hono<HonoEnv>();
     registerPaidBenchmarkRoutes(failingApp);
     const response = await failingApp.request(
@@ -1053,11 +1077,12 @@ describe('pause durability', () => {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(pauseRequest(startedRequestId(started.request))),
       },
-      env(),
+      paidBindings(failingDb),
       { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext
     );
     const raw = (await response.clone().json()) as { status?: string };
     expect(raw.status).toBe('paused');
+    expect(cancellationListings).toBeGreaterThan(0);
     expect(requestRow()?.status).toBe('paused');
     // This request paused before any case run was claimed, so there is no running generation
     // to cancel: the delivery attempt fails for its own reason and the committed pause stands
@@ -2940,9 +2965,7 @@ describe('terminal unusable measurement', () => {
     sqlite
       .prepare('UPDATE paid_benchmark_requests SET staged_cases = plan_cases - 1 WHERE id = ?')
       .run(requestId);
-    const request = sqlite
-      .prepare('SELECT * FROM paid_benchmark_requests WHERE id = ?')
-      .get(requestId) as Parameters<typeof finishPaidBenchmarkRequest>[1];
+    const request = paidRequestRow(requestId);
     const settled = await finishPaidBenchmarkRequest(paidBindings(db), request, null, {
       now: Date.parse('2026-01-02T00:00:00.000Z'),
     });
@@ -2993,9 +3016,7 @@ describe('terminal unusable measurement', () => {
     sqlite
       .prepare('INSERT INTO paid_benchmark_display_backfill (request_id) VALUES (?)')
       .run(requestId);
-    const request = sqlite
-      .prepare('SELECT * FROM paid_benchmark_requests WHERE id = ?')
-      .get(requestId) as Parameters<typeof finishPaidBenchmarkRequest>[1];
+    const request = paidRequestRow(requestId);
     const settled = await finishPaidBenchmarkRequest(paidBindings(db), request, null, {
       now: Date.parse('2026-01-02T00:00:00.000Z'),
     });
@@ -3189,7 +3210,7 @@ describe('paid request staging liveness', () => {
       )
       .get(requestId);
     if (!row) throw new Error('request row missing');
-    return row as never;
+    return row as PaidBenchmarkRequestRow;
   }
 
   function liveRequestCount(): number {
@@ -3508,19 +3529,14 @@ describe('paid request staging liveness', () => {
 
   it('decodes each plan pair bitset at most once per staging pass', async () => {
     const [requestId] = seedPreparingRequests(1);
-    const request = sqlite
-      .prepare('SELECT * FROM paid_benchmark_requests WHERE id = ?')
-      .get(requestId) as never;
+    const request = paidRequestRow(requestId);
     const originalAtob = globalThis.atob;
     const atobSpy = vi.fn((text: string) => originalAtob(text));
     vi.stubGlobal('atob', atobSpy);
     try {
-      const staged = await stagePaidBenchmarkRequest(
-        paidBindings(db) as never,
-        request,
-        singlePairPlan(),
-        { budgetSlots: Number.MAX_SAFE_INTEGER }
-      );
+      const staged = await stagePaidBenchmarkRequest(paidBindings(db), request, singlePairPlan(), {
+        budgetSlots: Number.MAX_SAFE_INTEGER,
+      });
       expect(staged.status).toBe('staged');
       // One pair has two bitsets (`missing`, `covered`); base staging re-decoded them on every
       // slot classification, so this is bounded by pair count rather than slot count.
@@ -3870,15 +3886,10 @@ describe('paid request staging liveness', () => {
    * failed activation write leaves behind (rows written, activation not committed).
    */
   async function fullyStagedButUnactivated(requestId: string): Promise<void> {
-    const request = sqlite
-      .prepare('SELECT * FROM paid_benchmark_requests WHERE id = ?')
-      .get(requestId) as never;
-    const staged = await stagePaidBenchmarkRequest(
-      paidBindings(db) as never,
-      request,
-      singlePairPlan(),
-      { budgetSlots: Number.MAX_SAFE_INTEGER }
-    );
+    const request = paidRequestRow(requestId);
+    const staged = await stagePaidBenchmarkRequest(paidBindings(db), request, singlePairPlan(), {
+      budgetSlots: Number.MAX_SAFE_INTEGER,
+    });
     expect(staged.status).toBe('staged');
     expect(requestState(requestId)).toMatchObject({ status: 'preparing' });
     expect(requestState(requestId).staged_cases).toBe(requestState(requestId).plan_cases);
@@ -3987,15 +3998,10 @@ describe('paid request staging liveness', () => {
     // One wide plan that needs slots, plus nine fully staged requests waiting to activate.
     const ids = seedPreparingRequests(9);
     for (const id of ids) {
-      const request = sqlite
-        .prepare('SELECT * FROM paid_benchmark_requests WHERE id = ?')
-        .get(id) as never;
-      const staged = await stagePaidBenchmarkRequest(
-        paidBindings(db) as never,
-        request,
-        singlePairPlan(),
-        { budgetSlots: Number.MAX_SAFE_INTEGER }
-      );
+      const request = paidRequestRow(id);
+      const staged = await stagePaidBenchmarkRequest(paidBindings(db), request, singlePairPlan(), {
+        budgetSlots: Number.MAX_SAFE_INTEGER,
+      });
       expect(staged.status).toBe('staged');
     }
     const [wide] = seedPreparingRequests(1);
@@ -4048,13 +4054,7 @@ describe('paid request staging liveness', () => {
         new Date().toISOString()
       );
 
-    const summary = await reconcilePaidBenchmarkRequests({
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-      BENCH_DB: faulty,
-      KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
-      INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
-      STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
-    } as never);
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(faulty));
     // The fault is infrastructure: neither request is closed, failed or charged…
     expect(faults.planRead).toBeGreaterThan(0);
     expect(summary.closed).toEqual([]);
@@ -4105,9 +4105,7 @@ describe('paid request staging liveness', () => {
 
   it('stops a staging pass when the advance statement returns no row', async () => {
     const [requestId] = seedPreparingRequests(1);
-    const request = sqlite
-      .prepare('SELECT * FROM paid_benchmark_requests WHERE id = ?')
-      .get(requestId) as never;
+    const request = paidRequestRow(requestId);
     let batches = 0;
     const racing = new Proxy(db, {
       get(target, property) {
@@ -4124,7 +4122,7 @@ describe('paid request staging liveness', () => {
       },
     }) as D1Database;
     const staged = await stagePaidBenchmarkRequest(
-      paidBindings(racing) as never,
+      paidBindings(racing),
       request,
       singlePairPlan(),
       { budgetSlots: SLOTS }
@@ -4135,9 +4133,7 @@ describe('paid request staging liveness', () => {
 
   it('stops a staging pass when a slice does not advance the cursor', async () => {
     const [requestId] = seedPreparingRequests(1);
-    const request = sqlite
-      .prepare('SELECT * FROM paid_benchmark_requests WHERE id = ?')
-      .get(requestId) as never;
+    const request = paidRequestRow(requestId);
     let batches = 0;
     const stalled = new Proxy(db, {
       get(target, property) {
@@ -4155,7 +4151,7 @@ describe('paid request staging liveness', () => {
       },
     }) as D1Database;
     const staged = await stagePaidBenchmarkRequest(
-      paidBindings(stalled) as never,
+      paidBindings(stalled),
       request,
       singlePairPlan(),
       { budgetSlots: SLOTS }
@@ -4196,9 +4192,7 @@ describe('paid request staging liveness', () => {
       )
       .run(caseId, slot.rep);
     const [requestId] = seedPreparingRequests(1);
-    const request = sqlite
-      .prepare('SELECT * FROM paid_benchmark_requests WHERE id = ?')
-      .get(requestId) as never;
+    const request = paidRequestRow(requestId);
     let batches = 0;
     const invalidating = new Proxy(db, {
       get(target, property) {
@@ -4224,7 +4218,7 @@ describe('paid request staging liveness', () => {
       },
     }) as D1Database;
     const staged = await stagePaidBenchmarkRequest(
-      paidBindings(invalidating) as never,
+      paidBindings(invalidating),
       request,
       quotedPlan,
       { budgetSlots: SLOTS }
@@ -4261,9 +4255,7 @@ describe('paid request staging liveness', () => {
       )
       .run(caseId, slot.rep);
     const [requestId] = seedPreparingRequests(1);
-    const request = sqlite
-      .prepare('SELECT * FROM paid_benchmark_requests WHERE id = ?')
-      .get(requestId) as never;
+    const request = paidRequestRow(requestId);
     let batches = 0;
     const evidenceReads: string[] = [];
     const invalidating = new Proxy(db, {
@@ -4294,12 +4286,9 @@ describe('paid request staging liveness', () => {
         return typeof value === 'function' ? value.bind(target) : value;
       },
     }) as D1Database;
-    const staged = await stagePaidBenchmarkRequest(
-      paidBindings(invalidating) as never,
-      request,
-      plan,
-      { budgetSlots: 264 }
-    );
+    const staged = await stagePaidBenchmarkRequest(paidBindings(invalidating), request, plan, {
+      budgetSlots: 264,
+    });
     expect(staged).toMatchObject({ status: 'staged', staged: 264 });
     expect(batches).toBe(4);
     // One evidence read before the first slice and one fresh read after the suppressed slice;

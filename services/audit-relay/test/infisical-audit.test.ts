@@ -1757,7 +1757,7 @@ describe('runInfisicalAuditExport with Workers OIDC', () => {
       rawLog(LOG_A, '2026-12-08T09:10:00.000Z'),
     ]);
 
-    const result = await runInfisicalAuditExport(oidcEnv(getToken), NOW, mock.impl);
+    const result = await runInfisicalAuditExport(oidcEnv(getToken, IDENTITY_ID), NOW, mock.impl);
 
     expect(result).toMatchObject({ status: 'ok', hours: 1, days: 2 });
     expect(getToken).toHaveBeenCalledTimes(1);

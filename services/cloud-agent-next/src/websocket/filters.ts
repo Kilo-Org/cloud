@@ -137,9 +137,9 @@ export function streamFilterQueryError(url: URL): string | null {
 function parseTimestamp(value: string | null): number | undefined {
   if (!value) return undefined;
 
-  const parsed = parseInt(value, 10);
-  if (!isNaN(parsed)) {
-    return parsed;
+  if (/^-?\d+$/.test(value)) {
+    const parsed = Number(value);
+    return Number.isSafeInteger(parsed) ? parsed : undefined;
   }
 
   const date = new Date(value);

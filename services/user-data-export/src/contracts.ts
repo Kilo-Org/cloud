@@ -4,7 +4,8 @@ import * as z from 'zod';
  * The queue and download message contract, not the export file's format.
  *
  * Pinned with `z.literal` below, so raising it makes every in-flight message fail
- * validation and dead-letter mid-deploy. It changes only when the message shape does.
+ * validation and be acknowledged and dropped by `consumeExportBatch` (`export_queue_message_invalid`),
+ * not dead-lettered. It changes only when the message shape does.
  */
 export const EXPORT_SCHEMA_VERSION = 1;
 

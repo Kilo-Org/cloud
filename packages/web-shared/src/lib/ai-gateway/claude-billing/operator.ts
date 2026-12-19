@@ -57,19 +57,33 @@ function claudeOperatorProvider(): AccessTokenProvider {
 
 let tokenCache: TokenCache | null = null;
 
-export async function getClaudeOperatorToken(): Promise<string> {
+/** The one operator token cache, shared by direct calls and the Anthropic client. */
+function claudeOperatorTokenCache(): TokenCache {
   tokenCache ??= new TokenCache(claudeOperatorProvider());
-  return await tokenCache.getToken();
+  return tokenCache;
+}
+
+export async function getClaudeOperatorToken(): Promise<string> {
+  return await claudeOperatorTokenCache().getToken();
 }
 
 /**
- * Clears the module token cache that `getClaudeOperatorToken()` reads, so its
- * next call mints a fresh token. The Anthropic client keeps its own cache and
- * clears that one itself after a 401; this call does not affect the client.
+ * Clears the shared operator token cache, so the next direct or SDK request
+ * mints a fresh token.
  */
 export function invalidateClaudeOperatorToken(): void {
   tokenCache?.invalidate();
 }
+
+/**
+ * The SDK wraps its `credentials` provider in its own TokenCache. Returning an
+ * already-expired token makes that wrapper consult the shared cache on every
+ * request instead of retaining an independent copy.
+ */
+const claudeOperatorTokenProvider: AccessTokenProvider = async () => ({
+  token: await claudeOperatorTokenCache().getToken(),
+  expiresAt: 0,
+});
 
 let client: Anthropic | null = null;
 
@@ -78,10 +92,15 @@ export function getClaudeOperatorClient(): Anthropic {
     baseURL: CLAUDE_API_BASE_URL,
     apiKey: null,
     authToken: null,
-    credentials: claudeOperatorProvider(),
+    credentials: claudeOperatorTokenProvider,
     timeout: 15_000,
     // Profile creation is not idempotent: a lost reply must not create a second profile automatically.
     maxRetries: 0,
+    fetch: async (input, init) => {
+      const response = await globalThis.fetch(input, init);
+      if (response.status === 401) invalidateClaudeOperatorToken();
+      return response;
+    },
   });
   return client;
 }

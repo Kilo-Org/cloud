@@ -120,12 +120,12 @@ type CredentialScope = { proof?: 'email'; orgId?: string };
 export const botKeyStopsAt = sql<string>`to_char((now() + make_interval(hours => ${UTS_BOT_KEY_FLAGGED_GRACE_HOURS})) AT TIME ZONE 'UTC',
   'YYYY-MM-DD"T"HH24:MI:SS"Z"')`;
 
-export async function revokePats(
+async function revokePatRows(
   tx: UtsDb,
   subject: string,
   reason: Reason,
-  environment?: string,
-  { proof, orgId }: CredentialScope = {}
+  environment: string | undefined,
+  { proof, orgId }: CredentialScope
 ) {
   const p = personalAccessTokens;
   const ended = await tx
@@ -140,13 +140,6 @@ export async function revokePats(
       )
     )
     .returning({ id: p.id, hash: p.tokenHash });
-  if (ended.length)
-    await tx.execute(
-      sql`INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
-    SELECT 'pat', id, now() + interval '15 minutes'
-    FROM unnest(${sql.param(ended.map(row => row.id))}::text[]) AS ids(id)
-    ON CONFLICT (kind, subject_id) DO NOTHING`
-    );
   if (environment !== undefined && ended.length)
     await writeAuditEvents(
       tx,
@@ -165,6 +158,39 @@ export async function revokePats(
           ...(orgId === undefined ? {} : { org: orgId }),
         },
       }))
+    );
+  return ended;
+}
+
+/**
+ * Revokes the matching PATs and writes their audits without publishing their feed entries yet,
+ * so a caller holding other non-revocation writes can defer the feed row to the end of its
+ * transaction. Returns the revoked PAT ids.
+ */
+export async function revokePatsDeferred(
+  tx: UtsDb,
+  subject: string,
+  reason: Reason,
+  environment?: string,
+  scope: CredentialScope = {}
+): Promise<string[]> {
+  return (await revokePatRows(tx, subject, reason, environment, scope)).map(row => row.id);
+}
+
+export async function revokePats(
+  tx: UtsDb,
+  subject: string,
+  reason: Reason,
+  environment?: string,
+  scope: CredentialScope = {}
+) {
+  const ended = await revokePatRows(tx, subject, reason, environment, scope);
+  if (ended.length)
+    await tx.execute(
+      sql`INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+    SELECT 'pat', id, now() + interval '15 minutes'
+    FROM unnest(${sql.param(ended.map(row => row.id))}::text[]) AS ids(id)
+    ON CONFLICT (kind, subject_id) DO NOTHING`
     );
   return ended.length;
 }

@@ -81,6 +81,12 @@ vi.mock('drizzle-orm/d1', () => {
       from() {
         return builder;
       },
+      leftJoin() {
+        return builder;
+      },
+      crossJoin() {
+        return builder;
+      },
       where(clause: WhereClause) {
         where = clause;
         return builder;

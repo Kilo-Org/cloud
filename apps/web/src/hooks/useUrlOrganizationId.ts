@@ -14,6 +14,7 @@ const ORG_PATH_REGEX =
 export function useUrlOrganizationId(): string | null {
   const pathname = usePathname();
   return useMemo(() => {
+    if (!pathname) return null;
     const orgMatch = pathname.match(ORG_PATH_REGEX);
     return orgMatch ? orgMatch[1] : null;
   }, [pathname]);

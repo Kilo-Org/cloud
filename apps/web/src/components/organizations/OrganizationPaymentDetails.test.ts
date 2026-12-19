@@ -10,6 +10,8 @@ const mockUseOrganizationInvoices = jest.fn();
 const mockUseQuery = jest.fn();
 const mockUseMutation = jest.fn();
 let mockExpiringCreditGroups: Array<{ expiry_date: string; balance_mUsd: number }> = [];
+let mockAssumedRole: OrganizationRole | 'KILO ADMIN' | null = null;
+let mockIsKiloAdmin = false;
 
 jest.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(),
@@ -18,7 +20,10 @@ jest.mock('next/navigation', () => ({
 }));
 
 jest.mock('@/components/auth/UtsSessionProvider', () => ({
-  useBrowserViewer: () => ({ isAdmin: false }),
+  useBrowserViewer: () => ({ isAdmin: mockIsKiloAdmin }),
+}));
+jest.mock('@/contexts/RoleTestingContext', () => ({
+  useRoleTestingSafe: () => ({ assumedRole: mockAssumedRole }),
 }));
 
 jest.mock('@/app/api/organizations/hooks', () => ({
@@ -165,6 +170,8 @@ afterAll(() => {
 beforeEach(() => {
   jest.clearAllMocks();
   mockExpiringCreditGroups = [];
+  mockAssumedRole = null;
+  mockIsKiloAdmin = false;
   mockUseOrganizationWithMembers.mockReturnValue({ data: mockOrganization });
   mockUseMutation.mockReturnValue({
     mutateAsync: jest.fn(),
@@ -201,6 +208,24 @@ function getLockableContents(html: string, locked: boolean): string[] {
   );
   return Array.from(html.matchAll(pattern), match => match[1]);
 }
+
+describe('OrganizationPaymentDetails effective role gates', () => {
+  it('shows credit purchase history to a platform admin without an override', () => {
+    mockIsKiloAdmin = true;
+    const html = renderPaymentDetails({ role: 'member' });
+
+    expect(html).toContain('Credit purchase history');
+  });
+
+  it('hides platform-admin credit purchase history while role-testing a member', () => {
+    mockIsKiloAdmin = true;
+    mockAssumedRole = 'member';
+    const html = renderPaymentDetails({ role: 'owner' });
+
+    expect(html).not.toContain('Credit purchase history');
+    expect(html).not.toContain('Billing details form');
+  });
+});
 
 describe('OrganizationPaymentDetails read-only mode', () => {
   it('locks mutating controls while leaving balances, receipts, and invoices accessible', () => {

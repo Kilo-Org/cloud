@@ -3,8 +3,10 @@
 import { useState, type ReactNode } from 'react';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { OrganizationPageHeader } from './OrganizationPageHeader';
-import { OrganizationContextProvider } from './OrganizationContext';
-import { useRoleTesting } from '@/contexts/RoleTestingContext';
+import {
+  OrganizationAdminContextProvider,
+  useEffectiveOrganizationRole,
+} from './OrganizationContextWrapper';
 import { BYOKKeysManager } from './byok/BYOKKeysManager';
 import { OpenAiChatGptCard } from './byok/OpenAiChatGptCard';
 import {
@@ -49,20 +51,17 @@ export function BYOKContent({
   organizationId: string;
   role?: OrganizationRole;
 }) {
-  const { assumedRole } = useRoleTesting();
   // Both ChatGPT cards ask for a sign-in method code, and the server keeps one
   // live code per account, so they share the last one this page requested.
   const [codeChallenge, setCodeChallenge] = useState<SignInMethodChallenge | null>(null);
 
-  // Use assumed role if available, otherwise use actual role
-  const currentRole = assumedRole === 'KILO ADMIN' ? 'owner' : assumedRole || role || 'member';
-  const isKiloAdmin = assumedRole === 'KILO ADMIN';
+  const { userRole: currentRole } = useEffectiveOrganizationRole(role);
 
   // Check if user has permission to access BYOK (must be org owner or admin)
   const hasPermission = canManageOrganization(currentRole);
 
   return (
-    <OrganizationContextProvider value={{ userRole: currentRole, isKiloAdmin }}>
+    <OrganizationAdminContextProvider role={role ?? 'member'}>
       <div className="flex w-full flex-col gap-y-4">
         <OrganizationPageHeader
           organizationId={organizationId}
@@ -107,6 +106,6 @@ export function BYOKContent({
           <ByokKiloCreditsFallbackCard organizationId={organizationId} canEdit={hasPermission} />
         </div>
       </div>
-    </OrganizationContextProvider>
+    </OrganizationAdminContextProvider>
   );
 }

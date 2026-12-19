@@ -2,13 +2,15 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams, usePathname, useRouter } from 'next/navigation';
-import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import { toast } from 'sonner';
 import type {
   OrganizationRole,
   TimePeriod,
 } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { OrganizationContextProvider } from './OrganizationContext';
+import {
+  OrganizationAdminContextProvider,
+  useEffectiveOrganizationRole,
+} from './OrganizationContextWrapper';
 import { OrganizationPageHeader } from './OrganizationPageHeader';
 import { OrganizationInvoicesCard } from './OrganizationInvoicesCard';
 import { OrganizationAutoTopUpToggle } from './OrganizationAutoTopUpToggle';
@@ -36,8 +38,7 @@ type Props = {
 export function OrganizationPaymentDetails({ organizationId, role }: Props) {
   const [timePeriod, setTimePeriod] = useState<TimePeriod>('year');
   const [isSpendingAlertsModalOpen, setIsSpendingAlertsModalOpen] = useState(false);
-  const userRole = role;
-  const { isAdmin: isKiloAdmin } = useBrowserViewer();
+  const { userRole, isKiloAdmin } = useEffectiveOrganizationRole(role);
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
   const expiringCreditGroups = useExpiringCredits(organizationId);
   const searchParams = useSearchParams();
@@ -66,7 +67,7 @@ export function OrganizationPaymentDetails({ organizationId, role }: Props) {
   }, [searchParams, pathname, router]);
 
   return (
-    <OrganizationContextProvider value={{ userRole, isKiloAdmin }}>
+    <OrganizationAdminContextProvider role={role}>
       <div className="flex w-full flex-col gap-y-8">
         <OrganizationPageHeader
           organizationId={organizationId}
@@ -154,13 +155,13 @@ export function OrganizationPaymentDetails({ organizationId, role }: Props) {
             </CardContent>
           </Card>
         )}
-        {canManageOrganizationBilling(role) && (
+        {canManageOrganizationBilling(userRole) && (
           <LockableContainer>
             <OrganizationBillingDetailsCard organizationId={organizationId} />
           </LockableContainer>
         )}
 
-        {(canManageOrganizationBilling(role) || isKiloAdmin) && (
+        {(canManageOrganizationBilling(userRole) || isKiloAdmin) && (
           <OrganizationCreditPurchaseHistory organizationId={organizationId} />
         )}
 
@@ -188,6 +189,6 @@ export function OrganizationPaymentDetails({ organizationId, role }: Props) {
           settings={organizationData?.settings}
         />
       </LockableContainer>
-    </OrganizationContextProvider>
+    </OrganizationAdminContextProvider>
   );
 }

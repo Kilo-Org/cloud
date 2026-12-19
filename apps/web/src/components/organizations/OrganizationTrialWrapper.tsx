@@ -10,7 +10,7 @@ import { isStatusReadOnly } from '@kilocode/web-shared/lib/organizations/trial-u
 import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
 import { OrganizationUpgradeProvider } from '@/contexts/OrganizationUpgradeContext';
 import { LockableContainerProvider } from '@/contexts/LockableContainerContext';
-import { useRoleTesting } from '@/contexts/RoleTestingContext';
+import { useEffectiveOrganizationRole } from './OrganizationContextWrapper';
 import { PageContainer } from '@/components/layouts/PageContainer';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 
@@ -56,11 +56,10 @@ export function OrganizationTrialWrapper({
   const pathname = usePathname();
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
   const { data: trial, isError } = useOrganizationTrial(organizationId);
-  const { assumedRole } = useRoleTesting();
+  const { userRole: currentRole } = useEffectiveOrganizationRole(role);
 
   const trialStatus = isError ? undefined : trial?.status;
   const isLocked = trialStatus !== undefined && isStatusReadOnly(trialStatus);
-  const currentRole = assumedRole === 'KILO ADMIN' ? 'owner' : (assumedRole ?? role);
   const canManageBilling = canManageOrganizationBilling(currentRole);
   const checkoutOrganization = !isError && canManageBilling ? trial?.checkoutOrganization : null;
   const allowReadOnlyInvoiceAccess =

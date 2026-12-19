@@ -16,6 +16,7 @@ import type { OrganizationTrialWrapper as OrganizationTrialWrapperComponent } fr
 
 jest.mock('@/contexts/RoleTestingContext', () => ({
   useRoleTesting: () => ({ assumedRole: mockAssumedRole }),
+  useRoleTestingSafe: () => ({ assumedRole: mockAssumedRole }),
 }));
 
 jest.mock('@/components/auth/UtsSessionProvider', () => ({
@@ -184,6 +185,16 @@ describe('OrganizationAdminContextProvider effective roles', () => {
     expect(html).toContain('data-role="member"');
     expect(html).toContain('data-manage-members="false"');
     expect(html).toContain('data-manage-billing="false"');
+    expect(html).toContain('data-kilo-admin="false"');
+  });
+
+  it('drops platform-admin status while role-testing a non-admin role', () => {
+    mockAssumedRole = 'member';
+    mockIsKiloAdmin = true;
+    const html = renderPermissions('owner');
+
+    expect(html).toContain('data-role="member"');
+    expect(html).toContain('data-kilo-admin="false"');
   });
 
   it('preserves the Kilo admin testing override', () => {
@@ -196,8 +207,10 @@ describe('OrganizationAdminContextProvider effective roles', () => {
 
   it('preserves Kilo staff status from the session', () => {
     mockIsKiloAdmin = true;
+    const html = renderPermissions('member');
 
-    expect(renderPermissions('owner')).toContain('data-kilo-admin="true"');
+    expect(html).toContain('data-role="member"');
+    expect(html).toContain('data-kilo-admin="true"');
   });
 });
 

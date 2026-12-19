@@ -29,6 +29,15 @@ export const DEFAULT_AUTO_GIT_SETTINGS: AutoGitSettings = {
   autoBranch: true,
 };
 
+export function parseAutoGitSettings(
+  row: { autoCommit?: boolean | null; autoBranch?: boolean | null } | undefined
+): AutoGitSettings {
+  return {
+    autoCommit: row?.autoCommit ?? DEFAULT_AUTO_GIT_SETTINGS.autoCommit,
+    autoBranch: row?.autoBranch ?? DEFAULT_AUTO_GIT_SETTINGS.autoBranch,
+  };
+}
+
 export async function getAutoGitSettings(
   db: ProfileDatabase,
   userId: string
@@ -41,10 +50,7 @@ export async function getAutoGitSettings(
     .from(cloud_agent_user_settings)
     .where(eq(cloud_agent_user_settings.kilo_user_id, userId))
     .limit(1);
-  return {
-    autoCommit: row?.autoCommit ?? DEFAULT_AUTO_GIT_SETTINGS.autoCommit,
-    autoBranch: row?.autoBranch ?? DEFAULT_AUTO_GIT_SETTINGS.autoBranch,
-  };
+  return parseAutoGitSettings(row);
 }
 
 export async function setAutoGitSettings(

@@ -188,7 +188,8 @@ describe('revokePats', () => {
 
     expect(count).toBe(2);
     expect(state.queries).toHaveLength(2);
-    expect(state.queries[0].text).toMatch(/^INSERT INTO "uts"\."revocations"/);
+    expect(state.queries[0].text).toMatch(/^INSERT INTO "uts"\."audit_events"/);
+    expect(state.queries[1].text).toMatch(/^INSERT INTO "uts"\."revocations"/);
     const audits = auditInserts();
     expect(audits).toHaveLength(1);
     expect(audits[0].text.match(/jsonb_set\(/g)).toHaveLength(2);

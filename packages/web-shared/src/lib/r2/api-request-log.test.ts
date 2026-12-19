@@ -48,17 +48,17 @@ describe('uploadApiRequestLogBlob', () => {
       name === 'R2_API_REQUEST_LOG_ACCESS_KEY_ID' ? accessKeyId : 'sts-secret'
     );
 
-    expect(await uploadApiRequestLogBlob('first.json', blob)).toContain(
-      'R2 request captured after signing'
-    );
+    expect(await uploadApiRequestLogBlob('first.json', blob)).toMatchObject({
+      errorType: 'CapturedR2Request',
+    });
     accessKeyId = 'ROTATEDLOGKEYID';
-    expect(await uploadApiRequestLogBlob('second.json', blob)).toContain(
-      'R2 request captured after signing'
-    );
+    expect(await uploadApiRequestLogBlob('second.json', blob)).toMatchObject({
+      errorType: 'CapturedR2Request',
+    });
 
-    expect(await uploadApiRequestLogBlob('third.json', blob)).toContain(
-      'R2 request captured after signing'
-    );
+    expect(await uploadApiRequestLogBlob('third.json', blob)).toMatchObject({
+      errorType: 'CapturedR2Request',
+    });
     expect(mockSignedWith).toEqual([['FIRSTLOGKEYID'], ['ROTATEDLOGKEYID', 'ROTATEDLOGKEYID']]);
   });
 });

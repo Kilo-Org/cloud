@@ -21,6 +21,14 @@ function modelName(model: SortableRemoteModel): string {
   return model.name ?? model.id;
 }
 
+/**
+ * Returns the recommendation sort rank for a remote model.
+ *
+ * Non-`kilo` providers always receive rank `0`, so every model they expose is
+ * treated as recommended regardless of `recommendedIndex`. For `kilo`, the rank
+ * is `model.recommendedIndex` when present and `Number.POSITIVE_INFINITY`
+ * otherwise.
+ */
 export function getRemoteModelRecommendedRank(
   providerId: string,
   model: SortableRemoteModel
@@ -29,6 +37,13 @@ export function getRemoteModelRecommendedRank(
   return model.recommendedIndex ?? Number.POSITIVE_INFINITY;
 }
 
+/**
+ * Reports whether a remote model is recommended.
+ *
+ * This is `true` for every model from a non-`kilo` provider, regardless of
+ * `recommendedIndex`, and for `kilo` models only when their recommendation rank
+ * is finite.
+ */
 export function isRemoteModelRecommended(providerId: string, model: SortableRemoteModel): boolean {
   return Number.isFinite(getRemoteModelRecommendedRank(providerId, model));
 }

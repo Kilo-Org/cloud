@@ -109,6 +109,57 @@ async function answerControlPlane(
   }
 }
 
+type AnswerMutationOptions = {
+  source: string;
+  reply: ControlPlaneAnswerReply;
+  logFields: Record<string, unknown>;
+  successMessage: string;
+  failureMessage: string;
+};
+
+/**
+ * Shared access gate, control-plane forwarding, logging, and TRPC error
+ * mapping for the question and permission answer mutations.
+ */
+async function forwardAnswerMutation(
+  ctx: TRPCContext,
+  sessionId: SessionId,
+  { source, reply, logFields, successMessage, failureMessage }: AnswerMutationOptions
+): Promise<{ success: boolean }> {
+  const { userId, env } = ctx;
+  return withLogTags({ source }, async () => {
+    logger.setTags({ userId, sessionId });
+    try {
+      const access = await requireCurrentSessionAccess({
+        env,
+        kiloUserId: userId,
+        cloudAgentSessionId: sessionId,
+        expectedOrganizationId: expectedSessionOrganizationId(ctx),
+        validatedSessionAccess: ctx.validatedSessionAccess,
+      });
+      const result = await answerControlPlane(
+        env,
+        userId,
+        ctx,
+        sessionId,
+        reply,
+        { organizationId: access.organizationId },
+        ctx.executionCtx
+      );
+      logger.withFields({ ...logFields, success: result.success }).info(successMessage);
+      return { success: result.success };
+    } catch (error) {
+      if (error instanceof TRPCError) throw error;
+      const errorMsg = error instanceof Error ? error.message : String(error);
+      logger.withFields({ error: errorMsg }).error(failureMessage);
+      throw new TRPCError({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: `${failureMessage}: ${errorMsg}`,
+      });
+    }
+  });
+}
+
 export function createSessionQuestionHandlers() {
   return {
     answerQuestion: cloudAgentManagedProcedure
@@ -121,45 +172,16 @@ export function createSessionQuestionHandlers() {
         })
       )
       .mutation(async ({ input, ctx }) => {
-        return withLogTags({ source: 'answerQuestion' }, async () => {
-          const sessionId = input.sessionId as SessionId;
-          const { userId, env } = ctx;
-
-          logger.setTags({ userId, sessionId });
-          try {
-            const access = await requireCurrentSessionAccess({
-              env,
-              kiloUserId: userId,
-              cloudAgentSessionId: sessionId,
-              expectedOrganizationId: expectedSessionOrganizationId(ctx),
-              validatedSessionAccess: ctx.validatedSessionAccess,
-            });
-            const result = await answerControlPlane(
-              env,
-              userId,
-              ctx,
-              sessionId,
-              {
-                action: 'answer',
-                questionId: input.questionId,
-                answers: input.answers,
-              },
-              { organizationId: access.organizationId },
-              ctx.executionCtx
-            );
-            logger
-              .withFields({ questionId: input.questionId, success: result.success })
-              .info('Question answer forwarded to session');
-            return { success: result.success };
-          } catch (error) {
-            if (error instanceof TRPCError) throw error;
-            const errorMsg = error instanceof Error ? error.message : String(error);
-            logger.withFields({ error: errorMsg }).error('Failed to answer question');
-            throw new TRPCError({
-              code: 'INTERNAL_SERVER_ERROR',
-              message: `Failed to answer question: ${errorMsg}`,
-            });
-          }
+        return forwardAnswerMutation(ctx, input.sessionId as SessionId, {
+          source: 'answerQuestion',
+          reply: {
+            action: 'answer',
+            questionId: input.questionId,
+            answers: input.answers,
+          },
+          logFields: { questionId: input.questionId },
+          successMessage: 'Question answer forwarded to session',
+          failureMessage: 'Failed to answer question',
         });
       }),
 
@@ -172,44 +194,15 @@ export function createSessionQuestionHandlers() {
         })
       )
       .mutation(async ({ input, ctx }) => {
-        return withLogTags({ source: 'rejectQuestion' }, async () => {
-          const sessionId = input.sessionId as SessionId;
-          const { userId, env } = ctx;
-
-          logger.setTags({ userId, sessionId });
-          try {
-            const access = await requireCurrentSessionAccess({
-              env,
-              kiloUserId: userId,
-              cloudAgentSessionId: sessionId,
-              expectedOrganizationId: expectedSessionOrganizationId(ctx),
-              validatedSessionAccess: ctx.validatedSessionAccess,
-            });
-            const result = await answerControlPlane(
-              env,
-              userId,
-              ctx,
-              sessionId,
-              {
-                action: 'reject',
-                questionId: input.questionId,
-              },
-              { organizationId: access.organizationId },
-              ctx.executionCtx
-            );
-            logger
-              .withFields({ questionId: input.questionId, success: result.success })
-              .info('Question rejection forwarded to session');
-            return { success: result.success };
-          } catch (error) {
-            if (error instanceof TRPCError) throw error;
-            const errorMsg = error instanceof Error ? error.message : String(error);
-            logger.withFields({ error: errorMsg }).error('Failed to reject question');
-            throw new TRPCError({
-              code: 'INTERNAL_SERVER_ERROR',
-              message: `Failed to reject question: ${errorMsg}`,
-            });
-          }
+        return forwardAnswerMutation(ctx, input.sessionId as SessionId, {
+          source: 'rejectQuestion',
+          reply: {
+            action: 'reject',
+            questionId: input.questionId,
+          },
+          logFields: { questionId: input.questionId },
+          successMessage: 'Question rejection forwarded to session',
+          failureMessage: 'Failed to reject question',
         });
       }),
 
@@ -223,45 +216,16 @@ export function createSessionQuestionHandlers() {
       )
       .output(z.object({ success: z.boolean() }))
       .mutation(async ({ input, ctx }) => {
-        return withLogTags({ source: 'answerPermission' }, async () => {
-          const sessionId = input.sessionId as SessionId;
-          const { userId, env } = ctx;
-
-          logger.setTags({ userId, sessionId });
-          try {
-            const access = await requireCurrentSessionAccess({
-              env,
-              kiloUserId: userId,
-              cloudAgentSessionId: sessionId,
-              expectedOrganizationId: expectedSessionOrganizationId(ctx),
-              validatedSessionAccess: ctx.validatedSessionAccess,
-            });
-            const result = await answerControlPlane(
-              env,
-              userId,
-              ctx,
-              sessionId,
-              {
-                action: 'permission',
-                permissionId: input.permissionId,
-                response: input.response,
-              },
-              { organizationId: access.organizationId },
-              ctx.executionCtx
-            );
-            logger
-              .withFields({ permissionId: input.permissionId, success: result.success })
-              .info('Permission answer forwarded to session');
-            return { success: result.success };
-          } catch (error) {
-            if (error instanceof TRPCError) throw error;
-            const errorMsg = error instanceof Error ? error.message : String(error);
-            logger.withFields({ error: errorMsg }).error('Failed to answer permission');
-            throw new TRPCError({
-              code: 'INTERNAL_SERVER_ERROR',
-              message: `Failed to answer permission: ${errorMsg}`,
-            });
-          }
+        return forwardAnswerMutation(ctx, input.sessionId as SessionId, {
+          source: 'answerPermission',
+          reply: {
+            action: 'permission',
+            permissionId: input.permissionId,
+            response: input.response,
+          },
+          logFields: { permissionId: input.permissionId },
+          successMessage: 'Permission answer forwarded to session',
+          failureMessage: 'Failed to answer permission',
         });
       }),
 

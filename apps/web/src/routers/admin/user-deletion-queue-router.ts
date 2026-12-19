@@ -56,35 +56,22 @@ import {
   testStoredSubstackCredential,
   testSubstackCredentialMaterial,
 } from '@/lib/user/deletion-queue/deletion-substack-credential';
-import { ACTIVE_REQUEST_STATUSES } from '@/lib/user/deletion-queue/deletion-types';
+import {
+  ACTIVE_REQUEST_STATUSES,
+  ATTENTION_TASK_STATUSES,
+  DELETION_QUEUE_TAB_VALUES,
+  isTerminalRequestStatus,
+  type DeletionQueueTab,
+} from '@/lib/user/deletion-queue/deletion-types';
 
 const ACTIVE_STATUS_CONDITION = inArray(user_deletion_requests.status, ACTIVE_REQUEST_STATUSES);
+const ATTENTION_TASK_STATUS_SQL = sql.join(
+  ATTENTION_TASK_STATUSES.map(status => sql`${status}`),
+  sql`, `
+);
 
-const ListTabSchema = z.enum([
-  'open',
-  'needs_attention',
-  'rate_limited',
-  'in_progress',
-  'completed',
-  'cancelled',
-]);
-
-const StepKeySchema = z.enum([
-  UserDeletionStepKey.KiloclawDestroy,
-  UserDeletionStepKey.Customerio,
-  UserDeletionStepKey.CliV1Blobs,
-  UserDeletionStepKey.CliV2Sessions,
-  UserDeletionStepKey.UsagePromptPrefixes,
-  UserDeletionStepKey.Posthog,
-  UserDeletionStepKey.Substack,
-  UserDeletionStepKey.Iterable,
-  UserDeletionStepKey.Anonymize,
-  UserDeletionStepKey.PylonReply,
-  UserDeletionStepKey.PylonFinalize,
-  UserDeletionStepKey.CompletionEmail,
-  UserDeletionStepKey.PylonContact,
-  UserDeletionStepKey.CsaSupportDb,
-]);
+const ListTabSchema = z.enum(DELETION_QUEUE_TAB_VALUES);
+const StepKeySchema = z.enum(UserDeletionStepKey);
 
 const EntrySchema = z
   .object({
@@ -155,7 +142,7 @@ const ReplaceCredentialInputSchema = z.object({
 
 const COMPLETED_WINDOW_DAYS = 7;
 
-type ListTab = z.infer<typeof ListTabSchema>;
+type ListTab = DeletionQueueTab;
 type HistoricalUserResult = { userId: string } & (BackfillResult | { status: 'failed' });
 
 async function processHistoricalUsers(params: {
@@ -260,12 +247,6 @@ function decodeCursor(cursor: string): { createdAt: string; id: string } | null 
   }
 }
 
-function isTerminalStatus(status: UserDeletionRequestStatus): boolean {
-  return (
-    status === UserDeletionRequestStatus.Completed || status === UserDeletionRequestStatus.Cancelled
-  );
-}
-
 function isStaleRequest(lastProgressAt: string, asOf: string): boolean {
   return (
     new Date(asOf).getTime() - new Date(lastProgressAt).getTime() >= USER_DELETION_STALE_REQUEST_MS
@@ -299,7 +280,7 @@ function serializeTaskSummary(step: UserDeletionStep) {
 }
 
 function serializeRequest(request: UserDeletionRequest, tasks: UserDeletionStep[], asOf: string) {
-  const terminal = isTerminalStatus(request.status);
+  const terminal = isTerminalRequestStatus(request.status);
   const catalog = catalogForVersion(request.catalog_version);
   const byKey = new Map(tasks.map(task => [task.step_key, task]));
   return {
@@ -378,13 +359,13 @@ function tabCondition(tab: ListTab) {
     return ACTIVE_STATUS_CONDITION;
   }
   if (tab === 'in_progress') {
-    return sql`${user_deletion_requests.status} = 'in_progress'`;
+    return sql`${user_deletion_requests.status} = ${UserDeletionRequestStatus.InProgress}`;
   }
   if (tab === 'completed') {
-    return sql`${user_deletion_requests.status} = 'completed'`;
+    return sql`${user_deletion_requests.status} = ${UserDeletionRequestStatus.Completed}`;
   }
   if (tab === 'cancelled') {
-    return sql`${user_deletion_requests.status} = 'cancelled'`;
+    return sql`${user_deletion_requests.status} = ${UserDeletionRequestStatus.Cancelled}`;
   }
   if (tab === 'needs_attention') {
     return sql`${ACTIVE_STATUS_CONDITION}
@@ -394,7 +375,7 @@ function tabCondition(tab: ListTab) {
           SELECT 1 FROM user_deletion_steps s
           WHERE s.request_id = ${user_deletion_requests.id}
             AND s.step_key <> ${UserDeletionStepKey.CsaSupportDb}
-            AND s.status IN ('needs_attention', 'manual_action_required')
+            AND s.status IN (${ATTENTION_TASK_STATUS_SQL})
         )
       )`;
   }
@@ -405,7 +386,7 @@ function tabCondition(tab: ListTab) {
         AND s.step_key <> ${UserDeletionStepKey.CsaSupportDb}
         AND (
           s.rate_limited_since IS NOT NULL
-          OR (s.status = 'retry_wait' AND s.last_error_code = 'rate_limited')
+          OR (s.status = ${UserDeletionStepStatus.RetryWait} AND s.last_error_code = 'rate_limited')
         )
     )`;
 }

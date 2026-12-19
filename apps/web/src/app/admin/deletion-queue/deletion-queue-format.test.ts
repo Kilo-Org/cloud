@@ -1,4 +1,25 @@
 import {
+  UserDeletionRequestStatus,
+  UserDeletionStepKey,
+  UserDeletionStepStatus,
+} from '@kilocode/db/schema-types';
+import {
+  ATTENTION_TASK_STATUSES,
+  DELETION_QUEUE_TAB_VALUES,
+  SUCCESSFUL_TASK_STATUSES,
+  TERMINAL_REQUEST_STATUSES,
+  isActiveRequestStatus,
+  isAttentionTaskStatus,
+  isSuccessfulTaskStatus,
+  isTerminalRequestStatus,
+  isUserDeletionRequestStatus,
+  isUserDeletionStepStatus,
+} from '@/lib/user/deletion-queue/deletion-types';
+import {
+  DELETION_QUEUE_TABS,
+  DELETION_QUEUE_TAB_LABELS,
+  STATUS_BADGE_CLASSES,
+  STEP_LABELS,
   deletionNotifyChannel,
   deletionNotifyStepSkipped,
   deletionPreflightProgress,
@@ -10,6 +31,7 @@ import {
   parseDeletionEntries,
   parseDeletionQueueTab,
   parseHistoricalDeletionUserIds,
+  statusBadgeClass,
 } from './deletion-queue-format';
 
 describe('parseHistoricalDeletionUserIds', () => {
@@ -251,5 +273,76 @@ describe('parseDeletionQueueTab', () => {
     expect(parseDeletionQueueTab('needs_attention')).toBe('needs_attention');
     expect(parseDeletionQueueTab('paused')).toBe('open');
     expect(parseDeletionQueueTab('manual_action')).toBe('needs_attention');
+  });
+});
+
+describe('deletion queue contracts', () => {
+  it('derives one label and tab entry per canonical queue tab', () => {
+    expect([...DELETION_QUEUE_TAB_VALUES]).toEqual([
+      'open',
+      'needs_attention',
+      'rate_limited',
+      'in_progress',
+      'completed',
+      'cancelled',
+    ]);
+    expect(DELETION_QUEUE_TABS.map(tab => tab.value)).toEqual([...DELETION_QUEUE_TAB_VALUES]);
+    for (const tab of DELETION_QUEUE_TAB_VALUES) {
+      expect(DELETION_QUEUE_TAB_LABELS[tab]).toBeTruthy();
+      expect(parseDeletionQueueTab(tab)).toBe(tab);
+    }
+  });
+
+  it('keeps step labels exhaustive over the canonical step keys', () => {
+    expect(Object.keys(STEP_LABELS).sort()).toEqual(Object.values(UserDeletionStepKey).sort());
+  });
+
+  it('keeps badge classes exhaustive over request and step statuses', () => {
+    expect(Object.keys(STATUS_BADGE_CLASSES).sort()).toEqual(
+      [
+        ...new Set([
+          ...Object.values(UserDeletionRequestStatus),
+          ...Object.values(UserDeletionStepStatus),
+        ]),
+      ].sort()
+    );
+    expect(statusBadgeClass('pending')).toBe(
+      'border-border bg-secondary text-secondary-foreground'
+    );
+    expect(statusBadgeClass('not_a_status')).toBe(
+      'border-border bg-secondary text-secondary-foreground'
+    );
+  });
+
+  it('classifies every status through the shared status groups', () => {
+    expect([...SUCCESSFUL_TASK_STATUSES].sort()).toEqual(
+      [
+        UserDeletionStepStatus.ManuallyVerified,
+        UserDeletionStepStatus.NotApplicable,
+        UserDeletionStepStatus.Succeeded,
+      ].sort()
+    );
+    expect([...ATTENTION_TASK_STATUSES].sort()).toEqual(
+      [UserDeletionStepStatus.ManualActionRequired, UserDeletionStepStatus.NeedsAttention].sort()
+    );
+    expect([...TERMINAL_REQUEST_STATUSES].sort()).toEqual(
+      [UserDeletionRequestStatus.Cancelled, UserDeletionRequestStatus.Completed].sort()
+    );
+    for (const status of Object.values(UserDeletionRequestStatus)) {
+      expect(isUserDeletionRequestStatus(status)).toBe(true);
+      expect(isActiveRequestStatus(status) !== isTerminalRequestStatus(status)).toBe(true);
+    }
+    for (const status of Object.values(UserDeletionStepStatus)) {
+      expect(isUserDeletionStepStatus(status)).toBe(true);
+      expect(isSuccessfulTaskStatus(status) || isAttentionTaskStatus(status)).toBe(
+        status === UserDeletionStepStatus.Succeeded ||
+          status === UserDeletionStepStatus.NotApplicable ||
+          status === UserDeletionStepStatus.ManuallyVerified ||
+          status === UserDeletionStepStatus.NeedsAttention ||
+          status === UserDeletionStepStatus.ManualActionRequired
+      );
+    }
+    expect(isUserDeletionRequestStatus('not_a_status')).toBe(false);
+    expect(isUserDeletionStepStatus('not_a_status')).toBe(false);
   });
 });

@@ -45,6 +45,11 @@ import { HistoricalUserIdsForm } from './HistoricalUserIdsForm';
 import { cn } from '@/lib/utils';
 import { deletionAttentionHint } from '@/lib/user/deletion-queue/deletion-hints';
 import {
+  isActiveRequestStatus,
+  isAttentionTaskStatus,
+  isSuccessfulTaskStatus,
+} from '@/lib/user/deletion-queue/deletion-types';
+import {
   DELETION_QUEUE_TABS,
   formatAge,
   formatTimestamp,
@@ -90,9 +95,8 @@ export function DeletionQueueContent() {
     placeholderData: keepPreviousData,
     refetchInterval: query => {
       const queued = summaryQuery.data?.queued ?? 0;
-      const hasActive = (query.state.data?.rows ?? []).some(
-        row =>
-          row.status === 'pending' || row.status === 'in_progress' || row.status === 'finalizing'
+      const hasActive = (query.state.data?.rows ?? []).some(row =>
+        isActiveRequestStatus(row.status)
       );
       return queued > 0 || hasActive ? 5_000 : 15_000;
     },
@@ -367,12 +371,8 @@ function DeletionQueueTable({
             </TableRow>
           ) : null}
           {rows.map(row => {
-            const done = row.tasks.filter(task =>
-              ['succeeded', 'not_applicable', 'manually_verified'].includes(task.status)
-            ).length;
-            const attention = row.tasks.find(
-              task => task.status === 'needs_attention' || task.status === 'manual_action_required'
-            );
+            const done = row.tasks.filter(task => isSuccessfulTaskStatus(task.status)).length;
+            const attention = row.tasks.find(task => isAttentionTaskStatus(task.status));
             return (
               <TableRow
                 key={row.id}

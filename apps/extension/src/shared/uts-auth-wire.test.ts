@@ -122,8 +122,9 @@ function orgTokenBody(target: UtsTarget, organizationId: string) {
 }
 
 function tokenBody(target: UtsTarget, withRefreshToken = false, jwt?: string) {
-  const issued = REQUESTED_SCOPES.map(scope => {
-    const token = accessToken(target, target.environment, {}, scope);
+  const issued = REQUESTED_SCOPES.map((scope, index) => {
+    const token =
+      index === 0 && jwt !== undefined ? jwt : accessToken(target, target.environment, {}, scope);
     return {
       access_token: token,
       audience: audienceOf(scope),
@@ -137,7 +138,7 @@ function tokenBody(target: UtsTarget, withRefreshToken = false, jwt?: string) {
     throw new Error('the extension requests at least one scope');
   }
   return {
-    access_token: jwt ?? first.access_token,
+    access_token: first.access_token,
     expires_in: 600,
     issued_tokens: issued,
     scope: first.scope,
@@ -373,6 +374,19 @@ describe('token exchange per environment', () => {
   ])('refuses a production grant whose %s claim names another target', async (_claim, override) => {
     const jwt = accessToken(production, production.environment, override);
     vi.stubGlobal('fetch', () => Promise.resolve(Response.json(tokenBody(production, false, jwt))));
+    await expect(
+      mintTokens(production, await generateDeviceKey(), {
+        fields: { grant_type: 'refresh_token', refresh_token: canonical },
+        scopes: REQUESTED_SCOPES,
+      })
+    ).rejects.toMatchObject({ reason: 'issuer' });
+  });
+
+  it('refuses a grant whose access token payload is not JSON', async () => {
+    const malformed = `header.${encodeBase64Url(new TextEncoder().encode('{'))}.signature`;
+    vi.stubGlobal('fetch', () =>
+      Promise.resolve(Response.json(tokenBody(production, false, malformed)))
+    );
     await expect(
       mintTokens(production, await generateDeviceKey(), {
         fields: { grant_type: 'refresh_token', refresh_token: canonical },

@@ -240,7 +240,12 @@ function claimsOf(
   if (encoded === undefined) {
     throw new UtsAuthError('issuer');
   }
-  const payload: unknown = JSON.parse(new TextDecoder().decode(decodeBase64Url(encoded)));
+  let payload: unknown;
+  try {
+    payload = JSON.parse(new TextDecoder().decode(decodeBase64Url(encoded)));
+  } catch {
+    throw new UtsAuthError('issuer');
+  }
   const claims = UtsClientAccessTokenClaimsSchema.safeParse(payload);
   if (
     !claims.success ||

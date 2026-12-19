@@ -99,12 +99,26 @@ describe('shouldRetryUsageQuery', () => {
       { data: { code: 'INTERNAL_SERVER_ERROR' } },
       { data: { code: 'TIMEOUT' } },
       { data: { code: 'TOO_MANY_REQUESTS' } },
+      { data: { httpStatus: 408 } },
       { data: { httpStatus: 503 } },
       new TypeError('Failed to fetch'),
     ]) {
       expect(shouldRetryUsageQuery(0, error)).toBe(true);
       expect(shouldRetryUsageQuery(1, error)).toBe(true);
       expect(shouldRetryUsageQuery(2, error)).toBe(false);
+    }
+  });
+
+  it('classifies HTTP-only tRPC errors by response status', () => {
+    for (const status of [408, 429, 500, 502, 503]) {
+      const error = { meta: { response: { status } } };
+      expect(shouldRetryUsageQuery(0, error)).toBe(true);
+      expect(shouldRetryUsageQuery(1, error)).toBe(true);
+      expect(shouldRetryUsageQuery(2, error)).toBe(false);
+    }
+
+    for (const status of [400, 401, 403, 404]) {
+      expect(shouldRetryUsageQuery(0, { meta: { response: { status } } })).toBe(false);
     }
   });
 

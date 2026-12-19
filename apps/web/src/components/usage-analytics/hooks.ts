@@ -21,12 +21,34 @@ const USAGE_QUERY_TRPC_OPTIONS = {
 
 type UsageQueryErrorData = {
   data?: { code?: string; httpStatus?: number; stepUp?: unknown };
+  meta?: { response?: { status?: unknown } | null } | null;
 };
 
 function usageQueryErrorData(error: unknown): UsageQueryErrorData['data'] {
   if (typeof error !== 'object' || error === null || !('data' in error)) return undefined;
   const data = (error as UsageQueryErrorData).data;
   return typeof data === 'object' && data !== null ? data : undefined;
+}
+
+function usageQueryResponseStatus(error: unknown): number | undefined {
+  if (typeof error !== 'object' || error === null) return undefined;
+  const response = (error as UsageQueryErrorData).meta?.response;
+  if (typeof response !== 'object' || response === null) return undefined;
+  const status = response.status;
+  return typeof status === 'number' && Number.isFinite(status) ? status : undefined;
+}
+
+function isTransientUsageHttpStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500;
+}
+
+function usageQueryHttpStatus(
+  error: unknown,
+  data: UsageQueryErrorData['data']
+): number | undefined {
+  const dataStatus = data?.httpStatus;
+  if (typeof dataStatus === 'number' && Number.isFinite(dataStatus)) return dataStatus;
+  return usageQueryResponseStatus(error);
 }
 
 const RETRYABLE_USAGE_ERROR_CODES = new Set([
@@ -57,11 +79,12 @@ export function shouldRetryUsageQuery(failureCount: number, error: unknown): boo
     if (NON_RETRYABLE_USAGE_ERROR_CODES.has(code)) return false;
     if (RETRYABLE_USAGE_ERROR_CODES.has(code)) return true;
     // Unknown explicit error codes are not known to be transient.
-    return data?.httpStatus === 429 || (data?.httpStatus ?? 0) >= 500;
+    const status = usageQueryHttpStatus(error, data);
+    return status !== undefined && isTransientUsageHttpStatus(status);
   }
-  const status = data?.httpStatus;
-  if (typeof status === 'number') return status === 429 || status >= 500;
-  // No structured tRPC error data means a transport/network failure.
+  const status = usageQueryHttpStatus(error, data);
+  if (status !== undefined) return isTransientUsageHttpStatus(status);
+  // No structured tRPC error data or HTTP response status means a transport/network failure.
   return true;
 }
 

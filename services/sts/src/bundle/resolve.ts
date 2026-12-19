@@ -1,47 +1,40 @@
 import { SecretNameSchema } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { RETAINED_LAST_GOOD_MAX_MS } from '../constants';
-import type { ManagerEntry } from '../infisical/client';
+import { ManagerEntrySchema, type ManagerEntry } from '../infisical/client';
 import { SHARED_FOLDER_PATH, type SecretAliases } from '../policy/schema';
 import type { BundleSecrets, RetainedSinceMap } from '../types';
 
-export type RefusedReference = { path: string; name: string; version: number };
-
-type ReferenceRow = RefusedReference & { target: string | null };
-type ServedEntry = ManagerEntry & { sharedTarget?: string };
-
-export type FolderCopy = {
-  entries: ServedEntry[];
-  refused: RefusedReference[];
-  /** Absent on older copies: re-read unconditionally, since they discarded reference syntax. */
-  references?: ReferenceRow[];
-};
-
-/** One served row of a folder copy, as sealed in a snapshot or its sidecar. */
-export const ServedEntrySchema = z.strictObject({
+export const RefusedReferenceSchema = z.strictObject({
   path: z.string(),
   name: z.string(),
-  id: z.string(),
   version: z.number().int().nonnegative(),
-  value: z.string(),
+});
+
+export type RefusedReference = z.infer<typeof RefusedReferenceSchema>;
+
+/** One served row of a folder copy, as sealed in a snapshot or its sidecar. */
+export const ServedEntrySchema = ManagerEntrySchema.extend({
   sharedTarget: SecretNameSchema.optional(),
 });
 
+export type ServedEntry = z.infer<typeof ServedEntrySchema>;
+
 /** One reference row of a folder copy, with the `/shared` target it names (null: none valid). */
-export const ReferenceRowSchema = z.strictObject({
-  path: z.string(),
-  name: z.string(),
-  version: z.number().int().nonnegative(),
+export const ReferenceRowSchema = RefusedReferenceSchema.extend({
   target: SecretNameSchema.nullable(),
 });
 
-export const FolderCopySchema: z.ZodType<FolderCopy> = z.strictObject({
+export type ReferenceRow = z.infer<typeof ReferenceRowSchema>;
+
+export const FolderCopySchema = z.strictObject({
   entries: z.array(ServedEntrySchema),
-  refused: z.array(
-    z.strictObject({ path: z.string(), name: z.string(), version: z.number().int().nonnegative() })
-  ),
+  refused: z.array(RefusedReferenceSchema),
+  /** Absent on older copies: re-read unconditionally, since they discarded reference syntax. */
   references: z.array(ReferenceRowSchema).optional(),
 });
+
+export type FolderCopy = z.infer<typeof FolderCopySchema>;
 
 /** Only a whole-value reference into this environment's root `/shared` may resolve (design 4.2). */
 const REFERENCE_PREFIX = '${';

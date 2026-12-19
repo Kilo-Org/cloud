@@ -33,13 +33,15 @@ const NotFoundSchema = z.object({ error: z.string() });
 
 /** One secret as the manager stores it in one folder. This exact shape is sealed into folder
  * snapshots (`FolderCopySchema` is strict), so CRUD-only fields must never join it. */
-export type ManagerEntry = {
-  path: string;
-  name: string;
-  id: string;
-  version: number;
-  value: string;
-};
+export const ManagerEntrySchema = z.strictObject({
+  path: z.string(),
+  name: z.string(),
+  id: z.string(),
+  version: z.number().int().nonnegative(),
+  value: z.string(),
+});
+
+export type ManagerEntry = z.infer<typeof ManagerEntrySchema>;
 
 export type FolderRead =
   | { status: 'fresh'; entries: ManagerEntry[]; hidden: number; etag: string | null }

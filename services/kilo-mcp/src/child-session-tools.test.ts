@@ -1,11 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import catalogJson from '../catalog.json';
 import type { CloudAgentAuthority } from '../../../packages/worker-utils/src/cloud-agent-authority';
+import * as cloudAgentAuthorityModule from '../../../packages/worker-utils/src/cloud-agent-authority';
 import { isCanonicalMessageId } from '../../../packages/session-ingest-contracts/src/message-id';
+import * as callModule from './call';
 import {
   CHILD_SESSION_TOOL_NAMES,
   childSessionTools,
   childSessionToolsForList,
+  clearChildSessionToolSchemaCache,
   runChildSessionTool,
   workspaceFolderToolsVisible,
 } from './child-session-tools';
@@ -508,6 +511,135 @@ describe('dedicated child session tools', () => {
     expect(tools.find(tool => tool.name === 'interrupt_session')?.annotations.destructiveHint).toBe(
       true
     );
+  });
+});
+
+describe('child session tool schema resolution and caching', () => {
+  const environmentSetupAuthority: CloudAgentAuthority = {
+    ...authority,
+    environmentSetup: {
+      runId: '88888888-8888-4888-8888-888888888888',
+      environmentId: '99999999-9999-4999-8999-999999999999',
+    },
+  };
+
+  beforeEach(() => {
+    clearChildSessionToolSchemaCache();
+  });
+
+  function inputSchemaFor(scope: CloudAgentAuthority, name: string) {
+    return childSessionTools(scope).find(tool => tool.name === name)!.inputSchema;
+  }
+
+  it('keeps resolved operation schemas identical across authority scopes', () => {
+    const scopes: CloudAgentAuthority[] = [
+      authority,
+      { ...authority, organizationId },
+      environmentSetupAuthority,
+      { ...environmentSetupAuthority, organizationId },
+    ];
+    for (const scope of scopes) {
+      clearChildSessionToolSchemaCache();
+      const spawn = inputSchemaFor(scope, 'spawn_session') as {
+        properties: Record<string, unknown>;
+        required: string[];
+      };
+      const session = inputSchemaFor(scope, 'get_session') as {
+        properties: Record<string, unknown>;
+      };
+      expect(spawn.required).toContain('operationKey');
+      expect(spawn.properties).not.toHaveProperty('organizationId');
+      expect(spawn.properties).not.toHaveProperty('autoInitiate');
+      expect(spawn.properties).not.toHaveProperty('verificationOf');
+      expect(spawn.properties).not.toHaveProperty('baseBranch');
+      expect(spawn.properties).not.toHaveProperty('upstreamSha');
+      expect(session.properties).not.toHaveProperty('stackOnWorktreeId');
+      expect(spawn.properties).toHaveProperty('stackOnWorktreeId');
+      if (scope.organizationId === null) {
+        expect(spawn.properties).not.toHaveProperty('bitbucketRepo');
+      } else {
+        expect(spawn.properties).toHaveProperty('bitbucketRepo');
+      }
+      if (scope.environmentSetup) {
+        expect(spawn.properties).not.toHaveProperty('requestedEnvironment');
+      } else {
+        expect(spawn.properties).toHaveProperty('requestedEnvironment');
+      }
+      const cached = inputSchemaFor(scope, 'send_message');
+      clearChildSessionToolSchemaCache();
+      expect(inputSchemaFor(scope, 'send_message')).toEqual(cached);
+    }
+  });
+
+  it('shares the cached operation schema across organization IDs', () => {
+    const resolver = vi.spyOn(cloudAgentAuthorityModule, 'cloudAgentAuthorityInputSchema');
+    try {
+      const firstAuthority: CloudAgentAuthority = { ...authority, organizationId };
+      const secondOrganizationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const secondAuthority: CloudAgentAuthority = {
+        ...authority,
+        organizationId: secondOrganizationId,
+      };
+
+      const firstSchema = inputSchemaFor(firstAuthority, 'get_session');
+      expect(resolver).toHaveBeenCalledTimes(23);
+
+      const secondSchema = inputSchemaFor(secondAuthority, 'get_session');
+      expect(secondSchema).toBe(firstSchema);
+      expect(resolver).toHaveBeenCalledTimes(23);
+      expect(JSON.stringify(secondSchema)).not.toContain(organizationId);
+      expect(JSON.stringify(secondSchema)).not.toContain(secondOrganizationId);
+    } finally {
+      resolver.mockRestore();
+    }
+  });
+
+  it('resolves one schema on a cold child operation call and none on a warm repeat', async () => {
+    const resolver = vi.spyOn(cloudAgentAuthorityModule, 'cloudAgentAuthorityInputSchema');
+    const endpoint = vi
+      .spyOn(callModule, 'callCatalogEndpoint')
+      .mockResolvedValue({ text: '{}', truncated: false });
+    try {
+      await run('spawn_session', { ...launch });
+      expect(resolver).toHaveBeenCalledTimes(1);
+      const schema = resolver.mock.results[0]?.value;
+      await run('spawn_session', { ...launch });
+      expect(resolver).toHaveBeenCalledTimes(1);
+      expect(resolver.mock.results[0]?.value).toBe(schema);
+      expect(endpoint).toHaveBeenCalledTimes(2);
+    } finally {
+      resolver.mockRestore();
+      endpoint.mockRestore();
+    }
+  });
+
+  it('rebuilds an operation schema after invalidation and after the cache TTL', async () => {
+    const start = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    const resolver = vi.spyOn(cloudAgentAuthorityModule, 'cloudAgentAuthorityInputSchema');
+    const endpoint = vi
+      .spyOn(callModule, 'callCatalogEndpoint')
+      .mockResolvedValue({ text: '{}', truncated: false });
+    try {
+      const args = { cloudAgentSessionId: childId };
+      await run('get_session', args);
+      await run('get_session', args);
+      expect(resolver).toHaveBeenCalledTimes(1);
+
+      clearChildSessionToolSchemaCache();
+      await run('get_session', args);
+      expect(resolver).toHaveBeenCalledTimes(2);
+
+      vi.advanceTimersByTime(5 * 60 * 1000 + 1);
+      await run('get_session', args);
+      expect(resolver).toHaveBeenCalledTimes(3);
+      expect(endpoint).toHaveBeenCalledTimes(4);
+    } finally {
+      resolver.mockRestore();
+      endpoint.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });
 

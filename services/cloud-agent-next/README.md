@@ -253,7 +253,7 @@ await client.initiateFromKilocodeSessionV2.mutate({
   - Use cases: Working on `main`, `develop`, or existing feature branches
   - Note: Cold starts trigger the initial fetch + checkout from a clean state
 - **envVars**: Injected into session environment, persist across sandbox restarts
-  - Limits: Max 50 variables, keys/values max 256 chars
+  - Limits: Max 50 variables, keys max 128 chars, values max 4096 chars
 - **encryptedSecrets**: Encrypted environment variables for sensitive values (backend-to-backend only)
   - Format: RSA+AES envelope encryption per secret (see below)
   - Behavior: Decrypted just-in-time when injecting into CLI environment
@@ -261,7 +261,7 @@ await client.initiateFromKilocodeSessionV2.mutate({
 - **setupCommands**: Run in workspace directory with access to env vars
   - Behavior: Fail-fast on `initiate` (returns 422 with `sessionId`), lenient on `resume`
   - Execution: Only re-run on cold starts (when repo is recloned)
-  - Limits: Max 20 commands (500 chars each), 2-minute timeout per command
+  - Limits: Max 20 commands (16,000 chars each), 5-minute inactivity timeout and 8-minute hard timeout per command
 - **mcpServers**: Materialized into `KILO_CONFIG_CONTENT.mcp` for the sandbox session
   - Types: `local` (`command` array plus optional `environment`) and `remote` (`url` plus optional `headers`), matching `MCPServerConfigSchema`
   - Values: `environment`/`headers` accept plain strings or encrypted envelopes; envelopes are decrypted when materializing the config
@@ -378,9 +378,9 @@ console.log('Session prepared:', result.cloudAgentSessionId);
 - `githubRepo` or `gitUrl` (required): Repository to work on
 - `githubToken` or `gitToken` (optional, deprecated): Pre-generated authentication token for private repos
 - `kilocodeOrganizationId` (optional): Organization ID
-- `envVars` (optional): Environment variables (max 50, keys/values max 256 chars)
+- `envVars` (optional): Environment variables (max 50, keys max 128 chars, values max 4096 chars)
 - `encryptedSecrets` (optional): Encrypted environment variables for sensitive values (see below)
-- `setupCommands` (optional): Setup commands (max 20, each max 500 chars)
+- `setupCommands` (optional): Setup commands (max 20, each max 16,000 chars, 5-minute inactivity timeout and 8-minute hard timeout per command)
 - `mcpServers` (optional): MCP server configurations (max 20)
 - `upstreamBranch` (optional): Existing branch to checkout before execution
 - `autoCommit` (optional): Auto-commit and push changes after execution
@@ -656,11 +656,6 @@ if (session.initiatedAt) {
   autoCommit?: boolean;           // Auto-commit setting
   upstreamBranch?: string;        // Branch being worked on
 
-  // Configuration metadata (counts only, no values)
-  envVarCount?: number;           // Number of configured env vars
-  setupCommandCount?: number;     // Number of setup commands
-  mcpServerCount?: number;        // Number of MCP servers
-
   // Lifecycle timestamps (critical for idempotency)
   preparedAt?: number;            // Unix timestamp when prepared
   initiatedAt?: number;           // Unix timestamp when initiated
@@ -678,7 +673,7 @@ if (session.initiatedAt) {
 **Security Notes:**
 
 - Returns metadata only — no secrets (tokens, env var values, etc.)
-- Configuration counts (envVarCount, setupCommandCount, mcpServerCount) instead of actual values
+- Excludes configuration values (env vars, setup commands, MCP server configs)
 - Enforces user ownership — cannot query other users' sessions
 
 **Use Cases:**

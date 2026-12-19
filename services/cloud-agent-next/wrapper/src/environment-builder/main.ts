@@ -107,7 +107,9 @@ export function createEnvironmentBuildLogger(
       lines.push(line);
       pendingBytes += lineBytes;
       while (pendingBytes > MAX_PENDING_LOG_BYTES && head < lines.length) {
-        pendingBytes -= Buffer.byteLength(lines[head]!);
+        const evicted = lines[head];
+        if (evicted === undefined) break;
+        pendingBytes -= Buffer.byteLength(evicted);
         lines[head] = '';
         head += 1;
       }
@@ -121,9 +123,9 @@ export function createEnvironmentBuildLogger(
       }
       scheduleFlush();
     },
-    flush(): Promise<void> {
+    async flush(): Promise<void> {
       kick();
-      return draining ?? Promise.resolve();
+      while (draining !== undefined) await draining;
     },
   };
 }

@@ -162,6 +162,10 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
         expired?: boolean;
         updated_at: string;
         superseded_at?: string | null;
+        retired_at?: string | null;
+        utsSid?: string | null;
+        grant_id?: string | null;
+        grant_expires_at?: string | null;
       }
     >(
       (
@@ -263,6 +267,67 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
           }
         }
         return { rows: [] };
+      }
+      if (sql.includes('from "user_activity_tokens"') && sql.includes('"grant_expires_at"')) {
+        // The unified scoped read emitted by glanceableDeliveryDeps, selecting
+        // every glanceable kind for one (user_id, organization_id) scope.
+        await options.beforeIosTokens?.();
+        const rows = [...activityRows]
+          .filter(([, row]) => {
+            const kind: string = row.kind;
+            if (kind === 'ios_session_activity' || kind === 'android_session_ongoing') {
+              return (row.superseded_at ?? null) === null && (row.sessionId ?? null) !== null;
+            }
+            if (kind === 'ios_widget') {
+              return (
+                (row.retired_at ?? null) === null &&
+                (row.grant_expires_at == null || Date.parse(row.grant_expires_at) > Date.now())
+              );
+            }
+            return (
+              kind === 'ios_activity' || kind === 'ios_push_to_start' || kind === 'android_ongoing'
+            );
+          })
+          .filter(
+            ([, row]) =>
+              matches('user_id', row.userId ?? 'usr_1') &&
+              matches('organization_id', row.organizationId ?? null)
+          )
+          .sort(
+            ([, a], [, b]) => b.updated_at.localeCompare(a.updated_at) || b.id.localeCompare(a.id)
+          )
+          .map(([token, row]) => [
+            row.id,
+            token,
+            row.kind,
+            row.updated_at,
+            row.sessionId ?? null,
+            row.superseded_at ?? null,
+            row.retired_at ?? null,
+            row.utsSid ?? null,
+            row.grant_id ?? null,
+            row.grant_expires_at ?? null,
+            row.expired ?? false,
+          ]);
+        return {
+          rows: [
+            ...rows,
+            // These suites have always treated Android as an active destination.
+            [
+              'android-ongoing',
+              'android-ongoing',
+              'android_ongoing',
+              '1970-01-01T00:00:00.000Z',
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              false,
+            ],
+          ],
+        };
       }
       if (
         sql.includes('from "user_activity_tokens"') &&

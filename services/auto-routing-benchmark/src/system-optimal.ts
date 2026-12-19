@@ -79,9 +79,6 @@ type GridPoint = {
 export function optimizeThresholdPolicy(params: {
   router: AutoRouter;
   referencePolicy: { minAccuracy: number; accuracyNoiseBand: number };
-  // Optional explicit USD budget cap for the frontier router; defaults to the
-  // reference policy's held-out cost when omitted.
-  maxBudgetUsd?: number;
   // Same shrinkage formula and k as buildRoutingTable, applied on the train
   // split only: the train-only prior avoids leaking held-out cases into evaluation.
   accuracyShrinkK?: number;
@@ -255,11 +252,10 @@ export function optimizeThresholdPolicy(params: {
   if (points.some(point => point.cases !== reference.cases || point.routes !== reference.routes)) {
     return null;
   }
-  const frontierBudgetUsd = params.maxBudgetUsd ?? reference.costUsd;
   const eligible = points.filter(point =>
     params.router === 'efficient'
       ? point.accuracy >= reference.accuracy
-      : point.costUsd <= frontierBudgetUsd
+      : point.costUsd <= reference.costUsd
   );
   const chosen = eligible.toSorted(
     (a, b) =>

@@ -141,35 +141,6 @@ describe('optimizeThresholdPolicy', () => {
     }
   );
 
-  it('enforces an explicit maxBudgetUsd cap for the frontier router', () => {
-    const optimization = optimizeThresholdPolicy({
-      router: 'frontier',
-      referencePolicy: { minAccuracy: 0.95, accuracyNoiseBand: 0 },
-      maxBudgetUsd: 0.0005,
-      pairs: pairsFor([
-        {
-          model: 'reference',
-          train: { score: 1, costUsd: 0.02 },
-          heldOut: { score: 0.95, costUsd: 0.02 },
-        },
-        {
-          model: 'accurate',
-          train: { score: 0.9, costUsd: 0.001 },
-          heldOut: { score: 1, costUsd: 0.001 },
-        },
-        {
-          model: 'economical',
-          train: { score: 0.6, costUsd: 0.0000001 },
-          heldOut: { score: 0.9, costUsd: 0.0000001 },
-        },
-      ]),
-      profile: null,
-      pricing: noPricing,
-    });
-    expect(optimization?.estimatedRequestCostUsd).toBeLessThanOrEqual(0.0005);
-    expect(optimization?.heldOutAccuracy).toBeCloseTo(0.9);
-  });
-
   it('returns null when the held-out sample is too small', () => {
     const optimization = optimizeThresholdPolicy({
       router: 'efficient',

@@ -15,7 +15,7 @@ jest.mock('@/components/ui/dialog', () => ({
   DialogFooter: ({ children }: { children: ReactNode }) => children,
 }));
 
-import { describe, expect, it, jest } from '@jest/globals';
+import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import type { ReactNode } from 'react';
 import type { OpenAiChatGptStatus } from '@/lib/openai-chatgpt/status';
 import { CHATGPT_USAGE_SETTINGS_URL } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
@@ -23,6 +23,51 @@ import {
   canManageSharedServices,
   type ChatGptSharedServicesCardViewProps,
 } from './ChatGptSharedServicesCard';
+
+const ORG_ID = '00000000-0000-4000-8000-000000000001';
+
+const mockStatusQueryOptions = jest.fn((input: unknown, options: Record<string, unknown> = {}) => ({
+  queryKey: ['openAiChatGpt', 'status', input],
+  queryFn: async () => undefined,
+  ...options,
+}));
+const mockMutationOptions = jest.fn((options: Record<string, unknown> = {}) => ({
+  ...options,
+  mutationFn: jest.fn(),
+}));
+const mockTrpc = {
+  openAiChatGpt: {
+    status: {
+      queryOptions: mockStatusQueryOptions,
+      queryKey: (input: unknown) => ['openAiChatGpt', 'status', input],
+    },
+    disconnect: { mutationOptions: mockMutationOptions },
+    setEnabled: { mutationOptions: mockMutationOptions },
+  },
+  user: { linkAuthProvider: { mutationOptions: mockMutationOptions } },
+};
+const mockStatusQueryResult: {
+  data: OpenAiChatGptStatus | undefined;
+  isError: boolean;
+  refetch: () => Promise<void>;
+} = { data: undefined, isError: false, refetch: async () => undefined };
+const mockUseMutationResult = {
+  mutate: jest.fn(),
+  mutateAsync: jest.fn(async () => undefined),
+  isPending: false,
+  isError: false,
+  error: undefined,
+  reset: jest.fn(),
+};
+jest.mock('@/lib/trpc/utils', () => ({ useTRPC: () => mockTrpc }));
+jest.mock('@tanstack/react-query', () => ({
+  useQuery: () => mockStatusQueryResult,
+  useMutation: () => mockUseMutationResult,
+  useQueryClient: () => ({ invalidateQueries: jest.fn(), cancelQueries: jest.fn() }),
+}));
+jest.mock('@/components/profile/SignInMethodCodeDialog', () => ({
+  SignInMethodCodeDialog: () => null,
+}));
 
 const CARD_TITLE = 'OpenAI (ChatGPT) for shared services';
 const CONNECT_LABEL = 'Connect an OpenAI account';
@@ -175,6 +220,63 @@ describe('ChatGptSharedServicesCardView', () => {
     // The apostrophe is HTML-escaped in the markup, so the stable part is asserted.
     expect(html).toContain('load the shared services connection. Try again.');
     expect(html).toContain('Try again');
+  });
+});
+
+describe('ChatGptSharedServicesCard status query', () => {
+  afterEach(() => {
+    mockStatusQueryResult.data = undefined;
+    mockStatusQueryResult.isError = false;
+  });
+
+  it('isolates the shared-services status read and retries only transient failures', async () => {
+    jest.resetModules();
+    const [card, react, server, retry] = await Promise.all([
+      import('./ChatGptSharedServicesCard'),
+      import('react'),
+      import('react-dom/server'),
+      import('@/components/profile/account-query-retry'),
+    ]);
+    mockStatusQueryOptions.mockClear();
+
+    server.renderToStaticMarkup(
+      react.createElement(card.ChatGptSharedServicesCard, {
+        organizationId: ORG_ID,
+        codeChallenge: null,
+        onCodeChallengeChange: () => undefined,
+      })
+    );
+
+    expect(mockStatusQueryOptions).toHaveBeenCalledWith(
+      { organizationId: ORG_ID, scope: 'shared_services' },
+      {
+        trpc: { context: { skipBatch: true } },
+        retry: retry.retryTransientAccountQuery,
+        retryDelay: retry.accountQueryRetryDelay,
+      }
+    );
+  });
+
+  it('keeps showing hydrated status when a background refetch fails', async () => {
+    jest.resetModules();
+    mockStatusQueryResult.data = connectedStatus();
+    mockStatusQueryResult.isError = true;
+    const [card, react, server] = await Promise.all([
+      import('./ChatGptSharedServicesCard'),
+      import('react'),
+      import('react-dom/server'),
+    ]);
+
+    const html = server.renderToStaticMarkup(
+      react.createElement(card.ChatGptSharedServicesCard, {
+        organizationId: ORG_ID,
+        codeChallenge: null,
+        onCodeChallengeChange: () => undefined,
+      })
+    );
+
+    expect(html).toContain('Connected as shared@example.com');
+    expect(html).not.toContain("We couldn't load the shared services connection. Try again.");
   });
 });
 

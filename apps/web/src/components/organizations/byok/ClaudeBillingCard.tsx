@@ -20,6 +20,10 @@ import { ClaudeLogo } from '@/components/auth/ClaudeLogo';
 import type { ClaudeBillingOwnerInput } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import type { ClaudeBillingStatus } from '@/routers/claude-billing-router';
 import { claudeBillingOutcomeParam } from '@/lib/claude-billing/constants';
+import {
+  accountQueryRetryDelay,
+  retryTransientAccountQuery,
+} from '@/components/profile/account-query-retry';
 
 const LINKED_PLATFORMS_URL = 'https://platform.claude.com/linked-platforms';
 
@@ -358,7 +362,13 @@ function ClaudeBillingCardContent({
   const [connecting, setConnecting] = useState(false);
   const [lastShareSource, setLastShareSource] = useState<ClaudeBillingOwnerInput | null>(null);
   const input = { organizationId };
-  const statusQuery = useQuery(trpc.claudeBilling.status.queryOptions(input));
+  const statusQuery = useQuery(
+    trpc.claudeBilling.status.queryOptions(input, {
+      trpc: { context: { skipBatch: true } },
+      retry: retryTransientAccountQuery,
+      retryDelay: accountQueryRetryDelay,
+    })
+  );
   const invalidateBillingQueries = () =>
     Promise.all([
       queryClient.invalidateQueries(trpc.claudeBilling.status.pathFilter()),

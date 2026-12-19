@@ -23,6 +23,10 @@ import {
   SignInMethodCodeDialog,
   type SignInMethodChallenge,
 } from '@/components/profile/SignInMethodCodeDialog';
+import {
+  accountQueryRetryDelay,
+  retryTransientAccountQuery,
+} from '@/components/profile/account-query-retry';
 
 /**
  * The BYOK entry for a delegated "Sign in with ChatGPT" connection. It is not a
@@ -451,7 +455,13 @@ function OpenAiChatGptCardConnected({
     router.replace(openAiChatGptByokPath(organizationId));
   }, [openaiError, organizationId, router]);
 
-  const statusQuery = useQuery(trpc.openAiChatGpt.status.queryOptions(ownerInput));
+  const statusQuery = useQuery(
+    trpc.openAiChatGpt.status.queryOptions(ownerInput, {
+      trpc: { context: { skipBatch: true } },
+      retry: retryTransientAccountQuery,
+      retryDelay: accountQueryRetryDelay,
+    })
+  );
   const disconnectMutation = useMutation(
     trpc.openAiChatGpt.disconnect.mutationOptions({
       onSuccess: () => {
@@ -531,7 +541,7 @@ function OpenAiChatGptCardConnected({
       <OpenAiChatGptCardView
         status={statusQuery.data}
         authErrorCode={authErrorCode}
-        hasLoadError={statusQuery.isError}
+        hasLoadError={statusQuery.isError && statusQuery.data === undefined}
         hasDisconnectError={hasDisconnectError}
         onConnect={handleConnect}
         onDisconnect={handleDisconnect}

@@ -2046,9 +2046,9 @@ describe('FeedReader entrypoint', () => {
     expect(await reader.list(listHash)).toEqual({ status: 'refused' });
     expect(await reader.lists([listHash])).toEqual({ status: 'refused' });
     expect(await reader.bootstrap()).toEqual({ status: 'refused' });
-    expect(
-      await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])
-    ).toEqual({ status: 'refused' });
+    expect(await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])).toEqual({
+      status: 'refused',
+    });
     for (const method of ['jwks', 'head', 'list', 'lists', 'bootstrap', 'widgetRevocations']) {
       expect(warn).toHaveBeenCalledWith(
         JSON.stringify({

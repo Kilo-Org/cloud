@@ -1,0 +1,133 @@
+import { readFile, writeFile } from 'node:fs/promises';
+import { parseArgs } from 'node:util';
+import { RoutingTableSchema, type RoutingTable } from '@kilocode/auto-routing-contracts';
+import {
+  PoolAuditCatalogSchema,
+  auditPlatformPools,
+  normalizeBaseModelKey,
+  parseAaRows,
+  validateAaSnapshot,
+  type MatchedCandidateInput,
+} from '../src/pool-audit';
+
+async function readOptionalJson<T>(
+  path: string | undefined,
+  parse: (raw: unknown) => T
+): Promise<T | null> {
+  if (!path) return null;
+  return parse(JSON.parse(await readFile(path, 'utf8')));
+}
+
+async function main() {
+  const { values } = parseArgs({
+    options: {
+      'aa-snapshot': { type: 'string' },
+      catalog: { type: 'string' },
+      'efficient-table': { type: 'string' },
+      'frontier-table': { type: 'string' },
+      'current-efficient': { type: 'string' },
+      'current-frontier': { type: 'string' },
+      'frontier-max-cost': { type: 'string' },
+      'frontier-budget-multiplier': { type: 'string' },
+      out: { type: 'string' },
+    },
+  });
+
+  if (!values['aa-snapshot'] || !values.catalog) {
+    throw new Error(
+      'Usage: pool-audit --aa-snapshot <file> --catalog <file> [--efficient-table <file>] [--frontier-table <file>] [--current-efficient a,b] [--current-frontier a,b] [--frontier-max-cost 15] [--frontier-budget-multiplier 3] [--out <file>]'
+    );
+  }
+
+  const aaRaw = JSON.parse(await readFile(values['aa-snapshot'], 'utf8'));
+  const { snapshot } = validateAaSnapshot(aaRaw);
+  const catalog = PoolAuditCatalogSchema.parse(JSON.parse(await readFile(values.catalog, 'utf8')));
+  const efficientTable: RoutingTable | null = await readOptionalJson(
+    values['efficient-table'],
+    raw => RoutingTableSchema.parse(raw)
+  );
+  const frontierTable: RoutingTable | null = await readOptionalJson(values['frontier-table'], raw =>
+    RoutingTableSchema.parse(raw)
+  );
+
+  // Match AA rows to catalog models (preferring ~.../latest aliases where target matches).
+  const aliasByTarget = new Map<string, string>();
+  for (const m of catalog.data) {
+    if (
+      m.id.startsWith('~') &&
+      m.alias_target &&
+      !m.id.endsWith(':free') &&
+      !m.id.endsWith(':tee')
+    ) {
+      aliasByTarget.set(m.alias_target, m.id);
+    }
+  }
+  const catalogByNorm = new Map<string, string>();
+  for (const m of catalog.data) {
+    if (m.id.startsWith('~') || m.id.endsWith(':free') || m.id.endsWith(':tee')) continue;
+    const tail = m.id.split('/').pop() ?? m.id;
+    catalogByNorm.set(normalizeBaseModelKey(tail), aliasByTarget.get(m.id) ?? m.id);
+  }
+
+  const parsedRows = parseAaRows(snapshot);
+  const matchedCandidates: MatchedCandidateInput[] = [];
+  for (const aaRow of parsedRows) {
+    const kiloId = catalogByNorm.get(aaRow.baseModelKey);
+    if (kiloId) matchedCandidates.push({ kiloId, aaRow });
+  }
+
+  const currentEfficientModels = values['current-efficient']
+    ? values['current-efficient']
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean)
+    : [];
+  const currentFrontierModels = values['current-frontier']
+    ? values['current-frontier']
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean)
+    : [];
+
+  const result = auditPlatformPools({
+    aaSnapshot: aaRaw,
+    catalog,
+    matchedCandidates,
+    efficientTable,
+    frontierTable,
+    currentEfficientModels,
+    currentFrontierModels,
+    options: {
+      frontierMaxCostPerTaskUsd: values['frontier-max-cost']
+        ? Number(values['frontier-max-cost'])
+        : undefined,
+      frontierBudgetMultiplier: values['frontier-budget-multiplier']
+        ? Number(values['frontier-budget-multiplier'])
+        : undefined,
+    },
+  });
+
+  if (values.out) {
+    await writeFile(values.out, JSON.stringify(result, null, 2));
+  }
+  console.log(
+    JSON.stringify(
+      {
+        snapshotProvenance: result.snapshotProvenance,
+        efficientCount: result.efficient.selected.length,
+        efficientModels: result.efficient.selected.map(m => m.kiloId),
+        efficientWarnings: result.efficient.warnings,
+        frontierCount: result.frontier.selected.length,
+        frontierModels: result.frontier.selected.map(m => m.kiloId),
+        frontierWarnings: result.frontier.warnings,
+      },
+      null,
+      2
+    )
+  );
+}
+
+main().catch(err => {
+  console.error(err instanceof Error ? err.message : String(err));
+  process.exit(1);
+});

@@ -193,4 +193,75 @@ describe('pool-audit', () => {
       { model: 'unused/incumbent', winsCount: 0, top3Count: 0, zeroRouteCandidate: true },
     ]);
   });
+
+  it('parses AA rows by validated header index even when columns are reordered', () => {
+    const reorderedHeaders = [
+      'Model',
+      'Context Window',
+      'First Answer Token (s)',
+      'Cost per Task USD',
+      'Time per Task Minutes',
+      'Artificial Analysis Intelligence Index',
+    ];
+    const rows = [['Balanced Flagship High', '1M', '53.46', '$7.52', '21.3', '59']];
+    const parsed = parseAaRows({
+      scrapedAt: '2026-12-19T00:00:00.000Z',
+      headers: reorderedHeaders,
+      rows,
+    });
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]).toMatchObject({
+      modelName: 'Balanced Flagship High',
+      aaScore: 59,
+      costPerTaskUsd: 7.52,
+      timePerTaskMin: 21.3,
+      ttftSec: 53.46,
+      contextWindowTokens: 1_000_000,
+    });
+  });
+
+  it('enforces frontierBudgetMultiplier against live frontier reference cost', () => {
+    const rows = [
+      ['Balanced Flagship High', '59', '$7.52', '21.3', '53.46', '1M'],
+      ['Concise Cached Mid', '50', '$2.10', '8.0', '4.0', '256k'],
+    ];
+    const snapshot = makeSnapshot(rows);
+    const parsed = parseAaRows(snapshot);
+    const table = {
+      version: 'v1',
+      generatedAt: '2026-12-19T00:00:00Z',
+      minAccuracy: 0.7,
+      switchCostFactor: 3,
+      bestAccuracySwitchThreshold: 0.05,
+      source: 'benchmark',
+      routes: {
+        'implementation/code_generation': [
+          {
+            model: 'concise/cached-mid',
+            accuracy: 0.9,
+            avgCostUsd: 0.01,
+            estimatedRequestCostUsd: 0.01,
+            meetsThreshold: true,
+          },
+        ],
+      },
+    } as unknown as RoutingTable;
+
+    const result = auditPlatformPools({
+      aaSnapshot: snapshot,
+      catalog: makeCatalog(),
+      matchedCandidates: [
+        { kiloId: 'balanced/flagship', aaRow: parsed[0]! },
+        { kiloId: 'concise/cached-mid', aaRow: parsed[1]! },
+      ],
+      efficientTable: null,
+      frontierTable: table,
+      currentEfficientModels: [],
+      currentFrontierModels: [],
+      // 2x of $0.01 = $0.02 cap; balanced/flagship prod cost is ~$0.048, concise/cached-mid is ~$0.016
+      options: { minAaRows: 1, frontierBudgetMultiplier: 2.0 },
+    });
+
+    expect(result.frontier.selected.map(c => c.kiloId)).toEqual(['concise/cached-mid']);
+  });
 });

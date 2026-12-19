@@ -191,16 +191,45 @@ export function normalizeBaseModelKey(name: string): string {
     .trim();
 }
 
+function resolveAaColumnIndices(headers: readonly string[]): {
+  model: number;
+  score: number;
+  costPerTask: number;
+  timePerTask: number;
+  ttft: number;
+  contextWindow: number;
+  minLength: number;
+} {
+  // AA's table has a two-row thead (group headers + leaf headers). Leaf headers
+  // begin at the 'Model' column; flat header arrays also start at index 0.
+  const modelHeaderStart = headers.indexOf('Model');
+  const leafHeaders = modelHeaderStart >= 0 ? headers.slice(modelHeaderStart) : headers;
+  const idx = (name: (typeof REQUIRED_AA_HEADERS)[number]) => {
+    const i = leafHeaders.indexOf(name);
+    if (i < 0) throw new Error(`AA snapshot missing required leaf column: ${name}`);
+    return i;
+  };
+  const model = idx('Model');
+  const score = idx('Artificial Analysis Intelligence Index');
+  const costPerTask = idx('Cost per Task USD');
+  const timePerTask = idx('Time per Task Minutes');
+  const ttft = idx('First Answer Token (s)');
+  const contextWindow = idx('Context Window');
+  const minLength = Math.max(model, score, costPerTask, timePerTask, ttft, contextWindow) + 1;
+  return { model, score, costPerTask, timePerTask, ttft, contextWindow, minLength };
+}
+
 export function parseAaRows(snapshot: AaSnapshot): ParsedAaRow[] {
+  const cols = resolveAaColumnIndices(snapshot.headers);
   const parsed: ParsedAaRow[] = [];
   for (const cells of snapshot.rows) {
-    if (cells.length < 6) continue;
-    const modelName = cells[0]?.trim() ?? '';
-    const aaScore = parseNumber(cells[1] ?? '');
-    const costPerTaskUsd = parseNumber(cells[2] ?? '');
-    const timePerTaskMin = parseNumber(cells[3] ?? '');
-    const ttftSec = parseNumber(cells[4] ?? '');
-    const contextWindowTokens = parseContextTokens(cells[5] ?? '');
+    if (cells.length < cols.minLength) continue;
+    const modelName = cells[cols.model]?.trim() ?? '';
+    const aaScore = parseNumber(cells[cols.score] ?? '');
+    const costPerTaskUsd = parseNumber(cells[cols.costPerTask] ?? '');
+    const timePerTaskMin = parseNumber(cells[cols.timePerTask] ?? '');
+    const ttftSec = parseNumber(cells[cols.ttft] ?? '');
+    const contextWindowTokens = parseContextTokens(cells[cols.contextWindow] ?? '');
     if (
       !modelName ||
       aaScore === null ||
@@ -345,6 +374,7 @@ export function auditPlatformPools(params: {
   const frontierFlagshipRatio = opts.frontierFlagshipRatio ?? 0.88;
   const efficientParetoEpsilon = opts.efficientParetoEpsilon ?? 1.25;
   const frontierMaxCostPerTaskUsd = opts.frontierMaxCostPerTaskUsd ?? 15.0;
+  const frontierBudgetMultiplier = opts.frontierBudgetMultiplier ?? 3.0;
 
   const { snapshot, sha256 } = validateAaSnapshot(params.aaSnapshot, minAaRows);
   const modelsById = new Map(params.catalog.data.map(m => [m.id, m]));
@@ -481,8 +511,23 @@ export function auditPlatformPools(params: {
   // Frontier pool: frontier-relative floor + explicit budget envelope + multi-effort Pareto
   const froFloor = topPaidAaScore * frontierMinScoreRatio;
   const froFlagship = topPaidAaScore * frontierFlagshipRatio;
+  const liveFrontierCosts = params.frontierTable
+    ? Object.values(params.frontierTable.routes)
+        .map(candidates => candidates[0]?.estimatedRequestCostUsd ?? candidates[0]?.avgCostUsd)
+        .filter((cost): cost is number => typeof cost === 'number' && cost > 0)
+    : [];
+  const liveFrontierRefCostUsd =
+    liveFrontierCosts.length > 0
+      ? liveFrontierCosts.reduce((sum, c) => sum + c, 0) / liveFrontierCosts.length
+      : null;
+  const maxFrontierProdCostUsd =
+    liveFrontierRefCostUsd !== null ? liveFrontierRefCostUsd * frontierBudgetMultiplier : null;
   const froBudgetCandidates = eligible.filter(
-    c => c.aaRow.aaScore >= froFloor && c.aaRow.costPerTaskUsd <= frontierMaxCostPerTaskUsd
+    c =>
+      c.aaRow.aaScore >= froFloor &&
+      c.aaRow.costPerTaskUsd <= frontierMaxCostPerTaskUsd &&
+      (maxFrontierProdCostUsd === null ||
+        computeProdWeightedCostUsd(c.pricing, froProfile) <= maxFrontierProdCostUsd)
   );
   const froSelectedByModel = new Map<string, PoolCandidateReport>();
   for (const item of froBudgetCandidates) {

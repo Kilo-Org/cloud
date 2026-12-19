@@ -12,7 +12,10 @@ type ReadOptions = {
   size?: number;
 };
 
-function createTransfer(read: Uint8Array | ReadOptions = new Uint8Array()) {
+function createTransfer(
+  read: Uint8Array | ReadOptions = new Uint8Array(),
+  overrides: Partial<SandboxFileTransferPorts> = {}
+) {
   let options: ReadOptions;
   if (read instanceof Uint8Array) {
     options = {
@@ -25,9 +28,10 @@ function createTransfer(read: Uint8Array | ReadOptions = new Uint8Array()) {
   const sent: ControlPlaneSandboxFileWriteChunkFrame[] = [];
   let writtenSize = 0;
   const ports: SandboxFileTransferPorts = {
+    ...overrides,
     send: frame => {
       sent.push(frame);
-      return true;
+      return overrides.send?.(frame) ?? true;
     },
     request: async frame => {
       if (frame.type === 'sandbox.file.op') {
@@ -144,6 +148,43 @@ describe('SandboxFileTransfers base64', () => {
       ok: false,
       error: { code: 'protocol_error', message: 'File read size mismatch', retryable: false },
     });
+  });
+
+  it('admits a multi-chunk upload once before sending its chunks', async () => {
+    const content = Uint8Array.from(
+      { length: SANDBOX_FILE_CHUNK_BYTES * 2 + 17 },
+      (_, index) => index & 0xff
+    );
+    const admitWrite = vi.fn(() => true);
+    const writer = createTransfer(new Uint8Array(), { admitWrite });
+    const written = await writer.transfer.writeFile('/big', content);
+    expect(written).toEqual({ ok: true, value: { size: content.byteLength } });
+    expect(admitWrite).toHaveBeenCalledTimes(1);
+    expect(writer.sent).toHaveLength(3);
+  });
+
+  it('sends no chunks when upload admission fails', async () => {
+    const content = Uint8Array.from(
+      { length: SANDBOX_FILE_CHUNK_BYTES * 2 + 17 },
+      (_, index) => index & 0xff
+    );
+    const admitWrite = vi.fn(() => false);
+    const writer = createTransfer(new Uint8Array(), { admitWrite });
+    const written = await writer.transfer.writeFile('/big', content);
+    expect(written).toEqual({
+      ok: false,
+      error: { code: 'not_ready', message: 'The sandbox disconnected', retryable: true },
+    });
+    expect(admitWrite).toHaveBeenCalledTimes(1);
+    expect(writer.sent).toHaveLength(0);
+  });
+
+  it('retains zero-byte write validation without an early admission refusal', async () => {
+    const admitWrite = vi.fn(() => false);
+    const writer = createTransfer(new Uint8Array(), { admitWrite });
+    const written = await writer.transfer.writeFile('/empty', new Uint8Array());
+    expect(written).toEqual({ ok: true, value: { size: 0 } });
+    expect(admitWrite).not.toHaveBeenCalled();
   });
 
   it('performs no per-character indexOf scans while encoding or decoding', async () => {

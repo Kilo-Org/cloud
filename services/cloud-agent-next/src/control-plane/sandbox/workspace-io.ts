@@ -59,9 +59,17 @@ export class WorkspaceIo {
    * and bounded write windows. A chunk goes out only on the connection that opened its upload.
    */
   private readonly sandboxFileTransfers = new SandboxFileTransfers({
+    admitWrite: requestId => {
+      const socket = this.owners.pending.uploadSocket(requestId);
+      if (socket === undefined || !workspaceMutable(this.db) || this.owners.stop.inFlight()) {
+        this.owners.pending.dropUpload(requestId);
+        return false;
+      }
+      return true;
+    },
     send: frame => {
       const socket = this.owners.pending.uploadSocket(frame.requestId);
-      if (socket === undefined || !workspaceMutable(this.db) || this.owners.stop.inFlight()) {
+      if (socket === undefined) {
         this.owners.pending.dropUpload(frame.requestId);
         return false;
       }

@@ -2,10 +2,11 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import type {
-  ControlPlaneControlResult,
-  ControlPlaneSandboxRequestFrame,
-  ControlPlaneWrapperFrame,
+import {
+  SANDBOX_FILE_CHUNK_BYTES,
+  type ControlPlaneControlResult,
+  type ControlPlaneSandboxRequestFrame,
+  type ControlPlaneWrapperFrame,
 } from '../../shared/control-plane-protocol.js';
 import { initialAllocationState, type AllocationState } from './allocation.js';
 import { createPendingRequests } from './control-requests.js';
@@ -128,12 +129,15 @@ async function createFixture(
     lastActivityAt: 10,
   };
   const pending = createPendingRequests(() => 1_000);
-  const socket = {
+  let boundSocket = {
     deserializeAttachment: () => ({}),
     serializeAttachment: () => {},
   } as unknown as WebSocket;
+  const socket = boundSocket;
 
   const sentFrames: ControlPlaneWrapperFrame[] = [];
+  const sentStatements: number[] = [];
+  const framesBySocket = new Map<WebSocket, ControlPlaneWrapperFrame[]>();
   const waitUntilPromises: Promise<unknown>[] = [];
   const rescheduleCalls: number[] = [];
   const leaseJoins: Array<{ allocationId: string; renew: boolean }> = [];
@@ -145,6 +149,7 @@ async function createFixture(
   let holdReplies = false;
   let failRequests = false;
   let holdReschedules = false;
+  let stopping = false;
   let rescheduleGate: { promise: Promise<void>; resolve: () => void } | null = null;
 
   const replyFor = (frame: ControlPlaneSandboxRequestFrame): ControlPlaneControlResult => {
@@ -161,11 +166,11 @@ async function createFixture(
     return { ok: true, result: {} };
   };
 
-  const respond = (frame: ControlPlaneWrapperFrame) => {
+  const respond = (target: WebSocket, frame: ControlPlaneWrapperFrame) => {
     if (frame.type === 'sandbox.file.write.chunk') return true;
     const requestFrame = frame as ControlPlaneSandboxRequestFrame;
     if (!holdReplies) {
-      queueMicrotask(() => pending.reply(socket, requestFrame.requestId, replyFor(requestFrame)));
+      queueMicrotask(() => pending.reply(target, requestFrame.requestId, replyFor(requestFrame)));
     }
     return true;
   };
@@ -206,15 +211,17 @@ async function createFixture(
       },
     },
     wrapper: {
-      bound: () => socket,
-      send: (_socket: WebSocket, frame: ControlPlaneWrapperFrame) => {
+      bound: () => boundSocket,
+      send: (target: WebSocket, frame: ControlPlaneWrapperFrame) => {
         sentFrames.push(frame);
-        return respond(frame);
+        sentStatements.push(statements.length);
+        framesBySocket.set(target, [...(framesBySocket.get(target) ?? []), frame]);
+        return respond(target, frame);
       },
       attachment: () => null,
     },
     pending,
-    stop: { inFlight: () => false },
+    stop: { inFlight: () => stopping },
     snapshots: {
       fence: (reason?: string) => {
         fences.push(reason ?? '');
@@ -249,6 +256,19 @@ async function createFixture(
     pending,
     socket,
     sentFrames,
+    sentStatements,
+    framesOn(target: WebSocket) {
+      return framesBySocket.get(target) ?? [];
+    },
+    replaceSocket() {
+      const next = {
+        deserializeAttachment: () => ({}),
+        serializeAttachment: () => {},
+      } as unknown as WebSocket;
+      boundSocket = next;
+      pending.keepUploadsOn(next);
+      return next;
+    },
     waitUntilPromises,
     rescheduleCalls,
     leaseJoins,
@@ -272,6 +292,12 @@ async function createFixture(
       sqlite
         .prepare(`UPDATE workspace_spec SET desired_state = ? WHERE id = 'current'`)
         .run(value ? 'ready' : 'preparing');
+    },
+    setDesiredState(value: string) {
+      sqlite.prepare(`UPDATE workspace_spec SET desired_state = ? WHERE id = 'current'`).run(value);
+    },
+    setStopping(value: boolean) {
+      stopping = value;
     },
     setReadyGeneration(value: string) {
       sqlite
@@ -471,6 +497,72 @@ describe('WorkspaceIo activity touch', () => {
     expect(deleted.touchCount).toBe(0);
     expect(deleted.sentFrames).toHaveLength(0);
   });
+});
+
+describe('WorkspaceIo file upload admission', () => {
+  it('reads workspace mutability once across a multi-chunk upload', async () => {
+    const fixture = await createFixture();
+    fixture.setHoldReplies(true);
+    const content = new Uint8Array(SANDBOX_FILE_CHUNK_BYTES * 2 + 17);
+    const write = fixture.io.writeFile('/workspace/many', content);
+    await waitFor(
+      () => fixture.sentFrames.some(frame => frame.type === 'sandbox.file.write.begin'),
+      'write begin'
+    );
+    const begin = fixture.sentFrames.find(frame => frame.type === 'sandbox.file.write.begin');
+    if (begin?.type !== 'sandbox.file.write.begin') throw new Error('expected write begin');
+
+    // Count only the chunk batch between the begin reply and the end request.
+    fixture.statements.length = 0;
+    fixture.setHoldReplies(false);
+    fixture.reply(begin.requestId, { ok: true, result: {} });
+    await expect(write).resolves.toMatchObject({ ok: true });
+
+    const chunkIndices = fixture.sentFrames.flatMap((frame, index) =>
+      frame.type === 'sandbox.file.write.chunk' ? [index] : []
+    );
+    expect(chunkIndices).toHaveLength(3);
+    // One workspace_spec read admits the upload; each chunk sends with that same count.
+    expect(chunkIndices.map(index => fixture.sentStatements[index])).toEqual([1, 1, 1]);
+    const endIndex = fixture.sentFrames.findIndex(frame => frame.type === 'sandbox.file.write.end');
+    // The end request's own generation, dispatch and readiness checks add three reads to the one
+    // admission read; no read scales with the chunk count.
+    expect(fixture.sentStatements[endIndex]).toBe(4);
+  });
+
+  it.each(['deleted', 'stopping', 'socket'] as const)(
+    'refuses chunks after write.begin when the upload becomes %s',
+    async condition => {
+      const fixture = await createFixture();
+      fixture.setHoldReplies(true);
+      const write = fixture.io.writeFile(
+        '/workspace/a',
+        new Uint8Array(SANDBOX_FILE_CHUNK_BYTES * 2 + 1)
+      );
+      await waitFor(
+        () => fixture.sentFrames.some(frame => frame.type === 'sandbox.file.write.begin'),
+        'write begin'
+      );
+      const begin = fixture.sentFrames.find(frame => frame.type === 'sandbox.file.write.begin');
+      if (begin?.type !== 'sandbox.file.write.begin') throw new Error('expected write begin');
+
+      let replacement: WebSocket | null = null;
+      if (condition === 'deleted') fixture.setDesiredState('deleted');
+      if (condition === 'stopping') fixture.setStopping(true);
+      if (condition === 'socket') replacement = fixture.replaceSocket();
+
+      fixture.reply(begin.requestId, { ok: true, result: {} });
+      await expect(write).resolves.toEqual({
+        ok: false,
+        error: { code: 'not_ready', message: 'The sandbox disconnected', retryable: true },
+      });
+      const chunkFrames = (target: WebSocket) =>
+        fixture.framesOn(target).filter(frame => frame.type === 'sandbox.file.write.chunk');
+      expect(chunkFrames(fixture.socket)).toHaveLength(0);
+      if (replacement !== null) expect(chunkFrames(replacement)).toHaveLength(0);
+      expect(fixture.pending.uploads()).toBe(0);
+    }
+  );
 });
 
 describe('WorkspaceIo workspace_spec parsing', () => {

@@ -177,9 +177,7 @@ import {
   sessionReadTrpcError,
   sessionTrpcErrorCode,
 } from '@/lib/session-trpc-errors';
-import {
-  SessionReadUnavailableError,
-} from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
+import { SessionReadUnavailableError } from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
 
 /**
  * Retryable copy for a cloud-agent read that did not settle inside the mobile

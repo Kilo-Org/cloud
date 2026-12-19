@@ -935,13 +935,7 @@ describe('organizationCloudAgentNextRouter board and activity session read failu
     it.each([
       [
         'a marked wrapper socket loss',
-        () =>
-          workerTrpcError(
-            'SERVICE_UNAVAILABLE',
-            503,
-            true,
-            WRAPPER_SOCKET_LOSS_ERROR_CODE
-          ),
+        () => workerTrpcError('SERVICE_UNAVAILABLE', 503, true, WRAPPER_SOCKET_LOSS_ERROR_CODE),
         'worker_unavailable',
       ],
       ['a Worker timeout', () => workerTrpcError('TIMEOUT', 408, true), 'worker_unavailable'],
@@ -1029,13 +1023,7 @@ describe('organizationCloudAgentNextRouter board and activity session read failu
     it.each([
       [
         'a marked wrapper socket loss',
-        () =>
-          workerTrpcError(
-            'SERVICE_UNAVAILABLE',
-            503,
-            true,
-            WRAPPER_SOCKET_LOSS_ERROR_CODE
-          ),
+        () => workerTrpcError('SERVICE_UNAVAILABLE', 503, true, WRAPPER_SOCKET_LOSS_ERROR_CODE),
       ],
       [
         'an unmarked Worker SERVICE_UNAVAILABLE',

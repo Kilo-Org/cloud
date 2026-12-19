@@ -1502,7 +1502,6 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         instance['getStoredRuntimeToken'] = async (secret, destination, beforeRenew) =>
           renewStoredRuntimeAuthorization({
             beforeRenew,
-            audienceMode: () => 'per-destination',
             destination,
             metadata: await instance.getMetadata(),
             getAuthorization: () => instance.ctx.storage.get(RUNTIME_AUTHORIZATION_KEY),
@@ -1513,11 +1512,11 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
               await instance.ctx.storage.put('session_metadata', updated);
               Object.assign(instance, { metadata: updated });
             },
-            renew: (authorization, audienceMode) =>
+            renew: authorization =>
               renewRuntimeAuthorization({
                 authorization,
                 secret,
-                audienceMode,
+                audienceMode: 'per-destination',
                 connectionString: 'fake',
                 now: new Date(Date.now()),
                 adapters: {

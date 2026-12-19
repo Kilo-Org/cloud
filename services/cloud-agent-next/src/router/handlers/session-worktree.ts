@@ -66,7 +66,6 @@ import { runtimeAuthorizationLifetime } from '../../session/runtime-authorizatio
 import {
   issuedRuntimeTokenAuth,
   issuedRuntimeTokens,
-  runtimeTokenAudienceMode,
   type DelegatedRuntimeTokens,
 } from '../../session/runtime-authorization-persistence.js';
 import { getWorktreeWorkspacePath } from '../../workspace.js';
@@ -701,7 +700,7 @@ async function createDestinationRuntimeAuthorization(
         ...(organizationId ? { organizationId } : {}),
         environment: resolveRuntimeEnvironment(ctx.env.ENVIRONMENT),
         ...runtimeAuthorizationLifetime(ctx.env),
-        audienceMode: runtimeTokenAudienceMode(),
+        audienceMode: 'per-destination',
       });
       return {
         ...issuedRuntimeTokens(created.tokens),
@@ -728,7 +727,7 @@ async function createDestinationRuntimeAuthorization(
       resourceId: progress.cloudAgentSessionId,
       environment: resolveRuntimeEnvironment(ctx.env.ENVIRONMENT),
       ...runtimeAuthorizationLifetime(ctx.env),
-      audienceMode: runtimeTokenAudienceMode(),
+      audienceMode: 'per-destination',
       onAdmissionRejected: reason =>
         logRuntimeAuthorizationDiagnostic(progress.cloudAgentSessionId, 'admission', reason),
       ...(organizationId ? { organizationId } : {}),

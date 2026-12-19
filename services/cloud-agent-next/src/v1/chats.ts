@@ -7,10 +7,7 @@ import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-author
 import { readCloudAgentNextSecret } from '../secrets.js';
 import { sessionIngest } from '../session-ingest-auth.js';
 import { runtimeAuthorizationLifetime } from '../session/runtime-authorization-lifetime.js';
-import {
-  runtimeTokenAudienceMode,
-  runtimeTokenAuth,
-} from '../session/runtime-authorization-persistence.js';
+import { runtimeTokenAuth } from '../session/runtime-authorization-persistence.js';
 import {
   generateKiloSessionId,
   workspaceAnchorSessionId,
@@ -350,7 +347,7 @@ export async function createChat(
       resourceId: cloudAgentSessionId,
       environment: resolveRuntimeEnvironment(env.ENVIRONMENT),
       ...runtimeAuthorizationLifetime(env),
-      audienceMode: runtimeTokenAudienceMode(),
+      audienceMode: 'per-destination',
       ...(auth.principal.orgId === null ? {} : { organizationId: auth.principal.orgId }),
     }).catch((error: unknown) => {
       if (error instanceof RuntimeAuthorizationRevokedError)

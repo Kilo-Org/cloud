@@ -41,7 +41,6 @@ import { fetchSessionMetadata } from './metadata.js';
 import jwt from 'jsonwebtoken';
 import { logRuntimeAuthorizationDiagnostic } from './runtime-authorization-diagnostics.js';
 import { runtimeAuthorizationLifetime } from './runtime-authorization-lifetime.js';
-import { runtimeTokenAudienceMode } from './runtime-authorization-persistence.js';
 import {
   invalidateWorkspaceAuthorityStatus,
   renewWorkspaceAuthorityForUserSend,
@@ -270,7 +269,7 @@ export async function completeRuntimeAuthorizationRecovery(
     resourceId: metadata.identity.sessionId,
     environment: resolveRuntimeEnvironment(ctx.env.ENVIRONMENT),
     ...runtimeAuthorizationLifetime(ctx.env),
-    audienceMode: runtimeTokenAudienceMode(),
+    audienceMode: 'per-destination',
     onAdmissionRejected: reason =>
       logRuntimeAuthorizationDiagnostic(cloudAgentSessionId, 'admission', reason),
     ...(metadata.identity.orgId ? { organizationId: metadata.identity.orgId } : {}),

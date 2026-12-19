@@ -148,7 +148,6 @@ import {
   issuedRuntimeToken,
   issuedRuntimeTokenAuth,
   issuedRuntimeTokens,
-  runtimeTokenAudienceMode,
   type DelegatedRuntimeTokens,
 } from './runtime-authorization-persistence.js';
 import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
@@ -1110,7 +1109,7 @@ async function issueSessionRuntimeAuthorization(
       resourceId: cloudAgentSessionId,
       environment: resolveRuntimeEnvironment(ctx.env.ENVIRONMENT),
       ...runtimeAuthorizationLifetime(ctx.env),
-      audienceMode: runtimeTokenAudienceMode(),
+      audienceMode: 'per-destination',
       onAdmissionRejected: reason =>
         logRuntimeAuthorizationDiagnostic(cloudAgentSessionId, 'admission', reason),
       ...(orgId ? { organizationId: orgId } : {}),

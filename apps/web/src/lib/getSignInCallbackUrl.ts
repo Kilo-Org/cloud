@@ -108,31 +108,32 @@ function isValidIntegrationOAuthConnectCallbackPath(path: string): boolean {
   );
 }
 
+/**
+ * Sign-in attribution query parameters that may be carried through sign-in
+ * navigation and callback redirects. Order matters: tests assert this exact
+ * emission order through the sign-in callback redirect.
+ */
+export const PRESERVED_SIGN_IN_QUERY_PARAMS = [
+  'source',
+  'im_ref',
+  '_saasquatch',
+  'rsCode',
+  'rsShareMedium',
+  'rsEngagementMedium',
+  'utm_source',
+  'utm_medium',
+  'utm_campaign',
+  'utm_term',
+  'utm_content',
+] as const;
+
 export default function getSignInCallbackUrl(searchParams?: NextAppSearchParams): string {
   const callbackParams = new URLSearchParams();
 
-  if (typeof searchParams?.source === 'string' && searchParams?.source) {
-    callbackParams.set('source', searchParams?.source);
-  }
-
-  // Order matters: tests assert this exact emission order through the
-  // sign-in callback redirect (see getSignInCallbackUrl.test.ts).
-  const trackingParams = [
-    'im_ref',
-    '_saasquatch',
-    'rsCode',
-    'rsShareMedium',
-    'rsEngagementMedium',
-    'utm_source',
-    'utm_medium',
-    'utm_campaign',
-    'utm_term',
-    'utm_content',
-  ] as const;
-  for (const trackingParam of trackingParams) {
-    const value = searchParams?.[trackingParam];
+  for (const key of PRESERVED_SIGN_IN_QUERY_PARAMS) {
+    const value = searchParams?.[key];
     if (typeof value === 'string' && value) {
-      callbackParams.set(trackingParam, value);
+      callbackParams.set(key, value);
     }
   }
 

@@ -2097,11 +2097,15 @@ describe('scheduler (production migrations and real SQLite)', () => {
     // Materialization stays one insert per row: the block guard is a run-scoped read done
     // once per pass, not a per-row scan over the chunk table.
     expect(insertPlan).not.toContain('scheduler_chunks');
-    const lanesPlan = explainPlan(sqlite, SCHEDULER_MATERIALIZED_LANES_SQL);
-    expect(lanesPlan).toContain(
-      'SEARCH scheduler_chunks USING INDEX IX_scheduler_chunks_run_id (run_id=?)'
-    );
-    expect(lanesPlan).not.toContain('SCAN scheduler_chunks');
+    for (const analyzed of [false, true]) {
+      if (analyzed) sqlite.exec('ANALYZE');
+      const lanesPlan = explainPlan(sqlite, SCHEDULER_MATERIALIZED_LANES_SQL);
+      expect(lanesPlan).toContain(
+        'SEARCH scheduler_chunks USING COVERING INDEX IX_scheduler_chunks_run_lane (run_id=?)'
+      );
+      expect(lanesPlan).not.toContain('SCAN scheduler_chunks');
+      expect(lanesPlan).not.toContain('USE TEMP B-TREE FOR GROUP BY');
+    }
   });
 
   it('folds setup reads and the run status read into materialization batches', async () => {

@@ -585,6 +585,20 @@ async function botKeyRoute(
         store.revokeOidcPolicy({ ...session, policyId: route.policyId })
       );
       if (outcome === 'revoked') {
+        // Best-effort immediate publish of the `grant` sid revocation entry; the row is already
+        // committed in `uts.revocations`, so backfill covers any transient publish failure.
+        const nowMs = Date.now();
+        await deps
+          .publish([
+            {
+              kind: 'grant',
+              id: route.policyId,
+              revokedAt: nowMs,
+              expiresAt: nowMs + 20 * 60 * 1000,
+              revokedBefore: null,
+            },
+          ])
+          .catch(() => undefined);
         return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
       }
       if (outcome === 'invalid_session') return invalidSession(deps.config);

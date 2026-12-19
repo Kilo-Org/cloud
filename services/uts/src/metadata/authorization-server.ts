@@ -94,15 +94,34 @@ export function authorizationServerMetadata(
       UTS_GRANT_TYPES.refreshToken,
       ...(deviceServed ? [UTS_GRANT_TYPES.deviceCode] : []),
       UTS_GRANT_TYPES.tokenExchange,
-      ...(oauth.deps.workloadOidc ? [UTS_GRANT_TYPES.jwtBearer] : []),
+      ...(oauth.deps.workloadOidc
+        ? [UTS_GRANT_TYPES.jwtBearer, UTS_GRANT_TYPES.clientCredentials]
+        : []),
     ],
     code_challenge_methods_supported: ['S256'],
     token_endpoint_auth_methods_supported: [
       'none',
-      ...(webClientReady ? ['private_key_jwt'] : []),
+      ...(webClientReady || oauth.deps.workloadOidc ? ['private_key_jwt'] : []),
       ...(attestReady ? [UTS_ATTEST_JWT_CLIENT_AUTH] : []),
     ],
-    ...(webClientReady ? { token_endpoint_auth_signing_alg_values_supported: ['EdDSA'] } : {}),
+    ...(oauth.deps.workloadOidc
+      ? {
+          token_endpoint_auth_signing_alg_values_supported: [
+            'EdDSA',
+            'ES256',
+            'ES384',
+            'ES512',
+            'RS256',
+            'RS384',
+            'RS512',
+            'PS256',
+            'PS384',
+            'PS512',
+          ],
+        }
+      : webClientReady
+        ? { token_endpoint_auth_signing_alg_values_supported: ['EdDSA'] }
+        : {}),
     // draft-ietf-oauth-attestation-based-client-auth-11 section 8.
     ...(attestReady
       ? {

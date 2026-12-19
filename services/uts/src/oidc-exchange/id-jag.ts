@@ -6,11 +6,14 @@ import type { DpopCheck } from '../oauth/dpop';
 import {
   type IsServiceAccountActive,
   type SignWorkloadInferenceToken,
-  WORKLOAD_OIDC_ALLOWED_SCOPE,
+  WORKLOAD_OIDC_EXT_AUTH_SCOPES,
+  type WorkloadExtAuthScope,
   type WorkloadOidcMintError,
   type WorkloadOidcMintResult,
+  defaultWorkloadScopeForResources,
+  isWorkloadExtAuthScope,
   mintForTrustPolicies,
-  namesWorkloadInferenceTarget,
+  namesWorkloadTarget,
 } from './endpoint';
 import { listActiveOidcPoliciesForBot } from './store';
 import {
@@ -104,11 +107,16 @@ export async function exchangeIdJagAssertion(params: {
   if (!request.clientId.startsWith('bot-sa-')) {
     return refusal('invalid_grant', 'client_id must be a managed service account ID');
   }
-  if ((request.scope?.trim() || WORKLOAD_OIDC_ALLOWED_SCOPE) !== WORKLOAD_OIDC_ALLOWED_SCOPE) {
-    return refusal(
-      'invalid_scope',
-      `ID-JAG tokens are restricted to ${WORKLOAD_OIDC_ALLOWED_SCOPE}`
-    );
+  const explicitScope = request.scope?.trim();
+  let explicitValidatedScope: WorkloadExtAuthScope | null = null;
+  if (explicitScope !== undefined && explicitScope !== '') {
+    if (!isWorkloadExtAuthScope(explicitScope)) {
+      return refusal(
+        'invalid_scope',
+        `ID-JAG tokens are restricted to ${WORKLOAD_OIDC_EXT_AUTH_SCOPES.join(', ')}`
+      );
+    }
+    explicitValidatedScope = explicitScope;
   }
   if (decodeUnverifiedJwtType(request.assertion) !== UTS_ID_JAG_JWT_TYPE) {
     return refusal('invalid_grant', `assertion must be an ID-JAG (typ ${UTS_ID_JAG_JWT_TYPE})`);
@@ -146,6 +154,25 @@ export async function exchangeIdJagAssertion(params: {
   if (request.resources.some(resource => !unverifiedResources.includes(resource))) {
     return refusal('invalid_target', 'resource must be a resource the ID-JAG names');
   }
+  if (
+    request.resources.length > 0 &&
+    defaultWorkloadScopeForResources(request.resources, environment) === null
+  ) {
+    return refusal('invalid_target', 'resource must name an allowed AI gateway or MCP target');
+  }
+  const inferredScope: WorkloadExtAuthScope =
+    explicitValidatedScope ??
+    defaultWorkloadScopeForResources(
+      request.resources.length > 0 ? request.resources : unverifiedResources,
+      environment
+    ) ??
+    WORKLOAD_OIDC_EXT_AUTH_SCOPES[0];
+  if (
+    request.resources.length > 0 &&
+    !namesWorkloadTarget(inferredScope, request.resources, environment)
+  ) {
+    return refusal('invalid_target', `resource does not match requested scope ${inferredScope}`);
+  }
 
   const claims = idJagClaimsSchema(utsIssuer, request.clientId, proofJkt);
   const { proof } = request.dpop;
@@ -164,13 +191,17 @@ export async function exchangeIdJagAssertion(params: {
       const parsed = claims.safeParse(payload);
       if (!parsed.success) return false;
       const named = resourcesOfClaim(parsed.data.resource);
+      const scopeExplicitlyAuthorized =
+        inferredScope === WORKLOAD_OIDC_EXT_AUTH_SCOPES[0]
+          ? parsed.data.scope === undefined || parsed.data.scope.split(' ').includes(inferredScope)
+          : parsed.data.scope !== undefined && parsed.data.scope.split(' ').includes(inferredScope);
       return (
-        (parsed.data.scope === undefined ||
-          parsed.data.scope.split(' ').includes(WORKLOAD_OIDC_ALLOWED_SCOPE)) &&
-        namesWorkloadInferenceTarget(named, environment) &&
+        scopeExplicitlyAuthorized &&
+        namesWorkloadTarget(inferredScope, named, environment) &&
         request.resources.every(resource => named.includes(resource))
       );
     },
+    targetScope: inferredScope,
     dpopProof: proof,
     signInferenceToken: params.signInferenceToken,
     isServiceAccountActive: params.isServiceAccountActive,

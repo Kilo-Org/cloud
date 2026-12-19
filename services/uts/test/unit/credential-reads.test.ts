@@ -447,7 +447,7 @@ describe('OIDC policy session validation', () => {
     expect(fake.calls.executes).toBe(1);
   });
 
-  it('revokeOidcPolicy validates without a transaction, locks, or org_bot_keys scan', async () => {
+  it('revokeOidcPolicy validates without locks or org_bot_keys scan and atomically records revocation feed entry', async () => {
     const fake = recordingStore();
     fake.setHolderRows([{ selectedSsoConnection: null, selectedSsoOrganization: null }]);
     fake.setUpdateRows([{ id: 'policy_1' }]);
@@ -459,9 +459,9 @@ describe('OIDC policy session validation', () => {
     });
 
     expect(result).toBe('revoked');
-    expect(fake.calls.transactions).toBe(0);
+    expect(fake.calls.transactions).toBe(1);
     expect(fake.calls.shareLocks).toBe(0);
-    expect(fake.calls.executes).toBe(1);
+    expect(fake.calls.executes).toBe(2);
   });
 
   it('preserves OIDC policy refusal outcomes', async () => {

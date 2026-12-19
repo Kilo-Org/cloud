@@ -1,7 +1,11 @@
 import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_API_MCP_READ_SCOPE,
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
+  KILO_MCP_CATALOG_READ_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  WORKLOAD_OIDC_CLIENT_ID,
   RuntimeDelegationDeadlineSchema,
   UTS_TOKEN_EXCHANGE_TARGET_PARAM,
   UtsProcedureTargetSchema,
@@ -35,6 +39,9 @@ import type { FeedPublish } from '../revocation/publish';
 import { type ScopeRegistry, clientScopeRefusal } from '../scopes/policy';
 import type { SignerAccess } from '../token/mint';
 import { type WorkGrantService, exchangeWorkSource } from '../workflow-grants/work-source';
+import type { IsServiceAccountActive } from '../oidc-exchange/endpoint';
+import type { WorkloadOidcStoreAccess } from '../oidc-exchange/http-handler';
+import { exchangeWorkloadOidcDelegated } from '../oidc-exchange/store';
 import { type ExchangeLimit, type ExchangeWindows, exchangeRetryAfter } from './limits';
 import type { PepperProof, RuntimeDelegations } from './delegations';
 
@@ -111,6 +118,10 @@ export type ExchangeDeps = {
   sign: SignerAccess;
   scopes: ScopeRegistry;
   exchange: ExchangeService;
+  workloadOidcExchange?: {
+    withStore: WorkloadOidcStoreAccess;
+    isServiceAccountActive: IsServiceAccountActive;
+  };
 };
 
 /** A verified subject token. */
@@ -352,13 +363,24 @@ export async function handleTokenExchange(
       'an organization pending-interactions consent is required'
     );
   }
+  const isWorkloadOidcMcpSubject =
+    claims.client_id === WORKLOAD_OIDC_CLIENT_ID &&
+    claims.sub.startsWith('bot-sa-') &&
+    claims.org !== undefined &&
+    deadline === undefined &&
+    deps.workloadOidcExchange !== undefined &&
+    (claims.scope === KILO_MCP_CATALOG_READ_SCOPE ||
+      claims.scope === KILO_MCP_CATALOG_INVOKE_SCOPE) &&
+    (scope === KILO_API_MCP_READ_SCOPE || scope === KILO_API_MCP_CALL_SCOPE);
+
   if (
-    client.kind === 'unknown' ||
-    clientScopeRefusal(
-      [claims.scope],
-      { kind: client.kind, clientId: claims.client_id },
-      deps.scopes
-    ) !== null
+    !isWorkloadOidcMcpSubject &&
+    (client.kind === 'unknown' ||
+      clientScopeRefusal(
+        [claims.scope],
+        { kind: client.kind, clientId: claims.client_id },
+        deps.scopes
+      ) !== null)
   ) {
     return oauthError('invalid_grant', 400, 'the subject token is invalid, expired or revoked');
   }
@@ -378,42 +400,76 @@ export async function handleTokenExchange(
   const expiresAt = nowSeconds + lifetime;
 
   // 6. The store transaction.
-  const input: DelegatedExchangeInput = {
-    environment: config.environment,
-    clientKind: client.kind,
-    accountId: claims.sub,
-    clientId: claims.client_id,
-    grantId: claims.sid,
-    orgId: claims.org ?? null,
-    subjectScope: claims.scope,
-    subjectIssuedAt: new Date(claims.iat * 1000),
-    subjectTokenId: claims.jti,
-    subjectKid: kid,
-    scope,
-    actor,
-    lifetimeSeconds: lifetime,
-  };
-  let stored;
+  let stored:
+    | { outcome: 'issued'; tokenId: string }
+    | { outcome: 'invalid_scope' | 'invalid_grant' | 'pepper_unavailable' };
   let delegationId: string | undefined;
-  try {
-    if (deadline === undefined) {
-      stored = await deps.grants(grants => grants.exchangeDelegated(input));
-    } else {
-      const runtime = exchange.runtime;
-      if (runtime === undefined) return oauthError('unsupported_grant_type', 400);
-      delegationId = crypto.randomUUID();
-      const pepper = await runtime.pepper(delegationId);
-      if (pepper === null) return temporarilyUnavailable();
-      stored = await runtime.store.create({
-        ...input,
-        id: delegationId,
-        deadline: new Date(deadline * 1000),
-        pepper,
-        tokenExpiresAt: new Date(expiresAt * 1000),
-      });
+  if (
+    isWorkloadOidcMcpSubject &&
+    deps.workloadOidcExchange !== undefined &&
+    claims.org !== undefined
+  ) {
+    const workloadExchange = deps.workloadOidcExchange;
+    const orgId = claims.org;
+    try {
+      const accountStatus = await workloadExchange.isServiceAccountActive(orgId, claims.sub);
+      if (accountStatus === 'unavailable') return temporarilyUnavailable();
+      stored = await workloadExchange.withStore(store =>
+        exchangeWorkloadOidcDelegated(store, {
+          environment: config.environment,
+          policyId: claims.sid,
+          orgId,
+          botUserId: claims.sub,
+          clientId: claims.client_id,
+          subjectScope: claims.scope,
+          subjectIssuedAt: new Date(claims.iat * 1000),
+          subjectTokenId: claims.jti,
+          subjectKid: kid,
+          scope,
+          actor,
+          lifetimeSeconds: lifetime,
+          serviceAccountActive: accountStatus === 'active',
+        })
+      );
+    } catch (error) {
+      return failureResponse(error, 'token_exchange');
     }
-  } catch (error) {
-    return failureResponse(error, 'token_exchange');
+  } else {
+    const input: DelegatedExchangeInput = {
+      environment: config.environment,
+      clientKind: client.kind === 'unknown' ? 'third_party' : client.kind,
+      accountId: claims.sub,
+      clientId: claims.client_id,
+      grantId: claims.sid,
+      orgId: claims.org ?? null,
+      subjectScope: claims.scope,
+      subjectIssuedAt: new Date(claims.iat * 1000),
+      subjectTokenId: claims.jti,
+      subjectKid: kid,
+      scope,
+      actor,
+      lifetimeSeconds: lifetime,
+    };
+    try {
+      if (deadline === undefined) {
+        stored = await deps.grants(grants => grants.exchangeDelegated(input));
+      } else {
+        const runtime = exchange.runtime;
+        if (runtime === undefined) return oauthError('unsupported_grant_type', 400);
+        delegationId = crypto.randomUUID();
+        const pepper = await runtime.pepper(delegationId);
+        if (pepper === null) return temporarilyUnavailable();
+        stored = await runtime.store.create({
+          ...input,
+          id: delegationId,
+          deadline: new Date(deadline * 1000),
+          pepper,
+          tokenExpiresAt: new Date(expiresAt * 1000),
+        });
+      }
+    } catch (error) {
+      return failureResponse(error, 'token_exchange');
+    }
   }
   if (stored.outcome === 'pepper_unavailable') return temporarilyUnavailable();
   if (stored.outcome !== 'issued') {

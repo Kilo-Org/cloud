@@ -1,12 +1,18 @@
 import {
+  KILO_MCP_AUDIENCE,
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
+  KILO_MCP_CATALOG_READ_SCOPE,
+  UTS_CLIENT_AUTHENTICATION_JWT_TYPE,
   UTS_ID_JAG_JWT_TYPE,
   UTS_ID_TOKEN_TYPE_URN,
   UTS_JWT_TOKEN_TYPE_URN,
   UTS_OIDC_MIN_TTL_SECONDS,
+  audienceOfScope,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import type { IdentityStore } from '../db/client';
-import { consumeProof } from '../grants/refresh-queries';
+import { consumeJtiUse, consumeProof } from '../grants/refresh-queries';
+import type { JtiUse } from '../bff/client-auth';
 import type { DpopProof } from '../oauth/dpop';
 import { audiencesOfResources, resourceTargetMismatch, targetMismatch } from '../oauth/params';
 import { matchOidcExtraClaims, matchOidcSubject } from './match';
@@ -27,17 +33,74 @@ export const WORKLOAD_OIDC_ALLOWED_SCOPE = 'kilo-gateway:inference';
 export const WORKLOAD_OIDC_AUDIENCE = 'kilo-gateway';
 export const WORKLOAD_OIDC_GATEWAY_MAX_TTL_SECONDS = 600;
 
-/** RFC 8707: whether `resources` name the AI gateway inference target in `environment`. */
-export function namesWorkloadInferenceTarget(
+export const WORKLOAD_OIDC_MCP_SCOPES = [
+  KILO_MCP_CATALOG_READ_SCOPE,
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
+] as const;
+
+export const WORKLOAD_OIDC_EXT_AUTH_SCOPES = [
+  WORKLOAD_OIDC_ALLOWED_SCOPE,
+  KILO_MCP_CATALOG_READ_SCOPE,
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
+] as const;
+
+export type WorkloadExtAuthScope = (typeof WORKLOAD_OIDC_EXT_AUTH_SCOPES)[number];
+
+export function isWorkloadExtAuthScope(scope: string): scope is WorkloadExtAuthScope {
+  return (WORKLOAD_OIDC_EXT_AUTH_SCOPES as readonly string[]).includes(scope);
+}
+
+/**
+ * Per-policy scope opt-in gate:
+ * - Existing policies (no MCP `scope` pin in `extraClaims`) authorize only `kilo-gateway:inference`.
+ * - Minting `kilo-mcp:catalog.read` or `kilo-mcp:catalog.invoke` requires the matched trust policy
+ *   to explicitly opt in via `extraClaims.scope` containing that exact scope token.
+ */
+export function policyAllowsWorkloadScope(
+  policy: Pick<StoredOidcTrustPolicy, 'extraClaims'>,
+  scope: WorkloadExtAuthScope
+): boolean {
+  if (scope === WORKLOAD_OIDC_ALLOWED_SCOPE) return true;
+  const pinnedScope = policy.extraClaims['scope'];
+  if (typeof pinnedScope !== 'string' || pinnedScope.trim() === '') return false;
+  return pinnedScope.trim().split(/\s+/).includes(scope);
+}
+
+/** RFC 8707: whether `resources` name the exact target for `scope` in `environment`. */
+export function namesWorkloadTarget(
+  scope: WorkloadExtAuthScope,
   resources: readonly string[],
   environment: UtsEnvironment
 ): boolean {
   const named = audiencesOfResources(resources, environment);
   return (
     named !== null &&
-    !targetMismatch([WORKLOAD_OIDC_ALLOWED_SCOPE], named) &&
-    !resourceTargetMismatch([WORKLOAD_OIDC_ALLOWED_SCOPE], resources, environment)
+    !targetMismatch([scope], named) &&
+    !resourceTargetMismatch([scope], resources, environment)
   );
+}
+
+/** RFC 8707: whether `resources` name any allowed workload/MCP target in `environment`. */
+export function defaultWorkloadScopeForResources(
+  resources: readonly string[],
+  environment: UtsEnvironment
+): WorkloadExtAuthScope | null {
+  if (resources.length === 0) return WORKLOAD_OIDC_ALLOWED_SCOPE;
+  if (namesWorkloadTarget(WORKLOAD_OIDC_ALLOWED_SCOPE, resources, environment)) {
+    return WORKLOAD_OIDC_ALLOWED_SCOPE;
+  }
+  if (namesWorkloadTarget(KILO_MCP_CATALOG_READ_SCOPE, resources, environment)) {
+    return KILO_MCP_CATALOG_READ_SCOPE;
+  }
+  return null;
+}
+
+/** RFC 8707: whether `resources` name the AI gateway inference target in `environment`. */
+export function namesWorkloadInferenceTarget(
+  resources: readonly string[],
+  environment: UtsEnvironment
+): boolean {
+  return namesWorkloadTarget(WORKLOAD_OIDC_ALLOWED_SCOPE, resources, environment);
 }
 
 export interface WorkloadOidcExchangeRequest {
@@ -78,6 +141,7 @@ export type SignWorkloadInferenceToken = (claims: {
   aud: string;
   scope: string;
   expiresInSeconds: number;
+  sid?: string;
 }) => Promise<string>;
 
 export type ServiceAccountActiveStatus = 'active' | 'inactive' | 'unavailable';
@@ -130,13 +194,23 @@ export async function exchangeWorkloadOidcToken(params: {
   }
 
   // An ID-JAG is sender-constrained and redeemed only at the JWT bearer grant (src/oidc-exchange/
-  // id-jag.ts): as a subject token here it would mint without its DPoP proof.
-  if (decodeUnverifiedJwtType(request.subjectToken) === UTS_ID_JAG_JWT_TYPE) {
+  // id-jag.ts), and a client-authentication assertion is single-use at client_credentials only.
+  const unverifiedTyp = decodeUnverifiedJwtType(request.subjectToken);
+  if (unverifiedTyp === UTS_ID_JAG_JWT_TYPE) {
     return {
       ok: false,
       status: 400,
       error: 'invalid_grant',
       description: 'an ID-JAG is redeemed with the JWT bearer grant, not the token exchange',
+    };
+  }
+  if (unverifiedTyp === UTS_CLIENT_AUTHENTICATION_JWT_TYPE) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'invalid_grant',
+      description:
+        'a client-authentication assertion is redeemed with client_credentials, not token exchange',
     };
   }
 
@@ -183,6 +257,14 @@ export async function mintForTrustPolicies(params: {
   accepts?: (payload: VerifiedOidcJwt['payload']) => boolean;
   /** A sender-constraining DPoP proof, recorded once before the mint so a replay is refused. */
   dpopProof?: DpopProof;
+  /**
+   * Optional single-use assertion replay marker derived from the verified JWT payload and recorded
+   * via `consumeJtiUse` with an expiry that outlives `exp + clockTolerance`.
+   */
+  assertionReplay?: (verified: VerifiedOidcJwt['payload']) => Promise<JtiUse>;
+  /** OAuth error code & HTTP status used when JWT verification or policy matching fails. */
+  authFailure?: { status: number; error: 'invalid_grant' | 'invalid_client' };
+  targetScope?: WorkloadExtAuthScope;
   expiresIn?: number;
   signInferenceToken: SignWorkloadInferenceToken;
   isServiceAccountActive: IsServiceAccountActive;
@@ -197,12 +279,14 @@ export async function mintForTrustPolicies(params: {
     isServiceAccountActive,
     fetchImpl,
   } = params;
+  const targetScope = params.targetScope ?? WORKLOAD_OIDC_ALLOWED_SCOPE;
+  const authFailure = params.authFailure ?? { status: 400, error: 'invalid_grant' as const };
   const firstPolicy = policies[0];
   if (!firstPolicy) {
     return {
       ok: false,
-      status: 400,
-      error: 'invalid_grant',
+      status: authFailure.status,
+      error: authFailure.error,
       description: 'No active OIDC trust policies found for this service account and issuer',
     };
   }
@@ -218,9 +302,13 @@ export async function mintForTrustPolicies(params: {
 
   // Always verify strictly against each stored policy's trusted issuer URL.
   let matchedPolicy: StoredOidcTrustPolicy | null = null;
+  let matchedPayload: VerifiedOidcJwt['payload'] | null = null;
   let issuerUnavailable = false;
   let refreshedThisRequest = false;
   for (const policy of policies) {
+    if (!policyAllowsWorkloadScope(policy, targetScope)) {
+      continue;
+    }
     const expectedAudience = policy.audience ?? utsIssuer;
     const expected = { ...params.verify, issuer: policy.issuer, audience: expectedAudience };
     let jwks;
@@ -253,7 +341,26 @@ export async function mintForTrustPolicies(params: {
     if (!matchOidcSubject(policy.subjectPattern, outcome.jwt.payload.sub)) {
       continue;
     }
-    if (!matchOidcExtraClaims(policy.extraClaims, outcome.jwt.payload)) {
+    // On MCP targets, `extraClaims.scope` acts as a whitespace-delimited opt-in allowlist matched
+    // token-wise against the verified token's `scope` claim (failing closed if missing/unmatched).
+    // On the default gateway inference target, keep full strict `matchOidcExtraClaims` semantics
+    // on every key (including customer-defined `extraClaims.scope` restrictions).
+    if (targetScope !== WORKLOAD_OIDC_ALLOWED_SCOPE) {
+      const { scope: pinnedScope, ...strictExtraClaims } = policy.extraClaims;
+      if (!matchOidcExtraClaims(strictExtraClaims, outcome.jwt.payload)) {
+        continue;
+      }
+      if (pinnedScope !== undefined) {
+        const rawScope = outcome.jwt.payload['scope'];
+        const tokenScopes =
+          typeof rawScope === 'string'
+            ? rawScope.trim().split(/\s+/).filter(Boolean)
+            : Array.isArray(rawScope)
+              ? rawScope.filter((entry): entry is string => typeof entry === 'string')
+              : [];
+        if (!tokenScopes.includes(targetScope)) continue;
+      }
+    } else if (!matchOidcExtraClaims(policy.extraClaims, outcome.jwt.payload)) {
       continue;
     }
     if (params.accepts && !params.accepts(outcome.jwt.payload)) {
@@ -261,10 +368,11 @@ export async function mintForTrustPolicies(params: {
     }
 
     matchedPolicy = policy;
+    matchedPayload = outcome.jwt.payload;
     break;
   }
 
-  if (!matchedPolicy) {
+  if (!matchedPolicy || !matchedPayload) {
     if (issuerUnavailable) {
       return {
         ok: false,
@@ -275,8 +383,8 @@ export async function mintForTrustPolicies(params: {
     }
     return {
       ok: false,
-      status: 400,
-      error: 'invalid_grant',
+      status: authFailure.status,
+      error: authFailure.error,
       description: 'External OIDC token did not match any active trust policy',
     };
   }
@@ -308,8 +416,8 @@ export async function mintForTrustPolicies(params: {
   if (accountStatus !== 'active') {
     return {
       ok: false,
-      status: 400,
-      error: 'invalid_grant',
+      status: authFailure.status,
+      error: authFailure.error,
       description: 'Service account is suspended or deleted',
     };
   }
@@ -320,13 +428,13 @@ export async function mintForTrustPolicies(params: {
   if (!stillActive) {
     return {
       ok: false,
-      status: 400,
-      error: 'invalid_grant',
+      status: authFailure.status,
+      error: authFailure.error,
       description: 'OIDC trust policy is no longer active',
     };
   }
 
-  const { dpopProof } = params;
+  const { dpopProof, assertionReplay } = params;
   if (dpopProof && !(await store.drizzle(db => consumeProof(db, dpopProof)))) {
     return {
       ok: false,
@@ -335,20 +443,33 @@ export async function mintForTrustPolicies(params: {
       description: 'the DPoP proof was used before',
     };
   }
+  if (assertionReplay) {
+    const jtiUse = await assertionReplay(matchedPayload);
+    if (!(await store.drizzle(db => consumeJtiUse(db, jtiUse)))) {
+      return {
+        ok: false,
+        status: 401,
+        error: 'invalid_client',
+        description: 'the client assertion jti was used before',
+      };
+    }
+  }
 
+  const targetAudience = audienceOfScope(targetScope);
   const accessToken = await signInferenceToken({
     sub: matchedPolicy.botUserId,
     org: matchedPolicy.orgId,
-    aud: WORKLOAD_OIDC_AUDIENCE,
-    scope: WORKLOAD_OIDC_ALLOWED_SCOPE,
+    aud: targetAudience,
+    scope: targetScope,
     expiresInSeconds: ttl,
+    ...(targetAudience === KILO_MCP_AUDIENCE ? { sid: matchedPolicy.id } : {}),
   });
 
   return {
     ok: true,
     accessToken,
     expiresIn: ttl,
-    scope: WORKLOAD_OIDC_ALLOWED_SCOPE,
+    scope: targetScope,
     orgId: matchedPolicy.orgId,
     botUserId: matchedPolicy.botUserId,
     policyId: matchedPolicy.id,

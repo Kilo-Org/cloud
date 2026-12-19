@@ -54,10 +54,26 @@ export const UTS_GRANT_TYPES = {
    * draft-ietf-oauth-identity-assertion-authz-grant) in `src/oidc-exchange/` of `services/uts`.
    */
   jwtBearer: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+  /**
+   * RFC 6749 §4.4 / MCP `io.modelcontextprotocol/oauth-client-credentials` (SEP-1046): machine-to-
+   * machine grant authenticated via RFC 7523 `private_key_jwt` assertions against active OIDC trust
+   * policies (never shared client secrets).
+   */
+  clientCredentials: 'client_credentials',
 } as const;
+
+/** RFC 7523 client assertion type for `private_key_jwt` authentication. */
+export const UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER =
+  'urn:ietf:params:oauth:client-assertion-type:jwt-bearer';
+
+/** Canonical `client_id` claim on tokens minted from workload OIDC / ID-JAG / client credentials. */
+export const WORKLOAD_OIDC_CLIENT_ID = 'workload-oidc';
 
 /** The `typ` header of an Identity Assertion JWT Authorization Grant (ID-JAG). */
 export const UTS_ID_JAG_JWT_TYPE = 'oauth-id-jag+jwt';
+
+/** RFC 10070 `typ` header required for `private_key_jwt` client authentication assertions. */
+export const UTS_CLIENT_AUTHENTICATION_JWT_TYPE = 'client-authentication+jwt';
 
 /** The DPoP proof algorithms UTS accepts (RFC 9449): asymmetric only. */
 export const UTS_DPOP_ALGORITHMS = ['EdDSA', 'ES256'] as const;

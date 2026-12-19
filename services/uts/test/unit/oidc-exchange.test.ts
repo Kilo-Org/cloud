@@ -747,30 +747,36 @@ describe('workload OIDC grant form (RFC 8693)', () => {
 describe('touchOidcPolicyLastUsed throttling', () => {
   function fakeTouchStore(options: { updateRows?: () => unknown[]; activeRows?: () => unknown[] }) {
     const calls = { updates: 0, selects: 0 };
+    let revocations = 0;
+    const dbStub = {
+      update: () => ({
+        set: () => ({
+          where: () => ({
+            returning: async () => {
+              calls.updates++;
+              return options.updateRows?.() ?? [{ id: 'pol-1' }];
+            },
+          }),
+        }),
+      }),
+      select: () => ({
+        from: () => ({
+          where: async () => {
+            calls.selects++;
+            return options.activeRows?.() ?? [{ id: 'pol-1' }];
+          },
+        }),
+      }),
+      execute: async () => {
+        revocations++;
+        return { rows: [] };
+      },
+    } as unknown as UtsDb;
     const store = {
-      drizzle: async <Result>(work: (db: UtsDb) => PromiseLike<Result>) =>
-        work({
-          update: () => ({
-            set: () => ({
-              where: () => ({
-                returning: async () => {
-                  calls.updates++;
-                  return options.updateRows?.() ?? [{ id: 'pol-1' }];
-                },
-              }),
-            }),
-          }),
-          select: () => ({
-            from: () => ({
-              where: async () => {
-                calls.selects++;
-                return options.activeRows?.() ?? [{ id: 'pol-1' }];
-              },
-            }),
-          }),
-        } as unknown as UtsDb),
+      drizzle: async <Result>(work: (db: UtsDb) => PromiseLike<Result>) => work(dbStub),
+      transaction: async <Result>(work: (tx: UtsDb) => PromiseLike<Result>) => work(dbStub),
     } as unknown as IdentityStore;
-    return { store, calls };
+    return { store, calls, getRevocations: () => revocations };
   }
 
   afterEach(() => clearOidcPolicyTouchCache());
@@ -836,7 +842,9 @@ describe('touchOidcPolicyLastUsed throttling', () => {
   });
 
   it('invalidates the in-isolate cache when the policy is revoked', async () => {
-    const { store, calls } = fakeTouchStore({ updateRows: () => [{ id: 'pol-revoked-local' }] });
+    const { store, calls, getRevocations } = fakeTouchStore({
+      updateRows: () => [{ id: 'pol-revoked-local' }],
+    });
     const orgId = '11111111-1111-4111-8111-111111111111';
 
     await touchOidcPolicyLastUsed(store, 'pol-revoked-local', {
@@ -846,6 +854,7 @@ describe('touchOidcPolicyLastUsed throttling', () => {
 
     expect(await revokeOidcTrustPolicy(store, orgId, 'pol-revoked-local', 'user-1')).toBe(true);
     expect(calls.updates).toBe(1);
+    expect(getRevocations()).toBe(1);
 
     await touchOidcPolicyLastUsed(store, 'pol-revoked-local');
     expect(calls.updates).toBe(2);

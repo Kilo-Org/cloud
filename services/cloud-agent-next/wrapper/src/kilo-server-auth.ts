@@ -26,6 +26,7 @@ export const KILO_SERVER_AUTH_ENV_VARS = [
   'KILO_SERVER_PASSWORD',
   'OPENCODE_SERVER_USERNAME',
   'OPENCODE_SERVER_PASSWORD',
+  'KILO_CLOUD_WAKEUP_SECRET',
 ] as const;
 
 /** Explicit empty overrides for children whose environment cannot run a scrub script. */
@@ -36,7 +37,17 @@ export const KILO_SERVER_CHILD_ENV_SCRUB: Readonly<
   KILO_SERVER_PASSWORD: '',
   OPENCODE_SERVER_USERNAME: '',
   OPENCODE_SERVER_PASSWORD: '',
+  KILO_CLOUD_WAKEUP_SECRET: '',
 };
+
+/** A copy of an environment for workload tooling, without server credentials. */
+export function omitKiloServerAuthEnv(
+  env: Readonly<Record<string, string>>
+): Record<string, string> {
+  const result = { ...env };
+  for (const name of KILO_SERVER_AUTH_ENV_VARS) delete result[name];
+  return result;
+}
 
 export type PreparedKiloServerSpawnEnv = {
   readonly env: Record<string, string>;

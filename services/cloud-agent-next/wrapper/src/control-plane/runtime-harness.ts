@@ -71,7 +71,7 @@ export function kilo2RuntimeEnvironment(env: Record<string, string>): Record<str
     const plugin = z
       .object({
         package: z.string(),
-        options: z.object({ url: z.url(), secret: z.string().min(1) }),
+        options: z.object({ url: z.url() }),
       })
       .parse(JSON.parse(env.KILO_CLOUD_WAKEUP_PLUGIN));
     config.plugins = [...z.array(z.unknown()).parse(config.plugins ?? []), plugin];

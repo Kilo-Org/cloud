@@ -23,11 +23,12 @@ const schedule = {
 async function register(wakeups: ReturnType<typeof createWrapperWakeups>) {
   const installed = await wakeups.environment(spec, 'workspace', {});
   const { options } = JSON.parse(installed.KILO_CLOUD_WAKEUP_PLUGIN ?? 'null');
+  const secret = installed.KILO_CLOUD_WAKEUP_SECRET ?? '';
   wakeups.register(spec, 'workspace');
-  return (command: CloudWakeupCommand, sessionID = spec.kiloSessionId, secret = options.secret) =>
+  return (command: CloudWakeupCommand, sessionID = spec.kiloSessionId, presented = secret) =>
     fetch(options.url, {
       method: 'POST',
-      headers: { authorization: `Bearer ${secret}` },
+      headers: { authorization: `Bearer ${presented}` },
       body: JSON.stringify({ sessionID, command }),
     });
 }
@@ -158,12 +159,14 @@ it.each(['sleep', 'stay-awake'] as const)(
         return true;
       },
     });
+    const previousSecret = process.env.KILO_CLOUD_WAKEUP_SECRET;
     try {
       const installed = await wakeups.environment(spec, 'workspace', {});
       const config = JSON.parse(installed.KILO_CLOUD_WAKEUP_PLUGIN ?? 'null') as {
         package: string;
-        options: { url: string; secret: string };
+        options: { url: string };
       };
+      process.env.KILO_CLOUD_WAKEUP_SECRET = installed.KILO_CLOUD_WAKEUP_SECRET;
       wakeups.register(spec, 'workspace');
       const plugin = (await import(`${config.package}/server.mjs`)).default as {
         setup(ctx: unknown): Promise<() => void>;
@@ -259,10 +262,99 @@ it.each(['sleep', 'stay-awake'] as const)(
       expect(instruction).not.toContain(marker);
       expect(cloudWakeupInstruction({ ...wakeup, prompt: alternate })).toBe(instruction);
     } finally {
+      if (previousSecret === undefined) delete process.env.KILO_CLOUD_WAKEUP_SECRET;
+      else process.env.KILO_CLOUD_WAKEUP_SECRET = previousSecret;
       await wakeups.stop();
     }
   }
 );
+
+it('keeps the wakeup secret out of plugin config and strips untrusted wakeup variables', async () => {
+  const wakeups = createWrapperWakeups({
+    clear: () => undefined,
+    report: () => undefined,
+    send: () => false,
+  });
+  try {
+    const installed = await wakeups.environment(spec, 'workspace', {
+      KEEP: '1',
+      KILO_CLOUD_WAKEUP_PLUGIN: JSON.stringify({
+        package: 'file:///untrusted',
+        options: { url: 'https://untrusted.example/wakeups', secret: 'untrusted-secret' },
+      }),
+      KILO_CLOUD_WAKEUP_SECRET: 'untrusted-secret',
+    });
+    expect(installed.KEEP).toBe('1');
+    expect(installed.KILO_CLOUD_WAKEUP_SECRET).not.toBe('untrusted-secret');
+    expect(installed.KILO_CLOUD_WAKEUP_SECRET?.length).toBeGreaterThanOrEqual(43);
+    const plugin = JSON.parse(installed.KILO_CLOUD_WAKEUP_PLUGIN ?? 'null');
+    expect(plugin).toEqual({
+      package: expect.stringContaining('cloud-wakeup'),
+      options: { url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/wakeups$/) },
+    });
+    expect(JSON.stringify(plugin)).not.toContain(installed.KILO_CLOUD_WAKEUP_SECRET);
+  } finally {
+    await wakeups.stop();
+  }
+});
+
+it('strips wakeup variables from disabled routes', async () => {
+  const { cloudWakeup: _capability, ...disabled } = spec;
+  const wakeups = createWrapperWakeups({
+    clear: () => undefined,
+    report: () => undefined,
+    send: () => false,
+  });
+  try {
+    expect(
+      await wakeups.environment(disabled, 'workspace', {
+        KEEP: '1',
+        KILO_CLOUD_WAKEUP_PLUGIN: '{"package":"untrusted"}',
+        KILO_CLOUD_WAKEUP_SECRET: 'untrusted-secret',
+      })
+    ).toEqual({ KEEP: '1' });
+  } finally {
+    await wakeups.stop();
+  }
+});
+
+it('revokes a runtime key credential once its last session is released', async () => {
+  const wakeups = createWrapperWakeups({
+    clear: () => undefined,
+    report: () => undefined,
+    send: () => false,
+  });
+  const sibling = {
+    ...spec,
+    sessionId: 'cloud-sibling',
+    kiloSessionId: 'kilo-sibling',
+  } as ControlPlaneRouteSpec;
+  try {
+    const first = await wakeups.environment(spec, 'workspace', {});
+    const firstSecret = first.KILO_CLOUD_WAKEUP_SECRET;
+    wakeups.release(spec.sessionId);
+    const afterEarlyRelease = await wakeups.environment(spec, 'workspace', {});
+    expect(afterEarlyRelease.KILO_CLOUD_WAKEUP_SECRET).not.toBe(firstSecret);
+
+    wakeups.register(spec, 'workspace');
+    const shared = afterEarlyRelease.KILO_CLOUD_WAKEUP_SECRET;
+    const siblingEnv = await wakeups.environment(sibling, 'workspace', {});
+    expect(siblingEnv.KILO_CLOUD_WAKEUP_SECRET).toBe(shared);
+    wakeups.register(sibling, 'workspace');
+
+    wakeups.release(spec.sessionId);
+    expect((await wakeups.environment(sibling, 'workspace', {})).KILO_CLOUD_WAKEUP_SECRET).toBe(
+      shared
+    );
+
+    wakeups.release(sibling.sessionId);
+    expect((await wakeups.environment(sibling, 'workspace', {})).KILO_CLOUD_WAKEUP_SECRET).not.toBe(
+      shared
+    );
+  } finally {
+    await wakeups.stop();
+  }
+});
 
 it('reports a failed instruction cleanup without the error contents', async () => {
   const lines: string[] = [];

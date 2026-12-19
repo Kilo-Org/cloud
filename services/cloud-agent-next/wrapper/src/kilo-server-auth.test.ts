@@ -18,6 +18,7 @@ import {
   createKiloServerCredential,
   fetchKiloServer,
   kiloClientConfig,
+  omitKiloServerAuthEnv,
   prepareKiloServerSpawnEnv,
   type KiloServer,
 } from './kilo-server-auth.js';
@@ -73,6 +74,34 @@ describe('kilo server credential', () => {
     expect(createKiloServerCredential().env.KILO_SERVER_PASSWORD).not.toBe(
       createKiloServerCredential().env.KILO_SERVER_PASSWORD
     );
+  });
+});
+
+describe('kilo wakeup loopback secret', () => {
+  it('is scrubbed from child shell environments and runtime-facing env copies', () => {
+    const prepared = prepareKiloServerSpawnEnv({
+      PATH: process.env.PATH ?? '',
+      KILO_CLOUD_WAKEUP_SECRET: 'wakeup-secret',
+    });
+    try {
+      const result = spawnSync(
+        'bash',
+        ['-c', 'printf "%s" "${KILO_CLOUD_WAKEUP_SECRET-unset}"'],
+        { env: prepared.env, encoding: 'utf8' }
+      );
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe('unset');
+    } finally {
+      prepared.cleanup();
+    }
+    expect(
+      omitKiloServerAuthEnv({
+        KEEP: '1',
+        KILO_CLOUD_WAKEUP_SECRET: 'wakeup-secret',
+        KILO_SERVER_PASSWORD: 'password',
+        OPENCODE_SERVER_USERNAME: 'opencode',
+      })
+    ).toEqual({ KEEP: '1' });
   });
 });
 

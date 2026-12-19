@@ -23,8 +23,9 @@ export type LoginRotationRun =
   | RunResult
   /** A run is already in progress in this object; this call did nothing. */
   | { status: 'busy' }
-  /** The switch is off, or the environment lacks a binding the job needs. */
+  /** The `LOGIN_ROTATION` switch is off. */
   | { status: 'off' }
+  /** Missing bindings or manager, or an object id refused by the environment. */
   | { status: 'misconfigured'; reason: string };
 
 /**

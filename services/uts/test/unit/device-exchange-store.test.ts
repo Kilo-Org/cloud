@@ -46,11 +46,6 @@ function racedEarlyPollClients() {
     proofs: new Set<string>(),
   };
   const queries: Query[] = [];
-  let lookups = 0;
-  let releaseLookups!: () => void;
-  const lookupsReady = new Promise<void>(resolve => {
-    releaseLookups = resolve;
-  });
   let updates = 0;
   let committed = false;
   let resolveFirstCommit!: () => void;
@@ -91,29 +86,25 @@ function racedEarlyPollClients() {
           pendingProofs = [];
           return result('ROLLBACK');
         }
-        if (text === 'SAVEPOINT pending_poll') return result('SELECT');
-        if (text === 'ROLLBACK TO SAVEPOINT pending_poll') {
-          dirty = null;
-          pendingProofs = [];
-          return result('SELECT');
-        }
-        if (text === 'RELEASE SAVEPOINT pending_poll') return result('SELECT');
         if (isDeviceSelect(query)) {
           const row = dirty ?? shared.device;
           return result('SELECT', [
-            [row.id, row.clientId, row.status, row.accountId, row.jkt, row.live, row.early],
+            [
+              row.id,
+              row.clientId,
+              row.status,
+              row.accountId,
+              row.jkt,
+              row.live,
+              row.early,
+              shared.proofs.has('proof-1'),
+            ],
           ]);
-        }
-        if (isProofLookup(query)) {
-          const spent = shared.proofs.has('proof-1');
-          lookups++;
-          if (lookups === 2) releaseLookups();
-          await lookupsReady;
-          return result('SELECT', spent ? [['proof-1']] : []);
         }
         if (isDeviceUpdate(query)) {
           const call = ++updates;
           if (call > 1) await firstCommit;
+          if (shared.proofs.has('proof-1')) return result('SELECT');
           const base = dirty ?? shared.device;
           if (base.status !== 'pending') return result('SELECT');
           dirty = query.text.includes('least(60')
@@ -143,8 +134,6 @@ const isDeviceUpdate = (query: Query) =>
   query.text.toLowerCase().startsWith('update "uts"."device_codes"');
 const isProofInsert = (query: Query) =>
   query.text.toLowerCase().includes('insert into "uts"."dpop_proofs"');
-const isProofLookup = (query: Query) =>
-  query.text.toLowerCase().includes('from "uts"."dpop_proofs"') && !isProofInsert(query);
 const isAdvisoryShared = (query: Query) => query.text.includes('pg_advisory_xact_lock_shared');
 const isTryAdvisoryShared = (query: Query) =>
   query.text.includes('pg_try_advisory_xact_lock_shared');
@@ -192,6 +181,7 @@ type InitialState = {
   jkt: Buffer | null;
   live: boolean;
   early: boolean;
+  proofSpent: boolean;
 };
 
 function initialRows(row: Partial<InitialState> = {}) {
@@ -203,10 +193,20 @@ function initialRows(row: Partial<InitialState> = {}) {
     jkt: null,
     live: true,
     early: false,
+    proofSpent: false,
     ...row,
   };
   return [
-    [state.id, state.clientId, state.status, state.accountId, state.jkt, state.live, state.early],
+    [
+      state.id,
+      state.clientId,
+      state.status,
+      state.accountId,
+      state.jkt,
+      state.live,
+      state.early,
+      state.proofSpent,
+    ],
   ];
 }
 
@@ -231,6 +231,7 @@ function lockedRows(row: LockedState = {}) {
     jkt: null,
     live: true,
     early: false,
+    proofSpent: false,
     ...row,
   };
   return [
@@ -351,18 +352,16 @@ describe('device code exchange store', () => {
 
   it('answers an early poll with a spent DPoP proof read-only without locking or updating', async () => {
     const { db, queries } = database(query => {
-      if (isDeviceSelect(query)) return initialRows({ early: true, accountId: 'acct-1' });
-      if (isProofLookup(query)) return [['proof-1']];
+      if (isDeviceSelect(query)) return initialRows({ early: true, proofSpent: true });
       return undefined;
     });
     await expect(exchangeDeviceCode(db, { ...input, firstParty }, null)).resolves.toEqual({
       outcome: 'slow_down',
       feedEntries: [],
     });
-    expect(queries).toHaveLength(3);
+    expect(queries).toHaveLength(2);
     expect(isDeviceSelect(queries[0])).toBe(true);
-    expect(isProofLookup(queries[1])).toBe(true);
-    expect(isDeviceSelect(queries[2])).toBe(true);
+    expect(isDeviceSelect(queries[1])).toBe(true);
     expect(queries.some(isDeviceUpdate)).toBe(false);
     expect(queries.some(isDeviceLockedSelect)).toBe(false);
     expect(queries.some(isAdvisoryShared)).toBe(false);
@@ -396,19 +395,17 @@ describe('device code exchange store', () => {
     const { db, queries } = database(query => {
       if (isDeviceSelect(query)) {
         reads++;
-        return initialRows({ early: reads > 1 });
+        return initialRows({ early: reads > 1, proofSpent: true });
       }
-      if (isProofLookup(query)) return [['proof-1']];
       return undefined;
     });
     await expect(exchangeDeviceCode(db, { ...input, firstParty }, null)).resolves.toEqual({
       outcome: 'slow_down',
       feedEntries: [],
     });
-    expect(queries).toHaveLength(3);
+    expect(queries).toHaveLength(2);
     expect(isDeviceSelect(queries[0])).toBe(true);
-    expect(isProofLookup(queries[1])).toBe(true);
-    expect(isDeviceSelect(queries[2])).toBe(true);
+    expect(isDeviceSelect(queries[1])).toBe(true);
     expect(queries.some(isDeviceUpdate)).toBe(false);
     expect(queries.some(isDeviceLockedSelect)).toBe(false);
     expect(queries.some(isAdvisoryShared)).toBe(false);
@@ -416,15 +413,14 @@ describe('device code exchange store', () => {
 
   it('answers a replayed proof as dpop_replay after re-reading a still-due pending row', async () => {
     const { db, queries } = database(query => {
-      if (isDeviceSelect(query)) return initialRows({ early: false });
-      if (isProofLookup(query)) return [['proof-1']];
+      if (isDeviceSelect(query)) return initialRows({ early: false, proofSpent: true });
       return undefined;
     });
     await expect(exchangeDeviceCode(db, { ...input, firstParty }, null)).resolves.toEqual({
       outcome: 'dpop_replay',
       feedEntries: [],
     });
-    expect(queries).toHaveLength(3);
+    expect(queries).toHaveLength(2);
     expect(queries.some(isDeviceUpdate)).toBe(false);
     expect(queries.some(isDeviceLockedSelect)).toBe(false);
     expect(queries.some(isAdvisoryShared)).toBe(false);
@@ -434,7 +430,6 @@ describe('device code exchange store', () => {
     const { db, queries } = database(query => {
       if (isDeviceSelect(query) && !isDeviceLockedSelect(query))
         return initialRows({ early: false });
-      if (isProofLookup(query)) return [];
       if (isDeviceUpdate(query)) return [];
       if (isDeviceLockedSelect(query)) return lockedRows({ early: false });
       if (isProofInsert(query)) return [['proof-1']];
@@ -444,17 +439,20 @@ describe('device code exchange store', () => {
       outcome: 'authorization_pending',
       feedEntries: [],
     });
-    expect(queries.filter(isProofLookup)).toHaveLength(1);
+    expect(queries.filter(isDeviceSelect)).toHaveLength(2);
     expect(queries.filter(isProofInsert)).toHaveLength(1);
     expect(queries.filter(isDeviceLockedSelect)).toHaveLength(1);
     const updates = queries.filter(isDeviceUpdate);
     expect(updates).toHaveLength(2);
-    expect(updates[0].params).toEqual([CODE_ID, 'pending']);
-    const lookupAt = queries.findIndex(isProofLookup);
+    expect(updates[0].params.slice(0, 2)).toEqual([CODE_ID, 'pending']);
     const firstUpdateAt = queries.findIndex(isDeviceUpdate);
+    const resolveAt = queries.findIndex(
+      (query, index) => index > firstUpdateAt && isDeviceSelect(query)
+    );
     const lockedAt = queries.findIndex(isDeviceLockedSelect);
     const proofAt = queries.findIndex(isProofInsert);
-    expect(lookupAt).toBeLessThan(firstUpdateAt);
+    expect(firstUpdateAt).toBeLessThan(resolveAt);
+    expect(resolveAt).toBeLessThan(lockedAt);
     expect(lockedAt).toBeLessThan(proofAt);
     expect(updates[1].params).toEqual([CODE_ID]);
     expect(queries.some(isAdvisoryShared)).toBe(false);
@@ -464,7 +462,6 @@ describe('device code exchange store', () => {
     const { db, queries } = database(query => {
       if (isDeviceSelect(query) && !isDeviceLockedSelect(query))
         return initialRows({ early: false });
-      if (isProofLookup(query)) return [];
       if (isDeviceUpdate(query)) return [];
       if (isDeviceLockedSelect(query)) return lockedRows({ early: true });
       if (isProofInsert(query)) return [['proof-1']];
@@ -492,7 +489,6 @@ describe('device code exchange store', () => {
     const { db, queries } = database(query => {
       if (isDeviceSelect(query) && !isDeviceLockedSelect(query))
         return initialRows({ early: false, accountId: null });
-      if (isProofLookup(query)) return [];
       if (isDeviceUpdate(query)) return [];
       if (isDeviceLockedSelect(query))
         return lockedRows({
@@ -650,14 +646,14 @@ describe('device code exchange store', () => {
       if (isDeviceSelect(query) && !isDeviceLockedSelect(query)) {
         reads++;
         return reads === 1
-          ? initialRows({ early: true })
+          ? initialRows({ early: true, proofSpent: true })
           : initialRows({
               status: 'consumed',
               accountId: 'acct-1',
               jkt: Buffer.from(JKT),
+              proofSpent: true,
             });
       }
-      if (isProofLookup(query)) return [['proof-1']];
       if (isAdvisoryShared(query)) return [];
       if (isDeviceLockedSelect(query))
         return lockedRows({
@@ -672,7 +668,7 @@ describe('device code exchange store', () => {
       outcome: 'invalid_grant',
       feedEntries: [],
     });
-    expect(queries.filter(isProofLookup)).toHaveLength(1);
+    expect(queries.filter(isDeviceSelect)).toHaveLength(2);
     const advisoryAt = queries.findIndex(isAdvisoryShared);
     const lockedAt = queries.findIndex(isDeviceLockedSelect);
     expect(advisoryAt).toBeGreaterThanOrEqual(0);
@@ -687,14 +683,14 @@ describe('device code exchange store', () => {
       if (isDeviceSelect(query) && !isDeviceLockedSelect(query)) {
         reads++;
         return reads === 1
-          ? initialRows({ early: false, accountId: null })
+          ? initialRows({ early: false, accountId: null, proofSpent: true })
           : initialRows({
               status: 'approved',
               accountId: 'acct-1',
               jkt: Buffer.from(JKT),
+              proofSpent: true,
             });
       }
-      if (isProofLookup(query)) return [['proof-1']];
       if (isAdvisoryShared(query)) return [];
       if (isDeviceLockedSelect(query))
         return lockedRows({
@@ -708,7 +704,7 @@ describe('device code exchange store', () => {
       outcome: 'dpop_replay',
       feedEntries: [],
     });
-    expect(queries.filter(isProofLookup)).toHaveLength(1);
+    expect(queries.filter(isDeviceSelect)).toHaveLength(2);
     expect(queries.some(isProofInsert)).toBe(false);
     expect(queries.some(isTryAdvisoryShared)).toBe(false);
     const advisoryAt = queries.findIndex(isAdvisoryShared);
@@ -717,11 +713,9 @@ describe('device code exchange store', () => {
     expect(advisoryAt).toBeLessThan(lockedAt);
   });
 
-  it('updates a fresh first-party pending poll under the subject lock before spending its proof', async () => {
+  it('updates a fresh first-party pending poll without a subject lock, proof lookup, or savepoint', async () => {
     const { db, queries } = database(query => {
-      if (isDeviceSelect(query)) return initialRows({ early: false, accountId: 'acct-1' });
-      if (isProofLookup(query)) return [];
-      if (isAdvisoryShared(query)) return [];
+      if (isDeviceSelect(query)) return initialRows({ early: false });
       if (isDeviceUpdate(query)) return [[CODE_ID]];
       if (isProofInsert(query)) return [['proof-1']];
       return undefined;
@@ -730,39 +724,54 @@ describe('device code exchange store', () => {
       outcome: 'authorization_pending',
       feedEntries: [],
     });
-    expect(queries).toHaveLength(7);
-    const advisoryAt = queries.findIndex(isAdvisoryShared);
-    const savepointAt = queries.findIndex(query => query.text === 'SAVEPOINT pending_poll');
-    const updateAt = queries.findIndex(isDeviceUpdate);
-    const proofAt = queries.findIndex(isProofInsert);
-    const releaseAt = queries.findIndex(query => query.text === 'RELEASE SAVEPOINT pending_poll');
-    expect(advisoryAt).toBeGreaterThanOrEqual(0);
-    expect(advisoryAt).toBeLessThan(savepointAt);
-    expect(savepointAt).toBeLessThan(updateAt);
-    expect(updateAt).toBeLessThan(proofAt);
-    expect(proofAt).toBeLessThan(releaseAt);
+    expect(queries).toHaveLength(3);
+    expect(isDeviceSelect(queries[0])).toBe(true);
+    expect(isDeviceUpdate(queries[1])).toBe(true);
+    expect(isProofInsert(queries[2])).toBe(true);
+    expect(queries[1].params.slice(0, 2)).toEqual([CODE_ID, 'pending']);
+    expect(queries[1].text).toContain('not exists');
+    expect(queries.some(isAdvisoryShared)).toBe(false);
+    expect(queries.some(query => query.text.includes('SAVEPOINT'))).toBe(false);
     expect(queries.some(isDeviceLockedSelect)).toBe(false);
   });
 
-  it('answers a matched pending poll whose proof is concurrently spent as dpop_replay without mutating the row', async () => {
+  it('answers a matched pending poll whose proof is spent before its conditional update as dpop_replay without mutating the row', async () => {
+    let reads = 0;
     const { db, queries } = database(query => {
-      if (isDeviceSelect(query) && !isDeviceLockedSelect(query))
-        return initialRows({ early: false });
-      if (isProofLookup(query)) return [];
-      if (isDeviceUpdate(query)) return [[CODE_ID]];
-      if (isProofInsert(query)) return [];
+      if (isDeviceSelect(query)) {
+        reads++;
+        return initialRows({ early: false, proofSpent: reads > 1 });
+      }
+      if (isDeviceUpdate(query)) return [];
       return undefined;
     });
     await expect(exchangeDeviceCode(db, { ...input, firstParty }, null)).resolves.toEqual({
       outcome: 'dpop_replay',
       feedEntries: [],
     });
+    expect(queries).toHaveLength(3);
+    expect(queries.filter(isDeviceUpdate)).toHaveLength(1);
+    expect(queries.some(isProofInsert)).toBe(false);
+    expect(queries.some(isDeviceLockedSelect)).toBe(false);
+  });
+
+  it('aborts the transaction when a concurrent request spends the proof after the conditional update', async () => {
+    const { db, queries } = database(query => {
+      if (isDeviceSelect(query)) return initialRows({ early: false });
+      if (isDeviceUpdate(query)) return [[CODE_ID]];
+      if (isProofInsert(query)) return [];
+      return undefined;
+    });
+    await expect(exchangeDeviceCode(db, { ...input, firstParty }, null)).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
     expect(queries.filter(isDeviceUpdate)).toHaveLength(1);
     expect(queries.filter(isProofInsert)).toHaveLength(1);
-    expect(
-      queries.filter(query => query.text === 'ROLLBACK TO SAVEPOINT pending_poll')
-    ).toHaveLength(1);
-    expect(queries.some(isDeviceLockedSelect)).toBe(false);
+    expect(queries.some(query => query.text.includes('SAVEPOINT'))).toBe(false);
+    const updateAt = queries.findIndex(isDeviceUpdate);
+    const proofAt = queries.findIndex(isProofInsert);
+    expect(updateAt).toBeLessThan(proofAt);
   });
 
   it('answers both concurrent early polls with slow_down and grows the interval once when a proof races', async () => {
@@ -782,9 +791,7 @@ describe('device code exchange store', () => {
     expect(shared.device.pollIntervalSeconds).toBe(10);
     expect(shared.proofs.size).toBe(1);
     expect(queries.filter(isDeviceUpdate)).toHaveLength(2);
-    expect(
-      queries.filter(query => query.text === 'ROLLBACK TO SAVEPOINT pending_poll')
-    ).toHaveLength(1);
+    expect(queries.some(query => query.text.includes('SAVEPOINT'))).toBe(false);
     expect(queries.filter(query => query.text === 'ROLLBACK')).toHaveLength(0);
   });
 });

@@ -1031,7 +1031,10 @@ def container_audit(out, task, image, container, directory, *, context=None):
             except _audit_error_types() as error:
                 report = _error_scan_report(payload, "export_container_filesystem", error)
             else:
-                report = scan_archive(exported, payload, base_testbed=testbed)
+                try:
+                    report = scan_archive(exported, payload, base_testbed=testbed)
+                except _audit_error_types() as error:
+                    report = _error_scan_report(payload, "export_container_filesystem", error)
     report.update(instance_id=task["instance_id"], fixture_sha256=study.digest(task), image_id=image.id, network=host["NetworkMode"], mounts=attrs["Mounts"], cap_drop=host["CapDrop"], cap_add=host.get("CapAdd"), security_opt=host["SecurityOpt"], user=attrs["Config"]["User"], memory=host["Memory"], nano_cpus=host["NanoCpus"], pids_limit=host["PidsLimit"], container_privileged=host["Privileged"], scan_process="host-side streaming export scan; no in-container execution", resources=context.resource_contract(task, out))
     report["implementation_hashes"] = context.implementation_hashes()
     report["clean"] = scan_report_valid(report, task) and report["resources"]["compatible"] and host["Privileged"] is False

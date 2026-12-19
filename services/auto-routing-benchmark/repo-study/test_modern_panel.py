@@ -350,7 +350,11 @@ class HostSideContainerAudit(unittest.TestCase):
 
         class RejectedExport(FakeContainer):
             def export(self, chunk_size=None):
-                raise DockerException("500 Server Error: daemon rejected export")
+                self.export_called = True
+                def stream():
+                    raise DockerException("500 Server Error: daemon rejected export")
+                    yield b""
+                return stream()
 
         with mock.patch.dict(sys.modules, {"docker": docker_module, "docker.errors": errors_module}):
             report = self.failed_audit_report(MissingTestbed(export_tar, testbed_tar), task)

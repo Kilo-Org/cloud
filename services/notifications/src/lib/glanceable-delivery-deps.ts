@@ -282,23 +282,20 @@ export function glanceableDeliveryDeps(
       // An expired row can no longer reach a card: drop it, so its session
       // counts as unfollowed again. The age check repeats in the delete, so a
       // row renewed meanwhile stays.
-      await withDiagnosticStage('activity_token_cleanup', () =>
-        Promise.all(
-          rows
-            .filter(row => row.expired)
-            .map(row =>
-              getDbForCall()
-                .delete(user_activity_tokens)
-                .where(
-                  and(
-                    eq(user_activity_tokens.id, row.id),
-                    eq(user_activity_tokens.kind, 'ios_session_activity'),
-                    expired
-                  )
-                )
+      const expiredIds = rows.filter(row => row.expired).map(row => row.id);
+      if (expiredIds.length > 0) {
+        await withDiagnosticStage('activity_token_cleanup', () =>
+          getDbForCall()
+            .delete(user_activity_tokens)
+            .where(
+              and(
+                inArray(user_activity_tokens.id, expiredIds),
+                eq(user_activity_tokens.kind, 'ios_session_activity'),
+                expired
+              )
             )
-        )
-      );
+        );
+      }
       const live = rows.filter(row => !row.expired);
       remember(userId, live, 'token');
       for (const row of live) {

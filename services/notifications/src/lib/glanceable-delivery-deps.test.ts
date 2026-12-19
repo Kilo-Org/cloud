@@ -15,6 +15,7 @@ import { checkWidgetGrantRevocations } from '../auth';
 const fakeDb = vi.hoisted(() => ({
   rows: [] as Record<string, unknown>[],
   deleteError: undefined as Error | undefined,
+  deleteCalls: 0,
   retired: [] as Record<string, unknown>[],
 }));
 vi.mock('@kilocode/db/client', () => ({
@@ -25,11 +26,14 @@ vi.mock('@kilocode/db/client', () => ({
           Object.assign(Promise.resolve(fakeDb.rows), { orderBy: async () => fakeDb.rows }),
       }),
     }),
-    delete: () => ({
-      where: async () => {
-        if (fakeDb.deleteError) throw fakeDb.deleteError;
-      },
-    }),
+    delete: () => {
+      fakeDb.deleteCalls++;
+      return {
+        where: async () => {
+          if (fakeDb.deleteError) throw fakeDb.deleteError;
+        },
+      };
+    },
     update: () => ({
       set: (values: Record<string, unknown>) => ({
         where: async () => {
@@ -101,6 +105,71 @@ describe('glanceableDeliveryDeps activity token cleanup', () => {
     } finally {
       fakeDb.rows = [];
       fakeDb.deleteError = undefined;
+    }
+  });
+
+  it('deletes all expired session rows in one batched query and returns only live rows', async () => {
+    fakeDb.rows = [
+      {
+        token: 'expired-1',
+        sessionId: 'ses_expired_1',
+        kind: 'ios_session_activity',
+        id: 'row-expired-1',
+        updated_at: '2026-11-28T00:00:00.000Z',
+        expired: true,
+      },
+      {
+        token: 'expired-2',
+        sessionId: 'ses_expired_2',
+        kind: 'ios_session_activity',
+        id: 'row-expired-2',
+        updated_at: '2026-11-28T00:00:00.000Z',
+        expired: true,
+      },
+      {
+        token: 'live-1',
+        sessionId: 'ses_live_1',
+        kind: 'ios_session_activity',
+        id: 'row-live-1',
+        updated_at: '2026-11-28T00:00:00.000Z',
+        expired: false,
+      },
+    ];
+    fakeDb.deleteCalls = 0;
+    const { env } = fakeEnv({ WORKER_ENV: 'production' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      const result = await deps.listIosSessionActivityTokens?.('user-1', null);
+
+      expect(fakeDb.deleteCalls).toBe(1);
+      expect(result).toEqual([{ token: 'live-1', sessionId: 'ses_live_1' }]);
+    } finally {
+      fakeDb.rows = [];
+    }
+  });
+
+  it('skips the delete query when no session rows are expired', async () => {
+    fakeDb.rows = [
+      {
+        token: 'live-1',
+        sessionId: 'ses_live_1',
+        kind: 'ios_session_activity',
+        id: 'row-live-1',
+        updated_at: '2026-11-28T00:00:00.000Z',
+        expired: false,
+      },
+    ];
+    fakeDb.deleteCalls = 0;
+    const { env } = fakeEnv({ WORKER_ENV: 'production' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      await deps.listIosSessionActivityTokens?.('user-1', null);
+
+      expect(fakeDb.deleteCalls).toBe(0);
+    } finally {
+      fakeDb.rows = [];
     }
   });
 });

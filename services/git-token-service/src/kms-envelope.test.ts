@@ -31,7 +31,10 @@ function fakeKmsBinding() {
       const match = /^https:\/\/cloudkms\.googleapis\.com\/v1\/(.+):(encrypt|decrypt)$/.exec(url);
       if (!match) return new Response('not found', { status: 404 });
       const [, key, operation] = match;
-      const body = JSON.parse(String(init?.body)) as Record<string, string>;
+      const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as Record<
+        string,
+        string
+      >;
       if (operation === 'encrypt') {
         const ciphertext = b64(crypto.getRandomValues(new Uint8Array(48)));
         wrapped.set(ciphertext, {

@@ -120,6 +120,34 @@ function fakeStore(implementation: Partial<ThirdPartyStore> = {}) {
     // A stale page reads whether a step-up can run at all; default to a passkey existing, as
     // the pre-existing stale tests assume, and let the no-passkey test override it.
     hasPasskey: recorded('hasPasskey', calls, implementation.hasPasskey ?? (async () => true)),
+    readConsentView: async input => {
+      const organizations = input.organizations
+        ? await store.consentOrganizations(input.accountId, input.clientId)
+        : [];
+      const hasFreshGateStepUp = input.freshGateStepUp
+        ? await store.hasFreshGateStepUp(input.accountId, input.browserSessionId)
+        : false;
+      if (hasFreshGateStepUp) {
+        return {
+          organizations,
+          hasFreshGateStepUp,
+          hasPasskey: undefined,
+          exactConsentedOrganizations: undefined,
+        };
+      }
+      const hasPasskey = input.passkey
+        ? await store.hasPasskey(input.accountId, input.rpId)
+        : undefined;
+      const exactConsentedOrganizations = input.exactConsentedOrganizations
+        ? await store.exactConsentedOrganizations(
+            input.accountId,
+            input.clientId,
+            input.scopes,
+            input.resources
+          )
+        : undefined;
+      return { organizations, hasFreshGateStepUp, hasPasskey, exactConsentedOrganizations };
+    },
     grantConsent: recorded('grantConsent', calls, implementation.grantConsent),
     listConsents: recorded('listConsents', calls, implementation.listConsents),
     withdrawConsent: recorded('withdrawConsent', calls, implementation.withdrawConsent),
@@ -3170,7 +3198,12 @@ describe('prompt=consent review-only retries', () => {
     expect(noOrgHtml).not.toContain('id="consent-allow"');
     expect(noOrgHtml).not.toContain('id="consent-sign-in-again"');
     expect(noOrgHtml).toContain('id="consent-deny"');
-    expect(emptyStore.calls.map(call => call.method)).toEqual(['consentOrganizations']);
+    expect(emptyStore.calls.map(call => call.method)).toEqual([
+      'consentOrganizations',
+      'hasFreshGateStepUp',
+      'hasPasskey',
+      'exactConsentedOrganizations',
+    ]);
 
     const oneOrgStore = fakeStore({
       findConsent: async () => CONSENT_ID,

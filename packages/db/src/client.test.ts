@@ -36,12 +36,7 @@ jest.mock('drizzle-orm/node-postgres', () => ({
 
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg, { types } from 'pg';
-import {
-  createDrizzleClient,
-  databaseTypeParsers,
-  getWorkerDb,
-  poolErrorFields,
-} from './client';
+import { createDrizzleClient, databaseTypeParsers, getWorkerDb, poolErrorFields } from './client';
 
 const workerConnectionString = 'postgres://worker.example/db';
 

@@ -710,6 +710,76 @@ describe('Hop-1 Kilo role credential cache', () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
+  it('does not retain failed coalesced Hop-1 assumptions', async () => {
+    const gate = Promise.withResolvers<void>();
+    let fail = true;
+    const fetcher = vi.fn(async () => {
+      if (fail) return new Response(null, { status: 500 });
+      await gate.promise;
+      return stsResponse();
+    });
+    vi.stubGlobal('fetch', fetcher);
+    const options = { coalesceInFlight: true };
+    await expect(
+      assumeAwsKiloRoleFrom(bootstrap(), undefined, undefined, options)
+    ).rejects.toMatchObject({ status: 500 });
+    fail = false;
+    const first = assumeAwsKiloRoleFrom(bootstrap(), undefined, undefined, options);
+    const second = assumeAwsKiloRoleFrom(bootstrap(), undefined, undefined, options);
+    gate.resolve();
+    const [a, b] = await Promise.all([first, second]);
+    expect(a).toEqual(b);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not let partial invalidation suppress unrelated in-flight assumptions', async () => {
+    const firstGate = Promise.withResolvers<void>();
+    const secondGate = Promise.withResolvers<void>();
+    const firstStarted = Promise.withResolvers<void>();
+    const secondStarted = Promise.withResolvers<void>();
+    const first = {
+      ...bootstrap('0000000001'),
+      roleArn: 'arn:aws:iam::999999999999:role/kilo-a',
+    };
+    const second = {
+      ...bootstrap('0000000002'),
+      roleArn: 'arn:aws:iam::999999999999:role/kilo-b',
+    };
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const request = input instanceof Request ? input : new Request(input);
+      const roleArn = new URLSearchParams(await request.text()).get('RoleArn');
+      if (roleArn === first.roleArn) {
+        firstStarted.resolve();
+        await firstGate.promise;
+        return stsResponse('ASIAKILO0000000001');
+      }
+      secondStarted.resolve();
+      await secondGate.promise;
+      return stsResponse('ASIAKILO0000000002');
+    });
+    vi.stubGlobal('fetch', fetcher);
+
+    const firstPromise = assumeAwsKiloRoleFrom(first);
+    const secondPromise = assumeAwsKiloRoleFrom(second);
+    await Promise.all([firstStarted.promise, secondStarted.promise]);
+    const { fingerprint: secondFingerprint } = await readAwsBootstrapSnapshot(snapshotEnv(second));
+    invalidateAwsKiloRoleCache(secondFingerprint);
+
+    firstGate.resolve();
+    await expect(firstPromise).resolves.toMatchObject({ accessKeyId: 'ASIAKILO0000000001' });
+    await expect(assumeAwsKiloRoleFrom(first)).resolves.toMatchObject({
+      accessKeyId: 'ASIAKILO0000000001',
+    });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+
+    secondGate.resolve();
+    await expect(secondPromise).resolves.toMatchObject({ accessKeyId: 'ASIAKILO0000000002' });
+    await expect(assumeAwsKiloRoleFrom(second)).resolves.toMatchObject({
+      accessKeyId: 'ASIAKILO0000000002',
+    });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
   it('does not coalesce in-flight Hop-1 assumptions when coalescing is disabled', async () => {
     const gate = Promise.withResolvers<void>();
     const started = Promise.withResolvers<void>();
@@ -753,8 +823,11 @@ describe('Hop-1 Kilo role credential cache', () => {
     const firstStarted = Promise.withResolvers<void>();
     const secondGate = Promise.withResolvers<void>();
     const secondStarted = Promise.withResolvers<void>();
+    const requests: Request[] = [];
     let calls = 0;
-    const fetcher = vi.fn(async () => {
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const request = input instanceof Request ? input : new Request(input);
+      requests.push(request);
       calls++;
       if (calls === 1) {
         firstStarted.resolve();
@@ -772,6 +845,7 @@ describe('Hop-1 Kilo role credential cache', () => {
     await firstStarted.promise;
     controller.abort();
     await expect(aborted).rejects.toMatchObject({ name: 'AbortError' });
+    expect(requests[0]?.signal.aborted).toBe(true);
 
     const fresh = assumeAwsKiloRoleFrom(bootstrap(), undefined, undefined, options);
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -791,7 +865,14 @@ describe('Hop-1 Kilo role credential cache', () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
     secondGate.resolve();
     await expect(fresh).resolves.toMatchObject({ accessKeyId: 'ASIAKILO0000000002' });
+
+    // Settling the abandoned request must not overwrite the fresh cached credentials.
     firstGate.resolve();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await expect(
+      assumeAwsKiloRoleFrom(bootstrap(), undefined, undefined, options)
+    ).resolves.toMatchObject({ accessKeyId: 'ASIAKILO0000000002' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
   it('isolates explicit in-flight coalescing by scope', async () => {
@@ -825,5 +906,15 @@ describe('Hop-1 Kilo role credential cache', () => {
     expect(globalFetch).not.toHaveBeenCalled();
     await assumeAwsKiloRoleFrom(bootstrap());
     expect(globalFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a pre-aborted signal before a custom fetch transport runs', async () => {
+    const customFetch = vi.fn(async () => stsResponse('ASIACUSTOM0000000'));
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      assumeAwsKiloRoleFrom(bootstrap(), customFetch, controller.signal)
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(customFetch).not.toHaveBeenCalled();
   });
 });

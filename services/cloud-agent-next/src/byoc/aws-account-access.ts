@@ -74,7 +74,44 @@ const kiloRoleCache = new Map<string, KiloRoleCacheEntry>();
 const kiloRoleInFlight: KiloRoleInFlightRegistry = new Map();
 const scopedKiloRoleInFlight = new WeakMap<object, KiloRoleInFlightRegistry>();
 const scopedKiloRoleInFlightMaps = new Set<KiloRoleInFlightRegistry>();
+const kiloRoleFingerprintGenerations = new Map<string, number>();
+const kiloRolePendingAssumptions = new Map<string, number>();
 let kiloRoleCacheGeneration = 0;
+
+type KiloRoleCacheGuard = {
+  epoch: number;
+  fingerprint: string;
+  fingerprintGeneration: number;
+};
+
+function beginKiloRoleAssumption(fingerprint: string): KiloRoleCacheGuard {
+  kiloRolePendingAssumptions.set(
+    fingerprint,
+    (kiloRolePendingAssumptions.get(fingerprint) ?? 0) + 1
+  );
+  return {
+    epoch: kiloRoleCacheGeneration,
+    fingerprint,
+    fingerprintGeneration: kiloRoleFingerprintGenerations.get(fingerprint) ?? 0,
+  };
+}
+
+function finishKiloRoleAssumption(guard: KiloRoleCacheGuard) {
+  const pending = (kiloRolePendingAssumptions.get(guard.fingerprint) ?? 1) - 1;
+  if (pending > 0) {
+    kiloRolePendingAssumptions.set(guard.fingerprint, pending);
+    return;
+  }
+  kiloRolePendingAssumptions.delete(guard.fingerprint);
+  kiloRoleFingerprintGenerations.delete(guard.fingerprint);
+}
+
+function isCurrentKiloRoleAssumption(guard: KiloRoleCacheGuard): boolean {
+  return (
+    guard.epoch === kiloRoleCacheGeneration &&
+    guard.fingerprintGeneration === (kiloRoleFingerprintGenerations.get(guard.fingerprint) ?? 0)
+  );
+}
 
 function inFlightRegistry(scope?: object): KiloRoleInFlightRegistry {
   if (scope === undefined) return kiloRoleInFlight;
@@ -99,8 +136,8 @@ function deleteInFlightEntry(
 
 /** Clears cached Hop-1 credentials and any coalesced assumptions, for one fingerprint or all. */
 export function invalidateAwsKiloRoleCache(fingerprint?: string) {
-  kiloRoleCacheGeneration++;
   if (fingerprint === undefined) {
+    kiloRoleCacheGeneration++;
     kiloRoleCache.clear();
     kiloRoleInFlight.clear();
     for (const registry of scopedKiloRoleInFlightMaps) registry.clear();
@@ -112,6 +149,12 @@ export function invalidateAwsKiloRoleCache(fingerprint?: string) {
   for (const registry of scopedKiloRoleInFlightMaps) {
     registry.delete(fingerprint);
     if (registry.size === 0) scopedKiloRoleInFlightMaps.delete(registry);
+  }
+  if (kiloRolePendingAssumptions.has(fingerprint)) {
+    kiloRoleFingerprintGenerations.set(
+      fingerprint,
+      (kiloRoleFingerprintGenerations.get(fingerprint) ?? 0) + 1
+    );
   }
 }
 
@@ -290,20 +333,24 @@ export async function assumeAwsKiloRoleFrom(
   signal?: AbortSignal,
   options: AwsKiloRoleCacheOptions = {}
 ): Promise<AwsCredentials> {
+  signal?.throwIfAborted();
   // A custom transport must stay isolated from the isolate-wide cache.
   if (fetch !== undefined && fetch !== globalThis.fetch)
     return assumeAwsKiloRoleUncached(configuration, fetch, signal);
-  signal?.throwIfAborted();
   const fingerprint = options.fingerprint ?? (await bootstrapFingerprint(configuration));
   signal?.throwIfAborted();
   const cached = cachedKiloRole(fingerprint, Date.now());
   if (cached !== undefined) return cached;
   const coalesceInFlight = options.coalesceInFlight ?? false;
-  const generation = kiloRoleCacheGeneration;
   if (!coalesceInFlight) {
-    const credentials = await assumeAwsKiloRoleUncached(configuration, fetch, signal);
-    if (generation === kiloRoleCacheGeneration) cacheKiloRole(fingerprint, credentials, Date.now());
-    return credentials;
+    const guard = beginKiloRoleAssumption(fingerprint);
+    try {
+      const credentials = await assumeAwsKiloRoleUncached(configuration, fetch, signal);
+      if (isCurrentKiloRoleAssumption(guard)) cacheKiloRole(fingerprint, credentials, Date.now());
+      return credentials;
+    } finally {
+      finishKiloRoleAssumption(guard);
+    }
   }
   const registry = inFlightRegistry(options.coalesceScope);
   const existing = registry.get(fingerprint);
@@ -313,6 +360,7 @@ export async function assumeAwsKiloRoleFrom(
     deleteInFlightEntry(registry, fingerprint, existing);
   }
   const controller = new AbortController();
+  const guard = beginKiloRoleAssumption(fingerprint);
   const entry = {
     controller,
     waiting: 0,
@@ -320,7 +368,7 @@ export async function assumeAwsKiloRoleFrom(
   } satisfies KiloRoleInFlight;
   const request = assumeAwsKiloRoleUncached(configuration, fetch, controller.signal).then(
     credentials => {
-      if (generation === kiloRoleCacheGeneration)
+      if (!controller.signal.aborted && isCurrentKiloRoleAssumption(guard))
         cacheKiloRole(fingerprint, credentials, Date.now());
       return credentials;
     }
@@ -328,7 +376,10 @@ export async function assumeAwsKiloRoleFrom(
   entry.promise = request;
   registry.set(fingerprint, entry);
   if (registry !== kiloRoleInFlight) scopedKiloRoleInFlightMaps.add(registry);
-  const clear = () => deleteInFlightEntry(registry, fingerprint, entry);
+  const clear = () => {
+    deleteInFlightEntry(registry, fingerprint, entry);
+    finishKiloRoleAssumption(guard);
+  };
   request.then(clear, clear);
   return waitForKiloRole(registry, fingerprint, entry, signal);
 }

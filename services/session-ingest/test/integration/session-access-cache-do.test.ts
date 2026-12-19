@@ -318,9 +318,13 @@ describe('SessionAccessCacheDO integration', () => {
     await stub.invalidateOrganization('22222222-2222-4222-8222-222222222222');
     await expect(stub.getScopedChildAccess(third.sessionId)).resolves.toBeNull();
 
-    await stub.putScopedChildValidated(access);
+    const fourth = { ...access, sessionId: 'ses_cccccccccccccccccccccccccc' };
+    await stub.putScopedChildValidated(fourth);
+    await expect(stub.getScopedChildAccess(fourth.sessionId)).resolves.toMatchObject({
+      sessionId: fourth.sessionId,
+    });
     await stub.invalidateAll();
-    await expect(stub.getScopedChildAccess(access.sessionId)).resolves.toBeNull();
+    await expect(stub.getScopedChildAccess(fourth.sessionId)).resolves.toBeNull();
   });
 
   it('refuses a scoped child write whose scope identity conflicts with the access cache', async () => {

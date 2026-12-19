@@ -89,7 +89,11 @@ describe('scoped ancestry PostgreSQL queries', () => {
     await insertSession('root', null, { rootScopeId: null });
     await insertSession('parent', 'root');
     await insertSession('child', 'parent');
-    expect(await resolveChild()).toEqual({ kind: 'ok', rootScopeId: 'workspace_root' });
+    expect(await resolveChild()).toEqual({
+      kind: 'ok',
+      rootScopeId: 'workspace_root',
+      memberRootSessionId: 'root',
+    });
     expect(
       await resolveScopedCreateParent(client.db, {
         kiloUserId: userId,
@@ -121,7 +125,7 @@ describe('scoped ancestry PostgreSQL queries', () => {
       expect(execute).toHaveBeenCalledTimes(1);
       expect(result).toEqual(
         depth === CLOUD_AGENT_SCOPE_MAX_ANCESTRY_DEPTH
-          ? { kind: 'ok', rootScopeId: 'workspace_root' }
+          ? { kind: 'ok', rootScopeId: 'workspace_root', memberRootSessionId: 'root' }
           : { kind: 'denied' }
       );
     }
@@ -180,7 +184,11 @@ describe('scoped ancestry PostgreSQL queries', () => {
     await client.db.execute(
       sql`UPDATE pg_temp.cli_sessions_v2 SET organization_id = ${organizationId} WHERE session_id = 'parent'`
     );
-    expect(await resolveChild(orgScope)).toEqual({ kind: 'ok', rootScopeId: 'workspace_root' });
+    expect(await resolveChild(orgScope)).toEqual({
+      kind: 'ok',
+      rootScopeId: 'workspace_root',
+      memberRootSessionId: 'root',
+    });
   });
 
   it('denies a root on the child path but permits it as a create parent', async () => {

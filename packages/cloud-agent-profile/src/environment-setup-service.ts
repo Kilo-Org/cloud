@@ -35,7 +35,6 @@ import type { ENVIRONMENT_SETUP_STATUS_REASONS } from './environment-setup-contr
 import {
   assertValidEnvironmentKey,
   repositoryLeaf,
-  validateEnvironmentVarCount,
   type EnvironmentOwner,
   type EnvironmentRepositoryEntry,
   type EnvironmentSecretChange,
@@ -457,6 +456,10 @@ export async function createSetupRunWithDraft(
 
   const initialSecrets = input.initialSecrets ?? {};
   const egressMode = input.egressMode ?? target?.egress_mode ?? 'unrestricted';
+  const initialSecretKeys = new Set(Object.keys(initialSecrets));
+  const copiedSecrets = targetVars.filter(
+    variable => variable.isSecret && !initialSecretKeys.has(variable.key)
+  );
   const { id: draftEnvironmentId } = await createEnvironmentWithLockedOwner(tx, publicKeyBase64, {
     owner: input.owner,
     createdByUserId: input.createdByUserId,
@@ -474,37 +477,18 @@ export async function createSetupRunWithDraft(
             target?.egress_mode === 'allowlist' ? (target.egress_allowlist ?? []) : [],
         }
       : {}),
-  });
-
-  await tx
-    .update(environments)
-    .set({
-      is_draft: true,
-      draft_for_environment_id: target?.id ?? null,
-      egress_required_hosts:
+    draft: {
+      forEnvironmentId: target?.id ?? null,
+      egressRequiredHosts:
         egressMode === 'allowlist' && target?.egress_mode !== 'allowlist'
           ? null
           : (target?.egress_required_hosts ?? null),
-    })
-    .where(eq(environments.id, draftEnvironmentId));
-
-  const initialSecretKeys = new Set(Object.keys(initialSecrets));
-  const copiedSecrets = targetVars.filter(
-    variable => variable.isSecret && !initialSecretKeys.has(variable.key)
-  );
-  if (copiedSecrets.length > 0) {
-    await tx.insert(variables).values(
-      copiedSecrets.map(variable => ({
-        environment_id: draftEnvironmentId,
+      copiedSecrets: copiedSecrets.map(variable => ({
         key: variable.key,
         value: variable.value,
-        is_secret: true,
-      }))
-    );
-  }
-  validateEnvironmentVarCount(
-    Object.keys(plainVars).length + initialSecretKeys.size + copiedSecrets.length
-  );
+      })),
+    },
+  });
 
   try {
     const [run] = await tx
@@ -1357,7 +1341,8 @@ function publishedRequiredHosts(
 async function publishAsNewEnvironment(
   tx: EnvironmentTransaction,
   runId: string,
-  draft: CloudAgentEnvironment
+  draft: CloudAgentEnvironment,
+  summary: string | undefined
 ): Promise<PublishSetupRunResult> {
   await tx
     .update(environments)
@@ -1370,6 +1355,7 @@ async function publishAsNewEnvironment(
       published_environment_id: draft.id,
       completed_at: new Date().toISOString(),
       data: patchRunData({
+        ...(summary === undefined ? {} : { summary }),
         published_revision: draft.configuration_revision,
         previous_configuration: null,
         published_settings: settingsOf(draft),
@@ -1389,16 +1375,16 @@ async function publishAsNewEnvironment(
  *
  * Runs entirely inside the caller-supplied transaction and never commits, rolls
  * back, or ends it. The organization, run, draft, and target row locks stay held
- * until the caller commits or rolls back. The summary is written before the
- * publish path runs, so it shares that path's outcomes and rollback semantics:
- * commit every non-throwing result (including `publish_conflict` and
- * `draft_missing`) and roll back after any thrown error.
+ * until the caller commits or rolls back. The summary is written atomically
+ * with the terminal outcome in the same run update, so it shares that path's
+ * rollback semantics: commit every non-throwing result (including
+ * `publish_conflict` and `draft_missing`) and roll back after any thrown error.
  *
  * Throws `CONFLICT` when the run is not in an agent-writable status (for
  * example, an already `cancelled` run, including one with
  * `data.status_reason = 'draft_deleted'`), before any mutation. Publishing in
  * `gate` mode can throw `PRECONDITION_FAILED` when the completion gate fails,
- * after the summary has already been written. A missing draft (deleted, no
+ * without any durable mutation. A missing draft (deleted, no
  * longer `is_draft`, or no longer owned) persists the run as `cancelled` with
  * `completed_at` and `data.status_reason = 'draft_deleted'` and returns
  * `{ status: 'draft_missing' }`. Target settings or revision
@@ -1414,19 +1400,12 @@ export async function completeSetupRun(
   await lockOwnerOrganization(tx, input.owner);
   const run = await lockSetupRun(tx, input.runId, input.owner);
   assertAgentWritable(run);
-  await tx
-    .update(runs)
-    .set({
-      data: patchRunData({
-        summary: input.summary,
-      }),
-    })
-    .where(eq(runs.id, run.id));
-  const updatedRun: CloudAgentEnvironmentSetupRun = {
-    ...run,
-    data: { ...run.data, summary: input.summary },
-  };
-  return publishLockedSetupRun(tx, { runId: run.id, owner: input.owner, mode: 'gate' }, updatedRun);
+  return publishLockedSetupRun(
+    tx,
+    { runId: run.id, owner: input.owner, mode: 'gate' },
+    run,
+    input.summary
+  );
 }
 
 /**
@@ -1465,13 +1444,14 @@ export async function publishSetupRun(
 ): Promise<PublishSetupRunResult> {
   await lockOwnerOrganization(tx, input.owner);
   const run = await lockSetupRun(tx, input.runId, input.owner);
-  return publishLockedSetupRun(tx, input, run);
+  return publishLockedSetupRun(tx, input, run, undefined);
 }
 
 async function publishLockedSetupRun(
   tx: EnvironmentTransaction,
   input: PublishSetupRunInput,
-  run: CloudAgentEnvironmentSetupRun
+  run: CloudAgentEnvironmentSetupRun,
+  summary: string | undefined
 ): Promise<PublishSetupRunResult> {
   if (run.status === 'cancelled' && run.data.status_reason === 'draft_deleted') {
     return { status: 'draft_missing' };
@@ -1486,6 +1466,7 @@ async function publishLockedSetupRun(
         status: 'cancelled',
         completed_at: new Date().toISOString(),
         data: patchRunData({
+          ...(summary === undefined ? {} : { summary }),
           status_reason: 'draft_deleted',
         }),
       })
@@ -1507,7 +1488,7 @@ async function publishLockedSetupRun(
 
   const completedAt = new Date().toISOString();
   if (run.target_environment_id === null) {
-    return publishAsNewEnvironment(tx, run.id, draft);
+    return publishAsNewEnvironment(tx, run.id, draft, summary);
   }
 
   const [target] = await tx
@@ -1523,7 +1504,7 @@ async function publishLockedSetupRun(
     .for('update');
 
   if (!target) {
-    return publishAsNewEnvironment(tx, run.id, draft);
+    return publishAsNewEnvironment(tx, run.id, draft, summary);
   }
 
   const targetSettings = settingsOf(target);
@@ -1532,7 +1513,13 @@ async function publishLockedSetupRun(
     !sameSettings(run.data.target_settings_at_fork, targetSettings);
   const revisionDrift = target.configuration_revision !== run.data.target_revision_at_fork;
   if ((settingsDrift || revisionDrift) && input.mode !== 'force') {
-    await tx.update(runs).set({ status: 'publish_conflict' }).where(eq(runs.id, run.id));
+    await tx
+      .update(runs)
+      .set({
+        status: 'publish_conflict',
+        ...(summary === undefined ? {} : { data: patchRunData({ summary }) }),
+      })
+      .where(eq(runs.id, run.id));
     return { status: 'publish_conflict' };
   }
 
@@ -1581,6 +1568,7 @@ async function publishLockedSetupRun(
       published_environment_id: target.id,
       completed_at: completedAt,
       data: patchRunData({
+        ...(summary === undefined ? {} : { summary }),
         published_revision: configurationRevision,
         previous_configuration: previousConfiguration,
         published_settings: {

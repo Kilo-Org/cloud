@@ -391,10 +391,18 @@ async function countsFor(
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
+export type LockedEnvironmentDraftInput = {
+  forEnvironmentId: string | null;
+  egressRequiredHosts: string[] | null;
+  copiedSecrets: readonly { key: string; value: string }[];
+};
+
 export type LockedEnvironmentCreateInput = DistributiveOmit<
   EnvironmentCreateInput,
   'networkSecrets'
->;
+> & {
+  draft?: LockedEnvironmentDraftInput;
+};
 
 /**
  * Create a repository environment. The caller supplies the transaction so an
@@ -404,27 +412,39 @@ export type LockedEnvironmentCreateInput = DistributiveOmit<
 async function createEnvironmentInternal(
   tx: EnvironmentTransaction,
   publicKeyBase64: string,
-  input: LockedEnvironmentCreateInput,
+  input: DistributiveOmit<EnvironmentCreateInput, 'networkSecrets'>,
   networkSecretsInput: EnvironmentCreateInput['networkSecrets'],
   writes: NetworkSecretWrites | undefined,
-  ownerAlreadyLocked: boolean
+  ownerAlreadyLocked: boolean,
+  draft: LockedEnvironmentDraftInput | undefined
 ): Promise<{ id: string }> {
   const name = validateEnvironmentName(input.name);
   const repositoryColumns = repositoryColumnsOfCreate(input);
   const plainVars = validateEnvironmentPlainVars(input.plainVars);
   const secrets = validateEnvironmentSecrets(input.secrets);
+  const copiedSecrets = draft?.copiedSecrets ?? [];
   const networkSecrets = networkSecretsInput ?? [];
   const networkStore = networkSecretAllocationStore(networkSecrets.length, input.sandboxAllocation);
   validateNetworkSecretChanges(networkSecrets);
   assertNetworkSecretKeySpace(
-    [...Object.keys(plainVars), ...Object.keys(secrets)],
+    [
+      ...Object.keys(plainVars),
+      ...Object.keys(secrets),
+      ...copiedSecrets.map(secret => secret.key),
+    ],
     networkSecrets.map(secret => secret.key)
   );
   const commands = validateEnvironmentCommands(input.commands);
   const startCommands = validateEnvironmentCommands(input.startCommands, 'Start');
-  assertNoPlainSecretCollision(plainVars, Object.keys(secrets));
+  assertNoPlainSecretCollision(plainVars, [
+    ...Object.keys(secrets),
+    ...copiedSecrets.map(secret => secret.key),
+  ]);
   validateEnvironmentVarCount(
-    Object.keys(plainVars).length + Object.keys(secrets).length + networkSecrets.length
+    Object.keys(plainVars).length +
+      Object.keys(secrets).length +
+      copiedSecrets.length +
+      networkSecrets.length
   );
   const egress = resolveEnvironmentEgressPolicy(input);
 
@@ -454,6 +474,13 @@ async function createEnvironmentInternal(
       sandbox_allocation: input.sandboxAllocation ?? null,
       egress_mode: egress?.egress_mode ?? null,
       egress_allowlist: egress?.egress_allowlist ?? null,
+      ...(draft === undefined
+        ? {}
+        : {
+            is_draft: true,
+            draft_for_environment_id: draft.forEnvironmentId,
+            egress_required_hosts: draft.egressRequiredHosts,
+          }),
     })
     .returning({ id: cloud_agent_environments.id });
 
@@ -475,6 +502,12 @@ async function createEnvironmentInternal(
       value: encryptValue(publicKeyBase64, value),
       is_secret: true,
     })),
+    ...copiedSecrets.map(secret => ({
+      environment_id: environment.id,
+      key: secret.key,
+      value: secret.value,
+      is_secret: true,
+    })),
   ];
   if (variableValues.length > 0) {
     await tx.insert(cloud_agent_environment_vars).values(variableValues);
@@ -489,7 +522,15 @@ export async function createEnvironment(
   input: EnvironmentCreateInput,
   writes?: NetworkSecretWrites
 ): Promise<{ id: string }> {
-  return createEnvironmentInternal(tx, publicKeyBase64, input, input.networkSecrets, writes, false);
+  return createEnvironmentInternal(
+    tx,
+    publicKeyBase64,
+    input,
+    input.networkSecrets,
+    writes,
+    false,
+    undefined
+  );
 }
 
 /**
@@ -505,7 +546,15 @@ export async function createEnvironmentWithLockedOwner(
 ): Promise<{ id: string }> {
   // Pass no network secrets, so a caller bypassing the type cannot trigger
   // SSM I/O while the surrounding locks are held.
-  return createEnvironmentInternal(tx, publicKeyBase64, input, undefined, undefined, true);
+  return createEnvironmentInternal(
+    tx,
+    publicKeyBase64,
+    input,
+    undefined,
+    undefined,
+    true,
+    input.draft
+  );
 }
 
 type StoredUpdateVarRow = {

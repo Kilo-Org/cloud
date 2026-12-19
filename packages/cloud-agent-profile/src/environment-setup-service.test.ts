@@ -1,11 +1,14 @@
 import { describe, expect, test } from 'vitest';
 import {
   cloud_agent_environment_setup_runs,
+  cloud_agent_environment_vars,
   cloud_agent_environments,
   organizations,
   type CloudAgentEnvironment,
   type CloudAgentEnvironmentSetupRun,
 } from '@kilocode/db/schema';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type { SQL } from 'drizzle-orm';
 import type { EnvironmentOwner } from './environment-contracts';
 import type { EnvironmentTransaction } from './environment-service';
 import {
@@ -55,7 +58,10 @@ function targetRow(overrides: Partial<CloudAgentEnvironment> = {}): CloudAgentEn
   };
 }
 
-function createFakeDatabase(target: CloudAgentEnvironment | null) {
+function createFakeDatabase(
+  target: CloudAgentEnvironment | null,
+  storedVariables: Array<{ key: string; value: string; isSecret: boolean }> = []
+) {
   const statements: RecordedStatement[] = [];
 
   class SelectQuery {
@@ -77,6 +83,7 @@ function createFakeDatabase(target: CloudAgentEnvironment | null) {
     private async run(): Promise<unknown[]> {
       statements.push({ kind: 'select', table: this.table });
       if (this.table === cloud_agent_environments && target !== null) return [target];
+      if (this.table === cloud_agent_environment_vars) return storedVariables;
       return [];
     }
     then<TResult1 = unknown[], TResult2 = never>(
@@ -148,14 +155,14 @@ function createFakeDatabase(target: CloudAgentEnvironment | null) {
   return {
     db: db as unknown as EnvironmentTransaction,
     statements,
-    draftUpdate: () => {
+    draftEnvironment: () => {
       const statement = statements.find(
-        entry => entry.kind === 'update' && entry.table === cloud_agent_environments
+        entry => entry.kind === 'insert' && entry.table === cloud_agent_environments
       );
-      if (!statement || statement.kind !== 'update') {
-        throw new Error('expected a draft environment update');
+      if (!statement || statement.kind !== 'insert') {
+        throw new Error('expected a draft environment insert');
       }
-      return statement.values;
+      return statement.rows as Record<string, unknown>;
     },
     insertedRunData: () => {
       const statement = statements.find(
@@ -173,8 +180,9 @@ function createFakeDatabase(target: CloudAgentEnvironment | null) {
 async function createDraftWithTarget(options: {
   target: CloudAgentEnvironment | null;
   egressMode: 'unrestricted' | 'allowlist';
+  storedVariables?: Array<{ key: string; value: string; isSecret: boolean }>;
 }) {
-  const fake = createFakeDatabase(options.target);
+  const fake = createFakeDatabase(options.target, options.storedVariables);
   await createSetupRunWithDraft(fake.db, '', {
     owner: OWNER,
     createdByUserId: OWNER.id,
@@ -187,8 +195,9 @@ async function createDraftWithTarget(options: {
     sandboxOptions: ['standard-2'],
   });
   return {
-    draftUpdate: fake.draftUpdate(),
+    draftEnvironment: fake.draftEnvironment(),
     runData: fake.insertedRunData(),
+    statements: fake.statements,
   };
 }
 
@@ -606,6 +615,91 @@ describe('environment setup mutation locks', () => {
     });
     expect(fake.lockCounts()).toEqual({ orgShare: 1, runUpdate: 1, envUpdate: 1 });
   });
+
+  test('completeSetupRun persists the summary in the terminal run update', async () => {
+    const run = setupRunRow({
+      owned_by_organization_id: ORG_ID,
+      owned_by_user_id: null,
+      data: {
+        ...setupRunRow().data,
+        last_verification: {
+          childSessionId: 'child-session-1',
+          childKiloSessionId: null,
+          configurationRevision: 1,
+          preparation: 'completed',
+          preparationError: null,
+          setupDurationMs: null,
+          egressMode: 'unrestricted',
+          checks: [{ name: 'tests', command: 'npm test', expect: 'pass' }],
+          results: [{ name: 'tests', passed: true, evidence: 'ok' }],
+          recordedAt: '2026-01-01T00:00:00.000Z',
+        },
+      },
+    });
+    const draft = draftRow({ configuration_revision: 1 });
+    const fake = createLockFakeDatabase({
+      select: ({ table }) => {
+        if (table === organizations) return [activeOrganization()];
+        if (table === cloud_agent_environment_setup_runs) return [run];
+        if (table === cloud_agent_environments) return [draft];
+        return [];
+      },
+    });
+
+    const result = await completeSetupRun(fake.db, {
+      runId: RUN_ID,
+      owner: ORG_OWNER,
+      summary: 'Environment setup complete',
+    });
+
+    expect(result.status).toBe('published');
+    const runUpdates = fake.statements.filter(
+      entry => entry.kind === 'update' && entry.table === cloud_agent_environment_setup_runs
+    );
+    expect(runUpdates).toHaveLength(1);
+    const update = runUpdates[0];
+    if (!update || update.kind !== 'update' || !update.values) {
+      throw new Error('expected a run update');
+    }
+    expect(update.values.status).toBe('published');
+    expect(new PgDialect().sqlToQuery(update.values.data as SQL).params).toContainEqual(
+      expect.stringContaining('"summary":"Environment setup complete"')
+    );
+  });
+
+  test('completeSetupRun persists the summary when the draft is missing', async () => {
+    const run = setupRunRow({
+      owned_by_organization_id: ORG_ID,
+      owned_by_user_id: null,
+    });
+    const fake = createLockFakeDatabase({
+      select: ({ table }) => {
+        if (table === organizations) return [activeOrganization()];
+        if (table === cloud_agent_environment_setup_runs) return [run];
+        return [];
+      },
+    });
+
+    const result = await completeSetupRun(fake.db, {
+      runId: RUN_ID,
+      owner: ORG_OWNER,
+      summary: 'Draft disappeared',
+    });
+
+    expect(result).toEqual({ status: 'draft_missing' });
+    const runUpdates = fake.statements.filter(
+      entry => entry.kind === 'update' && entry.table === cloud_agent_environment_setup_runs
+    );
+    expect(runUpdates).toHaveLength(1);
+    const update = runUpdates[0];
+    if (!update || update.kind !== 'update' || !update.values) {
+      throw new Error('expected a run update');
+    }
+    expect(update.values.status).toBe('cancelled');
+    const params = new PgDialect().sqlToQuery(update.values.data as SQL).params;
+    expect(params).toContainEqual(expect.stringContaining('"summary":"Draft disappeared"'));
+    expect(params).toContainEqual(expect.stringContaining('"status_reason":"draft_deleted"'));
+  });
 });
 
 describe('createSetupRunWithDraft egress required hosts', () => {
@@ -620,12 +714,12 @@ describe('createSetupRunWithDraft egress required hosts', () => {
         egress_required_hosts: ['recorded.example.com'],
       });
 
-      const { draftUpdate, runData } = await createDraftWithTarget({
+      const { draftEnvironment, runData } = await createDraftWithTarget({
         target,
         egressMode: 'allowlist',
       });
 
-      expect(draftUpdate.egress_required_hosts).toBeNull();
+      expect(draftEnvironment.egress_required_hosts).toBeNull();
       expect(runData.target_settings_at_fork).toEqual({
         sandboxAllocation: null,
         egressMode,
@@ -642,12 +736,12 @@ describe('createSetupRunWithDraft egress required hosts', () => {
       egress_required_hosts: ['api.example.com', 'cdn.example.com'],
     });
 
-    const { draftUpdate, runData } = await createDraftWithTarget({
+    const { draftEnvironment, runData } = await createDraftWithTarget({
       target,
       egressMode: 'allowlist',
     });
 
-    expect(draftUpdate.egress_required_hosts).toEqual(['api.example.com', 'cdn.example.com']);
+    expect(draftEnvironment.egress_required_hosts).toEqual(['api.example.com', 'cdn.example.com']);
     expect(runData.target_settings_at_fork).toEqual({
       sandboxAllocation: null,
       egressMode: 'allowlist',
@@ -666,21 +760,87 @@ describe('createSetupRunWithDraft egress required hosts', () => {
       egress_required_hosts: ['recorded.example.com'],
     });
 
-    const { draftUpdate } = await createDraftWithTarget({
+    const { draftEnvironment } = await createDraftWithTarget({
       target,
       egressMode: 'unrestricted',
     });
 
-    expect(draftUpdate.egress_required_hosts).toEqual(['recorded.example.com']);
+    expect(draftEnvironment.egress_required_hosts).toEqual(['recorded.example.com']);
   });
 
   test('leaves required hosts null when there is no target', async () => {
-    const { draftUpdate, runData } = await createDraftWithTarget({
+    const { draftEnvironment, runData } = await createDraftWithTarget({
       target: null,
       egressMode: 'allowlist',
     });
 
-    expect(draftUpdate.egress_required_hosts).toBeNull();
+    expect(draftEnvironment.egress_required_hosts).toBeNull();
     expect(runData.target_settings_at_fork).toBeNull();
+  });
+
+  test('writes draft metadata and copied target secrets in one insert path', async () => {
+    const { draftEnvironment, statements } = await createDraftWithTarget({
+      target: targetRow(),
+      egressMode: 'unrestricted',
+      storedVariables: [
+        { key: 'PLAIN', value: 'plain-value', isSecret: false },
+        { key: 'TARGET_SECRET', value: 'encrypted-secret', isSecret: true },
+      ],
+    });
+
+    expect(draftEnvironment).toMatchObject({
+      is_draft: true,
+      draft_for_environment_id: TARGET_ENV_ID,
+    });
+    expect(
+      statements.filter(
+        entry => entry.kind === 'update' && entry.table === cloud_agent_environments
+      )
+    ).toEqual([]);
+    const variableInserts = statements.filter(
+      entry => entry.kind === 'insert' && entry.table === cloud_agent_environment_vars
+    );
+    expect(variableInserts).toHaveLength(1);
+    const variableInsert = variableInserts[0];
+    if (!variableInsert || variableInsert.kind !== 'insert') {
+      throw new Error('expected a variable insert');
+    }
+    expect(variableInsert.rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ key: 'PLAIN', value: 'plain-value', is_secret: false }),
+        expect.objectContaining({
+          key: 'TARGET_SECRET',
+          value: 'encrypted-secret',
+          is_secret: true,
+        }),
+      ])
+    );
+  });
+
+  test('rejects a combined variable count over the limit before inserting rows', async () => {
+    const storedVariables = [
+      ...Array.from({ length: 50 }, (_, index) => ({
+        key: `VAR_${index}`,
+        value: 'value',
+        isSecret: false,
+      })),
+      { key: 'TARGET_SECRET', value: 'encrypted-secret', isSecret: true },
+    ];
+    const fake = createFakeDatabase(targetRow(), storedVariables);
+
+    await expect(
+      createSetupRunWithDraft(fake.db, '', {
+        owner: OWNER,
+        createdByUserId: OWNER.id,
+        repositories: [{ platform: 'github', repoFullName: 'acme/widgets' }],
+        targetEnvironmentId: TARGET_ENV_ID,
+        egressMode: 'unrestricted',
+        requirements: 'Run tests',
+        model: 'test/model',
+        launchRepoFullName: 'acme/widgets',
+        sandboxOptions: ['standard-2'],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(fake.statements.filter(entry => entry.kind === 'insert')).toEqual([]);
   });
 });

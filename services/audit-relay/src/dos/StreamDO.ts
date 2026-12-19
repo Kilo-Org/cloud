@@ -164,9 +164,11 @@ export class StreamDO extends DurableObject<Env> {
       if (!(await this.registerCustodyStreams())) throw new Error('custody_registration_failed');
       if (await this.hasLegacyWork()) {
         // A retry of this wake must not replace a failed delivery's scheduled backoff.
-        if ((await this.ctx.storage.getAlarm()) === null) {
-          await this.ctx.storage.setAlarm(Date.now());
-        }
+        await this.serialiseBackupState(async () => {
+          if ((await this.ctx.storage.getAlarm()) === null) {
+            await this.ctx.storage.setAlarm(Date.now());
+          }
+        });
       } else {
         await this.noteDrainedIfDone();
       }

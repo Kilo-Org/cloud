@@ -479,6 +479,85 @@ describe('StreamDO legacy drain', () => {
     expect(axiomRequests(http.requests)).toHaveLength(1);
   });
 
+  it('serialises resumeLegacyDrain alarm arming with backup state writes', async () => {
+    const stream = uniqueStream('legacy-resume-alarm-lock');
+    const stub = getStreamDOStub(env, stream);
+    await seedPending(stub, [auditBatch(3, 3, stream)], false);
+
+    await runInDurableObject(stub, async (instance, state) => {
+      // Register the stream once so the measured resume path reaches the alarm write directly.
+      await instance.resumeLegacyDrain();
+      await state.storage.deleteAlarm();
+
+      const internal = instance as unknown as {
+        serialiseBackupState<T>(work: () => Promise<T>): Promise<T>;
+      };
+      const originalSerialise = internal.serialiseBackupState.bind(instance);
+      const blockerEntered = deferred<void>();
+      const releaseBlocker = deferred<void>();
+      const blocker = originalSerialise(async () => {
+        blockerEntered.resolve();
+        await releaseBlocker.promise;
+      });
+      await blockerEntered.promise;
+
+      const alarmRead = deferred<void>();
+      let owner: object = state.storage;
+      while (!Object.prototype.hasOwnProperty.call(owner, 'getAlarm')) {
+        const parent = Object.getPrototypeOf(owner) as object | null;
+        if (parent === null) break;
+        owner = parent;
+      }
+      const descriptor = Object.getOwnPropertyDescriptor(owner, 'getAlarm');
+      const originalGetAlarm = state.storage.getAlarm as unknown as (
+        this: unknown,
+        ...args: unknown[]
+      ) => Promise<number | null>;
+      Object.defineProperty(owner, 'getAlarm', {
+        configurable: true,
+        value: function (this: unknown, ...args: unknown[]) {
+          alarmRead.resolve();
+          return originalGetAlarm.apply(this, args);
+        },
+      });
+
+      const queuedBehindBlock = deferred<void>();
+      const ownSerialise = Object.getOwnPropertyDescriptor(instance, 'serialiseBackupState');
+      Object.defineProperty(instance, 'serialiseBackupState', {
+        configurable: true,
+        value: <T>(work: () => Promise<T>): Promise<T> => {
+          queuedBehindBlock.resolve();
+          return originalSerialise(work);
+        },
+      });
+
+      let resumed = false;
+      const resume = instance.resumeLegacyDrain().then(() => {
+        resumed = true;
+      });
+      try {
+        const path = await Promise.race([
+          queuedBehindBlock.promise.then(() => 'serialised' as const),
+          alarmRead.promise.then(() => 'direct' as const),
+        ]);
+        expect(path).toBe('serialised');
+        expect(resumed).toBe(false);
+        expect(await state.storage.getAlarm()).toBeNull();
+      } finally {
+        if (descriptor === undefined) Reflect.deleteProperty(owner, 'getAlarm');
+        else Object.defineProperty(owner, 'getAlarm', descriptor);
+        if (ownSerialise === undefined) Reflect.deleteProperty(instance, 'serialiseBackupState');
+        else Object.defineProperty(instance, 'serialiseBackupState', ownSerialise);
+      }
+
+      releaseBlocker.resolve();
+      await blocker;
+      await resume;
+      expect(resumed).toBe(true);
+      expect(await state.storage.getAlarm()).not.toBeNull();
+    });
+  });
+
   it('self-arms on cold start while legacy rows remain', async () => {
     const http = recordingFetch(request => axiomOk(request));
     vi.stubGlobal('fetch', http.impl);

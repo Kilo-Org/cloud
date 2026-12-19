@@ -19,6 +19,7 @@ import type {
   BrowserToolPageSession,
 } from './browser-tool-snapshot';
 import { ambiguousSelectorError } from './browser-agent-checks';
+import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
 import type { EvalTabResult } from './tab-debugger';
 import type { BrowserConsoleMessage, BrowserNetworkRequest } from './browser-tool-session';
 import type {
@@ -71,7 +72,6 @@ export const READ_BROWSER_TOOL_NAMES = [
 export type ReadBrowserToolName = (typeof READ_BROWSER_TOOL_NAMES)[number];
 
 const READ_BROWSER_TOOL_NAME_SET: ReadonlySet<string> = new Set(READ_BROWSER_TOOL_NAMES);
-const KILO_BROWSER_TOOL_PREFIX = 'kilo_';
 
 const toUpstreamToolName = (name: string): string =>
   name.startsWith(KILO_BROWSER_TOOL_PREFIX) ? name.slice(KILO_BROWSER_TOOL_PREFIX.length) : name;

@@ -38,6 +38,7 @@ import {
 } from './secrets';
 import { parseConnectionTicket, signConnectionTicket, verifyConnectionTicket } from './ticket-mac';
 import { configureDevLogging, logger, withLogTags } from './util/logger';
+import { setUtsSocketHeaders, type UtsSocketRecord } from './uts-socket-revocation';
 import { type ConnectionTicketDO, type TicketMintRequest } from './do/connection-ticket-do';
 
 export { UserSessionDO } from './do/user-session-do';
@@ -311,6 +312,7 @@ async function mintConnectionTicket(
   env: Env,
   userId: string,
   deviceSessionId?: string,
+  utsSession?: UtsSocketRecord,
   ctx?: SecretsExecutionContext
 ): Promise<ConnectionTicketMint> {
   // Read the signer on every request before allocating an object: a transient STS outage must
@@ -339,6 +341,7 @@ async function mintConnectionTicket(
   const body = {
     userId,
     ...(deviceSessionId ? { deviceSessionId } : {}),
+    ...(utsSession ? { utsSession } : {}),
     secret: crypto.randomUUID(),
     expiresAt: Date.now() + CONNECTION_TICKET_TTL_MS,
   } satisfies TicketMintRequest;
@@ -356,7 +359,7 @@ async function mintConnectionTicket(
 }
 
 type ConnectionTicketConsume =
-  | { kind: 'ok'; userId: string; deviceSessionId?: string }
+  | { kind: 'ok'; userId: string; deviceSessionId?: string; utsSession?: UtsSocketRecord }
   | { kind: 'invalid' }
   | { kind: 'secret_unavailable' }
   | { kind: 'unavailable'; reason: DurableObjectFailureReason };
@@ -448,7 +451,13 @@ async function authenticateAndMintTicket(
       }
 
       progress.stage = 'do_mint';
-      const minted = await mintConnectionTicket(env, auth.userId, auth.deviceSessionId, ctx);
+      const minted = await mintConnectionTicket(
+        env,
+        auth.userId,
+        auth.deviceSessionId,
+        auth.utsSession,
+        ctx
+      );
       if (minted.kind === 'unavailable') {
         return {
           outcome: 'mint_unavailable',
@@ -602,7 +611,7 @@ app.get('/connect', async c => {
     logger.debug('connect: ticket consume failed');
     return c.json({ error: 'Unauthorized' }, 401);
   }
-  const { userId, deviceSessionId } = consumed;
+  const { userId, deviceSessionId, utsSession } = consumed;
   logger.setTags({ userId });
   logger.debug('connect: websocket upgrade', { userId });
 
@@ -616,6 +625,7 @@ app.get('/connect', async c => {
     upstreamUrl.searchParams.set('deviceSessionId', deviceSessionId);
   }
   const upstreamHeaders = new Headers(c.req.raw.headers);
+  setUtsSocketHeaders(upstreamHeaders, utsSession);
   if (shouldEchoProtocol) {
     upstreamHeaders.set('Sec-WebSocket-Protocol', ACCEPTED_WEBSOCKET_PROTOCOL);
   } else {

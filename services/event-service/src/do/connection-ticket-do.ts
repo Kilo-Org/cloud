@@ -1,9 +1,11 @@
 import { DurableObject } from 'cloudflare:workers';
 import { z } from 'zod';
+import { utsSocketRecordSchema } from '../uts-socket-revocation';
 
 const ticketStateSchema = z.object({
   userId: z.string().min(1),
   deviceSessionId: z.string().min(1).optional(),
+  utsSession: utsSocketRecordSchema.optional(),
   secret: z.string().min(1),
   expiresAt: z.number().int(),
 });
@@ -11,6 +13,7 @@ const ticketStateSchema = z.object({
 export const connectionTicketConsumeResponseSchema = z.object({
   userId: z.string().min(1),
   deviceSessionId: z.string().min(1).optional(),
+  utsSession: utsSocketRecordSchema.optional(),
 });
 
 type TicketState = z.infer<typeof ticketStateSchema>;
@@ -64,6 +67,7 @@ export class ConnectionTicketDO extends DurableObject<Env> {
     return {
       userId: parsed.data.userId,
       ...(parsed.data.deviceSessionId ? { deviceSessionId: parsed.data.deviceSessionId } : {}),
+      ...(parsed.data.utsSession ? { utsSession: parsed.data.utsSession } : {}),
     };
   }
 

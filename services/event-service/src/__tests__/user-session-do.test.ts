@@ -1,6 +1,12 @@
 import { selectAccountRows } from './setup';
-import { env, runInDurableObject } from 'cloudflare:test';
-import { describe, it, expect, vi } from 'vitest';
+import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { createUtsFixture, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
+import {
+  UTS_SOCKET_RECHECK_INTERVAL_MS,
+  setUtsSocketHeaders,
+  type UtsSocketRecord,
+} from '../uts-socket-revocation';
 
 // Helper: connect a WebSocket to a DO stub for a given userId
 async function connectWs(
@@ -473,6 +479,350 @@ describe('UserSessionDO', () => {
       ws.close();
     }
   );
+});
+
+describe('UserSessionDO UTS socket enforcement', () => {
+  let openClock: { mockReturnValue(value: number): unknown; mockRestore(): void };
+  const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+  beforeEach(() => {
+    openClock = vi.spyOn(Date, 'now');
+  });
+
+  afterEach(() => {
+    openClock.mockRestore();
+  });
+
+  async function installFeed(
+    stub: ReturnType<typeof env.USER_SESSION_DO.get>,
+    feed: UtsFixture['feed']
+  ): Promise<void> {
+    await runInDurableObject(stub, instance => {
+      const durableEnv = (instance as unknown as { env: Record<string, unknown> }).env;
+      // The local fixture serves the feed directly; drop the test pool's STS stub so the
+      // production feed-auth path does not try to mint a service token for it.
+      Object.defineProperty(durableEnv, 'UTS_FEED', { configurable: true, value: feed });
+      Object.defineProperty(durableEnv, 'STS', { configurable: true, value: undefined });
+      Object.defineProperty(durableEnv, 'STS_BROKER_CALLER_HMAC_KEY', {
+        configurable: true,
+        value: undefined,
+      });
+    });
+  }
+
+  async function connectUts(
+    userId: string,
+    record: UtsSocketRecord,
+    fixture: UtsFixture
+  ): Promise<{
+    res: Response;
+    ws: WebSocket | null;
+    stub: ReturnType<typeof env.USER_SESSION_DO.get>;
+  }> {
+    const id = env.USER_SESSION_DO.idFromName(userId);
+    const stub = env.USER_SESSION_DO.get(id);
+    await installFeed(stub, fixture.feed);
+    const headers = new Headers({ Upgrade: 'websocket' });
+    setUtsSocketHeaders(headers, record);
+    const res = await stub.fetch(new Request('https://do/connect', { headers }));
+    const ws = res.webSocket;
+    ws?.accept();
+    return { res, ws, stub };
+  }
+
+  function recordFor(userId: string, overrides: Partial<UtsSocketRecord> = {}): UtsSocketRecord {
+    return {
+      sub: userId,
+      sid: crypto.randomUUID(),
+      issuedAt: nowSeconds(),
+      expiresAt: nowSeconds() + 600,
+      ...overrides,
+    };
+  }
+
+  function closeEvent(ws: WebSocket): Promise<{ code: number; reason: string }> {
+    return new Promise(resolve => {
+      ws.addEventListener('close', event => resolve({ code: event.code, reason: event.reason }));
+    });
+  }
+
+  it('rejects mismatched, expired, revoked, and uncheckable UTS upgrades', async () => {
+    const fixture = await createUtsFixture('production');
+    const userId = 'uts-upgrade-user';
+    const mismatch = await connectUts(userId, recordFor('other-user'), fixture);
+    expect(mismatch.res.status).toBe(401);
+
+    const expired = await connectUts(
+      userId,
+      recordFor(userId, { expiresAt: nowSeconds() - 1 }),
+      fixture
+    );
+    expect(expired.res.status).toBe(401);
+
+    const revokedSid = crypto.randomUUID();
+    await fixture.setRevokedSessions([revokedSid]);
+    const revoked = await connectUts(userId, recordFor(userId, { sid: revokedSid }), fixture);
+    expect(revoked.res.status).toBe(401);
+
+    const revokedKid = 'revoked-signing-key';
+    await fixture.setRevokedKids([revokedKid]);
+    const revokedKey = await connectUts(userId, recordFor(userId, { kid: revokedKid }), fixture);
+    expect(revokedKey.res.status).toBe(401);
+
+    const unavailableFixture = await createUtsFixture('production');
+    unavailableFixture.setAvailable(false);
+    const unavailable = await connectUts(userId, recordFor(userId), unavailableFixture);
+    expect(unavailable.res.status).toBe(503);
+    expect(unavailable.res.headers.get('retry-after')).toBe('5');
+
+    const valid = await connectUts(userId, recordFor(userId), fixture);
+    expect(valid.res.status).toBe(101);
+    valid.ws?.close();
+  });
+
+  it('preserves UTS liveness fields across subscribe, ack, and pushEvent', async () => {
+    const fixture = await createUtsFixture('production');
+    const userId = 'uts-attachment-user';
+    const record = recordFor(userId);
+    const { ws, stub } = await connectUts(userId, record, fixture);
+    if (!ws) throw new Error('expected a UTS WebSocket');
+
+    const attachment = () =>
+      runInDurableObject(stub, (_instance, state) =>
+        state.getWebSockets()[0]?.deserializeAttachment()
+      );
+    const initial = (await attachment()) as Record<string, unknown>;
+    expect(initial).toMatchObject({
+      utsSub: userId,
+      utsSid: record.sid,
+      utsIssuedAt: record.issuedAt,
+      utsExpiresAt: record.expiresAt,
+    });
+    expect(typeof initial.utsRevocationCheckedAt).toBe('number');
+
+    ws.send(JSON.stringify({ type: 'context.subscribe', contexts: ['project:uts'] }));
+    await new Promise(r => setTimeout(r, 50));
+    expect(await attachment()).toMatchObject({ utsSid: record.sid, utsSub: userId });
+
+    ws.send(JSON.stringify({ type: 'ack', seq: 0 }));
+    await new Promise(r => setTimeout(r, 50));
+    expect(await attachment()).toMatchObject({ utsSid: record.sid, utsSub: userId });
+
+    await stub.pushEvent('project:uts', 'sample', {});
+    expect(await attachment()).toMatchObject({ utsSid: record.sid, utsSub: userId });
+
+    const attachmentAfter = (await attachment()) as Record<string, unknown>;
+    expect(attachmentAfter).toMatchObject({
+      utsSub: userId,
+      utsSid: record.sid,
+      utsIssuedAt: record.issuedAt,
+      utsExpiresAt: record.expiresAt,
+      utsAuthorizedAt: initial.utsAuthorizedAt,
+      utsRevocationCheckedAt: initial.utsRevocationCheckedAt,
+    });
+    ws.close();
+  });
+
+  it('rechecks a UTS socket before pushEvent and closes revoked sessions', async () => {
+    const fixture = await createUtsFixture('production');
+    const userId = 'uts-revoked-user';
+    const record = recordFor(userId);
+    const { ws, stub } = await connectUts(userId, record, fixture);
+    if (!ws) throw new Error('expected a UTS WebSocket');
+    const closed = closeEvent(ws);
+    ws.send(JSON.stringify({ type: 'context.subscribe', contexts: ['project:revoked'] }));
+    await new Promise(r => setTimeout(r, 50));
+
+    await fixture.setRevokedSessions([record.sid]);
+    const realNow = Date.now();
+    openClock.mockReturnValue(realNow + UTS_SOCKET_RECHECK_INTERVAL_MS + 1000);
+    await expect(stub.pushEvent('project:revoked', 'sample', {})).resolves.toBe(false);
+    await expect(closed).resolves.toEqual({ code: 1008, reason: 'Session revoked' });
+  });
+
+  it('closes a UTS socket with a retryable code when the feed is unavailable', async () => {
+    const fixture = await createUtsFixture('production');
+    const userId = 'uts-unavailable-user';
+    const record = recordFor(userId);
+    const { ws, stub } = await connectUts(userId, record, fixture);
+    if (!ws) throw new Error('expected a UTS WebSocket');
+    const closed = closeEvent(ws);
+    ws.send(JSON.stringify({ type: 'context.subscribe', contexts: ['project:unavailable'] }));
+    await new Promise(r => setTimeout(r, 50));
+
+    fixture.setAvailable(false);
+    const realNow = Date.now();
+    // Past the verifier's 55 s held-head limit, so the failed refresh can no longer serve
+    // the previously fetched snapshot and the feed read answers unavailable.
+    openClock.mockReturnValue(realNow + 60_000);
+    await expect(stub.pushEvent('project:unavailable', 'sample', {})).resolves.toBe(false);
+    await expect(closed).resolves.toEqual({
+      code: 1013,
+      reason: 'Session check unavailable',
+    });
+  });
+
+  it('enforces token expiration in hasContext', async () => {
+    const fixture = await createUtsFixture('production');
+    const userId = 'uts-expiring-user';
+    const record = recordFor(userId, { expiresAt: nowSeconds() + 60 });
+    const { ws, stub } = await connectUts(userId, record, fixture);
+    if (!ws) throw new Error('expected a UTS WebSocket');
+    const closed = closeEvent(ws);
+    ws.send(JSON.stringify({ type: 'context.subscribe', contexts: ['project:expiring'] }));
+    await new Promise(r => setTimeout(r, 50));
+
+    openClock.mockReturnValue((record.expiresAt ?? 0) * 1000 + 1000);
+    await expect(stub.hasContext('project:expiring')).resolves.toBe(false);
+    await expect(closed).resolves.toEqual({ code: 1008, reason: 'Session expired' });
+  });
+
+  it('closes a revoked idle UTS socket on its liveness alarm', async () => {
+    const fixture = await createUtsFixture('production');
+    const userId = 'uts-alarm-revoked-user';
+    const record = recordFor(userId);
+    const { ws, stub } = await connectUts(userId, record, fixture);
+    if (!ws) throw new Error('expected a UTS WebSocket');
+    const closed = closeEvent(ws);
+    ws.send(JSON.stringify({ type: 'context.subscribe', contexts: ['project:alarm'] }));
+    await new Promise(r => setTimeout(r, 50));
+    const realNow = Date.now();
+    await fixture.setRevokedSessions([record.sid]);
+    openClock.mockReturnValue(realNow + UTS_SOCKET_RECHECK_INTERVAL_MS + 1000);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await expect(closed).resolves.toEqual({ code: 1008, reason: 'Session revoked' });
+  });
+
+  it('closeDeviceSockets closes a UTS socket whose session id was revoked', async () => {
+    const fixture = await createUtsFixture('production');
+    const userId = 'uts-device-revoke-user';
+    const record = recordFor(userId);
+    const { ws, stub } = await connectUts(userId, record, fixture);
+    if (!ws) throw new Error('expected a UTS WebSocket');
+    const closed = closeEvent(ws);
+    expect(await stub.closeDeviceSockets(record.sid)).toBe(1);
+    await expect(closed).resolves.toEqual({ code: 1000, reason: 'device session revoked' });
+  });
+
+  function deferFeed(fixture: UtsFixture): { started: Promise<void>; release: () => void } {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const feed = fixture.feed as unknown as Record<
+      'head' | 'list' | 'bootstrap' | 'jwks',
+      (...args: unknown[]) => Promise<unknown>
+    >;
+    for (const method of ['head', 'list', 'bootstrap', 'jwks'] as const) {
+      const original = feed[method].bind(fixture.feed);
+      feed[method] = async (...args: unknown[]) => {
+        started.resolve();
+        await release.promise;
+        return original(...args);
+      };
+    }
+    return { started: started.promise, release: () => release.resolve() };
+  }
+
+  it('schedules the earliest UTS liveness alarm across open sockets', async () => {
+    const fixture = await createUtsFixture('production');
+    const userId = 'uts-multi-socket-alarm-user';
+    const firstRecord = recordFor(userId, { expiresAt: nowSeconds() + 5 });
+    const first = await connectUts(userId, firstRecord, fixture);
+    if (!first.ws) throw new Error('expected a UTS WebSocket');
+    const second = await connectUts(userId, recordFor(userId), fixture);
+    if (!second.ws) throw new Error('expected a UTS WebSocket');
+
+    const alarm = await runInDurableObject(first.stub, (_instance, state) =>
+      state.storage.getAlarm()
+    );
+    expect(alarm).toBe((firstRecord.expiresAt ?? 0) * 1000);
+    first.ws.close();
+    second.ws.close();
+  });
+
+  it.each(['device', 'all'])(
+    'does not attach a UTS socket after an in-flight %s close',
+    async mode => {
+      const fixture = await createUtsFixture('production');
+      const userId = `uts-inflight-${mode}-close-user`;
+      const record = recordFor(userId);
+      const { started, release } = deferFeed(fixture);
+      const id = env.USER_SESSION_DO.idFromName(userId);
+      const stub = env.USER_SESSION_DO.get(id);
+      await installFeed(stub, fixture.feed);
+      const headers = new Headers({ Upgrade: 'websocket' });
+      setUtsSocketHeaders(headers, record);
+
+      await runInDurableObject(stub, async (instance, state) => {
+        const upgrade = instance.fetch(new Request('https://do/connect', { headers }));
+        await started;
+        const closed =
+          mode === 'all'
+            ? await instance.closeAllSockets()
+            : await instance.closeDeviceSockets(record.sid);
+        expect(closed).toBe(0);
+        release();
+
+        expect((await upgrade).status).toBe(401);
+        expect(state.getWebSockets()).toHaveLength(0);
+      });
+    }
+  );
+
+  it('rejects a UTS grant that expires while its revocation check is in flight', async () => {
+    const fixture = await createUtsFixture('production');
+    const userId = 'uts-inflight-expiry-user';
+    const record = recordFor(userId, { expiresAt: nowSeconds() + 60 });
+    const { started, release } = deferFeed(fixture);
+    const id = env.USER_SESSION_DO.idFromName(userId);
+    const stub = env.USER_SESSION_DO.get(id);
+    await installFeed(stub, fixture.feed);
+    const headers = new Headers({ Upgrade: 'websocket' });
+    setUtsSocketHeaders(headers, record);
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const upgrade = instance.fetch(new Request('https://do/connect', { headers }));
+      await started;
+      openClock.mockReturnValue((record.expiresAt ?? 0) * 1000 + 1000);
+      release();
+
+      expect((await upgrade).status).toBe(401);
+      expect(state.getWebSockets()).toHaveLength(0);
+    });
+  });
+
+  it('does not deliver pushEvent to a socket that unsubscribed during its UTS recheck', async () => {
+    const fixture = await createUtsFixture('production');
+    const userId = 'uts-push-unsubscribe-user';
+    const record = recordFor(userId);
+    const { ws, stub } = await connectUts(userId, record, fixture);
+    if (!ws) throw new Error('expected a UTS WebSocket');
+    const { started, release } = deferFeed(fixture);
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const server = state.getWebSockets()[0];
+      if (!server) throw new Error('expected an accepted UTS socket');
+      await instance.webSocketMessage(
+        server,
+        JSON.stringify({ type: 'context.subscribe', contexts: ['project:race'] })
+      );
+
+      const realNow = Date.now();
+      openClock.mockReturnValue(realNow + 60_000);
+      const pushed = instance.pushEvent('project:race', 'sample', {});
+      await started;
+
+      openClock.mockReturnValue(realNow);
+      await instance.webSocketMessage(
+        server,
+        JSON.stringify({ type: 'context.unsubscribe', contexts: ['project:race'] })
+      );
+      expect(server.deserializeAttachment()).toMatchObject({ contexts: [] });
+
+      release();
+      await expect(pushed).resolves.toBe(false);
+    });
+    ws.close();
+  });
 });
 
 describe('UserSessionDO device session closure', () => {

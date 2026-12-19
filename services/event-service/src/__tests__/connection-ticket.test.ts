@@ -238,7 +238,8 @@ describe('event-service WebSocket connection tickets', () => {
     const otherId = 'other-uts-ticket';
     const fixture = await createUtsFixture('production');
     const scope = 'event-service:events.subscribe';
-    const claims = { aud: 'event-service', scope, sub: userId };
+    const sid = crypto.randomUUID();
+    const claims = { aud: 'event-service', scope, sub: userId, sid };
     const valid = await fixture.mint(claims);
     const legacy = await chatToken(userId);
     const post = (token: string) =>
@@ -338,7 +339,22 @@ describe('event-service WebSocket connection tickets', () => {
       expect(mint).toHaveBeenCalledTimes(3);
 
       const { ticket } = await response.json<{ ticket: string }>();
-      const upgrade = await connect(ticket);
+      const user = env.USER_SESSION_DO.get(env.USER_SESSION_DO.idFromName(userId));
+      await runInDurableObject(user, instance => {
+        const durableEnv = (instance as unknown as { env: Record<string, unknown> }).env;
+        Object.defineProperty(durableEnv, 'UTS_FEED', { configurable: true, value: testFeed });
+      });
+      const upgrade = await SELF.fetch(`https://events.test/connect?ticket=${ticket}`, {
+        headers: {
+          Upgrade: 'websocket',
+          'Sec-WebSocket-Protocol': ACCEPTED_PROTOCOL,
+          'x-kilo-uts-sub': 'attacker',
+          'x-kilo-uts-sid': crypto.randomUUID(),
+          'x-kilo-uts-issued-at': '1',
+          'x-kilo-uts-expires-at': '9999999999',
+          'x-kilo-uts-kid': 'forged-key',
+        },
+      });
       expect(upgrade.status).toBe(101);
       expect(upgrade.headers.get('Sec-WebSocket-Protocol')).toBe(ACCEPTED_PROTOCOL);
       const ws = upgrade.webSocket;
@@ -346,8 +362,23 @@ describe('event-service WebSocket connection tickets', () => {
       ws.accept();
       try {
         const context = 'fixture:uts-ticket';
-        const user = env.USER_SESSION_DO.get(env.USER_SESSION_DO.idFromName(userId));
         const other = env.USER_SESSION_DO.get(env.USER_SESSION_DO.idFromName(otherId));
+        const attachment = await runInDurableObject(user, (_instance, state) =>
+          state.getWebSockets()[0]?.deserializeAttachment()
+        );
+        expect(attachment).toMatchObject({
+          utsSub: userId,
+          utsSid: sid,
+          utsIssuedAt: expect.any(Number),
+          utsExpiresAt: expect.any(Number),
+          utsKid: expect.stringMatching(/^uts-token-00-/),
+        });
+        expect(attachment).not.toMatchObject({
+          utsSub: 'attacker',
+          utsKid: 'forged-key',
+          utsIssuedAt: 1,
+          utsExpiresAt: 9999999999,
+        });
         const { promise: message, resolve } = Promise.withResolvers<MessageEvent>();
         ws.addEventListener('message', resolve, { once: true });
         ws.send(JSON.stringify({ type: 'context.subscribe', contexts: [context] }));

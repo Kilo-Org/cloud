@@ -115,12 +115,22 @@ describe('multiline regex decider cases', () => {
         'A, D, B, C',
         '\tA\t,\tD\t,\tB\t,\tC\t',
         'Here is the answer:\r\n  a, d, b, c  \r\nDone.',
+        '  \n\ta, d, b, c',
       ],
     ],
-    ['debug-rca-closure-loop-var', ['3,3,3', '3, 3, 3', '\t3\t, 3 ,\t3\t', 'answer:\n3, 3, 3\n']],
+    [
+      'debug-rca-closure-loop-var',
+      ['3,3,3', '3, 3, 3', '\t3\t, 3 ,\t3\t', 'answer:\n3, 3, 3\n', '\r\n3, 3, 3'],
+    ],
     [
       'refactor-migrate-var-to-let',
-      ['0,1,2', '0, 1, 2', '\t0\t,\t1\t,\t2\t', 'result:\r\n 0, 1, 2\r\n'],
+      [
+        '0,1,2',
+        '0, 1, 2',
+        '\t0\t,\t1\t,\t2\t',
+        'result:\r\n 0, 1, 2\r\n',
+        ' \n 0, 1, 2',
+      ],
     ],
   ];
 

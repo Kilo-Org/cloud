@@ -103,6 +103,22 @@ describe('runDeciderCheck: regex', () => {
   it('fails when the pattern does not match', () => {
     expect(runDeciderCheck({ kind: 'regex', pattern: '^\\d+$' }, 'not a number')).toBe(false);
   });
+
+  it('preserves cross-line matching for multiline patterns', () => {
+    const check = { kind: 'regex', pattern: '^answer:\\s*\\d+$', flags: 'm' } as const;
+    expect(runDeciderCheck(check, 'note:\nanswer: 42\n')).toBe(true);
+    expect(runDeciderCheck(check, 'answer:\n42')).toBe(true);
+    const leading = { kind: 'regex', pattern: '^\\s*answer:\\s*\\d+$', flags: 'm' } as const;
+    expect(runDeciderCheck(leading, 'answer:\n42')).toBe(true);
+  });
+
+  it('keeps multiline whitespace matching linear on newline-heavy input', () => {
+    const check = { kind: 'regex', pattern: '^\\s*answer:\\s*\\d+$', flags: 'm' } as const;
+    const payload = '\n'.repeat(50_000);
+    const started = performance.now();
+    expect(runDeciderCheck(check, payload)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
 });
 
 describe('runDeciderCheck: json_equal', () => {

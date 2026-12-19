@@ -174,6 +174,94 @@ function extractJson(text: string): unknown {
   throw new Error('unbalanced JSON');
 }
 
+const LF = 0x0a;
+const CR = 0x0d;
+const LINE_SEPARATOR = 0x2028;
+const PARAGRAPH_SEPARATOR = 0x2029;
+
+function isLineBreak(code: number): boolean {
+  return code === LF || code === CR || code === LINE_SEPARATOR || code === PARAGRAPH_SEPARATOR;
+}
+
+function isRegexWhitespace(code: number): boolean {
+  return (
+    code === LF ||
+    code === CR ||
+    code === 0x09 ||
+    code === 0x0b ||
+    code === 0x0c ||
+    code === 0x20 ||
+    code === 0xa0 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === LINE_SEPARATOR ||
+    code === PARAGRAPH_SEPARATOR ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
+function hasTopLevelAlternation(pattern: string): boolean {
+  let depth = 0;
+  let i = 0;
+  while (i < pattern.length) {
+    const ch = pattern[i];
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (ch === '[') {
+      i++;
+      if (pattern[i] === '^') i++;
+      while (i < pattern.length && pattern[i] !== ']') {
+        if (pattern[i] === '\\') i++;
+        i++;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '(') depth++;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    else if (ch === '|' && depth === 0) return true;
+    i++;
+  }
+  return false;
+}
+
+// A multiline pattern that starts with optional whitespace only starts matching at
+// line boundaries. Line starts inside a whitespace-only run reach the same next
+// character as that run's first line start, so the first one covers the rest.
+function matchesMultilineWhitespacePattern(
+  pattern: string,
+  flags: string,
+  output: string
+): boolean {
+  const regex = new RegExp(pattern, `${flags}y`);
+  let start = 0;
+  let previousLineAllWhitespace = false;
+  while (start <= output.length) {
+    if (!previousLineAllWhitespace) {
+      regex.lastIndex = start;
+      if (regex.test(output)) return true;
+    }
+    if (start === output.length) return false;
+    let end = start;
+    let lineAllWhitespace = true;
+    while (end < output.length && !isLineBreak(output.charCodeAt(end))) {
+      if (lineAllWhitespace && !isRegexWhitespace(output.charCodeAt(end))) {
+        lineAllWhitespace = false;
+      }
+      end++;
+    }
+    if (end === output.length) return false;
+    previousLineAllWhitespace = lineAllWhitespace;
+    start = end + 1;
+  }
+  return false;
+}
+
 export function runDeciderCheck(check: MechanicalDeciderCheck, output: string): boolean {
   switch (check.kind) {
     case 'exact': {
@@ -192,8 +280,19 @@ export function runDeciderCheck(check: MechanicalDeciderCheck, output: string): 
     }
     case 'contains_all':
       return check.values.every(v => normalizeAnswer(output).includes(normalizeAnswer(v)));
-    case 'regex':
+    case 'regex': {
+      const flags = check.flags ?? '';
+      if (
+        flags.includes('m') &&
+        !flags.includes('y') &&
+        !flags.includes('v') &&
+        check.pattern.startsWith('^\\s*') &&
+        !hasTopLevelAlternation(check.pattern)
+      ) {
+        return matchesMultilineWhitespacePattern(check.pattern, flags, output);
+      }
       return new RegExp(check.pattern, check.flags).test(output);
+    }
     case 'json_equal': {
       try {
         return JSON.stringify(extractJson(output)) === JSON.stringify(check.value);

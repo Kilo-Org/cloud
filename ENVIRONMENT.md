@@ -359,7 +359,7 @@ The connection-role migration preserves a sole eligible connection, prefers an u
 - `APPLE_IAP_KEY_ID` - Apple server API key identifier, retained for credit-pack consumption requests (non-secret identifier; paired with `APPLE_IAP_PRIVATE_KEY` in Infisical/STS). [SERVER]
 - `APPLE_IAP_ISSUER_ID` - Apple server API issuer (team) ID, retained for credit-pack consumption requests (non-secret team UUID; paired with `APPLE_IAP_PRIVATE_KEY` in Infisical/STS). [SERVER]
 - `APPLE_IAP_PRIVATE_KEY` - Apple server API private key (PEM/ES256), retained for credit-pack consumption requests. `[SECRET]`
-- `APPLE_ROOT_CERTIFICATES_PEM` - Apple root CA certs (PEM) for validating credit-pack receipts and server notifications. [SERVER]
+- `APPLE_ROOT_CERTIFICATES_PEM` - Optional override for the Apple root CA certs (PEM) that validate credit-pack receipts and server notifications. The official Apple Root CAs are bundled and used by default. [SERVER]
 - `GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON` - Android Publisher service account JSON for credit-pack purchase verification, consumption, and refund order lookup. Kilo Pass subscription API access is no longer used. `[SECRET]`
 - `GOOGLE_PLAY_RTDN_PUSH_AUDIENCE` - Expected OIDC audience for Play Real-time Developer Notification Pub/Sub push (the HTTPS URL of POST /api/kilo-pass/play/notifications). `[SERVER]`
 - `GOOGLE_PLAY_RTDN_PUSH_SERVICE_ACCOUNT_EMAIL` - Expected service-account email for the Play RTDN Pub/Sub push OIDC token; the token `email` claim must match it. [SERVER]

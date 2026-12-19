@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { X509Certificate } from 'node:crypto';
+import type * as AppleStoreLibrary from '@apple/app-store-server-library';
 import type * as AppleStoreSdk from './apple-store-sdk';
+import { APPLE_OFFICIAL_ROOT_CERTIFICATES_PEM } from './apple-root-certificates';
 
 const mockAppStoreServerAPIClient = jest.fn().mockImplementation((...args: unknown[]) => ({
   args,
@@ -21,6 +24,12 @@ jest.mock('@apple/app-store-server-library', () => ({
   SignedDataVerifier: mockSignedDataVerifier,
 }));
 
+const OFFICIAL_ROOT_PEMS =
+  APPLE_OFFICIAL_ROOT_CERTIFICATES_PEM.match(
+    /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g
+  ) ?? [];
+const OFFICIAL_ROOT_SUBJECTS = OFFICIAL_ROOT_PEMS.map(pem => new X509Certificate(pem).subject);
+
 function loadAppleStoreSdk(): typeof AppleStoreSdk {
   return jest.requireActual<typeof AppleStoreSdk>('./apple-store-sdk');
 }
@@ -37,6 +46,61 @@ describe('apple-store-sdk', () => {
     process.env.APPLE_IAP_KEY_ID = 'key-id';
     process.env.APPLE_IAP_ISSUER_ID = 'issuer-id';
     jest.clearAllMocks();
+  });
+
+  it.each([undefined, '', '  \n'])(
+    'uses the bundled Apple Root CAs when APPLE_ROOT_CERTIFICATES_PEM is %j',
+    value => {
+      if (value === undefined) delete process.env.APPLE_ROOT_CERTIFICATES_PEM;
+      else process.env.APPLE_ROOT_CERTIFICATES_PEM = value;
+      const { createAppleStoreSignedDataVerifier } = loadAppleStoreSdk();
+
+      createAppleStoreSignedDataVerifier();
+
+      const roots: unknown = mockSignedDataVerifier.mock.calls[0]?.[0];
+      if (!Array.isArray(roots)) throw new Error('expected root certificate array');
+      expect(roots).toHaveLength(4);
+      expect(
+        roots.map(root => {
+          if (!Buffer.isBuffer(root)) throw new Error('expected Buffer root certificate');
+          return new X509Certificate(root).subject;
+        })
+      ).toEqual(OFFICIAL_ROOT_SUBJECTS);
+    }
+  );
+
+  it('uses APPLE_ROOT_CERTIFICATES_PEM instead of the bundled roots when set', () => {
+    const { createAppleStoreSignedDataVerifier } = loadAppleStoreSdk();
+
+    createAppleStoreSignedDataVerifier();
+
+    expect(mockSignedDataVerifier.mock.calls[0]?.[0]).toEqual([
+      Buffer.from('-----BEGIN CERTIFICATE-----\nroot-a\n-----END CERTIFICATE-----\n'),
+    ]);
+  });
+
+  it('bundles four valid Apple Root CAs accepted by the real SignedDataVerifier', () => {
+    expect(OFFICIAL_ROOT_SUBJECTS.map(subject => subject.match(/^CN=(.*)$/m)?.[1])).toEqual([
+      'Apple Root CA - G3',
+      'Apple Root CA - G2',
+      'Apple Root CA',
+      'Apple Root Certificate Authority',
+    ]);
+
+    const { SignedDataVerifier, Environment } = jest.requireActual<typeof AppleStoreLibrary>(
+      '@apple/app-store-server-library'
+    );
+    const buffers = OFFICIAL_ROOT_PEMS.map(pem => Buffer.from(pem));
+    expect(
+      () =>
+        new SignedDataVerifier(
+          buffers,
+          true,
+          Environment.SANDBOX,
+          'com.kilocode.kiloapp',
+          undefined
+        )
+    ).not.toThrow();
   });
 
   it('reuses signed data verifier setup for unchanged Apple config', () => {

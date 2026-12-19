@@ -14,7 +14,9 @@ In production, Web sends mirror snapshots even when browser sign-in rolls back t
 Outside production, mirroring requires UTS browser sessions. The on-demand sign-in copy
 (`POST /api/internal/uts/sign-in/resolve`) and the drain (`account-import-drain.ts`) both branch
 on `webAccountCopyEnabled()`, so mirror snapshots go out whenever account copy is enabled. The
-on-demand copy never checks readiness. The snapshot's
+on-demand copy never checks readiness. Its capability and mailbox-recovery headers, and the
+provider observation needed to prove a mailbox recovery, are described in
+`services/uts/README.md` under "Lazy import resolve". The snapshot's
 `source_version` is `web_uts_authority.uts_web_authority_versions.source_version` when that row
 exists.
 

@@ -6,7 +6,7 @@ import {
   META_PROTOCOL_VERSION,
   MODERN_PROTOCOL_VERSION,
 } from './protocol-2026';
-import { URL_ELICITATION_REQUIRED_ERROR_CODE, supportsUrlElicitation } from './elicitation';
+import { supportsFormElicitation } from './elicitation';
 import type { Catalog, ForwardedAuth, ProtectedRequestsApi } from './types';
 
 const CATALOG: Catalog = {
@@ -35,14 +35,6 @@ const ADMIN_AUTH: ForwardedAuth = {
   adminEligible: true,
 };
 
-const NON_ADMIN_AUTH: ForwardedAuth = {
-  authorization: 'Bearer tok',
-  kiloUserId: 'u_user',
-  clientId: 'client_1',
-  sessionId: 'sess_2',
-  adminEnabled: false,
-};
-
 function stubProtectedStore(): ProtectedRequestsApi {
   return {
     async createProtectedRequest() {
@@ -52,21 +44,22 @@ function stubProtectedStore(): ProtectedRequestsApi {
       return { status: 'pending' };
     },
     async verifyOtpAndClaim() {
-      return { ok: false, reason: 'gone' };
+      return { status: 'not_pending' as const };
     },
   };
 }
 
-describe('URL-mode elicitation (SEP-1036) and MRTR needsInput (SEP-2585)', () => {
-  it('detects elicitation.url capability strictly', () => {
-    expect(supportsUrlElicitation({ elicitation: { url: {} } })).toBe(true);
-    expect(supportsUrlElicitation({ elicitation: { form: {} } })).toBe(false);
-    expect(supportsUrlElicitation({ elicitation: {} })).toBe(false);
-    expect(supportsUrlElicitation({})).toBe(false);
-    expect(supportsUrlElicitation(null)).toBe(false);
+describe('MRTR form-mode elicitation (SEP-2585 / SEP-1036)', () => {
+  it('detects form-mode elicitation capability per spec (empty {} or { form: {} })', () => {
+    expect(supportsFormElicitation({ elicitation: {} })).toBe(true);
+    expect(supportsFormElicitation({ elicitation: { form: {} } })).toBe(true);
+    expect(supportsFormElicitation({ elicitation: { form: {}, url: {} } })).toBe(true);
+    expect(supportsFormElicitation({ elicitation: { url: {} } })).toBe(false);
+    expect(supportsFormElicitation({})).toBe(false);
+    expect(supportsFormElicitation(null)).toBe(false);
   });
 
-  it('returns 2026-07-28 MRTR resultType=needsInput on call_protected when client supports elicitation.url', async () => {
+  it('returns 2026-07-28 MRTR resultType=needsInput with OTP form schema on call_protected when client supports form elicitation', async () => {
     const handler = createMcpHandler({
       catalog: CATALOG,
       webBaseUrl: 'https://app.kilo.ai',
@@ -92,7 +85,7 @@ describe('URL-mode elicitation (SEP-1036) and MRTR needsInput (SEP-2585)', () =>
             _meta: {
               [META_PROTOCOL_VERSION]: MODERN_PROTOCOL_VERSION,
               [META_CLIENT_INFO]: { name: 'test-client', version: '1.0.0' },
-              [META_CLIENT_CAPABILITIES]: { elicitation: { url: {} } },
+              [META_CLIENT_CAPABILITIES]: { elicitation: { form: {} } },
             },
           },
         }),
@@ -103,17 +96,30 @@ describe('URL-mode elicitation (SEP-1036) and MRTR needsInput (SEP-2585)', () =>
     const body = (await res.json()) as {
       result: {
         resultType: string;
-        requests: Array<{ method: string; params: { mode: string; elicitationId: string; url: string } }>;
+        requests: Array<{
+          id: string;
+          method: string;
+          params: {
+            mode: string;
+            requestedSchema: { properties: { code: { pattern: string } }; required: string[] };
+          };
+        }>;
         continueWith: { tool: string; request_id: string; expires_at: string };
       };
     };
     expect(body.result.resultType).toBe('needsInput');
     expect(body.result.requests[0]).toMatchObject({
+      id: 'req_elic_123',
       method: 'elicitation/create',
       params: {
-        mode: 'url',
-        elicitationId: 'req_elic_123',
-        url: 'https://app.kilo.ai/mcp/protected-requests/req_elic_123',
+        mode: 'form',
+        requestedSchema: {
+          type: 'object',
+          properties: {
+            code: { type: 'string', pattern: '^[0-9]{6}$' },
+          },
+          required: ['code'],
+        },
       },
     });
     expect(body.result.continueWith).toEqual({
@@ -123,7 +129,7 @@ describe('URL-mode elicitation (SEP-1036) and MRTR needsInput (SEP-2585)', () =>
     });
   });
 
-  it('returns SEP-1036 -32042 URLElicitationRequiredError on 2025-11-25 call_protected when elicitation.url is declared', async () => {
+  it('preserves otp_required resultType=complete on 2026-07-28 when client lacks form elicitation', async () => {
     const handler = createMcpHandler({
       catalog: CATALOG,
       webBaseUrl: 'https://app.kilo.ai',
@@ -134,7 +140,10 @@ describe('URL-mode elicitation (SEP-1036) and MRTR needsInput (SEP-2585)', () =>
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'MCP-Protocol-Version': '2025-11-25',
+          'MCP-Protocol-Version': MODERN_PROTOCOL_VERSION,
+          'Mcp-Method': 'tools/call',
+          'Mcp-Name': 'call_protected',
+          'Mcp-Param-Path': 'admin.users.ban',
         },
         body: JSON.stringify({
           jsonrpc: '2.0',
@@ -144,6 +153,8 @@ describe('URL-mode elicitation (SEP-1036) and MRTR needsInput (SEP-2585)', () =>
             name: 'call_protected',
             arguments: { path: 'admin.users.ban', input: { userId: 'u_bad' } },
             _meta: {
+              [META_PROTOCOL_VERSION]: MODERN_PROTOCOL_VERSION,
+              [META_CLIENT_INFO]: { name: 'test-client', version: '1.0.0' },
               [META_CLIENT_CAPABILITIES]: { elicitation: { url: {} } },
             },
           },
@@ -153,20 +164,20 @@ describe('URL-mode elicitation (SEP-1036) and MRTR needsInput (SEP-2585)', () =>
     );
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
-      error: { code: number; data: { elicitations: Array<{ mode: string; url: string; elicitationId: string }> } };
+      result: { resultType: string; content: Array<{ text: string }> };
     };
-    expect(body.error.code).toBe(URL_ELICITATION_REQUIRED_ERROR_CODE);
-    expect(body.error.data.elicitations[0]).toMatchObject({
-      mode: 'url',
-      elicitationId: 'req_elic_123',
-      url: 'https://app.kilo.ai/mcp/protected-requests/req_elic_123',
+    expect(body.result.resultType).toBe('complete');
+    expect(JSON.parse(body.result.content[0].text)).toMatchObject({
+      status: 'otp_required',
+      request_id: 'req_elic_123',
     });
   });
 
-  it('returns -32042 pointing to MCP settings when a non-admin caller with elicitation.url invokes a guarded endpoint', async () => {
+  it('preserves legacy 2025-11-25 otp_required tool result unchanged', async () => {
     const handler = createMcpHandler({
       catalog: CATALOG,
       webBaseUrl: 'https://app.kilo.ai',
+      protectedRequests: stubProtectedStore(),
     });
     const res = await handler(
       new Request('https://mcp.kiloapps.io/mcp', {
@@ -180,47 +191,11 @@ describe('URL-mode elicitation (SEP-1036) and MRTR needsInput (SEP-2585)', () =>
           id: 3,
           method: 'tools/call',
           params: {
-            name: 'call',
-            arguments: { path: 'admin.users.ban', input: { userId: 'u_bad' } },
-            _meta: {
-              [META_CLIENT_CAPABILITIES]: { elicitation: { url: {} } },
-            },
-          },
-        }),
-      }),
-      NON_ADMIN_AUTH
-    );
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as {
-      error: { code: number; data: { elicitations: Array<{ mode: string; url: string }> } };
-    };
-    expect(body.error.code).toBe(URL_ELICITATION_REQUIRED_ERROR_CODE);
-    expect(body.error.data.elicitations[0]).toMatchObject({
-      mode: 'url',
-      url: 'https://app.kilo.ai/settings/mcp',
-    });
-  });
-
-  it('preserves otp_required tool result when client does not declare elicitation.url', async () => {
-    const handler = createMcpHandler({
-      catalog: CATALOG,
-      webBaseUrl: 'https://app.kilo.ai',
-      protectedRequests: stubProtectedStore(),
-    });
-    const res = await handler(
-      new Request('https://mcp.kiloapps.io/mcp', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'MCP-Protocol-Version': '2025-11-25',
-        },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: 4,
-          method: 'tools/call',
-          params: {
             name: 'call_protected',
             arguments: { path: 'admin.users.ban', input: { userId: 'u_bad' } },
+            _meta: {
+              [META_CLIENT_CAPABILITIES]: { elicitation: {} },
+            },
           },
         }),
       }),

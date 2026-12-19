@@ -64,12 +64,8 @@ import {
   SKILLS_EXTENSION_ID,
 } from './skills';
 import {
-  adminReconnectUrl,
   buildProtectedCallNeedsInputResult,
-  buildUrlElicitationErrorData,
-  protectedRequestApprovalUrl,
-  supportsUrlElicitation,
-  URL_ELICITATION_REQUIRED_ERROR_CODE,
+  supportsFormElicitation,
 } from './elicitation';
 import {
   extractModernMeta,
@@ -1389,7 +1385,11 @@ async function handleRpcMessage(
             latencyMs: durationMs,
             ...(sessionHash !== undefined ? { sessionHash } : {}),
           });
-          if (toolName === 'call_protected' && supportsUrlElicitation(clientCapabilities)) {
+          if (
+            isModern &&
+            toolName === 'call_protected' &&
+            supportsFormElicitation(clientCapabilities)
+          ) {
             const firstText = result.content[0]?.text;
             let otpPayload: { status?: unknown; request_id?: unknown; expires_at?: unknown } | null =
               null;
@@ -1410,27 +1410,13 @@ async function handleRpcMessage(
               typeof otpPayload.expires_at === 'string'
             ) {
               const targetPath = path ?? (typeof args['path'] === 'string' ? args['path'] : '');
-              if (isModern) {
-                return jsonRpcResult(
-                  id ?? 0,
-                  buildProtectedCallNeedsInputResult({
-                    requestId: otpPayload.request_id,
-                    expiresAt: otpPayload.expires_at,
-                    path: targetPath,
-                    webBaseUrl: deps.webBaseUrl,
-                    serverInfo: SERVER_INFO,
-                  })
-                );
-              }
-              return jsonRpcError(
-                id,
-                URL_ELICITATION_REQUIRED_ERROR_CODE,
-                `Approval required for "${targetPath}". Complete approval in your browser or call submit_otp with request_id "${otpPayload.request_id}".`,
-                buildUrlElicitationErrorData({
-                  mode: 'url',
-                  elicitationId: otpPayload.request_id,
-                  url: protectedRequestApprovalUrl(deps.webBaseUrl, otpPayload.request_id),
-                  message: `Approve admin or debug call "${targetPath}" in your browser before ${otpPayload.expires_at}.`,
+              return jsonRpcResult(
+                id ?? 0,
+                buildProtectedCallNeedsInputResult({
+                  requestId: otpPayload.request_id,
+                  expiresAt: otpPayload.expires_at,
+                  path: targetPath,
+                  serverInfo: SERVER_INFO,
                 })
               );
             }
@@ -1478,30 +1464,6 @@ async function handleRpcMessage(
             });
           }
           const includeFeedback = feedbackAvailable && toolName !== 'send_feedback';
-          // When a non-admin caller supporting URL-mode elicitation (SEP-1036) tries
-          // to invoke a guarded admin/debug procedure via `call`, surface `-32042`
-          // pointing at the MCP settings/reconnect page instead of a dead-end text error.
-          if (
-            toolName === 'call' &&
-            path !== undefined &&
-            isGuardedRow(deps.catalog[path]) &&
-            auth.adminEnabled !== true &&
-            supportsUrlElicitation(clientCapabilities) &&
-            error instanceof JsonRpcFailure &&
-            error.code === INVALID_PARAMS
-          ) {
-            return jsonRpcError(
-              id,
-              URL_ELICITATION_REQUIRED_ERROR_CODE,
-              error.message,
-              buildUrlElicitationErrorData({
-                mode: 'url',
-                elicitationId: crypto.randomUUID(),
-                url: adminReconnectUrl(deps.webBaseUrl),
-                message: `Reconnect Kilo MCP with admin and debug actions enabled to call "${path}".`,
-              })
-            );
-          }
           // Unknown tools and auth errors stay JSON-RPC protocol errors (SEP-1303);
           // input validation and execution errors return `isError: true` tool results.
           if (

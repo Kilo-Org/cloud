@@ -20,4 +20,9 @@ export type SignInDeps = {
     request: SecretCrudChallengeLookupRequest,
     options?: { includeContext?: boolean }
   ) => Promise<SecretCrudChallengeLookupResult>;
+  /**
+   * Runs `work` in the request's identity-store reuse scope so consecutive statements share one
+   * pg.Client. Absent for standalone callers, which keep dedicated connections.
+   */
+  withStoreScope?: <Result>(work: () => Promise<Result>) => Promise<Result>;
 };

@@ -222,6 +222,31 @@ async function cliOrgHandoff(
   deps: SignInDeps,
   orgId: string
 ): Promise<HandoffResult> {
+  // Read the confirmation body before opening the reuse scope: a stalled upload must not hold
+  // a pooled identity-store connection across the request-body read.
+  let body: string | null;
+  try {
+    body = isSameOriginPost(request) ? await readBoundedText(request.body, 256) : null;
+  } catch (error) {
+    return {
+      status: 'refused',
+      error:
+        classifyFailure(error, 'authorize') === 'retryable'
+          ? 'temporarily_unavailable'
+          : 'server_error',
+    };
+  }
+  const work = () => cliOrgHandoffWork(request, pending, deps, orgId, body);
+  return deps.withStoreScope === undefined ? work() : deps.withStoreScope(work);
+}
+
+async function cliOrgHandoffWork(
+  request: Request,
+  pending: PendingAuthorization,
+  deps: SignInDeps,
+  orgId: string,
+  body: string | null
+): Promise<HandoffResult> {
   const url = new URL(request.url);
   const sessionToken = sessionCookieValue(request);
   const resumed = url.searchParams.has(CLI_ORG_SSO_CONTINUATION);
@@ -301,7 +326,6 @@ async function cliOrgHandoff(
         ? { status: 'refused', error: 'interaction_required' }
         : review();
     }
-    const body = await readBoundedText(request.body, 256);
     const form = new URLSearchParams(body ?? '');
     const confirmations = form.getAll('confirmation');
     const decisions = form.getAll('decision');
@@ -330,7 +354,12 @@ async function cliOrgHandoff(
         request,
         deps.methods,
         sso,
-        { orgId, sessionId: session.sessionId, activation: preflight.activation },
+        {
+          orgId,
+          sessionId: session.sessionId,
+          activation: preflight.activation,
+          ...(preflight.authority === undefined ? {} : { authority: preflight.authority }),
+        },
         returnTo,
         'page'
       );
@@ -439,8 +468,20 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
           }
         : undefined;
     const promptNone = pending.oidc?.promptNone === true;
+    const url = new URL(request.url);
+    // The card's "Use another sign-in method" link names this signal. Its request always shows
+    // the method picker because the employee is switching away from the session the browser holds.
+    const explicitChoice = url.searchParams.has(UTS_SIGNIN_CHOICE_PARAM);
+    // Explicit-choice GETs and first-party SSO-hint GETs without a named connection always render
+    // the sign-in page: any session the browser holds is not reused there, so skip loading it.
+    const skipSessionRead =
+      request.method === 'GET' &&
+      (explicitChoice ||
+        (pending.ssoConnectionId === undefined &&
+          pending.signInHint?.kind === 'sso' &&
+          pending.client.kind === 'first_party'));
     try {
-      session = await requestSession(request, deps, selectedOrganization);
+      session = skipSessionRead ? null : await requestSession(request, deps, selectedOrganization);
     } catch (error) {
       const retryable = classifyFailure(error, 'authorize') === 'retryable';
       // OIDC Core 3.1.2.6: a `prompt=none` request never shows a page, a retry page included.
@@ -483,11 +524,9 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     }
     const sso = deps.methods.settings.sso;
     const ssoOn = sso.status === 'on' ? sso : null;
-    const url = new URL(request.url);
     // The card's "Use another sign-in method" link names this signal. Its request is the named
     // connection's own authorization URL without the hint, and the picker must show even for a
     // browser that holds a live issuer session: the employee is switching away from that account.
-    const explicitChoice = url.searchParams.has(UTS_SIGNIN_CHOICE_PARAM);
     const forceConfirm = url.searchParams.get('prompt')?.split(' ').includes('consent') ?? false;
     const namedConnection = explicitChoice ? undefined : pending.ssoConnectionId;
     // A browser that already holds the named connection's live SSO session verifies its GET return

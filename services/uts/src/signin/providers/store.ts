@@ -3,7 +3,13 @@ import type { UtsEnvironment, UtsOAuthProvider } from '@kilocode/uts-contracts';
 import type { RecoveryTransfer } from '../email/recovery';
 import { and, eq } from 'drizzle-orm';
 import { accounts, browserSessions, signInFlows, signInMethods } from '../../db/schema';
-import { type IdentityStore, type WaitUntil, withIdentityStore } from '../../db/client';
+import {
+  type IdentityStore,
+  type IdentityStoreRun,
+  type IdentityStoreSession,
+  type WaitUntil,
+  withIdentityStore,
+} from '../../db/client';
 import type { CliOrgSsoBinding } from '../cli-org-continuation';
 import {
   completeEmailLink,
@@ -18,6 +24,7 @@ import type { AuthMethod, NetworkContext } from '../store';
 import { beginSignUp, completeSignUp, consumeSignUp, readSignUp } from '../signup/store';
 import {
   type OrgAuthority,
+  type OrgAuthorityAnswer,
   type OrgsDirectory,
   type SignInOrgAdmission,
   type SsoAuthority,
@@ -89,6 +96,11 @@ export type StartFlowInput = {
    */
   ssoConfirmed: { organizationId: string; domains: readonly string[] } | null;
   returnTo: string;
+  /**
+   * The live authority a CLI organization's preflight already resolved in the same request. Omitted
+   * by callers that have none, which resolve it live inside the store.
+   */
+  cliAuthority?: OrgAuthorityAnswer | null;
 };
 
 export type StartFlowResult =
@@ -508,12 +520,14 @@ export function providerSignInAccess(
   connectionString: string,
   context: WaitUntil,
   sso: SsoAuthority | null,
-  ports: ProviderSignInPorts = {}
+  ports: ProviderSignInPorts = {},
+  session?: IdentityStoreSession
 ): ProviderSignInAccess {
-  return work =>
-    withIdentityStore(connectionString, context, store =>
-      work(identityStoreProviderSignIn(store, sso, ports))
-    );
+  const run: IdentityStoreRun =
+    session === undefined
+      ? work => withIdentityStore(connectionString, context, work)
+      : session.access;
+  return work => run(store => work(identityStoreProviderSignIn(store, sso, ports)));
 }
 
 /**
@@ -606,9 +620,12 @@ export function identityStoreProviderSignIn(
   return {
     startFlow: async input => {
       const authority = await startAuthority(freshSso, input);
-      const cliAuthority = await cliAuthorityOf(
-        input.intent.kind === 'sign_in' ? input.intent.cliOrgSso : undefined
-      );
+      const cliAuthority =
+        input.cliAuthority !== undefined
+          ? input.cliAuthority
+          : await cliAuthorityOf(
+              input.intent.kind === 'sign_in' ? input.intent.cliOrgSso : undefined
+            );
       return await store.transaction(tx => startFlow(tx, input, authority, cliAuthority));
     },
     readFlow: (state, binder, provider) =>

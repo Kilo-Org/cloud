@@ -193,7 +193,14 @@ async function processMessage(
 
     if (controllerRes.ok) {
       message.ack();
-      await reportHistoryId(userId, pubSubBody, env, ctx);
+      // Best-effort: keep the secondary STS lookup and service-binding POST off the
+      // queue consumer's critical path when an ExecutionContext is available.
+      const reporting = reportHistoryId(userId, pubSubBody, env, ctx);
+      if (ctx) {
+        ctx.waitUntil(reporting);
+      } else {
+        await reporting;
+      }
       return;
     }
 

@@ -1134,7 +1134,7 @@ describe('POST /api/pages-auth/exchange pages-auth acceptance', () => {
       expect.anything(),
       STS_DEPLOYMENT,
       [expect.objectContaining({ scope: 'web:pages-auth.exchange', workload: 'pages-dev' })],
-      expect.stringContaining('/.well-known/oauth-protected-resource/api/internal')
+      expect.stringContaining('/.well-known/oauth-protected-resource/api/pages-auth')
     );
   });
 

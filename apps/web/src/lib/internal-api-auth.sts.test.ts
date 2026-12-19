@@ -1343,6 +1343,9 @@ describe('the /api/internal protected-resource metadata', () => {
     // The retired mint leaves the document with its route.
     expect(metadata.scopes_supported).not.toContain('web:bot-token.watch.mint');
     expect(metadata.scopes_supported).not.toContain('web:bot-token.benchmark.mint');
+    // pages-auth routes have their own resource document under /api/pages-auth.
+    expect(metadata.scopes_supported).not.toContain('web:pages-auth.exchange');
+    expect(metadata.scopes_supported).not.toContain('web:pages-auth.organization-members.read');
     expect(keySetFetches).toHaveLength(before);
   });
 

@@ -106,9 +106,11 @@ describe('GitLabCredentialCrypto dual-read', () => {
       KMS_GCP: kms.binding,
       STS: sts,
     });
+    const projectScheme: GitLabCredentialEnvelopeScheme =
+      GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME;
     const asProjectToken = {
       ciphertext,
-      scheme: GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME,
+      scheme: projectScheme,
       aad: buildGitLabProjectAccessTokenAad({ ...identity, providerResourceId: '42' }),
     };
 

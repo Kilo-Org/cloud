@@ -102,12 +102,14 @@
         "ingest_items_item_type_id_item_id_idx": {
           "name": "ingest_items_item_type_id_item_id_idx",
           "columns": ["item_type", "id", "item_id"],
-          "isUnique": false
+          "isUnique": false,
+          "where": "item_type = 'message'"
         },
         "ingest_items_item_type_ingested_at_id_idx": {
           "name": "ingest_items_item_type_ingested_at_id_idx",
           "columns": ["item_type", "ingested_at", "id"],
-          "isUnique": false
+          "isUnique": false,
+          "where": "item_type = 'message'"
         }
       },
       "foreignKeys": {},

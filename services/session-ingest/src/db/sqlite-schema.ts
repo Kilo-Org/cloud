@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { index, sqliteTable, text, integer, real } from 'drizzle-orm/sqlite-core';
 
 export const ingestItems = sqliteTable(
@@ -19,14 +20,16 @@ export const ingestItems = sqliteTable(
   table => [
     index('ingest_items_ingested_at_id_idx').on(table.ingested_at, table.id),
     // Message history pages and older-row checks filter on item_type while paging by id.
-    index('ingest_items_item_type_id_item_id_idx').on(table.item_type, table.id, table.item_id),
+    // Partial on message rows so part-row range reads keep seeking their item_id range instead of
+    // scanning every part row in id order.
+    index('ingest_items_item_type_id_item_id_idx')
+      .on(table.item_type, table.id, table.item_id)
+      .where(sql`item_type = 'message'`),
     // Recent-message reads and ingest-ordered message export filter on item_type and order by
     // ingest time, id.
-    index('ingest_items_item_type_ingested_at_id_idx').on(
-      table.item_type,
-      table.ingested_at,
-      table.id
-    ),
+    index('ingest_items_item_type_ingested_at_id_idx')
+      .on(table.item_type, table.ingested_at, table.id)
+      .where(sql`item_type = 'message'`),
   ]
 );
 

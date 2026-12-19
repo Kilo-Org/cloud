@@ -71,10 +71,10 @@ describe('ingest_items composite indexes', () => {
 
     const sql = migrationSql(migration.tag);
     expect(sql).toContain(
-      'CREATE INDEX `ingest_items_item_type_id_item_id_idx` ON `ingest_items` (`item_type`,`id`,`item_id`)'
+      "CREATE INDEX `ingest_items_item_type_id_item_id_idx` ON `ingest_items` (`item_type`,`id`,`item_id`) WHERE item_type = 'message'"
     );
     expect(sql).toContain(
-      'CREATE INDEX `ingest_items_item_type_ingested_at_id_idx` ON `ingest_items` (`item_type`,`ingested_at`,`id`)'
+      "CREATE INDEX `ingest_items_item_type_ingested_at_id_idx` ON `ingest_items` (`item_type`,`ingested_at`,`id`) WHERE item_type = 'message'"
     );
   });
 
@@ -138,10 +138,33 @@ describe('ingest_items composite indexes', () => {
          LIMIT 10`,
       ]) {
         const plan = queryPlan(sqlite, query);
-        expect(plan.join('\n')).toContain(
-          'USING INDEX ingest_items_item_type_ingested_at_id_idx'
-        );
+        expect(plan.join('\n')).toContain('USING INDEX ingest_items_item_type_ingested_at_id_idx');
         expectNoTempSortOrFullScan(plan);
+      }
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('keeps part item-id range reads off the message-only indexes', () => {
+    const sqlite = new DatabaseSync(':memory:');
+    try {
+      applyMigrations(sqlite);
+
+      for (const query of [
+        `SELECT id, item_id, ingested_at FROM ingest_items
+         WHERE item_type = 'part'
+           AND item_id >= 'msg_200_newest/' AND item_id < 'msg_200_newest0'
+         ORDER BY id LIMIT 64`,
+        `SELECT id, item_id, ingested_at FROM ingest_items
+         WHERE item_type = 'part'
+           AND item_id >= 'part/msg_200_newest/' AND item_id < 'part/msg_200_newest0'
+         ORDER BY id LIMIT 64`,
+      ]) {
+        const plan = queryPlan(sqlite, query).join('\n');
+        expect(plan).toContain('item_id>?');
+        expect(plan).not.toContain('ingest_items_item_type_id_item_id_idx');
+        expect(plan).not.toContain('ingest_items_item_type_ingested_at_id_idx');
       }
     } finally {
       sqlite.close();

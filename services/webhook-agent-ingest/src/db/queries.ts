@@ -127,6 +127,62 @@ export async function isDirectOrgMember(
   return rows.length > 0;
 }
 
+export type CreatorAuthorizationForToken = {
+  organizationId: string;
+  user: UserForToken | null;
+  isDirectMember: boolean;
+};
+
+/**
+ * Resolve active organization, user record, and direct membership in one
+ * parameterized query. Returns null when the organization is missing or
+ * deleted; otherwise `user` is null when the user record is missing and
+ * `isDirectMember` reports membership.
+ */
+export async function findCreatorAuthorizationForToken(
+  db: WorkerDb,
+  orgId: string,
+  userId: string
+): Promise<CreatorAuthorizationForToken | null> {
+  const rows = await db
+    .select({
+      organizationId: organizations.id,
+      userId: kilocode_users.id,
+      blocked_at: kilocode_users.blocked_at,
+      blocked_reason: kilocode_users.blocked_reason,
+      api_token_pepper: kilocode_users.api_token_pepper,
+      membershipId: organization_memberships.id,
+    })
+    .from(organizations)
+    .leftJoin(kilocode_users, eq(kilocode_users.id, userId))
+    .leftJoin(
+      organization_memberships,
+      and(
+        eq(organization_memberships.organization_id, organizations.id),
+        eq(organization_memberships.kilo_user_id, userId)
+      )
+    )
+    .where(and(eq(organizations.id, orgId), isNull(organizations.deleted_at)))
+    .limit(1);
+
+  const row = rows[0];
+  if (!row) return null;
+
+  return {
+    organizationId: row.organizationId,
+    user:
+      row.userId == null
+        ? null
+        : {
+            id: row.userId,
+            blocked_at: row.blocked_at,
+            blocked_reason: row.blocked_reason,
+            api_token_pepper: row.api_token_pepper,
+          },
+    isDirectMember: row.membershipId != null,
+  };
+}
+
 export async function ensureBotUserForOrg(db: WorkerDb, orgId: string): Promise<BotUserForToken> {
   const botId = generateBotUserId(orgId);
   const botEmail = generateBotUserEmail(orgId);

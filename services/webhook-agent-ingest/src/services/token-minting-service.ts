@@ -3,10 +3,10 @@ import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-servi
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 import {
   getWorkerDb,
+  findCreatorAuthorizationForToken,
   findUserForToken,
   organizationExists,
   ensureBotUserForOrg,
-  isDirectOrgMember,
   type WorkerDb,
 } from '../db/queries.js';
 import { logger } from '../util/logger.js';
@@ -76,12 +76,17 @@ export class TokenMintingService {
           'Creator execution requires an organization trigger'
         );
       }
-      if (!(await organizationExists(db, params.orgId))) {
+      const auth = await findCreatorAuthorizationForToken(
+        db,
+        params.orgId,
+        params.executionUserId
+      );
+      if (!auth) {
         throw new CreatorExecutionAuthorizationError(
           'Creator execution organization not found or deleted'
         );
       }
-      const user = await findUserForToken(db, params.executionUserId);
+      const user = auth.user;
       if (!user) {
         throw new CreatorExecutionAuthorizationError('Creator execution user not found');
       }
@@ -90,7 +95,7 @@ export class TokenMintingService {
           'Creator execution user is blocked or deleted'
         );
       }
-      if (!(await isDirectOrgMember(db, params.orgId, user.id))) {
+      if (!auth.isDirectMember) {
         throw new CreatorExecutionAuthorizationError(
           'Creator execution user is no longer a direct organization member'
         );

@@ -4,21 +4,24 @@ import { verifyKiloBearerAgainstCurrentPepper } from '@kilocode/worker-utils/kil
 import { createRuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization';
 import { TokenMintingService } from './token-minting-service.js';
 
-const { findUserForToken, organizationExists, ensureBotUserForOrg, isDirectOrgMember } = vi.hoisted(
-  () => ({
-    findUserForToken: vi.fn(),
-    organizationExists: vi.fn(),
-    ensureBotUserForOrg: vi.fn(),
-    isDirectOrgMember: vi.fn(),
-  })
-);
-
-vi.mock('../db/queries.js', () => ({
-  getWorkerDb: vi.fn(() => ({})),
+const {
+  findCreatorAuthorizationForToken,
   findUserForToken,
   organizationExists,
   ensureBotUserForOrg,
-  isDirectOrgMember,
+} = vi.hoisted(() => ({
+  findCreatorAuthorizationForToken: vi.fn(),
+  findUserForToken: vi.fn(),
+  organizationExists: vi.fn(),
+  ensureBotUserForOrg: vi.fn(),
+}));
+
+vi.mock('../db/queries.js', () => ({
+  getWorkerDb: vi.fn(() => ({})),
+  findCreatorAuthorizationForToken,
+  findUserForToken,
+  organizationExists,
+  ensureBotUserForOrg,
 }));
 vi.mock('cloudflare:workers', () => ({ waitUntil: vi.fn() }));
 
@@ -57,11 +60,20 @@ function service() {
 
 describe('webhook token minting', () => {
   beforeEach(() => {
+    findCreatorAuthorizationForToken.mockReset();
     findUserForToken.mockReset();
     organizationExists.mockReset();
     ensureBotUserForOrg.mockReset();
-    isDirectOrgMember.mockReset();
-    isDirectOrgMember.mockResolvedValue(true);
+    findCreatorAuthorizationForToken.mockResolvedValue({
+      organizationId: 'org-1',
+      user: {
+        id: 'user-1',
+        api_token_pepper: 'current-pepper',
+        blocked_at: null,
+        blocked_reason: null,
+      },
+      isDirectMember: true,
+    });
     findUserForToken.mockResolvedValue({
       id: 'user-1',
       api_token_pepper: 'current-pepper',
@@ -111,11 +123,15 @@ describe('webhook token minting', () => {
 
   it('mints creator assertions with org billing and no bot', async () => {
     const organizationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-    findUserForToken.mockResolvedValue({
-      id: 'oauth/creator',
-      api_token_pepper: 'creator-pepper',
-      blocked_at: null,
-      blocked_reason: null,
+    findCreatorAuthorizationForToken.mockResolvedValue({
+      organizationId,
+      user: {
+        id: 'oauth/creator',
+        api_token_pepper: 'creator-pepper',
+        blocked_at: null,
+        blocked_reason: null,
+      },
+      isDirectMember: true,
     });
     const result = await service().mintToken({
       orgId: organizationId,
@@ -136,7 +152,7 @@ describe('webhook token minting', () => {
       },
     });
     expect(decodeJwt(result.token)).not.toHaveProperty('botId');
-    expect(isDirectOrgMember).toHaveBeenCalledWith(
+    expect(findCreatorAuthorizationForToken).toHaveBeenCalledWith(
       expect.anything(),
       organizationId,
       'oauth/creator'
@@ -152,14 +168,23 @@ describe('webhook token minting', () => {
       triggerId: 'trigger-1',
     };
     await mintingService.mintToken(input);
-    isDirectOrgMember.mockResolvedValue(false);
+    findCreatorAuthorizationForToken.mockResolvedValue({
+      organizationId: input.orgId,
+      user: {
+        id: 'user-1',
+        api_token_pepper: 'current-pepper',
+        blocked_at: null,
+        blocked_reason: null,
+      },
+      isDirectMember: false,
+    });
 
     await expect(mintingService.mintToken(input)).rejects.toThrow(
       'no longer a direct organization member'
     );
-    expect(isDirectOrgMember).toHaveBeenCalledTimes(2);
-    expect(organizationExists).toHaveBeenCalledTimes(2);
-    expect(findUserForToken).toHaveBeenCalledTimes(2);
+    expect(findCreatorAuthorizationForToken).toHaveBeenCalledTimes(2);
+    expect(findUserForToken).not.toHaveBeenCalled();
+    expect(organizationExists).not.toHaveBeenCalled();
     expect(ensureBotUserForOrg).not.toHaveBeenCalled();
   });
 
@@ -167,7 +192,11 @@ describe('webhook token minting', () => {
     { blocked_at: '2026-10-21T00:00:00Z', blocked_reason: null },
     { blocked_at: null, blocked_reason: 'account deleted' },
   ])('rejects blocked or soft-deleted creators', async disabled => {
-    findUserForToken.mockResolvedValue({ id: 'user-1', api_token_pepper: 'pepper', ...disabled });
+    findCreatorAuthorizationForToken.mockResolvedValue({
+      organizationId: 'org-1',
+      user: { id: 'user-1', api_token_pepper: 'pepper', ...disabled },
+      isDirectMember: true,
+    });
     await expect(
       service().mintToken({ orgId: 'org-1', executionUserId: 'user-1', triggerId: 'trigger-1' })
     ).rejects.toThrow('blocked or deleted');
@@ -176,9 +205,13 @@ describe('webhook token minting', () => {
 
   it('rejects a missing creator or inactive organization without bot fallback', async () => {
     const input = { orgId: 'org-1', executionUserId: 'user-1', triggerId: 'trigger-1' };
-    findUserForToken.mockResolvedValue(null);
+    findCreatorAuthorizationForToken.mockResolvedValue({
+      organizationId: 'org-1',
+      user: null,
+      isDirectMember: false,
+    });
     await expect(service().mintToken(input)).rejects.toThrow('user not found');
-    organizationExists.mockResolvedValue(false);
+    findCreatorAuthorizationForToken.mockResolvedValue(null);
     await expect(service().mintToken(input)).rejects.toThrow('organization not found or deleted');
     expect(ensureBotUserForOrg).not.toHaveBeenCalled();
   });
@@ -187,6 +220,7 @@ describe('webhook token minting', () => {
     await expect(
       service().mintToken({ userId: 'user-1', executionUserId: 'user-1', triggerId: 'trigger-1' })
     ).rejects.toThrow('requires an organization trigger');
+    expect(findCreatorAuthorizationForToken).not.toHaveBeenCalled();
     expect(findUserForToken).not.toHaveBeenCalled();
     expect(ensureBotUserForOrg).not.toHaveBeenCalled();
   });

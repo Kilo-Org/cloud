@@ -652,6 +652,50 @@ describe('paid billing outbox', () => {
     }
   });
 
+  it('abandons a malformed stored plan and keeps draining other requests', async () => {
+    const otherRequestId = '44444444-4444-4444-8444-444444444444';
+    const otherQuoteId = '55555555-5555-4555-8555-555555555555';
+    seedRequest('completed');
+    seedExtraCompletedRequest(otherRequestId);
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_quotes
+          (id, owner_type, owner_id, router, router_id, pool_version, engine_identity, context,
+            plan, estimate_microdollars, maximum_microdollars, plan_cases, expires_at,
+            created_at, updated_at)
+          VALUES (?, 'user', 'user-1', 'efficient', ?, 'pool-v1', 'engine-test', '{}', ?, 20000,
+            20000, 3, '2026-01-02T00:00:00.000Z', ?, ?)`
+      )
+      .run(otherQuoteId, ROUTER_ID, JSON.stringify(PLAN), AT, AT);
+    sqlite
+      .prepare('UPDATE paid_benchmark_requests SET quote_id = ? WHERE id = ?')
+      .run(otherQuoteId, otherRequestId);
+    seedReadyProfile('vendor/alpha', 'run-ready');
+    sqlite
+      .prepare('UPDATE paid_benchmark_quotes SET plan = ? WHERE id = ?')
+      .run('{not-json', QUOTE_ID);
+    seedOutbox(`pins:${REQUEST_ID}`);
+    seedOutbox(`pins:${otherRequestId}`, otherRequestId);
+
+    const request = await readPaidBenchmarkRequest(db, REQUEST_ID);
+    if (!request) throw new Error('request missing');
+    expect(await publishPaidPoolPins(env(), request)).toEqual({
+      outcome: 'abandoned',
+      reason: 'plan_invalid',
+      applied: 0,
+      pinOnly: false,
+    });
+
+    const summary = await drainPaidBillingOutbox(env(), { limit: 5, now: 0 });
+    expect(summary).toEqual({ delivered: 1, retried: 0, abandoned: 1, pinned: 1 });
+    expect(outboxStatus(`pins:${REQUEST_ID}`)).toBe('abandoned');
+    expect(outboxStatus(`pins:${otherRequestId}`)).toBe('delivered');
+    const row = sqlite
+      .prepare('SELECT last_error FROM paid_benchmark_billing_outbox WHERE id = ?')
+      .get(`pins:${REQUEST_ID}`) as { last_error: string | null };
+    expect(row.last_error).toBe('plan_invalid');
+  });
+
   describe('pool pins credential', () => {
     function seedPinIntent(): void {
       seedRequest('completed');

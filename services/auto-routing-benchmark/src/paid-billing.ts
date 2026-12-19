@@ -196,7 +196,13 @@ export async function publishPaidPoolPins(
   );
   // Neither shape can know whether the plan was pin-only, so neither reports a withdrawn claim.
   if (!quote) return { outcome: 'abandoned', reason: 'quote_missing', applied: 0, pinOnly: false };
-  const plan = PaidBenchmarkPlanSchema.safeParse(JSON.parse(quote.plan));
+  let parsedPlan: unknown;
+  try {
+    parsedPlan = JSON.parse(quote.plan);
+  } catch {
+    return { outcome: 'abandoned', reason: 'plan_invalid', applied: 0, pinOnly: false };
+  }
+  const plan = PaidBenchmarkPlanSchema.safeParse(parsedPlan);
   if (!plan.success)
     return { outcome: 'abandoned', reason: 'plan_invalid', applied: 0, pinOnly: false };
   // A pin-only plan measures nothing, so completing it claims the pool now serves the confirmed

@@ -369,21 +369,48 @@ export function caseCostMicrodollars(input: {
 type PaidSlotFilters = { caseIds?: boolean; reps?: boolean };
 
 /**
+ * Optional SQL expressions for a pair row, used by the multi-pair builders. When omitted the
+ * predicate binds one concrete pair from `?` parameters (the single-pair helpers); when
+ * supplied it reads the pair, case list and repetition list from the joined JSON pair row.
+ */
+type PaidSlotPairSource = {
+  id?: string;
+  model: string;
+  variant: string;
+  caseIds?: string;
+  reps?: string;
+};
+
+/**
  * Shared slot eligibility predicate for one concrete pair. Placeholders bind in order:
  * router, engine identity, repetitions, model, variant, optional case list, optional
- * repetition list, then the minimum-revision map. Both reuse and pending-output reads use
- * this exact predicate so their guards cannot drift.
+ * repetition list, then the minimum-revision map. Multi-pair builders pass column
+ * expressions for the pair fields so every read keeps the same guards. Both reuse and
+ * pending-output reads use this exact predicate so their guards cannot drift.
  */
-export function paidSlotEligibilitySql(filters: PaidSlotFilters = {}): string {
+export function paidSlotEligibilitySql(
+  filters: PaidSlotFilters = {},
+  pair?: PaidSlotPairSource
+): string {
   const caseFilter = filters.caseIds
-    ? ` AND source.case_id IN (SELECT value FROM json_each(?))`
+    ? pair
+      ? ` AND (${pair.caseIds ?? 'NULL'} IS NULL
+          OR source.case_id IN (SELECT value FROM json_each(${pair.caseIds ?? 'NULL'})))`
+      : ` AND source.case_id IN (SELECT value FROM json_each(?))`
     : '';
-  const repFilter = filters.reps ? ` AND source.rep IN (SELECT value FROM json_each(?))` : '';
+  const repFilter = filters.reps
+    ? pair
+      ? ` AND (${pair.reps ?? 'NULL'} IS NULL
+          OR source.rep IN (SELECT value FROM json_each(${pair.reps ?? 'NULL'})))`
+      : ` AND source.rep IN (SELECT value FROM json_each(?))`
+    : '';
+  const model = pair ? pair.model : '?';
+  const variant = pair ? pair.variant : '?';
   return `
       AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
       AND run.router = ? AND run.engine_identity = ?
       AND source.rep < ?
-      AND source.model = ? AND source.variant = ?${caseFilter}${repFilter}
+      AND source.model = ${model} AND source.variant = ${variant}${caseFilter}${repFilter}
       AND NOT EXISTS (
         SELECT 1 FROM benchmark_profiles AS profile
         WHERE profile.router = run.router AND profile.engine_identity = run.engine_identity
@@ -407,21 +434,28 @@ export function paidSlotEligibilitySql(filters: PaidSlotFilters = {}): string {
  * both filters (router, engine identity, repetitions, model, variant, the case list, the
  * repetition list and the minimum-revision map), six with no filter, seven with exactly one.
  */
-export function paidReuseDrawsSql(filters: PaidSlotFilters = {}): string {
+export function paidReuseDrawsSql(
+  filters: PaidSlotFilters = {},
+  pair?: PaidSlotPairSource
+): string {
+  const pairFrom = pair ? `json_each(?) AS pairs CROSS JOIN ` : '';
+  const pairColumn = pair?.id ? `, ${pair.id} AS pair_index` : '';
+  const partition = pair?.id ? `, ${pair.id}` : '';
+  const selectedPair = pair?.id ? `, pair_index` : '';
   return `
   WITH ranked AS (
-    SELECT source.case_id, source.rep, source.cost_usd,
+    SELECT source.case_id, source.rep, source.cost_usd${pairColumn},
       ROW_NUMBER() OVER (
-        PARTITION BY source.case_id, source.rep
+        PARTITION BY source.case_id, source.rep${partition}
         ORDER BY run.started_at DESC, run.id DESC
       ) AS reuse_rank
     -- Seek compatible slots by the slot index, then probe the run by primary key.
-    FROM case_results AS source
+    FROM ${pairFrom}case_results AS source
     CROSS JOIN benchmark_runs AS run
-    WHERE run.id = source.run_id${paidSlotEligibilitySql(filters)}
+    WHERE run.id = source.run_id${paidSlotEligibilitySql(filters, pair)}
       AND source.error IS NULL AND source.timed_out = 0 AND source.exit_code = 0
   )
-  SELECT case_id, rep, cost_usd FROM ranked WHERE reuse_rank = 1`;
+  SELECT case_id, rep, cost_usd${selectedPair} FROM ranked WHERE reuse_rank = 1`;
 }
 
 /**
@@ -433,12 +467,17 @@ export function paidReuseDrawsSql(filters: PaidSlotFilters = {}): string {
  * false charge; this query mirrors that eligibility exactly (same run/engine/invalidation and
  * minimum-revision guards, valid exit code, no output already graded for that slot).
  */
-export function paidPendingOutputsSql(filters: PaidSlotFilters = {}): string {
+export function paidPendingOutputsSql(
+  filters: PaidSlotFilters = {},
+  pair?: PaidSlotPairSource
+): string {
+  const pairFrom = pair ? `json_each(?) AS pairs CROSS JOIN ` : '';
+  const pairColumn = pair?.id ? `, ${pair.id} AS pair_index` : '';
   return `
-  SELECT DISTINCT source.case_id, source.rep
-  FROM pending_decider_outputs AS source
+  SELECT DISTINCT source.case_id, source.rep${pairColumn}
+  FROM ${pairFrom}pending_decider_outputs AS source
   CROSS JOIN benchmark_runs AS run
-  WHERE run.id = source.run_id${paidSlotEligibilitySql(filters)}
+  WHERE run.id = source.run_id${paidSlotEligibilitySql(filters, pair)}
     AND CASE WHEN json_valid(source.payload) THEN
       json_type(source.payload, '$.result.exitCode') = 'integer'
       AND json_extract(source.payload, '$.result.exitCode') = 0
@@ -611,6 +650,105 @@ export async function readOpenCaseRuns(
     .all<OpenCaseRun>();
   return rows.results;
 }
+
+export type PaidPairsSlotInput = {
+  router: AutoRouter;
+  engineIdentity: string;
+  repetitions: number;
+  minimumRevisions: Record<string, number>;
+  pairs: readonly {
+    pair: BenchmarkPair;
+    caseIds?: readonly string[];
+    reps?: readonly number[];
+  }[];
+};
+
+const PAIRS_SLOT_COLUMNS: PaidSlotPairSource = {
+  id: 'pairs.key',
+  model: 'pairs.value ->> 0',
+  variant: 'pairs.value ->> 1',
+  caseIds: 'pairs.value ->> 2',
+  reps: 'pairs.value ->> 3',
+};
+
+function pairsSlotJson(input: PaidPairsSlotInput): string {
+  return JSON.stringify(
+    input.pairs.map(entry => [
+      entry.pair.model,
+      variantToStorage(entry.pair.variant),
+      (entry.caseIds?.length ?? 0) > 0 ? JSON.stringify(entry.caseIds) : null,
+      (entry.reps?.length ?? 0) > 0 ? JSON.stringify(entry.reps) : null,
+    ])
+  );
+}
+
+function pairsSlotBindings(input: PaidPairsSlotInput): Array<string | number> {
+  return [
+    pairsSlotJson(input),
+    input.router,
+    input.engineIdentity,
+    input.repetitions,
+    JSON.stringify(input.minimumRevisions),
+  ];
+}
+
+/**
+ * Stored draws for every pair in one statement. The JSON pair list drives the slot index
+ * seek for each pair, so a staging pass reads all uncached pairs' evidence in one D1 batch
+ * instead of one round trip per pair.
+ */
+export function pairsStoredDrawsStatement(
+  db: D1Database,
+  input: PaidPairsSlotInput
+): D1PreparedStatement {
+  return db
+    .prepare(paidReuseDrawsSql({ caseIds: true, reps: true }, PAIRS_SLOT_COLUMNS))
+    .bind(...pairsSlotBindings(input));
+}
+
+/** Recoverable pending outputs for every pair in one statement (the draw read's twin). */
+export function pairsPendingOutputsStatement(
+  db: D1Database,
+  input: PaidPairsSlotInput
+): D1PreparedStatement {
+  return db
+    .prepare(paidPendingOutputsSql({ caseIds: true, reps: true }, PAIRS_SLOT_COLUMNS))
+    .bind(...pairsSlotBindings(input));
+}
+
+/** Live case runs for every pair in one statement, seeking the case-run primary key. */
+export function pairsOpenCaseRunsStatement(
+  db: D1Database,
+  input: PaidPairsSlotInput & { includePayers?: boolean }
+): D1PreparedStatement {
+  const payersColumn =
+    input.includePayers === false
+      ? `0 AS payers`
+      : `(SELECT COUNT(DISTINCT payer.owner_type || ':' || payer.owner_id)
+          FROM benchmark_case_payers AS payer
+          WHERE payer.engine_identity = run.engine_identity AND payer.model = run.model
+            AND payer.variant = run.variant AND payer.rep = run.rep
+            AND payer.case_id = run.case_id
+            AND payer.status IN ('eligible', 'accepted')) AS payers`;
+  return db
+    .prepare(
+      `SELECT pairs.key AS pair_index, run.case_id, run.rep, run.status,
+        run.platform_covered, run.result_usable, ${payersColumn}
+      FROM json_each(?) AS pairs
+      CROSS JOIN benchmark_case_runs AS run
+      WHERE run.engine_identity = ?
+        AND run.model = pairs.value ->> 0 AND run.variant = pairs.value ->> 1
+        AND (pairs.value ->> 2 IS NULL
+          OR run.case_id IN (SELECT value FROM json_each(pairs.value ->> 2)))
+        AND (pairs.value ->> 3 IS NULL
+          OR run.rep IN (SELECT value FROM json_each(pairs.value ->> 3)))`
+    )
+    .bind(pairsSlotJson(input), input.engineIdentity);
+}
+
+export type PairsStoredDrawRow = StoredDraw & { pair_index: number };
+export type PairsPendingOutputRow = { case_id: string; rep: number; pair_index: number };
+export type PairsOpenCaseRunRow = OpenCaseRun & { pair_index: number };
 
 // --- plan construction ---------------------------------------------------------------
 

@@ -16,6 +16,7 @@ import {
   advanceStagedSlotsStatement,
   closeTerminalIncompletePaidRequestStatements,
   completePaidBenchmarkRequestStatements,
+  deleteExpiredPaidBenchmarkQuotes,
   enqueuePaidCaseBatchStatements,
   failUnavailablePaidRequestStatements,
   failUnreconciledServingPairStatements,
@@ -69,7 +70,12 @@ import {
 } from './paid-benchmark';
 import { benchmarkErrorHandler, isD1OverloadError } from './index';
 import { listPaidBenchmarkAdminRequests } from './paid-benchmark-admin';
-import type { PaidBenchmarkPlan } from './paid-benchmark-plan';
+import {
+  pairsOpenCaseRunsStatement,
+  pairsPendingOutputsStatement,
+  pairsStoredDrawsStatement,
+  type PaidBenchmarkPlan,
+} from './paid-benchmark-plan';
 import { checkPaidCaseAdmission } from './cli-runner';
 
 const AT = '2026-12-01T00:00:00.000Z';
@@ -413,6 +419,32 @@ describe('paid staging', () => {
     };
   }
 
+  function multiPairPlan(): PaidBenchmarkPlan {
+    const cases = ['case-a', 'case-b'];
+    const models = ['vendor/alpha', 'vendor/beta'];
+    return {
+      version: 1,
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      revision: ACTIVE_MEASUREMENT_REVISION,
+      repetitions: 1,
+      caseIds: cases,
+      pairs: models.map(model => ({
+        model,
+        variant: '',
+        serving: false,
+        missing: bitset(2, true),
+        covered: bitset(2, false),
+        cost: [1, 1],
+      })),
+      counts: { reused: 0, covered: 0, shared: 0, exclusive: 4 },
+      estimateMicrodollars: 4,
+      maximumMicrodollars: 4,
+      aliases: [],
+      projectId: 'bench-pool-project',
+    };
+  }
+
   function wideSinglePairPlan(cases: number): PaidBenchmarkPlan {
     const caseIds = Array.from({ length: cases }, (_, index) => `case-${index}`);
     return {
@@ -454,6 +486,144 @@ describe('paid staging', () => {
       /SEARCH rc USING (?:PRIMARY KEY|(?:COVERING )?INDEX sqlite_autoindex_paid_benchmark_request_cases_1) \(request_id=\? AND engine_identity=\? AND model=\? AND variant=\? AND rep=\? AND case_id=\?\)/
     );
     expect(detail).not.toMatch(/^SCAN (?:rc|paid_benchmark_request_cases)\b/m);
+  });
+
+  it('seeks the partial expiration index when pruning expired unstarted quotes', async () => {
+    const captured: string[] = [];
+    const db = capturingD1(captured);
+    await deleteExpiredPaidBenchmarkQuotes(db, { before: Date.parse(AT), limit: 50 });
+    expect(plan(captured[0] as string)).toContain('IX_paid_benchmark_quotes_unstarted_expires');
+  });
+
+  it('seeks the slot indexes for batched multi-pair evidence statements', () => {
+    const captured: string[] = [];
+    const db = capturingD1(captured);
+    const input = {
+      router: 'efficient' as const,
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      minimumRevisions: { 'case-a': 1 },
+      pairs: [
+        { pair: { model: 'vendor/alpha', variant: null }, caseIds: ['case-a'], reps: [0] },
+        { pair: { model: 'vendor/beta', variant: null }, caseIds: ['case-a'], reps: [0] },
+      ],
+    };
+    pairsStoredDrawsStatement(db, input);
+    pairsPendingOutputsStatement(db, input);
+    pairsOpenCaseRunsStatement(db, { ...input, includePayers: false });
+
+    const drawsPlan = plan(captured[0] as string);
+    expect(drawsPlan).toContain('IX_case_results_slot');
+    expect(drawsPlan).not.toMatch(/^SCAN source\b/m);
+    const pendingPlan = plan(captured[1] as string);
+    expect(pendingPlan).toContain('IX_pending_decider_outputs_slot');
+    expect(pendingPlan).not.toMatch(/^SCAN source\b/m);
+    const runsPlan = plan(captured[2] as string);
+    expect(runsPlan).toMatch(
+      /SEARCH run USING (?:PRIMARY KEY|INDEX sqlite_autoindex_benchmark_case_runs_1) \(engine_identity=\? AND model=\? AND variant=\?\)/
+    );
+    expect(runsPlan).not.toMatch(/^SCAN run\b/m);
+  });
+
+  it('prefetches multi-pair staging evidence in one D1 batch', async () => {
+    const captured: string[] = [];
+    const base = capturingD1(captured);
+    const batchSizes: number[] = [];
+    const db = new Proxy(base, {
+      get(target, property) {
+        if (property === 'batch')
+          return async (statements: D1PreparedStatement[]) => {
+            batchSizes.push(statements.length);
+            return target.batch(statements);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    insertRequest('request-1', { status: 'preparing', planCases: 4 });
+    const staged = await stagePaidBenchmarkRequest(
+      { BENCH_DB: db } as unknown as Parameters<typeof stagePaidBenchmarkRequest>[0],
+      { id: 'request-1', plan_cases: 4, staged_cases: 0 } as PaidBenchmarkRequestRow,
+      multiPairPlan(),
+      { budgetSlots: 4, now: Date.parse(AT) }
+    );
+    expect(staged).toEqual({ status: 'staged', staged: 4, total: 4, complete: true });
+    const drawReads = captured.filter(sql => sql.includes('PARTITION BY source.case_id'));
+    const pendingReads = captured.filter(sql => sql.includes('SELECT DISTINCT source.case_id'));
+    // One statement covers both pairs instead of one sequential read per pair.
+    expect(drawReads).toHaveLength(1);
+    expect(pendingReads).toHaveLength(1);
+    expect(drawReads[0]).toContain('json_each(?) AS pairs');
+    expect(batchSizes[0]).toBe(2);
+  });
+
+  it('maps prefetched evidence through the target list when a serving pair shifts indexes', async () => {
+    insertRequest('request-1', { status: 'preparing', planCases: 3 });
+    insertRun('run-draw', { status: 'completed' });
+    insertCaseResult('run-draw', 'vendor/reused', 'case-a');
+    insertCaseRun({
+      model: 'vendor/covered',
+      caseId: 'case-a',
+      status: 'queued',
+      platformCovered: 1,
+    });
+    const plan: PaidBenchmarkPlan = {
+      version: 1,
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      revision: ACTIVE_MEASUREMENT_REVISION,
+      repetitions: 1,
+      caseIds: ['case-a'],
+      pairs: [
+        {
+          model: 'vendor/serving',
+          variant: '',
+          serving: true,
+          missing: bitset(1, false),
+          covered: bitset(1, false),
+          cost: [0],
+        },
+        {
+          model: 'vendor/reused',
+          variant: '',
+          serving: false,
+          missing: bitset(1, false),
+          covered: bitset(1, false),
+          cost: [0],
+        },
+        {
+          model: 'vendor/covered',
+          variant: '',
+          serving: false,
+          missing: bitset(1, true),
+          covered: bitset(1, true),
+          cost: [1],
+        },
+      ],
+      counts: { reused: 1, covered: 1, shared: 0, exclusive: 1 },
+      estimateMicrodollars: 1,
+      maximumMicrodollars: 1,
+      aliases: [],
+      projectId: 'bench-pool-project',
+    };
+    const staged = await stagePaidBenchmarkRequest(
+      { BENCH_DB: sqliteD1(sqlite) } as unknown as Parameters<typeof stagePaidBenchmarkRequest>[0],
+      { id: 'request-1', plan_cases: 3, staged_cases: 0 } as PaidBenchmarkRequestRow,
+      plan,
+      { budgetSlots: 3, now: Date.parse(AT) }
+    );
+    expect(staged).toEqual({ status: 'staged', staged: 3, total: 3, complete: true });
+    const rows = sqlite
+      .prepare(
+        `SELECT model, status, covered_by_kilo FROM paid_benchmark_request_cases
+        WHERE request_id = 'request-1' ORDER BY model`
+      )
+      .all() as { model: string; status: string; covered_by_kilo: number }[];
+    expect(rows).toEqual([
+      { model: 'vendor/covered', status: 'queued', covered_by_kilo: 1 },
+      { model: 'vendor/reused', status: 'reused', covered_by_kilo: 0 },
+      { model: 'vendor/serving', status: 'reused', covered_by_kilo: 0 },
+    ]);
   });
 
   it('caches per-pair evidence across slices of one staging pass', async () => {

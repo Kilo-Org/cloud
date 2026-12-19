@@ -3180,7 +3180,8 @@ export async function deleteExpiredPaidBenchmarkQuotes(
       `DELETE FROM paid_benchmark_quotes
       WHERE id IN (
         SELECT id FROM paid_benchmark_quotes
-        WHERE expires_at < ? AND started_request_id IS NULL LIMIT ?
+        WHERE expires_at < ? AND started_request_id IS NULL
+        ORDER BY expires_at, id LIMIT ?
       )`
     )
     .bind(iso(input.before), Math.min(Math.max(input.limit ?? 100, 1), 500))

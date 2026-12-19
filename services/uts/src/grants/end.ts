@@ -8,6 +8,12 @@ import { grantFeedCutoff, thirdPartyFamilyFeedEligible } from './limits';
 // The import role can end grants but cannot read credential evidence.
 export type FeedMode = 'credential' | 'conservative';
 
+/** Refuses a match-free revocation instead of widening it to every active grant. */
+function requireMatch(matches: SQL | undefined): SQL {
+  if (matches === undefined) throw new Error('grant revocation requires a match predicate');
+  return matches;
+}
+
 export async function recordThirdPartyFamilyRevocations(
   tx: UtsDb,
   ids: readonly string[]
@@ -29,11 +35,12 @@ export async function revokeThirdPartyFamilies(
   reason: RevokeReason,
   feedMode: FeedMode = 'credential'
 ) {
+  const match = requireMatch(matches);
   const family = thirdPartyGrantFamilies;
   const locked = tx
     .select({ id: family.id })
     .from(family)
-    .where(and(matches, eq(family.status, 'active')))
+    .where(and(match, eq(family.status, 'active')))
     .orderBy(family.id)
     .for('update');
   const ended = await tx
@@ -77,10 +84,11 @@ export type FirstPartyRevocationResult = {
 
 /**
  * Revokes every active matching first-party grant in a constant number of statements:
- * root grants first (locked in id order), then their child widgets from a fresh snapshot,
- * then any standalone matching widgets after locking their parents. A single deferred
- * revocation-feed insert runs after every update, audit and device-session close so the
- * global `revocation_feed_meta` singleton lock is acquired at most once and held briefly.
+ * root grants first (locked in id order), then all nested child widgets from a fresh
+ * snapshot, then any standalone matching widgets and their descendants after locking their
+ * parents. A single deferred revocation-feed insert runs after every update, audit and
+ * device-session close so the global `revocation_feed_meta` singleton lock is acquired at
+ * most once and held briefly.
  */
 export async function revokeFirstPartyGrants(
   tx: UtsDb,
@@ -89,7 +97,7 @@ export async function revokeFirstPartyGrants(
   feedMode: FeedMode = 'credential',
   options: RevokeFirstPartyOptions = {}
 ): Promise<FirstPartyRevocationResult> {
-  const match = matches ?? sql`true`;
+  const match = requireMatch(matches);
   const revokeSet = sql`
     status = 'revoked',
     revoked_at = now(),
@@ -101,6 +109,32 @@ export async function revokeFirstPartyGrants(
     g.device_session_id AS "deviceSessionId",
     g.parent_grant_id AS "parentGrantId",
     g.audit_environment AS "auditEnvironment"`;
+
+  const revokeDescendants = async (
+    parentIds: readonly string[]
+  ): Promise<RevokedFirstPartyGrant[]> =>
+    (
+      await tx.execute<RevokedFirstPartyGrant>(sql`
+        WITH RECURSIVE descendants(id) AS (
+          SELECT id FROM ${refreshGrants}
+          WHERE parent_grant_id = ANY(${sql.param(parentIds)}::uuid[])
+            AND status = 'active'
+          UNION
+          SELECT child.id FROM ${refreshGrants} AS child
+          JOIN descendants AS d ON child.parent_grant_id = d.id
+          WHERE child.status = 'active'
+        ),
+        locked AS (
+          SELECT id FROM ${refreshGrants}
+          WHERE status = 'active' AND id IN (SELECT id FROM descendants)
+          ORDER BY id
+          FOR UPDATE
+        )
+        UPDATE ${refreshGrants} AS g
+        SET ${revokeSet}
+        WHERE g.id IN (SELECT id FROM locked)
+        RETURNING ${returning}`)
+    ).rows;
 
   const roots = (
     await tx.execute<RevokedFirstPartyGrant>(sql`
@@ -116,27 +150,12 @@ export async function revokeFirstPartyGrants(
       RETURNING ${returning}`)
   ).rows;
 
-  const children =
-    roots.length === 0
-      ? []
-      : (
-          await tx.execute<RevokedFirstPartyGrant>(sql`
-            WITH locked AS (
-              SELECT id FROM ${refreshGrants}
-              WHERE parent_grant_id = ANY(${sql.param(roots.map(row => row.id))}::uuid[])
-                AND status = 'active'
-              ORDER BY id
-              FOR UPDATE
-            )
-            UPDATE ${refreshGrants} AS g
-            SET ${revokeSet}
-            WHERE g.id IN (SELECT id FROM locked)
-            RETURNING ${returning}`)
-        ).rows;
+  const children = roots.length === 0 ? [] : await revokeDescendants(roots.map(row => row.id));
 
   const matchedRoot =
     options.singleGrantId !== undefined && roots.some(row => row.id === options.singleGrantId);
   let widgets: RevokedFirstPartyGrant[] = [];
+  let childWidgets: RevokedFirstPartyGrant[] = [];
   if (!matchedRoot) {
     await tx.execute(sql`
       SELECT id FROM ${refreshGrants}
@@ -160,9 +179,11 @@ export async function revokeFirstPartyGrants(
         WHERE g.id IN (SELECT id FROM locked)
         RETURNING ${returning}`)
     ).rows;
+    if (widgets.length > 0) childWidgets = await revokeDescendants(widgets.map(row => row.id));
   }
 
-  const audited = children.filter(row => row.auditEnvironment);
+  const cascaded = [...children, ...childWidgets];
+  const audited = cascaded.filter(row => row.auditEnvironment);
   if (audited.length > 0) {
     const events = await Promise.all(
       audited.map(async row => ({
@@ -185,7 +206,7 @@ export async function revokeFirstPartyGrants(
     await writeAuditEvents(tx, events);
   }
 
-  const all = [...roots, ...children, ...widgets];
+  const all = [...roots, ...cascaded, ...widgets];
   const sessionIds = [...new Set(all.map(row => row.deviceSessionId))];
   if (sessionIds.length > 0) {
     await tx.execute(sql`
@@ -227,7 +248,7 @@ export async function revokeFirstPartyGrants(
 
   return {
     direct: [...roots, ...widgets],
-    cascaded: children,
+    cascaded,
   };
 }
 

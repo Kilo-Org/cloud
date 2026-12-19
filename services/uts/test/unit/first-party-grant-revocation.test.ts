@@ -4,10 +4,11 @@ import { describe, expect, it } from 'vitest';
 import { endBrowserSessionsOf } from '../../src/bff/session-end';
 import type { UtsDb } from '../../src/db/client';
 import { refreshGrants } from '../../src/db/schema';
-import { revokeFirstPartyGrants } from '../../src/grants/end';
+import { revokeFirstPartyGrants, revokeThirdPartyFamilies } from '../../src/grants/end';
 
 type Compiled = { text: string; params: unknown[] };
 type Row = Record<string, unknown>;
+type BoundFilter = { column: string; value: unknown };
 
 const dialect = new PgDialect();
 
@@ -97,28 +98,99 @@ function grantRow(overrides: Partial<Row> = {}): Row {
   };
 }
 
+function boundEqualities(query: Compiled): BoundFilter[] {
+  const filters: BoundFilter[] = [];
+  for (const match of query.text.matchAll(/"([a-z][a-z0-9_]*)" = \$(\d+)/g)) {
+    const column = match[1]!.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase());
+    filters.push({ column, value: query.params[Number(match[2]) - 1] });
+  }
+  return filters;
+}
+
+function matchesFilters(row: Row, filters: BoundFilter[]): boolean {
+  return filters.every(
+    filter => filter.column in row && String(row[filter.column]) === String(filter.value)
+  );
+}
+
+function rowId(value: unknown): string {
+  if (typeof value === 'string' || typeof value === 'number') return String(value);
+  throw new Error(`expected a row id, got ${typeof value}`);
+}
+
+function boundArray(query: Compiled, pattern: RegExp): string[] {
+  const match = query.text.match(pattern);
+  const value = match ? query.params[Number(match[1]) - 1] : undefined;
+  if (!Array.isArray(value)) throw new Error(`expected an array bind parameter in ${query.text}`);
+  return value.map(String);
+}
+
 function makeResponder(config: {
   roots?: Row[];
   children?: Row[];
   widgets?: Row[];
   feedIds?: string[];
 }): (query: Compiled) => Row[] {
-  const all = [...(config.roots ?? []), ...(config.children ?? []), ...(config.widgets ?? [])];
+  const allById = new Map<string, Row>();
+  for (const row of [
+    ...(config.roots ?? []),
+    ...(config.children ?? []),
+    ...(config.widgets ?? []),
+  ])
+    allById.set(String(row.id), row);
+  const all = [...allById.values()];
   const eligible =
     config.feedIds ?? all.filter(row => row.needsFeed !== false).map(row => String(row.id));
+  const revoked = new Set<string>();
+  const markRevoked = (rows: Row[]) => {
+    const fresh = rows.filter(row => !revoked.has(String(row.id)));
+    for (const row of fresh) revoked.add(String(row.id));
+    return fresh;
+  };
   return query => {
     const { text } = query;
     if (/^INSERT INTO "uts"\."(revocations|audit_events)"/.test(text)) return [];
     if (text.includes('UPDATE "uts"."refresh_grants"')) {
-      if (text.includes('parent_grant_id IS NULL')) return config.roots ?? [];
-      if (text.includes('parent_grant_id = ANY(')) return config.children ?? [];
-      if (text.includes('parent_grant_id IS NOT NULL')) return config.widgets ?? [];
+      if (text.includes('parent_grant_id IS NULL')) {
+        const filters = boundEqualities(query);
+        return markRevoked((config.roots ?? []).filter(row => matchesFilters(row, filters)));
+      }
+      if (text.includes('parent_grant_id = ANY(')) {
+        const parents = new Set(boundArray(query, /parent_grant_id = ANY\(\$(\d+)/));
+        const selected = all.filter(
+          row => row.parentGrantId != null && parents.has(rowId(row.parentGrantId))
+        );
+        if (text.includes('WITH RECURSIVE')) {
+          const found = new Set(selected.map(row => String(row.id)));
+          let added = true;
+          while (added) {
+            added = false;
+            for (const row of all) {
+              if (
+                !found.has(String(row.id)) &&
+                row.parentGrantId != null &&
+                found.has(rowId(row.parentGrantId))
+              ) {
+                selected.push(row);
+                found.add(String(row.id));
+                added = true;
+              }
+            }
+          }
+        }
+        return markRevoked(selected);
+      }
+      if (text.includes('parent_grant_id IS NOT NULL')) {
+        const filters = boundEqualities(query);
+        return markRevoked((config.widgets ?? []).filter(row => matchesFilters(row, filters)));
+      }
     }
     if (
       text.includes('SELECT id FROM "uts"."refresh_grants"') &&
       text.includes('idle_expires_at')
     ) {
-      return eligible.map(id => ({ id }));
+      const bound = new Set(boundArray(query, /WHERE id = ANY\(\$(\d+)/));
+      return eligible.filter(id => bound.has(id)).map(id => ({ id }));
     }
     if (text.includes('FOR NO KEY UPDATE')) return [];
     if (text.includes('UPDATE "uts"."device_sessions"')) return [];
@@ -279,6 +351,85 @@ describe('bulk first-party grant revocation', () => {
     expect(feeds).toHaveLength(1);
     for (const id of ['root-1', 'widget-child', 'widget-standalone'])
       expect(JSON.stringify(feeds[0]?.params)).toContain(id);
+    const feedLookup = queries.findIndex(query => query.text.includes('idle_expires_at'));
+    expect(boundArray(queries[feedLookup] as Compiled, /WHERE id = ANY\(\$(\d+)/)).toEqual([
+      'root-1',
+      'widget-child',
+      'widget-standalone',
+    ]);
+  });
+
+  it('cascades through nested widget chains', async () => {
+    const root = grantRow({ id: 'root-1' });
+    const child = grantRow({
+      id: 'widget-child',
+      parentGrantId: 'root-1',
+      auditEnvironment: 'development',
+    });
+    const grandchild = grantRow({
+      id: 'widget-grandchild',
+      parentGrantId: 'widget-child',
+      auditEnvironment: 'development',
+    });
+    const { tx, queries } = createFakeTx(
+      makeResponder({ roots: [root], children: [child, grandchild] })
+    );
+
+    const result = await revokeFirstPartyGrants(
+      tx,
+      eq(refreshGrants.id, 'root-1'),
+      'member_removed',
+      'credential',
+      { singleGrantId: 'root-1' }
+    );
+
+    expect(result.direct.map(row => row.id)).toEqual(['root-1']);
+    expect(result.cascaded.map(row => row.id).sort()).toEqual([
+      'widget-child',
+      'widget-grandchild',
+    ]);
+    const descendantQuery = queries.find(
+      query =>
+        query.text.includes('UPDATE "uts"."refresh_grants"') &&
+        query.text.includes('parent_grant_id = ANY(')
+    );
+    expect(descendantQuery?.text).toContain('WITH RECURSIVE');
+    expect(boundArray(descendantQuery as Compiled, /parent_grant_id = ANY\(\$(\d+)/)).toEqual([
+      'root-1',
+    ]);
+    const audits = auditInserts(queries);
+    expect(audits).toHaveLength(1);
+    const attributes = jsonObjects(audits[0] as Compiled);
+    expect(attributes.find(object => object.grantId === 'widget-grandchild')).toMatchObject({
+      grantId: 'widget-grandchild',
+      parentGrantId: 'widget-child',
+      reason: 'member_removed',
+    });
+  });
+
+  it('cascades descendants of a standalone matched widget', async () => {
+    const widget = grantRow({
+      id: 'widget-1',
+      parentGrantId: 'root-1',
+      auditEnvironment: 'development',
+    });
+    const nested = grantRow({
+      id: 'widget-2',
+      parentGrantId: 'widget-1',
+      auditEnvironment: 'development',
+    });
+    const { tx } = createFakeTx(makeResponder({ widgets: [widget], children: [nested] }));
+
+    const result = await revokeFirstPartyGrants(
+      tx,
+      eq(refreshGrants.id, 'widget-1'),
+      'member_removed',
+      'credential',
+      { singleGrantId: 'widget-1' }
+    );
+
+    expect(result.direct.map(row => row.id)).toEqual(['widget-1']);
+    expect(result.cascaded.map(row => row.id)).toEqual(['widget-2']);
   });
 
   it('never references idle_expires_at under conservative feed mode', async () => {
@@ -311,6 +462,35 @@ describe('bulk first-party grant revocation', () => {
     expect(feedInserts(queries)).toHaveLength(0);
   });
 
+  it('binds the match predicate and does not revoke unmatched grants', async () => {
+    const outsider = grantRow({ id: 'root-other', accountId: 'acct-2' });
+    const { tx, queries } = createFakeTx(makeResponder({ roots: [outsider] }));
+
+    const result = await revokeFirstPartyGrants(
+      tx,
+      eq(refreshGrants.accountId, 'acct-1'),
+      'member_removed',
+      'credential'
+    );
+
+    expect(result).toEqual({ direct: [], cascaded: [] });
+    const rootQuery = queries.find(query => query.text.includes('parent_grant_id IS NULL'));
+    expect(rootQuery?.params).toContain('acct-1');
+    expect(JSON.stringify(rootQuery?.params)).not.toContain('acct-2');
+  });
+
+  it('fails closed when the match predicate is undefined', async () => {
+    const { tx, queries } = createFakeTx(makeResponder({ roots: [grantRow()] }));
+
+    await expect(
+      revokeFirstPartyGrants(tx, undefined, 'member_removed', 'credential')
+    ).rejects.toThrow(/match predicate/);
+    await expect(
+      revokeThirdPartyFamilies(tx, undefined, 'member_removed', 'credential')
+    ).rejects.toThrow(/match predicate/);
+    expect(queries).toHaveLength(0);
+  });
+
   it('executes no feed insert and never reads idle_expires_at when no grant matches', async () => {
     const { tx, queries } = createFakeTx(makeResponder({}));
 
@@ -324,6 +504,8 @@ describe('bulk first-party grant revocation', () => {
     expect(result).toEqual({ direct: [], cascaded: [] });
     expect(queries.some(query => query.text.includes('idle_expires_at'))).toBe(false);
     expect(feedInserts(queries)).toHaveLength(0);
+    const rootQuery = queries.find(query => query.text.includes('parent_grant_id IS NULL'));
+    expect(rootQuery?.params).toContain('acct-1');
     const deviceUpdates = queries.filter(query =>
       query.text.includes('UPDATE "uts"."device_sessions"')
     );

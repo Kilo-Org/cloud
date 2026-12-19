@@ -134,20 +134,7 @@ async function mintFromParent(
     await response.body?.cancel();
     throw new Error(`Session Ingest runtime token mint answered ${response.status}`);
   }
-  const body: ReadableStream<unknown> = response.body;
-  const read = await readBoundedStream(
-    body.pipeThrough(
-      new TransformStream<unknown, Uint8Array>({
-        transform(chunk, controller) {
-          if (!(chunk instanceof Uint8Array)) {
-            throw new Error('Session Ingest runtime token answer');
-          }
-          controller.enqueue(chunk);
-        },
-      })
-    ),
-    MAX_RESPONSE_BYTES
-  );
+  const read = await readBoundedStream(response.body, MAX_RESPONSE_BYTES);
   if (!read.ok) throw new Error('Session Ingest runtime token answer too large');
   const answer = SessionIngestRuntimeTokenResponseSchema.parse(
     JSON.parse(new TextDecoder().decode(read.bytes))

@@ -10,7 +10,7 @@ import {
 import { IdentityStore, IdentityStoreError } from '../../src/db/client';
 import { maintainAttestationRows } from '../../src/attest/statements';
 import { type GrantStore, identityStoreGrants } from '../../src/grants/store';
-import { TestDatabase, insertAccount, proofOf, sqlStateOf } from './harness';
+import { TestDatabase, insertAccount, proofOf, sqlStateOf, waitForLockWaiters } from './harness';
 import { AuthorityFixture } from './sso-stub';
 
 /** The in-memory organization authority each store in this file reads. */
@@ -660,6 +660,46 @@ describe('the Play decode budget of the code exchange (B3-29)', () => {
       )
     ).toBe('23514');
     await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
+  });
+
+  it('locks the shared project budget row before the account row, so a concurrent reservation cannot deadlock', async () => {
+    await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
+    await owner.query(
+      `DELETE FROM uts.play_decode_budget WHERE scope = 'account' AND key = 'network:203.0.113.0/24'`
+    );
+    const accountId = await insertAccount(owner);
+    const network = '203.0.113.77';
+    expect(await attestations.reservePlayDecode(accountId, network)).toBe(true);
+    const blocker = await db.connectAsOwner();
+    const {
+      rows: [{ pid }],
+    } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    await blocker.query('BEGIN');
+    await blocker.query(
+      `SELECT 1 FROM uts.play_decode_budget
+       WHERE scope = 'project' AND key = 'exchange'
+         AND day = (now() AT TIME ZONE 'America/Los_Angeles')::date
+       FOR UPDATE`
+    );
+    const pending = attestations.reservePlayDecode(accountId, network);
+    try {
+      await waitForLockWaiters(owner, pid, 1);
+      const aside = await db.connectAsOwner();
+      await expect(
+        aside.query(
+          `SELECT 1 FROM uts.play_decode_budget
+           WHERE scope = 'account' AND key = $1
+             AND day = (now() AT TIME ZONE 'America/Los_Angeles')::date
+           FOR UPDATE NOWAIT`,
+          [accountId]
+        )
+      ).resolves.toBeDefined();
+      await aside.end();
+    } finally {
+      await blocker.query('ROLLBACK');
+      await blocker.end();
+    }
+    expect(await pending).toBe(true);
   });
 });
 

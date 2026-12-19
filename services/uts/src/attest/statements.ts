@@ -1,6 +1,6 @@
 import { and, eq, gt, lt, sql } from 'drizzle-orm';
 import { auditClientId } from '../audit/write';
-import type { UtsDb } from '../db/client';
+import { statementFailure, type UtsDb } from '../db/client';
 import {
   appAttestKeys,
   authorizationCodes,
@@ -217,51 +217,71 @@ async function countPlayDecode(
  * day, all or neither. False when any is spent. A reservation is never refunded, so a decode
  * that fails still counts. A request without a connecting address counts against the shared
  * unknown-network budget, never for free.
+ *
+ * The three budget rows are inserted or incremented in one autocommit statement, so the shared
+ * daily exchange row's lock is held for no network round trip. They are touched in one global
+ * order (the shared project row first, then the account rows), so a concurrent reservation that
+ * does not see a just-committed row in its snapshot still cannot acquire the account row before
+ * the project row and deadlock. A first-insert-of-day race that updates only some of the three
+ * rows raises SQLSTATE 22012, rolling the partial write back. Only an autocommit caller
+ * (store.drizzle) translates that rollback to false; inside an explicit transaction it propagates,
+ * so the transaction aborts rather than swallowing it.
  */
 export async function reservePlayDecode(
   tx: UtsDb,
   accountId: string,
-  clientIp?: string | null
+  clientIp?: string | null,
+  autocommit = false
 ): Promise<boolean> {
   requireInputs(accountId);
-  await tx.execute(sql`SAVEPOINT play_decode_budget`);
-  let reserved = await countPlayDecode(tx, 'account', accountId, ACCOUNT_PLAY_DECODES_PER_DAY);
-  if (reserved) {
-    reserved = await countNetworkPlayDecode(tx, clientIp ?? null, NETWORK_PLAY_DECODES_PER_DAY);
+  const networkKey =
+    clientIp === null || clientIp === undefined
+      ? sql<string>`'network:0.0.0.0/32'`
+      : sql<string>`'network:' || ${clientNetwork(clientIp)}::text`;
+  try {
+    const { rows } = await tx.execute(sql`
+      WITH wanted(tier, scope, key, cap) AS (
+        VALUES
+          (0, 'project'::text, 'exchange'::text, ${EXCHANGE_PLAY_DECODES_PER_DAY}::int),
+          (1, 'account'::text, ${accountId}::text, ${ACCOUNT_PLAY_DECODES_PER_DAY}::int),
+          (1, 'account'::text, ${networkKey}, ${NETWORK_PLAY_DECODES_PER_DAY}::int)
+      ),
+      budget_day AS (
+        SELECT ${pacificDay} AS day
+      ),
+      allowed AS MATERIALIZED (
+        SELECT NOT EXISTS (
+          SELECT 1
+          FROM wanted w
+          JOIN ${budget} b
+            ON b.${col(budget.scope)} = w.scope AND b.${col(budget.key)} = w.key
+            AND b.${col(budget.day)} = (SELECT day FROM budget_day)
+          WHERE b.${col(budget.decodes)} >= w.cap
+        ) AS ok
+      ),
+      upserted AS (
+        INSERT INTO ${budget} (
+          ${col(budget.scope)}, ${col(budget.key)}, ${col(budget.day)}, ${col(budget.decodes)}
+        )
+        SELECT w.scope, w.key, d.day, 1
+        FROM wanted w CROSS JOIN budget_day d
+        WHERE (SELECT ok FROM allowed)
+        ORDER BY w.tier, w.scope, w.key
+        ON CONFLICT ON CONSTRAINT play_decode_budget_pkey DO UPDATE
+        SET ${col(budget.decodes)} = ${budget.decodes} + 1
+        WHERE ${budget.decodes} < (
+          SELECT w.cap FROM wanted w WHERE w.scope = excluded.scope AND w.key = excluded.key
+        )
+        RETURNING 1
+      )
+      SELECT count(*)::int / CASE WHEN count(*) IN (0, 3) THEN 1 ELSE 0 END AS reserved
+      FROM upserted
+    `);
+    return Number((rows[0] as { reserved?: unknown } | undefined)?.reserved) === 3;
+  } catch (error) {
+    if (autocommit && statementFailure(error)?.sqlState === '22012') return false;
+    throw error;
   }
-  if (reserved) {
-    reserved = await countPlayDecode(tx, 'project', 'exchange', EXCHANGE_PLAY_DECODES_PER_DAY);
-  }
-  // Any budget refused after an earlier one counted: every count of this reservation goes back.
-  if (!reserved) await tx.execute(sql`ROLLBACK TO SAVEPOINT play_decode_budget`);
-  await tx.execute(sql`RELEASE SAVEPOINT play_decode_budget`);
-  return reserved;
-}
-
-/** Counts one decode against the network's budget row of today's Pacific day; false at its cap. */
-async function countNetworkPlayDecode(
-  tx: UtsDb,
-  clientIp: string | null,
-  cap: number
-): Promise<boolean> {
-  const rows = await tx
-    .insert(budget)
-    .values({
-      scope: 'account',
-      key:
-        clientIp === null
-          ? sql<string>`'network:0.0.0.0/32'`
-          : sql<string>`'network:' || ${clientNetwork(clientIp)}::text`,
-      day: pacificDay,
-      decodes: 1,
-    })
-    .onConflictDoUpdate({
-      target: [budget.scope, budget.key, budget.day],
-      set: { decodes: sql`${budget.decodes} + 1` },
-      setWhere: sql`${budget.decodes} < ${cap}`,
-    })
-    .returning({ decodes: budget.decodes });
-  return rows.length !== 0;
 }
 
 /**

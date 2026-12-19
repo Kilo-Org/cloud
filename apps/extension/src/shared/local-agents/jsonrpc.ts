@@ -92,7 +92,7 @@ const resultResponseSchema = z.object({
 const wireRecordSchema = z.record(z.string(), z.unknown());
 
 /**
- * Decodes one wire message. The `in` checks are load-bearing: zod's
+ * Decodes one wire message. The own-property checks are load-bearing: zod's
  * `z.unknown()` accepts a missing key, so a request would otherwise parse as a
  * successful response whose result is undefined.
  */
@@ -106,8 +106,8 @@ export const parseJsonRpcMessage = (value: unknown): JsonRpcMessage | null => {
   const hasKey = (key: string): boolean => Object.hasOwn(wire.data, key);
 
   if (hasKey('method')) {
-    // A notification MUST NOT carry an id, so any message with `method` and `id`
-    // is a request; an invalid id rejects it rather than making it a notification.
+    // A notification MUST NOT carry an id; otherwise a `method` message is a request.
+    // Invalid ids reject it instead of making it a notification.
     if (!hasKey('id')) {
       const notification = notificationSchema.safeParse(wire.data);
 

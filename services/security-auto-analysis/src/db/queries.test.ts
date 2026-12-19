@@ -1,6 +1,31 @@
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
 import { resolveSecurityAgentModels } from '../types.js';
-import { parseSecurityConfig, reconcileStaleAnalysisQueueRows } from './queries.js';
+import {
+  claimRowsForOwner,
+  parseSecurityConfig,
+  reconcileStaleAnalysisQueueRows,
+} from './queries.js';
+
+const dialect = new PgDialect();
+
+function createClaimDb(responses: Array<{ rows: unknown[] }>) {
+  const execute = vi.fn(async (_query: SQL): Promise<{ rows: unknown[] }> => {
+    return responses.shift() ?? { rows: [] };
+  });
+  const tx = { execute };
+  const db = {
+    transaction: vi.fn(async (callback: (transaction: typeof tx) => Promise<unknown>) =>
+      callback(tx)
+    ),
+  };
+  return { db: db as never, execute };
+}
+
+function render(execute: ReturnType<typeof createClaimDb>['execute'], index: number) {
+  return dialect.sqlToQuery(execute.mock.calls[index]![0]);
+}
 
 describe('parseSecurityConfig', () => {
   it('preserves legacy model fallback when phase-specific models are absent', () => {
@@ -11,6 +36,273 @@ describe('parseSecurityConfig', () => {
       analysisModel: 'legacy/model',
       remediationModel: 'legacy/model',
     });
+  });
+});
+
+describe('claimRowsForOwner', () => {
+  const enabledConfig = { auto_analysis_enabled: true };
+  const stateRow = {
+    blocked_until: null,
+    auto_analysis_enabled_at: '2026-01-01T00:00:00.000Z',
+  };
+
+  it('consolidates hot-path owner claims into three round trips', async () => {
+    const claimedRow = {
+      id: 'queue-row-1',
+      finding_id: 'finding-1',
+      claim_token: 'claim-token',
+      attempt_count: 0,
+      owned_by_organization_id: null,
+      owned_by_user_id: 'user-1',
+    };
+    const { db, execute } = createClaimDb([
+      { rows: [stateRow] },
+      {
+        rows: [
+          {
+            config: enabledConfig,
+            is_enabled: true,
+            total_inflight: 0,
+            auto_inflight: 0,
+          },
+        ],
+      },
+      { rows: [claimedRow] },
+    ]);
+
+    const result = await claimRowsForOwner(db, {
+      owner: { type: 'user', id: 'user-1' },
+      jobId: 'job-1',
+      maxPerOwner: 5,
+    });
+
+    expect(execute).toHaveBeenCalledTimes(3);
+    expect(result.rows).toEqual([claimedRow]);
+    expect(result.isAgentEnabled).toBe(true);
+    expect(result.blocked).toBe(false);
+    expect(result.config.auto_analysis_enabled).toBe(true);
+    expect(result.autoAnalysisEnabledAt).toBe('2026-01-01T00:00:00.000Z');
+
+    const statements = [0, 1, 2].map(index => render(execute, index));
+    expect(statements[0]!.sql).toContain('FOR UPDATE');
+    expect(statements[0]!.sql).not.toContain('INSERT');
+    expect(statements[1]!.sql).toContain('LEFT JOIN LATERAL');
+    expect(statements[1]!.sql).toContain('security_findings');
+    expect(statements[1]!.sql).toContain('security_analysis_queue');
+    expect(statements[2]!.sql).toContain('UPDATE security_analysis_queue');
+    expect(statements[2]!.sql).toContain('FOR UPDATE SKIP LOCKED');
+    expect(statements.map(statement => statement.sql).join(' ')).not.toContain('::uuid');
+  });
+
+  it('matches org ids as uuid and user ids as text', async () => {
+    const orgId = '00000000-0000-4000-8000-000000000001';
+    const enabledResponse = {
+      rows: [
+        {
+          config: enabledConfig,
+          is_enabled: true,
+          total_inflight: 0,
+          auto_inflight: 0,
+        },
+      ],
+    };
+    const org = createClaimDb([{ rows: [{ ...stateRow }] }, enabledResponse, { rows: [] }]);
+    await claimRowsForOwner(org.db, {
+      owner: { type: 'org', id: orgId },
+      jobId: 'job-org',
+      maxPerOwner: 5,
+    });
+    const orgStatements = [0, 1, 2].map(index => render(org.execute, index));
+    expect(orgStatements[0]!.sql).toContain('owned_by_organization_id = $1::uuid');
+    expect(orgStatements[0]!.params).toEqual([orgId]);
+    expect(orgStatements[1]!.sql).toContain('owned_by_organization_id = $');
+    expect(orgStatements[1]!.sql).toContain('::uuid');
+    expect(orgStatements[2]!.sql).toMatch(/owned_by_organization_id = \$\d+::uuid/);
+
+    const user = createClaimDb([{ rows: [{ ...stateRow }] }, enabledResponse, { rows: [] }]);
+    await claimRowsForOwner(user.db, {
+      owner: { type: 'user', id: 'oauth-user-without-uuid' },
+      jobId: 'job-user',
+      maxPerOwner: 5,
+    });
+    const userStatements = [0, 1, 2].map(index => render(user.execute, index));
+    expect(userStatements[0]!.sql).toContain('owned_by_user_id = $1');
+    expect(userStatements[0]!.sql).not.toContain('::uuid');
+    expect(userStatements[1]!.sql).not.toContain('::uuid');
+    expect(userStatements[1]!.params).toContain('oauth-user-without-uuid');
+    expect(userStatements[2]!.sql).not.toContain('::uuid');
+  });
+
+  it('creates missing owner state and re-locks on the cold path', async () => {
+    const { db, execute } = createClaimDb([
+      { rows: [] },
+      { rows: [] },
+      { rows: [stateRow] },
+      {
+        rows: [
+          {
+            config: enabledConfig,
+            is_enabled: true,
+            total_inflight: 0,
+            auto_inflight: 0,
+          },
+        ],
+      },
+      { rows: [] },
+    ]);
+
+    await claimRowsForOwner(db, {
+      owner: { type: 'user', id: 'user-cold' },
+      jobId: 'job-cold',
+      maxPerOwner: 5,
+    });
+
+    expect(execute).toHaveBeenCalledTimes(5);
+    const firstLock = render(execute, 0);
+    const insert = render(execute, 1);
+    const secondLock = render(execute, 2);
+    expect(firstLock.sql).toContain('FOR UPDATE');
+    expect(insert.sql).toContain('INSERT INTO security_analysis_owner_state');
+    expect(insert.sql).toContain('ON CONFLICT DO NOTHING');
+    expect(insert.params).toContain('user-cold');
+    expect(secondLock.sql).toContain('FOR UPDATE');
+  });
+
+  it('short-circuits inflight queries for blocked owners in two round trips', async () => {
+    const { db, execute } = createClaimDb([
+      { rows: [{ ...stateRow, blocked_until: '2999-01-01T00:00:00.000Z' }] },
+      {
+        rows: [
+          {
+            config: enabledConfig,
+            is_enabled: true,
+            total_inflight: 99,
+            auto_inflight: 99,
+          },
+        ],
+      },
+    ]);
+
+    const result = await claimRowsForOwner(db, {
+      owner: { type: 'user', id: 'user-blocked' },
+      jobId: 'job-blocked',
+      maxPerOwner: 5,
+    });
+
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(result.blocked).toBe(true);
+    expect(result.rows).toEqual([]);
+    const combined = render(execute, 1);
+    expect(combined.sql).toContain('CASE');
+    expect(combined.params).toContain(true);
+  });
+
+  it('short-circuits inflight queries for disabled agents in two round trips', async () => {
+    const { db, execute } = createClaimDb([
+      { rows: [stateRow] },
+      {
+        rows: [
+          {
+            config: enabledConfig,
+            is_enabled: false,
+            total_inflight: 99,
+            auto_inflight: 99,
+          },
+        ],
+      },
+    ]);
+
+    const result = await claimRowsForOwner(db, {
+      owner: { type: 'user', id: 'user-disabled' },
+      jobId: 'job-disabled',
+      maxPerOwner: 5,
+    });
+
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(result.isAgentEnabled).toBe(false);
+    expect(result.config.auto_analysis_enabled).toBe(true);
+    expect(result.rows).toEqual([]);
+  });
+
+  it('returns default config when the agent config row is missing', async () => {
+    const { db, execute } = createClaimDb([
+      { rows: [stateRow] },
+      {
+        rows: [
+          {
+            config: null,
+            is_enabled: true,
+            total_inflight: 0,
+            auto_inflight: 0,
+          },
+        ],
+      },
+    ]);
+
+    const result = await claimRowsForOwner(db, {
+      owner: { type: 'user', id: 'user-no-config' },
+      jobId: 'job-no-config',
+      maxPerOwner: 5,
+    });
+
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(result.isAgentEnabled).toBe(true);
+    expect(result.config.auto_analysis_enabled).toBe(false);
+    expect(result.rows).toEqual([]);
+  });
+
+  it('clamps the claim limit by the remaining owner concurrency cap', async () => {
+    const { db, execute } = createClaimDb([
+      { rows: [stateRow] },
+      {
+        rows: [
+          {
+            config: enabledConfig,
+            is_enabled: true,
+            total_inflight: 2,
+            auto_inflight: 0,
+          },
+        ],
+      },
+      { rows: [] },
+    ]);
+
+    await claimRowsForOwner(db, {
+      owner: { type: 'user', id: 'user-capped' },
+      jobId: 'job-capped',
+      maxPerOwner: 5,
+    });
+
+    expect(execute).toHaveBeenCalledTimes(3);
+    const update = render(execute, 2);
+    expect(update.params.at(-1)).toBe(1);
+  });
+
+  it('returns without claiming when the auto-analysis cap is exhausted', async () => {
+    const { db, execute } = createClaimDb([
+      { rows: [stateRow] },
+      {
+        rows: [
+          {
+            config: enabledConfig,
+            is_enabled: true,
+            total_inflight: 0,
+            auto_inflight: 2,
+          },
+        ],
+      },
+    ]);
+
+    const result = await claimRowsForOwner(db, {
+      owner: { type: 'user', id: 'user-at-cap' },
+      jobId: 'job-at-cap',
+      maxPerOwner: 5,
+    });
+
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(result.rows).toEqual([]);
+    expect(result.isAgentEnabled).toBe(true);
+    expect(result.config.auto_analysis_enabled).toBe(true);
   });
 });
 

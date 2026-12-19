@@ -7,7 +7,7 @@ import {
   kilocode_users,
   organization_memberships,
 } from '@kilocode/db/schema';
-import { and, asc, count, eq, inArray, isNull, lte, not, like, or, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, lte, not, like, or, sql } from 'drizzle-orm';
 import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { z } from 'zod';
 import type { QueueOwner, SecurityAgentConfig, SecurityFindingAnalysis } from '../types.js';
@@ -87,22 +87,26 @@ export function parseSecurityConfig(config: unknown): SecurityAgentConfig {
   return resolvedConfig;
 }
 
-function ownerWhereQueue(owner: QueueOwner) {
-  return owner.type === 'org'
-    ? eq(security_analysis_queue.owned_by_organization_id, owner.id)
-    : eq(security_analysis_queue.owned_by_user_id, owner.id);
-}
-
-function ownerWhereFindings(owner: QueueOwner) {
-  return owner.type === 'org'
-    ? eq(security_findings.owned_by_organization_id, owner.id)
-    : eq(security_findings.owned_by_user_id, owner.id);
-}
-
 function ownerWhereOwnerState(owner: QueueOwner) {
   return owner.type === 'org'
     ? eq(security_analysis_owner_state.owned_by_organization_id, owner.id)
     : eq(security_analysis_owner_state.owned_by_user_id, owner.id);
+}
+
+function ownerMatchSql(owner: QueueOwner) {
+  return owner.type === 'org'
+    ? sql`owned_by_organization_id = ${owner.id}::uuid`
+    : sql`owned_by_user_id = ${owner.id}`;
+}
+
+type OwnerStateRow = {
+  blocked_until: string | Date | null;
+  auto_analysis_enabled_at: string | Date | null;
+};
+
+function normalizeTimestamp(value: string | Date | null): string | null {
+  if (value === null) return null;
+  return value instanceof Date ? value.toISOString() : value;
 }
 
 export async function getSecurityAgentConfigForOwner(
@@ -185,60 +189,85 @@ export async function claimRowsForOwner(
   db: WorkerDb,
   params: { owner: QueueOwner; jobId: string; maxPerOwner: number }
 ): Promise<ClaimRowsForOwnerResult> {
-  const orgId = params.owner.type === 'org' ? params.owner.id : null;
-  const userId = params.owner.type === 'user' ? params.owner.id : null;
-
   return db.transaction(async tx => {
-    await tx
-      .insert(security_analysis_owner_state)
-      .values({
-        owned_by_organization_id: orgId,
-        owned_by_user_id: userId,
-      })
-      .onConflictDoNothing();
+    const ownerMatch = ownerMatchSql(params.owner);
+    const readLockedState = () =>
+      tx.execute<OwnerStateRow>(sql`
+        SELECT blocked_until, auto_analysis_enabled_at
+        FROM security_analysis_owner_state
+        WHERE ${ownerMatch}
+        FOR UPDATE
+      `);
 
-    const stateRows = await tx
-      .select({
-        blocked_until: security_analysis_owner_state.blocked_until,
-        auto_analysis_enabled_at: security_analysis_owner_state.auto_analysis_enabled_at,
-      })
-      .from(security_analysis_owner_state)
-      .where(ownerWhereOwnerState(params.owner))
-      .for('update')
-      .limit(1);
+    let stateRows = await readLockedState();
+    if (stateRows.rows.length === 0) {
+      const insertValues =
+        params.owner.type === 'org'
+          ? sql`(${params.owner.id}::uuid, NULL)`
+          : sql`(NULL, ${params.owner.id})`;
+      await tx.execute(sql`
+        INSERT INTO security_analysis_owner_state (owned_by_organization_id, owned_by_user_id)
+        VALUES ${insertValues}
+        ON CONFLICT DO NOTHING
+      `);
+      stateRows = await readLockedState();
+    }
 
-    const state = stateRows[0] ?? { blocked_until: null, auto_analysis_enabled_at: null };
-
+    const state = stateRows.rows[0] ?? { blocked_until: null, auto_analysis_enabled_at: null };
+    const blockedUntil = normalizeTimestamp(state.blocked_until);
+    const autoAnalysisEnabledAt = normalizeTimestamp(state.auto_analysis_enabled_at);
     const blocked =
-      state.blocked_until !== null && Number.isFinite(Date.parse(state.blocked_until))
-        ? Date.parse(state.blocked_until) > Date.now()
+      blockedUntil !== null && Number.isFinite(Date.parse(blockedUntil))
+        ? Date.parse(blockedUntil) > Date.now()
         : false;
 
-    const configRows = await tx
-      .select({
-        config: agent_configs.config,
-        is_enabled: agent_configs.is_enabled,
-      })
-      .from(agent_configs)
-      .where(
-        and(
-          eq(agent_configs.agent_type, 'security_scan'),
-          eq(agent_configs.platform, 'github'),
-          params.owner.type === 'org'
-            ? eq(agent_configs.owned_by_organization_id, params.owner.id)
-            : eq(agent_configs.owned_by_user_id, params.owner.id)
-        )
-      )
-      .limit(1);
+    const combinedRows = await tx.execute<{
+      config: unknown;
+      is_enabled: boolean | null;
+      total_inflight: number | string | null;
+      auto_inflight: number | string | null;
+    }>(sql`
+      SELECT
+        config_row.config AS config,
+        config_row.is_enabled AS is_enabled,
+        CASE
+          WHEN ${blocked} OR NOT coalesce(config_row.is_enabled, false) THEN 0
+          ELSE (
+            SELECT count(*)::int
+            FROM security_findings
+            WHERE ${ownerMatch}
+              AND analysis_status IN ('pending', 'running')
+          )
+        END AS total_inflight,
+        CASE
+          WHEN ${blocked} OR NOT coalesce(config_row.is_enabled, false) THEN 0
+          ELSE (
+            SELECT count(*)::int
+            FROM security_analysis_queue
+            WHERE ${ownerMatch}
+              AND queue_status IN ('pending', 'running')
+          )
+        END AS auto_inflight
+      FROM (SELECT 1) AS anchor
+      LEFT JOIN LATERAL (
+        SELECT config, is_enabled
+        FROM agent_configs
+        WHERE agent_type = 'security_scan'
+          AND platform = 'github'
+          AND ${ownerMatch}
+        LIMIT 1
+      ) AS config_row ON true
+    `);
 
-    const parsedConfig = parseSecurityConfig(configRows[0]?.config);
-    const isAgentEnabled = configRows[0]?.is_enabled ?? false;
+    const configRow = combinedRows.rows[0];
+    const parsedConfig = parseSecurityConfig(configRow?.config);
+    const isAgentEnabled = configRow?.is_enabled ?? false;
 
     const emptyResult: ClaimRowsForOwnerResult = {
       rows: [],
       config: parsedConfig,
       isAgentEnabled,
-      autoAnalysisEnabledAt: state.auto_analysis_enabled_at,
+      autoAnalysisEnabledAt,
       blocked,
     };
 
@@ -246,29 +275,8 @@ export async function claimRowsForOwner(
       return emptyResult;
     }
 
-    const [totalInflightResult] = await tx
-      .select({ total: count() })
-      .from(security_findings)
-      .where(
-        and(
-          ownerWhereFindings(params.owner),
-          inArray(security_findings.analysis_status, ['pending', 'running'])
-        )
-      );
-
-    const [autoInflightResult] = await tx
-      .select({ total: count() })
-      .from(security_analysis_queue)
-      .where(
-        and(
-          ownerWhereQueue(params.owner),
-          inArray(security_analysis_queue.queue_status, ['pending', 'running'])
-        )
-      );
-
-    const totalInflight = totalInflightResult?.total ?? 0;
-    const autoInflight = autoInflightResult?.total ?? 0;
-
+    const totalInflight = Number(configRow?.total_inflight ?? 0);
+    const autoInflight = Number(configRow?.auto_inflight ?? 0);
     const availableByTotal = Math.max(0, SECURITY_ANALYSIS_OWNER_CAP - totalInflight);
     const availableByAuto = Math.max(0, AUTO_ANALYSIS_OWNER_CAP - autoInflight);
     const claimLimit = Math.min(params.maxPerOwner, availableByTotal, availableByAuto);
@@ -289,11 +297,7 @@ export async function claimRowsForOwner(
         SELECT id
         FROM security_analysis_queue
         WHERE queue_status = 'queued'
-          AND ${
-            params.owner.type === 'org'
-              ? sql`owned_by_organization_id = ${orgId}::uuid`
-              : sql`owned_by_user_id = ${userId}`
-          }
+          AND ${ownerMatch}
           AND coalesce(next_retry_at, '-infinity'::timestamptz) <= now()
         ORDER BY severity_rank ASC, queued_at ASC, id ASC
         LIMIT ${claimLimit}
@@ -312,7 +316,7 @@ export async function claimRowsForOwner(
       rows: claimedRows.rows,
       config: parsedConfig,
       isAgentEnabled,
-      autoAnalysisEnabledAt: state.auto_analysis_enabled_at,
+      autoAnalysisEnabledAt,
       blocked,
     };
   });

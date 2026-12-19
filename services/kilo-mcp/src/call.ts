@@ -31,6 +31,7 @@ import {
 } from './types';
 import { isMcpDelegatedReadPath, MCP_ORG_PENDING_INTERACTIONS_PATH } from './uts/paths';
 import { traceHeaders, type TraceContext } from './trace';
+import { createToolSchemaCache } from './tool-schema-cache';
 
 /** JSON-RPC error codes (see https://www.jsonrpc.org/specification). */
 const INVALID_PARAMS = -32602;
@@ -92,15 +93,10 @@ const validatorCache = new WeakMap<object, Validator>();
  * The cached schema object is reused as-is, so `validatorFor`'s WeakMap keyed
  * by schema identity hits while warm instead of recompiling a Validator.
  */
-const SCOPED_SCHEMA_CACHE_MAX_ENTRIES = 128;
-const SCOPED_SCHEMA_CACHE_TTL_MS = 5 * 60 * 1000;
-
-type CachedScopedSchema = {
-  inputSchema: Record<string, unknown>;
-  expiresAt: number;
-};
-
-const scopedSchemaCache = new Map<string, CachedScopedSchema>();
+const scopedSchemaCache = createToolSchemaCache({
+  maxEntries: 128,
+  ttlMs: 5 * 60 * 1000,
+});
 
 /** Drop every cached scoped schema; used by tests and scope invalidation. */
 export function clearScopedSchemaCache(): void {
@@ -111,26 +107,8 @@ function scopedSchemaFor(authority: CloudAgentAuthority, path: string): Record<s
   const key = `${
     authority.organizationId === null ? 'personal' : `org:${authority.organizationId}`
   }\u0000${authority.environmentSetup ? 'environment-setup' : 'default'}\u0000${path}`;
-  const now = Date.now();
-  const cached = scopedSchemaCache.get(key);
-  if (cached && cached.expiresAt > now) {
-    // Refresh recency so the Map insertion order remains a bounded LRU.
-    scopedSchemaCache.delete(key);
-    scopedSchemaCache.set(key, cached);
-    return cached.inputSchema;
-  }
-  if (cached) scopedSchemaCache.delete(key);
   // A rejected procedure throws here and is never cached.
-  const inputSchema = cloudAgentAuthorityInputSchema(authority, path);
-  if (scopedSchemaCache.size >= SCOPED_SCHEMA_CACHE_MAX_ENTRIES) {
-    const oldestKey = scopedSchemaCache.keys().next().value;
-    if (oldestKey !== undefined) scopedSchemaCache.delete(oldestKey);
-  }
-  scopedSchemaCache.set(key, {
-    inputSchema,
-    expiresAt: now + SCOPED_SCHEMA_CACHE_TTL_MS,
-  });
-  return inputSchema;
+  return scopedSchemaCache.getOrBuild(key, () => cloudAgentAuthorityInputSchema(authority, path));
 }
 
 function draftFor(inputSchema: Record<string, unknown>): SchemaDraft {

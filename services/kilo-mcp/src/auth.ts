@@ -4,6 +4,22 @@ import {
   type CloudAgentAuthority,
 } from '../../../packages/worker-utils/src/cloud-agent-authority';
 
+/**
+ * Whether `authority` is bound to the authenticated identity: same owner, same
+ * organization scope, and not expired.
+ */
+export function isCloudAgentAuthorityBound(
+  authority: CloudAgentAuthority | undefined,
+  binding: { kiloUserId: string; organizationId?: string | null }
+): authority is CloudAgentAuthority {
+  return (
+    authority !== undefined &&
+    authority.ownerId === binding.kiloUserId &&
+    authority.organizationId === (binding.organizationId ?? null) &&
+    authority.expiresAt > Math.floor(Date.now() / 1000)
+  );
+}
+
 export function hasCloudAgentAuthorityClaim(token: string): boolean {
   try {
     const payload: unknown = JSON.parse(
@@ -38,12 +54,7 @@ export function forwardedAuthFromProps(props: GrantProps): LegacyForwardedAuth {
     props.cloudAgentAuthority === undefined
       ? undefined
       : CloudAgentAuthoritySchema.parse(props.cloudAgentAuthority);
-  if (
-    authority &&
-    (authority.ownerId !== props.kiloUserId ||
-      authority.organizationId !== (props.organizationId ?? null) ||
-      authority.expiresAt <= Math.floor(Date.now() / 1000))
-  ) {
+  if (authority && !isCloudAgentAuthorityBound(authority, props)) {
     throw new Error('Invalid Cloud Agent authority');
   }
   return {

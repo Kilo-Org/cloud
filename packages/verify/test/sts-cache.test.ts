@@ -14,6 +14,7 @@ import {
   STS_REGISTRY,
   bearer,
   drain,
+  gate,
   harness,
   sign,
   stsClaims,
@@ -188,20 +189,107 @@ describe('positive STS verification cache', () => {
   });
 
   it('invalidates every verifier entry on clearStsCache()', async () => {
+    const first = await sign(h.sts, stsClaims());
+    const second = await sign(h.sts, stsClaims());
+    expect(await verifyToken(first)).toMatchObject({ ok: true });
+    expect(await verifyToken(second)).toMatchObject({ ok: true });
+    const other = createVerifier({
+      audience: AUDIENCE,
+      environment: 'production',
+      sts: { issuer: STS_ISSUER, jwks: h.stsJwks.source, scopeRegistry: STS_REGISTRY },
+    });
+    const background: Promise<unknown>[] = [];
+    const verifyOther = () =>
+      other.verify(
+        bearer(first),
+        { issuer: 'sts', scope: SCOPE },
+        { waitUntil: promise => background.push(promise), clientAddress: '203.0.113.7' }
+      );
+    expect(await verifyOther()).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(3);
+    clearStsCache();
+    expect(await verifyToken(first)).toMatchObject({ ok: true });
+    expect(await verifyToken(second)).toMatchObject({ ok: true });
+    expect(await verifyOther()).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(6);
+    await drain(background);
+  });
+
+  it('does not start a second key-set fetch after revalidation confirms an unknown kid', async () => {
+    expect(await verifyToken(await sign(h.sts, stsClaims()))).toMatchObject({ ok: true });
+    advance(100_000);
     const token = await sign(h.sts, stsClaims());
     expect(await verifyToken(token)).toMatchObject({ ok: true });
-    expect(subtleVerifyCount()).toBe(1);
+    // The key set loaded at t0 expires at t0 + 300 s while this entry lives until t0 + 399 s.
+    advance(200_000);
+    h.stsJwks.keys = [];
+    expect(h.stsJwks.calls).toBe(1);
+    expect(await verifyToken(token)).toMatchObject({
+      ok: false,
+      status: 401,
+      reason: 'unknown_kid',
+    });
+    expect(h.stsJwks.calls).toBe(2);
+  });
+
+  it('drops an in-flight revalidation invalidated by clearStsCache()', async () => {
+    expect(await verifyToken(await sign(h.sts, stsClaims()))).toMatchObject({ ok: true });
+    advance(100_000);
+    const token = await sign(h.sts, stsClaims());
+    expect(await verifyToken(token)).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(2);
+    advance(200_000);
+    const held = gate();
+    h.stsJwks.gate = held;
+    const pending = verifyToken(token);
+    await vi.waitFor(() => expect(h.stsJwks.calls).toBe(2));
     clearStsCache();
+    held.release();
+    expect(await pending).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(3);
+    expect(h.stsJwks.calls).toBe(2);
+  });
+
+  it('drops an in-flight revalidation whose entry expires while waiting', async () => {
+    expect(await verifyToken(await sign(h.sts, stsClaims()))).toMatchObject({ ok: true });
+    advance(100_000);
+    const token = await sign(h.sts, stsClaims());
+    expect(await verifyToken(token)).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(2);
+    advance(200_000);
+    const held = gate();
+    h.stsJwks.gate = held;
+    const pending = verifyToken(token);
+    await vi.waitFor(() => expect(h.stsJwks.calls).toBe(2));
+    advance(101_000);
+    held.release();
+    expect(await pending).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(3);
+    expect(h.stsJwks.calls).toBe(2);
+  });
+
+  it('caps a cache entry lifetime at five minutes', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    // Issued 60 s in the future, expiring 300 s after that: exp - 1 s is 359 s away.
+    const token = await sign(h.sts, stsClaims({ iat: now + 60, exp: now + 60 + 300 }));
+    expect(await verifyToken(token)).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(1);
+    advance(299_000);
+    expect(await verifyToken(token)).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(1);
+    advance(2_000);
     expect(await verifyToken(token)).toMatchObject({ ok: true });
     expect(subtleVerifyCount()).toBe(2);
   });
 
   it('returns fresh copies of claims and caller on cache hits', async () => {
-    const token = await sign(h.sts, stsClaims());
+    const token = await sign(h.sts, stsClaims({ extra: { tags: ['a'] } }));
     const first = await verifyToken(token);
     expect(first).toMatchObject({ ok: true, credential: 'access_token' });
+    expect(subtleVerifyCount()).toBe(1);
     if (!first.ok || first.credential !== 'access_token') throw new Error('unexpected');
     first.claims.sub = 'mutated';
+    (first.claims as unknown as { extra: { tags: string[] } }).extra.tags.push('mutated');
     if (first.caller.kind !== 'service') throw new Error('unexpected caller');
     first.caller.workload = 'mutated';
 
@@ -209,11 +297,13 @@ describe('positive STS verification cache', () => {
     expect(second).toMatchObject({
       ok: true,
       credential: 'access_token',
-      claims: { sub: 'service:cloud-agent-next' },
+      claims: { sub: 'service:cloud-agent-next', extra: { tags: ['a'] } },
       caller: { kind: 'service', workload: 'cloud-agent-next' },
     });
+    expect(subtleVerifyCount()).toBe(1);
     if (!second.ok || second.credential !== 'access_token') throw new Error('unexpected');
     second.claims.sub = 'mutated-again';
+    (second.claims as unknown as { extra: { tags: string[] } }).extra.tags.push('mutated-again');
     if (second.caller.kind !== 'service') throw new Error('unexpected caller');
     second.caller.workload = 'mutated-again';
 
@@ -221,9 +311,10 @@ describe('positive STS verification cache', () => {
     expect(third).toMatchObject({
       ok: true,
       credential: 'access_token',
-      claims: { sub: 'service:cloud-agent-next' },
+      claims: { sub: 'service:cloud-agent-next', extra: { tags: ['a'] } },
       caller: { kind: 'service', workload: 'cloud-agent-next' },
     });
+    expect(subtleVerifyCount()).toBe(1);
   });
 
   it('keeps separate caches for separate verifiers', async () => {

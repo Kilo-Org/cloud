@@ -634,7 +634,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     route: Route,
     issuer: StsIssuer,
     scope: CallScope
-  ): null | VerifySuccess | Promise<VerifySuccess | null> {
+  ): null | VerifySuccess | VerifyFailure | Promise<VerifySuccess | VerifyFailure | null> {
     syncStsVerificationCache();
     const cacheKey = stsVerificationCacheKey(token, route);
     const entry = stsVerificationCache.get(cacheKey);
@@ -651,7 +651,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     entry: CachedStsVerification,
     issuer: StsIssuer,
     scope: CallScope
-  ): Promise<VerifySuccess | null> {
+  ): Promise<VerifySuccess | VerifyFailure | null> {
     // The key set stays authoritative: rotation, removal, expiry and unavailability invalidate
     // the entry immediately, and a known kid still participates in background refreshes.
     const found = await issuer.keySet.key(entry.kid, scope);
@@ -659,6 +659,12 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     if (stsVerificationCache.get(cacheKey) !== entry) return null;
     if (found.status !== 'key' || found.key !== entry.key || Date.now() >= entry.expiresAt) {
       stsVerificationCache.delete(cacheKey);
+      // A lookup that already answered the request must not fall through to a second lookup:
+      // only a rotated key needs the full signature path again.
+      if (found.status === 'unknown_kid') return failures.invalidToken('unknown_kid');
+      if (found.status === 'unavailable') {
+        return failures.unavailable('jwks_unavailable', found.retryAfterSeconds);
+      }
       return null;
     }
     // Refresh LRU order on every hit.
@@ -668,7 +674,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       ok: true,
       credential: 'access_token',
       issuerKind: 'sts',
-      claims: { ...entry.claims },
+      claims: structuredClone(entry.claims),
       caller: { ...entry.caller },
     };
   }
@@ -701,7 +707,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     stsVerificationCache.set(cacheKey, {
       kid,
       key,
-      claims: { ...claims },
+      claims: structuredClone(claims),
       caller: { ...caller },
       expiresAt,
     });

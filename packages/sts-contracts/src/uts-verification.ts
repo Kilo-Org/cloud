@@ -53,7 +53,7 @@ export const UTS_JWKS_INCOMPLETE_SIGNERS_HEADER = 'Kilo-Key-Set-Incomplete-Signe
 
 /**
  * Parses the signer indices a `Kilo-Key-Set-Incomplete-Signers` header names: sorted, unique and
- * empty when the header is absent. A value that is not comma-separated signer indices fails, so a
+ * `null` when the header is absent. A value that is not comma-separated signer indices fails, so a
  * malformed answer never replaces a good held key set.
  */
 export function parseIncompleteSignersHeader(headers: Headers): number[] | null {

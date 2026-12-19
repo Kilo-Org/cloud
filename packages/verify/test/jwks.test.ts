@@ -841,7 +841,9 @@ describe('canonical key-set headers and kid prefixes', () => {
     expect(await source('7, 3, 7')(AbortSignal.timeout(1000))).toMatchObject({
       incompleteSigners: [3, 7],
     });
-    await expect(source('16')(AbortSignal.timeout(1000))).rejects.toThrow('malformed');
+    await expect(source('16')(AbortSignal.timeout(1000))).rejects.toThrow(
+      'malformed kilo-key-set-incomplete-signers header'
+    );
   });
 });
 

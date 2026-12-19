@@ -10,7 +10,6 @@ import {
   FEED_HEAD_TYPE as CanonicalFeedHeadType,
   FEED_INLINE_LIST_MAX_BYTES as CanonicalFeedInlineListMaxBytes,
   FEED_SHARD_COUNT as CanonicalFeedShardCount,
-  parseIncompleteSignersHeader,
   signerOfTokenKid as canonicalSignerOfTokenKid,
   UTS_FEED_KID_PREFIX as CanonicalUtsFeedKidPrefix,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER as CanonicalUtsJwksIncompleteSignersHeader,
@@ -2866,9 +2865,10 @@ describe('the canonical UTS verification contract', () => {
     expect(signerOfTokenKid).toBe(canonicalSignerOfTokenKid);
   });
 
-  it('delegates incomplete-signers header parsing to the canonical parser', () => {
-    const headers = new Headers({ [UTS_JWKS_INCOMPLETE_SIGNERS_HEADER]: '7, 3, 7' });
-    expect(incompleteSignersHeader(headers)).toEqual(parseIncompleteSignersHeader(headers));
+  it('parses incomplete-signers headers and refuses malformed values', () => {
+    expect(
+      incompleteSignersHeader(new Headers({ [UTS_JWKS_INCOMPLETE_SIGNERS_HEADER]: '7, 3, 7' }))
+    ).toEqual([3, 7]);
     expect(incompleteSignersHeader(new Headers())).toBeNull();
     expect(() =>
       incompleteSignersHeader(new Headers({ [UTS_JWKS_INCOMPLETE_SIGNERS_HEADER]: '16' }))

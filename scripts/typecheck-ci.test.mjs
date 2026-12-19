@@ -2767,6 +2767,15 @@ test('a changes-only run generates missing extension types before typechecking i
   );
 });
 
+test('a full run generates missing extension types before typechecking every workspace', t => {
+  const result = runTypecheck(t, { root: true });
+  assert.equal(result.status, 0);
+  assert.equal(result.commands.filter(command => command === extensionPrepare).length, 1);
+  assert.ok(
+    result.commands.indexOf(extensionPrepare) < result.commands.indexOf(fullWorkspaceTypecheck)
+  );
+});
+
 test('a typecheck reuses extension types that are already generated', t => {
   for (const options of [
     { changes: 'scoped', affected: selection({ packages: ['kilo-extension'] }) },

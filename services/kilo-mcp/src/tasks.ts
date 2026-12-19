@@ -178,9 +178,10 @@ function messageResultToTask(
 
 function sessionFallbackToTask(session: z.infer<typeof GetSessionOutputSchema>): McpTask {
   const exec = session.execution ?? null;
-  // When getSession has no initialMessageId and execution is null (idle), report completed;
-  // when execution is pending/running, report working.
-  const status: McpTaskStatus = exec === null ? 'completed' : mapExecutionStatus(exec.status);
+  // Without an initialMessageId (so getMessageResult cannot prove a terminal outcome),
+  // fail closed to 'working' when execution is null (idle/pre-dispatch) rather than
+  // falsely claiming the task completed.
+  const status: McpTaskStatus = exec === null ? 'working' : mapExecutionStatus(exec.status);
   const statusMessage =
     (typeof exec?.error === 'string' && exec.error.length > 0 ? exec.error : undefined) ??
     (typeof session.title === 'string' && session.title.length > 0 ? session.title : undefined);

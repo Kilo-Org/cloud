@@ -32,8 +32,6 @@ const MAX_CURSOR_LENGTH = 2048;
 const QUERY_BATCH_SIZE = 64;
 // JSON escaping can expand a preview byte to a six-byte `\u` sequence.
 const OUTPUT_PREVIEW_MAX_BYTES = TOOL_OUTPUT_PREVIEW_BYTES * 6 + 2;
-// Above this JSON-text size a completed output cannot fit the preview budget whole.
-const LARGE_OUTPUT_JSON_BYTES = TOOL_OUTPUT_PREVIEW_BYTES * 6 + 9;
 const encoder = new TextEncoder();
 const sqliteDialect = new SQLiteSyncDialect();
 const nativeInfoSchema = z.object({ id: z.string().min(1).max(256) }).passthrough();
@@ -370,7 +368,6 @@ export function readSessionMessagesPage(input: {
     }
   };
   const pageCandidates = candidates.slice(0, limit);
-  const metadataRowsByMessage = new Map<string, PartMetadataRow[]>();
   let stopped = false;
   let metadataCursor: Iterator<PartMetadataRow> | undefined;
   let peekedMetadataRow: PartMetadataRow | undefined;
@@ -378,8 +375,9 @@ export function readSessionMessagesPage(input: {
     const uniqueMessageIds = [...new Set(pageCandidates.map(candidate => candidate.messageId))];
     const partColumn = sql`meta.part`;
     const partWithoutOutputColumn = sql`meta.partWithoutOutput`;
+    const outputBytesColumn = sql`meta.outputBytes`;
     const partBytesExpression = preview
-      ? previewPartBytes(partColumn, partWithoutOutputColumn)
+      ? previewPartBytes(partColumn, partWithoutOutputColumn, outputBytesColumn)
       : storedPartBytes(partColumn);
     // Stream rows in page order without sorting so a page that stops at its byte
     // budget does not parse the parts of later candidates.
@@ -406,9 +404,11 @@ export function readSessionMessagesPage(input: {
                     AND json_type(parts.part, '$.state.output') = 'text'
                   THEN jsonb_remove(parts.part, '$.state.output')
                   ELSE NULL
-                END`
-              : sql`NULL`
-          } AS partWithoutOutput
+                END AS partWithoutOutput,
+                octet_length(jsonb_extract(parts.part, '$.state.output')) AS outputBytes`
+              : sql`NULL AS partWithoutOutput,
+                NULL AS outputBytes`
+          }
         FROM (
           SELECT
             parsed.messageId AS messageId,
@@ -452,68 +452,75 @@ export function readSessionMessagesPage(input: {
     const next = metadataCursor.next();
     return next.done ? undefined : next.value;
   };
-  const partsFor = (candidate: Candidate) => {
-    const cached = metadataRowsByMessage.get(candidate.messageId);
-    if (cached !== undefined) return cached;
-    const rows: PartMetadataRow[] = [];
-    for (;;) {
-      const row = nextMetadataRow();
-      if (row === undefined) break;
-      if (row.messageId !== candidate.messageId) {
-        peekedMetadataRow = row;
-        break;
-      }
-      rows.push(row);
-    }
-    const removedForMessage = removedParts.get(candidate.messageId);
-    const parts =
-      removedForMessage === undefined
-        ? rows
-        : rows.filter(row => {
-            if (row.partId === null) return true;
-            const removedAt = removedForMessage.get(row.partId);
-            return removedAt === undefined || removedAt <= row.mutationCursor;
-          });
-    metadataRowsByMessage.set(candidate.messageId, parts);
-    return parts;
-  };
   type MessageRecord = {
     candidate: Candidate;
     parts: PartMetadataRow[];
+    totalPartBytes: number;
     partCount: number;
     messageBytes: number;
+    done: boolean;
+  };
+  const recordMessageBytes = (record: MessageRecord) =>
+    record.candidate.bytes +
+    record.totalPartBytes +
+    Math.max(0, record.parts.length - 1) +
+    22;
+  const scanParts = (record: MessageRecord, allowedMessageBytes?: number) => {
+    if (record.done) return;
+    const removedForMessage = removedParts.get(record.candidate.messageId);
+    for (;;) {
+      if (allowedMessageBytes !== undefined && record.messageBytes > allowedMessageBytes) return;
+      const row = nextMetadataRow();
+      if (row === undefined) break;
+      if (row.messageId !== record.candidate.messageId) {
+        peekedMetadataRow = row;
+        break;
+      }
+      if (row.partId !== null && removedForMessage !== undefined) {
+        const removedAt = removedForMessage.get(row.partId);
+        if (removedAt !== undefined && removedAt > row.mutationCursor) continue;
+      }
+      record.parts.push(row);
+      record.totalPartBytes += row.bytes ?? 0;
+      record.partCount = record.parts.length;
+      record.messageBytes = recordMessageBytes(record);
+    }
+    record.done = true;
   };
   let nextCandidateIndex = 0;
   let pendingRecord: MessageRecord | undefined;
-  const nextRecord = (): MessageRecord | undefined => {
+  const nextRecord = (allowedMessageBytes?: number): MessageRecord | undefined => {
     if (pendingRecord !== undefined) {
       const record = pendingRecord;
       pendingRecord = undefined;
+      scanParts(record, allowedMessageBytes);
       return record;
     }
     const candidate = pageCandidates[nextCandidateIndex];
     if (candidate === undefined) return undefined;
     nextCandidateIndex += 1;
-    const parts = partsFor(candidate);
-    let totalPartBytes = 0;
-    for (const row of parts) totalPartBytes += row.bytes ?? 0;
-    return {
+    const record: MessageRecord = {
       candidate,
-      parts,
-      partCount: parts.length,
-      messageBytes: candidate.bytes + totalPartBytes + Math.max(0, parts.length - 1) + 22,
+      parts: [],
+      totalPartBytes: 0,
+      partCount: 0,
+      messageBytes: candidate.bytes + 22,
+      done: false,
     };
+    scanParts(record, allowedMessageBytes);
+    return record;
   };
   while (!stopped) {
     const records: MessageRecord[] = [];
     let projectedBatchBytes = 0;
     while (records.length < QUERY_BATCH_SIZE) {
-      const record = nextRecord();
+      const hasPrior = page.messages.length + records.length > 0;
+      const allowedMessageBytes = hasPrior
+        ? softBudget - bytes - projectedBatchBytes - 1
+        : undefined;
+      const record = nextRecord(allowedMessageBytes);
       if (record === undefined) break;
-      if (
-        page.messages.length + records.length > 0 &&
-        bytes + projectedBatchBytes + record.messageBytes + 1 > softBudget
-      ) {
+      if (hasPrior && bytes + projectedBatchBytes + record.messageBytes + 1 > softBudget) {
         if (records.length === 0) {
           hasMore = true;
           stopped = true;
@@ -705,25 +712,17 @@ function storedPartBytes(part: SQL) {
 
 /**
  * Estimate of a part's projected JSON-text size from its parsed JSONB value.
- * Reserve a detail marker only when the output needs shortening. Large outputs
- * are sized without extracting or quoting them; input and metadata can also
- * change, so the page checks the actual projected size.
+ * Reserve a detail marker only when the output needs shortening. Parts whose
+ * output fits the preview keep their stored JSON-text size; larger outputs are
+ * sized from the part without output so the full output is never quoted. Input
+ * and metadata can also change, so the page checks the actual projected size.
  */
-function previewPartBytes(part: SQL, partWithoutOutput: SQL) {
-  const stored = storedPartBytes(part);
-  const withoutOutput = storedPartBytes(partWithoutOutput);
-  const output = sql`jsonb_extract(${part}, '$.state.output')`;
-  const outputBytes = sql<number>`octet_length(${output})`;
-  const quotedOutput = sql<number>`octet_length(json_quote(${output}))`;
+function previewPartBytes(part: SQL, partWithoutOutput: SQL, outputBytes: SQL) {
   return sql<number>`case
-    when ${partWithoutOutput} is not null then
-      case
-        when ${stored} - ${withoutOutput} > ${LARGE_OUTPUT_JSON_BYTES}
-          then ${withoutOutput} + ${OUTPUT_PREVIEW_MAX_BYTES} + ${TOOL_DETAIL_MARKER_ALLOWANCE_BYTES}
-        when ${outputBytes} > ${TOOL_OUTPUT_PREVIEW_BYTES}
-          then ${stored} - ${quotedOutput} + min(${quotedOutput}, ${OUTPUT_PREVIEW_MAX_BYTES}) + ${TOOL_DETAIL_MARKER_ALLOWANCE_BYTES}
-        else ${stored}
-      end
-    else ${stored}
+    when ${partWithoutOutput} is not null and ${outputBytes} > ${TOOL_OUTPUT_PREVIEW_BYTES}
+      then octet_length(json(${partWithoutOutput}))
+        + ${OUTPUT_PREVIEW_MAX_BYTES}
+        + ${TOOL_DETAIL_MARKER_ALLOWANCE_BYTES}
+    else ${storedPartBytes(part)}
   end`;
 }

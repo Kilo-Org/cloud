@@ -27,8 +27,14 @@ async function fixture() {
         const statement = sqlite.prepare(query);
         const columns = statement.columns();
         let rows: ReturnType<typeof statement.all> | undefined;
-        const allRows = () => (rows ??= statement.all(...params));
-        if (columns.length === 0) rows = statement.all(...params);
+        const allRows = () => {
+          if (rows === undefined) {
+            rows = statement.all(...params);
+            entry.yielded += rows.length;
+          }
+          return rows;
+        };
+        if (columns.length === 0) allRows();
         return {
           toArray: () => allRows(),
           raw: () => ({
@@ -36,10 +42,7 @@ async function fixture() {
           }),
           *[Symbol.iterator]() {
             if (rows !== undefined) {
-              for (const row of rows) {
-                entry.yielded += 1;
-                yield row;
-              }
+              yield* rows;
               return;
             }
             for (const row of statement.iterate(...params)) {
@@ -639,5 +642,44 @@ it('bounds streamed part metadata to the remaining preview budget', async () => 
     ({ query }) => /^\s*select\b/i.test(query) && query.includes('json_each(')
   );
   expect(metadata).toBeDefined();
+  expect(metadata!.yielded).toBeGreaterThan(0);
   expect(metadata!.yielded).toBeLessThanOrEqual(4);
+});
+
+it('stops scanning rejected candidate parts past the preview budget', async () => {
+  const { insertMessage, insertPart, readPage, recorded } = await fixture();
+  insertMessage({ id: 'msg_first', created: 100, mutationCursor: 100 });
+  insertPart({
+    messageId: 'msg_first',
+    partId: 'prt_first',
+    created: 101,
+    mutationCursor: 101,
+  });
+  insertMessage({ id: 'msg_big', created: 90, mutationCursor: 90 });
+  for (let part = 0; part < 12; part++) {
+    const partId = `prt_big_${String(part).padStart(2, '0')}`;
+    insertPart({
+      messageId: 'msg_big',
+      partId,
+      created: 91,
+      mutationCursor: 91,
+      part: {
+        id: partId,
+        sessionID: kiloSessionId,
+        messageID: 'msg_big',
+        type: 'text',
+        text: 'x'.repeat(400_000),
+      },
+    });
+  }
+
+  const page = readPage({ limit: 50, toolDisplay: 'preview' });
+  expect(page.messages.map(item => item.info.id)).toEqual(['msg_first']);
+  expect(page.nextCursor).not.toBeNull();
+  const metadata = recorded.find(
+    ({ query }) => /^\s*select\b/i.test(query) && query.includes('json_each(')
+  );
+  expect(metadata).toBeDefined();
+  expect(metadata!.yielded).toBeGreaterThan(1);
+  expect(metadata!.yielded).toBeLessThan(12);
 });

@@ -64,16 +64,9 @@ export function renderPromptTemplate(template: string, request: WebhookRequest):
 }
 
 function tryPrettyJson(value: string): string {
-  let parsed: unknown;
   try {
-    parsed = JSON.parse(value);
-  } catch {
-    return value;
-  }
-
-  if (!fitsPrettyJsonBudget(parsed)) return value;
-
-  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!fitsPrettyJsonBudget(parsed)) return value;
     return JSON.stringify(parsed, null, 2);
   } catch {
     return value;
@@ -90,7 +83,9 @@ function fitsPrettyJsonBudget(root: unknown): boolean {
   let size = 0;
 
   while (stack.length > 0) {
-    const { value, depth } = stack.pop()!;
+    const current = stack.pop();
+    if (current === undefined) break;
+    const { value, depth } = current;
 
     if (depth > MAX_PRETTY_JSON_DEPTH) return false;
 
@@ -111,8 +106,8 @@ function fitsPrettyJsonBudget(root: unknown): boolean {
           stack.push({ value: value[i], depth: depth + 1 });
         }
       }
-    } else {
-      const entries = Object.entries(value as Record<string, unknown>);
+    } else if (isRecord(value)) {
+      const entries = Object.entries(value);
       if (entries.length === 0) {
         size += 2;
       } else {
@@ -125,12 +120,18 @@ function fitsPrettyJsonBudget(root: unknown): boolean {
           stack.push({ value: entry, depth: depth + 1 });
         }
       }
+    } else {
+      return false;
     }
 
     if (size > MAX_PRETTY_JSON_SIZE) return false;
   }
 
   return true;
+}
+
+function isRecord(value: object): value is Record<string, unknown> {
+  return !Array.isArray(value);
 }
 
 function primitiveJsonSize(value: unknown): number {

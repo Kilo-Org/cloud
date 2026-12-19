@@ -12,6 +12,8 @@ type Query = {
   text: string;
   params: unknown[];
   whereSql?: string;
+  orderSql?: string;
+  lockSql?: string;
 };
 
 const hoisted = vi.hoisted(() => ({
@@ -109,10 +111,7 @@ function updateBuilder(table: unknown) {
     returning(_fields?: unknown) {
       return builder;
     },
-    then(
-      onFulfilled?: (rows: Row[]) => unknown,
-      onRejected?: (reason: unknown) => unknown
-    ) {
+    then(onFulfilled?: (rows: Row[]) => unknown, onRejected?: (reason: unknown) => unknown) {
       const compiled = compileWhere(where);
       hoisted.queries.push({
         kind: 'update',
@@ -140,10 +139,7 @@ function deleteBuilder(table: unknown) {
     returning(_fields?: unknown) {
       return builder;
     },
-    then(
-      onFulfilled?: (rows: Row[]) => unknown,
-      onRejected?: (reason: unknown) => unknown
-    ) {
+    then(onFulfilled?: (rows: Row[]) => unknown, onRejected?: (reason: unknown) => unknown) {
       const compiled = compileWhere(where);
       hoisted.queries.push({
         kind: 'delete',
@@ -172,10 +168,7 @@ function insertBuilder(table: unknown) {
     returning(_fields?: unknown) {
       return builder;
     },
-    then(
-      onFulfilled?: (rows: Row[]) => unknown,
-      onRejected?: (reason: unknown) => unknown
-    ) {
+    then(onFulfilled?: (rows: Row[]) => unknown, onRejected?: (reason: unknown) => unknown) {
       hoisted.queries.push({
         kind: 'insert',
         table: name,
@@ -194,6 +187,8 @@ function selectBuilder() {
   let name = 'unknown';
   const joins: string[] = [];
   let where: unknown;
+  let orderSql = '';
+  let lockSql = '';
   const builder = {
     from(table: unknown) {
       name = tableName(table);
@@ -207,19 +202,18 @@ function selectBuilder() {
       where = condition;
       return builder;
     },
-    orderBy(..._args: unknown[]) {
+    orderBy(...args: unknown[]) {
+      orderSql = args.map(arg => dialect.sqlToQuery(sql`${arg as never}`).sql).join(', ');
       return builder;
     },
-    for(_mode?: unknown) {
+    for(mode?: unknown) {
+      lockSql = `for ${String(mode)}`;
       return builder;
     },
     getSQL() {
       return sql.raw('(select 1)');
     },
-    then(
-      onFulfilled?: (rows: Row[]) => unknown,
-      onRejected?: (reason: unknown) => unknown
-    ) {
+    then(onFulfilled?: (rows: Row[]) => unknown, onRejected?: (reason: unknown) => unknown) {
       const compiled = compileWhere(where);
       const record: Query = {
         kind: 'select',
@@ -229,12 +223,13 @@ function selectBuilder() {
         }${compiled.sql ? ` where ${compiled.sql}` : ''}`,
         params: compiled.params,
         whereSql: compiled.sql,
+        orderSql,
+        lockSql,
       };
       hoisted.queries.push(record);
       const response = hoisted.selectResponses.get(name);
       let rows: Row[] = [];
-      if (typeof response === 'function')
-        rows = (response as (query: Query) => Row[])(record);
+      if (typeof response === 'function') rows = (response as (query: Query) => Row[])(record);
       else if (Array.isArray(response)) rows = response as Row[];
       return Promise.resolve(rows).then(onFulfilled, onRejected);
     },
@@ -289,10 +284,7 @@ function input(change: 'removed' | 'demoted'): MembershipRemovalInput {
 
 function setupRemoved(n: number) {
   reset();
-  const patRows = range(n).map(i => ({
-    id: `pat-${i}`,
-    hash: new Uint8Array(32).fill(i + 1),
-  }));
+  const patRows = range(n).map(i => ({ id: `pat-${i}`, hash: new Uint8Array(32).fill(i + 1) }));
   const grantRows = [
     ...range(n).map(i => ({
       id: `root-${i}`,
@@ -323,27 +315,14 @@ function setupRemoved(n: number) {
   hoisted.updateQueues.set('personal_access_tokens', [patRows]);
   hoisted.updateQueues.set('refresh_grants', [grantRows]);
   hoisted.updateQueues.set('device_sessions', [[]]);
-  hoisted.updateQueues.set('third_party_grant_families', [
-    directFamilyRows,
-    consentFamilyRows,
-  ]);
+  hoisted.updateQueues.set('third_party_grant_families', [directFamilyRows, consentFamilyRows]);
   hoisted.updateQueues.set('third_party_consents', [consentRows]);
-  hoisted.updateQueues.set(
-    'ci_trust_policies',
-    [range(n).map(i => ({ id: `pol-${i}` }))]
-  );
-  hoisted.updateQueues.set(
-    'workflow_grants',
-    [range(n).map(i => ({ id: `wf-${i}` }))]
-  );
-  hoisted.updateQueues.set(
-    'session_ingest_runtime_parents',
-    [range(n).map(i => ({ id: `parent-${i}` }))]
-  );
-  hoisted.updateQueues.set(
-    'workspace_sidebar_grants',
-    [range(n).map(i => ({ id: `side-${i}` }))]
-  );
+  hoisted.updateQueues.set('ci_trust_policies', [range(n).map(i => ({ id: `pol-${i}` }))]);
+  hoisted.updateQueues.set('workflow_grants', [range(n).map(i => ({ id: `wf-${i}` }))]);
+  hoisted.updateQueues.set('session_ingest_runtime_parents', [
+    range(n).map(i => ({ id: `parent-${i}` })),
+  ]);
+  hoisted.updateQueues.set('workspace_sidebar_grants', [range(n).map(i => ({ id: `side-${i}` }))]);
   hoisted.updateQueues.set('org_bot_keys', [
     range(n).map(i => ({
       id: `key-${i}`,
@@ -352,18 +331,9 @@ function setupRemoved(n: number) {
       stopsAt: '2026-12-26T00:00:00Z',
     })),
   ]);
-  hoisted.updateQueues.set(
-    'bot_runtime_delegations',
-    [range(n).map(i => ({ id: `botdel-${i}` }))]
-  );
-  hoisted.updateQueues.set(
-    'sandbox_grants',
-    [range(n).map(i => ({ id: `sand-${i}` }))]
-  );
-  hoisted.deleteQueues.set(
-    'runtime_delegations',
-    [range(n).map(i => ({ id: `lease-${i}` }))]
-  );
+  hoisted.updateQueues.set('bot_runtime_delegations', [range(n).map(i => ({ id: `botdel-${i}` }))]);
+  hoisted.updateQueues.set('sandbox_grants', [range(n).map(i => ({ id: `sand-${i}` }))]);
+  hoisted.deleteQueues.set('runtime_delegations', [range(n).map(i => ({ id: `lease-${i}` }))]);
   hoisted.selectResponses.set('third_party_grant_families', (query: Query) =>
     query.text.includes('consent_id') ? consentFamilyRows : directFamilyRows
   );
@@ -402,20 +372,14 @@ function setupDemoted(n: number, elevated: number) {
       stopsAt: '2026-12-26T00:00:00Z',
     })),
   ]);
-  hoisted.updateQueues.set(
-    'sandbox_grants',
-    [range(n).map(i => ({ id: `sand-${i}` }))]
-  );
+  hoisted.updateQueues.set('sandbox_grants', [range(n).map(i => ({ id: `sand-${i}` }))]);
   return { workflowRows, elevatedRows };
 }
 
 function auditEvents() {
   const events: { type: string; envelope: Row; attributes: Row }[] = [];
   for (const query of hoisted.queries) {
-    if (
-      query.kind !== 'execute' ||
-      !/insert\s+into\s+"uts"\."audit_events"/i.test(query.text)
-    )
+    if (query.kind !== 'execute' || !/insert\s+into\s+"uts"\."audit_events"/i.test(query.text))
       continue;
     for (let index = 0; index + 4 < query.params.length; index += 5) {
       events.push({
@@ -429,18 +393,14 @@ function auditEvents() {
 }
 
 function isFeedWrite(query: Query): boolean {
-  if (
-    query.kind === 'execute' &&
-    /insert\s+into\s+"uts"\."revocations"/i.test(query.text)
-  )
+  if (query.kind === 'execute' && /insert\s+into\s+"uts"\."revocations"/i.test(query.text))
     return true;
   if (
     query.kind === 'execute' &&
     /insert\s+into\s+"uts"\."worktree_runtime_grant_revocations"/i.test(query.text)
   )
     return true;
-  if (query.kind === 'insert' && query.table === 'worktree_runtime_grant_revocations')
-    return true;
+  if (query.kind === 'insert' && query.table === 'worktree_runtime_grant_revocations') return true;
   return (
     query.kind === 'update' &&
     (query.table === 'sandbox_grants' || query.table === 'bot_runtime_delegations')
@@ -487,9 +447,7 @@ describe('syncMembershipRemoval', () => {
       ])
     );
     expect(
-      beforeFeed.some(
-        query => query.kind === 'delete' && query.table === 'runtime_delegations'
-      )
+      beforeFeed.some(query => query.kind === 'delete' && query.table === 'runtime_delegations')
     ).toBe(true);
     expect(
       beforeFeed.some(
@@ -500,8 +458,7 @@ describe('syncMembershipRemoval', () => {
     const auditedTypes = new Set(
       beforeFeed.flatMap(query =>
         query.params.filter(
-          (param): param is string =>
-            typeof param === 'string' && param.startsWith('ai.kilo.uts.')
+          (param): param is string => typeof param === 'string' && param.startsWith('ai.kilo.uts.')
         )
       )
     );
@@ -512,6 +469,27 @@ describe('syncMembershipRemoval', () => {
       'ai.kilo.uts.bot_key.flagged',
     ])
       expect(auditedTypes.has(type)).toBe(true);
+  });
+
+  it('locks active org grants in parent-before-child order before the bulk update', async () => {
+    setupRemoved(2);
+    await syncMembershipRemoval(tx, input('removed'));
+
+    const lockIndex = hoisted.queries.findIndex(
+      query => query.kind === 'select' && query.table === 'refresh_grants'
+    );
+    const updateIndex = hoisted.queries.findIndex(
+      query => query.kind === 'update' && query.table === 'refresh_grants'
+    );
+    expect(lockIndex).toBeGreaterThan(-1);
+    expect(updateIndex).toBeGreaterThan(lockIndex);
+    const lock = hoisted.queries[lockIndex];
+    expect(lock?.lockSql).toBe('for update');
+    expect(lock?.orderSql).toMatch(/parent_grant_id"\s+nulls first/i);
+    expect(lock?.orderSql).toMatch(/"id"$/);
+    const update = hoisted.queries[updateIndex];
+    expect(update?.whereSql).toMatch(/id"\s+in/i);
+    expect(update?.params).toEqual(expect.arrayContaining(['root-0', 'widget-0']));
   });
 
   it('retires worktree grants in one INSERT ... SELECT and matches the automation-source index predicate', async () => {
@@ -616,9 +594,7 @@ describe('syncMembershipRemoval', () => {
     expect(workflowEvents.map(event => (event.attributes.grantIds as string[]).length)).toEqual([
       100, 100, 5,
     ]);
-    const orgEvent = auditEvents().find(
-      event => event.type === 'ai.kilo.uts.org_member.demoted'
-    );
+    const orgEvent = auditEvents().find(event => event.type === 'ai.kilo.uts.org_member.demoted');
     expect(orgEvent?.attributes).toMatchObject({
       revokedWorkflowGrants: 205,
       endedSandboxGrants: 205,
@@ -629,9 +605,7 @@ describe('syncMembershipRemoval', () => {
     expect(firstFeed).toBeGreaterThan(-1);
     const beforeFeed = hoisted.queries.slice(0, firstFeed);
     expect(
-      beforeFeed.some(
-        query => query.kind === 'update' && query.table === 'workflow_grants'
-      )
+      beforeFeed.some(query => query.kind === 'update' && query.table === 'workflow_grants')
     ).toBe(true);
     expect(
       beforeFeed.some(query => query.kind === 'update' && query.table === 'org_bot_keys')

@@ -150,23 +150,39 @@ export async function syncMembershipRemoval(
     patIds.push(...(await revokePatsDeferred(tx, subject, reason, environment, { orgId })));
     counts.revokedPats = patIds.length;
 
-    // First-party grants: end every active org-bound grant in place and cascade to any widget
-    // child ended by the same statement. Roots are audited as grants; widgets carry their
-    // recorded audit environment and parent grant id, and do not add to `revokedGrants`.
+    // First-party grants: lock active org-bound grants in parent-before-child order so a
+    // concurrent `/revoke` (which locks a widget's parent before its child) cannot deadlock
+    // with the bulk update, then end them in place and cascade to any widget child ended by
+    // the same statement. Roots are audited as grants; widgets carry their recorded audit
+    // environment and parent grant id, and do not add to `revokedGrants`.
     const g = refreshGrants;
-    const endedGrants = await tx
-      .update(g)
-      .set({ status: 'revoked', revokedAt: sql`now()`, revokeReason: reason })
+    const lockedGrants = await tx
+      .select({ id: g.id })
+      .from(g)
       .where(and(eq(g.accountId, subject), eq(g.orgId, orgId), eq(g.status, 'active')))
-      .returning({
-        id: g.id,
-        accountId: g.accountId,
-        clientId: g.clientId,
-        deviceSessionId: g.deviceSessionId,
-        parentGrantId: g.parentGrantId,
-        auditEnvironment: g.auditEnvironment,
-        needsFeed: sql<boolean>`${gt(g.idleExpiresAt, grantFeedCutoff)}`,
-      });
+      .orderBy(sql`${g.parentGrantId} NULLS FIRST`, g.id)
+      .for('update');
+    const endedGrants =
+      lockedGrants.length === 0
+        ? []
+        : await tx
+            .update(g)
+            .set({ status: 'revoked', revokedAt: sql`now()`, revokeReason: reason })
+            .where(
+              inArray(
+                g.id,
+                lockedGrants.map(row => row.id)
+              )
+            )
+            .returning({
+              id: g.id,
+              accountId: g.accountId,
+              clientId: g.clientId,
+              deviceSessionId: g.deviceSessionId,
+              parentGrantId: g.parentGrantId,
+              auditEnvironment: g.auditEnvironment,
+              needsFeed: sql<boolean>`${gt(g.idleExpiresAt, grantFeedCutoff)}`,
+            });
     const endedGrantIds = new Set(endedGrants.map(row => row.id));
     const rootGrants = endedGrants.filter(
       row => row.parentGrantId === null || !endedGrantIds.has(row.parentGrantId)
@@ -425,9 +441,7 @@ export async function syncMembershipRemoval(
     if (endedSidebars.length !== 0)
       await writeAuditEvents(
         tx,
-        endedSidebars.map(row =>
-          systemAuditInput('ai.kilo.uts.grant.revoked', { grantId: row.id })
-        )
+        endedSidebars.map(row => systemAuditInput('ai.kilo.uts.grant.revoked', { grantId: row.id }))
       );
   }
 
@@ -451,22 +465,15 @@ export async function syncMembershipRemoval(
         })
       )
       .map(row => row.id);
-    const demotedIds =
-      elevatedIds.length === 0
-        ? []
-        : (
-            await tx
-              .update(w)
-              .set({ status: 'revoked', revokedAt: sql`now()` })
-              .where(
-                and(
-                  inArray(w.id, elevatedIds),
-                  eq(w.accountId, subject),
-                  eq(w.status, 'active')
-                )
-              )
-              .returning({ id: w.id })
-          ).map(row => row.id);
+    const demotedIds: string[] = [];
+    if (elevatedIds.length !== 0) {
+      const endedWorkflows = await tx
+        .update(w)
+        .set({ status: 'revoked', revokedAt: sql`now()` })
+        .where(and(inArray(w.id, elevatedIds), eq(w.accountId, subject), eq(w.status, 'active')))
+        .returning({ id: w.id });
+      demotedIds.push(...endedWorkflows.map(row => row.id));
+    }
     const demotedAudits: Parameters<typeof writeAuditEvents>[1][number][] = [];
     for (let start = 0; start < demotedIds.length; start += 100) {
       demotedAudits.push(

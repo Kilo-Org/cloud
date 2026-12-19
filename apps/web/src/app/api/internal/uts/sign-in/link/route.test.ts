@@ -1,3 +1,4 @@
+import type { AccountImportContinuityRead } from '@kilocode/uts-contracts';
 import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { CLAUDE_OIDC_ISSUER } from '@kilocode/web-shared/lib/auth/claude/config';
 import { OPENAI_ISSUER } from '@kilocode/web-shared/lib/auth/openai/config';
@@ -11,7 +12,7 @@ const mockIsEmailBlacklisted = jest.fn<Promise<boolean>, [string]>(async () => f
 const mockLinkAccountToExistingUser = jest.fn();
 const mockSettleMirror = jest.fn();
 const mockCaptureException = jest.fn();
-const mockReadContinuity = jest.fn();
+const mockReadContinuity = jest.fn<Promise<AccountImportContinuityRead>, []>();
 
 jest.mock('@sentry/nextjs', () => ({
   captureException: (...args: unknown[]) => mockCaptureException(...args),
@@ -68,7 +69,7 @@ beforeEach(() => {
   mockLinkAccountToExistingUser.mockResolvedValue({ success: true, user: USER });
   mockSettleMirror.mockResolvedValue({ outcome: 'ready', accountId: USER.id });
   mockReadContinuity.mockResolvedValue({
-    status: 'ok',
+    status: 'read',
     registrations: {
       anthropic: {
         status: 'attested',

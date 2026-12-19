@@ -138,7 +138,7 @@ export async function deleteProfile(
 }
 
 function countForProfile(table: PgTable, profileId: AnyPgColumn) {
-  return sql<number>`(select count(*)::int from ${table} where ${profileId} = ${agent_environment_profiles.id})`;
+  return sql<number>`(select count(*)::int from ${table} where ${table}.${sql.identifier(profileId.name)} = ${agent_environment_profiles}.${sql.identifier(agent_environment_profiles.id.name)})`;
 }
 
 /** The metadata and collection counts a list row and the Overview screen render. */

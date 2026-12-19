@@ -98,6 +98,7 @@ import {
   type SessionLiveSummaryState,
 } from './session-live-summary';
 import {
+  createPreviousPartLayoutChecker,
   personalDiffVersion,
   readKiloSdkMessages,
   readKiloSdkSessionSnapshot,
@@ -2209,6 +2210,7 @@ export class SessionIngestDO extends DurableObject<Env> {
           }
 
           const CURSOR_BATCH = 10;
+          const includePreviousLayout = createPreviousPartLayoutChecker(db);
           controller.enqueue(encoder.encode(',"messages":['));
           let msgCursor: IngestOrderCursor | undefined;
           let firstMsg = true;
@@ -2263,6 +2265,7 @@ export class SessionIngestDO extends DurableObject<Env> {
                 messageId: msgId,
                 order: 'ingest',
                 batchSize: CURSOR_BATCH,
+                includePreviousLayout: includePreviousLayout(msgId),
                 fetchPage: (range, after, limit) =>
                   db
                     .select({

@@ -193,14 +193,21 @@ describe('profile failure history (production migrations and real SQLite)', () =
 
   afterEach(() => sqlite.close());
 
-  function insertRun(runId: string, startedAt: string, status = 'running', router = 'efficient') {
+  function insertRun(
+    runId: string,
+    startedAt: string,
+    status = 'running',
+    router = 'efficient',
+    engine = ENGINE,
+    kind = 'decider'
+  ) {
     sqlite
       .prepare(
         `INSERT INTO benchmark_runs (id, router, kind, purpose, status, started_at,
           min_accuracy, switch_cost_factor, max_concurrency, repetitions, engine_identity)
-         VALUES (?, ?, 'decider', 'platform', ?, ?, 0.7, 3, 0, ?, ?)`
+         VALUES (?, ?, ?, 'platform', ?, ?, 0.7, 3, 0, ?, ?)`
       )
-      .run(runId, router, status, startedAt, 1, ENGINE);
+      .run(runId, router, kind, status, startedAt, 1, engine);
   }
 
   function claimProfile(
@@ -954,5 +961,52 @@ describe('profile failure history (production migrations and real SQLite)', () =
       attempts: [{ entry: { model: 'vendor/c', variant: null }, failure: null }],
     });
     expect(tie[0]).toMatchObject({ outcome: 'progress', freshValid: 1, copiedValid: 0 });
+  });
+
+  it('copies only from settled decider runs of the same engine identity', async () => {
+    // Matching results in runs of another engine identity, classifier runs, cancelled
+    // runs, or still-running decider runs are not copy sources.
+    insertRun('prior-other-engine', iso(T0 + 1), 'completed', 'efficient', 'other-engine');
+    insertResult('prior-other-engine', { latency_ms: 7 });
+    insertRun('prior-classifier', iso(T0 + 2), 'completed', 'efficient', ENGINE, 'classifier');
+    insertResult('prior-classifier', { latency_ms: 7 });
+    insertRun('prior-cancelled', iso(T0 + 3), 'cancelled');
+    insertResult('prior-cancelled', { latency_ms: 7 });
+    insertRun('prior-running', iso(T0 + 4), 'running');
+    insertResult('prior-running', { latency_ms: 7 });
+
+    insertRun('current-excluded', iso(T0 + HOUR));
+    claimProfile('current-excluded');
+    insertResult('current-excluded', { latency_ms: 7 });
+
+    const excluded = await settleProfileRunAttempts(db, {
+      runId: 'current-excluded',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + HOUR),
+      rows: [row({ run_id: 'current-excluded', latency_ms: 7 })],
+      attempts: [{ entry: { model: MODEL, variant: null }, failure: null }],
+    });
+    expect(excluded[0]).toMatchObject({ outcome: 'progress', freshValid: 1, copiedValid: 0 });
+
+    // A matching result in a settled decider run of the same engine is copied.
+    const positiveModel = 'vendor/positive';
+    insertRun('prior-failed', iso(T0 + HOUR + 1), 'failed');
+    insertResult('prior-failed', { latency_ms: 7 }, { model: positiveModel });
+    insertRun('current-included', iso(T0 + 2 * HOUR));
+    claimProfile('current-included', { model: positiveModel });
+    insertResult('current-included', { latency_ms: 7 }, { model: positiveModel });
+
+    const included = await settleProfileRunAttempts(db, {
+      runId: 'current-included',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + 2 * HOUR),
+      rows: [row({ run_id: 'current-included', model: positiveModel, latency_ms: 7 })],
+      attempts: [{ entry: { model: positiveModel, variant: null }, failure: null }],
+    });
+    expect(included[0]).toMatchObject({ outcome: 'skip', reason: 'copied_only' });
   });
 });

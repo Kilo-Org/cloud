@@ -1691,8 +1691,8 @@ describe('profile settlement query plans', () => {
       'SEARCH case_results USING INDEX sqlite_autoindex_case_results_1 (run_id=?)'
     );
     expect(detail).toContain(
-      'SEARCH prev_run USING INDEX IX_benchmark_runs_router_kind_status_started ' +
-        '(router=? AND kind=? AND status=? AND started_at<?)'
+      'SEARCH prev_run USING COVERING INDEX IX_benchmark_runs_decider_settled_engine_started ' +
+        '(router=? AND engine_identity=? AND started_at<?)'
     );
     expect(detail).toContain(
       'SEARCH prev USING INDEX sqlite_autoindex_case_results_1 (run_id=? AND model=? AND variant=?)'
@@ -1904,6 +1904,7 @@ describe('D1 query-path indexes and pushed-down latest summaries', () => {
       'IX_benchmark_profiles_running_run',
       'IX_benchmark_runs_router_kind_status_started',
       'IX_benchmark_runs_kind_status_engine_completed',
+      'IX_benchmark_runs_decider_settled_engine_started',
       'IX_paid_benchmark_requests_owner_router_engine_status',
       'IX_paid_benchmark_requests_owner',
       'IX_paid_benchmark_requests_status',

@@ -19,9 +19,7 @@ function readField(source: unknown, key: string): unknown {
 }
 
 function safeToken(value: unknown, maxLength = 128): string | undefined {
-  return typeof value === 'string' &&
-    value.length <= maxLength &&
-    SAFE_ERROR_TOKEN.test(value)
+  return typeof value === 'string' && value.length <= maxLength && SAFE_ERROR_TOKEN.test(value)
     ? value
     : undefined;
 }
@@ -67,18 +65,14 @@ export function sanitizedErrorDiagnostics(error: unknown): SanitizedErrorDiagnos
         readField(entry, 'statusCode'),
       ].find(
         (value): value is number =>
-          typeof value === 'number' &&
-          Number.isInteger(value) &&
-          value >= 100 &&
-          value <= 599
+          typeof value === 'number' && Number.isInteger(value) && value >= 100 && value <= 599
       );
       if (status !== undefined) result.httpStatusCode = status;
     }
     if (result.requestId === undefined) {
       const metadata = readField(entry, '$metadata');
       const requestId =
-        safeToken(readField(metadata, 'requestId')) ??
-        safeToken(readField(entry, 'requestId'));
+        safeToken(readField(metadata, 'requestId')) ?? safeToken(readField(entry, 'requestId'));
       if (requestId !== undefined) result.requestId = requestId;
     }
     if (result.attempts === undefined) {

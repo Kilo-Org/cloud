@@ -452,6 +452,9 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
       }
     );
     expect(withSecret.status).toBe(401);
+    expect(withSecret.headers.get('WWW-Authenticate')).toBe('Bearer realm="uts"');
+    expect(withSecret.headers.get('Cache-Control')).toBe('no-store');
+    expect(withSecret.headers.get('Pragma')).toBe('no-cache');
     expect(await withSecret.json()).toMatchObject({ error: 'invalid_client' });
 
     const withBasic = await handleClientCredentialsGrant(
@@ -468,6 +471,28 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
     expect(withBasic.status).toBe(401);
     expect(withBasic.headers.get('WWW-Authenticate')).toBe('Basic realm="uts"');
     expect(await withBasic.json()).toMatchObject({ error: 'invalid_client' });
+  });
+
+  it('includes a Bearer challenge on 401 assertion verification failures', async () => {
+    const deps = {
+      config: { environment: 'production', endpoints: { issuer: UTS_ISSUER } },
+    } as never;
+    const response = await handleClientCredentialsGrant(
+      new Request(`${UTS_ISSUER}/token`, { method: 'POST' }),
+      paramsOf(
+        new URLSearchParams([
+          ['client_assertion_type', UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER],
+          ['client_assertion', 'not-a-jwt'],
+        ])
+      ),
+      deps,
+      async work => work(fakeStore([policy()]).store)
+    );
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ error: 'invalid_client' });
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(response.headers.get('Pragma')).toBe('no-cache');
+    expect(response.headers.get('WWW-Authenticate')).toBe('Bearer realm="uts"');
   });
 });
 

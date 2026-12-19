@@ -1,4 +1,8 @@
-import { UTS_ACCOUNT_AUDIENCE, resourceOfAudience } from '@kilocode/uts-contracts';
+import {
+  UTS_ACCOUNT_AUDIENCE,
+  UTS_DPOP_ALGORITHMS,
+  resourceOfAudience,
+} from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -372,6 +376,35 @@ describe('ID-JAG token response', () => {
       orgs: async () => ({ outcome: 'ok', organizations: [{ id: ORG_ID }] }),
     },
   } as never;
+
+  it('answers an ID-JAG without cnf with 401 invalid_client and a DPoP challenge', async () => {
+    const { store, reads } = fakeStore([policy()]);
+    const response = await handleIdJagGrant(
+      new Request(`${UTS_ISSUER}/token`, {
+        method: 'POST',
+        headers: { DPoP: await dpopProof() },
+      }),
+      paramsOf(
+        new URLSearchParams([
+          ['assertion', await idJag({ cnf: undefined })],
+          ['client_id', BOT],
+        ])
+      ),
+      deps,
+      async work => work(store)
+    );
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({
+      error: 'invalid_client',
+      error_description: 'the ID-JAG carries no cnf claim and the client is not authenticated',
+    });
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(response.headers.get('Pragma')).toBe('no-cache');
+    expect(response.headers.get('WWW-Authenticate')).toBe(
+      `DPoP realm="uts", error="invalid_client", algs="${UTS_DPOP_ALGORITHMS.join(' ')}"`
+    );
+    expect(reads.selects).toBe(0);
+  });
 
   it('answers an access token without a refresh token or issued_token_type', async () => {
     const { store } = fakeStore([policy()]);

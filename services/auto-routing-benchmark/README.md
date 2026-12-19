@@ -1140,7 +1140,8 @@ The old reader selector no longer takes effect. Keep the scoped STS route authen
 All `/admin` routes (including paid benchmark requests under `/admin/custom-router-benchmark`),
 the client eval routes (`/v1/eval/*`), and `POST /internal/case-admit` use scoped STS bearer
 tokens (`src/auth.ts`). The admin panel sends its own scoped tokens. The shared secret no longer
-admits these routes; `/health` retains its existing shared-secret behavior.
+admits these routes. `GET /health` is static liveness registered ahead of auth middleware and
+requires no credential.
 
 `STS_ENVIRONMENT` (`production` in the production deployment) selects the issuer; unset or
 invalid, an STS token answers 500. `GET /.well-known/oauth-protected-resource` serves the RFC 9728

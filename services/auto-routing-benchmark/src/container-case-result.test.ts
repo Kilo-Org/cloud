@@ -75,6 +75,12 @@ function validBody(value: BenchmarkCaseResultClaim): string {
 }
 
 describe('POST /container/case-result authentication and body bounds', () => {
+  it('refuses to issue a result claim whose encoded header exceeds the verifier bound', async () => {
+    await expect(
+      issueCaseResultCapability(SECRET, claim({ token: 'a'.repeat(4096) }))
+    ).rejects.toThrow('encoded header length');
+  });
+
   it('rejects missing credentials before reading the body or querying D1', async () => {
     const { env, queries } = fakeEnv();
     let reads = 0;

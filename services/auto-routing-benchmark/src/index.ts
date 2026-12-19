@@ -246,7 +246,8 @@ async function readBoundedJsonBody(
   }
   const stream = request.body;
   if (stream === null) return { ok: false, status: 400 };
-  const reader = stream.getReader();
+  // workers-types types the request body reader loosely here; the bytes are always chunks.
+  const reader = stream.getReader() as ReadableStreamDefaultReader<Uint8Array>;
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {

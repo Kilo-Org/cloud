@@ -111,6 +111,10 @@ export async function issueCaseResultCapability(
   secret: string,
   claim: BenchmarkCaseResultClaim
 ): Promise<{ authorization: string; claimHeader: string }> {
+  const claimHeader = bytesToBase64url(new TextEncoder().encode(JSON.stringify(claim)));
+  if (claimHeader.length > MAX_ENCODED_INVOCATION_LENGTH) {
+    throw new Error('Case result claim exceeds the maximum encoded header length');
+  }
   const token = await deriveCallbackToken({
     secret,
     scope: BENCHMARK_CASE_RESULT_SCOPE,
@@ -118,7 +122,7 @@ export async function issueCaseResultCapability(
   });
   return {
     authorization: `Bearer ${token}`,
-    claimHeader: bytesToBase64url(new TextEncoder().encode(JSON.stringify(claim))),
+    claimHeader,
   };
 }
 

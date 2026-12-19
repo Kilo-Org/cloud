@@ -799,6 +799,7 @@ it('persists completed output before answering a connected caller', async () => 
   await flushServer();
   expect(fetch).toHaveBeenCalledOnce();
   expect(pending.res.end).not.toHaveBeenCalled();
+  expect(fetch.mock.calls[0][1].redirect).toBe('manual');
   expect(fetch.mock.calls[0][1].headers).toEqual({
     'content-type': 'application/json',
     authorization: resultCallback.authorization,
@@ -1100,7 +1101,7 @@ it('stops callback retries on a stale execution without reporting exhaustion', a
   expect(mocks.spawn).toHaveBeenCalledOnce();
 });
 
-it.each([400, 401, 403, 413])(
+it.each([302, 307, 400, 401, 403, 413])(
   'stops callback retries on a permanent %s rejection without reporting exhaustion',
   async status => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });

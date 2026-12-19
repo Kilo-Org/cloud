@@ -694,6 +694,7 @@ async function deliverResult(callback, outcome, context, onRetrying) {
         method: 'POST',
         headers,
         body,
+        redirect: 'manual',
         signal: AbortSignal.timeout(10_000),
       });
       if (response.ok) {
@@ -703,7 +704,10 @@ async function deliverResult(callback, outcome, context, onRetrying) {
         });
         return;
       }
-      if (PERMANENT_RESULT_REJECTION_STATUSES.has(response.status)) {
+      if (
+        PERMANENT_RESULT_REJECTION_STATUSES.has(response.status) ||
+        (response.status >= 300 && response.status < 400)
+      ) {
         logCaseEvent(
           'benchmark_container_result_rejected',
           context,

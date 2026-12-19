@@ -4,7 +4,7 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { SignJWT } from 'jose';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { app } from '../app';
 import { authorize, verifyGrant } from '../auth';
@@ -26,6 +26,9 @@ import {
 } from './ticket';
 import { isUtsTicket } from '@kilocode/worker-uts-auth/ticket';
 import type { MintRequest } from '@kilocode/sts-contracts';
+
+const mockGetWorkerDb = vi.hoisted(() => vi.fn());
+vi.mock('@kilocode/db/client', () => ({ getWorkerDb: mockGetWorkerDb }));
 
 const SECRET = 'synthetic-live-ticket-signing-key-0123456789';
 const USER = 'usr-ticket-owner';
@@ -88,6 +91,34 @@ async function verified(token: string): Promise<LiveTicket> {
   if (!claims) throw new Error('Expected a valid ticket');
   return claims;
 }
+
+let accountQueries = 0;
+
+beforeEach(() => {
+  accountQueries = 0;
+  const row = {
+    pepper: null,
+    blockedReason: null,
+    blockedAt: null,
+    deviceSessionActive: false,
+    organizationAccess: true,
+  };
+  const query = {
+    from: () => query,
+    where: () => query,
+    leftJoin: () => query,
+    innerJoin: () => query,
+    mapWith: () => query,
+    $dynamic: () => query,
+    limit: async () => [row],
+  };
+  mockGetWorkerDb.mockReset().mockReturnValue({
+    select: () => {
+      accountQueries++;
+      return query;
+    },
+  });
+});
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -578,6 +609,24 @@ describe('UTS one-use live tickets', () => {
     expect(await verifyLiveTicket(OPAQUE, configured, legacy)).toBeUndefined();
     expect(await verifyLiveTicket(OPAQUE, utsEnv, expected)).toBeUndefined();
     expect(binding.redeem).not.toHaveBeenCalled();
+    expect(mockGetWorkerDb).not.toHaveBeenCalled();
+  });
+
+  it('runs live ticket redemption and account verification concurrently', async () => {
+    const legacy = await verified(await sign(ticketClaims()));
+    const expected = { ...legacy, sid: SID };
+    const resource = await sessionSyncRelayResource('viewer', SESSION);
+    let accountQueriesDuringRedeem = -1;
+    const binding = {
+      redeem: vi.fn(async () => {
+        accountQueriesDuringRedeem = accountQueries;
+        return { status: 'redeemed', redemption: redeemed(resource) };
+      }),
+    };
+    expect(
+      await verifyLiveTicket(OPAQUE, { ...utsEnv, UTS_TICKETS: binding }, expected)
+    ).toMatchObject({ sid: SID });
+    expect(accountQueriesDuringRedeem).toBe(1);
   });
 
   it('redeems renewal only for the already connected role, and refuses a different device', async () => {

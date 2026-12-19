@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockGetWorkerDb = vi.hoisted(() => vi.fn());
-const mockAdmitsInteractiveOrganizationCredential = vi.hoisted(() => vi.fn());
+const mockSelect = vi.hoisted(() => vi.fn());
+const mockAdmitsInteractiveOrganizationCredentialFromRows = vi.hoisted(() => vi.fn());
 
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: mockGetWorkerDb,
@@ -9,7 +10,8 @@ vi.mock('@kilocode/db/client', () => ({
 
 vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
   ...(await importOriginal<typeof OrganizationSsoModule>()),
-  admitsInteractiveOrganizationCredential: mockAdmitsInteractiveOrganizationCredential,
+  admitsInteractiveOrganizationCredentialFromRows:
+    mockAdmitsInteractiveOrganizationCredentialFromRows,
 }));
 
 import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
@@ -73,7 +75,8 @@ async function exchangeOrganizationToken(claims: Partial<FixtureClaims> = {}) {
 }
 
 beforeEach(() => {
-  mockAdmitsInteractiveOrganizationCredential.mockReset();
+  mockAdmitsInteractiveOrganizationCredentialFromRows.mockReset();
+  mockSelect.mockReset();
   const row = {
     pepper: null,
     blockedReason: null,
@@ -81,24 +84,35 @@ beforeEach(() => {
     deviceSessionActive: false,
     organizationAccess: true,
     localSessionSyncPolicy: 'allow',
+    id: ORGANIZATION,
+    deletedAt: null,
+    domains: [],
+    parentOrganizationId: null,
+    parentId: null,
+    parentDeletedAt: null,
+    parentDomains: [],
+    parentParentOrganizationId: null,
+    workosOrganizationId: null,
+    parentWorkosOrganizationId: null,
   };
-  // The account read embeds two `exists(...)` subqueries; `mapWith` keeps that construction
-  // working while the one executed statement answers the row.
-  const query = { limit: async () => [row], mapWith: () => query };
-  mockGetWorkerDb.mockReset().mockReturnValue({
-    select: () => ({
-      from: () => ({
-        where: () => query,
-        innerJoin: () => ({ where: () => query }),
-        leftJoin: () => ({ where: () => query }),
-      }),
-    }),
-  });
+  // The account read embeds two `exists(...)` subqueries and left joins the SSO rows; one
+  // executed statement answers the whole row.
+  const query = {
+    from: () => query,
+    where: () => query,
+    leftJoin: () => query,
+    innerJoin: () => query,
+    mapWith: () => query,
+    $dynamic: () => query,
+    limit: async () => [row],
+  };
+  mockSelect.mockReturnValue(query);
+  mockGetWorkerDb.mockReset().mockReturnValue({ select: mockSelect });
 });
 
 describe('the UTS exchange organization SSO policy', () => {
   it('refuses an interactive organization token the policy does not admit', async () => {
-    mockAdmitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    mockAdmitsInteractiveOrganizationCredentialFromRows.mockResolvedValue(false);
 
     const response = await exchangeOrganizationToken();
 
@@ -107,15 +121,20 @@ describe('the UTS exchange organization SSO policy', () => {
     expect(await response.json()).toEqual({
       error: { code: 'sso_required', message: 'Single sign-on is required' },
     });
-    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
-      organizationId: ORGANIZATION,
-      amr: undefined,
-      tokenOrganizationId: ORGANIZATION,
-    });
+    expect(mockAdmitsInteractiveOrganizationCredentialFromRows).toHaveBeenCalledWith(
+      expect.anything(),
+      [expect.objectContaining({ id: ORGANIZATION, domains: [] })],
+      {
+        organizationId: ORGANIZATION,
+        amr: undefined,
+        tokenOrganizationId: ORGANIZATION,
+      }
+    );
+    expect(mockSelect).toHaveBeenCalledTimes(3);
   });
 
   it('admits an interactive organization token the policy admits', async () => {
-    mockAdmitsInteractiveOrganizationCredential.mockResolvedValue(true);
+    mockAdmitsInteractiveOrganizationCredentialFromRows.mockResolvedValue(true);
 
     const response = await exchangeOrganizationToken({ amr: ['sso'] });
 
@@ -123,23 +142,29 @@ describe('the UTS exchange organization SSO policy', () => {
     expect(await response.json()).toMatchObject({
       tenant: { type: 'organization', id: ORGANIZATION },
     });
-    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
-      organizationId: ORGANIZATION,
-      amr: ['sso'],
-      tokenOrganizationId: ORGANIZATION,
-    });
+    expect(mockAdmitsInteractiveOrganizationCredentialFromRows).toHaveBeenCalledWith(
+      expect.anything(),
+      [expect.objectContaining({ id: ORGANIZATION, domains: [] })],
+      {
+        organizationId: ORGANIZATION,
+        amr: ['sso'],
+        tokenOrganizationId: ORGANIZATION,
+      }
+    );
+    expect(mockSelect).toHaveBeenCalledTimes(3);
   });
 
   it('refuses a mismatched sso_org, admits a matching sso_org, and keeps legacy undefined admitted', async () => {
-    mockAdmitsInteractiveOrganizationCredential.mockImplementation(
-      async (_db: unknown, params: { ssoOrganizationId?: string }) =>
+    mockAdmitsInteractiveOrganizationCredentialFromRows.mockImplementation(
+      async (_db: unknown, _rows: unknown, params: { ssoOrganizationId?: string }) =>
         params.ssoOrganizationId === undefined || params.ssoOrganizationId === 'org_target'
     );
 
     const mismatched = await exchangeOrganizationToken({ amr: ['sso'], sso_org: 'org_other' });
     expect(mismatched.status).toBe(403);
-    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(
+    expect(mockAdmitsInteractiveOrganizationCredentialFromRows).toHaveBeenLastCalledWith(
       expect.anything(),
+      [expect.objectContaining({ id: ORGANIZATION, domains: [] })],
       {
         organizationId: ORGANIZATION,
         amr: ['sso'],
@@ -150,8 +175,9 @@ describe('the UTS exchange organization SSO policy', () => {
 
     const matching = await exchangeOrganizationToken({ amr: ['sso'], sso_org: 'org_target' });
     expect(matching.status).toBe(200);
-    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(
+    expect(mockAdmitsInteractiveOrganizationCredentialFromRows).toHaveBeenLastCalledWith(
       expect.anything(),
+      [expect.objectContaining({ id: ORGANIZATION, domains: [] })],
       {
         organizationId: ORGANIZATION,
         amr: ['sso'],
@@ -162,8 +188,9 @@ describe('the UTS exchange organization SSO policy', () => {
 
     const legacy = await exchangeOrganizationToken({ amr: ['sso'] });
     expect(legacy.status).toBe(200);
-    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(
+    expect(mockAdmitsInteractiveOrganizationCredentialFromRows).toHaveBeenLastCalledWith(
       expect.anything(),
+      [expect.objectContaining({ id: ORGANIZATION, domains: [] })],
       {
         organizationId: ORGANIZATION,
         amr: ['sso'],

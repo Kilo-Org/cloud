@@ -362,17 +362,17 @@ export async function verifyLiveTicket(
   if (expected.sid === undefined) {
     return verifyTicket(token, env, expected.aud, ctx);
   }
-  const redeemed = await redeemLiveTicket(
-    env,
-    token,
-    expected.aud,
-    expected.role,
-    expected.sessionID,
-    ctx
-  );
-  if (!redeemed.ok || !sameTicket(expected, redeemed.ticket)) return undefined;
-  const denied = await authorizeUtsAccount(env, redeemed.ticket);
-  return denied ? undefined : redeemed.ticket;
+  // Cheap synchronous refusals precede both the UTS RPC and the Postgres account read.
+  if (!env.ENVIRONMENT || !isUtsTicket(token) || env.UTS_TICKETS === undefined) return undefined;
+  // Redemption and the read-only account check are independent: `sameTicket` below requires the
+  // redeemed ticket to name the exact expired ticket's principal, so checking `expected` authorizes
+  // the same principal without waiting for redemption first.
+  const [redeemed, denied] = await Promise.all([
+    redeemLiveTicket(env, token, expected.aud, expected.role, expected.sessionID, ctx),
+    authorizeUtsAccount(env, expected),
+  ]);
+  if (!redeemed.ok || !sameTicket(expected, redeemed.ticket) || denied) return undefined;
+  return redeemed.ticket;
 }
 
 /** Public signed tickets are legacy only; handoff types are confined to their internal entrypoints. */

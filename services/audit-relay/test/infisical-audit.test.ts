@@ -201,6 +201,64 @@ describe('sanitizeInfisicalAuditLog', () => {
     expect(optional.log.id).toBe(LOG_A);
   });
 
+  it('does not enumerate unrelated metadata keys during sanitization', () => {
+    const enumerations = { count: 0 };
+    const tracked = (record: Record<string, unknown>) =>
+      new Proxy(record, {
+        ownKeys(target) {
+          enumerations.count += 1;
+          return Reflect.ownKeys(target);
+        },
+      });
+    const sanitized = sanitizeInfisicalAuditLog(
+      rawLog(LOG_A, '2026-12-08T09:10:00.000Z', {
+        event: {
+          type: 'get-secret',
+          class: 'data-access',
+          metadata: tracked({
+            environment: 'prod',
+            secretPath: '/db',
+            secretKey: 'DATABASE_URL',
+            secretVersion: 3,
+            unrelated: 'ignored',
+          }),
+        },
+        actor: {
+          type: 'user',
+          metadata: tracked({ userId: 'user-1', unrelated: 'ignored' }),
+        },
+      })
+    );
+    if (!sanitized.ok) throw new Error('expected a sanitized log');
+    expect(sanitized.log).toMatchObject({
+      environment: 'prod',
+      secretPath: '/db',
+      secretKey: 'DATABASE_URL',
+      secretVersion: 3,
+      actorId: 'user-1',
+    });
+    expect(enumerations.count).toBe(0);
+  });
+
+  it('treats non-object metadata as absent without throwing', () => {
+    for (const metadata of [null, undefined, 'text', 7, ['a'], [1, 2]]) {
+      const sanitized = sanitizeInfisicalAuditLog(
+        rawLog(LOG_A, '2026-12-08T09:10:00.000Z', {
+          event: { type: 'get-secret', class: 'data-access', metadata },
+          actor: { type: 'user', metadata },
+        })
+      );
+      if (!sanitized.ok) throw new Error('expected a sanitized log');
+      expect(sanitized.log).toMatchObject({
+        environment: null,
+        secretPath: null,
+        secretKey: null,
+        secretVersion: null,
+        actorId: null,
+      });
+    }
+  });
+
   it('writes one JSONL line per distinct id', () => {
     const first = sanitizeInfisicalAuditLog(rawLog(LOG_A, '2026-12-08T09:10:00.000Z'));
     const duplicate = sanitizeInfisicalAuditLog(rawLog(LOG_A, '2026-12-08T09:10:00.000Z'));

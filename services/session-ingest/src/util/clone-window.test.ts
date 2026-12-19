@@ -1,7 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { CloneBatchRow } from '../dos/SessionIngestDO';
-import { chainCloneRowDigest, cloneSourceDigestLine, cloneSourceRowBytes } from './clone-window';
+import {
+  chainCloneRowDigest,
+  cloneSourceDigestLine,
+  cloneSourceRowBytes,
+  utf8ByteLength,
+} from './clone-window';
 
 function row(overrides: Partial<CloneBatchRow> = {}): CloneBatchRow {
   return {
@@ -49,6 +54,34 @@ describe('cloneSourceRowBytes', () => {
   it('skips the body of an offloaded row', () => {
     const offloaded = row({ itemData: '{}', itemDataR2Key: 'items/blob' });
     expect(cloneSourceRowBytes(offloaded)).toBeLessThan(cloneSourceRowBytes(row()));
+  });
+
+  it('does not allocate a temporary Uint8Array via TextEncoder', () => {
+    const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+    try {
+      utf8ByteLength('message');
+      cloneSourceRowBytes(row());
+      expect(encode).not.toHaveBeenCalled();
+    } finally {
+      encode.mockRestore();
+    }
+  });
+});
+
+describe('utf8ByteLength', () => {
+  it.each([
+    ['', 0],
+    ['ascii', 5],
+    ['café', 5],
+    ['日本語', 9],
+    ['😀', 4],
+    ['a😀b', 6],
+    ['\ud800', 3],
+    ['\udc00', 3],
+    ['\udc00\ud800', 6],
+  ])('matches TextEncoder byte length for %j', (value, expected) => {
+    expect(utf8ByteLength(value)).toBe(new TextEncoder().encode(value).byteLength);
+    expect(utf8ByteLength(value)).toBe(expected);
   });
 });
 

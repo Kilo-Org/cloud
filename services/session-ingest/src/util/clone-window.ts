@@ -1,3 +1,5 @@
+import { Buffer } from 'node:buffer';
+
 import { sha256Hex } from '@kilocode/worker-utils';
 
 import type { CloneBatchRow } from '../dos/SessionIngestDO';
@@ -19,7 +21,7 @@ export function cloneSourceRowBytes(row: CloneBatchRow): number {
 }
 
 export function utf8ByteLength(value: string): number {
-  return new TextEncoder().encode(value).byteLength;
+  return Buffer.byteLength(value, 'utf8');
 }
 
 /**

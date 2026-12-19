@@ -14,6 +14,7 @@ const mockGetCredentialCardReference = jest.fn<(...args: unknown[]) => Promise<s
 const mockCaptureException = jest.fn();
 const mockGetAuthProviders = jest.fn<() => Promise<unknown>>();
 const mockGetPasskeys = jest.fn<() => Promise<unknown>>();
+let mockClaudeSignInClientId = '';
 const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
   user: {
     getAuthProviders: {
@@ -58,6 +59,11 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 }));
 jest.mock('@/lib/auth/uts-apps-url', () => ({
   utsConnectedAppsUrl: mockUtsConnectedAppsUrl,
+}));
+jest.mock('@kilocode/web-shared/lib/auth/claude/config', () => ({
+  get CLAUDE_SIGN_IN_CLIENT_ID() {
+    return mockClaudeSignInClientId;
+  },
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/credential-management', () => ({
   getCredentialCardReference: mockGetCredentialCardReference,
@@ -110,6 +116,7 @@ describe('AccountsPage', () => {
     });
     mockGetAuthProviders.mockResolvedValue(PROVIDERS);
     mockGetPasskeys.mockResolvedValue(PASSKEYS);
+    mockClaudeSignInClientId = '';
   });
 
   it('binds the connected apps card to the web account id', async () => {
@@ -139,6 +146,26 @@ describe('AccountsPage', () => {
     expect(
       elements.filter(element => element.type === mockConnectedAppsCard).map(({ props }) => props)
     ).toEqual([{ appsUrl: 'https://uts.kiloapps.io/signin/apps?account=web-user-id' }]);
+  });
+
+  it('passes claudeSignInConfigured=true when CLAUDE_SIGN_IN_CLIENT_ID is configured', async () => {
+    mockClaudeSignInClientId = 'claude-client-id';
+    mockUtsConnectedAppsUrl.mockReturnValue(null);
+    const AccountsPage = await loadPage();
+
+    const page = await AccountsPage();
+    const elements = collectElements(page);
+
+    expect(
+      elements.filter(element => element.type === mockLoginMethodsWrapper).map(({ props }) => props)
+    ).toEqual([
+      {
+        primaryEmail: 'user@example.com',
+        sessionRef: null,
+        callbackPath: '/connected-accounts',
+        claudeSignInConfigured: true,
+      },
+    ]);
   });
 
   it('renders the connected apps card beside, not inside, the login methods', async () => {

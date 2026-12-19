@@ -191,7 +191,10 @@ export function normalizeBaseModelKey(name: string): string {
     .trim();
 }
 
-function resolveAaColumnIndices(headers: readonly string[]): {
+function resolveAaColumnIndices(
+  headers: readonly string[],
+  rowWidth: number
+): {
   model: number;
   score: number;
   costPerTask: number;
@@ -200,10 +203,10 @@ function resolveAaColumnIndices(headers: readonly string[]): {
   contextWindow: number;
   minLength: number;
 } {
-  // AA's table has a two-row thead (group headers + leaf headers). Leaf headers
-  // begin at the 'Model' column; flat header arrays also start at index 0.
-  const modelHeaderStart = headers.indexOf('Model');
-  const leafHeaders = modelHeaderStart >= 0 ? headers.slice(modelHeaderStart) : headers;
+  // AA's table has a two-row thead (group headers + leaf headers), so headers.length
+  // can exceed rowWidth; the trailing rowWidth headers align 1:1 with row cells.
+  const leafHeaders =
+    rowWidth > 0 && headers.length > rowWidth ? headers.slice(headers.length - rowWidth) : headers;
   const idx = (name: (typeof REQUIRED_AA_HEADERS)[number]) => {
     const i = leafHeaders.indexOf(name);
     if (i < 0) throw new Error(`AA snapshot missing required leaf column: ${name}`);
@@ -220,7 +223,8 @@ function resolveAaColumnIndices(headers: readonly string[]): {
 }
 
 export function parseAaRows(snapshot: AaSnapshot): ParsedAaRow[] {
-  const cols = resolveAaColumnIndices(snapshot.headers);
+  const rowWidth = snapshot.rows[0]?.length ?? 0;
+  const cols = resolveAaColumnIndices(snapshot.headers, rowWidth);
   const parsed: ParsedAaRow[] = [];
   for (const cells of snapshot.rows) {
     if (cells.length < cols.minLength) continue;

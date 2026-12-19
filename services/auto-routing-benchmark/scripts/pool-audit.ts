@@ -1,5 +1,6 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
+import * as z from 'zod';
 import { RoutingTableSchema, type RoutingTable } from '@kilocode/auto-routing-contracts';
 import {
   PoolAuditCatalogSchema,
@@ -99,10 +100,10 @@ async function main() {
     currentFrontierModels,
     options: {
       frontierMaxCostPerTaskUsd: values['frontier-max-cost']
-        ? Number(values['frontier-max-cost'])
+        ? z.coerce.number().positive().parse(values['frontier-max-cost'])
         : undefined,
       frontierBudgetMultiplier: values['frontier-budget-multiplier']
-        ? Number(values['frontier-budget-multiplier'])
+        ? z.coerce.number().positive().parse(values['frontier-budget-multiplier'])
         : undefined,
     },
   });

@@ -196,6 +196,7 @@ describe('pool-audit', () => {
 
   it('parses AA rows by validated header index even when columns are reordered', () => {
     const reorderedHeaders = [
+      'Rank',
       'Model',
       'Context Window',
       'First Answer Token (s)',
@@ -203,7 +204,7 @@ describe('pool-audit', () => {
       'Time per Task Minutes',
       'Artificial Analysis Intelligence Index',
     ];
-    const rows = [['Balanced Flagship High', '1M', '53.46', '$7.52', '21.3', '59']];
+    const rows = [['1', 'Balanced Flagship High', '1M', '53.46', '$7.52', '21.3', '59']];
     const parsed = parseAaRows({
       scrapedAt: '2026-12-19T00:00:00.000Z',
       headers: reorderedHeaders,

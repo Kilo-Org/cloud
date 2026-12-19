@@ -212,16 +212,19 @@ keyed on a WorkOS identifier, so replaying an event is a no-op.
 | `dsync.group.created`, `dsync.group.updated` | `PUT /api/internal/scim/sub-organizations/{directory_group_id}` |
 | `dsync.group.deleted` | `DELETE /api/internal/scim/sub-organizations/{directory_group_id}` |
 | `dsync.user.created`, `dsync.user.updated` with `state: 'active'` | `PUT /api/internal/scim/users/{external_id}` |
-| `dsync.user.updated` with `state: 'inactive'`, `dsync.user.deleted` | `DELETE /api/internal/scim/users/{external_id}/memberships` |
-| `dsync.group.user_added` | `PUT .../sub-organizations/{id}`, then `PUT .../users/{id}`, then `PUT .../memberships` |
+| `dsync.user.created`, `dsync.user.updated` with a non-active `state`, `dsync.user.deleted` | `DELETE /api/internal/scim/users/{external_id}/memberships` |
+| `dsync.group.user_added` with an active user | `PUT .../sub-organizations/{id}`, then `PUT .../users/{id}`, then `PUT .../memberships` |
+| `dsync.group.user_added` with a non-active user | `DELETE /api/internal/scim/users/{external_id}/memberships` |
 | `dsync.group.user_removed` | `DELETE /api/internal/scim/memberships` |
 
 `dsync.user.deleted` revokes every directory membership and never deletes the
 account: there is no user DELETE, because `softDeleteUser` anonymizes the
-account and refuses outright when a live subscription exists. An `inactive`
-`dsync.user.updated` takes the same route — the identity provider
-deprovisioning a person without removing them revokes access rather than
-applying attributes. That route converges rather than conflicting: an unknown
+account and refuses outright when a live subscription exists. A non-active
+`state` on `dsync.user.created` or `dsync.user.updated` takes the same route,
+as does `dsync.group.user_added` for a non-active user — the identity provider
+withholding or deprovisioning a person without removing them revokes access
+rather than provisioning the account, applying attributes, or adding the
+membership. That route converges rather than conflicting: an unknown
 `external_id` answers 200 with `kiloUserId: null` and an empty
 `revokedOrganizationIds`, so a replay is a no-op.
 
@@ -232,7 +235,8 @@ directory user is in the path and its `{directoryId}` is in the body, which
 scopes the revocation to the directory that emitted the event. Without it, one
 tenant's offboarding would delete another tenant's memberships for an account
 that belongs to both; `DirectoryUser.directoryId` carries it on the hard
-deletion and on the inactive update alike.
+deletion, on any non-active user event, and on an addition of a non-active user
+alike.
 
 The endpoints are reached under `BACKEND_API_URL`, which production points at
 `app.kilo.ai` and local development at local Next.js. Production pins an STS
@@ -327,10 +331,12 @@ one until an administrator reparents it.
 
 `dsync.group.user_added` carries the whole user and the whole group
 (`data: { directoryId, user: DirectoryUser, group: DirectoryGroup }`), which is
-every field the group and user upserts require. So the dispatcher upserts both
-from the payload before posting the membership — three idempotent calls, and the
-event no longer depends on its `dsync.group.created` and `dsync.user.created`
-having been seen first. The two upserts are no-ops in the normal case.
+every field the group and user upserts require. So for an active user the
+dispatcher upserts both from the payload before posting the membership — three
+idempotent calls, and the event no longer depends on its `dsync.group.created`
+and `dsync.user.created` having been seen first. The two upserts are no-ops in
+the normal case. A non-active user takes the revoke-all route above instead,
+with no prerequisite upserts.
 
 The user upsert's `directoryId` comes from `data.directoryId` on a membership
 event and from `data.directoryId` on the `DirectoryUser` itself for

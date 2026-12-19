@@ -3,6 +3,7 @@ import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
 import type { MintInput } from '../../src/bff/store';
 import type { UtsDb } from '../../src/db/client';
+import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
 import { mintBrowserToken } from '../../src/token/browser-store';
 
 const SESSION_ID = '11111111-1111-4111-8111-111111111111';
@@ -29,7 +30,7 @@ const input: MintInput = {
 
 type Query = { text: string; params: readonly unknown[] };
 
-function snapshot(needsTouch: boolean) {
+function snapshot(needsTouch: boolean, subjectLocked = true) {
   return {
     id: SESSION_ID,
     account_id: ACCOUNT_ID,
@@ -50,6 +51,7 @@ function snapshot(needsTouch: boolean) {
     needs_touch: needsTouch,
     fresh_passkey: false,
     proof_accepted: true,
+    subject_locked: subjectLocked,
   };
 }
 
@@ -214,7 +216,7 @@ describe('mintBrowserToken browser session touch concurrency', () => {
         claims++;
         expectActiveHandlePredicates(query);
         expectStalePredicate(query);
-        return [[SESSION_ID]];
+        return [[SESSION_ID, false]];
       }
       if (isBlockingNoKeyUpdate(query)) throw new Error('unexpected blocking NO KEY UPDATE');
       if (isShareLock(query)) throw new Error('unexpected share lock');
@@ -260,7 +262,7 @@ describe('mintBrowserToken browser session touch concurrency', () => {
       if (isShareLock(query)) {
         shares++;
         expectActiveHandlePredicates(query);
-        return [[SESSION_ID, REFRESHED_DEADLINE]];
+        return [[SESSION_ID, REFRESHED_DEADLINE, false]];
       }
       if (isUpdateLock(query)) throw new Error('unexpected FOR UPDATE lock');
       if (isTouchUpdate(query)) throw new Error('unexpected touch update');
@@ -293,7 +295,7 @@ describe('mintBrowserToken browser session touch concurrency', () => {
       if (control !== undefined) return control;
       if (isTouchClaim(query)) {
         const claimed = await row.acquire(mintToken, 'no key update', () => row.state.stale, true);
-        return claimed ? [[SESSION_ID]] : [];
+        return claimed ? [[SESSION_ID, false]] : [];
       }
       if (isUpdateLock(query)) {
         const locked = await row.acquire(mintToken, 'update', () => true);
@@ -342,7 +344,7 @@ describe('mintBrowserToken browser session touch concurrency', () => {
           const boundHandle = boundParam(query, 'handle_hash') as Buffer;
           const matches =
             state.status === 'active' && boundHandle.equals(Buffer.from(state.handleHash));
-          return matches ? [[SESSION_ID]] : [];
+          return matches ? [[SESSION_ID, false]] : [];
         }
         if (isBlockingNoKeyUpdate(query)) throw new Error('unexpected blocking NO KEY UPDATE');
         if (isShareLock(query)) {
@@ -375,7 +377,7 @@ describe('mintBrowserToken browser session touch concurrency', () => {
       }
       if (isShareLock(query)) {
         expectActiveHandlePredicates(query);
-        return [[SESSION_ID, REFRESHED_DEADLINE]];
+        return [[SESSION_ID, REFRESHED_DEADLINE, false]];
       }
       if (isUpdateLock(query)) throw new Error('unexpected FOR UPDATE lock');
       if (isTouchUpdate(query)) throw new Error('unexpected touch update');
@@ -419,7 +421,7 @@ describe('mintBrowserToken browser session touch concurrency', () => {
           expectStalePredicate(query);
           const claimed = await row.acquire(token, 'no key update', () => row.state.stale, true);
           if (claimed) claimWinners++;
-          return claimed ? [[SESSION_ID]] : [];
+          return claimed ? [[SESSION_ID, false]] : [];
         }
         if (isBlockingNoKeyUpdate(query)) {
           blockingNoKeyUpdates++;
@@ -437,7 +439,7 @@ describe('mintBrowserToken browser session touch concurrency', () => {
           expect(shared).toBe(true);
           if (row.maxConcurrentShares === expectedFollowers) releaseShareBarrier();
           await shareBarrier;
-          return [[SESSION_ID, row.state.deadline]];
+          return [[SESSION_ID, row.state.deadline, false]];
         }
         if (isTouchUpdate(query)) {
           touchUpdates++;
@@ -464,5 +466,118 @@ describe('mintBrowserToken browser session touch concurrency', () => {
     expect(touchUpdates).toBe(1);
     expect(updateLocks).toBe(0);
     expect(row.maxConcurrentShares).toBe(expectedFollowers);
+  });
+
+  it('combines the subject lock and projected fence into existing mint statements', async () => {
+    const { db, queries } = database(query => {
+      if (isSnapshot(query)) return [snapshot(false)];
+      if (isAdvisoryLock(query)) throw new Error('unexpected standalone advisory lock');
+      if (isFence(query)) throw new Error('unexpected standalone fence');
+      if (isShareLock(query)) {
+        expectActiveHandlePredicates(query);
+        return [[SESSION_ID, REFRESHED_DEADLINE, false]];
+      }
+      if (isAudit(query)) return [];
+      return undefined;
+    });
+
+    const result = await mintBrowserToken(db, input, null);
+
+    expect(result).toMatchObject({ outcome: 'issued' });
+    expect(queries).toHaveLength(3);
+    const snapshotQuery = queries.find(isSnapshot)!;
+    const shareQuery = queries.find(isShareLock)!;
+    expect(snapshotQuery.text).toContain('pg_try_advisory_xact_lock_shared');
+    expect(snapshotQuery.text).toContain('subject_lock');
+    expect(shareQuery.text).toContain('authority_holds');
+    expect(queries.indexOf(snapshotQuery)).toBeLessThan(queries.indexOf(shareQuery));
+    expect(queries.some(query => isAdvisoryLock(query) && !isSnapshot(query))).toBe(false);
+    expect(queries.some(isFence)).toBe(false);
+  });
+
+  it('projects the authority fence into the stale touch claim statement', async () => {
+    const { db, queries } = database(query => {
+      if (isSnapshot(query)) return [snapshot(true)];
+      if (isAdvisoryLock(query)) throw new Error('unexpected standalone advisory lock');
+      if (isFence(query)) throw new Error('unexpected standalone fence');
+      if (isTouchClaim(query)) {
+        expectActiveHandlePredicates(query);
+        expectStalePredicate(query);
+        return [[SESSION_ID, false]];
+      }
+      if (isTouchUpdate(query)) return [[REFRESHED_DEADLINE]];
+      if (isAudit(query)) return [];
+      return undefined;
+    });
+
+    const result = await mintBrowserToken(db, input, null);
+
+    expect(result).toMatchObject({ outcome: 'issued' });
+    expect(queries).toHaveLength(4);
+    expect(queries.find(isTouchClaim)!.text).toContain('authority_holds');
+    expect(queries.some(isFence)).toBe(false);
+  });
+
+  it('refuses a fenced touch claim before updating the session or writing audit', async () => {
+    const { db, queries } = database(query => {
+      if (isSnapshot(query)) return [snapshot(true)];
+      if (isTouchClaim(query)) return [[SESSION_ID, true]];
+      if (isTouchUpdate(query)) throw new Error('unexpected touch update after fence');
+      if (isAudit(query)) throw new Error('unexpected audit after fence');
+      return undefined;
+    });
+
+    await expect(mintBrowserToken(db, input, null)).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    expect(queries.some(isTouchUpdate)).toBe(false);
+    expect(queries.some(isAudit)).toBe(false);
+  });
+
+  it('refuses an org-bound fenced share lock with the projected authority version', async () => {
+    const orgId = '33333333-3333-4333-8333-333333333333';
+    const authority: OrgAuthorityAnswer = {
+      kind: 'member',
+      organization: {
+        id: orgId,
+        name: 'Example',
+        role: 'member',
+        ssoEnforcement: 'off',
+      },
+      sso: { kind: 'not_checked' },
+      authorityVersion: 7,
+    };
+    const { db, queries } = database(query => {
+      if (isSnapshot(query)) return [snapshot(false)];
+      if (isShareLock(query)) {
+        expect(query.text).toContain('subject_operations');
+        return [[SESSION_ID, REFRESHED_DEADLINE, true]];
+      }
+      if (isTouchUpdate(query)) throw new Error('unexpected touch update after fence');
+      if (isAudit(query)) throw new Error('unexpected audit after fence');
+      return undefined;
+    });
+
+    await expect(mintBrowserToken(db, { ...input, orgId }, authority)).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    expect(queries.some(isShareLock)).toBe(true);
+    expect(queries.some(isTouchUpdate)).toBe(false);
+    expect(queries.some(isAudit)).toBe(false);
+  });
+
+  it('refuses before locking the session when the shared subject lock is contended', async () => {
+    const { db, queries } = database(query => {
+      if (isSnapshot(query)) return [snapshot(false, false)];
+      throw new Error(`unexpected query after contended subject lock: ${query.text}`);
+    });
+
+    await expect(mintBrowserToken(db, input, null)).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    expect(queries).toHaveLength(1);
   });
 });

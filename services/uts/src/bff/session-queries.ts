@@ -232,6 +232,8 @@ export type WebSessionStateWithProof = {
    * except under the prepared-hold mask, whose retryable answer is unchanged.
    */
   connectionLive: boolean;
+  /** Whether the optional shared subject advisory lock was acquired (true when not requested). */
+  subjectLocked: boolean;
 };
 
 /**
@@ -259,6 +261,7 @@ type SessionStateRow = {
   needs_touch: boolean | null;
   fresh_passkey: boolean | null;
   proof_accepted: boolean;
+  subject_locked?: boolean | null;
 };
 
 /**
@@ -273,8 +276,26 @@ async function sessionStateWithAssertion(
   handleHash: Uint8Array,
   assertion: AssertionUse,
   consume: SQL,
-  sessionSso?: OrgAuthority | null
+  sessionSso?: OrgAuthority | null,
+  lockSubject = false
 ): Promise<WebSessionStateWithProof> {
+  const subjectLock = lockSubject
+    ? sql`,
+    subject_lock AS (
+      SELECT pg_try_advisory_xact_lock_shared(
+        hashtextextended('uts.subject:' || s.account_id::text, 0)
+      ) AS locked
+      FROM state AS s
+      WHERE s.session_live
+        AND s.account_active
+        AND s.handle_amr IS NOT NULL
+        AND s.handle_auth_time IS NOT NULL
+        AND EXISTS (SELECT 1 FROM proof)
+    )`
+    : sql``;
+  const subjectLockedColumn = lockSubject
+    ? sql`, coalesce((SELECT locked FROM subject_lock), true)::boolean AS subject_locked`
+    : sql``;
   const { rows } = await db.execute<SessionStateRow>(sql`
     WITH state AS (
       SELECT
@@ -302,8 +323,8 @@ async function sessionStateWithAssertion(
       WHERE ${consume}
       ON CONFLICT (jkt, jti) DO NOTHING
       RETURNING jti
-    )
-    SELECT s.*, EXISTS (SELECT 1 FROM proof) AS proof_accepted
+    )${subjectLock}
+    SELECT s.*, EXISTS (SELECT 1 FROM proof) AS proof_accepted${subjectLockedColumn}
     FROM (SELECT 1) AS anchor
     LEFT JOIN state AS s ON true
   `);
@@ -318,7 +339,12 @@ async function sessionStateWithAssertion(
     row.idle_expires_at === null ||
     row.expires_at === null
   ) {
-    return { state: undefined, proofAccepted: row?.proof_accepted ?? false, connectionLive: true };
+    return {
+      state: undefined,
+      proofAccepted: row?.proof_accepted ?? false,
+      connectionLive: true,
+      subjectLocked: true,
+    };
   }
   const session: BrowserSessionProjection = {
     id: row.id,
@@ -343,6 +369,11 @@ async function sessionStateWithAssertion(
     needsTouch: row.needs_touch ?? false,
     freshPasskey: row.fresh_passkey ?? false,
   };
+  const proofAccepted = row.proof_accepted;
+  // The snapshot statement itself takes the shared subject lock when requested, strictly before
+  // any caller row-lock statement, so that statement's projected authority fence takes a fresh
+  // READ COMMITTED snapshot after the lock is held.
+  const subjectLocked = row.subject_locked ?? true;
   // A dead original connection reads as ended here exactly as the issuer read answers. The
   // unresolved case throws (see `originalConnectionLive`) so this transaction rolls back and
   // the caller's assertion survives for the retry; under the prepared-hold mask the held
@@ -355,7 +386,7 @@ async function sessionStateWithAssertion(
           connection: session.ssoConnectionId,
           organization: session.ssoOrganizationId,
         });
-  return { state, proofAccepted: row.proof_accepted, connectionLive };
+  return { state, proofAccepted, connectionLive, subjectLocked };
 }
 
 /**
@@ -386,14 +417,16 @@ export async function webSessionStateWithAssertion(
   db: UtsDb,
   handleHash: Uint8Array,
   assertion: AssertionUse,
-  sessionSso?: OrgAuthority | null
+  sessionSso?: OrgAuthority | null,
+  lockSubject = false
 ): Promise<WebSessionStateWithProof> {
   return sessionStateWithAssertion(
     db,
     handleHash,
     assertion,
     sql`EXISTS (SELECT 1 FROM state WHERE session_live AND account_active AND handle_amr IS NOT NULL AND handle_auth_time IS NOT NULL)`,
-    sessionSso
+    sessionSso,
+    lockSubject
   );
 }
 

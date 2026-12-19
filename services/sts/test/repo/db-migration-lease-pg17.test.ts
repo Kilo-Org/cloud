@@ -491,7 +491,9 @@ async function runProductionShapedAppFixture(
   const quietUnfinalizedRole = newMigrationRoleName(`4301${expectedMajor}`, 'app');
   const dropNotices: string[] = [];
   await withClient(dbUrlFor('kilo_lease_issuer', ISSUER_PASSWORD, dbName), async issuer => {
-    issuer.on('notice', (notice: { message: string }) => dropNotices.push(notice.message));
+    issuer.on('notice', (notice: { message?: string }) => {
+      if (notice.message) dropNotices.push(notice.message);
+    });
     await issuer.query('SELECT kilo_mig_lease.provision_lease_role($1, $2, $3::timestamptz)', [
       quietUnfinalizedRole,
       await scramVerifier(randomPostgresPassword()),

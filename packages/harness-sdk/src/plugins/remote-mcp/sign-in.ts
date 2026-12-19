@@ -6,7 +6,13 @@ import {
 import { Effect } from 'effect';
 import { ended } from './credential.js';
 import { failed } from './failure.js';
-import { bounded, makeDeadline, type RemoteMcpAbort, type RemoteMcpRequest } from './http.js';
+import {
+  bounded,
+  makeDeadline,
+  type RemoteMcpAbort,
+  type RemoteMcpHostResolver,
+  type RemoteMcpRequest,
+} from './http.js';
 import type { RemoteMcpError, RemoteMcpServer } from './server.js';
 
 /** How long a sign-in may take, the person's time in the browser included. */
@@ -20,6 +26,8 @@ interface RemoteMcpSignInProvider extends OAuthClientProvider {
 
 interface RemoteMcpSignInDeps {
   fetch(url: string | URL, init?: RemoteMcpRequest): Promise<Response>;
+  /** Resolves a hostname to every address it answers with, when available. */
+  resolveHostAddresses?: RemoteMcpHostResolver;
   authProvider: RemoteMcpSignInProvider;
   signal?: RemoteMcpAbort;
   /** How long the whole sign-in may take. Five minutes by default. */

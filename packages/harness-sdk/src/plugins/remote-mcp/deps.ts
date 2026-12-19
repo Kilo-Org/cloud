@@ -1,7 +1,7 @@
 import type { OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
 import type { ContentBlock } from '@modelcontextprotocol/sdk/types.js';
 import type { jsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/types.js';
-import type { RemoteMcpAbort, RemoteMcpRequest } from './http.js';
+import type { RemoteMcpAbort, RemoteMcpHostResolver, RemoteMcpRequest } from './http.js';
 import type { RemoteMcpToken } from './credential.js';
 import type { RemoteMcpError } from './server.js';
 
@@ -18,6 +18,12 @@ interface RemoteMcpClientDeps {
    * cast, which a property of function type would not allow.
    */
   fetch(url: string | URL, init?: RemoteMcpRequest): Promise<Response>;
+  /**
+   * Resolves a hostname to every address it answers with, when the runtime can
+   * do so. Each address is checked against the public destination policy before
+   * a request leaves.
+   */
+  resolveHostAddresses?: RemoteMcpHostResolver;
   /**
    * The credential for one call, asked each time so a refreshed token is used
    * instead of the one the process started with. It fails with a
@@ -72,4 +78,4 @@ interface RemoteMcpCallAnswered {
   readonly structuredContent: Readonly<Record<string, unknown>> | undefined;
 }
 
-export type { RemoteMcpCallAnswered, RemoteMcpClientDeps };
+export type { RemoteMcpCallAnswered, RemoteMcpClientDeps, RemoteMcpHostResolver };

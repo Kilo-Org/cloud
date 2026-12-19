@@ -982,15 +982,6 @@ const boxModelSchema = z.object({
     .optional(),
 });
 
-/** A fail-closed return can leave probes in flight; consume any rejection they could report. */
-const discardRejection = async (promise: Promise<unknown>): Promise<void> => {
-  try {
-    await promise;
-  } catch {
-    // The caller has already returned the measurement failure.
-  }
-};
-
 /** One frame's content box in its parent's viewport coordinates. */
 const readFrameContentBox = async (
   session: Pick<BrowserToolPageSession, 'send'>,
@@ -1427,13 +1418,11 @@ export const readSensitiveFieldBoxes = async (
   }
 
   const offset = options.offset ?? { x: 0, y: 0 };
-  const probePromise = Promise.all(
+  const probes = await Promise.all(
     readable.map(frame =>
       readFrameSensitiveBoxes(session, frame.id, options.childSessions?.get(frame.id))
     )
   );
-  void discardRejection(probePromise);
-  const probes = await probePromise;
 
   const parents = frameParentMap(frames);
   const chains: {
@@ -1444,12 +1433,6 @@ export const readSensitiveFieldBoxes = async (
   const neededFrameIds = new Set<string>();
 
   for (const [index, frame] of readable.entries()) {
-    const probe = probes[index] ?? { boxes: [], scrollX: 0, scrollY: 0 };
-
-    if (probe.boxes.length === 0) {
-      continue;
-    }
-
     const chain = frameChain(parents, frame.id);
 
     if (chain === undefined) {
@@ -1458,10 +1441,14 @@ export const readSensitiveFieldBoxes = async (
       };
     }
 
-    chains.push({ chain, frame, probe });
+    const probe = probes[index] ?? { boxes: [], scrollX: 0, scrollY: 0 };
 
-    for (const frameId of chain) {
-      neededFrameIds.add(frameId);
+    if (probe.boxes.length > 0) {
+      chains.push({ chain, frame, probe });
+
+      for (const frameId of chain) {
+        neededFrameIds.add(frameId);
+      }
     }
   }
 

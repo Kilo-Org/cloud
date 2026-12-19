@@ -767,6 +767,31 @@ describe('sensitive field masking', () => {
     expect(result).toHaveProperty('error');
   });
 
+  it('still refuses a readable frame whose ancestor is unknown when it has no fields', async () => {
+    const frames: readonly BrowserAgentFrame[] = [
+      { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/' },
+      {
+        id: 'orphan',
+        origin: 'https://pay.example.com',
+        parentId: 'missing',
+        url: 'https://pay.example.com/',
+      },
+    ];
+    const session = createFakeSession({
+      'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+      'Runtime.evaluate': () => ({
+        result: { value: JSON.stringify({ boxes: [], scrollX: 0, scrollY: 0 }) },
+      }),
+    });
+
+    const result = await readSensitiveFieldBoxes(session, frames, [
+      'https://app.example.com',
+      'https://pay.example.com',
+    ]);
+
+    expect(result).toHaveProperty('error');
+  });
+
   const NESTED_FRAMES: readonly BrowserAgentFrame[] = [
     { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/' },
     {

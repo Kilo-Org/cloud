@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { readFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
@@ -213,6 +214,31 @@ describe('readProcessEntries', () => {
 
   it('does no filesystem work for an empty pid list', async () => {
     expect((await readProcessEntries(join(makeTempDir(), 'missing'), [])).size).toBe(0);
+  });
+
+  it('bounds concurrent readFile calls and deduplicates pids', async () => {
+    const procRoot = makeProcRoot(PROCESS_TREE);
+    let active = 0;
+    let peak = 0;
+    const trackedReadFile = async (path: string, encoding: 'utf8') => {
+      active += 1;
+      peak = Math.max(peak, active);
+      try {
+        await new Promise(resolve => setTimeout(resolve, 1));
+        return await readFile(path, encoding);
+      } finally {
+        active -= 1;
+      }
+    };
+    const pids = [
+      ...PROCESS_TREE.map(proc => proc.pid),
+      ...PROCESS_TREE.map(proc => proc.pid),
+      ...Array.from({ length: 40 }, (_, index) => 1000 + index),
+    ];
+    const table = await readProcessEntries(procRoot, pids, { readFile: trackedReadFile });
+    expect(peak).toBeLessThanOrEqual(16);
+    expect(peak).toBeGreaterThan(1);
+    expect(table.size).toBe(PROCESS_TREE.length);
   });
 });
 
@@ -452,6 +478,54 @@ describe('ToolCgroupManager.setup', () => {
 });
 
 describe('ToolCgroupManager.sweep', () => {
+  it('scopes the sweep to cgroup snapshot pids without scanning all of /proc', async () => {
+    const config = makeConfig({});
+    const manager = new ToolCgroupManager(config, () => {});
+    manager.setup();
+    const wrapperCgroupDir = join(config.cgroupRoot, 'cloudchamber_v2', 'abc_oci');
+    mkdirSync(wrapperCgroupDir, { recursive: true });
+    writeFileSync(join(wrapperCgroupDir, 'cgroup.procs'), '100\n105\n');
+    writeFileSync(join(config.cgroupRoot, 'kilo-tools', 'cgroup.procs'), '103\n');
+    writeFileSync(join(config.cgroupRoot, 'kilo-server', 'cgroup.procs'), '101\n102\n');
+
+    await manager.sweep();
+
+    // 104 is a descendant of 103 but absent from every snapshotted cgroup, so a
+    // scoped sweep never reads or migrates it.
+    expect(migratedPids(config, 'kilo-tools')).toEqual([103, 105]);
+    expect(migratedPids(config, 'kilo-server')).toEqual([101, 102]);
+    expect(manager.health().migratedTotal).toBe(1);
+    expect(manager.health().server.migratedTotal).toBe(0);
+  });
+
+  it('falls back to the full proc table when wrapper membership is unusable', async () => {
+    const config = makeConfig({});
+    const manager = new ToolCgroupManager(config, () => {});
+    manager.setup();
+    writeFileSync(join(config.procRoot, '100', 'cgroup'), '0::../../escape');
+
+    await manager.sweep();
+
+    expect(migratedPids(config, 'kilo-tools')).toEqual([103, 104, 105]);
+    expect(migratedPids(config, 'kilo-server')).toEqual([101, 102]);
+  });
+
+  it('falls back to the full proc table when cgroup.procs omits the wrapper pid', async () => {
+    const config = makeConfig({});
+    const manager = new ToolCgroupManager(config, () => {});
+    manager.setup();
+    const wrapperCgroupDir = join(config.cgroupRoot, 'cloudchamber_v2', 'abc_oci');
+    mkdirSync(wrapperCgroupDir, { recursive: true });
+    writeFileSync(join(wrapperCgroupDir, 'cgroup.procs'), '105\n');
+    writeFileSync(join(config.cgroupRoot, 'kilo-tools', 'cgroup.procs'), '103\n');
+    writeFileSync(join(config.cgroupRoot, 'kilo-server', 'cgroup.procs'), '101\n102\n');
+
+    await manager.sweep();
+
+    expect(migratedPids(config, 'kilo-tools')).toEqual([103, 104, 105]);
+    expect(migratedPids(config, 'kilo-server')).toEqual([101, 102]);
+  });
+
   it('migrates tool pids into kilo-tools and the server chain into kilo-server', async () => {
     const config = makeConfig({});
     const manager = new ToolCgroupManager(config, () => {});

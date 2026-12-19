@@ -89,13 +89,23 @@ const USER_AUTH: ForwardedAuth = {
 };
 
 describe('agent-friendliness ergonomics', () => {
-  it('stems plural and verb forms consistently', () => {
+  it('stems plural and verb forms consistently and idempotently', () => {
     expect(stemToken('webhooks')).toBe('webhook');
     expect(stemToken('repositories')).toBe('repository');
-    expect(stemToken('deleting')).toBe('delet');
+    expect(stemToken('deleting')).toBe(stemToken('delete'));
+    expect(stemToken('updated')).toBe(stemToken('update'));
+    expect(stemToken('creating')).toBe(stemToken('create'));
+    expect(stemToken('settings')).toBe(stemToken('setting'));
     expect(stemToken('linked')).toBe('link');
     expect(stemToken('pass')).toBe('pass');
     expect(stemToken('status')).toBe('status');
+  });
+
+  it('skips unknown-path suggestions when the path exceeds MAX_SEARCH_QUERY_LENGTH', () => {
+    const hugePath = 'a.'.repeat(600) + 'balance';
+    expect(suggestSimilarPaths(liveCatalog, hugePath, { includeGuarded: false, limit: 3 })).toEqual(
+      []
+    );
   });
 
   it('achieves high Recall@1 (>=80%) and Recall@5 (100%) on natural-language dev queries against live catalog.json', async () => {

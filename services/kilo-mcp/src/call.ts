@@ -414,7 +414,8 @@ function summarizeExpectedInput(inputSchema: Record<string, unknown>): string | 
     return `${key}${reqMark}`;
   });
 
-  const overflow = entries.length > MAX_HINT_FIELDS ? `, … +${entries.length - MAX_HINT_FIELDS} more` : '';
+  const overflow =
+    entries.length > MAX_HINT_FIELDS ? `, … +${entries.length - MAX_HINT_FIELDS} more` : '';
   const legend = requiredSet.size > 0 ? ' (* = required)' : '';
   return `Expected fields: ${formatted.join(', ')}${overflow}${legend}.`;
 }

@@ -211,21 +211,36 @@ export function tokenize(text: string): string[] {
  */
 export function stemToken(token: string): string {
   if (token.length <= 3) return token;
-  if (token.endsWith('ies') && token.length > 4) return `${token.slice(0, -3)}y`;
-  if (token.endsWith('ing') && token.length > 5) return token.slice(0, -3);
-  if (token.endsWith('ed') && token.length > 4) return token.slice(0, -2);
-  if (token.endsWith('es') && token.length > 4 && /(s|x|z|ch|sh)es$/.test(token)) {
-    return token.slice(0, -2);
+  let current = token;
+  if (current.endsWith('ies') && current.length > 4) {
+    return `${current.slice(0, -3)}y`;
+  }
+  if (current.endsWith('es') && current.length > 4 && /(s|x|z|ch|sh)es$/.test(current)) {
+    current = current.slice(0, -2);
+  } else if (
+    current.endsWith('s') &&
+    !current.endsWith('ss') &&
+    !current.endsWith('us') &&
+    !current.endsWith('is')
+  ) {
+    current = current.slice(0, -1);
+  }
+  if (current.endsWith('ing') && current.length > 5) {
+    return current.slice(0, -3);
+  }
+  if (current.endsWith('ed') && current.length > 4) {
+    return current.slice(0, -2);
   }
   if (
-    token.endsWith('s') &&
-    !token.endsWith('ss') &&
-    !token.endsWith('us') &&
-    !token.endsWith('is')
+    current.endsWith('e') &&
+    current.length > 4 &&
+    !current.endsWith('ee') &&
+    !current.endsWith('ie') &&
+    !current.endsWith('ye')
   ) {
-    return token.slice(0, -1);
+    return current.slice(0, -1);
   }
-  return token;
+  return current;
 }
 
 /**
@@ -432,10 +447,7 @@ function lexicalScore(prepared: PreparedQuery, row: CatalogRow, indexed: Indexed
   ) {
     score += PATH_SEQUENCE_BONUS;
   }
-  if (
-    prepared.normalizedQuery.length > 0 &&
-    prepared.normalizedQuery === row.path.toLowerCase()
-  ) {
+  if (prepared.normalizedQuery.length > 0 && prepared.normalizedQuery === row.path.toLowerCase()) {
     score += EXACT_PATH_BONUS;
   }
 
@@ -494,6 +506,9 @@ export function suggestSimilarPaths(
     limit?: number;
   } = {}
 ): Array<{ path: string; kind: CatalogRow['kind'] }> {
+  // Enforce the same input bound as `search` so an oversized unknown path
+  // cannot burn Worker CPU scoring against every catalog row.
+  if (unknownPathValue.length > MAX_SEARCH_QUERY_LENGTH) return [];
   const index = indexFor(catalog);
   const prepared = prepareQuery(unknownPathValue, index);
   if (!prepared) return [];

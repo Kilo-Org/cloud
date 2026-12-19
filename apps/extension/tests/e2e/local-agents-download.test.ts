@@ -27,13 +27,7 @@ import type { FixtureCleanup } from './fixture-cleanup';
 import { mockKiloApi } from './kilo-api-fixture';
 import { startFakeHub } from './local-agents-hub-fixture';
 import type { FakeHub } from './local-agents-hub-fixture';
-import {
-  activateTab,
-  enableLocalAgents,
-  openPairedAgentSession,
-  pairAndHandshake,
-  sendAgentRpc,
-} from './local-agents-fixture';
+import { activateTab, openPairedAgentSession, sendAgentRpc } from './local-agents-fixture';
 import type { LocalAgentSession, LocalAgentToolResponse } from './local-agents-fixture';
 import {
   downloadFiles,
@@ -725,105 +719,16 @@ test('a navigate to an attachment asks first, then keeps the file once approved'
   });
 });
 
-/** A session with no tab at all: the CLI opens one and sends only `tools.call`, as its first call does. */
-const openEmptyAgentSession = async ({
-  context,
-  extensionId,
-  hub,
-  sidePanel,
-  title,
-}: Parameters<typeof openPairedAgentSession>[0]): Promise<{
-  readonly callTool: (
-    name: string,
-    args: Record<string, unknown>,
-    call: {
-      readonly authorized: readonly Record<string, unknown>[];
-      readonly sensitive?: readonly string[] | undefined;
-    }
-  ) => Promise<LocalAgentToolResponse>;
-}> => {
-  await enableLocalAgents(sidePanel, extensionId);
-  await pairAndHandshake({ context, extensionId, hub, sidePanel });
-
-  const controllerId = crypto.randomUUID();
-
-  hub.send({ controllerId, type: 'controller.connected' });
-
-  const opened = await sendAgentRpc(hub, controllerId, 1, 'session.open', {
-    cliVersion: '1.4.0',
-    cwd: '/Users/igor/Projects/kilo-bridge-e2e',
-    sessionId: `session-${controllerId}`,
-    title,
-  });
-  const { sessionHandle } = z.object({ sessionHandle: z.string() }).parse(opened.result);
-  let nextId = 10;
-
-  return {
-    callTool: async (name, args, { authorized, sensitive }) => {
-      nextId += 1;
-
-      const answer = await sendAgentRpc(hub, controllerId, nextId, 'tools.call', {
-        arguments: args,
-        authorized,
-        name,
-        ...(sensitive === undefined || sensitive.length === 0 ? {} : { sensitive }),
-        sessionHandle,
-      });
-
-      if (answer['error'] !== undefined) {
-        const error = z
-          .object({
-            code: z.number(),
-            data: z.record(z.string(), z.unknown()).optional(),
-            message: z.string(),
-          })
-          .parse(answer['error']);
-        const data = error.data ?? {};
-        const items = z.array(z.record(z.string(), z.unknown())).safeParse(data['items']);
-        const step = z
-          .object({ argumentsHash: z.string(), tool: z.string() })
-          .safeParse(data['step']);
-        const stepToken = z.string().safeParse(data['stepToken']);
-
-        return {
-          code: error.code,
-          kind: 'error',
-          message: error.message,
-          ...(items.success ? { items: items.data } : {}),
-          ...(step.success ? { step: step.data } : {}),
-          ...(stepToken.success ? { stepToken: stepToken.data } : {}),
-          ...(data['afterAction'] === true ? { afterAction: true } : {}),
-        };
-      }
-
-      const result = z
-        .object({
-          content: z.array(z.record(z.string(), z.unknown())),
-          isError: z.boolean().optional(),
-        })
-        .parse(answer['result']);
-
-      return {
-        isError: result.isError === true,
-        kind: 'result',
-        text: result.content
-          .map(part => (typeof part['text'] === 'string' ? part['text'] : ''))
-          .join('\n'),
-        withheldFrames: [],
-      };
-    },
-  };
-};
-
 test('a session\u2019s first navigate to an attachment asks first and keeps one file after approval', async () => {
   test.setTimeout(120_000);
   await withHarness(async ({ context, downloadsPath, extensionId, fixture, hub, sidePanel }) => {
     const grants = grant(fixture.url);
     // No tab is shared: the session's first call opens one, and an attachment never loads a document.
-    const session = await openEmptyAgentSession({
+    const session = await openPairedAgentSession({
       context,
       extensionId,
       hub,
+      share: false,
       sidePanel,
       title: 'Empty session download',
     });
@@ -831,7 +736,8 @@ test('a session\u2019s first navigate to an attachment asks first and keeps one 
       session.callTool(
         'browser_navigate',
         { url: `${fixture.url}${DOWNLOAD_PATH}` },
-        { authorized: grants, ...(sensitive === undefined ? {} : { sensitive }) }
+        grants,
+        sensitive
       );
 
     const guarded = await navigate();
@@ -865,10 +771,11 @@ test('a first browser_tabs new to an attachment asks first, and its approved rep
     await agentPage.goto(`${fixture.url}/page`);
 
     const grants = grant(fixture.url);
-    const session = await openEmptyAgentSession({
+    const session = await openPairedAgentSession({
       context,
       extensionId,
       hub,
+      share: false,
       sidePanel,
       title: 'Tabs-new download E2E session',
     });
@@ -877,7 +784,7 @@ test('a first browser_tabs new to an attachment asks first, and its approved rep
     const params = { action: 'new', url };
 
     // The call names the `browser_tabs` call the model made: the CLI keys its token by exactly that.
-    const guarded = await session.callTool('browser_tabs', params, { authorized: grants });
+    const guarded = await session.callTool('browser_tabs', params, grants);
 
     expect([
       guarded.kind === 'error' ? guarded.code : undefined,
@@ -901,10 +808,7 @@ test('a first browser_tabs new to an attachment asks first, and its approved rep
     const tabsAfterGuard = await openTabIds(sidePanel);
 
     // The CLI repeats the `browser_tabs` call with the token: the runtime drives the tab that step opened.
-    const approved = await session.callTool('browser_tabs', params, {
-      authorized: grants,
-      sensitive: [token],
-    });
+    const approved = await session.callTool('browser_tabs', params, grants, [token]);
 
     await expectOnlyFinishedFile(downloadsPath, DOWNLOAD_FILENAME);
 

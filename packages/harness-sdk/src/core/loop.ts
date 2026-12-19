@@ -100,12 +100,17 @@ const requestFor = (round: Round, offer: boolean): Effect.Effect<ModelRequest> =
 /** The tool-call decision for the round that just finished. */
 type Settled = Ref.Ref<Option.Option<readonly ToolCall[]>>;
 
+/** Where a round's events go and what it remembers. */
+interface Listening {
+  readonly offered: boolean;
+  readonly settled: Settled;
+}
+
 /** Everything one round hears, kept where it belongs. */
 const heard = (
   round: Round,
-  offered: boolean,
-  event: ModelEvent,
-  settled: Settled
+  listening: Listening,
+  event: ModelEvent
 ): Effect.Effect<void, StoreError> => {
   switch (event.kind) {
     case 'delta': {
@@ -123,8 +128,8 @@ const heard = (
     case 'done': {
       return Effect.gen(function* () {
         const turn = yield* endRound(round.wiring, round.exchange, event);
-        const calls = offered && event.stop === 'tools' ? callsIn(turn) : [];
-        yield* Ref.set(settled, Option.some(calls));
+        const calls = listening.offered && event.stop === 'tools' ? callsIn(turn) : [];
+        yield* Ref.set(listening.settled, Option.some(calls));
         /* The write happens while the `done` event is still being handled, so
            a caller that closes the session on the last event cannot lose the
            exchange between the event and the end of the stream. */
@@ -151,8 +156,9 @@ const roundsFrom = (round: Round, offer: boolean, rounds = 1): Answer =>
       yield* nextRound(round.exchange);
       const request = yield* requestFor(round, offer);
       const settled = yield* Ref.make<Option.Option<readonly ToolCall[]>>(Option.none());
+      const listening: Listening = { offered: offer, settled };
       return round.wiring.client.stream(request).pipe(
-        Stream.tap(event => heard(round, offer, event, settled)),
+        Stream.tap(event => heard(round, listening, event)),
         Stream.concat(Stream.unwrap(afterRound(round, rounds, settled)))
       );
     })
@@ -188,20 +194,18 @@ const afterRound = (
 ): Effect.Effect<Answer, StoreError> =>
   Effect.gen(function* () {
     const decided = yield* Ref.get(settled);
-    return yield* Option.match(decided, {
-      onNone: () =>
-        Effect.gen(function* () {
-          /* The `done` handler writes it, so a stream that ends without one
-             still has this path to fall back on. */
-          const answered = yield* Ref.get(round.exchange.answered);
-          if (!answered) {
-            yield* commit(round.wiring, round.exchange);
-          }
-          return Stream.empty;
-        }),
-      onSome: calls =>
-        calls.length === 0 ? Effect.succeed(Stream.empty) : answering(round, calls, rounds),
-    });
+    if (Option.isSome(decided) && decided.value.length > 0) {
+      return yield* answering(round, decided.value, rounds);
+    }
+    if (Option.isNone(decided)) {
+      /* The `done` handler writes it, so a stream that ends without one still
+         has this path to fall back on. */
+      const answered = yield* Ref.get(round.exchange.answered);
+      if (!answered) {
+        yield* commit(round.wiring, round.exchange);
+      }
+    }
+    return Stream.empty;
   });
 
 export type { Answer, Round };

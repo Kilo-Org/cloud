@@ -1,7 +1,7 @@
 import { Duration, Effect, Layer, Semaphore, Stream } from 'effect';
 import { expect, it } from 'vitest';
 import { ModelCatalog } from './catalog.js';
-import type { ModelEvent, ModelRequest } from './model.js';
+import { ModelClient, type ModelEvent, type ModelRequest } from './model.js';
 import { recordingStore, runWith, texts } from './session-fixture.js';
 import { type Tool, type ToolCall, ToolFailure, ToolRegistry } from './tool.js';
 
@@ -83,6 +83,22 @@ it('writes the question, the call, the result and the answer as one exchange', a
     'assistant:it rains outside',
     'flush',
   ]);
+});
+
+it('writes the exchange when a reply stream ends without a done event', async () => {
+  const store = recordingStore();
+  /* A provider that closes the stream cleanly without its final frame must
+     still leave the question in the store instead of losing it on rollback. */
+  const silent = Layer.succeed(ModelClient, { stream: () => Stream.empty });
+  await runWith({
+    options: { ...options, tools: [] },
+    replies: [],
+    client: silent,
+    store: store.layer,
+    use: session => Stream.runDrain(session.ask('what is it like out')),
+  });
+
+  expect(store.seen).toEqual(['user:what is it like out', 'flush']);
 });
 
 it('hands the model a failed result rather than failing the question', async () => {

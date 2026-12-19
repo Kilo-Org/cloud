@@ -5,7 +5,7 @@ import { layerSeededEntropy } from '../plugins/entropy/seeded.js';
 import { fakeModel, type FakeReply } from '../plugins/model/fake.js';
 import { layerAssembler } from '../plugins/prompt/default.js';
 import type { SessionBusyError } from './ask.js';
-import type { ModelError, ModelRequest } from './model.js';
+import type { ModelClient, ModelError, ModelRequest } from './model.js';
 import { openSession } from './run.js';
 import type { SessionHandle } from './handle.js';
 import type { SessionOptions } from './wiring.js';
@@ -98,6 +98,8 @@ interface Setup<A> {
   readonly options?: SessionOptions;
   /** The tools the session may name. A test that names none provides none. */
   readonly tools?: Layer.Layer<ToolRegistry>;
+  /** A client to use instead of the scripted replies, when the stream shape matters. */
+  readonly client?: Layer.Layer<ModelClient>;
 }
 
 const runWith = <A>(
@@ -108,7 +110,7 @@ const runWith = <A>(
     layerAssembler,
     setup.catalog ?? silentCatalog,
     layerSeededEntropy(1),
-    model.layer,
+    setup.client ?? model.layer,
     setup.tools ?? Layer.empty
   );
   const program = Effect.scoped(Effect.flatMap(openSession(setup.options ?? options), setup.use));

@@ -59,7 +59,7 @@ const defaultCompactAt = 0.8;
  */
 const windowOf = (wiring: Wiring): Option.Option<number> =>
   Option.match(wiring.facts, {
-    onNone: () => Option.none(),
+    onNone: () => Option.none<number>(),
     onSome: facts => Option.fromNullishOr(facts.contextWindow),
   });
 

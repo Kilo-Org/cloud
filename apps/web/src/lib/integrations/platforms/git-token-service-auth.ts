@@ -24,7 +24,7 @@ import {
 } from '@/lib/auth/kilo-token-signing';
 
 const SIGNING_KEY_NAME = 'GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY';
-const PRODUCTION_ORIGIN = 'https://git-token-service.kilosessions.ai';
+export const GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN = 'https://git-token-service.kilosessions.ai';
 
 const readBundleSecret = createVercelStsSecretReader(new Set([SIGNING_KEY_NAME]));
 
@@ -39,7 +39,7 @@ export async function gitTokenServiceAuth(
   const sender = resolveServiceSenderAuth({
     localSts: true,
     url: GIT_TOKEN_SERVICE_API_URL,
-    productionOrigin: PRODUCTION_ORIGIN,
+    productionOrigin: GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
     runtime: process.env,
   });
   if (utsBearer !== undefined && sender.kind !== 'sts') {

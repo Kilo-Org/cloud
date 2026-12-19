@@ -25,7 +25,14 @@ export type FakeKmsCall = { url: string; authorization: string | null };
 
 export const FAKE_GCP_ACCESS_TOKEN = 'ya29.fake-kms-web-token';
 
-export function fakeGcpKms() {
+export type FakeGcpKms = {
+  calls: FakeKmsCall[];
+  mintCalls: Array<{ serviceAccountEmail: string; scopes: string[] }>;
+  options: { fetch: typeof fetch; mint: VercelWifTokenMinter };
+  failWith(status: number | null): void;
+};
+
+export function fakeGcpKms(): FakeGcpKms {
   const calls: FakeKmsCall[] = [];
   const mintCalls: Array<{ serviceAccountEmail: string; scopes: string[] }> = [];
   const wrapped = new Map<string, { key: string; aad: string; dek: string }>();

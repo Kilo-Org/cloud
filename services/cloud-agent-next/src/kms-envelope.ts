@@ -42,13 +42,15 @@ export function createCloudAgentKmsDecrypter(
 }
 
 /**
- * Encrypt-only. `kilo-kms-cloud-agent-next` may encrypt under `cloud-agent-env` alone, for the
- * `/v1` profile and environment writers; it never wraps a BYOC credential. Returns null where the
- * production-only `KMS_GCP` binding is absent (dev, local).
+ * Encrypt-only. `kilo-kms-cloud-agent-next` encrypts under `cloud-agent-env` for the `/v1`
+ * profile and environment writers. Only the IMP-19 Phase 4 operator backfill
+ * (`kms-backfill.ts`) encrypts under `byoc-credentials`, and Cloud KMS grants that only while
+ * `BYOC_BACKFILL_WRITES=1`. Returns null where the production-only `KMS_GCP` binding is absent
+ * (dev, local).
  */
 export function createCloudAgentKmsEncrypter(
   env: Pick<Env, 'KMS_GCP'>,
-  key: 'cloud-agent-env'
+  key: CloudAgentKmsKey
 ): GcpKmsEncrypter | null {
   if (!env.KMS_GCP) return null;
   return createGcpKmsEncrypter({ keyName: KEY_NAMES[key], federatedBinding: env.KMS_GCP });

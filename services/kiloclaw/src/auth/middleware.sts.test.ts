@@ -23,6 +23,7 @@ const SECRET = 'legacy-internal-secret';
 const SCOPE = 'kiloclaw:platform.status.read';
 const WEB_SCOPE = 'kiloclaw:platform.web.call';
 const LIFECYCLE_SCOPE = 'kiloclaw:platform.lifecycle.write';
+const BACKFILL_SCOPE = 'kiloclaw:kms.backfill';
 
 let privateKey: CryptoKey;
 let kid: string;
@@ -152,6 +153,12 @@ describe('internalApiMiddleware STS admission', () => {
     ['POST', '/start', 'kiloclaw-billing', LIFECYCLE_SCOPE, 200],
     ['GET', '/versions', 'web', SCOPE, 403],
     ['GET', '/versions', 'cloudflare-gmail-push', WEB_SCOPE, 403],
+    ['POST', '/operator/kms-backfill', 'web', BACKFILL_SCOPE, 200],
+    ['POST', '/operator/kms-backfill', 'web', WEB_SCOPE, 403],
+    ['POST', '/operator/kms-backfill', 'kiloclaw-billing', BACKFILL_SCOPE, 403],
+    ['POST', '/operator/kms-backfill', 'cloudflare-gmail-push', BACKFILL_SCOPE, 403],
+    ['GET', '/versions', 'web', BACKFILL_SCOPE, 403],
+    ['PATCH', '/secrets', 'web', BACKFILL_SCOPE, 403],
   ])(
     'checks the exact workload/scoped pair on %s %s (%s, %s)',
     async (method, path, workload, scope, status) => {
@@ -323,7 +330,25 @@ describe('internalApiMiddleware STS admission', () => {
     expect(body.scopes_supported).toContain(GMAIL_HISTORY_SCOPE);
     expect(body.scopes_supported).toContain(SCOPE);
     expect(body.scopes_supported).toContain(WEB_SCOPE);
+    expect(body.scopes_supported).toContain(BACKFILL_SCOPE);
   });
+
+  it.each([
+    ['production', {}],
+    ['production with a stale legacy selector', { INTERNAL_CREDENTIAL_ACCEPT: 'legacy-only' }],
+  ])(
+    'refuses the legacy shared secret on the KMS backfill route in %s',
+    async (_kind, overrides) => {
+      const res = await testApp().request(
+        '/api/platform/operator/kms-backfill',
+        { method: 'POST', headers: { 'x-internal-api-key': SECRET } },
+        env(overrides),
+        ctx
+      );
+      expect(res.status).toBe(401);
+      expect(res.headers.get('cache-control')).toBe('no-store');
+    }
+  );
 
   it('answers 503 while the STS key set is unavailable', async () => {
     fetchMock.mockImplementation(async () => new Response(null, { status: 503 }));

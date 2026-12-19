@@ -24,7 +24,8 @@ import {
 } from './lib/oauth-refresh-lease.js';
 
 const BITBUCKET_PLATFORM = 'bitbucket';
-const TOKEN_SCHEME = 'bitbucket-oauth-credential-rsa-aes-256-gcm';
+export const BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME =
+  'bitbucket-oauth-credential-rsa-aes-256-gcm';
 export const BITBUCKET_API_MINIMUM_VALIDITY_MS = 5 * 60 * 1000;
 export const BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS = 55 * 60 * 1000;
 
@@ -186,9 +187,7 @@ function hasRequiredStoredScopes(scopes: string[] | null): boolean {
   return normalizedScopes(scopes.join(' ')) !== null;
 }
 
-function typedOwner(owner: BitbucketAuthorizationOwner) {
-  return owner.orgId ? { type: 'org', id: owner.orgId } : { type: 'user', id: owner.userId };
-}
+export type BitbucketCredentialOwner = { type: 'user' | 'org'; id: string };
 
 function ownerCondition(owner: BitbucketAuthorizationOwner) {
   return owner.orgId
@@ -247,21 +246,37 @@ export function buildBitbucketAuthorizationQuery(
     .limit(1);
 }
 
-function credentialAad(
-  credential: BitbucketOAuthCredentialRow,
-  owner: BitbucketAuthorizationOwner,
-  kind: 'access' | 'refresh'
+/** The AAD every reader, writer and the KMS backfill bind one stored Bitbucket OAuth secret to. */
+export function buildBitbucketOAuthCredentialAad(
+  credential: Pick<
+    BitbucketOAuthCredentialRow,
+    'id' | 'platform_integration_id' | 'authorized_by_user_id'
+  >,
+  owner: BitbucketCredentialOwner,
+  kind: CredentialKind
 ): string {
   return JSON.stringify({
-    scheme: TOKEN_SCHEME,
+    scheme: BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
     version: 1,
     platform: BITBUCKET_PLATFORM,
     credentialId: credential.id,
     integrationId: credential.platform_integration_id,
-    owner: typedOwner(owner),
+    owner: { type: owner.type, id: owner.id },
     authorizedByUserId: credential.authorized_by_user_id,
     kind,
   });
+}
+
+function credentialAad(
+  credential: BitbucketOAuthCredentialRow,
+  owner: BitbucketAuthorizationOwner,
+  kind: CredentialKind
+): string {
+  return buildBitbucketOAuthCredentialAad(
+    credential,
+    owner.orgId ? { type: 'org', id: owner.orgId } : { type: 'user', id: owner.userId },
+    kind
+  );
 }
 
 export class BitbucketAuthorizationService {
@@ -661,7 +676,7 @@ export class BitbucketAuthorizationService {
         status: 'available',
         token: decryptKeyedEnvelope(
           encrypted,
-          TOKEN_SCHEME,
+          BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
           { active: { keyId, privateKeyPem } },
           aad
         ),
@@ -703,7 +718,8 @@ export class BitbucketAuthorizationService {
     }
     return {
       aads,
-      seal: async (kind, value) => encryptKeyedEnvelope(value, TOKEN_SCHEME, key, aads[kind]),
+      seal: async (kind, value) =>
+        encryptKeyedEnvelope(value, BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME, key, aads[kind]),
       wipe() {},
     };
   }

@@ -96,6 +96,41 @@ export async function removeWorkspaceSessionTabs(
     );
 }
 
+async function removeWorkspaceSessionTabsBatch(
+  tx: SessionTransaction,
+  kiloUserId: string,
+  rows: readonly Pick<SessionDeleteRow, 'session_id' | 'cloud_agent_worktree_id'>[]
+): Promise<void> {
+  const sessionsByWorktree = new Map<string, Set<string>>();
+  for (const row of rows) {
+    if (row.cloud_agent_worktree_id == null) continue;
+    let sessionIds = sessionsByWorktree.get(row.cloud_agent_worktree_id);
+    if (sessionIds === undefined) {
+      sessionIds = new Set();
+      sessionsByWorktree.set(row.cloud_agent_worktree_id, sessionIds);
+    }
+    sessionIds.add(row.session_id);
+  }
+
+  for (const worktreeId of [...sessionsByWorktree.keys()].sort()) {
+    const sessionIds = [...(sessionsByWorktree.get(worktreeId) ?? [])].sort();
+    if (sessionIds.length === 0) continue;
+    await tx
+      .update(cloud_agent_worktrees)
+      .set({
+        closed_session_ids: sql`COALESCE(ARRAY(SELECT tab FROM unnest(${cloud_agent_worktrees.closed_session_ids}) WITH ORDINALITY AS tabs(tab, ord) WHERE tab <> ALL(${sql.param(sessionIds)}::text[]) ORDER BY ord), '{}'::text[])`,
+        tab_order: sql`COALESCE(ARRAY(SELECT tab FROM unnest(${cloud_agent_worktrees.tab_order}) WITH ORDINALITY AS tabs(tab, ord) WHERE tab <> ALL(${sql.param(sessionIds)}::text[]) ORDER BY ord), '{}'::text[])`,
+      })
+      .where(
+        and(
+          eq(cloud_agent_worktrees.worktree_id, worktreeId),
+          eq(cloud_agent_worktrees.kilo_user_id, kiloUserId),
+          sql`(${cloud_agent_worktrees.closed_session_ids} && ${sql.param(sessionIds)}::text[] OR ${cloud_agent_worktrees.tab_order} && ${sql.param(sessionIds)}::text[])`
+        )
+      );
+  }
+}
+
 /**
  * Locks one workspace and its hosted roots, then rejects a destructive delete
  * that would leave an active workspace without a root session.
@@ -332,19 +367,15 @@ export async function deleteHostedWorkspaceSessionRows(
       }
     }
 
-    for (const deletedRow of rows) {
-      await removeWorkspaceSessionTabs(tx, params.kiloUserId, deletedRow);
-    }
-    for (const sessionId of orderedSessionIds) {
-      await tx
-        .delete(cli_sessions_v2)
-        .where(
-          and(
-            eq(cli_sessions_v2.session_id, sessionId),
-            eq(cli_sessions_v2.kilo_user_id, params.kiloUserId)
-          )
-        );
-    }
+    await removeWorkspaceSessionTabsBatch(tx, params.kiloUserId, rows);
+    await tx
+      .delete(cli_sessions_v2)
+      .where(
+        and(
+          eq(cli_sessions_v2.kilo_user_id, params.kiloUserId),
+          sql`${cli_sessions_v2.session_id} = ANY(${sql.param(orderedSessionIds)}::text[])`
+        )
+      );
     await revokeSessionShareGenerations(tx, {
       kiloUserId: params.kiloUserId,
       sessionIds: orderedSessionIds,

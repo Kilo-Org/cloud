@@ -127,26 +127,31 @@ function isSameRetainedWorkspaceRelease(
   );
 }
 
+type WorktreeDeletionResult = { deleted: true; sessionIds: string[] };
+
 /**
- * The workspace teardown: the one deletion in flight, when a deletion that has not finished is
- * retried, and the retained provider disk that is still to be destroyed.
+ * The workspace teardown: the deletions in flight (one per worktree), when a deletion that has
+ * not finished is retried, and the retained provider disk that is still to be destroyed.
  */
 export function createWorkspaceTeardownState(kv: DurableObjectStorage['kv']) {
-  let flight: Promise<'complete' | 'pending'> | null = null;
+  const flights = new Map<string, Promise<WorktreeDeletionResult>>();
   const nextRetryAt = (): number => Date.now() + ALARM_FAILURE_BACKOFF_MS;
   return {
     /**
-     * Returns the deletion in flight or starts `run`. The flight ends when `run` calls `settle`,
-     * which it does before it rearms the alarm.
+     * Returns the deletion for `worktreeId` in flight or starts `run`. The flight ends when `run`
+     * calls `settle`, which it does before it rearms the alarm. Different worktrees have
+     * separate routes and journals, so only the same worktree joins a flight.
      */
     join(
-      run: (settle: () => void) => Promise<'complete' | 'pending'>
-    ): Promise<'complete' | 'pending'> {
-      if (flight !== null) return flight;
+      worktreeId: string,
+      run: (settle: () => void) => Promise<WorktreeDeletionResult>
+    ): Promise<WorktreeDeletionResult> {
+      const inFlight = flights.get(worktreeId);
+      if (inFlight !== undefined) return inFlight;
       const started = run(() => {
-        flight = null;
+        flights.delete(worktreeId);
       });
-      flight = started;
+      flights.set(worktreeId, started);
       return started;
     },
     /** When an unfinished deletion is retried; unset before one starts and once it completes. */
@@ -366,46 +371,43 @@ export async function workspaceDeletionRetryAt(
     : null;
 }
 
-function finishWorkspaceDeletion(
+async function finishWorkspaceDeletion(
   platform: Platform,
   storage: DurableObjectStorage,
   db: TeardownDatabase,
   owners: TeardownOwners,
   workspace: WorkspaceSpecRecord
 ): Promise<'complete' | 'pending'> {
-  return owners.teardown.join(settle =>
-    deleteWorktree(platform, storage, db, owners, {
-      worktreeId: workspace.workspaceId as ControlPlaneWorktreeDeletionInput['worktreeId'],
+  try {
+    const parsed = controlPlaneWorktreeDeletionInputSchema.parse({
+      worktreeId: workspace.workspaceId,
       kiloUserId: workspace.spec.owner.userId,
       ...(workspace.spec.owner.orgId === null
         ? {}
         : { organizationId: workspace.spec.owner.orgId }),
       location: { sandboxId: platform.sandboxId, provider: deletionLocation(owners) },
       sessionIds: [],
-    })
-      .then(
-        () => {
-          owners.teardown.clearRetry();
-          return 'complete' as const;
-        },
-        error => {
-          logControlDiagnostic(
-            'sandbox_v1_workspace_delete_pending',
-            {
-              sandboxId: platform.sandboxId,
-              workspaceId: workspace.workspaceId,
-              reason: error instanceof Error ? error.name : 'unknown',
-            },
-            'warn'
-          );
-          return 'pending' as const;
-        }
-      )
-      .finally(async () => {
-        settle();
-        await platform.enqueue(async () => platform.reschedule());
-      })
-  );
+    });
+    await owners.sessions.claimOwner(parsed.kiloUserId);
+    await owners.teardown.join(parsed.worktreeId, settle =>
+      deleteWorktreeInternal(platform, storage, db, owners, parsed).finally(settle)
+    );
+    owners.teardown.clearRetry();
+    return 'complete';
+  } catch (error) {
+    logControlDiagnostic(
+      'sandbox_v1_workspace_delete_pending',
+      {
+        sandboxId: platform.sandboxId,
+        workspaceId: workspace.workspaceId,
+        reason: error instanceof Error ? error.name : 'unknown',
+      },
+      'warn'
+    );
+    return 'pending';
+  } finally {
+    await platform.enqueue(async () => platform.reschedule());
+  }
 }
 
 /** The provider name the durable deletion journal records for this sandbox. */
@@ -432,12 +434,26 @@ export async function deleteWorktree(
   db: TeardownDatabase,
   owners: TeardownOwners,
   input: ControlPlaneWorktreeDeletionInput
-): Promise<{ deleted: true; sessionIds: string[] }> {
+): Promise<WorktreeDeletionResult> {
+  // Validate before joining a flight: the worktree id keys it, and a refused
+  // request must not share another deletion's result.
   const parsed = controlPlaneWorktreeDeletionInputSchema.parse(input);
   if (parsed.location.sandboxId !== platform.sandboxId) {
     throw new Error('Worktree deletion location does not match this sandbox');
   }
+  await owners.sessions.claimOwner(parsed.kiloUserId);
+  return owners.teardown.join(parsed.worktreeId, settle =>
+    deleteWorktreeInternal(platform, storage, db, owners, parsed).finally(settle)
+  );
+}
 
+async function deleteWorktreeInternal(
+  platform: Platform,
+  storage: DurableObjectStorage,
+  db: TeardownDatabase,
+  owners: TeardownOwners,
+  parsed: ControlPlaneWorktreeDeletionInput
+): Promise<WorktreeDeletionResult> {
   // The checkout directory comes from the request, not the routes, so a
   // connected shared sandbox with no route for this worktree still cleans up
   // (legacy `getWorktreeWorkspacePath` parity).
@@ -534,7 +550,6 @@ export async function deleteWorktree(
   // fencing, creating-allocation launch fencing, and the retained-generation
   // decision. The provider target read never runs on the queue.
   const phase1 = await platform.enqueue(async () => {
-    await owners.sessions.claimOwner(parsed.kiloUserId);
     // Prove the stored binding before any snapshot, secret or compute
     // cleanup. `routes.length === 0` alone cannot show which workspace a
     // zero-chat sandbox serves.
@@ -544,7 +559,7 @@ export async function deleteWorktree(
     if (deleteWorkspaceSnapshot(db, parsed.worktreeId, 'workspace_deleted'))
       owners.status.broadcast(await owners.allocation.read());
     deleteNetworkSecretSnapshot(db, parsed.worktreeId);
-    if (workspace === null) {
+    if (workspace === null || !isSandboxV1Workspace(workspace)) {
       owners.snapshots.fence('workspace_deleted');
     } else {
       const tombstoned = await tombstoneWorkspace(platform, storage, db, owners, workspace);
@@ -671,10 +686,6 @@ export async function deleteWorktree(
         handoff.plan,
         cleanup.sessionIds
       );
-      if (handoff.adoptedWorkspace && handoff.plan.exclusive) {
-        owners.teardown.clearRetry();
-        await platform.reschedule();
-      }
       return { deleted: true, sessionIds: journal.sessionIds };
     });
   }

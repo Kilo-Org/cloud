@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { OPENROUTER_SYSTEM_ONE_URL } from '@kilocode/auto-routing-contracts/classifier';
-import { createDeciderJudge } from './decider-judge';
+import { MAX_DECIDER_JUDGE_OUTPUT_LENGTH, createDeciderJudge } from './decider-judge';
 
 const client = { apiKey: 'test-key', attributionHeaders: { 'X-Title': 'benchmark-test' } };
 const input = {
@@ -52,6 +52,18 @@ describe('createDeciderJudge', () => {
         },
       },
     });
+  });
+
+  it('bounds the answer sent to System One', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json(body));
+    vi.stubGlobal('fetch', fetchMock);
+    const output = 'x'.repeat(MAX_DECIDER_JUDGE_OUTPUT_LENGTH + 1_000);
+    await createDeciderJudge(client)({ ...input, output });
+    const options = fetchMock.mock.calls[0]?.[1];
+    if (typeof options?.body !== 'string') throw new Error('Expected request body');
+    expect(JSON.parse(options.body).state.answer).toBe(
+      output.slice(0, MAX_DECIDER_JUDGE_OUTPUT_LENGTH)
+    );
   });
 
   it('supports an explicit model and absent reference', async () => {

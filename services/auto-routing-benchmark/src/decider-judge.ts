@@ -5,6 +5,8 @@ import {
 } from '@kilocode/auto-routing-contracts/classifier';
 import type { DeciderJudge } from './grading';
 
+export const MAX_DECIDER_JUDGE_OUTPUT_LENGTH = 32_000;
+
 const JudgeResponseSchema = z.object({
   answers: z.object({
     satisfies: z.object({ type: z.literal('noul'), noul: z.number().min(0).max(1) }),
@@ -21,7 +23,12 @@ export function createDeciderJudge(
       client,
       {
         model,
-        state: { task: userPrompt, answer: output, rubric, reference: reference ?? null },
+        state: {
+          task: userPrompt,
+          answer: output.slice(0, MAX_DECIDER_JUDGE_OUTPUT_LENGTH),
+          rubric,
+          reference: reference ?? null,
+        },
         questions: {
           satisfies: {
             type: 'noul',

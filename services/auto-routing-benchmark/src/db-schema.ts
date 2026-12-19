@@ -800,6 +800,9 @@ export const clientCaseGradingClaims = sqliteTable(
     // Epoch milliseconds after which a vanished holder's claim no longer blocks a retry.
     lease_until: integer('lease_until').notNull(),
     created_at: text('created_at').notNull(),
+    // Paid grading attempts made for this case identity, including the active one. A failed
+    // attempt expires its lease without deleting the row so retries stay bounded.
+    attempts: integer('attempts').notNull().default(1),
   },
   table => [primaryKey({ columns: [table.profile_id, table.case_id, table.rep] })]
 );

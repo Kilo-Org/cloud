@@ -6,7 +6,7 @@ import {
   type CustomRouterEntryRef,
   type OwnerType,
 } from '@kilocode/auto-routing-contracts';
-import { and, eq, getTableColumns, inArray, lte, not, sql } from 'drizzle-orm';
+import { and, eq, getTableColumns, inArray, lt, lte, not, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import {
   clientCaseGradingClaims,
@@ -360,13 +360,17 @@ export async function saveClientCaseResult(
 // lease outlives the judge request (8 s) and the writes that follow it; a holder that vanishes
 // leaves a claim the next upload takes over.
 export const CLIENT_GRADING_LEASE_MS = 60_000;
+export const MAX_CLIENT_GRADING_ATTEMPTS = 3;
 
 type ClientCaseGradingKey = { profileId: string; caseId: string; rep: number };
 
+export type ClientCaseGradingClaim = 'claimed' | 'busy' | 'exhausted';
+
 /**
- * Take the grading claim for one case identity. Returns whether this call holds it: a live
- * claim held by another request means it does not. The caller re-reads the stored case after
- * winning, because a grading that finished just before the claim leaves a result to return.
+ * Take the grading claim for one case identity. Returns whether this call holds the claim, or
+ * that another request holds a live lease, or that the case used every allowed attempt. The
+ * caller re-reads the stored case after winning, because a grading that finished just before
+ * the claim leaves a result to return.
  */
 export async function claimClientCaseGrading(
   db: D1Database,
@@ -374,22 +378,44 @@ export async function claimClientCaseGrading(
   token: string,
   nowIso: string,
   nowMs: number
-): Promise<boolean> {
+): Promise<ClientCaseGradingClaim> {
   const lease = { token, lease_until: nowMs + CLIENT_GRADING_LEASE_MS, created_at: nowIso };
-  const [claimed] = await drizzle(db)
+  const orm = drizzle(db);
+  const [claimed] = await orm
     .insert(clientCaseGradingClaims)
-    .values({ profile_id: key.profileId, case_id: key.caseId, rep: key.rep, ...lease })
+    .values({ profile_id: key.profileId, case_id: key.caseId, rep: key.rep, attempts: 1, ...lease })
     .onConflictDoUpdate({
       target: [
         clientCaseGradingClaims.profile_id,
         clientCaseGradingClaims.case_id,
         clientCaseGradingClaims.rep,
       ],
-      set: lease,
-      setWhere: lte(clientCaseGradingClaims.lease_until, nowMs),
+      set: { ...lease, attempts: sql`${clientCaseGradingClaims.attempts} + 1` },
+      setWhere: and(
+        lte(clientCaseGradingClaims.lease_until, nowMs),
+        lt(clientCaseGradingClaims.attempts, MAX_CLIENT_GRADING_ATTEMPTS)
+      ),
     })
     .returning({ token: clientCaseGradingClaims.token });
-  return claimed?.token === token;
+  if (claimed?.token === token) return 'claimed';
+
+  const [row] = await orm
+    .select({
+      attempts: clientCaseGradingClaims.attempts,
+      lease_until: clientCaseGradingClaims.lease_until,
+    })
+    .from(clientCaseGradingClaims)
+    .where(
+      and(
+        eq(clientCaseGradingClaims.profile_id, key.profileId),
+        eq(clientCaseGradingClaims.case_id, key.caseId),
+        eq(clientCaseGradingClaims.rep, key.rep)
+      )
+    );
+  if (row && row.attempts >= MAX_CLIENT_GRADING_ATTEMPTS && row.lease_until <= nowMs) {
+    return 'exhausted';
+  }
+  return 'busy';
 }
 
 /** Release the grading claim this token holds; another holder's claim stays untouched. */
@@ -400,6 +426,29 @@ export async function releaseClientCaseGrading(
 ): Promise<void> {
   await drizzle(db)
     .delete(clientCaseGradingClaims)
+    .where(
+      and(
+        eq(clientCaseGradingClaims.profile_id, key.profileId),
+        eq(clientCaseGradingClaims.case_id, key.caseId),
+        eq(clientCaseGradingClaims.rep, key.rep),
+        eq(clientCaseGradingClaims.token, token)
+      )
+    );
+}
+
+/**
+ * Expire this token's lease after a failed or unbilled grading while keeping its counted
+ * attempt, so the next upload may retry until the attempt budget is exhausted.
+ */
+export async function releaseFailedClientCaseGrading(
+  db: D1Database,
+  key: ClientCaseGradingKey,
+  token: string,
+  nowMs: number
+): Promise<void> {
+  await drizzle(db)
+    .update(clientCaseGradingClaims)
+    .set({ lease_until: nowMs })
     .where(
       and(
         eq(clientCaseGradingClaims.profile_id, key.profileId),

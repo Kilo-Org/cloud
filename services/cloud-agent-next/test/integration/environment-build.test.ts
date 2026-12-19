@@ -1134,6 +1134,44 @@ describe('environment build lifecycle', () => {
     expect(h.launches).toHaveLength(1);
   });
 
+  it('paces publishing retries when repository authorization is unavailable', async () => {
+    const h = await setup();
+    const { buildId, auth } = await servedBuild(h);
+    await h.stub.runnerResult(auth, {
+      outcome: 'ready',
+      commit: 'a'.repeat(40),
+      branch: 'main',
+      setupDurationMs: 1,
+    });
+    h.gitUnavailable = true;
+    const before = Date.now();
+    await tick(h);
+    expect((await status(h)).activeBuild?.state).toBe('publishing');
+    const firstAlarm = h.alarms.at(-1);
+    expect(firstAlarm).toBeGreaterThanOrEqual(before + 30_000);
+    expect(firstAlarm).toBeLessThanOrEqual(Date.now() + 30_000);
+    const deadline = Date.now() + 10_000;
+    await runInDurableObject(h.stub, async instance => {
+      (instance as unknown as { store: BuildStore }).store.update(buildId, {
+        deadline_at: deadline,
+      });
+    });
+    await tick(h);
+    expect((await status(h)).activeBuild?.state).toBe('publishing');
+    expect(h.alarms.at(-1)).toBe(deadline);
+    h.gitUnavailable = false;
+    await tick(h);
+    const published = await status(h);
+    expect(published.activeBuild?.state).toBe('stopping');
+    expect(published.published).toMatchObject({ buildId });
+    await drive(h);
+    expect(await status(h)).toMatchObject({
+      activeBuild: null,
+      latestBuild: { buildId, state: 'succeeded' },
+    });
+    expect(h.stops.map(stop => stop.allocationId)).toEqual([auth.allocationId]);
+  });
+
   it('returns recent log output when no page cursor is supplied', async () => {
     const h = await setup();
     const { buildId, auth } = await readyBuild(h);

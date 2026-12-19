@@ -1072,7 +1072,7 @@ export class EnvironmentBuildCoordinator {
       case 'queued':
         return Math.min(now + PREPARING_TICK_MS, active.deadline_at);
       case 'publishing':
-        return now;
+        return Math.min(now + PREPARING_TICK_MS, active.deadline_at);
       case 'preparing':
         return Math.min(now + PREPARING_TICK_MS, active.deadline_at);
       case 'capturing':

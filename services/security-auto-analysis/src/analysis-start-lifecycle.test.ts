@@ -69,14 +69,26 @@ const triageAnalysis: SecurityFindingAnalysis = {
 function createFakeDb(rowsByCall: unknown[][]) {
   const dialect = new PgDialect();
   const statements: string[] = [];
+  const transactionStatements: string[] = [];
   const execute = vi.fn(async (statement: SQL) => {
     statements.push(dialect.sqlToQuery(statement).sql);
     return { rows: rowsByCall.shift() ?? [] };
   });
-  const transaction = vi.fn(async (callback: (tx: unknown) => Promise<unknown>) =>
-    callback({ execute })
-  );
-  return { db: { execute, transaction } as never, execute, transaction, statements };
+  const transactionExecute = vi.fn(async (statement: SQL) => {
+    transactionStatements.push(dialect.sqlToQuery(statement).sql);
+    return { rows: rowsByCall.shift() ?? [] };
+  });
+  const tx = { execute: transactionExecute };
+  const transaction = vi.fn(async (callback: (tx: unknown) => Promise<unknown>) => callback(tx));
+  return {
+    db: { execute, transaction } as never,
+    execute,
+    transaction,
+    tx,
+    transactionExecute,
+    statements,
+    transactionStatements,
+  };
 }
 
 function expectNoJsonPayloadProjection(sqlText: string) {
@@ -95,12 +107,31 @@ function expectNoJsonPayloadProjection(sqlText: string) {
   }
 }
 
+function cteBody(sqlText: string, cteName: string) {
+  const header = new RegExp(`\\b${cteName}\\s+AS MATERIALIZED\\s*\\(`, 'i').exec(sqlText);
+  if (!header) throw new Error(`Missing CTE ${cteName}`);
+  const start = header.index + header[0].length;
+  let depth = 1;
+  for (let index = start; index < sqlText.length; index++) {
+    const char = sqlText[index];
+    if (char === '(') depth++;
+    else if (char === ')') {
+      depth--;
+      if (depth === 0) return sqlText.slice(start, index);
+    }
+  }
+  throw new Error(`Unterminated CTE ${cteName}`);
+}
+
 function expectQueueLockBeforeFindingsLock(sqlText: string) {
-  const queueLock = sqlText.search(/security_analysis_queue[\s\S]*?FOR UPDATE/i);
-  const findingLock = sqlText.search(/security_findings[\s\S]*?FOR UPDATE/i);
-  expect(queueLock).toBeGreaterThanOrEqual(0);
-  expect(findingLock).toBeGreaterThanOrEqual(0);
-  expect(queueLock).toBeLessThan(findingLock);
+  const queueHeader = /\b(active_queue|queue_lock)\s+AS MATERIALIZED\b/i.exec(sqlText);
+  const findingsHeader = /\bprevious_finding\s+AS MATERIALIZED\b/i.exec(sqlText);
+  expect(queueHeader).not.toBeNull();
+  expect(findingsHeader).not.toBeNull();
+  const queueCteName = queueHeader![1]!;
+  expect(cteBody(sqlText, queueCteName)).toMatch(/\bFOR UPDATE\b/i);
+  expect(cteBody(sqlText, 'previous_finding')).toMatch(/\bFOR UPDATE\b/i);
+  expect(queueHeader!.index).toBeLessThan(findingsHeader!.index);
 }
 
 beforeEach(() => {
@@ -188,12 +219,14 @@ describe('analysis lifecycle transition query shape', () => {
     ).resolves.toEqual({ status: 'completed' });
 
     expect(fake.transaction).toHaveBeenCalledTimes(1);
-    expect(fake.execute).toHaveBeenCalledTimes(1);
-    expectQueueLockBeforeFindingsLock(fake.statements[0]!);
-    expectNoJsonPayloadProjection(fake.statements[0]!);
+    expect(fake.execute).not.toHaveBeenCalled();
+    expect(fake.transactionExecute).toHaveBeenCalledTimes(1);
+    expectQueueLockBeforeFindingsLock(fake.transactionStatements[0]!);
+    expectNoJsonPayloadProjection(fake.transactionStatements[0]!);
 
     expect(insertSecurityFindingAuditEvent).toHaveBeenCalledTimes(1);
-    const [, input] = vi.mocked(insertSecurityFindingAuditEvent).mock.calls[0]!;
+    const [auditDb, input] = vi.mocked(insertSecurityFindingAuditEvent).mock.calls[0]!;
+    expect(auditDb).toBe(fake.tx);
     expect(input).toMatchObject({
       action: SecurityAuditLogAction.FindingAnalysisCompleted,
       sourceContext: SecurityFindingAuditSourceContext.AnalysisWorker,
@@ -226,7 +259,8 @@ describe('analysis lifecycle transition query shape', () => {
     ).resolves.toEqual({ status: 'stale-attempt' });
 
     expect(fake.transaction).toHaveBeenCalledTimes(1);
-    expect(fake.execute).toHaveBeenCalledTimes(1);
+    expect(fake.execute).not.toHaveBeenCalled();
+    expect(fake.transactionExecute).toHaveBeenCalledTimes(1);
     expect(insertSecurityFindingAuditEvent).not.toHaveBeenCalled();
   });
 
@@ -313,6 +347,39 @@ describe('analysis lifecycle transition query shape', () => {
     expect(insertSecurityFindingAuditEvent).not.toHaveBeenCalled();
   });
 
+  it('rejects guarded terminal start transitions without writing an audit event', async () => {
+    const fake = createFakeDb([
+      [
+        {
+          from_state: null,
+          attempt_count: null,
+          updated_count: 0,
+          previous_analysis_status: null,
+        },
+      ],
+    ]);
+
+    await expect(
+      transitionAnalysisStartLifecycle(fake.db, {
+        claim: {
+          source: 'scheduled',
+          findingId: FINDING_ID,
+          queueRowId: 'queue-1',
+          claimToken: 'stale',
+        },
+        outcome: {
+          type: 'triage-only-completed',
+          analysis: triageAnalysis,
+        },
+      })
+    ).resolves.toEqual({ transitioned: false });
+
+    expect(fake.transaction).toHaveBeenCalledTimes(1);
+    expect(fake.execute).not.toHaveBeenCalled();
+    expect(fake.transactionExecute).toHaveBeenCalledTimes(1);
+    expect(insertSecurityFindingAuditEvent).not.toHaveBeenCalled();
+  });
+
   it('collapses terminal start writes into one transaction CTE plus audit', async () => {
     const fake = createFakeDb([
       [
@@ -341,11 +408,13 @@ describe('analysis lifecycle transition query shape', () => {
     ).resolves.toEqual({ transitioned: true, fromState: 'pending', attemptCount: 0 });
 
     expect(fake.transaction).toHaveBeenCalledTimes(1);
-    expect(fake.execute).toHaveBeenCalledTimes(1);
-    expectQueueLockBeforeFindingsLock(fake.statements[0]!);
-    expectNoJsonPayloadProjection(fake.statements[0]!);
+    expect(fake.execute).not.toHaveBeenCalled();
+    expect(fake.transactionExecute).toHaveBeenCalledTimes(1);
+    expectQueueLockBeforeFindingsLock(fake.transactionStatements[0]!);
+    expectNoJsonPayloadProjection(fake.transactionStatements[0]!);
     expect(insertSecurityFindingAuditEvent).toHaveBeenCalledTimes(1);
-    const [, input] = vi.mocked(insertSecurityFindingAuditEvent).mock.calls[0]!;
+    const [auditDb, input] = vi.mocked(insertSecurityFindingAuditEvent).mock.calls[0]!;
+    expect(auditDb).toBe(fake.tx);
     expect(input).toMatchObject({
       action: SecurityAuditLogAction.FindingAnalysisCompleted,
       beforeState: { analysis_status: 'pending' },

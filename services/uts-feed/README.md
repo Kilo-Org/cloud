@@ -116,15 +116,16 @@ Transports (`@kilocode/uts-contracts`, the shapes of `@kilocode/verify`'s ports)
 - **Widget-grant revocations** (`FeedReader.widgetRevocations(sids, options?, auth?)`):
   - reads widget-grant status through the mint Worker's `WidgetGrantReads.status`, restricted
     in production to `notifications`;
-  - requires an authenticated token with scope `uts-feed:widget-revocations.read` when
-    `auth` is presented;
+  - requires an authenticated STS token with scope `uts-feed:widget-revocations.read` in
+    production (and whenever `auth` is presented outside production);
   - refuses malformed `sids`; and
   - answers retryable `unavailable` when the `UTS_WIDGET_GRANTS` binding is absent or the read
     fails (or exceeds the per-batch guard), normalizing the mint's plain `unavailable` to carry
     `retryAfterSeconds`.
-- **Auth gate.** Every `FeedReader` method takes a trailing `auth` argument. Legacy
-  `ctx.props.caller` admission always runs first; an absent `auth` preserves the tokenless path.
-  A presented token must verify as an STS token for the method's required scope
+- **Auth gate.** Every `FeedReader` method takes a trailing `auth` argument. The
+  `ctx.props.caller` admission always runs first. In production an absent `auth` answers
+  `refused` (`reason: missing_token`); outside production a tokenless call keeps the props
+  admission alone. A presented token must verify as an STS token for the method's required scope
   (`uts-feed:revocation.read` for `jwks`, `head`, `list`, `lists`, and `bootstrap`;
   `uts-feed:widget-revocations.read` for `widgetRevocations`) with a workload identical to
   `ctx.props.caller`. Malformed or refused tokens answer `refused`, while a verifier 503 or

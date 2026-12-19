@@ -2088,6 +2088,7 @@ secrets: [APP_TWO_SECRET]
       'notifications',
       'session-ingest',
       'session-sync',
+      'sts',
       'user-data-export',
       'web',
     ];

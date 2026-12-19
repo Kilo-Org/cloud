@@ -18,13 +18,13 @@ const cloudflareDurableObjectsStub = new URL(
   import.meta.url
 ).pathname;
 
-/** Serve `.sql` imports as raw text so tests run the real DO migrations. */
+/** Serve `.sql` and `.md` imports as raw text, matching Wrangler's edge text loader. */
 function rawSql(): Plugin {
   return {
     name: 'raw-sql',
     enforce: 'pre',
     load(id) {
-      if (id.endsWith('.sql')) {
+      if (id.endsWith('.sql') || id.endsWith('.md')) {
         return `export default ${JSON.stringify(readFileSync(id, 'utf8'))};`;
       }
       return null;

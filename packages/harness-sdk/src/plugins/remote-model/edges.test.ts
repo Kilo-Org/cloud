@@ -1,7 +1,10 @@
 import { Effect, Schedule, Stream } from 'effect';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { fakeFetch, sampleRequest, sse } from '../gateway/fake.js';
+import { completionsWire } from '../gateway/wire/completions.js';
+import { responsesWire } from '../gateway/wire/responses.js';
 import { remoteModelClient } from './index.js';
+import { remoteWireFor } from './wires.js';
 
 const retry = { schedule: Schedule.recurs(0) };
 
@@ -47,4 +50,58 @@ it('rejects max effort for direct Chat Completions before sending a request', as
   );
   expect(result).toMatchObject({ failure: { reason: 'unsupported' } });
   expect(calls).toHaveLength(0);
+});
+
+it('parses classified Chat Completions frames without re-dispatching through completionsWire.toDelta', () => {
+  const toDelta = vi.spyOn(completionsWire, 'toDelta');
+  const wire = remoteWireFor('chat_completions');
+  try {
+    expect(
+      wire.toParts?.({
+        choices: [
+          {
+            delta: {
+              content: 'answer',
+              reasoning_content: 'thinking',
+              refusal: 'nope',
+              tool_calls: [
+                { index: 0, id: 'call-1', function: { name: 'weather', arguments: '{}' } },
+              ],
+            },
+          },
+        ],
+      })
+    ).toEqual([
+      { kind: 'delta', text: 'answer' },
+      { kind: 'reasoning', text: 'thinking' },
+      { kind: 'delta', text: 'nope' },
+      { kind: 'callStart', key: '0', id: 'call-1', name: 'weather', text: '{}' },
+    ]);
+    expect(wire.toParts?.({ choices: [{ delta: { content: 'plain' } }] })).toBeUndefined();
+    expect(wire.toParts?.({ choices: [{ delta: { reasoning_content: 'hmm' } }] })).toBeUndefined();
+    expect(toDelta).not.toHaveBeenCalled();
+  } finally {
+    toDelta.mockRestore();
+  }
+});
+
+it('parses classified Responses frames without re-dispatching through responsesWire.toDelta', () => {
+  const toDelta = vi.spyOn(responsesWire, 'toDelta');
+  const wire = remoteWireFor('responses');
+  try {
+    expect(wire.toParts?.({ type: 'response.refusal.delta', delta: 'cannot comply' })).toEqual([
+      { kind: 'delta', text: 'cannot comply' },
+    ]);
+    expect(
+      wire.toParts?.({
+        type: 'response.function_call_arguments.delta',
+        output_index: 2,
+        delta: '{"a":1}',
+      })
+    ).toEqual([{ kind: 'callArguments', key: '2', text: '{"a":1}' }]);
+    expect(wire.toParts?.({ type: 'response.output_text.delta', delta: 'plain' })).toBeUndefined();
+    expect(toDelta).not.toHaveBeenCalled();
+  } finally {
+    toDelta.mockRestore();
+  }
 });

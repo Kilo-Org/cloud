@@ -21,9 +21,13 @@ interface ChatCalls {
 interface ChatRefusal {
   choices: { delta: { refusal: string } }[];
 }
-interface ChatMixedReasoning {
+interface ChatFields {
   choices: {
-    delta: { content: string; reasoning?: string | null; reasoning_content?: string | null };
+    delta: {
+      content?: string | null;
+      reasoning?: string | null;
+      reasoning_content?: string | null;
+    };
   }[];
 }
 type ResponseCall =
@@ -56,58 +60,50 @@ interface ResponseRefusal {
 }
 const isChatCalls = createIs<ChatCalls>();
 const isChatRefusal = createIs<ChatRefusal>();
-const isChatMixedReasoning = createIs<ChatMixedReasoning>();
+const isChatFields = createIs<ChatFields>();
 const isResponseCall = createIs<ResponseCall>();
 const isMessageCall = createIs<MessageCall>();
 const isResponseRefusal = createIs<ResponseRefusal>();
 const isResponseFailure = createIs<ResponseFailure>();
 
-const textParts = (wire: Wire, event: unknown): WirePart[] => {
-  const part = wire.toDelta(event);
-  return part !== undefined &&
-    (part.kind === 'delta' || part.kind === 'reasoning' || part.kind === 'redacted')
-    ? [part]
-    : [];
-};
-
-const appendChatTools = (event: unknown, parts: WirePart[]): void => {
-  if (!isChatCalls(event)) {
-    return;
-  }
-  for (const call of event.choices[0]?.delta.tool_calls ?? []) {
+const chatToolParts = (calls: ChatCalls): WirePart[] =>
+  (calls.choices[0]?.delta.tool_calls ?? []).map(call => {
     const key = String(call.index);
     const text = call.function?.arguments ?? '';
     const name = call.function?.name ?? '';
     const id = call.id ?? undefined;
-    parts.push(
-      id === undefined
-        ? { kind: 'callArguments', key, text, name }
-        : { kind: 'callStart', key, id, name, text }
-    );
-  }
-};
+    return id === undefined
+      ? { kind: 'callArguments', key, text, name }
+      : { kind: 'callStart', key, id, name, text };
+  });
 
-const appendChatRefusal = (event: unknown, parts: WirePart[]): void => {
-  const refusal = isChatRefusal(event) ? event.choices[0]?.delta.refusal : undefined;
-  if (refusal !== undefined) {
-    parts.push({ kind: 'delta', text: refusal });
-  }
+const chatTextParts = (
+  delta: ChatFields['choices'][number]['delta'] | undefined,
+  refusal: string | undefined
+): WirePart[] => {
+  const content = delta?.content ?? undefined;
+  const thought = delta?.reasoning ?? delta?.reasoning_content ?? undefined;
+  return [
+    ...(content !== undefined && content.length > 0
+      ? [{ kind: 'delta' as const, text: content }]
+      : []),
+    ...(thought === undefined ? [] : [{ kind: 'reasoning' as const, text: thought }]),
+    ...(refusal === undefined ? [] : [{ kind: 'delta' as const, text: refusal }]),
+  ];
 };
 
 const chatParts = (event: unknown): readonly WirePart[] | undefined => {
-  const thought = isChatMixedReasoning(event)
-    ? (event.choices[0]?.delta.reasoning ?? event.choices[0]?.delta.reasoning_content ?? undefined)
-    : undefined;
-  if (!isChatCalls(event) && !isChatRefusal(event) && thought === undefined) {
+  const calls = isChatCalls(event) ? event : undefined;
+  const refusal = isChatRefusal(event) ? event.choices[0]?.delta.refusal : undefined;
+  const delta = isChatFields(event) ? event.choices[0]?.delta : undefined;
+  const mixed =
+    delta?.content !== undefined &&
+    delta.content !== null &&
+    (delta.reasoning ?? delta.reasoning_content ?? undefined) !== undefined;
+  if (calls === undefined && refusal === undefined && !mixed) {
     return undefined;
   }
-  const parts = textParts(completionsWire, event);
-  if (thought !== undefined && parts[0]?.kind !== 'reasoning') {
-    parts.push({ kind: 'reasoning', text: thought });
-  }
-  appendChatRefusal(event, parts);
-  appendChatTools(event, parts);
-  return parts;
+  return [...chatTextParts(delta, refusal), ...(calls === undefined ? [] : chatToolParts(calls))];
 };
 
 const responseToolPart = (event: ResponseCall): WirePart => {
@@ -132,17 +128,13 @@ const responseToolPart = (event: ResponseCall): WirePart => {
 };
 
 const responseParts = (event: unknown): readonly WirePart[] | undefined => {
-  if (!isResponseCall(event) && !isResponseRefusal(event)) {
-    return undefined;
-  }
-  const parts = textParts(responsesWire, event);
-  if (isResponseRefusal(event)) {
-    parts.push({ kind: 'delta', text: event.delta });
-  }
   if (isResponseCall(event)) {
-    parts.push(responseToolPart(event));
+    return [responseToolPart(event)];
   }
-  return parts;
+  if (isResponseRefusal(event)) {
+    return [{ kind: 'delta', text: event.delta }];
+  }
+  return undefined;
 };
 
 const messageParts = (event: unknown): readonly WirePart[] | undefined => {

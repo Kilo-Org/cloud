@@ -265,6 +265,8 @@ interface AgentPhaseResult {
 
 class UsageError extends Error {}
 
+export class TimeoutError extends Error {}
+
 export class StorageParseError extends Error {}
 
 class BatchBlockerError extends Error {
@@ -346,7 +348,7 @@ const withTimeout = async <Value>(
       promise,
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => {
-          reject(new Error(message));
+          reject(new TimeoutError(message));
         }, timeoutMs);
       }),
     ]);
@@ -840,13 +842,24 @@ type LaunchContextResult =
       readonly kind: 'failed';
     };
 
-const launchContext = async (userDataDir: string): Promise<LaunchContextResult> => {
+type LaunchPersistentContext = (
+  userDataDir: string,
+  options: { args: string[]; headless: boolean }
+) => Promise<BrowserContext>;
+
+const defaultLaunchPersistentContext: LaunchPersistentContext = (userDataDir, options) =>
+  chromium.launchPersistentContext(userDataDir, options);
+
+export const launchContext = async (
+  userDataDir: string,
+  launchPersistentContext: LaunchPersistentContext = defaultLaunchPersistentContext
+): Promise<LaunchContextResult> => {
   const launchOptions: { args: string[] } = {
     args: [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`],
   };
   const closeWhenReady = (launch: Promise<BrowserContext>): Promise<void> =>
     launch.then(context => context.close());
-  const headedLaunch = chromium.launchPersistentContext(userDataDir, {
+  const headedLaunch = launchPersistentContext(userDataDir, {
     ...launchOptions,
     headless: false,
   });
@@ -855,47 +868,51 @@ const launchContext = async (userDataDir: string): Promise<LaunchContextResult> 
   try {
     context = await withTimeout(headedLaunch, 60_000, 'browser launch timed out after 60s');
   } catch (headedError) {
-    let headedContext: BrowserContext | undefined;
-    try {
-      headedContext = await withTimeout(
-        headedLaunch,
-        30_000,
-        'the headed browser launch did not settle within 30s'
-      );
-    } catch (settleError) {
-      if (settleError instanceof Error && settleError.message.includes('did not settle')) {
-        return {
-          error: headedError,
-          headless: false,
-          kind: 'pending-cleanup',
-          pendingCleanup: closeWhenReady(headedLaunch),
-        };
-      }
-    }
-    if (headedContext !== undefined) {
-      const closePromise = headedContext.close();
+    // A headed launch that rejected outright cannot settle later, so fall
+    // straight through to headless instead of re-awaiting the rejected promise.
+    if (headedError instanceof TimeoutError) {
+      let headedContext: BrowserContext | undefined;
       try {
-        await withTimeout(closePromise, 30_000, 'headed browser close timed out');
-      } catch (closeError) {
-        if (closeError instanceof Error && closeError.message.includes('timed out')) {
+        headedContext = await withTimeout(
+          headedLaunch,
+          30_000,
+          'the headed browser launch did not settle within 30s'
+        );
+      } catch (settleError) {
+        if (settleError instanceof TimeoutError) {
           return {
-            error: closeError,
+            error: headedError,
             headless: false,
             kind: 'pending-cleanup',
-            pendingCleanup: closePromise,
+            pendingCleanup: closeWhenReady(headedLaunch),
           };
         }
-        return {
-          cleanupFailure: errorToReason(closeError),
-          context: headedContext,
-          error: closeError,
-          headless: false,
-          kind: 'failed',
-        };
+      }
+      if (headedContext !== undefined) {
+        const closePromise = headedContext.close();
+        try {
+          await withTimeout(closePromise, 30_000, 'headed browser close timed out');
+        } catch (closeError) {
+          if (closeError instanceof TimeoutError) {
+            return {
+              error: closeError,
+              headless: false,
+              kind: 'pending-cleanup',
+              pendingCleanup: closePromise,
+            };
+          }
+          return {
+            cleanupFailure: errorToReason(closeError),
+            context: headedContext,
+            error: closeError,
+            headless: false,
+            kind: 'failed',
+          };
+        }
       }
     }
 
-    const headlessLaunch = chromium.launchPersistentContext(userDataDir, {
+    const headlessLaunch = launchPersistentContext(userDataDir, {
       ...launchOptions,
       headless: true,
     });
@@ -915,11 +932,7 @@ const launchContext = async (userDataDir: string): Promise<LaunchContextResult> 
     const [existingServiceWorker] = context.serviceWorkers();
     const serviceWorker =
       existingServiceWorker ??
-      (await withTimeout(
-        context.waitForEvent('serviceworker', { timeout: 30_000 }),
-        30_000,
-        'service worker discovery timed out after 30s'
-      ));
+      (await context.waitForEvent('serviceworker', { timeout: 30_000 }));
     const extensionId = new URL(serviceWorker.url()).host;
     return { kind: 'ready', context, extensionId, headless };
   } catch (error) {

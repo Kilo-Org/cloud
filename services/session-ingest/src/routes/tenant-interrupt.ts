@@ -80,7 +80,7 @@ tenantInterruptApi.post(dispatchPath, async c => {
   c.header('cache-control', 'no-store');
   const session = c.get('utsSession');
   if (c.get('userBearer') !== 'uts' || !session) return c.json({ error: 'Unauthorized' }, 401);
-  const raw = await c.req.json().catch(() => undefined);
+  const raw: unknown = await c.req.json().catch(() => undefined);
   const selectionParsed = interruptSelectionSchema.safeParse(raw);
   const legacyParsed = selectionParsed.success ? null : interruptRequestSchema.safeParse(raw);
   if (!selectionParsed.success && !legacyParsed?.success) {

@@ -4325,10 +4325,8 @@ describe('sandbox v1 lifecycle and eviction', () => {
     });
     await alarmAt(stub);
     const retryOf = () =>
-      runInDurableObject(
-        stub,
-        (_instance, state) =>
-          state.storage.kv.get<{ nextAt: number; lastFrameAt: number; retries: number }>(retryKey)
+      runInDurableObject(stub, (_instance, state) =>
+        state.storage.kv.get<{ nextAt: number; lastFrameAt: number; retries: number }>(retryKey)
       );
     let exhaustedRetryAt: number | undefined;
     if (exhausted) {

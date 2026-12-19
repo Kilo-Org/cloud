@@ -464,13 +464,15 @@ describe('forceWorkspaceLeaseStop', () => {
 });
 
 describe('startWorkspaceStop reconnect verification', () => {
-  function harness(options: {
-    state?: AllocationState;
-    verify?: (ref: string) => Promise<boolean>;
-    ladder?: readonly number[];
-    reconnectMs?: number;
-    idleTimeoutMs?: number;
-  } = {}) {
+  function harness(
+    options: {
+      state?: AllocationState & { lastFrameAt: number };
+      verify?: (ref: string) => Promise<boolean>;
+      ladder?: readonly number[];
+      reconnectMs?: number;
+      idleTimeoutMs?: number;
+    } = {}
+  ) {
     const entries = new Map<string, unknown>();
     const storage = {
       kv: {
@@ -508,7 +510,10 @@ describe('startWorkspaceStop reconnect verification', () => {
       lastMutationAt: 0,
       idleConnectionId: 'conn-1',
     };
-    const state = options.state ?? { ...disconnected, lastFrameAt: NOW - RECONNECT_MS };
+    const state: AllocationState & { lastFrameAt: number } = options.state ?? {
+      ...disconnected,
+      lastFrameAt: NOW - RECONNECT_MS,
+    };
     const clearLastFrame = vi.fn(async () => {});
     const abortCapture = vi.fn();
     const dispatch = vi.fn(async () => state);
@@ -564,12 +569,10 @@ describe('startWorkspaceStop reconnect verification', () => {
     try {
       const h = harness({ ladder: [5_000, 10_000] });
       await expect(
-        startWorkspaceStop(
-          h.platform as never,
-          {} as never,
-          h.owners as never,
-          { kind: 'reconnect', expired: h.state }
-        )
+        startWorkspaceStop(h.platform as never, {} as never, h.owners as never, {
+          kind: 'reconnect',
+          expired: h.state,
+        })
       ).resolves.toBe(false);
       expect(h.clearLastFrame).not.toHaveBeenCalled();
       expect(h.abortCapture).not.toHaveBeenCalled();
@@ -601,12 +604,10 @@ describe('startWorkspaceStop reconnect verification', () => {
         },
       });
       await expect(
-        startWorkspaceStop(
-          h.platform as never,
-          {} as never,
-          h.owners as never,
-          { kind: 'reconnect', expired: h.state }
-        )
+        startWorkspaceStop(h.platform as never, {} as never, h.owners as never, {
+          kind: 'reconnect',
+          expired: h.state,
+        })
       ).resolves.toBe(false);
       expect(h.clearLastFrame).not.toHaveBeenCalled();
       expect(h.dispatch).not.toHaveBeenCalled();
@@ -641,12 +642,10 @@ describe('startWorkspaceStop reconnect verification', () => {
         nextAt: NOW - 1,
       });
       await expect(
-        startWorkspaceStop(
-          h.platform as never,
-          {} as never,
-          h.owners as never,
-          { kind: 'reconnect', expired: h.state }
-        )
+        startWorkspaceStop(h.platform as never, {} as never, h.owners as never, {
+          kind: 'reconnect',
+          expired: h.state,
+        })
       ).resolves.toBe(false);
       expect(h.clearLastFrame).not.toHaveBeenCalled();
       expect(h.dispatch).not.toHaveBeenCalled();
@@ -675,12 +674,10 @@ describe('startWorkspaceStop reconnect verification', () => {
         },
       });
       await expect(
-        startWorkspaceStop(
-          h.platform as never,
-          {} as never,
-          h.owners as never,
-          { kind: 'reconnect', expired: h.state }
-        )
+        startWorkspaceStop(h.platform as never, {} as never, h.owners as never, {
+          kind: 'reconnect',
+          expired: h.state,
+        })
       ).resolves.toBe(false);
       expect(h.stop.reconnectRetry(h.state)?.nextAt).toBe(NOW + 10_000);
     } finally {
@@ -706,12 +703,10 @@ describe('startWorkspaceStop reconnect verification', () => {
         nextAt: NOW,
       });
       await expect(
-        startWorkspaceStop(
-          h.platform as never,
-          {} as never,
-          h.owners as never,
-          { kind: 'reconnect', expired: h.state }
-        )
+        startWorkspaceStop(h.platform as never, {} as never, h.owners as never, {
+          kind: 'reconnect',
+          expired: h.state,
+        })
       ).resolves.toBe(false);
       expect(h.clearLastFrame).not.toHaveBeenCalled();
       expect(h.stop.reconnectRetry(h.state)).toBeUndefined();
@@ -725,6 +720,36 @@ describe('startWorkspaceStop reconnect verification', () => {
         epoch: 1,
         at: NOW,
       });
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('clears the stop flight and reschedules when committing the bounded stop fails', async () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    try {
+      const h = harness({
+        state: {
+          ...disconnected,
+          lastFrameAt: NOW - RECONNECT_MS - 600_000,
+        },
+      });
+      h.dispatch.mockRejectedValueOnce(new Error('storage unavailable'));
+      await expect(
+        startWorkspaceStop(h.platform as never, {} as never, h.owners as never, {
+          kind: 'reconnect',
+          expired: h.state,
+        })
+      ).rejects.toThrow('storage unavailable');
+      expect(h.stop.inFlight()).toBe(false);
+      expect(h.platform.reschedule).toHaveBeenCalledTimes(1);
+      await expect(
+        startWorkspaceStop(h.platform as never, {} as never, h.owners as never, {
+          kind: 'reconnect',
+          expired: h.state,
+        })
+      ).resolves.toBe(false);
+      expect(h.dispatch).toHaveBeenCalledTimes(2);
     } finally {
       nowSpy.mockRestore();
     }

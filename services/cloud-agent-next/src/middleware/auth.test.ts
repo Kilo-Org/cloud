@@ -2363,10 +2363,12 @@ describe('UTS concurrent auth lookups', () => {
     expect(ssoStartedBeforePepperFinished).toBe(true);
   });
 
-  it('dispatches service, account, and SSO lookups concurrently on pending interactions', async () => {
+  it('verifies the service token first, then overlaps account and SSO lookups on pending interactions', async () => {
     let serviceFinished = false;
     let accountStartedBeforeServiceFinished = false;
     let ssoStartedBeforeServiceFinished = false;
+    let accountFinished = false;
+    let ssoStartedBeforeAccountFinished = false;
     verifyServiceToken.mockImplementationOnce(async () => {
       await new Promise(resolve => setTimeout(resolve, 0));
       serviceFinished = true;
@@ -2374,10 +2376,13 @@ describe('UTS concurrent auth lookups', () => {
     });
     vi.mocked(findKiloUserPepper).mockImplementation(async () => {
       accountStartedBeforeServiceFinished = !serviceFinished;
+      await new Promise(resolve => setTimeout(resolve, 0));
+      accountFinished = true;
       return { pepper: null, blocked: false };
     });
     admitsInteractiveOrganizationCredential.mockImplementation(async () => {
       ssoStartedBeforeServiceFinished = !serviceFinished;
+      ssoStartedBeforeAccountFinished = !accountFinished;
       return true;
     });
     const token = await mobileToken();
@@ -2388,8 +2393,43 @@ describe('UTS concurrent auth lookups', () => {
     });
 
     expect(response.status).toBe(200);
-    expect(accountStartedBeforeServiceFinished).toBe(true);
-    expect(ssoStartedBeforeServiceFinished).toBe(true);
+    expect(accountStartedBeforeServiceFinished).toBe(false);
+    expect(ssoStartedBeforeServiceFinished).toBe(false);
+    expect(ssoStartedBeforeAccountFinished).toBe(true);
+  });
+
+  it('returns a service-token refusal without starting account or SSO lookups', async () => {
+    verifyServiceToken.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      reason: 'denied',
+      response: new Response(null, { status: 403 }),
+    } as never);
+    const token = await mobileToken();
+
+    const response = await request(token, {
+      path: '/trpc/getPendingInteractions',
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+
+    expect(response.status).toBe(403);
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+  });
+
+  it('returns an account refusal without waiting for a slow SSO lookup', async () => {
+    vi.mocked(findKiloUserPepper).mockResolvedValue(undefined);
+    admitsInteractiveOrganizationCredential.mockImplementation(
+      () => new Promise(() => undefined)
+    );
+    const token = await mobileToken();
+
+    const response = await request(token, {
+      path: '/trpc/getPendingInteractions',
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+
+    expect(response.status).toBe(401);
   });
 
   it('keeps user pepper refusal ahead of an SSO refusal on the main UTS gate', async () => {

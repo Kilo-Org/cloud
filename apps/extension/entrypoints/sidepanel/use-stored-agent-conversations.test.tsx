@@ -5,20 +5,27 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+interface StoredItem {
+  readonly key: string;
+  readonly value: unknown;
+}
+
 const storageMocks = vi.hoisted(() => ({
-  getItem: vi.fn(),
-  getItems: vi.fn(),
-  removeItem: vi.fn(),
-  removeItems: vi.fn(),
-  setItem: vi.fn(),
-  setItems: vi.fn(),
+  getItem: vi.fn<(key: string) => Promise<unknown>>(),
+  getItems: vi.fn<(keys: readonly string[]) => Promise<readonly StoredItem[]>>(),
+  removeItem: vi.fn<(key: string) => Promise<void>>(),
+  removeItems: vi.fn<(keys: readonly string[]) => Promise<void>>(),
+  setItem: vi.fn<(key: string, value: unknown) => Promise<void>>(),
+  setItems: vi.fn<(items: readonly StoredItem[]) => Promise<void>>(),
 }));
 
 vi.mock('#imports', () => ({ storage: storageMocks }));
 
 import { setAccountScope } from '@/src/shared/account-scope';
 import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
+import { storedConversationIndexSchema } from './agent-conversation-schemas';
 import {
+  MAX_STORED_EVENTS_PER_CONVERSATION,
   deleteStoredConversation,
   updateStoredConversationEvents,
   updateStoredConversationSettings,
@@ -37,9 +44,9 @@ const legacyKey = 'local:kiloAgentConversation';
 const itemKey = (id: string, account: string | null = null): string =>
   account === null
     ? `local:kiloAgentConversationItem::${encodeURIComponent(id)}`
-    : `local:kiloAgentConversationItem:${account}::${encodeURIComponent(id)}`;
+    : `local:kiloAgentConversationItem:${encodeURIComponent(account)}::${encodeURIComponent(id)}`;
 
-let storedValues: Map<string, unknown> = new Map();
+let storedValues = new Map<string, unknown>();
 
 const storedConversationStore = {
   activeConversationId: 'stored',
@@ -110,14 +117,13 @@ const setConversationText = (
     )
   );
 
-const writtenItems = (callIndex = -1): { key: string; value: unknown }[] =>
-  (mockSetItems.mock.calls.at(callIndex)?.[0] as { key: string; value: unknown }[] | undefined) ??
-  [];
+const writtenItems = (callIndex = -1): readonly StoredItem[] =>
+  mockSetItems.mock.calls.at(callIndex)?.[0] ?? [];
 
 const writtenKeys = (callIndex = -1): string[] => writtenItems(callIndex).map(item => item.key);
 
-const removedKeys = (callIndex = -1): string[] =>
-  (mockRemoveItems.mock.calls.at(callIndex)?.[0] as string[] | undefined) ?? [];
+const removedKeys = (callIndex = -1): readonly string[] =>
+  mockRemoveItems.mock.calls.at(callIndex)?.[0] ?? [];
 
 let hook: ReturnType<typeof useStoredAgentConversations> | undefined;
 
@@ -262,23 +268,30 @@ describe('useStoredAgentConversations persistence', () => {
 
     renderHook();
     await waitForInitialSync();
-    expect(mockGetItem).toHaveBeenCalledTimes(1);
-    expect(mockGetItem).toHaveBeenCalledWith(conversationKey);
-    expect(mockGetItem).not.toHaveBeenCalledWith(legacyKey);
-    expect(mockRemoveItem).toHaveBeenCalledTimes(1);
-    expect(writtenKeys()).toContain(conversationKey);
-    expect(writtenKeys()).toContain(itemKey('stored'));
-    expect(storedValues.get(conversationKey)).toMatchObject({
-      conversations: [{ id: 'stored', title: 'Stored' }],
-      version: 2,
+
+    const storedIndex = storedConversationIndexSchema.parse(storedValues.get(conversationKey));
+    expect({
+      getItemCalls: mockGetItem.mock.calls,
+      item: storedValues.get(itemKey('stored')),
+      removeItemCalls: mockRemoveItem.mock.calls,
+      storedIndex: {
+        conversations: storedIndex.conversations.map(({ id, title }) => ({ id, title })),
+        version: storedIndex.version,
+      },
+      writtenKeys: writtenKeys(),
+    }).toStrictEqual({
+      getItemCalls: [[conversationKey]],
+      item: {
+        events: [{ id: 'event-1', role: 'user', text: 'hi', type: 'message' }],
+      },
+      removeItemCalls: [[legacyKey]],
+      storedIndex: {
+        conversations: [{ id: 'stored', title: 'Stored' }],
+        version: 2,
+      },
+      writtenKeys: [itemKey('stored'), conversationKey],
     });
-    expect(
-      (storedValues.get(conversationKey) as { conversations: Record<string, unknown>[] })
-        .conversations[0]
-    ).not.toHaveProperty('events');
-    expect(storedValues.get(itemKey('stored'))).toStrictEqual({
-      events: [{ id: 'event-1', role: 'user', text: 'hi', type: 'message' }],
-    });
+    expect(storedIndex.conversations[0]).not.toHaveProperty('events');
 
     clearWrites();
     await act(async () => {
@@ -287,8 +300,9 @@ describe('useStoredAgentConversations persistence', () => {
     await new Promise(resolve => {
       setTimeout(resolve, 0);
     });
-    expect(mockSetItems).not.toHaveBeenCalled();
-    expect(mockRemoveItem).not.toHaveBeenCalled();
+    expect([mockSetItems.mock.calls.length, mockRemoveItem.mock.calls.length]).toStrictEqual([
+      0, 0,
+    ]);
   });
 
   it('retries lingering legacy cleanup for a persisted store when removal fails', async () => {
@@ -432,12 +446,9 @@ describe('useStoredAgentConversations persistence', () => {
     await waitFor(() => {
       expect(mockSetItems).toHaveBeenCalledTimes(2);
     });
-    expect(writtenItems()).toContainEqual(
-      expect.objectContaining({
-        key: conversationKey,
-        value: expect.objectContaining({ activeConversationId: 'newer' }),
-      })
-    );
+    expect(writtenItems().find(item => item.key === conversationKey)?.value).toMatchObject({
+      activeConversationId: 'newer',
+    });
   });
 
   it('keeps streaming deltas in memory until an explicit flush writes once', async () => {
@@ -591,12 +602,9 @@ describe('useStoredAgentConversations persistence', () => {
     await waitFor(() => {
       expect(mockSetItems).toHaveBeenCalledTimes(2);
     });
-    expect(writtenItems()).toContainEqual(
-      expect.objectContaining({
-        key: conversationKey,
-        value: expect.objectContaining({ activeConversationId: 'latest' }),
-      })
-    );
+    expect(writtenItems().find(item => item.key === conversationKey)?.value).toMatchObject({
+      activeConversationId: 'latest',
+    });
   });
 
   it('hydrates partitioned items in one batched read and skips the legacy key', async () => {
@@ -623,12 +631,12 @@ describe('useStoredAgentConversations persistence', () => {
     renderHook();
     await waitForInitialSync();
 
-    expect(mockGetItem).toHaveBeenCalledTimes(1);
-    expect(mockGetItem).toHaveBeenCalledWith(conversationKey);
-    expect(mockGetItems).toHaveBeenCalledTimes(1);
-    expect(mockGetItems.mock.calls[0]?.[0]).toStrictEqual([itemKey('a'), itemKey('b')]);
-    expect(hook?.[0].conversations.map(conversation => conversation.id)).toStrictEqual(['a', 'b']);
-    expect(mockSetItems).not.toHaveBeenCalled();
+    expect([
+      mockGetItem.mock.calls,
+      mockGetItems.mock.calls,
+      hook?.[0].conversations.map(conversation => conversation.id),
+      mockSetItems.mock.calls,
+    ]).toStrictEqual([[[conversationKey]], [[[itemKey('a'), itemKey('b')]]], ['a', 'b'], []]);
   });
 
   it('writes only dirty conversation items and changed index metadata', async () => {
@@ -663,8 +671,7 @@ describe('useStoredAgentConversations persistence', () => {
       expect(mockSetItems).toHaveBeenCalledTimes(1);
     });
     const eventChangeKeys = writtenKeys();
-    expect(eventChangeKeys).toContain(itemKey('a'));
-    expect(eventChangeKeys).toContain(conversationKey);
+    expect(eventChangeKeys).toStrictEqual([itemKey('a'), conversationKey]);
     expect(eventChangeKeys).not.toContain(itemKey('b'));
 
     clearWrites();
@@ -710,6 +717,74 @@ describe('useStoredAgentConversations persistence', () => {
     });
     expect(removedKeys()).toStrictEqual([itemKey('b')]);
     expect(storedValues.has(itemKey('b'))).toBe(false);
+  });
+
+  it('does not rewrite a trimmed conversation when its events are unchanged', async () => {
+    const events = Array.from(
+      { length: MAX_STORED_EVENTS_PER_CONVERSATION + 10 },
+      (_value, index) => ({
+        id: index === 0 ? 'user-1' : `assistant-${index}`,
+        role: index === 0 ? ('user' as const) : ('assistant' as const),
+        text: 'message',
+        type: 'message' as const,
+      })
+    );
+    storedValues.set(conversationKey, {
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events,
+          id: 'conversation-1',
+          title: 'Long conversation',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    });
+
+    renderHook();
+    await waitForInitialSync();
+    clearWrites();
+
+    await act(async () => {
+      hook![1](previous => ({ ...previous }));
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+    expect(mockSetItems).not.toHaveBeenCalled();
+  });
+
+  it('keeps unloaded conversation metadata and its item key when an item fails to load', async () => {
+    const partitionedStore: StoredAgentConversationStore = {
+      activeConversationId: 'a',
+      conversations: [
+        {
+          events: [{ id: 'a-1', role: 'user', text: 'first', type: 'message' }],
+          id: 'a',
+          title: 'A',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+        {
+          events: [{ id: 'b-1', role: 'user', text: 'second', type: 'message' }],
+          id: 'b',
+          title: 'B',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['a', 'b'],
+    };
+    seedPartitionedStore(partitionedStore);
+    const brokenItem = { events: 'not-an-array' };
+    storedValues.set(itemKey('b'), brokenItem);
+
+    renderHook();
+    await waitForInitialSync();
+
+    expect(mockRemoveItems).not.toHaveBeenCalled();
+    expect(storedValues.get(itemKey('b'))).toBe(brokenItem);
+    const storedIndex = storedConversationIndexSchema.parse(storedValues.get(conversationKey));
+    expect(storedIndex.conversations.map(conversation => conversation.id)).toContain('b');
   });
 
   it('removes the per-conversation key for an evicted conversation', async () => {

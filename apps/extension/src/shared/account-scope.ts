@@ -23,7 +23,7 @@ export const conversationItemStoreKey = (
 ): `local:${string}` =>
   subject === null
     ? `${AGENT_CONVERSATION_ITEM_STORE_KEY}::${encodeURIComponent(conversationId)}`
-    : `${AGENT_CONVERSATION_ITEM_STORE_KEY}:${subject}::${encodeURIComponent(conversationId)}`;
+    : `${AGENT_CONVERSATION_ITEM_STORE_KEY}:${encodeURIComponent(subject)}::${encodeURIComponent(conversationId)}`;
 
 let currentAccount: string | null = null;
 let scopeGeneration = 0;
@@ -55,19 +55,28 @@ export const accountStoreKey = <Key extends string>(
   subject: string
 ): `${Key}:${string}` => `${key}:${subject}`;
 
+const decodeAccountSubject = (value: string): string => {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+};
+
 /** The account a scoped key belongs to, or `null` for an unkeyed (legacy) key. */
 export const scopedKeyAccount = (key: string): string | null => {
   for (const base of ACCOUNT_SCOPED_STORE_KEYS) {
-    if (key.startsWith(`${base}::`)) {
-      return null;
-    }
-    if (key.startsWith(`${base}:`)) {
-      const remainder = key.slice(base.length + 1);
-      if (base === AGENT_CONVERSATION_ITEM_STORE_KEY) {
-        const separator = remainder.indexOf('::');
-        return separator === -1 ? remainder : remainder.slice(0, separator);
+    if (base === AGENT_CONVERSATION_ITEM_STORE_KEY) {
+      if (key.startsWith(`${base}::`)) {
+        return null;
       }
-      return remainder;
+      if (key.startsWith(`${base}:`)) {
+        const remainder = key.slice(base.length + 1);
+        const separator = remainder.lastIndexOf('::');
+        return decodeAccountSubject(separator === -1 ? remainder : remainder.slice(0, separator));
+      }
+    } else if (key.startsWith(`${base}:`)) {
+      return key.slice(base.length + 1);
     }
   }
   return null;

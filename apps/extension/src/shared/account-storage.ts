@@ -90,7 +90,7 @@ export const migrateAccountStorage = async (
     }
   );
   const itemPrefix = `${AGENT_CONVERSATION_ITEM_STORE_KEY.slice('local:'.length)}::`;
-  const itemNamePrefix = `${AGENT_CONVERSATION_ITEM_STORE_KEY.slice('local:'.length)}:${subject}::`;
+  const itemNamePrefix = `${AGENT_CONVERSATION_ITEM_STORE_KEY.slice('local:'.length)}:${encodeURIComponent(subject)}::`;
   const itemMoves = Object.keys(snapshot).flatMap(
     (name): [LocalStorageKey, LocalStorageKey, unknown][] => {
       if (!name.startsWith(itemPrefix)) {

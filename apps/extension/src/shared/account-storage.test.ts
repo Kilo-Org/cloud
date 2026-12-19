@@ -107,6 +107,61 @@ describe('account storage on sign-out', () => {
     });
   });
 
+  it('attributes encoded per-conversation item keys to their exact subject', async () => {
+    const { local, storage } = createLocalStorage({
+      'kiloAgentConversationItem:team%3A%3Aalice::conv-1': { events: ['alice'] },
+      'kiloAgentConversationItem:team%3A%3Abob::conv-2': { events: ['bob'] },
+    });
+
+    await clearAccountStorage(storage, 'user-1');
+    expect(local.get('kiloAgentConversationItem:team%3A%3Aalice::conv-1')).toStrictEqual({
+      events: ['alice'],
+    });
+    expect(local.get('kiloAgentConversationItem:team%3A%3Abob::conv-2')).toStrictEqual({
+      events: ['bob'],
+    });
+
+    await clearAccountStorage(storage, 'team::alice');
+    expect(local.has('kiloAgentConversationItem:team%3A%3Aalice::conv-1')).toBe(false);
+    expect(local.get('kiloAgentConversationItem:team%3A%3Abob::conv-2')).toStrictEqual({
+      events: ['bob'],
+    });
+  });
+
+  it('attributes a colon-prefixed subject to its account', async () => {
+    const { local, storage } = createLocalStorage({
+      'kiloAgentConversationItem:%3Aalice::conv-1': { events: ['alice'] },
+      kiloAgentConversations: { conversations: ['legacy'] },
+      'kiloAgentConversations::alice': { conversations: ['alice'] },
+    });
+
+    await clearAccountStorage(storage, 'user-1');
+    expect(local.has('kiloAgentConversations')).toBe(false);
+    expect(local.get('kiloAgentConversations::alice')).toStrictEqual({
+      conversations: ['alice'],
+    });
+    expect(local.get('kiloAgentConversationItem:%3Aalice::conv-1')).toStrictEqual({
+      events: ['alice'],
+    });
+
+    await clearAccountStorage(storage, ':alice');
+    expect(local.has('kiloAgentConversations::alice')).toBe(false);
+    expect(local.has('kiloAgentConversationItem:%3Aalice::conv-1')).toBe(false);
+  });
+
+  it('migrates unkeyed conversation items under the encoded subject key', async () => {
+    const { local, storage } = createLocalStorage({
+      'kiloAgentConversationItem::conv-1': { events: ['legacy'] },
+    });
+
+    await migrateAccountStorage(storage, 'team::alice');
+
+    expect(local.get('kiloAgentConversationItem:team%3A%3Aalice::conv-1')).toStrictEqual({
+      events: ['legacy'],
+    });
+    expect(local.has('kiloAgentConversationItem::conv-1')).toBe(false);
+  });
+
   it('migrates unkeyed stores to the first admitted account exactly once', async () => {
     const { local, storage } = createLocalStorage({
       kiloAgentConversation: { events: [] },

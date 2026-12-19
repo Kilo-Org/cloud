@@ -473,7 +473,7 @@ export const seedExtensionStorageAndReload = async (
         mirrored[`${key}:${subject}`] = value;
       } else if (key.startsWith('kiloAgentConversationItem::')) {
         mirrored[
-          `kiloAgentConversationItem:${subject}${key.slice('kiloAgentConversationItem'.length)}`
+          `kiloAgentConversationItem:${encodeURIComponent(subject)}${key.slice('kiloAgentConversationItem'.length)}`
         ] = value;
       } else {
         mirrored[key] = value;
@@ -537,7 +537,7 @@ export const setExtensionStorage = async (
             mirrored[`${key}:${subject}`] = value;
           } else if (key.startsWith('kiloAgentConversationItem::')) {
             mirrored[
-              `kiloAgentConversationItem:${subject}${key.slice('kiloAgentConversationItem'.length)}`
+              `kiloAgentConversationItem:${encodeURIComponent(subject)}${key.slice('kiloAgentConversationItem'.length)}`
             ] = value;
           } else {
             mirrored[key] = value;

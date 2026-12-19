@@ -271,15 +271,45 @@ const normalizeConversationEvents = (value: unknown): AgentConversationEvent[] |
   return normalizeParsedConversationEvents(parsed.data);
 };
 
+const isUserMessageEvent = (event: AgentConversationEvent): boolean =>
+  event.type === 'message' && event.role === 'user';
+
+const findLastUserMessageBefore = (
+  events: readonly AgentConversationEvent[],
+  beforeIndex: number
+): AgentConversationEvent | undefined => {
+  for (let index = beforeIndex - 1; index >= 0; index -= 1) {
+    const event = events[index];
+    if (event !== undefined && isUserMessageEvent(event)) {
+      return event;
+    }
+  }
+  return undefined;
+};
+
 const trimConversationEvents = (events: AgentConversationEvent[]): AgentConversationEvent[] => {
   if (events.length <= MAX_STORED_EVENTS_PER_CONVERSATION) {
     return events;
   }
-  let start = events.length - MAX_STORED_EVENTS_PER_CONVERSATION;
-  while (start < events.length && events[start]?.type === 'tool-result') {
-    start += 1;
+  const maxRetained = MAX_STORED_EVENTS_PER_CONVERSATION;
+  const start = events.length - maxRetained;
+  let retained = events.slice(start);
+  if (!retained.some(event => isUserMessageEvent(event))) {
+    const lastUserMessage = findLastUserMessageBefore(events, start);
+    if (lastUserMessage !== undefined) {
+      retained = [lastUserMessage, ...events.slice(events.length - (maxRetained - 1))];
+    }
   }
-  return events.slice(start);
+  const retainedToolCallIds = new Set<string>();
+  for (const event of retained) {
+    if (event.type === 'tool-call') {
+      retainedToolCallIds.add(event.id);
+    }
+  }
+  const filtered = retained.filter(
+    event => event.type !== 'tool-result' || retainedToolCallIds.has(event.toolCallId)
+  );
+  return filtered.length === retained.length ? retained : filtered;
 };
 
 export const applyConversationRetention = (
@@ -297,8 +327,7 @@ export const applyConversationRetention = (
 
   const retained = conversations ?? store.conversations;
   if (retained.length > MAX_STORED_CONVERSATIONS) {
-    const protectedIds = new Set(store.openConversationIds);
-    protectedIds.add(store.activeConversationId);
+    const protectedIds = new Set([...store.openConversationIds, store.activeConversationId]);
     const evictable = retained
       .filter(conversation => !protectedIds.has(conversation.id))
       .toSorted((first, second) => first.updatedAt.localeCompare(second.updatedAt))
@@ -358,17 +387,11 @@ export const toPersistedConversationStore = (
   return conversations === undefined ? retained : { ...retained, conversations };
 };
 
+type StoredConversationMetadata = StoredConversationIndex['conversations'][number];
+
 const toStoredConversationMetadata = (
   conversation: StoredAgentConversation
-): {
-  readonly id: string;
-  readonly mode?: 'dangerous' | 'safe';
-  readonly model?: string;
-  readonly selectedTabId?: number;
-  readonly thinkingEffort?: string;
-  readonly title: string;
-  readonly updatedAt: string;
-} => ({
+): StoredConversationMetadata => ({
   id: conversation.id,
   ...(conversation.mode === undefined ? {} : { mode: conversation.mode }),
   ...(conversation.model === undefined ? {} : { model: conversation.model }),
@@ -382,9 +405,15 @@ const toStoredConversationMetadata = (
   updatedAt: conversation.updatedAt,
 });
 
-const toPersistedConversationIndex = (store: StoredAgentConversationStore) => ({
+const toPersistedConversationIndex = (
+  store: StoredAgentConversationStore,
+  skippedConversations: readonly StoredConversationMetadata[] = []
+) => ({
   activeConversationId: store.activeConversationId,
-  conversations: store.conversations.map(toStoredConversationMetadata),
+  conversations: [
+    ...store.conversations.map(toStoredConversationMetadata),
+    ...skippedConversations,
+  ],
   openConversationIds: [...store.openConversationIds],
   version: 2 as const,
 });
@@ -395,6 +424,7 @@ export interface PersistedConversationSnapshot {
   readonly conversations: ReadonlyMap<string, StoredAgentConversation>;
   readonly knownConversationIds: ReadonlySet<string>;
   readonly openConversationIds: readonly string[];
+  readonly skippedConversations?: readonly StoredConversationMetadata[];
   readonly sourceEvents: ReadonlyMap<string, AgentConversationEvent[]>;
 }
 
@@ -419,9 +449,22 @@ const sameConversationMetadata = (
   first.title === second.title &&
   first.updatedAt === second.updatedAt;
 
+const sameSkippedConversations = (
+  previous: readonly StoredConversationMetadata[] | undefined,
+  next: readonly StoredConversationMetadata[]
+): boolean => {
+  if (previous === undefined) {
+    return next.length === 0;
+  }
+  return (
+    previous.length === next.length && previous.every((metadata, index) => metadata === next[index])
+  );
+};
+
 const sameIndexMetadata = (
   snapshot: PersistedConversationSnapshot,
-  store: StoredAgentConversationStore
+  store: StoredAgentConversationStore,
+  skippedConversations: readonly StoredConversationMetadata[]
 ): boolean =>
   snapshot.activeConversationId === store.activeConversationId &&
   sameStringList(snapshot.openConversationIds, store.openConversationIds) &&
@@ -430,7 +473,21 @@ const sameIndexMetadata = (
     const previousId = snapshot.conversationOrder[index];
     const previous = previousId === undefined ? undefined : snapshot.conversations.get(previousId);
     return previous !== undefined && sameConversationMetadata(previous, conversation);
-  });
+  }) &&
+  sameSkippedConversations(snapshot.skippedConversations, skippedConversations);
+
+const sameEventList = (
+  previous: readonly AgentConversationEvent[] | undefined,
+  next: readonly AgentConversationEvent[]
+): boolean => {
+  if (previous === next) {
+    return true;
+  }
+  if (previous === undefined || previous.length !== next.length) {
+    return false;
+  }
+  return previous.every((event, index) => event === next[index]);
+};
 
 type MaybePromise<Value> = Promise<Value> | Value;
 
@@ -442,11 +499,41 @@ interface ConversationBatchStorage {
   removeItems?(keys: readonly `local:${string}`[]): MaybePromise<void>;
 }
 
+// oxlint-disable-next-line typescript/no-unsafe-type-assertion, anti-slop/no-chained-type-assertions -- WXT's storage type omits the optional batch methods probed at runtime.
 const batchStorage = storage as unknown as ConversationBatchStorage;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- batch storage returns are normalized across WXT's array and record shapes.
   typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const recordConversationItems = (
+  values: Map<string, unknown>,
+  keys: readonly `local:${string}`[],
+  raw: unknown
+): void => {
+  if (Array.isArray(raw)) {
+    for (const [index, entry] of raw.entries()) {
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- batch entry keys are validated structurally before reading.
+      if (isRecord(entry) && typeof entry['key'] === 'string' && 'value' in entry) {
+        values.set(entry['key'], entry['value']);
+      } else {
+        const key = keys[index];
+        if (key !== undefined) {
+          values.set(key, entry);
+        }
+      }
+    }
+    return;
+  }
+  if (!isRecord(raw)) {
+    return;
+  }
+  for (const key of keys) {
+    if (Object.hasOwn(raw, key)) {
+      values.set(key, raw[key]);
+    }
+  }
+};
 
 const readConversationItems = async (
   keys: readonly `local:${string}`[]
@@ -456,26 +543,7 @@ const readConversationItems = async (
     return values;
   }
   if (batchStorage.getItems !== undefined) {
-    const raw = await batchStorage.getItems(keys);
-    if (Array.isArray(raw)) {
-      for (const [index, entry] of raw.entries()) {
-        // oxlint-disable-next-line anti-slop/no-runtime-typeof -- batch entry keys are validated structurally before reading.
-        if (isRecord(entry) && typeof entry['key'] === 'string' && 'value' in entry) {
-          values.set(entry['key'], entry['value']);
-        } else {
-          const key = keys[index];
-          if (key !== undefined) {
-            values.set(key, entry);
-          }
-        }
-      }
-    } else if (isRecord(raw)) {
-      for (const key of keys) {
-        if (Object.hasOwn(raw, key)) {
-          values.set(key, raw[key]);
-        }
-      }
-    }
+    recordConversationItems(values, keys, await batchStorage.getItems(keys));
     return values;
   }
   const entries = await Promise.all(
@@ -553,34 +621,39 @@ const loadPartitionedConversationStore = async (
   }
 
   const loadedConversations: StoredAgentConversation[] = [];
+  const skippedConversations: StoredConversationMetadata[] = [];
   for (const [position, metadata] of index.conversations.entries()) {
     const itemKey = itemKeys[position];
     const parsedItem = storedConversationEventsSchema.safeParse(
       itemKey === undefined ? undefined : items.get(itemKey)
     );
-    if (!parsedItem.success) {
-      continue;
+    if (parsedItem.success) {
+      loadedConversations.push({
+        events: normalizeParsedConversationEvents(parsedItem.data.events),
+        id: metadata.id,
+        ...(metadata.mode === undefined ? {} : { mode: metadata.mode }),
+        ...(metadata.model === undefined ? {} : { model: metadata.model }),
+        ...(metadata.selectedTabId === undefined ? {} : { selectedTabId: metadata.selectedTabId }),
+        ...(metadata.thinkingEffort === undefined
+          ? {}
+          : { thinkingEffort: metadata.thinkingEffort }),
+        title: metadata.title,
+        updatedAt: metadata.updatedAt ?? new Date().toISOString(),
+      });
+    } else {
+      skippedConversations.push(metadata);
     }
-    loadedConversations.push({
-      events: normalizeParsedConversationEvents(parsedItem.data.events),
-      id: metadata.id,
-      ...(metadata.mode === undefined ? {} : { mode: metadata.mode }),
-      ...(metadata.model === undefined ? {} : { model: metadata.model }),
-      ...(metadata.selectedTabId === undefined ? {} : { selectedTabId: metadata.selectedTabId }),
-      ...(metadata.thinkingEffort === undefined ? {} : { thinkingEffort: metadata.thinkingEffort }),
-      title: metadata.title,
-      updatedAt: metadata.updatedAt ?? new Date().toISOString(),
-    });
   }
 
   const persistedSnapshot: PersistedConversationSnapshot = {
     activeConversationId: index.activeConversationId,
-    conversationOrder: index.conversations.map(conversation => conversation.id),
+    conversationOrder: loadedConversations.map(conversation => conversation.id),
     conversations: new Map(
       loadedConversations.map(conversation => [conversation.id, conversation])
     ),
     knownConversationIds: new Set(index.conversations.map(conversation => conversation.id)),
     openConversationIds: [...index.openConversationIds],
+    skippedConversations,
     sourceEvents: new Map(
       loadedConversations.map(conversation => [conversation.id, conversation.events])
     ),
@@ -676,8 +749,9 @@ export const planConversationPersistence = ({
   const itemWrites: { readonly key: `local:${string}`; readonly value: unknown }[] = [];
 
   for (const conversation of retained.conversations) {
+    const previousEvents = previous?.sourceEvents.get(conversation.id);
     const dirty =
-      previous === undefined || previous.sourceEvents.get(conversation.id) !== conversation.events;
+      previousEvents === undefined || !sameEventList(previousEvents, conversation.events);
     let conversationToPersist = conversation;
     if (dirty) {
       const events = toPersistedConversationEvents(conversation.events);
@@ -691,15 +765,26 @@ export const planConversationPersistence = ({
     persistedConversations.push(conversationToPersist);
   }
 
-  const indexChanged = previous === undefined || !sameIndexMetadata(previous, retained);
-  const writes = indexChanged
-    ? [{ key: storeKey, value: toPersistedConversationIndex(retained) }, ...itemWrites]
-    : itemWrites;
   const currentIds = new Set(persistedConversations.map(conversation => conversation.id));
+  const skippedConversations = (previous?.skippedConversations ?? []).filter(
+    metadata => !currentIds.has(metadata.id)
+  );
+  const skippedIds = new Set(skippedConversations.map(metadata => metadata.id));
+  const indexChanged =
+    previous === undefined || !sameIndexMetadata(previous, retained, skippedConversations);
+  const writes = indexChanged
+    ? [
+        ...itemWrites,
+        {
+          key: storeKey,
+          value: toPersistedConversationIndex(retained, skippedConversations),
+        },
+      ]
+    : itemWrites;
   const removeKeys: `local:${string}`[] = [];
   if (previous !== undefined) {
     for (const conversationId of previous.knownConversationIds) {
-      if (!currentIds.has(conversationId)) {
+      if (!currentIds.has(conversationId) && !skippedIds.has(conversationId)) {
         removeKeys.push(conversationItemStoreKey(account, conversationId));
       }
     }
@@ -710,8 +795,9 @@ export const planConversationPersistence = ({
     conversations: new Map(
       persistedConversations.map(conversation => [conversation.id, conversation])
     ),
-    knownConversationIds: currentIds,
+    knownConversationIds: new Set([...currentIds, ...skippedIds]),
     openConversationIds: [...retained.openConversationIds],
+    skippedConversations,
     sourceEvents: new Map(
       retained.conversations.map(conversation => [conversation.id, conversation.events])
     ),
@@ -722,14 +808,14 @@ export const planConversationPersistence = ({
 const persistConversationWrite = async (
   write: PendingConversationWrite,
   needsLegacyCleanup: { current: boolean },
-  persistedSnapshot: { current: PersistedConversationSnapshot | undefined }
+  persistedSnapshot: { current: PersistedConversationSnapshot | null }
 ): Promise<void> => {
   if (accountScopeGeneration() !== write.generation) {
     return;
   }
   const plan = planConversationPersistence({
     account: write.account,
-    previous: persistedSnapshot.current,
+    previous: persistedSnapshot.current ?? undefined,
     store: write.store,
     storeKey: write.storeKey,
   });
@@ -765,7 +851,7 @@ const persistConversationWrite = async (
 const flushConversationWrites = async (
   state: ConversationWriteState,
   needsLegacyCleanup: { current: boolean },
-  persistedSnapshot: { current: PersistedConversationSnapshot | undefined }
+  persistedSnapshot: { current: PersistedConversationSnapshot | null }
 ): Promise<void> => {
   try {
     while (state.pending !== undefined) {
@@ -809,7 +895,7 @@ export const useStoredAgentConversations = (
   });
   const needsLegacyCleanupRef = useRef(false);
   const writeStateRef = useRef<ConversationWriteState>({ inFlight: false, pending: undefined });
-  const persistedSnapshotRef = useRef<PersistedConversationSnapshot | undefined>(undefined);
+  const persistedSnapshotRef = useRef<PersistedConversationSnapshot | null>(null);
   const scopeRef = useRef<ConversationStoreScope | null>(null);
   const storeRef = useRef(storeState);
   const isLoadedRef = useRef(false);
@@ -889,7 +975,8 @@ export const useStoredAgentConversations = (
         storeKey: loadedStore.storeKey,
       };
       needsLegacyCleanupRef.current = loadedStore.needsLegacyCleanup;
-      persistedSnapshotRef.current = loadedStore.persistedSnapshot;
+      persistedSnapshotRef.current = loadedStore.persistedSnapshot ?? null;
+
       storeRef.current = loadedStore.store;
       pendingPersistRef.current = true;
       setStoreState(loadedStore.store);

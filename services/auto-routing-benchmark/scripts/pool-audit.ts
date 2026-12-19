@@ -99,7 +99,13 @@ async function main() {
   const parsedRows = parseAaRows(snapshot);
   const matchedCandidates: MatchedCandidateInput[] = [];
   for (const aaRow of parsedRows) {
-    const kiloId = catalogByNorm.get(aaRow.baseModelKey);
+    const exactKey = aaRow.modelName
+      .replace(/,.*$/, '')
+      .replace(/\([^)]*\)/g, ' ')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+    const kiloId = catalogByNorm.get(exactKey) ?? catalogByNorm.get(aaRow.baseModelKey);
     if (kiloId) matchedCandidates.push({ kiloId, aaRow });
   }
 

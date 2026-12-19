@@ -71,7 +71,11 @@ describe('KiloClaw secrets sealed with Cloud KMS', () => {
   it('seals provision channels and secrets under the stored ki_ sandbox with no status read', async () => {
     const { sealer, open } = kmsFixture();
     const { status, reads } = statusOf(null);
-    const writer = kiloClawSecretSealer({ userId: USER_ID, instance: keyedInstance }, status, sealer);
+    const writer = kiloClawSecretSealer(
+      { userId: USER_ID, instance: keyedInstance },
+      status,
+      sealer
+    );
 
     const channels = await encryptProvisionChannelsForWorker(
       { telegramBotToken: 'tg-token', slackBotToken: undefined },
@@ -85,7 +89,10 @@ describe('KiloClaw secrets sealed with Cloud KMS', () => {
     expect(reads).toEqual([]);
     expect(Object.keys(channels ?? {})).toEqual(['telegramBotToken']);
     await expect(
-      open(channels?.telegramBotToken, buildKiloClawChannelSecretAad(KI_SANDBOX, 'telegramBotToken'))
+      open(
+        channels?.telegramBotToken,
+        buildKiloClawChannelSecretAad(KI_SANDBOX, 'telegramBotToken')
+      )
     ).resolves.toBe('tg-token');
     // A channel field sent as a secret keeps the channel AAD, as the worker's reader expects.
     await expect(
@@ -166,7 +173,10 @@ describe('KiloClaw secrets sealed with Cloud KMS', () => {
       )
     ).resolves.toBe('tg-token');
     await expect(
-      open(secrets.slackBotToken, buildKiloClawChannelSecretAad(DRIFTED_DO_SANDBOX, 'slackBotToken'))
+      open(
+        secrets.slackBotToken,
+        buildKiloClawChannelSecretAad(DRIFTED_DO_SANDBOX, 'slackBotToken')
+      )
     ).resolves.toBe('slack-bot');
   });
 

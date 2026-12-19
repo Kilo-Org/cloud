@@ -72,7 +72,9 @@ export async function encryptProvisionChannelsForWorker(
   if (!channels) return undefined;
   return Object.fromEntries(
     await mapWithKmsConcurrency(
-      Object.entries(channels).flatMap(([field, value]) => (value ? [[field, value] as const] : [])),
+      Object.entries(channels).flatMap(([field, value]) =>
+        value ? [[field, value] as const] : []
+      ),
       async ([field, value]) => [field, await sealer.channel(field, value)] as const
     )
   );

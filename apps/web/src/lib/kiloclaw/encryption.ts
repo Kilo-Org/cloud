@@ -35,7 +35,10 @@ export type KiloClawSecretTarget = {
 
 /** The worker status read `KiloClawInternalClient` answers; only its sandboxId is used. */
 export type KiloClawStatusReader = {
-  getStatus(userId: string, instanceId?: string): Promise<Pick<PlatformStatusResponse, 'sandboxId'>>;
+  getStatus(
+    userId: string,
+    instanceId?: string
+  ): Promise<Pick<PlatformStatusResponse, 'sandboxId'>>;
 };
 
 /**

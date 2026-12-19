@@ -798,14 +798,13 @@ const listAllTools = async (
 ): Promise<RemoteMcpCachedTool[]> => {
   const tools: RemoteMcpCachedTool[] = [];
   const seenCursors = new Set<string>();
+  // eslint-disable-next-line init-declarations -- the first tools/list request omits the cursor.
   let cursor: string | undefined;
 
   for (let page = 0; page < MAX_LIST_TOOLS_PAGES; page += 1) {
+    const params = cursor === undefined ? undefined : { cursor };
     // eslint-disable-next-line no-await-in-loop -- pages must be fetched in cursor order.
-    const result =
-      cursor === undefined
-        ? await client.listTools(undefined, { signal })
-        : await client.listTools({ cursor }, { signal });
+    const result = await client.listTools(params, { signal });
 
     for (const tool of result.tools) {
       tools.push({
@@ -815,7 +814,7 @@ const listAllTools = async (
       });
     }
 
-    const nextCursor = result.nextCursor;
+    const { nextCursor } = result;
     if (
       nextCursor === undefined ||
       nextCursor === '' ||

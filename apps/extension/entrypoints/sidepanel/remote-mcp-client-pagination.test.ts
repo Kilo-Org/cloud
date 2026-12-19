@@ -32,7 +32,7 @@ type ToolsListOutcome = Response | ToolsPage;
 const tool = (name: string) => ({ inputSchema: { type: 'object' as const }, name });
 
 const jsonResponse = (body: unknown): Response =>
-  new Response(JSON.stringify(body), {
+  Response.json(body, {
     headers: { 'Content-Type': 'application/json' },
     status: 200,
   });
@@ -160,9 +160,9 @@ describe('remote MCP tools/list pagination', () => {
 
   it('stops on a repeated or cyclic cursor instead of looping forever', async () => {
     const pages: Record<string, ToolsPage> = {
-      '': { nextCursor: 'a', tools: [tool('first')] },
-      a: { nextCursor: 'b', tools: [tool('second')] },
-      b: { nextCursor: 'a', tools: [tool('third')] },
+      '': { nextCursor: 'cursor-a', tools: [tool('first')] },
+      'cursor-a': { nextCursor: 'cursor-b', tools: [tool('second')] },
+      'cursor-b': { nextCursor: 'cursor-a', tools: [tool('third')] },
     };
     const { fetch, toolsRequests } = createFakeMcpFetch(cursor => pages[cursor ?? '']!);
 
@@ -182,7 +182,7 @@ describe('remote MCP tools/list pagination', () => {
       const pageNumber = cursor === undefined ? 1 : Number(cursor);
       return {
         nextCursor: String(pageNumber + 1),
-        tools: Array.from({ length: 100 }, (_, index) => tool(`tool-${pageNumber}-${index}`)),
+        tools: Array.from({ length: 100 }, (_unused, index) => tool(`tool-${pageNumber}-${index}`)),
       };
     });
 
@@ -233,7 +233,7 @@ describe('remote MCP tools/list pagination', () => {
         return { nextCursor: 'page-2', tools: [tool('alpha')] };
       }
       return jsonResponse({
-        error: { code: -32602, message: 'Invalid params' },
+        error: { code: -32_602, message: 'Invalid params' },
         id: 2,
         jsonrpc: '2.0',
       });
@@ -249,9 +249,12 @@ describe('remote MCP tools/list pagination', () => {
 
   it('stops paginating when the caller aborts mid-connection', async () => {
     const controller = new AbortController();
+    // eslint-disable-next-line init-declarations -- assigned inside the deferred fetch promise
     let signalPageRequested: (() => void) | undefined;
     const secondPageRequested = new Promise<void>(resolve => {
-      signalPageRequested = () => resolve();
+      signalPageRequested = () => {
+        resolve();
+      };
     });
 
     const { fetch, toolsRequests } = createFakeMcpFetch(cursor => {

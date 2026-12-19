@@ -369,13 +369,17 @@ export function createRepositoryPreparation(
         },
       });
       let outputTail = '';
+      let outputLogged = false;
       const output = createOutputRedactor(
         text => redact(cleanTerminalOutput(text)),
         text => {
           if (signal.aborted) return;
           const cleaned = text.trim();
           if (!cleaned) return;
-          log(`control-plane ${kind} command ${commandNumber} produced output`);
+          if (!outputLogged) {
+            outputLogged = true;
+            log(`control-plane ${kind} command ${commandNumber} produced output`);
+          }
           const chunk = `${cleaned.slice(0, SETUP_OUTPUT_EVENT_LIMIT - 1)}\n`;
           outputTail = `${outputTail}${chunk}`.slice(
             -CONTROL_PLANE_COMMAND_FAILURE_OUTPUT_MAX_LENGTH

@@ -283,9 +283,7 @@ async function main() {
   const proof = { startedAt: Date.now(), deadline, operations: [], errors: [] };
   const save = () =>
     writeFileSync(manifest.teardownProofFile, JSON.stringify(proof, null, 2), { mode: 0o600 });
-  const resolveToken = memoizeCredentials(() =>
-    resolveOperatorToken(manifest.wrangler, deadline)
-  );
+  const resolveToken = memoizeCredentials(() => resolveOperatorToken(manifest.wrangler, deadline));
   const rawAPI = operatorAPI(resolveToken, { deadline });
   const api = (method, path) => retryTransient(() => rawAPI(method, path), deadline);
   const cli = (args, options) =>

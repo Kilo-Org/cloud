@@ -817,3 +817,52 @@ describe('callback authentication', () => {
     await expect(post(legacyBotCallbackToken(botRequestId))).resolves.toBe(401);
   });
 });
+
+describe('callback payload parsing', () => {
+  const botRequestId = '00000000-0000-4000-8000-000000000001';
+
+  function rawRequest(body: string, token: string | null) {
+    const headers: Record<string, string> = { 'content-type': 'application/json' };
+    if (token !== null) {
+      headers['X-Bot-Callback-Token'] = token;
+    }
+    return new NextRequest('https://web.test/callback?currentStep=1', {
+      method: 'POST',
+      headers,
+      body,
+    });
+  }
+
+  beforeEach(() => {
+    jest.mocked(captureException).mockClear();
+    mockMarkTerminal.mockClear();
+    mockUpdateValues.length = 0;
+    mockUpdateWhereConditions.length = 0;
+  });
+
+  it.each([
+    ['malformed', '{not-json'],
+    ['empty', ''],
+  ])('returns 400 for %s JSON body without side effects', async (_label, body) => {
+    const token = await botCallbackToken(botRequestId);
+    const request = rawRequest(body, token);
+    const { POST } = await import('./route');
+    const response = await POST(request, { params: Promise.resolve({ botRequestId }) });
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('content-type')).toContain('application/json');
+    await expect(response.json()).resolves.toEqual({ error: 'Invalid callback payload' });
+    expect(captureException).not.toHaveBeenCalled();
+    expect(mockMarkTerminal).not.toHaveBeenCalled();
+    expect(mockUpdateValues).toHaveLength(0);
+  });
+
+  test('authenticates before parsing malformed JSON', async () => {
+    const request = rawRequest('{not-json', null);
+    const { POST } = await import('./route');
+    const response = await POST(request, { params: Promise.resolve({ botRequestId }) });
+
+    expect(response.status).toBe(401);
+    expect(captureException).not.toHaveBeenCalled();
+  });
+});

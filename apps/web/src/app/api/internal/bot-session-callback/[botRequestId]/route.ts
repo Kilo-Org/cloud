@@ -680,7 +680,7 @@ export async function POST(
       }
     }
 
-    const parsed = ExecutionCallbackPayloadSchema.safeParse(await req.json());
+    const parsed = ExecutionCallbackPayloadSchema.safeParse(await req.json().catch(() => null));
     if (!parsed.success) {
       return NextResponse.json({ error: 'Invalid callback payload' }, { status: 400 });
     }

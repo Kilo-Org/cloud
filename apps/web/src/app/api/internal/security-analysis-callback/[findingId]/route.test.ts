@@ -30,7 +30,9 @@ async function callbackToken(): Promise<string> {
   });
 }
 
-async function callbackRequest(options: { token?: string; payload?: unknown } = {}) {
+async function callbackRequest(
+  options: { token?: string; payload?: unknown; rawBody?: string } = {}
+) {
   return new NextRequest(
     `https://web.test/api/internal/security-analysis-callback/${findingId}?attempt=${attemptToken}`,
     {
@@ -39,14 +41,16 @@ async function callbackRequest(options: { token?: string; payload?: unknown } = 
         'content-type': 'application/json',
         'X-Callback-Token': options.token ?? (await callbackToken()),
       },
-      body: JSON.stringify(
-        options.payload ?? {
-          sessionId: 'session-123',
-          cloudAgentSessionId: 'agent-123',
-          executionId: 'exec-123',
-          status: 'completed',
-        }
-      ),
+      body:
+        options.rawBody ??
+        JSON.stringify(
+          options.payload ?? {
+            sessionId: 'session-123',
+            cloudAgentSessionId: 'agent-123',
+            executionId: 'exec-123',
+            status: 'completed',
+          }
+        ),
     }
   );
 }
@@ -71,6 +75,30 @@ describe('security analysis callback rollback ingress', () => {
     });
 
     expect(response.status).toBe(400);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['malformed', '{not-json'],
+    ['empty', ''],
+  ])('returns 400 for %s JSON body without calling the Worker', async (_label, rawBody) => {
+    const response = await POST(await callbackRequest({ rawBody }), {
+      params: Promise.resolve({ findingId }),
+    });
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('content-type')).toContain('application/json');
+    await expect(response.json()).resolves.toEqual({ error: 'Invalid callback payload' });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('authenticates before parsing malformed JSON', async () => {
+    const response = await POST(
+      await callbackRequest({ token: 'wrong-token', rawBody: '{not-json' }),
+      { params: Promise.resolve({ findingId }) }
+    );
+
+    expect(response.status).toBe(401);
     expect(mockFetch).not.toHaveBeenCalled();
   });
 

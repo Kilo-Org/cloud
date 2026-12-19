@@ -66,9 +66,7 @@ type OutboxRow = {
 
 function isRetired(row: OutboxRow): boolean {
   return (
-    row.stream === 'organization' ||
-    row.kind === 'membership' ||
-    row.kind === 'sso-organization'
+    row.stream === 'organization' || row.kind === 'membership' || row.kind === 'sso-organization'
   );
 }
 
@@ -168,11 +166,7 @@ describe('uts_web_authority_outbox partial indexes', () => {
     ) as { id: string };
     const currentSnapshot = JSON.parse(
       fs.readFileSync(
-        path.join(
-          migrationsDir,
-          'meta',
-          `${entry.idx.toString().padStart(4, '0')}_snapshot.json`
-        ),
+        path.join(migrationsDir, 'meta', `${entry.idx.toString().padStart(4, '0')}_snapshot.json`),
         'utf-8'
       )
     ) as {
@@ -186,11 +180,7 @@ describe('uts_web_authority_outbox partial indexes', () => {
     const outboxIndexes =
       currentSnapshot.tables['web_uts_authority.uts_web_authority_outbox']?.indexes ?? {};
     expect(Object.keys(outboxIndexes)).toEqual(
-      expect.arrayContaining([
-        'uts_web_authority_outbox_due_idx',
-        RETIRED_INDEX,
-        READINESS_INDEX,
-      ])
+      expect.arrayContaining(['uts_web_authority_outbox_due_idx', RETIRED_INDEX, READINESS_INDEX])
     );
     expect(outboxIndexes[RETIRED_INDEX]?.concurrently).toBe(true);
     expect(outboxIndexes[RETIRED_INDEX]?.where).toBe(RETIRED_PREDICATE);

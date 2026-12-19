@@ -98,7 +98,7 @@ export const addAgentMemory = async (
   };
 
   const memory = toAgentMemory(agentMemorySchema.parse(candidate));
-  await saveAgentMemories(storageArea, [...memories, memory]);
+  await storageArea.setItem(AGENT_MEMORIES_STORAGE_KEY, [...memories, memory]);
   return memory;
 };
 
@@ -107,8 +107,8 @@ export const deleteAgentMemory = async (
   id: string
 ): Promise<void> => {
   const memories = await loadAgentMemories(storageArea);
-  await saveAgentMemories(
-    storageArea,
+  await storageArea.setItem(
+    AGENT_MEMORIES_STORAGE_KEY,
     memories.filter(memory => memory.id !== id)
   );
 };

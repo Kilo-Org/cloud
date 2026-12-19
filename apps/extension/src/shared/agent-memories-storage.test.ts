@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest';
-import { MAX_MEMORY_COUNT, MAX_MEMORY_NOTE_LENGTH, agentMemoryInputSchema } from './agent-memories';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  MAX_MEMORY_COUNT,
+  MAX_MEMORY_NOTE_LENGTH,
+  agentMemoryInputSchema,
+  storedAgentMemoriesSchema,
+} from './agent-memories';
 import type { AgentMemory, PendingAgentMemoryDraft } from './agent-memories';
 import {
   AGENT_MEMORIES_STORAGE_KEY,
@@ -121,6 +126,26 @@ describe('agent memories storage', () => {
     await expect(addAgentMemory(storage, baseInput)).rejects.toMatchObject({
       name: 'AgentMemoryStoreFullError',
     });
+  });
+
+  it('does not re-validate existing memories when adding or deleting', async () => {
+    const storage = createStorage();
+    const safeParse = vi.spyOn(storedAgentMemoriesSchema, 'safeParse');
+
+    try {
+      const first = await addAgentMemory(storage, baseInput);
+      const second = await addAgentMemory(storage, {
+        ...baseInput,
+        createdAt: baseInput.createdAt + 1,
+        text: 'second',
+      });
+      await deleteAgentMemory(storage, first.id);
+      expect(safeParse).toHaveBeenCalledTimes(3);
+      await expect(loadAgentMemories(storage)).resolves.toStrictEqual([second]);
+      expect(safeParse).toHaveBeenCalledTimes(4);
+    } finally {
+      safeParse.mockRestore();
+    }
   });
 
   it('deletes by id and round-trips pending drafts', async () => {

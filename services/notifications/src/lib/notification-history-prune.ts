@@ -12,7 +12,7 @@
 import { user_notification_history } from '@kilocode/db/schema';
 import type { WorkerDb } from '@kilocode/db/client';
 import { NOTIFICATION_HISTORY_RETENTION_MS } from '@kilocode/notifications';
-import { asc, inArray, lt } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 
 /** The daily trigger that owns the prune; `wrangler.jsonc` declares it. */
 export const NOTIFICATION_HISTORY_PRUNE_CRON = '41 3 * * *';
@@ -40,22 +40,33 @@ export async function pruneNotificationHistory(
 
   let deleted = 0;
   for (let batch = 0; batch < NOTIFICATION_HISTORY_PRUNE_MAX_BATCHES; batch += 1) {
-    // Delete the oldest expired ids in one bounded statement: the ordered,
-    // limited subquery keeps each delete bounded and drains a backlog
-    // deterministically across runs without a separate id round-trip.
-    const expiredIds = db
-      .select({ id: user_notification_history.id })
-      .from(user_notification_history)
-      .where(lt(user_notification_history.created_at, cutoff))
-      .orderBy(asc(user_notification_history.created_at), asc(user_notification_history.id))
-      .limit(PRUNE_BATCH_SIZE);
-    const removed = await db
-      .delete(user_notification_history)
-      .where(inArray(user_notification_history.id, expiredIds))
-      .returning({ id: user_notification_history.id });
-    deleted += removed.length;
+    // Select the oldest expired ids and delete those rows through a join in one
+    // statement. The bounded relation keeps the delete on the created_at index
+    // instead of an unindexable IN (SELECT ... LIMIT), and returning both counts
+    // lets the loop keep draining when a concurrent delete removes some rows
+    // that were selected for this batch.
+    const result = await db.execute<{ selected: number; removed: number }>(sql`
+      WITH batch AS MATERIALIZED (
+        SELECT id
+        FROM ${user_notification_history}
+        WHERE ${user_notification_history.created_at} < ${cutoff}
+        ORDER BY ${user_notification_history.created_at}, ${user_notification_history.id}
+        LIMIT ${PRUNE_BATCH_SIZE}
+      ),
+      removed AS (
+        DELETE FROM ${user_notification_history} AS history
+        USING batch
+        WHERE history.id = batch.id
+        RETURNING history.id
+      )
+      SELECT
+        (SELECT count(*)::int FROM batch) AS selected,
+        (SELECT count(*)::int FROM removed) AS removed
+    `);
+    const { selected, removed } = result.rows[0];
+    deleted += removed;
 
-    if (removed.length < PRUNE_BATCH_SIZE) {
+    if (selected < PRUNE_BATCH_SIZE) {
       return { deleted, hasMore: false };
     }
   }

@@ -77,12 +77,20 @@ export function profileVarColumns(
 }
 
 /**
- * Set or update an environment variable for a profile.
- * If isSecret is true, the value is encrypted before storage.
+ * Set or update an environment variable, or a network secret when
+ * `networkSecret` is provided, for a profile.
  *
- * A profile holds at most MAX_PROFILE_VARS variables, and every key the profile
- * stores follows the package's environment-key rules. An update to a key the
- * profile holds needs neither a free slot nor a fresh key check.
+ * Network-secret inputs are validated (key, value, and host/injection policy)
+ * and always stored encrypted with delivery `'network'` and their policy
+ * columns. For environment variables, the value is encrypted only when
+ * `isSecret` is true.
+ *
+ * A key's delivery mode is immutable: updating an existing key cannot switch it
+ * between env and network. Env/network keys cannot collide, network secrets are
+ * bounded by NETWORK_SECRET_LIMITS.MAX_SECRETS, and every write passes the
+ * environment-key rules for new env keys. A profile holds at most
+ * MAX_PROFILE_VARS variables; only an update to an existing env key skips the
+ * profile cap and fresh env-key validation.
  */
 export async function setVar(
   db: WorkerDb,

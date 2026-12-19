@@ -1,4 +1,5 @@
 import {
+  GITHUB_APP_JWT_LIFETIME_SECONDS,
   GithubAppPermissionMapSchema,
   GithubRepositoryNameSchema,
   SERVICE_TOKEN_RENEW_FRACTION,
@@ -146,8 +147,6 @@ const SealedRevocationSchema = z.strictObject({
   expiresAt: z.number().int().positive(),
 });
 type SealedRevocation = z.infer<typeof SealedRevocationSchema>;
-/** `signAppJwt`'s lifetime: `exp` is this long after the signing time (plus sub-second truncation). */
-const APP_JWT_TTL_MS = 9 * 60 * 1000;
 
 /**
  * One-way SHA-256 cache fingerprint of the normalized PKCS#8 DER key bytes, computed without
@@ -798,7 +797,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         clientId,
         keyThumbprint,
         jwt,
-        expiresAtMs: Math.floor(now / 1000) * 1000 + APP_JWT_TTL_MS,
+        expiresAtMs: Math.floor(now / 1000) * 1000 + GITHUB_APP_JWT_LIFETIME_SECONDS * 1000,
       };
     }
     return jwt;

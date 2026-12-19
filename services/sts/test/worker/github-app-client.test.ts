@@ -287,6 +287,57 @@ describe('relay routing and auth handling', () => {
     ]);
   });
 
+  it('accepts only installation-token expiries within one hour plus two minutes', async () => {
+    const now = 1_700_000_000_000;
+    const headers = { [GITHUB_RELAY_UPSTREAM_HEADER]: GITHUB_RELAY_UPSTREAM_VALUE };
+    const mint = async (expiresAt: number) => {
+      const { tokens } = client(
+        (url, init) => {
+          if (init?.method === 'DELETE') return new Response(null, { status: 204, headers });
+          if (url.endsWith('/orgs/Kilo-Org/installation')) {
+            return Response.json(
+              {
+                id: 109297838,
+                app_slug: 'kilo-maintainer',
+                account: { login: 'Kilo-Org' },
+              },
+              { headers }
+            );
+          }
+          return Response.json(
+            {
+              token: 'ghs_boundary',
+              expires_at: new Date(expiresAt).toISOString(),
+              permissions: { contents: 'read', metadata: 'read' },
+              repositories: [{ full_name: 'Kilo-Org/kilocode' }],
+              repository_selection: 'selected',
+            },
+            { status: 201, headers }
+          );
+        },
+        {
+          baseUrl: 'https://github-app-relay.kiloapps.io/sts-github-app',
+          relayAuth: { token: async () => 'sts-relay-jwt', invalidate: () => undefined },
+        }
+      );
+      await tokens.installation('app-jwt', 'Kilo-Org', 'kilo-maintainer');
+      return await tokens.createInstallationToken(
+        'app-jwt',
+        109297838,
+        ['Kilo-Org/kilocode'],
+        { contents: 'read' },
+        now
+      );
+    };
+
+    expect(await mint(now + 3_720_000)).toMatchObject({ status: 'created' });
+    expect(await mint(now + 3_720_001)).toEqual({
+      status: 'invalid_response',
+      problem: 'the expiry is outside one hour from now',
+      revoked: true,
+    });
+  });
+
   it('evicts the cached relay token and reports unavailable relay_refused on a relay 401', async () => {
     const invalidated: string[] = [];
     const { tokens } = client(

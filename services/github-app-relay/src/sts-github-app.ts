@@ -1,4 +1,6 @@
 import {
+  GITHUB_APP_JWT_BACKDATE_SECONDS as BACKDATE_SECONDS,
+  GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_SECONDS as TOLERANCE_SECONDS,
   GITHUB_APP_TOKEN_MAX_TTL_SECONDS,
   GITHUB_RELAY_ERROR_HEADER,
   GITHUB_RELAY_UPSTREAM_HEADER,
@@ -20,10 +22,8 @@ function stsAccessTokensPath(name: StsGithubAppRelayInstallationName): string {
 }
 
 const GITHUB_API_VERSION = '2022-11-28';
-const GITHUB_IAT_BACKDATE_SECONDS = 60;
 const CLOCK_SKEW_SECONDS = 5;
-const MAX_EXPIRY_TOLERANCE_SECONDS = 120;
-const MAX_EXPIRY_MS = (GITHUB_APP_TOKEN_MAX_TTL_SECONDS + MAX_EXPIRY_TOLERANCE_SECONDS) * 1000;
+const MAX_EXPIRY_MS = (GITHUB_APP_TOKEN_MAX_TTL_SECONDS + TOLERANCE_SECONDS) * 1000;
 const MAX_AUTHORIZATION_LENGTH = 4096;
 const MAX_TOKEN_LENGTH = 2048;
 const MAX_INSTALLATION_REPLY_BYTES = 32 * 1024;
@@ -190,7 +190,7 @@ export function isStsAppAssertion(
       Number.isSafeInteger(exp) &&
       exp > nowSeconds &&
       exp <= nowSeconds + STS_GITHUB_APP_RELAY.assertionLifetimeSeconds + CLOCK_SKEW_SECONDS &&
-      exp - iat <= GITHUB_IAT_BACKDATE_SECONDS + STS_GITHUB_APP_RELAY.assertionLifetimeSeconds
+      exp - iat <= BACKDATE_SECONDS + STS_GITHUB_APP_RELAY.assertionLifetimeSeconds
     );
   } catch {
     return false;

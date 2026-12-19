@@ -1,5 +1,5 @@
 import { and, eq, gt, inArray, notExists, sql, type SQL } from 'drizzle-orm';
-import { auditClientId, writeAuditEvent } from '../audit/write';
+import { auditClientId, writeAuditEvent, writeAuditEvents } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import { deviceSessions, refreshGrants, revocations, thirdPartyGrantFamilies } from '../db/schema';
 import { grantFeedExpiry } from '../revocation/entries';
@@ -23,6 +23,139 @@ export async function recordThirdPartyFamilyRevocations(
 
 type RevokeReason = NonNullable<typeof refreshGrants.$inferSelect.revokeReason>;
 
+export type FirstPartyGrantRevocation = {
+  id: string;
+  root: boolean;
+  sessionAmr: string[];
+};
+
+export async function revokeFirstPartyGrants(
+  tx: UtsDb,
+  matches: SQL,
+  reason: RevokeReason,
+  feedMode: FeedMode = 'credential'
+): Promise<FirstPartyGrantRevocation[]> {
+  const g = refreshGrants;
+  const d = deviceSessions;
+  const needsFeed =
+    feedMode === 'credential' ? sql`grant_row.idle_expires_at > ${grantFeedCutoff}` : sql`true`;
+  const { rows } = await tx.execute<{
+    id: string;
+    parent_grant_id: string | null;
+    account_id: string;
+    client_id: string;
+    audit_environment: string | null;
+    device_session_id: string;
+    needs_feed: boolean;
+    matched: boolean;
+    session_amr: string[] | null;
+  }>(sql`
+    WITH RECURSIVE seeds AS (
+      SELECT ${g.id}
+      FROM ${g}
+      WHERE ${g.status} = 'active' AND (${matches})
+    ), tree AS (
+      SELECT id FROM seeds
+      UNION
+      SELECT child.id
+      FROM ${g} AS child
+      JOIN tree ON child.parent_grant_id = tree.id
+      WHERE child.status = 'active'
+    ), targets AS (
+      SELECT
+        grant_row.id,
+        grant_row.parent_grant_id,
+        grant_row.account_id,
+        grant_row.client_id,
+        grant_row.audit_environment,
+        grant_row.device_session_id,
+        grant_row.id IN (SELECT id FROM seeds) AS matched,
+        session.amr::text[] AS session_amr,
+        (${needsFeed}) AS needs_feed
+      FROM ${g} AS grant_row
+      JOIN tree ON tree.id = grant_row.id
+      LEFT JOIN ${d} AS session ON session.id = grant_row.device_session_id
+      WHERE grant_row.status = 'active'
+      ORDER BY grant_row.parent_grant_id NULLS FIRST, grant_row.id
+      FOR NO KEY UPDATE OF grant_row
+    )
+    UPDATE ${g} AS target
+    SET status = 'revoked', revoked_at = now(), revoke_reason = ${reason}
+    FROM targets
+    WHERE target.id = targets.id AND target.status = 'active'
+    RETURNING
+      target.id,
+      targets.parent_grant_id,
+      targets.account_id,
+      targets.client_id,
+      targets.audit_environment,
+      targets.device_session_id,
+      targets.matched,
+      targets.session_amr,
+      targets.needs_feed
+  `);
+  if (rows.length === 0) return [];
+  const ended = new Set(rows.map(row => row.id));
+  const seeds = new Set(rows.filter(row => row.matched).map(row => row.id));
+  const cascaded = rows.filter(
+    row =>
+      row.parent_grant_id !== null &&
+      row.audit_environment !== null &&
+      ended.has(row.parent_grant_id)
+  );
+  if (cascaded.length !== 0) {
+    await writeAuditEvents(
+      tx,
+      await Promise.all(
+        cascaded.map(async row => ({
+          environment: row.audit_environment as string,
+          accountId: row.account_id,
+          type: 'ai.kilo.uts.grant.revoked',
+          classUid: 3002,
+          activityId: 2,
+          outcome: 'success',
+          actor: { kind: 'system' as const, id: 'uts' },
+          attributes: {
+            clientId: await auditClientId(row.client_id),
+            clientKind: 'first_party',
+            grantId: row.id,
+            parentGrantId: row.parent_grant_id,
+            reason,
+          },
+        }))
+      )
+    );
+  }
+  const sessions = [...new Set(rows.map(row => row.device_session_id))];
+  if (sessions.length !== 0) {
+    await tx.execute(sql`
+      UPDATE ${d} AS session
+      SET status = 'revoked', revoked_at = now(), revoke_reason = ${reason}
+      WHERE session.id = ANY(${sql.param(sessions)}::uuid[])
+        AND session.status = 'active'
+        AND NOT EXISTS (
+          SELECT 1
+          FROM ${g} AS active_grant
+          WHERE active_grant.device_session_id = session.id AND active_grant.status = 'active'
+        )
+    `);
+  }
+  const feed = rows.filter(row => row.needs_feed).map(row => row.id);
+  if (feed.length !== 0) {
+    await tx.execute(sql`
+      INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+      SELECT 'grant', id, ${grantFeedExpiry}
+      FROM unnest(${sql.param(feed)}::text[]) AS ids(id)
+      ON CONFLICT (kind, subject_id) DO NOTHING
+    `);
+  }
+  return rows.map(row => ({
+    id: row.id,
+    root: row.matched && (row.parent_grant_id === null || !seeds.has(row.parent_grant_id)),
+    sessionAmr: row.session_amr ?? [],
+  }));
+}
+
 export async function revokeThirdPartyFamilies(
   tx: UtsDb,
   matches: SQL,
@@ -40,7 +173,7 @@ export async function revokeThirdPartyFamilies(
     .update(family)
     .set({ status: 'revoked', revokedAt: sql`now()`, revokeReason: reason })
     .where(inArray(family.id, locked))
-    .returning({ id: family.id, accountId: family.accountId });
+    .returning({ id: family.id, accountId: family.accountId, amr: family.amr });
   const ids = ended.map(row => row.id);
   if (feedMode === 'credential') {
     // Update first so an in-flight redemption that held a family lock is visible to this read.

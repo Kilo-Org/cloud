@@ -865,6 +865,52 @@ describe('event-service WebSocket connection tickets', () => {
     }
   });
 
+  it('returns a refused bearer response unchanged and logs its status once', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const token = `kilo_pat_${'A'.repeat(49)}`;
+
+    try {
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+
+      expect(res.status).toBe(401);
+      expect(res.headers.get('www-authenticate')).toContain('Bearer');
+      await expect(res.json()).resolves.toEqual({ error: 'invalid_token' });
+      const durations = log.mock.calls
+        .map(call => call[0])
+        .filter((line): line is string => typeof line === 'string')
+        .flatMap(line => {
+          try {
+            return [JSON.parse(line) as Record<string, unknown>];
+          } catch {
+            return [];
+          }
+        })
+        .filter(line => line.route === '/connect-ticket');
+      expect(durations).toEqual([
+        expect.objectContaining({
+          route: '/connect-ticket',
+          method: 'POST',
+          status: res.status,
+          outcome: 'refused',
+          stage: 'bearer_gate',
+        }),
+      ]);
+      expect(Object.keys(durations[0]!).sort()).toEqual([
+        'durationMs',
+        'method',
+        'outcome',
+        'route',
+        'stage',
+        'status',
+      ]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('emits one allow-listed duration line per mint, stripped of query and identity', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const token = await chatToken('user-ticket-duration');

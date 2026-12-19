@@ -13,11 +13,15 @@ import { deliverPaidCaseCancellations } from './run';
 import {
   decodeProgressCursor,
   encodeProgressCursor,
+  liveRequestCaseReasonSql,
+  liveRequestCaseRunJoinSql,
+  liveRequestCaseStatusSql,
   paidCaseRunId,
   paidCoveragePairsCteSql,
   pausePaidBenchmarkRequestStatements,
   perCaseUsageCoverageSql,
   readPaidBenchmarkRequest,
+  requestCaseStatusCountsSql,
   wireCaseReason,
   type PaidBenchmarkRequestRow,
 } from './paid-case-store';
@@ -35,12 +39,18 @@ const MAX_LIMIT = 100;
 
 const ADMIN_REQUEST_COLUMNS = `id, owner_type, owner_id, organization_id, router, router_id,
   status, created_at, activated_at, paused_at, completed_at, estimate_microdollars,
-  maximum_microdollars, charged_microdollars, pause_reason, actor_user_id, failure_reason,
+  maximum_microdollars, pause_reason, actor_user_id, failure_reason,
   failure_retryable`;
 
 type AdminRequestRow = Omit<
   PaidBenchmarkRequestRow,
-  'quote_id' | 'pool_version' | 'engine_identity' | 'context' | 'updated_at' | 'last_staged_at'
+  | 'quote_id'
+  | 'pool_version'
+  | 'engine_identity'
+  | 'context'
+  | 'updated_at'
+  | 'last_staged_at'
+  | 'charged_microdollars'
 >;
 
 type AdminCaseCounts = PaidBenchmarkAdminRequest['counts'];
@@ -103,7 +113,7 @@ function emptyCounts(): AdminCaseCounts {
 /** Adds one grouped count to a bucket, ignoring a status the contract does not know. */
 function applyStatusCount(counts: AdminCaseCounts, status: string, count: number): void {
   const parsed = PaidBenchmarkCaseStatusSchema.safeParse(status);
-  if (parsed.success) counts[parsed.data] = count;
+  if (parsed.success) counts[parsed.data] = (counts[parsed.data] ?? 0) + count;
 }
 
 /**
@@ -309,7 +319,8 @@ function decodeListCursor(cursor: string): [string, string] {
 
 /**
  * Newest-first page of paid requests for one router. Usage totals, case counts and payer
- * splits are grouped reads keyed by request id, so a page stays five statements.
+ * splits are grouped reads keyed by request id and run in parallel; closed requests keep the
+ * covering-index case counts while only live requests join the canonical case runs.
  */
 export async function listPaidBenchmarkAdminRequests(
   db: D1Database,
@@ -344,14 +355,43 @@ export async function listPaidBenchmarkAdminRequests(
   if (rows.length === 0) return { requests: [], nextCursor: null };
   const requestIds = rows.map(row => row.id);
   const placeholders = requestIds.map(() => '?').join(', ');
-  const [counts, user, cover, payers, detachRows] = await Promise.all([
-    db
-      .prepare(
-        `SELECT request_id, status, COUNT(*) AS count FROM paid_benchmark_request_cases
-        WHERE request_id IN (${placeholders}) GROUP BY request_id, status`
-      )
-      .bind(...requestIds)
-      .all<{ request_id: string; status: string; count: number }>(),
+  const liveRequestIds: string[] = [];
+  const closedRequestIds: string[] = [];
+  for (const row of rows) {
+    if (row.status === 'preparing' || row.status === 'active' || row.status === 'paused')
+      liveRequestIds.push(row.id);
+    else closedRequestIds.push(row.id);
+  }
+  const countFilter = (ids: readonly string[]) =>
+    ids.length === 1
+      ? 'rc.request_id = ?1'
+      : `rc.request_id IN (${ids.map((_, index) => `?${index + 1}`).join(', ')})`;
+  type CountRow = { request_id: string; status: string; count: number };
+  const closedCounts = closedRequestIds.length
+    ? db
+        .prepare(
+          `SELECT rc.request_id, rc.status, COUNT(*) AS count
+          FROM paid_benchmark_request_cases AS rc
+          WHERE ${countFilter(closedRequestIds)}
+          GROUP BY 1, 2`
+        )
+        .bind(...closedRequestIds)
+        .all<CountRow>()
+    : Promise.resolve({ results: [] as CountRow[] });
+  const liveCounts = liveRequestIds.length
+    ? db
+        .prepare(
+          requestCaseStatusCountsSql({
+            requestFilterSql: countFilter(liveRequestIds),
+            requestsKnownLive: true,
+          })
+        )
+        .bind(...liveRequestIds)
+        .all<CountRow>()
+    : Promise.resolve({ results: [] as CountRow[] });
+  const [closedCountRows, liveCountRows, user, cover, payers, detachRows] = await Promise.all([
+    closedCounts,
+    liveCounts,
     db
       .prepare(`${USER_USAGE_SQL} AND u.request_id IN (${placeholders}) GROUP BY u.request_id`)
       .bind(...requestIds)
@@ -372,7 +412,7 @@ export async function listPaidBenchmarkAdminRequests(
       .all<DetachRow>(),
   ]);
   const countBuckets = new Map<string, AdminCaseCounts>();
-  for (const entry of counts.results) {
+  for (const entry of [...closedCountRows.results, ...liveCountRows.results]) {
     const bucket = countBuckets.get(entry.request_id) ?? emptyCounts();
     applyStatusCount(bucket, entry.status, Number(entry.count));
     countBuckets.set(entry.request_id, bucket);
@@ -457,12 +497,12 @@ export async function readPaidBenchmarkAdminProgress(
   }
   const cursorPredicate = cursor
     ? `AND (
-        engine_identity > ? OR
-        (engine_identity = ? AND (
-          model > ? OR
-          (model = ? AND (
-            variant > ? OR
-            (variant = ? AND (rep > ? OR (rep = ? AND case_id > ?)))
+        rc.engine_identity > ? OR
+        (rc.engine_identity = ? AND (
+          rc.model > ? OR
+          (rc.model = ? AND (
+            rc.variant > ? OR
+            (rc.variant = ? AND (rc.rep > ? OR (rc.rep = ? AND rc.case_id > ?)))
           ))
         ))
       )`
@@ -480,22 +520,24 @@ export async function readPaidBenchmarkAdminProgress(
         cursor[4],
       ]
     : [];
+  const liveStatus = liveRequestCaseStatusSql('rc', 'req', 'run');
+  const liveReason = liveRequestCaseReasonSql('rc', 'req', 'run');
+  const runJoin = liveRequestCaseRunJoinSql('rc', 'run');
+  const countsSql = requestCaseStatusCountsSql({ requestFilterSql: 'rc.request_id = ?1' });
   const batchResults = await db.batch([
     db
       .prepare(`SELECT ${ADMIN_REQUEST_COLUMNS} FROM paid_benchmark_requests WHERE id = ?`)
       .bind(input.requestId),
+    db.prepare(countsSql).bind(input.requestId),
     db
       .prepare(
-        `SELECT status, COUNT(*) AS count FROM paid_benchmark_request_cases
-        WHERE request_id = ? GROUP BY status`
-      )
-      .bind(input.requestId),
-    db
-      .prepare(
-        `SELECT engine_identity, model, variant, rep, case_id, status, covered_by_kilo, reason
-        FROM paid_benchmark_request_cases
-        WHERE request_id = ? ${cursorPredicate}
-        ORDER BY engine_identity, model, variant, rep, case_id LIMIT ?`
+        `SELECT rc.engine_identity, rc.model, rc.variant, rc.rep, rc.case_id,
+          ${liveStatus} AS status, rc.covered_by_kilo, ${liveReason} AS reason
+        FROM paid_benchmark_request_cases AS rc
+        JOIN paid_benchmark_requests AS req ON req.id = rc.request_id
+        LEFT JOIN benchmark_case_runs AS run ON ${runJoin}
+        WHERE rc.request_id = ? ${cursorPredicate}
+        ORDER BY rc.engine_identity, rc.model, rc.variant, rc.rep, rc.case_id LIMIT ?`
       )
       .bind(input.requestId, ...cursorBindings, limit + 1),
     db.prepare(perCaseUsageCoverageSql('r.id = ?1')).bind(input.requestId),

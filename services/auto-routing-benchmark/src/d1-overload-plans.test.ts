@@ -22,6 +22,7 @@ import {
   platformCoverageStatements,
   readLiveRequestPairStatement,
   readPaidBenchmarkProgress,
+  readPaidBenchmarkRequest,
   readReusedRequestPairStatement,
   type PaidBenchmarkRequestRow,
   type PaidCaseKey,
@@ -68,7 +69,10 @@ import {
   stagePaidBenchmarkRequest,
 } from './paid-benchmark';
 import { benchmarkErrorHandler, isD1OverloadError } from './index';
-import { listPaidBenchmarkAdminRequests } from './paid-benchmark-admin';
+import {
+  listPaidBenchmarkAdminRequests,
+  readPaidBenchmarkAdminProgress,
+} from './paid-benchmark-admin';
 import type { PaidBenchmarkPlan } from './paid-benchmark-plan';
 import { checkPaidCaseAdmission } from './cli-runner';
 
@@ -792,6 +796,19 @@ describe('new indexes serve their production queries', () => {
     await expect(getLatestRoutingTablePublication(capturingD1([]), 'frontier')).resolves.toBeNull();
     await expect(getLatestRoutingTable(capturingD1([]), 'frontier')).resolves.toBeNull();
   });
+  it('hot paid request reads stay on the primary key without touching receipts', async () => {
+    const captured: string[] = [];
+    await readPaidBenchmarkRequest(capturingD1(captured), 'request-1');
+    expect(captured).toHaveLength(1);
+    const detail = plan(captured[0] as string);
+    expect(detail).toContain(
+      'SEARCH paid_benchmark_requests USING INDEX ' +
+        'sqlite_autoindex_paid_benchmark_requests_1 (id=?)'
+    );
+    expect(detail).not.toContain('paid_attempt_usage');
+    expect(detail).not.toMatch(/\bSCAN paid_benchmark_requests\b/);
+  });
+
   it('receipt acceptance uses the assignment index', () => {
     const captured: string[] = [];
     const db = capturingD1(captured);
@@ -811,7 +828,7 @@ describe('new indexes serve their production queries', () => {
     expect(plan(captured[0] as string)).toContain('IX_paid_model_requests_assignment');
   });
 
-  it('receipt acceptance charges by primary-key delta without rescanning request usage', () => {
+  it('receipt acceptance writes only the canonical receipt and model-request transition', () => {
     const captured: string[] = [];
     const db = capturingD1(captured);
     acceptPaidAttemptUsageStatements(db, {
@@ -827,20 +844,15 @@ describe('new indexes serve their production queries', () => {
         projectId: 'project-1',
       },
     });
-    expect(captured).toHaveLength(3);
-    const detail = plan(captured[1] as string);
-    expect(detail).toContain(
-      'SEARCH usage USING INDEX sqlite_autoindex_paid_attempt_usage_1 (usage_id=?)'
+    // No statement mirrors spend onto paid_benchmark_requests: receipts are canonical.
+    expect(captured).toHaveLength(2);
+    expect(captured.some(sql => sql.includes('UPDATE paid_benchmark_requests'))).toBe(false);
+    const insert = plan(captured[0] as string);
+    expect(insert).toContain(
+      'SEARCH model USING INDEX IX_paid_model_requests_assignment (assignment_id=?)'
     );
-    expect(detail).toContain(
-      'SEARCH paid_benchmark_requests USING INDEX ' +
-        'sqlite_autoindex_paid_benchmark_requests_1 (id=?)'
-    );
-    expect(detail).not.toContain('paid_model_requests');
-    expect(detail).not.toContain('IX_paid_attempt_usage_request');
-    expect(detail).not.toContain('SUM(');
-    // Statement 2 transitions the model request by primary key.
-    const applied = plan(captured[2] as string);
+    // Statement 1 transitions the model request by primary key.
+    const applied = plan(captured[1] as string);
     expect(applied).toContain(
       'SEARCH paid_attempt_usage USING INDEX sqlite_autoindex_paid_attempt_usage_1 (usage_id=?)'
     );
@@ -853,7 +865,7 @@ describe('new indexes serve their production queries', () => {
     const captured: string[] = [];
     const db = capturingD1(captured);
     completePaidBenchmarkRequestStatements(db, { requestId: 'request-1' });
-    expect(captured).toHaveLength(5);
+    expect(captured).toHaveLength(6);
     const update = plan(captured[2] as string);
     expectCaseRunKeySeek(update, 'benchmark_case_runs');
     expect(update).not.toContain('IX_benchmark_case_runs_uncovered');
@@ -1797,6 +1809,150 @@ describe('terminal-incomplete paid close', () => {
     expect(rows).toEqual([{ status: 'failed', n: 2 }]);
   });
 
+  it('syncs derived terminal display rows before completing or failing from derived liveness', async () => {
+    insertRequest('request-1', { status: 'active', planCases: 1 });
+    insertRequestCase('request-1', { model: 'vendor/alpha', caseId: 'case-a', status: 'queued' });
+    insertCaseRun({
+      model: 'vendor/alpha',
+      caseId: 'case-a',
+      status: 'settled',
+      resultUsable: 1,
+    });
+    const db = sqliteD1(sqlite);
+    const request = sqlite
+      .prepare("SELECT * FROM paid_benchmark_requests WHERE id = 'request-1'")
+      .get() as unknown as PaidBenchmarkRequestRow;
+
+    const completed = await progressFor(
+      { BENCH_DB: db } as unknown as Parameters<typeof progressFor>[0],
+      request,
+      null,
+      {}
+    );
+    expect(completed).toMatchObject({
+      status: 'completed',
+      counts: { queued: 0, running: 0, reused: 0, done: 1, failed: 0, paused: 0 },
+    });
+    expect(
+      sqlite
+        .prepare(
+          `SELECT status, reason FROM paid_benchmark_request_cases
+          WHERE request_id = 'request-1' AND case_id = 'case-a'`
+        )
+        .get()
+    ).toEqual({ status: 'done', reason: null });
+
+    sqlite.prepare('DELETE FROM paid_benchmark_request_cases').run();
+    sqlite.prepare('DELETE FROM benchmark_case_runs').run();
+    sqlite.prepare('DELETE FROM paid_benchmark_requests').run();
+    insertRequest('request-2', { status: 'active', planCases: 1 });
+    insertRequestCase('request-2', { model: 'vendor/alpha', caseId: 'case-a', status: 'queued' });
+    insertCaseRun({
+      model: 'vendor/alpha',
+      caseId: 'case-a',
+      status: 'failed',
+      resultUsable: 0,
+    });
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs SET failure_reason = 'provider down'
+        WHERE model = 'vendor/alpha' AND case_id = 'case-a'`
+      )
+      .run();
+    const failedRequest = sqlite
+      .prepare("SELECT * FROM paid_benchmark_requests WHERE id = 'request-2'")
+      .get() as unknown as PaidBenchmarkRequestRow;
+    const failed = await progressFor(
+      { BENCH_DB: db } as unknown as Parameters<typeof progressFor>[0],
+      failedRequest,
+      null,
+      {}
+    );
+    expect(failed).toMatchObject({
+      status: 'failed',
+      counts: { queued: 0, running: 0, reused: 0, done: 0, failed: 1, paused: 0 },
+    });
+    if (failed.status === 'empty') throw new Error('expected progress');
+    expect(failed.cases[0]).toMatchObject({ status: 'failed', reason: 'provider down' });
+  });
+
+  it('keeps closed-request counts on the covering status index and joins runs only for live rows', async () => {
+    insertRequest('request-closed', { status: 'completed', planCases: 1 });
+    insertRequestCase('request-closed', {
+      model: 'vendor/alpha',
+      caseId: 'case-a',
+      status: 'queued',
+    });
+    insertRequest('request-live', { status: 'active', planCases: 1 });
+    insertRequestCase('request-live', {
+      model: 'vendor/alpha',
+      caseId: 'case-a',
+      status: 'queued',
+    });
+    const captured: string[] = [];
+    const db = capturingD1(captured);
+    const listed = await listPaidBenchmarkAdminRequests(db, { router: 'efficient' });
+    expect(listed.requests).toHaveLength(2);
+
+    const closedSql = captured.find(
+      sql =>
+        sql.includes('FROM paid_benchmark_request_cases AS rc') &&
+        !sql.includes('UNION ALL') &&
+        sql.includes('COUNT(*) AS count')
+    );
+    const liveSql = captured.find(
+      sql =>
+        sql.includes('FROM paid_benchmark_request_cases AS rc') &&
+        sql.includes('UNION ALL') &&
+        sql.includes('COUNT(*) AS count')
+    );
+    expect(closedSql).toBeDefined();
+    expect(liveSql).toBeDefined();
+    const closedDetail = plan(closedSql as string);
+    expect(closedDetail).toContain(
+      'SEARCH rc USING COVERING INDEX IX_paid_benchmark_request_cases_status (request_id=?)'
+    );
+    expect(closedDetail).not.toContain('benchmark_case_runs');
+    expect(closedDetail).not.toContain('TEMP B-TREE');
+    const liveDetail = plan(liveSql as string);
+    expect(liveDetail).toContain(
+      'SEARCH rc USING COVERING INDEX IX_paid_benchmark_request_cases_status'
+    );
+    expect(liveDetail).toContain('SEARCH run USING INDEX sqlite_autoindex_benchmark_case_runs_1');
+    expect(liveDetail).not.toMatch(/\bSCAN paid_benchmark_request_cases\b/);
+    const [recordedBranch, derivedBranch] = (liveSql as string).split('UNION ALL');
+    expect(recordedBranch).not.toContain('benchmark_case_runs');
+    expect(derivedBranch).toContain('benchmark_case_runs');
+
+    const progressCaptured: string[] = [];
+    await readPaidBenchmarkProgress(capturingD1(progressCaptured), {
+      requestId: 'request-live',
+    });
+    const progressCountsSql = progressCaptured.find(
+      sql => sql.includes('COUNT(*) AS count') && sql.includes('UNION ALL')
+    );
+    expect(progressCountsSql).toBeDefined();
+    const progressDetail = plan(progressCountsSql as string);
+    expect(progressDetail).toContain(
+      'SEARCH rc USING COVERING INDEX IX_paid_benchmark_request_cases_status'
+    );
+    const [progressRecorded, progressDerived] = (progressCountsSql as string).split('UNION ALL');
+    expect(progressRecorded).not.toContain('benchmark_case_runs');
+    expect(progressDerived).toContain('benchmark_case_runs');
+
+    const adminCaptured: string[] = [];
+    await readPaidBenchmarkAdminProgress(capturingD1(adminCaptured), {
+      requestId: 'request-live',
+    });
+    const adminCountsSql = adminCaptured.find(
+      sql => sql.includes('COUNT(*) AS count') && sql.includes('UNION ALL')
+    );
+    expect(adminCountsSql).toBeDefined();
+    expect(plan(adminCountsSql as string)).toContain(
+      'SEARCH rc USING COVERING INDEX IX_paid_benchmark_request_cases_status'
+    );
+  });
+
   it('reads one atomic snapshot through a single D1 batch', async () => {
     insertRequest('request-1', { status: 'active', planCases: 2 });
     insertRequestCase('request-1', { model: 'vendor/alpha', caseId: 'case-a', status: 'done' });
@@ -1841,7 +1997,7 @@ describe('terminal-incomplete paid close', () => {
           return (sql: string) => {
             // Another invocation commits a pause after this read's counts statement is
             // prepared but before the batch runs: the snapshot must show one consistent state.
-            if (!paused && sql.includes('GROUP BY status')) {
+            if (!paused && sql.includes('GROUP BY 1')) {
               paused = true;
               sqlite
                 .prepare(
@@ -1899,7 +2055,7 @@ describe('terminal-incomplete paid close', () => {
       get(target, property) {
         if (property === 'prepare')
           return (sql: string) => {
-            if (sql.includes('GROUP BY status')) countGroups += 1;
+            if (sql.includes('GROUP BY 1')) countGroups += 1;
             return target.prepare(sql);
           };
         const value = Reflect.get(target, property);

@@ -921,6 +921,98 @@ describe('admin progress', () => {
     expect(progress).toEqual({ status: 'empty', request: null, cases: [], nextCursor: null });
   });
 
+  it('derives live running and terminal case status and reason from canonical runs', async () => {
+    insertRequest();
+    insertCase(REQUEST, 'case-1', 'queued');
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs SET status = 'running'
+        WHERE engine_identity = ? AND case_id = 'case-1'`
+      )
+      .run(ENGINE);
+
+    const listed = await listPaidBenchmarkAdminRequests(db, { router: 'efficient' });
+    const [request] = listed.requests;
+    expect(request.counts).toEqual({
+      queued: 0,
+      running: 1,
+      reused: 0,
+      done: 0,
+      failed: 0,
+      paused: 0,
+    });
+    const running = await readPaidBenchmarkAdminProgress(db, { requestId: REQUEST });
+    expect(running.cases[0]).toMatchObject({ caseId: 'case-1', status: 'running' });
+
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs
+        SET status = 'settled', result_usable = 0, failure_reason = 'no result'
+        WHERE engine_identity = ? AND case_id = 'case-1'`
+      )
+      .run(ENGINE);
+    const failed = await readPaidBenchmarkAdminProgress(db, { requestId: REQUEST });
+    expect(failed.request?.counts).toEqual({
+      queued: 0,
+      running: 0,
+      reused: 0,
+      done: 0,
+      failed: 1,
+      paused: 0,
+    });
+    expect(failed.cases[0]).toMatchObject({
+      caseId: 'case-1',
+      status: 'failed',
+      reason: 'no result',
+    });
+  });
+
+  it('keeps a cancelled canonical failure failed and a closed request on its recorded counts', async () => {
+    insertRequest();
+    insertCase(REQUEST, 'case-1', 'failed');
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs
+        SET status = 'cancelled', failure_reason = 'per-case limit'
+        WHERE engine_identity = ? AND case_id = 'case-1'`
+      )
+      .run(ENGINE);
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET reason = 'per-case limit'
+        WHERE request_id = ? AND case_id = 'case-1'`
+      )
+      .run(REQUEST);
+    const failed = await readPaidBenchmarkAdminProgress(db, { requestId: REQUEST });
+    expect(failed.request?.counts).toMatchObject({ failed: 1, paused: 0 });
+    expect(failed.cases[0]).toMatchObject({ status: 'failed', reason: 'per-case limit' });
+
+    insertRequest({
+      id: '99999999-9999-4999-8999-999999999999',
+      status: 'completed',
+      routerId: 'router-closed',
+      updatedAt: '2026-11-21T12:00:00.000Z',
+    });
+    insertCase('99999999-9999-4999-8999-999999999999', 'case-1', 'queued');
+    const listed = await listPaidBenchmarkAdminRequests(db, { router: 'efficient' });
+    const closed = listed.requests.find(
+      entry => entry.id === '99999999-9999-4999-8999-999999999999'
+    );
+    expect(closed?.counts).toMatchObject({ queued: 1, running: 0 });
+  });
+
+  it('ignores drifted denormalized spend columns when reporting admin progress', async () => {
+    insertRequest({ charged: 99_999 });
+    insertCase(REQUEST, 'case-1', 'done', { charged: 88_888 });
+    insertModelRequest('model-request-1', 'case-1', { ownerId: 'u1' });
+    insertUsage('usage-1', 'model-request-1', 'case-1', { microdollars: 700 });
+
+    expect((await readAdminRequest(REQUEST))?.chargedMicrodollars).toBe(700);
+    const progress = await readPaidBenchmarkAdminProgress(db, { requestId: REQUEST });
+    expect(progress.request?.chargedMicrodollars).toBe(700);
+    expect(progress.cases[0]?.chargedMicrodollars).toBe(700);
+  });
+
   it('reads the whole admin progress in one D1 batch of six statements', async () => {
     insertRequest({ status: 'paused', pauseReason: 'no_funds' });
     insertCase(REQUEST, 'case-1', 'paused', { covered: 1 });

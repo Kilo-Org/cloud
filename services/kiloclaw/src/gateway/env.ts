@@ -1,5 +1,6 @@
 import {
   ALL_SECRET_ENV_VARS,
+  buildKiloClawGoogleTarballAad,
   INTERNAL_SENSITIVE_ENV_VARS,
   RETAINED_SENSITIVE_ENV_VARS,
 } from '@kilocode/kiloclaw-secret-catalog';
@@ -14,7 +15,6 @@ import type {
 import { deriveGatewayToken } from '../auth/gateway-token';
 import { hostnameLabelFromSandboxId, instanceUrl } from '../auth/hostname-label';
 import {
-  buildKiloClawGoogleTarballAad,
   createKiloClawEnvelopeReader,
   decryptChannelTokens,
   KiloClawDecryptionKeyMissingError,

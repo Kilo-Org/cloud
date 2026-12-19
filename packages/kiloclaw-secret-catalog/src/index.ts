@@ -43,3 +43,11 @@ export type { SecretFieldKey } from './catalog';
 
 // Validation
 export { validateFieldValue } from './validation';
+
+// Cloud KMS envelope AAD, shared by KiloClaw writers and the worker
+export {
+  aadForEncryptedSecret,
+  buildKiloClawChannelSecretAad,
+  buildKiloClawEnvSecretAad,
+  buildKiloClawGoogleTarballAad,
+} from './kms-aad';

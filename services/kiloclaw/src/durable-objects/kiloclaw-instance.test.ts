@@ -147,11 +147,8 @@ vi.mock('../kms-envelope', async () => {
 
 import { KiloClawInstance } from './kiloclaw-instance';
 import { buildChannelConfigPatch } from './kiloclaw-instance/channel-config';
-import {
-  buildKiloClawChannelSecretAad,
-  createKiloClawKmsEncrypter,
-  decryptChannelTokens,
-} from '../kms-envelope';
+import { buildKiloClawChannelSecretAad } from '@kilocode/kiloclaw-secret-catalog';
+import { createKiloClawKmsEncrypter, decryptChannelTokens } from '../kms-envelope';
 import { EncryptedEnvelopeSchema } from '../schemas/instance-config';
 import { fakeKmsBinding } from '../test-utils';
 import type * as KmsEnvelopeModule from '../kms-envelope';

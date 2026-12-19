@@ -133,16 +133,11 @@ function hasActiveOwnerIndex(indexes: Map<string, DeclaredIndex>): boolean {
  * while the unindexed plan scans every live row and permanent tombstone and
  * sorts the matching rows.
  */
-function deletionSweepWork(
-  indexes: Map<string, DeclaredIndex>,
-  rows: WorktreeRow[]
-): number {
+function deletionSweepWork(indexes: Map<string, DeclaredIndex>, rows: WorktreeRow[]): number {
   const inFlight = rows.filter(
     row => row.deletion_started_at !== null && row.deletion_completed_at === null
   );
-  return hasInFlightDeletionIndex(indexes)
-    ? inFlight.length + 1
-    : rows.length + inFlight.length;
+  return hasInFlightDeletionIndex(indexes) ? inFlight.length + 1 : rows.length + inFlight.length;
 }
 
 /**

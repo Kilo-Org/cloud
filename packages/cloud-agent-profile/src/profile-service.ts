@@ -132,9 +132,17 @@ export async function updateProfile(
 }
 
 /**
- * Delete a profile and cascade to vars and commands. Callers authorize
- * organization-owned profile deletion themselves (organization managers only,
- * enforced in the agent-profiles router).
+ * Delete a profile and cascade to its profile child collections (vars,
+ * commands, repository bindings, MCP servers, skills, agents, kilo commands,
+ * and instructions). `cli_sessions_v2.profile_id` is set to NULL so session
+ * history survives, while `cloud_agent_webhook_triggers.profile_id` uses
+ * `ON DELETE RESTRICT`, so deletion fails (SQLSTATE 23001/23503) while
+ * triggers still reference the profile.
+ *
+ * Ownership is verified inside the transaction. Callers authorize the
+ * operation themselves: the web agent-profiles router enforces organization
+ * manager access, and the v1 API `DELETE /v1/profiles/:id` handler requires
+ * profile `manage` access.
  */
 export async function deleteProfile(
   db: ProfileDatabase,

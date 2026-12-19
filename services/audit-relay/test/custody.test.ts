@@ -3,6 +3,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import worker from '../src';
 import {
   AckConflictError,
+  CUSTODY_LIST_MAX_PAGES,
+  CUSTODY_LIST_PAGE_SIZE,
   getRegistryDOStub,
   noteAxiomAcked,
   RECEIPT_PRUNE_ACK_INTERVAL,
@@ -12,6 +14,7 @@ import {
 import { getStreamDOStub } from '../src/dos/StreamDO';
 import { getVerifierDOStub } from '../src/dos/VerifierDO';
 import type { Env } from '../src/env';
+import { ARCHIVE_PREFIX } from '../src/relay/archive';
 import { deliverBatch, directBatchKey, writeDirectBatch } from '../src/relay/direct-archive';
 import type { HoleScanState } from '../src/relay/holes';
 import {
@@ -29,6 +32,20 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
+
+/** Removes archived STS streams left by earlier tests so sweep totals are deterministic. */
+async function clearArchivedStsStreams(): Promise<void> {
+  let cursor: string | undefined;
+  do {
+    const listed = await env.AUDIT_ARCHIVE.list({
+      prefix: `${ARCHIVE_PREFIX}sts:`,
+      limit: 1000,
+      cursor,
+    });
+    await Promise.all(listed.objects.map(object => env.AUDIT_ARCHIVE.delete(object.key)));
+    cursor = listed.truncated ? listed.cursor : undefined;
+  } while (cursor);
+}
 
 /** Counts synchronous `storage.kv.list` calls while `restore` is not called. */
 function countKvLists(storage: DurableObjectStorage): {
@@ -56,6 +73,45 @@ function countKvLists(storage: DurableObjectStorage): {
   });
   return {
     calls: () => calls,
+    restore: () => {
+      if (descriptor === undefined) Reflect.deleteProperty(owner, 'list');
+      else Object.defineProperty(owner, 'list', descriptor);
+    },
+  };
+}
+
+type StorageListOptions = { prefix?: string; limit?: number; startAfter?: string };
+
+/** Stubs asynchronous `storage.list` responses for the options `respond` handles. */
+function stubStorageList(
+  storage: DurableObjectStorage,
+  respond: (options: StorageListOptions) => Map<string, unknown> | undefined
+): { calls: StorageListOptions[]; restore: () => void } {
+  const originalList = storage.list as unknown as (
+    ...args: unknown[]
+  ) => Promise<Map<string, unknown>>;
+  let owner: object = storage;
+  while (!Object.prototype.hasOwnProperty.call(owner, 'list')) {
+    const parent = Object.getPrototypeOf(owner) as object | null;
+    if (parent === null) break;
+    owner = parent;
+  }
+  const descriptor = Object.getOwnPropertyDescriptor(owner, 'list');
+  const calls: StorageListOptions[] = [];
+  Object.defineProperty(owner, 'list', {
+    configurable: true,
+    value: function (this: unknown, ...args: unknown[]) {
+      const options = (args[0] ?? {}) as StorageListOptions;
+      const mocked = respond(options);
+      if (mocked !== undefined) {
+        calls.push(options);
+        return Promise.resolve(mocked);
+      }
+      return originalList.apply(this, args);
+    },
+  });
+  return {
+    calls,
     restore: () => {
       if (descriptor === undefined) Reflect.deleteProperty(owner, 'list');
       else Object.defineProperty(owner, 'list', descriptor);
@@ -962,6 +1018,107 @@ it('deliverBatch refuses to settle when the ack note cannot be persisted', async
   await expect(deliverBatch(failing, auditBatch(1, 1, stream))).rejects.toMatchObject({
     kind: 'unavailable',
   });
+});
+
+it('narrows and paginates STS custody storage listings across pages', async () => {
+  await clearArchivedStsStreams();
+  const streamA = uniqueStream('custody-paged-a');
+  const streamB = uniqueStream('custody-paged-b');
+  const page1 = new Map<string, unknown>([[`head:${streamA}`, {}]]);
+  for (let index = 0; index < CUSTODY_LIST_PAGE_SIZE; index += 1) {
+    page1.set(`head:sts:production:other:${index}`, {});
+  }
+  const firstPageKeys = [...page1.keys()];
+  const cursorKey = firstPageKeys[CUSTODY_LIST_PAGE_SIZE - 1];
+  const page2 = new Map<string, unknown>([
+    [firstPageKeys[CUSTODY_LIST_PAGE_SIZE], {}],
+    [`head:${streamB}`, {}],
+    ['head:sts:production:other:tail', {}],
+  ]);
+  const custody = new Map<string, unknown>([[`custody_stream:${streamB}`, true]]);
+  const acked = new Map<string, unknown>([
+    [`axiom_acked:${streamB}`, { through: 1, ahead: [] }],
+    ['axiom_acked:sts:production:other', { through: 1, ahead: [] }],
+  ]);
+  const registry = getRegistryDOStub(env);
+  const result = await runInDurableObject(registry, async (instance, state) => {
+    const stub = stubStorageList(state.storage, options => {
+      if (options.prefix === 'head:sts:') {
+        return options.startAfter === undefined ? page1 : page2;
+      }
+      if (options.prefix === 'custody_stream:sts:') return custody;
+      if (options.prefix === 'axiom_acked:sts:') return acked;
+      return undefined;
+    });
+    try {
+      return { totals: await instance.stsBundleCustody(), calls: stub.calls };
+    } finally {
+      stub.restore();
+    }
+  });
+  expect(result.totals.streamsChecked).toBe(2);
+  expect(result.calls.map(call => call.prefix)).toEqual([
+    'head:sts:',
+    'head:sts:',
+    'custody_stream:sts:',
+    'axiom_acked:sts:',
+  ]);
+  expect(result.calls.every(call => call.limit === CUSTODY_LIST_PAGE_SIZE + 1)).toBe(true);
+  expect(result.calls[0]?.startAfter).toBeUndefined();
+  expect(result.calls[1]?.startAfter).toBe(cursorKey);
+});
+
+it('accepts an exact-boundary STS custody storage listing page without an extra read', async () => {
+  await clearArchivedStsStreams();
+  const stream = uniqueStream('custody-exact-page');
+  const page = new Map<string, unknown>();
+  for (let index = 0; index < CUSTODY_LIST_PAGE_SIZE - 1; index += 1) {
+    page.set(`head:sts:production:other:${index}`, {});
+  }
+  page.set(`head:${stream}`, {});
+  const registry = getRegistryDOStub(env);
+  const result = await runInDurableObject(registry, async (instance, state) => {
+    const stub = stubStorageList(state.storage, options => {
+      if (options.prefix === 'head:sts:') return page;
+      if (options.prefix === 'custody_stream:sts:') return new Map();
+      if (options.prefix === 'axiom_acked:sts:') return new Map();
+      return undefined;
+    });
+    try {
+      return { totals: await instance.stsBundleCustody(), calls: stub.calls };
+    } finally {
+      stub.restore();
+    }
+  });
+  expect(result.totals.streamsChecked).toBe(1);
+  expect(result.calls.filter(call => call.prefix === 'head:sts:')).toHaveLength(1);
+  expect(result.calls[0]?.startAfter).toBeUndefined();
+});
+
+it('fails closed when STS custody storage listings exceed the page cap', async () => {
+  const page = new Map<string, unknown>();
+  for (let index = 0; index < CUSTODY_LIST_PAGE_SIZE + 1; index += 1) {
+    page.set(`head:sts:production:other:${index}`, {});
+  }
+  const registry = getRegistryDOStub(env);
+  let calls: StorageListOptions[] = [];
+  await expect(
+    runInDurableObject(registry, async (instance, state) => {
+      const stub = stubStorageList(state.storage, options =>
+        options.prefix === 'head:sts:' ? page : undefined
+      );
+      calls = stub.calls;
+      try {
+        await instance.stsBundleCustody();
+      } finally {
+        stub.restore();
+      }
+    })
+  ).rejects.toThrow(/truncated/);
+  expect(calls).toHaveLength(CUSTODY_LIST_MAX_PAGES);
+  expect(calls.every(call => call.prefix === 'head:sts:')).toBe(true);
+  expect(calls.every(call => call.limit === CUSTODY_LIST_PAGE_SIZE + 1)).toBe(true);
+  expect(calls[1]?.startAfter).toBeDefined();
 });
 
 it('aggregates STS bundle custody in the registry and the hourly sweep log', async () => {

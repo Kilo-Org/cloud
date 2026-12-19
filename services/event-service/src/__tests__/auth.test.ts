@@ -6,6 +6,7 @@ import { createUtsUserGate } from '@kilocode/worker-uts-auth';
 import {
   FIXTURE_CLIENT,
   FIXTURE_REVOKED_SUBJECT,
+  FIXTURE_SESSION,
   createUtsFixture,
   fixtureScopeRegistry,
   type FixtureClaims,
@@ -383,11 +384,16 @@ describe('authenticateBearer', () => {
       ...claims,
     });
 
-  it('admits a UTS token for the subscribe scope', async () => {
-    await expect(authenticate(await mint())).resolves.toEqual({
-      outcome: 'user',
-      userId: 'user-uts-1',
+  it('admits a UTS token for the subscribe scope with its session metadata', async () => {
+    const result = await authenticate(await mint({ sid: FIXTURE_SESSION }));
+    expect(result).toMatchObject({ outcome: 'user', userId: 'user-uts-1' });
+    if (result.outcome !== 'user') throw new Error('expected a user result');
+    expect(result.utsSession).toMatchObject({
+      sub: 'user-uts-1',
+      sid: FIXTURE_SESSION,
     });
+    expect(result.utsSession?.expiresAt).toBeGreaterThan(result.utsSession?.issuedAt ?? 0);
+    expect(result.utsSession?.kid).toMatch(/^uts-token-/);
   });
 
   it('keeps the legacy token on the legacy path', async () => {
@@ -427,7 +433,10 @@ describe('authenticateBearer', () => {
   it('refuses a bad signature from a known key without reading the account', async () => {
     const lookup = vi.fn(getUserPepper);
     const valid = await mint();
-    await expect(authenticate(valid)).resolves.toEqual({ outcome: 'user', userId: 'user-uts-1' });
+    await expect(authenticate(valid)).resolves.toMatchObject({
+      outcome: 'user',
+      userId: 'user-uts-1',
+    });
     const signatureStart = valid.lastIndexOf('.') + 1;
     const replacement = valid[signatureStart] === 'A' ? 'B' : 'A';
     const token = valid.slice(0, signatureStart) + replacement + valid.slice(signatureStart + 1);

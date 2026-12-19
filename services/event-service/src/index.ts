@@ -39,6 +39,7 @@ import {
 import { parseConnectionTicket, signConnectionTicket, verifyConnectionTicket } from './ticket-mac';
 import { configureDevLogging, logger, withLogTags } from './util/logger';
 import { type ConnectionTicketDO, type TicketMintRequest } from './do/connection-ticket-do';
+import { checkUtsSessionRevocation, setUtsSocketHeaders, type UtsSession } from './uts-session';
 
 export { UserSessionDO } from './do/user-session-do';
 export { ConnectionTicketDO } from './do/connection-ticket-do';
@@ -310,7 +311,8 @@ type ConnectionTicketMint =
 async function mintConnectionTicket(
   env: Env,
   userId: string,
-  deviceSessionId?: string,
+  deviceSessionId: string | undefined,
+  utsSession: UtsSession | undefined,
   ctx?: SecretsExecutionContext
 ): Promise<ConnectionTicketMint> {
   // Read the signer on every request before allocating an object: a transient STS outage must
@@ -341,8 +343,12 @@ async function mintConnectionTicket(
     userId,
     ...(deviceSessionId ? { deviceSessionId } : {}),
     secret: crypto.randomUUID(),
-    expiresAt: mintedAt + CONNECTION_TICKET_TTL_MS,
+    expiresAt: Math.min(
+      mintedAt + CONNECTION_TICKET_TTL_MS,
+      utsSession !== undefined ? utsSession.expiresAt * 1000 : Infinity
+    ),
     mintedAt,
+    ...(utsSession !== undefined ? { utsSession } : {}),
   } satisfies TicketMintRequest;
   try {
     const id = env.CONNECTION_TICKET_DO.newUniqueId();
@@ -358,7 +364,13 @@ async function mintConnectionTicket(
 }
 
 type ConnectionTicketConsume =
-  | { kind: 'ok'; userId: string; deviceSessionId?: string; mintedAt: number }
+  | {
+      kind: 'ok';
+      userId: string;
+      deviceSessionId?: string;
+      mintedAt: number;
+      utsSession?: UtsSession;
+    }
   | { kind: 'invalid' }
   | { kind: 'secret_unavailable' }
   | { kind: 'unavailable'; reason: DurableObjectFailureReason };
@@ -453,9 +465,18 @@ async function authenticateAndMintTicket(
       if (auth.outcome === 'unauthorized') {
         return { outcome: 'unauthorized' } satisfies TicketMintResult;
       }
+      if (auth.utsSession !== undefined && auth.utsSession.expiresAt * 1000 <= Date.now()) {
+        return { outcome: 'unauthorized' } satisfies TicketMintResult;
+      }
 
       progress.stage = 'do_mint';
-      const minted = await mintConnectionTicket(env, auth.userId, auth.deviceSessionId, ctx);
+      const minted = await mintConnectionTicket(
+        env,
+        auth.userId,
+        auth.deviceSessionId,
+        auth.utsSession,
+        ctx
+      );
       if (minted.kind === 'unavailable') {
         return {
           outcome: 'mint_unavailable',
@@ -609,7 +630,30 @@ app.get('/connect', async c => {
     logger.debug('connect: ticket consume failed');
     return c.json({ error: 'Unauthorized' }, 401);
   }
-  const { userId, deviceSessionId, mintedAt } = consumed;
+  const { userId, deviceSessionId, mintedAt, utsSession } = consumed;
+  if (utsSession !== undefined) {
+    if (utsSession.sub !== userId || utsSession.expiresAt * 1000 <= Date.now()) {
+      logger.debug('connect: UTS session metadata rejected');
+      return c.json({ error: 'Unauthorized' }, 401);
+    }
+    const ctx = requestContext(c);
+    const revocation = await checkUtsSessionRevocation(
+      c.env,
+      utsSession,
+      promise => ctx?.waitUntil(promise),
+      'refresh'
+    );
+    if (revocation === 'revoked') {
+      logger.debug('connect: UTS session revoked');
+      return c.json({ error: 'Unauthorized' }, 401);
+    }
+    if (revocation === 'unavailable') {
+      logger.debug('connect: UTS revocation feed unavailable');
+      return c.json({ error: 'Service temporarily unavailable' }, 503, {
+        'retry-after': UNAVAILABLE_RETRY_AFTER_SECONDS,
+      });
+    }
+  }
   logger.setTags({ userId });
   logger.debug('connect: websocket upgrade', { userId });
 
@@ -625,6 +669,7 @@ app.get('/connect', async c => {
   }
   upstreamUrl.searchParams.set('mintedAt', String(mintedAt));
   const upstreamHeaders = new Headers(c.req.raw.headers);
+  setUtsSocketHeaders(upstreamHeaders, utsSession);
   if (shouldEchoProtocol) {
     upstreamHeaders.set('Sec-WebSocket-Protocol', ACCEPTED_WEBSOCKET_PROTOCOL);
   } else {

@@ -45,6 +45,7 @@ jest.mock('@/lib/auth/uts-signin-settle', () => ({
 import { POST } from './route';
 
 const USER = defineTestUser({ id: 'user-link-1', google_user_email: 'owner@example.com' });
+const recentObservedAt = () => new Date().toISOString();
 
 function makeRequest(body: Record<string, unknown>) {
   return new Request('http://localhost:3000/api/internal/uts/sign-in/link', {
@@ -125,7 +126,7 @@ describe('POST /api/internal/uts/sign-in/link', () => {
         email: 'octo@example.com',
         emailVerified: true,
         clientId: 'github-client-1',
-        observedAt: '2026-12-19T01:00:00.000Z',
+        observedAt: recentObservedAt(),
       })
     );
     expect(res.status).toBe(404);
@@ -143,7 +144,7 @@ describe('POST /api/internal/uts/sign-in/link', () => {
         clientId: 'github-client-1',
         name: 'Octo Cat',
         imageUrl: 'https://avatars.githubusercontent.com/u/998877',
-        observedAt: '2026-12-19T01:00:00.000Z',
+        observedAt: recentObservedAt(),
         clientIp: '198.51.100.7',
       })
     );
@@ -195,7 +196,7 @@ describe('POST /api/internal/uts/sign-in/link', () => {
         email: 'unverified@example.com',
         emailVerified: false,
         clientId: 'github-client-1',
-        observedAt: '2026-12-19T01:00:00.000Z',
+        observedAt: recentObservedAt(),
       })
     );
 
@@ -230,7 +231,7 @@ describe('POST /api/internal/uts/sign-in/link', () => {
           subject: 'ana-sub-1',
           ...payload,
           clientId: 'anaconda-uts-client',
-          observedAt: '2026-12-19T01:00:00.000Z',
+          observedAt: recentObservedAt(),
         })
       );
       expect(res.status).toBe(200);
@@ -249,7 +250,7 @@ describe('POST /api/internal/uts/sign-in/link', () => {
         email: 'owner@example.com',
         emailVerified: true,
         clientId: 'oai-client-unapproved',
-        observedAt: '2026-12-19T01:00:00.000Z',
+        observedAt: recentObservedAt(),
       })
     );
 
@@ -280,7 +281,7 @@ describe('POST /api/internal/uts/sign-in/link', () => {
           email: 'owner@example.com',
           emailVerified: true,
           clientId: 'claude-client-1',
-          observedAt: '2026-12-19T01:00:00.000Z',
+          observedAt: recentObservedAt(),
         })
       );
 
@@ -327,7 +328,7 @@ describe('POST /api/internal/uts/sign-in/link', () => {
           email: 'owner@example.com',
           emailVerified: true,
           clientId: 'openai-client-1',
-          observedAt: '2026-12-19T01:00:00.000Z',
+          observedAt: recentObservedAt(),
         })
       );
 
@@ -363,7 +364,7 @@ describe('POST /api/internal/uts/sign-in/link', () => {
         email: 'octo@example.com',
         emailVerified: true,
         clientId: 'github-client-1',
-        observedAt: '2026-12-19T01:00:00.000Z',
+        observedAt: recentObservedAt(),
       })
     );
     expect(res.status).toBe(200);
@@ -379,7 +380,7 @@ describe('POST /api/internal/uts/sign-in/link', () => {
       email: 'octo@example.com',
       emailVerified: true,
       clientId: 'github-client-1',
-      observedAt: '2026-12-19T01:00:00.000Z',
+      observedAt: recentObservedAt(),
     };
 
     mockLinkAccountToExistingUser.mockResolvedValueOnce({
@@ -408,7 +409,7 @@ describe('POST /api/internal/uts/sign-in/link', () => {
       email: 'octo@example.com',
       emailVerified: true,
       clientId: 'github-client-1',
-      observedAt: '2026-12-19T01:00:00.000Z',
+      observedAt: recentObservedAt(),
     };
 
     mockSettleMirror.mockResolvedValueOnce({ outcome: 'retry' });
@@ -437,7 +438,7 @@ describe('POST /api/internal/uts/sign-in/link', () => {
             email: null,
             emailVerified: false,
             clientId: 'github-client-1',
-            observedAt: '2026-12-19T01:00:00.000Z',
+            observedAt: recentObservedAt(),
           })
         )
       ).json()
@@ -460,39 +461,36 @@ describe('POST /api/internal/uts/sign-in/link', () => {
             email: 'octo@example.com',
             emailVerified: true,
             clientId: 'github-client-1',
-            observedAt: '2026-12-19T01:00:00.000Z',
+            observedAt: recentObservedAt(),
           })
         )
       ).json()
     ).toEqual({ outcome: 'refused', reason: 'account_blocked' });
   });
 
-  it('clamps out-of-window future or stale observedAt timestamps to the server clock', async () => {
-    const before = Date.now();
-    const res = await POST(
-      makeRequest({
-        accountId: USER.id,
-        provider: 'github',
-        subject: 'skew-sub',
-        email: 'octo@example.com',
-        emailVerified: true,
-        clientId: 'github-client-1',
-        observedAt: '2099-01-01T00:00:00.000Z',
-      })
-    );
-    const after = Date.now();
+  it('refuses stale (>10m) and future (>60s) observedAt timestamps without writing', async () => {
+    const stale = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+    const future = new Date(Date.now() + 5 * 60 * 1000).toISOString();
 
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ outcome: 'linked' });
-    const callOptions = mockLinkAccountToExistingUser.mock.calls[0]?.[3] as {
-      utsImportProof?: { observedAt?: string };
-    };
-    const recordedMs = Date.parse(callOptions?.utsImportProof?.observedAt ?? '');
-    expect(recordedMs).toBeGreaterThanOrEqual(before);
-    expect(recordedMs).toBeLessThanOrEqual(after);
+    for (const observedAt of [stale, future]) {
+      const res = await POST(
+        makeRequest({
+          accountId: USER.id,
+          provider: 'github',
+          subject: 'skew-sub',
+          email: 'octo@example.com',
+          emailVerified: true,
+          clientId: 'github-client-1',
+          observedAt,
+        })
+      );
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ outcome: 'refused', reason: 'proof_unavailable' });
+    }
+    expect(mockLinkAccountToExistingUser).not.toHaveBeenCalled();
   });
 
-  it('returns 503 retry when an unexpected dependency error escapes during linking', async () => {
+  it('returns 503 retry and reports to Sentry when an unexpected dependency error escapes', async () => {
     mockFindUserById.mockRejectedValueOnce(new Error('pg pool timeout'));
     const res = await POST(
       makeRequest({
@@ -502,11 +500,12 @@ describe('POST /api/internal/uts/sign-in/link', () => {
         email: 'octo@example.com',
         emailVerified: true,
         clientId: 'github-client-1',
-        observedAt: '2026-12-19T01:00:00.000Z',
+        observedAt: recentObservedAt(),
       })
     );
 
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({ outcome: 'retry' });
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
   });
 });

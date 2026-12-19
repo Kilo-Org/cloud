@@ -29,11 +29,11 @@ function json(body: UtsSignInLinkResponse, status = 200): Response {
 }
 
 /**
- * Bounds a caller-supplied provider observation instant to the same `[now - 10m, now + 60s]`
- * window as `sign-in/resolve` so a skewed timestamp cannot outlive future observations or bypass
- * mailbox-hold checks. Out-of-window values fall back to the server clock.
+ * Validates a caller-supplied provider observation instant against the same `[now - 10m, now + 60s]`
+ * window as `sign-in/resolve` and fails closed (`null`) outside that window so neither a stale
+ * observation nor a future-skewed timestamp can outrank mailbox holds or newer observations.
  */
-function boundedObservedAt(value: string): string {
+function boundedObservedAt(value: string): string | null {
   const parsed = Date.parse(value);
   const now = Date.now();
   if (
@@ -41,7 +41,7 @@ function boundedObservedAt(value: string): string {
     parsed > now + MAX_OBSERVED_AT_FUTURE_SKEW_MS ||
     parsed < now - MAX_OBSERVED_AT_PAST_SKEW_MS
   ) {
-    return new Date(now).toISOString();
+    return null;
   }
   return new Date(parsed).toISOString();
 }
@@ -64,7 +64,10 @@ export async function POST(request: Request): Promise<Response> {
   }
   try {
     return await executeLink(parsed.data, admission.deployment.environment);
-  } catch {
+  } catch (error) {
+    captureException(error, {
+      tags: { operation: 'uts_sign_in_link', provider: parsed.data.provider },
+    });
     return json({ outcome: 'retry' }, 503);
   }
 }
@@ -93,6 +96,11 @@ async function executeLink(
     return json({ outcome: 'refused', reason: 'email_blacklisted' });
   }
 
+  const observedAt = boundedObservedAt(input.observedAt);
+  if (observedAt === null) {
+    return json({ outcome: 'refused', reason: 'proof_unavailable' });
+  }
+
   // Gate importability (proof parsing, Anaconda mailbox verification, continuity qualification,
   // and identity-contract validity) before writing to Postgres so a link never wedges the account's
   // UTS mirror snapshot into `unsupported_snapshot`.
@@ -105,7 +113,7 @@ async function executeLink(
       emailVerified: input.emailVerified,
       clientId: input.clientId,
       hostedDomain: input.hostedDomain,
-      observedAt: boundedObservedAt(input.observedAt),
+      observedAt,
       environment,
     },
     { readContinuity }

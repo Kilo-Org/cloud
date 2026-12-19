@@ -13,6 +13,7 @@ import {
   browserSessions,
   deviceCodes,
   deviceSessions,
+  dpopProofs,
   gatePasses,
   refreshGrants,
   thirdPartyClients,
@@ -51,6 +52,7 @@ import { declaresDeviceGrant } from '../../third-party/store';
 import { base64url } from '../../token/credentials';
 import { accessTokenLifetimeSeconds } from '../../token/mint';
 import { bytes, col, requireInputs } from '../identity-settlement';
+import type { DpopProof } from '../../oauth/dpop';
 import type { DeviceExchangeInput, DeviceExchangeResult } from '../store';
 import { writeSignInAudit } from '../store-effects';
 
@@ -76,6 +78,15 @@ const EMPTY_GATE_PASS_ORIGIN: GatePassOrigin = {
   providerClientId: null,
   providerSid: null,
 };
+
+function retryableTransaction(): IdentityStoreError {
+  return new IdentityStoreError('retryable', {
+    sqlState: '40001',
+    constraint: undefined,
+    table: undefined,
+    systemCode: undefined,
+  });
+}
 
 /**
  * The WorkOS organization and upstream OIDC session binding the browser session behind the
@@ -153,15 +164,160 @@ export async function exchangeDeviceCode(
   requireInputs(environment, deviceCodeHash, clientId, refreshTokenHash);
   const refresh = bytes(refreshTokenHash);
   const hash = bytes(deviceCodeHash);
-  // The subject is read unlocked first only to name its advisory lock; the locked select below
-  // re-reads the row and decides. A reset takes the same lock exclusively and sweeps approved
-  // codes, so this order means a reset that wins never blocks on the row this statement holds.
-  const [subject] = await tx
-    .select({ accountId: code.accountId })
-    .from(code)
-    .where(eq(code.deviceCodeHash, hash));
-  if (!subject) return { outcome: 'invalid_grant', feedEntries: [] };
-  if (subject.accountId !== null) await lockSubjectShared(tx, subject.accountId);
+  // The row is read unlocked first. Most RFC 8628 poll outcomes are read-only, and pending polls
+  // mutate with a conditional update guarded by the row's current state, so only a raced row or
+  // an approved/consumed exchange needs the locked select below. A reset takes the subject lock
+  // exclusively and sweeps approved codes, so this order means a reset that wins never blocks on
+  // the row the locked statement holds.
+  const readDeviceState = async () => {
+    const [row] = await tx
+      .select({
+        id: code.id,
+        clientId: code.clientId,
+        status: code.status,
+        accountId: code.accountId,
+        jkt: code.dpopJkt,
+        live: sql<boolean>`${code.expiresAt} > now()`,
+        early: sql<boolean>`${code.lastPolledAt} > now() - make_interval(secs => ${code.pollIntervalSeconds})`,
+      })
+      .from(code)
+      .where(eq(code.deviceCodeHash, hash));
+    return row;
+  };
+  const initial = await readDeviceState();
+  if (!initial || initial.clientId !== clientId)
+    return { outcome: 'invalid_grant', feedEntries: [] };
+  const initialRetry = initial.status === 'consumed';
+  let proofRejected = false;
+  let heldSubject: string | null = null;
+  const proofAlreadySpent = async (proof: DpopProof) => {
+    const [row] = await tx
+      .select({ jti: dpopProofs.jti })
+      .from(dpopProofs)
+      .where(and(eq(dpopProofs.jkt, bytes(proof.jkt)), eq(dpopProofs.jti, proof.jti)));
+    return row !== undefined;
+  };
+  const updatePendingPoll = async (
+    early: boolean,
+    proof: DpopProof | undefined
+  ): Promise<'updated' | 'raced' | 'proof_spent'> => {
+    // The proof is spent only after the conditional update wins the row, so a poll never waits
+    // on the device row while holding a dpop_proofs lock: an approval holding the row and
+    // waiting for the same proof cannot deadlock with it. The savepoint undoes the row update
+    // when a concurrent request spent the proof between the unlocked check and the insert, so
+    // the poll answers from the committed proof state instead of failing retryably.
+    if (proof !== undefined) await tx.execute(sql`SAVEPOINT pending_poll`);
+    const [polled] = early
+      ? await tx
+          .update(code)
+          .set({
+            lastPolledAt: now,
+            pollIntervalSeconds: sql`least(60, ${code.pollIntervalSeconds} + 5)`,
+          })
+          .where(
+            and(
+              eq(code.id, initial.id),
+              eq(code.status, 'pending'),
+              sql`${code.lastPolledAt} > now() - make_interval(secs => ${code.pollIntervalSeconds})`
+            )
+          )
+          .returning({ id: code.id })
+      : await tx
+          .update(code)
+          .set({ lastPolledAt: now })
+          .where(
+            and(
+              eq(code.id, initial.id),
+              eq(code.status, 'pending'),
+              sql`(${code.lastPolledAt} is null or ${code.lastPolledAt} <= now() - make_interval(secs => ${code.pollIntervalSeconds}))`
+            )
+          )
+          .returning({ id: code.id });
+    if (polled === undefined) {
+      if (proof !== undefined) await tx.execute(sql`RELEASE SAVEPOINT pending_poll`);
+      return 'raced';
+    }
+    if (proof === undefined || (await consumeProof(tx, proof))) {
+      if (proof !== undefined) await tx.execute(sql`RELEASE SAVEPOINT pending_poll`);
+      return 'updated';
+    }
+    await tx.execute(sql`ROLLBACK TO SAVEPOINT pending_poll`);
+    await tx.execute(sql`RELEASE SAVEPOINT pending_poll`);
+    return 'proof_spent';
+  };
+  const resolveProofConflict = async (): Promise<DeviceExchangeResult | null> => {
+    // A duplicate request with the same proof may have just moved the row into its interval or
+    // approved/consumed it. Re-read unlocked so a still-pending poll answers from the committed
+    // state, while an approval or consumption race falls back to the locked path.
+    const current = await readDeviceState();
+    if (!current || current.clientId !== clientId)
+      return { outcome: 'invalid_grant', feedEntries: [] };
+    if (current.status === 'pending') {
+      if (!current.live) return { outcome: 'expired_token', feedEntries: [] };
+      return {
+        outcome: current.early ? 'slow_down' : 'dpop_replay',
+        feedEntries: [],
+      };
+    }
+    if (current.status === 'denied') return { outcome: 'access_denied', feedEntries: [] };
+    if (!current.live && current.status !== 'consumed')
+      return { outcome: 'expired_token', feedEntries: [] };
+    // Approval or consumption won the race: let the locked path decide that transition without
+    // trying to consume a proof already known to be spent.
+    proofRejected = true;
+    if (current.accountId !== null && heldSubject === null) {
+      await lockSubjectShared(tx, current.accountId);
+      heldSubject = current.accountId;
+    }
+    return null;
+  };
+  if (!initialRetry) {
+    if (!initial.live) return { outcome: 'expired_token', feedEntries: [] };
+    if (initial.status === 'denied') return { outcome: 'access_denied', feedEntries: [] };
+    if (initial.status === 'pending') {
+      const proof = firstParty?.proof;
+      // RFC 8628, section 3.5: an early poll answers `slow_down` and grows the interval by 5
+      // seconds, capped at 60. A first-party poll spends its proof only when it can answer a
+      // live poll; a spent proof (B3-C12) answers `slow_down` read-only instead of moving
+      // `lastPolledAt` or growing the interval. A third-party poll carries no DPoP proof.
+      let proofConflict = false;
+      if (proof !== undefined && (await proofAlreadySpent(proof))) {
+        const resolved = await resolveProofConflict();
+        if (resolved !== null) return resolved;
+        proofConflict = true;
+      }
+      if (!proofConflict) {
+        // The subject lock precedes the device row and the proof insert, matching approved
+        // exchanges, so a subject reset cannot deadlock with a pending poll.
+        if (initial.accountId !== null) {
+          await lockSubjectShared(tx, initial.accountId);
+          heldSubject = initial.accountId;
+        }
+        const polled = await updatePendingPoll(initial.early, proof);
+        if (polled === 'updated')
+          return {
+            outcome: initial.early ? 'slow_down' : 'authorization_pending',
+            feedEntries: [],
+          };
+        if (polled === 'proof_spent')
+          return {
+            outcome: initial.early ? 'slow_down' : 'dpop_replay',
+            feedEntries: [],
+          };
+      }
+    }
+  } else if (firstParty !== undefined) {
+    const jkt = bytes(firstParty.proof.jkt);
+    // Every device code is strictly single-use. A replay under another DPoP key proves nothing
+    // about the legitimate exchange, so a leaked code string alone cannot DoS the victim's grant.
+    if (!initial.jkt?.equals(jkt)) return { outcome: 'invalid_grant', feedEntries: [] };
+  }
+  // Approved and consumed exchanges take the subject lock before the device row, then any
+  // approving browser session share lock before consuming the DPoP proof.
+  if (initial.status !== 'pending' && initial.accountId !== null) {
+    await lockSubjectShared(tx, initial.accountId);
+    heldSubject = initial.accountId;
+  }
   const [stored] = await tx
     .select({
       id: code.id,
@@ -185,15 +341,8 @@ export async function exchangeDeviceCode(
     .where(eq(code.deviceCodeHash, hash))
     .for('update');
   if (!stored || stored.clientId !== clientId) return { outcome: 'invalid_grant', feedEntries: [] };
-  if (subject.accountId === null && stored.accountId !== null) {
-    if (!(await tryLockSubjectShared(tx, stored.accountId))) {
-      throw new IdentityStoreError('retryable', {
-        sqlState: '40001',
-        constraint: undefined,
-        table: undefined,
-        systemCode: undefined,
-      });
-    }
+  if (heldSubject === null && stored.accountId !== null) {
+    if (!(await tryLockSubjectShared(tx, stored.accountId))) throw retryableTransaction();
   }
   const retry = stored.status === 'consumed';
   if (!retry) {
@@ -201,11 +350,10 @@ export async function exchangeDeviceCode(
     if (stored.status === 'denied') return { outcome: 'access_denied', feedEntries: [] };
     if (stored.status === 'pending') {
       if (stored.early) {
-        // RFC 8628, section 3.5: an early poll answers `slow_down` and grows the interval by 5
-        // seconds, capped at 60. A first-party early poll spends its proof first, and a spent
-        // proof answers `slow_down` read-only: a captured proof cannot move `lastPolledAt` or
-        // grow the interval (B3-C12). A third-party poll carries no DPoP proof.
-        if (firstParty === undefined || (await consumeProof(tx, firstParty.proof))) {
+        if (
+          firstParty === undefined ||
+          (!proofRejected && (await consumeProof(tx, firstParty.proof)))
+        ) {
           await tx
             .update(code)
             .set({
@@ -216,10 +364,8 @@ export async function exchangeDeviceCode(
         }
         return { outcome: 'slow_down', feedEntries: [] };
       }
-      // A consumed proof guards every in-interval poll, so a replayed proof cannot pass as a
-      // live poll. A third-party poll carries no DPoP proof.
       if (firstParty !== undefined) {
-        if (!(await consumeProof(tx, firstParty.proof)))
+        if (proofRejected || !(await consumeProof(tx, firstParty.proof)))
           return { outcome: 'dpop_replay', feedEntries: [] };
       }
       await tx.update(code).set({ lastPolledAt: now }).where(eq(code.id, stored.id));
@@ -276,7 +422,8 @@ export async function exchangeDeviceCode(
   if (!(await gatePassBrowserSessionIsLive(tx, stored.gatePassId))) {
     return { outcome: 'invalid_grant', feedEntries: [] };
   }
-  if (!(await consumeProof(tx, proof))) return { outcome: 'dpop_replay', feedEntries: [] };
+  if (proofRejected || !(await consumeProof(tx, proof)))
+    return { outcome: 'dpop_replay', feedEntries: [] };
   const { accountId, authTime, amr } = DeviceAuthoritySchema.parse(stored);
   // The approval must still stand as of its own sign-in: a reset that committed after it refuses
   // the exchange even where the reset's sweep of approved codes is not visible on this row.

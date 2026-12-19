@@ -153,12 +153,11 @@ async function dispatch(ctx: AppCallContext, event: Event): Promise<AttemptOutco
       });
 
     case 'dsync.user.created':
-      return upsertUser(ctx, event.data);
-
     case 'dsync.user.updated':
-      // `inactive` is the identity provider deprovisioning the person without
-      // removing them, so it revokes access rather than applying attributes.
-      return event.data.state === 'inactive'
+      // A non-active state is the identity provider withholding or
+      // deprovisioning the person without removing them, so it revokes access
+      // rather than provisioning an account or applying attributes.
+      return event.data.state !== 'active'
         ? revokeAllMemberships(ctx, event.data)
         : upsertUser(ctx, event.data);
 
@@ -169,6 +168,12 @@ async function dispatch(ctx: AppCallContext, event: Event): Promise<AttemptOutco
       return revokeAllMemberships(ctx, event.data);
 
     case 'dsync.group.user_added': {
+      // An inactive user is not provisioned or added to the group; revoke any
+      // existing memberships instead so removal tombstones are preserved.
+      if (event.data.user.state !== 'active') {
+        return revokeAllMemberships(ctx, event.data.user);
+      }
+
       // The payload carries the whole group and the whole user, which is every
       // field their upserts need, so both run first and the event no longer
       // depends on its `group.created` and `user.created` having been seen.
@@ -265,7 +270,8 @@ async function upsertUser(ctx: AppCallContext, user: DirectoryUser): Promise<Att
  * The directory user is in the path and its directory is in the body, which
  * scopes the revocation: an account that also belongs to another directory's
  * organization keeps those memberships. `DirectoryUser.directoryId` carries it
- * on both branches that reach here, the hard deletion and the inactive update.
+ * on every branch that reaches here: deletions, non-active users, and additions
+ * of inactive directory users.
  */
 function revokeAllMemberships(ctx: AppCallContext, user: DirectoryUser): Promise<AttemptOutcome> {
   const body: DirectoryUserRevokeAll = { directoryId: user.directoryId };

@@ -22,6 +22,7 @@ const USER = {
   email: 'ada@acme.test',
   firstName: 'Ada',
   lastName: 'Lovelace',
+  state: 'active',
 };
 
 function membershipAddEvent(overrides: { group?: unknown; user?: unknown } = {}): Event {
@@ -45,6 +46,19 @@ const MEMBERSHIP_OK = {
   created: true,
   clearedRemovalTombstone: false,
 };
+const REVOKE_OK = {
+  kiloUserId: null,
+  revokedOrganizationIds: [],
+};
+
+function userCreatedEvent(user: unknown): Event {
+  return {
+    id: 'evt_2',
+    event: 'dsync.user.created',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    data: user,
+  } as unknown as Event;
+}
 
 async function flushMicrotasks(): Promise<void> {
   for (let i = 0; i < 10; i += 1) await Promise.resolve();
@@ -179,6 +193,27 @@ describe('applyEvent dsync.group.user_added', () => {
     expect(outcome.reason).toContain('dsync.group.user_added could not be dispatched');
   });
 
+  it('revokes memberships and skips all upserts for an inactive added user', async () => {
+    const calls: { method: string; path: string }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        calls.push({ method: init?.method ?? 'GET', path: pathOf(input) });
+        return Promise.resolve(Response.json(REVOKE_OK));
+      })
+    );
+
+    const outcome = await applyEvent(
+      ctx,
+      membershipAddEvent({ user: { ...USER, state: 'inactive' } })
+    );
+
+    expect(outcome).toEqual({ class: 'applied', status: null, code: null, reason: null });
+    expect(calls).toEqual([
+      { method: 'DELETE', path: '/api/internal/scim/users/dir_usr_01/memberships' },
+    ]);
+  });
+
   it('parks a user without an email without calling the membership add', async () => {
     const paths: string[] = [];
     vi.stubGlobal(
@@ -194,5 +229,45 @@ describe('applyEvent dsync.group.user_added', () => {
 
     expect(outcome.class).toBe('terminal');
     expect(paths).not.toContain('/api/internal/scim/memberships');
+  });
+});
+
+describe('applyEvent dsync.user.created', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('upserts an active user', async () => {
+    const calls: { method: string; path: string }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        calls.push({ method: init?.method ?? 'GET', path: pathOf(input) });
+        return Promise.resolve(Response.json(UPSERT_OK));
+      })
+    );
+
+    const outcome = await applyEvent(ctx, userCreatedEvent({ ...USER, state: 'active' }));
+
+    expect(outcome).toEqual({ class: 'applied', status: null, code: null, reason: null });
+    expect(calls).toEqual([{ method: 'PUT', path: '/api/internal/scim/users/dir_usr_01' }]);
+  });
+
+  it('revokes memberships instead of provisioning an inactive user', async () => {
+    const calls: { method: string; path: string }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        calls.push({ method: init?.method ?? 'GET', path: pathOf(input) });
+        return Promise.resolve(Response.json(REVOKE_OK));
+      })
+    );
+
+    const outcome = await applyEvent(ctx, userCreatedEvent({ ...USER, state: 'inactive' }));
+
+    expect(outcome).toEqual({ class: 'applied', status: null, code: null, reason: null });
+    expect(calls).toEqual([
+      { method: 'DELETE', path: '/api/internal/scim/users/dir_usr_01/memberships' },
+    ]);
   });
 });

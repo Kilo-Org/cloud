@@ -107,6 +107,56 @@ describe('buildEffortByComplexity', () => {
     });
   });
 
+  it('isolates effort mappings across routes and complexity buckets', () => {
+    const otherRoute: TaxonomyRouteKey = TAXONOMY_ROUTE_KEYS.find(key => key !== route)!;
+    const multiRoutes: RoutingTable['routes'] = {
+      [route]: routes[route]!,
+      [otherRoute]: routes[route]!,
+    };
+    const multiLabels: ComplexityLabels = Object.fromEntries(
+      ['low', 'high'].flatMap(bucket =>
+        Array.from({ length: MIN_COMPLEXITY_CASES }, (_, i) => [`${bucket}-${i}`, bucket])
+      )
+    ) as ComplexityLabels;
+    // Per bucket, route favors (low, high) while otherRoute favors (high, low).
+    const scores: Record<string, Record<string, Record<string, [number, number]>>> = {
+      [route]: {
+        low: { low: [1, 0.01], high: [0.5, 1] },
+        high: { low: [0.5, 0.01], high: [1, 1] },
+      },
+      [otherRoute]: {
+        low: { low: [0.5, 0.01], high: [1, 1] },
+        high: { low: [1, 0.01], high: [0.5, 1] },
+      },
+    };
+    const multiPairs: OfflineSweep['pairs'] = ['low', 'high'].map(variant => ({
+      model: 'model/shared',
+      variant,
+      results: [route, otherRoute].flatMap(routeKey =>
+        ['low', 'high'].flatMap(bucket =>
+          Array.from({ length: MIN_COMPLEXITY_CASES }, (_, i) => {
+            const [score, costUsd] = scores[routeKey]![bucket]![variant]!;
+            return {
+              caseId: `${bucket}-${i}`,
+              rep: 0,
+              routeKey,
+              split: 'train' as const,
+              score,
+              costUsd,
+              graderCostUsd: 0,
+              latencyMs: 100,
+              error: null,
+            };
+          })
+        )
+      ),
+    }));
+    expect(buildEffortByComplexity(multiRoutes, multiPairs, multiLabels, 0.9)).toEqual({
+      [route]: { 'model/shared': { low: 'low', medium: 'low', high: 'high' } },
+      [otherRoute]: { 'model/shared': { low: 'high', medium: 'low', high: 'low' } },
+    });
+  });
+
   it('indexes summaries without allocating JSON.stringify keys', () => {
     const stringify = vi.spyOn(JSON, 'stringify');
     let mapping: ReturnType<typeof buildEffortByComplexity> | undefined;

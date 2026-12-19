@@ -107,6 +107,10 @@ export async function resetGithubAppTokenObject(stub: DurableObjectStub): Promis
 
 /** The aborted instance also forgets cached direct-mode issuer passwords and manager tokens. */
 export async function resetDbMigrationLeaseObject(stub: DurableObjectStub): Promise<void> {
+  await runInDurableObject(stub, async (_instance, state) => {
+    const keys = [...state.storage.kv.list({ prefix: 'db-migration-lease:' })].map(([key]) => key);
+    if (keys.length > 0) await state.storage.delete(keys);
+  });
   await resetObject(stub, ['db_migration_lease']);
 }
 

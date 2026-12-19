@@ -600,7 +600,7 @@ describe('Cloud KMS error handling', () => {
     const mock = createKmsMock();
     vi.stubGlobal(
       'fetch',
-      function (this: unknown, input: RequestInfo | URL, init?: RequestInit) {
+      function (this: unknown, input: string | URL | Request, init?: RequestInit) {
         if (this !== undefined && this !== globalThis) throw new TypeError('Illegal invocation');
         return mock.fetch(input, init);
       }

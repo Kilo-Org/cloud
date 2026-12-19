@@ -62,13 +62,20 @@ async function confirmPointer(
  * write. A failure is logged rather than thrown, so the publish still flushes the
  * gateway key. The cached body is then deleted, because the pointer may still name it;
  * the next read finds no body, reads D1 and repairs the pointer.
+ *
+ * `latest` skips the initial D1 read and must only be a publication this caller just
+ * wrote: a publication read earlier can be stale, and the hint is written to KV before
+ * the confirmation re-read can correct it.
  */
 export async function syncRoutingTableVersionPointer(
   env: RoutingTableResponseEnv,
-  router: AutoRouter
+  router: AutoRouter,
+  latest?: LatestRoutingTable
 ): Promise<void> {
   try {
-    await confirmPointer(env, router, await getLatestRoutingTable(env.BENCH_DB, router));
+    const publication =
+      latest === undefined ? await getLatestRoutingTable(env.BENCH_DB, router) : latest;
+    await confirmPointer(env, router, publication);
   } catch (error) {
     console.warn(
       JSON.stringify({

@@ -1082,7 +1082,7 @@ export async function publishPlatformRoutingTable(
   }
 
   await saveRoutingTable(env.BENCH_DB, table, generatedAt, router, [...desiredKeys].sort());
-  await syncRoutingTableVersionPointer(env, router);
+  await syncRoutingTableVersionPointer(env, router, { table, publishedAt: generatedAt });
   await env.AUTO_ROUTING_CONFIG.delete(routingTableKvKey(router));
   console.log(
     JSON.stringify({

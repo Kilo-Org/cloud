@@ -1526,9 +1526,9 @@ describe('terminal-incomplete paid close', () => {
       'done',
       'queued',
     ]);
-    // Request, counts, case page, usage and pending are one transaction: a single five-statement
-    // batch, never a request read outside it.
-    expect(batchSizes).toEqual([5]);
+    // Request, counts, case page, usage, pending and paused models are one transaction: a
+    // single six-statement batch, never a request read outside it.
+    expect(batchSizes).toEqual([6]);
   });
 
   it('reports one atomic snapshot when another invocation paused the request', async () => {

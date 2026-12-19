@@ -82,11 +82,10 @@ export async function saveBenchmarkConfig(
 ): Promise<BenchmarkConfig> {
   const updatedAt = new Date().toISOString();
   const stamped: BenchmarkConfig = { ...config, updatedAt, updatedBy };
-  const existing = await getBenchmarkConfig(db, config.router);
 
   const deciderModelRows = toDeciderModelRows(config.deciderModels);
 
-  await replaceConfig(
+  const preservedPolicyComputed = await replaceConfig(
     db,
     {
       min_accuracy: config.minAccuracy,
@@ -105,5 +104,5 @@ export async function saveBenchmarkConfig(
   );
 
   // The computed map is server-owned: an admin save must not clear it.
-  return { ...stamped, policyComputed: existing?.policyComputed ?? null };
+  return { ...stamped, policyComputed: parseStoredPolicyComputed(preservedPolicyComputed) };
 }

@@ -224,17 +224,9 @@ export async function ensureClientProfile(
 ): Promise<ClientProfileRow> {
   const orm = drizzle(db);
   const columns = identityColumns(identity);
-  await orm
-    .insert(clientProfiles)
-    .values({
-      id: crypto.randomUUID(),
-      ...columns,
-      status: 'pending',
-      created_at: nowIso,
-      updated_at: nowIso,
-    })
-    .onConflictDoNothing();
-  const [row] = await orm
+  // Select first so the common existing-profile path is a single read: an upsert would
+  // write a row (even when it sets updated_at to itself) on every eval result upload.
+  const [existing] = await orm
     .select()
     .from(clientProfiles)
     .where(
@@ -249,7 +241,34 @@ export async function ensureClientProfile(
         eq(clientProfiles.engine_identity, columns.engine_identity),
         eq(clientProfiles.repetitions, columns.repetitions)
       )
-    );
+    )
+    .limit(1);
+  if (existing) return existing;
+  // A concurrent insert between the read and this write is resolved by the upsert.
+  const [row] = await orm
+    .insert(clientProfiles)
+    .values({
+      id: crypto.randomUUID(),
+      ...columns,
+      status: 'pending',
+      created_at: nowIso,
+      updated_at: nowIso,
+    })
+    .onConflictDoUpdate({
+      target: [
+        clientProfiles.owner_type,
+        clientProfiles.owner_id,
+        clientProfiles.router,
+        clientProfiles.entry_kind,
+        clientProfiles.provider,
+        clientProfiles.model,
+        clientProfiles.variant,
+        clientProfiles.engine_identity,
+        clientProfiles.repetitions,
+      ],
+      set: { updated_at: clientProfiles.updated_at },
+    })
+    .returning();
   if (!row) throw new Error('client profile was not persisted');
   return row;
 }

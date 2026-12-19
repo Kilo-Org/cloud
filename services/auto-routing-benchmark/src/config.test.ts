@@ -1,6 +1,8 @@
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { resolveEffectivePolicy } from '@kilocode/auto-routing-contracts';
-import { mapConfigRows, toDeciderModelRows } from './config';
+import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
+import { mapConfigRows, saveBenchmarkConfig, toDeciderModelRows } from './config';
 
 const configRow = {
   min_accuracy: 0.85,
@@ -128,6 +130,51 @@ describe('platform model configuration', () => {
         accuracyNoiseBand: { value: 0.08, source: 'held-out-grid' },
       },
     });
+  });
+
+  it('preserves the stored computed policy in one round trip when saving config', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    let roundTrips = 0;
+    const db = sqliteD1(sqlite, () => {
+      roundTrips++;
+    });
+    const base = {
+      router: 'efficient' as const,
+      accuracyNoiseBand: 0.05,
+      classifierModels: ['classifier/model'],
+      deciderModels: [{ id: 'configured/model' }],
+      minAccuracy: 0.7,
+      productionTokenProfile: null,
+      switchHorizonTurns: null,
+      benchmarkUserId: null,
+      benchmarkOrgId: null,
+      updatedAt: null,
+      updatedBy: null,
+    };
+    await saveBenchmarkConfig(db, base, 'admin');
+    const computed = {
+      accuracyNoiseBand: {
+        value: 0.08,
+        computedAt: '2026-06-01T00:00:00.000Z',
+        source: 'held-out-grid',
+        evidence: 'fixture',
+      },
+    };
+    sqlite
+      .prepare(`UPDATE benchmark_config SET policy_computed = ? WHERE router = 'efficient'`)
+      .run(JSON.stringify(computed));
+
+    roundTrips = 0;
+    const saved = await saveBenchmarkConfig(db, { ...base, minAccuracy: 0.95 }, 'admin-2');
+
+    expect(saved).toMatchObject({
+      minAccuracy: 0.95,
+      updatedBy: 'admin-2',
+      policyComputed: computed,
+    });
+    expect(roundTrips).toBe(1);
+    sqlite.close();
   });
 
   it('drops stored policy entries that do not fit their setting', () => {

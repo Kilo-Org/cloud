@@ -253,7 +253,7 @@ export async function replaceConfig(
   classifierModels: string[],
   deciderModels: ConfigDeciderModelRow[],
   router: AutoRouter = 'efficient'
-): Promise<void> {
+): Promise<unknown> {
   const orm = drizzle(db);
   const legacyFixedPolicy = rollbackSafeLegacyFixedPolicy(router);
   const stmts: [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]] = [
@@ -273,7 +273,8 @@ export async function replaceConfig(
           ...ROLLBACK_SAFE_LEGACY_LANE_BUDGETS,
           ...legacyFixedPolicy,
         },
-      }),
+      })
+      .returning({ policy_computed: benchmarkConfig.policy_computed }),
     orm.delete(configClassifierModels).where(eq(configClassifierModels.router, router)),
     orm.delete(configDeciderModels).where(eq(configDeciderModels.router, router)),
   ];
@@ -283,7 +284,11 @@ export async function replaceConfig(
   for (const batch of batchRows(deciderModels)) {
     stmts.push(orm.insert(configDeciderModels).values(batch.map(row => ({ ...row, router }))));
   }
-  await orm.batch(stmts);
+  const [saved] = (await orm.batch(stmts)) as unknown as [
+    { policy_computed?: unknown }[] | undefined,
+    ...unknown[],
+  ];
+  return saved?.[0]?.policy_computed ?? null;
 }
 
 /** Which registry queue a run drains: the platform decider list, or owner pools. */

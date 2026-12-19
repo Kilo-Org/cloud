@@ -1,4 +1,5 @@
 import type { RemoteMcpServer } from './server.js';
+import type { RemoteMcpUrlPolicy } from './url.js';
 
 /**
  * The runtime seam of the remote MCP plugin: the deadline, the request, and the
@@ -42,6 +43,7 @@ interface RemoteMcpRequest {
   readonly headers?: unknown;
   readonly body?: unknown;
   readonly signal?: RemoteMcpAbort | null;
+  readonly redirect?: 'error' | 'follow' | 'manual';
 }
 
 declare const AbortController: new () => RemoteMcpAbortController;
@@ -57,6 +59,11 @@ type RemoteMcpFetch = (url: string | URL, init?: RemoteMcpRequest) => Promise<Re
  * The whole object is passed to `bounded` rather than the method, because a
  * method taken off its receiver is unbound: the runtime would receive it with
  * no object behind it.
+ *
+ * The fetch must honor `redirect: 'manual'` and return the redirect response
+ * instead of following it. A fetch that cannot do so is still checked through
+ * `response.redirected` and its final `response.url`, but honoring the option
+ * is what keeps every redirect from reaching the target in the first place.
  */
 interface RemoteMcpFetchHost {
   fetch(url: string | URL, init?: RemoteMcpRequest): Promise<Response>;
@@ -123,23 +130,72 @@ const makeDeadline = (timeoutMs: number, caller: RemoteMcpAbort | undefined): De
   };
 };
 
+/** Whether a response is an HTTP redirect this client refuses to follow. */
+const isRedirect = (response: Response): boolean =>
+  response.type === 'opaqueredirect' ||
+  response.status === 301 ||
+  response.status === 302 ||
+  response.status === 303 ||
+  response.status === 307 ||
+  response.status === 308;
+
+/** Releases a reply this client will not read, so its stream does not linger. */
+const discard = async (response: Response): Promise<void> => {
+  try {
+    await response.body?.cancel();
+  } catch {
+    // The reply is already closed or gone; nothing is left to release.
+  }
+};
+
+/** Refuses a reply that redirects or ends on a URL outside the policy. */
+const checkReply = async (response: Response, policy: RemoteMcpUrlPolicy): Promise<void> => {
+  if (isRedirect(response) || response.redirected) {
+    await discard(response);
+    return policy.rejectRedirect();
+  }
+  if (response.url === '') {
+    return;
+  }
+  try {
+    policy.validate(response.url);
+  } catch (error) {
+    await discard(response);
+    throw error;
+  }
+};
+
 /**
- * The `fetch` the transport is given: the caller's, under the deadline.
+ * The `fetch` the transport is given: the caller's, under the deadline and the
+ * URL policy.
  *
  * The library's own signal is joined to the deadline, which is the signal the
  * request carries. That signal is how `close()` stops a stream that is still
  * open, and `fetch` resolves when the headers arrive, before the body is read.
  * So the link stays until the operation ends (`stop`), not until the request
  * resolves: removing it earlier would leave the server sending into nothing.
+ *
+ * The URL is checked before the caller's `fetch` sees it, redirects are
+ * refused outright through `redirect: 'manual'`, and a reply that a caller's
+ * own `fetch` followed or returned as a 3xx is refused too, so a remote server
+ * cannot pivot through a redirect. The final `response.url`, when a runtime
+ * supplies one, is checked against the same policy.
  */
 const bounded =
-  (host: RemoteMcpFetchHost, deadline: Deadline): RemoteMcpFetch =>
+  (host: RemoteMcpFetchHost, deadline: Deadline, policy: RemoteMcpUrlPolicy): RemoteMcpFetch =>
   async (url, init) => {
+    policy.validate(url);
     const upstream = init?.signal;
     if (upstream !== undefined && upstream !== null) {
       deadline.link(upstream);
     }
-    return host.fetch(url, { ...init, signal: deadline.signal });
+    const response = await host.fetch(url, {
+      ...init,
+      redirect: 'manual',
+      signal: deadline.signal,
+    });
+    await checkReply(response, policy);
+    return response;
   };
 
 /**

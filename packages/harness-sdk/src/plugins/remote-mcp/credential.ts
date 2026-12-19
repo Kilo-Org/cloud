@@ -2,6 +2,7 @@ import type { OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.
 import { Effect } from 'effect';
 import type { Deadline } from './http.js';
 import { RemoteMcpError, type RemoteMcpServer } from './server.js';
+import type { RemoteMcpUrlPolicy } from './url.js';
 
 /** Where a bearer server's token comes from: asked once per operation. */
 type RemoteMcpToken = () => Effect.Effect<string, RemoteMcpError>;
@@ -68,6 +69,52 @@ interface RemoteMcpOAuthOption {
   readonly authProvider?: OAuthClientProvider;
 }
 
+/** A proxy target whose members are configurable, inheriting everything else from the provider. */
+const delegateOf = (provider: OAuthClientProvider): OAuthClientProvider => {
+  const delegate: OAuthClientProvider = {
+    get redirectUrl() {
+      return provider.redirectUrl;
+    },
+    get clientMetadata() {
+      return provider.clientMetadata;
+    },
+    clientInformation: () => provider.clientInformation(),
+    tokens: () => provider.tokens(),
+    saveTokens: tokens => provider.saveTokens(tokens),
+    redirectToAuthorization: url => provider.redirectToAuthorization(url),
+    saveCodeVerifier: verifier => provider.saveCodeVerifier(verifier),
+    codeVerifier: () => provider.codeVerifier(),
+  };
+  Object.setPrototypeOf(delegate, provider);
+  return delegate;
+};
+
+/**
+ * The provider the library sees: every method forwards to the caller's
+ * provider, except `redirectToAuthorization`, which checks the authorization
+ * URL against this operation's policy before the caller can open a browser.
+ *
+ * The proxy wraps a delegate that inherits from the caller's provider rather
+ * than the provider itself, so a frozen provider's non-configurable own
+ * properties never conflict with the wrapped members.
+ */
+const guardedProvider = (
+  provider: OAuthClientProvider,
+  policy: RemoteMcpUrlPolicy
+): OAuthClientProvider =>
+  new Proxy(delegateOf(provider), {
+    get(_delegate, property): unknown {
+      if (property === 'redirectToAuthorization') {
+        return async (url: URL): Promise<void> => {
+          policy.validate(url);
+          await provider.redirectToAuthorization(url);
+        };
+      }
+      const value: unknown = Reflect.get(provider, property, provider);
+      return typeof value === 'function' ? value.bind(provider) : value;
+    },
+  });
+
 /**
  * The provider an `oauth` server is opened with. One without a provider is a
  * caller's mistake, reported as one rather than sent as an anonymous request.
@@ -92,4 +139,4 @@ const authProviderFor = (
 };
 
 export type { RemoteMcpOAuthOption, RemoteMcpToken };
-export { authProviderFor, credentialFor, ended };
+export { authProviderFor, credentialFor, ended, guardedProvider };

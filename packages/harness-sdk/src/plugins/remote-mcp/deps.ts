@@ -16,6 +16,12 @@ interface RemoteMcpClientDeps {
    * plugin runs in a browser, on Node and in a mobile app. It is a method here
    * on purpose: a caller holding the DOM's own `fetch` satisfies it without a
    * cast, which a property of function type would not allow.
+   *
+   * It must honor `redirect: 'manual'` and return a redirect response instead
+   * of following it. The plugin checks the request URL, a returned redirect or
+   * `redirected` reply, and a final `response.url` when the runtime supplies
+   * one, but it does not resolve DNS: a caller that routes or resolves requests
+   * itself can apply its own address rules inside this adapter.
    */
   fetch(url: string | URL, init?: RemoteMcpRequest): Promise<Response>;
   /**

@@ -85,7 +85,7 @@ async function processQueue(
   const diagnostics = diagnosticFields(entryAtMs, batch);
   const batchId = crypto.randomUUID();
   let nextIndex = 0;
-  let writerOverloaded = false;
+  const overloadState = { overloaded: false };
   const unexpectedErrors: unknown[] = [];
   async function runSlot(): Promise<void> {
     while (nextIndex < batch.messages.length) {
@@ -103,12 +103,13 @@ async function processQueue(
           batchId,
           lastLaunchAtMs,
           entryAtMs,
-          startedAtMs
+          startedAtMs,
+          overloadState
         );
         acknowledged = result.acknowledged;
         retryDelaySeconds = result.retryDelaySeconds;
         reason = result.reason;
-        writerOverloaded ||= result.overloaded;
+        overloadState.overloaded ||= result.overloaded;
       } catch (error) {
         unexpectedErrors.push(error);
       }
@@ -130,7 +131,7 @@ async function processQueue(
     Array.from({ length: Math.min(PROCESSING_SLOTS, batch.messages.length) }, () => runSlot())
   );
   // Explicit ACKs/retries survive rejection; wait for every slot before failing the invocation.
-  if (writerOverloaded)
+  if (overloadState.overloaded)
     throw new Error(
       'Usage writer overloaded (HTTP 429/503)' +
         (unexpectedErrors.length > 0 ? `; unexpected errors: ${unexpectedErrors.length}` : ''),
@@ -218,8 +219,10 @@ async function processMessage(
   batchId: string,
   lastLaunchAtMs: number,
   entryAtMs: number,
-  startedAtMs: number
+  startedAtMs: number,
+  overloadState: { overloaded: boolean }
 ) {
+  const isBatchOverloaded = () => overloadState.overloaded;
   const slotWaitMs = Math.max(0, Math.round(performance.now() - startedAtMs));
   const timestampMs = message.timestamp.getTime();
   const queueWaitMs = Math.max(0, Date.now() - timestampMs);
@@ -251,11 +254,14 @@ async function processMessage(
           | 'unsupported_kind'
           | 'invocation_budget'
           | 'missing_config'
-          | 'writer_token_unavailable';
+          | 'writer_token_unavailable'
+          | 'batch_overloaded';
       };
   let writerDurationMs: number | undefined;
   if (parsed.kind === 'invalid') {
     outcome = { kind: 'unavailable', reason: parsed.reason };
+  } else if (isBatchOverloaded()) {
+    outcome = { kind: 'unavailable', reason: 'batch_overloaded' };
   } else if (writer === null) {
     // The batch's destination failed validation, so no credential is minted for it.
     outcome = { kind: 'unavailable', reason: 'missing_config' };
@@ -266,6 +272,8 @@ async function processMessage(
     const credential = await writer.credential();
     if ('unavailable' in credential) {
       outcome = { kind: 'unavailable', reason: credential.unavailable };
+    } else if (isBatchOverloaded()) {
+      outcome = { kind: 'unavailable', reason: 'batch_overloaded' };
     } else {
       // One clock read starts the writer duration and, after the STS mint, decides whether the
       // mint spent the launch budget.
@@ -285,6 +293,7 @@ async function processMessage(
     outcome.kind === 'unavailable' && outcome.reason === 'http_error' ? outcome.status : undefined;
   const classOnly = outcome.kind === 'unavailable' && 'classOnly' in outcome && outcome.classOnly;
   const overloaded = (writerStatus === 429 && !classOnly) || writerStatus === 503;
+  if (overloaded) overloadState.overloaded = true;
   const acknowledged =
     outcome.kind === 'recorded' || outcome.kind === 'duplicate' || outcome.kind === 'rejected';
   const admissionReason =

@@ -17,33 +17,6 @@ import {
 } from './runtime-environment.js';
 import { z } from 'zod';
 
-export {
-  MAX_WORKTREE_CHANGES_BYTES,
-  MAX_WORKTREE_CHANGES_FILES,
-  WORKTREE_FILE_SCHEMA_VERSION,
-  MAX_WORKTREE_FILE_BYTES,
-  MAX_WORKTREE_SNAPSHOT_BYTES,
-  MAX_WORKTREE_PATCH_LINES,
-  MAX_WORKTREE_CONTENT_BYTES,
-  MAX_WORKTREE_CONTENT_LINES,
-  worktreeChangesFileSchema,
-  worktreeFileOmissionReasonSchema,
-  worktreeFileRecordSchema,
-  worktreeSnapshotCaptureSchema,
-  sessionGitSummaryPayloadSchema,
-  sessionGitSummaryResultSchema,
-  sessionGitSnapshotPayloadSchema,
-  sessionGitSnapshotResultSchema,
-  type WorktreeChangesFile,
-  type WorktreeFileOmissionReason,
-  type WorktreeFileRecord,
-  type WorktreeSnapshotCapture,
-  type SessionGitSummaryPayload,
-  type SessionGitSummaryResult,
-  type SessionGitSnapshotPayload,
-  type SessionGitSnapshotResult,
-} from './worktree-changes-wire.js';
-
 export const MAX_SANDBOX_CONTROL_FRAME_BYTES = 12 * 1024 * 1024;
 
 export const SANDBOX_CONTROL_ATTACH_TIMEOUT_MS = 8 * 60_000;

@@ -62,7 +62,7 @@ async function waitForOwnedTree(scope: OwnedProcessScope, deadlineAt: number): P
   if (process.platform !== 'linux' || !scope.observesOccupancy() || Date.now() >= deadlineAt)
     return;
   while (Date.now() < deadlineAt) {
-    if (await scope.verify(false, deadlineAt)) return;
+    if (await scope.verify(deadlineAt)) return;
     const remaining = deadlineAt - Date.now();
     if (remaining <= 0) return;
     await delay(Math.min(25, remaining));

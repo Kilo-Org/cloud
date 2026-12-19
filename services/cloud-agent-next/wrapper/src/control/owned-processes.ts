@@ -63,25 +63,16 @@ import {
 } from './workload-cgroup.js';
 import { workloadStatsFields } from './workload-stats-fields.js';
 
-export type DirectProcessState = 'absent' | 'reused' | 'alive' | 'unknown';
-
-export type DirectProcessObserver = {
-  observe(deadlineAt?: number): Promise<DirectProcessState>;
-};
-
 export type OwnedProcessScope = {
   spawn(
     command: string,
     args: string[],
     options: SpawnOptionsWithoutStdio
   ): ChildProcessWithoutNullStreams;
-  observeChild(process: ChildProcessWithoutNullStreams): DirectProcessObserver | undefined;
   releaseAbandoned(): void;
   run<T>(operation: () => T): T;
-  seal(): void;
   dispose(): boolean;
   observesOccupancy(): boolean;
-  captureBaseline(allowed: (argv: string[]) => boolean, deadlineAt?: number): Promise<void>;
   /**
    * Record the processes already running before this scope spawned anything, so
    * `stopSpawned` can tell provider-managed processes from setup descendants
@@ -89,7 +80,7 @@ export type OwnedProcessScope = {
    * `stopSpawned` then refuses to claim the setup is stopped.
    */
   captureSpawnBaseline(): Promise<boolean>;
-  verify(baseline?: boolean, deadlineAt?: number): Promise<boolean>;
+  verify(deadlineAt?: number): Promise<boolean>;
   stop(deadlineAt: number): Promise<boolean>;
   /**
    * Stop the setup processes this scope started, including descendants that
@@ -426,32 +417,6 @@ export function setupDescendants(
   );
 }
 
-export function classifyDirectProcessState(input: {
-  exited: boolean;
-  pid: number | undefined;
-  platform: NodeJS.Platform;
-  storedIdentity: string | undefined;
-  statText?: string;
-  probeError?: NodeJS.ErrnoException;
-}): DirectProcessState {
-  if (input.exited || input.pid === undefined) return 'absent';
-  if (input.platform !== 'linux') {
-    if (!input.probeError) return 'alive';
-    return input.probeError.code === 'ESRCH' ? 'absent' : 'unknown';
-  }
-  if (input.probeError) {
-    return input.probeError.code === 'ENOENT' ? 'absent' : 'unknown';
-  }
-  try {
-    const fresh = processIdentity(input.pid, input.statText ?? '');
-    if (!isLiveProcessState(fresh.state)) return 'absent';
-    if (!input.storedIdentity) return 'unknown';
-    return fresh.identity === input.storedIdentity ? 'alive' : 'reused';
-  } catch {
-    return 'unknown';
-  }
-}
-
 function closeDescriptors(descriptors: number[]): void {
   for (const descriptor of descriptors.splice(0)) {
     try {
@@ -480,44 +445,63 @@ function remountCgroupWritable(target: string): void {
   spawnSync('mount', ['-o', 'remount,rw', target], { stdio: 'ignore' });
 }
 
-function createCgroup(): Cgroup | undefined {
+function createCgroup(placement?: WorkloadPlacement): Cgroup | undefined {
   const descriptors: number[] = [];
   let created: { directory: string; dev: number; ino: number } | undefined;
+  const unavailableLabel = placement
+    ? 'Owned process workload containment unavailable'
+    : 'Owned process containment unavailable';
   try {
     if (process.platform !== 'linux') return undefined;
-    const membership = readFileSync('/proc/self/cgroup', 'utf8')
-      .split('\n')
-      .find(line => line.startsWith('0::'))
-      ?.slice(3);
-    if (
-      !membership ||
-      !path.posix.isAbsolute(membership) ||
-      path.posix.normalize(membership) !== membership
-    ) {
-      return undefined;
-    }
-    const parent = path.join('/sys/fs/cgroup', membership);
-    const parentFd = openSync(
-      parent,
-      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
-    );
-    descriptors.push(parentFd);
-    const parentReference = `/proc/self/fd/${parentFd}`;
-    if (
-      statfsSync(parentReference).type !== 0x63677270 ||
-      !parsePids(readFileSync(path.join(parentReference, 'cgroup.procs'), 'utf8')).includes(
-        process.pid
-      )
-    ) {
-      throw new Error('Process containment root unavailable');
-    }
-    const parentProcs = path.join(parentReference, 'cgroup.procs');
-    try {
-      descriptors.push(openSync(parentProcs, constants.O_WRONLY | constants.O_NOFOLLOW));
-    } catch (error) {
-      if (!isErofs(error)) throw error;
-      remountCgroupWritable(parent);
-      descriptors.push(openSync(parentProcs, constants.O_WRONLY | constants.O_NOFOLLOW));
+    let parent: string;
+    let parentReference: string;
+    let parentDescriptors = 0;
+    if (placement) {
+      parent = placement.parentDirectory;
+      parentReference = placement.parentReference;
+      if (statfsSync(parentReference).type !== CGROUP_FS_MAGIC) {
+        throw new Error('Workload parent is not a cgroup');
+      }
+      const parentStat = fstatSync(placement.parentFd);
+      if (parentStat.dev !== placement.parentDev || parentStat.ino !== placement.parentIno) {
+        throw new Error('Workload parent changed');
+      }
+    } else {
+      const membership = readFileSync('/proc/self/cgroup', 'utf8')
+        .split('\n')
+        .find(line => line.startsWith('0::'))
+        ?.slice(3);
+      if (
+        !membership ||
+        !path.posix.isAbsolute(membership) ||
+        path.posix.normalize(membership) !== membership
+      ) {
+        return undefined;
+      }
+      parent = path.join('/sys/fs/cgroup', membership);
+      const parentFd = openSync(
+        parent,
+        constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
+      );
+      descriptors.push(parentFd);
+      parentReference = `/proc/self/fd/${parentFd}`;
+      if (
+        statfsSync(parentReference).type !== CGROUP_FS_MAGIC ||
+        !parsePids(readFileSync(path.join(parentReference, 'cgroup.procs'), 'utf8')).includes(
+          process.pid
+        )
+      ) {
+        throw new Error('Process containment root unavailable');
+      }
+      const parentProcs = path.join(parentReference, 'cgroup.procs');
+      try {
+        descriptors.push(openSync(parentProcs, constants.O_WRONLY | constants.O_NOFOLLOW));
+      } catch (error) {
+        if (!isErofs(error)) throw error;
+        remountCgroupWritable(parent);
+        descriptors.push(openSync(parentProcs, constants.O_WRONLY | constants.O_NOFOLLOW));
+      }
+      parentDescriptors = descriptors.length;
     }
     const name = `kilo-control-${crypto.randomUUID()}`;
     try {
@@ -539,11 +523,57 @@ function createCgroup(): Cgroup | undefined {
     if (population(readFileSync(path.join(reference, 'cgroup.events'), 'utf8')) !== 0) {
       throw new Error('Owned process containment is occupied');
     }
-    const procs = openSync(
-      path.join(reference, 'cgroup.procs'),
-      constants.O_WRONLY | constants.O_NOFOLLOW
-    );
-    descriptors.push(procs);
+
+    let procs: number;
+    let procsReference = reference;
+    let managed: Cgroup['managed'];
+    if (placement) {
+      mkdirSync(path.join(reference, WORKLOAD_SERVER_NAME));
+      mkdirSync(path.join(reference, WORKLOAD_TOOLS_NAME));
+      const serverFd = openSync(
+        path.join(reference, WORKLOAD_SERVER_NAME),
+        constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
+      );
+      descriptors.push(serverFd);
+      const toolsFd = openSync(
+        path.join(reference, WORKLOAD_TOOLS_NAME),
+        constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
+      );
+      descriptors.push(toolsFd);
+      const serverReference = `/proc/self/fd/${serverFd}`;
+      const toolsReference = `/proc/self/fd/${toolsFd}`;
+      const { cpuController, serverProtection } = applyManagedWorkloadLimits({
+        parentReference: reference,
+        serverReference,
+        toolsReference,
+        toolsMaxBytes: placement.toolsMaxBytes,
+      });
+      procs = openSync(
+        path.join(serverReference, 'cgroup.procs'),
+        constants.O_WRONLY | constants.O_NOFOLLOW
+      );
+      descriptors.push(procs);
+      const toolsProcs = openSync(
+        path.join(toolsReference, 'cgroup.procs'),
+        constants.O_WRONLY | constants.O_NOFOLLOW
+      );
+      descriptors.push(toolsProcs);
+      procsReference = serverReference;
+      managed = {
+        serverReference,
+        toolsReference,
+        toolsProcs,
+        serverProcs: procs,
+        cpuController,
+        serverProtection,
+      };
+    } else {
+      procs = openSync(
+        path.join(reference, 'cgroup.procs'),
+        constants.O_WRONLY | constants.O_NOFOLLOW
+      );
+      descriptors.push(procs);
+    }
     let kill: number | undefined;
     try {
       kill = openSync(
@@ -554,15 +584,28 @@ function createCgroup(): Cgroup | undefined {
     } catch {
       console.warn('Owned process cgroup.kill unavailable; using verified child signals');
     }
-    closeDescriptors(descriptors.splice(0, 2));
-    return { directory, reference, dev, ino, descriptors, procs, procsReference: reference, kill };
+    if (!placement) closeDescriptors(descriptors.splice(0, parentDescriptors));
+    return {
+      directory,
+      reference,
+      dev,
+      ino,
+      descriptors,
+      procs,
+      procsReference,
+      ...(managed ? { managed } : {}),
+      ...(placement && kill === undefined ? {} : { kill }),
+    };
   } catch (error) {
     const message = error instanceof Error ? error.message : 'unknown';
-    warnContainmentUnavailable('Owned process containment unavailable', message);
+    warnContainmentUnavailable(unavailableLabel, message);
     if (created) {
       try {
         const fresh = lstatSync(created.directory);
-        if (fresh.dev === created.dev && fresh.ino === created.ino) rmdirSync(created.directory);
+        if (fresh.dev === created.dev && fresh.ino === created.ino) {
+          if (placement) removeDirectories(created.directory);
+          else rmdirSync(created.directory);
+        }
       } catch {
         console.warn('Owned process containment creation cleanup failed');
       }
@@ -735,116 +778,6 @@ function removeDirectories(directory: string): void {
   }
 }
 
-function createManagedCgroup(placement: WorkloadPlacement): Cgroup | undefined {
-  const descriptors: number[] = [];
-  let created: { directory: string; dev: number; ino: number } | undefined;
-  try {
-    if (process.platform !== 'linux') return undefined;
-    if (statfsSync(placement.parentReference).type !== CGROUP_FS_MAGIC) {
-      throw new Error('Workload parent is not a cgroup');
-    }
-    const parent = fstatSync(placement.parentFd);
-    if (parent.dev !== placement.parentDev || parent.ino !== placement.parentIno) {
-      throw new Error('Workload parent changed');
-    }
-    const name = `kilo-control-${crypto.randomUUID()}`;
-    try {
-      mkdirSync(path.join(placement.parentReference, name));
-    } catch (error) {
-      if (!isErofs(error)) throw error;
-      remountCgroupWritable(placement.parentDirectory);
-      mkdirSync(path.join(placement.parentReference, name));
-    }
-    const directory = path.join(placement.parentDirectory, name);
-    const descriptor = openSync(
-      path.join(placement.parentReference, name),
-      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
-    );
-    descriptors.push(descriptor);
-    const { dev, ino } = fstatSync(descriptor);
-    created = { directory, dev, ino };
-    const reference = `/proc/self/fd/${descriptor}`;
-    if (population(readFileSync(path.join(reference, 'cgroup.events'), 'utf8')) !== 0) {
-      throw new Error('Owned process containment is occupied');
-    }
-
-    mkdirSync(path.join(reference, WORKLOAD_SERVER_NAME));
-    mkdirSync(path.join(reference, WORKLOAD_TOOLS_NAME));
-    const serverFd = openSync(
-      path.join(reference, WORKLOAD_SERVER_NAME),
-      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
-    );
-    descriptors.push(serverFd);
-    const toolsFd = openSync(
-      path.join(reference, WORKLOAD_TOOLS_NAME),
-      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
-    );
-    descriptors.push(toolsFd);
-    const serverReference = `/proc/self/fd/${serverFd}`;
-    const toolsReference = `/proc/self/fd/${toolsFd}`;
-
-    const { cpuController, serverProtection } = applyManagedWorkloadLimits({
-      parentReference: reference,
-      serverReference,
-      toolsReference,
-      toolsMaxBytes: placement.toolsMaxBytes,
-    });
-
-    const procs = openSync(
-      path.join(serverReference, 'cgroup.procs'),
-      constants.O_WRONLY | constants.O_NOFOLLOW
-    );
-    descriptors.push(procs);
-    const toolsProcs = openSync(
-      path.join(toolsReference, 'cgroup.procs'),
-      constants.O_WRONLY | constants.O_NOFOLLOW
-    );
-    descriptors.push(toolsProcs);
-    let kill: number | undefined;
-    try {
-      kill = openSync(
-        path.join(reference, 'cgroup.kill'),
-        constants.O_WRONLY | constants.O_NOFOLLOW
-      );
-      descriptors.push(kill);
-    } catch {
-      console.warn('Owned process cgroup.kill unavailable; using verified child signals');
-    }
-    return {
-      directory,
-      reference,
-      dev,
-      ino,
-      descriptors,
-      procs,
-      procsReference: serverReference,
-      managed: {
-        serverReference,
-        toolsReference,
-        toolsProcs,
-        serverProcs: procs,
-        cpuController,
-        serverProtection,
-      },
-      ...(kill !== undefined ? { kill } : {}),
-    };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'unknown';
-    warnContainmentUnavailable('Owned process workload containment unavailable', message);
-    if (created) {
-      try {
-        const fresh = lstatSync(created.directory);
-        if (fresh.dev === created.dev && fresh.ino === created.ino)
-          removeDirectories(created.directory);
-      } catch {
-        console.warn('Owned process containment creation cleanup failed');
-      }
-    }
-    closeDescriptors(descriptors);
-    return undefined;
-  }
-}
-
 async function assertDirectory(group: Cgroup, deadline: Deadline): Promise<void> {
   if (group.descriptors.length === 0) throw new Error('Owned process containment is closed');
   const value = await deadline.wait(() => lstat(group.directory));
@@ -977,7 +910,6 @@ export function createOwnedProcessScope(
   };
   let workloadSnapshot: WorkloadSnapshot | undefined;
   const children = new Set<OwnedChild>();
-  const baseline = new Set<string>();
   const preSpawnIdentities = new Set<string>();
   let preSpawnCaptured = false;
   let subreaperAcquired = false;
@@ -1223,7 +1155,7 @@ export function createOwnedProcessScope(
     sweepTimer.unref?.();
   };
 
-  const verify = async (allowBaseline: boolean, deadline: Deadline): Promise<boolean> => {
+  const verify = async (deadline: Deadline): Promise<boolean> => {
     try {
       deadline.check();
       if (!used || removed || stopped) return true;
@@ -1235,27 +1167,12 @@ export function createOwnedProcessScope(
       );
       await assertDirectory(observed, deadline);
       if (populated === 0) return ![...children].some(live);
-      if (!allowBaseline || baseline.size === 0) {
-        if (allowBaseline || [...children].some(live)) return false;
-        for (const pid of (await snapshotCgroup(observed, deadline)).pids) {
-          const { state } = processIdentity(pid, await readText(`/proc/${pid}/stat`, deadline));
-          if (isLiveProcessState(state)) return false;
-        }
-        return true;
-      }
-      const identities = new Set<string>();
+      if ([...children].some(live)) return false;
       for (const pid of (await snapshotCgroup(observed, deadline)).pids) {
-        const { identity } = processIdentity(pid, await readText(`/proc/${pid}/stat`, deadline));
-        if (!baseline.has(identity)) return false;
-        identities.add(identity);
+        const { state } = processIdentity(pid, await readText(`/proc/${pid}/stat`, deadline));
+        if (isLiveProcessState(state)) return false;
       }
-      await assertDirectory(observed, deadline);
-      return (
-        identities.size > 0 &&
-        [...children]
-          .filter(live)
-          .every(child => child.identity !== undefined && identities.has(child.identity))
-      );
+      return true;
     } catch {
       return false;
     }
@@ -1421,7 +1338,7 @@ export function createOwnedProcessScope(
       if (!attempted) {
         attempted = true;
         group = activePlacement
-          ? createManagedCgroup(activePlacement)
+          ? createCgroup(activePlacement)
           : (dependencies?.createGroup ?? createCgroup)();
         const protection = group?.managed?.serverProtection;
         if (group && protection) {
@@ -1543,60 +1460,6 @@ export function createOwnedProcessScope(
       startSweep();
       return record.process;
     },
-    observeChild(child) {
-      const record = [...children].find(candidate => candidate.process === child);
-      if (!record) return undefined;
-      return {
-        observe(deadlineAt = Date.now() + OBSERVATION_TIMEOUT_MS) {
-          const deadline = createDeadline(deadlineAt);
-          observations.add(deadline);
-          return (async (): Promise<DirectProcessState> => {
-            if (record.exited || record.process.pid === undefined) return 'absent';
-            const pid = record.process.pid;
-            if (process.platform !== 'linux') {
-              try {
-                process.kill(pid, 0);
-                return classifyDirectProcessState({
-                  exited: false,
-                  pid,
-                  platform: process.platform,
-                  storedIdentity: record.identity,
-                });
-              } catch (error) {
-                return classifyDirectProcessState({
-                  exited: false,
-                  pid,
-                  platform: process.platform,
-                  storedIdentity: record.identity,
-                  probeError: error as NodeJS.ErrnoException,
-                });
-              }
-            }
-            try {
-              const text = await readText(`/proc/${pid}/stat`, deadline);
-              return classifyDirectProcessState({
-                exited: false,
-                pid,
-                platform: process.platform,
-                storedIdentity: record.identity,
-                statText: text,
-              });
-            } catch (error) {
-              return classifyDirectProcessState({
-                exited: false,
-                pid,
-                platform: process.platform,
-                storedIdentity: record.identity,
-                probeError: error as NodeJS.ErrnoException,
-              });
-            }
-          })().finally(() => {
-            observations.delete(deadline);
-            deadline.close();
-          });
-        },
-      };
-    },
     // Call only after stop() has settled; it releases streams for an unproven scope.
     releaseAbandoned() {
       if (stopped || removed || abandoned) return;
@@ -1609,9 +1472,6 @@ export function createOwnedProcessScope(
     run: operation => current.run(scope, operation),
     observesOccupancy: occupancyObservable,
     latestSnapshot: () => workloadSnapshot,
-    seal() {
-      sealed = true;
-    },
     dispose() {
       sealed = true;
       stopSweep();
@@ -1644,67 +1504,13 @@ export function createOwnedProcessScope(
       void capture.then(clear, clear);
       return capture;
     },
-    async captureBaseline(allowed, deadlineAt = Date.now() + OBSERVATION_TIMEOUT_MS) {
-      baseline.clear();
-      const deadline = createDeadline(Math.min(deadlineAt, stopDeadline?.deadlineAt ?? Infinity));
-      observations.add(deadline);
-      try {
-        const observed = occupancyGroup();
-        if (!observed || sealed) return;
-        const entries: (ProcessIdentity & { allowed: boolean })[] = [];
-        for (const pid of (await snapshotCgroup(observed, deadline)).pids) {
-          const before = processIdentity(pid, await readText(`/proc/${pid}/stat`, deadline));
-          const argv = (await readText(`/proc/${pid}/cmdline`, deadline))
-            .split('\0')
-            .filter(Boolean);
-          const after = processIdentity(pid, await readText(`/proc/${pid}/stat`, deadline));
-          if (before.identity !== after.identity || before.parent !== after.parent) {
-            throw new Error('Native process identity changed');
-          }
-          entries.push({ ...after, allowed: allowed(argv) });
-        }
-        const roots = [...children].filter(live);
-        const root = roots[0];
-        if (roots.length !== 1 || !root) {
-          throw new Error('Native process ownership is ambiguous');
-        }
-        if (entries.find(entry => entry.pid === root.process.pid)?.identity !== root.identity) {
-          contained = false;
-          if (placement) placement.writerContainmentLost = true;
-          throw new Error('Native process containment changed');
-        }
-        let pid = root.process.pid;
-        const captured = new Set<string>();
-        while (pid !== undefined) {
-          const entry = entries.find(entry => entry.pid === pid);
-          if (!entry?.allowed || captured.has(entry.identity)) {
-            throw new Error('Native process identity unavailable');
-          }
-          captured.add(entry.identity);
-          const descendants = entries.filter(
-            candidate => candidate.parent === pid && candidate.allowed
-          );
-          if (descendants.length > 1) throw new Error('Native process ownership is ambiguous');
-          pid = descendants[0]?.pid;
-        }
-        deadline.check();
-        if (!sealed) {
-          for (const identity of captured) baseline.add(identity);
-        }
-      } catch {
-        baseline.clear();
-      } finally {
-        observations.delete(deadline);
-        deadline.close();
-      }
-    },
-    async verify(allowBaseline = false, deadlineAt = Date.now() + OBSERVATION_TIMEOUT_MS) {
+    async verify(deadlineAt = Date.now() + OBSERVATION_TIMEOUT_MS) {
       if (stopped || removed || !used) return true;
       if (stopping && stopResult !== false) return false;
       const deadline = createDeadline(deadlineAt);
       observations.add(deadline);
       try {
-        return await verify(allowBaseline, deadline);
+        return await verify(deadline);
       } catch {
         return false;
       } finally {
@@ -1724,7 +1530,7 @@ export function createOwnedProcessScope(
       stopDeadline = deadline;
       let deathProven = false;
       const run = async (): Promise<boolean> => {
-        if (await verify(false, deadline)) {
+        if (await verify(deadline)) {
           deathProven = true;
           return true;
         }
@@ -1737,7 +1543,7 @@ export function createOwnedProcessScope(
         await signalChildren('SIGKILL', deadline);
         if (!occupancyObservable()) return false;
         while (true) {
-          if (await verify(false, deadline)) {
+          if (await verify(deadline)) {
             deathProven = true;
             return true;
           }
@@ -1809,7 +1615,7 @@ export function createOwnedProcessScope(
           const descendants = await unbaselinedProcesses(deadline);
           const cgroupLive =
             group !== undefined && (await liveCgroupMembers(group, deadline)).length > 0;
-          const containedEmpty = observed === undefined || (await verify(false, deadline));
+          const containedEmpty = observed === undefined || (await verify(deadline));
           if (descendants.length === 0 && !cgroupLive && containedEmpty) return !failClosed;
           if (descendants.length > 0) await signalUnbaselinedProcesses('SIGKILL', deadline);
           if (group) {

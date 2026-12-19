@@ -25,7 +25,6 @@ import { WORKSPACE_MCP_SERVER_NAME } from '../control/worktree-runtime.js';
 import type { Harness } from './harness.js';
 import type { HarnessActivityEvent } from './harness-activity.js';
 import { createOwnedProcessScope, type OwnedProcessScope } from '../control/owned-processes.js';
-import { isKiloServerProcess } from '../tool-cgroup.js';
 import {
   admitControlWorkload,
   type ControlWorkload,
@@ -343,7 +342,6 @@ async function defaultSpawnKiloProcess(input: KiloProcessSpawnInput): Promise<Ki
     });
     proc.stdout.resume();
     if (proc.pid === undefined) throw new Error('Kilo server has no pid');
-    await processes.captureBaseline(isKiloServerProcess);
     const pid = proc.pid;
     return {
       pid,

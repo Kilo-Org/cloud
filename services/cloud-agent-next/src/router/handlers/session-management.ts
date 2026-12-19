@@ -1,7 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { WORKSPACE_STOP_RETRY_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import * as z from 'zod';
-import type { WorkerDb } from '@kilocode/db/client';
 import { logger, withLogTags } from '../../logger.js';
 import { generateSandboxId } from '../../sandbox-id.js';
 import type { SessionId, InterruptResult, TRPCContext, SandboxId } from '../../types.js';
@@ -136,34 +135,6 @@ function sandboxStatusFromLifecycle(
     default:
       return 'unknown';
   }
-}
-
-type WorktreeOwnership = {
-  parentSessionId: string | null;
-  cloudAgentSessionScopeId: string | null;
-};
-
-async function findWorktreeOwnership(
-  db: WorkerDb,
-  userId: string,
-  kiloSessionId: string,
-  cloudAgentSessionId: string
-): Promise<WorktreeOwnership | null> {
-  const [row] = await db
-    .select({
-      parentSessionId: cli_sessions_v2.parent_session_id,
-      cloudAgentSessionScopeId: cli_sessions_v2.cloud_agent_session_scope_id,
-    })
-    .from(cli_sessions_v2)
-    .where(
-      and(
-        eq(cli_sessions_v2.kilo_user_id, userId),
-        eq(cli_sessions_v2.session_id, kiloSessionId),
-        eq(cli_sessions_v2.cloud_agent_session_id, cloudAgentSessionId)
-      )
-    )
-    .limit(1);
-  return row ?? null;
 }
 
 function deletionErrorCode(error: unknown): string {
@@ -544,7 +515,6 @@ export function createSessionManagementHandlers() {
           const [
             { metadata: sessionMetadata, snapshot, currentMessage, hostedStorageLimit },
             auxiliaryMetadata,
-            worktreeOwnership,
           ] = await Promise.all([
             summaryRead,
             (async () => {
@@ -565,16 +535,6 @@ export function createSessionManagementHandlers() {
                 return null;
               }
             })(),
-            summaryRead.then(({ metadata }) =>
-              metadata.workspace?.worktreeId
-                ? findWorktreeOwnership(
-                    getPgDb(env),
-                    userId,
-                    sessionAccess.kiloSessionId,
-                    sessionId
-                  )
-                : null
-            ),
           ]);
           const found = snapshot.type === 'found' ? snapshot : null;
           const currentWork =
@@ -628,7 +588,8 @@ export function createSessionManagementHandlers() {
             orgId: sessionMetadata.identity.orgId,
             environmentId: sessionMetadata.environment?.environmentId,
             sandboxId,
-            ...auxiliaryMetadata,
+            profileId: auxiliaryMetadata?.profileId,
+            associatedPr: auxiliaryMetadata?.associatedPr,
             createdOnPlatform:
               sessionMetadata.identity.createdOnPlatform ?? auxiliaryMetadata?.createdOnPlatform,
             title,
@@ -638,8 +599,8 @@ export function createSessionManagementHandlers() {
             ...(worktreeId
               ? {
                   worktreeId,
-                  parentSessionId: worktreeOwnership?.parentSessionId ?? null,
-                  cloudAgentSessionScopeId: worktreeOwnership?.cloudAgentSessionScopeId ?? null,
+                  parentSessionId: auxiliaryMetadata?.parentSessionId ?? null,
+                  cloudAgentSessionScopeId: auxiliaryMetadata?.cloudAgentSessionScopeId ?? null,
                 }
               : {}),
             ...(sessionMetadata.parentCloudAgentSessionId

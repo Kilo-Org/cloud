@@ -44,7 +44,15 @@ import {
   getLiveActivityEnabled,
   getNotificationPermissionGranted,
 } from '@/lib/glanceable/live-activity-switch';
-import { getWaitingAsk, type WaitingAsk } from '@/lib/glanceable/waiting-ask';
+import {
+  _resetActionNoticeForTests,
+  getActionNotice,
+  isActionApproving,
+  pruneActionNotice,
+  setGlanceableActionApproving,
+  setGlanceableActionNotice,
+} from '@/lib/glanceable/action-notice';
+import { getWaitingAsk } from '@/lib/glanceable/waiting-ask';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 
 import { getActiveAgentsLiveActivity, OPEN_AGENTS_URL } from './active-agents-live-activity';
@@ -186,48 +194,9 @@ function isApprovableAskRecorded(): boolean {
   return ask?.status === 'permission' && ask.isCloudAgent && ask.boundPermissionId !== null;
 }
 
-/**
- * The one-line notice the next Live Activity update carries: the in-app press
- * sets it when Approve fails retryably. It never outlives its ask — a changed
- * ask or a zero needs-input count clears it — so a failure message cannot
- * describe a new session. Mirrors the Android sink's action notice.
- */
-let actionNotice: string | null = null;
-let noticeAskKey: string | null = null;
-
-/** The recorded ask identity the notice describes; '' means "no ask". */
-function askKey(ask: WaitingAsk | null): string {
-  return ask === null ? '' : `${ask.kiloSessionId}|${ask.status}`;
-}
-
-/** Set (or clear) the notice for the next Live Activity update. */
-export function setGlanceableActionNotice(notice: string | null): void {
-  actionNotice = notice;
-  noticeAskKey = notice === null ? null : askKey(getWaitingAsk());
-}
-
-/** Drop the notice once nothing needs input or the recorded ask has changed. */
-function pruneActionNotice(snapshot: GlanceableAgentsSnapshot): void {
-  if (
-    actionNotice !== null &&
-    (snapshot.needsInput === 0 || askKey(getWaitingAsk()) !== noticeAskKey)
-  ) {
-    actionNotice = null;
-    noticeAskKey = null;
-  }
-}
-
-/**
- * Whether an Approve pressed on the card is in flight. The card swaps Approve
- * for a muted Approving… pill until the press resolves; the interaction clears
- * it on every outcome, so it can never stick.
- */
-let approving = false;
-
-/** Mark (or clear) the in-flight Approve the next Live Activity update draws. */
-export function setGlanceableActionApproving(value: boolean): void {
-  approving = value;
-}
+// Re-exported because the interaction and widget suites import them from the
+// sink; the notice state itself lives in `@/lib/glanceable/action-notice`.
+export { setGlanceableActionApproving, setGlanceableActionNotice };
 
 /**
  * The content-state one update carries: the counts, the Approve gate, and the
@@ -239,9 +208,9 @@ function liveActivityContentState(snapshot: GlanceableAgentsSnapshot): Glanceabl
   const contentState = buildGlanceableLiveActivityContentState(
     snapshot,
     isApprovableAskRecorded(),
-    actionNotice ?? undefined
+    getActionNotice() ?? undefined
   );
-  return approving ? { ...contentState, approving: true } : contentState;
+  return isActionApproving() ? { ...contentState, approving: true } : contentState;
 }
 
 /**
@@ -668,9 +637,7 @@ export function _resetIosSinkForTests(): void {
   pendingStart = null;
   pendingStartInput = null;
   pendingStartAt = 0;
-  actionNotice = null;
-  noticeAskKey = null;
-  approving = false;
+  _resetActionNoticeForTests();
   lastSinkContext = null;
   activeTerminalWidgetFrame = null;
   widgetPublishEpoch += 1;

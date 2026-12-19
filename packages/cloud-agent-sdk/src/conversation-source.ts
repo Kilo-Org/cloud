@@ -5,7 +5,7 @@ import {
   kilo2PartId,
 } from '@kilocode/session-ingest-contracts';
 import { normalize, type NormalizedEvent } from './normalizer';
-import { setBounded } from './bounded-map';
+import { setBounded, setBoundedExpiring } from './bounded-map';
 import type { CloudAgentEvent } from './cloud-conversation-schemas';
 import {
   projectKilo2Message,
@@ -130,11 +130,12 @@ export function createConversationSourceReader() {
           events.push({ type: 'message.part.updated', part });
         }
       }
-      setBounded(
+      setBoundedExpiring(
         emittedMessages,
         message.id,
         { info: display.info, parts: emittedParts, expiresAt: now + EMISSION_CACHE_TTL_MS },
-        MAX_TRACKED_MESSAGES
+        MAX_TRACKED_MESSAGES,
+        now
       );
       return events;
     }

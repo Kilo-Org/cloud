@@ -54,7 +54,6 @@ import type * as UtsEntryTicketModule from '@/lib/cloud-agent/uts-entry-ticket';
 import type { releaseRefusedSend } from '@/lib/cloud-agent-next/release-refused-send';
 import type * as ReleaseRefusedSendModule from '@/lib/cloud-agent-next/release-refused-send';
 import type { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
-import { cloudAgentNextRouter } from './cloud-agent-next-router';
 
 type AttachmentReference = { path: string; files: string[] };
 
@@ -1026,25 +1025,23 @@ describe('cloudAgentNextRouter session read failures', () => {
       expect(thrown).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message: unavailableMessage });
     });
 
-    it(
-      'answers a Worker not-ready precondition as unavailable instead of an internal error',
-      async () => {
-        readMock().mockRejectedValueOnce(workerTrpcError('PRECONDITION_FAILED', 412, false));
+    it('answers a Worker not-ready precondition as unavailable instead of an internal error', async () => {
+      readMock().mockRejectedValueOnce(workerTrpcError('PRECONDITION_FAILED', 412, false));
 
-        const thrown = await read({ cloudAgentSessionId }).then(
-          () => undefined,
-          (error: unknown) => error
-        );
+      const thrown = await read({ cloudAgentSessionId }).then(
+        () => undefined,
+        (error: unknown) => error
+      );
 
-        expect(thrown).toBeInstanceOf(TRPCError);
-        expect(thrown).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message: unavailableMessage });
-      }
-    );
+      expect(thrown).toBeInstanceOf(TRPCError);
+      expect(thrown).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message: unavailableMessage });
+    });
 
     it('answers a Worker outage as an HTTP 503', async () => {
       readMock().mockRejectedValueOnce(workerTrpcError('SERVICE_UNAVAILABLE', 503, true));
       const log = jest.spyOn(console, 'log').mockImplementation(() => {});
       try {
+        const { cloudAgentNextRouter } = await import('./cloud-agent-next-router');
         const url = new URL(`http://localhost/api/trpc/${procedure}`);
         url.searchParams.set('input', JSON.stringify({ cloudAgentSessionId }));
 

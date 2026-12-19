@@ -59,7 +59,6 @@ import type { GetSandboxSelectionOptionsInput } from '@/lib/cloud-agent-next/clo
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
 import { ARTIFACT_PATH_REFUSED_EVENT } from '@kilocode/web-shared/lib/trpc/artifact-path-refusal';
 import type { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
-import { organizationCloudAgentNextRouter } from './organization-cloud-agent-next-router';
 
 const ORGANIZATION_ID = '9a283301-b75d-4375-a1ba-e319a02e18b7';
 
@@ -976,25 +975,24 @@ describe('organizationCloudAgentNextRouter board and activity session read failu
       expect(thrown).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message: unavailableMessage });
     });
 
-    it(
-      'answers a Worker not-ready precondition as unavailable instead of an internal error',
-      async () => {
-        readMock().mockRejectedValueOnce(workerTrpcError('PRECONDITION_FAILED', 412, false));
+    it('answers a Worker not-ready precondition as unavailable instead of an internal error', async () => {
+      readMock().mockRejectedValueOnce(workerTrpcError('PRECONDITION_FAILED', 412, false));
 
-        const thrown = await read().then(
-          () => undefined,
-          (error: unknown) => error
-        );
+      const thrown = await read().then(
+        () => undefined,
+        (error: unknown) => error
+      );
 
-        expect(thrown).toBeInstanceOf(TRPCError);
-        expect(thrown).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message: unavailableMessage });
-      }
-    );
+      expect(thrown).toBeInstanceOf(TRPCError);
+      expect(thrown).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message: unavailableMessage });
+    });
 
     it('answers a Worker outage as an HTTP 503', async () => {
       readMock().mockRejectedValueOnce(workerTrpcError('SERVICE_UNAVAILABLE', 503, true));
       const log = jest.spyOn(console, 'log').mockImplementation(() => {});
       try {
+        const { organizationCloudAgentNextRouter } =
+          await import('./organization-cloud-agent-next-router');
         const url = new URL(`http://localhost/api/trpc/${procedure}`);
         url.searchParams.set('input', JSON.stringify(input));
 

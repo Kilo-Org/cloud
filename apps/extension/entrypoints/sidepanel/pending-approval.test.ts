@@ -475,9 +475,9 @@ describe(requestApproval, () => {
     const promise = requestApproval(createStorage(), 'memory', memoryDraft(), controller.signal);
     const atomStore = getDefaultStore();
     const entry = await vi.waitUntil(() => atomStore.get(pendingApprovalAtom));
-    if (!entry) throw new Error('pending approval entry was not created');
+    expect(entry).toBeDefined();
     controller.abort();
-    entry.settle({ autoApproved: false, savedId: 'late', status: 'approved' });
+    entry?.settle({ autoApproved: false, savedId: 'late', status: 'approved' });
     await expect(promise).resolves.toStrictEqual({ status: 'aborted' });
     expect(atomStore.get(pendingApprovalAtom)).toBeUndefined();
   });

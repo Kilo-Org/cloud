@@ -1,3 +1,4 @@
+import { jsonEscapedStringUtf8ByteLength } from '@kilocode/session-ingest-contracts';
 import { SessionItemSchema, type SessionDataItem } from '../types/session-sync';
 import { MAX_SINGLE_ITEM_BYTES } from '../util/ingest-limits';
 import { createItemExtractor } from './item-extractor';
@@ -51,6 +52,81 @@ function boundedDiagnostics(values: Set<string>): string[] {
   return Array.from(values).sort().slice(0, MAX_SKIPPED_DIAGNOSTICS);
 }
 
+/** UTF-8 byte length of `JSON.stringify(value)` for a string, including quotes. */
+function serializedJsonStringUtf8ByteLength(value: string): number {
+  return jsonEscapedStringUtf8ByteLength(value) + 2;
+}
+
+/**
+ * UTF-8 byte length of `JSON.stringify(value)` for a plain JSON value, without
+ * allocating the intermediate JSON string, UTF-8 buffer, or per-object key
+ * arrays, and without recursing on the JS call stack. Validation only passes
+ * values parsed from the request JSON.
+ */
+export function serializedJsonUtf8ByteLength(root: unknown): number {
+  if (root === null) return 4;
+  if (typeof root === 'string') return serializedJsonStringUtf8ByteLength(root);
+  if (typeof root === 'number') return Number.isFinite(root) ? String(root).length : 4;
+  if (typeof root === 'boolean') return root ? 4 : 5;
+  if (typeof root !== 'object') return 0;
+
+  let bytes = 0;
+  const stack: object[] = [root];
+
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (current === undefined) break;
+
+    if (Array.isArray(current)) {
+      const length = current.length;
+      bytes += length > 1 ? length + 1 : 2;
+      for (let i = 0; i < length; i += 1) {
+        const element: unknown = current[i];
+        if (element === null) {
+          bytes += 4;
+        } else if (typeof element === 'string') {
+          bytes += serializedJsonStringUtf8ByteLength(element);
+        } else if (typeof element === 'number') {
+          bytes += Number.isFinite(element) ? String(element).length : 4;
+        } else if (typeof element === 'boolean') {
+          bytes += element ? 4 : 5;
+        } else if (typeof element === 'object') {
+          stack.push(element);
+        } else {
+          bytes += 4;
+        }
+      }
+      continue;
+    }
+
+    bytes += 2;
+    let first = true;
+    for (const key in current) {
+      if (!Object.hasOwn(current, key)) continue;
+      const entry = (current as Record<string, unknown>)[key];
+      if (entry === undefined || typeof entry === 'function' || typeof entry === 'symbol') {
+        continue;
+      }
+      if (!first) bytes += 1;
+      first = false;
+      bytes += serializedJsonStringUtf8ByteLength(key) + 1;
+      if (entry === null) {
+        bytes += 4;
+      } else if (typeof entry === 'string') {
+        bytes += serializedJsonStringUtf8ByteLength(entry);
+      } else if (typeof entry === 'number') {
+        bytes += Number.isFinite(entry) ? String(entry).length : 4;
+      } else if (typeof entry === 'boolean') {
+        bytes += entry ? 4 : 5;
+      } else if (typeof entry === 'object') {
+        stack.push(entry);
+      }
+    }
+  }
+
+  return bytes;
+}
+
 export function validateAndParseIngestPayload(bytes: Uint8Array): IngestPayloadValidationResult {
   const extractor = createItemExtractor('buffered-ingest-validation', {
     logErrors: false,
@@ -64,7 +140,6 @@ export function validateAndParseIngestPayload(bytes: Uint8Array): IngestPayloadV
     return { ok: false, error: 'malformed_json' };
   }
 
-  const encoder = new TextEncoder();
   const items: SessionDataItem[] = [];
   let skippedItemCount = extractor.getSkippedItemCount();
   let totalValidItemBytes = 0;
@@ -94,7 +169,7 @@ export function validateAndParseIngestPayload(bytes: Uint8Array): IngestPayloadV
       continue;
     }
 
-    const itemBytes = encoder.encode(JSON.stringify(parsed.data.data)).byteLength;
+    const itemBytes = serializedJsonUtf8ByteLength(parsed.data.data);
     items.push(parsed.data);
     totalValidItemBytes += itemBytes;
     maxValidItemBytes = Math.max(maxValidItemBytes, itemBytes);

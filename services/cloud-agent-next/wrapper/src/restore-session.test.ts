@@ -3376,6 +3376,118 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     expect(fs.readFileSync(b, 'utf8')).toBe('fallback-b\n');
   });
 
+  it('does not bind batch numstat records across an embedded file section with a leading-space prefix', async () => {
+    Bun.spawnSync(['git', 'init'], { cwd: workspace, stdout: 'pipe', stderr: 'pipe' });
+    const a = path.join(workspace, 'a.txt');
+    const b = path.join(workspace, 'b.txt');
+    fs.writeFileSync(a, 'before-a\n');
+    fs.writeFileSync(b, 'before-b\n');
+    mockFetchOk(
+      JSON.stringify({
+        info: snapshotInfo(),
+        sessionDiff: [
+          {
+            file: 'a.txt',
+            patch: [
+              'diff --git a/a.txt b/a.txt',
+              '--- a/a.txt',
+              '+++ b/a.txt',
+              '@@ -1 +1 @@',
+              '-before-a',
+              '+after-a',
+              '---  x/b.txt',
+              '+++  x/b.txt',
+              '@@ -1 +1 @@',
+              '-before-b',
+              '+embedded-b',
+              '',
+            ].join('\n'),
+            after: 'fallback-a\n',
+            status: 'modified',
+          },
+          {
+            file: 'b.txt',
+            patch: '   ',
+            after: 'fallback-b\n',
+            status: 'modified',
+          },
+        ],
+      })
+    );
+
+    const result = await restoreSession(SESSION_ID, workspace);
+
+    expect(result).toEqual({
+      ok: true,
+      downloaded: true,
+      imported: true,
+      diffs: {
+        applied: 1,
+        skipped: 1,
+        total: 2,
+        skippedDiffs: [{ file: 'a.txt', reason: 'outside_workspace' }],
+      },
+    });
+    expect(fs.readFileSync(a, 'utf8')).toBe('before-a\n');
+    expect(fs.readFileSync(b, 'utf8')).toBe('fallback-b\n');
+  });
+
+  it('does not bind batch numstat records across an embedded file section with a custom prefix', async () => {
+    Bun.spawnSync(['git', 'init'], { cwd: workspace, stdout: 'pipe', stderr: 'pipe' });
+    const a = path.join(workspace, 'a.txt');
+    const b = path.join(workspace, 'b.txt');
+    fs.writeFileSync(a, 'before-a\n');
+    fs.writeFileSync(b, 'before-b\n');
+    mockFetchOk(
+      JSON.stringify({
+        info: snapshotInfo(),
+        sessionDiff: [
+          {
+            file: 'a.txt',
+            patch: [
+              'diff --git a/a.txt b/a.txt',
+              '--- a/a.txt',
+              '+++ b/a.txt',
+              '@@ -1 +1 @@',
+              '-before-a',
+              '+after-a',
+              '--- x/b.txt',
+              '+++ x/b.txt',
+              '@@ -1 +1 @@',
+              '-before-b',
+              '+embedded-b',
+              '',
+            ].join('\n'),
+            after: 'fallback-a\n',
+            status: 'modified',
+          },
+          {
+            file: 'b.txt',
+            patch: '   ',
+            after: 'fallback-b\n',
+            status: 'modified',
+          },
+        ],
+      })
+    );
+
+    const result = await restoreSession(SESSION_ID, workspace);
+
+    expect(result).toEqual({
+      ok: true,
+      downloaded: true,
+      imported: true,
+      diffs: {
+        applied: 1,
+        skipped: 1,
+        total: 2,
+        skippedDiffs: [{ file: 'a.txt', reason: 'outside_workspace' }],
+      },
+    });
+    expect(fs.readFileSync(a, 'utf8')).toBe('before-a\n');
+    expect(fs.readFileSync(b, 'utf8')).toBe('fallback-b\n');
+  });
+
   it('does not bind batch numstat records across an embedded mode-only section', async () => {
     Bun.spawnSync(['git', 'init'], { cwd: workspace, stdout: 'pipe', stderr: 'pipe' });
     const a = path.join(workspace, 'a.txt');

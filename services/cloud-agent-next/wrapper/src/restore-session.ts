@@ -1025,7 +1025,10 @@ function parseHunkHeader(line: string): { oldLines: number; newLines: number } |
 }
 
 function isPathHeaderLine(line: string): boolean {
-  return /^(?:---|\+\+\+) (?:\/dev\/null|\/|[ab]\/)/.test(line);
+  // Git parses traditional `---`/`+++` headers after applying its path
+  // stripping rules, so any non-empty path before a tab or newline can name a
+  // file section, including paths whose prefix starts with a space.
+  return /^(?:---|\+\+\+) [^\t\r\n]+/.test(line);
 }
 
 function isPathHeaderPairAt(lines: string[], index: number): boolean {

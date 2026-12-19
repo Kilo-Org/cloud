@@ -95,13 +95,13 @@ const run = <A>(
  * is proven to come from the release token rather than a scheduling guess.
  */
 const openWaiting = (
-  options: SessionOptions,
+  chosen: SessionOptions,
   onWait: Effect.Effect<void>
 ): Effect.Effect<SessionHandle, ToolMissingError, SessionContext> =>
   Effect.gen(function* () {
     const entropy = yield* EntropySource;
     const opened = yield* makeSession(entropy);
-    const wiring = yield* wiringFor(options, opened);
+    const wiring = yield* wiringFor(chosen, opened);
     const observed = { ...wiring, onWait };
     return yield* handleOf(observed);
   });

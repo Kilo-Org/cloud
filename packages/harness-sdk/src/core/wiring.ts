@@ -90,7 +90,7 @@ interface Wiring extends Omit<SessionOptions, 'tools'> {
    * Who holds the session while a question is streaming, with the token that
    * wakes everyone waiting for it to end. See `SessionBusyError`.
    */
-  readonly busy: Ref.Ref<Option.Option<Deferred.Deferred<void>>>;
+  readonly busy: Ref.Ref<Option.Option<Deferred.Deferred<boolean>>>;
   /**
    * The tools this session offers, resolved once, in the order it named them.
    * Empty when it named none, which is the only test anything makes.
@@ -192,7 +192,7 @@ const wiringFor = (
       totals: yield* Ref.make(zeroUsage),
       modelTotals: yield* Ref.make<ReadonlyMap<string, ModelUsage>>(new Map()),
       prompted: yield* Ref.make(prompted),
-      busy: yield* Ref.make<Option.Option<Deferred.Deferred<void>>>(Option.none()),
+      busy: yield* Ref.make<Option.Option<Deferred.Deferred<boolean>>>(Option.none()),
       tools,
       running: yield* Ref.make<ReadonlyMap<string, Running>>(new Map()),
       scope: yield* Effect.scope,

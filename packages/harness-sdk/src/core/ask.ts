@@ -86,14 +86,14 @@ interface WaitingRound<A, E> {
 }
 
 /** Takes the session when it is free, answering the token that releases it. */
-const tryHold = (wiring: SessionLock): Effect.Effect<Option.Option<Deferred.Deferred<void>>> =>
+const tryHold = (wiring: SessionLock): Effect.Effect<Option.Option<Deferred.Deferred<boolean>>> =>
   Effect.flatMap(Ref.get(wiring.busy), held =>
     Option.isSome(held)
-      ? Effect.succeed(Option.none<Deferred.Deferred<void>>())
-      : Effect.flatMap(Deferred.make<void>(), release =>
+      ? Effect.succeed(Option.none<Deferred.Deferred<boolean>>())
+      : Effect.flatMap(Deferred.make<boolean>(), release =>
           Ref.modify(wiring.busy, current =>
             Option.isSome(current)
-              ? [Option.none<Deferred.Deferred<void>>(), current]
+              ? [Option.none<Deferred.Deferred<boolean>>(), current]
               : [Option.some(release), Option.some(release)]
           )
         )
@@ -120,21 +120,28 @@ const waitUntil = (
   if (onWait === undefined) {
     return Effect.map(waited, Option.isSome);
   }
-  return Effect.gen(function* () {
-    /* Starting the wait in a child makes the timeout and release subscription
-       exist before the observer runs, so a test that releases the holder or
-       advances the clock on the signal exercises the parked path. */
-    const running = yield* Effect.forkChild(waited, { startImmediately: true });
-    yield* onWait;
-    return Option.isSome(yield* Fiber.join(running));
-  });
+  return Effect.interruptible(
+    Effect.gen(function* () {
+      /* Starting the wait in a child makes the timeout and release subscription
+         exist before the observer runs, so a test that releases the holder or
+         advances the clock on the signal exercises the parked path. */
+      const running = yield* Effect.forkChild(waited, { startImmediately: true });
+      return yield* Effect.ensuring(
+        Effect.gen(function* () {
+          yield* onWait;
+          return Option.isSome(yield* Fiber.join(running));
+        }),
+        Fiber.interrupt(running)
+      );
+    })
+  );
 };
 
 /** Ends a wait as cancelled, or as busy if the line still wants the session. */
 const concludeWait = (
   wiring: SessionLock,
   ready: Effect.Effect<boolean>
-): Effect.Effect<Option.Option<Deferred.Deferred<void>>, SessionBusyError> =>
+): Effect.Effect<Option.Option<Deferred.Deferred<boolean>>, SessionBusyError> =>
   Effect.flatMap(ready, wanted =>
     wanted
       ? Effect.fail(new SessionBusyError({ sessionId: wiring.id }))
@@ -156,10 +163,10 @@ const acquireWaiting = (
   wiring: SessionLock,
   ready: Effect.Effect<boolean>,
   wait: Duration.Duration
-): Effect.Effect<Option.Option<Deferred.Deferred<void>>, SessionBusyError> => {
+): Effect.Effect<Option.Option<Deferred.Deferred<boolean>>, SessionBusyError> => {
   const waitMillis = Duration.toMillis(wait);
   return Effect.flatMap(Clock.currentTimeMillis, started => {
-    const loop = (): Effect.Effect<Option.Option<Deferred.Deferred<void>>, SessionBusyError> =>
+    const loop = (): Effect.Effect<Option.Option<Deferred.Deferred<boolean>>, SessionBusyError> =>
       Effect.gen(function* () {
         const wanted = yield* ready;
         if (!wanted) {
@@ -180,14 +187,17 @@ const acquireWaiting = (
 };
 
 /** Lets go of the session and wakes everything waiting on its release token. */
-const releaseHeld = (wiring: SessionLock, release: Deferred.Deferred<void>): Effect.Effect<void> =>
+const releaseHeld = (
+  wiring: SessionLock,
+  release: Deferred.Deferred<boolean>
+): Effect.Effect<void> =>
   Effect.flatMap(
     Ref.modify(wiring.busy, current =>
       Option.isSome(current) && current.value === release
-        ? [true, Option.none<Deferred.Deferred<void>>()]
+        ? [true, Option.none<Deferred.Deferred<boolean>>()]
         : [false, current]
     ),
-    released => (released ? Effect.asVoid(Deferred.complete(release, Effect.void)) : Effect.void)
+    released => (released ? Effect.asVoid(Deferred.succeed(release, true)) : Effect.void)
   );
 
 /**

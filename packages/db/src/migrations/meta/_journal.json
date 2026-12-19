@@ -3732,6 +3732,13 @@
       "when": 1797685037508,
       "tag": "0532_auto_routing_usage_hourly_hour_btree_index",
       "breakpoints": true
+    },
+    {
+      "idx": 533,
+      "version": "7",
+      "when": 1797685037509,
+      "tag": "0533_microdollar_usage_metadata_auto_model_created_at_index",
+      "breakpoints": true
     }
   ]
 }

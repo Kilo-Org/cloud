@@ -168,6 +168,26 @@ describe('the lifecycle a view reports', () => {
     }).not.toThrow();
     expect(bridge.sent).toEqual([]);
   });
+
+  it('does not replay pre-connection text and drops text that is not a message', async () => {
+    const served = await serve(chartApp);
+    const app = remoteMcpApp(serverFor('work', served.url, token), deps(), {
+      tools: ['draw-chart'],
+    });
+    const bridge = channel({ app });
+    const { sizes, sized } = observing(app);
+    bridge.notify('ui/notifications/size-changed', { width: 320, height: 180 });
+    await app.connect(bridge.transport);
+    const handshake = await initialize(bridge);
+    expect(handshake.error).toBeUndefined();
+    bridge.notify('ui/notifications/initialized', {});
+    expect(() => app.receive('not json')).not.toThrow();
+    expect(() => app.receive(JSON.stringify({ jsonrpc: '2.0' }))).not.toThrow();
+    expect(sizes).toEqual([]);
+    bridge.notify('ui/notifications/size-changed', { width: 400, height: 220 });
+    await sized.promise;
+    expect(sizes).toEqual([{ width: 400, height: 220 }]);
+  });
 });
 
 describe('the call a view renders', () => {

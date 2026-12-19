@@ -129,56 +129,26 @@ const messageOf = (text: string): JSONRPCMessage | undefined => {
   }
 };
 
-/**
- * The bridge's transport over a surface that writes text.
- *
- * The bridge assigns `onmessage` and calls `start` when it connects; the text
- * the surface carries in is parsed with the protocol's own schema and handed
- * back through that assignment. Text that arrives before the bridge listens, or
- * that is not a message, is dropped — which is why the surface connects before
- * it lets the view initialize.
- */
-const transportOver = (
-  host: RemoteMcpAppTransport
-): { transport: Transport; receive: (text: string) => void } => {
-  const held: { listener?: Transport['onmessage'] } = {};
+/** The surface-facing half of one bridge: everything the WebView drives. */
+const surfaceOf = (bridge: AppBridge): RemoteMcpApp => {
+  let host: RemoteMcpAppTransport | undefined;
   const transport: Transport = {
     start: async () => {},
     send: async message => {
-      host.send(JSON.stringify(message));
+      host?.send(JSON.stringify(message));
     },
     close: async () => {},
   };
-  Object.defineProperty(transport, 'onmessage', {
-    configurable: true,
-    enumerable: true,
-    get: () => held.listener,
-    set: (next: Transport['onmessage']) => {
-      held.listener = next;
-    },
-  });
   return {
-    transport,
+    connect: async next => {
+      host = next;
+      await bridge.connect(transport);
+    },
     receive: text => {
       const message = messageOf(text);
       if (message !== undefined) {
-        held.listener?.(message);
+        transport.onmessage?.(message);
       }
-    },
-  };
-};
-
-/** The surface-facing half of one bridge: everything the WebView drives. */
-const surfaceOf = (bridge: AppBridge): RemoteMcpApp => {
-  const deliver: { listening: (text: string) => void } = { listening: () => {} };
-  return {
-    connect: async host => {
-      const bridged = transportOver(host);
-      deliver.listening = bridged.receive;
-      await bridge.connect(bridged.transport);
-    },
-    receive: text => {
-      deliver.listening(text);
     },
     input: arguments_ => bridge.sendToolInput({ arguments: arguments_ }),
     result: answered => bridge.sendToolResult(callToolResultOf(answered)),

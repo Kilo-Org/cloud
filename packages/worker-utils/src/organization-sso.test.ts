@@ -1,7 +1,11 @@
+import { sql } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 import {
   admitsInteractiveOrganizationCredential,
+  admitsInteractiveOrganizationCredentialFromRow,
   findEffectiveOrganizationSsoStatus,
+  organizationLiveDomainAuthorities,
 } from './organization-sso';
 
 type OrganizationSsoDb = Parameters<typeof admitsInteractiveOrganizationCredential>[0];
@@ -245,5 +249,82 @@ describe('the inherited organization SSO policy', () => {
         ssoOrganizationId: 'org_workos',
       })
     ).resolves.toBe(false);
+  });
+});
+
+describe('the live domain authorities subquery', () => {
+  const dialect = new PgDialect();
+
+  it('matches every live authority claiming a domain claimed by the given organizations', () => {
+    const query = dialect.sqlToQuery(
+      organizationLiveDomainAuthorities(sql`${ORG}`, sql`${'22222222-2222-4222-8222-222222222222'}`)
+    );
+
+    expect(query.params).toEqual([ORG, '22222222-2222-4222-8222-222222222222']);
+    expect(query.sql).toContain('FROM "organization_sso_domains" live_domain');
+    expect(query.sql).toContain(
+      'INNER JOIN "organizations" authority ON authority.id = live_domain.organization_id'
+    );
+    expect(query.sql).toContain('authority.deleted_at IS NULL');
+    expect(query.sql.replace(/\s+/g, ' ')).toContain(
+      'lower(btrim(live_domain.domain)) IN ( SELECT lower(btrim(claimed.domain)) FROM "organization_sso_domains" claimed WHERE claimed.organization_id IN'
+    );
+    expect(query.sql).not.toContain('authority.id = claimed.organization_id');
+  });
+});
+
+describe('the single-row interactive SSO admission', () => {
+  const row = {
+    id: ORG,
+    deletedAt: null,
+    domains: ['example.test'],
+    parentOrganizationId: null,
+    parentId: null,
+    parentDeletedAt: null,
+    parentDomains: [],
+    parentParentOrganizationId: null,
+    workosOrganizationId: 'org_workos',
+    parentWorkosOrganizationId: null,
+    authorities: [
+      {
+        id: ORG,
+        domain: 'example.test',
+        matchedDomain: 'example.test',
+        parentOrganizationId: null,
+        workosOrganizationId: 'org_workos',
+      },
+    ],
+  };
+
+  it('admits a matching SSO proof and refuses a credential without one', () => {
+    expect(
+      admitsInteractiveOrganizationCredentialFromRow(row, {
+        amr: ['sso'],
+        tokenOrganizationId: ORG,
+        ssoOrganizationId: 'org_workos',
+      })
+    ).toBe(true);
+    expect(
+      admitsInteractiveOrganizationCredentialFromRow(row, {
+        amr: undefined,
+        tokenOrganizationId: ORG,
+      })
+    ).toBe(false);
+    expect(
+      admitsInteractiveOrganizationCredentialFromRow(row, {
+        amr: ['sso'],
+        tokenOrganizationId: ORG,
+        ssoOrganizationId: 'org_other',
+      })
+    ).toBe(false);
+  });
+
+  it('refuses a row whose claimed domain has no live authority', () => {
+    expect(
+      admitsInteractiveOrganizationCredentialFromRow(
+        { ...row, authorities: [] },
+        { amr: ['sso'], tokenOrganizationId: ORG }
+      )
+    ).toBe(false);
   });
 });

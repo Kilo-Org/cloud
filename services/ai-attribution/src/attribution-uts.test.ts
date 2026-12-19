@@ -17,14 +17,8 @@ jest.mock('@kilocode/db/client', () => ({
   getWorkerDb: (...args: unknown[]) => mockGetWorkerDb(...args),
 }));
 
-const mockAdmitsInteractiveOrganizationCredential = jest.fn();
-jest.mock('@kilocode/worker-utils/organization-sso', () => ({
-  admitsInteractiveOrganizationCredential: (...args: unknown[]) =>
-    mockAdmitsInteractiveOrganizationCredential(...args),
-}));
-
 import type { WorkerDb } from '@kilocode/db/client';
-import { kilocode_users } from '@kilocode/db/schema';
+import type { SsoAuthorityRow } from '@kilocode/worker-utils/organization-sso';
 import {
   STS_AI_ATTRIBUTION_ADMIN_READ,
   STS_AI_ATTRIBUTION_ADMIN_WRITE,
@@ -53,29 +47,99 @@ type AccountRow = {
   apiTokenPepper: string | null;
 };
 
-const dbState: { account: AccountRow[]; membership: { role: string }[] } = {
+type OrganizationState = {
+  deletedAt: string | null;
+  domains: string[];
+  parentOrganizationId: string | null;
+  parentId: string | null;
+  parentDeletedAt: string | null;
+  parentDomains: string[];
+  parentParentOrganizationId: string | null;
+  workosOrganizationId: string | null;
+  parentWorkosOrganizationId: string | null;
+  authorities: SsoAuthorityRow[];
+};
+
+function defaultOrganization(): OrganizationState {
+  return {
+    deletedAt: null,
+    domains: [],
+    parentOrganizationId: null,
+    parentId: null,
+    parentDeletedAt: null,
+    parentDomains: [],
+    parentParentOrganizationId: null,
+    workosOrganizationId: null,
+    parentWorkosOrganizationId: null,
+    authorities: [],
+  };
+}
+
+const dbState: {
+  account: AccountRow[];
+  membership: { role: string }[];
+  organization: OrganizationState;
+} = {
   account: [],
   membership: [],
+  organization: defaultOrganization(),
 };
 
 /**
- * Stands in for the two reads the account rule makes: the account row from `kilocode_users`, and
- * the membership row that `findOrganizationMemberRole` resolves.
+ * Stands in for the single read the account rule makes: the account row, its membership in the
+ * claimed organization, and the live organization SSO rows.
  */
 function database() {
-  const select = () => ({
-    from: (table: unknown) => {
-      const rows = table === kilocode_users ? dbState.account : dbState.membership;
-      const limit = async () => rows;
-      return { where: () => ({ limit }), innerJoin: () => ({ where: () => ({ limit }) }) };
-    },
-  });
+  const select = () => {
+    const result =
+      dbState.account.length === 0
+        ? []
+        : [
+            {
+              ...dbState.account[0],
+              organizationId: ORGANIZATION_ID,
+              organizationDeletedAt: dbState.organization.deletedAt,
+              organizationRole: dbState.membership[0]?.role ?? null,
+              organizationDomains: dbState.organization.domains,
+              parentOrganizationId: dbState.organization.parentOrganizationId,
+              parentId: dbState.organization.parentId,
+              parentDeletedAt: dbState.organization.parentDeletedAt,
+              parentDomains: dbState.organization.parentDomains,
+              parentParentOrganizationId: dbState.organization.parentParentOrganizationId,
+              workosOrganizationId: dbState.organization.workosOrganizationId,
+              parentWorkosOrganizationId: dbState.organization.parentWorkosOrganizationId,
+              organizationAuthorities: dbState.organization.authorities,
+            },
+          ];
+    const chain: Record<string, unknown> = {};
+    chain.leftJoin = () => chain;
+    chain.where = () => chain;
+    chain.limit = async () => result;
+    return { from: () => chain };
+  };
   return { select } as unknown as Pick<WorkerDb, 'select'>;
 }
 
 function activeAccount(role: string | null): void {
   dbState.account = [{ blockedAt: null, blockedReason: null, apiTokenPepper: null }];
   dbState.membership = role === null ? [] : [{ role }];
+}
+
+function requireSsoForOrganization(workosOrganizationId: string | null = null): void {
+  dbState.organization = {
+    ...defaultOrganization(),
+    domains: ['example.test'],
+    workosOrganizationId,
+    authorities: [
+      {
+        id: ORGANIZATION_ID,
+        domain: 'example.test',
+        matchedDomain: 'example.test',
+        parentOrganizationId: null,
+        workosOrganizationId,
+      },
+    ],
+  };
 }
 
 let dev: UtsFixture;
@@ -172,7 +236,7 @@ function advertisedMetadataPath(response: Response): string {
 beforeEach(() => {
   trackAttribution.mockReset().mockReturnValue({ ok: true });
   mockGetWorkerDb.mockReset().mockImplementation(() => database());
-  mockAdmitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
+  dbState.organization = defaultOrganization();
   activeAccount('member');
 });
 
@@ -246,7 +310,7 @@ describe('the track route with UTS on', () => {
   });
 
   it('refuses an interactive organization token the live SSO policy does not admit', async () => {
-    mockAdmitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    requireSsoForOrganization();
     const response = await call(
       await token(dev, { scope: WRITE_SCOPE }),
       '/attributions/track',
@@ -255,15 +319,11 @@ describe('the track route with UTS on', () => {
 
     expect(response.status).toBe(403);
     await expect(response.json()).resolves.toEqual({ success: false, error: 'sso_required' });
-    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
-      organizationId: ORGANIZATION_ID,
-      amr: undefined,
-      tokenOrganizationId: ORGANIZATION_ID,
-    });
     expect(trackAttribution).not.toHaveBeenCalled();
   });
 
   it('admits an interactive organization token that signed in through SSO', async () => {
+    requireSsoForOrganization();
     const response = await call(
       await token(dev, { scope: WRITE_SCOPE, amr: ['sso'] }),
       '/attributions/track',
@@ -271,28 +331,31 @@ describe('the track route with UTS on', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
-      organizationId: ORGANIZATION_ID,
-      amr: ['sso'],
-      tokenOrganizationId: ORGANIZATION_ID,
-    });
     expect(trackAttribution).toHaveBeenCalledTimes(1);
   });
 
-  it('forwards signed sso_org provenance from the UTS token into SSO admission', async () => {
-    const response = await call(
+  it('binds signed sso_org provenance from the UTS token to the SSO admittance', async () => {
+    requireSsoForOrganization('org_target');
+    const admittedResponse = await call(
       await token(dev, { scope: WRITE_SCOPE, amr: ['sso'], sso_org: 'org_target' }),
       '/attributions/track',
       utsEnv()
     );
+    expect(admittedResponse.status).toBe(200);
+    expect(trackAttribution).toHaveBeenCalledTimes(1);
 
-    expect(response.status).toBe(200);
-    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
-      organizationId: ORGANIZATION_ID,
-      amr: ['sso'],
-      tokenOrganizationId: ORGANIZATION_ID,
-      ssoOrganizationId: 'org_target',
+    trackAttribution.mockClear();
+    const refusedResponse = await call(
+      await token(dev, { scope: WRITE_SCOPE, amr: ['sso'], sso_org: 'org_other' }),
+      '/attributions/track',
+      utsEnv()
+    );
+    expect(refusedResponse.status).toBe(403);
+    await expect(refusedResponse.json()).resolves.toEqual({
+      success: false,
+      error: 'sso_required',
     });
+    expect(trackAttribution).not.toHaveBeenCalled();
   });
 });
 

@@ -14,7 +14,7 @@ import {
   type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
-import { and, eq, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
   organizationMembershipJoinCondition,
@@ -24,9 +24,14 @@ import {
   parentOrganizationMembershipsTable,
 } from './organization-membership';
 
+export type { SsoAuthorityRow };
+
 type OrganizationSsoDb = Pick<WorkerDb, 'select'>;
 
-const parentOrganizations = alias(organizations, 'worker_sso_policy_parent_organizations');
+export const organizationSsoParentTable = alias(
+  organizations,
+  'worker_sso_policy_parent_organizations'
+);
 
 /**
  * The live organization claims for each of the given normalized domains, as the shared policy
@@ -53,10 +58,37 @@ async function loadLiveDomainAuthorities(
     );
 }
 
-function organizationDomains(organizationId: SQLWrapper) {
+export function organizationDomains(organizationId: SQLWrapper) {
   return sql<
     string[]
   >`COALESCE((SELECT array_agg(${organization_sso_domains.domain} ORDER BY ${organization_sso_domains.domain}) FROM ${organization_sso_domains} WHERE ${organization_sso_domains.organization_id} = ${organizationId}), '{}'::text[])`;
+}
+
+/**
+ * The live domain authorities of every domain claimed by the given organizations, as one JSON
+ * array selected alongside the organization rows. A soft-deleted organization claims nothing.
+ */
+export function organizationLiveDomainAuthorities(
+  ...organizationIds: SQLWrapper[]
+): SQL<SsoAuthorityRow[]> {
+  const ids = sql.join(organizationIds, sql`, `);
+  return sql<SsoAuthorityRow[]>`COALESCE((
+    SELECT jsonb_agg(jsonb_build_object(
+      'id', authority.id,
+      'domain', live_domain.domain,
+      'matchedDomain', lower(btrim(live_domain.domain)),
+      'parentOrganizationId', authority.parent_organization_id,
+      'workosOrganizationId', authority.external_org_id
+    ) ORDER BY live_domain.domain)
+    FROM ${organization_sso_domains} live_domain
+    INNER JOIN ${organizations} authority ON authority.id = live_domain.organization_id
+    WHERE authority.deleted_at IS NULL
+      AND lower(btrim(live_domain.domain)) IN (
+        SELECT lower(btrim(claimed.domain))
+        FROM ${organization_sso_domains} claimed
+        WHERE claimed.organization_id IN (${ids})
+      )
+  ), '[]'::jsonb)`;
 }
 
 /**
@@ -74,16 +106,71 @@ async function loadOrganizationSsoRows(
       deletedAt: organizations.deleted_at,
       domains: organizationDomains(organizations.id),
       parentOrganizationId: organizations.parent_organization_id,
-      parentId: parentOrganizations.id,
-      parentDeletedAt: parentOrganizations.deleted_at,
-      parentDomains: organizationDomains(parentOrganizations.id),
-      parentParentOrganizationId: parentOrganizations.parent_organization_id,
+      parentId: organizationSsoParentTable.id,
+      parentDeletedAt: organizationSsoParentTable.deleted_at,
+      parentDomains: organizationDomains(organizationSsoParentTable.id),
+      parentParentOrganizationId: organizationSsoParentTable.parent_organization_id,
       workosOrganizationId: organizations.external_org_id,
-      parentWorkosOrganizationId: parentOrganizations.external_org_id,
+      parentWorkosOrganizationId: organizationSsoParentTable.external_org_id,
     })
     .from(organizations)
-    .leftJoin(parentOrganizations, eq(organizations.parent_organization_id, parentOrganizations.id))
+    .leftJoin(
+      organizationSsoParentTable,
+      eq(organizations.parent_organization_id, organizationSsoParentTable.id)
+    )
     .where(eq(organizations.id, organizationId));
+}
+
+/** The organization/parent SSO fields and live domain authorities a single row read returns. */
+export type OrganizationSsoPolicyRow = OrganizationSsoRow & {
+  authorities: readonly SsoAuthorityRow[];
+};
+
+function groupAuthoritiesByDomain(
+  authorities: readonly SsoAuthorityRow[]
+): Map<string, SsoAuthorityRow[]> {
+  const authoritiesByDomain = new Map<string, SsoAuthorityRow[]>();
+  for (const authority of authorities) {
+    const matches = authoritiesByDomain.get(authority.matchedDomain) ?? [];
+    matches.push(authority);
+    authoritiesByDomain.set(authority.matchedDomain, matches);
+  }
+  return authoritiesByDomain;
+}
+
+/** The effective SSO policy of one organization, from its row and live authorities alone. */
+function effectivePolicyForRow(row: OrganizationSsoPolicyRow): EffectiveOrganizationSsoPolicy {
+  const { authorities, ...organization } = row;
+  return decideOrganizationSsoPolicy(
+    {
+      organizationsById: new Map([[organization.id, organization]]),
+      authoritiesByDomain: groupAuthoritiesByDomain(authorities),
+    },
+    organization.id
+  );
+}
+
+/**
+ * Whether an interactive organization credential may act, decided from a row already read in the
+ * request. Delegates to the same policy decision and admission rules as
+ * {@link admitsInteractiveOrganizationCredential}.
+ */
+export function admitsInteractiveOrganizationCredentialFromRow(
+  row: OrganizationSsoPolicyRow,
+  params: {
+    amr: readonly string[] | undefined;
+    tokenOrganizationId?: string | null;
+    ssoOrganizationId?: string;
+  }
+): boolean {
+  return admitsSsoPolicy(
+    effectivePolicyForRow(row),
+    interactiveSsoProof({
+      amr: params.amr,
+      tokenOrganizationId: params.tokenOrganizationId,
+      workosOrganizationId: params.ssoOrganizationId,
+    })
+  );
 }
 
 /**
@@ -103,12 +190,9 @@ async function effectivePolicyForRows(
     }
   }
 
-  const authoritiesByDomain = new Map<string, SsoAuthorityRow[]>();
-  for (const authority of await loadLiveDomainAuthorities(db, [...normalizedDomains])) {
-    const matches = authoritiesByDomain.get(authority.matchedDomain) ?? [];
-    matches.push(authority);
-    authoritiesByDomain.set(authority.matchedDomain, matches);
-  }
+  const authoritiesByDomain = groupAuthoritiesByDomain(
+    await loadLiveDomainAuthorities(db, [...normalizedDomains])
+  );
 
   return decideOrganizationSsoPolicy(
     {

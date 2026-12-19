@@ -10,177 +10,15 @@ import {
 import { raise } from '../../core/usage.js';
 import { abortHandle, type AbortHandle } from './http.js';
 import { sseFeed, type SseFeed } from './sse.js';
+import { closeCalls, collectEvent, limits, type CallState } from './tool-calls.js';
 import { isFailure, type Wire, type WirePart } from './wire/wire.js';
 
-interface OpenCall {
-  readonly id: string;
-  name: string;
-  text: string;
-}
-
-/** The key for calls that arrive without one; only one such call is open. */
-const sequential = Symbol('sequential');
-type CallKey = string | typeof sequential;
-
 /** What one stream collects on the way past, to report when it ends. */
-interface Tally {
+interface Tally extends CallState {
   usage: ModelUsage;
   model: string | undefined;
   stop: StopReason;
-  calls: Map<CallKey, OpenCall> | undefined;
-  called: boolean;
-  /** Characters buffered across all open tool calls. */
-  buffered: number;
 }
-
-/** Generous bounds on what one stream may keep buffered for open tool calls. */
-const limits = {
-  name: 64 * 1024,
-  args: 4 * 1024 * 1024,
-  open: 8 * 1024 * 1024,
-  indexed: 64,
-} as const;
-
-type CallPart = Extract<WirePart, { readonly kind: 'callStart' | 'callArguments' | 'callEnd' }>;
-
-const callChars = (held: OpenCall): number => held.id.length + held.name.length + held.text.length;
-
-const checkCallSize = (next: number, name: number, text: number): number => {
-  if (name > limits.name) {
-    throw new ModelError({
-      reason: 'stream',
-      cause: `tool call name exceeded ${limits.name} characters`,
-    });
-  }
-  if (text > limits.args) {
-    throw new ModelError({
-      reason: 'stream',
-      cause: `tool call arguments exceeded ${limits.args} characters`,
-    });
-  }
-  if (next > limits.open) {
-    throw new ModelError({
-      reason: 'stream',
-      cause: `open tool calls exceeded ${limits.open} characters`,
-    });
-  }
-  return next;
-};
-
-const closedEvent = (held: OpenCall | undefined): ModelEvent | undefined =>
-  held === undefined
-    ? undefined
-    : { kind: 'toolCall', call: { id: held.id, name: held.name, arguments: held.text } };
-
-const openCall = (tally: Tally, key: CallKey): Map<CallKey, OpenCall> => {
-  const calls = tally.calls ?? new Map<CallKey, OpenCall>();
-  tally.calls = calls;
-  if (key !== sequential && calls.get(key) === undefined) {
-    const keyed = calls.has(sequential) ? calls.size - 1 : calls.size;
-    if (keyed >= limits.indexed) {
-      throw new ModelError({
-        reason: 'stream',
-        cause: `open indexed tool calls exceeded ${limits.indexed}`,
-      });
-    }
-  }
-  return calls;
-};
-
-const startCall = (
-  tally: Tally,
-  part: Extract<CallPart, { readonly kind: 'callStart' }>,
-  key: CallKey
-): ModelEvent | undefined => {
-  const calls = openCall(tally, key);
-  const held = calls.get(key);
-  const text = part.text ?? '';
-  const previous = held === undefined ? 0 : callChars(held);
-  const next = tally.buffered - previous + part.id.length + part.name.length + text.length;
-  tally.buffered = checkCallSize(next, part.name.length, text.length);
-  tally.called = true;
-  calls.set(key, { id: part.id, name: part.name, text });
-  return closedEvent(held);
-};
-
-const appendCall = (
-  tally: Tally,
-  held: OpenCall,
-  part: Extract<CallPart, { readonly kind: 'callArguments' }>
-): void => {
-  const name = part.name ?? '';
-  const next = tally.buffered + name.length + part.text.length;
-  tally.buffered = checkCallSize(
-    next,
-    held.name.length + name.length,
-    held.text.length + part.text.length
-  );
-  held.name += name;
-  held.text += part.text;
-};
-
-const endCall = (
-  tally: Tally,
-  part: Extract<CallPart, { readonly kind: 'callEnd' }>,
-  key: CallKey
-): ModelEvent | undefined => {
-  const held = tally.calls?.get(key);
-  if (held !== undefined && held.text.length === 0 && part.emptyArguments !== undefined) {
-    const text = part.emptyArguments;
-    tally.buffered = checkCallSize(tally.buffered + text.length, held.name.length, text.length);
-    held.text = text;
-  }
-  if (held !== undefined) {
-    tally.buffered -= callChars(held);
-    tally.calls?.delete(key);
-  }
-  return closedEvent(held);
-};
-
-const callEvent = (tally: Tally, part: CallPart, key: CallKey): ModelEvent | undefined => {
-  switch (part.kind) {
-    case 'callStart': {
-      return startCall(tally, part, key);
-    }
-    case 'callArguments': {
-      const held = tally.calls?.get(key);
-      if (held === undefined) {
-        return undefined;
-      }
-      appendCall(tally, held, part);
-      return undefined;
-    }
-    case 'callEnd': {
-      return endCall(tally, part, key);
-    }
-  }
-};
-
-/** Collects each tool call's pieces into one event; everything else passes through. */
-const collectEvent = (tally: Tally, part: WirePart): ModelEvent | undefined => {
-  switch (part.kind) {
-    case 'callStart':
-    case 'callArguments':
-    case 'callEnd': {
-      const key = part.key ?? sequential;
-      return callEvent(tally, part, key);
-    }
-    case 'delta':
-    case 'reasoning':
-    case 'redacted': {
-      return part;
-    }
-  }
-};
-
-/** Closes every call still open at the end of a stream. */
-const closeCalls = (tally: Tally, ended: ModelEvent[]): void => {
-  for (const held of tally.calls?.values() ?? []) {
-    ended.push({ kind: 'toolCall', call: { id: held.id, name: held.name, arguments: held.text } });
-    tally.buffered -= callChars(held);
-  }
-  tally.calls?.clear();
-};
 
 /** Nothing to report from this frame. One value, so no frame allocates a list. */
 const nothing: readonly ModelEvent[] = [];
@@ -347,7 +185,8 @@ const modelStream = (
         usage: zeroUsage,
         model: undefined,
         stop: 'unknown',
-        calls: undefined,
+        open: undefined,
+        indexed: undefined,
         called: false,
         buffered: 0,
       };

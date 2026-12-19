@@ -7,7 +7,8 @@ const tally = (): Tally => ({
   usage: zeroUsage,
   model: undefined,
   stop: 'unknown',
-  calls: undefined,
+  open: undefined,
+  indexed: undefined,
   called: false,
   buffered: 0,
 });
@@ -113,7 +114,7 @@ it('closes open indexed calls at stream end and releases their buffer', async ()
   const events = await closeAtEnd(state);
   expect(events.filter(event => event.kind === 'toolCall')).toHaveLength(2);
   expect(state.buffered).toBe(0);
-  expect(state.calls?.size ?? 0).toBe(0);
+  expect(state.indexed?.size ?? 0).toBe(0);
 });
 
 it('keeps sequential and keyed calls separate and closes both at stream end', async () => {
@@ -130,12 +131,23 @@ it('keeps sequential and keyed calls separate and closes both at stream end', as
   expect(final.filter(event => event.kind === 'toolCall')).toEqual([
     { kind: 'toolCall', call: { id: 'seq', name: 'run', arguments: '' } },
   ]);
-  expect(state.buffered).toBe(0);
-  expect(state.calls?.size ?? 0).toBe(0);
+  expect({ buffered: state.buffered, indexed: state.indexed?.size ?? 0 }).toEqual({
+    buffered: 0,
+    indexed: 0,
+  });
 });
 
 it('fails when too many indexed tool calls are open', () => {
   const state = tally();
+  for (let count = 0; count < limits.indexed; count += 1) {
+    open(state, { key: `${count}`, id: `${count}` });
+  }
+  expect(() => open(state, { key: 'over', id: 'over' })).toThrow(ModelError);
+});
+
+it('counts the open sequential call apart from the indexed call limit', () => {
+  const state = tally();
+  start(state, { id: 'seq' });
   for (let count = 0; count < limits.indexed; count += 1) {
     open(state, { key: `${count}`, id: `${count}` });
   }

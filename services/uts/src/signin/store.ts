@@ -728,8 +728,20 @@ export function identityStoreSignIn(
     readDeviceCode: async entry => {
       // A live page needs the code's organization; a terminal lookup (no session, expired,
       // unknown or attempt-limited) is decided by the statement without a Web authority read.
-      const sessionSso = await sessionSsoFor(entry.sessionTokenHash);
-      const target = await store.drizzle(db => deviceCodeAuthorityTarget(db, entry));
+      const sessionTarget = await store.drizzle(db =>
+        sessionAuthorityTarget(db, entry.sessionTokenHash)
+      );
+      // `deviceCodeAuthorityTarget` inner-joins on an active browser session, so without one it
+      // cannot match: skip it rather than running a query whose answer is known.
+      if (sessionTarget === null) {
+        return store.transaction(tx => readDeviceCode(tx, entry, null, undefined));
+      }
+      // The session's stored connection authority is independent of the code target read, so
+      // resolve both together when an active session exists.
+      const [target, sessionSso] = await Promise.all([
+        store.drizzle(db => deviceCodeAuthorityTarget(db, entry)),
+        sessionSsoOf(sessionTarget.connection),
+      ]);
       let authority = target === null ? null : await authorityFor(target.accountId, target.orgId);
       try {
         return await store.transaction(tx => readDeviceCode(tx, entry, authority, sessionSso));

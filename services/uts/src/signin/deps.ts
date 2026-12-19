@@ -25,4 +25,6 @@ export type SignInDeps = {
    * pg.Client. Absent for standalone callers, which keep dedicated connections.
    */
   withStoreScope?: <Result>(work: () => Promise<Result>) => Promise<Result>;
+  /** Ends the request's held identity-store connection before an external HTTP read. */
+  releaseStore?: () => void;
 };

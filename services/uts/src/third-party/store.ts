@@ -9,6 +9,8 @@ import { and, desc, eq, gt, isNotNull, isNull, sql, type SQL } from 'drizzle-orm
 import {
   IdentityStoreError,
   type IdentityStore,
+  type IdentityStoreRun,
+  type IdentityStoreSession,
   type WaitUntil,
   withIdentityStore,
 } from '../db/client';
@@ -926,15 +928,20 @@ export function identityStoreThirdParty(
   };
 }
 
-/** Each call opens one identity-store connection for its work and closes it in the background. */
+/**
+ * Each call opens one identity-store connection for its work and closes it in the background,
+ * unless the request session is in a reuse scope, where sequential operations share its client.
+ */
 export function thirdPartyAccess(
   connectionString: string,
   context: WaitUntil,
   orgs: OrgsDirectory | null,
-  sso: SsoAuthority | null
+  sso: SsoAuthority | null,
+  session?: IdentityStoreSession
 ): ThirdPartyAccess {
-  return work =>
-    withIdentityStore(connectionString, context, store =>
-      work(identityStoreThirdParty(store, orgs, sso))
-    );
+  const run: IdentityStoreRun =
+    session === undefined
+      ? work => withIdentityStore(connectionString, context, work)
+      : session.access;
+  return work => run(store => work(identityStoreThirdParty(store, orgs, sso)));
 }

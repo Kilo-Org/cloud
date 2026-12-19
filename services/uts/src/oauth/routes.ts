@@ -284,7 +284,7 @@ export function oauthService(
     );
   const orgs = memoizeOrgsDirectory(freshOrgs);
   const ports: AuthorityPorts = { orgs, sso };
-  const thirdParty = thirdPartyAccess(binding.connectionString, ctx, freshOrgs, sso);
+  const thirdParty = thirdPartyAccess(binding.connectionString, ctx, freshOrgs, sso, session);
   const signInOptions = {
     freshSso: liveSso,
     freshOrgs,
@@ -329,6 +329,7 @@ export function oauthService(
       config,
       signIn: signInStore,
       withStoreScope: work => session.scope(work),
+      releaseStore: () => session.release(),
       secretCrudChallenge: secretCrudChallengeLookup(env.STS, () =>
         brokerProofFromEnv(env, 'uts', config.environment)
       ),
@@ -463,6 +464,7 @@ export function oauthService(
         budget: metadataBudget,
         fetchRetryAfter: address => anonymousWriteRetryAfter(address, 'client_metadata_fetch'),
         publish,
+        releaseStore: () => session.release(),
       }),
       thirdParty,
       exchange:

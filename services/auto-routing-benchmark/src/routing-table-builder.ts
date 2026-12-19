@@ -49,15 +49,6 @@ function medianMetric(values: number[]): number | null {
   return values.length % 2 === 0 ? (values[middle - 1] + values[middle]) / 2 : values[middle];
 }
 
-function getOrCreate<K, V>(map: Map<K, V>, key: K, create: () => V): V {
-  let value = map.get(key);
-  if (!value) {
-    value = create();
-    map.set(key, value);
-  }
-  return value;
-}
-
 export function buildEffortByComplexity(
   routes: RoutingTable['routes'],
   perCaseResults: OfflineSweep['pairs'],
@@ -66,40 +57,32 @@ export function buildEffortByComplexity(
   profile: ProductionTokenProfile | null = null,
   accuracyNoiseBand?: number
 ): EffortByComplexity {
-  const routeIndex = new Map<string, Map<string, ComplexityModelIndex>>();
+  const routeIndex = new Map<string, ComplexityModelIndex>();
   for (const [route, candidates] of Object.entries(routes)) {
-    const models = new Map<string, ComplexityModelIndex>();
     for (const candidate of candidates) {
-      let model = models.get(candidate.model);
+      const key = `${route}\u0000${candidate.model}`;
+      let model = routeIndex.get(key);
       if (!model) {
         model = { first: candidate, allowedVariants: new Set() };
-        models.set(candidate.model, model);
+        routeIndex.set(key, model);
       }
       model.allowedVariants.add(candidate.variant ?? candidate.reasoningEffort ?? null);
     }
-    routeIndex.set(route, models);
   }
 
-  const summariesByBucket = new Map<string, Map<string, Map<string, ComplexitySummary[]>>>();
-  const coverageByBucket = new Map<
-    string,
-    Map<string, Map<string, Map<string | null, Set<string>>>>
-  >();
+  const summariesByKey = new Map<string, ComplexitySummary[]>();
+  const coverageByKey = new Map<string, Set<string>>();
 
   for (const pair of perCaseResults) {
-    let pairGroups: Map<string, Map<string, ComplexityBucketAccumulator>> | undefined;
+    let pairGroups: Map<string, ComplexityBucketAccumulator> | undefined;
     for (const result of pair.results) {
       if (result.split !== 'train') continue;
       const bucket = labels[result.caseId];
       if (!bucket) continue;
-      if (!routeIndex.get(result.routeKey)?.has(pair.model)) continue;
+      if (!routeIndex.has(`${result.routeKey}\u0000${pair.model}`)) continue;
 
-      let routesAcc = pairGroups?.get(bucket);
-      if (!routesAcc) {
-        routesAcc = new Map();
-        (pairGroups ??= new Map()).set(bucket, routesAcc);
-      }
-      let acc = routesAcc.get(result.routeKey);
+      const accKey = `${bucket}\u0000${result.routeKey}`;
+      let acc = pairGroups?.get(accKey);
       if (!acc) {
         acc = {
           routeKey: result.routeKey,
@@ -111,7 +94,7 @@ export function buildEffortByComplexity(
           latencies: [],
           ttfts: [],
         };
-        routesAcc.set(result.routeKey, acc);
+        (pairGroups ??= new Map()).set(accKey, acc);
       }
       acc.total++;
       if (isGradedSweepResult(result)) {
@@ -124,71 +107,57 @@ export function buildEffortByComplexity(
         acc.latencies.push(result.latencyMs);
         if (result.ttftMs != null) acc.ttfts.push(result.ttftMs);
 
-        const routeCoverage = getOrCreate(
-          coverageByBucket,
-          bucket,
-          () => new Map<string, Map<string, Map<string | null, Set<string>>>>()
-        );
-        const modelCoverage = getOrCreate(
-          routeCoverage,
-          result.routeKey,
-          () => new Map<string, Map<string | null, Set<string>>>()
-        );
-        const variantCoverage = getOrCreate(
-          modelCoverage,
-          pair.model,
-          () => new Map<string | null, Set<string>>()
-        );
-        getOrCreate(variantCoverage, pair.variant, () => new Set<string>()).add(result.caseId);
+        const coverageKey = `${bucket}\u0000${result.routeKey}\u0000${pair.model}\u0000${pair.variant === null ? '\u0001' : pair.variant}`;
+        let cases = coverageByKey.get(coverageKey);
+        if (!cases) {
+          cases = new Set();
+          coverageByKey.set(coverageKey, cases);
+        }
+        cases.add(result.caseId);
       }
     }
     if (!pairGroups) continue;
-    for (const [bucket, routesAcc] of pairGroups) {
-      for (const acc of routesAcc.values()) {
-        const summary: ComplexitySummary = {
-          model: pair.model,
-          variant: pair.variant,
-          routeKey: acc.routeKey,
-          split: 'train',
-          accuracy: acc.cases > 0 ? acc.scoreSum / acc.cases : null,
-          cases: acc.cases,
-          errors: acc.total - acc.cases,
-          avgCostUsd: acc.costCount > 0 ? acc.costSum / acc.costCount : null,
-          p50LatencyMs: medianMetric(acc.latencies),
-          p50TtftMs: medianMetric(acc.ttfts),
-        };
-        const routeSummaries = getOrCreate(
-          getOrCreate(
-            summariesByBucket,
-            bucket,
-            () => new Map<string, Map<string, ComplexitySummary[]>>()
-          ),
-          acc.routeKey,
-          () => new Map<string, ComplexitySummary[]>()
-        );
-        getOrCreate(routeSummaries, pair.model, (): ComplexitySummary[] => []).push(summary);
+    for (const [accKey, acc] of pairGroups) {
+      const summary: ComplexitySummary = {
+        model: pair.model,
+        variant: pair.variant,
+        routeKey: acc.routeKey,
+        split: 'train',
+        accuracy: acc.cases > 0 ? acc.scoreSum / acc.cases : null,
+        cases: acc.cases,
+        errors: acc.total - acc.cases,
+        avgCostUsd: acc.costCount > 0 ? acc.costSum / acc.costCount : null,
+        p50LatencyMs: medianMetric(acc.latencies),
+        p50TtftMs: medianMetric(acc.ttfts),
+      };
+      const summaryKey = `${accKey}\u0000${pair.model}`;
+      const summaries = summariesByKey.get(summaryKey);
+      if (summaries) {
+        summaries.push(summary);
+      } else {
+        summariesByKey.set(summaryKey, [summary]);
       }
     }
   }
 
   const mapping: EffortByComplexity = {};
   for (const bucket of ReasoningComplexitySchema.options) {
-    const bucketSummaries = summariesByBucket.get(bucket);
-    const bucketCoverage = coverageByBucket.get(bucket);
     for (const [route, candidates] of Object.entries(routes)) {
       const routeMapping = (mapping[route] ??= {});
-      const routeModels = routeIndex.get(route);
       for (const candidate of candidates) {
         if (routeMapping[candidate.model]?.[bucket] !== undefined) continue;
-        const modelIndex = routeModels?.get(candidate.model);
+        const modelIndex = routeIndex.get(`${route}\u0000${candidate.model}`);
         if (!modelIndex) continue;
-        const modelCoverage = bucketCoverage?.get(route)?.get(candidate.model);
-        const measured = (bucketSummaries?.get(route)?.get(candidate.model) ?? []).filter(
+        const measured = (
+          summariesByKey.get(`${bucket}\u0000${route}\u0000${candidate.model}`) ?? []
+        ).filter(
           (summary): summary is ComplexitySummary & { accuracy: number; avgCostUsd: number } =>
             summary.accuracy !== null &&
             summary.avgCostUsd !== null &&
             summary.cases >= MIN_COMPLEXITY_CASES &&
-            (modelCoverage?.get(summary.variant)?.size ?? 0) >= MIN_COMPLEXITY_CASES &&
+            (coverageByKey.get(
+              `${bucket}\u0000${route}\u0000${candidate.model}\u0000${summary.variant === null ? '\u0001' : summary.variant}`
+            )?.size ?? 0) >= MIN_COMPLEXITY_CASES &&
             modelIndex.allowedVariants.has(summary.variant)
         );
         const ranked = rankCandidates(

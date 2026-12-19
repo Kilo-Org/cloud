@@ -413,32 +413,38 @@ async function supersedeDuplicateFindings(
   });
 }
 
+const notificationFindingSelection = {
+  notificationId: security_finding_notifications.id,
+  findingId: security_finding_notifications.finding_id,
+  recipientUserId: security_finding_notifications.recipient_user_id,
+  kind: security_finding_notifications.kind,
+  status: security_finding_notifications.status,
+  attemptCount: security_finding_notifications.attempt_count,
+  ownedByOrganizationId: security_findings.owned_by_organization_id,
+  ownedByUserId: security_findings.owned_by_user_id,
+  repoFullName: security_findings.repo_full_name,
+  findingStatus: security_findings.status,
+  severity: security_findings.severity,
+  slaDueAt: security_findings.sla_due_at,
+  ignoredReason: security_findings.ignored_reason,
+};
+
+function selectNotificationFindings(db: WorkerDb) {
+  return db
+    .select(notificationFindingSelection)
+    .from(security_finding_notifications)
+    .innerJoin(
+      security_findings,
+      eq(security_findings.id, security_finding_notifications.finding_id)
+    );
+}
+
 async function selectNotificationRows(
   db: WorkerDb,
   statuses: Array<'staged' | 'pending' | 'sending'>,
   limit: number
 ): Promise<NotificationFindingRow[]> {
-  return db
-    .select({
-      notificationId: security_finding_notifications.id,
-      findingId: security_finding_notifications.finding_id,
-      recipientUserId: security_finding_notifications.recipient_user_id,
-      kind: security_finding_notifications.kind,
-      status: security_finding_notifications.status,
-      attemptCount: security_finding_notifications.attempt_count,
-      ownedByOrganizationId: security_findings.owned_by_organization_id,
-      ownedByUserId: security_findings.owned_by_user_id,
-      repoFullName: security_findings.repo_full_name,
-      findingStatus: security_findings.status,
-      severity: security_findings.severity,
-      slaDueAt: security_findings.sla_due_at,
-      ignoredReason: security_findings.ignored_reason,
-    })
-    .from(security_finding_notifications)
-    .innerJoin(
-      security_findings,
-      eq(security_findings.id, security_finding_notifications.finding_id)
-    )
+  return selectNotificationFindings(db)
     .where(inArray(security_finding_notifications.status, statuses))
     .orderBy(security_finding_notifications.created_at, security_finding_notifications.id)
     .limit(limit);
@@ -658,27 +664,7 @@ async function selectPendingDue(db: WorkerDb): Promise<NotificationFindingRow[]>
     ORDER BY ${kindPriority}, ${security_finding_notifications.next_attempt_at}, ${security_finding_notifications.created_at}, ${security_finding_notifications.id}
   )`;
 
-  return db
-    .select({
-      notificationId: security_finding_notifications.id,
-      findingId: security_finding_notifications.finding_id,
-      recipientUserId: security_finding_notifications.recipient_user_id,
-      kind: security_finding_notifications.kind,
-      status: security_finding_notifications.status,
-      attemptCount: security_finding_notifications.attempt_count,
-      ownedByOrganizationId: security_findings.owned_by_organization_id,
-      ownedByUserId: security_findings.owned_by_user_id,
-      repoFullName: security_findings.repo_full_name,
-      findingStatus: security_findings.status,
-      severity: security_findings.severity,
-      slaDueAt: security_findings.sla_due_at,
-      ignoredReason: security_findings.ignored_reason,
-    })
-    .from(security_finding_notifications)
-    .innerJoin(
-      security_findings,
-      eq(security_findings.id, security_finding_notifications.finding_id)
-    )
+  return selectNotificationFindings(db)
     .where(
       and(
         eq(security_finding_notifications.status, 'pending'),

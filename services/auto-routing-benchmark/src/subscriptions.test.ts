@@ -60,6 +60,7 @@ function d1(db: DatabaseSync): D1Database {
           if (params.some(param => failOwnerReads.has(String(param))))
             throw new Error('D1 owner read failed');
           if (
+            sql.includes('snapshot FROM benchmark_subscriptions') &&
             sql.includes('WHERE router = ? AND owner_type = ? AND owner_id = ?') &&
             params[1] !== 'platform'
           ) {

@@ -19,13 +19,12 @@ import {
   type WaitUntil,
   withIdentityStore,
 } from '../db/client';
-import { accounts, retiredSandboxSessions, sandboxGrants } from '../db/schema';
+import { retiredSandboxSessions, sandboxGrants } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
 import { sandboxGrantBinding } from '../sso-authority/prefetch';
 import { resolveOrgAuthorityOrNull, type AuthorityPorts } from '../sso-authority/ports';
 import {
-  assertAuthorityFence,
   authorityForBoundRow,
   orgAuthorityIsMember,
   orgAuthorityRole,
@@ -144,7 +143,7 @@ export function identityStoreSandboxGrants(
         await tx.execute(sql`
           SELECT
             pg_advisory_xact_lock(hashtextextended('uts.sandbox_session:' || ${input.sessionId}, 0)),
-            pg_advisory_xact_lock(hashtextextended('uts.subject:' || ${input.accountId}::text, 0))
+            pg_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${input.accountId}::text, 0))
         `);
         const {
           rows: [precheck],
@@ -247,70 +246,96 @@ export function identityStoreSandboxGrants(
           ? null
           : await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
       return store.transaction<SandboxTokenResult>(async tx => {
-        const key = eq(sandboxGrants.id, input.grantId);
-        const [owner] = await tx
-          .select({ accountId: sandboxGrants.accountId })
-          .from(sandboxGrants)
-          .where(key);
-        if (owner === undefined) return { outcome: 'unknown_grant' };
-        await tx.execute(
-          sql`select pg_advisory_xact_lock(hashtextextended('uts.subject:' || ${owner.accountId}, 0))`
-        );
-        const [grant] = await tx
-          .select({
-            id: sandboxGrants.id,
-            accountId: sandboxGrants.accountId,
-            allowedScopes: sandboxGrants.allowedScopes,
-            orgId: sandboxGrants.orgId,
-            status: sandboxGrants.status,
-          })
-          .from(sandboxGrants)
-          .where(key)
-          .for('share');
-        if (grant === undefined) return { outcome: 'unknown_grant' };
-        if (grant.status !== 'active') return { outcome: 'grant_ended' };
-        const [live] = await tx
-          .select({ expired: sql<boolean>`${sandboxGrants.expiresAt} <= clock_timestamp()` })
-          .from(sandboxGrants)
-          .where(key);
-        if (live?.expired !== false) return { outcome: 'grant_ended' };
-        if (!grant.allowedScopes.includes(input.scope)) return { outcome: 'scope_not_granted' };
+        if (binding !== null) {
+          await tx.execute(
+            sql`select pg_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${binding.accountId}::text, 0))`
+          );
+        } else {
+          const { rows: located } = await tx.execute<{ locked: boolean }>(sql`
+            SELECT pg_advisory_xact_lock_shared(
+              hashtextextended('uts.subject:' || g.account_id::text, 0)
+            ) AS locked
+            FROM uts.sandbox_grants AS g
+            WHERE g.id = ${input.grantId}
+          `);
+          if (located.length === 0) return { outcome: 'unknown_grant' };
+        }
 
-        const [account] = await tx
-          .select({ status: accounts.status, cutoff: accounts.revokedBefore })
-          .from(accounts)
-          .where(eq(accounts.id, grant.accountId));
-        if (account?.status !== 'active') return { outcome: 'account_inactive' };
-        authorityForBoundRow(grant.orgId, authority);
-        await assertAuthorityFence(tx, grant.accountId, authority);
+        const authorityVersion =
+          authority === null || authority.kind === 'unavailable'
+            ? undefined
+            : authority.authorityVersion;
+        const stale =
+          authorityVersion === undefined
+            ? sql`false`
+            : sql`EXISTS (
+                SELECT 1 FROM uts.subject_operations
+                WHERE target = g.account_id AND source_version > ${String(authorityVersion)}::bigint
+              )`;
+        const {
+          rows: [grant],
+        } = await tx.execute<{
+          id: string;
+          account_id: string;
+          allowed_scopes: string[];
+          org_id: string | null;
+          status: string;
+          expired: boolean;
+          account_status: string | null;
+          held: boolean;
+          stale: boolean;
+          reset_pending: boolean;
+          issued_at: number;
+          expires_at: number;
+        }>(sql`
+          WITH locked AS MATERIALIZED (
+            SELECT id, account_id, allowed_scopes, org_id, status, expires_at
+            FROM uts.sandbox_grants
+            WHERE id = ${input.grantId}
+            FOR SHARE
+          ),
+          timing AS MATERIALIZED (
+            SELECT clock_timestamp() AS now_ts
+          )
+          SELECT
+            g.id,
+            g.account_id,
+            g.allowed_scopes,
+            g.org_id,
+            g.status::text AS status,
+            g.expires_at <= timing.now_ts AS expired,
+            a.status::text AS account_status,
+            EXISTS (
+              SELECT 1 FROM uts.authority_holds
+              WHERE subject = g.account_id AND state = 'prepared'
+            ) AS held,
+            ${stale} AS stale,
+            coalesce(
+              to_timestamp(floor(extract(epoch from timing.now_ts))::integer) <= a.revoked_before::timestamptz,
+              false
+            ) AS reset_pending,
+            floor(extract(epoch from timing.now_ts))::integer AS issued_at,
+            least(
+              floor(extract(epoch from timing.now_ts))::integer + ${UTS_SANDBOX_TOKEN_MAX_LIFETIME_SECONDS}::integer,
+              floor(extract(epoch from g.expires_at))::integer
+            ) AS expires_at
+          FROM locked AS g
+          CROSS JOIN timing
+          LEFT JOIN uts.accounts AS a ON a.id = g.account_id
+        `);
+        if (grant === undefined) return { outcome: 'unknown_grant' };
+        if (grant.status !== 'active' || grant.expired !== false)
+          return { outcome: 'grant_ended' };
+        if (!grant.allowed_scopes.includes(input.scope)) return { outcome: 'scope_not_granted' };
+        if (grant.account_status !== 'active') return { outcome: 'account_inactive' };
+        authorityForBoundRow(grant.org_id, authority);
+        if (grant.held === true || grant.stale === true) orgAuthorityUnavailable();
         if (!orgAuthorityIsMember(authority)) return { outcome: 'membership_denied' };
         if (selectedOrgSsoRequirement(authority) === 'required') return { outcome: 'sso_required' };
         if (!scopeAllowed(input.scope, orgAuthorityRole(authority)))
           return { outcome: 'scope_not_granted' };
-
-        const timing = tx
-          .select({
-            issuedAt: sql<number>`floor(extract(epoch from clock_timestamp()))::integer`.as(
-              'issued_at'
-            ),
-            leaseExpiresAt:
-              sql<number>`floor(extract(epoch from ${sandboxGrants.expiresAt}))::integer`.as(
-                'lease_expires_at'
-              ),
-          })
-          .from(sandboxGrants)
-          .where(key)
-          .as('timing');
-        const [times] = await tx
-          .select({
-            issuedAt: timing.issuedAt,
-            expiresAt: sql<number>`least(${timing.issuedAt} + ${UTS_SANDBOX_TOKEN_MAX_LIFETIME_SECONDS}::integer, ${timing.leaseExpiresAt})`,
-            resetPending: sql<boolean>`coalesce(to_timestamp(${timing.issuedAt}) <= ${account.cutoff}::timestamptz, false)`,
-          })
-          .from(timing);
-        if (times === undefined) throw new Error('Locked sandbox grant disappeared');
-        if (times.resetPending) return { outcome: 'reset_pending' };
-        if (times.expiresAt <= times.issuedAt) return { outcome: 'grant_ended' };
+        if (grant.reset_pending === true) return { outcome: 'reset_pending' };
+        if (grant.expires_at <= grant.issued_at) return { outcome: 'grant_ended' };
         const tokenId = crypto.randomUUID();
         await writeAuditEvent(tx, {
           environment,
@@ -318,26 +343,26 @@ export function identityStoreSandboxGrants(
           classUid: 6003,
           activityId: 1,
           outcome: 'success',
-          accountId: grant.accountId,
+          accountId: grant.account_id,
           actor: { kind: 'workload', id: UTS_SANDBOX_WORKLOAD },
           attributes: {
             grantType: 'sandbox_grant',
             grantId: grant.id,
-            org: grant.orgId,
+            org: grant.org_id,
             tokenRefs: [tokenId],
             scopes: [input.scope],
             audiences: [audienceOfScope(input.scope)],
-            expiresAt: times.expiresAt,
+            expiresAt: grant.expires_at,
           },
         });
         return {
           outcome: 'issued',
           tokenId,
           grantId: grant.id,
-          accountId: grant.accountId,
-          orgId: grant.orgId,
-          issuedAt: times.issuedAt,
-          expiresAt: times.expiresAt,
+          accountId: grant.account_id,
+          orgId: grant.org_id,
+          issuedAt: grant.issued_at,
+          expiresAt: grant.expires_at,
         };
       });
     },

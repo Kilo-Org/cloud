@@ -7,6 +7,7 @@ import type { AuthorityPorts } from '../../src/sso-authority/ports';
 
 const ACCOUNT = 'subject-1';
 const ORG = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const GRANT_ID = '0198a3f2-0000-7000-8000-000000000001';
 const ENVIRONMENT = 'development' as const;
 
 type Statement = { text: string; params: unknown[] };
@@ -99,6 +100,47 @@ function storeWith(tx: UtsDb, ports: AuthorityPorts = authorityPorts()) {
   return { store, drizzle, transaction };
 }
 
+function mintStore(options: {
+  binding: { accountId: string; orgId: string | null } | null;
+  respond?: (text: string, params: unknown[], index: number) => unknown[];
+  authorityVersion?: number;
+}) {
+  const scripted = scriptedTx(options.respond);
+  const bindingDb = {
+    select: () => ({
+      from: () => ({
+        where: async () => (options.binding === null ? [] : [options.binding]),
+      }),
+    }),
+  } as unknown as UtsDb;
+  const drizzle = vi.fn((work: (db: UtsDb) => Promise<unknown>) => work(bindingDb));
+  const transaction = vi.fn((work: (tx: UtsDb) => Promise<unknown>) => work(scripted.tx));
+  const store = identityStoreSandboxGrants(
+    { drizzle, transaction } as unknown as IdentityStore,
+    authorityPorts(options.authorityVersion),
+    ENVIRONMENT
+  );
+  return { store, ...scripted, drizzle, transaction };
+}
+
+function mintRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: GRANT_ID,
+    account_id: ACCOUNT,
+    allowed_scopes: ['kilo-api:profile.read'],
+    org_id: ORG,
+    status: 'active',
+    expired: false,
+    account_status: 'active',
+    held: false,
+    stale: false,
+    reset_pending: false,
+    issued_at: 1_800_000_000,
+    expires_at: 1_800_003_600,
+    ...overrides,
+  };
+}
+
 const invalidInput = { failure: 'permanent', sqlState: '22023' } as const;
 const fenced = { failure: 'retryable', sqlState: '40001' } as const;
 
@@ -147,6 +189,15 @@ describe('sandbox grant store issue', () => {
     expect(locks?.text).toContain('pg_advisory_xact_lock');
     expect(locks?.text).toContain('uts.sandbox_session:');
     expect(locks?.text).toContain('uts.subject:');
+    expect(locks?.text).toMatch(
+      /pg_advisory_xact_lock\s*\(\s*hashtextextended\s*\(\s*'uts\.sandbox_session:'/
+    );
+    expect(locks?.text).toMatch(
+      /pg_advisory_xact_lock_shared\s*\(\s*hashtextextended\s*\(\s*'uts\.subject:'/
+    );
+    expect(locks?.text).not.toMatch(
+      /pg_advisory_xact_lock\s*\(\s*hashtextextended\s*\(\s*'uts\.subject:'/
+    );
     expect(locks?.text).not.toContain('try_advisory');
     expect(locks?.text).not.toContain('uts.retired_sandbox_sessions');
 
@@ -292,13 +343,127 @@ describe('sandbox grant store mint', () => {
     const ports = authorityPorts();
     const { store, drizzle, transaction } = storeWith(scriptedTx().tx, ports);
 
-    await expect(
-      store.mint({ grantId: '0198a3f2-0000-7000-8000-000000000001', scope: 'Invalid Scope!' })
-    ).rejects.toMatchObject(invalidInput);
+    await expect(store.mint({ grantId: GRANT_ID, scope: 'Invalid Scope!' })).rejects.toMatchObject(
+      invalidInput
+    );
 
     expect(drizzle).not.toHaveBeenCalled();
     expect(transaction).not.toHaveBeenCalled();
     expect(ports.orgs).not.toHaveBeenCalled();
+  });
+
+  it('locks the subject shared and reads the grant in one consolidated statement', async () => {
+    const { store, statements } = mintStore({
+      binding: { accountId: ACCOUNT, orgId: ORG },
+      authorityVersion: 42,
+      respond: (_text, _params, index) => (index === 1 ? [mintRow()] : []),
+    });
+
+    await expect(
+      store.mint({ grantId: GRANT_ID, scope: 'kilo-api:profile.read' })
+    ).resolves.toMatchObject({
+      outcome: 'issued',
+      grantId: GRANT_ID,
+      accountId: ACCOUNT,
+      orgId: ORG,
+      issuedAt: 1_800_000_000,
+      expiresAt: 1_800_003_600,
+    });
+
+    expect(statements).toHaveLength(3);
+    const lock = statements[0];
+    expect(lock?.text).toContain('pg_advisory_xact_lock_shared');
+    expect(lock?.text).toContain('uts.subject:');
+    expect(lock?.text).not.toMatch(/pg_advisory_xact_lock\s*\(/);
+    expect(lock?.text).not.toContain('uts.sandbox_grants');
+
+    const read = statements[1];
+    expect(read?.text).toMatch(/WITH\s+locked\s+AS\s+MATERIALIZED/i);
+    expect(read?.text).toContain('FOR SHARE');
+    expect(read?.text).toContain('uts.accounts');
+    expect(read?.text).toContain('uts.authority_holds');
+    expect(read?.text).toContain('uts.subject_operations');
+    expect(read?.text.match(/clock_timestamp\(\)/g)).toHaveLength(1);
+  });
+
+  it('omits the subject_operations fence when authority carries no version', async () => {
+    const { store, statements } = mintStore({
+      binding: { accountId: ACCOUNT, orgId: ORG },
+      respond: (_text, _params, index) => (index === 1 ? [mintRow()] : []),
+    });
+
+    await expect(
+      store.mint({ grantId: GRANT_ID, scope: 'kilo-api:profile.read' })
+    ).resolves.toMatchObject({ outcome: 'issued' });
+    expect(statements[1]?.text).toContain('uts.authority_holds');
+    expect(statements[1]?.text).not.toContain('uts.subject_operations');
+  });
+
+  it('locks and locates the grant in one statement when the binding pre-read misses', async () => {
+    const { store, statements } = mintStore({
+      binding: null,
+      respond: (_text, _params, index) => {
+        if (index === 0) return [{ locked: true }];
+        if (index === 1) return [mintRow({ org_id: null })];
+        return [];
+      },
+    });
+
+    await expect(
+      store.mint({ grantId: GRANT_ID, scope: 'kilo-api:profile.read' })
+    ).resolves.toMatchObject({ outcome: 'issued', accountId: ACCOUNT, orgId: null });
+
+    expect(statements).toHaveLength(3);
+    const lock = statements[0];
+    expect(lock?.text).toContain('uts.sandbox_grants');
+    expect(lock?.text).toContain('pg_advisory_xact_lock_shared');
+    expect(lock?.text).toContain('uts.subject:');
+    expect(lock?.text).not.toMatch(/pg_advisory_xact_lock\s*\(/);
+    expect(statements[1]?.text).not.toContain('uts.subject_operations');
+  });
+
+  it('returns unknown_grant when the fallback lock finds no grant', async () => {
+    const { store, statements } = mintStore({ binding: null, respond: () => [] });
+
+    await expect(
+      store.mint({ grantId: GRANT_ID, scope: 'kilo-api:profile.read' })
+    ).resolves.toEqual({ outcome: 'unknown_grant' });
+    expect(statements).toHaveLength(1);
+  });
+
+  it('preserves refusal precedence and retryable fencing errors', async () => {
+    const inactive = mintStore({
+      binding: { accountId: ACCOUNT, orgId: ORG },
+      authorityVersion: 42,
+      respond: (_text, _params, index) =>
+        index === 1
+          ? [mintRow({ account_status: 'blocked', held: true, stale: true })]
+          : [],
+    });
+    await expect(
+      inactive.store.mint({ grantId: GRANT_ID, scope: 'kilo-api:profile.read' })
+    ).resolves.toEqual({ outcome: 'account_inactive' });
+    expect(inactive.statements).toHaveLength(2);
+
+    const held = mintStore({
+      binding: { accountId: ACCOUNT, orgId: ORG },
+      authorityVersion: 42,
+      respond: (_text, _params, index) => (index === 1 ? [mintRow({ held: true })] : []),
+    });
+    await expect(
+      held.store.mint({ grantId: GRANT_ID, scope: 'kilo-api:profile.read' })
+    ).rejects.toMatchObject(fenced);
+    expect(held.statements).toHaveLength(2);
+
+    const stale = mintStore({
+      binding: { accountId: ACCOUNT, orgId: ORG },
+      authorityVersion: 42,
+      respond: (_text, _params, index) => (index === 1 ? [mintRow({ stale: true })] : []),
+    });
+    await expect(
+      stale.store.mint({ grantId: GRANT_ID, scope: 'kilo-api:profile.read' })
+    ).rejects.toMatchObject(fenced);
+    expect(stale.statements).toHaveLength(2);
   });
 });
 

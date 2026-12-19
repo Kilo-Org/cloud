@@ -146,7 +146,7 @@ describe('GmailPushIdempotency', () => {
         Array.from({ length: 20 }, (_, i) => instance.checkAndMark(`msg-burst-${i}`))
       );
 
-      expect(results.every((r) => r === false)).toBe(true);
+      expect(results.every(r => r === false)).toBe(true);
       expect(storage.getAlarm).toHaveBeenCalledTimes(1);
       expect(storage.setAlarm).toHaveBeenCalledTimes(1);
     });
@@ -178,6 +178,35 @@ describe('GmailPushIdempotency', () => {
       expect(await instance.checkAndMark('msg-dup')).toBe(true);
       expect(storage.getAlarm).not.toHaveBeenCalled();
       expect(storage.setAlarm).not.toHaveBeenCalled();
+    });
+
+    it('treats alarm scheduling failures as best-effort', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const failModes = [
+          (storage: ReturnType<typeof createFakeStorage>) =>
+            storage.getAlarm.mockRejectedValueOnce(new Error('transient storage failure')),
+          (storage: ReturnType<typeof createFakeStorage>) =>
+            storage.setAlarm.mockRejectedValueOnce(new Error('transient storage failure')),
+        ];
+
+        for (const [index, fail] of failModes.entries()) {
+          const storage = createFakeStorage();
+          fail(storage);
+          const { instance } = createInstance(storage);
+
+          expect(await instance.checkAndMark(`msg-alarm-fail-${index}`)).toBe(false);
+          expect(storage._store.has(`msg:msg-alarm-fail-${index}`)).toBe(true);
+
+          // The in-flight state is cleared so the next mark retries scheduling.
+          expect(await instance.checkAndMark(`msg-alarm-retry-${index}`)).toBe(false);
+          expect(storage._alarm).not.toBeNull();
+        }
+
+        expect(warn).toHaveBeenCalledTimes(failModes.length);
+      } finally {
+        warn.mockRestore();
+      }
     });
   });
 

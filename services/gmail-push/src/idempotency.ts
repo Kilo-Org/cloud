@@ -42,7 +42,13 @@ export class GmailPushIdempotency extends DurableObject {
     const existing = await this.ctx.storage.get<number>(key);
     if (existing !== undefined) return true;
     await this.ctx.storage.put(key, Date.now());
-    await this.ensureCleanupAlarm();
+    try {
+      await this.ensureCleanupAlarm();
+    } catch (error) {
+      // Housekeeping is best-effort; the message is already marked, so a scheduling
+      // failure must not reject checkAndMark and cause retries to drop the message.
+      console.warn('[gmail-push] Failed to schedule idempotency cleanup alarm', error);
+    }
     return false;
   }
 

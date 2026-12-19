@@ -107,7 +107,7 @@ describe('targeted benchmark refresh', () => {
     );
     expect(result.refreshed.map(row => row.model).sort()).toEqual([...models].sort());
     expect(result.skipped).toEqual([]);
-    expect(batchSizes).toEqual([3]);
+    expect(batchSizes).toEqual([4]);
     expect(
       sqlite
         .prepare(`SELECT COUNT(*) AS count FROM profile_attempt_history WHERE outcome = 'reset'`)
@@ -259,7 +259,7 @@ describe('targeted benchmark refresh', () => {
     let calls = 0;
     const racingDb = sqliteD1(sqlite, () => {
       calls += 1;
-      if (calls === 3)
+      if (calls === 2)
         sqlite
           .prepare(`UPDATE benchmark_profiles SET run_id='replacement'
         WHERE model='vendor/selected'`)
@@ -279,6 +279,28 @@ describe('targeted benchmark refresh', () => {
     expect(
       sqlite.prepare(`SELECT status, run_id, invalidated_at FROM benchmark_profiles`).get()
     ).toEqual({ status: 'ready', run_id: 'replacement', invalidated_at: null });
+  });
+
+  it('refuses repair_unavailable when a requested profile is running', async () => {
+    seedProfile('vendor/selected', 'running');
+    await expect(
+      refreshCurrentProfiles(
+        db,
+        {
+          ...current,
+          mode: 'repair_unavailable',
+          entries: [{ model: 'vendor/selected', variant: null }],
+        },
+        catalog,
+        refreshedAt
+      )
+    ).rejects.toBeInstanceOf(ProfileRefreshConflictError);
+    expect(
+      sqlite
+        .prepare(`SELECT status, run_id, invalidated_at FROM benchmark_profiles
+      WHERE model='vendor/selected'`)
+        .get()
+    ).toEqual({ status: 'running', run_id: 'source', invalidated_at: null });
   });
 
   it('refuses a selection containing an active measurement without partial changes', async () => {
@@ -337,7 +359,7 @@ describe('targeted benchmark refresh', () => {
     let calls = 0;
     const racingDb = sqliteD1(sqlite, () => {
       calls += 1;
-      if (calls === 2)
+      if (calls === 1)
         sqlite
           .prepare(`UPDATE benchmark_profiles SET status='running'
         WHERE model='vendor/selected'`)
@@ -371,7 +393,7 @@ describe('targeted benchmark refresh', () => {
     let calls = 0;
     const racingDb = sqliteD1(sqlite, () => {
       calls += 1;
-      if (calls === 2)
+      if (calls === 1)
         sqlite
           .prepare(`INSERT INTO scheduler_chunks (
           id, run_id, model, variant, providers, rep, chunk, case_ids, status, slot

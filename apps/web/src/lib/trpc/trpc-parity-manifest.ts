@@ -621,10 +621,9 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
   'ai-attribution/tracking': {
     service: 'ai-attribution',
     routes: ['GET /attributions/whoami', 'POST /attributions/track'],
-    status: 'pending',
-    resourceGroup: 'ai-attribution-tracking',
-    bridgeStrategy: 'thin_trpc_proxy',
-    note: 'Expose user/org AI attribution identity and tracking via thin apps/web tRPC proxy.',
+    status: 'covered',
+    procedures: ['organizations.aiAttribution.whoami', 'organizations.aiAttribution.track'],
+    note: 'Exposes organization-scoped AI attribution identity and tracking via the Worker admin proxy.',
   },
   'auto-routing/cli-eval': {
     service: 'auto-routing',

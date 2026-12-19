@@ -7,6 +7,7 @@ import { createUtsFixture, FIXTURE_REVOKED_SUBJECT } from '@kilocode/worker-uts-
 import type { ConnectionTicketDO } from '../do/connection-ticket-do';
 import type { UserSessionDO } from '../do/user-session-do';
 import { TICKET_MINT_BUDGET_MS } from '../ticket-mint-budget';
+import { signConnectionTicket } from '../ticket-mac';
 import { getWorkerDb } from '@kilocode/db/client';
 import { selectAccountRows } from './setup';
 
@@ -42,7 +43,8 @@ async function storeTicket(state: StoredTicket): Promise<{
   const stub = ticketNamespace().get(id);
   const secret = crypto.randomUUID();
   await stub.mint({ ...state, secret });
-  return { ticket: `${id.toString()}.${secret}`, secret, stub };
+  const prefix = await signConnectionTicket(TEST_JWT_SECRET, id.toString(), state.expiresAt);
+  return { ticket: `${prefix}.${secret}`, secret, stub };
 }
 
 /** Every stored key and the alarm an object holds, proving a burned ticket left nothing behind. */
@@ -98,6 +100,7 @@ async function connect(ticket: string): Promise<Response> {
 
 it.each([false, true])('rechecks a device-bound ticket (lookup failure: %s)', async fails => {
   const log = vi.spyOn(console, fails ? 'error' : 'warn').mockImplementation(() => {});
+  serveBundle(readBundle);
   try {
     if (fails) selectAccountRows.mockRejectedValueOnce(new Error('local fixture failure'));
     else selectAccountRows.mockResolvedValueOnce([]);
@@ -116,6 +119,8 @@ it.each([false, true])('rechecks a device-bound ticket (lookup failure: %s)', as
     );
   } finally {
     log.mockRestore();
+    if (stubSts === undefined) Reflect.deleteProperty(env, 'STS');
+    else Object.defineProperty(env, 'STS', stubSts);
   }
 });
 
@@ -375,6 +380,24 @@ describe('event-service WebSocket connection tickets', () => {
     expect(res.status).toBe(401);
   });
 
+  it('rejects a forged 64-hex ticket without touching ConnectionTicketDO', async () => {
+    const namespace = ticketNamespace();
+    const idFromString = vi.spyOn(namespace, 'idFromString');
+    const get = vi.spyOn(namespace, 'get');
+    const expiresHex = (Date.now() + 30_000).toString(16);
+    const forged = `${'a'.repeat(64)}_${expiresHex}_${'b'.repeat(64)}.${crypto.randomUUID()}`;
+    try {
+      const res = await connect(forged);
+
+      expect(res.status).toBe(401);
+      expect(idFromString).not.toHaveBeenCalled();
+      expect(get).not.toHaveBeenCalled();
+    } finally {
+      idFromString.mockRestore();
+      get.mockRestore();
+    }
+  });
+
   it('rejects stale tickets', async () => {
     const { ticket } = await storeTicket({
       userId: 'user-ticket-stale',
@@ -391,9 +414,9 @@ describe('event-service WebSocket connection tickets', () => {
       userId: 'user-ticket-wrong-secret',
       expiresAt: Date.now() + 30_000,
     });
-    const [objectId] = ticket.split('.');
+    const [prefix] = ticket.split('.');
 
-    const forged = await connect(`${objectId}.${crypto.randomUUID()}`);
+    const forged = await connect(`${prefix}.${crypto.randomUUID()}`);
     expect(forged.status).toBe(401);
 
     const genuine = await connect(ticket);

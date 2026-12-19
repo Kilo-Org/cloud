@@ -97,7 +97,10 @@ export function RepositoryOverrideSection({
   const branchEntryCount = cards.filter(card => card.branches.length > 0).length;
 
   return (
-    <section className="space-y-4" aria-labelledby="per-repository-overrides-heading">
+    <section
+      className="space-y-4 border-t border-border pt-6"
+      aria-labelledby="per-repository-overrides-heading"
+    >
       <div className="space-y-1">
         <h3 id="per-repository-overrides-heading" className="text-base font-semibold">
           Per-repository overrides
@@ -181,7 +184,7 @@ function RepositoryOverrideCardItem({
   const councilControlId = `council-${repositoryIdKey(card.repositoryId)}`;
 
   return (
-    <div className="space-y-4 rounded-lg border p-4">
+    <div className="bg-surface-inset space-y-4 rounded-lg p-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 space-y-1">
           <p className="truncate font-mono text-sm" title={card.repoFullName}>
@@ -323,30 +326,30 @@ function RepositoryOverrideCardItem({
       />
 
       {councilAvailable && (
-        <div className="flex min-h-11 items-start justify-between gap-3 rounded-md border p-3 sm:min-h-9">
-          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <div className="space-y-2 border-t border-border pt-4">
+          <div className="flex min-h-11 items-center justify-between gap-3 sm:min-h-9">
             <label
               htmlFor={councilControlId}
               className="flex min-h-11 min-w-0 cursor-pointer items-center text-sm font-medium sm:min-h-9"
             >
               Council review
             </label>
-            <span
-              id={`${councilControlId}-description`}
-              className="text-muted-foreground text-sm font-normal"
-            >
-              Run the shared council review for this repository instead of the single reviewer.
-              {!card.inScope && ' Applies when the repository returns to the review scope.'}
-            </span>
+            <Switch
+              id={councilControlId}
+              checked={card.councilEnabled}
+              onCheckedChange={onCouncilChange}
+              disabled={disabled}
+              aria-describedby={`${councilControlId}-description`}
+              className="shrink-0"
+            />
           </div>
-          <Switch
-            id={councilControlId}
-            checked={card.councilEnabled}
-            onCheckedChange={onCouncilChange}
-            disabled={disabled}
-            aria-describedby={`${councilControlId}-description`}
-            className="mt-0.5 shrink-0"
-          />
+          <p
+            id={`${councilControlId}-description`}
+            className="text-muted-foreground text-sm font-normal"
+          >
+            Run the shared council review for this repository instead of the single reviewer.
+            {!card.inScope && ' Applies when the repository returns to the review scope.'}
+          </p>
         </div>
       )}
     </div>

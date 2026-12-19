@@ -49,8 +49,9 @@ interface Watching {
  * Starts watching the rounds a session runs on its own, and hands back the
  * wait for them.
  *
- * With a `count` it stops after that many completed rounds. Without one it
- * watches for as long as the session does, and the caller stops it with `stop`.
+ * With a `count` it stops after that many ended rounds, refused ones included.
+ * Without one it watches for as long as the session does, and the caller stops
+ * it with `stop`.
  *
  * **Nothing goes around the reading of `session.continued`.** Both
  * `Effect.timeout(...)` and `Stream.interruptAfter` read the same and are not:
@@ -59,10 +60,11 @@ interface Watching {
  * ends at once with nothing or waits forever on a queue no publisher can reach.
  * Measured against a live session on 2026-09-05, both ways, three times.
  *
- * So the reading is forked bare, and the deadline is on the waiting for it,
- * where a race costs nothing. What was collected before the deadline is
- * reported rather than thrown away with the failure: two rounds of three is a
- * far better failure to read than none.
+ * So the reading is forked bare, the deadline is a plain sleep forked beside it
+ * when the watch starts, and the race is on awaiting both, where a race costs
+ * nothing. What was collected before the deadline is reported rather than
+ * thrown away with the failure: two rounds of three is a far better failure to
+ * read than none.
  *
  * Refusals are kept on the returned watch rather than in module state, so
  * concurrent conversations never share them.
@@ -71,45 +73,52 @@ const watch = (
   session: SessionHandle,
   count: number | undefined,
   within: Duration.Input = '180 seconds'
-): Effect.Effect<Watching, never, Scope.Scope> => {
-  const rounds: Round[] = [];
-  const refused: string[] = [];
-  let ended = 0;
-  const held = { answering: [] as readonly string[], text: '' };
-  const stream =
-    count === undefined
-      ? session.continued
-      : Stream.takeUntil(session.continued, one =>
-          'failed' in one ? count === 1 : over(one) && ++ended === count
-        );
-  const reading = Stream.runForEach(stream, (one: Continued) =>
-    Effect.sync(() => {
-      held.answering = one.answering;
-      const event = eventIn(one);
-      if (event?.kind === 'delta') {
-        held.text += event.text;
-      }
-      /* A refused round is one message's bad news, not the end of the feed.
-         The run says so rather than waiting for words that never come. */
-      if ('failed' in one) {
-        refused.push(String(one.failed));
-      }
-      if (over(one) || 'failed' in one) {
-        rounds.push({ answering: held.answering, text: held.text });
-        held.text = '';
-      }
-    })
-  );
-  return Effect.map(Effect.forkScoped(reading), (fiber): Watching => ({
-    rounds,
-    refused,
-    stop: Fiber.interrupt(fiber).pipe(Effect.asVoid),
-    done: Effect.raceFirst(Fiber.await(fiber), Effect.sleep(within)).pipe(
-      Effect.andThen(Fiber.interrupt(fiber)),
-      Effect.as(rounds as readonly Round[])
-    ),
-  }));
-};
+): Effect.Effect<Watching, never, Scope.Scope> =>
+  Effect.gen(function* () {
+    const rounds: Round[] = [];
+    const refused: string[] = [];
+    let ended = 0;
+    const held = { answering: [] as readonly string[], text: '' };
+    const stream =
+      count === undefined
+        ? session.continued
+        : Stream.takeUntil(
+            session.continued,
+            one => (over(one) || 'failed' in one) && ++ended === count
+          );
+    const reading = Stream.runForEach(stream, (one: Continued) =>
+      Effect.sync(() => {
+        held.answering = one.answering;
+        const event = eventIn(one);
+        if (event?.kind === 'delta') {
+          held.text += event.text;
+        }
+        /* A refused round is one message's bad news, not the end of the feed.
+           The run says so rather than waiting for words that never come. */
+        if ('failed' in one) {
+          refused.push(String(one.failed));
+        }
+        if (over(one) || 'failed' in one) {
+          rounds.push({ answering: held.answering, text: held.text });
+          held.text = '';
+        }
+      })
+    );
+    const fiber = yield* Effect.forkScoped(reading);
+    const deadline = yield* Effect.forkScoped(Effect.sleep(within));
+    const stop = Effect.andThen(Fiber.interrupt(fiber), Fiber.interrupt(deadline)).pipe(
+      Effect.asVoid
+    );
+    return {
+      rounds,
+      refused,
+      stop,
+      done: Effect.raceFirst(Fiber.await(fiber), Fiber.await(deadline)).pipe(
+        Effect.andThen(stop),
+        Effect.as(rounds as readonly Round[])
+      ),
+    };
+  });
 
 export type { Round, Watching };
 export { eventIn, over, watch };

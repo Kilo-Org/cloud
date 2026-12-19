@@ -55,6 +55,46 @@ describe('watch', () => {
     expect(healthy.rounds).toEqual([{ answering: ['que_1'], text: 'ok' }]);
   });
 
+  it('counts a refused round toward the count when more than one is wanted', async () => {
+    const got = await run(
+      watching(
+        [
+          {
+            answering: ['que_1'],
+            failed: new ModelError({ reason: 'transport', cause: 'no route' }),
+          },
+          delta('after'),
+          ended('end'),
+          delta('extra'),
+          ended('end'),
+        ],
+        2
+      )
+    );
+
+    expect(got.refused).toHaveLength(1);
+    expect(got.rounds).toEqual([
+      { answering: ['que_1'], text: '' },
+      { answering: ['que_1'], text: 'after' },
+    ]);
+  });
+
+  it('runs the deadline from when the watch starts', async () => {
+    const got = await run(
+      Effect.gen(function* () {
+        const seen = yield* watch(
+          { continued: Stream.never } as unknown as SessionHandle,
+          undefined,
+          '2 seconds'
+        );
+        yield* Effect.sleep('2500 millis');
+        return yield* Effect.result(Effect.timeout(seen.done, '800 millis'));
+      })
+    );
+
+    expect(got._tag).toBe('Success');
+  });
+
   it('completes a round only after a stop that is not tools', async () => {
     const got = await run(
       watching([delta('a'), ended('tools'), delta('b'), ended('end'), delta('later')], 1)

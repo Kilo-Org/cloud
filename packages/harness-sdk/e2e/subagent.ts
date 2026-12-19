@@ -154,6 +154,10 @@ const runSentAway = async (model: string): Promise<boolean> => {
     );
     const answer = yield* said(session.ask('Ask the subagent for this quarter’s codename.'));
     const sent = yield* Fiber.await(sending);
+    if (sent._tag === 'Failure') {
+      /* Nothing ran to send away, so no late round is coming to wait for. */
+      return { answer, sent, later: '' };
+    }
     const rounds = yield* watching.done;
     return { answer, sent, later: rounds[0]?.text ?? '' };
   });

@@ -8783,6 +8783,14 @@ export const cloud_agent_pending_uploads = pgTable(
       .on(table.expires_at)
       .concurrently()
       .where(sql`${table.status} IN ('pending', 'released')`),
+    // Account-wide pending counts under the per-user advisory lock filter on
+    // `kilo_user_id` and `status = 'pending'`. The composite user index above
+    // orders `message_uuid` ahead of `status`, and historical non-pending rows
+    // are retained indefinitely, so index only active pending rows per user.
+    index('IDX_cloud_agent_pending_uploads_user_pending')
+      .on(table.kilo_user_id)
+      .concurrently()
+      .where(sql`${table.status} = 'pending'`),
     check(
       'cloud_agent_pending_uploads_status_check',
       sql`${table.status} IN ('pending', 'linked', 'released', 'reaped')`

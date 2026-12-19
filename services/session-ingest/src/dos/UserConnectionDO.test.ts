@@ -13609,7 +13609,7 @@ it('replaces an empty CLI connectionId query parameter with a generated UUID so 
     expect((attachment?.connectionId ?? '').length).toBeGreaterThan(0);
 
     // Reconstruct a fresh DO instance over the same hibernated socket and confirm it is not evicted.
-    const woken = new UserConnectionDO(mockCtx.build() as never, env);
+    const woken = new UserConnectionDO(mockCtx.build() as never, env as never);
     expect(woken.getActiveSessions()).toEqual([]);
     expect(server.close).not.toHaveBeenCalled();
   } finally {

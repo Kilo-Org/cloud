@@ -1,6 +1,7 @@
 import {
   KILO_CLI_CLIENT_ID,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_WEB_CLIENT_ID,
   UTS_CLIENT_ATTESTATION_HEADERS,
   UTS_GRANT_TYPES,
   UTS_MAX_TOKENS_PER_CALL,
@@ -57,6 +58,8 @@ import {
 } from './params';
 import { CodeVerifierSchema, s256Challenge } from './pkce';
 import type { DpopNonceRead } from './dpop-nonce';
+import type { IsServiceAccountActive } from '../oidc-exchange/endpoint';
+import type { WorkloadOidcStoreAccess } from '../oidc-exchange/http-handler';
 import { firstPartyProof, refuseThirdPartyProof, replayedDpopProof } from './proof';
 import { type TokenRefusals, auditTokenRefusal, tokenErrorKeepsRefusalSlot } from './refusals';
 
@@ -155,6 +158,13 @@ export type TokenDeps = {
   workloadOidcGrant?: HomeWidgetGrant;
   /** Optional RFC 7523 JWT bearer grant of an ID-JAG (src/oidc-exchange/id-jag.ts). */
   idJagGrant?: HomeWidgetGrant;
+  /** Optional OAuth 2.0 Client Credentials grant via private_key_jwt (src/oidc-exchange/client-credentials.ts). */
+  clientCredentialsGrant?: HomeWidgetGrant;
+  /** Optional workload OIDC policy store & org directory for workload-oidc MCP broker exchanges. */
+  workloadOidcExchange?: {
+    withStore: WorkloadOidcStoreAccess;
+    isServiceAccountActive: IsServiceAccountActive;
+  };
   /**
    * Device attestation of a client that needs it (src/attest/gate.ts), read on first use in the
    * request: `verified` runs the attestation step before the exchange statement;
@@ -1008,9 +1018,21 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
   let response: Response;
   try {
     const mixed = mixedClientAttestation(request, form.params);
-    // A client assertion is `kilo-web`'s, whatever the grant: it never falls back to a public
+    // Route `client_credentials` for non-`kilo-web` callers directly to `clientCredentialsGrant`
+    // so managed service account (`bot-sa-*`) `private_key_jwt` assertions are not intercepted by
+    // `kilo-web`'s BFF assertion verifier. `kilo-web` assertions still go to `webClient`.
+    const requestedClientId = form.params.one('client_id');
+    const isWorkloadClientCredentials =
+      grantType.value === UTS_GRANT_TYPES.clientCredentials &&
+      deps.clientCredentialsGrant !== undefined &&
+      !(requestedClientId.status === 'present' && requestedClientId.value === KILO_WEB_CLIENT_ID);
+    // A client assertion is `kilo-web`'s for all other grants: it never falls back to a public
     // client's handling.
-    const web = mixed ?? (await deps.webClient(request, grantType.value, form.params));
+    const web =
+      mixed ??
+      (isWorkloadClientCredentials
+        ? null
+        : await deps.webClient(request, grantType.value, form.params));
     const publicClient =
       grantType.value === UTS_GRANT_TYPES.authorizationCode ||
       grantType.value === UTS_GRANT_TYPES.refreshToken ||
@@ -1088,6 +1110,9 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
             response = await handleTokenExchange(request, form.params, {
               ...deps,
               exchange: deps.exchange,
+              ...(deps.workloadOidcExchange !== undefined
+                ? { workloadOidcExchange: deps.workloadOidcExchange }
+                : {}),
             });
           }
           break;
@@ -1095,6 +1120,11 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
         case UTS_GRANT_TYPES.jwtBearer:
           response = deps.idJagGrant
             ? await deps.idJagGrant(request, form.params)
+            : oauthError('unsupported_grant_type', 400);
+          break;
+        case UTS_GRANT_TYPES.clientCredentials:
+          response = deps.clientCredentialsGrant
+            ? await deps.clientCredentialsGrant(request, form.params)
             : oauthError('unsupported_grant_type', 400);
           break;
         default:

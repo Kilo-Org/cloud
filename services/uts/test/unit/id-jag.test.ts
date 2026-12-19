@@ -498,15 +498,78 @@ describe('RFC 8414 discovery of the ID-JAG grant', () => {
       { webClientReady: false, deviceServed: false, parServed: false }
     );
 
-  it('lists the JWT bearer grant wherever the trust-policy store is wired', () => {
+  it('mints a kilo-mcp token with policy sid when an ID-JAG targets the MCP resource (SEP-990)', async () => {
+    let signedClaims: Record<string, unknown> | undefined;
+    const mcpResource = 'https://mcp.kiloapps.io/mcp';
+    const result = await exchangeIdJagAssertion({
+      store: fakeStore([policy()]).store,
+      utsIssuer: UTS_ISSUER,
+      environment: 'production',
+      request: {
+        assertion: await idJag({
+          resource: mcpResource,
+          scope: 'kilo-mcp:catalog.read',
+        }),
+        clientId: BOT,
+        scope: 'kilo-mcp:catalog.read',
+        resources: [mcpResource],
+        dpop: VALID_DPOP,
+      },
+      isServiceAccountActive: async () => 'active',
+      signInferenceToken: async claims => {
+        signedClaims = claims;
+        return 'signed-mcp-idjag-token';
+      },
+      fetchImpl: jwksFetcher().fetcher,
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      accessToken: 'signed-mcp-idjag-token',
+      scope: 'kilo-mcp:catalog.read',
+      policyId: 'pol-idjag',
+    });
+    expect(signedClaims).toMatchObject({
+      sub: BOT,
+      org: ORG_ID,
+      aud: 'kilo-mcp',
+      scope: 'kilo-mcp:catalog.read',
+      sid: 'pol-idjag',
+    });
+  });
+
+  it('refuses an ID-JAG whose scope and RFC 8707 resource disagree', async () => {
+    const result = await exchangeIdJagAssertion({
+      store: fakeStore([policy()]).store,
+      utsIssuer: UTS_ISSUER,
+      environment: 'production',
+      request: {
+        assertion: await idJag({
+          resource: GATEWAY_RESOURCE,
+          scope: 'kilo-mcp:catalog.read',
+        }),
+        clientId: BOT,
+        scope: 'kilo-mcp:catalog.read',
+        resources: [GATEWAY_RESOURCE],
+        dpop: VALID_DPOP,
+      },
+      isServiceAccountActive: async () => 'active',
+      signInferenceToken: async () => 'never',
+      fetchImpl: jwksFetcher().fetcher,
+    });
+    expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_target' });
+  });
+
+  it('lists JWT bearer and client_credentials grants wherever the trust-policy store is wired', () => {
     expect(metadataWith(async () => undefined).grant_types_supported).toEqual([
       'authorization_code',
       'refresh_token',
       'urn:ietf:params:oauth:grant-type:token-exchange',
       'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      'client_credentials',
     ]);
     expect(metadataWith(undefined).grant_types_supported).not.toContain(
       'urn:ietf:params:oauth:grant-type:jwt-bearer'
     );
+    expect(metadataWith(undefined).grant_types_supported).not.toContain('client_credentials');
   });
 });

@@ -140,6 +140,29 @@ export async function listActiveOidcPoliciesForBot(
   return rows.map(toStoredPolicy);
 }
 
+export async function isActiveOidcPolicyForBot(
+  store: IdentityStore,
+  policyId: string,
+  orgId: string,
+  botUserId: string
+): Promise<boolean> {
+  if (!botUserId.startsWith('bot-sa-')) return false;
+  const rows = await store.drizzle(db =>
+    db
+      .select({ id: oidcTrustPolicies.id })
+      .from(oidcTrustPolicies)
+      .where(
+        and(
+          eq(oidcTrustPolicies.id, policyId),
+          eq(oidcTrustPolicies.orgId, orgId),
+          eq(oidcTrustPolicies.botUserId, botUserId),
+          eq(oidcTrustPolicies.status, 'active')
+        )
+      )
+  );
+  return rows.length > 0;
+}
+
 export async function listOidcPoliciesForOrg(
   store: IdentityStore,
   orgId: string,

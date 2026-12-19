@@ -9,6 +9,7 @@ import {
   KILO_MCP_CATALOG_READ_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   THIRD_PARTY_CLIENTS,
+  WORKLOAD_OIDC_CLIENT_ID,
   resourceOriginOf,
   type UtsEnvironment,
   type UtsScopeEntry,
@@ -235,7 +236,13 @@ export function createKiloMcpUts<ReaderEnv>(
         return challenged(403, 'insufficient_scope', 'scope_unregistered', catalogScope);
       }
       if (entry.privileged || entry.patEligible) return misconfigured('scope_contract');
-      if (!clientAllowed(entry, caller.clientId)) {
+      const isWorkloadServiceAccount =
+        caller.clientId === WORKLOAD_OIDC_CLIENT_ID &&
+        caller.subject.startsWith('bot-sa-') &&
+        caller.org !== null &&
+        (catalogScope === KILO_MCP_CATALOG_READ_SCOPE ||
+          catalogScope === KILO_MCP_CATALOG_INVOKE_SCOPE);
+      if (!isWorkloadServiceAccount && !clientAllowed(entry, caller.clientId)) {
         return challenged(403, 'insufficient_scope', 'client_not_allowed', catalogScope);
       }
       if (result.claims.exp - result.claims.iat > entry.maxLifetimeSeconds) {

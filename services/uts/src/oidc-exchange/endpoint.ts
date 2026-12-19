@@ -1,8 +1,12 @@
 import {
+  KILO_MCP_AUDIENCE,
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
+  KILO_MCP_CATALOG_READ_SCOPE,
   UTS_ID_JAG_JWT_TYPE,
   UTS_ID_TOKEN_TYPE_URN,
   UTS_JWT_TOKEN_TYPE_URN,
   UTS_OIDC_MIN_TTL_SECONDS,
+  audienceOfScope,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import type { IdentityStore } from '../db/client';
@@ -27,17 +31,58 @@ export const WORKLOAD_OIDC_ALLOWED_SCOPE = 'kilo-gateway:inference';
 export const WORKLOAD_OIDC_AUDIENCE = 'kilo-gateway';
 export const WORKLOAD_OIDC_GATEWAY_MAX_TTL_SECONDS = 600;
 
-/** RFC 8707: whether `resources` name the AI gateway inference target in `environment`. */
-export function namesWorkloadInferenceTarget(
+export const WORKLOAD_OIDC_MCP_SCOPES = [
+  KILO_MCP_CATALOG_READ_SCOPE,
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
+] as const;
+
+export const WORKLOAD_OIDC_EXT_AUTH_SCOPES = [
+  WORKLOAD_OIDC_ALLOWED_SCOPE,
+  KILO_MCP_CATALOG_READ_SCOPE,
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
+] as const;
+
+export type WorkloadExtAuthScope = (typeof WORKLOAD_OIDC_EXT_AUTH_SCOPES)[number];
+
+export function isWorkloadExtAuthScope(scope: string): scope is WorkloadExtAuthScope {
+  return (WORKLOAD_OIDC_EXT_AUTH_SCOPES as readonly string[]).includes(scope);
+}
+
+/** RFC 8707: whether `resources` name the exact target for `scope` in `environment`. */
+export function namesWorkloadTarget(
+  scope: WorkloadExtAuthScope,
   resources: readonly string[],
   environment: UtsEnvironment
 ): boolean {
   const named = audiencesOfResources(resources, environment);
   return (
     named !== null &&
-    !targetMismatch([WORKLOAD_OIDC_ALLOWED_SCOPE], named) &&
-    !resourceTargetMismatch([WORKLOAD_OIDC_ALLOWED_SCOPE], resources, environment)
+    !targetMismatch([scope], named) &&
+    !resourceTargetMismatch([scope], resources, environment)
   );
+}
+
+/** RFC 8707: whether `resources` name any allowed workload/MCP target in `environment`. */
+export function defaultWorkloadScopeForResources(
+  resources: readonly string[],
+  environment: UtsEnvironment
+): WorkloadExtAuthScope | null {
+  if (resources.length === 0) return WORKLOAD_OIDC_ALLOWED_SCOPE;
+  if (namesWorkloadTarget(WORKLOAD_OIDC_ALLOWED_SCOPE, resources, environment)) {
+    return WORKLOAD_OIDC_ALLOWED_SCOPE;
+  }
+  if (namesWorkloadTarget(KILO_MCP_CATALOG_READ_SCOPE, resources, environment)) {
+    return KILO_MCP_CATALOG_READ_SCOPE;
+  }
+  return null;
+}
+
+/** RFC 8707: whether `resources` name the AI gateway inference target in `environment`. */
+export function namesWorkloadInferenceTarget(
+  resources: readonly string[],
+  environment: UtsEnvironment
+): boolean {
+  return namesWorkloadTarget(WORKLOAD_OIDC_ALLOWED_SCOPE, resources, environment);
 }
 
 export interface WorkloadOidcExchangeRequest {
@@ -78,6 +123,7 @@ export type SignWorkloadInferenceToken = (claims: {
   aud: string;
   scope: string;
   expiresInSeconds: number;
+  sid?: string;
 }) => Promise<string>;
 
 export type ServiceAccountActiveStatus = 'active' | 'inactive' | 'unavailable';
@@ -183,6 +229,9 @@ export async function mintForTrustPolicies(params: {
   accepts?: (payload: VerifiedOidcJwt['payload']) => boolean;
   /** A sender-constraining DPoP proof, recorded once before the mint so a replay is refused. */
   dpopProof?: DpopProof;
+  /** Optional single-use assertion replay marker recorded in the proof table before minting. */
+  assertionReplay?: DpopProof;
+  targetScope?: WorkloadExtAuthScope;
   expiresIn?: number;
   signInferenceToken: SignWorkloadInferenceToken;
   isServiceAccountActive: IsServiceAccountActive;
@@ -326,7 +375,7 @@ export async function mintForTrustPolicies(params: {
     };
   }
 
-  const { dpopProof } = params;
+  const { dpopProof, assertionReplay } = params;
   if (dpopProof && !(await store.drizzle(db => consumeProof(db, dpopProof)))) {
     return {
       ok: false,
@@ -335,20 +384,31 @@ export async function mintForTrustPolicies(params: {
       description: 'the DPoP proof was used before',
     };
   }
+  if (assertionReplay && !(await store.drizzle(db => consumeProof(db, assertionReplay)))) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'invalid_client',
+      description: 'the client assertion jti was used before',
+    };
+  }
 
+  const targetScope = params.targetScope ?? WORKLOAD_OIDC_ALLOWED_SCOPE;
+  const targetAudience = audienceOfScope(targetScope);
   const accessToken = await signInferenceToken({
     sub: matchedPolicy.botUserId,
     org: matchedPolicy.orgId,
-    aud: WORKLOAD_OIDC_AUDIENCE,
-    scope: WORKLOAD_OIDC_ALLOWED_SCOPE,
+    aud: targetAudience,
+    scope: targetScope,
     expiresInSeconds: ttl,
+    ...(targetAudience === KILO_MCP_AUDIENCE ? { sid: matchedPolicy.id } : {}),
   });
 
   return {
     ok: true,
     accessToken,
     expiresIn: ttl,
-    scope: WORKLOAD_OIDC_ALLOWED_SCOPE,
+    scope: targetScope,
     orgId: matchedPolicy.orgId,
     botUserId: matchedPolicy.botUserId,
     policyId: matchedPolicy.id,

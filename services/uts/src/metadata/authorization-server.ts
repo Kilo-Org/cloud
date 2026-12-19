@@ -94,7 +94,9 @@ export function authorizationServerMetadata(
       UTS_GRANT_TYPES.refreshToken,
       ...(deviceServed ? [UTS_GRANT_TYPES.deviceCode] : []),
       UTS_GRANT_TYPES.tokenExchange,
-      ...(oauth.deps.workloadOidc ? [UTS_GRANT_TYPES.jwtBearer] : []),
+      ...(oauth.deps.workloadOidc
+        ? [UTS_GRANT_TYPES.jwtBearer, UTS_GRANT_TYPES.clientCredentials]
+        : []),
     ],
     code_challenge_methods_supported: ['S256'],
     token_endpoint_auth_methods_supported: [

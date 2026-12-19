@@ -5,6 +5,20 @@ import {
   secretUnavailableResponse,
 } from '@kilocode/web-shared/lib/server-secret';
 
+/**
+ * RFC 9110 §15.5.2 requires a WWW-Authenticate challenge on every 401, and unauthorized
+ * responses must never be cached.
+ */
+export function cronUnauthorizedResponse(): Response {
+  return Response.json(
+    { error: 'Unauthorized' },
+    {
+      status: 401,
+      headers: { 'WWW-Authenticate': 'Bearer', 'Cache-Control': 'no-store' },
+    }
+  );
+}
+
 export function isCronAuthorizationValid(authHeader: string | null, cronSecret: string): boolean {
   if (!authHeader || !cronSecret) return false;
   const provided = Buffer.from(authHeader);
@@ -23,10 +37,7 @@ export async function cronAuthorizationRefusal(request: Request): Promise<Respon
   );
   if (cronSecret === null) return secretUnavailableResponse();
   if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
-    return Response.json(
-      { error: 'Unauthorized' },
-      { status: 401, headers: { 'Cache-Control': 'no-store' } }
-    );
+    return cronUnauthorizedResponse();
   }
   return null;
 }

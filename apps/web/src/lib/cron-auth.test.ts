@@ -35,6 +35,10 @@ describe('cron authorization refusal', () => {
     expect(await cronAuthorizationRefusal(request('Bearer cron-secret'))).toBeNull();
     const refusal = await cronAuthorizationRefusal(request('Bearer wrong-secret'));
     expect(refusal?.status).toBe(401);
+    expect(refusal?.headers.get('WWW-Authenticate')).toBe('Bearer');
+    expect(refusal?.headers.get('Cache-Control')).toBe('no-store');
+    expect(refusal?.headers.get('Content-Type')).toContain('application/json');
+    expect(await refusal?.json()).toEqual({ error: 'Unauthorized' });
   });
 
   it('answers a retryable 503 when the secret cannot be read', async () => {

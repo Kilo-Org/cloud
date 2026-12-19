@@ -126,7 +126,9 @@
     "./aws-onboarding": "./src/aws-onboarding.ts",
     "./aws-onboarding-api": "./src/aws-onboarding-api.ts",
     "./aws-ec2": "./src/aws-ec2.ts",
-    "./aws-ec2-client": "./src/aws-ec2-client.ts"
+    "./aws-ec2-client": "./src/aws-ec2-client.ts",
+    "./llm-usage-record": "./src/llm-usage-record.ts",
+    "./web-internal-llm-usage": "./src/web-internal-llm-usage.ts"
   },
   "scripts": {
     "test": "vitest run",

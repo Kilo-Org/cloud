@@ -4257,8 +4257,12 @@ export const createBrowserRuntime = ({
               ? drainDownloadReports(sessionKey)
               : downloadHold.drain(sessionKey);
         }
-        const ownLate = late.filter(file => (file.since ?? callStartedAt) >= callStartedAt);
-        const earlierLate = late.filter(file => (file.since ?? callStartedAt) < callStartedAt);
+        // Only a download-capable call can have started a late report: a read that ran while an earlier
+        // Call's file was decided must still name that call's step and token.
+        const isOwnLate = (file: DownloadReport & { readonly since?: number }): boolean =>
+          downloadStep !== undefined && (file.since ?? callStartedAt) >= callStartedAt;
+        const ownLate = late.filter(file => isOwnLate(file));
+        const earlierLate = late.filter(file => !isOwnLate(file));
         // The pages this call asked the browser for as a document: the url its own download comes from, which is
         // What tells the file the model asked for from a second one the same gesture started.
         const stepDocuments = [

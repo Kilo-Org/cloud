@@ -14,11 +14,12 @@ import type * as z from 'zod';
 type Catalog = z.infer<typeof PoolAuditCatalogSchema>;
 
 function makeSnapshot(rows: string[][]) {
+  const headers = [...REQUIRED_AA_HEADERS];
   return {
     scrapedAt: '2026-12-19T00:00:00.000Z',
-    headers: [...REQUIRED_AA_HEADERS],
+    headers,
     rows,
-    sha256: computeAaSnapshotHash(rows),
+    sha256: computeAaSnapshotHash(headers, rows),
   };
 }
 
@@ -243,30 +244,40 @@ describe('pool-audit', () => {
           {
             model: 'concise/cached-mid',
             accuracy: 0.9,
-            avgCostUsd: 0.01,
-            estimatedRequestCostUsd: 0.01,
+            avgCostUsd: 0.02,
+            estimatedRequestCostUsd: 0.02,
             meetsThreshold: true,
           },
         ],
       },
     } as unknown as RoutingTable;
 
-    const result = auditPlatformPools({
-      aaSnapshot: snapshot,
-      catalog: makeCatalog(),
-      matchedCandidates: [
-        { kiloId: 'balanced/flagship', aaRow: parsed[0]! },
-        { kiloId: 'concise/cached-mid', aaRow: parsed[1]! },
-      ],
-      efficientTable: null,
-      frontierTable: table,
-      currentEfficientModels: [],
-      currentFrontierModels: [],
-      // 2x of $0.01 = $0.02 cap; balanced/flagship prod cost is ~$0.048, concise/cached-mid is ~$0.016
-      options: { minAaRows: 1, frontierBudgetMultiplier: 2.0 },
-    });
+    const runWithMultiplier = (frontierBudgetMultiplier: number) =>
+      auditPlatformPools({
+        aaSnapshot: snapshot,
+        catalog: makeCatalog(),
+        matchedCandidates: [
+          { kiloId: 'balanced/flagship', aaRow: parsed[0]! },
+          { kiloId: 'concise/cached-mid', aaRow: parsed[1]! },
+        ],
+        efficientTable: null,
+        frontierTable: table,
+        currentEfficientModels: [],
+        currentFrontierModels: [],
+        // balanced/flagship prod cost is ~$0.048: excluded at 2.0x ($0.04), included at 3.0x ($0.06)
+        options: { minAaRows: 1, frontierBudgetMultiplier },
+      });
 
-    expect(result.frontier.selected.map(c => c.kiloId)).toEqual(['concise/cached-mid']);
+    const tight = runWithMultiplier(2.0);
+    expect(tight.frontier.effectiveProdCostCapUsd).toBeCloseTo(0.04);
+    expect(tight.frontier.selected.map(c => c.kiloId)).toEqual(['concise/cached-mid']);
+
+    const defaultCap = runWithMultiplier(3.0);
+    expect(defaultCap.frontier.effectiveProdCostCapUsd).toBeCloseTo(0.06);
+    expect(defaultCap.frontier.selected.map(c => c.kiloId)).toEqual([
+      'balanced/flagship',
+      'concise/cached-mid',
+    ]);
   });
 
   it('resolves aliased incumbents, deduplicates top3Count per route, and rejects negative metrics', () => {

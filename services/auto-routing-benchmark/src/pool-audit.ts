@@ -108,6 +108,7 @@ export type PoolAuditResult = {
   frontier: {
     selected: PoolCandidateReport[];
     budgetCapPerTaskUsd: number;
+    effectiveProdCostCapUsd: number | null;
     capabilityCoverage: CapabilityCoverage;
     incumbentUsage: IncumbentUsage[];
     warnings: string[];
@@ -137,8 +138,11 @@ export type PoolAuditOptions = {
   frontierBudgetMultiplier?: number;
 };
 
-export function computeAaSnapshotHash(rows: readonly (readonly string[])[]): string {
-  return createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+export function computeAaSnapshotHash(
+  headers: readonly string[],
+  rows: readonly (readonly string[])[]
+): string {
+  return createHash('sha256').update(JSON.stringify({ headers, rows })).digest('hex');
 }
 
 export function validateAaSnapshot(
@@ -157,7 +161,7 @@ export function validateAaSnapshot(
       `AA snapshot truncated: expected at least ${minRows} rows, got ${snapshot.rows.length}`
     );
   }
-  const sha256 = computeAaSnapshotHash(snapshot.rows);
+  const sha256 = computeAaSnapshotHash(snapshot.headers, snapshot.rows);
   if (snapshot.sha256 && snapshot.sha256 !== sha256) {
     throw new Error(`AA snapshot hash mismatch: expected ${snapshot.sha256}, computed ${sha256}`);
   }
@@ -224,11 +228,25 @@ function resolveAaColumnIndices(
   return { model, score, costPerTask, timePerTask, ttft, contextWindow, minLength };
 }
 
+function modalRowWidth(rows: readonly (readonly string[])[]): number {
+  const counts = new Map<number, number>();
+  for (const r of rows) {
+    if (r.length < REQUIRED_AA_HEADERS.length) continue;
+    counts.set(r.length, (counts.get(r.length) ?? 0) + 1);
+  }
+  let bestWidth = rows[0]?.length ?? 0;
+  let bestCount = -1;
+  for (const [width, count] of counts) {
+    if (count > bestCount || (count === bestCount && width > bestWidth)) {
+      bestWidth = width;
+      bestCount = count;
+    }
+  }
+  return bestWidth;
+}
+
 export function parseAaRows(snapshot: AaSnapshot): ParsedAaRow[] {
-  const rowWidth =
-    snapshot.rows.find(r => r.length >= REQUIRED_AA_HEADERS.length)?.length ??
-    snapshot.rows[0]?.length ??
-    0;
+  const rowWidth = modalRowWidth(snapshot.rows);
   const cols = resolveAaColumnIndices(snapshot.headers, rowWidth);
   const parsed: ParsedAaRow[] = [];
   for (const cells of snapshot.rows) {
@@ -257,6 +275,9 @@ export function parseAaRows(snapshot: AaSnapshot): ParsedAaRow[] {
       ttftSec,
       contextWindowTokens,
     });
+  }
+  if (snapshot.rows.length > 0 && parsed.length === 0) {
+    throw new Error(`AA snapshot parsed 0 valid rows from ${snapshot.rows.length} input rows`);
   }
   return parsed;
 }
@@ -313,6 +334,7 @@ export function isWithinParetoBand<T>(
     const oScore = scoreOf(other);
     const oCost = costOf(other);
     if (
+      (oScore > cScore && oCost === cCost) ||
       (oScore > cScore && oCost * epsilon <= cCost) ||
       (oScore >= cScore && oCost * epsilon < cCost)
     ) {
@@ -608,6 +630,7 @@ export function auditPlatformPools(params: {
     frontier: {
       selected: frontierSelected,
       budgetCapPerTaskUsd: frontierMaxCostPerTaskUsd,
+      effectiveProdCostCapUsd: maxFrontierProdCostUsd,
       capabilityCoverage: froCoverage,
       incumbentUsage: computeIncumbentUsage(
         params.currentFrontierModels,

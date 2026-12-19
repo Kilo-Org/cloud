@@ -68,17 +68,30 @@ async function main() {
       aliasByTarget.set(m.alias_target, m.id);
     }
   }
-  // Keep deterministic, non-colliding catalog lookup (preferring shorter/unstripped slugs).
+  // Keep deterministic catalog lookup (preferring shorter/unstripped slugs) and warn on collisions.
   const catalogByNorm = new Map<string, string>();
+  const collisions = new Map<string, string[]>();
   const concreteModels = catalog.data
     .filter(m => !m.id.startsWith('~') && !m.id.endsWith(':free') && !m.id.endsWith(':tee'))
     .toSorted((a, b) => a.id.length - b.id.length || a.id.localeCompare(b.id));
   for (const m of concreteModels) {
     const tail = m.id.split('/').pop() ?? m.id;
     const key = normalizeBaseModelKey(tail);
-    if (!catalogByNorm.has(key)) {
-      catalogByNorm.set(key, aliasByTarget.get(m.id) ?? m.id);
+    const resolvedId = aliasByTarget.get(m.id) ?? m.id;
+    const existing = catalogByNorm.get(key);
+    if (!existing) {
+      catalogByNorm.set(key, resolvedId);
+    } else if (existing !== resolvedId) {
+      const list = collisions.get(key) ?? [existing];
+      list.push(resolvedId);
+      collisions.set(key, list);
     }
+  }
+  if (collisions.size > 0) {
+    console.warn(
+      `Normalized catalog key collisions (${collisions.size}):`,
+      Object.fromEntries(collisions)
+    );
   }
 
   const parsedRows = parseAaRows(snapshot);

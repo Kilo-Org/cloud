@@ -231,11 +231,7 @@ import {
   recordAuthEvent,
 } from '@/lib/auth/auth-audit';
 import { currentSignInMethodChangeAuditRequest } from '@/lib/auth/sign-in-method-change-request';
-import {
-  currentSecurityNoticeRequest,
-  scheduleSecurityNotice,
-  type SecurityNoticeRequest,
-} from '@/lib/security-notices';
+import { currentSecurityNoticeRequest, scheduleSecurityNotice } from '@/lib/security-notices';
 import { strict as assert } from 'node:assert';
 import type { FailureResult, OptionalError, Result } from '@kilocode/web-shared/lib/maybe-result';
 import { failureResult, successResult, trpcFailure } from '@kilocode/web-shared/lib/maybe-result';
@@ -1854,7 +1850,7 @@ export type LinkAccountTransactionHooks = {
 export type LinkAccountOptions = {
   utsImportProof?: UserAuthProvider['uts_import_proof'];
   auditRequest?: { route: string; ip: string | null };
-  noticeRequest?: SecurityNoticeRequest;
+  noticeRequest?: Awaited<ReturnType<typeof currentSecurityNoticeRequest>>;
 };
 
 export async function linkAccountToExistingUser(

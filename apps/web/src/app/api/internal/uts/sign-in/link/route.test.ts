@@ -23,6 +23,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/account-import-config', () => ({
   webAccountCopyEnabled: () => mockWebAccountCopyEnabled(),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/account-import-provider-registration', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/account-import-provider-registration'),
   createUtsImportContinuityReader: () => mockReadContinuity,
 }));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
@@ -66,9 +67,49 @@ beforeEach(() => {
   mockLinkAccountToExistingUser.mockResolvedValue({ success: true, user: USER });
   mockSettleMirror.mockResolvedValue({ outcome: 'ready', accountId: USER.id });
   mockReadContinuity.mockResolvedValue({
-    status: 'ready',
+    status: 'ok',
     registrations: {
-      anaconda: { clientId: 'anaconda-uts-client' },
+      anthropic: {
+        status: 'attested',
+        pair: {
+          sourceEnvironment: 'production',
+          basis: 'same_registration',
+          legacy: { issuer: CLAUDE_OIDC_ISSUER, clientId: 'claude-client-1', teamId: null },
+          uts: { issuer: CLAUDE_OIDC_ISSUER, clientId: 'claude-client-1', teamId: null },
+          utsRegistrationVersion: `sha256:${'a'.repeat(64)}`,
+          evidence: 'test-evidence',
+        },
+      },
+      openai: {
+        status: 'attested',
+        pair: {
+          sourceEnvironment: 'production',
+          basis: 'same_registration',
+          legacy: { issuer: OPENAI_ISSUER, clientId: 'openai-client-1', teamId: null },
+          uts: { issuer: OPENAI_ISSUER, clientId: 'openai-client-1', teamId: null },
+          utsRegistrationVersion: `sha256:${'a'.repeat(64)}`,
+          evidence: 'test-evidence',
+        },
+      },
+      anaconda: {
+        status: 'attested',
+        pair: {
+          sourceEnvironment: 'production',
+          basis: 'public_oidc_subject',
+          legacy: {
+            issuer: 'https://auth.anaconda.com/api/auth',
+            clientId: 'anaconda-web-client',
+            teamId: null,
+          },
+          uts: {
+            issuer: 'https://auth.anaconda.com/api/auth',
+            clientId: 'anaconda-uts-client',
+            teamId: null,
+          },
+          utsRegistrationVersion: `sha256:${'a'.repeat(64)}`,
+          evidence: 'test-evidence',
+        },
+      },
     },
   });
 });
@@ -222,6 +263,11 @@ describe('POST /api/internal/uts/sign-in/link', () => {
     const prior = process.env;
     process.env = {
       ...prior,
+      NODE_ENV: 'production',
+      VERCEL: '1',
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+      UTS_BROWSER_SESSIONS: 'on',
       UTS_ACCOUNT_IMPORT_PROVIDERS: 'claude',
       CLAUDE_SIGN_IN_CLIENT_ID: 'claude-client-1',
     };
@@ -229,7 +275,7 @@ describe('POST /api/internal/uts/sign-in/link', () => {
       const res = await POST(
         makeRequest({
           accountId: USER.id,
-          provider: 'claude',
+          provider: 'anthropic',
           subject: 'claude-sub-1',
           email: 'owner@example.com',
           emailVerified: true,
@@ -244,7 +290,7 @@ describe('POST /api/internal/uts/sign-in/link', () => {
         USER.id,
         expect.objectContaining({
           provider: 'claude',
-          provider_account_id: `${CLAUDE_OIDC_ISSUER}|claude-sub-1`,
+          provider_account_id: `${CLAUDE_OIDC_ISSUER}#claude-sub-1`,
         }),
         undefined,
         expect.objectContaining({
@@ -264,6 +310,11 @@ describe('POST /api/internal/uts/sign-in/link', () => {
     const prior = process.env;
     process.env = {
       ...prior,
+      NODE_ENV: 'production',
+      VERCEL: '1',
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+      UTS_BROWSER_SESSIONS: 'on',
       UTS_ACCOUNT_IMPORT_PROVIDERS: 'openai',
       OPENAI_CLIENT_ID: 'openai-client-1',
     };
@@ -286,7 +337,7 @@ describe('POST /api/internal/uts/sign-in/link', () => {
         USER.id,
         expect.objectContaining({
           provider: 'openai',
-          provider_account_id: `${OPENAI_ISSUER}|oai-sub-1`,
+          provider_account_id: `${OPENAI_ISSUER}#oai-sub-1`,
         }),
         undefined,
         expect.objectContaining({
@@ -393,7 +444,11 @@ describe('POST /api/internal/uts/sign-in/link', () => {
     ).toEqual({ outcome: 'refused', reason: 'account_not_found' });
 
     mockFindUserById.mockResolvedValueOnce(
-      defineTestUser({ id: USER.id, blocked_at: '2026-12-01T00:00:00.000Z', blocked_reason: 'spam' })
+      defineTestUser({
+        id: USER.id,
+        blocked_at: '2026-12-01T00:00:00.000Z',
+        blocked_reason: 'spam',
+      })
     );
     expect(
       await (

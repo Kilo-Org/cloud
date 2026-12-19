@@ -323,7 +323,7 @@ describe('platform isolation', () => {
         expect.objectContaining({
           appId: 'fixture-github-app-id',
           privateKey: 'fixture-github-private-key',
-          webhookSecret: 'fixture-github-webhook-secret',
+          webhookVerifier: expect.any(Function),
         })
       );
       expect(read.mock.calls.map(([name]) => name)).not.toContain('GITHUB_APP_CLIENT_SECRET');

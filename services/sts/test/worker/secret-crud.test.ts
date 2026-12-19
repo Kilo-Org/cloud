@@ -3597,6 +3597,137 @@ describe('secret-crud serve flow', () => {
     expect(reads).toBe(0);
   });
 
+  it('HTTP route accepts case-insensitive Bearer schemes and extra spaces on both credential headers', async () => {
+    const { publicKey, privateKey } = await generateKeyPair('Ed25519', { extractable: true });
+    const exported = await exportJWK(publicKey);
+    if (exported.x === undefined) throw new Error('workload key has no x');
+    const kid = 'sts-http-bearer-scheme-1';
+    const workloadJwk: TokenJwk = {
+      kty: 'OKP',
+      crv: 'Ed25519',
+      x: exported.x,
+      kid,
+      alg: ACCESS_TOKEN_ALGORITHM,
+      use: 'sig',
+    };
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const workloadToken = await new SignJWT({
+      iss: config.issuer,
+      aud: STS_SECRET_CRUD.audience,
+      sub: 'service:web',
+      client_id: 'web',
+      req: 'web',
+      scope: STS_SECRET_CRUD.scope,
+      env: config.environment,
+      iat: nowSeconds,
+      exp: nowSeconds + 120,
+      jti: 'http-bearer-scheme',
+    })
+      .setProtectedHeader({
+        alg: ACCESS_TOKEN_ALGORITHM,
+        typ: ACCESS_TOKEN_TYPE,
+        kid,
+      })
+      .sign(privateKey);
+    for (const scheme of ['Bearer', 'bearer', 'BEARER', 'BeArEr']) {
+      for (const spacing of [' ', '   ']) {
+        let loads = 0;
+        let reads = 0;
+        const response = await handleSecretCrudRequest({
+          request: new Request(`${config.issuer}${STS_SECRET_CRUD_LIST_METADATA_PATH}`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              authorization: `${scheme}${spacing}${workloadToken}`,
+              'x-uts-staff-authorization': `${scheme}${spacing}staff-token`,
+            },
+            body: JSON.stringify({ environment: 'production' }),
+          }),
+          env,
+          config,
+          policies: loadPolicies({}),
+          loadTokenJwks: async () => {
+            loads += 1;
+            return [workloadJwk];
+          },
+          readBody: async () => {
+            reads += 1;
+            return { status: 'ok', text: '{}' };
+          },
+          waitUntil: () => undefined,
+        });
+        // The signed workload token verifies only if the extra spaces were stripped and
+        // the case-variant scheme accepted; the staff token is parsed and reaches the
+        // UTS verifier, which is unavailable without a feed binding.
+        expect(response.status).toBe(503);
+        expect(response.headers.get('www-authenticate')).toBeNull();
+        expect(response.headers.get('content-type')).toBe('application/json');
+        expect(response.headers.get('cache-control')).toBe('no-store');
+        expect(response.headers.get('retry-after')).toBe('30');
+        await expect(response.json()).resolves.toEqual({
+          status: 'unavailable',
+          retryAfterSeconds: 30,
+        });
+        expect(loads).toBe(1);
+        expect(reads).toBe(0);
+      }
+    }
+  });
+
+  it('HTTP route rejects malformed Bearer credentials without loading keys or reading the body', async () => {
+    const malformed = [
+      ['Basic workload-token', 'Bearer staff-token'],
+      ['Bearer workload-token', 'Basic staff-token'],
+      ['BearerX workload-token', 'Bearer staff-token'],
+      ['Bearer workload-token', 'BearerX staff-token'],
+      ['Bearer', 'Bearer staff-token'],
+      ['Bearer workload-token', 'Bearer'],
+      ['bearer   ', 'Bearer staff-token'],
+      ['Bearer workload-token', 'bearer   '],
+      ['Bearer tok en', 'Bearer staff-token'],
+      ['Bearer workload-token', 'Bearer staff token'],
+      ['Bearer workload-token', 'Bearer staff\ttoken'],
+      ['Bearer\tworkload-token', 'Bearer staff-token'],
+      ['bearer\tworkload-token', 'Bearer staff-token'],
+      ['Bearer workload-token', 'Bearer\tstaff-token'],
+      ['Bearer \tworkload-token', 'Bearer staff-token'],
+    ];
+    for (const [authorization, staffAuthorization] of malformed) {
+      let loads = 0;
+      let reads = 0;
+      const response = await handleSecretCrudRequest({
+        request: new Request(`${config.issuer}${STS_SECRET_CRUD_LIST_METADATA_PATH}`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization,
+            'x-uts-staff-authorization': staffAuthorization,
+          },
+          body: JSON.stringify({ environment: 'production' }),
+        }),
+        env,
+        config,
+        policies: loadPolicies({}),
+        loadTokenJwks: async () => {
+          loads += 1;
+          return [];
+        },
+        readBody: async () => {
+          reads += 1;
+          return { status: 'ok', text: '{}' };
+        },
+        waitUntil: () => undefined,
+      });
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBe('Bearer');
+      expect(response.headers.get('content-type')).toBe('application/json');
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      await expect(response.json()).resolves.toEqual({ status: 'identity_rejected' });
+      expect(loads).toBe(0);
+      expect(reads).toBe(0);
+    }
+  });
+
   it('HTTP list omits rejectedBySub without the opt-in header and includes it with the header', async () => {
     const d = deps([]);
     const submitted = await serveSecretCrud(

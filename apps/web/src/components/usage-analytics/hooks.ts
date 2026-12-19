@@ -9,6 +9,62 @@ export { periodToDateRange, type DateRange } from './date-range';
 
 const USAGE_STALE_TIME_MS = 5 * 60 * 1000;
 
+/**
+ * The usage dashboard fires many independent usageAnalytics queries at once.
+ * Keeping each query in its own request avoids bundling them into one serverless
+ * invocation that executes all of them concurrently against the shared read DB
+ * pool.
+ */
+const USAGE_QUERY_TRPC_OPTIONS = {
+  trpc: { context: { skipBatch: true } },
+};
+
+type UsageQueryErrorData = {
+  data?: { code?: string; httpStatus?: number; stepUp?: unknown };
+};
+
+function usageQueryErrorData(error: unknown): UsageQueryErrorData['data'] {
+  if (typeof error !== 'object' || error === null || !('data' in error)) return undefined;
+  const data = (error as UsageQueryErrorData).data;
+  return typeof data === 'object' && data !== null ? data : undefined;
+}
+
+const RETRYABLE_USAGE_ERROR_CODES = new Set([
+  'INTERNAL_SERVER_ERROR',
+  'TIMEOUT',
+  'TOO_MANY_REQUESTS',
+]);
+
+const NON_RETRYABLE_USAGE_ERROR_CODES = new Set([
+  'UNAUTHORIZED',
+  'FORBIDDEN',
+  'BAD_REQUEST',
+  'NOT_FOUND',
+  'PRECONDITION_FAILED',
+]);
+
+/**
+ * Retry transient usage query failures (a bounded 2 retries) so a momentary
+ * read-pool contention blip recovers without showing the error state, while
+ * auth, validation, and step-up failures fail fast.
+ */
+export function shouldRetryUsageQuery(failureCount: number, error: unknown): boolean {
+  if (failureCount >= 2) return false;
+  const data = usageQueryErrorData(error);
+  if (data?.stepUp != null) return false;
+  const code = data?.code;
+  if (code !== undefined) {
+    if (NON_RETRYABLE_USAGE_ERROR_CODES.has(code)) return false;
+    if (RETRYABLE_USAGE_ERROR_CODES.has(code)) return true;
+    // Unknown explicit error codes are not known to be transient.
+    return data?.httpStatus === 429 || (data?.httpStatus ?? 0) >= 500;
+  }
+  const status = data?.httpStatus;
+  if (typeof status === 'number') return status === 429 || status >= 500;
+  // No structured tRPC error data means a transport/network failure.
+  return true;
+}
+
 /** The window of available usage history, which the server clamps every query to. */
 export type UsageCoverage = DateRange;
 
@@ -48,9 +104,11 @@ export function useUsageCoverage(scope: {
         ? { organizationIds }
         : scope.organizationId
           ? { organizationId: scope.organizationId }
-          : undefined
+          : undefined,
+      USAGE_QUERY_TRPC_OPTIONS
     ),
     enabled: scope.enabled ?? true,
+    retry: shouldRetryUsageQuery,
     // The coverage start only moves as the backfill grows, and its end is the current hour.
     staleTime: USAGE_STALE_TIME_MS,
     select: (data): UsageCoverageState => ({
@@ -195,8 +253,9 @@ function commonFilters(args: CommonArgs) {
 export function useUsageSummary(args: CommonArgs & { enabled?: boolean }) {
   const trpc = useTRPC();
   return useQuery({
-    ...trpc.usageAnalytics.getSummary.queryOptions(commonFilters(args)),
+    ...trpc.usageAnalytics.getSummary.queryOptions(commonFilters(args), USAGE_QUERY_TRPC_OPTIONS),
     enabled: args.enabled ?? true,
+    retry: shouldRetryUsageQuery,
     staleTime: USAGE_STALE_TIME_MS,
   });
 }
@@ -210,12 +269,16 @@ export function useUsageTimeseries(
 ) {
   const trpc = useTRPC();
   return useQuery({
-    ...trpc.usageAnalytics.getTimeseries.queryOptions({
-      ...commonFilters(args),
-      metric: args.metric,
-      splitBy: args.splitBy,
-    }),
+    ...trpc.usageAnalytics.getTimeseries.queryOptions(
+      {
+        ...commonFilters(args),
+        metric: args.metric,
+        splitBy: args.splitBy,
+      },
+      USAGE_QUERY_TRPC_OPTIONS
+    ),
     enabled: args.enabled ?? true,
+    retry: shouldRetryUsageQuery,
     staleTime: USAGE_STALE_TIME_MS,
   });
 }
@@ -230,13 +293,17 @@ export function useUsageBreakdown(
 ) {
   const trpc = useTRPC();
   return useQuery({
-    ...trpc.usageAnalytics.getBreakdown.queryOptions({
-      ...commonFilters(args),
-      dimension: args.dimension,
-      metric: args.metric,
-      limit: args.limit ?? 15,
-    }),
+    ...trpc.usageAnalytics.getBreakdown.queryOptions(
+      {
+        ...commonFilters(args),
+        dimension: args.dimension,
+        metric: args.metric,
+        limit: args.limit ?? 15,
+      },
+      USAGE_QUERY_TRPC_OPTIONS
+    ),
     enabled: args.enabled ?? true,
+    retry: shouldRetryUsageQuery,
     staleTime: USAGE_STALE_TIME_MS,
   });
 }
@@ -250,12 +317,16 @@ export function useUsageTable(
 ) {
   const trpc = useTRPC();
   return useQuery({
-    ...trpc.usageAnalytics.getTable.queryOptions({
-      ...commonFilters(args),
-      groupBy: args.groupBy,
-      limit: args.limit ?? 1000,
-    }),
+    ...trpc.usageAnalytics.getTable.queryOptions(
+      {
+        ...commonFilters(args),
+        groupBy: args.groupBy,
+        limit: args.limit ?? 1000,
+      },
+      USAGE_QUERY_TRPC_OPTIONS
+    ),
     enabled: args.enabled ?? true,
+    retry: shouldRetryUsageQuery,
     staleTime: USAGE_STALE_TIME_MS,
   });
 }
@@ -266,8 +337,12 @@ export function useBenchmarkCharges(args: CommonArgs & { enabled?: boolean }) {
   // filter that names a real workspace therefore leaves this view empty
   // instead of showing pools that the filter excluded.
   return useQuery({
-    ...trpc.usageAnalytics.getBenchmarkCharges.queryOptions(commonFilters(args)),
+    ...trpc.usageAnalytics.getBenchmarkCharges.queryOptions(
+      commonFilters(args),
+      USAGE_QUERY_TRPC_OPTIONS
+    ),
     enabled: args.enabled ?? true,
+    retry: shouldRetryUsageQuery,
     staleTime: USAGE_STALE_TIME_MS,
   });
 }
@@ -283,11 +358,13 @@ export function useResolveOrgUsers(organizationIds: string[], userIds: string[])
   // non-empty id list. Using `skipToken` (instead of a placeholder UUID +
   // `enabled: false`) guarantees the server never receives a sentinel id
   // even if future call sites drop the `enabled` gate.
-  return useQuery(
-    trpc.usageAnalytics.resolveOrgUsers.queryOptions(
+  return useQuery({
+    ...trpc.usageAnalytics.resolveOrgUsers.queryOptions(
       dedupedOrgIds.length > 0 && dedupedIds.length > 0
         ? { organizationIds: dedupedOrgIds, userIds: dedupedIds }
-        : skipToken
-    )
-  );
+        : skipToken,
+      USAGE_QUERY_TRPC_OPTIONS
+    ),
+    retry: shouldRetryUsageQuery,
+  });
 }

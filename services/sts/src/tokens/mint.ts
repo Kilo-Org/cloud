@@ -1,5 +1,4 @@
 import {
-  MAX_AUDIENCES_PER_MINT,
   MintRequestSchema,
   STS_SCOPE_REGISTRY,
   isRegisteredStsScope,
@@ -9,7 +8,7 @@ import {
   type MintResult,
   type StsScopeRegistry,
 } from '@kilocode/sts-contracts';
-import { DENIAL_FIELD_MAX_LENGTH, recordDenial, type TokenDenial } from '../audit/denials';
+import { recordDenial, type TokenDenial } from '../audit/denials';
 import {
   MIN_TOKEN_LIFETIME_SECONDS,
   TOKEN_SIGNER_DEADLINE_MS,
@@ -118,28 +117,6 @@ export async function serveMint(
   }
 ): Promise<MintResult> {
   const { caller, request, waitUntil, authority } = input;
-  if (typeof request !== 'object' || request === null || !('tokens' in request)) {
-    return { status: 'invalid_request' };
-  }
-  const { tokens: entries } = request;
-  if (!Array.isArray(entries) || entries.length === 0 || entries.length > MAX_AUDIENCES_PER_MINT) {
-    return { status: 'invalid_request' };
-  }
-  const boundedEntries: readonly unknown[] = entries;
-  for (const entry of boundedEntries) {
-    if (
-      typeof entry !== 'object' ||
-      entry === null ||
-      !('audience' in entry) ||
-      typeof entry.audience !== 'string' ||
-      entry.audience.length > DENIAL_FIELD_MAX_LENGTH ||
-      !('scope' in entry) ||
-      typeof entry.scope !== 'string' ||
-      entry.scope.length > DENIAL_FIELD_MAX_LENGTH
-    ) {
-      return { status: 'invalid_request' };
-    }
-  }
   const parsed = MintRequestSchema.safeParse(request);
   if (!parsed.success) return { status: 'invalid_request' };
 

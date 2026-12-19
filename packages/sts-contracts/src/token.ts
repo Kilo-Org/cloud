@@ -20,6 +20,9 @@ export const SERVICE_TOKEN_RENEW_FRACTION = 0.8;
 export const TOKEN_CLOCK_SKEW_SECONDS = 60;
 /** One mint call issues at most this many tokens, one per audience. */
 export const MAX_AUDIENCES_PER_MINT = 8;
+/** Upper bound on an audience or scope string in a mint request. */
+export const MAX_AUDIENCE_LENGTH = 256;
+export const MAX_SCOPE_LENGTH = 256;
 
 /** Path of the public key set under an issuer URL. */
 export const JWKS_PATH = '/.well-known/jwks.json';
@@ -68,11 +71,17 @@ export function stsIssuerOf(environment: StsEnvironment, configured?: string): s
 }
 
 /** A service that accepts tokens: one audience per token, never a list. */
-export const AudienceSchema = z.string().regex(/^[a-z0-9-]+$/);
+export const AudienceSchema = z
+  .string()
+  .max(MAX_AUDIENCE_LENGTH)
+  .regex(/^[a-z0-9-]+$/);
 export type Audience = z.infer<typeof AudienceSchema>;
 
 /** One permission on one service: `<audience>:<permission>`, such as `gateway:models.read`. */
-export const ScopeSchema = z.string().regex(/^[a-z0-9-]+:[a-z0-9_.-]+$/);
+export const ScopeSchema = z
+  .string()
+  .max(MAX_SCOPE_LENGTH)
+  .regex(/^[a-z0-9-]+:[a-z0-9_.-]+$/);
 export type Scope = z.infer<typeof ScopeSchema>;
 
 /** The audience a scope belongs to: the part before the first `:`. */
@@ -181,14 +190,15 @@ const MintEntrySchema = z
 
 function refuseDuplicateAudiences(
   entries: readonly { audience: string }[],
-  ctx: z.RefinementCtx
+  ctx: z.RefinementCtx,
+  pathPrefix: readonly (string | number)[] = ['tokens']
 ): void {
   const seen = new Set<string>();
   entries.forEach((entry, index) => {
     if (seen.has(entry.audience)) {
       ctx.addIssue({
         code: 'custom',
-        path: ['tokens', index, 'audience'],
+        path: [...pathPrefix, index, 'audience'],
         message: 'one token per audience',
       });
     }
@@ -196,12 +206,23 @@ function refuseDuplicateAudiences(
   });
 }
 
+/**
+ * Bounds the token list before inspecting any entry, so an oversized RPC payload cannot make the
+ * parser read element properties.
+ */
+const MintTokensSchema = z
+  .unknown()
+  .refine(
+    (value): value is unknown[] =>
+      Array.isArray(value) && value.length >= 1 && value.length <= MAX_AUDIENCES_PER_MINT,
+    { message: `tokens must contain 1..${MAX_AUDIENCES_PER_MINT} entries` }
+  )
+  .pipe(
+    z.array(MintEntrySchema).superRefine((tokens, ctx) => refuseDuplicateAudiences(tokens, ctx, []))
+  );
+
 /** A mint call: 1..8 tokens, one per audience, each with exactly one scope of that audience. */
-export const MintRequestSchema = z
-  .strictObject({
-    tokens: z.array(MintEntrySchema).min(1).max(MAX_AUDIENCES_PER_MINT),
-  })
-  .superRefine((request, ctx) => refuseDuplicateAudiences(request.tokens, ctx));
+export const MintRequestSchema = z.strictObject({ tokens: MintTokensSchema });
 export type MintRequest = z.infer<typeof MintRequestSchema>;
 
 /** Why STS refused one requested token; the other entries of the call are unaffected. */

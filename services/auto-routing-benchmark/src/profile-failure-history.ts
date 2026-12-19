@@ -71,22 +71,6 @@ export const COPIED_CASE_RESULT_COLUMNS = [
 
 export type CaseResultRow = typeof caseResults.$inferSelect;
 
-/**
- * Deterministic stored-measurement signature. A row whose signature already exists in
- * an earlier run of the same pair at the same engine is a copy: the copy paths write the
- * source values unchanged, so a genuinely new measurement cannot collide except by
- * reproducing every measured value including latency, tokens and output prefix.
- */
-export function caseResultSignature(
-  row: Pick<CaseResultRow, 'case_id' | 'rep' | (typeof COPIED_CASE_RESULT_COLUMNS)[number]>
-): string {
-  return JSON.stringify([
-    row.case_id,
-    row.rep,
-    ...COPIED_CASE_RESULT_COLUMNS.map(column => row[column] ?? null),
-  ]);
-}
-
 /** A case result that is a real measurement: a wrong answer (score 0) is still valid. */
 export function isValidNewCaseResult(
   row: Pick<CaseResultRow, 'error' | 'timed_out' | 'exit_code'>
@@ -176,27 +160,6 @@ export function copiedValidCaseSlotsStatement(
 /** Set of {@link copiedCaseSlotKey} values from the slots statement's rows. */
 export function parseCopiedValidCaseSlots(rows: readonly CopiedCaseSlotRow[]): Set<string> {
   return new Set(rows.map(row => copiedCaseSlotKey(row.model, row.variant, row.case_id, row.rep)));
-}
-
-export type FreshCaseCount = { freshValid: number; copiedValid: number };
-
-/**
- * Split a run's rows for one exact pair into newly measured valid cases and copies of
- * earlier runs' rows. Only rows with no error, no timeout and a clean exit are valid; the
- * score is irrelevant, so zero accuracy is progress. A copied row is never progress.
- */
-export function splitFreshValidCases(
-  rows: readonly CaseResultRow[],
-  priorSignatures: ReadonlySet<string>
-): FreshCaseCount {
-  let freshValid = 0;
-  let copiedValid = 0;
-  for (const row of rows) {
-    if (!isValidNewCaseResult(row)) continue;
-    if (priorSignatures.has(caseResultSignature(row))) copiedValid += 1;
-    else freshValid += 1;
-  }
-  return { freshValid, copiedValid };
 }
 
 /**

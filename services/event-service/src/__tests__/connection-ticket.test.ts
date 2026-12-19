@@ -7,7 +7,7 @@ import { createUtsFixture, FIXTURE_REVOKED_SUBJECT } from '@kilocode/worker-uts-
 import type { ConnectionTicketDO } from '../do/connection-ticket-do';
 import type { UserSessionDO } from '../do/user-session-do';
 import { TICKET_MINT_BUDGET_MS } from '../ticket-mint-budget';
-import { signConnectionTicket } from '../ticket-mac';
+import { parseConnectionTicket, signConnectionTicket } from '../ticket-mac';
 import { getWorkerDb } from '@kilocode/db/client';
 import { selectAccountRows } from './setup';
 
@@ -31,7 +31,18 @@ function ticketNamespace(): DurableObjectNamespace<ConnectionTicketDO> {
     .CONNECTION_TICKET_DO;
 }
 
-type StoredTicket = { userId: string; deviceSessionId?: string; expiresAt: number };
+type StoredTicket = {
+  userId: string;
+  deviceSessionId?: string;
+  expiresAt: number;
+  utsSession?: {
+    sub: string;
+    sid: string;
+    issuedAt: number;
+    expiresAt: number;
+    kid?: string;
+  };
+};
 
 /** Stores a ticket the way `/connect-ticket` does and returns its wire form. */
 async function storeTicket(state: StoredTicket): Promise<{
@@ -389,6 +400,281 @@ describe('event-service WebSocket connection tickets', () => {
       clock.mockRestore();
       selectAccountRows.mockReset();
       mint.mockRestore();
+      if (feed === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
+      else Object.defineProperty(env, 'UTS_FEED', feed);
+    }
+  });
+
+  it('refuses an expired UTS access token with 401 without allocating a ticket', async () => {
+    const fixture = await createUtsFixture('production');
+    const feed = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
+    const namespace = ticketNamespace();
+    const mint = vi.spyOn(namespace, 'newUniqueId');
+    try {
+      Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: fixture.feed });
+      const now = Math.floor(Date.now() / 1000);
+      const token = await fixture.mint({
+        aud: 'event-service',
+        scope: 'event-service:events.subscribe',
+        sub: 'user-uts-expired-token',
+        iat: now - 10,
+        exp: now - 1,
+      });
+      selectAccountRows.mockResolvedValueOnce([
+        {
+          api_token_pepper: null,
+          blocked_at: null,
+          blocked_reason: null,
+          device_session_active: true,
+        },
+      ]);
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(res.status).toBe(401);
+      expect(mint).not.toHaveBeenCalled();
+    } finally {
+      mint.mockRestore();
+      if (feed === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
+      else Object.defineProperty(env, 'UTS_FEED', feed);
+    }
+  });
+
+  it('caps a live UTS ticket expiry to the UTS token expiry', async () => {
+    const fixture = await createUtsFixture('production');
+    const feed = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
+    try {
+      Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: fixture.feed });
+      const userId = 'user-uts-short-ticket';
+      const now = Math.floor(Date.now() / 1000);
+      const tokenExpiresAt = now + 5;
+      const token = await fixture.mint({
+        aud: 'event-service',
+        scope: 'event-service:events.subscribe',
+        sub: userId,
+        iat: now,
+        exp: tokenExpiresAt,
+      });
+      selectAccountRows.mockResolvedValueOnce([
+        {
+          api_token_pepper: null,
+          blocked_at: null,
+          blocked_reason: null,
+          device_session_active: true,
+        },
+      ]);
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(res.status).toBe(200);
+      const { ticket } = await res.json<{ ticket: string }>();
+      const parsed = parseConnectionTicket(ticket);
+      if (parsed === null) throw new Error('expected a parseable ticket');
+      expect(parsed.expiresAt).toBe(tokenExpiresAt * 1000);
+      expect(parsed.expiresAt).toBeLessThan(Date.now() + 30_000);
+      const stub = ticketNamespace().get(ticketNamespace().idFromString(parsed.objectId));
+      const stored = await runInDurableObject(stub, async (_instance, state) =>
+        state.storage.get('ticket')
+      );
+      expect(stored).toMatchObject({
+        expiresAt: tokenExpiresAt * 1000,
+        utsSession: { sub: userId, expiresAt: tokenExpiresAt },
+      });
+    } finally {
+      if (feed === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
+      else Object.defineProperty(env, 'UTS_FEED', feed);
+    }
+  });
+
+  it('rejects and burns UTS tickets whose session expired or subject mismatches', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const sid = crypto.randomUUID();
+    const expired = await storeTicket({
+      userId: 'user-uts-ticket-expired',
+      expiresAt: Date.now() + 30_000,
+      utsSession: {
+        sub: 'user-uts-ticket-expired',
+        sid,
+        issuedAt: now - 10,
+        expiresAt: now - 1,
+      },
+    });
+    expect((await connect(expired.ticket)).status).toBe(401);
+    expect((await ticketStorage(expired.stub)).keys).toEqual([]);
+
+    const mismatch = await storeTicket({
+      userId: 'user-uts-ticket-mismatch-a',
+      expiresAt: Date.now() + 30_000,
+      utsSession: {
+        sub: 'user-uts-ticket-mismatch-b',
+        sid: crypto.randomUUID(),
+        issuedAt: now,
+        expiresAt: now + 600,
+      },
+    });
+    expect((await connect(mismatch.ticket)).status).toBe(401);
+    expect((await ticketStorage(mismatch.stub)).keys).toEqual([]);
+  });
+
+  it('rechecks UTS session revocation against the feed at /connect', async () => {
+    const fixture = await createUtsFixture('production');
+    fixture.setHeadAgeSeconds(2);
+    const feed = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
+    try {
+      Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: fixture.feed });
+      const userId = 'user-uts-revoked-at-connect';
+      const sid = crypto.randomUUID();
+      const token = await fixture.mint({
+        aud: 'event-service',
+        scope: 'event-service:events.subscribe',
+        sub: userId,
+        sid,
+      });
+      selectAccountRows.mockResolvedValueOnce([
+        {
+          api_token_pepper: null,
+          blocked_at: null,
+          blocked_reason: null,
+          device_session_active: true,
+        },
+      ]);
+      const post = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(post.status).toBe(200);
+      const { ticket } = await post.json<{ ticket: string }>();
+
+      fixture.setHeadAgeSeconds(0);
+      await fixture.setRevokedSessions([sid]);
+      expect((await connect(ticket)).status).toBe(401);
+    } finally {
+      if (feed === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
+      else Object.defineProperty(env, 'UTS_FEED', feed);
+    }
+  });
+
+  it('forwards verified UTS session metadata and closes the socket when revoked on alarm', async () => {
+    const fixture = await createUtsFixture('production');
+    fixture.setHeadAgeSeconds(2);
+    const feed = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
+    try {
+      Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: fixture.feed });
+      const userId = 'user-uts-socket-revoked';
+      const sid = crypto.randomUUID();
+      const token = await fixture.mint({
+        aud: 'event-service',
+        scope: 'event-service:events.subscribe',
+        sub: userId,
+        sid,
+      });
+      selectAccountRows.mockResolvedValueOnce([
+        {
+          api_token_pepper: null,
+          blocked_at: null,
+          blocked_reason: null,
+          device_session_active: true,
+        },
+      ]);
+      const post = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(post.status).toBe(200);
+      const { ticket } = await post.json<{ ticket: string }>();
+      const upgrade = await connect(ticket);
+      expect(upgrade.status).toBe(101);
+      const ws = upgrade.webSocket!;
+      ws.accept();
+      try {
+        const session = env.USER_SESSION_DO.get(env.USER_SESSION_DO.idFromName(userId));
+        const forwarded = await runInDurableObject(session, async (_instance, state) => ({
+          attachment: state.getWebSockets()[0]?.deserializeAttachment(),
+          alarm: await state.storage.getAlarm(),
+        }));
+        expect(forwarded.attachment).toMatchObject({ utsSid: sid, utsSub: userId });
+        expect(forwarded.alarm).toBeTypeOf('number');
+
+        fixture.setHeadAgeSeconds(0);
+        await fixture.setRevokedSessions([sid]);
+        const closed = new Promise<number>(resolve => {
+          ws.addEventListener('close', event => resolve(event.code));
+        });
+        await runInDurableObject(session, async instance => {
+          await instance.alarm();
+        });
+        expect(await closed).toBe(1008);
+      } finally {
+        ws.close();
+      }
+    } finally {
+      if (feed === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
+      else Object.defineProperty(env, 'UTS_FEED', feed);
+    }
+  });
+
+  it('strips client-supplied internal UTS headers from legacy socket upgrades', async () => {
+    const userId = 'user-legacy-forged-uts';
+    const ticket = await mintTicket(userId);
+    const now = Math.floor(Date.now() / 1000);
+    const res = await SELF.fetch(`https://events.test/connect?ticket=${ticket}`, {
+      headers: {
+        Upgrade: 'websocket',
+        'Sec-WebSocket-Protocol': ACCEPTED_PROTOCOL,
+        'x-kilo-uts-sub': userId,
+        'x-kilo-uts-sid': crypto.randomUUID(),
+        'x-kilo-uts-issued-at': String(now),
+        'x-kilo-uts-expires-at': String(now + 600),
+        'x-kilo-uts-kid': 'uts-token-forged',
+      },
+    });
+    expect(res.status).toBe(101);
+    const ws = res.webSocket!;
+    ws.accept();
+    try {
+      const session = env.USER_SESSION_DO.get(env.USER_SESSION_DO.idFromName(userId));
+      const attachments = await runInDurableObject(session, async (_instance, state) =>
+        state.getWebSockets().map(socket => socket.deserializeAttachment())
+      );
+      expect(attachments).toEqual([{ contexts: [], seq: 0, acked: 0, ackReceived: false }]);
+    } finally {
+      ws.close();
+    }
+  });
+
+  it('answers retryable 503 when the revocation feed is unavailable at /connect', async () => {
+    const fixture = await createUtsFixture('production');
+    const feed = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
+    try {
+      Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: fixture.feed });
+      const userId = 'user-uts-feed-down-at-connect';
+      const token = await fixture.mint({
+        aud: 'event-service',
+        scope: 'event-service:events.subscribe',
+        sub: userId,
+      });
+      selectAccountRows.mockResolvedValueOnce([
+        {
+          api_token_pepper: null,
+          blocked_at: null,
+          blocked_reason: null,
+          device_session_active: true,
+        },
+      ]);
+      const post = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(post.status).toBe(200);
+      const { ticket } = await post.json<{ ticket: string }>();
+
+      fixture.setAvailable(false);
+      const res = await connect(ticket);
+      expect(res.status).toBe(503);
+      expect(res.headers.get('retry-after')).toBe('5');
+    } finally {
       if (feed === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
       else Object.defineProperty(env, 'UTS_FEED', feed);
     }

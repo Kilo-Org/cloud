@@ -9,7 +9,6 @@ import {
   verifyKiloBearerAgainstCurrentPepper,
 } from '@kilocode/worker-utils/kilo-token-auth';
 import {
-  createUtsUserGate,
   stsFeedAuthFromEnv,
   type UtsFeedBinding,
   type UtsUserGate,
@@ -25,10 +24,13 @@ import {
   type GuardRoute,
   type SecretRefusal,
 } from './secrets';
+import { eventServiceUserGate, type UtsSession } from './uts-session';
+
+export { eventServiceUserGate };
 
 export class DeviceSessionCheckError extends Error {}
 
-export type AuthResult = { userId: string; deviceSessionId?: string };
+export type AuthResult = { userId: string; deviceSessionId?: string; utsSession?: UtsSession };
 export type AuthEnv = Pick<Env, 'WORKER_ENV'> &
   EventServiceSecretsEnv & {
     HYPERDRIVE: Pick<Env['HYPERDRIVE'], 'connectionString'>;
@@ -42,21 +44,6 @@ export type AuthenticateTokenOptions = {
 
 /** Seconds a client waits before it retries while the account check cannot answer. */
 const ACCOUNT_CHECK_RETRY_AFTER_SECONDS = 5;
-
-/**
- * The UTS contract of `POST /connect-ticket`: the ticket opens the caller's own event stream, so a
- * token bound to an organization or acting for someone else is refused.
- */
-export const eventServiceUserGate = createUtsUserGate({
-  audience: EVENT_SERVICE_AUDIENCE,
-  routes: {
-    connectTicket: {
-      scope: 'event-service:events.subscribe',
-      requiresSession: true,
-      org: 'forbidden',
-    },
-  },
-});
 
 /** The fixed route label: `POST /connect-ticket` is this check's one caller. */
 const ROUTE: GuardRoute = 'connect_ticket';
@@ -226,5 +213,16 @@ export async function authenticateBearer(
       ),
     };
   }
-  return account && !account.blocked ? { outcome: 'user', userId } : { outcome: 'unauthorized' };
+  if (!account || account.blocked) return { outcome: 'unauthorized' };
+  return {
+    outcome: 'user',
+    userId,
+    utsSession: {
+      sub: userId,
+      sid: decision.caller.sessionId,
+      issuedAt: decision.claims.iat,
+      expiresAt: decision.claims.exp,
+      ...(decision.kid !== undefined ? { kid: decision.kid } : {}),
+    },
+  };
 }

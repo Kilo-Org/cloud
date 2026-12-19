@@ -84,7 +84,6 @@ export async function restoreWorktreeRecovery(
           () => false
         );
         if (!alreadyApplied) {
-          await git(['apply', '--check', '--whitespace=nowarn', patchFile]);
           await git(['apply', '--whitespace=nowarn', patchFile]);
         }
         applied++;

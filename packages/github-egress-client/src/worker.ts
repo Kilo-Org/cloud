@@ -29,10 +29,16 @@ export type GitHubEgressWorkerOptions = {
   /** The network transport under the client; tests pass a fake. */
   transport?: GitHubEgressTransport;
 } & (
-  | { brokerProof: BrokerProofOptions; serviceTokens?: undefined }
+  | { brokerProof: BrokerProofOptions | (() => BrokerProofOptions); serviceTokens?: never }
   /** Mints the STS service token in place of the `STS` binding. Tests pass a fake. */
-  | { serviceTokens: ServiceTokens; brokerProof?: undefined }
+  | { serviceTokens: ServiceTokens; brokerProof?: never }
 );
+
+function resolveBrokerProof(
+  brokerProof: BrokerProofOptions | (() => BrokerProofOptions)
+): BrokerProofOptions {
+  return typeof brokerProof === 'function' ? brokerProof() : brokerProof;
+}
 
 function canMint(binding: Partial<MintBinding> | undefined): binding is MintBinding {
   return typeof binding?.mintTokens === 'function';
@@ -44,7 +50,9 @@ function serviceTokensFor(
 ): ServiceTokens {
   if (options.serviceTokens !== undefined) return options.serviceTokens;
   if (!canMint(env.STS)) throw new Error('The STS service binding is missing');
-  return workerServiceTokensFor(env.STS, { brokerProof: options.brokerProof });
+  return workerServiceTokensFor(env.STS, {
+    brokerProof: resolveBrokerProof(options.brokerProof),
+  });
 }
 
 /**

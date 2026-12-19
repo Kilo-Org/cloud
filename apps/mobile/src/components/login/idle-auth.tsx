@@ -41,6 +41,7 @@ export function IdleAuth({
   start,
   initialEmail = '',
   initialSsoRecovery = null,
+  compact = false,
   onBusyChange,
   onSignInStart,
   pendingLink = null,
@@ -52,6 +53,8 @@ export function IdleAuth({
   start: (mode: 'signin' | 'sso', email?: string, pendingLinkToken?: string) => Promise<void>;
   initialEmail?: string;
   initialSsoRecovery?: SsoRecoveryDraft | null;
+  /** Tightens the vertical rhythm on short viewports so the legal footer stays in view. */
+  compact?: boolean;
   onBusyChange?: (busy: boolean) => void;
   /** Fires as a user-initiated sign-in attempt begins, before any request, so
    *  the shell can dismiss a stale error from the previous attempt. */
@@ -430,8 +433,8 @@ export function IdleAuth({
   }
 
   return (
-    <View className="grow justify-between gap-6">
-      <View className="gap-3">
+    <View className={cn('grow justify-between', compact ? 'gap-3' : 'gap-6')}>
+      <View className={cn('gap-3', compact ? 'gap-2' : undefined)}>
         {ssoBlock}
 
         <ProviderButtons

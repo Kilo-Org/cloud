@@ -54,7 +54,6 @@ import type {
   TabDebuggerRequest,
   TabDebuggerResponse,
 } from '@/src/shared/tab-debugger';
-import { webMcpDispatchHooks } from '@/src/shared/web-mcp-tools';
 
 interface ChromeRuntimeApi {
   readonly id?: string;
@@ -382,7 +381,6 @@ export const handleTabDebuggerRequest = async ({
         ...(request.agent === undefined ? {} : { agent: request.agent }),
         arguments: request.arguments,
         caller: request.caller,
-        options: webMcpDispatchHooks(scriptingApi),
         ...(request.safeMode === undefined ? {} : { safeMode: request.safeMode }),
         tabId: request.tabId,
         ...(request.takeOver === undefined ? {} : { takeOver: request.takeOver }),

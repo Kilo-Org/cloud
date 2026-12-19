@@ -609,6 +609,56 @@ describe('screenshot geometry', () => {
     expect(boxBackendIds.toSorted((left, right) => left - right)).toStrictEqual([10, 20, 30]);
   });
 
+  it('reads owners only for frames in withheld chains', async () => {
+    const frames: readonly BrowserAgentFrame[] = [
+      { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/' },
+      {
+        id: 'mid',
+        origin: 'https://mid.example.com',
+        parentId: 'main',
+        url: 'https://mid.example.com/',
+      },
+      {
+        id: 'a',
+        origin: 'https://a.example.com',
+        parentId: 'mid',
+        url: 'https://a.example.com/',
+      },
+      {
+        id: 'b',
+        origin: 'https://b.example.com',
+        parentId: 'mid',
+        url: 'https://b.example.com/',
+      },
+    ];
+    const ownerCalls: string[] = [];
+    const ownerNodes = new Map<unknown, number>([
+      ['a', 20],
+      ['mid', 10],
+    ]);
+    const boxModels = new Map<number, Record<string, unknown>>([
+      [10, { model: { content: [10, 20, 110, 20, 110, 120, 10, 120], height: 100, width: 100 } }],
+      [20, { model: { content: [20, 30, 70, 30, 70, 80, 20, 80], height: 50, width: 50 } }],
+    ]);
+    const session = createFakeSession({
+      'DOM.getBoxModel': params => boxModels.get(Number(params?.['backendNodeId'])),
+      'DOM.getFrameOwner': params => {
+        const frameId = String(params?.['frameId']);
+
+        ownerCalls.push(frameId);
+
+        return { backendNodeId: ownerNodes.get(frameId) };
+      },
+    });
+
+    const result = await readWithheldFrameBoxes(session, frames, [
+      { frameId: 'a', origin: 'https://a.example.com' },
+    ]);
+
+    expect(result).toStrictEqual({ boxes: [{ height: 50, left: 20, top: 30, width: 50 }] });
+    expect(ownerCalls.toSorted()).toStrictEqual(['a', 'mid']);
+  });
+
   it('fails the capture when a withheld box cannot be measured', async () => {
     const session = createFakeSession({
       'DOM.getFrameOwner': () => ({}),
@@ -717,6 +767,31 @@ describe('sensitive field masking', () => {
     expect(result).toHaveProperty('error');
   });
 
+  it('still refuses a readable frame whose ancestor is unknown when it has no fields', async () => {
+    const frames: readonly BrowserAgentFrame[] = [
+      { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/' },
+      {
+        id: 'orphan',
+        origin: 'https://pay.example.com',
+        parentId: 'missing',
+        url: 'https://pay.example.com/',
+      },
+    ];
+    const session = createFakeSession({
+      'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+      'Runtime.evaluate': () => ({
+        result: { value: JSON.stringify({ boxes: [], scrollX: 0, scrollY: 0 }) },
+      }),
+    });
+
+    const result = await readSensitiveFieldBoxes(session, frames, [
+      'https://app.example.com',
+      'https://pay.example.com',
+    ]);
+
+    expect(result).toHaveProperty('error');
+  });
+
   const NESTED_FRAMES: readonly BrowserAgentFrame[] = [
     { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/' },
     {
@@ -799,7 +874,7 @@ describe('sensitive field masking', () => {
     expect(boxCalls.filter(backendNodeId => backendNodeId === 10)).toHaveLength(1);
   });
 
-  it('runs ancestor box lookups while frame probes are still pending', async () => {
+  it('awaits frame probes before reading ancestor boxes', async () => {
     const base = createFakeSession(nestedHandlers());
     const boxCalls: number[] = [];
     let probeCalls = 0;
@@ -815,7 +890,7 @@ describe('sensitive field masking', () => {
     const pending = readSensitiveFieldBoxes(gated.session, NESTED_FRAMES, NESTED_ORIGINS);
 
     await flushEventLoop();
-    const concurrentCalls = {
+    const beforeRelease = {
       boxCalls: boxCalls.toSorted((left, right) => left - right),
       probeCalls,
     };
@@ -823,10 +898,62 @@ describe('sensitive field masking', () => {
     gated.release();
 
     await expect(pending).resolves.toStrictEqual({ boxes: NESTED_FIELD_BOXES });
-    expect(concurrentCalls).toStrictEqual({
-      boxCalls: [10, 20, 30],
+    expect(beforeRelease).toStrictEqual({
+      boxCalls: [],
       probeCalls: NESTED_FRAMES.length,
     });
+  });
+
+  it('skips owner and box queries for frames without sensitive fields', async () => {
+    const ownerCalls: string[] = [];
+    const boxCalls: number[] = [];
+    const emptyPayload = JSON.stringify({ boxes: [], scrollX: 0, scrollY: 0 });
+    const contextByFrame = new Map<unknown, number>([
+      ['main', 1],
+      ['mid', 2],
+      ['a', 3],
+      ['b', 4],
+    ]);
+    const payloadByContext = new Map<number, string>([
+      [1, emptyPayload],
+      [2, emptyPayload],
+      [3, probePayload],
+      [4, emptyPayload],
+    ]);
+    const ownerNodes = new Map<unknown, number>([
+      ['mid', 10],
+      ['a', 20],
+    ]);
+    const session = createFakeSession({
+      'DOM.getBoxModel': params => {
+        const backendNodeId = Number(params?.['backendNodeId']);
+
+        boxCalls.push(backendNodeId);
+
+        return NESTED_BOX_MODELS.get(backendNodeId);
+      },
+      'DOM.getFrameOwner': params => {
+        const frameId = String(params?.['frameId']);
+
+        ownerCalls.push(frameId);
+
+        return { backendNodeId: ownerNodes.get(frameId) };
+      },
+      'Page.createIsolatedWorld': params => ({
+        executionContextId: contextByFrame.get(String(params?.['frameId'])),
+      }),
+      'Runtime.evaluate': params => ({
+        result: { value: payloadByContext.get(Number(params?.['contextId'])) },
+      }),
+    });
+
+    const result = await readSensitiveFieldBoxes(session, NESTED_FRAMES, NESTED_ORIGINS);
+
+    expect(result).toStrictEqual({
+      boxes: [{ height: 20, left: 65, top: 97, width: 120 }],
+    });
+    expect(ownerCalls.toSorted()).toStrictEqual(['a', 'mid']);
+    expect(boxCalls.toSorted((left, right) => left - right)).toStrictEqual([10, 20]);
   });
 });
 

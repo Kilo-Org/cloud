@@ -538,6 +538,13 @@ async function deleteWorktreeInternal(
     if (retainedWorkspace && state.kind === 'creating' && plan.action !== 'replay') {
       await fenceCreatingLaunch(state);
     }
+    if (plan.action === 'replay' && plan.exclusive) {
+      // Replay still clears the exclusive workspace artifacts and any adopted
+      // workspace retry, but inside this planning pass rather than a second
+      // serial-queue round-trip.
+      await clearWorkspaceArtifactsForDeletion(platform, storage, db, owners);
+      if (workspace !== null) owners.teardown.clearRetry();
+    }
     await platform.reschedule();
     return {
       plan,
@@ -646,17 +653,60 @@ async function deleteWorktreeInternal(
   }
 
   if (handoff.plan.action === 'replay') {
-    if (handoff.plan.exclusive) {
-      await platform.enqueue(async () => {
-        await clearWorkspaceArtifactsForDeletion(platform, storage, db, owners);
-        if (handoff.adoptedWorkspace) {
-          owners.teardown.clearRetry();
-          await platform.reschedule();
-        }
-      });
-    }
     return { deleted: true, sessionIds: handoff.plan.journal.sessionIds };
   }
+
+  const applyConfirmedDeletion = (
+    confirmation:
+      | { kind: 'shared'; cleanup: { ok: true; sessionIds: string[] } | { ok: false } }
+      | { kind: 'provider'; confirmed: boolean }
+  ): Promise<WorktreeDeletionResult> =>
+    // Phase 3 (serial queue): apply the confirmed result.
+    platform.enqueue(async () => {
+      let confirmedSessionIds: string[] | undefined;
+      if (confirmation.kind === 'shared') {
+        if (!confirmation.cleanup.ok) {
+          throw new WorktreeDeletionIncompleteError('Shared worktree cleanup is not confirmed');
+        }
+        confirmedSessionIds = confirmation.cleanup.sessionIds;
+      } else if (!confirmation.confirmed) {
+        throw new WorktreeDeletionIncompleteError(
+          handoff.plan.action === 'destroy'
+            ? 'Worktree provider deletion is unconfirmed'
+            : handoff.plan.action === 'stop'
+              ? 'Worktree provider stop is unconfirmed'
+              : 'Shared worktree runtime must reconnect before cleanup'
+        );
+      }
+      // Revoke the worktree's routes/grants even for a confirmed stop, so a
+      // failed route cannot keep the sandbox looking shared forever.
+      await revokeWorktreeRoutes(storage, db, owners, handoff.targetSessionIds);
+      owners.worktreeChanges.purge(parsed.worktreeId);
+      if (handoff.plan.exclusive)
+        await clearWorkspaceArtifactsForDeletion(platform, storage, db, owners);
+      if (
+        confirmation.kind === 'provider' &&
+        (handoff.plan.action === 'stop' || handoff.plan.action === 'destroy')
+      ) {
+        // Fence by allocation identity: a sibling prepare may have created a new
+        // allocation while the provider stop ran off-queue.
+        const current = await owners.allocation.read();
+        if (current.allocationId === handoff.plan.allocationId) {
+          await platform.dispatch({ type: 'provider-gone', at: Date.now() });
+        }
+      }
+      const journal = await finishWorktreeDeletion(
+        storage,
+        parsed.worktreeId,
+        handoff.plan,
+        confirmedSessionIds
+      );
+      if (confirmation.kind === 'provider' && handoff.adoptedWorkspace && handoff.plan.exclusive) {
+        owners.teardown.clearRetry();
+        await platform.reschedule();
+      }
+      return { deleted: true, sessionIds: journal.sessionIds };
+    });
 
   if (handoff.plan.action === 'shared') {
     // Phase 2 (off-queue): clean up the shared checkout through the wrapper
@@ -671,60 +721,12 @@ async function deleteWorktreeInternal(
       directory,
       handoff.plan
     );
-    // Phase 3 (serial queue): apply the confirmed result.
-    return platform.enqueue(async () => {
-      if (!cleanup.ok) {
-        throw new WorktreeDeletionIncompleteError('Shared worktree cleanup is not confirmed');
-      }
-      await revokeWorktreeRoutes(storage, db, owners, handoff.targetSessionIds);
-      owners.worktreeChanges.purge(parsed.worktreeId);
-      if (handoff.plan.exclusive)
-        await clearWorkspaceArtifactsForDeletion(platform, storage, db, owners);
-      const journal = await finishWorktreeDeletion(
-        storage,
-        parsed.worktreeId,
-        handoff.plan,
-        cleanup.sessionIds
-      );
-      return { deleted: true, sessionIds: journal.sessionIds };
-    });
+    return applyConfirmedDeletion({ kind: 'shared', cleanup });
   }
 
   // Phase 2 (off-queue): the bounded provider stop or observation.
   const confirmed = await confirmWorktreeRemoval(platform, owners, handoff.plan);
-
-  // Phase 3 (serial queue): apply the confirmed result.
-  return platform.enqueue(async () => {
-    if (!confirmed) {
-      throw new WorktreeDeletionIncompleteError(
-        handoff.plan.action === 'destroy'
-          ? 'Worktree provider deletion is unconfirmed'
-          : handoff.plan.action === 'stop'
-            ? 'Worktree provider stop is unconfirmed'
-            : 'Shared worktree runtime must reconnect before cleanup'
-      );
-    }
-    // Revoke the worktree's routes/grants even for a confirmed stop, so a
-    // failed route cannot keep the sandbox looking shared forever.
-    await revokeWorktreeRoutes(storage, db, owners, handoff.targetSessionIds);
-    owners.worktreeChanges.purge(parsed.worktreeId);
-    if (handoff.plan.exclusive)
-      await clearWorkspaceArtifactsForDeletion(platform, storage, db, owners);
-    if (handoff.plan.action === 'stop' || handoff.plan.action === 'destroy') {
-      // Fence by allocation identity: a sibling prepare may have created a new
-      // allocation while the provider stop ran off-queue.
-      const current = await owners.allocation.read();
-      if (current.allocationId === handoff.plan.allocationId) {
-        await platform.dispatch({ type: 'provider-gone', at: Date.now() });
-      }
-    }
-    const journal = await finishWorktreeDeletion(storage, parsed.worktreeId, handoff.plan);
-    if (handoff.adoptedWorkspace && handoff.plan.exclusive) {
-      owners.teardown.clearRetry();
-      await platform.reschedule();
-    }
-    return { deleted: true, sessionIds: journal.sessionIds };
-  });
+  return applyConfirmedDeletion({ kind: 'provider', confirmed });
 }
 
 /**
@@ -1202,7 +1204,9 @@ export async function resumeWorkspaceTeardown(
   const workspace = readWorkspaceSpec(db);
   if (workspace?.desiredState === 'deleted' && (await workspaceDeletionPending(storage, workspace)))
     platform.waitUntil(finishWorkspaceDeletion(platform, storage, db, owners, workspace));
-  if (owners.teardown.retained()) {
+  const now = Date.now();
+  const retained = owners.teardown.retained();
+  if (retained && retained.retryAt <= now) {
     platform.waitUntil(
       reconcileRetainedWorkspaceDeletion(platform, owners)
         .catch(error => {
@@ -1214,7 +1218,8 @@ export async function resumeWorkspaceTeardown(
         .finally(() => platform.enqueue(async () => platform.reschedule()))
     );
   }
-  if (owners.teardown.release() !== undefined) {
+  const release = owners.teardown.release();
+  if (release !== undefined && release.retryAt <= now) {
     platform.waitUntil(
       reconcileRetainedWorkspaceRelease(platform, db, owners)
         .catch(error => {

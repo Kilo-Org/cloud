@@ -134,6 +134,8 @@ describe('environment', () => {
   it('stands in front of every admin route the worker serves', () => {
     for (const path of READ_ROUTES) expect(adminRouteFor('GET', path)).toBe(ADMIN_READ_ROUTE);
     expect(adminRouteFor('DELETE', DELETE)).toBe(ADMIN_WRITE_ROUTE);
+    expect(adminRouteFor('POST', '/admin/attributions/track')).toBe(ADMIN_WRITE_ROUTE);
+    expect(adminRouteFor('GET', '/admin/attributions/track')).toBeNull();
     expect(adminRouteFor('DELETE', READ)).toBeNull();
     expect(adminRouteFor('GET', DELETE)).toBeNull();
     expect(adminRouteFor('GET', '/admin/unknown')).toBeNull();

@@ -601,7 +601,8 @@ describe('user.linkAuthProvider', () => {
   it.each([
     { flag: 'on', choice: undefined, expected: 'link' },
     { flag: 'on', choice: 'connect', expected: 'connect' },
-    { flag: 'off', choice: 'connect', expected: undefined },
+    { flag: 'off', choice: undefined, expected: undefined },
+    { flag: 'off', choice: 'connect', expected: 'connect' },
   ] as const)(
     'ChatGPT link start signs only the selected intent ($flag, $choice)',
     async ({ flag, choice, expected }) => {

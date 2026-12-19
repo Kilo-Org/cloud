@@ -5,8 +5,9 @@ import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
  * worker's `HYPERDRIVE` binding.
  *
  * `getWorkerDb` creates a new pool per call with `max: 1` — callers should
- * cache the returned client per-request (inside a handler), not at module
- * scope, to match the Workers isolate lifecycle.
+ * keep clients inside a request handler, not at module scope, to match the
+ * Workers isolate lifecycle. Concurrent reads need separate clients, since a
+ * shared client's pool runs them one at a time.
  */
 export function getPgDb(env: Pick<Env, 'HYPERDRIVE'>): WorkerDb {
   return getWorkerDb(env.HYPERDRIVE.connectionString);

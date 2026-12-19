@@ -500,16 +500,14 @@ function OpenAiChatGptCardConnected({
   const handleCodeVerified = async (code: string, challengeId: string) => {
     setIsConnecting(true);
     try {
-      await startOpenAiChatGptConnect(
-        () =>
-          linkMutation.mutateAsync({
-            provider: 'openai',
-            openAiIntent: 'connect',
-            organizationId,
-            code,
-            challengeId,
-          }),
-        organizationId
+      await startOpenAiChatGptConnect(() =>
+        linkMutation.mutateAsync({
+          provider: 'openai',
+          openAiIntent: 'connect',
+          organizationId,
+          code,
+          challengeId,
+        })
       );
     } catch (error) {
       // Only a failed attempt releases the busy state; a successful one

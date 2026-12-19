@@ -15,6 +15,7 @@
     "./export-dispatch-target": "./src/export-dispatch-target.ts",
     "./instance-id": "./src/instance-id.ts",
     "./base64url": "./src/base64url.ts",
+    "./ai-attribution-contracts": "./src/ai-attribution-contracts.ts",
     "./device-session-auth": "./src/device-session-auth.ts",
     "./device-session-close": "./src/device-session-close.ts",
     "./kilo-token-auth": "./src/kilo-token-auth.ts",

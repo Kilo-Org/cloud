@@ -993,6 +993,56 @@ describe('browser_take_screenshot', () => {
     });
   });
 
+  it('reads frame owners only for withheld frame chains when other readable children have no fields', async () => {
+    const { commands, session } = createSession({
+      frameTree: {
+        frameTree: {
+          childFrames: [
+            {
+              frame: {
+                id: 'f1',
+                parentId: 'main',
+                securityOrigin: 'https://pay.example.com',
+                url: 'https://pay.example.com/widget',
+              },
+            },
+            {
+              frame: {
+                id: 'f2',
+                parentId: 'main',
+                securityOrigin: 'https://app.example.com',
+                url: 'https://app.example.com/plain',
+              },
+            },
+          ],
+          frame: {
+            id: 'main',
+            securityOrigin: 'https://app.example.com',
+            url: 'https://app.example.com/dashboard',
+          },
+        },
+      },
+      layoutMetrics: {
+        cssLayoutViewport: { clientHeight: 400, clientWidth: 800 },
+        cssVisualViewport: { pageX: 0, pageY: 0 },
+        layoutViewport: { clientHeight: 400, clientWidth: 800 },
+      },
+    });
+    const { mask } = recordMask();
+
+    const result = await runReadBrowserTool('browser_take_screenshot', { type: 'png' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+      maskScreenshot: mask,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(
+      commands
+        .filter(command => command.method === 'DOM.getFrameOwner')
+        .map(command => command.params?.['frameId'])
+    ).toStrictEqual(['f1']);
+  });
+
   it('masks the forced frame with the viewport geometry, in the image the mask is applied to', async () => {
     const { session } = createSession({
       frameTree: FRAME_TREE_WITH_PAY,

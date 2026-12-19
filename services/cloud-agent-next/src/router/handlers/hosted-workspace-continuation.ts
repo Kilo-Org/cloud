@@ -634,16 +634,18 @@ async function runContinuationEffects(args: {
     status: 'registered',
     modeFallback: firstSource.modeFallback,
   });
-  await recordOperationProgress(db, rowId, {
-    [continuationWorkspaceIdKey]: workspaceId,
-    [continuationDestinationsKey]: destinations,
-  });
-
   // Steps 1..n: clone-only siblings. Each owns its own ledger row and replays it.
   // Resolve the immutable workspace source once and create every sibling
   // concurrently, preserving caller order in the recorded destinations.
   const siblingSources = plan.sources.slice(1);
   if (siblingSources.length > 0) {
+    // Persist step-0 progress before creating siblings so a partial failure
+    // still records the already-created root. On the single-source path the
+    // terminal settlement below updates the same row atomically instead.
+    await recordOperationProgress(db, rowId, {
+      [continuationWorkspaceIdKey]: workspaceId,
+      [continuationDestinationsKey]: destinations,
+    });
     const organizationId = args.organizationId ?? undefined;
     const siblingSteps = await Promise.all(
       siblingSources.map(async (source, offset) => ({
@@ -728,7 +730,10 @@ async function runContinuationEffects(args: {
     rowId,
     status: 'completed',
     outcomeCode: 'ok',
-    canonicalResult: { [continuationDestinationsKey]: destinations },
+    canonicalResult: {
+      [continuationWorkspaceIdKey]: workspaceId,
+      [continuationDestinationsKey]: destinations,
+    },
   });
   if (!settled.settled && settled.row?.status !== 'completed') {
     throw continuationError('session_creation_failed', false);

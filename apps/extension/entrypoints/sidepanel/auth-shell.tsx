@@ -12,18 +12,6 @@ import {
 import type { SignedInAccount } from '@/src/shared/account-credential';
 import type { KiloOrganizationOption } from '@/src/shared/kilo-api-client';
 import { KiloLogo } from '@/src/shared/kilo-logo';
-import type { AnalyticsSettingsState } from './analytics-settings-logic';
-import {
-  FIREFOX_USAGE_DATA_BLOCKED_HINT,
-  applyAnalyticsSettingsLoaded,
-  beginAnalyticsSettingsFlip,
-  completeAnalyticsSettingsFlip,
-  createInitialAnalyticsSettingsState,
-  failAnalyticsSettingsFlip,
-  isAnalyticsSettingsInteractive,
-  resolveAnalyticsOptOutIdentity,
-  shouldShowFirefoxUsageDataHint,
-} from './analytics-settings-logic';
 import { ErrorNotice } from './error-notice';
 import { LocalAgentsSettings } from './local-agents-settings';
 import { MemorySettings } from './memory-settings';
@@ -36,6 +24,9 @@ import { WorkflowSettings } from './workflow-settings';
 
 const iconButtonClassName =
   'flex size-8 items-center justify-center rounded-md border border-border bg-surface-overlay text-foreground-on-secondary transition hover:bg-surface-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring ring-offset-2 ring-offset-surface-background';
+
+const ANALYTICS_SAVE_ERROR_MESSAGE = "Couldn't save the setting. Try again.";
+const FIREFOX_USAGE_DATA_BLOCKED_HINT = 'Firefox is blocking usage data collection.';
 
 const IconButton = ({
   ariaLabel,
@@ -56,18 +47,20 @@ export const AnalyticsSettingsRow = ({
 }: {
   userEmail: string | undefined;
 }): JSX.Element => {
-  const [state, setState] = useState<AnalyticsSettingsState>(createInitialAnalyticsSettingsState);
+  const [checked, setChecked] = useState(true);
+  const [firefoxUsageDataGranted, setFirefoxUsageDataGranted] = useState(true);
+  const [status, setStatus] = useState<'idle' | 'loading' | 'saving'>('loading');
   const [loadError, setLoadError] = useState(false);
+  const [saveError, setSaveError] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
-  const interactive = isAnalyticsSettingsInteractive(state);
-  const showFirefoxHint = shouldShowFirefoxUsageDataHint(state.firefoxUsageDataGranted);
+  const interactive = status === 'idle';
 
   useEffect(() => {
     let cancelled = false;
 
     void (async () => {
       try {
-        const [optedOut, firefoxUsageDataGranted] = await Promise.all([
+        const [optedOut, granted] = await Promise.all([
           loadAnalyticsOptOut(storage),
           getFirefoxUsageDataGranted(),
         ]);
@@ -77,12 +70,10 @@ export const AnalyticsSettingsRow = ({
         }
 
         setLoadError(false);
-        setState(
-          applyAnalyticsSettingsLoaded({
-            firefoxUsageDataGranted,
-            optedOut,
-          })
-        );
+        setSaveError(false);
+        setChecked(!optedOut);
+        setFirefoxUsageDataGranted(granted);
+        setStatus('idle');
       } catch {
         if (cancelled) {
           return;
@@ -98,23 +89,29 @@ export const AnalyticsSettingsRow = ({
   }, [loadAttempt]);
 
   const onToggle = (): void => {
-    const started = beginAnalyticsSettingsFlip(state);
-    if (started === null) {
+    if (status !== 'idle') {
       return;
     }
 
-    setState(started.state);
+    const nextChecked = !checked;
+    const optedOut = !nextChecked;
+    const identity =
+      !optedOut && userEmail !== undefined && userEmail.trim().length > 0
+        ? { email: userEmail }
+        : undefined;
+
+    setChecked(nextChecked);
+    setSaveError(false);
+    setStatus('saving');
 
     void (async () => {
       try {
-        await setAnalyticsOptOut(
-          storage,
-          started.optedOut,
-          resolveAnalyticsOptOutIdentity(started.optedOut, userEmail)
-        );
-        setState(current => completeAnalyticsSettingsFlip(current));
+        await setAnalyticsOptOut(storage, optedOut, identity);
+        setStatus('idle');
       } catch {
-        setState(current => failAnalyticsSettingsFlip(current, started.priorChecked));
+        setChecked(!nextChecked);
+        setSaveError(true);
+        setStatus('idle');
       }
     })();
   };
@@ -128,22 +125,22 @@ export const AnalyticsSettingsRow = ({
           <p className="type-label mt-0.5 leading-4 text-foreground-muted">
             Helps improve Kilo. No page content is collected.
           </p>
-          {showFirefoxHint ? (
+          {firefoxUsageDataGranted ? null : (
             <p className="type-label mt-1 leading-4 text-foreground-muted">
               {FIREFOX_USAGE_DATA_BLOCKED_HINT}
             </p>
-          ) : null}
-          {state.errorMessage === null ? null : (
-            <p className="type-label mt-1 leading-4 text-status-red-400">{state.errorMessage}</p>
           )}
+          {saveError ? (
+            <p className="type-label mt-1 leading-4 text-status-red-400">
+              {ANALYTICS_SAVE_ERROR_MESSAGE}
+            </p>
+          ) : null}
         </div>
         <button
-          aria-checked={state.checked}
+          aria-checked={checked}
           aria-label="Share usage analytics"
           className={`relative mt-0.5 h-5 w-9 shrink-0 rounded-full border transition outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring ring-offset-2 ring-offset-surface-background disabled:cursor-not-allowed disabled:bg-surface-selected ${
-            state.checked
-              ? 'border-brand-primary bg-brand-primary'
-              : 'border-border bg-surface-overlay'
+            checked ? 'border-brand-primary bg-brand-primary' : 'border-border bg-surface-overlay'
           }`}
           disabled={!interactive}
           onClick={onToggle}
@@ -153,7 +150,7 @@ export const AnalyticsSettingsRow = ({
           <span
             aria-hidden="true"
             className={`absolute top-0.5 size-3.5 rounded-full transition ${
-              state.checked ? 'left-4 bg-brand-primary-foreground' : 'left-0.5 bg-foreground-muted'
+              checked ? 'left-4 bg-brand-primary-foreground' : 'left-0.5 bg-foreground-muted'
             }`}
           />
         </button>

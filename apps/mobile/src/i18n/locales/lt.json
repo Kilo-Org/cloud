@@ -228,6 +228,7 @@
   },
   "login": {
     "welcome": "Sveiki atvykę",
+    "subtitle": "Prisijunkite, kad tęstumėte „Kilo“.",
     "logo": "Kilo logotipas",
     "organizationUsesSso": "Jūsų organizacija naudoja bendrąjį prisijungimą.",
     "continueWithSso": "Tęsti naudojant SSO",
@@ -377,13 +378,6 @@
     },
     "signInMethods": {
       "title": "Prisijungimo būdai",
-      "unlink": "Atsieti",
-      "unlinkProvider": "Atsieti {{provider}}",
-      "unlinkTitle": "Atsieti {{provider}}?",
-      "unlinkMessage": "Nebegalėsite prisijungti per {{provider}}. Kiti jūsų prisijungimo būdai liks nepakeisti.",
-      "unlinked": "Atsieta: {{provider}}",
-      "lastMethod": "Negalite atsieti savo vienintelio prisijungimo būdo. Pirmiausia susiekite kitą būdą.",
-      "notLinked": "{{provider}} nebėra susietas su jūsų paskyra.",
       "linkAnother": "Susieti kitą teikėją",
       "linkAnotherSubtitle": "Atidaro susietų paskyrų puslapį svetainėje kilo.ai",
       "emptyTitle": "Prisijungimo būdų nėra",

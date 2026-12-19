@@ -1157,7 +1157,6 @@ describe('createNetworkErrorFetch status policy', () => {
     'organizations.securityAgent.saveConfig',
     'codeReviews.get',
     'githubPrReview.listChecks',
-    'user.unlinkAuthProvider',
   ])('records a caller-rendered FORBIDDEN on %s as a breadcrumb', async procedure => {
     // Each named screen presents this refusal itself (a failed-send
     // indicator, a permission state, or terminal save copy), so the network

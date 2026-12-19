@@ -181,6 +181,23 @@ describe('webmcp tool discovery', () => {
     await expect(discoverWebMcpTools(7)).resolves.toStrictEqual(withOrigin);
   });
 
+  it('returns undefined when a tool descriptor is malformed', async () => {
+    mocks.sendMessage.mockReset();
+    mocks.sendMessage.mockResolvedValueOnce({
+      ok: true,
+      result: {
+        ok: true,
+        value: {
+          ...discoveryResult,
+          tools: [{ ...discoveryResult.tools[0], name: 42 }],
+        },
+      },
+      type: WEB_MCP_DISCOVER_MESSAGE,
+    });
+
+    await expect(discoverWebMcpTools(7)).resolves.toBeUndefined();
+  });
+
   it('returns undefined when tabOrigin is not a string', async () => {
     mocks.sendMessage.mockReset();
     mocks.sendMessage.mockResolvedValueOnce({

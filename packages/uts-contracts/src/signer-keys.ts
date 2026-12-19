@@ -14,8 +14,10 @@ import {
  * The mint Worker's named entrypoint that answers the feed Worker's signer-keys read. Only the
  * feed Worker binds it, with `props: { caller: '<feed deployment name>' }`; a service binding
  * delivers `props` to a named entrypoint, as for the STS broker. Placement does not apply to a
- * named entrypoint, so the read and its 16 signer calls run where the feed Worker runs
- * (design 5.2, 5.7).
+ * named entrypoint, so it runs where the feed Worker runs, but it does not read the signer
+ * objects in place: each read forwards to one of the mint Worker's 8 EU `UtsKeySetDO` key-set
+ * shards (`<environment>:keyset:<0-7>`), which serve a 5-second cached combined answer or read
+ * the 16 signer objects and 2 feed objects for all feed isolates (design 3, 5.2, 5.7).
  */
 export const UTS_SIGNER_KEYS_ENTRYPOINT = 'SignerKeys';
 

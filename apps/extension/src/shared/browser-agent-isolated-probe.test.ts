@@ -625,14 +625,21 @@ describe('isolated frame list', () => {
     });
   });
 
-  it('names the frame a frame element hosts, and nothing for any other element', () => {
+  it('answers a frame element’s classification and hosted frame, and only classification elsewhere', () => {
     const page =
       '<iframe id="pay" src="https://pay.example.com/"></iframe><button id="go">Go</button>';
 
-    expect(runInPage(page, 'hosted', { frameIdOf: () => 12, selector: '#pay' })).toStrictEqual({
+    expect(runInPage(page, 'target', { frameIdOf: () => 12, selector: '#pay' })).toStrictEqual({
       frameId: 12,
+      probe: { fields: [], paymentFormSubmit: false },
     });
-    expect(runInPage(page, 'hosted', { frameIdOf: () => 12, selector: '#go' })).toStrictEqual({});
+    expect(runInPage(page, 'target', { frameIdOf: () => 12, selector: '#go' })).toStrictEqual({
+      probe: { fields: [], paymentFormSubmit: false },
+    });
+    expect(runInPage(page, 'target', { frameIdOf: () => -1, selector: '#pay' })).toStrictEqual({
+      frameId: null,
+      probe: { fields: [], paymentFormSubmit: false },
+    });
   });
 
   it('asks for the hosted frame’s read grant when a call targets its frame element', async () => {
@@ -643,7 +650,7 @@ describe('isolated frame list', () => {
           parentFrameId: null,
           url: 'https://shop.example.com/',
         },
-        hosted: { frameId: 12 },
+        target: { frameId: 12 },
       },
       12: {
         frame: {
@@ -683,7 +690,7 @@ describe('isolated frame list', () => {
           parentFrameId: null,
           url: 'https://shop.example.com/',
         },
-        hosted: { frameId: 12 },
+        target: { frameId: 12 },
       },
       12: {
         frame: {
@@ -735,7 +742,7 @@ describe('isolated frame list', () => {
           parentFrameId: null,
           url: 'https://shop.example.com/',
         },
-        hosted: { frameId: null },
+        target: { frameId: null },
       },
     });
 
@@ -786,6 +793,55 @@ describe('isolated sensitive classification', () => {
     });
   });
 
+  it('probes a targeted selector once for frame resolution and classification', async () => {
+    const probeKinds: string[] = [];
+    const delegate = fakeProbe({
+      0: {
+        frame: {
+          origin: 'https://shop.example.com',
+          parentFrameId: null,
+          url: 'https://shop.example.com/',
+        },
+        target: {
+          probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false },
+        },
+      },
+    });
+    const probe: IsolatedAgentProbe = (request, frameIds) => {
+      probeKinds.push(request.kind);
+
+      return delegate(request, frameIds);
+    };
+
+    await expect(
+      preflightAgentCall({
+        args: { target: '#pw' },
+        authorized: [{ class: 'act', origin: 'https://shop.example.com' }],
+        consumeStepToken: () => ({ ok: false }),
+        readWebMcpTools: noWebMcpTools,
+        session: { ...sessionWith(probe), takeDownloads: () => [] },
+        sessionHandle: 'session-1',
+        stepTokens: [],
+        tabId: 7,
+        toolName: 'browser_click',
+      })
+    ).resolves.toMatchObject({
+      failure: {
+        items: [
+          {
+            class: 'sensitive',
+            origin: 'https://shop.example.com',
+            reason: SENSITIVE_REASON.password,
+          },
+        ],
+        kind: 'needs_permission',
+      },
+      ok: false,
+    });
+
+    expect(probeKinds.filter(kind => kind === 'target')).toHaveLength(1);
+  });
+
   it('names the frame that holds focus when the page cannot look into it', async () => {
     const probe = fakeProbe({ 0: { focused: { frameId: 12 } } });
 
@@ -813,12 +869,10 @@ describe('isolated refs inside a child frame', () => {
       fakeProbe({
         0: {
           frame: { origin: SHOP, owners: [4], parentFrameId: null, url: `${SHOP}/` },
-          hosted: {},
           target: targets.shop,
         },
         4: {
           frame: { origin: PAY, owners: [], parentFrameId: 0, url: `${PAY}/` },
-          hosted: {},
           target: targets.pay,
         },
       })
@@ -905,11 +959,10 @@ describe('isolated refs inside a child frame', () => {
       isolatedProbe: fakeProbe({
         0: {
           frame: { origin: SHOP, owners: [4], parentFrameId: null, url: `${SHOP}/` },
-          hosted: {},
         },
         4: {
           frame: { origin: PAY, owners: [6], parentFrameId: 0, url: `${PAY}/` },
-          hosted: { frameId: 6 },
+          target: { frameId: 6 },
         },
         6: { frame: { origin: ADS, owners: [], parentFrameId: 4, url: `${ADS}/` } },
       }),
@@ -940,11 +993,10 @@ describe('isolated refs inside a child frame', () => {
       isolatedProbe: fakeProbe({
         0: {
           frame: { origin: SHOP, owners: [4], parentFrameId: null, url: `${SHOP}/` },
-          hosted: {},
         },
         4: {
           frame: { origin: PAY, owners: [6], parentFrameId: 0, url: `${PAY}/` },
-          hosted: { frameId: 6 },
+          target: { frameId: 6 },
         },
         6: { frame: { origin: ADS, owners: [], parentFrameId: 4, url: `${ADS}/` } },
       }),
@@ -981,7 +1033,6 @@ describe('isolated refs inside a child frame', () => {
       isolatedProbe: fakeProbe({
         0: {
           frame: { origin: GITHUB, owners: [4], parentFrameId: null, url: `${GITHUB}/` },
-          hosted: {},
           target: PLAIN,
         },
         4: {
@@ -991,7 +1042,6 @@ describe('isolated refs inside a child frame', () => {
             parentFrameId: 0,
             url: `${GITHUB}/login/oauth/authorize?client_id=x`,
           },
-          hosted: {},
           target: PLAIN,
         },
       }),

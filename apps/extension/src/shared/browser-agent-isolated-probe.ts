@@ -14,7 +14,7 @@ import type { EvalTabResult } from './tab-debugger';
 
 /** What one probe run asks the page; `selector` names a `target` probe's element. */
 export interface IsolatedProbeRequest {
-  readonly kind: 'boxes' | 'focused' | 'frame' | 'hosted' | 'presence' | 'target';
+  readonly kind: 'boxes' | 'focused' | 'frame' | 'presence' | 'target';
   readonly selector?: string;
 }
 
@@ -44,6 +44,17 @@ export interface IsolatedTargetProbe {
   readonly paymentFormSubmit: boolean;
 }
 
+/**
+ * One `target` probe's answer: the single matched element's classification,
+ * and, for an `<iframe>`/`<frame>`, the frame it hosts. A frame the browser
+ * cannot name stays distinct from a non-frame element by keeping the key with
+ * an undefined `frameId`.
+ */
+export interface IsolatedTargetProbeAnswer {
+  readonly probe?: IsolatedTargetProbe | undefined;
+  readonly hostedFrame?: { readonly frameId: string | undefined } | undefined;
+}
+
 /** The WebExtension frame id of a tab's top-level document. */
 export const MAIN_FRAME_ID = 0;
 
@@ -58,7 +69,10 @@ const targetProbeSchema = z.object({
   fields: z.array(z.object({ kind: z.string() })),
   paymentFormSubmit: z.boolean(),
 });
-const targetPayloadSchema = z.object({ probe: targetProbeSchema.optional() });
+const targetPayloadSchema = z.object({
+  frameId: z.number().nullable().optional(),
+  probe: targetProbeSchema.optional(),
+});
 const focusedPayloadSchema = z.object({
   frameId: z.number().nullable().optional(),
   probe: targetProbeSchema.optional(),
@@ -157,37 +171,30 @@ export const readIsolatedFrames = async (probe: IsolatedAgentProbe): Promise<Iso
   return { complete: main.length > 0, frames: [...main, ...children], owners };
 };
 
-/** The classification of the one element a selector names in frame `frameId`, or nothing when it names none or several. */
+/**
+ * The combined answer for the one element a selector names in frame
+ * `frameId`: its classification and, when it is an `<iframe>`/`<frame>`, its
+ * hosted frame. Nothing when the selector names none or several, or the
+ * payload is malformed.
+ */
 export const readIsolatedTargetProbe = async (
   probe: IsolatedAgentProbe,
   selector: string,
   frameId: number = MAIN_FRAME_ID
-): Promise<IsolatedTargetProbe | undefined> => {
+): Promise<IsolatedTargetProbeAnswer | undefined> => {
   const [answer] = await runProbe(probe, { kind: 'target', selector }, [frameId]);
+  const payload = parsePayload(answer?.result, targetPayloadSchema);
 
-  return parsePayload(answer?.result, targetPayloadSchema)?.probe;
-};
-
-const hostedPayloadSchema = z.object({ frameId: z.number().nullable().optional() });
-
-/**
- * Whether a selector names one `<iframe>`/`<frame>` of frame `frameId`'s
- * document, and the frame it hosts: `undefined` for any other element,
- * `{ frameId: undefined }` for a frame element whose frame the browser cannot name.
- */
-export const readIsolatedHostedFrame = async (
-  probe: IsolatedAgentProbe,
-  selector: string,
-  frameId: number = MAIN_FRAME_ID
-): Promise<{ readonly frameId: string | undefined } | undefined> => {
-  const [answer] = await runProbe(probe, { kind: 'hosted', selector }, [frameId]);
-  const payload = parsePayload(answer?.result, hostedPayloadSchema);
-
-  if (payload === undefined || !('frameId' in payload)) {
+  if (payload === undefined) {
     return undefined;
   }
 
-  return { frameId: payload.frameId === null ? undefined : String(payload.frameId) };
+  return {
+    ...(payload.probe === undefined ? {} : { probe: payload.probe }),
+    ...('frameId' in payload
+      ? { hostedFrame: { frameId: payload.frameId === null ? undefined : String(payload.frameId) } }
+      : {}),
+  };
 };
 
 /**

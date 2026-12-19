@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Benvido",
+    "subtitle": "Inicia sesión para continuar en Kilo.",
     "logo": "Logotipo de Kilo",
     "organizationUsesSso": "A túa organización usa o inicio de sesión único.",
     "continueWithSso": "Continuar con SSO",
@@ -375,13 +376,6 @@
     },
     "signInMethods": {
       "title": "Métodos de inicio de sesión",
-      "unlink": "Desvincular",
-      "unlinkProvider": "Desvincular {{provider}}",
-      "unlinkTitle": "Desvincular {{provider}}?",
-      "unlinkMessage": "Xa non poderás iniciar sesión con {{provider}}. Os teus outros métodos mantéñense igual.",
-      "unlinked": "Desvinculouse {{provider}}",
-      "lastMethod": "Non podes desvincular o teu único método de inicio de sesión. Vincula primeiro outro método.",
-      "notLinked": "{{provider}} xa non está vinculado á túa conta.",
       "linkAnother": "Vincular outro provedor",
       "linkAnotherSubtitle": "Abre a páxina de contas conectadas en kilo.ai",
       "emptyTitle": "Non hai métodos de inicio de sesión",

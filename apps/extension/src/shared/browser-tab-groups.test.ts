@@ -16,6 +16,13 @@ import type {
   PersistedTabGroupSession,
 } from './browser-tab-groups';
 
+/** Lets queued persistence work settle before the test clears its mocks. */
+const flushPendingWork = (): Promise<void> =>
+  // eslint-disable-next-line promise/avoid-new -- a macrotask flushes the in-flight write drain
+  new Promise<void>(resolve => {
+    setTimeout(resolve, 0);
+  });
+
 const createGroupMock = (id: number) =>
   vi.fn(async (_options: { readonly tabIds: number[] }) => id);
 
@@ -232,6 +239,47 @@ describe('browser tab groups', () => {
     expect(controller.listSessions()).toStrictEqual([
       { ended: true, groupId: 3, sessionHandle: 's1', tabs: [17], title: 'Report' },
     ]);
+  });
+
+  it('updates a recorded group synchronously and writes the ended session once', async () => {
+    const update = createUpdateMock();
+    const tabGroupOf = vi.fn(async () => 3);
+    const write = vi.fn(async () => undefined);
+    const controller = createBrowserTabGroupController({
+      api: { group: async () => 3, tabGroupOf, update },
+      persistence: { read: async () => undefined, write },
+    });
+    await controller.openSession({ controllerId: 'c1', sessionHandle: 's1', title: 'Report' });
+    await controller.shareActiveTab({ sessionHandle: 's1', tabId: 17 });
+    await flushPendingWork();
+    update.mockClear();
+    tabGroupOf.mockClear();
+    write.mockClear();
+
+    const firstWrite = Promise.withResolvers<void>();
+    let closeWrites = 0;
+
+    write.mockImplementation(async () => {
+      closeWrites++;
+      if (closeWrites === 1) {
+        await firstWrite.promise;
+      }
+    });
+
+    const closing = controller.closeSession({ sessionHandle: 's1' });
+
+    // The recorded id needs no tab lookup or async hop before the update starts.
+    expect(tabGroupOf).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledWith(3, {
+      collapsed: true,
+      color: 'grey',
+      title: 'Kilo · ended',
+    });
+    await closing;
+    firstWrite.resolve();
+    await flushPendingWork();
+    // eslint-disable-next-line vitest/prefer-called-once -- close persists ended state once.
+    expect(write).toHaveBeenCalledTimes(1);
   });
 
   it('resolves closeSession for an unknown session without throwing', async () => {

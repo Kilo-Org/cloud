@@ -3,6 +3,7 @@ import { cookies, headers } from 'next/headers';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { signPurposeJwt, verifyPurposeJwt } from '@/lib/auth/purpose-jwt-secret';
+import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
@@ -84,10 +85,8 @@ export async function createAccountLinkingSession(params: {
 
   const cookieStore = await cookies();
   if (openAiIntentId !== undefined) {
-    const setup = browserSessionSetup();
-    if (targetProvider !== 'openai' || setup === null)
-      throw new Error('ChatGPT connect is unavailable');
-    const secure = setup.appOrigin.startsWith('https://');
+    if (targetProvider !== 'openai') throw new Error('ChatGPT connect is unavailable');
+    const secure = (browserSessionSetup()?.appOrigin ?? NEXTAUTH_URL).startsWith('https://');
     const cookieHeader = (await headers()).get('cookie');
     let unboundSession: Parameters<typeof registerOpenAiConnectIntent>[0]['unboundSession'];
     if (!hasBrowserBinding(cookieHeader) && !hasScopedBrowserAuthority(cookieHeader)) {
@@ -200,7 +199,7 @@ export function isLinkingWebSession(
   return webSessionId !== undefined && hashWebSessionId(webSessionId) === session.webSessionIdHash;
 }
 
-async function clearAccountLinkingSession(): Promise<void> {
+export async function clearAccountLinkingSession(): Promise<void> {
   const cookieStore = await cookies();
   cookieStore.delete(LINKING_COOKIE_NAME);
 }

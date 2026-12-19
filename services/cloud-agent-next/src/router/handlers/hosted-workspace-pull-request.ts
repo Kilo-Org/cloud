@@ -13,7 +13,6 @@ import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import {
   createGitHubEgressFetchForOrganization,
   GITHUB_EGRESS_CALLER,
-  GitHubEgressStsBindingMissingError,
 } from '../../scm-broker/github-egress.js';
 import {
   getHostedWorkspacePullRequestFileInput,
@@ -382,8 +381,7 @@ const HOSTED_PULL_REQUEST_EGRESS_REFUSED_EVENT = 'hosted_workspace_pull_request_
 type HostedPullRequestEgressRefusalCode =
   | 'egress_route_lookup_failed'
   | 'egress_installation_owner_mismatch'
-  | 'egress_installation_lookup_failed'
-  | 'egress_sts_binding_missing';
+  | 'egress_installation_lookup_failed';
 
 /** A bounded cause for a failed route lookup; closed codes identify installation failures. */
 function routeLookupFailureReason(error: unknown): string {
@@ -474,12 +472,8 @@ async function resolveInstallationCredential(
             ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
           }),
         };
-      } catch (error) {
-        // A missing STS binding has no lower-layer line; the egress client logs an invalid origin.
-        if (error instanceof GitHubEgressStsBindingMissingError) {
-          logHostedPullRequestEgressRefusal('egress_sts_binding_missing');
-        }
-        // The egress configuration is unusable; the read fails instead of using the direct path.
+      } catch {
+        // The egress client logs the configuration failure; the read fails instead of using the direct path.
         return { kind: 'unavailable', reason: 'github_unavailable' };
       }
     }

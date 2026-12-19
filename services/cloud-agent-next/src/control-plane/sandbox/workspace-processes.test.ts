@@ -10,6 +10,7 @@ import {
   pendingSandboxProcessSignals,
   readSandboxProcess,
   reconcileSandboxProcesses,
+  recordSandboxProcessExit,
   type SandboxProcessDatabase,
 } from './sandbox-processes.js';
 import { WorkspaceProcesses } from './workspace-processes.js';
@@ -335,6 +336,50 @@ describe('pending process signals', () => {
         pendingSignalRequestId: null,
       });
     }
+  });
+
+  it('keeps the first terminal exit record when a duplicate exit frame arrives', async () => {
+    const { db, statements, addProcess } = await sqliteFixture();
+    addProcess({
+      pid: 'duplicate-exit',
+      status: 'running',
+      allocationGeneration: 'alloc-1',
+    });
+    statements.length = 0;
+
+    const first = recordSandboxProcessExit(db, {
+      pid: 'duplicate-exit',
+      exitCode: 0,
+      signal: null,
+      timedOut: false,
+      error: null,
+      endedAt: 100,
+    });
+    const duplicate = recordSandboxProcessExit(db, {
+      pid: 'duplicate-exit',
+      exitCode: 1,
+      signal: 'KILL',
+      timedOut: true,
+      error: 'late',
+      endedAt: 200,
+    });
+
+    expect(first).toMatchObject({
+      status: 'exited',
+      exitCode: 0,
+      signal: null,
+      timedOut: false,
+      error: null,
+      endedAt: 100,
+    });
+    expect(duplicate).toEqual(first);
+    expect(statements).toHaveLength(3);
+    for (const statement of statements.slice(0, 2)) {
+      expect(statement.sql).toMatch(/^\s*update\b/i);
+      expect(statement.sql).toMatch(/\breturning\b/i);
+    }
+    expect(statements[2].sql).toMatch(/^\s*select\b/i);
+    expect(readSandboxProcess(db, 'duplicate-exit')).toEqual(first);
   });
 
   it('schedules the earliest running pending signal expiry', async () => {

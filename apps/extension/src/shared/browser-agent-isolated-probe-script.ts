@@ -381,21 +381,17 @@ export const runIsolatedAgentProbe = (
     const matches = document.querySelectorAll(selector);
     const [element] = matches;
 
-    return JSON.stringify(
-      matches.length === 1 && element !== undefined ? { probe: classify(element) } : {}
-    );
-  }
-
-  if (kind === 'hosted') {
-    const matches = document.querySelectorAll(selector);
-    const [element] = matches;
-    const owner =
-      matches.length === 1 &&
-      element !== undefined &&
-      ['frame', 'iframe'].includes(htmlNameOf(element));
+    if (matches.length !== 1 || element === undefined) {
+      return '{}';
+    }
 
     // A frame element belongs to this document but shows another one: a call on it needs the hosted frame's origin.
-    return JSON.stringify(owner ? { frameId: frameIdOf(element) } : {});
+    const owner = ['frame', 'iframe'].includes(htmlNameOf(element));
+
+    return JSON.stringify({
+      probe: classify(element),
+      ...(owner ? { frameId: frameIdOf(element) } : {}),
+    });
   }
 
   if (kind === 'focused') {

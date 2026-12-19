@@ -83,6 +83,7 @@ import { organizationSsoRouter } from '@/routers/organizations/organization-sso-
 import { organizationAuditLogRouter } from '@/routers/organizations/organization-audit-log-router';
 import { organizationAdminRouter } from '@/routers/organizations/organization-admin-router';
 import { organizationModesRouter } from '@/routers/organizations/organization-modes-router';
+import { organizationAiAttributionRouter } from '@/routers/organizations/organization-ai-attribution-router';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 import { organizationReviewAgentRouter } from '@/routers/organizations/organization-code-reviews-router';
@@ -229,6 +230,7 @@ export const organizationsRouter = createTRPCRouter({
   auditLogs: organizationAuditLogRouter,
   admin: organizationAdminRouter,
   modes: organizationModesRouter,
+  aiAttribution: organizationAiAttributionRouter,
   reviewAgent: organizationReviewAgentRouter,
   cloudAgentNext: organizationCloudAgentNextRouter,
   awsCompute: organizationAwsComputeRouter,

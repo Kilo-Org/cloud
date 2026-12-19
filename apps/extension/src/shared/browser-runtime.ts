@@ -111,9 +111,7 @@ export interface BrowserToolRunInput {
   readonly agent?: BrowserAgentCallContext | undefined;
   readonly arguments: unknown;
   readonly caller: BrowserCaller;
-  readonly options?:
-    | Pick<BrowserToolDispatchOptions, 'now' | 'webMcpDiscover' | 'webMcpExecute'>
-    | undefined;
+  readonly options?: Pick<BrowserToolDispatchOptions, 'now'> | undefined;
   /**
    * The call the model made, when the transport runs an equivalent one for it
    * (`browser_tabs new` becomes a navigate on the tab it opened). The step a
@@ -4132,10 +4130,6 @@ export const createBrowserRuntime = ({
         // The call returns when the dialog opens; the action finishes on its own once the dialog is answered.
         const dialogWatch = watchForDialog(runSession.watchDialogs);
 
-        // A CLI agent's call carries no options, so the runtime supplies the WebMCP hooks itself; the panel's message supplies its own.
-        const webMcpDiscover = options?.webMcpDiscover ?? runtimeWebMcpHooks.webMcpDiscover;
-        const webMcpExecute = options?.webMcpExecute ?? runtimeWebMcpHooks.webMcpExecute;
-
         try {
           dispatched = true;
 
@@ -4175,8 +4169,12 @@ export const createBrowserRuntime = ({
                   }),
               readFrames,
               ...(options?.now === undefined ? {} : { now: options.now }),
-              ...(webMcpDiscover === undefined ? {} : { webMcpDiscover }),
-              ...(webMcpExecute === undefined ? {} : { webMcpExecute }),
+              ...(runtimeWebMcpHooks.webMcpDiscover === undefined
+                ? {}
+                : { webMcpDiscover: runtimeWebMcpHooks.webMcpDiscover }),
+              ...(runtimeWebMcpHooks.webMcpExecute === undefined
+                ? {}
+                : { webMcpExecute: runtimeWebMcpHooks.webMcpExecute }),
             },
             session: runSession,
             toolName: runToolName,

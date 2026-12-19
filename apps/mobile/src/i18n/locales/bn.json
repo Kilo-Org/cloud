@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "স্বাগতম",
+    "subtitle": "Kilo-তে চালিয়ে যেতে সাইন ইন করুন।",
     "logo": "Kilo-র লোগো",
     "organizationUsesSso": "আপনার সংস্থা সিঙ্গেল সাইন-অন ব্যবহার করে।",
     "continueWithSso": "SSO দিয়ে চালিয়ে যান",
@@ -375,13 +376,6 @@
     },
     "signInMethods": {
       "title": "সাইন-ইন পদ্ধতি",
-      "unlink": "আনলিংক করুন",
-      "unlinkProvider": "{{provider}} আনলিংক করুন",
-      "unlinkTitle": "{{provider}} আনলিংক করবেন?",
-      "unlinkMessage": "আপনি আর {{provider}} দিয়ে সাইন ইন করতে পারবেন না। আপনার অন্য পদ্ধতিগুলো আগের মতোই থাকবে।",
-      "unlinked": "{{provider}} আনলিংক করা হয়েছে",
-      "lastMethod": "আপনি আপনার একমাত্র সাইন-ইন পদ্ধতি আনলিংক করতে পারবেন না। আগে আরেকটি পদ্ধতি লিংক করুন।",
-      "notLinked": "{{provider}} এখন আর আপনার অ্যাকাউন্টের সাথে লিংক করা নেই।",
       "linkAnother": "আরেকটি প্রোভাইডার লিংক করুন",
       "linkAnotherSubtitle": "kilo.ai-তে সংযুক্ত অ্যাকাউন্টের পেজ খোলে",
       "emptyTitle": "কোনো সাইন-ইন পদ্ধতি নেই",

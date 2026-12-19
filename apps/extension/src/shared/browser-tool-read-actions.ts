@@ -34,7 +34,6 @@ import {
   filterAgentNetworkRequests,
   frameWithOwnerNode,
   readAgentScreenshotGeometry,
-  readFrameOwners,
   readSensitiveFieldBoxes,
   readWithheldFrameBoxes,
   withheldFramesOf,
@@ -738,19 +737,10 @@ const readAgentMaskBoxes = async (
 
   const { frames } = inventory;
   const withheld = withheldFramesOf(frames, deps.agentScope.readableOrigins);
-  // One owner read per child frame, shared by both box readers.
-  const owners =
-    withheld.length === 0
-      ? undefined
-      : await readFrameOwners(
-          deps.session,
-          frames.filter(frame => frame.parentId !== undefined).map(frame => frame.id)
-        );
   const [maskedRegions, fields] = await Promise.all([
-    readWithheldFrameBoxes(deps.session, frames, withheld, owners === undefined ? {} : { owners }),
+    readWithheldFrameBoxes(deps.session, frames, withheld),
     readSensitiveFieldBoxes(deps.session, frames, deps.agentScope.readableOrigins, {
       childSessions: inventory.childSessions,
-      ...(owners === undefined ? {} : { owners }),
     }),
   ]);
 

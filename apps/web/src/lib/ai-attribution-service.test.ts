@@ -1,8 +1,10 @@
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
+  AIAttributionServiceError,
   deleteAIAttribution,
   getAIAttributionDebugData,
   getFileAttributionEvents,
+  trackAIAttribution,
 } from './ai-attribution-service';
 
 const mockStsToken = jest.fn<Promise<string>, [string, { audience: string; scope: string }]>();
@@ -126,6 +128,22 @@ describe('sts', () => {
       scope: 'ai-attribution:admin.write',
       run: () => deleteAIAttribution({ ...fixture, attribution_id: 7 }),
     },
+    {
+      name: 'POST /admin/attributions/track',
+      path: '/admin/attributions/track',
+      method: 'POST',
+      scope: 'ai-attribution:admin.write',
+      run: () =>
+        trackAIAttribution({
+          ...fixture,
+          user_id: 'user-example',
+          branch: 'main',
+          status: 'accepted',
+          task_id: null,
+          lines_added: [],
+          lines_removed: [],
+        }),
+    },
   ];
 
   test.each(calls)(
@@ -184,5 +202,95 @@ describe('sts', () => {
         reason: 'mint_failed',
       }
     );
+  });
+});
+
+describe('trackAIAttribution', () => {
+  const trackRequest = {
+    organization_id: fixture.organization_id,
+    user_id: 'user-example',
+    project_id: fixture.project_id,
+    branch: 'main',
+    file_path: fixture.file_path,
+    status: 'accepted' as const,
+    task_id: null,
+    lines_added: [{ line_number: 0, line_hash: 'a'.repeat(40) }],
+    lines_removed: [{ line_number: 1, line_hash: '' }],
+  };
+  const trackResult = {
+    id: 42,
+    user_id: trackRequest.user_id,
+    project_id: trackRequest.project_id,
+    organization_id: trackRequest.organization_id,
+    branch: trackRequest.branch,
+    file_path: trackRequest.file_path,
+    status: trackRequest.status,
+    task_id: null,
+    created_at: '2026-01-01T00:00:00.000Z',
+    linesAdded: 1,
+    linesRemoved: 1,
+  };
+
+  it('serializes the payload as JSON and returns the parsed attribution', async () => {
+    setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: SECRET });
+    fetchSpy.mockResolvedValue(
+      new Response(JSON.stringify({ success: true, data: trackResult }), {
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    await expect(trackAIAttribution(trackRequest)).resolves.toEqual(trackResult);
+
+    const [requestUrl, init] = fetchSpy.mock.calls[0] ?? [];
+    if (typeof requestUrl !== 'string') throw new Error('expected a URL string');
+    expect(new URL(requestUrl).pathname).toBe('/admin/attributions/track');
+    expect(init?.method).toBe('POST');
+    expect(init?.redirect).toBe('error');
+    expect(new Headers(init?.headers).get('content-type')).toBe('application/json');
+    expect(JSON.parse(String(init?.body))).toEqual(trackRequest);
+  });
+
+  it('sanitizes a success:false response body', async () => {
+    setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: SECRET });
+    fetchSpy.mockResolvedValue(
+      new Response(JSON.stringify({ success: false, error: 'raw upstream detail' }))
+    );
+
+    const error = await trackAIAttribution(trackRequest).catch((err: unknown) => err);
+
+    expect(error).toBeInstanceOf(AIAttributionServiceError);
+    expect(error).toMatchObject({ failure: 'upstream_error', status: 200 });
+    expect((error as Error).message).not.toContain('raw upstream detail');
+  });
+
+  test.each([
+    { status: 400, failure: 'bad_request' },
+    { status: 413, failure: 'payload_too_large' },
+    { status: 429, failure: 'too_many_requests' },
+    { status: 500, failure: 'upstream_error' },
+    { status: 503, failure: 'upstream_error' },
+  ] as const)(
+    'maps upstream HTTP $status to $failure without leaking the body',
+    async ({ status, failure }) => {
+      setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: SECRET });
+      fetchSpy.mockResolvedValue(new Response('raw upstream detail', { status }));
+
+      const error = await trackAIAttribution(trackRequest).catch((err: unknown) => err);
+
+      expect(error).toBeInstanceOf(AIAttributionServiceError);
+      expect(error).toMatchObject({ failure, status });
+      expect((error as Error).message).not.toContain('raw upstream detail');
+    }
+  );
+
+  it('sanitizes a malformed success response', async () => {
+    setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: SECRET });
+    fetchSpy.mockResolvedValue(new Response('not-json'));
+
+    await expect(trackAIAttribution(trackRequest)).rejects.toMatchObject({
+      name: 'AIAttributionServiceError',
+      failure: 'upstream_error',
+      status: 200,
+    });
   });
 });

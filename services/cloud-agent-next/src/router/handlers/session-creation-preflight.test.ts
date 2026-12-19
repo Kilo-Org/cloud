@@ -1,6 +1,5 @@
 import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
 import type * as EnvironmentSecretReadsModule from '../../environment-secret-reads.js';
-import { BuiltinAgentSettingsSchema } from '@kilocode/cloud-agent-profile';
 import type * as OrganizationAdmission from '../../session/organization-admission.js';
 import { BALANCE_BYPASS_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { TRPCError } from '@trpc/server';
@@ -14,10 +13,7 @@ import type { TRPCContext } from '../../types.js';
 const {
   db,
   mergeProfileConfigurationMock,
-  getBuiltinAgentSettingsMock,
-  getModelContextLimitsMock,
-  getWebSearchPreferenceMock,
-  getAutoGitSettingsMock,
+  getCloudAgentUserSettingsMock,
   loadEnvironmentForSessionMock,
   loadSetupRunForSessionMock,
   assertKiloModelAvailableMock,
@@ -32,12 +28,11 @@ const {
 } = vi.hoisted(() => ({
   db: { mockedDb: true },
   mergeProfileConfigurationMock: vi.fn(),
-  getBuiltinAgentSettingsMock: vi.fn(),
-  getModelContextLimitsMock: vi.fn(),
-  getWebSearchPreferenceMock: vi.fn(async () => 'default'),
-  getAutoGitSettingsMock: vi.fn(async () => ({
-    autoCommit: true,
-    autoBranch: true,
+  getCloudAgentUserSettingsMock: vi.fn(async () => ({
+    builtinAgents: {},
+    modelContextLimits: {},
+    webSearchPreference: 'default',
+    autoGit: { autoCommit: true, autoBranch: true },
   })),
   loadEnvironmentForSessionMock: vi.fn(),
   loadSetupRunForSessionMock: vi.fn(),
@@ -57,10 +52,7 @@ vi.mock('@kilocode/cloud-agent-profile', async importActual => {
   return {
     ...actual,
     mergeProfileConfiguration: mergeProfileConfigurationMock,
-    getBuiltinAgentSettings: getBuiltinAgentSettingsMock,
-    getModelContextLimits: getModelContextLimitsMock,
-    getWebSearchPreference: getWebSearchPreferenceMock,
-    getAutoGitSettings: getAutoGitSettingsMock,
+    getCloudAgentUserSettings: getCloudAgentUserSettingsMock,
     loadEnvironmentForSession: loadEnvironmentForSessionMock,
     loadSetupRunForSession: loadSetupRunForSessionMock,
   };
@@ -171,13 +163,22 @@ function request(overrides: Partial<SessionCreateRequest> = {}): SessionCreateRe
   };
 }
 
+function userSettings(overrides: Record<string, unknown> = {}) {
+  return {
+    builtinAgents: {},
+    modelContextLimits: {},
+    webSearchPreference: 'default',
+    autoGit: { autoCommit: true, autoBranch: true },
+    ...overrides,
+  };
+}
+
 describe('session creation preflight', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mergeProfileConfigurationMock.mockResolvedValue({});
     recordEnvironmentSecretReadMock.mockResolvedValue(undefined);
-    getBuiltinAgentSettingsMock.mockResolvedValue({});
-    getModelContextLimitsMock.mockResolvedValue({});
+    getCloudAgentUserSettingsMock.mockResolvedValue(userSettings());
     loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });
     loadSetupRunForSessionMock.mockResolvedValue(null);
     assertKiloModelAvailableMock.mockResolvedValue(undefined);
@@ -1601,8 +1602,7 @@ describe('user built-in agent overrides', () => {
     vi.clearAllMocks();
     mergeProfileConfigurationMock.mockResolvedValue({});
     recordEnvironmentSecretReadMock.mockResolvedValue(undefined);
-    getBuiltinAgentSettingsMock.mockResolvedValue({});
-    getModelContextLimitsMock.mockResolvedValue({});
+    getCloudAgentUserSettingsMock.mockResolvedValue(userSettings());
     loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });
     assertKiloModelAvailableMock.mockResolvedValue(undefined);
     assertRepositoryAccessMock.mockResolvedValue(undefined);
@@ -1616,10 +1616,14 @@ describe('user built-in agent overrides', () => {
   });
 
   it('injects the user overrides into a web session profile resolution', async () => {
-    getBuiltinAgentSettingsMock.mockResolvedValue({
-      explore: { model: 'kilo/anthropic/claude-haiku-4.5' },
-      plan: { disable: true },
-    });
+    getCloudAgentUserSettingsMock.mockResolvedValue(
+      userSettings({
+        builtinAgents: {
+          explore: { model: 'kilo/anthropic/claude-haiku-4.5' },
+          plan: { disable: true },
+        },
+      })
+    );
 
     const resolved = await preflightSessionCreation(
       request({ options: { createdOnPlatform: 'cloud-agent-web' } }),
@@ -1627,7 +1631,8 @@ describe('user built-in agent overrides', () => {
       'prepareSession'
     );
 
-    expect(getBuiltinAgentSettingsMock).toHaveBeenCalledWith(db, context.userId);
+    expect(getCloudAgentUserSettingsMock).toHaveBeenCalledTimes(1);
+    expect(getCloudAgentUserSettingsMock).toHaveBeenCalledWith(db, context.userId);
     expect(resolved.profile?.resolved?.builtinAgents).toEqual({
       explore: { model: 'kilo/anthropic/claude-haiku-4.5' },
       plan: { disable: true },
@@ -1635,9 +1640,13 @@ describe('user built-in agent overrides', () => {
   });
 
   it('injects the user overrides even when the origin skips default profile resolution', async () => {
-    getBuiltinAgentSettingsMock.mockResolvedValue({
-      compaction: { model: 'kilo/anthropic/claude-haiku-4.5' },
-    });
+    getCloudAgentUserSettingsMock.mockResolvedValue(
+      userSettings({
+        builtinAgents: {
+          compaction: { model: 'kilo/anthropic/claude-haiku-4.5' },
+        },
+      })
+    );
 
     const resolved = await preflightSessionCreation(
       request({ options: { createdOnPlatform: 'code-review' } }),
@@ -1654,7 +1663,7 @@ describe('user built-in agent overrides', () => {
   it.each(['cloud-agent-web', 'code-review'])(
     'uses defaults when the preference read fails for %s',
     async createdOnPlatform => {
-      getBuiltinAgentSettingsMock.mockRejectedValueOnce(new Error('database unavailable'));
+      getCloudAgentUserSettingsMock.mockRejectedValueOnce(new Error('database unavailable'));
       const childLogger = logger.withFields({});
       const warn = vi.spyOn(childLogger, 'warn').mockImplementation(() => {});
       const withFields = vi.spyOn(logger, 'withFields').mockReturnValue(childLogger);
@@ -1674,10 +1683,8 @@ describe('user built-in agent overrides', () => {
     }
   );
 
-  it('uses defaults when stored preferences fail schema validation', async () => {
-    getBuiltinAgentSettingsMock.mockImplementationOnce(async () =>
-      BuiltinAgentSettingsSchema.parse({ futureAgent: { model: 'future/model' } })
-    );
+  it('uses defaults when no valid builtin agent overrides remain', async () => {
+    getCloudAgentUserSettingsMock.mockResolvedValueOnce(userSettings());
 
     const resolved = await preflightSessionCreation(
       request({ options: { createdOnPlatform: 'cloud-agent-web' } }),
@@ -1698,8 +1705,7 @@ describe('user model context limits', () => {
     vi.clearAllMocks();
     mergeProfileConfigurationMock.mockResolvedValue({});
     recordEnvironmentSecretReadMock.mockResolvedValue(undefined);
-    getBuiltinAgentSettingsMock.mockResolvedValue({});
-    getModelContextLimitsMock.mockResolvedValue({});
+    getCloudAgentUserSettingsMock.mockResolvedValue(userSettings());
     loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });
     assertKiloModelAvailableMock.mockResolvedValue(undefined);
     assertRepositoryAccessMock.mockResolvedValue(undefined);
@@ -1713,7 +1719,9 @@ describe('user model context limits', () => {
   });
 
   it('injects the user caps into a web session profile resolution', async () => {
-    getModelContextLimitsMock.mockResolvedValue({ 'openai/gpt-6.1-sol': 300_000 });
+    getCloudAgentUserSettingsMock.mockResolvedValue(
+      userSettings({ modelContextLimits: { 'openai/gpt-6.1-sol': 300_000 } })
+    );
 
     const resolved = await preflightSessionCreation(
       request({ options: { createdOnPlatform: 'cloud-agent-web' } }),
@@ -1721,25 +1729,30 @@ describe('user model context limits', () => {
       'prepareSession'
     );
 
-    expect(getModelContextLimitsMock).toHaveBeenCalledWith(db, context.userId);
+    expect(getCloudAgentUserSettingsMock).toHaveBeenCalledTimes(1);
+    expect(getCloudAgentUserSettingsMock).toHaveBeenCalledWith(db, context.userId);
     expect(resolved.profile?.resolved?.modelContextLimits).toEqual({
       'openai/gpt-6.1-sol': 300_000,
     });
   });
 
   it('carries the saved web search opt-out into personal workspace creation', async () => {
-    getWebSearchPreferenceMock.mockResolvedValueOnce('off');
+    getCloudAgentUserSettingsMock.mockResolvedValueOnce(
+      userSettings({ webSearchPreference: 'off' })
+    );
     const resolved = await preflightSessionCreation(
       request({ options: { createdOnPlatform: 'cloud-agent-web' } }),
       context,
       'prepareSession'
     );
-    expect(getWebSearchPreferenceMock).toHaveBeenCalledWith(db, context.userId);
+    expect(getCloudAgentUserSettingsMock).toHaveBeenCalledWith(db, context.userId);
     expect(resolved.profile?.resolved?.webSearchDisabled).toBe(true);
   });
 
   it('carries an explicit web search provider into personal workspace creation', async () => {
-    getWebSearchPreferenceMock.mockResolvedValueOnce('parallel');
+    getCloudAgentUserSettingsMock.mockResolvedValueOnce(
+      userSettings({ webSearchPreference: 'parallel' })
+    );
     const resolved = await preflightSessionCreation(
       request({ options: { createdOnPlatform: 'cloud-agent-web' } }),
       context,
@@ -1749,7 +1762,10 @@ describe('user model context limits', () => {
     expect(resolved.profile?.resolved?.webSearchDisabled).toBeUndefined();
   });
 
-  it('does not read the personal web search setting for organization workspaces', async () => {
+  it('ignores the personal web search setting for organization workspaces', async () => {
+    getCloudAgentUserSettingsMock.mockResolvedValueOnce(
+      userSettings({ webSearchPreference: 'off' })
+    );
     const resolved = await preflightSessionCreation(
       request({
         options: {
@@ -1760,12 +1776,12 @@ describe('user model context limits', () => {
       context,
       'prepareSession'
     );
-    expect(getWebSearchPreferenceMock).not.toHaveBeenCalled();
+    expect(getCloudAgentUserSettingsMock).toHaveBeenCalledTimes(1);
     expect(resolved.profile?.resolved?.webSearchDisabled).toBeUndefined();
   });
 
   it('uses the web search default when the preference read fails', async () => {
-    getWebSearchPreferenceMock.mockRejectedValueOnce(new Error('database unavailable'));
+    getCloudAgentUserSettingsMock.mockRejectedValueOnce(new Error('database unavailable'));
     const childLogger = logger.withFields({});
     const warn = vi.spyOn(childLogger, 'warn').mockImplementation(() => {});
     const withFields = vi.spyOn(logger, 'withFields').mockReturnValue(childLogger);
@@ -1783,7 +1799,9 @@ describe('user model context limits', () => {
   });
 
   it('injects the user caps even when the origin skips default profile resolution', async () => {
-    getModelContextLimitsMock.mockResolvedValue({ 'openai/gpt-6.1-sol': 300_000 });
+    getCloudAgentUserSettingsMock.mockResolvedValue(
+      userSettings({ modelContextLimits: { 'openai/gpt-6.1-sol': 300_000 } })
+    );
 
     const resolved = await preflightSessionCreation(
       request({ options: { createdOnPlatform: 'code-review' } }),
@@ -1798,7 +1816,7 @@ describe('user model context limits', () => {
   });
 
   it('uses defaults when the preference read fails', async () => {
-    getModelContextLimitsMock.mockRejectedValueOnce(new Error('database unavailable'));
+    getCloudAgentUserSettingsMock.mockRejectedValueOnce(new Error('database unavailable'));
     const childLogger = logger.withFields({});
     const warn = vi.spyOn(childLogger, 'warn').mockImplementation(() => {});
     const withFields = vi.spyOn(logger, 'withFields').mockReturnValue(childLogger);
@@ -1820,6 +1838,7 @@ describe('user model context limits', () => {
 describe('user automatic git settings', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    getCloudAgentUserSettingsMock.mockResolvedValue(userSettings());
   });
 
   afterEach(() => {
@@ -1827,10 +1846,9 @@ describe('user automatic git settings', () => {
   });
 
   it('applies the saved defaults to a web session with no explicit choice', async () => {
-    getAutoGitSettingsMock.mockResolvedValueOnce({
-      autoCommit: false,
-      autoBranch: true,
-    });
+    getCloudAgentUserSettingsMock.mockResolvedValueOnce(
+      userSettings({ autoGit: { autoCommit: false, autoBranch: true } })
+    );
 
     const resolved = await preflightSessionCreation(
       request({ options: { createdOnPlatform: 'cloud-agent-web' } }),
@@ -1838,7 +1856,8 @@ describe('user automatic git settings', () => {
       'prepareSession'
     );
 
-    expect(getAutoGitSettingsMock).toHaveBeenCalledWith(db, context.userId);
+    expect(getCloudAgentUserSettingsMock).toHaveBeenCalledTimes(1);
+    expect(getCloudAgentUserSettingsMock).toHaveBeenCalledWith(db, context.userId);
     expect(resolved.finalization).toEqual({
       autoCommit: false,
       autoBranch: true,
@@ -1846,10 +1865,9 @@ describe('user automatic git settings', () => {
   });
 
   it('keeps an explicit per-session choice over the saved defaults', async () => {
-    getAutoGitSettingsMock.mockResolvedValueOnce({
-      autoCommit: false,
-      autoBranch: true,
-    });
+    getCloudAgentUserSettingsMock.mockResolvedValueOnce(
+      userSettings({ autoGit: { autoCommit: false, autoBranch: true } })
+    );
 
     const resolved = await preflightSessionCreation(
       request({
@@ -1867,21 +1885,23 @@ describe('user automatic git settings', () => {
   });
 
   it('does not apply personal defaults to an automation origin', async () => {
+    getCloudAgentUserSettingsMock.mockResolvedValueOnce(
+      userSettings({ autoGit: { autoCommit: false, autoBranch: false } })
+    );
     const resolved = await preflightSessionCreation(
       request({ options: { createdOnPlatform: 'code-review' } }),
       context,
       'prepareSession'
     );
 
-    expect(getAutoGitSettingsMock).not.toHaveBeenCalled();
+    expect(getCloudAgentUserSettingsMock).toHaveBeenCalledTimes(1);
     expect(resolved.finalization).toBeUndefined();
   });
 
   it('applies the personal defaults to an organization session', async () => {
-    getAutoGitSettingsMock.mockResolvedValueOnce({
-      autoCommit: true,
-      autoBranch: true,
-    });
+    getCloudAgentUserSettingsMock.mockResolvedValueOnce(
+      userSettings({ autoGit: { autoCommit: true, autoBranch: true } })
+    );
 
     const resolved = await preflightSessionCreation(
       request({
@@ -1901,7 +1921,7 @@ describe('user automatic git settings', () => {
   });
 
   it('keeps publication off when the preference read fails', async () => {
-    getAutoGitSettingsMock.mockRejectedValueOnce(new Error('database unavailable'));
+    getCloudAgentUserSettingsMock.mockRejectedValueOnce(new Error('database unavailable'));
     const childLogger = logger.withFields({});
     const warn = vi.spyOn(childLogger, 'warn').mockImplementation(() => {});
     const withFields = vi.spyOn(logger, 'withFields').mockReturnValue(childLogger);
@@ -2397,8 +2417,7 @@ describe('scoped child network policy', () => {
     vi.clearAllMocks();
     mergeProfileConfigurationMock.mockResolvedValue({});
     recordEnvironmentSecretReadMock.mockResolvedValue(undefined);
-    getBuiltinAgentSettingsMock.mockResolvedValue({});
-    getModelContextLimitsMock.mockResolvedValue({});
+    getCloudAgentUserSettingsMock.mockResolvedValue(userSettings());
     loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });
     loadSetupRunForSessionMock.mockResolvedValue(null);
     assertRepositoryAccessMock.mockResolvedValue(undefined);

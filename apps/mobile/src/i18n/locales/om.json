@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Baga nagaan dhufte",
+    "subtitle": "Gara Kilo itti fufuuf seeni.",
     "logo": "Mallattoo Kilo",
     "organizationUsesSso": "Dhaabbanni kee seensa yeroo tokkoo fayyadama.",
     "continueWithSso": "SSO fayyadamuun itti fufi",
@@ -375,13 +376,6 @@
     },
     "signInMethods": {
       "title": "Malawwan seensaa",
-      "unlink": "Addaan kuti",
-      "unlinkProvider": "{{provider}} addaan kuti",
-      "unlinkTitle": "{{provider}} addaan kuttaa?",
-      "unlinkMessage": "Kana booda {{provider}}-n seenuu hin dandeessu. Malawwan kee biroon akkuma jiranitti turu.",
-      "unlinked": "{{provider}} addaan citeera",
-      "lastMethod": "Mala seensaa kee qofa addaan kuttuu hin dandeessu. Dursee mala biraa walqabsiisi.",
-      "notLinked": "{{provider}} herrega kee irraa addaan citeera.",
       "linkAnother": "Dhiyeessaa biraa walqabsiisi",
       "linkAnotherSubtitle": "Fuula herregoota walqabatanii kilo.ai irratti bana",
       "emptyTitle": "Malli seensaa hin jiru",

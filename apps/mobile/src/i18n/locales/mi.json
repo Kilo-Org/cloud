@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Nau mai",
+    "subtitle": "Takiuru ki te haere tonu ki Kilo.",
     "logo": "Tohu Kilo",
     "organizationUsesSso": "Ka whakamahi tō rōpū i te takiuru kotahi.",
     "continueWithSso": "Haere tonu mā te SSO",
@@ -375,13 +376,6 @@
     },
     "signInMethods": {
       "title": "Ngā tikanga takiuru",
-      "unlink": "Wetewete",
-      "unlinkProvider": "Wetewete i {{provider}}",
-      "unlinkTitle": "Wetewete i {{provider}}?",
-      "unlinkMessage": "Kāore e taea e koe te takiuru mā {{provider}} ā muri ake nei. Ka noho tonu ō tikanga kē atu.",
-      "unlinked": "Kua wetewetehia {{provider}}",
-      "lastMethod": "Kāore e taea e koe te wetewete i tō tikanga takiuru anake. Honoa tētahi atu tikanga i mua.",
-      "notLinked": "Kua kore a {{provider}} e hono ana ki tō pūkete.",
       "linkAnother": "Honoa tētahi atu kaiwhakarato",
       "linkAnotherSubtitle": "Ka whakatuwhera i te whārangi pūkete hono i kilo.ai",
       "emptyTitle": "Kāore he tikanga takiuru",

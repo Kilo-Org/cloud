@@ -749,21 +749,13 @@ export async function publishSignedCommit(
           expectedHeadOid = fetchedTip;
           baseCommit = fetchedTip;
         }
-        if (baseCommit === localHead) {
-          const localSync = await syncLocal({
-            run,
-            log,
-            remoteUrl,
-            branch,
-            trackingUpstream,
-            commitOid: baseCommit,
-            localHead,
-          });
-          return { kind: 'committed', commitOid: baseCommit, commitMessage: '', localSync };
+        let alreadyPublished = baseCommit === localHead;
+        if (!alreadyPublished) {
+          const localTree = await treeOf(localHead);
+          const remoteTree = await treeOf(baseCommit);
+          alreadyPublished = localTree !== undefined && localTree === remoteTree;
         }
-        const localTree = await treeOf(localHead);
-        const remoteTree = await treeOf(baseCommit);
-        if (localTree !== undefined && localTree === remoteTree) {
+        if (alreadyPublished) {
           const localSync = await syncLocal({
             run,
             log,
@@ -772,6 +764,7 @@ export async function publishSignedCommit(
             trackingUpstream,
             commitOid: baseCommit,
             localHead,
+            skipFetch: true,
           });
           return { kind: 'committed', commitOid: baseCommit, commitMessage: '', localSync };
         }
@@ -930,19 +923,22 @@ async function syncLocal(input: {
   trackingUpstream: boolean;
   commitOid: string;
   localHead: string;
+  skipFetch?: boolean;
 }): Promise<'synced' | 'deferred'> {
-  const fetched = await input.run(
-    [
-      'fetch',
-      '--no-tags',
-      input.remoteUrl,
-      `+refs/heads/${input.branch}:refs/remotes/origin/${input.branch}`,
-    ],
-    GITHUB_NETWORK_TIMEOUT_MS
-  );
-  if (fetched.exitCode !== 0 || fetched.terminationReason !== undefined) {
-    input.log('auto-commit: the published signed commit was not fetched locally');
-    return 'deferred';
+  if (input.skipFetch !== true) {
+    const fetched = await input.run(
+      [
+        'fetch',
+        '--no-tags',
+        input.remoteUrl,
+        `+refs/heads/${input.branch}:refs/remotes/origin/${input.branch}`,
+      ],
+      GITHUB_NETWORK_TIMEOUT_MS
+    );
+    if (fetched.exitCode !== 0 || fetched.terminationReason !== undefined) {
+      input.log('auto-commit: the published signed commit was not fetched locally');
+      return 'deferred';
+    }
   }
   const updated = await input.run(
     [

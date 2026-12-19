@@ -238,6 +238,24 @@ describe('refreshAdoptedRepository targeted fetches', () => {
     expect(calls.some(args => args[0] === 'remote' && args[1] === 'set-head')).toBe(false);
   });
 
+  it('returns origin HEAD for stacked adoption without resolving the default branch', async () => {
+    const calls: string[][] = [];
+    const start = await refreshAdoptedRepository({
+      remoteUrl: 'https://github.com/acme/repo.git',
+      route: 'managed',
+      redact: text => text,
+      branchMode: 'working',
+      baseBranch: 'main',
+      git: async args => {
+        calls.push(args);
+        return ok;
+      },
+    });
+
+    expect(start).toBe('refs/remotes/origin/HEAD');
+    expect(calls).toEqual([['remote', 'set-url', 'origin', 'https://github.com/acme/repo.git']]);
+  });
+
   it('removes a stale tracking ref and returns origin HEAD for a stacked missing branch', async () => {
     const calls: string[][] = [];
     const start = await refreshAdoptedRepository({

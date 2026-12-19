@@ -150,7 +150,7 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
   const projected = new Map<string, Projection>();
   const emittedPermissions = new Map<string, string>();
   const sessionCache = new Map<string, { info: Kilo2Session; expiresAt: number }>();
-  async function readSession(id: string, forceRefresh: boolean) {
+  async function readSession(id: string, forceRefresh: boolean, requestSignal: AbortSignal) {
     if (!forceRefresh) {
       const cached = sessionCache.get(id);
       if (cached && cached.expiresAt > Date.now()) {
@@ -160,7 +160,7 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
       }
       if (cached) sessionCache.delete(id);
     } else sessionCache.delete(id);
-    const info = await session(id, signal);
+    const info = await session(id, requestSignal);
     if (!signal.aborted) {
       sessionCache.delete(id);
       sessionCache.set(id, { info, expiresAt: Date.now() + SESSION_CACHE_TTL_MS });
@@ -367,13 +367,18 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
       event.type === 'session.created' ||
       event.type === 'session.renamed' ||
       event.type === 'session.updated' ||
+      event.type === 'session.model.selected' ||
+      event.type === 'session.agent.selected' ||
+      event.type === 'session.moved' ||
       event.type === 'session.execution.started';
     const readsMessageHistory =
       event.type === 'session.inbox.delivered' ||
       event.type.startsWith('session.step.') ||
       event.type.startsWith('session.tool.') ||
       event.type.startsWith('session.execution.');
-    const sessionPromise = readSession(id, refreshSession);
+    const eventAbort = new AbortController();
+    const eventSignal = AbortSignal.any([signal, eventAbort.signal]);
+    const sessionPromise = readSession(id, refreshSession, eventSignal);
     sessionPromise.catch(() => undefined);
     const syntheticPromise =
       event.type === 'session.synthetic'
@@ -381,7 +386,7 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
             const messageID = syntheticEventIdSchema.parse(event.id).replace(/^evt_/, 'msg_');
             const message = kilo2MessageSchema.parse(
               await api.data(`${kilo2SessionPath(id)}/message/${encodeURIComponent(messageID)}`, {
-                signal,
+                signal: eventSignal,
               })
             );
             if (message.id !== messageID || message.type !== 'synthetic')
@@ -390,7 +395,7 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
           })()
         : undefined;
     syntheticPromise?.catch(() => undefined);
-    const messageHistoryPromise = readsMessageHistory ? messages(id, signal) : undefined;
+    const messageHistoryPromise = readsMessageHistory ? messages(id, eventSignal) : undefined;
     messageHistoryPromise?.catch(() => undefined);
     try {
       const info = await sessionPromise;
@@ -452,7 +457,7 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
               const found = await findEarlierParent(
                 id,
                 lookback,
-                AbortSignal.any([signal, AbortSignal.timeout(2000)])
+                AbortSignal.any([eventSignal, AbortSignal.timeout(2000)])
               );
               if ('parentID' in found) parentID = found.parentID;
               else {
@@ -499,6 +504,7 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
         }
       }
     } finally {
+      eventAbort.abort();
       if (event.type === 'session.retry.scheduled') {
         const retry = retryStatusSchema.parse(event.data);
         emit(

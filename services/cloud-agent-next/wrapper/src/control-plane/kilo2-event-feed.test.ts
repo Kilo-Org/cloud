@@ -1287,9 +1287,19 @@ it('reuses cached session metadata and invalidates it on lifecycle events', asyn
     await waitFor(() => events.some(event => event.type === 'session.created'));
     expect(sessionReads).toBe(5);
 
+    let expectedSources = sourceCount();
+    let expectedReads = sessionReads;
+    for (const type of ['session.model.selected', 'session.agent.selected', 'session.moved']) {
+      controller?.enqueue(frame(type, { sessionID }));
+      expectedSources += 1;
+      expectedReads += 1;
+      await waitFor(() => sourceCount() === expectedSources);
+      expect(sessionReads).toBe(expectedReads);
+    }
+
     controller?.enqueue(frame('session.deleted', { sessionID }));
     await waitFor(() => events.some(event => event.type === 'session.deleted'));
-    expect(sessionReads).toBe(5);
+    expect(sessionReads).toBe(8);
     controller?.enqueue(
       frame('session.retry.scheduled', {
         sessionID,
@@ -1305,8 +1315,8 @@ it('reuses cached session metadata and invalidates it on lifecycle events', asyn
           (event.properties.status as { type?: string } | undefined)?.type === 'retry'
       )
     );
-    expect(sessionReads).toBe(6);
-    expect(sourceCount()).toBe(8);
+    expect(sessionReads).toBe(9);
+    expect(sourceCount()).toBe(11);
   } finally {
     feed.close();
     await native.stop(true);
@@ -1353,14 +1363,14 @@ it('fetches session metadata and messages concurrently while preserving event or
           cursor: { next: null },
         });
       }
-      let timeout: ReturnType<typeof setTimeout> | undefined;
-      sessionSawMessageRequest = await Promise.race([
+      const sawMessageRequest = await Promise.race([
         messageRequested.promise.then(() => true),
         new Promise<boolean>(resolve => {
-          timeout = setTimeout(() => resolve(false), 500);
+          if (request.signal.aborted) resolve(false);
+          else request.signal.addEventListener('abort', () => resolve(false), { once: true });
         }),
       ]);
-      clearTimeout(timeout);
+      sessionSawMessageRequest = sawMessageRequest;
       return Response.json({
         data: { id: sessionID, location: { directory }, time: { created: 0, updated: 20 } },
       });
@@ -1388,6 +1398,74 @@ it('fetches session metadata and messages concurrently while preserving event or
     const messageIndex = events.findIndex(event => event.type === 'conversation.message.updated');
     expect(sourceIndex).toBeGreaterThanOrEqual(0);
     expect(sourceIndex).toBeLessThan(messageIndex);
+  } finally {
+    feed.close();
+    await native.stop(true);
+  }
+});
+
+it('aborts prefetched reads when the session read or emit fails', async () => {
+  const directory = '/workspace';
+  const sessionID = 'ses_prefetch_abort';
+  const events: KiloFeedEvent[] = [];
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let messageAborted = false;
+  const messageRequested = Promise.withResolvers<void>();
+  const messageAbortedSignal = Promise.withResolvers<void>();
+  const frame = (type: string, data: Record<string, unknown> = {}) =>
+    new TextEncoder().encode(
+      `data: ${JSON.stringify({ id: `evt_${type}`, type, data, created: 10, location: { directory } })}\n\n`
+    );
+  const native = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(request) {
+      const pathname = new URL(request.url).pathname;
+      if (pathname === '/api/event')
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              controller = stream;
+              stream.enqueue(frame('server.connected'));
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      if (pathname.endsWith('/message')) {
+        messageRequested.resolve();
+        request.signal.addEventListener(
+          'abort',
+          () => {
+            messageAborted = true;
+            messageAbortedSignal.resolve();
+          },
+          { once: true }
+        );
+        await messageAbortedSignal.promise;
+        return Response.json({ data: [], cursor: { next: null } });
+      }
+      await messageRequested.promise;
+      return new Response(null, { status: 503 });
+    },
+  });
+  const feed = createKilo2EventFeed({
+    source: { server: { url: native.url.origin }, directory, nativeRuntimeId: 'runtime_local' },
+    signal: AbortSignal.timeout(5000),
+    onEvent: event => events.push(event),
+    onFailure() {},
+  });
+  async function waitFor(predicate: () => boolean) {
+    for (let attempt = 0; attempt < 400; attempt++) {
+      if (predicate()) return;
+      await Bun.sleep(5);
+    }
+    throw new Error('Prefetched message request was not aborted');
+  }
+  try {
+    await feed.open();
+    controller?.enqueue(frame('session.step.ended', { sessionID }));
+    await waitFor(() => messageAborted);
+    expect(events.some(event => event.type === 'conversation.source')).toBe(false);
   } finally {
     feed.close();
     await native.stop(true);

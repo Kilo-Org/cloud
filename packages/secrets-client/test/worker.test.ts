@@ -10,6 +10,7 @@ import {
   brokerProofFromEnv,
   createWorkerSecrets,
   secretsSource,
+  workerBrokerProofFromEnv,
   workerSecretsFor,
 } from '../src/worker';
 
@@ -187,6 +188,33 @@ describe('createWorkerSecrets', () => {
     expect(() => workerSecretsFor(binding, { brokerProof: { ...proof, caller: 'uts' } })).toThrow(
       /mismatched broker proof options/
     );
+  });
+});
+
+describe('workerBrokerProofFromEnv', () => {
+  it('selects development only for the development selector', () => {
+    const env = { STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY };
+    expect(workerBrokerProofFromEnv(env, 'o11y', 'development')).toEqual({
+      key: BROKER_KEY,
+      caller: 'o11y',
+      environment: 'development',
+    });
+    for (const selector of ['production', 'staging', '', undefined]) {
+      expect(workerBrokerProofFromEnv(env, 'o11y', selector)).toEqual({
+        key: BROKER_KEY,
+        caller: 'o11y',
+        environment: 'production',
+      });
+    }
+  });
+
+  it('fails closed when the broker key is missing or malformed', () => {
+    expect(() => workerBrokerProofFromEnv({}, 'o11y', 'development')).toThrow(
+      /STS_BROKER_CALLER_HMAC_KEY is missing/
+    );
+    expect(() =>
+      workerBrokerProofFromEnv({ STS_BROKER_CALLER_HMAC_KEY: 'short' }, 'o11y', 'production')
+    ).toThrow(/STS_BROKER_CALLER_HMAC_KEY is malformed/);
   });
 });
 

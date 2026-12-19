@@ -1,9 +1,11 @@
 import {
+  brokerProofFromEnv,
   BundleResultSchema,
   StsTransportError,
   mintBrokerProof,
   parseRpcResult,
   validateBrokerProofOptions,
+  type BrokerProofEnv,
   type BrokerProofOptions,
   type BundleRequest,
   type BundleResult,
@@ -11,8 +13,21 @@ import {
 import { createSecrets } from './client';
 import type { Secrets } from './types';
 
-export { brokerProofFromEnv } from '@kilocode/sts-contracts';
-export type { BrokerProofEnv, BrokerProofOptions } from '@kilocode/sts-contracts';
+export { brokerProofFromEnv };
+export type { BrokerProofEnv, BrokerProofOptions };
+
+/**
+ * The proof settings a Worker service reads from its deployment's environment selector. Only an
+ * explicit `development` selector names the development STS environment; every other value,
+ * absent included, names production.
+ */
+export function workerBrokerProofFromEnv(
+  env: BrokerProofEnv,
+  caller: string,
+  selector: string | undefined
+): BrokerProofOptions {
+  return brokerProofFromEnv(env, caller, selector === 'development' ? 'development' : 'production');
+}
 
 /**
  * The per-workload broker caller proof every call carries toward STS. Malformed settings throw at

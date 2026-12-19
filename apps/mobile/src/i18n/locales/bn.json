@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "স্বাগতম",
+    "subtitle": "Kilo-তে চালিয়ে যেতে সাইন ইন করুন।",
     "logo": "Kilo-র লোগো",
     "organizationUsesSso": "আপনার সংস্থা সিঙ্গেল সাইন-অন ব্যবহার করে।",
     "continueWithSso": "SSO দিয়ে চালিয়ে যান",

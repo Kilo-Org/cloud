@@ -227,6 +227,7 @@
   },
   "login": {
     "welcome": "Dobro došao",
+    "subtitle": "Prijavite se za nastavak na Kilo.",
     "logo": "Logotip aplikacije Kilo",
     "organizationUsesSso": "Tvoja organizacija koristi jedinstvenu prijavu.",
     "continueWithSso": "Nastavi uz SSO",

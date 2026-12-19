@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Tervetuloa",
+    "subtitle": "Kirjaudu sisään jatkaaksesi Kiloon.",
     "logo": "Kilo-logo",
     "organizationUsesSso": "Organisaatiosi käyttää kertakirjautumista.",
     "continueWithSso": "Jatka kertakirjautumisella",

@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Byenvini",
+    "subtitle": "Konekte pou kontinye nan Kilo.",
     "logo": "Logo Kilo a",
     "organizationUsesSso": "Òganizasyon ou an itilize otantifikasyon inik.",
     "continueWithSso": "Kontinye ak SSO",

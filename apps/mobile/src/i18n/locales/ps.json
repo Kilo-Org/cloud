@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "ښه راغلاست",
+    "subtitle": "د Kilo سره د دوام لپاره ننوځئ.",
     "logo": "د Kilo نښه",
     "organizationUsesSso": "ستاسو سازمان د یو ځل ننوتلو سیستم کاروي.",
     "continueWithSso": "د SSO له لارې دوام ورکړئ",

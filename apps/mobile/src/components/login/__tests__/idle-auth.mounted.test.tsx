@@ -1450,4 +1450,31 @@ describe('IdleAuth sign-in hierarchy', () => {
       renderer.unmount();
     });
   });
+
+  it('tightens the controls rhythm on a compact viewport while keeping the footer anchored', async () => {
+    const renderer = await mountIdleAuth(vi.fn<StartFn>(), undefined, { compact: true });
+    const columns = renderer.root.findAll(
+      n =>
+        typeof n.type === 'string' &&
+        (n.type as string) === 'View' &&
+        String(n.props.className).includes('grow justify-between')
+    );
+    expect(columns).toHaveLength(1);
+    const column = columns[0];
+    if (!column) {
+      throw new Error('expected the sign-in column');
+    }
+    expect(column.props.className).toBe('grow justify-between gap-3');
+
+    const [controls, footer] = directViewChildren(column);
+    if (!controls || !footer) {
+      throw new Error('expected sign-in controls and legal footer groups');
+    }
+    expect(controls.props.className).toBe('gap-2');
+    expect(footer.props.className).toBe('gap-1');
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
 });

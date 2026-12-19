@@ -228,6 +228,7 @@
   },
   "login": {
     "welcome": "Сардэчна запрашаем",
+    "subtitle": "Увайдзіце, каб працягнуць у Kilo.",
     "logo": "Лагатып Kilo",
     "organizationUsesSso": "Ваша арганізацыя выкарыстоўвае адзіны ўваход.",
     "continueWithSso": "Працягнуць праз SSO",

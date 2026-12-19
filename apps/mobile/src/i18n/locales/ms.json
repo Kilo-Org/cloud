@@ -225,6 +225,7 @@
   },
   "login": {
     "welcome": "Selamat datang",
+    "subtitle": "Log masuk untuk meneruskan ke Kilo.",
     "logo": "Logo Kilo",
     "organizationUsesSso": "Organisasi anda menggunakan log masuk tunggal (SSO).",
     "continueWithSso": "Teruskan dengan SSO",

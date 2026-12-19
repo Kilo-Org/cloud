@@ -230,6 +230,7 @@
   },
   "login": {
     "welcome": "Croeso",
+    "subtitle": "Mewngofnodwch i barhau i Kilo.",
     "logo": "Logo Kilo",
     "organizationUsesSso": "Mae eich sefydliad yn defnyddio mewngofnodi sengl.",
     "continueWithSso": "Parhau gyda SSO",

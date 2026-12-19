@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "આપનું સ્વાગત છે",
+    "subtitle": "Kilo પર ચાલુ રાખવા સાઇન ઇન કરો.",
     "logo": "Kilo નો લોગો",
     "organizationUsesSso": "તમારી સંસ્થા સિંગલ સાઇન-ઓન વાપરે છે.",
     "continueWithSso": "SSO વડે આગળ વધો",

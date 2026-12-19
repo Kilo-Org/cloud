@@ -225,6 +225,7 @@
   },
   "login": {
     "welcome": "Nnọọ",
+    "subtitle": "Banye iji gaa n'ihu na Kilo.",
     "logo": "Akara Kilo",
     "organizationUsesSso": "Nzukọ gị na-eji nbanye otu ugboro.",
     "continueWithSso": "Gaa n'ihu na SSO",

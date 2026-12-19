@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Добре дошъл",
+    "subtitle": "Влезте, за да продължите към Kilo.",
     "logo": "Лого на Kilo",
     "organizationUsesSso": "Организацията ти използва единен вход.",
     "continueWithSso": "Продължи с SSO",

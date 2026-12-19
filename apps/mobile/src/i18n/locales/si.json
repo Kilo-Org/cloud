@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "සාදරයෙන් පිළිගනිමු",
+    "subtitle": "Kilo වෙත ඉදිරියට යාමට පිවිසෙන්න.",
     "logo": "Kilo ලාංඡනය",
     "organizationUsesSso": "ඔබේ සංවිධානය තනි පිවිසුම භාවිතා කරයි.",
     "continueWithSso": "SSO හරහා ඉදිරියට යන්න",

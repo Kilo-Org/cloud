@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Chào mừng",
+    "subtitle": "Đăng nhập để tiếp tục đến Kilo.",
     "logo": "Biểu trưng Kilo",
     "organizationUsesSso": "Tổ chức của bạn sử dụng đăng nhập một lần.",
     "continueWithSso": "Tiếp tục với SSO",

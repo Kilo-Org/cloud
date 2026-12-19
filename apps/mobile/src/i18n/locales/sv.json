@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Välkommen",
+    "subtitle": "Logga in för att fortsätta till Kilo.",
     "logo": "Kilos logotyp",
     "organizationUsesSso": "Din organisation använder enkel inloggning (SSO).",
     "continueWithSso": "Fortsätt med SSO",

@@ -225,6 +225,7 @@
   },
   "login": {
     "welcome": "Káàbọ̀",
+    "subtitle": "Wọlé láti tẹ̀síwájú sí Kilo.",
     "logo": "Àmì Kilo",
     "organizationUsesSso": "Àjọ rẹ ń lo ìwọlé ẹyọ kan.",
     "continueWithSso": "Tẹ̀síwájú pẹ̀lú SSO",

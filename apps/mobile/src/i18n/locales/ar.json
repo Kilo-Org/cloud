@@ -230,6 +230,7 @@
   },
   "login": {
     "welcome": "مرحبًا بك",
+    "subtitle": "سجّل الدخول للمتابعة إلى Kilo.",
     "logo": "شعار Kilo",
     "organizationUsesSso": "تستخدم مؤسستك تسجيل الدخول الموحّد.",
     "continueWithSso": "المتابعة بتسجيل الدخول الموحّد (SSO)",

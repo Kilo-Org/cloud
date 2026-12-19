@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Wamukelekile",
+    "subtitle": "Ngema ngemvume ukuze uqhubeke ku-Kilo.",
     "logo": "Ilogo ka-Kilo",
     "organizationUsesSso": "Inhlangano yakho isebenzisa ukungena okukodwa.",
     "continueWithSso": "Qhubeka nge-SSO",

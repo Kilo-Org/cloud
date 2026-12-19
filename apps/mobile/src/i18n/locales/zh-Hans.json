@@ -225,6 +225,7 @@
   },
   "login": {
     "welcome": "欢迎",
+    "subtitle": "登录以继续使用 Kilo。",
     "logo": "Kilo 标志",
     "organizationUsesSso": "你的组织使用单点登录。",
     "continueWithSso": "通过单点登录继续",

@@ -3,7 +3,7 @@ import { type Href } from 'expo-router';
 import { Globe } from '@/components/ui/icons';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Pressable, View } from 'react-native';
+import { Pressable, useWindowDimensions, View } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 
 import logo from '@/../assets/images/logo.png';
@@ -49,6 +49,8 @@ export function LoginScreen() {
   const insets = useScreenInsets();
   const sideInsetStyle = useSideInsetStyle();
   const { t } = useTranslation();
+  const { height: windowHeight } = useWindowDimensions();
+  const compactViewport = windowHeight <= 700;
   const fontScale = useLiveFontScale();
   const [belowFieldHeight, setBelowFieldHeight] = useState(0);
   const fieldActionReserve = resolveFieldActionReserve({ fontScale, belowFieldHeight });
@@ -167,7 +169,10 @@ export function LoginScreen() {
 
   const bottomPadding = resolveBottomChromePadding({ bottomInset: insets.bottom });
   const globeDisabled = isLoading || authFormBusy;
-  const headerRowStyle = { paddingTop: insets.top + 8, paddingEnd: 16 } as const;
+  const headerRowStyle = {
+    paddingTop: insets.top + (compactViewport ? 4 : 8),
+    paddingEnd: 16,
+  } as const;
   const restoredDraft = draft !== null && (draft.email !== '' || draft.ssoRecovery !== null);
 
   return (
@@ -196,15 +201,33 @@ export function LoginScreen() {
       </View>
       <KeyboardAwareScrollView
         className="flex-1 bg-background"
-        contentContainerClassName={cn(SCREEN_BODY_CLASS, 'flex-grow items-center pb-8')}
+        contentContainerClassName={cn(
+          SCREEN_BODY_CLASS,
+          'flex-grow items-center',
+          compactViewport ? 'gap-2 pt-1 pb-1' : 'pb-8'
+        )}
         keyboardShouldPersistTaps="handled"
         bottomOffset={fieldActionReserve}
         mode="layout"
       >
-        <View className="w-full max-w-sm flex-row items-center justify-center gap-2">
-          <Image source={logo} className="size-12 shrink-0" accessibilityLabel={t('login.logo')} />
-          <Text variant="h3" className="shrink text-center">
+        <View
+          className={
+            compactViewport
+              ? 'w-full max-w-sm items-center gap-2'
+              : 'w-full max-w-sm items-center gap-3 pt-2'
+          }
+        >
+          <Image
+            source={logo}
+            className={compactViewport ? 'size-12' : 'size-14'}
+            transition={0}
+            accessibilityLabel={t('login.logo')}
+          />
+          <Text variant="h3" className="text-center">
             {t('login.welcome')}
+          </Text>
+          <Text variant="muted" className="text-center">
+            {t('login.subtitle')}
           </Text>
         </View>
 
@@ -217,6 +240,7 @@ export function LoginScreen() {
 
           <IdleAuth
             key={restoredDraft ? 'restored-draft' : 'blank-draft'}
+            compact={compactViewport}
             start={start}
             initialEmail={draft?.email ?? ''}
             initialSsoRecovery={draft?.ssoRecovery ?? null}

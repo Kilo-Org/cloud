@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Καλώς ήρθες",
+    "subtitle": "Συνδέσου για να συνεχίσεις στο Kilo.",
     "logo": "Λογότυπο Kilo",
     "organizationUsesSso": "Ο οργανισμός σου χρησιμοποιεί ενιαία σύνδεση.",
     "continueWithSso": "Συνέχεια με SSO",

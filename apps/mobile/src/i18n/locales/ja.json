@@ -225,6 +225,7 @@
   },
   "login": {
     "welcome": "ようこそ",
+    "subtitle": "Kilo に続けるためにサインインしてください。",
     "logo": "Kiloのロゴ",
     "organizationUsesSso": "組織はシングルサインオンを使用しています。",
     "continueWithSso": "SSOで続行",

@@ -228,6 +228,7 @@
   },
   "login": {
     "welcome": "Sveiki atvykę",
+    "subtitle": "Prisijunkite, kad tęstumėte „Kilo“.",
     "logo": "Kilo logotipas",
     "organizationUsesSso": "Jūsų organizacija naudoja bendrąjį prisijungimą.",
     "continueWithSso": "Tęsti naudojant SSO",

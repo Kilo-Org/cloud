@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Tongasoa",
+    "subtitle": "Midira mba hanohy amin'ny Kilo.",
     "logo": "Famantarana ny Kilo",
     "organizationUsesSso": "Ny fikambananao dia mampiasa fidirana tokana.",
     "continueWithSso": "Tohizo amin'ny SSO",

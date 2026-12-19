@@ -228,6 +228,7 @@
   },
   "login": {
     "welcome": "Добро пожаловать",
+    "subtitle": "Войдите, чтобы продолжить в Kilo.",
     "logo": "Логотип Kilo",
     "organizationUsesSso": "Ваша организация использует единый вход (SSO).",
     "continueWithSso": "Продолжить через SSO",

@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Қош келдіңіз",
+    "subtitle": "Kilo жүйесінде жалғастыру үшін кіріңіз.",
     "logo": "Kilo логотипі",
     "organizationUsesSso": "Ұйымыңыз бірыңғай кіруді (SSO) пайдаланады.",
     "continueWithSso": "SSO арқылы жалғастыру",

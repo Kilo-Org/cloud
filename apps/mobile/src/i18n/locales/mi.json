@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Nau mai",
+    "subtitle": "Takiuru ki te haere tonu ki Kilo.",
     "logo": "Tohu Kilo",
     "organizationUsesSso": "Ka whakamahi tō rōpū i te takiuru kotahi.",
     "continueWithSso": "Haere tonu mā te SSO",

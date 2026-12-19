@@ -228,6 +228,7 @@
   },
   "login": {
     "welcome": "Vitajte",
+    "subtitle": "Prihlás sa a pokračuj do Kilo.",
     "logo": "Logo Kilo",
     "organizationUsesSso": "Vaša organizácia používa jednotné prihlásenie.",
     "continueWithSso": "Pokračovať cez SSO",

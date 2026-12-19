@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "Ongi etorri",
+    "subtitle": "Hasi saioa Kilon jarraitzeko.",
     "logo": "Kiloren logoa",
     "organizationUsesSso": "Zure erakundeak saio-hasiera bakarra erabiltzen du.",
     "continueWithSso": "Jarraitu SSOrekin",

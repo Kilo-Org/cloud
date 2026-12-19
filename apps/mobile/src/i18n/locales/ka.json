@@ -226,6 +226,7 @@
   },
   "login": {
     "welcome": "კეთილი იყოს შენი მობრძანება",
+    "subtitle": "შედი Kilo-ში გასაგრძელებლად.",
     "logo": "Kilo-ს ლოგო",
     "organizationUsesSso": "შენი ორგანიზაცია ერთიან შესვლას იყენებს.",
     "continueWithSso": "SSO-ით გაგრძელება",

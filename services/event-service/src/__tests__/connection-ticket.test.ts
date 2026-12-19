@@ -3,7 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BundleBinding } from '@kilocode/secrets-client';
 import { signKiloToken } from '@kilocode/worker-utils';
 import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
-import { createUtsFixture, FIXTURE_REVOKED_SUBJECT } from '@kilocode/worker-uts-auth/testing';
+import {
+  createUtsFixture,
+  FIXTURE_REVOKED_SUBJECT,
+  FIXTURE_SESSION,
+} from '@kilocode/worker-uts-auth/testing';
 import type { ConnectionTicketDO } from '../do/connection-ticket-do';
 import type { UserSessionDO } from '../do/user-session-do';
 import { TICKET_MINT_BUDGET_MS } from '../ticket-mint-budget';
@@ -30,7 +34,18 @@ function ticketNamespace(): DurableObjectNamespace<ConnectionTicketDO> {
     .CONNECTION_TICKET_DO;
 }
 
-type StoredTicket = { userId: string; deviceSessionId?: string; expiresAt: number };
+type StoredTicket = {
+  userId: string;
+  deviceSessionId?: string;
+  expiresAt: number;
+  utsSession?: {
+    sub: string;
+    sid: string;
+    issuedAt: number;
+    expiresAt: number;
+    kid?: string;
+  };
+};
 
 /** Stores a ticket the way `/connect-ticket` does and returns its wire form. */
 async function storeTicket(state: StoredTicket): Promise<{
@@ -85,6 +100,16 @@ async function mintTicket(userId: string): Promise<string> {
   expect(res.status).toBe(200);
   const body = await res.json<{ ticket: string }>();
   return body.ticket;
+}
+
+async function withNextFeedHeadSecond<T>(run: () => Promise<T>): Promise<T> {
+  const realNow = Date.now;
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + 2_000);
+  try {
+    return await run();
+  } finally {
+    clock.mockRestore();
+  }
 }
 
 async function connect(ticket: string): Promise<Response> {
@@ -367,6 +392,225 @@ describe('event-service WebSocket connection tickets', () => {
       if (feed === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
       else Object.defineProperty(env, 'UTS_FEED', feed);
     }
+  });
+
+  it('rejects a redeemed UTS ticket once its session is revoked before the upgrade', async () => {
+    const userId = 'user-uts-ticket-revoked-before-upgrade';
+    const fixture = await createUtsFixture('production');
+    const feed = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
+    try {
+      Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: fixture.feed });
+      const token = await fixture.mint({
+        aud: 'event-service',
+        scope: 'event-service:events.subscribe',
+        sub: userId,
+      });
+      const minted = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(minted.status).toBe(200);
+      const { ticket } = await minted.json<{ ticket: string }>();
+
+      await withNextFeedHeadSecond(async () => {
+        await fixture.setRevokedSessions([FIXTURE_SESSION]);
+        const upgrade = await connect(ticket);
+        expect(upgrade.status).toBe(401);
+      });
+    } finally {
+      selectAccountRows.mockReset();
+      if (feed === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
+      else Object.defineProperty(env, 'UTS_FEED', feed);
+    }
+  });
+
+  async function updateUtsAttachment(
+    stub: DurableObjectStub<UserSessionDO>,
+    update: (session: {
+      sub: string;
+      sid: string;
+      issuedAt: number;
+      expiresAt: number;
+      kid?: string;
+      authorizedAt: number;
+      revocationCheckedAt: number;
+    }) => void
+  ): Promise<void> {
+    await runInDurableObject(stub, async (_instance, state) => {
+      const serverSocket = state.getWebSockets()[0]!;
+      const attachment = serverSocket.deserializeAttachment() as {
+        contexts: string[];
+        seq: number;
+        acked: number;
+        ackReceived: boolean;
+        utsSession: {
+          sub: string;
+          sid: string;
+          issuedAt: number;
+          expiresAt: number;
+          kid?: string;
+          authorizedAt: number;
+          revocationCheckedAt: number;
+        };
+      };
+      update(attachment.utsSession);
+      serverSocket.serializeAttachment(attachment);
+    });
+  }
+
+  it('revokes an open UTS session socket when pushEvent rechecks a revoked session', async () => {
+    const userId = 'user-uts-open-revoked';
+    const fixture = await createUtsFixture('production');
+    const feed = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
+    try {
+      Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: fixture.feed });
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const token = await fixture.mint({
+        aud: 'event-service',
+        scope: 'event-service:events.subscribe',
+        sub: userId,
+        iat: nowSeconds,
+        exp: nowSeconds + 600,
+      });
+      const minted = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(minted.status).toBe(200);
+      const { ticket } = await minted.json<{ ticket: string }>();
+      const upgrade = await connect(ticket);
+      expect(upgrade.status).toBe(101);
+      const ws = upgrade.webSocket;
+      if (ws === null) throw new Error('expected an upgraded WebSocket');
+      ws.accept();
+      const context = 'fixture:uts-open-revoke';
+      const user = env.USER_SESSION_DO.get(env.USER_SESSION_DO.idFromName(userId));
+      ws.send(JSON.stringify({ type: 'context.subscribe', contexts: [context] }));
+      await expect.poll(() => user.hasContext(context)).toBe(true);
+
+      await fixture.setRevokedSessions([FIXTURE_SESSION]);
+      await updateUtsAttachment(user, session => {
+        session.revocationCheckedAt -= 60_000;
+      });
+      const closed = Promise.withResolvers<CloseEvent>();
+      ws.addEventListener('close', event => closed.resolve(event), { once: true });
+      let delivered = false;
+      ws.addEventListener('message', () => {
+        delivered = true;
+      });
+      await withNextFeedHeadSecond(async () => {
+        await expect(user.pushEvent(context, 'sample', {})).resolves.toBe(false);
+        await expect(closed.promise).resolves.toMatchObject({ code: 1008 });
+      });
+      expect(delivered).toBe(false);
+    } finally {
+      selectAccountRows.mockReset();
+      if (feed === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
+      else Object.defineProperty(env, 'UTS_FEED', feed);
+    }
+  });
+
+  it('evicts an open UTS session socket when pushEvent observes token expiry', async () => {
+    const userId = 'user-uts-open-expired';
+    const fixture = await createUtsFixture('production');
+    const feed = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
+    try {
+      Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: fixture.feed });
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const token = await fixture.mint({
+        aud: 'event-service',
+        scope: 'event-service:events.subscribe',
+        sub: userId,
+        iat: nowSeconds,
+        exp: nowSeconds + 600,
+      });
+      const minted = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(minted.status).toBe(200);
+      const { ticket } = await minted.json<{ ticket: string }>();
+      const upgrade = await connect(ticket);
+      expect(upgrade.status).toBe(101);
+      const ws = upgrade.webSocket;
+      if (ws === null) throw new Error('expected an upgraded WebSocket');
+      ws.accept();
+      const context = 'fixture:uts-open-expire';
+      const user = env.USER_SESSION_DO.get(env.USER_SESSION_DO.idFromName(userId));
+      ws.send(JSON.stringify({ type: 'context.subscribe', contexts: [context] }));
+      await expect.poll(() => user.hasContext(context)).toBe(true);
+
+      await updateUtsAttachment(user, session => {
+        session.issuedAt = nowSeconds - 600;
+        session.expiresAt = nowSeconds - 1;
+      });
+      const closed = Promise.withResolvers<CloseEvent>();
+      ws.addEventListener('close', event => closed.resolve(event), { once: true });
+      await expect(user.pushEvent(context, 'sample', {})).resolves.toBe(false);
+      await expect(closed.promise).resolves.toMatchObject({ code: 1008 });
+    } finally {
+      selectAccountRows.mockReset();
+      if (feed === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
+      else Object.defineProperty(env, 'UTS_FEED', feed);
+    }
+  });
+
+  it('rejects a stored UTS ticket whose source token has expired', async () => {
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const userId = 'user-uts-ticket-expired';
+    const { stub, secret } = await storeTicket({
+      userId,
+      expiresAt: Date.now() + 30_000,
+      utsSession: {
+        sub: userId,
+        sid: FIXTURE_SESSION,
+        issuedAt: nowSeconds - 600,
+        expiresAt: nowSeconds + 600,
+      },
+    });
+    await runInDurableObject(stub, async (_instance: ConnectionTicketDO, state) => {
+      const stored = await state.storage.get<{
+        userId: string;
+        secret: string;
+        expiresAt: number;
+        utsSession: { sub: string; sid: string; issuedAt: number; expiresAt: number };
+      }>('ticket');
+      if (!stored) throw new Error('expected a stored ticket');
+      await state.storage.put('ticket', {
+        ...stored,
+        expiresAt: Date.now() + 30_000,
+        utsSession: { ...stored.utsSession, expiresAt: nowSeconds - 1 },
+      });
+    });
+
+    await expect(stub.consume(secret)).resolves.toBeNull();
+    await expect(ticketStorage(stub)).resolves.toEqual({
+      ticket: undefined,
+      sentinel: undefined,
+      alarm: null,
+      keys: [],
+    });
+  });
+
+  it('caps a UTS ticket alarm at the source token expiry', async () => {
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const userId = 'user-uts-ticket-capped';
+    const expiresAtSeconds = nowSeconds + 10;
+    const { stub } = await storeTicket({
+      userId,
+      expiresAt: Date.now() + 30_000,
+      utsSession: {
+        sub: userId,
+        sid: FIXTURE_SESSION,
+        issuedAt: nowSeconds - 600,
+        expiresAt: expiresAtSeconds,
+      },
+    });
+
+    await expect(ticketStorage(stub)).resolves.toMatchObject({
+      ticket: { userId, expiresAt: expiresAtSeconds * 1000 },
+      alarm: expiresAtSeconds * 1000,
+    });
   });
 
   it('rejects invalid tickets', async () => {

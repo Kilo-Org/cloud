@@ -16,6 +16,7 @@ import {
 } from '@kilocode/worker-uts-auth';
 import { findActiveDeviceSession } from '@kilocode/worker-utils/device-session-auth';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { z } from 'zod';
 import {
   logSecretUnavailable,
   readEventServiceSecret,
@@ -28,7 +29,23 @@ import {
 
 export class DeviceSessionCheckError extends Error {}
 
-export type AuthResult = { userId: string; deviceSessionId?: string };
+export const utsSessionSchema = z
+  .object({
+    sub: z.string().min(1),
+    sid: z.string().min(1),
+    issuedAt: z.number().int().nonnegative(),
+    expiresAt: z.number().int().positive(),
+    kid: z.string().min(1).optional(),
+  })
+  .refine(session => session.expiresAt > session.issuedAt);
+
+export type UtsSessionMetadata = z.infer<typeof utsSessionSchema>;
+
+export type AuthResult = {
+  userId: string;
+  deviceSessionId?: string;
+  utsSession?: UtsSessionMetadata;
+};
 export type AuthEnv = Pick<Env, 'WORKER_ENV'> &
   EventServiceSecretsEnv & {
     HYPERDRIVE: Pick<Env['HYPERDRIVE'], 'connectionString'>;
@@ -42,6 +59,172 @@ export type AuthenticateTokenOptions = {
 
 /** Seconds a client waits before it retries while the account check cannot answer. */
 const ACCOUNT_CHECK_RETRY_AFTER_SECONDS = 5;
+
+const UTS_SOCKET_HEADER_PREFIX = 'x-kilo-uts-';
+const UTS_SOCKET_HEADER = {
+  sub: 'x-kilo-uts-sub',
+  sid: 'x-kilo-uts-sid',
+  issuedAt: 'x-kilo-uts-issued-at',
+  expiresAt: 'x-kilo-uts-expires-at',
+  kid: 'x-kilo-uts-kid',
+  checkedAt: 'x-kilo-uts-checked-at',
+} as const;
+
+export function stripUtsSocketHeaders(headers: Headers): void {
+  for (const name of [...headers.keys()]) {
+    if (name.toLowerCase().startsWith(UTS_SOCKET_HEADER_PREFIX)) headers.delete(name);
+  }
+}
+
+export function setUtsSocketHeaders(
+  headers: Headers,
+  session: UtsSessionMetadata,
+  checkedAt: number
+): void {
+  stripUtsSocketHeaders(headers);
+  headers.set(UTS_SOCKET_HEADER.sub, session.sub);
+  headers.set(UTS_SOCKET_HEADER.sid, session.sid);
+  headers.set(UTS_SOCKET_HEADER.issuedAt, String(session.issuedAt));
+  headers.set(UTS_SOCKET_HEADER.expiresAt, String(session.expiresAt));
+  if (session.kid !== undefined) headers.set(UTS_SOCKET_HEADER.kid, session.kid);
+  headers.set(UTS_SOCKET_HEADER.checkedAt, String(checkedAt));
+}
+
+export type ParsedUtsSocketHeaders =
+  | { kind: 'none' }
+  | { kind: 'invalid' }
+  | { kind: 'ok'; session: UtsSessionMetadata; checkedAt: number };
+
+function headerInteger(value: string | null, allowZero: boolean): number | null {
+  if (value === null || !/^\d+$/.test(value)) return null;
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed)) return null;
+  if (!allowZero && parsed === 0) return null;
+  return parsed;
+}
+
+export function parseUtsSocketHeaders(
+  headers: Headers | Readonly<Record<string, string | undefined>>
+): ParsedUtsSocketHeaders {
+  const entries: [string, string][] =
+    headers instanceof Headers
+      ? [...headers.entries()]
+      : Object.entries(headers).flatMap(([name, value]) =>
+          value === undefined ? [] : [[name, value] as [string, string]]
+        );
+  const values = new Map<string, string>();
+  let seen = false;
+  for (const [rawName, value] of entries) {
+    const name = rawName.toLowerCase();
+    if (!name.startsWith(UTS_SOCKET_HEADER_PREFIX)) continue;
+    seen = true;
+    if (values.has(name)) return { kind: 'invalid' };
+    values.set(name, value);
+  }
+  if (!seen) return { kind: 'none' };
+  for (const name of values.keys()) {
+    if (!(Object.values(UTS_SOCKET_HEADER) as readonly string[]).includes(name)) {
+      return { kind: 'invalid' };
+    }
+  }
+  const sub = values.get(UTS_SOCKET_HEADER.sub);
+  const sid = values.get(UTS_SOCKET_HEADER.sid);
+  const issuedAt = headerInteger(values.get(UTS_SOCKET_HEADER.issuedAt) ?? null, true);
+  const expiresAt = headerInteger(values.get(UTS_SOCKET_HEADER.expiresAt) ?? null, false);
+  const checkedAt = headerInteger(values.get(UTS_SOCKET_HEADER.checkedAt) ?? null, false);
+  const kid = values.get(UTS_SOCKET_HEADER.kid);
+  if (
+    sub === undefined ||
+    sub === '' ||
+    sid === undefined ||
+    sid === '' ||
+    issuedAt === null ||
+    expiresAt === null ||
+    checkedAt === null ||
+    (kid !== undefined && kid === '')
+  ) {
+    return { kind: 'invalid' };
+  }
+  const parsed = utsSessionSchema.safeParse({
+    sub,
+    sid,
+    issuedAt,
+    expiresAt,
+    ...(kid !== undefined ? { kid } : {}),
+  });
+  return parsed.success ? { kind: 'ok', session: parsed.data, checkedAt } : { kind: 'invalid' };
+}
+
+export function eventServiceGateEnv(env: BearerAuthEnv) {
+  return {
+    environment: env.WORKER_ENV,
+    feed: env.UTS_FEED,
+    feedAuth: stsFeedAuthFromEnv(env, env.WORKER_ENV, 'event-service'),
+  };
+}
+
+export type UtsTicketSessionCheck =
+  | { ok: true; feedHeadAt: number }
+  | { ok: false; status: 401 }
+  | { ok: false; status: 503; retryAfterSeconds: number };
+
+/**
+ * Rechecks a consumed UTS connection ticket against the live revocation feed before the socket is
+ * opened. The ticket has already been authenticated at mint time; this only asks whether its
+ * session, signing key and subject remain valid and whether its token has not expired.
+ */
+export async function checkUtsTicketSession(
+  userId: string,
+  utsSession: UtsSessionMetadata,
+  env: BearerAuthEnv,
+  waitUntil: (promise: Promise<unknown>) => void
+): Promise<UtsTicketSessionCheck> {
+  const parsed = utsSessionSchema.safeParse(utsSession);
+  if (!parsed.success || parsed.data.sub !== userId || parsed.data.expiresAt * 1000 <= Date.now()) {
+    return { ok: false, status: 401 };
+  }
+  const gateEnv = eventServiceGateEnv(env);
+  let result: Awaited<ReturnType<UtsUserGate<'connectTicket'>['checkTokenRecord']>>;
+  try {
+    result =
+      parsed.data.kid !== undefined
+        ? await eventServiceUserGate.checkTokenRecord(
+            {
+              sub: parsed.data.sub,
+              sid: parsed.data.sid,
+              issuedAt: parsed.data.issuedAt,
+              kid: parsed.data.kid,
+            },
+            gateEnv,
+            waitUntil,
+            'refresh'
+          )
+        : await eventServiceUserGate.checkSession(
+            {
+              sub: parsed.data.sub,
+              sid: parsed.data.sid,
+              issuedAt: parsed.data.issuedAt,
+            },
+            gateEnv,
+            { waitUntil, feed: 'refresh' }
+          );
+  } catch {
+    return { ok: false, status: 503, retryAfterSeconds: ACCOUNT_CHECK_RETRY_AFTER_SECONDS };
+  }
+  if (!result.ok) {
+    if (result.status === 401) return { ok: false, status: 401 };
+    return {
+      ok: false,
+      status: 503,
+      retryAfterSeconds: result.retryAfterSeconds ?? ACCOUNT_CHECK_RETRY_AFTER_SECONDS,
+    };
+  }
+  if (parsed.data.expiresAt * 1000 <= Date.now()) return { ok: false, status: 401 };
+  if (typeof result.feedHeadAt !== 'number' || !Number.isFinite(result.feedHeadAt)) {
+    return { ok: false, status: 503, retryAfterSeconds: ACCOUNT_CHECK_RETRY_AFTER_SECONDS };
+  }
+  return { ok: true, feedHeadAt: result.feedHeadAt };
+}
 
 /**
  * The UTS contract of `POST /connect-ticket`: the ticket opens the caller's own event stream, so a
@@ -205,6 +388,17 @@ export async function authenticateBearer(
 
   options.onStage?.('uts_account');
   const userId = decision.caller.userId;
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const expiresAt = decision.claims.exp;
+  const sid = decision.caller.sessionId ?? decision.claims.sid;
+  const utsSession = utsSessionSchema.safeParse({
+    sub: userId,
+    sid,
+    issuedAt: decision.claims.iat,
+    expiresAt,
+    ...(decision.kid !== undefined ? { kid: decision.kid } : {}),
+  });
+  if (expiresAt <= nowSeconds || !utsSession.success) return { outcome: 'unauthorized' };
   let account: KiloUserPepperResult | null | undefined;
   try {
     account = await (options.getUserPepper ?? findKiloUserPepper)(
@@ -226,5 +420,7 @@ export async function authenticateBearer(
       ),
     };
   }
-  return account && !account.blocked ? { outcome: 'user', userId } : { outcome: 'unauthorized' };
+  return account && !account.blocked
+    ? { outcome: 'user', userId, utsSession: utsSession.data }
+    : { outcome: 'unauthorized' };
 }

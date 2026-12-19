@@ -24,9 +24,13 @@ import {
 } from '@kilocode/worker-utils';
 import {
   authenticateBearer,
+  checkUtsTicketSession,
   DeviceSessionCheckError,
+  setUtsSocketHeaders,
+  stripUtsSocketHeaders,
   type BearerAuthEnv,
   type BearerAuthStage,
+  type UtsSessionMetadata,
   eventServiceUserGate,
 } from './auth';
 import { TICKET_MINT_BUDGET_MS } from './ticket-mint-budget';
@@ -301,13 +305,18 @@ type ConnectionTicketMint =
 async function mintConnectionTicket(
   env: Env,
   userId: string,
-  deviceSessionId?: string
+  deviceSessionId?: string,
+  utsSession?: UtsSessionMetadata
 ): Promise<ConnectionTicketMint> {
+  const now = Date.now();
   const body = {
     userId,
     ...(deviceSessionId ? { deviceSessionId } : {}),
     secret: crypto.randomUUID(),
-    expiresAt: Date.now() + CONNECTION_TICKET_TTL_MS,
+    expiresAt: utsSession
+      ? Math.min(now + CONNECTION_TICKET_TTL_MS, utsSession.expiresAt * 1000)
+      : now + CONNECTION_TICKET_TTL_MS,
+    ...(utsSession ? { utsSession } : {}),
   } satisfies TicketMintRequest;
   try {
     const id = env.CONNECTION_TICKET_DO.newUniqueId();
@@ -322,7 +331,7 @@ async function mintConnectionTicket(
 }
 
 type ConnectionTicketConsume =
-  | { kind: 'ok'; userId: string; deviceSessionId?: string }
+  | { kind: 'ok'; userId: string; deviceSessionId?: string; utsSession?: UtsSessionMetadata }
   | { kind: 'invalid' }
   | { kind: 'unavailable'; reason: DurableObjectFailureReason };
 
@@ -383,7 +392,12 @@ async function authenticateAndMintTicket(
       }
 
       progress.stage = 'do_mint';
-      const minted = await mintConnectionTicket(env, auth.userId, auth.deviceSessionId);
+      const minted = await mintConnectionTicket(
+        env,
+        auth.userId,
+        auth.deviceSessionId,
+        auth.utsSession
+      );
       if (minted.kind === 'unavailable') {
         return {
           outcome: 'mint_unavailable',
@@ -532,8 +546,27 @@ app.get('/connect', async c => {
     logger.debug('connect: ticket consume failed');
     return c.json({ error: 'Unauthorized' }, 401);
   }
-  const { userId, deviceSessionId } = consumed;
+  const { userId, deviceSessionId, utsSession } = consumed;
   logger.setTags({ userId });
+
+  let utsCheckedAt: number | undefined;
+  if (utsSession) {
+    const ctx = requestContext(c);
+    const check = await checkUtsTicketSession(userId, utsSession, c.env, promise =>
+      ctx?.waitUntil(promise)
+    );
+    if (!check.ok) {
+      if (check.status === 401) {
+        logger.debug('connect: uts ticket session refused');
+        return c.json({ error: 'Unauthorized' }, 401);
+      }
+      return c.json({ error: 'Service temporarily unavailable' }, 503, {
+        'cache-control': 'no-store',
+        'retry-after': String(check.retryAfterSeconds),
+      });
+    }
+    utsCheckedAt = Date.now();
+  }
   logger.debug('connect: websocket upgrade', { userId });
 
   const doId = c.env.USER_SESSION_DO.idFromName(userId);
@@ -546,6 +579,10 @@ app.get('/connect', async c => {
     upstreamUrl.searchParams.set('deviceSessionId', deviceSessionId);
   }
   const upstreamHeaders = new Headers(c.req.raw.headers);
+  stripUtsSocketHeaders(upstreamHeaders);
+  if (utsSession && utsCheckedAt !== undefined) {
+    setUtsSocketHeaders(upstreamHeaders, utsSession, utsCheckedAt);
+  }
   if (shouldEchoProtocol) {
     upstreamHeaders.set('Sec-WebSocket-Protocol', ACCEPTED_WEBSOCKET_PROTOCOL);
   } else {

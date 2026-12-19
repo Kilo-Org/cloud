@@ -639,6 +639,9 @@ beforeEach(async () => {
     cancelled: new Map(),
     missingScheduled: undefined,
   }));
+  vi.mocked(getCaseResults).mockResolvedValue([]);
+  vi.mocked(getSummaries).mockResolvedValue([]);
+  vi.mocked(existsNewerCompletedRun).mockResolvedValue(false);
   vi.mocked(getCaseResultsWithCopiedSlots).mockResolvedValue({ rows: [], copiedSlots: new Set() });
   vi.mocked(listLaneFailures).mockResolvedValue([]);
   vi.mocked(recordLaneFailure).mockResolvedValue(undefined);

@@ -429,7 +429,7 @@ async function collectTtfbWindow(
         });
       }
 
-      // Apply this group's confirmed result before any unrelated group query.
+      // Apply this group's confirmed result without waiting for unrelated groups.
       await onOutcome(outcome);
     })
   );

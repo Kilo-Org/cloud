@@ -10,7 +10,7 @@
  * replaying none of its message rows. A record-only retry chain's timer read is
  * the case the timer path used to drop.
  */
-import { env, reset, runInDurableObject, SELF } from 'cloudflare:test';
+import { env, reset, runInDurableObject } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createCloudAgentTransport } from '../../../../packages/cloud-agent-sdk/src/cloud-agent-transport.js';
@@ -30,6 +30,7 @@ import { parseSessionMetadata } from '../../src/persistence/session-metadata.js'
 import { sessionDoName } from '../../src/session-identity.js';
 import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
 import { seedRegistration } from './helpers/seed-registration.js';
+import { installSocketShim } from './helpers/stream-socket-shim.js';
 import { waitFor } from './wait-for.js';
 
 const USER_ID = 'settlement-user';
@@ -161,130 +162,6 @@ async function seedLegacyHistory(stub: DurableObjectStub<SandboxSessionV2>, kilo
   return { messageId, partId };
 }
 
-type ShimSocket = {
-  url: string;
-  messageCount: number;
-  closed: boolean;
-  /** Test-only: report an unexpected transport drop, as a lost socket does. */
-  drop: () => void;
-};
-
-/**
- * The transport builds its socket from the global `WebSocket` and speaks the
- * browser property API (`onopen`/`onmessage`/`onclose`). The workers pool has
- * no client transport back to the test Worker, so this shim forwards each
- * socket to the session's real `/stream` route through `SELF.fetch` and adapts
- * the upgraded half back to that property API.
- *
- * `open: false` leaves every socket connecting forever, so the transport never
- * reaches its connect hooks and no frame ever crosses: a case that asserts what
- * a snapshot page alone delivers uses it.
- */
-function installSocketShim(options: { sessionId: string; open?: boolean }) {
-  const sockets: ShimSocket[] = [];
-  const real = globalThis.WebSocket;
-
-  class ShimWebSocket {
-    static readonly CONNECTING = 0;
-    static readonly OPEN = 1;
-    static readonly CLOSING = 2;
-    static readonly CLOSED = 3;
-
-    onopen: ((event: Event) => void) | null = null;
-    onmessage: ((event: MessageEvent) => void) | null = null;
-    onclose: ((event: CloseEvent) => void) | null = null;
-    onerror: ((event: Event) => void) | null = null;
-    readyState = 0;
-    readonly url: string;
-    readonly record: ShimSocket;
-    private wire: { close: () => void; accept: () => void } | null = null;
-    private closed = false;
-
-    constructor(url: string | URL) {
-      this.url = String(url);
-      this.record = {
-        url: this.url,
-        messageCount: 0,
-        closed: false,
-        drop: () => this.drop(),
-      };
-      sockets.push(this.record);
-      if (options.open !== false) void this.open();
-    }
-
-    private async open(): Promise<void> {
-      const requested = new URL(this.url);
-      const target = new URL('http://worker.test/stream');
-      target.searchParams.set('sessionId', options.sessionId);
-      target.searchParams.set('userId', USER_ID);
-      // Every parameter the transport sent is forwarded to the worker route,
-      // so a new or renamed stream parameter cannot be dropped silently by
-      // this shim. Only the ticket is dropped: the route here does not read it.
-      for (const [key, value] of requested.searchParams)
-        if (key !== 'ticket') target.searchParams.append(key, value);
-      try {
-        const response = await SELF.fetch(target.toString(), {
-          headers: { Upgrade: 'websocket' },
-        });
-        if (response.status !== 101 || !response.webSocket)
-          throw new Error(`Unexpected stream upgrade: ${response.status}`);
-        const wire = response.webSocket;
-        if (this.closed) {
-          wire.accept();
-          wire.close();
-          return;
-        }
-        wire.addEventListener('message', event => {
-          this.record.messageCount += 1;
-          this.onmessage?.({ data: event.data } as MessageEvent);
-        });
-        wire.accept();
-        this.wire = wire;
-        this.readyState = ShimWebSocket.OPEN;
-        this.onopen?.(new Event('open'));
-      } catch (error) {
-        // A socket that never opened must surface as an unexpected close, so a
-        // broken route fails the wait instead of hanging the transport.
-        this.record.closed = true;
-        this.closed = true;
-        this.onerror?.({ error } as unknown as Event);
-        this.onclose?.({ code: 1006, reason: '', wasClean: false } as CloseEvent);
-      }
-    }
-
-    close(): void {
-      if (this.closed) return;
-      this.closed = true;
-      this.readyState = ShimWebSocket.CLOSED;
-      this.record.closed = true;
-      this.wire?.close();
-      this.wire = null;
-    }
-
-    private drop(): void {
-      if (this.closed) return;
-      this.closed = true;
-      this.readyState = ShimWebSocket.CLOSED;
-      this.record.closed = true;
-      this.wire?.close();
-      this.wire = null;
-      this.onclose?.({ code: 1006, reason: '', wasClean: false } as CloseEvent);
-    }
-  }
-
-  Object.assign(globalThis, { WebSocket: ShimWebSocket });
-  if (globalThis.WebSocket !== (ShimWebSocket as unknown)) {
-    Object.assign(globalThis, { WebSocket: real });
-    throw new Error('The test runtime did not accept the WebSocket shim');
-  }
-  return {
-    sockets,
-    restore(): void {
-      Object.assign(globalThis, { WebSocket: real });
-    },
-  };
-}
-
 type SnapshotFetch = (sessionId: CloudAgentSessionId) => Promise<unknown>;
 
 function createSettlementTransport(config: {
@@ -337,7 +214,7 @@ describe('cloud agent transport snapshot settlement on the real session DO', () 
   it('seeds the first page once and delivers the live replay', async () => {
     const { stub, sessionId, kiloSessionId } = await fixture();
     const seeded = await seedNativeHistory(stub, kiloSessionId);
-    const shim = installSocketShim({ sessionId });
+    const shim = installSocketShim({ sessionId, userId: USER_ID });
     const pages: SessionSnapshotPage[] = [];
     const wirePages: SessionMessagesPage[] = [];
     const transport = createSettlementTransport({
@@ -403,7 +280,7 @@ describe('cloud agent transport snapshot settlement on the real session DO', () 
   it('projects a legacy page with an explicit version and replays its rows', async () => {
     const { stub, sessionId, kiloSessionId } = await fixture();
     const seeded = await seedLegacyHistory(stub, kiloSessionId);
-    const shim = installSocketShim({ sessionId });
+    const shim = installSocketShim({ sessionId, userId: USER_ID });
     const pages: SessionSnapshotPage[] = [];
     const transport = createSettlementTransport({
       sessionId,
@@ -450,7 +327,7 @@ describe('cloud agent transport snapshot settlement on the real session DO', () 
   it('records a superseded page whose read belonged to a record-only retry chain', async () => {
     const { stub, sessionId, kiloSessionId } = await fixture();
     const seeded = await seedNativeHistory(stub, kiloSessionId);
-    const shim = installSocketShim({ sessionId });
+    const shim = installSocketShim({ sessionId, userId: USER_ID });
 
     // The gate the record-only chain's timer read hangs on until a newer
     // reconnect has superseded it.
@@ -639,7 +516,7 @@ describe('cloud agent transport snapshot settlement on the real session DO', () 
     // The socket never opens, so the page is the only path this connection has
     // to the pending turn: without it the sink would never learn the turn
     // exists.
-    const shim = installSocketShim({ sessionId, open: false });
+    const shim = installSocketShim({ sessionId, userId: USER_ID, open: false });
     const pages: SessionSnapshotPage[] = [];
     const transport = createSettlementTransport({
       sessionId,

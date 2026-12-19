@@ -1,4 +1,3 @@
-import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
 import {
   env,
   evictAllDurableObjects,
@@ -7,11 +6,8 @@ import {
   runInDurableObject,
 } from 'cloudflare:test';
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
-import { eq } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
-import { allocation as allocationTable } from '../../src/control-plane/sandbox/sqlite-schema.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
 import { sessionDoName } from '../../src/session-identity.js';
@@ -22,23 +18,15 @@ import {
   setUtsSocketHeaders,
   UTS_SOCKET_RECHECK_INTERVAL_MS,
 } from '../../src/uts-socket-revocation.js';
-import type {
-  ProviderAdapter,
-  ProviderCreateIntent,
-  StopResult,
-} from '../../src/sandbox-control/provider.js';
 import {
   CONTROL_PLANE_PROTOCOL_VERSION,
   type ControlPlanePromptPayload,
 } from '../../src/shared/control-plane-protocol.js';
-import {
-  FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
-  createFakeCredentialBroker,
-  FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-  installFakeSandboxEnv,
-} from './helpers/fake-credentials.js';
+import { FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } from './helpers/fake-credentials.js';
 import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
+import { createFakeProvider } from './helpers/fake-provider.js';
+import { installSandbox, patchAllocation } from './helpers/sandbox-fixture.js';
 import { seedRegistration } from './helpers/seed-registration.js';
 import { waitFor } from './wait-for.js';
 import {
@@ -48,7 +36,6 @@ import {
   seedAllocation,
   setEnv,
 } from './helpers/sandbox-control.js';
-import { installFakeProvider } from './helpers/sandbox-seams.js';
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
@@ -102,70 +89,9 @@ function promptPayload(id: string): ControlPlanePromptPayload {
   };
 }
 
-function createFakeProvider(): { adapter: ProviderAdapter; launchEnvs: Record<string, string>[] } {
-  const provider = { adapter: null as unknown as ProviderAdapter, launchEnvs: [] };
-  provider.adapter = {
-    async ensureBillingAdmission() {},
-    async create(intent: ProviderCreateIntent) {
-      return { providerRef: `mem_${intent.intentId}` };
-    },
-    async launch(_ref, { env: launchEnv }) {
-      provider.launchEnvs.push({ ...launchEnv });
-      return { startSource: 'image' as const };
-    },
-    async observe(ref) {
-      return { status: 'active' as const, ...(ref === null ? {} : { providerRef: ref }) };
-    },
-    async stop() {
-      return 'terminal' as StopResult;
-    },
-    async ensureLeaseAtLeast() {},
-    async logs() {
-      return '';
-    },
-  };
-  return provider;
-}
-
-async function injectProvider(
-  sandboxId: string,
-  provider: { adapter: ProviderAdapter; launchEnvs: Record<string, string>[] }
-): Promise<DurableObjectStub<SandboxControlV2>> {
-  const stub = sandboxes.getByName(sandboxId);
-  const broker = createFakeCredentialBroker();
-  await runInDurableObject(stub, async instance => {
-    await instance.getAllocationState();
-    installFakeSandboxEnv(instance, broker, {
-      SANDBOX_CONTAINERS: FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-      WORKER_URL: 'https://control.test',
-      KILOCODE_BACKEND_BASE_URL: 'https://control.test',
-      KILO_OPENROUTER_BASE: 'https://control.test',
-      KILO_SESSION_INGEST_URL: 'https://control.test',
-    });
-    installFakeRuntimeProxyPeer(instance);
-    installFakeProvider(instance, provider.adapter);
-  });
-  return stub;
-}
-
 async function installPeer(stub: DurableObjectStub<SandboxSessionV2>, peer: FakeSandboxPeer) {
   await runInDurableObject(stub, instance => {
     instance.sandboxPeerFor = () => peer;
-  });
-}
-
-/** Patches the allocation row so a badge state is reachable without provider gymnastics. */
-async function patchAllocation(
-  sandbox: DurableObjectStub<SandboxControlV2>,
-  patch: Partial<{
-    state: 'stopped' | 'creating' | 'starting' | 'connected' | 'disconnected' | 'stopping';
-    last_activity_at: number | null;
-    stop_at: number | null;
-  }>
-): Promise<void> {
-  await runInDurableObject(sandbox, async (_instance, state) => {
-    const db = drizzle(state.storage, { logger: false });
-    await db.update(allocationTable).set(patch).where(eq(allocationTable.id, 'current'));
   });
 }
 
@@ -175,7 +101,7 @@ async function startOwnedSandbox(provider = createFakeProvider()): Promise<{
   sandbox: DurableObjectStub<SandboxControlV2>;
 }> {
   const sandboxId = await generateSandboxId(newSessionId());
-  const sandbox = await injectProvider(sandboxId, provider);
+  const sandbox = await installSandbox(sandboxId, provider);
   const sessionId = newSessionId();
   await sessions.getByName(sessionDoName(USER_ID, sessionId)).createSessionWithInitialAdmission({
     metadata: metadata({ sessionId, kiloSessionId: kiloSessionId(), sandboxId }),
@@ -208,7 +134,7 @@ describe('sandbox status badge projection (B10)', () => {
   it('reports active while connected and sleeping after the sandbox stops', async () => {
     const sandboxId = await generateSandboxId(newSessionId());
     const provider = createFakeProvider();
-    const sandbox = await injectProvider(sandboxId, provider);
+    const sandbox = await installSandbox(sandboxId, provider);
     const sessionId = newSessionId();
     const kilo = kiloSessionId();
     const session = sessions.getByName(sessionDoName(USER_ID, sessionId));

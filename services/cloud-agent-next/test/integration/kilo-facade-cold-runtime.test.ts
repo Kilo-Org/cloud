@@ -8,24 +8,13 @@ import { generateSandboxId } from '../../src/sandbox-id.js';
 import { sessionDoName } from '../../src/session-identity.js';
 import { createMessageId } from '../../src/session/message-id.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
-import {
-  CONTROL_PLANE_PROTOCOL_VERSION,
-  type ControlPlanePromptPayload,
-  type ControlPlaneWrapperFrame,
-} from '../../src/shared/control-plane-protocol.js';
 import type {
-  ProviderAdapter,
-  ProviderCreateIntent,
-  StopResult,
-} from '../../src/sandbox-control/provider.js';
-import {
-  createFakeCredentialBroker,
-  FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
-  FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-  installFakeSandboxEnv,
-} from './helpers/fake-credentials.js';
-import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
-import { FakeWrapper } from './helpers/fake-wrapper.js';
+  ControlPlanePromptPayload,
+  ControlPlaneWrapperFrame,
+} from '../../src/shared/control-plane-protocol.js';
+import { FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } from './helpers/fake-credentials.js';
+import { createFakeProvider, type FakeProvider } from './helpers/fake-provider.js';
+import { connectAndHello, installSandbox, startWrapperPump } from './helpers/sandbox-fixture.js';
 import { createSseDataReader, readSseUntil } from './helpers/sse-reader.js';
 import {
   clearTestSessionIngestState,
@@ -40,13 +29,10 @@ import {
   type TestSessionSyncListRequest,
 } from './helpers/session-sync-double.js';
 import { waitFor } from './wait-for.js';
-import { installFakeProvider } from './helpers/sandbox-seams.js';
 import { createRecordingMeter, type RecordingMeter } from './helpers/recording-meter.js';
 
-type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
 
-const sandboxes = (env as unknown as { SANDBOX_CONTROL: SandboxControlNamespace }).SANDBOX_CONTROL;
 const sessions = (env as unknown as { SANDBOX_SESSION: SessionNamespace }).SANDBOX_SESSION;
 
 const USER_ID = 'user_cold_runtime';
@@ -82,90 +68,6 @@ function metadata(input: { sessionId: string; kiloSessionId: string; sandboxId: 
   });
 }
 
-type FakeProvider = {
-  adapter: ProviderAdapter;
-  createCalls: number;
-  launchEnvs: Record<string, string>[];
-  failFirstCreate: boolean;
-};
-
-function createFakeProvider(): FakeProvider {
-  const provider: FakeProvider = {
-    adapter: null as unknown as ProviderAdapter,
-    createCalls: 0,
-    launchEnvs: [],
-    failFirstCreate: false,
-  };
-  provider.adapter = {
-    async ensureBillingAdmission() {},
-    async create(intent: ProviderCreateIntent) {
-      provider.createCalls += 1;
-      if (provider.failFirstCreate && provider.createCalls === 1) {
-        throw new Error('provider create failed');
-      }
-      return { providerRef: `mem_${intent.intentId}` };
-    },
-    async launch(_ref, { env: launchEnv }) {
-      provider.launchEnvs.push({ ...launchEnv });
-      return { startSource: 'image' as const };
-    },
-    async observe(ref) {
-      return { status: 'active', ...(ref === null ? {} : { providerRef: ref }) };
-    },
-    async stop(): Promise<StopResult> {
-      return 'terminal';
-    },
-    async ensureLeaseAtLeast() {},
-    async logs() {
-      return '';
-    },
-  };
-  return provider;
-}
-
-async function installSandbox(
-  sandboxId: string,
-  provider: ProviderAdapter,
-  meter: RecordingMeter
-): Promise<DurableObjectStub<SandboxControlV2>> {
-  const sandboxStub = sandboxes.getByName(sandboxId);
-  const broker = createFakeCredentialBroker();
-  await runInDurableObject(sandboxStub, async instance => {
-    await instance.getAllocationState();
-    installFakeSandboxEnv(instance, broker, {
-      SANDBOX_CONTAINERS: FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-      WORKER_URL: 'https://control.test',
-      KILOCODE_BACKEND_BASE_URL: 'https://control.test',
-      KILO_OPENROUTER_BASE: 'https://control.test',
-      KILO_SESSION_INGEST_URL: 'https://control.test',
-      CONTAINER_USAGE_METER: meter,
-    });
-    installFakeProvider(instance, provider);
-    installFakeRuntimeProxyPeer(instance);
-  });
-  return sandboxStub;
-}
-
-function startWrapperPump(wrapper: FakeWrapper): () => void {
-  let stopped = false;
-  void (async () => {
-    while (!stopped) {
-      const frame = await wrapper.next(250);
-      if (frame === null) continue;
-      try {
-        if (frame.type === 'session.prepare') {
-          wrapper.send({ type: 'session.ready', sessionId: frame.spec.sessionId });
-        }
-      } catch {
-        return;
-      }
-    }
-  })();
-  return () => {
-    stopped = true;
-  };
-}
-
 function promptPayload(prompt: string, messageId = createMessageId()): ControlPlanePromptPayload {
   return {
     messageId,
@@ -187,7 +89,7 @@ async function openColdSession(): Promise<ColdSession> {
   const sandboxId = await generateSandboxId(cloudAgentSessionId);
   const provider = createFakeProvider();
   const meter = createRecordingMeter();
-  const sandboxStub = await installSandbox(sandboxId, provider.adapter, meter);
+  const sandboxStub = await installSandbox(sandboxId, provider, { meter });
   const stub = sessions.getByName(sessionDoName(USER_ID, cloudAgentSessionId));
   return { sandboxId, sandboxStub, stub, provider, meter };
 }
@@ -440,19 +342,7 @@ describe('hosted session cold reads', { timeout: 30_000 }, () => {
       sandboxSelection: { provider: 'cloudflare-containers' },
     });
     await waitFor(() => expect(cold.provider.launchEnvs).toHaveLength(1));
-    const launchEnv = cold.provider.launchEnvs[0];
-    if (!launchEnv?.SANDBOX_CONTROL_CREDENTIAL || !launchEnv.CONTROL_PLANE_ALLOCATION_ID) {
-      throw new Error('launch environment is missing identity');
-    }
-    const wrapper = await FakeWrapper.connect({
-      sandboxId: cold.sandboxId,
-      credential: launchEnv.SANDBOX_CONTROL_CREDENTIAL,
-    });
-    const welcome = await wrapper.hello({
-      wrapperId: 'wr_cold_runtime',
-      allocationId: launchEnv.CONTROL_PLANE_ALLOCATION_ID,
-    });
-    expect(welcome).toEqual({ type: 'welcome', protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION });
+    const wrapper = await connectAndHello(cold.provider, cold.sandboxId, 'wr_cold_runtime');
     const stopPump = startWrapperPump(wrapper);
 
     const received: ControlPlaneWrapperFrame['type'][] = [];

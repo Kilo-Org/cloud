@@ -3428,7 +3428,7 @@ export function markProfilesReadyForRunStatement(
     .where(
       and(
         eq(benchmarkProfiles.run_id, runId),
-        eq(benchmarkProfiles.status, 'running'),
+        sql`${benchmarkProfiles.status} = 'running'`,
         aliasReadinessClearSql(readinessCutoffMs)
       )
     );
@@ -3461,7 +3461,7 @@ export async function markProfilesReadyForEntries(
       .where(
         and(
           eq(benchmarkProfiles.run_id, runId),
-          eq(benchmarkProfiles.status, 'running'),
+          sql`${benchmarkProfiles.status} = 'running'`,
           clear,
           or(
             ...entries.map(entry =>
@@ -3519,7 +3519,7 @@ export async function releaseProfileClaimsForEntries(
       .where(
         and(
           eq(benchmarkProfiles.run_id, runId),
-          eq(benchmarkProfiles.status, 'running'),
+          sql`${benchmarkProfiles.status} = 'running'`,
           or(
             ...entries.map(entry =>
               and(
@@ -3580,7 +3580,7 @@ export function markProfilesFailedForRunStatement(
   return orm
     .update(benchmarkProfiles)
     .set(profileFailureAssignments(failure, nowIso))
-    .where(and(eq(benchmarkProfiles.run_id, runId), eq(benchmarkProfiles.status, 'running')));
+    .where(and(eq(benchmarkProfiles.run_id, runId), sql`${benchmarkProfiles.status} = 'running'`));
 }
 
 /**
@@ -3626,7 +3626,7 @@ export function markProfilesFailedForEntriesStatement(
     .where(
       and(
         eq(benchmarkProfiles.run_id, runId),
-        eq(benchmarkProfiles.status, 'running'),
+        sql`${benchmarkProfiles.status} = 'running'`,
         or(
           ...entries.map(e =>
             and(eq(benchmarkProfiles.model, e.model), eq(benchmarkProfiles.variant, e.variant))
@@ -4412,7 +4412,9 @@ export async function releaseProfileClaims(db: D1Database, runId: string): Promi
     orm
       .update(benchmarkProfiles)
       .set({ status: 'pending', run_id: null, updated_at: new Date().toISOString() })
-      .where(and(eq(benchmarkProfiles.run_id, runId), eq(benchmarkProfiles.status, 'running'))),
+      .where(
+        and(eq(benchmarkProfiles.run_id, runId), sql`${benchmarkProfiles.status} = 'running'`)
+      ),
     orm
       .update(profileRemeasures)
       .set({ run_id: null, claimed_at: null })
@@ -4471,60 +4473,57 @@ export async function getLatestSummariesByModel(
   kind: BenchmarkKind,
   router: AutoRouter = 'efficient'
 ): Promise<Map<string, PriorModelResult>> {
-  const results = await drizzle(db)
-    .select({
-      run_id: modelSummaries.run_id,
-      model: modelSummaries.model,
-      variant: modelSummaries.variant,
-      route_key: modelSummaries.route_key,
-      accuracy: modelSummaries.accuracy,
-      avg_cost_usd: modelSummaries.avg_cost_usd,
-      avg_input_tokens: modelSummaries.avg_input_tokens,
-      avg_cached_input_tokens: modelSummaries.avg_cached_input_tokens,
-      avg_output_tokens: modelSummaries.avg_output_tokens,
-      avg_reasoning_tokens: modelSummaries.avg_reasoning_tokens,
-      avg_latency_ms: modelSummaries.avg_latency_ms,
-      p50_latency_ms: modelSummaries.p50_latency_ms,
-      p95_latency_ms: modelSummaries.p95_latency_ms,
-      cases: modelSummaries.cases,
-      costed_cases: modelSummaries.costed_cases,
-      errors: modelSummaries.errors,
-      timeouts: modelSummaries.timeouts,
-      route_accuracy: modelSummaries.route_accuracy,
-      carried: modelSummaries.carried,
-      engine_identity: benchmarkRuns.engine_identity,
-      repetitions: benchmarkRuns.repetitions,
-      reasoning_effort: runModels.reasoning_effort,
-    })
-    .from(modelSummaries)
-    .innerJoin(benchmarkRuns, eq(benchmarkRuns.id, modelSummaries.run_id))
-    .leftJoin(
-      runModels,
-      and(
-        eq(runModels.run_id, modelSummaries.run_id),
-        eq(runModels.model, modelSummaries.model),
-        eq(runModels.variant, modelSummaries.variant)
+  type LatestSummaryRow = ModelSummaryRow & {
+    engine_identity: string;
+    repetitions: number;
+    reasoning_effort: string | null;
+  };
+  // Push latest-run selection per (model, variant) into SQL. The CTE drives from the
+  // router/kind/status index and ranks distinct run/pair pairs, so the Worker receives
+  // only the winning run's summaries instead of every historical completed run.
+  const rows = await db
+    .prepare(
+      `WITH run_pairs AS (
+        SELECT DISTINCT br.id AS run_id, br.started_at, ms.model, ms.variant
+        FROM benchmark_runs AS br
+        JOIN model_summaries AS ms ON ms.run_id = br.id
+        WHERE br.router = ? AND br.kind = ? AND br.status = 'completed'
+      ),
+      ranked_pairs AS (
+        SELECT run_id, model, variant,
+          ROW_NUMBER() OVER (
+            PARTITION BY model, variant
+            ORDER BY started_at DESC, run_id DESC
+          ) AS rn
+        FROM run_pairs
       )
+      SELECT
+        ms.run_id, ms.model, ms.variant, ms.route_key, ms.accuracy, ms.avg_cost_usd,
+        ms.avg_input_tokens, ms.avg_cached_input_tokens, ms.avg_output_tokens,
+        ms.avg_reasoning_tokens, ms.avg_latency_ms, ms.p50_latency_ms,
+        ms.p95_latency_ms, ms.cases, ms.costed_cases, ms.errors, ms.timeouts,
+        ms.route_accuracy, ms.carried,
+        br.engine_identity, br.repetitions, rm.reasoning_effort
+      FROM ranked_pairs AS ranked
+      JOIN model_summaries AS ms
+        ON ms.run_id = ranked.run_id
+        AND ms.model = ranked.model
+        AND ms.variant = ranked.variant
+      JOIN benchmark_runs AS br ON br.id = ranked.run_id
+      LEFT JOIN run_models AS rm
+        ON rm.run_id = ms.run_id
+        AND rm.model = ms.model
+        AND rm.variant = ms.variant
+      WHERE ranked.rn = 1
+      ORDER BY br.started_at DESC, ms.model, ms.variant, ms.route_key`
     )
-    .where(
-      and(
-        eq(benchmarkRuns.router, router),
-        eq(benchmarkRuns.kind, kind),
-        eq(benchmarkRuns.status, 'completed')
-      )
-    )
-    .orderBy(desc(benchmarkRuns.started_at));
+    .bind(router, kind)
+    .all<LatestSummaryRow>();
 
-  const latestRunByPair = new Map<string, string>();
-  for (const row of results) {
-    const pairKey = exactPairKey(row.model, variantFromStorage(row.variant));
-    if (!latestRunByPair.has(pairKey)) latestRunByPair.set(pairKey, row.run_id);
-  }
   const byPair = new Map<string, PriorModelResult>();
-  for (const row of results) {
+  for (const row of rows.results) {
     const appVariant = variantFromStorage(row.variant);
     const pairKey = exactPairKey(row.model, appVariant);
-    if (latestRunByPair.get(pairKey) !== row.run_id) continue;
     const existing = byPair.get(pairKey);
     if (existing) {
       existing.summaries.push(mapSummaryRow(row));

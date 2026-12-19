@@ -27,10 +27,22 @@ import {
   LANE_CANCELLED_CASE_COUNTS_SQL,
   countCurrentProfilesByStatus,
   countRequeueableCurrentProfiles,
+  exactPairKey,
+  getClassifierWinner,
   getConfigRows,
+  getLatestSummariesByModel,
   laneCancelledCaseCounts,
+  listPaidRequestedPairs,
   listPendingCurrentProfiles,
   listRuns,
+  markProfilesFailedForEntries,
+  markProfilesFailedForRun,
+  markProfilesReadyForEntries,
+  markProfilesReadyForRun,
+  quarantineProfileClaimsForRuns,
+  releaseProfileClaims,
+  releaseProfileClaimsForEntries,
+  releaseUncommittedRunClaimsStatement,
   syncPlatformRegistryRows,
 } from './db';
 import { COPIED_VALID_CASE_SLOTS_SQL } from './profile-failure-history';
@@ -1673,7 +1685,10 @@ describe('profile settlement query plans', () => {
     expect(detail).toContain(
       'SEARCH case_results USING INDEX sqlite_autoindex_case_results_1 (run_id=?)'
     );
-    expect(detail).toContain('SEARCH prev_run USING INDEX IX_benchmark_runs_router_started');
+    expect(detail).toContain(
+      'SEARCH prev_run USING INDEX IX_benchmark_runs_router_kind_status_started ' +
+        '(router=? AND kind=? AND status=? AND started_at<?)'
+    );
     expect(detail).toContain(
       'SEARCH prev USING INDEX sqlite_autoindex_case_results_1 (run_id=? AND model=? AND variant=?)'
     );
@@ -1820,5 +1835,153 @@ describe('paid benchmark admin query plans', () => {
     );
     expect(detail).not.toContain('IX_paid_benchmark_request_cases_status');
     expect(detail).not.toContain('TEMP B-TREE FOR count(DISTINCT)');
+  });
+});
+
+describe('D1 query index plans', () => {
+  function expectProfileRunIndex(sql: string): void {
+    const detail = plan(sql);
+    expect(detail).toContain('IX_benchmark_profiles_running_run');
+    expect(detail).not.toMatch(/\bSCAN (?:benchmark_profiles|"benchmark_profiles")\b/);
+  }
+
+  it('profile run transitions seek the running-run partial index', async () => {
+    const failure = { failureClass: 'unknown' as const, reason: 'lane dead' };
+    const transitions: Array<(db: D1Database) => Promise<unknown>> = [
+      db =>
+        markProfilesReadyForEntries(db, 'run-1', [{ model: 'vendor/alpha', variant: null }], AT),
+      db => releaseProfileClaimsForEntries(db, 'run-1', [{ model: 'vendor/alpha', variant: null }]),
+      db =>
+        markProfilesFailedForEntries(
+          db,
+          'run-1',
+          [{ model: 'vendor/alpha', variant: '' }],
+          failure,
+          AT
+        ),
+      db => releaseProfileClaims(db, 'run-1'),
+      db => quarantineProfileClaimsForRuns(db, ['run-1'], AT),
+      db => markProfilesReadyForRun(db, 'run-1', AT),
+      db => markProfilesFailedForRun(db, 'run-1', failure, AT),
+    ];
+
+    for (const transition of transitions) {
+      const captured: string[] = [];
+      await transition(capturingD1(captured));
+      const profileUpdate = captured.find(sql => /update\s+"?benchmark_profiles"?/i.test(sql));
+      expect(profileUpdate).toBeDefined();
+      expectProfileRunIndex(profileUpdate as string);
+    }
+
+    const captured: string[] = [];
+    expect(releaseUncommittedRunClaimsStatement(capturingD1(captured), 'run-1', AT)).toBeDefined();
+    expectProfileRunIndex(captured[0] as string);
+  });
+
+  it('latest summaries rank runs in SQL and seek the router/kind/status/started index', async () => {
+    insertRun('run-old', { status: 'completed' });
+    insertRun('run-new', { status: 'completed' });
+    insertRun('run-live', { status: 'running' });
+    const setStarted = sqlite.prepare('UPDATE benchmark_runs SET started_at = ? WHERE id = ?');
+    setStarted.run('2026-11-01T00:00:00.000Z', 'run-old');
+    setStarted.run('2026-12-01T00:00:00.000Z', 'run-new');
+    setStarted.run('2026-12-15T00:00:00.000Z', 'run-live');
+    sqlite
+      .prepare(
+        `INSERT INTO run_models (run_id, model, variant, enqueued, reasoning_effort)
+         VALUES ('run-new', 'vendor/alpha', '', 1, 'high')`
+      )
+      .run();
+    const insertSummary = sqlite.prepare(
+      `INSERT INTO model_summaries (
+        run_id, model, variant, route_key, accuracy, avg_latency_ms, cases, errors
+      ) VALUES (?, ?, '', ?, ?, 10, 1, 0)`
+    );
+    insertSummary.run('run-old', 'vendor/alpha', 'debugging/bug_fixing', 0.5);
+    insertSummary.run('run-new', 'vendor/alpha', 'debugging/bug_fixing', 0.9);
+    insertSummary.run('run-new', 'vendor/alpha', 'implementation/code_generation', 0.8);
+    insertSummary.run('run-new', 'vendor/beta', 'debugging/bug_fixing', 0.7);
+    insertSummary.run('run-live', 'vendor/alpha', 'debugging/bug_fixing', 1);
+
+    const captured: string[] = [];
+    const summaries = await getLatestSummariesByModel(capturingD1(captured), 'decider');
+    const alpha = summaries.get(exactPairKey('vendor/alpha', null));
+    expect(alpha).toMatchObject({
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      variant: null,
+      reasoningEffort: 'high',
+    });
+    expect(alpha?.summaries.map(summary => [summary.routeKey, summary.accuracy])).toEqual([
+      ['debugging/bug_fixing', 0.9],
+      ['implementation/code_generation', 0.8],
+    ]);
+    expect(summaries.get(exactPairKey('vendor/beta', null))?.summaries).toHaveLength(1);
+
+    expect(captured).toHaveLength(1);
+    const detail = plan(captured[0] as string);
+    expect(detail).toContain('IX_benchmark_runs_router_kind_status_started');
+    expect(detail).not.toMatch(/\bSCAN (?:benchmark_runs|br)\b/);
+    expect(detail).not.toMatch(/\bSCAN (?:model_summaries|ms)\b/);
+    expect(detail).not.toMatch(/\bAUTOMATIC\b/i);
+  });
+
+  it('classifier winner lookup seeks the completed classifier index without sorting', async () => {
+    insertRun('run-classifier-old', { status: 'completed' });
+    insertRun('run-classifier-new', { status: 'completed' });
+    const classify = sqlite.prepare(
+      `UPDATE benchmark_runs
+       SET kind = 'classifier', completed_at = ?
+       WHERE id = ?`
+    );
+    classify.run('2026-11-01T00:00:00.000Z', 'run-classifier-old');
+    classify.run('2026-12-01T00:00:00.000Z', 'run-classifier-new');
+    sqlite
+      .prepare(
+        `INSERT INTO model_summaries (
+          run_id, model, variant, route_key, accuracy, avg_cost_usd, avg_latency_ms, cases, errors
+        ) VALUES ('run-classifier-new', 'vendor/alpha', '', '*', 0.9, 0.01, 10, 1, 0)`
+      )
+      .run();
+
+    const captured: string[] = [];
+    const winner = await getClassifierWinner(capturingD1(captured), ENGINE);
+    expect(winner?.runId).toBe('run-classifier-new');
+
+    const lookup = captured.find(sql => /from\s+"?benchmark_runs"?/i.test(sql));
+    expect(lookup).toBeDefined();
+    const detail = plan(lookup as string);
+    expect(detail).toContain('IX_benchmark_runs_kind_status_engine_completed');
+    expect(detail).not.toContain('TEMP B-TREE');
+    expect(detail).not.toMatch(/\bSCAN (?:benchmark_runs|"benchmark_runs")\b/);
+  });
+
+  it('paid requested pairs seek the owner/router/engine/status index', async () => {
+    insertRequest('request-live', { status: 'active', planCases: 1 });
+    insertRequestCase('request-live', {
+      model: 'vendor/alpha',
+      caseId: 'case-a',
+      status: 'queued',
+    });
+    insertRequest('request-done', { status: 'completed', planCases: 1 });
+    insertRequestCase('request-done', {
+      model: 'vendor/alpha',
+      caseId: 'case-b',
+      status: 'queued',
+    });
+
+    const captured: string[] = [];
+    const pairs = await listPaidRequestedPairs(capturingD1(captured), {
+      ownerType: 'user',
+      ownerId: 'user-1',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      models: ['vendor/alpha'],
+    });
+    expect([...pairs]).toEqual([exactPairKey('vendor/alpha', '')]);
+
+    const detail = plan(captured[0] as string);
+    expect(detail).toContain('IX_paid_benchmark_requests_owner_router_engine_status');
+    expect(detail).not.toMatch(/\bSCAN (?:req|paid_benchmark_requests)\b/);
   });
 });

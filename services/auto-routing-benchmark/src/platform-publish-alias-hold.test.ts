@@ -4,6 +4,7 @@ import { TAXONOMY_ROUTE_KEYS, type AutoRouter } from '@kilocode/auto-routing-con
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { getLatestRoutingTable, replaceConfig } from './db';
 import { computeEngineIdentity, publishPlatformRoutingTable } from './run';
+import { invalidateBenchmarkModelCatalogCache } from './platform-models';
 
 const ROUTE = TAXONOMY_ROUTE_KEYS[0];
 const ALIAS = '~vendor/astra-latest';
@@ -31,6 +32,7 @@ describe('publishPlatformRoutingTable — an alias move holds the live table, th
 
   beforeEach(() => {
     targets = { [ALIAS]: LIVE };
+    invalidateBenchmarkModelCatalogCache();
     catalogFetch.mockClear();
     sqlite = new DatabaseSync(':memory:');
     applyBenchmarkMigrations(sqlite);

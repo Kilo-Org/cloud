@@ -945,7 +945,8 @@ async function aliasesStillConfirmed(
   try {
     catalog = await fetchBenchmarkModelCatalog(
       { KILO_WEB_API_BASE_URL: env.KILO_WEB_API_BASE_URL },
-      fetchImpl
+      fetchImpl,
+      { bypassCache: true }
     );
   } catch {
     return null;

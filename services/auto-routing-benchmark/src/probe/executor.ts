@@ -225,10 +225,7 @@ const PROBE_ENDPOINT_ROUTES: Record<
   ProbeEndpoint,
   { gatewayEndpoint: ProbeGatewayEndpoint; gatewayPath: string }
 > = {
-  chat: {
-    gatewayEndpoint: 'chat/completions',
-    gatewayPath: '/api/gateway/v1/chat/completions',
-  },
+  chat: { gatewayEndpoint: 'chat/completions', gatewayPath: '/api/gateway/v1/chat/completions' },
   responses: { gatewayEndpoint: 'responses', gatewayPath: '/api/gateway/v1/responses' },
   anthropic: { gatewayEndpoint: 'messages', gatewayPath: '/api/gateway/v1/messages' },
 };
@@ -400,22 +397,18 @@ export async function runCancellableProbeCase(
   params: CancellableProbeRequest
 ): Promise<CliRunResult> {
   const { instanceName, execution, inference, ...request } = params;
-  return runProbe(
-    request,
-    null,
-    (endpoint, init) => {
-      const body = init.body;
-      if (typeof body !== 'string') throw new Error('probe body must be serialized JSON');
-      return abortable(
-        fetchProbeThroughRunner(env, {
-          instanceName,
-          execution,
-          endpoint,
-          inference,
-          body,
-        }),
-        init.signal
-      );
-    }
-  );
+  return runProbe(request, null, (endpoint, init) => {
+    const body = init.body;
+    if (typeof body !== 'string') throw new Error('probe body must be serialized JSON');
+    return abortable(
+      fetchProbeThroughRunner(env, {
+        instanceName,
+        execution,
+        endpoint,
+        inference,
+        body,
+      }),
+      init.signal
+    );
+  });
 }

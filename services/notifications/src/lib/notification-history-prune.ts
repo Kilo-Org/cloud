@@ -40,31 +40,22 @@ export async function pruneNotificationHistory(
 
   let deleted = 0;
   for (let batch = 0; batch < NOTIFICATION_HISTORY_PRUNE_MAX_BATCHES; batch += 1) {
-    // Select the batch's ids first, oldest first: each delete is then bounded
-    // by an exact id list, and a backlog drains deterministically across runs.
-    const expired = await db
+    // Delete the oldest expired ids in one bounded statement: the ordered,
+    // limited subquery keeps each delete bounded and drains a backlog
+    // deterministically across runs without a separate id round-trip.
+    const expiredIds = db
       .select({ id: user_notification_history.id })
       .from(user_notification_history)
       .where(lt(user_notification_history.created_at, cutoff))
       .orderBy(asc(user_notification_history.created_at), asc(user_notification_history.id))
       .limit(PRUNE_BATCH_SIZE);
-
-    if (expired.length === 0) {
-      return { deleted, hasMore: false };
-    }
-
     const removed = await db
       .delete(user_notification_history)
-      .where(
-        inArray(
-          user_notification_history.id,
-          expired.map(row => row.id)
-        )
-      )
+      .where(inArray(user_notification_history.id, expiredIds))
       .returning({ id: user_notification_history.id });
     deleted += removed.length;
 
-    if (expired.length < PRUNE_BATCH_SIZE) {
+    if (removed.length < PRUNE_BATCH_SIZE) {
       return { deleted, hasMore: false };
     }
   }

@@ -22,6 +22,7 @@ import {
   readPaidBenchmarkRequest,
   type PaidBenchmarkQuoteRow,
   type PaidBenchmarkRequestRow,
+  type PaidBillingOutboxRow,
 } from './paid-case-store';
 import { exactPairKey } from './db';
 import type { BenchmarkProfileRowStatus } from './db-schema';
@@ -40,6 +41,12 @@ import {
 import { stsBrokerProof, readAutoRoutingBenchmarkSecret, type StsBrokerEnv } from './secrets';
 
 const DELIVERY_TIMEOUT_MS = 10_000;
+
+/**
+ * Independent requests drain concurrently so one slow cross-service delivery cannot stall the
+ * rest, while staying within the Worker's simultaneous outbound connection budget.
+ */
+const OUTBOX_DRAIN_CONCURRENCY = 5;
 
 export type PaidBillingEnv = Omit<WebInternalAuthEnv, 'STS'> &
   StsBrokerEnv & {
@@ -432,15 +439,23 @@ export async function drainPaidBillingOutbox(
   const db = env.BENCH_DB;
   const fetchImpl = options.fetchImpl ?? fetch;
   const rows = await claimPaidBillingOutbox(db, { limit: options.limit ?? 25, now: options.now });
-  const requests = new Map<string, PaidBenchmarkRequestRow | null>();
   const summary: PaidBillingDrain = { delivered: 0, retried: 0, abandoned: 0, pinned: 0 };
+
+  // Rows sharing a request stay in claimed order so a later effect never overtakes an earlier
+  // one; rows for different requests are independent and drain concurrently.
+  const groups = new Map<string, PaidBillingOutboxRow[]>();
   for (const row of rows) {
     if (options.requestId !== undefined && row.request_id !== options.requestId) continue;
-    let request = requests.get(row.request_id);
-    if (request === undefined) {
-      request = await readPaidBenchmarkRequest(db, row.request_id);
-      requests.set(row.request_id, request);
-    }
+    const group = groups.get(row.request_id);
+    if (group) group.push(row);
+    else groups.set(row.request_id, [row]);
+  }
+  const requestGroups = [...groups.values()];
+
+  const processRow = async (
+    row: PaidBillingOutboxRow,
+    request: PaidBenchmarkRequestRow | null
+  ): Promise<void> => {
     if (!request) {
       // No request means no confirmation to replay and no alias list to rebuild: the intent
       // can never be adopted, so it closes here instead of retrying forever.
@@ -452,13 +467,13 @@ export async function drainPaidBillingOutbox(
         now: options.now,
       });
       summary.abandoned += 1;
-      continue;
+      return;
     }
     const publication = await publishPaidPoolPins(env, request, fetchImpl, options.ctx);
     if (publication.outcome === 'nothing') {
       await markPaidBillingOutboxDelivered(db, { ids: [row.id], now: options.now });
       summary.delivered += 1;
-      continue;
+      return;
     }
     if (publication.applied > 0) summary.pinned += 1;
     switch (publication.outcome) {
@@ -507,6 +522,38 @@ export async function drainPaidBillingOutbox(
         break;
       }
     }
-  }
+  };
+
+  const processRequestGroup = async (group: PaidBillingOutboxRow[]): Promise<void> => {
+    const first = group[0];
+    if (!first) return;
+    const request = await readPaidBenchmarkRequest(db, first.request_id);
+    for (const row of group) await processRow(row, request);
+  };
+
+  let next = 0;
+  let failed = false;
+  let firstError: unknown;
+  const workerCount = Math.min(OUTBOX_DRAIN_CONCURRENCY, requestGroups.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      // Stop claiming new groups after a failure, but let every in-flight group settle before
+      // surfacing the error so no work is left running detached from the drain.
+      while (!failed && next < requestGroups.length) {
+        const group = requestGroups[next++];
+        if (!group) continue;
+        try {
+          await processRequestGroup(group);
+        } catch (error) {
+          if (!failed) {
+            failed = true;
+            firstError = error;
+          }
+          return;
+        }
+      }
+    })
+  );
+  if (failed) throw firstError;
   return summary;
 }

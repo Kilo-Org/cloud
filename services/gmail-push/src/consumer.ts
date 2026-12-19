@@ -130,7 +130,21 @@ export async function handleQueue(
   env: AppEnv,
   ctx?: ExecutionContext
 ): Promise<void> {
-  await Promise.allSettled(batch.messages.map(message => processMessage(message, env, ctx)));
+  const results = await Promise.allSettled(
+    batch.messages.map(message => processMessage(message, env, ctx))
+  );
+  for (const [index, result] of results.entries()) {
+    if (result.status === 'fulfilled') continue;
+    const message = batch.messages[index];
+    console.error('[gmail-push] Queue message processing failed, retrying message', result.reason);
+    try {
+      const msg = message.body;
+      await retryWithBackoff(env, msg, msg.attempt ?? 0);
+      message.ack();
+    } catch (retryError) {
+      console.error('[gmail-push] Failed to retry queue message', retryError);
+    }
+  }
 }
 
 async function processMessage(
@@ -149,10 +163,17 @@ async function processMessage(
   // 2. Our own exponential retries — same messageId, attempt > 0. These are
   //    intentional re-enqueues after transient failures and must proceed.
   if (attempt === 0) {
-    const id = env.IDEMPOTENCY.idFromName(userId);
-    const stub = env.IDEMPOTENCY.get(id);
-    const duplicate = await stub.checkAndMark(msg.messageId);
-    if (duplicate) {
+    try {
+      const id = env.IDEMPOTENCY.idFromName(userId);
+      const stub = env.IDEMPOTENCY.get(id);
+      const duplicate = await stub.checkAndMark(msg.messageId);
+      if (duplicate) {
+        message.ack();
+        return;
+      }
+    } catch (error) {
+      console.error(`[gmail-push] Idempotency check failed for user ${userId}`, error);
+      await retryWithBackoff(env, msg, attempt);
       message.ack();
       return;
     }

@@ -79,6 +79,8 @@ test('emits wildcard CORS headers on public gateway routes and excludes internal
     '/.well-known/oauth-protected-resource',
     '/.well-known/oauth-protected-resource/api/v1/chat/completions',
     '/.well-known/oauth-protected-resource/api/v1/profile',
+    '/api/openapi.json',
+    '/api/v1/openapi.json',
     '/api/v1/chat/completions',
     '/api/v1/responses',
     '/api/v1/messages',

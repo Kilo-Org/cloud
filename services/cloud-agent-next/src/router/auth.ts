@@ -74,8 +74,7 @@ function utsIdentityFor(path: string, customerPath?: string): boolean {
 
 function customerProcedure(utsPath?: UtsCustomerPath) {
   return t.procedure.use(async ({ ctx, next, path, getRawInput }) => {
-    if (effectiveHostedTenant(ctx) !== undefined)
-      assertHostedTenantInput(ctx, await getRawInput());
+    if (effectiveHostedTenant(ctx) !== undefined) assertHostedTenantInput(ctx, await getRawInput());
     if (ctx.botWorkGrant && path === 'initiateFromKilocodeSessionV2') return next({ ctx });
     if (ctx.personalRuntimeControl) {
       const validatedSessionAccess = await validatePersonalRuntimeControl(
@@ -140,8 +139,7 @@ function managedProcedure(
   utsPath?: 'getSession' | 'getPendingInteractions' | 'getMessageResult' | 'getSessionMessagesPage'
 ) {
   return t.procedure.use(async ({ ctx, next, path, getRawInput }) => {
-    if (effectiveHostedTenant(ctx) !== undefined)
-      assertHostedTenantInput(ctx, await getRawInput());
+    if (effectiveHostedTenant(ctx) !== undefined) assertHostedTenantInput(ctx, await getRawInput());
     if (ctx.botWorkGrant && path === 'sendMessageV2') return next({ ctx });
     if (ctx.personalRuntimeControl) {
       const validatedSessionAccess = await validatePersonalRuntimeControl(
@@ -278,8 +276,7 @@ async function admitInternalCredential(ctx: TRPCContext, path: string): Promise<
 export const internalApiProtectedProcedure = t.procedure.use(
   async ({ ctx, next, path, getRawInput }) => {
     const admission = await admitInternalCredential(ctx, path);
-    if (effectiveHostedTenant(ctx) !== undefined)
-      assertHostedTenantInput(ctx, await getRawInput());
+    if (effectiveHostedTenant(ctx) !== undefined) assertHostedTenantInput(ctx, await getRawInput());
     if (ctx.botWorkGrant) {
       const { binding, platform } = ctx.botWorkGrant;
       if ('scope' in binding) {

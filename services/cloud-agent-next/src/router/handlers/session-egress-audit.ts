@@ -7,6 +7,7 @@ import { readSessionMetadata } from '../../sandbox-session/session-rpc.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
+import { sameOrganizationId } from '../../shared/organization-id.js';
 import { cloudAgentManagedProcedure } from '../auth.js';
 import { GetEgressAuditInput, GetEgressAuditOutput } from '../schemas.js';
 
@@ -21,7 +22,7 @@ export function createSessionEgressAuditHandlers() {
           if (
             tenant !== undefined &&
             input.organizationId !== undefined &&
-            tenant !== input.organizationId
+            !sameOrganizationId(tenant, input.organizationId)
           ) {
             throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
           }
@@ -41,7 +42,7 @@ export function createSessionEgressAuditHandlers() {
           if (
             metadata.identity.userId !== ctx.userId ||
             metadata.identity.sessionId !== input.cloudAgentSessionId ||
-            (metadata.identity.orgId ?? null) !== access.organizationId
+            !sameOrganizationId(metadata.identity.orgId, access.organizationId)
           ) {
             throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
           }

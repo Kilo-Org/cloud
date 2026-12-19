@@ -244,8 +244,9 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
       return buildTrpcErrorResponse(401, 'Missing auth token', procedureLabel);
     }
     const cloudAgentAuthority = c.get('cloudAgentAuthority');
+    const hostedTenant = c.get('hostedTenant');
     const tenant = effectiveHostedTenant({
-      hostedTenant: c.get('hostedTenant'),
+      hostedTenant,
       legacyTokenOrganizationId: c.get('legacyTokenOrganizationId'),
     });
 
@@ -513,7 +514,7 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
         const failure = outcome.failure;
         switch (failure.kind) {
           case 'sessionAccess': {
-            if (tenant !== undefined) {
+            if (hostedTenant !== undefined) {
               const refused =
                 failure.error instanceof TRPCError && failure.error.code === 'FORBIDDEN';
               logger

@@ -875,6 +875,19 @@ describe('prepareSession operation-ledger admission gate', () => {
     });
   });
 
+  it('updates an unbound session without a tenant access lookup', async () => {
+    const tryUpdate = vi.fn().mockResolvedValue({ success: true });
+    getSandboxSessionStubMock.mockReturnValue({ tryUpdate } as never);
+
+    await expect(
+      router.createCaller(createContext()).updateSession({
+        cloudAgentSessionId: 'workspace_12345678-1234-4234-8234-123456789abc',
+      })
+    ).resolves.toEqual({ success: true });
+    expect(requireCurrentSessionAccessMock).not.toHaveBeenCalled();
+    expect(tryUpdate).toHaveBeenCalledWith({ callbackTarget: undefined });
+  });
+
   it('checks the session tenant before updating a session for an organization-bound legacy token', async () => {
     const organizationId = '11111111-1111-4111-8111-111111111111';
     requireCurrentSessionAccessMock.mockRejectedValueOnce(

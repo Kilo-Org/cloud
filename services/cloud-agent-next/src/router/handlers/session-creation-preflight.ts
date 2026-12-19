@@ -33,6 +33,7 @@ import {
   type WebSearchPreference,
 } from '@kilocode/cloud-agent-profile';
 import { repoFullNameFromGitUrl } from '@kilocode/worker-utils/git-url';
+import { sameOrganizationId } from '../../shared/organization-id.js';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
 import {
@@ -777,7 +778,7 @@ export async function preflightSessionCreation(
     if (
       request.parentCloudAgentSessionId !== authority.parentSessionId ||
       authority.ownerId !== ctx.userId ||
-      (request.options?.kilocodeOrganizationId ?? null) !== authority.organizationId
+      !sameOrganizationId(request.options?.kilocodeOrganizationId, authority.organizationId)
     ) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Cloud Agent parent binding mismatch' });
     }

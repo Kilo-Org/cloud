@@ -200,6 +200,12 @@ describe('getSandboxSelectionOptions', () => {
         kilocodeOrganizationId: organizationId.toUpperCase(),
       })
     ).resolves.toMatchObject({ enabled: true });
+    expect(assertOrganizationMembershipMock).toHaveBeenCalledWith(db, 'user-1', organizationId);
+    expect(getSandboxSelectionCapabilitiesMock).toHaveBeenCalledWith(
+      env,
+      { userId: 'user-1', orgId: organizationId },
+      {}
+    );
   });
 
   it('does not create a Postgres client when neither membership nor saved lookup is needed', async () => {

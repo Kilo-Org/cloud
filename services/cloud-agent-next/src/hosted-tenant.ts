@@ -1,5 +1,6 @@
 import type { TRPCContext } from './types.js';
 import { TRPCError } from '@trpc/server';
+import { canonicalOrganizationId, sameOrganizationId } from './shared/organization-id.js';
 
 /**
  * The tenant a hosted CLI token is bound to: its verified organization, or `null` for the
@@ -17,12 +18,7 @@ export function assertHostedTenant(
   organizationId: string | null | undefined
 ): void {
   if (tenant === undefined) return;
-  const expected = tenant.organizationId === null ? null : tenant.organizationId.toLowerCase();
-  const requested =
-    organizationId === null || organizationId === undefined
-      ? null
-      : organizationId.toLowerCase();
-  if (requested === expected) return;
+  if (sameOrganizationId(tenant.organizationId, organizationId)) return;
   throw new TRPCError({
     code: 'FORBIDDEN',
     message: 'Credential is bound to another organization',
@@ -65,10 +61,15 @@ export function effectiveHostedTenant(ctx: {
   hostedTenant?: HostedTenant;
   legacyTokenOrganizationId?: string;
 }): HostedTenant | undefined {
-  if (ctx.hostedTenant !== undefined) return ctx.hostedTenant;
-  return ctx.legacyTokenOrganizationId === undefined
-    ? undefined
-    : { organizationId: ctx.legacyTokenOrganizationId };
+  if (ctx.hostedTenant !== undefined) {
+    if (ctx.hostedTenant.organizationId === null) return ctx.hostedTenant;
+    const organizationId = canonicalOrganizationId(ctx.hostedTenant.organizationId);
+    return organizationId === ctx.hostedTenant.organizationId
+      ? ctx.hostedTenant
+      : { organizationId };
+  }
+  if (ctx.legacyTokenOrganizationId === undefined) return undefined;
+  return { organizationId: canonicalOrganizationId(ctx.legacyTokenOrganizationId) };
 }
 
 export function expectedSessionOrganizationId(ctx: TRPCContext): string | null | undefined {

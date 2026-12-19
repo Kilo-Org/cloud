@@ -9,10 +9,12 @@ import type * as LoggerModule from '../logger.js';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
 import { serviceToken, stubKeySet, testSigner } from '../internal-service-auth.test-fixture.js';
 
-const { requireCurrentSessionAccessMock, validateUtsWriteAdmissionMock } = vi.hoisted(() => ({
-  requireCurrentSessionAccessMock: vi.fn(),
-  validateUtsWriteAdmissionMock: vi.fn(),
-}));
+const { requireCurrentSessionAccessMock, validateUtsWriteAdmissionMock, loggerWarnMock } =
+  vi.hoisted(() => ({
+    requireCurrentSessionAccessMock: vi.fn(),
+    validateUtsWriteAdmissionMock: vi.fn(),
+    loggerWarnMock: vi.fn(),
+  }));
 
 vi.mock('../uts-write-admission.js', () => ({
   validateUtsWriteAdmission: validateUtsWriteAdmissionMock,
@@ -26,7 +28,10 @@ vi.mock('../balance-validation.js', async importOriginal => ({
 vi.mock('../logger.js', async importOriginal => ({
   ...(await importOriginal<typeof LoggerModule>()),
   logger: {
-    withFields: () => ({ info: vi.fn(), warn: vi.fn() }),
+    withFields: (fields: unknown) => ({
+      info: vi.fn(),
+      warn: (message: unknown) => loggerWarnMock(fields, message),
+    }),
     warn: vi.fn(),
     error: vi.fn(),
   },
@@ -849,6 +854,29 @@ describe('balanceMiddleware', () => {
     });
     expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', organizationId, env, undefined);
     expect(calls).toEqual(['sendMessageV2']);
+  });
+
+  it('does not log hosted CLI send events for an organization-bound legacy token', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    requireCurrentSessionAccessMock.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' })
+    );
+    const { app, calls } = createTrpcApp(undefined, organizationId);
+
+    const response = await postTrpcApp(app, '/trpc/sendMessageV2', {
+      cloudAgentSessionId: 'workspace_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      messageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+      payload: { type: 'prompt', prompt: 'follow up', mode: 'code', model: 'test/model' },
+    });
+
+    expect(response.status).toBe(403);
+    expect(calls).toEqual([]);
+    const hostedCliEvents = loggerWarnMock.mock.calls.filter(([fields]) => {
+      if (typeof fields !== 'object' || fields === null) return false;
+      const event = (fields as { event?: unknown }).event;
+      return typeof event === 'string' && event.startsWith('cloud_agent_next_hosted_cli_send');
+    });
+    expect(hostedCliEvents).toEqual([]);
   });
 
   it('rejects a non-session mutation that escapes an organization-bound legacy token before balance', async () => {

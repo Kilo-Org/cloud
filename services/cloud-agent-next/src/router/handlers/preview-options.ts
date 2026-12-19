@@ -4,12 +4,13 @@ import { isPreviewEnabled, previewHostTemplate, previewTargetId } from '../../pr
 import { previewTargetSchema } from '../../shared/preview-target.js';
 import { cloudAgentPreviewOptionsReadProcedure } from '../auth.js';
 import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
+import { canonicalOrganizationId } from '../../shared/organization-id.js';
 
 const previewOptionsInputSchema = z
   .object({
     worktreeId: z.string().max(256).optional(),
     cloudAgentSessionId: z.string().max(256).optional(),
-    organizationId: z.string().max(256).optional(),
+    organizationId: z.string().max(256).transform(canonicalOrganizationId).optional(),
   })
   .strict()
   .transform((input, ctx) => {

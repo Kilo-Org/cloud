@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { cloudAgentManagedProcedure, cloudAgentSessionHistoryHydrateProcedure } from '../auth.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
+import { canonicalOrganizationIdSchema, sameOrganizationId } from '../../shared/organization-id.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import {
   decodeSessionHistoryCursor,
@@ -19,7 +20,7 @@ function historyTenant(ctx: TRPCContext, requestedOrganizationId: string | undef
   if (
     requestedOrganizationId !== undefined &&
     expectedOrganizationId !== undefined &&
-    requestedOrganizationId !== expectedOrganizationId
+    !sameOrganizationId(requestedOrganizationId, expectedOrganizationId)
   ) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
   }
@@ -30,7 +31,7 @@ export const getSessionMessagesPage = cloudAgentSessionHistoryHydrateProcedure
   .input(
     sessionHistoryPageInputSchema.omit({ expectedRootKiloSessionId: true }).extend({
       sessionId: z.templateLiteral(['workspace_', z.uuid()]),
-      organizationId: z.string().optional(),
+      organizationId: canonicalOrganizationIdSchema.optional(),
     })
   )
   .query(async ({ input, ctx }) => {
@@ -102,7 +103,7 @@ export const getSessionToolPartDetail = cloudAgentManagedProcedure
   .input(
     toolPartDetailInputSchema.omit({ expectedRootKiloSessionId: true }).extend({
       sessionId: z.templateLiteral(['workspace_', z.uuid()]),
-      organizationId: z.string().optional(),
+      organizationId: canonicalOrganizationIdSchema.optional(),
     })
   )
   .query(async ({ input, ctx }) => {

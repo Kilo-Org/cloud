@@ -496,6 +496,29 @@ describe('createWorktreeChat request validation and authorization', () => {
     expect(createSessionForCloudAgentMock).not.toHaveBeenCalled();
   });
 
+  it('accepts a bound organization in another case', async () => {
+    const { caller, input } = fixture({
+      organizationId: ORGANIZATION_ID,
+      legacyTokenOrganizationId: ORGANIZATION_ID,
+    });
+
+    await expect(
+      caller.createWorktreeChat({
+        ...input,
+        kilocodeOrganizationId: ORGANIZATION_ID.toUpperCase(),
+      })
+    ).resolves.toEqual({
+      cloudAgentSessionId: DESTINATION_WORKSPACE_ID,
+      kiloSessionId: DESTINATION_KILO_SESSION_ID,
+      worktreeId: WORKTREE_ID,
+    });
+    expect(assertOrganizationMembershipMock).toHaveBeenCalledWith(
+      expect.anything(),
+      USER_ID,
+      ORGANIZATION_ID
+    );
+  });
+
   it('requires a user token before loading source ownership', async () => {
     const { caller, input } = fixture({ authToken: '' });
 

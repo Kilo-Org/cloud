@@ -19,6 +19,7 @@ import { sessionIngest } from '../../session-ingest-auth.js';
 import type { TRPCContext } from '../../types.js';
 import { protectedProcedure } from '../auth.js';
 import { getAuthorizedHostedWorkspace } from './hosted-workspace-access.js';
+import { canonicalOrganizationUuidSchema } from '../../shared/organization-id.js';
 
 const ROOT_STATUS_ATTEMPTS = 3;
 
@@ -28,7 +29,7 @@ const workspaceActorSchema = z.object({ type: z.enum(['user', 'bot']), id: z.str
 export const getHostedWorkspaceStatusInput = z
   .object({
     workspaceId: cloudAgentWorktreeIdSchema,
-    kilocodeOrganizationId: z.uuid().optional(),
+    kilocodeOrganizationId: canonicalOrganizationUuidSchema.optional(),
   })
   .strict();
 

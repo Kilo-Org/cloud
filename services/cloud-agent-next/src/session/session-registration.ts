@@ -1,4 +1,5 @@
 import { byocOwnerFields } from '../byoc/owner.js';
+import { sameOrganizationId } from '../shared/organization-id.js';
 /**
  * Session creation helpers for the grouped `start` path and retained split
  * `prepareSession` path.
@@ -445,7 +446,7 @@ export function assertSessionOperationIdentity(
     row.domain !== 'session' ||
     row.kilo_user_id !== expected.userId ||
     row.intent !== expected.intent ||
-    row.organization_id !== (expected.organizationId ?? null) ||
+    !sameOrganizationId(row.organization_id, expected.organizationId) ||
     row.resource_key !== (expected.resourceKey ?? null)
   ) {
     throw new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });
@@ -3595,7 +3596,7 @@ async function reconcileLedgerCreate(
     worktreeAllocation &&
     (ownership.cloudAgentSessionId !== ids.cloudAgentSessionId ||
       ownership.cloudAgentSessionScopeId !== ids.cloudAgentSessionId ||
-      ownership.organizationId !== (input.options?.kilocodeOrganizationId ?? null) ||
+      !sameOrganizationId(ownership.organizationId, input.options?.kilocodeOrganizationId) ||
       ownership.worktreeId !== worktreeAllocation.worktreeId)
   ) {
     throw new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });

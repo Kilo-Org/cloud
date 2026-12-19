@@ -459,6 +459,22 @@ describe('getHostedWorkspaceChanges', () => {
     expect(test.stubs[firstSession]?.getWorktreeChangeStates).not.toHaveBeenCalled();
   });
 
+  it('matches a workspace organization scope case-insensitively', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const test = fixture({ workspace: workspace({ organizationId }) });
+
+    await expect(
+      test.caller.getHostedWorkspaceChanges({
+        workspaceId,
+        kilocodeOrganizationId: organizationId.toUpperCase(),
+      })
+    ).resolves.toMatchObject({ status: 'not_captured', workspaceId });
+    expect(mocks.hasOrganizationAccess).toHaveBeenCalledWith(expect.anything(), {
+      kiloUserId: userId,
+      organizationId,
+    });
+  });
+
   it('rejects an organization scope that names another tenant', async () => {
     const organizationId = '11111111-1111-4111-8111-111111111111';
     const otherOrganizationId = '22222222-2222-4222-8222-222222222222';

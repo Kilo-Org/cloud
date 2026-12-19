@@ -14,6 +14,9 @@ const JWKS_MAX_BODY_BYTES = 256 * 1024;
 const JWKS_CACHE_TTL_MS = 5 * 60 * 1000;
 const JWKS_NEGATIVE_CACHE_TTL_MS = 30 * 1000;
 const JWKS_FORCE_REFRESH_COOLDOWN_MS = 30 * 1000;
+const JWKS_DISCOVERY_CACHE_TTL_MS = 60 * 60 * 1000;
+const PENDING_STALE_MS = 30 * 1000;
+const PENDING_POLL_MS = 5;
 const JWKS_CACHE_MAX_ENTRIES = 256;
 
 const BLOCKED_HOST_SUFFIXES = ['.localhost', '.local', '.internal', '.arpa'] as const;
@@ -72,15 +75,125 @@ type CacheEntry = {
   expiresAt: number;
 };
 
+type DiscoveryCacheEntry = {
+  jwksUri: string;
+  expiresAt: number;
+};
+
+type PendingFetch = {
+  token: number;
+  heartbeatAt: number;
+};
+
+type LruNode<K, V> = {
+  key: K;
+  value: V;
+  prev: LruNode<K, V> | null;
+  next: LruNode<K, V> | null;
+};
+
+/**
+ * Bounded LRU map with O(1) reads/evictions and no node reallocation on cache hits, keeping the
+ * hot JWKS cache-hit path as cheap as a plain Map lookup while still promoting recently used keys.
+ */
+class LruMap<K, V> {
+  private readonly nodes = new Map<K, LruNode<K, V>>();
+  private head: LruNode<K, V> | null = null;
+  private tail: LruNode<K, V> | null = null;
+
+  constructor(private readonly maxEntries: number) {}
+
+  get(key: K): V | undefined {
+    const node = this.nodes.get(key);
+    if (node === undefined) return undefined;
+    this.moveToHead(node);
+    return node.value;
+  }
+
+  peek(key: K): V | undefined {
+    return this.nodes.get(key)?.value;
+  }
+
+  set(key: K, value: V): void {
+    const existing = this.nodes.get(key);
+    if (existing !== undefined) {
+      existing.value = value;
+      this.moveToHead(existing);
+      return;
+    }
+    const tail = this.tail;
+    if (this.nodes.size >= this.maxEntries && tail !== null) {
+      this.unlink(tail);
+      this.nodes.delete(tail.key);
+    }
+    const node: LruNode<K, V> = { key, value, prev: null, next: this.head };
+    if (this.head !== null) {
+      this.head.prev = node;
+    } else {
+      this.tail = node;
+    }
+    this.head = node;
+    this.nodes.set(key, node);
+  }
+
+  delete(key: K): void {
+    const node = this.nodes.get(key);
+    if (node === undefined) return;
+    this.unlink(node);
+    this.nodes.delete(key);
+  }
+
+  clear(): void {
+    this.nodes.clear();
+    this.head = null;
+    this.tail = null;
+  }
+
+  private moveToHead(node: LruNode<K, V>): void {
+    if (node === this.head) return;
+    this.unlink(node);
+    node.prev = null;
+    node.next = this.head;
+    if (this.head !== null) {
+      this.head.prev = node;
+    }
+    this.head = node;
+  }
+
+  private unlink(node: LruNode<K, V>): void {
+    if (node.prev !== null) {
+      node.prev.next = node.next;
+    } else {
+      this.head = node.next;
+    }
+    if (node.next !== null) {
+      node.next.prev = node.prev;
+    } else {
+      this.tail = node.prev;
+    }
+    node.prev = null;
+    node.next = null;
+  }
+}
+
 // Plain data only in module-level state (never Promises, which wedge in workerd if a request cancels).
-const jwksCache = new Map<string, CacheEntry>();
-const negativeCache = new Map<string, number>();
-const lastForceRefreshAt = new Map<string, number>();
+const jwksCache = new LruMap<string, CacheEntry>(JWKS_CACHE_MAX_ENTRIES);
+const discoveryCache = new LruMap<string, DiscoveryCacheEntry>(JWKS_CACHE_MAX_ENTRIES);
+const negativeCache = new LruMap<string, number>(JWKS_CACHE_MAX_ENTRIES);
+const lastForceRefreshAt = new LruMap<string, number>(JWKS_CACHE_MAX_ENTRIES);
+const pendingFetches = new LruMap<string, PendingFetch>(JWKS_CACHE_MAX_ENTRIES);
+let nextPendingToken = 0;
+
+function delay(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
 
 export function clearOidcJwksCache(): void {
   jwksCache.clear();
+  discoveryCache.clear();
   negativeCache.clear();
   lastForceRefreshAt.clear();
+  pendingFetches.clear();
 }
 
 async function fetchBoundedJson(
@@ -156,6 +269,31 @@ function discoveryUrlOf(issuer: URL, normalizedIssuer: string, metadata: IssuerM
     : `${issuer.origin}/.well-known/ssf-configuration${issuer.pathname.replace(/\/+$/, '')}`;
 }
 
+async function fetchDiscoveryJwksUri(discoveryUrl: string, fetcher: typeof fetch): Promise<string> {
+  const discovery = (await fetchBoundedJson(discoveryUrl, fetcher)) as Record<string, unknown>;
+  if (typeof discovery?.jwks_uri !== 'string') {
+    throw new Error('OIDC discovery document missing jwks_uri');
+  }
+  const parsedJwksUri = isAllowedOidcJwksUrl(discovery.jwks_uri);
+  if (!parsedJwksUri) {
+    throw new Error('OIDC jwks_uri must be a public HTTPS URL');
+  }
+  return parsedJwksUri.toString();
+}
+
+async function fetchJwksDocument(jwksUri: string, fetcher: typeof fetch): Promise<JwksDocument> {
+  const rawJwks = (await fetchBoundedJson(jwksUri, fetcher)) as Record<string, unknown>;
+  if (!Array.isArray(rawJwks?.keys)) {
+    throw new Error('OIDC JWKS document missing keys array');
+  }
+  return {
+    keys: rawJwks.keys.filter(
+      (k): k is JwkKey =>
+        typeof k === 'object' && k !== null && typeof (k as JwkKey).kty === 'string'
+    ),
+  };
+}
+
 export async function fetchIssuerJwks(
   issuer: string,
   options: {
@@ -178,12 +316,23 @@ export async function fetchIssuerJwks(
   const currentNow = now();
   // Every cache is keyed by the discovery URL, so an issuer's two documents never share a slot.
   const cached = jwksCache.get(discoveryUrl);
-  const canForceRefresh =
-    options.forceRefresh === true &&
-    currentNow - (lastForceRefreshAt.get(discoveryUrl) ?? -Infinity) >=
-      JWKS_FORCE_REFRESH_COOLDOWN_MS;
+  let bypassCache = false;
+  if (options.forceRefresh === true) {
+    const lastForced = lastForceRefreshAt.get(discoveryUrl);
+    if (currentNow - (lastForced ?? -Infinity) >= JWKS_FORCE_REFRESH_COOLDOWN_MS) {
+      bypassCache = true;
+      console.info(
+        JSON.stringify({
+          event: 'oidc_jwks_cache',
+          outcome: 'force_refresh',
+          issuer: normalizedIssuer,
+        })
+      );
+      lastForceRefreshAt.set(discoveryUrl, currentNow);
+    }
+  }
 
-  if (!canForceRefresh) {
+  if (!bypassCache) {
     if (cached && cached.expiresAt > currentNow) {
       console.info(
         JSON.stringify({ event: 'oidc_jwks_cache', outcome: 'hit', issuer: normalizedIssuer })
@@ -204,61 +353,107 @@ export async function fetchIssuerJwks(
     console.info(
       JSON.stringify({ event: 'oidc_jwks_cache', outcome: 'miss', issuer: normalizedIssuer })
     );
-  } else {
-    console.info(
-      JSON.stringify({
-        event: 'oidc_jwks_cache',
-        outcome: 'force_refresh',
-        issuer: normalizedIssuer,
-      })
-    );
-    if (
-      !lastForceRefreshAt.has(discoveryUrl) &&
-      lastForceRefreshAt.size >= JWKS_CACHE_MAX_ENTRIES
-    ) {
-      const oldestKey = lastForceRefreshAt.keys().next().value;
-      if (oldestKey !== undefined) lastForceRefreshAt.delete(oldestKey);
-    }
-    lastForceRefreshAt.set(discoveryUrl, currentNow);
   }
 
+  // Coalesce concurrent misses onto a single external fetch using plain-data ownership
+  // tracking. Waiters poll bounded state so a cancelled owner cannot wedge later requests.
+  let ownerToken = 0;
+  let fetchNow = currentNow;
+  const pending = pendingFetches.get(discoveryUrl);
+  if (!pending || currentNow - pending.heartbeatAt >= PENDING_STALE_MS) {
+    ownerToken = ++nextPendingToken;
+    pendingFetches.set(discoveryUrl, { token: ownerToken, heartbeatAt: currentNow });
+  } else {
+    while (true) {
+      await delay(PENDING_POLL_MS);
+      const waitNow = now();
+      const fresh = jwksCache.get(discoveryUrl);
+      if (!bypassCache) {
+        if (fresh && fresh.expiresAt > waitNow) return fresh.jwks;
+        const negativeUntil = negativeCache.get(discoveryUrl);
+        if (negativeUntil !== undefined && negativeUntil > waitNow) {
+          throw new Error('OIDC issuer temporarily unavailable (cached failure)');
+        }
+      } else if (fresh !== undefined && fresh !== cached && fresh.expiresAt > waitNow) {
+        // A coalesced owner refreshed the cache while this force refresh waited.
+        return fresh.jwks;
+      }
+      const currentPending = pendingFetches.peek(discoveryUrl);
+      if (!currentPending || waitNow - currentPending.heartbeatAt >= PENDING_STALE_MS) {
+        ownerToken = ++nextPendingToken;
+        pendingFetches.set(discoveryUrl, { token: ownerToken, heartbeatAt: waitNow });
+        fetchNow = waitNow;
+        break;
+      }
+    }
+  }
+
+  const stillOwner = () => pendingFetches.peek(discoveryUrl)?.token === ownerToken;
+  const touchPending = () => {
+    if (stillOwner()) {
+      pendingFetches.set(discoveryUrl, { token: ownerToken, heartbeatAt: now() });
+    }
+  };
+
   try {
-    const discovery = (await fetchBoundedJson(discoveryUrl, fetcher)) as Record<string, unknown>;
-    if (typeof discovery?.jwks_uri !== 'string') {
-      throw new Error('OIDC discovery document missing jwks_uri');
-    }
-    const parsedJwksUri = isAllowedOidcJwksUrl(discovery.jwks_uri);
-    if (!parsedJwksUri) {
-      throw new Error('OIDC jwks_uri must be a public HTTPS URL');
+    const cachedDiscovery = discoveryCache.get(discoveryUrl);
+    let jwksUri: string;
+    let usedCachedDiscovery = false;
+    if (cachedDiscovery && cachedDiscovery.expiresAt > fetchNow) {
+      jwksUri = cachedDiscovery.jwksUri;
+      usedCachedDiscovery = true;
+    } else {
+      jwksUri = await fetchDiscoveryJwksUri(discoveryUrl, fetcher);
+      touchPending();
+      if (!stillOwner()) {
+        const fresh = jwksCache.get(discoveryUrl);
+        if (fresh && fresh.expiresAt > now()) return fresh.jwks;
+      } else {
+        discoveryCache.set(discoveryUrl, {
+          jwksUri,
+          expiresAt: fetchNow + JWKS_DISCOVERY_CACHE_TTL_MS,
+        });
+      }
     }
 
-    const rawJwks = (await fetchBoundedJson(parsedJwksUri.toString(), fetcher)) as Record<
-      string,
-      unknown
-    >;
-    if (!Array.isArray(rawJwks?.keys)) {
-      throw new Error('OIDC JWKS document missing keys array');
+    let jwks: JwksDocument;
+    try {
+      jwks = await fetchJwksDocument(jwksUri, fetcher);
+    } catch (err) {
+      if (!usedCachedDiscovery) throw err;
+      // The cached endpoint may have rotated; rediscover and re-validate once.
+      if (stillOwner()) {
+        discoveryCache.delete(discoveryUrl);
+      } else {
+        const fresh = jwksCache.get(discoveryUrl);
+        if (fresh && fresh.expiresAt > now()) return fresh.jwks;
+      }
+      touchPending();
+      jwksUri = await fetchDiscoveryJwksUri(discoveryUrl, fetcher);
+      touchPending();
+      if (stillOwner()) {
+        discoveryCache.set(discoveryUrl, {
+          jwksUri,
+          expiresAt: fetchNow + JWKS_DISCOVERY_CACHE_TTL_MS,
+        });
+      }
+      jwks = await fetchJwksDocument(jwksUri, fetcher);
     }
-    const jwks: JwksDocument = {
-      keys: rawJwks.keys.filter(
-        (k): k is JwkKey =>
-          typeof k === 'object' && k !== null && typeof (k as JwkKey).kty === 'string'
-      ),
-    };
 
-    if (!jwksCache.has(discoveryUrl) && jwksCache.size >= JWKS_CACHE_MAX_ENTRIES) {
-      const oldestKey = jwksCache.keys().next().value;
-      if (oldestKey !== undefined) jwksCache.delete(oldestKey);
+    if (stillOwner()) {
+      negativeCache.delete(discoveryUrl);
+      jwksCache.set(discoveryUrl, {
+        jwks,
+        expiresAt: fetchNow + JWKS_CACHE_TTL_MS,
+      });
+      pendingFetches.delete(discoveryUrl);
     }
-    negativeCache.delete(discoveryUrl);
-    jwksCache.set(discoveryUrl, { jwks, expiresAt: currentNow + JWKS_CACHE_TTL_MS });
     return jwks;
   } catch (err) {
-    if (!negativeCache.has(discoveryUrl) && negativeCache.size >= JWKS_CACHE_MAX_ENTRIES) {
-      const oldestKey = negativeCache.keys().next().value;
-      if (oldestKey !== undefined) negativeCache.delete(oldestKey);
+    if (stillOwner()) {
+      negativeCache.set(discoveryUrl, fetchNow + JWKS_NEGATIVE_CACHE_TTL_MS);
+      pendingFetches.delete(discoveryUrl);
     }
-    negativeCache.set(discoveryUrl, currentNow + JWKS_NEGATIVE_CACHE_TTL_MS);
     throw err;
   }
 }

@@ -2,11 +2,7 @@ import 'server-only';
 
 import { sql } from 'drizzle-orm';
 import { user_deletion_requests, user_deletion_steps } from '@kilocode/db/schema';
-import {
-  UserDeletionRequestStatus,
-  UserDeletionStepKey,
-  UserDeletionStepStatus,
-} from '@kilocode/db/schema-types';
+import { UserDeletionRequestStatus, UserDeletionStepKey } from '@kilocode/db/schema-types';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -15,6 +11,7 @@ import {
 } from '@kilocode/web-shared/lib/slack/admin-notifications';
 import {
   ACTIVE_REQUEST_STATUSES,
+  ATTENTION_TASK_STATUSES,
   DUPLICATE_OF_ACTIVE_REQUEST_ATTENTION_CODE,
 } from '@/lib/user/deletion-queue/deletion-types';
 
@@ -108,9 +105,7 @@ export async function getUserDeletionAttentionSnapshot(): Promise<UserDeletionAt
     sql`, `
   );
   const attentionStepStatuses = sql.join(
-    [UserDeletionStepStatus.NeedsAttention, UserDeletionStepStatus.ManualActionRequired].map(
-      status => sql`${status}`
-    ),
+    ATTENTION_TASK_STATUSES.map(status => sql`${status}`),
     sql`, `
   );
 

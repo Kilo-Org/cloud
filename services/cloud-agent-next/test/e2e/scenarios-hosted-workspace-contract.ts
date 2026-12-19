@@ -18,8 +18,6 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { computeDatabaseUrl, createDrizzleClient } from '@kilocode/db';
-import { createProfile } from '@kilocode/cloud-agent-profile';
 import {
   answerQuestion,
   createHostedWorkspace,
@@ -53,8 +51,11 @@ import {
   sessionSandboxObservation,
   waitForPacedProgress,
   waitForPresentAllocation,
-  type ScenarioDeadline,
 } from './scenarios-shared-runtime.js';
+import {
+  bootstrapHostedWorkspaceProfile,
+  requireDurableCompletion,
+} from './scenarios-hosted-workspace-support.js';
 import { assertScenarioPreconditions } from './public-surface-support.js';
 import type { LifecycleArgs, LifecycleResult } from './lifecycle.js';
 import type { SharedScenario } from './scenarios-shared.js';
@@ -77,31 +78,6 @@ const CLEANUP_REQUEST_TIMEOUT_MS = 30_000;
 const IDLE_SLEEP_GRACE_MS = 20_000;
 const FOREIGN_USER_EMAIL = 'e2e-hosted-workspace-foreign@example.com';
 const DEFAULT_SECOND_GIT_URL = 'https://github.com/octocat/Spoon-Knife.git';
-const PROFILE_CREATE_FAILED = 'persistent_profile_unavailable';
-
-async function requireDurableCompletion(
-  deadline: ScenarioDeadline,
-  config: DriverConfig,
-  session: { cloudAgentSessionId: string },
-  messageId: string,
-  label: string
-): Promise<void> {
-  const status = await deadline.within(`${label} durable`, async signal => {
-    for (;;) {
-      const current = await awaitDurableTerminal(
-        config,
-        session.cloudAgentSessionId,
-        messageId,
-        Math.min(TURN_BUDGET_MS, deadline.remaining(`${label} durable`)),
-        signal
-      );
-      if (current === 'completed' || current === 'failed' || current === 'interrupted') {
-        return current;
-      }
-    }
-  });
-  if (status !== 'completed') throw new Error(`${label} turn durable status=${status}`);
-}
 
 /** Require the operation to fail with the stable contract fragment. */
 async function expectFailure(
@@ -185,9 +161,6 @@ export async function runHostedWorkspaceContract(
 
   try {
     assertScenarioPreconditions(config, args.api);
-    const databaseUrl =
-      env.database?.url ?? (env.profile === 'local' ? computeDatabaseUrl() : undefined);
-    if (!databaseUrl) throw new Error(PROFILE_CREATE_FAILED);
     const secondGitUrl = process.env.E2E_SECOND_GIT_URL ?? DEFAULT_SECOND_GIT_URL;
     if (secondGitUrl === config.gitUrl) {
       throw new Error(
@@ -195,28 +168,15 @@ export async function runHostedWorkspaceContract(
       );
     }
 
-    const dbClient = createDrizzleClient({
-      connectionString: databaseUrl,
-      poolConfig: { max: 1 },
-      ssl: false,
+    const { profileId, result: foreignConfig } = await bootstrapHostedWorkspaceProfile({
+      env,
+      userId: config.user.id,
+      profileName: `e2e-hosted-contract-${runId}`,
+      afterProfile: async ({ databaseUrl }) => {
+        const foreignUser = await ensureTestUser(databaseUrl, FOREIGN_USER_EMAIL);
+        return foreignConfigFor(config, foreignUser);
+      },
     });
-    let profileId: string;
-    let foreignConfig: DriverConfig;
-    try {
-      const profile = await createProfile(
-        dbClient.db,
-        { type: 'user', id: config.user.id },
-        config.user.id,
-        `e2e-hosted-contract-${runId}`
-      );
-      profileId = profile.id;
-      const foreignUser = await ensureTestUser(databaseUrl, FOREIGN_USER_EMAIL);
-      foreignConfig = foreignConfigFor(config, foreignUser);
-    } catch (error) {
-      throw new Error(`${PROFILE_CREATE_FAILED}: ${String(error)}`);
-    } finally {
-      await dbClient.pool.end().catch(() => undefined);
-    }
 
     const markers = {
       root: `hwc-root-${runId}`,
@@ -290,7 +250,7 @@ export async function runHostedWorkspaceContract(
     );
     evidence.push('createReplay=true', 'createChangedIntentConflict=true');
 
-    await requireDurableCompletion(deadline, config, root, root.messageId, 'root');
+    await requireDurableCompletion(deadline, config, root, root.messageId, 'root', TURN_BUDGET_MS);
     const rootSnapshot = await deadline.within('root snapshot', signal =>
       getSessionSnapshot(config, root.cloudAgentSessionId, signal)
     );
@@ -386,14 +346,16 @@ export async function runHostedWorkspaceContract(
       config,
       siblingOne,
       siblingOne.messageId,
-      'sibling one'
+      'sibling one',
+      TURN_BUDGET_MS
     );
     await requireDurableCompletion(
       deadline,
       config,
       siblingTwo,
       siblingTwo.messageId,
-      'sibling two'
+      'sibling two',
+      TURN_BUDGET_MS
     );
 
     for (const sibling of [siblingOne, siblingTwo]) {
@@ -806,7 +768,8 @@ export async function runHostedWorkspaceContract(
       config,
       workspaceBAssigned,
       workspaceBAssigned.messageId,
-      'second repo root'
+      'second repo root',
+      TURN_BUDGET_MS
     );
     const secondSnapshot = await deadline.within('second repo snapshot', signal =>
       getSessionSnapshot(config, workspaceBAssigned.cloudAgentSessionId, signal)

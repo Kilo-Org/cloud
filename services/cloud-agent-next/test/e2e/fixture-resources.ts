@@ -31,7 +31,7 @@ import {
   type DriverConfig,
 } from './client.js';
 import { FixtureProviderError } from './fixture-contract.js';
-import { resolveFakeAdminToken } from './fake-llm-admin.js';
+import { fakeAdminFetch } from './fake-llm-admin.js';
 import type { LocalStack } from './fixture-stack.js';
 import { signUserToken } from './local-kilo-stack.js';
 
@@ -142,10 +142,6 @@ function driverConfig(input: {
     model: FAKE_MODEL,
     fakeLlmUrl: input.stack.fake,
   };
-}
-
-function fakeAdminHeaders(): Record<string, string> {
-  return { Authorization: `Bearer ${resolveFakeAdminToken()}` };
 }
 
 export function createCloudResources(input: {
@@ -295,10 +291,7 @@ export function createCloudResources(input: {
     },
 
     async listWaiters() {
-      const response = await fetch(`${input.stack.fake.replace(/\/$/, '')}/test/waiters`, {
-        headers: fakeAdminHeaders(),
-        signal: AbortSignal.timeout(10_000),
-      });
+      const response = await fakeAdminFetch(`${input.stack.fake.replace(/\/$/, '')}/test/waiters`);
       if (!response.ok) {
         throw new FixtureProviderError(
           'cleanup',
@@ -316,13 +309,9 @@ export function createCloudResources(input: {
 
     async releaseGate(tag) {
       // A gate that is already gone is an idempotent success.
-      const response = await fetch(
+      const response = await fakeAdminFetch(
         `${input.stack.fake.replace(/\/$/, '')}/test/release?tag=${encodeURIComponent(tag)}`,
-        {
-          method: 'POST',
-          headers: fakeAdminHeaders(),
-          signal: AbortSignal.timeout(10_000),
-        }
+        { method: 'POST' }
       );
       if (!response.ok && response.status !== 404) {
         throw new FixtureProviderError(
@@ -336,10 +325,9 @@ export function createCloudResources(input: {
       const base = input.stack.fake.replace(/\/$/, '');
       const deadline = Date.now() + timeoutMs;
       while (Date.now() < deadline) {
-        const response = await fetch(`${base}/test/gate-status?tag=${encodeURIComponent(tag)}`, {
-          headers: fakeAdminHeaders(),
-          signal: AbortSignal.timeout(10_000),
-        });
+        const response = await fakeAdminFetch(
+          `${base}/test/gate-status?tag=${encodeURIComponent(tag)}`
+        );
         if (response.ok) {
           const body = (await response.json()) as { engaged?: unknown };
           if (body.engaged === true) return true;
@@ -351,10 +339,9 @@ export function createCloudResources(input: {
 
     async observe(scope, tag) {
       const base = input.stack.fake.replace(/\/$/, '');
-      const requests = await fetch(`${base}/test/requests?scope=${encodeURIComponent(scope)}`, {
-        headers: fakeAdminHeaders(),
-        signal: AbortSignal.timeout(10_000),
-      });
+      const requests = await fakeAdminFetch(
+        `${base}/test/requests?scope=${encodeURIComponent(scope)}`
+      );
       if (!requests.ok) {
         throw new FixtureProviderError(
           'protocol',
@@ -365,10 +352,9 @@ export function createCloudResources(input: {
       const chatCompletions =
         typeof counts.chatCompletions === 'number' ? counts.chatCompletions : 0;
       if (tag === undefined) return { chatCompletions };
-      const status = await fetch(`${base}/test/gate-status?tag=${encodeURIComponent(tag)}`, {
-        headers: fakeAdminHeaders(),
-        signal: AbortSignal.timeout(10_000),
-      });
+      const status = await fakeAdminFetch(
+        `${base}/test/gate-status?tag=${encodeURIComponent(tag)}`
+      );
       if (!status.ok) {
         throw new FixtureProviderError(
           'protocol',

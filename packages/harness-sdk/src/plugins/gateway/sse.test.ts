@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { ModelError } from '../../core/model.js';
-import { sseReader } from './sse.js';
+import { sseFeed, sseReader } from './sse.js';
 
 const errorOf = (run: () => void): ModelError => {
   try {
@@ -48,4 +48,15 @@ it('fails a stream whose frame grows past the frame limit', () => {
     expect(read(line)).toEqual([]);
   }
   expect(errorOf(() => read(line))).toMatchObject({ reason: 'stream' });
+});
+
+it('feeds each event to a callback and skips comments and the done marker', () => {
+  const fed: string[] = [];
+  const feed = sseFeed();
+  const onData = (data: string): void => {
+    fed.push(data);
+  };
+  feed('data: a\n\n: ping\n\ndata: [DONE]\n\n', onData);
+  feed('data: b\n\n', onData);
+  expect(fed).toEqual(['a', 'b']);
 });

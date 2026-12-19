@@ -312,7 +312,10 @@ export function isWithinParetoBand<T>(
     if (other === candidate) continue;
     const oScore = scoreOf(other);
     const oCost = costOf(other);
-    if ((oScore > cScore && oCost <= cCost) || (oScore >= cScore && oCost * epsilon < cCost)) {
+    if (
+      (oScore > cScore && oCost * epsilon <= cCost) ||
+      (oScore >= cScore && oCost * epsilon < cCost)
+    ) {
       return false;
     }
   }

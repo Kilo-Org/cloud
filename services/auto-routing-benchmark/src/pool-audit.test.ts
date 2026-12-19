@@ -4,6 +4,7 @@ import {
   REQUIRED_AA_HEADERS,
   auditPlatformPools,
   computeAaSnapshotHash,
+  isWithinParetoBand,
   parseAaRows,
   validateAaSnapshot,
   type PoolAuditCatalogSchema,
@@ -332,5 +333,33 @@ describe('pool-audit', () => {
         zeroRouteCandidate: false,
       },
     ]);
+  });
+
+  it('preserves epsilon-Pareto tolerance while rejecting equal-cost dominance at epsilon=1', () => {
+    const items = [
+      { score: 51, cost: 1.0 },
+      { score: 50, cost: 1.1 },
+      { score: 50, cost: 1.0 },
+    ];
+    // At epsilon=1.25, 50/$1.10 stays within 1.25x of 51/$1.00 (1.0 * 1.25 = 1.25 > 1.10)
+    expect(
+      isWithinParetoBand(
+        items[1]!,
+        items,
+        x => x.score,
+        x => x.cost,
+        1.25
+      )
+    ).toBe(true);
+    // At epsilon=1.0, equal-cost lower-score 50/$1.00 is strictly dominated by 51/$1.00
+    expect(
+      isWithinParetoBand(
+        items[2]!,
+        items,
+        x => x.score,
+        x => x.cost,
+        1.0
+      )
+    ).toBe(false);
   });
 });

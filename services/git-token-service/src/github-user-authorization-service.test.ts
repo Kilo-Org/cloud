@@ -1832,7 +1832,9 @@ describe('GitHubUserAuthorizationService KMS refresh writer', () => {
         if (String(input) === TOKEN_URL) {
           kmsCallsAtExchange = kms.calls.length - callsBefore;
           // The test's own request body, built by `requestAuthorizationRefresh`.
-          const body = JSON.parse(String(init?.body)) as { refresh_token: string };
+          const body = JSON.parse(typeof init?.body === 'string' ? init.body : '') as {
+            refresh_token: string;
+          };
           exchangedRefreshToken = body.refresh_token;
         }
         return base(input);
@@ -1863,7 +1865,9 @@ describe('GitHubUserAuthorizationService KMS refresh writer', () => {
       'fetch',
       vi.fn(async (input: unknown, init?: RequestInit) => {
         if (!String(input).includes('/grant')) return base(input);
-        const body = JSON.parse(String(init?.body)) as { access_token: string };
+        const body = JSON.parse(typeof init?.body === 'string' ? init.body : '') as {
+          access_token: string;
+        };
         revokedTokens.push(body.access_token);
         return new Response(null, { status: 204 });
       })

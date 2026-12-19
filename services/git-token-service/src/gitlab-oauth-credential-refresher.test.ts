@@ -837,7 +837,9 @@ describe('GitLabOAuthCredentialRefresher', () => {
     const providerFetch = vi.fn(async (_url: string, init?: RequestInit) => {
       kmsCallsAtExchange = kms.calls.length;
       // The test's own request body, built by `requestOAuthRefresh`.
-      const body = JSON.parse(String(init?.body)) as { refresh_token: string };
+      const body = JSON.parse(typeof init?.body === 'string' ? init.body : '') as {
+        refresh_token: string;
+      };
       exchangedRefreshToken = body.refresh_token;
       return refreshedTokenResponse();
     });

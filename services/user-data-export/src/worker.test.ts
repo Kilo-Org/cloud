@@ -20,11 +20,13 @@ import {
   persistCompletedExport,
   recoverInterruptedMultipartUpload,
   resolveSourceAdapter,
+  streamExportSources,
   writeExportRecords,
   type ExportEnv,
 } from './worker';
 import { SourceReadError, TerminalExportError } from './errors';
 import type { ExportJob } from './databases';
+import type { ExportCursor } from './contracts';
 import type { SourceAdapter } from './source-adapters';
 
 afterEach(() => vi.restoreAllMocks());
@@ -876,6 +878,246 @@ describe('source advance', () => {
     const list = [withReader('a'), withReader('b')];
 
     expect(nextReadableAdapter(list, list[1]!)).toBeNull();
+  });
+});
+
+describe('streamExportSources', () => {
+  const subject = { type: 'user' as const, kiloUserId: 'user-1' };
+  const snapshotAt = '2026-01-01T00:00:00.000000Z';
+
+  function streamingWriter(onWrite?: (call: number) => Promise<void> | void): {
+    chunks: Uint8Array[];
+    write: (chunk: Uint8Array) => Promise<unknown>;
+  } {
+    const chunks: Uint8Array[] = [];
+    const write = vi.fn(async (chunk: Uint8Array) => {
+      await onWrite?.(write.mock.calls.length);
+      chunks.push(chunk);
+    });
+    return { chunks, write };
+  }
+
+  it('starts the next page read while the current page is still being written', async () => {
+    const readPage = vi.fn(async ({ cursor }: { cursor: ExportCursor | null }) =>
+      cursor
+        ? {
+            records: [{ source: 'widgets', field: 'id', value: '2' }],
+            nextCursor: null,
+          }
+        : {
+            records: [{ source: 'widgets', field: 'id', value: '1' }],
+            nextCursor: { key: ['1'] },
+          }
+    );
+    const adapter: SourceAdapter = { name: 'widgets', warehouseTable: 'widgets', readPage };
+    let releaseWrite!: () => void;
+    const writeGate = new Promise<void>(resolve => {
+      releaseWrite = resolve;
+    });
+    let writeStarted!: () => void;
+    const firstWriteStarted = new Promise<void>(resolve => {
+      writeStarted = resolve;
+    });
+    let writes = 0;
+    const writer = {
+      write: vi.fn(async () => {
+        writes += 1;
+        if (writes === 1) {
+          writeStarted();
+          await writeGate;
+        }
+      }),
+    };
+
+    const running = streamExportSources({
+      adapters: [adapter],
+      initialAdapter: adapter,
+      subject,
+      snapshotAt,
+      writer,
+      encoder: new TextEncoder(),
+      processingStartedAt: Date.now(),
+    });
+
+    await firstWriteStarted;
+    const readsWhileWriting = readPage.mock.calls.length;
+    releaseWrite();
+    const result = await running;
+
+    expect(readsWhileWriting).toBe(2);
+    expect(result.failedSources).toEqual([]);
+    expect(result.pageCount).toBe(2);
+    expect(result.recordCount).toBe(2);
+  });
+
+  it('keeps at most one warehouse query in flight and preserves page and source order', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const first: SourceAdapter = {
+      name: 'first',
+      warehouseTable: 'first',
+      readPage: async ({ cursor }) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await Promise.resolve();
+        inFlight -= 1;
+        return cursor
+          ? { records: [{ source: 'first', field: 'id', value: '2' }], nextCursor: null }
+          : {
+              records: [{ source: 'first', field: 'id', value: '1' }],
+              nextCursor: { key: ['1'] },
+            };
+      },
+    };
+    const second: SourceAdapter = {
+      name: 'second',
+      warehouseTable: 'second',
+      readPage: async ({ cursor }) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await Promise.resolve();
+        inFlight -= 1;
+        return cursor
+          ? { records: [{ source: 'second', field: 'id', value: '4' }], nextCursor: null }
+          : {
+              records: [{ source: 'second', field: 'id', value: '3' }],
+              nextCursor: { key: ['1'] },
+            };
+      },
+    };
+    const writer = streamingWriter();
+
+    const result = await streamExportSources({
+      adapters: [first, second],
+      initialAdapter: first,
+      subject,
+      snapshotAt,
+      writer,
+      encoder: new TextEncoder(),
+      processingStartedAt: Date.now(),
+    });
+
+    const output = writer.chunks.map(chunk => new TextDecoder().decode(chunk)).join('');
+    expect(maxInFlight).toBe(1);
+    expect(output).toBe(
+      [
+        { source: 'first', field: 'id', value: '1' },
+        { source: 'first', field: 'id', value: '2' },
+        { source: 'second', field: 'id', value: '3' },
+        { source: 'second', field: 'id', value: '4' },
+      ]
+        .map(record => `${JSON.stringify(record)}\n`)
+        .join('')
+    );
+    expect(result).toMatchObject({ failedSources: [], pageCount: 4, recordCount: 4 });
+  });
+
+  it('isolates a prefetched cross-source read failure and advances past it', async () => {
+    const failed = vi.fn();
+    const a: SourceAdapter = {
+      name: 'a',
+      warehouseTable: 'a',
+      readPage: async () => ({
+        records: [{ source: 'a', field: 'id', value: '1' }],
+        nextCursor: null,
+      }),
+    };
+    const b: SourceAdapter = {
+      name: 'b',
+      warehouseTable: 'b',
+      readPage: async () => {
+        throw new Error('table b is unavailable');
+      },
+    };
+    const c: SourceAdapter = {
+      name: 'c',
+      warehouseTable: 'c',
+      readPage: async () => ({
+        records: [{ source: 'c', field: 'id', value: '3' }],
+        nextCursor: null,
+      }),
+    };
+    const writer = streamingWriter();
+
+    const result = await streamExportSources({
+      adapters: [a, b, c],
+      initialAdapter: a,
+      subject,
+      snapshotAt,
+      writer,
+      encoder: new TextEncoder(),
+      processingStartedAt: Date.now(),
+      onSourceFailed: failed,
+    });
+
+    expect(result.failedSources).toEqual(['b']);
+    expect(failed).toHaveBeenCalledWith('b', expect.any(Error));
+    expect(result.recordCount).toBe(2);
+    expect(writer.chunks.map(chunk => new TextDecoder().decode(chunk)).join('')).toContain(
+      '"source":"c"'
+    );
+  });
+
+  it('propagates a terminal error raised by a prefetched read unchanged', async () => {
+    const terminal = new TerminalExportError(
+      'export_identity_row_missing',
+      'Your account was not found in the data snapshot this export reads from.',
+      'Identity row was not present in the export warehouse'
+    );
+    const a: SourceAdapter = {
+      name: 'a',
+      warehouseTable: 'a',
+      readPage: async () => ({
+        records: [{ source: 'a', field: 'id', value: '1' }],
+        nextCursor: null,
+      }),
+    };
+    const b: SourceAdapter = {
+      name: 'b',
+      warehouseTable: 'b',
+      readPage: async () => {
+        throw terminal;
+      },
+    };
+    const onSourceFailed = vi.fn();
+
+    await expect(
+      streamExportSources({
+        adapters: [a, b],
+        initialAdapter: a,
+        subject,
+        snapshotAt,
+        writer: streamingWriter(),
+        encoder: new TextEncoder(),
+        processingStartedAt: Date.now(),
+        onSourceFailed,
+      })
+    ).rejects.toBe(terminal);
+    expect(onSourceFailed).not.toHaveBeenCalled();
+  });
+
+  it('does not launch a lookahead read once the source processing deadline has passed', async () => {
+    const readPage = vi.fn(async () => ({
+      records: [{ source: 'widgets', field: 'id', value: '1' }],
+      nextCursor: { key: ['1'] },
+    }));
+    const adapter: SourceAdapter = { name: 'widgets', warehouseTable: 'widgets', readPage };
+    const times = [0, 1_000_000];
+    const now = vi.fn(() => times.shift() ?? 1_000_000);
+
+    await expect(
+      streamExportSources({
+        adapters: [adapter],
+        initialAdapter: adapter,
+        subject,
+        snapshotAt,
+        writer: streamingWriter(),
+        encoder: new TextEncoder(),
+        processingStartedAt: 0,
+        now,
+      })
+    ).rejects.toMatchObject({ failureCode: 'export_deadline_exceeded' });
+    expect(readPage).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -1247,12 +1247,149 @@ describe('D1 batching and parallel reads', () => {
     expect(platformQueries[0]?.params).toHaveLength(4);
     expect(JSON.stringify(platformQueries[0]?.params)).not.toContain('vendor/serving');
 
-    // The three unready pairs' evidence reads all start together with the ownership read:
-    // 1 platform query + 3 pairs * 3 evidence queries = 10 in flight, not 3 serial waves.
-    expect(maxInFlight()).toBeGreaterThanOrEqual(10);
-    // Ready read + terminal read + platform read + nine evidence reads.
-    expect(queries.length).toBeLessThanOrEqual(12);
+    // The three unready pairs' evidence reads run as one set-based query each, all in the
+    // same wave as the batched ownership read (ready + terminal wave, then four together).
+    expect(maxInFlight()).toBeGreaterThanOrEqual(4);
+    // Ready read + terminal read + platform read + three batched evidence reads.
+    expect(queries).toHaveLength(6);
     expect(queries.every(query => query.params.length <= 100)).toBe(true);
+
+    const evidenceQueries = {
+      draws: queries.find(query => /case_results AS source/i.test(query.sql)),
+      runs: queries.find(query => /benchmark_case_runs AS run/i.test(query.sql)),
+      pendings: queries.find(query => /pending_decider_outputs AS source/i.test(query.sql)),
+    };
+    expect(evidenceQueries.draws).toBeDefined();
+    expect(evidenceQueries.runs).toBeDefined();
+    expect(evidenceQueries.pendings).toBeDefined();
+    for (const query of Object.values(evidenceQueries)) {
+      expect(query?.params.length ?? Infinity).toBeLessThanOrEqual(5);
+    }
+
+    const explain = (query: { sql: string; params: unknown[] }) =>
+      sqlite
+        .prepare(`EXPLAIN QUERY PLAN ${query.sql}`)
+        .all(...(query.params as never[]))
+        .map(row => String(row.detail))
+        .join('\n');
+    expect(explain(evidenceQueries.draws!)).toContain('IX_case_results_slot');
+    expect(explain(evidenceQueries.pendings!)).toContain('IX_pending_decider_outputs_slot');
+    const runsPlan = explain(evidenceQueries.runs!);
+    expect(runsPlan).toMatch(/USING (PRIMARY KEY|INDEX)/);
+    expect(runsPlan).not.toMatch(/SCAN benchmark_case_runs/);
+  });
+
+  it('issues a constant number of D1 queries regardless of the unready pair count', async () => {
+    const run = async (models: string[]) => {
+      const { sqlite } = openPaidDatabase();
+      for (const model of models) insertProfile(sqlite, { model, status: 'pending' });
+      const { db, queries } = instrumentedPlanDb(sqlite);
+      const outcome = await buildPaidBenchmarkPlan(
+        {
+          db,
+          env: { KILO_WEB_API_BASE_URL: 'https://web.test' },
+          fetchImpl: fetchCatalogData(PRICED_CATALOG),
+        },
+        {
+          context: context(models.map(model => ({ kind: 'gateway', model }))),
+          engineIdentity: ENGINE,
+          projectId: PROJECT_ID,
+          config: CONFIG,
+          cases: CASES,
+        }
+      );
+      expect(outcome.status).toBe('ready');
+      return queries;
+    };
+    const twoPairs = await run(['vendor/a', 'vendor/b']);
+    const fivePairs = await run(['vendor/a', 'vendor/b', 'vendor/c', 'vendor/one', 'vendor/two']);
+    expect(twoPairs).toHaveLength(6);
+    expect(fivePairs).toHaveLength(6);
+    expect(
+      fivePairs.filter(query =>
+        /case_results AS source|benchmark_case_runs AS run|pending_decider_outputs AS source/i.test(
+          query.sql
+        )
+      )
+    ).toHaveLength(3);
+  });
+
+  it('isolates stored draws across pairs and variants when ranking batched evidence', async () => {
+    const { sqlite } = openPaidDatabase();
+    const duoCatalog = {
+      data: [
+        ...PRICED_CATALOG.data.filter(entry => entry.id === 'vendor/a' || entry.id === 'vendor/b'),
+        {
+          id: 'vendor/duo',
+          pricing: { prompt: 1e-6, completion: 2e-6 },
+          opencode: {
+            variants: {
+              high: { reasoning: { effort: 'high' } },
+              low: { reasoning: { effort: 'low' } },
+            },
+          },
+        },
+      ],
+    };
+    storeDraw(sqlite, {
+      runId: 'run-a',
+      startedAt: '2026-01-04T00:00:00.000Z',
+      model: 'vendor/a',
+      variant: '',
+      caseId: 'case-a',
+      rep: 0,
+      costUsd: 0.01,
+    });
+    storeDraw(sqlite, {
+      runId: 'run-b',
+      startedAt: '2026-01-03T00:00:00.000Z',
+      model: 'vendor/b',
+      variant: '',
+      caseId: 'case-a',
+      rep: 0,
+      costUsd: 0.01,
+    });
+    storeDraw(sqlite, {
+      runId: 'run-duo-high',
+      startedAt: '2026-01-02T00:00:00.000Z',
+      model: 'vendor/duo',
+      variant: 'high',
+      caseId: 'case-a',
+      rep: 0,
+      costUsd: 0.01,
+    });
+    storeDraw(sqlite, {
+      runId: 'run-duo-low',
+      startedAt: '2026-01-01T00:00:00.000Z',
+      model: 'vendor/duo',
+      variant: 'low',
+      caseId: 'case-a',
+      rep: 0,
+      costUsd: 0.01,
+    });
+    const outcome = await buildPaidBenchmarkPlan(
+      {
+        db: sqliteD1(sqlite),
+        env: { KILO_WEB_API_BASE_URL: 'https://web.test' },
+        fetchImpl: fetchCatalogData(duoCatalog),
+      },
+      {
+        context: context([
+          { kind: 'gateway', model: 'vendor/a' },
+          { kind: 'gateway', model: 'vendor/b' },
+          { kind: 'gateway', model: 'vendor/duo' },
+        ]),
+        engineIdentity: ENGINE,
+        projectId: PROJECT_ID,
+        config: CONFIG,
+        cases: CASES,
+      }
+    );
+    expect(outcome.status).toBe('ready');
+    if (outcome.status !== 'ready') return;
+    expect(outcome.plan.pairs).toHaveLength(4);
+    expect(outcome.plan.counts.reused).toBe(4);
+    expect(outcome.plan.counts.exclusive).toBe(4 * 8);
   });
 
   it('skips platform-ownership and pair-evidence reads when every resolved pair already serves', async () => {

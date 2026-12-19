@@ -875,6 +875,7 @@ class Budget:
         self.financing_sha = digest(financing) if financing is not None else None
         self.financing_envelopes = {row["run"]: money(row["envelope_usd"]) for row in financing["rows"]} if financing else {}
         self.auto_run = auto_run
+        self._admitted_rows = {}
         with self.connect() as db:
             CAMPAIGN.metadata(db)
             accounting_tables(db)
@@ -946,8 +947,13 @@ class Budget:
                 raise ValueError("Prospective authorization allows only pilot and final")
             reason = CAMPAIGN.admission_block(db)
             if grant is not None:
-                frozen_plan = load(Path(manifest["out_root"]) / "execution-plan.json")
-                if row not in selected_rows(Path(manifest["out_root"]), manifest, frozen_plan, phase):
+                plan_key = (manifest.get("out_root"), digest(manifest), phase)
+                admitted_rows = self._admitted_rows.get(plan_key)
+                if admitted_rows is None:
+                    frozen_plan = load(Path(manifest["out_root"]) / "execution-plan.json")
+                    admitted_rows = tuple(selected_rows(Path(manifest["out_root"]), manifest, frozen_plan, phase))
+                    self._admitted_rows[plan_key] = admitted_rows
+                if row not in admitted_rows:
                     raise ValueError("Run is outside the exact grant-bound pilot/final plan")
             rows = self.modules["study"].request_rows(db)
             if reason is None and active_stops(db, phase):

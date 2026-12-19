@@ -84,6 +84,62 @@ function makeCatalog(): Catalog {
 }
 
 describe('pool-audit', () => {
+  it('reuses pre-validated snapshots without re-validating raw input', () => {
+    const snapshot = makeSnapshot([
+      ['Balanced Flagship High', '59', '$7.52', '21.3', '53.46', '1M'],
+    ]);
+    const parsed = parseAaRows(snapshot);
+    const validatedAaSnapshot = validateAaSnapshot(snapshot, 1);
+    const arenaRow: ArenaRow = {
+      modelName: 'Balanced Flagship High',
+      slug: 'balanced-flagship-high',
+      eloScore: 1400,
+      costPerTaskUsd: 7.52,
+      timePerTaskMin: 21.3,
+    };
+    const arenaBase = {
+      scrapedAt: '2026-12-19T00:00:00.000Z',
+      source: 'arena-agent' as const,
+      overall: [arenaRow],
+      coding: [arenaRow],
+      multimodal: [arenaRow],
+    };
+    const validatedArenaSnapshot = validateArenaSnapshot(
+      { ...arenaBase, sha256: computeArenaSnapshotHash(arenaBase) },
+      1
+    );
+    const result = auditPlatformPools({
+      aaSnapshot: { invalid: true },
+      validatedAaSnapshot,
+      catalog: makeCatalog(),
+      matchedCandidates: [{ kiloId: 'balanced/flagship', aaRow: parsed[0]! }],
+      arenaSnapshot: { invalid: true },
+      validatedArenaSnapshot,
+      matchedArenaCandidates: [],
+      efficientTable: null,
+      frontierTable: null,
+      currentEfficientModels: [],
+      currentFrontierModels: [],
+      options: { minAaRows: 1, minArenaRows: 1 },
+    });
+
+    expect(result.snapshotProvenance.sha256).toBe(validatedAaSnapshot.sha256);
+    expect(result.arenaProvenance?.sha256).toBe(validatedArenaSnapshot.sha256);
+
+    expect(() =>
+      auditPlatformPools({
+        aaSnapshot: { invalid: true },
+        catalog: makeCatalog(),
+        matchedCandidates: [],
+        efficientTable: null,
+        frontierTable: null,
+        currentEfficientModels: [],
+        currentFrontierModels: [],
+        options: { minAaRows: 1 },
+      })
+    ).toThrow();
+  });
+
   it('fails closed when required AA columns are missing or rows are truncated', () => {
     expect(() =>
       validateAaSnapshot({ scrapedAt: '2026-12-19T00:00:00Z', headers: ['Model'], rows: [] }, 1)

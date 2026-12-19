@@ -752,6 +752,19 @@ class ProspectiveBudget(unittest.TestCase):
                 self.assertIsNone(budget.claim(control, manifest, {"run_cost_limit_usd": "3"}))
                 self.assertEqual(budget.claim(fixed, manifest, {"run_cost_limit_usd": "3"}), "never_retry_content_attempt")
 
+    def test_final_claims_reuse_validated_plan_and_pilot_selection(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            ledger, out, manifest, plan = self.fixture(Path(temporary))
+            financing = self.financing(manifest, plan)
+            self.register_financing(ledger, financing)
+            budget = router_study.Budget(ledger, {"study": load_study()}, financing=financing)
+            fixed = next(row for row in plan["runs"] if row["phase"] == "final" and row["arm_kind"] == "fixed")
+            control = next(row for row in plan["runs"] if row["phase"] == "final" and row["arm_kind"] == "control")
+            with mock.patch.object(router_study, "final_selection", return_value={"configurations": {"efficient": "efficient", "frontier": "frontier"}}) as selection:
+                self.assertIsNone(budget.claim(fixed, manifest, {"run_cost_limit_usd": "3"}))
+                self.assertIsNone(budget.claim(control, manifest, {"run_cost_limit_usd": "3"}))
+            selection.assert_called_once()
+
     def test_forecast_above_allowance_registers_and_still_requires_registration(self):
         with tempfile.TemporaryDirectory() as temporary:
             ledger, out, manifest, plan = self.fixture(Path(temporary))

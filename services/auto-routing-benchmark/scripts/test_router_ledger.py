@@ -543,6 +543,35 @@ class FinancingRegistration(unittest.TestCase):
             self.assertFalse(forecasts[result["financing_sha256"]]["executable_for_current_version"])
             self.assertTrue(forecasts[refreshed_result["financing_sha256"]]["executable_for_current_version"])
 
+    def test_audit_validates_effective_authorization_once_for_all_checks(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path, out, manifest, plan = frozen_plan_campaign(Path(temporary))
+            register_financing(path, complete_financing(path, manifest, plan, envelope="0.4"))
+            register_financing(path, complete_financing(path, manifest, plan, envelope="0.5"))
+            with mock.patch.object(ledger, "effective_authorization", wraps=ledger.effective_authorization) as effective:
+                report = ledger.audit(path)
+            self.assertEqual(effective.call_count, 1)
+            self.assertEqual(len(report["cost_forecasts"]), 2)
+            self.assertTrue(all(row["executable_for_current_version"] for row in report["cost_forecasts"]))
+
+    def test_financing_for_only_reuses_authorization_for_matching_grant(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path, out, manifest, plan = frozen_plan_campaign(Path(temporary))
+            financing = complete_financing(path, manifest, plan, envelope="0.4")
+            result = register_financing(path, financing)
+            with ledger.readonly(path) as db:
+                current = ledger.effective_authorization(db)
+                other_grant = {**current, "grant_id": "different-grant"}
+                with mock.patch.object(ledger, "effective_authorization", wraps=ledger.effective_authorization) as effective:
+                    self.assertEqual(ledger.financing_for(db, result["financing_sha256"], authorization=current), financing)
+                    self.assertEqual(effective.call_count, 0)
+                    self.assertEqual(ledger.financing_for(db, result["financing_sha256"], authorization=other_grant), financing)
+                    effective.assert_called_once_with(db, current["grant_id"])
+                with mock.patch.object(ledger, "effective_authorization", wraps=ledger.effective_authorization) as effective:
+                    with self.assertRaisesRegex(ValueError, "stale"):
+                        ledger.financing_for(db, result["financing_sha256"], authorization=None)
+                    self.assertEqual(effective.call_count, 0)
+
 
 class WriterLock(unittest.TestCase):
     def test_amendment_cannot_race_the_campaign_writer(self):

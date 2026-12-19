@@ -46,7 +46,8 @@ async function main() {
   }
 
   const aaRaw = JSON.parse(await readFile(values['aa-snapshot'], 'utf8'));
-  const { snapshot } = validateAaSnapshot(aaRaw);
+  const validatedAa = validateAaSnapshot(aaRaw);
+  const { snapshot } = validatedAa;
   const arenaRaw = values['arena-snapshot']
     ? JSON.parse(await readFile(values['arena-snapshot'], 'utf8'))
     : undefined;
@@ -148,7 +149,9 @@ async function main() {
 
   const result = auditPlatformPools({
     aaSnapshot: aaRaw,
+    validatedAaSnapshot: validatedAa,
     arenaSnapshot: arenaRaw,
+    validatedArenaSnapshot: validatedArena,
     catalog,
     matchedCandidates,
     matchedArenaCandidates,

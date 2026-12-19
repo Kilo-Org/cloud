@@ -12,6 +12,10 @@ from study import active_candidates, config, digest, load, save, scope_digest
 
 def phase_data(out, phase):
     cfg = config()
+    return _phase_data(out, phase, cfg, active_candidates(out, cfg))
+
+
+def _phase_data(out, phase, cfg, active):
     panel = load(out / "panel.json")
     if panel["config_sha256"] != digest(cfg):
         raise ValueError("Study configuration changed after task freeze")
@@ -21,7 +25,7 @@ def phase_data(out, phase):
     with sqlite3.connect((out / "budget.sqlite").resolve().as_uri() + "?mode=ro", uri=True) as db:
         receipts = db.execute("SELECT run,bound,actual,state FROM requests").fetchall()
     for task in tasks:
-        for candidate in active_candidates(out, cfg):
+        for candidate in active:
             attempts = []
             for rep in range(2 if phase == "discovery" else 1):
                 run = f"{task['instance_id']}--{candidate['label']}--{rep}"
@@ -59,7 +63,11 @@ def phase_data(out, phase):
 
 
 def excluded_outcomes(out, phase, panel, cfg):
-    active = {candidate["label"] for candidate in active_candidates(out, cfg)}
+    return _excluded_outcomes(out, phase, panel, cfg, active_candidates(out, cfg))
+
+
+def _excluded_outcomes(out, phase, panel, cfg, candidates):
+    active = {candidate["label"] for candidate in candidates}
     excluded = {candidate["label"] for candidate in cfg["candidates"]} - active
     runs = {
         f"{task['instance_id']}--{label}--{rep}"
@@ -188,14 +196,14 @@ def write_frozen(path, value):
 
 def analyze(out, phase):
     cfg = config()
-    panel, tasks, rows, missing = phase_data(out, phase)
     candidates = active_candidates(out, cfg)
+    panel, tasks, rows, missing = _phase_data(out, phase, cfg, candidates)
     scope = scope_digest(out, cfg)
     report = {"version": 1, "phase": phase, "panel_sha256": digest(panel), "missingOrInvalidRuns": missing, "pools": {}, "limitations": ["Small historical public repository panel; possible pretraining exposure.", "Policy predictions use issue text only, never hidden tests or task IDs.", "Paired intervals use repository families; few families do not establish broad superiority.", "Selection results replay independent fixed-model runs, not production classifier-inclusive routing.", "Costs exclude VM infrastructure and predictor CPU."]}
     report["outcomeDefinition"] = "Resolved within preregistered bounds. Budget/time exhaustion or an accounting-aborted rollout without a usable patch is completion failure, not an executed hidden-test semantic grade. Infrastructure-invalid or missing results are excluded from every arm; statuses remain separate."
     report["billingDefinition"] = "Unresolved bills are not zero. Monetary intervals use settled known charges as lower bounds and all retained request maxima as upper bounds. Cost-efficiency gates compare candidate upper bounds with baseline lower bounds."
     report["exclusion_manifest_sha256"] = scope
-    report["excludedOutcomes"] = excluded_outcomes(out, phase, panel, cfg)
+    report["excludedOutcomes"] = _excluded_outcomes(out, phase, panel, cfg, candidates)
     if report["excludedOutcomes"]["candidates"]:
         report["limitations"].append("User-authorized candidate exclusion prevents a superiority claim over the original full pool.")
     frozen = {"version": 1, "panel_sha256": digest(panel), "source_sha256": digest(Path(__file__).read_text()), "exclusion_manifest_sha256": scope, "pools": {}}

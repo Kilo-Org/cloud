@@ -105,7 +105,8 @@ describe('production ingress timing', () => {
   );
 
   it('skips payload serialization and UTF-8 encoding on the small non-Bouncer fast path', async () => {
-    const body = JSON.stringify(usage);
+    // Pre-encode the body so the assertion observes the handler, not the runtime's body reader.
+    const body = new TextEncoder().encode(JSON.stringify(usage));
     vi.spyOn(console, 'info').mockImplementation(() => {});
     const send = vi.fn().mockResolvedValue(undefined);
     const env = {

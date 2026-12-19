@@ -81,9 +81,9 @@ describe('workspace artifact index reserve short-circuit', () => {
       index.reserve({ relativePath: 'report.txt', sizeBytes: 4, contentHash: HASH_A })
     ).toEqual({ status: 'unchanged', revision: 1 });
     expect(counters.transactions).toBe(0);
-    expect(
-      [...kv.keys()].filter(key => key.startsWith('workspace_artifact_reservation:'))
-    ).toEqual([]);
+    expect([...kv.keys()].filter(key => key.startsWith('workspace_artifact_reservation:'))).toEqual(
+      []
+    );
   });
 
   it('still reserves when the content hash matches but the size differs', async () => {

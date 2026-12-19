@@ -1158,17 +1158,20 @@ A replaced or deleted object becomes an orphan row in the same transaction as th
 change; a rejected upload leaves its reservation's orphan row for the alarm. A KV record
 `workspace_artifact_reservation:<objectKey>` holds `{ sandboxId, expiresAt, sizeBytes }`.
 
-**Reservation lifecycle.** `reserveWorkspaceArtifactUpload` validates the path and size,
-checks file and byte quotas and bounds queued orphan records, then returns a new object
-key. It inserts the orphan row and writes a reservation with a 10-minute TTL
-(`WORKSPACE_ARTIFACT_RESERVATION_TTL_MS`). Expired reservations still count until the sweep removes
-their orphan rows. An unexpired reservation is an upload in flight that already holds bucket
-storage: at most `WORKSPACE_ARTIFACT_MAX_ACTIVE_RESERVATIONS` (8) may exist, and their declared
-bytes count against the byte quota. Exceeding either returns `busy` (route `429`), which the
-wrapper treats as a backoff. The Worker streams the request body to R2 with the declared SHA-256 and
-`onlyIf: { etagDoesNotMatch: '*' }`, verifies the stored size equals `Content-Length`, then calls
-`commitWorkspaceArtifact`. A failed stream calls `releaseWorkspaceArtifactReservation`, which frees
-the in-flight slot and leaves the orphan row for the sweep.
+**Reservation lifecycle.** `reserveWorkspaceArtifactUpload` validates the path and size. When the
+request supplies a `contentHash` and `sizeBytes` matching the indexed row's hash and size, it
+returns `unchanged` with the current revision without opening a transaction, checking quotas,
+inserting an orphan row or writing a reservation. Otherwise it checks file and byte quotas and
+bounds queued orphan records, inserts the orphan row, writes a reservation with a 10-minute TTL
+(`WORKSPACE_ARTIFACT_RESERVATION_TTL_MS`) and returns a new object key. Expired reservations still
+count until the sweep removes their orphan rows. An unexpired reservation is an upload in flight
+that already holds bucket storage: at most `WORKSPACE_ARTIFACT_MAX_ACTIVE_RESERVATIONS` (8) may
+exist, and their declared bytes count against the byte quota. Exceeding either returns `busy`
+(route `429`), which the wrapper treats as a backoff. The Worker streams the request body to R2 with
+the declared SHA-256 and `onlyIf: { etagDoesNotMatch: '*' }`, verifies the stored size equals
+`Content-Length`, then calls `commitWorkspaceArtifact`. A failed stream calls
+`releaseWorkspaceArtifactReservation`, which frees the in-flight slot and leaves the orphan row for
+the sweep.
 
 - A commit needs the unexpired reservation and its orphan row. It reports an unchanged hash,
   queues the previous object of a replacement, removes the reservation and orphan row, upserts
@@ -2005,9 +2008,10 @@ that grant expires.
 | `PUT .../artifacts/objects?path=<p>` with `Content-Length` and `X-Content-SHA256` (content type comes from the path) | `200` `{ status: 'committed' \| 'unchanged', revision }` | `400` path, hash or length, `401`/`403` authorization, `409` stale, `411` missing length, `413` file or quota, `415` content encoding, `422` hash mismatch, `429` too many uploads in flight, `503` storage or missing/expired reservation |
 | `DELETE .../artifacts/objects?path=<p>&hash=<h>` | `200` `{ status: 'deleted' \| 'absent' \| 'hash_mismatch', revision }` | `400` path or hash, `401`/`403` authorization, `409` stale, `503` not connected |
 
-`PUT` validates the path and length, reserves a key, streams to R2, then commits. A rejected
-commit leaves the object queued as an orphan. The Sandbox DO checks the current allocation and
-wrapper at reserve and commit; a replaced wrapper gets `409 stale`.
+`PUT` validates the path and length, reserves a key, streams to R2, then commits. When reserve
+reports `unchanged`, the route returns `200` with the current revision without streaming to R2 or
+calling commit. A rejected commit leaves the object queued as an orphan. The Sandbox DO checks the
+current allocation and wrapper at reserve and commit; a replaced wrapper gets `409 stale`.
 
 **tRPC.** `listWorkspaceArtifacts`, `getWorkspaceArtifactDownloadUrl` and
 `deleteWorkspaceArtifact` are `protectedProcedure` queries or mutations. They call

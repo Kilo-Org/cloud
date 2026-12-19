@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MAX_KILO_SDK_MESSAGES_CURSOR_ID_BYTES } from '@kilocode/session-ingest-contracts';
 
 import {
@@ -35,6 +35,73 @@ describe('validateAndParseIngestPayload', () => {
         encoder.encode(JSON.stringify(items[1].data)).byteLength,
       maxValidItemBytes: encoder.encode(JSON.stringify(items[1].data)).byteLength,
     });
+  });
+
+  it('matches JSON.stringify UTF-8 byte lengths for escaped and multi-byte data', () => {
+    const items = [
+      {
+        type: 'message',
+        data: {
+          id: 'msg_escapes',
+          text: 'quote"slash\\ back\b tab\t line\n form\f return\r nul\u0000 unit\u001f',
+          nested: { array: [null, true, false, 0, -12.5, 1e21, '', 'x'] },
+        },
+      },
+      {
+        type: 'message',
+        data: {
+          id: 'msg_unicode',
+          latin: 'héllo',
+          cjk: '世界',
+          emoji: '😀🚀',
+          'ключ\u0007': { '😀key': 'value' },
+        },
+      },
+      {
+        type: 'message',
+        data: { id: 'msg_surrogates', lone: 'a\ud800b\udfff' + 'c\ud83d\ude00d' },
+      },
+      {
+        type: 'agent_notification',
+        data: { id: 'notif_1', message: '  trimmed message  ' },
+      },
+      {
+        type: 'model',
+        data: [{ id: '  model_1  ', extra: { unicode: 'é😀' } }],
+      },
+    ];
+
+    const result = validate({ data: items });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const expected = result.items.map(item => encoder.encode(JSON.stringify(item.data)).byteLength);
+    expect(result.validItemCount).toBe(items.length);
+    expect(result.totalValidItemBytes).toBe(expected.reduce((sum, bytes) => sum + bytes, 0));
+    expect(result.maxValidItemBytes).toBe(Math.max(...expected));
+  });
+
+  it('does not serialize with JSON.stringify or encode with TextEncoder while validating', () => {
+    const payload = encoder.encode(
+      JSON.stringify({
+        data: [
+          { type: 'message', data: { id: 'msg_1', text: 'héllo "world" 😀' } },
+          { type: 'session', data: { nested: [1, true, null, { key: 'value' }] } },
+        ],
+      })
+    );
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    const encodeSpy = vi.spyOn(TextEncoder.prototype, 'encode');
+
+    const result = validateAndParseIngestPayload(payload);
+    const stringifyCalls = stringifySpy.mock.calls.length;
+    const encodeCalls = encodeSpy.mock.calls.length;
+    stringifySpy.mockRestore();
+    encodeSpy.mockRestore();
+
+    expect(result.ok).toBe(true);
+    expect(stringifyCalls).toBe(0);
+    expect(encodeCalls).toBe(0);
   });
 
   it.each([

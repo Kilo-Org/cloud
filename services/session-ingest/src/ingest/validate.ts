@@ -1,3 +1,4 @@
+import { jsonEscapedStringUtf8ByteLength } from '@kilocode/session-ingest-contracts';
 import { SessionItemSchema, type SessionDataItem } from '../types/session-sync';
 import { MAX_SINGLE_ITEM_BYTES } from '../util/ingest-limits';
 import { createItemExtractor } from './item-extractor';
@@ -51,6 +52,50 @@ function boundedDiagnostics(values: Set<string>): string[] {
   return Array.from(values).sort().slice(0, MAX_SKIPPED_DIAGNOSTICS);
 }
 
+/** UTF-8 byte length of `JSON.stringify(value)` for a string, including quotes. */
+function serializedJsonStringUtf8ByteLength(value: string): number {
+  return jsonEscapedStringUtf8ByteLength(value) + 2;
+}
+
+/**
+ * UTF-8 byte length of `JSON.stringify(value)` without allocating the
+ * intermediate JSON string or UTF-8 buffer.
+ */
+function serializedJsonUtf8ByteLength(value: unknown): number {
+  if (value === null) return 4;
+  if (typeof value === 'string') return serializedJsonStringUtf8ByteLength(value);
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value).length : 4;
+  if (typeof value === 'boolean') return value ? 4 : 5;
+  if (typeof value !== 'object') return 0;
+
+  if (Array.isArray(value)) {
+    let bytes = 2;
+    for (let i = 0; i < value.length; i += 1) {
+      if (i > 0) bytes += 1;
+      const element: unknown = value[i];
+      const elementType = typeof element;
+      if (element === undefined || elementType === 'function' || elementType === 'symbol') {
+        bytes += 4;
+      } else {
+        bytes += serializedJsonUtf8ByteLength(element);
+      }
+    }
+    return bytes;
+  }
+
+  let bytes = 2;
+  let first = true;
+  for (const key of Object.keys(value)) {
+    const entry = (value as Record<string, unknown>)[key];
+    const entryType = typeof entry;
+    if (entry === undefined || entryType === 'function' || entryType === 'symbol') continue;
+    if (!first) bytes += 1;
+    first = false;
+    bytes += serializedJsonStringUtf8ByteLength(key) + 1 + serializedJsonUtf8ByteLength(entry);
+  }
+  return bytes;
+}
+
 export function validateAndParseIngestPayload(bytes: Uint8Array): IngestPayloadValidationResult {
   const extractor = createItemExtractor('buffered-ingest-validation', {
     logErrors: false,
@@ -64,7 +109,6 @@ export function validateAndParseIngestPayload(bytes: Uint8Array): IngestPayloadV
     return { ok: false, error: 'malformed_json' };
   }
 
-  const encoder = new TextEncoder();
   const items: SessionDataItem[] = [];
   let skippedItemCount = extractor.getSkippedItemCount();
   let totalValidItemBytes = 0;
@@ -94,7 +138,7 @@ export function validateAndParseIngestPayload(bytes: Uint8Array): IngestPayloadV
       continue;
     }
 
-    const itemBytes = encoder.encode(JSON.stringify(parsed.data.data)).byteLength;
+    const itemBytes = serializedJsonUtf8ByteLength(parsed.data.data);
     items.push(parsed.data);
     totalValidItemBytes += itemBytes;
     maxValidItemBytes = Math.max(maxValidItemBytes, itemBytes);

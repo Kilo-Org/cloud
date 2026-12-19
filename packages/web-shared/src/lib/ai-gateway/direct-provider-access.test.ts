@@ -90,6 +90,17 @@ describe('checkDirectProviderAccess', () => {
     expect(mockedDecision).not.toHaveBeenCalled();
   });
 
+  it('reports a depleted daily allowance on paid autocomplete instead of insufficient credits', async () => {
+    mockedGetBalance.mockResolvedValue({ balance: -1, balanceLimitedByUserAllowance: true });
+    const result = await checkDirectProviderAccess(params());
+    expect(result.rejection?.status).toBe(402);
+    await expect(result.rejection?.json()).resolves.toMatchObject({
+      error: { message: expect.stringMatching(/daily spending limit/i) },
+      error_type: ProxyErrorType.usage_limit_exceeded,
+    });
+    expect(mockedDecision).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['free usage', { isFreeUsage: true }],
     ['BYOK', { hasByok: true }],

@@ -44,17 +44,18 @@ export async function checkDirectProviderAccess(params: {
   const byokRefusal = params.byokRefusal?.(account);
   if (byokRefusal) return { rejection: byokRefusal };
 
-  // Answered without the full credits response, which reads payment and top-up
-  // state, to keep this high-volume autocomplete path cheap.
-  if (
-    paidUsageRejection({
-      user,
-      organizationId,
-      account,
-      exempt: params.isFreeUsage || params.hasByok,
-      organizationBot: organizationBot === true,
-    })
-  ) {
+  const creditsBlocked = paidUsageRejection({
+    user,
+    organizationId,
+    account,
+    exempt: params.isFreeUsage || params.hasByok,
+    organizationBot: organizationBot === true,
+  });
+  if (creditsBlocked) {
+    // The allowance response needs no extra reads. Keep payment and top-up lookups off autocomplete.
+    if (account.balanceLimitedByUserAllowance && !organizationBot) {
+      return { rejection: await creditsBlocked() };
+    }
     return {
       rejection: NextResponse.json(
         {

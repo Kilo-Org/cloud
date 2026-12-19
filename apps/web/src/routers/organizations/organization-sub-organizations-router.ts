@@ -15,7 +15,10 @@ import {
 } from '@kilocode/db/schema';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
-import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
+import {
+  memberSpendLimitsEnabled,
+  ORGANIZATION_MANAGE_ROLES,
+} from '@kilocode/app-shared/organizations';
 import { and, asc, count, desc, eq, gt, inArray, isNull, ne, or, sql, sum } from 'drizzle-orm';
 import * as z from 'zod';
 
@@ -1142,6 +1145,10 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
       return {
         children: children.map(child => {
           const roleBreakdown = emptyRoleBreakdown();
+          const limitsEnabled = memberSpendLimitsEnabled(
+            child.requireSeats,
+            child.settings.enable_usage_limits
+          );
           for (const row of roleCountsByOrganization.get(child.id) ?? []) {
             roleBreakdown[row.role] += row.count;
           }
@@ -1156,7 +1163,7 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
             companyDomain: child.companyDomain,
             effectiveSsoPolicy,
             featureSettings: {
-              enableUsageLimits: child.settings.enable_usage_limits ?? null,
+              enableUsageLimits: limitsEnabled,
               codeIndexingEnabled: child.settings.code_indexing_enabled ?? null,
               projectsUiEnabled: child.settings.projects_ui_enabled ?? null,
               dataCollection: child.settings.data_collection ?? null,
@@ -1173,7 +1180,7 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
                 role: row.role,
                 limitMicrodollars: row.limitMicrodollars,
                 enforcedForRole: row.role !== 'billing_manager',
-                enforcedForSeatMode: !child.requireSeats,
+                enforcedForSeatMode: limitsEnabled,
               }))
               .sort(
                 (left, right) =>

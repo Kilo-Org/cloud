@@ -52,7 +52,11 @@ function fakeKmsBinding() {
       >;
       if (operation === 'encrypt') {
         const ciphertext = b64(crypto.getRandomValues(new Uint8Array(48)));
-        wrapped.set(ciphertext, { key, aad: body.additionalAuthenticatedData, dek: body.plaintext });
+        wrapped.set(ciphertext, {
+          key,
+          aad: body.additionalAuthenticatedData,
+          dek: body.plaintext,
+        });
         return Response.json({
           name: `${key}/cryptoKeyVersions/1`,
           ciphertext,
@@ -122,7 +126,9 @@ describe('KiloClaw KMS factories', () => {
 
 describe('canonical AAD builders', () => {
   it('bind the sandboxId into every AAD', () => {
-    expect(buildKiloClawEnvSecretAad('sb-1', 'API_KEY')).toBe('kiloclaw-secret:v1:sb-1:env:API_KEY');
+    expect(buildKiloClawEnvSecretAad('sb-1', 'API_KEY')).toBe(
+      'kiloclaw-secret:v1:sb-1:env:API_KEY'
+    );
     expect(buildKiloClawChannelSecretAad('sb-1', 'telegramBotToken')).toBe(
       'kiloclaw-secret:v1:sb-1:channel:telegramBotToken'
     );
@@ -147,7 +153,11 @@ describe('decryptKiloClawEnvelope', () => {
 
     const result = await buildEnvVars(env, sandboxId, 'gateway-secret', {
       encryptedSecrets: {
-        API_KEY: await kmsEncrypt(binding, 'kms-secret', buildKiloClawEnvSecretAad(sandboxId, 'API_KEY')),
+        API_KEY: await kmsEncrypt(
+          binding,
+          'kms-secret',
+          buildKiloClawEnvSecretAad(sandboxId, 'API_KEY')
+        ),
         // The DO mirrors channel envelopes into encryptedSecrets under the env var name.
         TELEGRAM_BOT_TOKEN: await kmsEncrypt(
           binding,
@@ -163,14 +173,22 @@ describe('decryptKiloClawEnvelope', () => {
         ),
       },
       googleCredentials: GoogleCredentialsSchema.parse({
-        gogConfigTarball: await kmsEncrypt(binding, tarball, buildKiloClawGoogleTarballAad(sandboxId)),
+        gogConfigTarball: await kmsEncrypt(
+          binding,
+          tarball,
+          buildKiloClawGoogleTarballAad(sandboxId)
+        ),
       }),
     });
 
     expect(result.sensitive.API_KEY).toBe('kms-secret');
     expect(result.sensitive.TELEGRAM_BOT_TOKEN).toBe('tg-token');
     expect(result.sensitive.KILOCLAW_GOG_CONFIG_TARBALL).toBe(tarball);
-    expect(urls.every(url => url.startsWith(`https://cloudkms.googleapis.com/v1/${KILOCLAW_KMS_KEY_NAME}:`))).toBe(true);
+    expect(
+      urls.every(url =>
+        url.startsWith(`https://cloudkms.googleapis.com/v1/${KILOCLAW_KMS_KEY_NAME}:`)
+      )
+    ).toBe(true);
   });
 
   it('refuses an envelope encrypted for sandbox-a when read for sandbox-b', async () => {
@@ -195,7 +213,9 @@ describe('decryptKiloClawEnvelope', () => {
     const envelope = await kmsEncrypt(binding, 'secret', buildKiloClawEnvSecretAad('sb', 'A_KEY'));
     const reader = createKiloClawEnvelopeReader({ KMS_GCP: binding });
 
-    await expect(reader.decrypt(envelope, buildKiloClawEnvSecretAad('sb', 'B_KEY'))).rejects.toThrow();
+    await expect(
+      reader.decrypt(envelope, buildKiloClawEnvSecretAad('sb', 'B_KEY'))
+    ).rejects.toThrow();
   });
 
   it('never falls back to RSA for a tampered gcp-kms envelope', async () => {

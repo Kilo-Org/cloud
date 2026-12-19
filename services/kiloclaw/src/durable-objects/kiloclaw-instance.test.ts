@@ -127,19 +127,19 @@ vi.mock('../kms-envelope', async () => {
     decryptChannelTokens: vi.fn(
       async (_sandboxId: string, channels: Record<string, { encryptedData: string }>) => {
         const result: Record<string, string> = {};
-      if (channels.telegramBotToken) {
-        result.TELEGRAM_BOT_TOKEN = channels.telegramBotToken.encryptedData;
-      }
-      if (channels.discordBotToken) {
-        result.DISCORD_BOT_TOKEN = channels.discordBotToken.encryptedData;
-      }
-      if (channels.slackBotToken) {
-        result.SLACK_BOT_TOKEN = channels.slackBotToken.encryptedData;
-      }
-      if (channels.slackAppToken) {
-        result.SLACK_APP_TOKEN = channels.slackAppToken.encryptedData;
-      }
-      return result;
+        if (channels.telegramBotToken) {
+          result.TELEGRAM_BOT_TOKEN = channels.telegramBotToken.encryptedData;
+        }
+        if (channels.discordBotToken) {
+          result.DISCORD_BOT_TOKEN = channels.discordBotToken.encryptedData;
+        }
+        if (channels.slackBotToken) {
+          result.SLACK_BOT_TOKEN = channels.slackBotToken.encryptedData;
+        }
+        if (channels.slackAppToken) {
+          result.SLACK_APP_TOKEN = channels.slackAppToken.encryptedData;
+        }
+        return result;
       }
     ),
   };

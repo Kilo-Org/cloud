@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   SESSION_ACCESS_CACHE_TTL_MS,
   SESSION_ACCESS_TOMBSTONE_TTL_MS,
+  TOMBSTONE_PRUNE_BATCH_SIZE,
+  TOMBSTONE_PRUNE_CURSOR_KEY,
 } from '../../src/dos/SessionAccessCacheDO';
 
 function getStub(kiloUserId: string) {
@@ -216,5 +218,102 @@ describe('SessionAccessCacheDO integration', () => {
       return [...state.storage.kv.list({ prefix: 'deletedSession/' })].map(([key]) => key);
     });
     expect(tombstones).toEqual(['deletedSession/ses_live']);
+  });
+
+  it('prunes lapsed tombstones in bounded batches per write with a rotating cursor', async () => {
+    const stub = getStub('usr_tombstone_bounded_prune');
+    const total = TOMBSTONE_PRUNE_BATCH_SIZE * 2 + 5;
+    const keys = await runInDurableObject(stub, async (_instance, state) => {
+      const created: string[] = [];
+      for (let i = 0; i < total; i++) {
+        const key = `deletedSession/ses_${String(i).padStart(4, '0')}`;
+        state.storage.kv.put(key, Date.now() - 1);
+        created.push(key);
+      }
+      return created;
+    });
+    const writeValidated = () =>
+      stub.putValidated({
+        sessionId: 'ses_zzzzzzzzzzzzzzzzzzzzzzzz',
+        organizationId: null,
+        cloudAgentSessionScopeId: null,
+      });
+
+    await writeValidated();
+    let stateAfterFirstWrite = await runInDurableObject(stub, async (_instance, state) => ({
+      remaining: [...state.storage.kv.list<string>({ prefix: 'deletedSession/' })].map(
+        ([key]) => key
+      ),
+      cursor: state.storage.kv.get<string>(TOMBSTONE_PRUNE_CURSOR_KEY),
+    }));
+    expect(stateAfterFirstWrite.remaining).toEqual(keys.slice(TOMBSTONE_PRUNE_BATCH_SIZE));
+    expect(stateAfterFirstWrite.cursor).toBe(keys[TOMBSTONE_PRUNE_BATCH_SIZE - 1]);
+
+    await writeValidated();
+    stateAfterFirstWrite = await runInDurableObject(stub, async (_instance, state) => ({
+      remaining: [...state.storage.kv.list<string>({ prefix: 'deletedSession/' })].map(
+        ([key]) => key
+      ),
+      cursor: state.storage.kv.get<string>(TOMBSTONE_PRUNE_CURSOR_KEY),
+    }));
+    expect(stateAfterFirstWrite.remaining).toEqual(keys.slice(TOMBSTONE_PRUNE_BATCH_SIZE * 2));
+    expect(stateAfterFirstWrite.cursor).toBe(keys[TOMBSTONE_PRUNE_BATCH_SIZE * 2 - 1]);
+
+    await writeValidated();
+    const stateAfterFinalWrite = await runInDurableObject(stub, async (_instance, state) => ({
+      remaining: [...state.storage.kv.list<string>({ prefix: 'deletedSession/' })].map(
+        ([key]) => key
+      ),
+      cursor: state.storage.kv.get<string>(TOMBSTONE_PRUNE_CURSOR_KEY),
+    }));
+    expect(stateAfterFinalWrite.remaining).toEqual([]);
+    expect(stateAfterFinalWrite.cursor).toBeUndefined();
+  });
+
+  it('recovers from a stale prune cursor and wraps around to remaining tombstones', async () => {
+    const stub = getStub('usr_tombstone_cursor_wrap');
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.kv.put('deletedSession/ses_a', Date.now() - 1);
+      state.storage.kv.put(TOMBSTONE_PRUNE_CURSOR_KEY, 'deletedSession/ses_zzz');
+    });
+
+    await stub.putValidated({
+      sessionId: 'ses_abcdefghijklmnopqrstuvwxyz',
+      organizationId: null,
+      cloudAgentSessionScopeId: null,
+    });
+
+    const result = await runInDurableObject(stub, async (_instance, state) => ({
+      remaining: [...state.storage.kv.list<string>({ prefix: 'deletedSession/' })].map(
+        ([key]) => key
+      ),
+      cursor: state.storage.kv.get<string>(TOMBSTONE_PRUNE_CURSOR_KEY),
+    }));
+    expect(result.remaining).toEqual([]);
+    expect(result.cursor).toBeUndefined();
+  });
+
+  it('leaves no prune cursor when tombstone pruning fits in a single batch', async () => {
+    const stub = getStub('usr_tombstone_single_batch');
+    const total = TOMBSTONE_PRUNE_BATCH_SIZE;
+    await runInDurableObject(stub, async (_instance, state) => {
+      for (let i = 0; i < total; i++) {
+        state.storage.kv.put(`deletedSession/ses_${String(i).padStart(4, '0')}`, true);
+      }
+    });
+
+    await stub.putValidated({
+      sessionId: 'ses_abcdefghijklmnopqrstuvwxyz',
+      organizationId: null,
+      cloudAgentSessionScopeId: null,
+    });
+
+    const result = await runInDurableObject(stub, async (_instance, state) => ({
+      tombstones: [...state.storage.kv.list<unknown>({ prefix: 'deletedSession/' })],
+      cursor: state.storage.kv.get<string>(TOMBSTONE_PRUNE_CURSOR_KEY),
+    }));
+    expect(result.tombstones).toHaveLength(total);
+    expect(result.tombstones.every(([, value]) => typeof value === 'number')).toBe(true);
+    expect(result.cursor).toBeUndefined();
   });
 });

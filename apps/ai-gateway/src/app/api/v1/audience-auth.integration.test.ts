@@ -33,7 +33,6 @@ jest.mock('next/headers', () => ({
   cookies: jest.fn(),
 }));
 
-
 jest.mock('@sentry/nextjs', () => ({
   ...jest.requireActual('@sentry/nextjs'),
   captureException: jest.fn(),

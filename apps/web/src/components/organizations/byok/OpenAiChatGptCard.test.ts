@@ -5,7 +5,6 @@ jest.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
-
 // The dialog primitives are stubbed so the usage-limit content renders as
 // plain markup: Radix portals its content, which no server renderer emits.
 jest.mock('@/components/ui/dialog', () => ({

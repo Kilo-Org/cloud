@@ -24,7 +24,6 @@ jest.mock('next/link', () => ({
   }) => createElement('a', { href, className }, children),
 }));
 
-
 jest.mock('@/lib/auth/browser-sign-out', () => ({
   useBrowserSignOut: () => async () => true,
 }));

@@ -7,7 +7,6 @@ jest.mock('next/headers', () => ({
 
 const mockGetServerSession = jest.fn();
 
-
 const mockRedirect = jest.fn((url: string) => {
   throw new Error(`NEXT_REDIRECT:${url}`);
 });

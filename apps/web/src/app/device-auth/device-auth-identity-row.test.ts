@@ -7,7 +7,6 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { DeviceAuthClient as DeviceAuthClientType } from '@/app/device-auth/DeviceAuthClient';
 
-
 // The jest transform compiles JSX with the classic runtime
 // (`React.createElement`), while the app compiles it with the automatic one, so
 // a component that does not import React looks up this global when the suite

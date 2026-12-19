@@ -349,5 +349,4 @@ describe('useBrowserSignOut admits one UTS sign-out at a time', () => {
     ]);
     expect(assign).toHaveBeenCalledTimes(1);
   });
-
 });

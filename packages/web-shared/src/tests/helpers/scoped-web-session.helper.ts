@@ -78,9 +78,7 @@ export async function scopedWebSessionCookie(
     subject: user.id,
     auth_time: issuedAt,
     amr: [method],
-    ...(ssoSourceOrganizationId === undefined
-      ? {}
-      : { sso_organization: ssoSourceOrganizationId }),
+    ...(ssoSourceOrganizationId === undefined ? {} : { sso_organization: ssoSourceOrganizationId }),
     issued_at: issuedAt,
     idle_expires_at: expSeconds,
     expires_at: expSeconds,

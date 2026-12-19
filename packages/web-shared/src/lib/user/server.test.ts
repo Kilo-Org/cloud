@@ -21,7 +21,6 @@ const mockRedirect = jest.fn((url: string) => {
   throw new Error(`NEXT_REDIRECT:${url}`);
 });
 
-
 jest.mock('next/navigation', () => ({
   ...jest.requireActual('next/navigation'),
   redirect: (url: string) => mockRedirect(url),

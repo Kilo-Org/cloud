@@ -2326,7 +2326,6 @@ async function resolveBrowserSession(
   }
 }
 
-
 /**
  * Returns the resolved user, or redirects a request that has none to the
  * callback-aware sign-in URL, or a blocked account to the blocked-account

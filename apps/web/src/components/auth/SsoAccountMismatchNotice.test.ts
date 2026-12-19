@@ -238,14 +238,16 @@ async function flush(): Promise<void> {
 const END_RECEIPT = 'r'.repeat(43);
 
 function utsEndResponder(): typeof fetch {
-  return jest.fn(async (_input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
-    const body =
-      typeof init?.body === 'string' ? (JSON.parse(init.body) as { action?: string }) : null;
-    if (body?.action === 'prepare') {
-      return Response.json({ status: 'prepared', receipt: END_RECEIPT }, { status: 200 });
+  return jest.fn(
+    async (_input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const body =
+        typeof init?.body === 'string' ? (JSON.parse(init.body) as { action?: string }) : null;
+      if (body?.action === 'prepare') {
+        return Response.json({ status: 'prepared', receipt: END_RECEIPT }, { status: 200 });
+      }
+      return Response.json({ status: 'ended' }, { status: 200 });
     }
-    return Response.json({ status: 'ended' }, { status: 200 });
-  }) as typeof fetch;
+  ) as typeof fetch;
 }
 
 const SWITCH_HREF_PREFIX = '/users/sign_in?';

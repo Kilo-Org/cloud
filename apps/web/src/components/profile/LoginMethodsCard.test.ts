@@ -28,7 +28,6 @@ jest.mock('@tanstack/react-query', () => ({
   useMutation: (options: LinkMutationOptions) => mockUseMutation(options),
 }));
 
-
 jest.mock('./SignInMethodCodeDialog', () => ({
   SignInMethodCodeDialog: () => null,
 }));
@@ -37,7 +36,10 @@ const { LoginMethodsCard } = require('./LoginMethodsCard') as {
   LoginMethodsCard: typeof LoginMethodsCardComponent;
 };
 
-function renderCard(callbackPath?: string, onError: (error: string) => void = () => undefined): LinkMutationOptions {
+function renderCard(
+  callbackPath?: string,
+  onError: (error: string) => void = () => undefined
+): LinkMutationOptions {
   mockUseMutation.mockClear();
   renderToStaticMarkup(
     createElement(LoginMethodsCard, {

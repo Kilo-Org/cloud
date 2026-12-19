@@ -76,7 +76,6 @@ const MIDDLEWARE_CHECKED_PATHS = [
   '/admin/api/abuse/blacklisted-domains',
 ];
 
-
 const APP_ROOT = path.resolve(__dirname, '../app');
 const ADMIN_API_ROOT = path.join(APP_ROOT, 'admin/api');
 

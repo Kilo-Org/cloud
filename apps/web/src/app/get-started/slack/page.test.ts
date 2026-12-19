@@ -35,7 +35,6 @@ function renderPage(searchParams: Record<string, string> = {}) {
   return GetStartedSlackPage({ searchParams: Promise.resolve(searchParams) });
 }
 
-
 function signInUser(overrides: Record<string, unknown>) {
   mockedGetUserFromAuth.mockResolvedValue({
     user: {

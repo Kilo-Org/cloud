@@ -8,7 +8,6 @@ jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
   kiloApiUserVerifier: () => mockVerifierState(),
 }));
 
-
 jest.mock('next/headers', () => ({
   headers: () => Promise.resolve(new Headers()),
   cookies: jest.fn(),

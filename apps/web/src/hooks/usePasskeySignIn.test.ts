@@ -13,7 +13,6 @@ jest.mock('@simplewebauthn/browser', () => ({
   startAuthentication: (options: unknown) => mockStartAuthentication(options),
 }));
 
-
 const { PasskeySignInError, runPasskeySignIn } = require('./usePasskeySignIn') as {
   PasskeySignInError: new (failure: string) => Error & { failure: string };
   runPasskeySignIn: (
@@ -56,7 +55,6 @@ beforeEach(() => {
 });
 
 describe('runPasskeySignIn', () => {
-
   it.each([
     [409, 'browser_session_ended'],
     [403, 'browser_session_refused'],

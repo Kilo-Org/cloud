@@ -7,7 +7,6 @@ jest.mock('next/headers', () => ({
 
 const mockGetServerSession = jest.fn();
 
-
 const mockRedirect = jest.fn((url: string) => {
   throw new Error(`NEXT_REDIRECT:${url}`);
 });
@@ -188,7 +187,6 @@ describe.each([
   beforeEach(() => {
     jest.replaceProperty(process, 'env', { ...process.env, ...env });
   });
-
 
   test('no session redirects to sign-in before any acceptance', async () => {
     requestWith({});

@@ -10,7 +10,6 @@ jest.mock('next/headers', () => ({
   cookies: jest.fn(),
 }));
 
-
 jest.mock('@/lib/device-auth/device-auth', () => {
   const actual = jest.requireActual('@/lib/device-auth/device-auth');
   return {

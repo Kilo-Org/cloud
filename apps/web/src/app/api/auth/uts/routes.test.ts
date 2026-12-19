@@ -174,7 +174,6 @@ function browserSends(cookie: string | null) {
   } as ReadonlyRequestCookies);
 }
 
-
 async function startWithBinding() {
   const url = `${APP}/api/auth/uts/start?callbackPath=/profile`;
   const started = await start(navigation(url));
@@ -288,7 +287,6 @@ function commitEnd(cookie: string, receipt: string) {
   );
 }
 
-
 describe('UTS browser session routes', () => {
   test('every route is absent outside a serving deployment', async () => {
     process.env.VERCEL_TARGET_ENV = 'preview';
@@ -299,7 +297,6 @@ describe('UTS browser session routes', () => {
       404
     );
   });
-
 
   test('start begins a fresh UTS sign-in with no prior Web session', async () => {
     const url = `${APP}/api/auth/uts/start?callbackPath=/profile`;
@@ -672,7 +669,6 @@ describe('UTS browser session routes', () => {
     expect(completed.headers.getSetCookie()).toEqual([]);
   });
 
-
   test('a failed recovery publication answers 503 and the user can sign in again', async () => {
     const user = await insertTestUser();
     const { cookie, binding } = await signIn(user.id);
@@ -999,7 +995,6 @@ describe('UTS browser session routes', () => {
     expect(restartUrl.origin).toBe(uts.issuer);
     expect(restartUrl.searchParams.get('state')).not.toBe(firstUrl.searchParams.get('state'));
   });
-
 
   test('a start with an orphan authority cookie expires it and binds the browser', async () => {
     const user = await insertTestUser();
@@ -1560,7 +1555,6 @@ describe('UTS browser session routes', () => {
     expect(uts.calls.some(call => call.path === '/account/browser-sessions/end-all')).toBe(false);
   });
 
-
   test('outside production, after a lost end-all reply and reservation expiry, sign out everywhere answers 503 and a this-browser sign-out completes', async () => {
     const END_ALL_PATH = '/account/browser-sessions/end-all';
     const user = await insertTestUser();
@@ -1597,7 +1591,6 @@ describe('UTS browser session routes', () => {
       false
     );
   });
-
 
   test.each(['handle already ended', 'Web session expired'] as const)(
     'outside production a sign out everywhere retried after a failed end-all answers 503 when its handle cannot end the others: %s',
@@ -1664,7 +1657,6 @@ describe('UTS browser session routes', () => {
     expect(pairName(cleared[0] ?? '')).toBe(pairName(authority));
   });
 });
-
 
 describe('organization resource mint with inherited membership', () => {
   const scope = 'kilo-api:organizations.write';

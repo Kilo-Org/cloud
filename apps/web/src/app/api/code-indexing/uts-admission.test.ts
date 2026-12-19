@@ -27,7 +27,6 @@ jest.mock('next/headers', () => ({
   cookies: jest.fn(),
 }));
 
-
 // The verifier is real (Ed25519, key set, signed revocation feed); only its transport is local.
 jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
   ...jest.requireActual<Record<string, unknown>>(

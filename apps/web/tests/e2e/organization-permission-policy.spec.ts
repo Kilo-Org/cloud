@@ -111,7 +111,6 @@ async function signInAs(page: Page, email: string, callbackPath: string) {
   await page.waitForURL(url => url.pathname === callbackPath, { timeout: 60_000 });
 }
 
-
 async function closeDrawer(page: Page) {
   await activeDrawer(page).getByRole('button', { name: 'Close drawer' }).click();
   await expect(page.getByRole('dialog', { name: 'Drawer panel' })).toHaveCount(0);

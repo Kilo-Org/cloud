@@ -33,7 +33,6 @@ jest.mock('next/link', () => ({
     React.createElement('a', { href }, children),
 }));
 
-
 jest.mock('sonner', () => ({
   toast: {
     success: (...args: unknown[]) => mockToastSuccess(...args),

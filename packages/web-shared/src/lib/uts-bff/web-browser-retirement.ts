@@ -140,7 +140,7 @@ export async function reconcileBrowserSessionRetirements(
   const retryAt = new Date(now + RETIREMENT_LEASE_MS).toISOString();
   const receiptFilter =
     generation === undefined
-      ? sql`starts_with(r.proof_hash, ${RETIREMENT_PREFIX})`
+      ? sql`starts_with(r.proof_hash, 'uts-session-retirement:')`
       : sql`r.proof_hash = ${receiptId(generation)}`;
   const { rows } = await db.execute<{ id: string; facts: unknown }>(sql`
     WITH candidates AS (

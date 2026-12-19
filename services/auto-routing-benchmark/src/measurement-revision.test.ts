@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DECIDER_CASES, FRONTIER_CASES } from './datasets/decider-cases';
-import { PROBE_CASES, isProbeCase } from './datasets/probe-cases';
+import { getProbeCases, isProbeCase } from './datasets/probe-cases';
 import { gradeProbeOutput, lacksRequiredToolCalls, runDeciderCheck } from './grading';
 import {
   CLIENT_EVAL_REVISION,
@@ -11,6 +11,8 @@ import {
   PROBE_REVISION,
 } from './measurement-revision';
 import { argvAffectedCases, PROMPT_TRANSPORT_REVISION } from './prompt-transport';
+
+const PROBE_CASES = getProbeCases();
 
 describe('measurement revisions', () => {
   const current = deciderCasesForRouter('efficient', MEASUREMENT_REVISION);

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { benchmarkPairKey } from '@kilocode/auto-routing-contracts';
 import { countProbeCaseResults, reuseDeciderCaseResults } from '../db';
 import { DECIDER_CASES } from '../datasets/decider-cases';
-import { PROBE_CASES } from '../datasets/probe-cases';
+import { getProbeCases } from '../datasets/probe-cases';
 import {
   deciderCasesForRouter,
   minimumCaseRevisions,
@@ -18,6 +18,8 @@ import {
   dropIneligibleAgenticSummaries,
   pairsMissingProbeResults,
 } from './eligibility';
+
+const PROBE_CASES = getProbeCases();
 
 const SCHEMA_SQL = `
   CREATE TABLE benchmark_runs (

@@ -1,6 +1,6 @@
 import type { AutoRouter } from '@kilocode/auto-routing-contracts';
 import { DECIDER_CASES, FRONTIER_CASES, type DeciderCase } from './datasets/decider-cases';
-import { PROBE_CASES, type ProbeCase } from './datasets/probe-cases';
+import { getProbeCases, PROBE_CASE_IDS, type ProbeCase } from './datasets/probe-cases';
 import type { DeciderCheck } from './grading';
 import { argvAffectedCases, PROMPT_TRANSPORT_REVISION } from './prompt-transport';
 
@@ -56,19 +56,21 @@ function pwdBaseCase(): DeciderCase {
   return { ...found, requiredToolCalls: 1, check: PWD_BASE_CHECK };
 }
 
-const EFFICIENT_PROBE_CASES: readonly MeasuredCase[] = [
-  ...DECIDER_CASES.map(benchCase =>
-    benchCase.id === PWD_BASE_CASE_ID ? pwdBaseCase() : benchCase
-  ),
-  ...PROBE_CASES,
-];
+function getEfficientProbeCases(): readonly MeasuredCase[] {
+  return [
+    ...DECIDER_CASES.map(benchCase =>
+      benchCase.id === PWD_BASE_CASE_ID ? pwdBaseCase() : benchCase
+    ),
+    ...getProbeCases(),
+  ];
+}
 
 export function deciderCasesForRouter(
   router: AutoRouter,
   revision: number
 ): readonly MeasuredCase[] {
   if (router === 'frontier') return FRONTIER_CASES;
-  return revision >= PROBE_REVISION ? EFFICIENT_PROBE_CASES : DECIDER_CASES;
+  return revision >= PROBE_REVISION ? getEfficientProbeCases() : DECIDER_CASES;
 }
 
 /**
@@ -86,7 +88,7 @@ export function minimumCaseRevisions(
   }
   if (router === 'efficient' && revision >= PROBE_REVISION) {
     minimums[PWD_BASE_CASE_ID] = PROBE_REVISION;
-    for (const probeCase of PROBE_CASES) minimums[probeCase.id] = PROBE_REVISION;
+    for (const caseId of PROBE_CASE_IDS) minimums[caseId] = PROBE_REVISION;
   }
   return minimums;
 }

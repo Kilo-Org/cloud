@@ -6,10 +6,11 @@ import {
   type AutoRouter,
 } from '@kilocode/auto-routing-contracts';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
-import { PROBE_CASES } from './datasets/probe-cases';
+import { getProbeCases } from './datasets/probe-cases';
 import { getLatestRoutingTable, replaceConfig } from './db';
 import { computeEngineIdentity, publishPlatformRoutingTable } from './run';
 
+const PROBE_CASES = getProbeCases();
 const ROUTE = TAXONOMY_ROUTE_KEYS[0];
 const MEASURED_THREE_TIMES = 'vendor/measured-three-times';
 const MEASURED_ONCE = 'vendor/measured-once';

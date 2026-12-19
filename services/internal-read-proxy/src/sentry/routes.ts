@@ -16,7 +16,12 @@ import {
 import { z } from 'zod';
 import { encodeRouteOutput, type ProxyRoute, type ProxyRouteDefinition } from '../routes';
 import { sha256Hex } from '../token-ledger';
-import { UPSTREAM_UNAVAILABLE, redactSensitive, utf8ByteLength } from '../upstream';
+import {
+  UPSTREAM_UNAVAILABLE,
+  hasCredentialPrefix,
+  redactSensitive,
+  utf8ByteLength,
+} from '../upstream';
 import {
   connectSentry,
   connectSentryArray,
@@ -32,7 +37,7 @@ const SentryAuditTargetSchema = InternalReadProxyAuditTargetSchema.regex(/^[a-z0
 
 // Even a syntactically valid slug or short ID can start with a credential prefix.
 function auditId(value: string): string {
-  if (/kilo_irp_|kilo_pat_|kilo_bot_|xaat-|xapt-|sntry[su]_/i.test(value)) return '[secret]';
+  if (hasCredentialPrefix(value)) return '[secret]';
   // Email-shaped values (a release version may be one) must not land verbatim in the preview;
   // semver/SHA release identifiers keep their shape via the shared real-domain rule.
   return redactSensitive(value);

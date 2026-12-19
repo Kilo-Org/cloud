@@ -379,6 +379,48 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
       fetchImpl: jwksFetch(),
     });
     expect(futureIat).toMatchObject({ ok: false, status: 401, error: 'invalid_client' });
+
+    // Customer-defined extraClaims.scope on gateway target must remain strictly fail-closed:
+    // tokens omitting scope or carrying a non-matching array scope must be rejected.
+    const missingScopeOnGateway = await exchangeClientCredentialsAssertion({
+      store: fakeStore([policy({ extraClaims: { scope: 'ci:deploy' } })]).store,
+      utsIssuer: UTS_ISSUER,
+      environment: 'production',
+      request: {
+        clientId: BOT,
+        clientAssertionType: UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
+        clientAssertion: await clientAssertion(),
+        resources: [GATEWAY_RESOURCE],
+      },
+      isServiceAccountActive: async () => 'active',
+      signInferenceToken: async () => 'never',
+      fetchImpl: jwksFetch(),
+    });
+    expect(missingScopeOnGateway).toMatchObject({
+      ok: false,
+      status: 401,
+      error: 'invalid_client',
+    });
+
+    const wrongArrayScopeOnGateway = await exchangeClientCredentialsAssertion({
+      store: fakeStore([policy({ extraClaims: { scope: 'ci:deploy' } })]).store,
+      utsIssuer: UTS_ISSUER,
+      environment: 'production',
+      request: {
+        clientId: BOT,
+        clientAssertionType: UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
+        clientAssertion: await clientAssertion({ scope: ['ci:read'] }),
+        resources: [GATEWAY_RESOURCE],
+      },
+      isServiceAccountActive: async () => 'active',
+      signInferenceToken: async () => 'never',
+      fetchImpl: jwksFetch(),
+    });
+    expect(wrongArrayScopeOnGateway).toMatchObject({
+      ok: false,
+      status: 401,
+      error: 'invalid_client',
+    });
   });
 
   it('rejects ID-JAG typ and shared secrets (client_secret / Basic auth)', async () => {

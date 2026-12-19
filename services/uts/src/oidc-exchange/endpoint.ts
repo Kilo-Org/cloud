@@ -341,23 +341,27 @@ export async function mintForTrustPolicies(params: {
     if (!matchOidcSubject(policy.subjectPattern, outcome.jwt.payload.sub)) {
       continue;
     }
-    // `extraClaims.scope` is treated as a whitespace-delimited allowlist for MCP scope opt-in:
-    // match all other extraClaims strictly, and match `scope` token-wise so assertions carrying
-    // multiple space-delimited scopes (or policies opting into multiple MCP scopes) verify cleanly.
-    const { scope: pinnedScope, ...strictExtraClaims } = policy.extraClaims;
-    if (!matchOidcExtraClaims(strictExtraClaims, outcome.jwt.payload)) {
-      continue;
-    }
-    if (pinnedScope !== undefined) {
-      const tokenScope = outcome.jwt.payload['scope'];
-      const tokenScopes =
-        typeof tokenScope === 'string' ? tokenScope.trim().split(/\s+/).filter(Boolean) : [];
-      if (targetScope !== WORKLOAD_OIDC_ALLOWED_SCOPE) {
-        if (!tokenScopes.includes(targetScope)) continue;
-      } else if (tokenScopes.length > 0) {
-        const allowedTokens = pinnedScope.trim().split(/\s+/).filter(Boolean);
-        if (!tokenScopes.some(t => allowedTokens.includes(t))) continue;
+    // On MCP targets, `extraClaims.scope` acts as a whitespace-delimited opt-in allowlist matched
+    // token-wise against the verified token's `scope` claim (failing closed if missing/unmatched).
+    // On the default gateway inference target, keep full strict `matchOidcExtraClaims` semantics
+    // on every key (including customer-defined `extraClaims.scope` restrictions).
+    if (targetScope !== WORKLOAD_OIDC_ALLOWED_SCOPE) {
+      const { scope: pinnedScope, ...strictExtraClaims } = policy.extraClaims;
+      if (!matchOidcExtraClaims(strictExtraClaims, outcome.jwt.payload)) {
+        continue;
       }
+      if (pinnedScope !== undefined) {
+        const rawScope = outcome.jwt.payload['scope'];
+        const tokenScopes =
+          typeof rawScope === 'string'
+            ? rawScope.trim().split(/\s+/).filter(Boolean)
+            : Array.isArray(rawScope)
+              ? rawScope.filter((entry): entry is string => typeof entry === 'string')
+              : [];
+        if (!tokenScopes.includes(targetScope)) continue;
+      }
+    } else if (!matchOidcExtraClaims(policy.extraClaims, outcome.jwt.payload)) {
+      continue;
     }
     if (params.accepts && !params.accepts(outcome.jwt.payload)) {
       continue;

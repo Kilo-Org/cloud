@@ -20,6 +20,7 @@ import {
   persistCompletedExport,
   recoverInterruptedMultipartUpload,
   resolveSourceAdapter,
+  writeExportRecords,
   type ExportEnv,
 } from './worker';
 import { SourceReadError, TerminalExportError } from './errors';
@@ -1047,5 +1048,110 @@ describe('dispatchReadyNotifications', () => {
     ).resolves.toBeUndefined();
 
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('writeExportRecords', () => {
+  const records = [
+    { source: 'kilocode_users', field: 'email', value: 'a@example.com' },
+    { source: 'kilocode_users', field: 'name', value: 'Zoë 🚀' },
+    { source: 'kilocode_users', field: 'active', value: true },
+  ];
+
+  function collectingWriter() {
+    const chunks: Uint8Array[] = [];
+    return {
+      chunks,
+      write: vi.fn(async (chunk: Uint8Array) => {
+        chunks.push(chunk);
+      }),
+    };
+  }
+
+  it('writes byte-for-byte identical JSONL with bounded chunk writes', async () => {
+    const writer = collectingWriter();
+    const encoder = new TextEncoder();
+    const bytes = await writeExportRecords(records, writer, { encoder, maxChunkChars: 128 });
+    const expected = encoder.encode(records.map(record => `${JSON.stringify(record)}\n`).join(''));
+
+    expect(writer.chunks.length).toBeGreaterThan(1);
+    expect(writer.chunks.length).toBeLessThan(records.length);
+    expect(writer.write).toHaveBeenCalledTimes(writer.chunks.length);
+
+    const combined = new Uint8Array(bytes);
+    let offset = 0;
+    for (const chunk of writer.chunks) {
+      const text = new TextDecoder().decode(chunk);
+      expect(text.length).toBeLessThanOrEqual(128);
+      expect(text.endsWith('\n')).toBe(true);
+      combined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    expect(offset).toBe(bytes);
+    expect(combined).toEqual(expected);
+  });
+
+  it('counts UTF-8 bytes rather than UTF-16 code units', async () => {
+    const writer = collectingWriter();
+    const value = 'Zoë 🚀';
+    const bytes = await writeExportRecords(
+      [{ source: 'kilocode_users', field: 'name', value }],
+      writer
+    );
+
+    const serialized = JSON.stringify({ source: 'kilocode_users', field: 'name', value });
+    expect(bytes).toBe(new TextEncoder().encode(`${serialized}\n`).byteLength);
+    expect(bytes).toBeGreaterThan(serialized.length + 1);
+  });
+
+  it('performs zero encodes and zero writes for an empty page', async () => {
+    const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+    const writer = collectingWriter();
+
+    try {
+      await expect(writeExportRecords([], writer, { encoder: new TextEncoder() })).resolves.toBe(0);
+
+      expect(encode).not.toHaveBeenCalled();
+      expect(writer.write).not.toHaveBeenCalled();
+    } finally {
+      encode.mockRestore();
+    }
+  });
+
+  it('flushes a single record larger than the chunk bound on its own', async () => {
+    const oversized = { source: 'kilocode_users', field: 'bio', value: 'x'.repeat(200) };
+    const writer = collectingWriter();
+
+    const bytes = await writeExportRecords([oversized], writer, { maxChunkChars: 128 });
+
+    expect(writer.chunks).toHaveLength(1);
+    expect(bytes).toBe(writer.chunks[0]?.byteLength);
+    expect(new TextDecoder().decode(writer.chunks[0])).toBe(`${JSON.stringify(oversized)}\n`);
+  });
+
+  it('encodes once per written chunk rather than once per record', async () => {
+    const many = Array.from({ length: 500 }, (_, index) => ({
+      source: 'kilocode_users',
+      field: 'row',
+      value: index,
+    }));
+    const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+    const writer = collectingWriter();
+
+    try {
+      await writeExportRecords(many, writer, { encoder: new TextEncoder() });
+
+      expect(writer.write.mock.calls.length).toBeLessThan(many.length / 10);
+      expect(encode).toHaveBeenCalledTimes(writer.write.mock.calls.length);
+    } finally {
+      encode.mockRestore();
+    }
+  });
+
+  it('propagates writer rejections unchanged', async () => {
+    const failure = new Error('stream aborted');
+    const writer = { write: vi.fn().mockRejectedValue(failure) };
+
+    await expect(writeExportRecords(records, writer)).rejects.toBe(failure);
   });
 });

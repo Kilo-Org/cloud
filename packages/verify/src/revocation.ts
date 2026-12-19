@@ -1,4 +1,10 @@
-import { ACCESS_TOKEN_ALGORITHM } from '@kilocode/sts-contracts';
+import {
+  ACCESS_TOKEN_ALGORITHM,
+  FEED_HEAD_TYPE,
+  FEED_INLINE_LIST_MAX_BYTES,
+  FEED_SHARD_COUNT,
+  UTS_FEED_KID_PREFIX,
+} from '@kilocode/sts-contracts';
 import { base64url } from 'jose';
 import { z } from 'zod';
 import {
@@ -13,9 +19,10 @@ import {
   type CallScope,
   type Liveness,
 } from './flight';
-import { UTS_FEED_KID_PREFIX } from './jwks';
 import { decodeJws, hasJwsExtension, verifyEd25519, type DecodedJws } from './jws';
 import { withTimeoutSignal } from './timeout';
+
+export { FEED_HEAD_TYPE, FEED_INLINE_LIST_MAX_BYTES, FEED_SHARD_COUNT };
 
 /** A request starts a background feed refresh this long after the last successful fetch. */
 export const FEED_REFRESH_AFTER_MS = 10_000;
@@ -45,18 +52,6 @@ export const FEED_RETRY_MS = 5_000;
 export const FEED_MAX_RETRY_MS = 30_000;
 /** A head issued further than this in the future counts as a failed fetch: the design 5.6 clock skew. */
 export const FEED_MAX_FUTURE_MS = 5_000;
-
-/** JWS `typ` of a signed feed head. */
-export const FEED_HEAD_TYPE = 'kilo-feed-head+jwt';
-/** Receiver-side cap matching `FEED_INLINE_LIST_MAX_BYTES` in `@kilocode/uts-contracts`. */
-export const FEED_INLINE_LIST_MAX_BYTES = 512 * 1024;
-
-/**
- * The fixed number of shards the whole list is also served as, matching `FEED_SHARD_COUNT` in
- * `@kilocode/uts-contracts`: a head that carries `shards` names exactly this many shard list
- * hashes, in shard order, beside the whole list's `list_hash`.
- */
-export const FEED_SHARD_COUNT = 16;
 
 /**
  * Minimum time kept inside the attempt heartbeat for the whole-list fallback on a sharded

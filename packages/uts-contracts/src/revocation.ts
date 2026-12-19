@@ -1,11 +1,19 @@
 import {
+  FEED_HEAD_TYPE,
+  FEED_INLINE_LIST_MAX_BYTES,
+  FEED_SHARD_COUNT,
+  parseIncompleteSignersHeader,
+} from '@kilocode/sts-contracts';
+import {
   STS_UTS_FEED_REVOCATION_READ,
   STS_UTS_FEED_WIDGET_READ,
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
-import { UTS_JWKS_INCOMPLETE_SIGNERS_HEADER, type UtsEnvironment } from './environment';
+import { type UtsEnvironment } from './environment';
 import { UtsSignerIndexSchema } from './jwks';
 import { readCapped } from './read-capped';
+
+export { FEED_HEAD_TYPE, FEED_INLINE_LIST_MAX_BYTES, FEED_SHARD_COUNT };
 
 /**
  * The UTS revocation feed (design 5.6, 7): a signed head and the list it covers, served by the
@@ -14,21 +22,10 @@ import { readCapped } from './read-capped';
  * publishes and the transports that implement the library's ports.
  */
 
-/** JWS `typ` of a signed feed head. */
-export const FEED_HEAD_TYPE = 'kilo-feed-head+jwt';
-
 const Base64Url32Schema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
 /** The base64url SHA-256 of the list bytes, which names the list. */
 export const FeedListHashSchema = Base64Url32Schema;
-
-/**
- * The fixed number of shards the whole revocation list is also served as: each entry belongs to
- * one shard, a signed head names every shard's hash beside the whole list's, and a verifier that
- * understands shards fetches only the shards that changed. The count is part of the wire shape:
- * a head carrying any other number of shard hashes is refused.
- */
-export const FEED_SHARD_COUNT = 16;
 
 /**
  * The payload UTS signs: when the feed object signed it, as a JWT NumericDate in seconds, and the
@@ -172,15 +169,6 @@ const BATCH_RPC_FRAMING_BYTES = 64 * 1024;
  * 32 MiB limit.
  */
 export const FEED_LISTS_MAX_TOTAL_BYTES = WORKERS_RPC_MESSAGE_LIMIT_BYTES - BATCH_RPC_FRAMING_BYTES;
-
-/**
- * The most list text one combined `head({ list: true })` answer carries inline: the same
- * 512 KiB bound the feed Worker's isolate holds a list under (`HTTPS_MAX_HELD_LIST_BYTES` in
- * `services/uts-feed`), applied to UTF-8 bytes. The wire schema keeps the larger
- * `FEED_READS_LIST_MAX_LENGTH` bound so accepting lists stays compatible; a feed object omits
- * `list` above this cap instead of sending a list the caller would only drop.
- */
-export const FEED_INLINE_LIST_MAX_BYTES = 512 * 1024;
 
 /**
  * What one feed object answers through `FeedReads`: its current head with the list hash it
@@ -927,14 +915,7 @@ async function rejectNonOk(response: Response): Promise<never> {
  * as a malformed `Age` does, so a bad answer never replaces a good held set.
  */
 export function incompleteSignersHeader(headers: Headers): number[] | null {
-  const value = headers.get(UTS_JWKS_INCOMPLETE_SIGNERS_HEADER);
-  if (value === null) return null;
-  const parts = value.split(',').map(part => part.trim());
-  const parsed = UtsSignerIndexSchema.array().min(1).safeParse(parts.map(Number));
-  if (!parsed.success || parts.some(part => !/^[0-9]{1,2}$/.test(part))) {
-    throw new Error('key set answered a malformed incomplete-signers header');
-  }
-  return [...new Set(parsed.data)].sort((a, b) => a - b);
+  return parseIncompleteSignersHeader(headers);
 }
 
 async function okResponse(

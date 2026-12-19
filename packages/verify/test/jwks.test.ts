@@ -1,3 +1,10 @@
+import {
+  UTS_FEED_KID_PREFIX as CanonicalUtsFeedKidPrefix,
+  UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
+  UTS_JWKS_OLDEST_AGE_HEADER,
+  UTS_JWKS_OLDEST_READ_AT_HEADER,
+  UTS_TOKEN_KID_PREFIX as CanonicalUtsTokenKidPrefix,
+} from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   JWKS_FETCH_TIMEOUT_MS,
@@ -10,13 +17,15 @@ import {
   KEY_SET_OLDEST_AGE_HEADER,
   KEY_SET_OLDEST_READ_AT_HEADER,
   UNKNOWN_KID_REFRESH_INTERVAL_MS,
+  UTS_FEED_KID_PREFIX,
+  UTS_TOKEN_KID_PREFIX,
   createVerifier,
   httpJwksSource,
   type Verifier,
   type VerifyResult,
 } from '../src/index';
 import { newCallScope } from '../src/flight';
-import { createKeySetCache, importKeySet } from '../src/jwks';
+import { KEY_SET_INCOMPLETE_SIGNERS_HEADER, createKeySetCache, importKeySet } from '../src/jwks';
 import {
   AUDIENCE,
   RESOURCE_METADATA,
@@ -798,6 +807,41 @@ describe('the default key-set source shared per isolate', () => {
     });
     expect(before).toHaveBeenCalledOnce();
     expect(after).toHaveBeenCalledOnce();
+  });
+});
+
+describe('canonical key-set headers and kid prefixes', () => {
+  it('derives the lowercase receiver headers from the canonical sts-contracts headers', () => {
+    expect(KEY_SET_OLDEST_AGE_HEADER).toBe(UTS_JWKS_OLDEST_AGE_HEADER.toLowerCase());
+    expect(KEY_SET_OLDEST_READ_AT_HEADER).toBe(UTS_JWKS_OLDEST_READ_AT_HEADER.toLowerCase());
+    expect(KEY_SET_INCOMPLETE_SIGNERS_HEADER).toBe(
+      UTS_JWKS_INCOMPLETE_SIGNERS_HEADER.toLowerCase()
+    );
+  });
+
+  it('re-exports the canonical key-id prefixes', () => {
+    expect(UTS_TOKEN_KID_PREFIX).toBe(CanonicalUtsTokenKidPrefix);
+    expect(UTS_FEED_KID_PREFIX).toBe(CanonicalUtsFeedKidPrefix);
+  });
+
+  it('parses incomplete-signers headers and refuses malformed values', async () => {
+    const source = (incomplete: string) =>
+      httpJwksSource('https://uts.test', async () =>
+        Response.json(
+          { keys: [] },
+          {
+            headers: {
+              age: '0',
+              [KEY_SET_OLDEST_AGE_HEADER]: '0',
+              [KEY_SET_INCOMPLETE_SIGNERS_HEADER]: incomplete,
+            },
+          }
+        )
+      );
+    expect(await source('7, 3, 7')(AbortSignal.timeout(1000))).toMatchObject({
+      incompleteSigners: [3, 7],
+    });
+    await expect(source('16')(AbortSignal.timeout(1000))).rejects.toThrow('malformed');
   });
 });
 

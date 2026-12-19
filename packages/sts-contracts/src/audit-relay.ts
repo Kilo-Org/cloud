@@ -104,11 +104,14 @@ export async function relayAudit<Row = AuditEvent>(input: {
   const { store, stream, encode, send } = input;
 
   async function sendRows(rows: readonly AuditRow<Row>[]): Promise<void> {
-    const toSeq = rows[rows.length - 1].seq;
+    const first = rows[0];
+    const last = rows[rows.length - 1];
+    if (first === undefined || last === undefined) return;
+    const toSeq = last.seq;
     try {
       const bytes = await encode({
         stream,
-        fromSeq: rows[0].seq,
+        fromSeq: first.seq,
         toSeq,
         rows: rows.map(row => row.event),
       });
@@ -129,10 +132,11 @@ export async function relayAudit<Row = AuditEvent>(input: {
   let cursor = store.watermark();
   for (let run = 0; run < MAX_BATCHES_PER_RUN; run += 1) {
     const rows = store.nextRows(cursor, AUDIT_BATCH_MAX_EVENTS);
-    if (rows.length === 0) break;
+    const last = rows[rows.length - 1];
+    if (last === undefined) break;
     await sendRows(rows);
     sent += rows.length;
-    cursor = rows[rows.length - 1].seq;
+    cursor = last.seq;
     if (rows.length < AUDIT_BATCH_MAX_EVENTS) break;
   }
   return sent;

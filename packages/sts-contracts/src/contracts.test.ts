@@ -30,6 +30,19 @@ import {
 import { InternalReadProxyManageResultSchema } from './internal-read-proxy';
 import { SecretCrudResultSchema } from './secret-crud';
 import { MintResultSchema } from './token';
+import {
+  FEED_HEAD_TYPE,
+  FEED_INLINE_LIST_MAX_BYTES,
+  FEED_SHARD_COUNT,
+  parseIncompleteSignersHeader,
+  signerOfTokenKid,
+  UTS_FEED_KID_PREFIX,
+  UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
+  UTS_JWKS_OLDEST_AGE_HEADER,
+  UTS_JWKS_OLDEST_READ_AT_HEADER,
+  UTS_SIGNER_COUNT,
+  UTS_TOKEN_KID_PREFIX,
+} from './uts-verification';
 
 function auditEvent(filler: string): AuditEvent {
   return {
@@ -295,3 +308,40 @@ function notModified() {
     fetchedAt: new Date().toISOString(),
   };
 }
+
+describe('UTS verification contract', () => {
+  const thumbprint = 'A'.repeat(43);
+
+  it('fixes the canonical wire constants', () => {
+    expect(UTS_SIGNER_COUNT).toBe(16);
+    expect(UTS_TOKEN_KID_PREFIX).toBe('uts-token-');
+    expect(UTS_FEED_KID_PREFIX).toBe('uts-feed-');
+    expect(UTS_JWKS_OLDEST_AGE_HEADER).toBe('Kilo-Key-Set-Oldest-Age');
+    expect(UTS_JWKS_OLDEST_READ_AT_HEADER).toBe('Kilo-Key-Set-Oldest-Read-At');
+    expect(UTS_JWKS_INCOMPLETE_SIGNERS_HEADER).toBe('Kilo-Key-Set-Incomplete-Signers');
+    expect(FEED_HEAD_TYPE).toBe('kilo-feed-head+jwt');
+    expect(FEED_SHARD_COUNT).toBe(16);
+    expect(FEED_INLINE_LIST_MAX_BYTES).toBe(512 * 1024);
+  });
+
+  it('parses token kids and refuses signers outside the range', () => {
+    expect(signerOfTokenKid(`uts-token-07-${thumbprint}`)).toBe(7);
+    expect(signerOfTokenKid(`uts-token-15-${thumbprint}`)).toBe(15);
+    expect(signerOfTokenKid(`uts-token-16-${thumbprint}`)).toBeNull();
+    expect(signerOfTokenKid(`uts-feed-1-${thumbprint}`)).toBeNull();
+  });
+
+  it('parses incomplete-signers headers and refuses malformed values', () => {
+    expect(parseIncompleteSignersHeader(new Headers())).toBeNull();
+    expect(
+      parseIncompleteSignersHeader(new Headers({ [UTS_JWKS_INCOMPLETE_SIGNERS_HEADER]: '7, 3, 7' }))
+    ).toEqual([3, 7]);
+    for (const malformed of ['', '16', '1,x', '-1', '1.5']) {
+      expect(() =>
+        parseIncompleteSignersHeader(
+          new Headers({ [UTS_JWKS_INCOMPLETE_SIGNERS_HEADER]: malformed })
+        )
+      ).toThrow('malformed incomplete-signers header');
+    }
+  });
+});

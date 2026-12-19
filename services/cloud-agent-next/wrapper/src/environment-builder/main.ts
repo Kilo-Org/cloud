@@ -124,8 +124,11 @@ export function createEnvironmentBuildLogger(
       scheduleFlush();
     },
     async flush(): Promise<void> {
-      kick();
-      while (draining !== undefined) await draining;
+      for (;;) {
+        kick();
+        if (draining === undefined) return;
+        await draining;
+      }
     },
   };
 }

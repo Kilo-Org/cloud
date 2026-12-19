@@ -138,6 +138,57 @@ describe('createEnvironmentBuildLogger', () => {
     expect(appends[0]).toContain('first');
     expect(appends[1]).toContain('late');
   });
+
+  it('flush waits for a line logged after the previous drain settles', async () => {
+    const appends: string[] = [];
+    let releaseFirst!: () => void;
+    let releaseSecond!: () => void;
+    let secondStarted!: () => void;
+    const firstGate = new Promise<void>(resolve => {
+      releaseFirst = resolve;
+    });
+    const secondAppendStarted = new Promise<void>(resolve => {
+      secondStarted = resolve;
+    });
+    const logger = createEnvironmentBuildLogger('/tmp/builder.log', {
+      appendFile: async (_path, data) => {
+        appends.push(data);
+        if (appends.length === 1) {
+          await firstGate;
+          queueMicrotask(() => {
+            queueMicrotask(() => {
+              queueMicrotask(() => logger.log('late'));
+            });
+          });
+          return;
+        }
+        secondStarted();
+        await new Promise<void>(resolve => {
+          releaseSecond = resolve;
+        });
+      },
+    });
+
+    logger.log('first');
+    let flushed = false;
+    const flushing = logger.flush().then(() => {
+      flushed = true;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    releaseFirst();
+    await secondAppendStarted;
+    await Promise.resolve();
+    expect(flushed).toBe(false);
+
+    releaseSecond();
+    await flushing;
+    expect(flushed).toBe(true);
+    expect(appends).toHaveLength(2);
+    expect(appends[0]).toContain('first');
+    expect(appends[1]).toContain('late');
+  });
 });
 
 describe('createEnvironmentBuildCleanup', () => {

@@ -210,7 +210,7 @@ export function LoginScreen() {
         contentContainerClassName={cn(
           SCREEN_BODY_CLASS,
           'flex-grow items-center',
-          compactViewport ? 'gap-2 pt-1 pb-1' : 'pb-8'
+          compactViewport ? 'gap-2 pt-1 pb-1' : 'justify-center pb-8'
         )}
         keyboardShouldPersistTaps="handled"
         bottomOffset={fieldActionReserve}
@@ -237,7 +237,7 @@ export function LoginScreen() {
           </Text>
         </View>
 
-        <View className="w-full max-w-sm grow gap-3">
+        <View className="w-full max-w-sm gap-3">
           {phase === 'failed' && (
             <Text className="text-center text-sm text-destructive" accessibilityLiveRegion="polite">
               {t('login.couldNotCompleteSignIn')}

@@ -433,7 +433,7 @@ export function IdleAuth({
   }
 
   return (
-    <View className={cn('grow justify-between', compact ? 'gap-3' : 'gap-6')}>
+    <View className={compact ? 'gap-3' : 'gap-6'}>
       <View className={cn('gap-3', compact ? 'gap-2' : undefined)}>
         {ssoBlock}
 
@@ -543,9 +543,9 @@ export function IdleAuth({
           <Text className="text-ink2 underline">{t('login.moreSignInOptions')}</Text>
         </Button>
       </View>
-      {/* The legal notice is its own trailing group anchored at the bottom of
-          the scroll viewport on tall screens and scrolling clear of the form on
-          compact screens and when the keyboard is open. */}
+      {/* The legal notice is its own trailing group spaced below the sign-in
+          controls and scrolling clear of the form on compact screens and when
+          the keyboard is open. */}
       <View className="gap-1">
         {/* The consent sentence is one naturally wrapping paragraph: a single
             `Text` lets the platform lay out LTR, RTL, and unspaced scripts in

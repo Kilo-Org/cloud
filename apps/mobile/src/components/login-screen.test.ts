@@ -486,12 +486,13 @@ describe('login-screen idle form', () => {
     renderer.unmount();
   });
 
-  it('top-aligns the column so the logo never moves', async () => {
+  it('centers the column vertically on tall viewports', async () => {
     const renderer = await mountLoginScreen();
 
     const scroller = findByType(renderer.root, 'KeyboardAwareScrollView')[0];
-    expect(scroller?.props.contentContainerClassName).toContain('items-center');
-    expect(scroller?.props.contentContainerClassName).not.toMatch(/\bjustify-/);
+    const content = String(scroller?.props.contentContainerClassName);
+    expect(content).toContain('items-center');
+    expect(content).toContain('justify-center');
 
     renderer.unmount();
   });
@@ -753,7 +754,7 @@ describe('login-screen sign-in layout hierarchy', () => {
     vi.mocked(restoreLoginDrafts).mockResolvedValue({ email: '', ssoRecovery: null });
   });
 
-  it('renders no duplicate browser sign-in button and fills the viewport with the form wrapper', async () => {
+  it('renders no duplicate browser sign-in button and centers the sign-in composition on tall viewports', async () => {
     const renderer = await mountLoginScreen();
 
     expect(findByType(renderer.root, 'Button')).toHaveLength(0);
@@ -761,12 +762,13 @@ describe('login-screen sign-in layout hierarchy', () => {
     const idle = findByType(renderer.root, 'IdleAuth');
     expect(idle).toHaveLength(1);
     const formWrapper = idle[0]?.parent;
-    expect(formWrapper?.props.className).toBe('w-full max-w-sm grow gap-3');
+    expect(formWrapper?.props.className).toBe('w-full max-w-sm gap-3');
     expect(formWrapper?.parent?.type).toBe('KeyboardAwareScrollView');
 
     const scroller = findByType(renderer.root, 'KeyboardAwareScrollView')[0];
-    expect(scroller?.props.contentContainerClassName).toContain('flex-grow');
-    expect(scroller?.props.contentContainerClassName).not.toMatch(/\bjustify-/);
+    const content = String(scroller?.props.contentContainerClassName);
+    expect(content).toContain('flex-grow');
+    expect(content).toContain('justify-center');
 
     renderer.unmount();
   });
@@ -814,12 +816,14 @@ describe('login-screen sign-in layout hierarchy', () => {
     expect(content).toContain('pt-1');
     expect(content).toContain('pb-1');
     expect(content).not.toContain('pb-8');
+    expect(content).not.toMatch(/\bjustify-/);
 
     const globe = findGlobe(renderer.root);
     expect(globe.parent?.props.style).toMatchObject({ paddingTop: 24 + 4, paddingEnd: 16 });
 
     const idle = findByType(renderer.root, 'IdleAuth')[0];
     expect(idle?.props.compact).toBe(true);
+    expect(idle?.parent?.props.className).toBe('w-full max-w-sm gap-3');
 
     renderer.unmount();
   });

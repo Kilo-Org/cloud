@@ -3,6 +3,7 @@ import {
   SECRET_CRUD_PATHS,
   SecretFolderSchema,
   STS_SECRET_CRUD,
+  STS_SECRET_CRUD_APPROVE,
   STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
   STS_SECRET_CRUD_APPROVE_PATH,
   STS_SECRET_CRUD_DEV_DELETE_PATH,
@@ -68,12 +69,16 @@ import { bundleDeliveredEvent } from '../../src/audit/events';
 import { projectBundleDeliveredKeys } from '../../src/audit/log';
 import {
   secretCrudAttemptedAction,
+  secretCrudRequiredScope,
   secretCrudTargetEnvironment,
   serveSecretCrud,
   type SecretCrudDeps,
 } from '../../src/secret-crud/serve';
 import {
+  STAFF_SCOPES,
   approverRefusal,
+  isStaffScope,
+  staffScopeRequiresDecisionBinding,
   verifyStaffTokenWith,
   type StaffIdentity,
 } from '../../src/secret-crud/staff-token';
@@ -1306,6 +1311,46 @@ describe('UTS staff token verification', () => {
       ok: false,
       kind: 'rejected',
     });
+  });
+
+  it('admits only canonical staff scopes and binds decision_binding to the approve scope', async () => {
+    expect(STAFF_SCOPES).toEqual([STS_SECRET_CRUD.scope, STS_SECRET_CRUD_APPROVE.scope]);
+    expect(isStaffScope(STS_SECRET_CRUD.scope)).toBe(true);
+    expect(isStaffScope(STS_SECRET_CRUD_APPROVE.scope)).toBe(true);
+    expect(isStaffScope('sts:secret-crud.other')).toBe(false);
+    expect(staffScopeRequiresDecisionBinding(STS_SECRET_CRUD.scope)).toBe(false);
+    expect(staffScopeRequiresDecisionBinding(STS_SECRET_CRUD_APPROVE.scope)).toBe(true);
+
+    const sources = await staffSources();
+    const binding = {
+      action: 'secret_crud_approve',
+      request_id: '00000000-0000-4000-8000-000000000000',
+      nonce: 'x'.repeat(43),
+    };
+    const baseWithBinding = await sign(
+      sources.tokenSigner,
+      staffClaims({ decision_binding: binding })
+    );
+    await expect(verify(baseWithBinding, sources)).resolves.toEqual({
+      ok: false,
+      kind: 'rejected',
+    });
+
+    const approveWithoutBinding = await sign(
+      sources.tokenSigner,
+      staffClaims({ scope: STS_SECRET_CRUD_APPROVE.scope })
+    );
+    await expect(
+      verify(approveWithoutBinding, sources, STS_SECRET_CRUD_APPROVE.scope)
+    ).resolves.toEqual({ ok: false, kind: 'rejected' });
+
+    const approveWithBinding = await sign(
+      sources.tokenSigner,
+      staffClaims({ scope: STS_SECRET_CRUD_APPROVE.scope, decision_binding: binding })
+    );
+    const verified = await verify(approveWithBinding, sources, STS_SECRET_CRUD_APPROVE.scope);
+    expect(verified.ok).toBe(true);
+    if (verified.ok) expect(verified.staff.decisionBinding).toEqual(binding);
   });
 
   it.each<[string, (sources: Sources, iat: number) => void]>([
@@ -3735,6 +3780,57 @@ describe('secret-crud serve flow', () => {
         d
       )
     ).resolves.toEqual({ status: 'refused', reason: 'slot_invalid' });
+  });
+
+  it('aligns route descriptor scopes with the canonical staff scope allowlist', () => {
+    expect(secretCrudRequiredScope(STS_SECRET_CRUD_APPROVE_PATH)).toBe(
+      STS_SECRET_CRUD_APPROVE.scope
+    );
+    expect(secretCrudRequiredScope(STS_SECRET_CRUD_REJECT_PATH)).toBe(
+      STS_SECRET_CRUD_APPROVE.scope
+    );
+    for (const path of SECRET_CRUD_PATHS) {
+      const scope = secretCrudRequiredScope(path);
+      expect(isStaffScope(scope)).toBe(true);
+      if (path !== STS_SECRET_CRUD_APPROVE_PATH && path !== STS_SECRET_CRUD_REJECT_PATH) {
+        expect(scope).toBe(STS_SECRET_CRUD.scope);
+      }
+    }
+    expect([...new Set(SECRET_CRUD_PATHS.map(secretCrudRequiredScope))].sort()).toEqual(
+      [...STAFF_SCOPES].sort()
+    );
+  });
+
+  it('enforces each route scope from the descriptor across every secret-CRUD path', async () => {
+    const d = deps([]);
+    const base = staff('admin-1');
+    const binding = {
+      action: 'secret_crud_approve' as const,
+      request_id: '00000000-0000-4000-8000-000000000000',
+      nonce: 'x'.repeat(43),
+    };
+    const boundApprove = {
+      ...staff('admin-1', STS_SECRET_CRUD_APPROVE.scope),
+      decisionBinding: binding,
+    };
+    const decisionBody = { requestId: binding.request_id, approvalNonce: binding.nonce };
+    for (const path of SECRET_CRUD_PATHS) {
+      const required = secretCrudRequiredScope(path);
+      if (required === STS_SECRET_CRUD_APPROVE.scope) {
+        await expect(serveSecretCrud(path, decisionBody, base, d)).resolves.toEqual({
+          status: 'refused',
+          reason: 'scope_mismatch',
+        });
+        await expect(
+          serveSecretCrud(path, decisionBody, staff('admin-1', STS_SECRET_CRUD_APPROVE.scope), d)
+        ).resolves.toEqual({ status: 'refused', reason: 'approval_challenge_invalid' });
+      } else {
+        await expect(serveSecretCrud(path, {}, boundApprove, d)).resolves.toEqual({
+          status: 'refused',
+          reason: 'scope_mismatch',
+        });
+      }
+    }
   });
 
   it('approval decisions require the UTS step-up approve scope', async () => {

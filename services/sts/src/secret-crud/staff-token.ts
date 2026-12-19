@@ -47,10 +47,16 @@ import { defaultMintAuthority, type MintAuthority } from '../tokens/mint';
  * binding, which the verifier's caller summary does not surface.
  */
 
+export const STAFF_SCOPES = [STS_SECRET_CRUD.scope, STS_SECRET_CRUD_APPROVE.scope] as const;
+export type StaffScope = (typeof STAFF_SCOPES)[number];
+export const isStaffScope = (v: string): v is StaffScope => STAFF_SCOPES.some(s => s === v);
+export const staffScopeRequiresDecisionBinding = (scope: StaffScope): boolean =>
+  scope === STS_SECRET_CRUD_APPROVE.scope;
+
 const StaffClaimsSchema = z.looseObject({
   sub: z.string().min(1),
   aud: z.literal(STS_SECRET_CRUD.audience),
-  scope: z.enum([STS_SECRET_CRUD.scope, STS_SECRET_CRUD_APPROVE.scope]),
+  scope: z.enum(STAFF_SCOPES),
   client_id: z.literal('kilo-web'),
   sid: z.string().min(1),
   jti: z.string().min(1),
@@ -149,7 +155,7 @@ async function verifyWith(
   if (!claims.success) return { ok: false, kind: 'rejected' };
   // The approve scope exists only for a bound decision, and the base scope never carries one.
   if (
-    (claims.data.scope === STS_SECRET_CRUD_APPROVE.scope) !==
+    staffScopeRequiresDecisionBinding(claims.data.scope) !==
     (claims.data.decision_binding !== undefined)
   ) {
     return { ok: false, kind: 'rejected' };
@@ -238,9 +244,6 @@ export function stsFeedAuth(
   };
 }
 
-/** The two staff scopes of the `sts` audience, the only ones this surface admits. */
-const STAFF_SCOPES: readonly string[] = [STS_SECRET_CRUD.scope, STS_SECRET_CRUD_APPROVE.scope];
-
 export async function verifyUtsStaffToken(
   token: string,
   env: Env,
@@ -254,7 +257,7 @@ export async function verifyUtsStaffToken(
   // re-checks it from the signed claims, and the route gate in `serve.ts` enforces the exact
   // scope each path accepts.
   const presented = inspectBearerScope(`Bearer ${token}`)?.scopeHint;
-  if (presented === null || presented === undefined || !STAFF_SCOPES.includes(presented)) {
+  if (presented === null || presented === undefined || !isStaffScope(presented)) {
     return { ok: false, kind: 'rejected' };
   }
   // A local STS deployment runs against the development UTS, the same pairing `uts-feed-local`

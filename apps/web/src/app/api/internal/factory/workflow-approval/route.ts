@@ -145,22 +145,36 @@ async function verifyDispatch(setup: FactoryApprovalSetup, request: DispatchVeri
       environment: 'development',
     });
     if (request.grantId !== expectedGrantId) return denied();
-    if (record.phase === 'issuing') return Date.now() < record.expiresAt ? unavailable() : denied();
-    if (!record.repository.liveInventory) return denied();
 
-    const grantId = await recoverFactoryGrant(setup, record, { requireExplicitRefusal: true });
-    if (grantId !== null && grantId !== expectedGrantId) return unavailable();
-    const current =
-      grantId === null ? null : await currentRepository(record.binding, record.repository);
-    if (
-      !current?.repository.liveInventory ||
-      !sameRepository(record.repository, current.repository)
-    ) {
-      // Preserve the confirmed refusal even if checking or recording SSO drift fails.
-      await revokeOnSsoDrift(setup, key, record).catch(() => undefined);
-      return denied();
+    let authority: 'denied' | 'unavailable' | 'eligible' = 'denied';
+    if (record.phase === 'issuing') {
+      if (Date.now() < record.expiresAt) authority = 'unavailable';
+    } else if (record.repository.liveInventory) {
+      try {
+        const grantId = await recoverFactoryGrant(setup, record, { requireExplicitRefusal: true });
+        if (grantId === expectedGrantId) {
+          const current = await currentRepository(record.binding, record.repository);
+          if (
+            current?.repository.liveInventory &&
+            sameRepository(record.repository, current.repository)
+          ) {
+            authority = 'eligible';
+          }
+        } else if (grantId !== null) {
+          authority = 'unavailable';
+        }
+      } catch {
+        authority = 'unavailable';
+      }
     }
-    if (await revokeOnSsoDrift(setup, key, record)) return denied();
+
+    // Status can recover a blocked approval, so check its SSO pin even when it cannot dispatch now.
+    const drifted = await revokeOnSsoDrift(setup, key, record).catch((error: unknown) => {
+      if (authority !== 'denied') throw error;
+      return false;
+    });
+    if (drifted || authority === 'denied') return denied();
+    if (authority === 'unavailable') return unavailable();
     const latest = await readApproval(key);
     if (latest?.phase !== 'approved' || latest.revision !== record.revision) return denied();
     return reply({ status: 'verified', ...request });

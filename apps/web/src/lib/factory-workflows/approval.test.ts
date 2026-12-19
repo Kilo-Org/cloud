@@ -526,6 +526,56 @@ it('refuses expired enrollment, cached inventory, and approvals missing a consen
   await expect((await handoff('status')).json()).resolves.toMatchObject({ status: 'approved' });
 });
 
+it.each(['issuing', 'expired issuance', 'cached inventory', 'UTS unavailable'])(
+  'fences SSO drift before status can recover dispatch with %s',
+  async state => {
+    if (state !== 'cached inventory') useLiveInventory();
+    expect((await handoff('begin')).status).toBe(200);
+    await pinFixtureGrantId();
+    if (state === 'issuing' || state === 'expired issuance') {
+      createGrant.mockResolvedValueOnce({
+        kind: 'retryable',
+        reason: 'timeout',
+        retryAfterSeconds: null,
+      });
+    }
+    expect((await browserSubmit('approve')).status).toBe(303);
+    if (state === 'UTS unavailable') {
+      jest.mocked(recoverFactoryGrant).mockRejectedValueOnce(new Error('UTS unavailable'));
+    }
+    await db.insert(organization_sso_domains).values({
+      organization_id: binding.organizationId,
+      domain: 'factory.example',
+    });
+    if (state === 'expired issuance') {
+      jest.spyOn(Date, 'now').mockReturnValue(Date.now() + APPROVAL_WINDOW_MS);
+    }
+
+    const duringDrift = await verify();
+    const key = approvalKey(appOrigin, setup.deployment, binding.factory.activationVersion);
+    const fenced = await readApproval(key);
+    await db
+      .delete(organization_sso_domains)
+      .where(eq(organization_sso_domains.organization_id, binding.organizationId));
+    if (state === 'cached inventory') useLiveInventory();
+    const status = await (await handoff('status')).json();
+    const afterRollback = await verify();
+
+    expect({
+      duringDrift: duringDrift.status,
+      phase: fenced?.phase,
+      status,
+      afterRollback: afterRollback.status,
+    }).toEqual({
+      duringDrift: 403,
+      phase: 'revoked',
+      status: { status: 'revoked' },
+      afterRollback: 403,
+    });
+    expect(revokeFactoryGrant).toHaveBeenCalledTimes(1);
+  }
+);
+
 it.each(['membership removed', 'account blocked', 'organization deleted', 'repository removed'])(
   'rechecks live authority after an earlier verification when %s',
   async change => {

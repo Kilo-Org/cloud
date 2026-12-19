@@ -15,5 +15,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
   && npm install -g "@kilocode/cli@${KILO_CLI_VERSION}"
 WORKDIR /app
 COPY server.mjs ./
+# Keep the control-plane script readable only by root and give the unprivileged CLI user a
+# private home directory. server.mjs spawns every CLI subprocess under this uid/gid.
+RUN chown root:root /app/server.mjs \
+  && chmod 0600 /app/server.mjs \
+  && mkdir -p /home/node \
+  && chown 1000:1000 /home/node \
+  && chmod 0700 /home/node
+ENV BENCH_CLI_UID=1000 \
+    BENCH_CLI_GID=1000 \
+    BENCH_CLI_HOME=/home/node
 EXPOSE 3000
 CMD ["node", "server.mjs"]

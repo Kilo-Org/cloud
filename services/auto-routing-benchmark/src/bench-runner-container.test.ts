@@ -20,7 +20,7 @@ it('relays the caller cancellation of a case through a signal of its own', async
     return Response.json({ exitCode: 0 });
   });
   const container = new BenchRunnerContainer(
-    {} as DurableObjectState<Record<string, never>>,
+    { storage: fakeStorage() } as unknown as DurableObjectState<Record<string, never>>,
     {
       KILO_CLI_API_URL: 'https://api.test',
     } as Env
@@ -50,7 +50,7 @@ it('relays the caller cancellation of a case through a signal of its own', async
 async function runCaseAgainstLibraryResponse(body: string): Promise<unknown> {
   vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(new Response(body, { status: 500 }));
   const container = new BenchRunnerContainer(
-    {} as DurableObjectState<Record<string, never>>,
+    { storage: fakeStorage() } as unknown as DurableObjectState<Record<string, never>>,
     { KILO_CLI_API_URL: 'https://api.test' } as Env
   );
   const env = {
@@ -111,7 +111,7 @@ it('passes a decoded 500 through without the upstream encoding and length header
     })
   );
   const container = new BenchRunnerContainer(
-    {} as DurableObjectState<Record<string, never>>,
+    { storage: fakeStorage() } as unknown as DurableObjectState<Record<string, never>>,
     { KILO_CLI_API_URL: 'https://api.test' } as Env
   );
 
@@ -483,7 +483,7 @@ it('refuses a probe envelope that is not the issued capability pair', async () =
 });
 
 const RUN_DELIVERY_STATE_HEADER = 'x-kilo-benchmark-delivery-state';
-const IDLE_STOP_CALLBACK = 'postRunIdleStop';
+const CONTROL_TOKEN_HEADER = 'x-benchmark-control-token';
 
 function runRequest(signal?: AbortSignal) {
   return new Request('http://container/run', {
@@ -505,73 +505,384 @@ function settledRunResponse(deliveryState: string | null = 'settled', status = 2
   );
 }
 
-it('stops a running container promptly after a settled synchronous run', async () => {
-  vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(settledRunResponse());
-  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
-  const getState = vi
-    .spyOn(Container.prototype, 'getState')
-    .mockResolvedValue({ status: 'healthy', lastChange: 0 });
-  const stop = vi.spyOn(Container.prototype, 'stop').mockResolvedValue(undefined);
+function mockDestroy() {
+  return vi.spyOn(Container.prototype, 'destroy').mockResolvedValue(undefined);
+}
+
+it('immediately destroys the container and rotates its control token after a settled run', async () => {
+  const forwarded: Request[] = [];
+  vi.spyOn(Container.prototype, 'fetch').mockImplementation(async request => {
+    forwarded.push(request);
+    return settledRunResponse();
+  });
+  const destroy = mockDestroy();
   const container = createContainer();
 
   const response = await container.fetch(runRequest());
 
   expect(response.status).toBe(200);
-  expect(schedule).toHaveBeenCalledExactlyOnceWith(30, IDLE_STOP_CALLBACK, expect.any(Number));
-  const token = schedule.mock.calls[0][2];
-  await container.postRunIdleStop(token);
-  expect(getState).toHaveBeenCalledOnce();
-  expect(stop).toHaveBeenCalledOnce();
+  expect(destroy).toHaveBeenCalledOnce();
+  const firstToken = forwarded[0].headers.get(CONTROL_TOKEN_HEADER);
+  expect(firstToken).toMatch(/^[0-9a-f]{64}$/);
+  expect(container.envVars.BENCH_CONTROL_TOKEN).toBe(firstToken);
+
+  await container.fetch(runRequest());
+  const secondToken = forwarded[1].headers.get(CONTROL_TOKEN_HEADER);
+  expect(secondToken).toMatch(/^[0-9a-f]{64}$/);
+  expect(secondToken).not.toBe(firstToken);
 });
 
-it('schedules prompt shutdown after a settled synchronous cancellation', async () => {
+it('recycles a dirty container before the next /run or /warmup across a Durable Object restart', async () => {
+  const order: string[] = [];
+  const forwarded: Request[] = [];
+  vi.spyOn(Container.prototype, 'fetch').mockImplementation(async request => {
+    order.push('forward');
+    forwarded.push(request);
+    // A retrying delivery leaves the container dirty after the response.
+    return settledRunResponse('retrying');
+  });
+  const destroy = vi.spyOn(Container.prototype, 'destroy').mockImplementation(async () => {
+    order.push('destroy');
+  });
+  const storage = fakeStorage();
+  const first = createContainer({ storage });
+
+  await first.fetch(runRequest());
+  expect(destroy).not.toHaveBeenCalled();
+
+  const restarted = createContainer({ storage });
+  order.length = 0;
+  await restarted.fetch(runRequest());
+  expect(order).toEqual(['destroy', 'forward']);
+  expect(destroy).toHaveBeenCalledOnce();
+
+  order.length = 0;
+  const warmup = await restarted.fetch(new Request('http://container/warmup', { method: 'POST' }));
+  expect(warmup.status).toBe(200);
+  expect(order).toEqual(['destroy', 'forward']);
+  expect(forwarded.at(-1)?.url).toBe('http://container/warmup');
+});
+
+it.each(['/run', '/warmup'] as const)(
+  'recycles a pre-existing running container before the first %s on a legacy slot',
+  async path => {
+    const order: string[] = [];
+    const forwarded: Request[] = [];
+    vi.spyOn(Container.prototype, 'fetch').mockImplementation(async request => {
+      order.push('forward');
+      forwarded.push(request);
+      return Response.json({ exitCode: 0 });
+    });
+    const destroy = vi.spyOn(Container.prototype, 'destroy').mockImplementation(async () => {
+      order.push('destroy');
+    });
+    const storage = fakeStorage();
+    expect(await storage.get('bench-container-dirty')).toBeUndefined();
+    expect(await storage.get('bench-control-token')).toBeUndefined();
+    const container = createContainer({ storage });
+    vi.spyOn(container, 'getState').mockResolvedValue({ status: 'running', lastChange: 0 });
+
+    const response = await container.fetch(
+      new Request(`http://container${path}`, { method: 'POST' })
+    );
+
+    expect(response.status).toBe(200);
+    expect(order).toEqual(['destroy', 'forward']);
+    expect(destroy).toHaveBeenCalledOnce();
+    const token = forwarded[0].headers.get(CONTROL_TOKEN_HEADER);
+    expect(token).toMatch(/^[0-9a-f]{64}$/);
+    expect(container.envVars.BENCH_CONTROL_TOKEN).toBe(token);
+  }
+);
+
+it('buffers a settled response body before destroying the container that produced it', async () => {
+  const encoder = new TextEncoder();
+  let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let destroyed = false;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      streamController = controller;
+      controller.enqueue(encoder.encode('{"exitCode":0,"stdoutLines":['));
+      setTimeout(() => {
+        if (destroyed) return;
+        controller.enqueue(encoder.encode(']}'));
+        controller.close();
+      }, 0);
+    },
+  });
   vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(
-    Response.json(
-      { error: 'case cancelled', cancelled: true },
-      { status: 409, headers: { [RUN_DELIVERY_STATE_HEADER]: 'settled' } }
-    )
+    new Response(stream, {
+      status: 200,
+      headers: {
+        'content-type': 'application/json',
+        [RUN_DELIVERY_STATE_HEADER]: 'settled',
+      },
+    })
   );
-  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
+  vi.spyOn(Container.prototype, 'destroy').mockImplementation(async () => {
+    destroyed = true;
+    try {
+      streamController?.error(new Error('container destroyed'));
+    } catch {
+      // The stream already completed before the container was destroyed.
+    }
+  });
   const container = createContainer();
 
   const response = await container.fetch(runRequest());
 
-  expect(response.status).toBe(409);
-  expect(schedule).toHaveBeenCalledOnce();
+  expect(destroyed).toBe(true);
+  expect(await response.json()).toEqual({ exitCode: 0, stdoutLines: [] });
 });
 
-it.each([
-  ['retrying delivery', () => settledRunResponse('retrying')],
-  ['missing delivery state', () => settledRunResponse(null)],
-  ['a 500 response', () => settledRunResponse('settled', 500)],
-] as const)('keeps the full idle fallback for %s', async (_name, makeResponse) => {
-  vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(makeResponse());
-  const schedule = vi.spyOn(Container.prototype, 'schedule');
+it('forwards a clean /warmup without marking the container dirty', async () => {
+  const forwardedRequests: Request[] = [];
+  const forwarded = vi.spyOn(Container.prototype, 'fetch').mockImplementation(async request => {
+    forwardedRequests.push(request);
+    return Response.json({ exitCode: 0 });
+  });
+  const destroy = mockDestroy();
   const container = createContainer();
 
-  const response = await container.fetch(runRequest());
+  const first = await container.fetch(new Request('http://container/warmup', { method: 'POST' }));
+  const second = await container.fetch(new Request('http://container/warmup', { method: 'POST' }));
 
-  expect(response.status).toBeGreaterThanOrEqual(200);
-  expect(schedule).not.toHaveBeenCalled();
+  expect(first.status).toBe(200);
+  expect(second.status).toBe(200);
+  expect(forwarded).toHaveBeenCalledTimes(2);
+  expect(forwardedRequests).toHaveLength(2);
+  expect(destroy).not.toHaveBeenCalled();
 });
 
-it('keeps the full idle fallback when the caller aborts before the run settles', async () => {
+it('fails closed with a retryable 503 when recycling a dirty container fails', async () => {
+  const fetchMock = vi
+    .spyOn(Container.prototype, 'fetch')
+    .mockImplementation(async () => settledRunResponse());
+  const destroy = vi
+    .spyOn(Container.prototype, 'destroy')
+    .mockRejectedValue(new Error('destroy failed'));
+  const container = createContainer();
+
+  await container.fetch(runRequest());
+  expect(destroy).toHaveBeenCalledOnce();
+  fetchMock.mockClear();
+
+  const refused = await container.fetch(runRequest());
+
+  expect(refused.status).toBe(503);
+  expect(await refused.text()).toContain('container not reached:');
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it('fails closed with a retryable 503 when a dirty container is needed during another run', async () => {
+  const release = Promise.withResolvers<Response>();
+  const fetchMock = vi
+    .spyOn(Container.prototype, 'fetch')
+    .mockImplementationOnce(async () => settledRunResponse('retrying'))
+    .mockImplementationOnce(() => release.promise);
+  mockDestroy();
+  const container = createContainer();
+
+  await container.fetch(runRequest());
+  const inFlight = container.fetch(runRequest());
+  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+
+  const refused = await container.fetch(runRequest());
+
+  expect(refused.status).toBe(503);
+  expect(await refused.text()).toContain('container not reached:');
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  release.resolve(settledRunResponse('retrying'));
+  await inFlight;
+});
+
+it('persists the control token across Durable Object restarts and forwards it to the container', async () => {
+  const forwarded: Request[] = [];
+  vi.spyOn(Container.prototype, 'fetch').mockImplementation(async request => {
+    forwarded.push(request);
+    return settledRunResponse('retrying');
+  });
+  const storage = fakeStorage();
+
+  const first = createContainer({ storage });
+  await first.fetch(new Request('http://container/warmup', { method: 'POST' }));
+  const restarted = createContainer({ storage });
+  await restarted.fetch(new Request('http://container/warmup', { method: 'POST' }));
+
+  expect(forwarded).toHaveLength(2);
+  const token = forwarded[0].headers.get(CONTROL_TOKEN_HEADER);
+  expect(token).toMatch(/^[0-9a-f]{64}$/);
+  expect(forwarded[1].headers.get(CONTROL_TOKEN_HEADER)).toBe(token);
+  expect(first.envVars.BENCH_CONTROL_TOKEN).toBe(token);
+  expect(restarted.envVars.BENCH_CONTROL_TOKEN).toBe(token);
+});
+
+it('sends the control token on forwarded /cancel requests', async () => {
+  const forwarded: Request[] = [];
+  vi.spyOn(Container.prototype, 'fetch').mockImplementation(async request => {
+    forwarded.push(request);
+    return Response.json(
+      { cancelled: false, state: 'not_running' },
+      { status: 200, headers: { [RUN_DELIVERY_STATE_HEADER]: 'retrying' } }
+    );
+  });
+  const container = createContainer();
+  vi.spyOn(container, 'getState').mockResolvedValue({ status: 'healthy', lastChange: 0 });
+
+  await container.fetch(cancelRequest());
+
+  expect(forwarded).toHaveLength(1);
+  expect(forwarded[0].headers.get(CONTROL_TOKEN_HEADER)).toMatch(/^[0-9a-f]{64}$/);
+  expect(container.envVars.BENCH_CONTROL_TOKEN).toBe(
+    forwarded[0].headers.get(CONTROL_TOKEN_HEADER)
+  );
+});
+
+it('enforces the container host on every route and rejects unknown routes', async () => {
+  const fetchMock = vi.spyOn(Container.prototype, 'fetch');
+  const destroy = mockDestroy();
+  const container = createContainer();
+
+  for (const path of ['/admin/destroy', '/run', '/warmup', '/probe', '/cancel']) {
+    const response = await container.fetch(
+      new Request(`http://evil.example${path}`, { method: 'POST', body: '{}' })
+    );
+    expect(response.status).toBe(404);
+  }
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(destroy).not.toHaveBeenCalled();
+
+  const unknown = await container.fetch(
+    new Request('http://container/unknown', { method: 'POST' })
+  );
+  expect(unknown.status).toBe(404);
+});
+
+it('destroys and rotates the control token from a legacy idle-stop callback', async () => {
+  const destroy = mockDestroy();
+  const stop = vi.spyOn(Container.prototype, 'stop').mockResolvedValue(undefined);
+  vi.spyOn(Container.prototype, 'getState').mockResolvedValue({
+    status: 'healthy',
+    lastChange: 0,
+  });
+  const storage = fakeStorage();
+  const container = createContainer({ storage });
+  const token = await (
+    container as unknown as { nextIdleStopToken: () => Promise<number> }
+  ).nextIdleStopToken();
+
+  await container.postRunIdleStop(token);
+
+  expect(destroy).toHaveBeenCalledOnce();
+  expect(stop).not.toHaveBeenCalled();
+  const rotated = await storage.get('bench-control-token');
+  expect(rotated).toMatch(/^[0-9a-f]{64}$/);
+});
+
+it('leaves a container that is no longer running untouched when the idle callback fires', async () => {
+  const destroy = mockDestroy();
+  vi.spyOn(Container.prototype, 'getState').mockResolvedValue({
+    status: 'stopped',
+    lastChange: 0,
+  });
+  const container = createContainer();
+  const token = await (
+    container as unknown as { nextIdleStopToken: () => Promise<number> }
+  ).nextIdleStopToken();
+
+  await container.postRunIdleStop(token);
+
+  expect(destroy).not.toHaveBeenCalled();
+});
+
+it('keeps the full idle fallback for retrying or unsettled deliveries', async () => {
+  for (const response of [
+    settledRunResponse('retrying'),
+    settledRunResponse(null),
+    settledRunResponse('settled', 500),
+  ]) {
+    vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(response);
+    const destroy = mockDestroy();
+    const container = createContainer();
+
+    await container.fetch(runRequest());
+
+    expect(destroy).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+  }
+});
+
+it('destroys a settled dirty container once a gated refused admission exits the last request', async () => {
+  const firstResponse = Promise.withResolvers<Response>();
+  const fetchMock = vi
+    .spyOn(Container.prototype, 'fetch')
+    .mockImplementationOnce(() => firstResponse.promise);
+  const destroy = mockDestroy();
+  const admissionStarted = Promise.withResolvers<void>();
+  const admissionGate = Promise.withResolvers<void>();
+  const db = {
+    prepare: () => ({
+      bind: () => ({
+        first: async () => {
+          admissionStarted.resolve();
+          await admissionGate.promise;
+          return null;
+        },
+      }),
+    }),
+  };
+  const container = new BenchRunnerContainer(
+    { storage: fakeStorage() } as unknown as DurableObjectState<Record<string, never>>,
+    { KILO_CLI_API_URL: 'https://api.test', BENCH_DB: db } as unknown as Env
+  );
+  const generation = encodePaidGenerationHeader(probeExecution);
+  if (generation === null) throw new Error('generation header was not encoded');
+  const paidRun = () =>
+    new Request('http://container/run', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-benchmark-paid-generation': generation,
+      },
+      body: '{}',
+    });
+
+  const first = container.fetch(runRequest());
+  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+  const second = container.fetch(paidRun());
+  await admissionStarted.promise;
+  firstResponse.resolve(settledRunResponse());
+  const firstResult = await first;
+
+  expect(firstResult.status).toBe(200);
+  expect(await firstResult.json()).toMatchObject({ exitCode: 0 });
+  expect(destroy).not.toHaveBeenCalled();
+
+  admissionGate.resolve();
+  const refused = await second;
+
+  expect(refused.status).toBe(409);
+  expect(await refused.json()).toMatchObject({ error: 'case not live', reason: 'not_live' });
+  expect(destroy).toHaveBeenCalledOnce();
+});
+
+it('keeps a dirty container when the caller aborts before the run settles', async () => {
   const caller = new AbortController();
   vi.spyOn(Container.prototype, 'fetch').mockImplementation(async () => {
     caller.abort();
     return settledRunResponse();
   });
-  const schedule = vi.spyOn(Container.prototype, 'schedule');
+  const destroy = mockDestroy();
   const container = createContainer();
 
   await container.fetch(runRequest(caller.signal));
 
-  expect(schedule).not.toHaveBeenCalled();
+  expect(destroy).not.toHaveBeenCalled();
 });
 
-it('does not alter a completed run response when idle-stop scheduling fails', async () => {
+it('does not alter a completed run response when recycling fails', async () => {
   vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(settledRunResponse());
-  vi.spyOn(Container.prototype, 'schedule').mockRejectedValue(new Error('alarm unavailable'));
+  vi.spyOn(Container.prototype, 'destroy').mockRejectedValue(new Error('destroy unavailable'));
   const container = createContainer();
 
   const response = await container.fetch(runRequest());
@@ -580,360 +891,20 @@ it('does not alter a completed run response when idle-stop scheduling fails', as
   expect(await response.json()).toMatchObject({ exitCode: 0 });
 });
 
-it('cancels a pending idle stop on new container work but not on a probe', async () => {
-  const containerFetch = vi
-    .spyOn(Container.prototype, 'fetch')
-    .mockResolvedValue(settledRunResponse());
-  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
-  const deleteSchedules = vi.spyOn(Container.prototype, 'deleteSchedules');
-  const stop = vi.spyOn(Container.prototype, 'stop').mockResolvedValue(undefined);
-  vi.spyOn(Container.prototype, 'getState').mockResolvedValue({
-    status: 'healthy',
-    lastChange: 0,
-  });
-  const container = createContainer();
-
-  await container.fetch(runRequest());
-  const token = schedule.mock.calls[0][2];
-  deleteSchedules.mockClear();
-
-  const worker = vi.fn(
-    async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+it('recycles after a settled cancellation of a dirty container', async () => {
+  vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(
+    Response.json(
+      { cancelled: false, state: 'not_running' },
+      { status: 200, headers: { [RUN_DELIVERY_STATE_HEADER]: 'settled' } }
+    )
   );
-  vi.stubGlobal('fetch', worker);
-  const probe = await container.fetch(
-    probeRequest({ execution: { ...probeExecution, runId: 'probe-run' } })
-  );
-  expect(probe.status).toBe(200);
-  expect(deleteSchedules).not.toHaveBeenCalled();
-
-  containerFetch.mockResolvedValue(Response.json({ exitCode: 0, durationMs: 1 }));
-  await container.fetch(new Request('http://container/warmup', { method: 'POST' }));
-  expect(deleteSchedules).toHaveBeenCalledWith(IDLE_STOP_CALLBACK);
-  await container.postRunIdleStop(token);
-  expect(stop).not.toHaveBeenCalled();
-});
-
-it('does not stop a container while another container request is active', async () => {
-  const release = Promise.withResolvers<Response>();
-  const containerFetch = vi
-    .spyOn(Container.prototype, 'fetch')
-    .mockResolvedValueOnce(settledRunResponse())
-    .mockImplementationOnce(() => release.promise);
-  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
-  const stop = vi.spyOn(Container.prototype, 'stop').mockResolvedValue(undefined);
-  vi.spyOn(Container.prototype, 'getState').mockResolvedValue({
-    status: 'healthy',
-    lastChange: 0,
-  });
+  const destroy = mockDestroy();
   const container = createContainer();
-
-  await container.fetch(runRequest());
-  const token = schedule.mock.calls[0][2];
-  const inFlight = container.fetch(runRequest());
-  await vi.waitFor(() => expect(containerFetch).toHaveBeenCalledTimes(2));
-  await container.postRunIdleStop(token);
-  expect(stop).not.toHaveBeenCalled();
-
-  release.resolve(settledRunResponse());
-  await inFlight;
-});
-
-it('leaves a container that is no longer running untouched when the idle callback fires', async () => {
-  vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(settledRunResponse());
-  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
-  vi.spyOn(Container.prototype, 'getState').mockResolvedValue({
-    status: 'stopped',
-    lastChange: 0,
-  });
-  const stop = vi.spyOn(Container.prototype, 'stop').mockResolvedValue(undefined);
-  const container = createContainer();
-
-  await container.fetch(runRequest());
-  await container.postRunIdleStop(schedule.mock.calls[0][2]);
-
-  expect(stop).not.toHaveBeenCalled();
-});
-
-it('persists the idle-stop generation so a restarted object still stops promptly', async () => {
-  const storage = fakeStorage();
-  vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(settledRunResponse());
-  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
-  const stop = vi.spyOn(Container.prototype, 'stop').mockResolvedValue(undefined);
-  vi.spyOn(Container.prototype, 'getState').mockResolvedValue({
-    status: 'healthy',
-    lastChange: 0,
-  });
-  const beforeRestart = createContainer({ storage });
-
-  await beforeRestart.fetch(runRequest());
-  const token = schedule.mock.calls[0][2];
-
-  const afterRestart = createContainer({ storage });
-  await afterRestart.postRunIdleStop(token);
-  expect(stop).toHaveBeenCalledOnce();
-});
-
-function gatedStorage() {
-  const base = fakeStorage();
-  let blocking = false;
-  let entered = Promise.withResolvers<void>();
-  let gate = Promise.withResolvers<void>();
-  return {
-    storage: {
-      get: base.get,
-      delete: base.delete,
-      list: base.list,
-      put: async (key: string, value: unknown) => {
-        if (blocking) {
-          entered.resolve();
-          await gate.promise;
-        }
-        await base.put(key, value);
-      },
-    },
-    blockPuts() {
-      blocking = true;
-      entered = Promise.withResolvers<void>();
-      gate = Promise.withResolvers<void>();
-    },
-    waitForPut() {
-      return entered.promise;
-    },
-    releasePuts() {
-      blocking = false;
-      gate.resolve();
-    },
-  };
-}
-
-it('counts a new container request before awaiting idle-stop cancellation', async () => {
-  const gated = gatedStorage();
-  vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(settledRunResponse());
-  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
-  const getStateGate = Promise.withResolvers<{ status: 'healthy'; lastChange: number }>();
-  const getState = vi
-    .spyOn(Container.prototype, 'getState')
-    .mockReturnValueOnce(getStateGate.promise);
-  const stop = vi.spyOn(Container.prototype, 'stop').mockResolvedValue(undefined);
-  const container = createContainer({ storage: gated.storage });
-
-  await container.fetch(runRequest());
-  const token = schedule.mock.calls[0][2];
-
-  const stopping = container.postRunIdleStop(token);
-  await vi.waitFor(() => expect(getState).toHaveBeenCalledOnce());
-
-  gated.blockPuts();
-  const next = container.fetch(new Request('http://container/warmup', { method: 'POST' }));
-  await gated.waitForPut();
-
-  getStateGate.resolve({ status: 'healthy', lastChange: 0 });
-  await stopping;
-  expect(stop).not.toHaveBeenCalled();
-
-  gated.releasePuts();
-  await next;
-});
-
-it('does not arm a superseded idle stop while a new request is being accepted', async () => {
-  const gated = gatedStorage();
-  vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(settledRunResponse());
-  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
-  const deleteSchedules = vi.spyOn(Container.prototype, 'deleteSchedules');
-  const container = createContainer({ storage: gated.storage });
-
-  gated.blockPuts();
-  const first = container.fetch(runRequest());
-  await gated.waitForPut();
-  const second = container.fetch(new Request('http://container/warmup', { method: 'POST' }));
-  gated.releasePuts();
-  await Promise.all([first, second]);
-
-  expect(schedule).not.toHaveBeenCalled();
-  expect(deleteSchedules).toHaveBeenCalledWith(IDLE_STOP_CALLBACK);
-});
-
-it('keeps a pending idle stop when a /run is refused before reaching the container', async () => {
-  const forwarded = vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(settledRunResponse());
-  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
-  const deleteSchedules = vi.spyOn(Container.prototype, 'deleteSchedules');
-  const stop = vi.spyOn(Container.prototype, 'stop').mockResolvedValue(undefined);
-  vi.spyOn(Container.prototype, 'getState').mockResolvedValue({
-    status: 'healthy',
-    lastChange: 0,
-  });
-  const container = createContainer({ ledgerLive: false });
-  const generation = encodePaidGenerationHeader(probeExecution);
-  if (generation === null) throw new Error('generation header was not encoded');
-
-  await container.fetch(runRequest());
-  const token = schedule.mock.calls[0][2];
-  deleteSchedules.mockClear();
-  forwarded.mockClear();
-
-  const refused = await container.fetch(
-    new Request('http://container/run', {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-benchmark-paid-generation': generation,
-      },
-      body: '{}',
-    })
-  );
-
-  expect(refused.status).toBe(409);
-  expect(forwarded).not.toHaveBeenCalled();
-  expect(deleteSchedules).not.toHaveBeenCalled();
-  await container.postRunIdleStop(token);
-  expect(stop).toHaveBeenCalledOnce();
-});
-
-it('keeps a pending idle stop when a /cancel does not reach the container', async () => {
-  const containerFetch = vi
-    .spyOn(Container.prototype, 'fetch')
-    .mockResolvedValue(settledRunResponse());
-  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
-  const deleteSchedules = vi.spyOn(Container.prototype, 'deleteSchedules');
-  const stop = vi.spyOn(Container.prototype, 'stop').mockResolvedValue(undefined);
-  vi.spyOn(Container.prototype, 'getState')
-    .mockResolvedValueOnce({ status: 'stopped', lastChange: 0 })
-    .mockResolvedValue({ status: 'healthy', lastChange: 0 });
-  const container = createContainer();
-
-  await container.fetch(runRequest());
-  const token = schedule.mock.calls[0][2];
-  deleteSchedules.mockClear();
+  await (container as unknown as { markContainerDirty: () => Promise<void> }).markContainerDirty();
+  vi.spyOn(container, 'getState').mockResolvedValue({ status: 'healthy', lastChange: 0 });
 
   const response = await container.fetch(cancelRequest());
 
   expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({ cancelled: false, state: 'not_running' });
-  expect(containerFetch).toHaveBeenCalledOnce();
-  expect(deleteSchedules).not.toHaveBeenCalled();
-  await container.postRunIdleStop(token);
-  expect(stop).toHaveBeenCalledOnce();
-});
-
-it('re-arms prompt shutdown after a forwarded cancel reports settled delivery', async () => {
-  const containerFetch = vi
-    .spyOn(Container.prototype, 'fetch')
-    .mockResolvedValueOnce(settledRunResponse())
-    .mockResolvedValueOnce(
-      Response.json(
-        { cancelled: false, state: 'not_running' },
-        { status: 200, headers: { [RUN_DELIVERY_STATE_HEADER]: 'settled' } }
-      )
-    );
-  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
-  const deleteSchedules = vi.spyOn(Container.prototype, 'deleteSchedules');
-  const stop = vi.spyOn(Container.prototype, 'stop').mockResolvedValue(undefined);
-  vi.spyOn(Container.prototype, 'getState').mockResolvedValue({
-    status: 'healthy',
-    lastChange: 0,
-  });
-  const container = createContainer();
-
-  await container.fetch(runRequest());
-  const firstToken = schedule.mock.calls[0][2];
-  schedule.mockClear();
-  deleteSchedules.mockClear();
-
-  const cancellation = await container.fetch(cancelRequest());
-
-  expect(cancellation.status).toBe(200);
-  expect(containerFetch).toHaveBeenCalledTimes(2);
-  expect(deleteSchedules).toHaveBeenCalledWith(IDLE_STOP_CALLBACK);
-  expect(schedule).toHaveBeenCalledExactlyOnceWith(30, IDLE_STOP_CALLBACK, expect.any(Number));
-  const secondToken = schedule.mock.calls[0][2];
-  expect(secondToken).not.toBe(firstToken);
-  await container.postRunIdleStop(firstToken);
-  expect(stop).not.toHaveBeenCalled();
-  await container.postRunIdleStop(secondToken);
-  expect(stop).toHaveBeenCalledOnce();
-});
-
-it('keeps the full idle fallback when a forwarded cancel reports retrying delivery', async () => {
-  const containerFetch = vi
-    .spyOn(Container.prototype, 'fetch')
-    .mockResolvedValueOnce(settledRunResponse())
-    .mockResolvedValueOnce(
-      Response.json(
-        { cancelled: false, state: 'not_running' },
-        { status: 200, headers: { [RUN_DELIVERY_STATE_HEADER]: 'retrying' } }
-      )
-    );
-  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
-  const deleteSchedules = vi.spyOn(Container.prototype, 'deleteSchedules');
-  vi.spyOn(Container.prototype, 'getState').mockResolvedValue({
-    status: 'healthy',
-    lastChange: 0,
-  });
-  const container = createContainer();
-
-  await container.fetch(runRequest());
-  schedule.mockClear();
-  deleteSchedules.mockClear();
-
-  const cancellation = await container.fetch(cancelRequest());
-
-  expect(cancellation.status).toBe(200);
-  expect(containerFetch).toHaveBeenCalledTimes(2);
-  expect(deleteSchedules).toHaveBeenCalledWith(IDLE_STOP_CALLBACK);
-  expect(schedule).not.toHaveBeenCalled();
-});
-
-it('counts a paid /run before awaiting admission so an idle callback cannot stop the container', async () => {
-  const admission = Promise.withResolvers<{ generation: number } | null>();
-  let admissionStarted = false;
-  const db = {
-    prepare: () => ({
-      bind: () => ({
-        first: () => {
-          admissionStarted = true;
-          return admission.promise;
-        },
-      }),
-    }),
-  };
-  const containerFetch = vi
-    .spyOn(Container.prototype, 'fetch')
-    .mockResolvedValue(settledRunResponse());
-  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
-  const stop = vi.spyOn(Container.prototype, 'stop').mockResolvedValue(undefined);
-  vi.spyOn(Container.prototype, 'getState').mockResolvedValue({
-    status: 'healthy',
-    lastChange: 0,
-  });
-  const container = new BenchRunnerContainer(
-    { storage: fakeStorage() } as unknown as DurableObjectState<Record<string, never>>,
-    { KILO_CLI_API_URL: 'https://api.test', BENCH_DB: db } as unknown as Env
-  );
-  const generation = encodePaidGenerationHeader(probeExecution);
-  if (generation === null) throw new Error('generation header was not encoded');
-
-  await container.fetch(runRequest());
-  const token = schedule.mock.calls[0][2];
-
-  const paidRun = container.fetch(
-    new Request('http://container/run', {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-benchmark-paid-generation': generation,
-      },
-      body: '{}',
-    })
-  );
-  await vi.waitFor(() => expect(admissionStarted).toBe(true));
-
-  await container.postRunIdleStop(token);
-  expect(stop).not.toHaveBeenCalled();
-  expect(containerFetch).toHaveBeenCalledTimes(1);
-
-  admission.resolve({ generation: 1 });
-  const response = await paidRun;
-  expect(response.status).toBe(200);
-  expect(containerFetch).toHaveBeenCalledTimes(2);
+  expect(destroy).toHaveBeenCalledOnce();
 });

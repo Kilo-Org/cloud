@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   mkdir: vi.fn(),
   writeFile: vi.fn(),
   rm: vi.fn(),
+  chown: vi.fn(),
   close: vi.fn(),
   proxyClose: vi.fn(),
   proxyCloseAll: vi.fn(),
@@ -69,7 +70,11 @@ vi.mock('node:fs/promises', () => ({
   mkdir: mocks.mkdir,
   writeFile: mocks.writeFile,
   rm: mocks.rm,
+  chown: mocks.chown,
 }));
+
+const TEST_CONTROL_TOKEN = 'test-control-token';
+const WRONG_CONTROL_TOKEN = 'x'.repeat(TEST_CONTROL_TOKEN.length);
 
 function createChild() {
   const child = Object.assign(new EventEmitter(), {
@@ -131,11 +136,17 @@ function request(
   url: string,
   body?: unknown,
   stream?: Readable,
-  { autoFinish = true }: { autoFinish?: boolean } = {}
+  {
+    autoFinish = true,
+    token = TEST_CONTROL_TOKEN as string | null,
+    method = 'POST',
+  }: { autoFinish?: boolean; token?: string | null; method?: string } = {}
 ) {
+  const headers: Record<string, string> = {};
+  if (token !== null) headers['x-benchmark-control-token'] = token;
   const req = Object.assign(
     stream ?? Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]),
-    { method: 'POST', url }
+    { method, url, headers }
   );
   let status = 0;
   const res = Object.assign(new EventEmitter(), {
@@ -227,10 +238,12 @@ beforeEach(() => {
   mocks.serverOptions = undefined;
   mocks.children = [];
   mocks.spawn.mockReset().mockImplementation(createChild);
+  vi.stubEnv('BENCH_CONTROL_TOKEN', TEST_CONTROL_TOKEN);
   mocks.mkdtemp.mockReset().mockResolvedValue('/tmp/benchmark-auth-test');
   mocks.mkdir.mockReset().mockResolvedValue(undefined);
   mocks.writeFile.mockReset().mockResolvedValue(undefined);
   mocks.rm.mockReset().mockResolvedValue(undefined);
+  mocks.chown.mockReset().mockResolvedValue(undefined);
   mocks.close.mockReset();
   mocks.proxyClose.mockClear();
   mocks.proxyCloseAll.mockClear();
@@ -279,6 +292,11 @@ it('/run sends the prompt on stdin and disables automatic ingest while preservin
   ]);
   const options = mocks.spawn.mock.calls[0][2];
   expect(options.stdio).toEqual(['pipe', 'pipe', 'pipe']);
+  expect(options.uid).toBe(1000);
+  expect(options.gid).toBe(1000);
+  expect(options.env.HOME).toBe('/home/node');
+  expect(options.env.BENCH_CONTROL_TOKEN).toBeUndefined();
+  expect(mocks.chown).toHaveBeenCalledWith('/tmp/benchmark-auth-test', 1000, 1000);
   expect(mocks.children[0].stdin.end).toHaveBeenCalledWith('test prompt');
   expect(options.env.KILO_DISABLE_SESSION_INGEST).toBe('1');
   expect(options.env.KILO_API_URL).toBe('https://example.test');
@@ -303,6 +321,35 @@ it.each([
   expect(options.env.PWD).toBe(pwd);
   mocks.children[0].emit('close', 0);
   expect((await pending.done).status).toBe(200);
+});
+
+it.each(['/run', '/cancel', '/warmup'])(
+  'rejects %s without a matching control token and keeps /health open',
+  async path => {
+    await loadServer();
+    const missing = await request(path, runBody, undefined, { token: null }).done;
+    expect(missing.status).toBe(401);
+    expect(WRONG_CONTROL_TOKEN).not.toBe(TEST_CONTROL_TOKEN);
+    const wrong = await request(path, runBody, undefined, { token: WRONG_CONTROL_TOKEN }).done;
+    expect(wrong.status).toBe(401);
+    expect(mocks.spawn).not.toHaveBeenCalled();
+    expect(
+      await request('/health', undefined, undefined, { method: 'GET', token: null }).done
+    ).toEqual({
+      status: 200,
+      body: { ok: true },
+    });
+  }
+);
+
+it('fails closed when the control token is unset', async () => {
+  vi.stubEnv('BENCH_CONTROL_TOKEN', '');
+  await loadServer();
+  const response = await request('/run', runBody, undefined, {
+    token: TEST_CONTROL_TOKEN,
+  }).done;
+  expect(response.status).toBe(401);
+  expect(mocks.spawn).not.toHaveBeenCalled();
 });
 
 it('/run rejects a non-boolean isolation flag', async () => {
@@ -627,6 +674,12 @@ it('exits cleanly on idle SIGTERM without registering a real signal listener', a
   stopServer();
   expect(mocks.close).toHaveBeenCalledOnce();
   expect(mocks.exit).toHaveBeenCalledExactlyOnceWith(0);
+  expect(
+    await request('/health', undefined, undefined, { method: 'GET', token: null }).done
+  ).toEqual({
+    status: 503,
+    body: { error: 'container is stopping' },
+  });
   expect(await request('/warmup').done).toEqual({
     status: 503,
     body: { error: 'container is stopping' },

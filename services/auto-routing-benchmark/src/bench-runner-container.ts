@@ -30,9 +30,11 @@ const PROBE_RESPONSE_MAX_BYTES = 8 * 1024 * 1024;
 // margin only bounds a request whose caller vanished before its signal fired.
 const PROBE_TIMEOUT_MARGIN_MS = 5_000;
 const INTERNAL_HOST = 'container';
-// A clean synchronous `/run` leaves no callback delivery pending in the container, so a short
-// post-run grace replaces the full `sleepAfter` fallback for that case.
-const POST_RUN_IDLE_STOP_DELAY_SECONDS = 30;
+const CONTROL_TOKEN_HEADER = 'x-benchmark-control-token';
+const CONTROL_TOKEN_STORAGE_KEY = 'bench-control-token';
+const CONTAINER_DIRTY_STORAGE_KEY = 'bench-container-dirty';
+// Legacy alarm callback name kept for rolling-deploy alarms that still fire after this code
+// ships; the callback destroys the container instead of stopping it.
 const POST_RUN_IDLE_STOP_CALLBACK = 'postRunIdleStop';
 const RUN_DELIVERY_STATE_HEADER = 'x-kilo-benchmark-delivery-state';
 const RUN_DELIVERY_SETTLED = 'settled';
@@ -97,6 +99,10 @@ function notStartedRunResponse(reason: PaidAdmissionRefusalReason): Response {
   );
 }
 
+function containerNotReached(message: string): Response {
+  return new Response(`${CONTAINER_NOT_REACHED_PREFIX}${message}`, { status: 503 });
+}
+
 async function readJson(request: Request): Promise<unknown> {
   const text = await request.text();
   return JSON.parse(text);
@@ -141,22 +147,24 @@ export class BenchRunnerContainer extends Container<Env> {
   // The CLI resolves every gateway endpoint from KILO_API_URL. Production
   // points at the real gateway; local dev overrides it via .dev.vars so the
   // benchmark runs against the local apps/web instance.
-  envVars = { KILO_CLI_API_URL: this.env.KILO_CLI_API_URL };
+  envVars: Record<string, string> = { KILO_CLI_API_URL: this.env.KILO_CLI_API_URL };
   // Direct probe calls run in this object, not in the container, so the generation's abort
   // controller survives while another isolate asks to cancel it.
   private readonly probeRuns = new Map<string, AbortController>();
   private activeContainerRequests = 0;
+  private activeRunRequests = 0;
+  private pendingRecycle = false;
   private idleStopTransactions: Promise<void> = Promise.resolve();
 
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
-    if (request.method === 'POST' && url.pathname === '/admin/destroy') {
-      await this.cancelScheduledIdleStop();
-      await this.destroy();
-      return new Response('destroyed');
-    }
     if (url.host !== INTERNAL_HOST) {
       return new Response('not found', { status: 404 });
+    }
+    if (request.method === 'POST' && url.pathname === '/admin/destroy') {
+      await this.cancelScheduledIdleStop();
+      await this.serializeIdleStopTransaction(() => this.recycleContainerUnlocked());
+      return new Response('destroyed');
     }
     if (request.method === 'POST' && url.pathname === '/probe') {
       // Handled here, before any container call: a probe must never start a CLI container.
@@ -172,9 +180,15 @@ export class BenchRunnerContainer extends Container<Env> {
       return this.trackContainerRequest(() => this.forwardToContainer(request), {
         admission: () => this.refusedRun(request),
         idleStopRequest: request,
+        prepare: { isRun: true },
       });
     }
-    return this.trackContainerRequest(() => this.forwardToContainer(request));
+    if (request.method === 'POST' && url.pathname === '/warmup') {
+      return this.trackContainerRequest(() => this.forwardToContainer(request), {
+        prepare: { isRun: false },
+      });
+    }
+    return new Response('not found', { status: 404 });
   }
 
   private async trackContainerRequest(
@@ -183,33 +197,144 @@ export class BenchRunnerContainer extends Container<Env> {
       admission?: () => Promise<Response | null>;
       idleStopRequest?: Request;
       clearIdleStopBeforeRun?: boolean;
+      prepare?: { isRun: boolean };
     } = {}
   ): Promise<Response> {
     // Count the request synchronously, before any await, so a firing idle callback can never
     // observe an idle container while this request is still being accepted, including while
     // its admission check is still pending.
     this.activeContainerRequests += 1;
-    let response: Response;
+    if (options.prepare?.isRun === true) this.activeRunRequests += 1;
+    let response: Response | undefined;
     try {
       const refused = options.admission === undefined ? null : await options.admission();
       if (refused !== null) return refused;
-      // Any forwarded container work cancels a pending prompt shutdown so back-to-back chunks
-      // and empty-output retries keep a warm container. This runs only once work is certain to
-      // be forwarded: a refused `/run` and an early `/cancel` return must not clear a pending
-      // idle stop.
-      if (options.clearIdleStopBeforeRun !== false) await this.cancelScheduledIdleStop();
+      if (options.prepare !== undefined) {
+        const blocked = await this.prepareContainerForUse(options.prepare.isRun);
+        if (blocked !== null) return blocked;
+      } else if (options.clearIdleStopBeforeRun !== false) {
+        await this.cancelScheduledIdleStop();
+      }
       response = await run();
+      if (options.idleStopRequest !== undefined) {
+        response = await this.preserveSettledResponse(options.idleStopRequest, response);
+      }
+      return response;
     } finally {
+      if (options.prepare?.isRun === true) this.activeRunRequests -= 1;
       this.activeContainerRequests -= 1;
+      if (
+        response !== undefined &&
+        options.idleStopRequest !== undefined &&
+        this.shouldRecycleSettledResponse(options.idleStopRequest, response)
+      ) {
+        // Another request may be active (for example awaiting admission). Keep the recycle
+        // pending for this boot and run it as soon as the last request exits, including
+        // refusal and error paths.
+        this.pendingRecycle = true;
+      }
+      await this.drainPendingRecycle();
     }
-    if (options.idleStopRequest !== undefined) {
-      await this.schedulePostRequestIdleStopIfEligible(options.idleStopRequest, response);
+  }
+
+  // A dirty pooled container must never serve another case. Recycle it (destroy + rotate
+  // the control token) before any new `/run` or `/warmup`; fail closed when another `/run`
+  // is still using it or when the destroy fails. `/run` marks the container dirty first so
+  // the marker survives a Durable Object restart between requests.
+  private async prepareContainerForUse(isRun: boolean): Promise<Response | null> {
+    let blocked: Response | null = null;
+    try {
+      await this.serializeIdleStopTransaction(async () => {
+        if (!(await this.containerNeedsRecycle())) {
+          this.pendingRecycle = false;
+          if (isRun) await this.markContainerDirty();
+          await this.clearIdleStopSchedule();
+          return;
+        }
+        const anotherRunActive = isRun ? this.activeRunRequests > 1 : this.activeRunRequests > 0;
+        if (anotherRunActive) {
+          blocked = containerNotReached('container is busy with another run');
+          return;
+        }
+        await this.clearIdleStopSchedule();
+        await this.recycleContainerUnlocked();
+        if (isRun) await this.markContainerDirty();
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return containerNotReached(`dirty container could not be recycled: ${message}`);
     }
-    return response;
+    return blocked;
+  }
+
+  // A missing marker means this slot predates durable recycling and may still be running a
+  // container from the old image, without a control token. Recycle any live container before
+  // its first use; a stopped slot has no state to leak and is durably marked clean.
+  private async containerNeedsRecycle(): Promise<boolean> {
+    const stored = await this.ctx.storage.get<boolean>(CONTAINER_DIRTY_STORAGE_KEY);
+    if (stored === true) return true;
+    if (stored === false) return false;
+    const state = await this.getState();
+    if (state.status !== 'stopped' && state.status !== 'stopped_with_code') return true;
+    await this.ctx.storage.put(CONTAINER_DIRTY_STORAGE_KEY, false);
+    return false;
+  }
+
+  private async isContainerDirty(): Promise<boolean> {
+    return (await this.ctx.storage.get<boolean>(CONTAINER_DIRTY_STORAGE_KEY)) === true;
+  }
+
+  private async markContainerDirty(): Promise<void> {
+    await this.ctx.storage.put(CONTAINER_DIRTY_STORAGE_KEY, true);
+  }
+
+  private newControlToken(): string {
+    const bytes = crypto.getRandomValues(new Uint8Array(32));
+    return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  }
+
+  private async controlToken(): Promise<string> {
+    let token = '';
+    await this.serializeIdleStopTransaction(async () => {
+      const stored = await this.ctx.storage.get<string>(CONTROL_TOKEN_STORAGE_KEY);
+      if (typeof stored === 'string' && stored.length > 0) {
+        token = stored;
+        return;
+      }
+      token = this.newControlToken();
+      await this.ctx.storage.put(CONTROL_TOKEN_STORAGE_KEY, token);
+    });
+    return token;
+  }
+
+  private async recycleContainerUnlocked(): Promise<void> {
+    await this.destroy();
+    await this.ctx.storage.put(CONTROL_TOKEN_STORAGE_KEY, this.newControlToken());
+    await this.ctx.storage.put(CONTAINER_DIRTY_STORAGE_KEY, false);
+    this.pendingRecycle = false;
+  }
+
+  private async prepareForwardedRequest(request: Request): Promise<Request> {
+    const token = await this.controlToken();
+    this.envVars = {
+      KILO_CLI_API_URL: this.env.KILO_CLI_API_URL,
+      BENCH_CONTROL_TOKEN: token,
+    };
+    const headers = new Headers(request.headers);
+    headers.set(CONTROL_TOKEN_HEADER, token);
+    return new Request(request, { headers });
   }
 
   private async forwardToContainer(request: Request): Promise<Response> {
-    const response = await super.fetch(withCallerCancellation(request));
+    let forwarded: Request;
+    try {
+      forwarded = await this.prepareForwardedRequest(request);
+    } catch (error) {
+      return containerNotReached(
+        `control token unavailable: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+    const response = await super.fetch(withCallerCancellation(forwarded));
     if (response.status !== 500) return response;
     const body = await response.text();
     // A request that never reached the server cannot have started a paid call, so it
@@ -228,32 +353,70 @@ export class BenchRunnerContainer extends Container<Env> {
     });
   }
 
-  private async schedulePostRequestIdleStopIfEligible(
-    request: Request,
-    response: Response
-  ): Promise<void> {
+  // Once a settled `/run` (or `/cancel` on a dirty container) leaves the container idle,
+  // destroy it immediately and rotate its control token so no later case can reuse its
+  // filesystem, SQLite state or credentials.
+  private shouldRecycleSettledResponse(request: Request, response: Response): boolean {
+    if (request.method !== 'POST') return false;
+    const path = new URL(request.url).pathname;
+    if (path !== '/run' && path !== '/cancel') return false;
+    // A `/cancel` still reaches the container after its caller goes away, so only `/run`
+    // gives up recycling when the caller's signal is already aborted.
+    if (path === '/run' && request.signal.aborted) return false;
+    if (response.status !== 200 && response.status !== 409) return false;
+    // Responses without the settled marker come from an older container image during a
+    // rolling deploy; the pre-use dirty check still recycles before the next case.
+    return response.headers.get(RUN_DELIVERY_STATE_HEADER) === RUN_DELIVERY_SETTLED;
+  }
+
+  // Fetch resolves when headers arrive, so a settled response's body may still be streaming
+  // from the container. Read it into memory before any recycle destroys the producer.
+  private async preserveSettledResponse(request: Request, response: Response): Promise<Response> {
+    if (!this.shouldRecycleSettledResponse(request, response)) return response;
     try {
-      if (request.method !== 'POST') return;
-      const path = new URL(request.url).pathname;
-      if (path !== '/run' && path !== '/cancel') return;
-      // A `/cancel` still reaches the container after its caller goes away, so only `/run`
-      // gives up arming the idle stop when the caller's signal is already aborted.
-      const callerGone = () => path === '/run' && request.signal.aborted;
-      if (callerGone()) return;
-      if (response.status !== 200 && response.status !== 409) return;
-      // Responses without the settled marker come from an older container image during a
-      // rolling deploy; keep the full `sleepAfter` fallback for them.
-      if (response.headers.get(RUN_DELIVERY_STATE_HEADER) !== RUN_DELIVERY_SETTLED) return;
-      await this.serializeIdleStopTransaction(async () => {
-        if (callerGone() || this.activeContainerRequests !== 0) return;
-        const token = await this.nextIdleStopToken();
-        // New work may have arrived while the token was persisted; that request cancels the
-        // schedule, and arming one here would leave a live callback matching storage.
-        if (callerGone() || this.activeContainerRequests !== 0) return;
-        await this.schedule(POST_RUN_IDLE_STOP_DELAY_SECONDS, POST_RUN_IDLE_STOP_CALLBACK, token);
+      const body = await response.arrayBuffer();
+      const headers = new Headers(response.headers);
+      headers.delete('content-encoding');
+      headers.delete('content-length');
+      return new Response(body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
       });
     } catch {
-      // Idle-stop bookkeeping must never alter an already completed container response.
+      // The stream is already failed or closed; let the caller observe the original response.
+      return response;
+    }
+  }
+
+  private async drainPendingRecycle(): Promise<void> {
+    if (
+      !this.pendingRecycle ||
+      this.activeContainerRequests !== 0 ||
+      this.activeRunRequests !== 0
+    ) {
+      return;
+    }
+    try {
+      await this.serializeIdleStopTransaction(async () => {
+        if (
+          !this.pendingRecycle ||
+          this.activeContainerRequests !== 0 ||
+          this.activeRunRequests !== 0
+        ) {
+          return;
+        }
+        this.pendingRecycle = false;
+        if (!(await this.isContainerDirty())) return;
+        try {
+          await this.recycleContainerUnlocked();
+        } catch {
+          // Leave the dirty marker in place so the next request retries or fails closed;
+          // `sleepAfter` still bounds the container.
+        }
+      });
+    } catch {
+      // Recycle bookkeeping must never alter an already completed container response.
     }
   }
 
@@ -307,7 +470,12 @@ export class BenchRunnerContainer extends Container<Env> {
         return;
       }
       if (state.status !== 'running' && state.status !== 'healthy') return;
-      await this.stop();
+      await this.serializeIdleStopTransaction(async () => {
+        if (token !== (await this.currentIdleStopToken()) || this.activeContainerRequests > 0) {
+          return;
+        }
+        await this.recycleContainerUnlocked();
+      });
     } catch {
       // A failed prompt shutdown leaves the normal `sleepAfter` fallback in place.
     }
@@ -369,13 +537,14 @@ export class BenchRunnerContainer extends Container<Env> {
     // The request is rebuilt without the caller's signal: a pause must stop the subprocess
     // even when the request that carries it ends. An instance with no running container has
     // no subprocess of any generation, and answering above keeps it asleep.
-    return super.fetch(
+    const forwarded = await this.prepareForwardedRequest(
       new Request(`http://${INTERNAL_HOST}/cancel`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ execution: generation }),
       })
     );
+    return super.fetch(forwarded);
   }
 
   private async runProbe(request: Request): Promise<Response> {

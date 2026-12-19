@@ -8,7 +8,8 @@
 
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { timingSafeEqual } from 'node:crypto';
+import { chown, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { addAbortSignal, Readable } from 'node:stream';
@@ -18,6 +19,40 @@ const PORT = 3000;
 const DEFAULT_TIMEOUT_MS = 180_000;
 const STDOUT_CAP_BYTES = 2 * 1024 * 1024; // 2MB
 const STDERR_CAP_BYTES = 4 * 1024; // 4KB tail
+const CONTROL_TOKEN_HEADER = 'x-benchmark-control-token';
+const CONTROL_TOKEN_ENV = 'BENCH_CONTROL_TOKEN';
+
+function parseId(value, fallback) {
+  if (value === undefined || value === '') return fallback;
+  if (!/^\d+$/.test(value)) throw new Error(`invalid numeric id: ${value}`);
+  return Number.parseInt(value, 10);
+}
+
+// Capture and remove the control-plane token before any child is spawned. The token never
+// reaches the CLI, and an unset token makes the control routes fail closed.
+const controlToken =
+  typeof process.env[CONTROL_TOKEN_ENV] === 'string' && process.env[CONTROL_TOKEN_ENV].length > 0
+    ? process.env[CONTROL_TOKEN_ENV]
+    : null;
+delete process.env[CONTROL_TOKEN_ENV];
+
+const CLI_UID = parseId(process.env.BENCH_CLI_UID, 1000);
+const CLI_GID = parseId(process.env.BENCH_CLI_GID, 1000);
+const CLI_HOME = process.env.BENCH_CLI_HOME || '/home/node';
+const runningAsRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+if (runningAsRoot && CLI_UID === 0) {
+  throw new Error('BENCH_CLI_UID must not be 0 when the runner is running as root');
+}
+
+function isAuthorized(req) {
+  if (controlToken === null) return false;
+  const header = req.headers[CONTROL_TOKEN_HEADER];
+  if (typeof header !== 'string') return false;
+  const expected = Buffer.from(controlToken, 'utf8');
+  const actual = Buffer.from(header, 'utf8');
+  if (expected.length !== actual.length) return false;
+  return timingSafeEqual(expected, actual);
+}
 
 // The only paths the CLI sends for inference, mapped to the worker's case-inference api.
 // The CLI's paths are fixed literals, so the proxy can hold an exact table instead of
@@ -845,10 +880,16 @@ function executionContext(callback, model, variant) {
 let warmup = null;
 function warmUpOnce() {
   if (!warmup) {
-    const env = { ...process.env, KILO_DISABLE_SESSION_INGEST: '1', NO_COLOR: '1' };
+    const env = {
+      ...process.env,
+      KILO_DISABLE_SESSION_INGEST: '1',
+      NO_COLOR: '1',
+      HOME: CLI_HOME,
+    };
     delete env.KILO_AUTH_CONTENT;
     delete env.KILO_API_URL;
     delete env.KILO_ORG_ID;
+    delete env[CONTROL_TOKEN_ENV];
     warmup = serializeCli(() =>
       withWorkspace(cwd =>
         runCli({ args: ['db', 'path'], cwd, env, timeoutMs: DEFAULT_TIMEOUT_MS })
@@ -871,6 +912,8 @@ async function withWorkspace(run) {
   let dir;
   try {
     dir = await mkdtemp(join(tmpdir(), 'kilo-bench-'));
+    // The CLI runs under an unprivileged uid/gid; give it ownership of its temp workspace.
+    await chown(dir, CLI_UID, CLI_GID);
   } catch (error) {
     throw new NotStartedError(
       error instanceof Error ? error.message : 'case workspace failed',
@@ -932,7 +975,9 @@ function runCase(
     KILO_DISABLE_SESSION_INGEST: '1',
     ...(resolvedOrgId ? { KILO_ORG_ID: resolvedOrgId } : {}),
     NO_COLOR: '1',
+    HOME: CLI_HOME,
   };
+  delete runEnv[CONTROL_TOKEN_ENV];
   return withWorkspace(async cwd => {
     const env = isolated ? { ...runEnv, PWD: cwd } : runEnv;
     return runCli({ args, cwd, stdin: prompt, env, timeoutMs, kiloToken, context }, job);
@@ -976,6 +1021,8 @@ async function runCli({ args, cwd, stdin, env, timeoutMs, kiloToken, context }, 
         env,
         stdio: [stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
         detached: true,
+        uid: CLI_UID,
+        gid: CLI_GID,
       });
     } catch (error) {
       throw new NotStartedError(
@@ -1099,6 +1146,13 @@ const server = createServer(
       }
     };
     void (async () => {
+      const controlRoute =
+        req.method === 'POST' &&
+        (req.url === '/cancel' || req.url === '/warmup' || req.url === '/run');
+      if (controlRoute && !isAuthorized(req)) {
+        sendResponse(401, { error: 'unauthorized' });
+        return;
+      }
       // Cancellation outlives shutdown: a paused payer must still stop a case that is
       // already running while the container is draining.
       if (req.method === 'POST' && req.url === '/cancel') {
@@ -1144,6 +1198,7 @@ const server = createServer(
         sendResponse(503, { error: 'container is stopping' });
         return;
       }
+
       if (req.method === 'GET' && req.url === '/health') {
         sendResponse(200, { ok: true });
         return;

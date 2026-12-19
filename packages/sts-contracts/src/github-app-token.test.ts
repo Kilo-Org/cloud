@@ -1,8 +1,29 @@
 import { describe, expect, it } from 'vitest';
 import {
+  GITHUB_APP_JWT_BACKDATE_SECONDS,
+  GITHUB_APP_JWT_LIFETIME_SECONDS,
+  GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_SECONDS,
+  GITHUB_APP_TOKEN_MAX_TTL_SECONDS,
+  STS_GITHUB_APP_RELAY,
   STS_GITHUB_APP_RELAY_INSTALLATIONS,
   stsGithubAppRelayInstallationByClientId,
 } from './github-app-token';
+
+describe('GitHub App token timing contracts', () => {
+  it('keeps the relay assertion lifetime derived from the JWT backdate and lifetime', () => {
+    expect(GITHUB_APP_JWT_BACKDATE_SECONDS).toBe(60);
+    expect(GITHUB_APP_JWT_LIFETIME_SECONDS).toBe(540);
+    expect(STS_GITHUB_APP_RELAY.assertionLifetimeSeconds).toBe(600);
+    expect(STS_GITHUB_APP_RELAY.assertionLifetimeSeconds).toBe(
+      GITHUB_APP_JWT_BACKDATE_SECONDS + GITHUB_APP_JWT_LIFETIME_SECONDS
+    );
+  });
+
+  it('pins the installation-token expiry tolerance alongside the one-hour cap', () => {
+    expect(GITHUB_APP_TOKEN_MAX_TTL_SECONDS).toBe(3600);
+    expect(GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_SECONDS).toBe(120);
+  });
+});
 
 describe('STS GitHub App relay installations', () => {
   it('pins kwf-publisher to the live kilo-kwf-publisher App identity', () => {

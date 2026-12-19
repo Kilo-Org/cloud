@@ -355,9 +355,6 @@ export const GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES = 4 * 1024;
 /** A mint row stays this long: the hourly limit is the only reader. */
 export const GITHUB_APP_TOKEN_ROW_RETENTION_MS = 60 * 60 * 1000;
 
-/** GitHub's expiry may lead the requested one-hour cap by this much (clock skew). */
-export const GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_MS = 2 * 60 * 1000;
-
 /** A Cloudflare permission group a deploy grant may list, its canonical name, and the resource it applies to. */
 export type CloudflareDeployGroupPin = {
   id: string;

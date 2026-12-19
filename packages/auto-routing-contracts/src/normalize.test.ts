@@ -336,9 +336,13 @@ describe('classifier input normalization', () => {
     'passwordhash',
     'secretvalue',
     'tokenvalue',
+    'tokenhash',
+    'passcode',
     'cookievalue',
     'authorizationheader',
     'keyid',
+    'mytoken',
+    'MYSQLPASSWORD',
     'mysql_pwd',
     'db_pass',
     'dbpass',
@@ -443,6 +447,11 @@ describe('classifier input normalization', () => {
       overpass: 'closed',
       passage: 'open',
       passthrough: 'none',
+      turnkey: 'ready',
+      bypassed: 'yes',
+      tokenizer: 'cl100k_base',
+      keywords: ['plan', 'test'],
+      keyboard: 'us',
     };
 
     expect(redactProviderHints({ provider, providerOptions: undefined })).toEqual({

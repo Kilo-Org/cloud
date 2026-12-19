@@ -361,6 +361,15 @@ describe('briefing evidence screening', () => {
       'redis' + 'passphrase',
       'passphrase',
       'pwd',
+      'password' + 'hash',
+      'secret' + 'value',
+      'token' + 'value',
+      'token' + 'hash',
+      'pass' + 'code',
+      'cookie' + 'value',
+      'authorization' + 'header',
+      'my' + 'token',
+      'MYSQL' + 'PASSWORD',
     ]) {
       const text = redactBriefingExcerpt(`${key}=${'hunter' + '2'}`);
       expect(text).not.toContain('hunter' + '2');
@@ -377,6 +386,10 @@ describe('briefing evidence screening', () => {
       'Overpass: closed.',
       'Bypassed: the cache layer.',
       'Compass: north.',
+      'Passthrough: none.',
+      'Turnkey: ready.',
+      'Monkey: banana.',
+      'Trespasses: none.',
     ]) {
       expect(redactBriefingExcerpt(evidence)).toBe(evidence);
     }

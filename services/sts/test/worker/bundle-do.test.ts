@@ -18,6 +18,11 @@ import {
 } from '../../src/constants';
 import { createEncryptionKey, sealJson } from '../../src/crypto/aes';
 import { sha256Base64Url } from '../../src/crypto/hash';
+import {
+  BUNDLE_MAX_MISSING,
+  BUNDLE_MAX_SECRETS,
+  BUNDLE_MAX_SECRET_VALUE_BYTES,
+} from '@kilocode/sts-contracts';
 import { BundleDO } from '../fixtures/worker';
 import { BundleDO as StsBundleDO } from '../../src/dos/BundleDO';
 import type { RefresherDO } from '../../src/dos/RefresherDO';
@@ -26,6 +31,7 @@ import { servedPolicies } from '../fixtures/served-policies';
 import { loadPolicies } from '../../src/policy/load';
 import {
   BundleSecretsSchema,
+  WorkloadBundleSchema,
   type BuildBundleRequest,
   type PutBundleResult,
   type RetainedSinceMap,
@@ -1546,6 +1552,76 @@ describe('retained last-good stamping and stale marking', () => {
         O11Y_SLACK_WEBHOOK_PAGE: { value: 'v', version: 1, id: 'id-1', retainedSince: 1 },
       })
     ).toThrow();
+  });
+
+  it('enforces the shared sts-contracts bounds on bundle secrets and missing names', () => {
+    const base = { value: 'v', version: 1, id: 'id-1' };
+    expect(() =>
+      BundleSecretsSchema.parse({
+        A: { ...base, value: 'x'.repeat(BUNDLE_MAX_SECRET_VALUE_BYTES + 1) },
+      })
+    ).toThrow();
+    expect(() => BundleSecretsSchema.parse({ A: base })).not.toThrow();
+    const tooMany = Object.fromEntries(
+      Array.from({ length: BUNDLE_MAX_SECRETS + 1 }, (_, i) => [`SECRET_${i}`, base])
+    );
+    expect(() => BundleSecretsSchema.parse(tooMany)).toThrow();
+    const missing = Array.from({ length: BUNDLE_MAX_MISSING + 1 }, (_, i) => `SECRET_${i}`);
+    const baseBundle = {
+      workload: 'o11y',
+      secrets: {},
+      fetchedAt: new Date().toISOString(),
+      policyHash: 'policy-hash',
+      stale: false,
+    };
+    expect(() => WorkloadBundleSchema.parse({ ...baseBundle, missing })).toThrow();
+    expect(
+      WorkloadBundleSchema.parse({
+        ...baseBundle,
+        missing: missing.slice(0, BUNDLE_MAX_MISSING),
+      }).missing
+    ).toHaveLength(BUNDLE_MAX_MISSING);
+  });
+
+  it('serializes bundle secret ETag fields byte-compatibly and covers every field', async () => {
+    const etagKey = createEncryptionKey();
+    const key = await crypto.subtle.importKey(
+      'raw',
+      base64url.decode(etagKey),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+    const base = {
+      value: 'v',
+      version: 1,
+      id: 'id-1',
+      source: 'own' as const,
+      sharedTarget: 'CANONICAL',
+      aliasTarget: 'ALIAS',
+    };
+    const secrets = { O11Y_SLACK_WEBHOOK_PAGE: base };
+    const material = JSON.stringify([
+      'policy',
+      [['O11Y_SLACK_WEBHOOK_PAGE', 'id-1', 1, 'v', 'own', 'CANONICAL', 'ALIAS']],
+      [],
+    ]);
+    const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(material));
+    const expected = `"${base64url.encode(new Uint8Array(mac))}"`;
+    const actual = await computeBundleEtag(etagKey, 'policy', secrets, []);
+    expect(actual).toBe(expected);
+    const mutations = [
+      { id: 'id-2' },
+      { version: 2 },
+      { value: 'w' },
+      { source: 'shared' as const },
+      { sharedTarget: 'OTHER' },
+      { aliasTarget: 'OTHER_ALIAS' },
+    ];
+    for (const mutation of mutations) {
+      const mutated = { O11Y_SLACK_WEBHOOK_PAGE: { ...base, ...mutation } };
+      expect(await computeBundleEtag(etagKey, 'policy', mutated, [])).not.toBe(actual);
+    }
   });
 
   it('serves a freshly retained value unstale', async () => {

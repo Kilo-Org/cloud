@@ -350,6 +350,22 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
     );
     expect(indexNames('mcp_protected_requests')).toContain('idx_mcp_protected_requests_expires_at');
   });
+
+  it('drops the dead pending-authorization table and its indexes', () => {
+    const tables = db
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+      .all() as Array<{ name: string }>;
+    expect(tables.map(row => row.name)).not.toContain('oauth_pending_authorizations');
+    const indexes = db
+      .prepare("SELECT name FROM sqlite_master WHERE type='index'")
+      .all() as Array<{ name: string }>;
+    expect(indexes.map(row => row.name)).not.toContain(
+      'uq_oauth_pending_authorizations_device_auth_code'
+    );
+    expect(indexes.map(row => row.name)).not.toContain(
+      'idx_oauth_pending_authorizations_expires_at'
+    );
+  });
 });
 
 describe('production token routing (real provider + DO SQLite)', () => {
@@ -475,91 +491,6 @@ describe('production token routing (real provider + DO SQLite)', () => {
     expect(exchanged.status).toBe(200);
     const initial = (await exchanged.json()) as { refresh_token: string; access_token: string };
     const refresh = (token: string) => post({ grant_type: 'refresh_token', refresh_token: token });
-    /**
-     * Drive the REAL browser consent flow (`/authorize` -> `/authorize/status`
-     * -> `/authorize/org`) so the completion path's client-record renewal runs,
-     * and return the authorization code the client would exchange. Only the
-     * apps/web device-auth pairing calls are stubbed, on the global fetch the
-     * consent deps fall back to when no `fetchImpl` is injected.
-     */
-    const signIn = async (): Promise<string> => {
-      vi.stubGlobal(
-        'fetch',
-        vi.fn(async (input: string | URL) => {
-          const url = String(input);
-          if (url.endsWith('/api/device-auth/codes')) {
-            return Response.json({
-              code: 'PAIR-1',
-              user_code: 'SHOW-CODE',
-              requestingClient: {
-                clientId: client.clientId,
-                clientName: 'Test Client',
-                redirectOrigin: 'https://client.test',
-              },
-            });
-          }
-          if (url.endsWith('/api/device-auth/codes/PAIR-1')) {
-            return Response.json({
-              status: 'approved',
-              token: 'kilo-token-2',
-              userId: 'user-2',
-              requestingClient: {
-                clientId: client.clientId,
-                clientName: 'Test Client',
-                redirectOrigin: 'https://client.test',
-              },
-              clientConfirmed: true,
-            });
-          }
-          throw new Error(`unexpected fetch during the consent flow: ${url}`);
-        })
-      );
-      const url = new URL('https://kilo-mcp.test/authorize');
-      url.searchParams.set('client_id', client.clientId);
-      url.searchParams.set('redirect_uri', 'https://client.test/cb');
-      url.searchParams.set('response_type', 'code');
-      url.searchParams.set('code_challenge', challenge);
-      url.searchParams.set('code_challenge_method', 'S256');
-      url.searchParams.set('scope', 'mcp');
-      url.searchParams.set('state', 'state');
-      url.searchParams.set('resource', 'https://kilo-mcp.test/mcp');
-      const page = await worker.fetch(
-        new Request(url),
-        env,
-        context as unknown as ExecutionContext
-      );
-      expect(page.status).toBe(200);
-      // The pending record the consent page just created carries its own id
-      // and the flow token the page set as the binding cookie.
-      const row = db
-        .prepare(
-          'SELECT id, flow_token FROM oauth_pending_authorizations ORDER BY created_at DESC LIMIT 1'
-        )
-        .get() as { id: string; flow_token: string } | undefined;
-      const id = row?.id ?? '';
-      const cookie = `kilo_mcp_flow_${id}=${row?.flow_token ?? ''}`;
-      const status = await worker.fetch(
-        new Request(`https://kilo-mcp.test/authorize/status?id=${encodeURIComponent(id)}`, {
-          headers: { Cookie: cookie },
-        }),
-        env,
-        context as unknown as ExecutionContext
-      );
-      expect(status.status).toBe(200);
-      const chosen = await worker.fetch(
-        new Request(`https://kilo-mcp.test/authorize/org?id=${encodeURIComponent(id)}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: cookie },
-          body: new URLSearchParams({ organization_id: 'personal' }),
-        }),
-        env,
-        context as unknown as ExecutionContext
-      );
-      expect(chosen.status).toBe(302);
-      const code = new URL(chosen.headers.get('Location') as string).searchParams.get('code');
-      if (!code) throw new Error('the consent flow returned no authorization code');
-      return code;
-    };
     return {
       db,
       env,
@@ -569,7 +500,6 @@ describe('production token routing (real provider + DO SQLite)', () => {
       initial,
       refresh,
       exchange,
-      signIn,
       postForm,
       fetchToken: (request: Request) =>
         worker.fetch(request, env, context as unknown as ExecutionContext),

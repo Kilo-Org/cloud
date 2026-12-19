@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
   STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE,
@@ -97,11 +97,14 @@ import {
   AccessTokenClaimsSchema,
   AccessTokenHeaderSchema,
   Ed25519PublicJwkSchema,
+  MAX_AUDIENCE_LENGTH,
   MAX_AUDIENCES_PER_MINT,
+  MAX_SCOPE_LENGTH,
   MintRequestSchema,
   MintResultSchema,
   STS_ISSUERS,
   stsIssuerOf,
+  AudienceSchema,
   ScopeSchema,
   ServiceTokenClaimsSchema,
   mintResultHttpStatus,
@@ -235,6 +238,20 @@ describe('scope strings', () => {
 
   it('names the audience before the colon', () => {
     expect(scopeAudience('gateway:models.read')).toBe('gateway');
+  });
+
+  it.each([
+    ['an audience at the length bound', AudienceSchema, 'a'.repeat(MAX_AUDIENCE_LENGTH), true],
+    [
+      'an audience over the length bound',
+      AudienceSchema,
+      'a'.repeat(MAX_AUDIENCE_LENGTH + 1),
+      false,
+    ],
+    ['a scope at the length bound', ScopeSchema, `s:${'r'.repeat(MAX_SCOPE_LENGTH - 2)}`, true],
+    ['a scope over the length bound', ScopeSchema, `s:${'r'.repeat(MAX_SCOPE_LENGTH - 1)}`, false],
+  ])('%s', (_name, schema, value, accepted) => {
+    expect(schema.safeParse(value).success).toBe(accepted);
   });
 });
 
@@ -828,8 +845,36 @@ describe('mint request', () => {
       false,
     ],
     ['an extra field', { tokens: audiences(1), lifetime: 600 }, false],
+    [
+      'an audience over the length bound',
+      {
+        tokens: [
+          {
+            audience: 'a'.repeat(MAX_AUDIENCE_LENGTH + 1),
+            scope: `${'a'.repeat(MAX_AUDIENCE_LENGTH + 1)}:read`,
+          },
+        ],
+      },
+      false,
+    ],
+    [
+      'a scope over the length bound',
+      { tokens: [{ audience: 'svc', scope: `svc:${'r'.repeat(MAX_SCOPE_LENGTH - 3)}` }] },
+      false,
+    ],
   ])('%s', (_name, request, accepted) => {
     expect(MintRequestSchema.safeParse(request).success).toBe(accepted);
+  });
+
+  it('refuses an oversized token list before inspecting any entry', () => {
+    const inspect = vi.fn(() => 'svc-0');
+    const first = Object.defineProperty({ audience: 'svc-0', scope: 'svc-0:read' }, 'audience', {
+      get: inspect,
+      enumerable: true,
+    });
+    const tokens = [first, ...audiences(MAX_AUDIENCES_PER_MINT)];
+    expect(MintRequestSchema.safeParse({ tokens }).success).toBe(false);
+    expect(inspect).not.toHaveBeenCalled();
   });
 });
 

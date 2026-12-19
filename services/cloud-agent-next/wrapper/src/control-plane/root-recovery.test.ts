@@ -231,15 +231,133 @@ describe('restoreRootRecoveries', () => {
     expect(await read(docs)).toBe('before\n');
   });
 
-  it('restores dirty roots concurrently within the limit and skips clean roots', async () => {
-    const dirty = Array.from(
-      { length: 6 },
-      (_, i): RouteRoot => ({
-        directory: path.join(workspace, `r${i}`),
-        repoFullName: `acme/r${i}`,
-        requestedBranch: undefined,
-      })
+  it('does not start or report a root when already aborted', async () => {
+    const reason = new Error('already aborted');
+    const controller = new AbortController();
+    controller.abort(reason);
+    const started: string[] = [];
+    const reported: Array<[string, boolean]> = [];
+    const failure = await restoreRootRecoveries({
+      cwd: workspace,
+      roots: [web, api],
+      recovery: {
+        files: [
+          { path: 'web/file.txt', status: 'modified', patch: modify('file.txt', 'before', 'web') },
+        ],
+      },
+      env: process.env,
+      signal: controller.signal,
+      restore: async directory => {
+        started.push(directory);
+        return { applied: 1, skipped: 0, total: 1, skippedDiffs: [] };
+      },
+      onRoot: (directory, recovered) => reported.push([directory, recovered]),
+    }).then(
+      () => undefined,
+      (error: unknown) => error
     );
+
+    expect(failure).toBe(reason);
+    expect(started).toEqual([]);
+    expect(reported).toEqual([]);
+  });
+
+  it('does not report a single clean root when already aborted', async () => {
+    const reason = new Error('already aborted');
+    const controller = new AbortController();
+    controller.abort(reason);
+    const started: string[] = [];
+    const reported: Array<[string, boolean]> = [];
+    const failure = await restoreRootRecoveries({
+      cwd: workspace,
+      roots: [web],
+      recovery: { files: [] },
+      env: process.env,
+      signal: controller.signal,
+      restore: async () => {
+        started.push(web.directory);
+        return { applied: 1, skipped: 0, total: 1, skippedDiffs: [] };
+      },
+      onRoot: (directory, recovered) => reported.push([directory, recovered]),
+    }).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+
+    expect(failure).toBe(reason);
+    expect(started).toEqual([]);
+    expect(reported).toEqual([]);
+  });
+
+  it('throws the abort reason when a restore aborts the signal and still resolves', async () => {
+    const reason = new Error('recovery deadline');
+    const controller = new AbortController();
+    const started: string[] = [];
+    const failure = await restoreRootRecoveries({
+      cwd: workspace,
+      roots: [web],
+      recovery: {
+        files: [
+          { path: 'web/file.txt', status: 'modified', patch: modify('file.txt', 'before', 'web') },
+        ],
+      },
+      env: process.env,
+      signal: controller.signal,
+      restore: async directory => {
+        started.push(directory);
+        controller.abort(reason);
+        return { applied: 1, skipped: 0, total: 1, skippedDiffs: [] };
+      },
+      onRoot: () => undefined,
+    }).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+
+    expect(failure).toBe(reason);
+    expect(started).toEqual([web.directory]);
+  });
+
+  it('selects the first failure in perRoot order despite completion order', async () => {
+    const pending = new Map<string, (error: unknown) => void>();
+    const promise = restoreRootRecoveries({
+      cwd: workspace,
+      roots: [web, api],
+      recovery: {
+        files: [
+          { path: 'web/file.txt', status: 'modified', patch: modify('file.txt', 'before', 'web') },
+          { path: 'api/file.txt', status: 'modified', patch: modify('file.txt', 'before', 'api') },
+        ],
+      },
+      env: process.env,
+      signal: AbortSignal.timeout(10_000),
+      restore: directory =>
+        new Promise<never>((_resolve, reject) => {
+          pending.set(directory, reject);
+        }),
+      onRoot: () => undefined,
+    }).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    const settle = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+
+    await settle();
+    expect([...pending.keys()]).toEqual([web.directory, api.directory]);
+    pending.get(api.directory)?.(new Error('api failed'));
+    await settle();
+    pending.get(web.directory)?.(new Error('web failed'));
+    const failure = await promise;
+
+    expect(failure).toMatchObject({ message: 'web failed' });
+  });
+
+  it('restores dirty roots concurrently within the limit and skips clean roots', async () => {
+    const dirty = Array.from({ length: 6 }, (_, i): RouteRoot => ({
+      directory: path.join(workspace, `r${i}`),
+      repoFullName: `acme/r${i}`,
+      requestedBranch: undefined,
+    }));
     const clean: RouteRoot = {
       directory: path.join(workspace, 'clean'),
       repoFullName: 'acme/clean',
@@ -279,6 +397,7 @@ describe('restoreRootRecoveries', () => {
     await settle();
     expect(peak).toBe(4);
     expect(started).toEqual(dirty.slice(0, 4).map(root => root.directory));
+    expect(reported).toEqual([]);
 
     const releaseFirst = pending.shift();
     if (releaseFirst === undefined) throw new Error('expected a pending restore');
@@ -287,6 +406,7 @@ describe('restoreRootRecoveries', () => {
     expect(started).toHaveLength(5);
     expect(started.at(-1)).toBe(dirty[4]?.directory);
     expect(peak).toBe(4);
+    expect(reported).toEqual([]);
 
     while (pending.length > 0) {
       const release = pending.pop();
@@ -301,6 +421,86 @@ describe('restoreRootRecoveries', () => {
     expect(peak).toBe(4);
     expect(diffs).toMatchObject({ applied: dirty.length, skipped: 0, total: dirty.length });
     expect(reported).toEqual(roots.map(root => [root.directory, true]));
+  });
+
+  it('does not report a clean root when an aborted restore leaves roots unstarted', async () => {
+    const dirty = Array.from({ length: 5 }, (_, i): RouteRoot => ({
+      directory: path.join(workspace, `d${i}`),
+      repoFullName: `acme/d${i}`,
+      requestedBranch: undefined,
+    }));
+    const clean: RouteRoot = {
+      directory: path.join(workspace, 'clean-last'),
+      repoFullName: 'acme/clean-last',
+      requestedBranch: undefined,
+    };
+    const controller = new AbortController();
+    const reason = new Error('recovery deadline');
+    const reported: Array<[string, boolean]> = [];
+    const failure = await restoreRootRecoveries({
+      cwd: workspace,
+      roots: [...dirty, clean],
+      recovery: {
+        files: dirty.map((_, i) => ({
+          path: `d${i}/file.txt`,
+          status: 'modified' as const,
+          patch: modify('file.txt', 'before', 'after'),
+        })),
+      },
+      env: process.env,
+      signal: controller.signal,
+      restore: async () => {
+        controller.abort(reason);
+        throw reason;
+      },
+      onRoot: (directory, recovered) => reported.push([directory, recovered]),
+    }).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+
+    expect(failure).toBe(reason);
+    expect(reported).toEqual([]);
+  });
+
+  it('reports a root with skipped changes and no applied changes as not recovered', async () => {
+    const reported: Array<[string, boolean]> = [];
+    const diffs = await restoreRootRecoveries({
+      cwd: workspace,
+      roots: [web],
+      recovery: {
+        files: [
+          { path: 'web/file.txt', status: 'modified', patch: modify('file.txt', 'before', 'x') },
+        ],
+      },
+      env: process.env,
+      signal: AbortSignal.timeout(10_000),
+      restore: async () => ({ applied: 0, skipped: 1, total: 1, skippedDiffs: [] }),
+      onRoot: (directory, recovered) => reported.push([directory, recovered]),
+    });
+
+    expect(diffs).toMatchObject({ applied: 0, skipped: 1, total: 1 });
+    expect(reported).toEqual([[web.directory, false]]);
+  });
+
+  it('reports a root with no remaining changes as recovered', async () => {
+    const reported: Array<[string, boolean]> = [];
+    const diffs = await restoreRootRecoveries({
+      cwd: workspace,
+      roots: [web],
+      recovery: {
+        files: [
+          { path: 'web/file.txt', status: 'modified', patch: modify('file.txt', 'before', 'x') },
+        ],
+      },
+      env: process.env,
+      signal: AbortSignal.timeout(10_000),
+      restore: async () => ({ applied: 0, skipped: 0, total: 0, skippedDiffs: [] }),
+      onRoot: (directory, recovered) => reported.push([directory, recovered]),
+    });
+
+    expect(diffs).toMatchObject({ applied: 0, skipped: 0, total: 0 });
+    expect(reported).toEqual([[web.directory, true]]);
   });
 
   it('restores a one-root route exactly as it saved it, with the same recovery value', async () => {

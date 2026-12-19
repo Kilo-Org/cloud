@@ -58,19 +58,18 @@ function splitRecovery(
   };
 }
 
-type RootRestoreResult =
-  | { ok: true; diffs: RootRecoveryDiffs }
-  | { ok: false; error: unknown };
+type RootRestoreResult = { ok: true; diffs: RootRecoveryDiffs } | { ok: false; error: unknown };
 
 /**
  * Restores the saved changes of each root with that root's own repository-
- * relative paths and patches. `onRoot` reports each root as soon as it is
- * restored, so ingest restoration does not overwrite it with older diffs. A root
- * with nothing to restore counts as restored. Dirty roots run concurrently up
- * to ROOT_RECOVERY_CONCURRENCY; roots share one deadline, but an individual
- * failure does not stop the others before that deadline. Totals, skipped
- * diffs, `onRoot` calls, and the selected failure follow `perRoot` order so a
- * concurrent finish order never changes the report.
+ * relative paths and patches. A root with nothing to restore counts as
+ * restored. Dirty roots run concurrently up to ROOT_RECOVERY_CONCURRENCY;
+ * roots share one deadline, but an individual failure does not stop the
+ * others before that deadline. Once the concurrent restores settle, `onRoot`
+ * reports each root in `perRoot` order, so ingest restoration does not
+ * overwrite it with older diffs. Totals, skipped diffs, and the selected
+ * failure also follow `perRoot` order so a concurrent finish order never
+ * changes the report.
  */
 export async function restoreRootRecoveries(input: {
   cwd: string;
@@ -123,7 +122,7 @@ export async function restoreRootRecoveries(input: {
       continue;
     }
     const result = results[index];
-    if (result === undefined) continue;
+    if (result === undefined) break;
     if (!result.ok) {
       failures.push(result.error);
       continue;

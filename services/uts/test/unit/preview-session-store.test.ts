@@ -1,0 +1,155 @@
+import { drizzle } from 'drizzle-orm/node-postgres';
+import type pg from 'pg';
+import { describe, expect, it } from 'vitest';
+import type { UtsDb } from '../../src/db/client';
+import {
+  inspectPreviewEntry,
+  verifyPreviewSession,
+} from '../../src/local-credentials/preview-session-store';
+import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
+
+const ORG = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const ACCOUNT = 'oauth/test-user';
+const SESSION = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const CONNECTION = 'conn-1';
+const WORKOS_ORG = 'workos-org-1';
+const HOST = 'app.preview.example:8443';
+const HASH = Buffer.alloc(32, 1);
+const RESOURCE = `preview/workspace_${SESSION}/3000`;
+
+const binding = {
+  targetId: `workspace_${SESSION}`,
+  port: 3000,
+  host: HOST,
+  provider: 'vercel',
+  logicalSandboxId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+  allocationRef: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+};
+
+const authority: OrgAuthorityAnswer = {
+  kind: 'member',
+  organization: {
+    id: ORG,
+    name: 'Acme',
+    role: 'member',
+    ssoEnforcement: 'required',
+  },
+  sso: {
+    kind: 'ok',
+    appOrganizationId: ORG,
+    orgName: 'Acme',
+    workosOrganizationId: WORKOS_ORG,
+    workosConnectionIds: [CONNECTION],
+    workosConnectionId: CONNECTION,
+    verifiedDomains: ['acme.example'],
+    enforcement: 'required',
+  },
+};
+
+type Query = { text: string; params: readonly unknown[] };
+
+/** Runs the production Drizzle builder over a fake pg client and records every statement. */
+function database(respond: (query: Query) => unknown[] | undefined = () => undefined) {
+  const queries: Query[] = [];
+  const client = {
+    async query(config: { text: string } | string, params?: readonly unknown[]) {
+      const text = typeof config === 'string' ? config : config.text;
+      const query = { text, params: params ?? [] };
+      queries.push(query);
+      const rows = respond(query) ?? [];
+      return { rows, fields: [], command: 'SELECT', rowCount: rows.length, oid: 0 };
+    },
+  };
+  const db = drizzle({ client: client as unknown as pg.Client }) as unknown as UtsDb;
+  return { db, queries };
+}
+
+const isFenceProbe = (query: Query) => query.text.includes('as fenced');
+const isSubjectLock = (query: Query) => query.text.includes('pg_try_advisory_xact_lock_shared');
+const isBrowserSessionOnlySelect = (query: Query) =>
+  query.text.includes('from "uts"."browser_sessions"');
+const isJoinedPreviewSelect = (query: Query) =>
+  query.text.includes('join "uts"."browser_sessions"');
+
+function fenceResponder(query: Query): unknown[] | undefined {
+  if (isSubjectLock(query)) return [{ locked: true }];
+  if (isFenceProbe(query)) return [{ fenced: false }];
+  return undefined;
+}
+
+function joinedRowValues(ssoConnectionId: string | null, ssoOrganizationId: string | null) {
+  return [
+    binding,
+    2_000_000_000,
+    1_700_000_000,
+    ORG,
+    ACCOUNT,
+    SESSION,
+    ssoConnectionId,
+    ssoOrganizationId,
+  ];
+}
+
+function parentRowValues(ssoConnectionId: string | null, ssoOrganizationId: string | null) {
+  return [ORG, ACCOUNT, SESSION, ssoConnectionId, ssoOrganizationId];
+}
+
+describe('preview session SSO verification', () => {
+  it('verifies against the joined browser session proof without re-querying', async () => {
+    const { db, queries } = database(query => {
+      if (isJoinedPreviewSelect(query)) return [joinedRowValues(CONNECTION, WORKOS_ORG)];
+      return fenceResponder(query);
+    });
+
+    const claims = await verifyPreviewSession(
+      db,
+      HASH,
+      HOST,
+      authority,
+      { accountId: ACCOUNT, orgId: ORG },
+      undefined
+    );
+
+    expect(claims).not.toBeNull();
+    expect(claims?.userId).toBe(ACCOUNT);
+    expect(claims?.organizationId).toBe(ORG);
+    expect(claims?.parentSid).toBe(SESSION);
+    expect(queries.filter(isBrowserSessionOnlySelect)).toHaveLength(0);
+  });
+
+  it('rejects a session whose joined SSO proof names another organization', async () => {
+    const { db } = database(query => {
+      if (isJoinedPreviewSelect(query)) return [joinedRowValues(CONNECTION, 'workos-other-org')];
+      return fenceResponder(query);
+    });
+
+    await expect(
+      verifyPreviewSession(db, HASH, HOST, authority, { accountId: ACCOUNT, orgId: ORG }, undefined)
+    ).resolves.toBeNull();
+  });
+
+  it('inspects against the joined browser session proof without re-querying', async () => {
+    const { db, queries } = database(query => {
+      if (query.text.includes('from "uts"."tickets"') && !isJoinedPreviewSelect(query))
+        return [[ACCOUNT, ORG]];
+      if (isJoinedPreviewSelect(query)) return [parentRowValues(CONNECTION, WORKOS_ORG)];
+      return fenceResponder(query);
+    });
+
+    const owner = await inspectPreviewEntry(db, HASH, RESOURCE, authority);
+
+    expect(owner).toEqual({ userId: ACCOUNT, organizationId: ORG });
+    expect(queries.filter(isBrowserSessionOnlySelect)).toHaveLength(0);
+  });
+
+  it('fails closed when the joined session SSO proof is missing', async () => {
+    const { db } = database(query => {
+      if (query.text.includes('from "uts"."tickets"') && !isJoinedPreviewSelect(query))
+        return [[ACCOUNT, ORG]];
+      if (isJoinedPreviewSelect(query)) return [parentRowValues(null, null)];
+      return fenceResponder(query);
+    });
+
+    await expect(inspectPreviewEntry(db, HASH, RESOURCE, authority)).resolves.toBeNull();
+  });
+});

@@ -15,7 +15,7 @@ import { roleAllowsScopes } from '../grants/refresh-queries';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
   authorityForBoundRow,
-  browserSessionSatisfiesOrgSsoById,
+  browserSessionSatisfiesOrgSso,
   lockSelectedOrgAuthority,
   orgAuthorityIsMember,
   orgAuthorityRole,
@@ -43,8 +43,7 @@ function allowedParent(db: UtsDb) {
     subjectNotRevoked(db, browserSessions.accountId, browserSessions.handleIssuedAt)
   );
 }
-async function canPreview(
-  tx: UtsDb,
+function canPreview(
   row: {
     organizationId: string | null;
     accountId: string;
@@ -64,7 +63,10 @@ async function canPreview(
     }) &&
     (row.organizationId === null ||
       (orgAuthorityIsMember(authority) &&
-        (await browserSessionSatisfiesOrgSsoById(tx, authority, row.sessionId, row.accountId))))
+        browserSessionSatisfiesOrgSso(authority, {
+          ssoConnectionId: row.ssoConnectionId ?? null,
+          ssoOrganizationId: row.ssoOrganizationId ?? null,
+        })))
   );
 }
 const entry = and(
@@ -102,7 +104,7 @@ export async function inspectPreviewEntry(
         sql`${parentDeadline} > statement_timestamp()`
       )
     );
-  return owner && (await canPreview(db, owner, authority, sessionSso))
+  return owner && canPreview(owner, authority, sessionSso)
     ? PreviewSessionOwnerSchema.parse({
         userId: owner.accountId,
         organizationId: owner.organizationId ?? undefined,
@@ -149,7 +151,7 @@ export async function issuePreviewSession(
         sql`${deadline} > ${locked.requestTime}::timestamptz`
       )
     );
-  if (!parent || !(await canPreview(tx, parent, authority, sessionSso))) return null;
+  if (!parent || !canPreview(parent, authority, sessionSso)) return null;
   const redeemed = await redeemTicket(
     tx,
     environment,
@@ -216,7 +218,7 @@ export async function verifyPreviewSession(
     !row ||
     row.accountId !== binding.accountId ||
     row.organizationId !== binding.orgId ||
-    !(await canPreview(db, row, authority, sessionSso))
+    !canPreview(row, authority, sessionSso)
   ) {
     return null;
   }

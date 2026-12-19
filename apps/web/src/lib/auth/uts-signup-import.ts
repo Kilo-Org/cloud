@@ -102,10 +102,63 @@ export function signupIdentity(
   return { provider, subject: signupIdentitySubject(provider, subject, deliveredEmail) };
 }
 
-function hostedDomainOf(provider: UtsOAuthProvider, hostedDomain: string | undefined): string {
+export function hostedDomainOf(
+  provider: UtsOAuthProvider,
+  hostedDomain: string | undefined
+): string {
   if (provider === 'google')
     return hostedDomain ?? hosted_domain_specials.non_workspace_google_account;
   return PROVIDER_HOSTED_DOMAIN[provider];
+}
+
+/**
+ * Builds the `user_auth_provider.uts_import_proof` payload for an OAuth method UTS authenticated
+ * directly (used by both account creation and UTS-driven method linking).
+ */
+export function buildUtsOAuthMethodProof(input: {
+  provider: UtsOAuthProvider;
+  subject: string;
+  email: string | null;
+  emailVerified: boolean;
+  clientId?: string;
+  hostedDomain?: string;
+  observedAt?: string;
+  environment: UtsEnvironment;
+}): {
+  providerAccountId: string;
+  hostedDomain: string;
+  proof: UtsAuthMethodProof | null;
+} {
+  const webProvider: Exclude<ContinuityProvider | UtsOAuthProvider, 'workos'> =
+    webProviderIdForUtsProvider(input.provider);
+  const [bare, qualified] = providerSubjectKeys(input.provider, input.subject, CLAUDE_OIDC_ISSUER);
+  const providerAccountId = qualified ?? bare;
+  const continuity = continuityContextFromEnv(process.env, {
+    openai: OPENAI_ISSUER,
+    claude: CLAUDE_OIDC_ISSUER,
+  });
+  const registration = isContinuityProvider(webProvider)
+    ? continuity.registrations[webProvider]
+    : undefined;
+  const appleTeamId =
+    webProvider === 'apple' ? (registration?.teamId ?? APPLE_TEAM_ID ?? undefined) : undefined;
+  const proof = utsAuthMethodProofSchema.safeParse({
+    provider: webProvider,
+    providerAccountId,
+    subject: bare,
+    issuer: registration?.issuer ?? PROVIDER_ISSUER[input.provider],
+    clientId: input.clientId ?? '',
+    verifiedEmail: input.emailVerified && input.email !== null ? input.email : null,
+    ...(webProvider === 'google' ? { googleHostedDomain: input.hostedDomain ?? null } : {}),
+    ...(appleTeamId === undefined ? {} : { appleTeamId }),
+    observedAt: input.observedAt ?? new Date().toISOString(),
+    sourceEnvironment: input.environment,
+  });
+  return {
+    providerAccountId,
+    hostedDomain: hostedDomainOf(input.provider, input.hostedDomain),
+    proof: webProvider === 'anaconda' ? null : proof.success ? proof.data : null,
+  };
 }
 
 /** The identity the mirror would emit for an ordinary (non-continuity) method row. */

@@ -1,5 +1,6 @@
 import {
   STS_WEB_UTS_SIGN_IN_CREATE,
+  STS_WEB_UTS_SIGN_IN_LINK,
   STS_WEB_UTS_SIGN_IN_RESOLVE,
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
@@ -123,6 +124,10 @@ export const UTS_PROVIDER_OBSERVED_AT_HEADER = 'x-uts-provider-observed-at';
 /** The first-time Web account creation a sign-up asks UTS to run before it signs the user in. */
 export const UTS_SIGN_IN_CREATE_SCOPE = STS_WEB_UTS_SIGN_IN_CREATE.scope;
 export const UTS_SIGN_IN_CREATE_PATH = '/api/internal/uts/sign-in/create';
+
+/** Attaches an authenticated OAuth sign-in method to an existing Web-managed account. */
+export const UTS_SIGN_IN_LINK_SCOPE = STS_WEB_UTS_SIGN_IN_LINK.scope;
+export const UTS_SIGN_IN_LINK_PATH = '/api/internal/uts/sign-in/link';
 
 export const UTS_WEB_EMAIL_MAX_LENGTH = 254;
 const WebEmail = z.email().max(UTS_WEB_EMAIL_MAX_LENGTH);
@@ -259,3 +264,32 @@ export const UtsSignInCreateResponseSchema = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.literal('retry') }),
 ]);
 export type UtsSignInCreateResponse = z.output<typeof UtsSignInCreateResponseSchema>;
+
+/**
+ * Request from UTS to attach a newly authenticated OAuth identity to an existing Web-managed
+ * account after Tier A `method_add` gate verification.
+ */
+export const UtsSignInLinkRequestSchema = z.strictObject({
+  accountId: AccountId,
+  provider: UtsOAuthProviderSchema,
+  subject: ExactSubject,
+  email: z.email().max(320).nullable(),
+  emailVerified: z.boolean(),
+  clientId: z.string().min(1).max(512).optional(),
+  name: z.string().max(256).optional(),
+  imageUrl: z.string().max(2048).optional(),
+  hostedDomain: z.string().min(1).max(253).optional(),
+  observedAt: z.iso.datetime(),
+  clientIp: ClientIp.optional(),
+});
+export type UtsSignInLinkRequest = z.output<typeof UtsSignInLinkRequestSchema>;
+
+export const UtsSignInLinkResponseSchema = z.discriminatedUnion('outcome', [
+  z.object({ outcome: z.literal('linked') }),
+  z.object({ outcome: z.literal('method_in_use') }),
+  z.object({ outcome: z.literal('provider_already_linked') }),
+  z.object({ outcome: z.literal('sso_required') }),
+  z.object({ outcome: z.literal('refused'), reason: z.string().min(1).max(64).optional() }),
+  z.object({ outcome: z.literal('retry') }),
+]);
+export type UtsSignInLinkResponse = z.output<typeof UtsSignInLinkResponseSchema>;

@@ -67,6 +67,7 @@ export const STS_WEB_CLOUD_AGENT_AUTOMATION_AUTHORIZE = stsScope(
 export const STS_WEB_BOT_LINK_VALIDATE = stsScope('web', 'bot-link.validate');
 export const STS_WEB_UTS_SIGN_IN_RESOLVE = stsScope('web', 'uts-sign-in.resolve');
 export const STS_WEB_UTS_SIGN_IN_CREATE = stsScope('web', 'uts-sign-in.create');
+export const STS_WEB_UTS_SIGN_IN_LINK = stsScope('web', 'uts-sign-in.link');
 export const STS_WEB_UTS_SSO_RESOLVE = stsScope('web', 'uts-sso.resolve');
 export const STS_WEB_UTS_ORGS_LIST = stsScope('web', 'uts-orgs.list');
 export const STS_UTS_FEED_REVOCATION_READ = stsScope('uts-feed', 'revocation.read');

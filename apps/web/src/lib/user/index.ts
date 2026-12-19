@@ -1847,10 +1847,16 @@ export type LinkAccountTransactionHooks = {
   afterLinkInTx?: (tx: DrizzleTransaction) => Promise<void>;
 };
 
+export type LinkAccountOptions = {
+  utsImportProof?: UserAuthProvider['uts_import_proof'];
+  auditRequest?: { route: string; ip: string | null };
+};
+
 export async function linkAccountToExistingUser(
   existingKiloUserId: string,
   authProviderData: CreateOrUpdateUserArgs,
-  txHooks?: LinkAccountTransactionHooks
+  txHooks?: LinkAccountTransactionHooks,
+  options?: LinkAccountOptions
 ): Promise<Result<{ user: User }, UserSettlementError>> {
   // Verify the existing user exists
   const existingUser = await findUserById(existingKiloUserId);
@@ -1881,6 +1887,9 @@ export async function linkAccountToExistingUser(
       avatar_url: validHttpsImageUrl(authProviderData.google_user_image_url) ?? '',
       display_name: authProviderData.display_name ?? null,
       hosted_domain: authProviderData.hosted_domain,
+      ...(options?.utsImportProof !== undefined
+        ? { uts_import_proof: options.utsImportProof }
+        : {}),
     },
     txHooks
   );
@@ -1974,7 +1983,7 @@ export async function linkAccountToExistingUser(
       user: existingUser,
       change: 'link',
       provider: authProviderData.provider,
-      request: await currentSignInMethodChangeAuditRequest(),
+      request: options?.auditRequest ?? (await currentSignInMethodChangeAuditRequest()),
     });
 
     // Only the call that wrote the link row reports it, and never the test login.
@@ -1998,7 +2007,7 @@ export async function linkAccountToExistingUser(
     // A relink of the identity already attached changes nothing, so it sends
     // no notice and writes no admin or organization record; the attempt still
     // gets its one auth row.
-    await recordAuthEvent(await authAuditRequestFromCurrentRequest(), {
+    await recordAuthEvent(options?.auditRequest ?? (await authAuditRequestFromCurrentRequest()), {
       action: 'auth.sign_in_method.link',
       outcome: 'success',
       userId: existingKiloUserId,
@@ -3706,7 +3715,7 @@ export type AuthProviderLinking = Pick<
   | 'avatar_url'
   | 'display_name'
   | 'hosted_domain'
->;
+> & { uts_import_proof?: UserAuthProvider['uts_import_proof'] };
 
 export async function linkAuthProviderToUser(
   authProviderData: AuthProviderLinking,

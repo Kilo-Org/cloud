@@ -54,6 +54,7 @@ describe('the uts policy', () => {
         'web:bot-link.validate',
         'web:uts-sign-in.resolve',
         'web:uts-sign-in.create',
+        'web:uts-sign-in.link',
         'web:uts-sso.resolve',
         'web:uts-orgs.list',
         'webhook-agent-ingest:runtime-admission.authorize',

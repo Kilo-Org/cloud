@@ -6,6 +6,8 @@ import {
   UTS_SIGNUP_PATH,
   UTS_SIGN_IN_CREATE_PATH,
   UTS_SIGN_IN_CREATE_SCOPE,
+  UTS_SIGN_IN_LINK_PATH,
+  UTS_SIGN_IN_LINK_SCOPE,
   UtsSignInCreateRequestSchema,
   UtsSignInCreateResponseSchema,
   UtsMailboxRecoveryClaimsSchema,
@@ -29,6 +31,8 @@ describe('the sign-up contract', () => {
   it('names the create scope and path UTS calls', () => {
     expect(UTS_SIGN_IN_CREATE_SCOPE).toBe('web:uts-sign-in.create');
     expect(UTS_SIGN_IN_CREATE_PATH).toBe('/api/internal/uts/sign-in/create');
+    expect(UTS_SIGN_IN_LINK_SCOPE).toBe('web:uts-sign-in.link');
+    expect(UTS_SIGN_IN_LINK_PATH).toBe('/api/internal/uts/sign-in/link');
   });
 
   it('names the create card and its display mode', () => {

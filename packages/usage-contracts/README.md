@@ -42,8 +42,8 @@ writer that knows the field. `scannedCharacters` and `totalCharacters` are
 optional so writes from older senders stay valid. A sender that includes them
 on every write must deploy only after the writer and the usage-ingest Worker
 accept them. `id` and `occurredAt`
-are the writer's idempotency key. Its enum literals are checked against the
-database types in `usage-record-contract-alignment.ts`.
+are the writer's idempotency key. Its enum definitions are canonical here and
+re-exported by the database package.
 
 ## Classifier usage
 

@@ -104,6 +104,68 @@ describe('production ingress timing', () => {
     }
   );
 
+  it('skips payload serialization and UTF-8 encoding on the small non-Bouncer fast path', async () => {
+    const body = JSON.stringify(usage);
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const send = vi.fn().mockResolvedValue(undefined);
+    const env = {
+      STS_ENVIRONMENT: 'development',
+      USAGE_INGEST_PUBLISH_SECRET: 'secret',
+      USAGE_INGEST_QUEUE: { send },
+    } as unknown as Env;
+    const request = new Request('https://test.invalid/usage', {
+      method: 'POST',
+      headers: { authorization: 'Bearer secret' },
+      body,
+    });
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+    const response = await handleFetch(request, env);
+    expect(response.status).toBe(202);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(
+      stringify.mock.calls.some(
+        ([value]) => value !== null && typeof value === 'object' && 'core' in value
+      )
+    ).toBe(false);
+    expect(
+      encode.mock.calls.some(([text]) => typeof text === 'string' && text.includes(usage.core.id))
+    ).toBe(false);
+  });
+
+  it('still serializes small payloads that carry a Bouncer event', async () => {
+    const body = JSON.stringify({
+      ...usage,
+      bouncer_usage_event: { request_id: 'synthetic', payload: { nested: 0 } },
+    });
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const send = vi.fn().mockResolvedValue(undefined);
+    const env = {
+      STS_ENVIRONMENT: 'development',
+      USAGE_INGEST_PUBLISH_SECRET: 'secret',
+      USAGE_INGEST_QUEUE: { send },
+    } as unknown as Env;
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const response = await handleFetch(
+      new Request('https://test.invalid/usage', {
+        method: 'POST',
+        headers: { authorization: 'Bearer secret' },
+        body,
+      }),
+      env
+    );
+    expect(response.status).toBe(202);
+    expect(
+      stringify.mock.calls.some(
+        ([value]) =>
+          value !== null &&
+          typeof value === 'object' &&
+          'bouncer_usage_event' in value &&
+          'core' in value
+      )
+    ).toBe(true);
+  });
+
   it.each([false, true])('isolates a throwing log sink when failure is %s', async fail => {
     vi.spyOn(console, fail ? 'warn' : 'info').mockImplementation(() => {
       throw new Error('sink');

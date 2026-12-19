@@ -1027,7 +1027,9 @@ export async function beginConnectionFlow(
   request: Request,
   methods: SignInMethods,
   sso: Extract<SsoConfig, { status: 'on' }>,
-  target: SsoConnectionCard | (CliOrgSsoBinding & { authority?: OrgAuthorityAnswer | null }),
+  target:
+    | (SsoConnectionCard & { authority?: OrgAuthority })
+    | (CliOrgSsoBinding & { authority?: OrgAuthorityAnswer | null }),
   returnTo: string,
   answer: 'redirect' | 'page' = 'redirect'
 ): Promise<ConnectionStart> {
@@ -1039,6 +1041,7 @@ export async function beginConnectionFlow(
       ssoDomain: null,
       ssoConnectionId: target.connectionId,
       ssoConfirmed: { organizationId: target.organizationId, domains: target.domains },
+      ...(target.authority === undefined ? {} : { ssoAuthority: target.authority }),
     });
   } else {
     const token = sessionCookieValue(request);
@@ -1124,6 +1127,8 @@ async function startStoredFlow(
     ssoConfirmed: { organizationId: string; domains: readonly string[] } | null;
     /** A CLI org preflight's already-resolved live authority, reused by the start. */
     cliAuthority?: OrgAuthorityAnswer | null;
+    /** An IdP confirmation's already-resolved live authority, reused by the start. */
+    ssoAuthority?: OrgAuthority | null;
   }
 ): Promise<FlowStart> {
   const retryAfter = anonymousWriteRetryAfter(
@@ -1148,6 +1153,7 @@ async function startStoredFlow(
         ssoConfirmed: params.ssoConfirmed,
         returnTo: params.returnTo,
         ...(params.cliAuthority === undefined ? {} : { cliAuthority: params.cliAuthority }),
+        ...(params.ssoAuthority === undefined ? {} : { ssoAuthority: params.ssoAuthority }),
       })
     );
   } catch (error) {

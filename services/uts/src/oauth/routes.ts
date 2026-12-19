@@ -86,7 +86,7 @@ import {
   handleSecretCrudConfirmStart,
 } from '../signin/secret-crud-confirm';
 import { logMisconfigured, signInConfigFor } from '../signin/providers/config';
-import { ssoConnectionCard, ssoConnectionOf, ssoDispatchOf } from '../signin/providers/flow-store';
+import { ssoConnectionOf, ssoDispatchOf } from '../signin/providers/flow-store';
 import { handleProviderRequest } from '../signin/providers/routes';
 import { providerSignInAccess } from '../signin/providers/store';
 import { handleSsoRequest } from '../signin/sso/routes';
@@ -344,7 +344,6 @@ export function oauthService(
         // approval page asks it only where it will offer the SSO recovery.
         ssoStartAvailable: async domain => (await ssoConnectionOf(liveSso, domain)) !== undefined,
         ssoDispatchOf: domain => ssoDispatchOf(sso, domain),
-        ssoConnectionCard: connectionId => ssoConnectionCard(liveSso, connectionId),
         ssoAuthorityOf: connectionId => ssoAuthorityForConnection(liveSso, connectionId),
         ...(geoHashKey === undefined ? {} : { clientGeoHashKey: geoHashKey }),
         ...(settings.mail.status === 'on'

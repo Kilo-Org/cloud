@@ -11,13 +11,7 @@ import {
   type SessionSnapshotFailure,
 } from './snapshot-page';
 import { parseRemoteCommandCatalog, type RemoteCommandState } from './remote-command-catalog';
-import {
-  buildCreateSessionWireData,
-  createSessionWireMutationIds,
-  hasExtendedCreateSessionFields,
-  isInvalidCreateSessionCommand,
-  parseCreateSessionResponse,
-} from './create-session';
+import { executeCreateSessionCommand, parseCreateSessionResponse } from './create-session';
 import { parseExitSessionResponse } from './exit-session';
 import {
   cliConnectionDataSchema,
@@ -1216,29 +1210,10 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
         // snapshotted before the await and SESSION_OWNER_CHANGED is handled.
         // Extended fields degrade via a single bare retry on the exact
         // old-CLI delivered error; other failures are hard rejects.
-        const wireData = buildCreateSessionWireData(input);
-        const wireMutationIds = createSessionWireMutationIds(input?.mutationId);
-        const hasExtendedFields = hasExtendedCreateSessionFields(wireData);
-        const hasCloneField = input?.cloneFromKiloSessionId !== undefined;
-        let result: unknown;
-        try {
-          result = await sendCommand('create_session', wireData, wireMutationIds.extended);
-        } catch (error) {
-          // Only bare-retry when extended fields made the original wire differ
-          // from `{ protocolVersion: 1 }`; otherwise the retry is identical.
-          // Old form is one bare protocolVersion 1 retry for extended fields;
-          // a clone id must never use that fallback because it would create a
-          // fresh session.
-          if (!hasCloneField && hasExtendedFields && isInvalidCreateSessionCommand(error)) {
-            result = await sendCommand(
-              'create_session',
-              { protocolVersion: 1 },
-              wireMutationIds.bare
-            );
-          } else {
-            throw error;
-          }
-        }
+        const result = await executeCreateSessionCommand(
+          (data, mutationId) => sendCommand('create_session', data, mutationId),
+          input
+        );
         const parsed = parseCreateSessionResponse(result);
         if (!parsed.ok) {
           throw new Error('Invalid create_session response');

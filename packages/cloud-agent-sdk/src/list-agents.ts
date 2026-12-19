@@ -14,14 +14,10 @@
  * (`unsupported`) from a transient transport failure worth retrying
  * (`transport`).
  */
-import { RETRYABLE_RELAY_CODES } from './instance-model-catalog';
+import { runListCommand } from './command-result';
 import { listAgentsV1Schema } from './schemas';
 import type { ListAgentsV1 } from './schemas';
-import {
-  CommandDeliveredError,
-  UserWebCommandError,
-  type UserWebConnection,
-} from './user-web-connection';
+import type { UserWebConnection } from './user-web-connection';
 
 export type { ListAgentsV1 } from './schemas';
 
@@ -30,10 +26,10 @@ export type { ListAgentsV1 } from './schemas';
  * an old CLI rejects the unknown command, and a newer CLI rejects a malformed
  * request body. Both repeat identically on retry.
  */
-const UNSUPPORTED_DELIVERED_ERRORS = [
+const UNSUPPORTED_DELIVERED_ERRORS = new Set([
   'unknown command: list_agents',
   'invalid list_agents command',
-];
+]);
 
 export type ListAgentsTarget =
   | { connectionId: string; directory?: string }
@@ -63,44 +59,29 @@ export async function listAgents(
   connection: Pick<UserWebConnection, 'sendCommand' | 'sendCommandToConnection'>,
   target: ListAgentsTarget
 ): Promise<ListAgentsResult> {
-  let raw: unknown;
-  try {
-    raw =
+  const outcome = await runListCommand({
+    send: () =>
       'sessionId' in target
-        ? await connection.sendCommand(
+        ? connection.sendCommand(
             target.sessionId,
             'list_agents',
             { protocolVersion: 1 },
             target.ownerConnectionId
           )
-        : await connection.sendCommandToConnection({
+        : connection.sendCommandToConnection({
             command: 'list_agents',
             data: {
               protocolVersion: 1,
               ...(target.directory ? { directory: target.directory } : {}),
             },
             expectedConnectionId: target.connectionId,
-          });
-  } catch (error) {
-    if (error instanceof CommandDeliveredError) {
-      return UNSUPPORTED_DELIVERED_ERRORS.includes(error.message)
-        ? { ok: false, reason: 'unsupported' }
-        : { ok: false, reason: 'transport', cause: error };
-    }
-    if (error instanceof UserWebCommandError) {
-      return RETRYABLE_RELAY_CODES.has(error.code)
-        ? { ok: false, reason: 'transport', cause: error }
-        : { ok: false, reason: 'unsupported' };
-    }
-    return { ok: false, reason: 'transport', cause: error };
-  }
-
-  try {
-    const parsed = listAgentsV1Schema.safeParse(raw);
-    return parsed.success
-      ? { ok: true, agents: parsed.data.agents }
-      : { ok: false, reason: 'invalid' };
-  } catch (error) {
-    return { ok: false, reason: 'transport', cause: error };
-  }
+          }),
+    unsupportedDeliveredErrors: UNSUPPORTED_DELIVERED_ERRORS,
+    parse: raw => {
+      const parsed = listAgentsV1Schema.safeParse(raw);
+      return parsed.success ? { ok: true, value: parsed.data.agents } : { ok: false };
+    },
+  });
+  if (!outcome.ok) return outcome;
+  return { ok: true, agents: outcome.value };
 }

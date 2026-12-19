@@ -1,4 +1,4 @@
-/* eslint-disable import/max-dependencies -- the section reads settings, controllers, status, the pairing notice, and the command channel */
+/* eslint-disable import/max-dependencies, max-lines -- one section reconciles settings, controllers, status, the pairing notice, and the command channel */
 import { browser, storage } from '#imports';
 import type { JSX } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -88,51 +88,34 @@ export const LocalAgentsSettings = (): JSX.Element => {
   /* When the status was read: a paired CLI's reachability is judged against it, not against render time. */
   const [statusReadAt, setStatusReadAt] = useState(0);
   const [pairingNotice, setPairingNotice] = useState<LocalAgentPairingNotice | null>(null);
-  const [loadError, setLoadError] = useState(false);
+  const [settingsLoadError, setSettingsLoadError] = useState(false);
+  const [controllersLoadError, setControllersLoadError] = useState(false);
+  const [statusLoadError, setStatusLoadError] = useState(false);
+  const [pairingNoticeLoadError, setPairingNoticeLoadError] = useState(false);
   const [saveError, setSaveError] = useState(false);
   /* Not tied to the rows: the background clears them before the step that can fail, so the error outlives them. */
   const [commandError, setCommandError] = useState<LocalAgentsCommand['kind'] | null>(null);
   const saveChainRef = useRef(createSerialAsyncChain());
-
-  const refresh = useCallback(async () => {
-    try {
-      const [settings, nextControllers, nextStatus, nextNotice] = await Promise.all([
-        loadLocalAgentSettings(storage),
-        loadLocalAgentControllers(storage),
-        loadLocalAgentStatus(storage),
-        loadPairingNotice(storage),
-      ]);
-
-      setEnabled(settings.enabled);
-      setControllers(nextControllers);
-      setStatus(nextStatus);
-      setStatusReadAt(Date.now());
-      setPairingNotice(nextNotice);
-      setLoadError(false);
-    } catch {
-      setLoadError(true);
-    }
-  }, []);
+  const loadError =
+    settingsLoadError || controllersLoadError || statusLoadError || pairingNoticeLoadError;
 
   useEffect(() => {
-    void refresh();
-
     const refreshSettings = async () => {
       try {
         const settings = await loadLocalAgentSettings(storage);
         setEnabled(settings.enabled);
-        setLoadError(false);
+        setSettingsLoadError(false);
       } catch {
-        setLoadError(true);
+        setSettingsLoadError(true);
       }
     };
     const refreshControllers = async () => {
       try {
         const nextControllers = await loadLocalAgentControllers(storage);
         setControllers(nextControllers);
-        setLoadError(false);
+        setControllersLoadError(false);
       } catch {
-        setLoadError(true);
+        setControllersLoadError(true);
       }
     };
     const refreshStatus = async () => {
@@ -140,20 +123,25 @@ export const LocalAgentsSettings = (): JSX.Element => {
         const nextStatus = await loadLocalAgentStatus(storage);
         setStatus(nextStatus);
         setStatusReadAt(Date.now());
-        setLoadError(false);
+        setStatusLoadError(false);
       } catch {
-        setLoadError(true);
+        setStatusLoadError(true);
       }
     };
     const refreshNotice = async () => {
       try {
         const nextNotice = await loadPairingNotice(storage);
         setPairingNotice(nextNotice);
-        setLoadError(false);
+        setPairingNoticeLoadError(false);
       } catch {
-        setLoadError(true);
+        setPairingNoticeLoadError(true);
       }
     };
+
+    void refreshSettings();
+    void refreshControllers();
+    void refreshStatus();
+    void refreshNotice();
 
     const unwatchSettings = storage.watch(LOCAL_AGENT_SETTINGS_STORAGE_KEY, () => {
       void refreshSettings();
@@ -174,7 +162,7 @@ export const LocalAgentsSettings = (): JSX.Element => {
       unwatchStatus();
       unwatchNotice();
     };
-  }, [refresh]);
+  }, []);
 
   const onToggle = useCallback(() => {
     if (enabled === undefined) {

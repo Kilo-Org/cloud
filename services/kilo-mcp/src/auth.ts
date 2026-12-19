@@ -243,20 +243,6 @@ function writeCachedIdentity(key: string, identity: VerifiedKiloIdentity): void 
   }
 }
 
-/**
- * Drop one cached verification. Accepts either the same `{ webBaseUrl, token }`
- * shape used by `verifyKiloSessionToken` or the two values positionally.
- */
-export async function invalidateKiloSessionTokenCache(
-  options: Pick<VerifyKiloSessionTokenOptions, 'webBaseUrl' | 'token'> | string,
-  token?: string
-): Promise<void> {
-  const webBaseUrl = typeof options === 'string' ? options : options.webBaseUrl;
-  const rawToken = typeof options === 'string' ? token : options.token;
-  if (rawToken === undefined) return;
-  verifiedIdentityCache.delete(sessionTokenCacheKey(webBaseUrl, rawToken));
-}
-
 /** Drop every cached verification (tests and explicit logout/reset paths). */
 export function clearKiloSessionTokenCache(): void {
   verifiedIdentityCache.clear();

@@ -132,6 +132,13 @@ jest.mock('@/lib/auth/uts-account-import', () => ({
   recordAcceptedUtsAccountImport: jest.fn(async () => undefined),
 }));
 
+const mockAssertOrgAuthorized = jest.fn<Promise<void>, unknown[]>(async () => undefined);
+jest.mock('./chatgpt-connection', () => ({
+  ...jest.requireActual('./chatgpt-connection'),
+  assertOpenAiOrganizationConnectAuthorized: (...args: unknown[]) =>
+    mockAssertOrgAuthorized(...args),
+}));
+
 let startRoute: (request: NextRequest) => Promise<Response>;
 let callbackRoute: (request: NextRequest, context: unknown) => Promise<Response>;
 let createAccountLinkingSession: typeof CreateAccountLinkingSession;
@@ -263,9 +270,11 @@ beforeEach(() => {
   findUserById.mockResolvedValue(USER);
   isLinkAllowed.mockResolvedValue(true);
   ensureMember.mockResolvedValue('owner');
+  mockAssertOrgAuthorized.mockResolvedValue(undefined);
   eligibility.mockResolvedValue(true);
   accounts.linkAccountToExistingUser.mockImplementation(async (_userId, _info, hooks) => {
     if (hooks?.beforeTx) await hooks.beforeTx();
+    if (hooks?.assertAuthorized) await hooks.assertAuthorized({} as never);
     if (hooks?.afterLinkInTx) await hooks.afterLinkInTx({} as never);
     return { success: true, user: USER };
   });
@@ -702,5 +711,39 @@ describe('standalone OpenAI BYOK connect flow', () => {
     } finally {
       process.env = prior;
     }
+  });
+
+  it('aborts org connect before persistence when in-transaction org role authorization fails', async () => {
+    const { OpenAiChatGptAuthorizationError } =
+      await import('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store');
+    const orgId = '11111111-1111-4111-8111-111111111111';
+    await authorizeConnect({ organizationId: orgId });
+    const startRes = await startRoute(
+      new NextRequest(`${APP_ORIGIN}/api/auth/openai/connect/start`, {
+        method: 'POST',
+        headers: { origin: APP_ORIGIN, host: 'app.kilo.ai', cookie: BINDING_COOKIE },
+      })
+    );
+    const { url } = (await startRes.json()) as { url: string };
+    const state = new URL(url).searchParams.get('state')!;
+    const binderCookie = extractBinderCookie(startRes);
+
+    // Pre-tx check passes as 'owner'; inside the transaction the authorization check refuses.
+    mockAssertOrgAuthorized.mockRejectedValueOnce(new OpenAiChatGptAuthorizationError());
+
+    const callbackRes = await callbackRoute(
+      new NextRequest(`${APP_ORIGIN}/auth/openai/callback?code=auth-code&state=${state}`, {
+        headers: { cookie: `${BINDING_COOKIE}; ${binderCookie}` },
+      }),
+      {}
+    );
+
+    expect(callbackRes.status).toBe(302);
+    expect(callbackRes.headers.get('location')).toBe(
+      `${APP_ORIGIN}/organizations/${orgId}/byok?openai_error=LINKING-FAILED`
+    );
+    expect(mockAssertOrgAuthorized).toHaveBeenCalledTimes(1);
+    expect(connections.saveOpenAiChatGptConnection).not.toHaveBeenCalled();
+    expect(eligibility).not.toHaveBeenCalled();
   });
 });

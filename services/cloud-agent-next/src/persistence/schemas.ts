@@ -76,6 +76,8 @@ export const EncryptedSecretEnvelopeSchema = z.object({
 
 export type EncryptedSecretEnvelope = z.infer<typeof EncryptedSecretEnvelopeSchema>;
 
+const MAX_KMS_KEY_VERSION_NAME_LENGTH = 512;
+
 /**
  * A secret envelope the Worker stored after it read the row: a legacy RSA
  * envelope, or a GCP KMS envelope bound to the row AAD the profile reader
@@ -85,7 +87,13 @@ export type EncryptedSecretEnvelope = z.infer<typeof EncryptedSecretEnvelopeSche
  */
 export const StoredSecretEnvelopeSchema = z.union([
   EncryptedSecretEnvelopeSchema,
-  aadBoundGcpKmsEnvelopeSchema,
+  // The same ciphertext budget as a legacy envelope; the AAD and wrapped DEK keep their own caps.
+  aadBoundGcpKmsEnvelopeSchema.refine(
+    envelope =>
+      envelope.ciphertext.length <= MAX_ENCRYPTED_DATA_LENGTH &&
+      envelope.kmsKeyVersionName.length <= MAX_KMS_KEY_VERSION_NAME_LENGTH,
+    'KMS envelope exceeds the stored secret limits'
+  ),
 ]);
 
 export type StoredSecretEnvelope = z.infer<typeof StoredSecretEnvelopeSchema>;

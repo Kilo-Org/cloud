@@ -120,18 +120,45 @@ export async function openStoredEnvelope(
   }
 }
 
-/** Opens every secret of a record. The KMS requests of one record run concurrently. */
+/** At most this many secrets of one read open at a time, bounding Cloud KMS bursts. */
+export const ENVELOPE_OPEN_CONCURRENCY = 8;
+
+/**
+ * Runs `work` for every item with at most `ENVELOPE_OPEN_CONCURRENCY` in flight. The first
+ * failure stops new work and rejects once the running items settle.
+ */
+export async function forEachWithConcurrency<T>(
+  items: readonly T[],
+  work: (item: T) => Promise<void>
+): Promise<void> {
+  const pending = items[Symbol.iterator]();
+  let failed = false;
+  const run = async () => {
+    for (let item = pending.next(); !item.done && !failed; item = pending.next()) {
+      try {
+        await work(item.value);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  };
+  const runners = Array.from({ length: Math.min(ENVELOPE_OPEN_CONCURRENCY, items.length) }, run);
+  const results = await Promise.allSettled(runners);
+  const rejected = results.find(result => result.status === 'rejected');
+  if (rejected) throw rejected.reason;
+}
+
+/** Opens every secret of a record through the bounded pool. */
 export async function openStoredSecrets(
   secrets: Record<string, unknown>,
   keys: EnvelopeKeys
 ): Promise<Record<string, string>> {
-  return Object.fromEntries(
-    await Promise.all(
-      Object.entries(secrets).map(
-        async ([key, value]) => [key, await openStoredEnvelope(value, keys)] as const
-      )
-    )
-  );
+  const opened: Record<string, string> = {};
+  await forEachWithConcurrency(Object.entries(secrets), async ([key, value]) => {
+    opened[key] = await openStoredEnvelope(value, keys);
+  });
+  return opened;
 }
 
 /** Plaintext env vars with the opened secrets on top; a secret wins a shared key. */

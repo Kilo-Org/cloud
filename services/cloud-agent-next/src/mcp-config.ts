@@ -10,7 +10,7 @@ import type { MCPServerConfig } from './persistence/types.js';
 import type { MCPSecretValue } from './router/schemas.js';
 import { sessionAttachMcpServersSchema } from './shared/sandbox-control-protocol.js';
 import { decryptWithPrivateKey } from './utils/encryption.js';
-import { openStoredEnvelope, type EnvelopeKeys } from './kms-envelope.js';
+import { forEachWithConcurrency, openStoredEnvelope, type EnvelopeKeys } from './kms-envelope.js';
 
 export type CliMcpServer =
   | {
@@ -255,50 +255,36 @@ async function openMcpValue(
   }
 }
 
-async function openSecretValueRecord(
-  values: Record<string, MCPSecretValue> | undefined,
-  keys: EnvelopeKeys,
-  label: string
-): Promise<Record<string, string> | undefined> {
-  if (values === undefined) return undefined;
-  return Object.fromEntries(
-    await Promise.all(
-      Object.entries(values).map(
-        async ([key, value]) => [key, await openMcpValue(value, keys, label)] as const
-      )
-    )
-  );
-}
-
 /**
  * Opens every encrypted env and header value of the servers: a legacy RSA envelope with the
- * Worker's RSA key, a KMS envelope with the leaf AAD it carries. The result holds only plaintext,
- * so `materializeMcpServers` can shape it without a key.
+ * Worker's RSA key, a KMS envelope with the leaf AAD it carries. Leaves of every server share
+ * one bounded pool, so a large configuration cannot burst Cloud KMS or the subrequest limit. The
+ * result holds only plaintext, so `materializeMcpServers` can shape it without a key.
  */
 export async function openMcpServers(
   mcpServers: Record<string, MCPServerConfig>,
   keys: EnvelopeKeys
 ): Promise<Record<string, MCPServerConfig>> {
-  return Object.fromEntries(
-    await Promise.all(
-      Object.entries(mcpServers).map(async ([name, server]): Promise<[string, MCPServerConfig]> => {
-        if (server.type === 'local') {
-          const environment = await openSecretValueRecord(
-            server.environment,
-            keys,
-            `MCP server "${name}" environment`
-          );
-          return [name, { ...server, ...(environment === undefined ? {} : { environment }) }];
-        }
-        const headers = await openSecretValueRecord(
-          server.headers,
-          keys,
-          `MCP server "${name}" headers`
-        );
-        return [name, { ...server, ...(headers === undefined ? {} : { headers }) }];
-      })
-    )
-  );
+  const opened: Record<string, MCPServerConfig> = {};
+  const leaves: Array<{ target: Record<string, MCPSecretValue>; key: string; label: string }> = [];
+  for (const [name, server] of Object.entries(mcpServers)) {
+    const field = server.type === 'local' ? 'environment' : 'headers';
+    const values = server.type === 'local' ? server.environment : server.headers;
+    if (values === undefined) {
+      opened[name] = server;
+      continue;
+    }
+    const target = { ...values };
+    opened[name] =
+      server.type === 'local' ? { ...server, environment: target } : { ...server, headers: target };
+    for (const key of Object.keys(target)) {
+      leaves.push({ target, key, label: `MCP server "${name}" ${field}` });
+    }
+  }
+  await forEachWithConcurrency(leaves, async ({ target, key, label }) => {
+    target[key] = await openMcpValue(target[key], keys, label);
+  });
+  return opened;
 }
 
 function materializeSecretValueRecord(

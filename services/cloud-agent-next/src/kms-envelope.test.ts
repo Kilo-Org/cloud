@@ -15,6 +15,8 @@ import {
   CLOUD_AGENT_KMS_ENV_KEY_NAME,
   cloudAgentEnvelopeKeys,
   createCloudAgentKmsDecrypter,
+  ENVELOPE_OPEN_CONCURRENCY,
+  forEachWithConcurrency,
   mergeEnvVarsWithStoredSecrets,
   openStoredEnvelope,
   openStoredSecrets,
@@ -156,6 +158,46 @@ describe('openStoredEnvelope', () => {
     await expect(openStoredEnvelope({ value: 'plain' }, keys)).rejects.toBeInstanceOf(
       EncryptionFormatError
     );
+  });
+});
+
+/** Lets every other runner reach its own await, without a wall-clock wait. */
+async function yieldTurns(): Promise<void> {
+  for (let turn = 0; turn < 3; turn++) await Promise.resolve();
+}
+
+describe('forEachWithConcurrency', () => {
+  it('keeps at most the bounded number of opens in flight and visits every item', async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const visited: number[] = [];
+    await forEachWithConcurrency(
+      Array.from({ length: 30 }, (_, index) => index),
+      async index => {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        await yieldTurns();
+        visited.push(index);
+        inFlight -= 1;
+      }
+    );
+    expect(peak).toBe(ENVELOPE_OPEN_CONCURRENCY);
+    expect(visited.sort((a, b) => a - b)).toEqual(Array.from({ length: 30 }, (_, index) => index));
+  });
+
+  it('stops starting new work after a failure and rejects with it', async () => {
+    const started: number[] = [];
+    await expect(
+      forEachWithConcurrency(
+        Array.from({ length: 30 }, (_, index) => index),
+        async index => {
+          started.push(index);
+          if (index === 0) throw new Error('first failed');
+          await yieldTurns();
+        }
+      )
+    ).rejects.toThrow('first failed');
+    expect(started.length).toBeLessThan(30);
   });
 });
 

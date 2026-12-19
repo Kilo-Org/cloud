@@ -245,8 +245,9 @@ describe('resolveBuilderNetworkSecret', () => {
       expect(parseSpy).toHaveBeenCalledTimes(2);
       expect(readSecret).toHaveBeenCalledTimes(1);
       expect(decryptSpy).toHaveBeenCalledTimes(1);
-      expect(store.environment).toHaveBeenCalledTimes(2);
-      expect(store.activeBuild).toHaveBeenCalledTimes(2);
+      // A miss reads live state to match, before the open and after it.
+      expect(store.environment).toHaveBeenCalledTimes(3);
+      expect(store.activeBuild).toHaveBeenCalledTimes(3);
 
       parseSpy.mockClear();
       const second = await run({ store, credential: alias });
@@ -258,8 +259,8 @@ describe('resolveBuilderNetworkSecret', () => {
       expect(parseSpy).not.toHaveBeenCalled();
       expect(readSecret).toHaveBeenCalledTimes(1);
       expect(decryptSpy).toHaveBeenCalledTimes(1);
-      expect(store.environment).toHaveBeenCalledTimes(3);
-      expect(store.activeBuild).toHaveBeenCalledTimes(3);
+      expect(store.environment).toHaveBeenCalledTimes(4);
+      expect(store.activeBuild).toHaveBeenCalledTimes(4);
 
       if (first?.type === 'network') first.allowedHosts.push('mutated.example.com');
       const third = await run({ store, credential: alias });
@@ -291,7 +292,7 @@ describe('resolveBuilderNetworkSecret', () => {
     }
   });
 
-  it('rechecks live state after opening the value on a cache miss', async () => {
+  it('rechecks live state after awaiting the private key on a cache miss', async () => {
     const grants = makeGrants();
     const { store, state } = makeStore(makeBuild(JSON.stringify(grants)));
     const alias = grantFor(grants, 'SERVICE_TOKEN').alias;
@@ -310,6 +311,7 @@ describe('resolveBuilderNetworkSecret', () => {
 
     await expect(pending).resolves.toBeNull();
     expect(readSecret).toHaveBeenCalledTimes(1);
+    expect(decryptSpy).not.toHaveBeenCalled();
   });
 
   it('expires cached state at the TTL boundary before the build deadline', async () => {

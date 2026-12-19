@@ -178,6 +178,18 @@ describe('getMcpServersForSession', () => {
     });
   });
 
+  test('drops a KMS leaf whose name cannot form an AAD and keeps the rest', async () => {
+    const legacy = storedEnvelope('token-1');
+    const { db } = createMcpServiceDb({
+      type: 'remote',
+      headers: { '': kmsEnvelope, 'X-Legacy': legacy, 'X-Plain': 'plain' },
+    });
+
+    const [server] = await getMcpServersForSession(db, PROFILE_ID);
+
+    expect(server.headers).toEqual({ 'X-Legacy': legacy, 'X-Plain': 'plain' });
+  });
+
   test('drops a tampered KMS leaf instead of reading it another way', async () => {
     const { db } = createMcpServiceDb({
       type: 'remote',

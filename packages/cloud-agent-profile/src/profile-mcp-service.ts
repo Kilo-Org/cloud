@@ -481,7 +481,12 @@ function parseSecretValueRecord(
       continue;
     }
     const parsed = anyEncryptedEnvelopeSchema.safeParse(value);
-    if (parsed.success) out[key] = bindEnvelopeAad(parsed.data, () => leafAad(key));
+    if (!parsed.success) continue;
+    try {
+      out[key] = bindEnvelopeAad(parsed.data, () => leafAad(key));
+    } catch {
+      // A KMS leaf with no valid AAD (an empty leaf name) cannot be opened, so it is dropped.
+    }
   }
   return Object.keys(out).length > 0 ? out : undefined;
 }

@@ -3,7 +3,31 @@ import { describe, expect, it } from 'vitest';
 import { bounded, makeDeadline } from './http.js';
 import { remoteMcpSignIn } from './index.js';
 import { run } from './remote-mcp-fixture.js';
-import { memoryProvider, oauthServerFor, serveOAuth } from './remote-mcp-oauth-fixture.js';
+import {
+  memoryProvider,
+  oauthServerFor,
+  serveOAuth,
+  type MemoryProvider,
+} from './remote-mcp-oauth-fixture.js';
+
+const registeredProvider = async (): Promise<{
+  readonly authProvider: MemoryProvider;
+  readonly opened: () => number;
+}> => {
+  let opened = 0;
+  const baseProvider = memoryProvider({ turnsBack: true });
+  await baseProvider.saveClientInformation?.({ client_id: 'client-1' });
+  return {
+    authProvider: {
+      ...baseProvider,
+      redirectToAuthorization: async (url: URL) => {
+        opened += 1;
+        await baseProvider.redirectToAuthorization(url);
+      },
+    },
+    opened: () => opened,
+  };
+};
 
 const caughtFrom = async (failing: () => Promise<Response>): Promise<unknown> => {
   const deadline = makeDeadline(1_000, { aborted: false });
@@ -78,16 +102,7 @@ describe('discovery redirect with an existing OAuth client registration', () => 
   it('aborts sign-in instead of opening the authorization URL', async () => {
     const served = await serveOAuth();
     const seen: (string | undefined)[] = [];
-    const baseProvider = memoryProvider({ turnsBack: true });
-    await baseProvider.saveClientInformation?.({ client_id: 'client-1' });
-    let opened = 0;
-    const authProvider = {
-      ...baseProvider,
-      redirectToAuthorization: async (url: URL) => {
-        opened += 1;
-        await baseProvider.redirectToAuthorization(url);
-      },
-    };
+    const { authProvider, opened } = await registeredProvider();
     const error = await run(
       Effect.flip(
         remoteMcpSignIn(oauthServerFor(served.url), {
@@ -103,7 +118,7 @@ describe('discovery redirect with an existing OAuth client registration', () => 
       )
     );
     expect(error.kind).toBe('unreachable');
-    expect(opened).toBe(0);
+    expect(opened()).toBe(0);
     expect(seen.length).toBeGreaterThan(0);
     expect(seen.every(redirect => redirect === 'manual')).toBe(true);
   });

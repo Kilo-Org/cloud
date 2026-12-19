@@ -29,6 +29,7 @@ const profile = {
   createProfileWithContent: vi.fn(),
   updateProfile: vi.fn(),
   deleteProfile: vi.fn(),
+  profileExistsForOwner: vi.fn(),
   verifyProfileOwnership: vi.fn(),
 };
 
@@ -210,7 +211,7 @@ beforeEach(() => {
   profile.getEnvironment.mockResolvedValue(undefined);
   profile.getEnvironmentAllocation.mockResolvedValue(null);
   profile.getProfile.mockResolvedValue(undefined);
-  profile.verifyProfileOwnership.mockResolvedValue(undefined);
+  profile.profileExistsForOwner.mockResolvedValue(true);
   claimIdempotency.mockResolvedValue({
     kind: 'fresh',
     resourceId: '00000000-0000-4000-8000-0000000000e1',
@@ -514,7 +515,7 @@ describe('/v1/profiles', () => {
       'user-1',
       expect.objectContaining({ name: 'default' })
     );
-    expect(profile.verifyProfileOwnership).not.toHaveBeenCalled();
+    expect(profile.profileExistsForOwner).not.toHaveBeenCalled();
     expect(profile.getProfile).not.toHaveBeenCalled();
   });
 
@@ -563,7 +564,7 @@ describe('/v1/profiles', () => {
       )
     );
     expect(error.status).toBe(404);
-    expect(profile.verifyProfileOwnership).not.toHaveBeenCalled();
+    expect(profile.profileExistsForOwner).not.toHaveBeenCalled();
   });
 
   it('answers a missing organization profile read with 404 without rechecking ownership', async () => {
@@ -580,7 +581,7 @@ describe('/v1/profiles', () => {
     );
     expect(error.status).toBe(404);
     expect(profile.getProfile).toHaveBeenCalledTimes(1);
-    expect(profile.verifyProfileOwnership).not.toHaveBeenCalled();
+    expect(profile.profileExistsForOwner).not.toHaveBeenCalled();
   });
 
   it('runs organization membership concurrently with the profile read', async () => {
@@ -597,7 +598,7 @@ describe('/v1/profiles', () => {
     );
     expect(access).toHaveBeenCalledTimes(1);
     expect(profile.getProfile).toHaveBeenCalledTimes(1);
-    expect(profile.verifyProfileOwnership).not.toHaveBeenCalled();
+    expect(profile.profileExistsForOwner).not.toHaveBeenCalled();
     accessGate.resolve('manage');
     profileGate.resolve(profileResponse);
     const response = await pending;
@@ -646,11 +647,9 @@ describe('/v1/profiles', () => {
     expect(error.status).toBe(404);
   });
 
-  it('runs organization membership and ownership bottom checks concurrently', async () => {
+  it('checks organization membership before deleting and leaves ownership to the delete', async () => {
     const accessGate = deferred<'manage'>();
-    const ownershipGate = deferred<undefined>();
     access.mockReturnValue(accessGate.promise);
-    profile.verifyProfileOwnership.mockReturnValue(ownershipGate.promise);
     profile.deleteProfile.mockResolvedValue(undefined);
     const pending = profileHandlers['DELETE /v1/profiles/:id'](
       context(
@@ -660,22 +659,19 @@ describe('/v1/profiles', () => {
       )
     );
     expect(access).toHaveBeenCalledTimes(1);
-    expect(profile.verifyProfileOwnership).toHaveBeenCalledTimes(1);
+    expect(profile.deleteProfile).not.toHaveBeenCalled();
     accessGate.resolve('manage');
-    ownershipGate.resolve(undefined);
     const response = await pending;
     expect(response.status).toBe(200);
+    expect(profile.deleteProfile).toHaveBeenCalledTimes(1);
+    expect(profile.profileExistsForOwner).not.toHaveBeenCalled();
   });
 
-  it('gives each concurrent organization ownership check its own single-connection client', async () => {
+  it('uses one database client for organization access and one for the delete', async () => {
     const accessDb = { select: vi.fn(), transaction: vi.fn() };
-    const ownershipDb = { select: vi.fn(), transaction: vi.fn() };
     const deleteDb = { select: vi.fn(), transaction: vi.fn() };
     getPgDb.mockReset();
-    getPgDb
-      .mockReturnValueOnce(accessDb)
-      .mockReturnValueOnce(ownershipDb)
-      .mockReturnValueOnce(deleteDb);
+    getPgDb.mockReturnValueOnce(accessDb).mockReturnValueOnce(deleteDb);
     profile.deleteProfile.mockResolvedValue(undefined);
     const response = await profileHandlers['DELETE /v1/profiles/:id'](
       context(
@@ -685,25 +681,22 @@ describe('/v1/profiles', () => {
       )
     );
     expect(response.status).toBe(200);
-    expect(getPgDb).toHaveBeenCalledTimes(3);
+    expect(getPgDb).toHaveBeenCalledTimes(2);
     expect(access).toHaveBeenCalledWith(
       accessDb,
       { type: 'organization', id: organization.principal.orgId },
       'user-1'
     );
-    expect(profile.verifyProfileOwnership).toHaveBeenCalledWith(ownershipDb, profileResponse.id, {
-      type: 'organization',
-      id: organization.principal.orgId,
-    });
     expect(profile.deleteProfile).toHaveBeenCalledWith(deleteDb, profileResponse.id, {
       type: 'organization',
       id: organization.principal.orgId,
     });
+    expect(profile.verifyProfileOwnership).not.toHaveBeenCalled();
   });
 
   it('keeps the role refusal ahead of a missing ownership row', async () => {
     access.mockResolvedValue('read');
-    profile.verifyProfileOwnership.mockRejectedValue(notFoundError());
+    profile.deleteProfile.mockRejectedValue(notFoundError());
     const error = await failure(
       profileHandlers['DELETE /v1/profiles/:id'](
         context(
@@ -715,10 +708,22 @@ describe('/v1/profiles', () => {
     );
     expect(error.status).toBe(403);
     expect(error.code).toBe('insufficient_role');
+    expect(profile.deleteProfile).not.toHaveBeenCalled();
+  });
+
+  it('normalizes a missing profile delete to 404', async () => {
+    profile.deleteProfile.mockRejectedValue(notFoundError());
+    const error = await failure(
+      profileHandlers['DELETE /v1/profiles/:id'](
+        context(`https://x.test/v1/profiles/${profileResponse.id}`, { id: profileResponse.id })
+      )
+    );
+    expect(error.status).toBe(404);
+    expect(error.code).toBe('not_found');
+    expect(error.message).toBe('No such profile');
   });
 
   it('refuses to delete a profile a webhook trigger still uses', async () => {
-    profile.verifyProfileOwnership.mockResolvedValue(undefined);
     profile.deleteProfile.mockRejectedValue(
       Object.assign(new Error('restrict'), { code: '23001' })
     );
@@ -820,7 +825,7 @@ describe('idempotent configuration creates', () => {
     expect(response.status).toBe(201);
     expect(response.headers.get('location')).toBe(`/v1/profiles/${profileResponse.id}`);
     expect(profile.createProfileWithContent).not.toHaveBeenCalled();
-    expect(profile.verifyProfileOwnership).toHaveBeenCalledTimes(1);
+    expect(profile.profileExistsForOwner).toHaveBeenCalledTimes(1);
     expect(profile.getProfile).not.toHaveBeenCalled();
   });
 
@@ -857,7 +862,7 @@ describe('idempotent configuration creates', () => {
       body: { id: profileResponse.id },
       resourceId: profileResponse.id,
     });
-    profile.verifyProfileOwnership.mockRejectedValue(notFoundError());
+    profile.profileExistsForOwner.mockResolvedValue(false);
     const error = await failure(
       profileHandlers['POST /v1/profiles'](
         context(
@@ -874,7 +879,7 @@ describe('idempotent configuration creates', () => {
     );
     expect(error.status).toBe(404);
     expect(profile.createProfileWithContent).not.toHaveBeenCalled();
-    expect(profile.verifyProfileOwnership).toHaveBeenCalledTimes(1);
+    expect(profile.profileExistsForOwner).toHaveBeenCalledTimes(1);
     expect(profile.getProfile).not.toHaveBeenCalled();
   });
 
@@ -901,7 +906,7 @@ describe('idempotent configuration creates', () => {
     expect(response.status).toBe(201);
     expect(response.headers.get('location')).toBe(`/v1/profiles/${profileResponse.id}`);
     expect(profile.createProfileWithContent).not.toHaveBeenCalled();
-    expect(profile.verifyProfileOwnership).toHaveBeenCalledTimes(1);
+    expect(profile.profileExistsForOwner).toHaveBeenCalledTimes(1);
     expect(profile.getProfile).not.toHaveBeenCalled();
   });
 
@@ -913,7 +918,7 @@ describe('idempotent configuration creates', () => {
       complete: vi.fn().mockResolvedValue(undefined),
       fail: vi.fn(),
     });
-    profile.verifyProfileOwnership.mockRejectedValue(notFoundError());
+    profile.profileExistsForOwner.mockResolvedValue(false);
     profile.createProfileWithContent.mockResolvedValue(profileResponse);
     const response = await profileHandlers['POST /v1/profiles'](
       context(
@@ -929,7 +934,7 @@ describe('idempotent configuration creates', () => {
     );
     expect(response.status).toBe(201);
     expect(response.headers.get('location')).toBe(`/v1/profiles/${profileResponse.id}`);
-    expect(profile.verifyProfileOwnership).toHaveBeenCalledTimes(1);
+    expect(profile.profileExistsForOwner).toHaveBeenCalledTimes(1);
     expect(profile.createProfileWithContent).toHaveBeenCalledTimes(1);
     expect(profile.getProfile).not.toHaveBeenCalled();
   });
@@ -1008,7 +1013,7 @@ describe('idempotent configuration creates', () => {
       complete: vi.fn().mockResolvedValue(undefined),
       fail,
     });
-    profile.verifyProfileOwnership.mockRejectedValue(new Error('database unavailable'));
+    profile.profileExistsForOwner.mockRejectedValue(new Error('database unavailable'));
     await expect(
       profileHandlers['POST /v1/profiles'](
         context(
@@ -1051,7 +1056,7 @@ describe('idempotent configuration creates', () => {
     );
     expect(response.status).toBe(201);
     expect(response.headers.get('location')).toBe(`/v1/profiles/${profileResponse.id}`);
-    expect(profile.verifyProfileOwnership).not.toHaveBeenCalled();
+    expect(profile.profileExistsForOwner).not.toHaveBeenCalled();
     expect(profile.getProfile).not.toHaveBeenCalled();
     expect(complete).toHaveBeenCalledWith({
       status: 201,
@@ -1099,13 +1104,31 @@ describe('configuration id validation', () => {
       )
     );
     expect(error.status).toBe(404);
-    expect(profile.verifyProfileOwnership).not.toHaveBeenCalled();
+    expect(profile.profileExistsForOwner).not.toHaveBeenCalled();
     expect(profile.getProfile).not.toHaveBeenCalled();
     expect(access).not.toHaveBeenCalled();
   });
 
+  it('normalizes a missing profile update to 404', async () => {
+    profile.updateProfile.mockRejectedValue(notFoundError());
+    const error = await failure(
+      profileHandlers['PATCH /v1/profiles/:id'](
+        context(
+          `https://x.test/v1/profiles/${profileResponse.id}`,
+          { id: profileResponse.id },
+          personal,
+          { name: 'renamed' }
+        )
+      )
+    );
+    expect(error.status).toBe(404);
+    expect(error.code).toBe('not_found');
+    expect(error.message).toBe('No such profile');
+    expect(profile.verifyProfileOwnership).not.toHaveBeenCalled();
+    expect(profile.profileExistsForOwner).not.toHaveBeenCalled();
+  });
+
   it('maps a duplicate profile rename to 409', async () => {
-    profile.verifyProfileOwnership.mockResolvedValue(undefined);
     profile.updateProfile.mockRejectedValue(Object.assign(new Error('dup'), { code: '23505' }));
     const error = await failure(
       profileHandlers['PATCH /v1/profiles/:id'](

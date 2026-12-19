@@ -269,11 +269,14 @@ export function createPreparationOutputBuffer(options: {
     if (timer !== undefined && timerDeadline !== undefined && timerDeadline <= deadline) return;
     stopTimer();
     timerDeadline = deadline;
-    timer = setTimeout(() => {
-      timer = undefined;
-      timerDeadline = undefined;
-      flush();
-    }, Math.max(0, deadline - current));
+    timer = setTimeout(
+      () => {
+        timer = undefined;
+        timerDeadline = undefined;
+        flush();
+      },
+      Math.max(0, deadline - current)
+    );
   }
 
   function persistEntry(entry: BufferedOutputEntry): void {
@@ -354,7 +357,8 @@ export function createPreparationOutputBuffer(options: {
     input: Parameters<PreparationOutputBuffer['recordOutput']>[0]
   ): StoredEvent | null {
     const key = `${input.attemptId}\u0000${input.stepId}`;
-    const current = input.timestamp ?? now();
+    const nowMs = now();
+    const timestamp = input.timestamp ?? nowMs;
     let entry = entries.get(key);
     if (entry === undefined) {
       while (entries.size >= maxEntries) {
@@ -367,9 +371,11 @@ export function createPreparationOutputBuffer(options: {
       const attemptRow = eventQueries.findByEntityId(attemptEntityId(input.attemptId));
       const attemptSnapshot = attemptRow ? parseSnapshot(attemptRow.payload) : null;
       if (attemptSnapshot?.action !== 'attempt_snapshot') return null;
+      if (attemptSnapshot.attempt.status !== 'running') return null;
       const stepRow = eventQueries.findByEntityId(stepEntityId(input.attemptId, input.stepId));
       const stepSnapshot = stepRow ? parseSnapshot(stepRow.payload) : null;
       if (stepSnapshot?.action !== 'step_snapshot') return null;
+      if (stepSnapshot.stepSnapshot.status !== 'running') return null;
       let baseRevision = Math.max(
         attemptSnapshot.attempt.revision,
         stepSnapshot.stepSnapshot.revision
@@ -382,9 +388,9 @@ export function createPreparationOutputBuffer(options: {
       entry = {
         attemptId: input.attemptId,
         stepId: input.stepId,
-        timestamp: current,
+        timestamp,
         lastRevision: baseRevision,
-        lastUsedAt: current,
+        lastUsedAt: nowMs,
         pendingTail: '',
         pendingTruncated: false,
         dirty: false,
@@ -402,8 +408,8 @@ export function createPreparationOutputBuffer(options: {
 
     const revision = entry.lastRevision + 1;
     entry.lastRevision = revision;
-    entry.lastUsedAt = current;
-    entry.timestamp = current;
+    entry.lastUsedAt = nowMs;
+    entry.timestamp = timestamp;
     const tail = utf8Tail(entry.pendingTail + input.output, maxBufferedBytes);
     entry.pendingTail = tail.text;
     entry.pendingTruncated = entry.pendingTruncated || tail.truncated;
@@ -416,7 +422,7 @@ export function createPreparationOutputBuffer(options: {
       attemptId: input.attemptId,
       triggerMessageId: input.triggerMessageId,
       revision,
-      timestamp: current,
+      timestamp,
       step: input.step,
       message: input.message,
       action: 'step_output',
@@ -429,7 +435,7 @@ export function createPreparationOutputBuffer(options: {
       session_id: sessionId,
       stream_event_type: 'preparing',
       payload: JSON.stringify(data),
-      timestamp: current,
+      timestamp,
     };
     broadcast(stored);
     return stored;

@@ -522,9 +522,7 @@ describe('preparation output buffering', () => {
       timestamp: 6100,
     });
     expect(
-      getPreparationSnapshots(eventQueries).some(row =>
-        row.payload.includes('pending output more')
-      )
+      getPreparationSnapshots(eventQueries).some(row => row.payload.includes('pending output more'))
     ).toBe(true);
 
     buffer.recordOutput({
@@ -536,16 +534,27 @@ describe('preparation output buffering', () => {
       output: ' final',
       timestamp: 6150,
     });
-    expect(
-      listPreparationAttempts(eventQueries)[0]?.steps.find(step => step.id === 'phase:kilo_server')
-        ?.revision
-    ).toBe(5);
+    const attempts = listPreparationAttempts(eventQueries);
+    const stepBeforeLifecycle = attempts[0]?.steps.find(step => step.id === 'phase:kilo_server');
+    expect(stepBeforeLifecycle?.revision).toBe(5);
+
+    // Buffer one more chunk with no read in between: the lifecycle transition
+    // itself must persist it before closing the step.
+    buffer.recordOutput({
+      attemptId,
+      triggerMessageId: 'msg-1',
+      step: 'kilo_server',
+      message: 'Starting Kilo output',
+      stepId: 'phase:kilo_server',
+      output: ' pending',
+      timestamp: 6200,
+    });
 
     materializePreparationEvent(eventQueries, storedEvent(6200), {
       version: 2,
       attemptId,
       triggerMessageId: 'msg-1',
-      revision: 6,
+      revision: 7,
       timestamp: 6200,
       step: 'kilo_server',
       message: 'Starting Kilo',
@@ -555,8 +564,45 @@ describe('preparation output buffering', () => {
 
     const step = readStep(eventQueries, attemptId, 'phase:kilo_server');
     expect(step.status).toBe('completed');
-    expect(step.outputTail).toBe('pending output more final');
-    expect(step.revision).toBe(6);
+    expect(step.outputTail).toBe('pending output more final pending');
+    expect(step.revision).toBe(7);
+  });
+
+  it('keys warm entry expiry to the wall clock while preserving payload timestamps', () => {
+    const eventQueries = createMemoryEventQueries();
+    const { attemptId } = seedRunningAttempt(eventQueries);
+    let now = 10_000;
+    const buffer = createPreparationOutputBuffer({
+      eventQueries,
+      sessionId: 'sess-1',
+      broadcast: () => {},
+      flushDelayMs: 0,
+      entryTtlMs: 1000,
+      now: () => now,
+    });
+    buffer.recordOutput({
+      attemptId,
+      triggerMessageId: 'msg-1',
+      step: 'kilo_server',
+      message: 'Starting Kilo output',
+      stepId: 'phase:kilo_server',
+      output: 'hello',
+      timestamp: 6000,
+    });
+    buffer.flush();
+    expect(buffer.entryCount()).toBe(1);
+    const snapshotRow = eventQueries.findByEntityId(
+      `preparation/attempt/${attemptId}/step/phase:kilo_server`
+    );
+    expect(snapshotRow?.timestamp).toBe(6000);
+
+    now += 500;
+    buffer.flush();
+    expect(buffer.entryCount()).toBe(1);
+    now += 1000;
+    buffer.flush();
+    expect(buffer.entryCount()).toBe(0);
+    expect(readStep(eventQueries, attemptId, 'phase:kilo_server').outputTail).toBe('hello');
   });
 
   it('bounds entries with LRU eviction, expires warm entries, and cancels on wipe', () => {

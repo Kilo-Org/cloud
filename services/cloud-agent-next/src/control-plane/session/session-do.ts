@@ -268,6 +268,7 @@ import { isControlSession, sessionIdFromDoName } from '../../session-identity.js
 import {
   createPreparationOutputBuffer,
   finalizePreparationAttempt,
+  PREPARATION_OUTPUT_CACHE_MAX_ENTRIES,
   getPreparationSnapshots,
   listPreparationAttempts,
   readLatestPreparationAttemptForMessage,
@@ -7360,11 +7361,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     completed?: PersonalSessionDeletionReceipt,
     consumedBotLaunch = this.metadata?.auth.botRuntime === true
   ): Promise<void> {
-    // Cancel before any await so a timer cannot write back into wiped storage.
-    this.cancelPreparationOutput();
     const locator = await this.acceptedHandleLocatorForWipe();
-    // A later flush must not write buffered text back into wiped storage.
+    // A later flush must not write buffered text or preparation output into wiped storage.
     this.partText.clear();
+    this.cancelPreparationOutput();
     const metadata = this.metadata;
     const generation = this.ctx.storage.kv.get<string>(DELETE_GENERATION_KEY);
     const kiloSessionId = metadata?.auth.kiloSessionId;
@@ -8620,6 +8620,19 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     this.setupOutputSteps.clear();
   }
 
+  private rememberSetupOutputStep(
+    mappingKey: string,
+    value: { stepId: string; triggerMessageId: string; step: PreparingStep }
+  ): void {
+    this.setupOutputSteps.delete(mappingKey);
+    this.setupOutputSteps.set(mappingKey, value);
+    while (this.setupOutputSteps.size > PREPARATION_OUTPUT_CACHE_MAX_ENTRIES) {
+      const oldestKey = this.setupOutputSteps.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.setupOutputSteps.delete(oldestKey);
+    }
+  }
+
   private preparationRecorder(
     attemptId: string,
     triggerMessageId: string
@@ -8657,7 +8670,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (isOutput) {
       const cached = this.setupOutputSteps.get(mappingKey);
       if (cached !== undefined) {
-        this.preparationOutputBuffer.recordOutput({
+        const recorded = this.preparationOutputBuffer.recordOutput({
           attemptId,
           triggerMessageId: cached.triggerMessageId,
           step: cached.step,
@@ -8666,6 +8679,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           output: event.properties.output,
           timestamp: Date.now(),
         });
+        // A lifecycle transition could have settled the step while the mapping
+        // was warm; drop it so later chunks take the validated slow path.
+        if (recorded === null) this.setupOutputSteps.delete(mappingKey);
         return;
       }
       // A slow output path after eviction/no cached step: flush pending output
@@ -8749,7 +8765,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
 
     if (isOutput) {
-      this.setupOutputSteps.set(mappingKey, {
+      this.rememberSetupOutputStep(mappingKey, {
         stepId,
         triggerMessageId: attempt.triggerMessageId,
         step: phaseKey as PreparingStep,
@@ -8766,7 +8782,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       return;
     }
     if (event.type === CONTROL_PLANE_SETUP_EVENTS.started) {
-      this.setupOutputSteps.set(mappingKey, {
+      this.rememberSetupOutputStep(mappingKey, {
         stepId,
         triggerMessageId: attempt.triggerMessageId,
         step: phaseKey as PreparingStep,

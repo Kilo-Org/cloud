@@ -693,8 +693,7 @@ describe('POST bodies NextAuth parses', () => {
   ])('passes a valid %s body through to NextAuth unread', async (contentType, body, expected) => {
     mockNextAuthHttpHandler.mockImplementationOnce(async request =>
       Response.json({
-        received:
-          contentType === 'application/json' ? await request.json() : await request.text(),
+        received: contentType === 'application/json' ? await request.json() : await request.text(),
       })
     );
     const response = await POST(

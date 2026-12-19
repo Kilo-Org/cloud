@@ -53,19 +53,10 @@ import { secondsInDay } from 'date-fns/constants';
 import type { AdapterUser } from 'next-auth/adapters';
 import assert from 'node:assert';
 import { createHash, randomBytes } from 'node:crypto';
-import {
-  kilocode_users,
-  organization_memberships,
-  organizations,
-  user_auth_provider,
-} from '@kilocode/db/schema';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
-import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { and, eq, inArray } from 'drizzle-orm';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 import { captureException } from '@sentry/nextjs';
-import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import type { AccountLinkingSession } from '@/lib/account-linking-session';
 import {
@@ -121,20 +112,23 @@ import {
 } from '@kilocode/web-shared/lib/auth/openai/config';
 import {
   createOpenAiChatGptConnectionSealingKey,
-  markOpenAiChatGptNotEligible,
   OpenAiChatGptAuthorizationError,
   openAiChatGptPersonalOwner,
   openAiChatGptSharedServicesOwner,
-  saveOpenAiChatGptConnection,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import type {
   OpenAiChatGptOwner,
   OpenAiChatGptSealingKey,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import {
-  OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE,
-  probeOpenAiChatGptEligibility,
-} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/eligibility';
+  assertOpenAiOrganizationConnectAuthorized,
+  openAiChatGptConnectFailureUrl,
+  parseOpenAiProfile,
+  persistOpenAiChatGptConnection,
+  probeAndMarkOpenAiChatGptEligibility,
+  saveOpenAiChatGptConnectionInCallback,
+} from '@/lib/auth/openai/chatgpt-connection';
+export { parseOpenAiProfile } from '@/lib/auth/openai/chatgpt-connection';
 import { claudeSignInProvider } from '@/lib/auth/claude/sign-in-provider';
 import {
   CLAUDE_OIDC_ISSUER,
@@ -167,10 +161,7 @@ import {
 import { isWebSessionRevoked } from '@kilocode/web-shared/lib/web-session-revocation';
 import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
 import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
-import {
-  effectiveMembershipRole,
-  ensureMemberOrganizationAccess,
-} from '@kilocode/web-shared/routers/organizations/utils';
+import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { logScopedOpenAiNextAuth } from '@kilocode/web-shared/lib/auth/next-auth-logger';
 
 const turnstileFailureCode = {
@@ -319,28 +310,6 @@ export function parseWorkOsProfile(profile: {
   };
 }
 
-const openAiProfileSchema = z.object({
-  sub: z.string().trim().min(1),
-  email: z.string().email(),
-  name: z.string().nullish(),
-  picture: z.string().nullish(),
-});
-
-/**
- * Maps the verified OpenAI ID-token claims to a NextAuth user. `sub` is the
- * stable external identity: it is the only claim used to bind the account, so
- * a missing or empty subject is rejected rather than coerced.
- */
-export function parseOpenAiProfile(profile: unknown) {
-  const parsedProfile = openAiProfileSchema.parse(profile);
-  return {
-    id: parsedProfile.sub,
-    email: parsedProfile.email,
-    name: parsedProfile.name?.trim() || parsedProfile.email.split('@')[0],
-    image: parsedProfile.picture ?? null,
-  };
-}
-
 function createGoogleAccountInfo(
   account: Account,
   user: NextUser | AdapterUser,
@@ -426,235 +395,6 @@ function createClaudeAccountInfo(
     provider_account_id: `${CLAUDE_OIDC_ISSUER}#${account.providerAccountId}`,
     display_name: null,
   };
-}
-
-/**
- * Stores a delegated grant only. Flag-on authentication never calls this;
- * flag-off sign-in retains its combined behavior. An identity-only or refused
- * grant must not overwrite a working connection.
- */
-async function saveOpenAiChatGptConnectionInCallback(
-  userId: string,
-  account: Account,
-  profile: Profile | undefined,
-  scopedOwner?: OpenAiChatGptOwner,
-  options: {
-    providerAccountId?: string;
-    executor?: DrizzleTransaction;
-    sealingKey?: OpenAiChatGptSealingKey;
-    skipAssertAuthorized?: boolean;
-  } = {}
-): Promise<{ owner: OpenAiChatGptOwner; accessToken: string; credentialKeyId: string } | null> {
-  const accessToken = account.access_token;
-  const subject = (profile as { sub?: unknown } | undefined)?.sub;
-  if (!accessToken || typeof subject !== 'string' || subject.trim() === '') return null;
-  if (!isOpenAiTokenSharingGrant(account)) return null;
-
-  const email = (profile as { email?: unknown } | undefined)?.email;
-  const owner: OpenAiChatGptOwner = scopedOwner ?? openAiChatGptPersonalOwner(userId);
-  const organizationId = owner.organizationId;
-  const requiredRoles =
-    owner.scope === 'shared_services' ? (['owner', 'admin'] as const) : undefined;
-  const { credentialKeyId } = await saveOpenAiChatGptConnection(
-    owner,
-    {
-      access_token: accessToken,
-      ...(account.refresh_token ? { refresh_token: account.refresh_token } : {}),
-      expires_at: account.expires_at ?? Math.floor(Date.now() / 1000) + 3600,
-      ...(account.scope ? { scope: account.scope } : {}),
-      ...(account.token_type ? { token_type: account.token_type } : {}),
-      issuer: OPENAI_ISSUER,
-      client_id: OPENAI_CLIENT_ID,
-      subject,
-      ...(typeof email === 'string' && email ? { email } : {}),
-      connected_at: new Date().toISOString(),
-      status: 'connected',
-    },
-    userId,
-    organizationId || options.executor || options.sealingKey
-      ? {
-          ...(options.executor ? { executor: options.executor } : {}),
-          ...(options.sealingKey ? { sealingKey: options.sealingKey } : {}),
-          ...(organizationId && !options.skipAssertAuthorized
-            ? {
-                assertAuthorized: (tx: DrizzleTransaction) =>
-                  assertOpenAiOrganizationConnectAuthorized(
-                    tx,
-                    userId,
-                    organizationId,
-                    requiredRoles,
-                    options.providerAccountId ?? account.providerAccountId
-                  ),
-              }
-            : {}),
-        }
-      : undefined
-  );
-  return { owner, accessToken, credentialKeyId };
-}
-
-async function probeAndMarkOpenAiChatGptEligibility(saved: {
-  owner: OpenAiChatGptOwner;
-  accessToken: string;
-  credentialKeyId: string;
-}): Promise<void> {
-  if (!(await probeOpenAiChatGptEligibility(saved.accessToken))) {
-    await markOpenAiChatGptNotEligible(saved.owner, {
-      accessToken: saved.accessToken,
-      credentialKeyId: saved.credentialKeyId,
-      message: OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE,
-    });
-  }
-}
-
-async function persistOpenAiChatGptConnection(
-  userId: string,
-  account: Account,
-  profile: Profile | undefined,
-  scopedOwner?: OpenAiChatGptOwner,
-  providerAccountId?: string
-): Promise<void> {
-  try {
-    const saved = await saveOpenAiChatGptConnectionInCallback(
-      userId,
-      account,
-      profile,
-      scopedOwner,
-      {
-        providerAccountId,
-      }
-    );
-    if (!saved) return;
-    await probeAndMarkOpenAiChatGptEligibility(saved);
-  } catch (error) {
-    if (error instanceof OpenAiChatGptAuthorizationError) throw error;
-    if (scopedOwner !== undefined) {
-      warnInSentry('Scoped ChatGPT connection could not be persisted');
-      return;
-    }
-    captureException(error, {
-      tags: { operation: 'openai_chatgpt_connection_persist' },
-    });
-  }
-}
-
-/**
- * Re-verifies the connector's live effective membership inside the credential
- * write transaction. Locking the organization and the connector's membership
- * rows `FOR SHARE` serializes against a concurrent demotion or removal: that
- * transaction's row update waits for the write to commit, or commits first
- * and this recheck reads the revoked role. Inherited parent-organization
- * roles count exactly as the link-start helper reads them; the Kilo
- * platform-admin flag never stands in for the role, because the connection
- * is an organization credential.
- *
- * Lock order matches account erasure — the user row first, then the
- * membership rows — so this transaction and an erasure cannot deadlock:
- * erasure takes the user row `FOR UPDATE` before it deletes memberships,
- * and this recheck takes the user row `FOR SHARE` before it locks them.
- * The target and parent organizations lock between the two, in sorted id
- * order, so concurrent connects against the same pair take them in one
- * order. A soft-deleted target never admits a write, and an admission that
- * comes only through inheritance requires a live parent.
- *
- * The recheck also refuses when another user already owns this provider
- * subject: the organization credential is written before the provider link
- * (see the signIn callback), so a foreign owner must stop the write here
- * rather than leave a credential for a link that will be refused.
- */
-async function assertOpenAiOrganizationConnectAuthorized(
-  tx: DrizzleTransaction,
-  userId: string,
-  organizationId: string,
-  requiredRoles: readonly OrganizationRole[] | undefined,
-  providerAccountId?: string,
-  options: { userAlreadyLocked?: boolean } = {}
-): Promise<boolean> {
-  if (!options.userAlreadyLocked) {
-    const [user] = await tx
-      .select({
-        id: kilocode_users.id,
-        blocked_reason: kilocode_users.blocked_reason,
-        blocked_at: kilocode_users.blocked_at,
-      })
-      .from(kilocode_users)
-      .where(eq(kilocode_users.id, userId))
-      .for('share')
-      .limit(1);
-    if (!user || isBlockedAccount(user)) return false;
-  }
-
-  const [target] = await tx
-    .select({ parentId: organizations.parent_organization_id })
-    .from(organizations)
-    .where(eq(organizations.id, organizationId))
-    .limit(1);
-  if (!target) return false;
-  const parentId = target.parentId;
-  const organizationIds = [...new Set([organizationId, ...(parentId ? [parentId] : [])])].sort();
-  const orgRows = await tx
-    .select({
-      id: organizations.id,
-      deletedAt: organizations.deleted_at,
-      parentId: organizations.parent_organization_id,
-    })
-    .from(organizations)
-    .where(inArray(organizations.id, organizationIds))
-    .orderBy(organizations.id)
-    .for('share');
-  const targetRow = orgRows.find(row => row.id === organizationId);
-  // Confirm the child's parent did not change between the pre-lock read and
-  // locking the hierarchy rows: a concurrent reparent could otherwise leave the
-  // new parent unlocked.
-  if (!targetRow || targetRow.deletedAt !== null || targetRow.parentId !== parentId) return false;
-
-  const membershipRows = await tx
-    .select({
-      id: organization_memberships.id,
-      organizationId: organization_memberships.organization_id,
-      role: organization_memberships.role,
-    })
-    .from(organization_memberships)
-    .where(eq(organization_memberships.kilo_user_id, userId))
-    .for('share');
-
-  if (providerAccountId) {
-    const [foreignOwner] = await tx
-      .select({ kiloUserId: user_auth_provider.kilo_user_id })
-      .from(user_auth_provider)
-      .where(
-        and(
-          eq(user_auth_provider.provider, 'openai'),
-          eq(user_auth_provider.provider_account_id, providerAccountId)
-        )
-      )
-      .limit(1);
-    if (foreignOwner && foreignOwner.kiloUserId !== userId) return false;
-  }
-
-  const rows = await loadEffectiveMembershipRows(userId, organizationId, tx);
-  if (effectiveMembershipRole(rows, requiredRoles) === null) return false;
-  if (parentId) {
-    const admittedDirectly = membershipRows.some(
-      row =>
-        row.organizationId === organizationId &&
-        (requiredRoles === undefined || (requiredRoles as readonly string[]).includes(row.role))
-    );
-    const parentRow = orgRows.find(row => row.id === parentId);
-    if (!admittedDirectly && (!parentRow || parentRow.deletedAt !== null)) return false;
-  }
-  return true;
-}
-
-/**
- * Where a refused shared-services authorization returns: the organization's
- * BYOK page, whose card renders the `openai_error` code. The generic
- * account-linking failure page cannot carry the organization, so the refusal
- * would land on a page with no card to show it.
- */
-function openAiChatGptConnectFailureUrl(organizationId: string, error: AuthErrorType): string {
-  const query = new URLSearchParams({ openai_error: error });
-  return `/organizations/${organizationId}/byok?${query.toString()}`;
 }
 
 /**

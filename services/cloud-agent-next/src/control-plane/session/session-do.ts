@@ -230,7 +230,6 @@ import {
   issuedRuntimeTokenAuth,
   RUNTIME_AUTHORIZATION_KEY,
   renewStoredRuntimeAuthorization,
-  runtimeTokenAudienceMode,
 } from '../../session/runtime-authorization-persistence.js';
 import {
   type HeldRuntimeToken,
@@ -3423,9 +3422,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (this.hasFactoryGrant() || this.metadata?.auth.runtimeCredentialKind === 'uts-inference')
       return null;
     if (this.hasSharedScope()) {
-      // A caller without a destination cannot be served under a split issuer
-      // mode, so it never asks the scope members. An invalid mode throws here.
-      if (target === undefined && runtimeTokenAudienceMode() !== 'combined') {
+      // A caller without a destination cannot be served: tokens are issued per
+      // destination, so it never asks the scope members.
+      if (target === undefined) {
         logRuntimeAuthorizationDiagnostic(
           this.metadata?.identity.sessionId,
           'renewal',
@@ -3739,7 +3738,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return renewStoredRuntimeAuthorization({
       metadata,
       beforeRenew,
-      audienceMode: () => runtimeTokenAudienceMode(),
       destination,
       getAuthorization: () => this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY),
       putAuthorization: authorization =>
@@ -3749,12 +3747,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(updated));
         this.metadata = updated;
       },
-      renew: (authorization, audienceMode) =>
+      renew: authorization =>
         renewRuntimeAuthorization({
           authorization,
           secret,
           connectionString: this.env.HYPERDRIVE.connectionString,
-          audienceMode,
+          audienceMode: 'per-destination',
           onBindingRejected: reason =>
             logRuntimeAuthorizationDiagnostic(
               metadata?.identity.sessionId,

@@ -99,10 +99,12 @@ vi.mock(import('../sandbox-placement.js'), async importOriginal => ({
     sandboxKind: 'isolated',
   }),
 }));
-vi.mock('../telemetry/session-reports.js', () => ({
-  createCloudAgentSessionReport: async () => undefined,
-  recordCloudAgentSandboxIdentity: async () => undefined,
-  recordCloudAgentSessionFailure: async () => undefined,
+vi.mock('../telemetry/report-store.js', () => ({
+  createCloudAgentReportStore: () => ({
+    createSessionReport: async () => undefined,
+    recordSandboxIdentity: async () => ({ applied: true }),
+    recordSessionFailure: async () => ({ applied: true }),
+  }),
 }));
 
 const subject = 'fixture-user';

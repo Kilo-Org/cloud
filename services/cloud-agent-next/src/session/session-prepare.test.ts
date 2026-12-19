@@ -18,6 +18,7 @@ import {
   sealRuntimeAuthorization,
 } from '@kilocode/worker-utils/runtime-authorization';
 import type * as RuntimeAuthorizationModule from '@kilocode/worker-utils/runtime-authorization';
+import type * as ReportStoreModule from '../telemetry/report-store.js';
 import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { assertKiloModelAvailable } from '../model-validation.js';
 import { RETIRED_SANDBOX_ALLOCATION_MESSAGE } from '../sandbox-selection.js';
@@ -90,26 +91,37 @@ const {
   createSessionReportMock,
   recordSandboxIdentityMock,
   recordSessionFailureMock,
+  createCloudAgentReportStoreMock,
   getSandboxAllocationCandidatesMock,
   selectControlPlaneSandboxMock,
   readSecretMock,
-} = vi.hoisted(() => ({
-  admitOperationMock: vi.fn(),
-  settleOperationMock: vi.fn().mockResolvedValue({ settled: true }),
-  markReconcilePendingMock: vi.fn().mockResolvedValue({}),
-  recordOperationProgressMock: vi.fn().mockResolvedValue(undefined),
-  getPgDbMock: vi.fn(),
-  createCliSessionMock: vi.fn().mockResolvedValue(undefined),
-  deleteCliSessionMock: vi.fn().mockResolvedValue(undefined),
-  generateSessionIdMock: vi.fn(),
-  generateKiloSessionIdMock: vi.fn(),
-  createSessionReportMock: vi.fn().mockResolvedValue(undefined),
-  recordSandboxIdentityMock: vi.fn().mockResolvedValue(undefined),
-  recordSessionFailureMock: vi.fn().mockResolvedValue(undefined),
-  getSandboxAllocationCandidatesMock: vi.fn().mockResolvedValue({}),
-  selectControlPlaneSandboxMock: vi.fn(),
-  readSecretMock: vi.fn(),
-}));
+} = vi.hoisted(() => {
+  const createSessionReportMock = vi.fn().mockResolvedValue(undefined);
+  const recordSandboxIdentityMock = vi.fn().mockResolvedValue(undefined);
+  const recordSessionFailureMock = vi.fn().mockResolvedValue(undefined);
+  return {
+    admitOperationMock: vi.fn(),
+    settleOperationMock: vi.fn().mockResolvedValue({ settled: true }),
+    markReconcilePendingMock: vi.fn().mockResolvedValue({}),
+    recordOperationProgressMock: vi.fn().mockResolvedValue(undefined),
+    getPgDbMock: vi.fn(),
+    createCliSessionMock: vi.fn().mockResolvedValue(undefined),
+    deleteCliSessionMock: vi.fn().mockResolvedValue(undefined),
+    generateSessionIdMock: vi.fn(),
+    generateKiloSessionIdMock: vi.fn(),
+    createSessionReportMock,
+    recordSandboxIdentityMock,
+    recordSessionFailureMock,
+    createCloudAgentReportStoreMock: vi.fn(() => ({
+      createSessionReport: createSessionReportMock,
+      recordSandboxIdentity: recordSandboxIdentityMock,
+      recordSessionFailure: recordSessionFailureMock,
+    })),
+    getSandboxAllocationCandidatesMock: vi.fn().mockResolvedValue({}),
+    selectControlPlaneSandboxMock: vi.fn(),
+    readSecretMock: vi.fn(),
+  };
+});
 
 vi.mock('../secrets.js', async importOriginal => {
   const actual = await importOriginal<typeof SecretsModule>();
@@ -205,10 +217,9 @@ vi.mock('../session-identity.js', async importOriginal => {
   };
 });
 
-vi.mock('../telemetry/session-reports.js', () => ({
-  createCloudAgentSessionReport: createSessionReportMock,
-  recordCloudAgentSandboxIdentity: recordSandboxIdentityMock,
-  recordCloudAgentSessionFailure: recordSessionFailureMock,
+vi.mock('../telemetry/report-store.js', async importOriginal => ({
+  ...(await importOriginal<typeof ReportStoreModule>()),
+  createCloudAgentReportStore: createCloudAgentReportStoreMock,
 }));
 
 vi.mock('../utils/kilo-session-id.js', () => ({
@@ -4035,6 +4046,19 @@ describe('createSessionWithLedger admission ladder', () => {
     );
   });
 
+  it('reuses one request-scoped report store across setup report writes', async () => {
+    const ctx = makeContext(makeDoStub());
+
+    await runCreate(ctx);
+
+    expect(createCloudAgentReportStoreMock).toHaveBeenCalledTimes(1);
+    expect(createCloudAgentReportStoreMock).toHaveBeenCalledWith(
+      getPgDbMock.mock.results[0]?.value
+    );
+    expect(createSessionReportMock).toHaveBeenCalledOnce();
+    expect(recordSandboxIdentityMock).toHaveBeenCalledOnce();
+  });
+
   it('settles failed with the report stage when the progress write fails', async () => {
     recordOperationProgressMock.mockRejectedValueOnce(new Error('progress write failed'));
     const ctx = makeContext(makeDoStub());
@@ -4063,8 +4087,7 @@ describe('createSessionWithLedger admission ladder', () => {
     expect(recordSessionFailureMock).toHaveBeenCalledWith(
       expect.objectContaining({
         failure: { stage: 'sandbox_identity', code: 'sandbox_id_derivation_failed' },
-      }),
-      expect.any(Object)
+      })
     );
     expect(settleOperationMock).toHaveBeenCalledWith(
       expect.any(Object),
@@ -4170,8 +4193,7 @@ describe('createSessionWithLedger admission ladder', () => {
     expect(recordSessionFailureMock).toHaveBeenCalledWith(
       expect.objectContaining({
         failure: { stage: 'registration', code: 'do_registration_rejected' },
-      }),
-      expect.any(Object)
+      })
     );
   });
 
@@ -4288,8 +4310,7 @@ describe('createSessionWithLedger admission ladder', () => {
     expect(recordSessionFailureMock).toHaveBeenCalledWith(
       expect.objectContaining({
         failure: { stage: 'transport', code: 'do_rpc_outcome_unknown' },
-      }),
-      expect.any(Object)
+      })
     );
   });
 

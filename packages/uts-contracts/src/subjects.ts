@@ -190,9 +190,12 @@ export const OrgRoleSchema = z.enum(['owner', 'admin', 'member', 'billing_manage
 
 /**
  * One provider identity the app verified. `workos_connection_id` names the WorkOS connection of a
- * `workos` identity and nothing else; the connection must already be synced
- * (`sso-organization`). `linked_at` is when the app linked it, so the 24-hour cooling-off of a
- * new method (design 5.11) does not start again at import.
+ * `workos` identity and nothing else; the import checks it against the organization's live SSO
+ * authority resolved from Web. When that authority is unknown or unavailable the import answers
+ * `retry_later` (`sso_connection_unknown`); when the connection is not one the live authority
+ * lists for the organization the import refuses it (`sso_authority_mismatch`). `linked_at` is when
+ * the app linked it, so the 24-hour cooling-off of a new method (design 5.11) does not start again
+ * at import.
  */
 export const ImportedIdentitySchema = z
   .strictObject({
@@ -334,12 +337,13 @@ export const WebMirrorImportRequestSchema = z.union([
 export type WebMirrorImportRequest = z.infer<typeof WebMirrorImportRequestSchema>;
 
 /**
- * `imported` and `already_imported` are 200. `retry_later` (409 with `Retry-After`) means the SSO
- * connection is not synced yet. `refused` (409) is final for this snapshot: `deleted` (the subject
+ * `imported` and `already_imported` are 200. `retry_later` (409 with `Retry-After`) means the
+ * organization's live SSO authority resolved from Web is unknown or unavailable
+ * (`sso_connection_unknown`). `refused` (409) is final for this snapshot: `deleted` (the subject
  * was deleted; it never comes back), `stale` (an operation with a newer source version reached
  * UTS first: read the account again and import the new snapshot), or a conflict with another
- * account (`identity_taken`, `email_taken`, `passkey_taken`) or with the synced SSO setup
- * (`sso_authority_mismatch`).
+ * account (`identity_taken`, `email_taken`, `passkey_taken`) or with the organization's live SSO
+ * authority (`sso_authority_mismatch`).
  * `credential_recovery_required` needs a recovery path, not a retry of the same snapshot.
  */
 export const AccountImportAnswerSchema = z.discriminatedUnion('outcome', [
@@ -509,7 +513,7 @@ export type MembershipRemovedRequest = z.infer<typeof MembershipRemovedRequestSc
  * A domain an organization verified, as WorkOS lists it: lower-case labels of 1-63 letters, digits
  * and hyphens that neither start nor end with a hyphen, at most 253 characters in all, and a last
  * label of 2-63 letters or a punycode label (`xn--…`). The app lower-cases each domain before it
- * sends it. One domain this refuses refuses the organization's whole sync (`400`).
+ * sends it. A domain this refuses makes a resolve request body malformed (`400`).
  */
 export const SsoDomainSchema = z
   .string()
@@ -586,8 +590,8 @@ export const AuthorityAnswerSchema = z.discriminatedUnion('outcome', [
 ]);
 
 /**
- * Seconds an authority sync waits before its retry: for another organization to release a
- * connection or a domain, or for another account to release an address.
+ * Seconds an authority sync waits before its retry: `retry_later` is only `email_taken`, waiting
+ * while another account still holds the address.
  */
 export const UTS_AUTHORITY_CONFLICT_RETRY_SECONDS = 30;
 export type AuthorityAnswer = z.infer<typeof AuthorityAnswerSchema>;

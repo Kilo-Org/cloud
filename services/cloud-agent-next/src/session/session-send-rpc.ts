@@ -8,12 +8,11 @@
 import { TRPCError } from '@trpc/server';
 import { UNCONFIRMED_MESSAGE_SEND_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import type { ControlPlaneSendResult } from '../control-plane/session/session-do.js';
-import { logger } from '../logger.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import type { ControlPlanePromptPayload } from '../shared/control-plane-protocol.js';
-import { confirmedTransientCloudflareErrorKind } from '../shared/sentry.js';
 import type { Env } from '../types.js';
 import type { DOReplayBudget } from '../utils/do-replay-budget.js';
+import { withSessionDOReplay } from './session-rpc-replay.js';
 
 export type SessionSendEnv = Pick<
   Env,
@@ -55,26 +54,5 @@ export async function sendSessionDO(
     }
     return result;
   };
-  try {
-    return await send();
-  } catch (error) {
-    const rejectedAt = Date.now();
-    const cfKind = confirmedTransientCloudflareErrorKind(error);
-    if (!cfKind) throw error;
-
-    const replay = await budget.replay(send, rejectedAt);
-    const log = logger.withFields({
-      event: 'session_send_rpc_replay',
-      rpcMethod: 'send',
-      cfKind,
-      outcome: replay.outcome,
-      addedWaitMs: replay.addedWaitMs,
-    });
-    if (replay.outcome === 'recovered') {
-      log.info('Session send replay recovered');
-      return replay.value;
-    }
-    log.warn('Session send replay did not recover');
-    throw unconfirmedMessageSend(replay.cause ?? error);
-  }
+  return withSessionDOReplay(send, budget, 'send', 'send', unconfirmedMessageSend);
 }

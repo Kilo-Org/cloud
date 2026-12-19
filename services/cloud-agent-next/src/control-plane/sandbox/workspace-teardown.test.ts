@@ -1,10 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
+import type { ProviderAdapter } from '../../sandbox-control/provider.js';
 import {
   initialAllocationState,
   type AllocationEvent,
   type AllocationState,
 } from './allocation.js';
+import {
+  factoryProviderCallUnsettled,
+  hasFactoryAllocationStopped,
+  recordFactoryAllocationDispatch,
+  trackFactoryProviderCall,
+} from './factory-allocation-evidence.js';
 import { deleteRoute, listRoutes } from './routes.js';
 import { abandonSandboxProcesses } from './sandbox-processes.js';
 import {
@@ -22,7 +29,10 @@ import {
   readWorkspaceSpec,
   type WorkspaceSpecRecord,
 } from './workspace-spec.js';
-import { WorktreeDeletionIncompleteError } from './worktree-deletion.js';
+import {
+  loadWorktreeDeletionJournal,
+  WorktreeDeletionIncompleteError,
+} from './worktree-deletion.js';
 
 vi.mock('../../sandbox-control/diagnostics.js', () => ({ logControlDiagnostic: vi.fn() }));
 vi.mock('../../workspace.js', () => ({ getWorktreeWorkspacePath: () => '/workspace' }));
@@ -98,17 +108,19 @@ function createPlatform(
 
 function createKv() {
   const values = new Map<string, unknown>();
+  const kv = {
+    get: <T>(key: string) => values.get(key) as T | undefined,
+    put: (key: string, value: unknown) => {
+      values.set(key, value);
+    },
+    delete: (key: string) => values.delete(key),
+    list: () => new Map<string, unknown>(),
+  } as unknown as DurableObjectStorage['kv'];
   return {
     values,
-    kv: {
-      get: <T>(key: string) => values.get(key) as T | undefined,
-      put: (key: string, value: unknown) => {
-        values.set(key, value);
-      },
-      delete: (key: string) => values.delete(key),
-      list: () => new Map<string, unknown>() as never,
-    } as unknown as DurableObjectStorage['kv'],
+    kv,
     storage: {
+      kv,
       get: async (key: string) => values.get(key),
       put: async (key: string, value: unknown) => {
         values.set(key, value);
@@ -622,7 +634,6 @@ describe('workspace teardown queue progress', () => {
       },
     };
     const { kv, storage } = createKv();
-    Object.assign(storage, { kv });
     const retire = vi.fn();
     const owners = {
       sessions: { claimOwner: vi.fn(async () => {}), retire },
@@ -854,12 +865,13 @@ function createTeardownOwners(options: {
   teardown: WorkspaceTeardownState;
   claimOwner?: () => Promise<void>;
   stopConfirmed?: () => Promise<boolean>;
+  fenceAndStop?: ProviderAdapter['fenceAndStop'];
 }) {
   const claimOwner = vi.fn(options.claimOwner ?? (async () => {}));
   const retire = vi.fn();
   const fence = vi.fn();
   const stopConfirmed = vi.fn(options.stopConfirmed ?? (async () => true));
-  const adapter = {};
+  const adapter = { fenceAndStop: options.fenceAndStop };
   const owners = {
     sessions: { claimOwner, retire },
     snapshots: { fence },
@@ -868,7 +880,7 @@ function createTeardownOwners(options: {
     allocation: { read: vi.fn(async () => options.allocation) },
     provider: {
       adapter: vi.fn(() => adapter),
-      kind: vi.fn(() => 'aws-ec2'),
+      kind: vi.fn(() => (options.fenceAndStop ? 'cloudflare-containers' : 'aws-ec2')),
       stopConfirmed,
     },
     worktreeChanges: { purge: vi.fn() },
@@ -877,6 +889,185 @@ function createTeardownOwners(options: {
   } as never;
   return { owners, claimOwner, retire, fence, stopConfirmed };
 }
+
+describe('Factory worktree teardown', () => {
+  function setup(fenceAndStop?: ProviderAdapter['fenceAndStop']) {
+    const workspace = adoptedWorkspace('deleted');
+    vi.mocked(readWorkspaceSpec).mockReturnValue({
+      ...workspace,
+      spec: { ...workspace.spec, factoryGrantId: 'factory-grant-1' },
+    });
+    vi.mocked(isSandboxV1Workspace).mockReturnValue(true);
+    const sessionId = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
+    vi.mocked(listRoutes).mockResolvedValue([
+      { sessionId, state: 'ready', spec: { sessionId, kiloSessionId: sessionId } },
+    ] as never);
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      allocationId: ALLOCATION_ID,
+      unconfirmedProviderRef: 'provider-ref-1',
+    };
+    const { kv, storage } = createKv();
+    const provider = fenceAndStop ? 'cloudflare-containers' : 'aws';
+    const platform = createPlatform(allocation);
+    recordFactoryAllocationDispatch(kv, ALLOCATION_ID, provider, platform.sandboxId);
+    const teardown = createWorkspaceTeardownState(kv);
+    teardown.scheduleRetry(teardown.nextRetryAt());
+    const { owners, retire, stopConfirmed } = createTeardownOwners({
+      allocation,
+      teardown,
+      fenceAndStop,
+    });
+    return {
+      deleteWorktree: () =>
+        deleteWorktree(platform, storage, {} as never, owners, {
+          worktreeId: WORKTREE_ID,
+          kiloUserId: 'user-1',
+          location: { sandboxId: platform.sandboxId, provider },
+          sessionIds: [sessionId],
+        }),
+      journal: () => loadWorktreeDeletionJournal(storage, WORKTREE_ID),
+      kv,
+      platform,
+      retire,
+      sessionId,
+      stopConfirmed,
+      teardown,
+    };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('accepts a terminal provider fence while a tracked provider call is still pending', async () => {
+    const fenceAndStop = vi.fn<NonNullable<ProviderAdapter['fenceAndStop']>>();
+    fenceAndStop.mockResolvedValue('terminal');
+    const fixture = setup(fenceAndStop);
+    const pending = deferred<void>();
+    const call = trackFactoryProviderCall(fixture.kv, ALLOCATION_ID, () => pending.promise);
+
+    try {
+      expect(factoryProviderCallUnsettled(fixture.kv, ALLOCATION_ID)).toBe(true);
+      await expect(fixture.deleteWorktree()).resolves.toEqual({
+        deleted: true,
+        sessionIds: [fixture.sessionId],
+      });
+      expect(fenceAndStop).toHaveBeenCalledExactlyOnceWith('provider-ref-1', {
+        intentId: ALLOCATION_ID,
+        allocationName: fixture.platform.sandboxId,
+        createdAt: expect.any(Number),
+        containment: undefined,
+      });
+      expect(fixture.stopConfirmed).not.toHaveBeenCalled();
+      expect(hasFactoryAllocationStopped(fixture.kv, ALLOCATION_ID)).toBe(true);
+      expect(factoryProviderCallUnsettled(fixture.kv, ALLOCATION_ID)).toBe(false);
+      expect(fixture.retire).toHaveBeenCalledExactlyOnceWith(fixture.sessionId);
+      expect(fixture.platform.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'provider-gone' })
+      );
+      expect(fixture.teardown.retryAt()).toBeUndefined();
+      await expect(fixture.journal()).resolves.toMatchObject({
+        resourcesCleaned: true,
+        destroyed: true,
+      });
+    } finally {
+      pending.resolve();
+      await call;
+    }
+  });
+
+  it.each(['retryable', 'rejected', 'timed out'] as const)(
+    'leaves deletion incomplete when the Factory fence is %s',
+    async outcome => {
+      vi.useFakeTimers();
+      try {
+        const stop = deferred<'terminal'>();
+        const stopCalled = deferred<void>();
+        const fenceAndStop = vi.fn<NonNullable<ProviderAdapter['fenceAndStop']>>(async () => {
+          stopCalled.resolve();
+          if (outcome === 'rejected') throw new Error('provider transport failure');
+          return outcome === 'retryable' ? 'retryable' : stop.promise;
+        });
+        const fixture = setup(fenceAndStop);
+
+        const deletion = fixture.deleteWorktree();
+        await Promise.all([
+          expect(deletion).rejects.toBeInstanceOf(WorktreeDeletionIncompleteError),
+          stopCalled.promise.then(() => vi.runAllTimersAsync()),
+        ]);
+        await expect(deletion).rejects.toMatchObject({
+          message: 'Worktree provider stop is unconfirmed',
+          retryable: true,
+        });
+        if (outcome === 'timed out') {
+          stop.resolve('terminal');
+          await fenceAndStop.mock.results[0]?.value;
+        }
+
+        expect(fenceAndStop).toHaveBeenCalledTimes(1);
+        expect(fixture.stopConfirmed).not.toHaveBeenCalled();
+        expect(fixture.retire).not.toHaveBeenCalled();
+        expect(fixture.platform.dispatch).not.toHaveBeenCalled();
+        expect(hasFactoryAllocationStopped(fixture.kv, ALLOCATION_ID)).toBe(false);
+        expect(fixture.teardown.retryAt()).toBeDefined();
+        await expect(fixture.journal()).resolves.toMatchObject({
+          resourcesCleaned: false,
+          destroyed: false,
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  );
+
+  it('rechecks unsettled provider calls before cleanup and records an unfenced stop on retry', async () => {
+    const fixture = setup();
+    const stop = deferred<boolean>();
+    const stopCalled = deferred<void>();
+    fixture.stopConfirmed.mockImplementationOnce(() => {
+      stopCalled.resolve();
+      return stop.promise;
+    });
+
+    const deletion = fixture.deleteWorktree();
+    await stopCalled.promise;
+    const pending = deferred<void>();
+    const call = trackFactoryProviderCall(fixture.kv, ALLOCATION_ID, () => pending.promise);
+    try {
+      stop.resolve(true);
+      await expect(deletion).rejects.toBeInstanceOf(WorktreeDeletionIncompleteError);
+      await expect(deletion).rejects.toThrow('The Factory provider call is unsettled');
+      expect(fixture.retire).not.toHaveBeenCalled();
+      expect(fixture.platform.dispatch).not.toHaveBeenCalled();
+      expect(hasFactoryAllocationStopped(fixture.kv, ALLOCATION_ID)).toBe(false);
+      expect(fixture.teardown.retryAt()).toBeDefined();
+      await expect(fixture.journal()).resolves.toMatchObject({
+        resourcesCleaned: false,
+        destroyed: false,
+      });
+    } finally {
+      pending.resolve();
+      await call;
+    }
+
+    await expect(fixture.deleteWorktree()).resolves.toEqual({
+      deleted: true,
+      sessionIds: [fixture.sessionId],
+    });
+    expect(fixture.stopConfirmed).toHaveBeenCalledTimes(2);
+    expect(hasFactoryAllocationStopped(fixture.kv, ALLOCATION_ID)).toBe(true);
+    expect(fixture.retire).toHaveBeenCalledExactlyOnceWith(fixture.sessionId);
+    expect(fixture.platform.dispatch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ type: 'provider-gone' })
+    );
+    expect(fixture.teardown.retryAt()).toBeUndefined();
+    await expect(fixture.journal()).resolves.toMatchObject({
+      resourcesCleaned: true,
+      destroyed: true,
+    });
+  });
+});
 
 describe('workspace teardown adopted workspace tombstone', () => {
   beforeEach(() => {

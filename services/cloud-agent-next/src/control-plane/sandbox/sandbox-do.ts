@@ -21,8 +21,6 @@ import { DurableObject } from 'cloudflare:workers';
 import { markRetryable } from '../../utils/retryable-registry.js';
 import {
   FACTORY_EVIDENCE_ENABLED,
-  factoryAllocationNeverDispatched,
-  hasFactoryAllocationStopped,
   listFactoryAllocationEvidence,
 } from './factory-allocation-evidence.js';
 import { admitScmRequest } from '../../scm-broker/admission.js';
@@ -229,6 +227,7 @@ import { createWorkspaceLeaseState, previewWorkspaceComputeAdmission } from './w
 import {
   createWorkspaceStopState,
   beginFactoryWorkspaceStop,
+  factoryStopTargetSettled,
   FACTORY_EXPLICIT_STOP_PREFIX,
   requestFactoryAllocationStop,
   stopWorkspace,
@@ -793,9 +792,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         await beginFactoryWorkspaceStop(this.platform, this.db, this.owners, allocationId);
         return 'pending';
       }
-      return allocationId === null ||
-        hasFactoryAllocationStopped(storage, allocationId) ||
-        factoryAllocationNeverDispatched(storage, allocationId)
+      return factoryStopTargetSettled(storage, state, allocationId, receipt?.allocationId)
         ? 'confirmed'
         : 'pending';
     });

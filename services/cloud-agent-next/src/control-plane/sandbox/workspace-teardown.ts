@@ -751,18 +751,24 @@ async function deleteWorktreeInternal(
       ? undefined
       : owners.provider.adapter().fenceAndStop;
   if (allocationId !== null && fenceAndStop && handoff.plan.action === 'stop') {
-    const result = await withTimeout(
-      fenceAndStop(handoff.plan.providerRef, {
-        intentId: allocationId,
-        allocationName: owners.provider.allocationName?.() ?? platform.sandboxId,
-        createdAt: Date.now(),
-        containment: owners.provider.containment?.(),
-      }),
-      platform.timers().providerStopAttemptMs,
-      'Factory provider stop timed out'
-    );
-    if (result === 'terminal') recordFactoryAllocationStop(storage.kv, allocationId, true);
-    return applyConfirmedDeletion({ kind: 'provider', confirmed: result === 'terminal' });
+    let confirmed: boolean;
+    try {
+      const result = await withTimeout(
+        fenceAndStop(handoff.plan.providerRef, {
+          intentId: allocationId,
+          allocationName: owners.provider.allocationName?.() ?? platform.sandboxId,
+          createdAt: Date.now(),
+          containment: owners.provider.containment?.(),
+        }),
+        platform.timers().providerStopAttemptMs,
+        'Factory provider stop timed out'
+      );
+      confirmed = result === 'terminal';
+    } catch {
+      confirmed = false;
+    }
+    if (confirmed) recordFactoryAllocationStop(storage.kv, allocationId, true);
+    return applyConfirmedDeletion({ kind: 'provider', confirmed });
   }
   const callUnsettled =
     workspace?.spec.factoryGrantId !== undefined &&

@@ -1142,6 +1142,54 @@ describe('sandbox v1 admission and previews without chats', () => {
     expect(provider.launchEnvs).toHaveLength(0);
   });
 
+  it.each([false, true])(
+    'confirms a bound Factory allocation that was never dispatched (denial=%s)',
+    async grantDenied => {
+      const grantId = crypto.randomUUID();
+      const { stub, provider } = await adoptedStub({ factoryGrantId: grantId });
+      const claim = {
+        grantId,
+        sessionId: prepareSpec.sessionId,
+        kiloSessionId: 'ses_12345678901234567890123456',
+      };
+      expect(await stub.claimFactoryChat(claim)).toBe('reserved');
+      const allocationId = crypto.randomUUID();
+      const stop = vi.fn().mockResolvedValue('terminal');
+      provider.adapter.fenceAndStop = stop;
+      await runInDurableObject(stub, async (instance, state) => {
+        seedAllocation(state, {
+          ...(await instance.getAllocationState()),
+          kind: 'creating',
+          allocationId,
+          createAttempt: 1,
+          createDeadlineAt: Date.now() + 60_000,
+        });
+      });
+      const fence = {
+        ...claim,
+        sandboxId: SANDBOX_ID,
+        allocationId,
+        attemptId: null,
+        deniedAt: Date.now(),
+        ...(grantDenied ? { grantDenied: true as const } : {}),
+      };
+      await expect(stub.stopFactoryAllocation(fence)).resolves.toBe('pending');
+      const forceAt = await runInDurableObject(
+        stub,
+        (_, state) => state.storage.kv.get<{ forceAt: number }>('factory_workspace_stop')?.forceAt
+      );
+      if (forceAt) await alarmAt(stub, forceAt);
+      await waitFor(() => expect(stub.stopFactoryAllocation(fence)).resolves.toBe('confirmed'));
+      expect(stop).toHaveBeenCalledExactlyOnceWith(
+        null,
+        expect.objectContaining({ intentId: allocationId })
+      );
+      await expect(stub.readFactoryAllocationEvidence()).resolves.toMatchObject({
+        allocations: [],
+      });
+    }
+  );
+
   it('records a permanent Factory fence when the grant is denied before the first launch', async () => {
     const { stub, provider } = await adoptedStub({ factoryGrantId: crypto.randomUUID() });
     await runInDurableObject(stub, instance => {
@@ -1284,6 +1332,69 @@ describe('sandbox v1 admission and previews without chats', () => {
       );
     });
   });
+
+  it.each(['retry', 'stop', 'expired'] as const)(
+    'handles %s while a transient Factory create is fenced',
+    async outcome => {
+      const grantId = crypto.randomUUID();
+      const { stub, provider } = await adoptedStub({ factoryGrantId: grantId });
+      const create = vi
+        .spyOn(provider.adapter, 'create')
+        .mockRejectedValueOnce(new Error('transient'));
+      const fence = vi.fn().mockResolvedValueOnce('retryable').mockResolvedValue('terminal');
+      provider.adapter.fenceAndStop = fence;
+      await runInDurableObject(stub, instance => {
+        setTimers(instance, { providerStopLadderMs: [30_000], providerCreateRetryMs: 30_000 });
+      });
+      await stub.prepareV1WorkspaceSandbox({ spec: prepareSpec });
+      const failed = await waitFor(async () => {
+        const current = await stub.getAllocationState();
+        expect(current).toMatchObject({ kind: 'stopping', stopPending: true, createAttempt: 1 });
+        return current;
+      });
+      expect(create).toHaveBeenCalledOnce();
+      expect(fence).toHaveBeenCalledExactlyOnceWith(
+        null,
+        expect.objectContaining({ intentId: failed.allocationId })
+      );
+      if (outcome === 'stop') {
+        await expect(stub.stopFactoryWorkspace({ grantId, keyHash: 'a'.repeat(64) })).resolves.toBe(
+          'pending'
+        );
+      }
+      if (outcome === 'expired') {
+        await runInDurableObject(stub, (_, state) => {
+          const key = 'factory-create-retry-after-stop';
+          const retry = state.storage.kv.get<Record<string, unknown>>(key);
+          if (!retry) throw new Error('Expected a persisted retry');
+          state.storage.kv.put(key, { ...retry, retryDeadlineAt: Date.now() });
+        });
+      }
+      if (failed.stopAt === null) throw new Error('Expected a retryable stop');
+      await alarmAt(stub, failed.stopAt);
+      const retry = await stub.getAllocationState();
+      if (outcome !== 'retry') {
+        expect(retry).toMatchObject({ kind: 'stopped', unconfirmedProviderRef: null });
+        expect(create).toHaveBeenCalledOnce();
+        return;
+      }
+      expect(retry).toMatchObject({ kind: 'creating', createAttempt: 1 });
+      expect(retry.allocationId).not.toBe(failed.allocationId);
+      expect(create).toHaveBeenCalledOnce();
+      await expect(stub.readFactoryAllocationEvidence()).resolves.toMatchObject({
+        allocations: [{ allocationId: failed.allocationId, stoppedAt: expect.any(Number) }],
+      });
+      if (retry.createDeadlineAt === null) throw new Error('Expected a create retry');
+      await alarmAt(stub, retry.createDeadlineAt);
+      await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+      const replacement = await stub.getAllocationState();
+      expect(replacement).toMatchObject({ createAttempt: 2 });
+      expect(replacement.allocationId).not.toBe(failed.allocationId);
+      expect(create).toHaveBeenLastCalledWith(
+        expect.objectContaining({ intentId: replacement.allocationId })
+      );
+    }
+  );
 
   it('recovers an orphaned Factory provider call after eviction with an exact provider fence', async () => {
     const grantId = crypto.randomUUID();

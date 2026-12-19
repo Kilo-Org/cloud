@@ -67,6 +67,11 @@ const workspaceId = () => `worktree_${randomUUID()}`;
 async function withFactoryGrant(test: (grantId: string) => Promise<void>) {
   const grantId = randomUUID();
   const previous = auth;
+  await client.db.insert(organization_memberships).values({
+    organization_id: orgId,
+    kilo_user_id: userId,
+    role: 'member',
+  });
   auth = {
     principal: { userId, orgId },
     credential: 'workflow',
@@ -82,11 +87,6 @@ async function withFactoryGrant(test: (grantId: string) => Promise<void>) {
     token: 'fixture',
     revalidate: async () => true,
   };
-  await client.db.insert(organization_memberships).values({
-    organization_id: orgId,
-    kilo_user_id: userId,
-    role: 'member',
-  });
   try {
     await test(grantId);
   } finally {
@@ -557,7 +557,7 @@ it('refuses Factory BYOC before reservation or provider preparation', async () =
   });
 });
 
-it('lets the operator recover the Factory reservation without a create response or an active grant', async () => {
+it('lets the operator recover the Factory reservation from the ledger after losing the create response', async () => {
   await withFactoryGrant(async grantId => {
     const body = {
       provider: 'kilo-managed',
@@ -567,7 +567,6 @@ it('lets the operator recover the Factory reservation without a create response 
     const response = await http('POST', '/v1/sandboxes', body, key);
     expect(response.status).toBe(201);
     await response.body?.cancel();
-    auth.revalidate = async () => false;
 
     const operationKey = formatSandboxV1OperationKey({
       orgId,

@@ -1,5 +1,16 @@
+import { ProviderCreationError } from '../../sandbox-control/provider.js';
+
 const PREFIX = 'factory-allocation-evidence:';
+const MAX_ALLOCATIONS = 256;
+const MAX_PENDING_CALLS = 16;
 export const FACTORY_EVIDENCE_ENABLED = 'factory-allocation-evidence-enabled';
+
+class FactoryAllocationEvidenceFullError extends ProviderCreationError {
+  constructor() {
+    super('cleanup_required');
+    this.name = 'FactoryAllocationEvidenceFullError';
+  }
+}
 
 type FactoryAllocationEvidence = {
   provider: string;
@@ -18,6 +29,9 @@ export function recordFactoryAllocationDispatch(
   const key = PREFIX + allocationId;
   const existing = kv.get<FactoryAllocationEvidence>(key);
   if (existing !== undefined) return existing.stoppedAt === null;
+  if (Array.from(kv.list({ prefix: PREFIX, limit: MAX_ALLOCATIONS })).length >= MAX_ALLOCATIONS) {
+    throw new FactoryAllocationEvidenceFullError();
+  }
   kv.put(key, { provider, allocationName, dispatchedAt: Date.now(), pending: [], stoppedAt: null });
   return true;
 }
@@ -31,6 +45,9 @@ export async function trackFactoryProviderCall<T>(
   const entry = kv.get<FactoryAllocationEvidence>(key);
   if (!entry) return call();
   if (entry.stoppedAt !== null) throw new Error('The Factory allocation already stopped');
+  if (entry.pending.length >= MAX_PENDING_CALLS) {
+    throw new Error('Factory allocation has too many unsettled provider calls');
+  }
   const id = crypto.randomUUID();
   kv.put(key, { ...entry, pending: [...entry.pending, id] });
   try {

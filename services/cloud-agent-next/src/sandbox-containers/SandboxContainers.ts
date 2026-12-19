@@ -211,6 +211,9 @@ type DelayedSchedule<T> = {
 };
 
 const RECORD_KEY = 'containers:record:v1';
+const ALLOCATION_FENCE_PREFIX = 'fenced_allocation:';
+const LAUNCHES_FENCED_KEY = 'containers:launches-fenced:v1';
+const MAX_ALLOCATION_FENCES = 256;
 const CONTAINER_IMAGE = 'app';
 const RUNTIME_FREE_CONTAINER_IMAGE = 'runtime-free';
 
@@ -395,7 +398,10 @@ export class SandboxContainers extends DurableObject<Env> {
     egressAudit?: boolean;
   }): Promise<{ ref: string; stored: ContainersRecord }> {
     const ref = input.allocationRef;
-    if ((await this.ctx.storage.get(`fenced_allocation:${ref}`)) === true) {
+    if ((await this.ctx.storage.get(LAUNCHES_FENCED_KEY)) === true) {
+      throw new Error('Container allocation fence capacity reached');
+    }
+    if ((await this.ctx.storage.get(ALLOCATION_FENCE_PREFIX + ref)) === true) {
       throw new ContainersAllocationConflictError(ref);
     }
     let stored = await this.readRecord();
@@ -1001,6 +1007,28 @@ export class SandboxContainers extends DurableObject<Env> {
     await billing?.billingForceStop(generation);
   }
 
+  private async fenceAllocation(ref: string): Promise<void> {
+    const storage = this.ctx.storage;
+    const key = ALLOCATION_FENCE_PREFIX + ref;
+    if ((await storage.get(LAUNCHES_FENCED_KEY)) === true || (await storage.get(key)) === true)
+      return;
+    const retained = await storage.list({
+      prefix: ALLOCATION_FENCE_PREFIX,
+      limit: MAX_ALLOCATION_FENCES,
+    });
+    if (retained.size < MAX_ALLOCATION_FENCES) {
+      await storage.put(key, true);
+      return;
+    }
+    // A delayed launch can outlive any individual fence's retention window.
+    await storage.put(LAUNCHES_FENCED_KEY, true);
+    logControlDiagnostic(
+      'container_allocation_fence_capacity_reached',
+      { sandboxId: this.sandboxNameForLog(), limit: MAX_ALLOCATION_FENCES },
+      'warn'
+    );
+  }
+
   async stop(allocationRef: string, fence = false): Promise<'terminal' | 'retryable'> {
     for (const pending of this.pendingStarts) {
       if (pending.allocationRef === allocationRef) {
@@ -1009,7 +1037,7 @@ export class SandboxContainers extends DurableObject<Env> {
     }
     return this.runExclusive(async () => {
       const ref = allocationRef;
-      if (fence) await this.ctx.storage.put(`fenced_allocation:${ref}`, true);
+      if (fence) await this.fenceAllocation(ref);
       const record = await this.readRecord();
       if (record.allocationRef === null) return stopPath('no_allocation', 'terminal');
       if (record.allocationRef !== ref && record.state !== 'stopping') {

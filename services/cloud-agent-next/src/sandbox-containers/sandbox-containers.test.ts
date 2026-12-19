@@ -2755,6 +2755,33 @@ describe('SandboxContainers stop', () => {
     await expect(launch(reconstruct(), REF_B)).rejects.toThrow();
   });
 
+  it('blocks launches durably at fence capacity without stopping a different allocation', async () => {
+    const { instance, reconstruct, container, storage, readRecord, setPutGate } = setup();
+    for (let i = 0; i < 255; i++) storage.map.set(`fenced_allocation:retired-${i}`, true);
+    await expect(instance.stop(REF_A, true)).resolves.toBe('terminal');
+    await expect(reconstruct().stop(REF_A, true)).resolves.toBe('terminal');
+    await expect(launch(reconstruct(), REF_A)).rejects.toMatchObject({
+      code: 'allocation_conflict',
+    });
+    await expect(launch(reconstruct(), REF_B)).resolves.toMatchObject({ started: true });
+
+    const overflowRef = 'overflow-ref';
+    setPutGate(() => 'fail');
+    await expect(reconstruct().stop(overflowRef, true)).rejects.toThrow('storage put failed');
+    await expect(reconstruct().stop(overflowRef, true)).resolves.toBe('terminal');
+    await expect(launch(reconstruct(), overflowRef)).rejects.toThrow('fence capacity reached');
+    expect(container.destroyCalls).toBe(0);
+    expect(readRecord().allocationRef).toBe(REF_B);
+
+    await expect(reconstruct().stop(REF_B, true)).resolves.toBe('terminal');
+    expect(container.destroyCalls).toBe(1);
+    await expect(launch(reconstruct(), 'new-ref')).rejects.toThrow('fence capacity reached');
+    expect(container.startCalls).toHaveLength(1);
+    expect(
+      [...storage.map.keys()].filter(key => key.startsWith('fenced_allocation:'))
+    ).toHaveLength(256);
+  });
+
   it('destroys without snapshotting and keeps an already stored snapshot untouched', async () => {
     const { instance, container, readRecord } = setup({
       record: {

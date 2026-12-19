@@ -8,6 +8,7 @@ import { describe, expect, jest, test } from '@jest/globals';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
 import { web_browser_continuations } from '@kilocode/db/schema';
+import type * as DbSchemaModule from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { BrowserSessionSetup } from './browser-session';
 import { reconcileBrowserSessionRetirements } from './web-browser-retirement';
@@ -37,6 +38,7 @@ describe('reconcileBrowserSessionRetirements query predicate', () => {
       if (!indexWhere) throw new Error(`missing ${INDEX_NAME} predicate`);
       const predicate = new PgDialect().sqlToQuery(indexWhere).sql;
       const prefix = /starts_with\([^,]+, '([^']+)'\)/.exec(predicate)?.[1];
+      if (prefix === undefined) throw new Error(`missing retirement prefix in ${predicate}`);
       expect(prefix).toBe('uts-session-retirement:');
 
       expect(compiled.sql).toContain(`starts_with(r.proof_hash, '${prefix}')`);
@@ -54,12 +56,11 @@ describe('reconcileBrowserSessionRetirements query predicate', () => {
     await jest.isolateModulesAsync(async () => {
       jest.doMock('@kilocode/web-shared/lib/drizzle', () => ({ db: { execute } }));
       jest.doMock('@kilocode/db/schema', () => ({
-        ...jest.requireActual<typeof import('@kilocode/db/schema')>('@kilocode/db/schema'),
+        ...jest.requireActual<typeof DbSchemaModule>('@kilocode/db/schema'),
         WEB_BROWSER_RETIREMENT_PREFIX: customPrefix,
       }));
-      const { reconcileBrowserSessionRetirements: reconcile } = await import(
-        './web-browser-retirement'
-      );
+      const { reconcileBrowserSessionRetirements: reconcile } =
+        await import('./web-browser-retirement');
       await reconcile(setup);
     });
 

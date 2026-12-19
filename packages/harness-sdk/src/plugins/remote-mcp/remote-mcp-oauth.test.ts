@@ -1,6 +1,6 @@
 import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
-import { bounded, makeDeadline } from './http.js';
+import { bounded, makeDeadline, type Deadline } from './http.js';
 import { remoteMcpClient, remoteMcpSignIn, remoteMcpTools } from './index.js';
 import { callOf, only, run } from './remote-mcp-fixture.js';
 import { memoryProvider, oauthServerFor, serveOAuth } from './remote-mcp-oauth-fixture.js';
@@ -17,6 +17,21 @@ const redirectingFetch =
     }
     return redirectResponse('https://elsewhere.test/');
   };
+
+const rejectedByRedirect = async (deadline: Deadline, response: Response): Promise<boolean> => {
+  try {
+    await bounded({ fetch: async () => response }, deadline)('https://example.test/mcp');
+    return false;
+  } catch (error) {
+    return /redirect/iu.test(String(error));
+  }
+};
+
+const replyFrom = (url: string): Response => {
+  const response = new Response('{}', { status: 200 });
+  Object.defineProperty(response, 'url', { value: url });
+  return response;
+};
 
 describe('signing in to an OAuth server', () => {
   it('is asked for before a person has signed in', async () => {
@@ -55,7 +70,7 @@ describe('signing in to an OAuth server', () => {
   });
 });
 
-describe('blocking outbound redirects', () => {
+describe('outbound redirect replies', () => {
   it('asks fetch to reject redirects and overrides a caller asking to follow them', async () => {
     const seen: (string | undefined)[] = [];
     const host = {
@@ -76,33 +91,58 @@ describe('blocking outbound redirects', () => {
   it('rejects a 3xx reply and an opaque redirect', async () => {
     const deadline = makeDeadline(1_000, { aborted: false });
     try {
-      const redirecting = { fetch: async () => redirectResponse('https://elsewhere.test/') };
-      await expect(bounded(redirecting, deadline)('https://example.test/mcp')).rejects.toThrow(
-        /redirect/iu
-      );
+      const statuses = [300, 301, 303, 307, 308];
+      const outcomes = await Promise.all([
+        rejectedByRedirect(deadline, redirectResponse('https://elsewhere.test/')),
+        ...statuses.map(status => rejectedByRedirect(deadline, new Response('', { status }))),
+      ]);
+      expect(outcomes).toEqual([true, ...statuses.map(() => true)]);
       const opaque = new Response('', { status: 200 });
       Object.defineProperty(opaque, 'type', { value: 'opaqueredirect' });
-      await expect(
-        bounded({ fetch: async () => opaque }, deadline)('https://example.test/mcp')
-      ).rejects.toThrow(/redirect/iu);
+      expect(await rejectedByRedirect(deadline, opaque)).toBe(true);
+    } finally {
+      deadline.stop();
+    }
+  });
+});
+
+describe('redirects followed by a fetch', () => {
+  it('rejects a reply whose final URL is another path or site', async () => {
+    const deadline = makeDeadline(1_000, { aborted: false });
+    try {
+      const outcomes = await Promise.all([
+        rejectedByRedirect(deadline, replyFrom('https://elsewhere.test/mcp')),
+        rejectedByRedirect(deadline, replyFrom('https://example.test/other')),
+        rejectedByRedirect(deadline, replyFrom('https://example.test/mcp?next=1')),
+      ]);
+      expect(outcomes).toEqual([true, true, true]);
     } finally {
       deadline.stop();
     }
   });
 
-  it('rejects a reply a fetch followed to another URL', async () => {
+  it('rejects a reply marked as redirected', async () => {
     const deadline = makeDeadline(1_000, { aborted: false });
     try {
-      const followed = new Response('{}', { status: 200 });
-      Object.defineProperty(followed, 'url', { value: 'https://elsewhere.test/mcp' });
-      await expect(
-        bounded({ fetch: async () => followed }, deadline)('https://example.test/mcp')
-      ).rejects.toThrow(/redirect/iu);
       const marked = new Response('{}', { status: 200 });
       Object.defineProperty(marked, 'redirected', { value: true });
-      await expect(
-        bounded({ fetch: async () => marked }, deadline)('https://example.test/mcp')
-      ).rejects.toThrow(/redirect/iu);
+      expect(await rejectedByRedirect(deadline, marked)).toBe(true);
+    } finally {
+      deadline.stop();
+    }
+  });
+});
+
+describe('replies that are not redirects', () => {
+  it('accepts a 304 reply', async () => {
+    const deadline = makeDeadline(1_000, { aborted: false });
+    try {
+      const notModified = new Response(undefined, { status: 304 });
+      const answered = await bounded(
+        { fetch: async () => notModified },
+        deadline
+      )('https://example.test/mcp');
+      expect(answered).toBe(notModified);
     } finally {
       deadline.stop();
     }
@@ -111,10 +151,7 @@ describe('blocking outbound redirects', () => {
   it('accepts a reply whose URL is the requested one', async () => {
     const deadline = makeDeadline(1_000, { aborted: false });
     try {
-      const same = new Response('{}', { status: 200 });
-      Object.defineProperty(same, 'url', {
-        value: 'https://example.test/mcp#section',
-      });
+      const same = replyFrom('https://example.test/mcp#section');
       const answered = await bounded(
         { fetch: async () => same },
         deadline
@@ -125,25 +162,33 @@ describe('blocking outbound redirects', () => {
     }
   });
 
-  it('cancels the body of a reply it rejects', async () => {
+  it('accepts an error reply outside the redirect range', async () => {
+    const deadline = makeDeadline(1_000, { aborted: false });
+    try {
+      const badRequest = new Response('{}', { status: 400 });
+      const answered = await bounded(
+        { fetch: async () => badRequest },
+        deadline
+      )('https://example.test/mcp');
+      expect(answered).toBe(badRequest);
+    } finally {
+      deadline.stop();
+    }
+  });
+});
+
+describe('body of a rejected redirect reply', () => {
+  it('cancels the body', async () => {
     const deadline = makeDeadline(1_000, { aborted: false });
     try {
       let cancelled = false;
-      const response = {
-        status: 302,
-        type: 'default',
-        url: '',
-        redirected: false,
-        body: {
-          cancel: () => {
-            cancelled = true;
-            return Promise.resolve();
-          },
+      const body = new ReadableStream({
+        cancel: () => {
+          cancelled = true;
         },
-      } as unknown as Response;
-      await expect(
-        bounded({ fetch: async () => response }, deadline)('https://example.test/mcp')
-      ).rejects.toThrow(/redirect/iu);
+      });
+      const rejected = await rejectedByRedirect(deadline, new Response(body, { status: 302 }));
+      expect(rejected).toBe(true);
       expect(cancelled).toBe(true);
     } finally {
       deadline.stop();
@@ -151,7 +196,44 @@ describe('blocking outbound redirects', () => {
   });
 });
 
-describe('blocking OAuth redirects', () => {
+describe('unusable body of a rejected redirect reply', () => {
+  it('still reports the redirect when cancelling fails', async () => {
+    const deadline = makeDeadline(1_000, { aborted: false });
+    try {
+      let cancelled = false;
+      const body = new ReadableStream({
+        cancel: () => {
+          cancelled = true;
+          return Promise.reject(new Error('cancel failed'));
+        },
+      });
+      const rejected = await rejectedByRedirect(deadline, new Response(body, { status: 302 }));
+      expect(rejected).toBe(true);
+      expect(cancelled).toBe(true);
+    } finally {
+      deadline.stop();
+    }
+  });
+
+  it('still reports the redirect when cancelling throws', async () => {
+    const deadline = makeDeadline(1_000, { aborted: false });
+    try {
+      const response = new Response('{}', { status: 302 });
+      Object.defineProperty(response, 'body', {
+        value: {
+          cancel: () => {
+            throw new Error('body is already closed');
+          },
+        },
+      });
+      expect(await rejectedByRedirect(deadline, response)).toBe(true);
+    } finally {
+      deadline.stop();
+    }
+  });
+});
+
+describe('redirect replies during OAuth sign-in', () => {
   it('does not follow redirects while discovering the authorization server', async () => {
     const served = await serveOAuth();
     const seen: (string | undefined)[] = [];

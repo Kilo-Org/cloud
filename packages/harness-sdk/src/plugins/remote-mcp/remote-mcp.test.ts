@@ -254,7 +254,7 @@ describe('reporting a call that did not reach the server', () => {
   });
 });
 
-describe('blocking outbound redirects', () => {
+describe('outbound redirect replies', () => {
   it('does not follow a redirect from a remote MCP server', async () => {
     const served = await serve(readingFile);
     const seen: (string | undefined)[] = [];

@@ -124,15 +124,52 @@ const makeDeadline = (timeoutMs: number, caller: RemoteMcpAbort | undefined): De
   };
 };
 
-/** A URL without its fragment, or the value unchanged when it cannot be parsed. */
-const canonicalUrl = (value: string): string => {
+const parseUrl = (value: string): URL | undefined => {
   try {
-    const parsed = new URL(value);
-    parsed.hash = '';
-    return parsed.href;
+    return new URL(value);
   } catch {
-    return value;
+    return undefined;
   }
+};
+
+/** Parses a request URL, requires `http:` or `https:`, and strips its fragment. */
+const canonicalRequestUrl = (requested: string | URL): string => {
+  const parsed = parseUrl(typeof requested === 'string' ? requested : requested.href);
+  if (parsed === undefined) {
+    throw new Error('remote MCP request URL is invalid');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`remote MCP request must use http or https (${parsed.protocol})`);
+  }
+  parsed.hash = '';
+  return parsed.href;
+};
+
+/** A response URL without its fragment, or `undefined` when it cannot be parsed. */
+const canonicalResponseUrl = (value: string): string | undefined => {
+  const parsed = parseUrl(value);
+  if (parsed === undefined) {
+    return undefined;
+  }
+  parsed.hash = '';
+  return parsed.href;
+};
+
+/** Whether an error or its cause chain reports a redirect rejection from `fetch`. */
+const isRedirectError = (error: unknown, depth = 0): boolean => {
+  if (depth > 4) {
+    return false;
+  }
+  if (typeof error === 'string') {
+    return /redirect/iu.test(error);
+  }
+  if (!(error instanceof Error)) {
+    return false;
+  }
+  if (/redirect/iu.test(error.message)) {
+    return true;
+  }
+  return isRedirectError(error.cause, depth + 1);
 };
 
 /**
@@ -140,31 +177,46 @@ const canonicalUrl = (value: string): string => {
  * `fetch` failed to follow as an error, an opaque redirect, or a `fetch` that
  * followed the redirect transparently and answered with the final URL.
  */
-const redirected = (response: Response, requested: string | URL): boolean => {
+const redirected = (response: Response, asked: string): boolean => {
   if (
     response.type === 'opaqueredirect' ||
     (response.status >= 300 && response.status < 400 && response.status !== 304) ||
-    response.redirected === true
+    response.redirected
   ) {
     return true;
   }
   if (typeof response.url !== 'string' || response.url.length === 0) {
     return false;
   }
-  const asked = typeof requested === 'string' ? requested : requested.href;
-  return canonicalUrl(response.url) !== canonicalUrl(asked);
+  return canonicalResponseUrl(response.url) !== asked;
 };
 
 /** Releases the body of a reply this file refuses, so its connection is not held open. */
 const discard = (response: Response): void => {
-  const body = response.body;
-  if (body === null || body === undefined) {
-    return;
-  }
   try {
-    void body.cancel().catch(() => undefined);
+    const { body } = response;
+    if (body === null || body === undefined) {
+      return;
+    }
+    void Promise.resolve(body.cancel()).catch(() => {});
   } catch {
     // The body is already settled or the runtime has no cancellable stream.
+  }
+};
+
+/** Runs one request and turns redirect `TypeError` rejections into plain `Error`s. */
+const sendRequest = async (
+  host: RemoteMcpFetchHost,
+  url: string | URL,
+  init: RemoteMcpRequest
+): Promise<Response> => {
+  try {
+    return await host.fetch(url, init);
+  } catch (error) {
+    if (error instanceof TypeError && isRedirectError(error)) {
+      throw new Error('remote MCP request was redirected', { cause: error });
+    }
+    throw error;
   }
 };
 
@@ -176,21 +228,23 @@ const discard = (response: Response): void => {
  * open, and `fetch` resolves when the headers arrive, before the body is read.
  * So the link stays until the operation ends (`stop`), not until the request
  * resolves: removing it earlier would leave the server sending into nothing.
- * Redirects always fail closed, so credentials never reach a redirect target.
+ * Requests must use HTTP(S), and a redirect reply is refused before the
+ * transport reads it.
  */
 const bounded =
   (host: RemoteMcpFetchHost, deadline: Deadline): RemoteMcpFetch =>
   async (url, init) => {
+    const asked = canonicalRequestUrl(url);
     const upstream = init?.signal;
     if (upstream !== undefined && upstream !== null) {
       deadline.link(upstream);
     }
-    const response = await host.fetch(url, {
+    const response = await sendRequest(host, url, {
       ...init,
       signal: deadline.signal,
       redirect: 'error',
     });
-    if (redirected(response, url)) {
+    if (redirected(response, asked)) {
       discard(response);
       throw new Error(`remote MCP request was redirected (${String(response.status)})`);
     }

@@ -17,8 +17,9 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Loader2, Search, Edit, User } from 'lucide-react';
 import { toast } from 'sonner';
-import { useQueryClient, useMutation } from '@tanstack/react-query';
+import { useMutation } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
+import { useInvalidateAllOrganizationData } from '@/app/api/organizations/hooks';
 import Link from 'next/link';
 
 type User = {
@@ -37,8 +38,8 @@ export function OrganizationAdminCreatedBy({ organizationId }: OrganizationAdmin
   const [debouncedSearchTerm, setDebouncedSearchTerm] = useState('');
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
   const debounceTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const queryClient = useQueryClient();
   const trpc = useTRPC();
+  const invalidate = useInvalidateAllOrganizationData();
 
   const { data: organization } = useAdminOrganizationDetails(organizationId);
 
@@ -48,11 +49,7 @@ export function OrganizationAdminCreatedBy({ organizationId }: OrganizationAdmin
   const updateCreatedByMutation = useMutation(
     trpc.organizations.admin.updateCreatedBy.mutationOptions({
       onSuccess: () => {
-        void queryClient.invalidateQueries({ queryKey: ['organization', organizationId] });
-        void queryClient.invalidateQueries({ queryKey: ['admin-organizations'] });
-        void queryClient.invalidateQueries({
-          queryKey: ['admin-organization-details', organizationId],
-        });
+        void invalidate();
       },
     })
   );

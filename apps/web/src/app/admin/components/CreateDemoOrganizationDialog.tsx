@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -16,6 +16,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
+import { useInvalidateAllOrganizationData } from '@/app/api/organizations/hooks';
 import { isAllowedSalesDemoEmail } from '@/lib/organizations/sales-demo-email';
 
 const ALREADY_OWNS_DEMO_PREFIX = 'ALREADY_OWNS_DEMO:';
@@ -35,8 +36,8 @@ export function CreateDemoOrganizationDialog({
   onOpenChange,
 }: CreateDemoOrganizationDialogProps) {
   const router = useRouter();
-  const queryClient = useQueryClient();
   const trpc = useTRPC();
+  const invalidate = useInvalidateAllOrganizationData();
 
   const [email, setEmail] = useState('');
   const [fieldError, setFieldError] = useState<string | null>(null);
@@ -46,7 +47,7 @@ export function CreateDemoOrganizationDialog({
     trpc.admin.salesDemo.create.mutationOptions({
       onSuccess: data => {
         toast.success(`Demo organization "${data.organizationName}" created`);
-        void queryClient.invalidateQueries({ queryKey: ['admin-organizations'] });
+        void invalidate();
         setEmail('');
         setFieldError(null);
         setConflictLink(null);

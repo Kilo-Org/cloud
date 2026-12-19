@@ -34,8 +34,6 @@ export function OrganizationAdminSalesDemoReset({ organizationId }: { organizati
       onSuccess: data => {
         toast.success(`Reset demo organization "${data.organizationName}"`);
         setIsOpen(false);
-        void queryClient.invalidateQueries({ queryKey: ['organization', organizationId] });
-        void queryClient.invalidateQueries({ queryKey: ['admin-organizations'] });
         void queryClient.invalidateQueries({ queryKey: trpc.usageAnalytics.pathKey() });
         void invalidate();
       },

@@ -573,15 +573,60 @@ describe('client eval (real SQLite)', () => {
     await expect(gradeClientEvalResult(db, CONFIG, judgedUpload, deps)).rejects.toMatchObject({
       code: 'internal_error',
     });
-    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM client_case_grading_claims').get()).toEqual({
-      n: 0,
-    });
+    expect(
+      sqlite.prepare('SELECT attempts, lease_until FROM client_case_grading_claims').get()
+    ).toEqual({ attempts: 1, lease_until: 0 });
 
     await expect(gradeClientEvalResult(db, CONFIG, judgedUpload, deps)).resolves.toEqual({
       score: 0.75,
     });
     expect(judge).toHaveBeenCalledTimes(2);
     expect(writeUsage).toHaveBeenCalledOnce();
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM client_case_grading_claims').get()).toEqual({
+      n: 0,
+    });
+  });
+
+  it('bounds judged output before calling the platform judge', async () => {
+    const output = `${'x'.repeat(40_000)}tail`;
+    expect(
+      await gradeClientEvalResult(db, CONFIG, upload({ caseId: judgedCase.id, output }), deps)
+    ).toEqual({ score: 0.75 });
+    expect(judge).toHaveBeenCalledOnce();
+    const input = judge.mock.calls[0]![0];
+    expect(input.output).toHaveLength(32_000);
+    expect(input.output).toBe(output.slice(0, 32_000));
+  });
+
+  it('bounds judged grading attempts per case and resets after the attempt window', async () => {
+    const judgedUpload = upload({ caseId: judgedCase.id });
+    judge.mockRejectedValue(new Error('judge down'));
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await expect(gradeClientEvalResult(db, CONFIG, judgedUpload, deps)).rejects.toMatchObject({
+        code: 'internal_error',
+      });
+      expect(
+        sqlite.prepare('SELECT attempts, lease_until FROM client_case_grading_claims').get()
+      ).toEqual({ attempts: attempt, lease_until: 0 });
+    }
+    await expect(gradeClientEvalResult(db, CONFIG, judgedUpload, deps)).rejects.toMatchObject({
+      code: 'quota_exceeded',
+    });
+    expect(createJudge).toHaveBeenCalledTimes(3);
+    expect(judge).toHaveBeenCalledTimes(3);
+
+    judge.mockResolvedValue({ probability: 0.75, costUsd: 0.0021 });
+    const retryDeps = {
+      ...deps,
+      now: () => new Date(Date.parse('2026-10-16T12:00:00.000Z') + 24 * 60 * 60 * 1000 + 1),
+    };
+    await expect(gradeClientEvalResult(db, CONFIG, judgedUpload, retryDeps)).resolves.toEqual({
+      score: 0.75,
+    });
+    expect(judge).toHaveBeenCalledTimes(4);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM client_case_grading_claims').get()).toEqual({
+      n: 0,
+    });
   });
 
   it('takes over a grading claim whose holder stopped responding', async () => {

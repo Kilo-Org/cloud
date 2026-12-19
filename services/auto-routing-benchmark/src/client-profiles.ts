@@ -6,7 +6,7 @@ import {
   type CustomRouterEntryRef,
   type OwnerType,
 } from '@kilocode/auto-routing-contracts';
-import { and, eq, getTableColumns, inArray, lte, not, sql } from 'drizzle-orm';
+import { and, eq, getTableColumns, inArray, lt, lte, not, or, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import {
   clientCaseGradingClaims,
@@ -361,13 +361,22 @@ export async function saveClientCaseResult(
 // lease outlives the judge request (8 s) and the writes that follow it; a holder that vanishes
 // leaves a claim the next upload takes over.
 export const CLIENT_GRADING_LEASE_MS = 60_000;
+export const MAX_CLIENT_GRADING_ATTEMPTS = 3;
+export const CLIENT_GRADING_ATTEMPT_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 type ClientCaseGradingKey = { profileId: string; caseId: string; rep: number };
 
+export type ClientCaseGradingClaimResult =
+  | { status: 'claimed' }
+  | { status: 'busy' }
+  | { status: 'exhausted'; retryAt: string };
+
 /**
- * Take the grading claim for one case identity. Returns whether this call holds it: a live
- * claim held by another request means it does not. The caller re-reads the stored case after
- * winning, because a grading that finished just before the claim leaves a result to return.
+ * Take the grading claim for one case identity. A live claim held by another request is busy;
+ * an expired claim within the attempt window consumes another attempt; a row that has already
+ * used all attempts in its window is exhausted; an expired attempt window starts over at one.
+ * The caller re-reads the stored case after winning, because a grading that finished just
+ * before the claim leaves a result to return.
  */
 export async function claimClientCaseGrading(
   db: D1Database,
@@ -375,25 +384,70 @@ export async function claimClientCaseGrading(
   token: string,
   nowIso: string,
   nowMs: number
-): Promise<boolean> {
-  const lease = { token, lease_until: nowMs + CLIENT_GRADING_LEASE_MS, created_at: nowIso };
-  const [claimed] = await drizzle(db)
+): Promise<ClientCaseGradingClaimResult> {
+  const windowStartIso = new Date(nowMs - CLIENT_GRADING_ATTEMPT_WINDOW_MS).toISOString();
+  const windowExpired = lte(clientCaseGradingClaims.created_at, windowStartIso);
+  const lease = { token, lease_until: nowMs + CLIENT_GRADING_LEASE_MS };
+  const orm = drizzle(db);
+  const [claimed] = await orm
     .insert(clientCaseGradingClaims)
-    .values({ profile_id: key.profileId, case_id: key.caseId, rep: key.rep, ...lease })
+    .values({
+      profile_id: key.profileId,
+      case_id: key.caseId,
+      rep: key.rep,
+      attempts: 1,
+      created_at: nowIso,
+      ...lease,
+    })
     .onConflictDoUpdate({
       target: [
         clientCaseGradingClaims.profile_id,
         clientCaseGradingClaims.case_id,
         clientCaseGradingClaims.rep,
       ],
-      set: lease,
-      setWhere: lte(clientCaseGradingClaims.lease_until, nowMs),
+      set: {
+        ...lease,
+        created_at: sql`CASE WHEN ${windowExpired} THEN ${nowIso} ELSE ${clientCaseGradingClaims.created_at} END`,
+        attempts: sql`CASE WHEN ${windowExpired} THEN 1 ELSE ${clientCaseGradingClaims.attempts} + 1 END`,
+      },
+      setWhere: and(
+        lte(clientCaseGradingClaims.lease_until, nowMs),
+        or(windowExpired, lt(clientCaseGradingClaims.attempts, MAX_CLIENT_GRADING_ATTEMPTS))
+      ),
     })
     .returning({ token: clientCaseGradingClaims.token });
-  return claimed?.token === token;
+  if (claimed?.token === token) return { status: 'claimed' };
+
+  const [row] = await orm
+    .select({
+      attempts: clientCaseGradingClaims.attempts,
+      lease_until: clientCaseGradingClaims.lease_until,
+      created_at: clientCaseGradingClaims.created_at,
+    })
+    .from(clientCaseGradingClaims)
+    .where(
+      and(
+        eq(clientCaseGradingClaims.profile_id, key.profileId),
+        eq(clientCaseGradingClaims.case_id, key.caseId),
+        eq(clientCaseGradingClaims.rep, key.rep)
+      )
+    )
+    .limit(1);
+  if (
+    row &&
+    row.lease_until <= nowMs &&
+    row.created_at > windowStartIso &&
+    row.attempts >= MAX_CLIENT_GRADING_ATTEMPTS
+  ) {
+    const retryAt = new Date(
+      Date.parse(row.created_at) + CLIENT_GRADING_ATTEMPT_WINDOW_MS
+    ).toISOString();
+    return { status: 'exhausted', retryAt };
+  }
+  return { status: 'busy' };
 }
 
-/** Release the grading claim this token holds; another holder's claim stays untouched. */
+/** Remove the grading claim after a successful grading; another holder's claim stays untouched. */
 export async function releaseClientCaseGrading(
   db: D1Database,
   key: ClientCaseGradingKey,
@@ -401,6 +455,28 @@ export async function releaseClientCaseGrading(
 ): Promise<void> {
   await drizzle(db)
     .delete(clientCaseGradingClaims)
+    .where(
+      and(
+        eq(clientCaseGradingClaims.profile_id, key.profileId),
+        eq(clientCaseGradingClaims.case_id, key.caseId),
+        eq(clientCaseGradingClaims.rep, key.rep),
+        eq(clientCaseGradingClaims.token, token)
+      )
+    );
+}
+
+/**
+ * Release only the active lease after a failed or unbilled grading, keeping the row so its
+ * attempt count survives the retry. Another holder's claim stays untouched.
+ */
+export async function releaseClientCaseGradingLease(
+  db: D1Database,
+  key: ClientCaseGradingKey,
+  token: string
+): Promise<void> {
+  await drizzle(db)
+    .update(clientCaseGradingClaims)
+    .set({ lease_until: 0 })
     .where(
       and(
         eq(clientCaseGradingClaims.profile_id, key.profileId),

@@ -271,14 +271,7 @@ export async function loadAcceptedHandles(
     },
     addSync: (store, scopeGrantId, entry, now = Date.now(), exactConnection = false) => {
       const next: AcceptedHandleStore = { ...snapshot };
-      const result = addAcceptedHandleData(
-        next,
-        store,
-        scopeGrantId,
-        entry,
-        now,
-        exactConnection
-      );
+      const result = addAcceptedHandleData(next, store, scopeGrantId, entry, now, exactConnection);
       snapshot = next;
       return result;
     },

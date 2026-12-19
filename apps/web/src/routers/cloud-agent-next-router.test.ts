@@ -1062,14 +1062,23 @@ describe('cloudAgentNextRouter session read failures', () => {
 
     it('answers a Worker not-ready precondition as the typed retryable error', async () => {
       readMock().mockRejectedValueOnce(workerTrpcError('PRECONDITION_FAILED', 412, false));
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        const thrown = await read({ cloudAgentSessionId }).then(
+          () => undefined,
+          (error: unknown) => error
+        );
 
-      const thrown = await read({ cloudAgentSessionId }).then(
-        () => undefined,
-        (error: unknown) => error
-      );
-
-      expect(thrown).toBeInstanceOf(SessionReadUnavailableError);
-      expect(thrown).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message: unavailableMessage });
+        expect(thrown).toBeInstanceOf(SessionReadUnavailableError);
+        expect(thrown).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message: unavailableMessage });
+        expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+          type: 'session_read_unavailable',
+          path: procedure,
+          causeClass: 'worker_unavailable',
+        });
+      } finally {
+        log.mockRestore();
+      }
     });
 
     it.each([

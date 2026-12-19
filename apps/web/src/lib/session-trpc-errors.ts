@@ -229,6 +229,20 @@ function isUnmarkedWorkerServiceUnavailable(error: unknown): boolean {
 }
 
 /**
+ * The retryable answer for a Worker PRECONDITION_FAILED session read.
+ * Every mapped read failure is counted once, including this one.
+ */
+export function sessionReadPreconditionTrpcError(
+  error: unknown,
+  message: string,
+  record?: SessionReadFailureRecord
+): SessionReadUnavailableError | undefined {
+  if (sessionTrpcErrorCode(error) !== 'PRECONDITION_FAILED') return undefined;
+  countSessionReadFailure(record, 'worker_unavailable');
+  return new SessionReadUnavailableError(message, error);
+}
+
+/**
  * The retryable answer for a passive Session Durable Object read.
  *
  * A marked wrapper socket loss is expected retryable noise and becomes a
@@ -243,7 +257,10 @@ export function passiveSessionReadTrpcError(
   record?: SessionReadFailureRecord
 ): TRPCError | undefined {
   const mapped = sessionReadTrpcError(error, messages, record);
-  if (mapped === undefined || mapped.code !== 'SERVICE_UNAVAILABLE') return mapped;
+  if (mapped === undefined) {
+    return sessionReadPreconditionTrpcError(error, messages.unavailable, record);
+  }
+  if (mapped.code !== 'SERVICE_UNAVAILABLE') return mapped;
   if (isUnmarkedWorkerServiceUnavailable(error)) {
     return new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: mapped.message, cause: error });
   }

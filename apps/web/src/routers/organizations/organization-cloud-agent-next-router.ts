@@ -174,10 +174,9 @@ import {
   passiveSessionReadTrpcError,
   sessionItemNotFoundError,
   sessionReadNotRegisteredError,
+  sessionReadPreconditionTrpcError,
   sessionReadTrpcError,
-  sessionTrpcErrorCode,
 } from '@/lib/session-trpc-errors';
-import { SessionReadUnavailableError } from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
 
 /**
  * Retryable copy for a cloud-agent read that did not settle inside the mobile
@@ -195,20 +194,6 @@ const GITLAB_PROJECT_VALIDATION_UNAVAILABLE_MESSAGE =
   'GitLab is temporarily unavailable or rate limiting requests. Try again in a moment.';
 const GITLAB_PROJECT_VALIDATION_FAILED_MESSAGE =
   "Could not verify access to that GitLab project. Check this organization's GitLab connection and try again.";
-const SANDBOX_STATUS_UNAVAILABLE_MESSAGE = 'Sandbox status is temporarily unavailable. Try again.';
-
-/**
- * A Worker precondition failure on a passive session read is its transport
- * "not ready" or invalid-data refusal. It answers the same retryable copy as
- * the other session-read failures instead of escaping as an internal error.
- */
-function workerSessionReadPreconditionError(
-  error: unknown,
-  message: string
-): SessionReadUnavailableError | undefined {
-  if (sessionTrpcErrorCode(error) !== 'PRECONDITION_FAILED') return undefined;
-  return new SessionReadUnavailableError(message, error);
-}
 
 function buildTerminalUrl(params: {
   cloudAgentSessionId: string;
@@ -1528,12 +1513,10 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           notFound: SESSION_NOT_FOUND_MESSAGE,
           unavailable: SESSION_STATE_UNAVAILABLE_MESSAGE,
         };
+        const record = { path: ctx.trpcPath, startedAt: readStartedAt };
         throw (
-          sessionReadTrpcError(error, messages, {
-            path: ctx.trpcPath,
-            startedAt: readStartedAt,
-          }) ??
-          workerSessionReadPreconditionError(error, messages.unavailable) ??
+          sessionReadTrpcError(error, messages, record) ??
+          sessionReadPreconditionTrpcError(error, messages.unavailable, record) ??
           error
         );
       }
@@ -1843,9 +1826,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           passiveSessionReadTrpcError(error, messages, {
             path: ctx.trpcPath,
             startedAt: readStartedAt,
-          }) ??
-          workerSessionReadPreconditionError(error, messages.unavailable) ??
-          error
+          }) ?? error
         );
       }
     }),
@@ -1896,9 +1877,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           passiveSessionReadTrpcError(error, messages, {
             path: ctx.trpcPath,
             startedAt: readStartedAt,
-          }) ??
-          workerSessionReadPreconditionError(error, messages.unavailable) ??
-          error
+          }) ?? error
         );
       }
     }),
@@ -2016,27 +1995,11 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         input.organizationId
       );
       const client = createCloudAgentNextClient(authToken);
-      const readStartedAt = performance.now();
-      try {
-        return await withControlPlaneReadBudget({
-          clock: ctx,
-          message: SANDBOX_STATUS_UNAVAILABLE_MESSAGE,
-          read: () => client.getSandboxStatus(input.cloudAgentSessionId),
-        });
-      } catch (error) {
-        const messages = {
-          notFound: SESSION_NOT_FOUND_MESSAGE,
-          unavailable: SANDBOX_STATUS_UNAVAILABLE_MESSAGE,
-        };
-        throw (
-          sessionReadTrpcError(error, messages, {
-            path: ctx.trpcPath,
-            startedAt: readStartedAt,
-          }) ??
-          workerSessionReadPreconditionError(error, messages.unavailable) ??
-          error
-        );
-      }
+      return await withControlPlaneReadBudget({
+        clock: ctx,
+        message: 'Sandbox status is temporarily unavailable. Try again.',
+        read: () => client.getSandboxStatus(input.cloudAgentSessionId),
+      });
     }),
 
   checkEligibility: organizationMemberProcedure

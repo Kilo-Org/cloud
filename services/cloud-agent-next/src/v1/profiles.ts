@@ -53,20 +53,20 @@ async function requireProfileAccess(
 ): Promise<ProfileOwner> {
   if (!isUuid(profileId)) throw notFound('No such profile');
   const owner = profileOwner(auth);
-  const database = getPgDb(env);
   if (owner.type === 'organization') {
     // Membership and ownership are independent reads; settle both so the access
-    // verdict keeps precedence over a missing-row or database error.
+    // verdict keeps precedence over a missing-row or database error. Each client
+    // owns a max-1 pool, so sharing one would serialize the two reads.
     const [accessResult, ownershipResult] = await Promise.all([
       environmentActorAccess(
-        database,
+        getPgDb(env),
         { type: 'organization', id: owner.id },
         auth.principal.userId
       ).then(
         value => ({ ok: true as const, value }),
         (error: unknown) => ({ ok: false as const, error })
       ),
-      verifyProfileOwnership(database, profileId, owner).then(
+      verifyProfileOwnership(getPgDb(env), profileId, owner).then(
         value => ({ ok: true as const, value }),
         (error: unknown) => ({ ok: false as const, error })
       ),
@@ -86,7 +86,7 @@ async function requireProfileAccess(
     }
     return owner;
   }
-  await verifyProfileOwnership(database, profileId, owner).catch(error => {
+  await verifyProfileOwnership(getPgDb(env), profileId, owner).catch(error => {
     if (isNotFound(error)) throw notFound('No such profile');
     mapConfigServiceFailure(error);
   });
@@ -231,20 +231,20 @@ export const profileHandlers = {
     const id = c.req.param('id') ?? '';
     if (!isUuid(id)) throw notFound('No such profile');
     const owner = profileOwner(auth);
-    const database = getPgDb(c.env);
     let profile: Awaited<ReturnType<typeof getProfile>>;
     if (owner.type === 'organization') {
       // getProfile checks ownership itself, so membership runs alongside it.
+      // Each client owns a max-1 pool, so sharing one would serialize the reads.
       const [accessResult, profileResult] = await Promise.all([
         environmentActorAccess(
-          database,
+          getPgDb(c.env),
           { type: 'organization', id: owner.id },
           auth.principal.userId
         ).then(
           value => ({ ok: true as const, value }),
           (error: unknown) => ({ ok: false as const, error })
         ),
-        getProfile(database, id, owner).then(
+        getProfile(getPgDb(c.env), id, owner).then(
           value => ({ ok: true as const, value }),
           (error: unknown) => ({ ok: false as const, error })
         ),
@@ -254,7 +254,7 @@ export const profileHandlers = {
       if (!profileResult.ok) mapProfileReadFailure(profileResult.error);
       profile = profileResult.value;
     } else {
-      profile = await getProfile(database, id, owner).catch(mapProfileReadFailure);
+      profile = await getProfile(getPgDb(c.env), id, owner).catch(mapProfileReadFailure);
     }
     return json(profileResponseSchema.parse(profile));
   },

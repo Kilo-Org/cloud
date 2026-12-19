@@ -13,6 +13,7 @@ const db = {
   select: vi.fn(),
   transaction: vi.fn(),
 };
+const getPgDb = vi.fn<() => typeof db>();
 
 const profile = {
   getEnvironment: vi.fn(),
@@ -47,7 +48,7 @@ vi.mock('@kilocode/db/operation-ledger', async importOriginal => ({
   admitOperation: (...args: unknown[]) => admitOperation(...args),
   settleOperation: (...args: unknown[]) => settleOperation(...args),
 }));
-vi.mock('../db/pg.js', () => ({ getPgDb: () => db }));
+vi.mock('../db/pg.js', () => ({ getPgDb }));
 vi.mock('../environment-build/access.js', () => ({ environmentActorAccess: access }));
 vi.mock('../sandbox-selection.js', () => ({ getSandboxSelectionCapabilities: capabilities }));
 vi.mock('./config-support.js', async importOriginal => ({
@@ -201,6 +202,8 @@ const profileResponse = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  getPgDb.mockReset();
+  getPgDb.mockReturnValue(db);
   db.transaction.mockImplementation(async (write: (tx: unknown) => Promise<unknown>) => write({}));
   access.mockResolvedValue('manage');
   profile.getEnvironment.mockResolvedValue(undefined);
@@ -543,6 +546,32 @@ describe('/v1/profiles', () => {
     expect(await response.json()).toEqual(profileResponse);
   });
 
+  it('gives each concurrent organization profile read its own single-connection client', async () => {
+    const accessDb = { select: vi.fn(), transaction: vi.fn() };
+    const profileDb = { select: vi.fn(), transaction: vi.fn() };
+    getPgDb.mockReset();
+    getPgDb.mockReturnValueOnce(accessDb).mockReturnValueOnce(profileDb);
+    profile.getProfile.mockResolvedValue(profileResponse);
+    const response = await profileHandlers['GET /v1/profiles/:id'](
+      context(
+        `https://x.test/v1/profiles/${profileResponse.id}`,
+        { id: profileResponse.id },
+        organization
+      )
+    );
+    expect(response.status).toBe(200);
+    expect(getPgDb).toHaveBeenCalledTimes(2);
+    expect(access).toHaveBeenCalledWith(
+      accessDb,
+      { type: 'organization', id: organization.principal.orgId },
+      'user-1'
+    );
+    expect(profile.getProfile).toHaveBeenCalledWith(profileDb, profileResponse.id, {
+      type: 'organization',
+      id: organization.principal.orgId,
+    });
+  });
+
   it('hides an organization profile when membership is absent', async () => {
     access.mockResolvedValue('none');
     profile.getProfile.mockResolvedValue(profileResponse);
@@ -577,6 +606,40 @@ describe('/v1/profiles', () => {
     ownershipGate.resolve(undefined);
     const response = await pending;
     expect(response.status).toBe(200);
+  });
+
+  it('gives each concurrent organization ownership check its own single-connection client', async () => {
+    const accessDb = { select: vi.fn(), transaction: vi.fn() };
+    const ownershipDb = { select: vi.fn(), transaction: vi.fn() };
+    const deleteDb = { select: vi.fn(), transaction: vi.fn() };
+    getPgDb.mockReset();
+    getPgDb
+      .mockReturnValueOnce(accessDb)
+      .mockReturnValueOnce(ownershipDb)
+      .mockReturnValueOnce(deleteDb);
+    profile.deleteProfile.mockResolvedValue(undefined);
+    const response = await profileHandlers['DELETE /v1/profiles/:id'](
+      context(
+        `https://x.test/v1/profiles/${profileResponse.id}`,
+        { id: profileResponse.id },
+        organization
+      )
+    );
+    expect(response.status).toBe(200);
+    expect(getPgDb).toHaveBeenCalledTimes(3);
+    expect(access).toHaveBeenCalledWith(
+      accessDb,
+      { type: 'organization', id: organization.principal.orgId },
+      'user-1'
+    );
+    expect(profile.verifyProfileOwnership).toHaveBeenCalledWith(ownershipDb, profileResponse.id, {
+      type: 'organization',
+      id: organization.principal.orgId,
+    });
+    expect(profile.deleteProfile).toHaveBeenCalledWith(deleteDb, profileResponse.id, {
+      type: 'organization',
+      id: organization.principal.orgId,
+    });
   });
 
   it('keeps the role refusal ahead of a missing ownership row', async () => {

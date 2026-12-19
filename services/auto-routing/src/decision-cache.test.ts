@@ -3,7 +3,9 @@ import type { ClassifierOutput } from '@kilocode/auto-routing-contracts/classifi
 import {
   AutoRoutingDecisionCacheDO,
   clearClassificationHotCache,
+  getHotCachedClassification,
   putCachedClassification,
+  putConversationState,
   putStickyDecision,
   readConversationState,
 } from './decision-cache';
@@ -73,10 +75,10 @@ function createFakeStorage() {
 
   return {
     entries,
-    getAlarm: async () => alarm,
-    setAlarm: async (time: number) => {
+    getAlarm: vi.fn(async () => alarm),
+    setAlarm: vi.fn(async (time: number) => {
       alarm = time;
-    },
+    }),
     deleteAlarm: vi.fn(async () => {
       alarm = null;
     }),
@@ -89,8 +91,13 @@ function createFakeStorage() {
       }
       return entries.get(key);
     }),
-    put: vi.fn(async (key: string, value: unknown) => {
-      entries.set(key, value);
+    put: vi.fn(async (key: string | Record<string, unknown>, value?: unknown) => {
+      if (typeof key === 'string') entries.set(key, value);
+      else {
+        for (const [entryKey, entryValue] of Object.entries(key)) {
+          entries.set(entryKey, entryValue);
+        }
+      }
     }),
     delete: vi.fn(async (keys: string | string[]) => {
       for (const key of Array.isArray(keys) ? keys : [keys]) {
@@ -136,6 +143,14 @@ function createCacheEnv() {
     return result;
   }
   const readRpc = vi.fn((key: string) => invoke(() => cacheDO.readConversationState(key)));
+  const putConversationStateRpc = vi.fn(
+    (
+      key: string,
+      value: Parameters<AutoRoutingDecisionCacheDO['putConversationState']>[1],
+      sticky: Parameters<AutoRoutingDecisionCacheDO['putConversationState']>[2],
+      generation: number
+    ) => invoke(() => cacheDO.putConversationState(key, value, sticky, generation))
+  );
   const stub = {
     readConversationState: readRpc,
     putStickyDecision: (
@@ -144,6 +159,7 @@ function createCacheEnv() {
     ) => invoke(() => cacheDO.putStickyDecision(value, generation)),
     putEntry: (key: string, value: Parameters<AutoRoutingDecisionCacheDO['putEntry']>[1]) =>
       invoke(() => cacheDO.putEntry(key, value)),
+    putConversationState: putConversationStateRpc,
   };
   const env = {
     AUTO_ROUTING_DECISION_CACHE: {
@@ -152,7 +168,7 @@ function createCacheEnv() {
     },
   } as unknown as Pick<Env, 'AUTO_ROUTING_DECISION_CACHE'>;
   const readState = () => readConversationState(env, 'conversation-1', 'hash', 'model');
-  return { env, cacheDO, storage, readRpc, readState };
+  return { env, cacheDO, storage, readRpc, putConversationStateRpc, readState };
 }
 
 beforeEach(() => {
@@ -806,6 +822,159 @@ describe('conversation state', () => {
       routeKey: null,
       variant: null,
     });
+  });
+
+  it('reuses the cached alarm across warm writes', async () => {
+    const { cacheDO, storage } = createCacheDO();
+    await cacheDO.putEntry('first', classification);
+    await cacheDO.putEntry('second', classification);
+    await cacheDO.putEntry('third', classification);
+
+    expect(storage.getAlarm).toHaveBeenCalledTimes(1);
+    expect(storage.setAlarm).toHaveBeenCalledTimes(1);
+  });
+
+  it('writes classification and sticky in one RPC and storage put batch', async () => {
+    const { env, storage, putConversationStateRpc } = createCacheEnv();
+    const sticky = { model: 'mid/chat', variant: null, routeKey: 'implementation/code_generation' };
+    await putConversationState(env, 'conversation-1', 'hash', 'model', classification, sticky, 1);
+
+    expect(putConversationStateRpc).toHaveBeenCalledTimes(1);
+    expect(storage.put).toHaveBeenCalledTimes(1);
+    expect(storage.put).toHaveBeenCalledWith({
+      'efficient:model:hash': { value: classification, storedAt: Date.now() },
+      sticky: { value: sticky, storedAt: Date.now(), stickyGeneration: 1 },
+    });
+  });
+
+  it('persists an advanced sticky generation with the batched classification write', async () => {
+    const { env, storage } = createCacheEnv();
+    const sticky = { model: 'mid/chat', variant: null, routeKey: 'implementation/code_generation' };
+    const initialStoredAt = Date.now();
+    await putConversationState(env, 'conversation-1', 'hash', 'model', classification, sticky, 10);
+    storage.put.mockClear();
+
+    vi.advanceTimersByTime(60 * 1000);
+    const newerClassification = { ...classification, confidence: 0.9 };
+    await putConversationState(
+      env,
+      'conversation-1',
+      'hash',
+      'model',
+      newerClassification,
+      { ...sticky, variant: null, routeKey: 'implementation/code_generation' },
+      20
+    );
+
+    expect(storage.put).toHaveBeenCalledTimes(1);
+    expect(storage.put).toHaveBeenCalledWith({
+      'efficient:model:hash': { value: newerClassification, storedAt: Date.now() },
+      sticky: { value: sticky, storedAt: initialStoredAt, stickyGeneration: 20 },
+    });
+    expect(storage.entries.get('sticky')).toMatchObject({ stickyGeneration: 20 });
+
+    await putConversationState(
+      env,
+      'conversation-1',
+      'hash',
+      'model',
+      classification,
+      { ...sticky, model: 'new/chat' },
+      20
+    );
+    expect(storage.entries.get('sticky')).toMatchObject({
+      value: { model: 'new/chat' },
+      stickyGeneration: 20,
+    });
+
+    storage.put.mockClear();
+    await putConversationState(
+      env,
+      'conversation-1',
+      'hash',
+      'model',
+      classification,
+      { ...sticky, model: 'old/chat' },
+      15
+    );
+    expect(storage.put).toHaveBeenCalledTimes(1);
+    expect(storage.entries.get('sticky')).toMatchObject({ value: { model: 'new/chat' } });
+  });
+
+  it('persists advanced generations before the refresh interval and refreshes after it', async () => {
+    const { cacheDO, storage } = createCacheDO();
+    const sticky = { model: 'mid/chat', variant: null, routeKey: 'implementation/code_generation' };
+    const initialStoredAt = Date.now();
+    await cacheDO.putStickyDecision(sticky, 10);
+    storage.put.mockClear();
+    storage.get.mockClear();
+    storage.getAlarm.mockClear();
+    storage.setAlarm.mockClear();
+
+    vi.advanceTimersByTime(60 * 1000);
+    await cacheDO.putStickyDecision(sticky, 20);
+    expect(storage.put).toHaveBeenCalledExactlyOnceWith('sticky', {
+      value: sticky,
+      storedAt: initialStoredAt,
+      stickyGeneration: 20,
+    });
+    expect(storage.get).not.toHaveBeenCalled();
+    expect(storage.getAlarm).not.toHaveBeenCalled();
+    expect(storage.setAlarm).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(5 * 60 * 1000);
+    const refreshedStoredAt = Date.now();
+    storage.put.mockClear();
+    await cacheDO.putStickyDecision(sticky, 30);
+    expect(storage.put).toHaveBeenCalledTimes(1);
+    expect(storage.entries.get('sticky')).toEqual({
+      value: sticky,
+      storedAt: refreshedStoredAt,
+      stickyGeneration: 30,
+    });
+  });
+
+  it('persists the advanced generation across DO recreation so a delayed older write loses', async () => {
+    const { cacheDO, storage } = createCacheDO();
+    const sticky = { model: 'mid/chat', variant: null, routeKey: 'implementation/code_generation' };
+    await cacheDO.putStickyDecision(sticky, 10);
+    vi.advanceTimersByTime(60 * 1000);
+    await cacheDO.putStickyDecision(sticky, 20);
+
+    const restarted = new AutoRoutingDecisionCacheDO(
+      { storage } as unknown as DurableObjectState,
+      writerEnv as unknown as Env
+    );
+    await restarted.putStickyDecision({ ...sticky, model: 'older/chat' }, 15);
+
+    expect(storage.entries.get('sticky')).toMatchObject({
+      value: { model: sticky.model },
+      stickyGeneration: 20,
+    });
+  });
+
+  it('falls back to retained writes when putConversationState is unavailable during a rolling deploy', async () => {
+    const sticky = { model: 'mid/chat', variant: null, routeKey: 'implementation/code_generation' };
+    const putEntry = vi.fn(async () => {});
+    const putStickyDecisionRpc = vi.fn(async () => {});
+    const env = {
+      AUTO_ROUTING_DECISION_CACHE: {
+        idFromName: (name: string) => name,
+        get: () => ({
+          putConversationState: vi.fn(async () => {
+            throw new Error('The RPC method is not implemented by this Durable Object');
+          }),
+          putEntry,
+          putStickyDecision: putStickyDecisionRpc,
+        }),
+      },
+    } as unknown as Pick<Env, 'AUTO_ROUTING_DECISION_CACHE'>;
+
+    await putConversationState(env, 'conversation-1', 'hash', 'model', classification, sticky, 7);
+
+    expect(putEntry).toHaveBeenCalledWith('efficient:model:hash', classification);
+    expect(putStickyDecisionRpc).toHaveBeenCalledWith(sticky, 7);
+    expect(getHotCachedClassification('hash', 'model')).toEqual(classification);
   });
 
   it('returns empty state on RPC errors even when a classification is hot', async () => {

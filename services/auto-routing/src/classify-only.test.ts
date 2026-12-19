@@ -25,6 +25,7 @@ const cacheRecordClassifierUsage = vi.fn();
 const cacheReadConversationState = vi.fn();
 const cachePutStickyDecision = vi.fn();
 const cachePutEntry = vi.fn();
+const cachePutConversationState = vi.fn();
 const cacheIdFromName = vi.fn(() => 'cache-do-id');
 const writeDataPoint = vi.fn();
 const benchmarkFetch = vi.fn();
@@ -42,6 +43,7 @@ const env = {
       recordClassifierUsage: cacheRecordClassifierUsage,
       putEntry: cachePutEntry,
       putStickyDecision: cachePutStickyDecision,
+      putConversationState: cachePutConversationState,
     }),
   },
   AUTO_ROUTING_MODE_CONFIG: { idFromName: vi.fn(), get: vi.fn() },

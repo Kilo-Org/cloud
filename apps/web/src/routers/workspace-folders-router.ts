@@ -276,8 +276,7 @@ const WORKSPACE_SIDEBAR_STATUS_UNAVAILABLE_MESSAGE =
 function isRetryableGrantStatusFailure(error: unknown): boolean {
   if (isTransientRuntimeError(error)) return true;
   return (
-    error instanceof TRPCError &&
-    (error.code === 'SERVICE_UNAVAILABLE' || error.code === 'TIMEOUT')
+    error instanceof TRPCError && (error.code === 'SERVICE_UNAVAILABLE' || error.code === 'TIMEOUT')
   );
 }
 

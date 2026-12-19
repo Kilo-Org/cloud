@@ -1524,7 +1524,7 @@ describe('hosted metadata', () => {
     // A session whose CLI entity already holds a creation placeholder accepts generatedTitle,
     // and deleting the session scrubs generated_title cleanly.
     const placeholderSession = await precreated(principal);
-    const placeholderTitle = 'New session - 2026-12-10T18:00:00.000Z';
+    const placeholderTitle = '  Child session - 2026-12-10T18:00:00.000Z  ';
     expect(
       await placeholderSession.stub.register(
         {

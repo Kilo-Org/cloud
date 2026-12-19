@@ -1,3 +1,4 @@
+import { isDefaultSessionTitle } from '@kilocode/session-ingest-contracts/session-live-summary';
 import type { HostedProducer } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import type { HostedSessionBinding } from '@kilocode/worker-utils/session-sync-internal-contract';
 import { and, desc, eq } from 'drizzle-orm';
@@ -184,14 +185,8 @@ export function writable(
   return meta;
 }
 
-const DEFAULT_SESSION_TITLE_PATTERN =
-  /^(New session - |Child session - )\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
-
-export function isPlaceholderTitle(title: string | null): boolean {
-  if (title === null) return true;
-  const trimmed = title.trim();
-  return trimmed === '' || DEFAULT_SESSION_TITLE_PATTERN.test(trimmed);
-}
+export const isPlaceholderTitle = (title: string | null): boolean =>
+  !title?.trim() || isDefaultSessionTitle(title?.trim());
 
 function readEntityTitle(db: Db, sessionID: string): string | null | undefined {
   const entity = db

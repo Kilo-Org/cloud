@@ -120,31 +120,41 @@ vi.mock('../utils/env-encryption', () => ({
   encryptEnvValue: vi.fn((_key: string, value: string) => `enc:v1:fake_${value}`),
 }));
 
-vi.mock('../utils/encryption', async () => {
-  const actual = await vi.importActual('../utils/encryption');
+vi.mock('../kms-envelope', async () => {
+  const actual = await vi.importActual('../kms-envelope');
   return {
     ...actual,
-    decryptChannelTokens: vi.fn((channels: Record<string, { encryptedData: string }>) => {
-      const result: Record<string, string> = {};
-      if (channels.telegramBotToken) {
-        result.TELEGRAM_BOT_TOKEN = channels.telegramBotToken.encryptedData;
+    decryptChannelTokens: vi.fn(
+      async (_sandboxId: string, channels: Record<string, { encryptedData: string }>) => {
+        const result: Record<string, string> = {};
+        if (channels.telegramBotToken) {
+          result.TELEGRAM_BOT_TOKEN = channels.telegramBotToken.encryptedData;
+        }
+        if (channels.discordBotToken) {
+          result.DISCORD_BOT_TOKEN = channels.discordBotToken.encryptedData;
+        }
+        if (channels.slackBotToken) {
+          result.SLACK_BOT_TOKEN = channels.slackBotToken.encryptedData;
+        }
+        if (channels.slackAppToken) {
+          result.SLACK_APP_TOKEN = channels.slackAppToken.encryptedData;
+        }
+        return result;
       }
-      if (channels.discordBotToken) {
-        result.DISCORD_BOT_TOKEN = channels.discordBotToken.encryptedData;
-      }
-      if (channels.slackBotToken) {
-        result.SLACK_BOT_TOKEN = channels.slackBotToken.encryptedData;
-      }
-      if (channels.slackAppToken) {
-        result.SLACK_APP_TOKEN = channels.slackAppToken.encryptedData;
-      }
-      return result;
-    }),
+    ),
   };
 });
 
 import { KiloClawInstance } from './kiloclaw-instance';
 import { buildChannelConfigPatch } from './kiloclaw-instance/channel-config';
+import {
+  buildKiloClawChannelSecretAad,
+  createKiloClawKmsEncrypter,
+  decryptChannelTokens,
+} from '../kms-envelope';
+import { EncryptedEnvelopeSchema } from '../schemas/instance-config';
+import { fakeKmsBinding } from '../test-utils';
+import type * as KmsEnvelopeModule from '../kms-envelope';
 import { destroyRetryDelay } from './kiloclaw-instance/log';
 import * as flyClient from '../fly/client';
 import { FlyApiError } from '../fly/client';
@@ -3874,6 +3884,11 @@ describe('updateChannels', () => {
 
     await instance.updateChannels({ discordBotToken: discordEnvelope });
 
+    expect(decryptChannelTokens).toHaveBeenLastCalledWith(
+      'sandbox-1',
+      expect.objectContaining({ discordBotToken: discordEnvelope }),
+      expect.anything()
+    );
     const patchCall = fetchMock.mock.calls.find(
       (c: unknown[]) => typeof c[0] === 'string' && c[0].includes('/_kilo/config/patch')
     );
@@ -3928,6 +3943,11 @@ describe('updateChannels', () => {
       discordBotToken: discordEnvelope,
     });
 
+    expect(decryptChannelTokens).toHaveBeenLastCalledWith(
+      'sandbox-1',
+      { discordBotToken: discordEnvelope },
+      expect.anything()
+    );
     const channels = storage._store.get('channels') as Record<string, unknown>;
     expect(channels.telegramBotToken).toBeUndefined();
     expect(channels.discordBotToken).toEqual(discordEnvelope);
@@ -3950,6 +3970,49 @@ describe('updateChannels', () => {
         },
       },
     });
+    expect(storage._store.get('channelsApplyPending')).toBe(false);
+    vi.unstubAllGlobals();
+  });
+
+  it('decrypts a gcp-kms channel token sealed under its sandboxId without the RSA key', async () => {
+    const actual = await vi.importActual<typeof KmsEnvelopeModule>('../kms-envelope');
+    vi.mocked(decryptChannelTokens).mockImplementationOnce(actual.decryptChannelTokens);
+    const { binding, urls } = fakeKmsBinding();
+    const env = {
+      ...createFakeEnv(),
+      FLY_APP_NAME: 'channels-app',
+      AGENT_ENV_VARS_PRIVATE_KEY: '',
+      KMS_GCP: binding,
+    };
+    const sealed = await createKiloClawKmsEncrypter({ KMS_GCP: binding })?.encrypt(
+      'kms-telegram-token',
+      buildKiloClawChannelSecretAad('sandbox-1', 'telegramBotToken')
+    );
+    const kmsEnvelope = EncryptedEnvelopeSchema.parse(JSON.parse(sealed ?? 'null'));
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const { instance, storage } = createInstance(undefined, env);
+    await seedRunning(storage, { flyMachineId: 'machine-1', sandboxId: 'sandbox-1' });
+
+    await instance.updateChannels({ telegramBotToken: kmsEnvelope });
+
+    const patchCall = fetchMock.mock.calls.find(
+      (c: unknown[]) => typeof c[0] === 'string' && c[0].includes('/_kilo/config/patch')
+    );
+    expect(patchCall).toBeDefined();
+    const [, init] = patchCall as [unknown, RequestInit];
+    expect(JSON.parse(init.body as string)).toEqual({
+      channels: {
+        telegram: { botToken: 'kms-telegram-token', enabled: true, dmPolicy: 'pairing' },
+      },
+      plugins: { entries: { telegram: { enabled: true } } },
+    });
+    expect(urls.filter(url => url.endsWith(':decrypt'))).toHaveLength(1);
     expect(storage._store.get('channelsApplyPending')).toBe(false);
     vi.unstubAllGlobals();
   });
@@ -4011,6 +4074,8 @@ describe('updateChannels', () => {
   });
 
   it('keeps channelsApplyPending when live channel patch cannot decrypt stored tokens', async () => {
+    const actual = await vi.importActual<typeof KmsEnvelopeModule>('../kms-envelope');
+    vi.mocked(decryptChannelTokens).mockImplementationOnce(actual.decryptChannelTokens);
     const env = {
       ...createFakeEnv(),
       FLY_APP_NAME: 'channels-app',
@@ -11051,7 +11116,7 @@ describe('channel config patch builder', () => {
   };
 
   it('builds telegram, discord, and slack config patches from stored channels', async () => {
-    const patch = await buildChannelConfigPatch(createFakeEnv(), {
+    const patch = await buildChannelConfigPatch(createFakeEnv(), 'sandbox-1', {
       telegramBotToken: { ...fakeEnvelope, encryptedData: 'telegram-token' },
       discordBotToken: { ...fakeEnvelope, encryptedData: 'discord-token' },
       slackBotToken: { ...fakeEnvelope, encryptedData: 'slack-bot-token' },
@@ -11089,19 +11154,22 @@ describe('channel config patch builder', () => {
   it('returns null for empty channels or partial slack state', async () => {
     const env = createFakeEnv();
 
-    await expect(buildChannelConfigPatch(env, null)).resolves.toBeNull();
-    await expect(buildChannelConfigPatch(env, { slackBotToken: fakeEnvelope })).resolves.toBeNull();
+    await expect(buildChannelConfigPatch(env, 'sandbox-1', null)).resolves.toBeNull();
+    await expect(
+      buildChannelConfigPatch(env, 'sandbox-1', { slackBotToken: fakeEnvelope })
+    ).resolves.toBeNull();
   });
 
-  it('throws when stored channels need decrypting but the worker has no private key', async () => {
+  it('throws when stored legacy channels need decrypting but the worker has no private key', async () => {
+    const actual = await vi.importActual<typeof KmsEnvelopeModule>('../kms-envelope');
+    vi.mocked(decryptChannelTokens).mockImplementationOnce(actual.decryptChannelTokens);
     await expect(
       buildChannelConfigPatch(
         { ...createFakeEnv(), AGENT_ENV_VARS_PRIVATE_KEY: undefined },
-        {
-          telegramBotToken: fakeEnvelope,
-        }
+        'sandbox-1',
+        { telegramBotToken: fakeEnvelope }
       )
-    ).rejects.toThrow('AGENT_ENV_VARS_PRIVATE_KEY is required to build live channel config patch');
+    ).rejects.toThrow('AGENT_ENV_VARS_PRIVATE_KEY is required to decrypt legacy RSA envelopes');
   });
 });
 
@@ -11217,6 +11285,11 @@ describe('flushPendingConfigToGateway: alarm retry for pending identity/exec/cha
 
     await instance.alarm();
 
+    expect(decryptChannelTokens).toHaveBeenLastCalledWith(
+      'sandbox-1',
+      expect.objectContaining({ telegramBotToken: expect.anything() }),
+      expect.anything()
+    );
     const patchCall = fetchMock.mock.calls.find(
       (c: unknown[]) => typeof c[0] === 'string' && c[0].includes('/_kilo/config/patch')
     );
@@ -11304,6 +11377,8 @@ describe('flushPendingConfigToGateway: alarm retry for pending identity/exec/cha
       config: { mounts: [{ volume: 'vol-1', path: '/root' }] },
     });
     (flyClient.getVolume as Mock).mockResolvedValue({ id: 'vol-1' });
+    const actual = await vi.importActual<typeof KmsEnvelopeModule>('../kms-envelope');
+    vi.mocked(decryptChannelTokens).mockImplementationOnce(actual.decryptChannelTokens);
 
     await instance.alarm();
 

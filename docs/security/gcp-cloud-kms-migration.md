@@ -117,9 +117,10 @@ failure never falls back to the RSA path.
 ## 3. Provisioning
 
 Run `scripts/security/setup-gcp-kms-envelopes.sh`. It is idempotent: an existing
-keyring or CryptoKey is reused, and an existing binding is re-verified. All three
-service-account inputs are required before any resource write, and the three
-principals must be distinct. `DRY_RUN=1` prints the full plan and makes zero
+keyring or CryptoKey is reused, and an existing binding is re-verified. The three
+required service-account inputs and the defaulted `KILOCLAW_SA_EMAIL` are
+validated before any resource write, and all four principals must be distinct.
+`DRY_RUN=1` prints the full plan and makes zero
 `gcloud` calls.
 
 | Variable | Meaning |
@@ -128,6 +129,8 @@ principals must be distinct. `DRY_RUN=1` prints the full plan and makes zero
 | `WEB_SA_EMAIL` | `apps/web` service account |
 | `GIT_TOKEN_SERVICE_SA_EMAIL` | `git-token-service` service account |
 | `CLOUD_AGENT_NEXT_SA_EMAIL` | `cloud-agent-next` service account |
+| `KILOCLAW_SA_EMAIL` | Optional, `kiloclaw` service account; default `kilo-kms-kiloclaw@$KILO_GCP_PROJECT.iam.gserviceaccount.com` (WIF subject `worker:9889c4fa567048e3801f182a4f0f8972`) |
+| `KILOCLAW_REWRAP_WRITES` | Optional, `1` grants the `kiloclaw-env` encrypter prerequisite once DO re-wrap writes are enabled (default `0` forbids it) |
 | `GIT_TOKEN_SERVICE_REFRESH_WRITES` | Optional, `1` grants the SCM encrypter prerequisite |
 | `MODE` | Optional, `provision` (default) or `verify-only` |
 | `VERIFY_EFFECTIVE_IAM` | Optional, `0` skips the effective permission matrix |
@@ -145,7 +148,7 @@ branches reject the same inputs. A reused key is validated before any IAM
 binding: `ENCRYPT_DECRYPT` purpose, `SOFTWARE` protection, a `7776000s` (90-day)
 rotation period, and an `ENABLED` primary version. Every binding is re-read from
 the key policy with an exact role/member match, and forbidden roles are rejected.
-The script then checks the full 3 principals x 4 keys x 2 operations matrix
+The script then checks the full 4 principals x 5 keys x 2 operations matrix
 through the Cloud KMS REST `:testIamPermissions` endpoint, as each principal,
 which catches project-level inherited roles that a key policy cannot show. Each
 service account's impersonated bearer token is minted once before the

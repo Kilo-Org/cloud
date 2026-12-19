@@ -498,9 +498,9 @@ describe('kgh2 user-source scoping, GraphQL filtering, and repository-only insta
       requestUrl: 'https://api.github.com/repositories/202/pulls',
     });
     expect(result).toEqual({ success: false, reason: 'repository_mismatch' });
-    expect(
-      fetchMock.mock.calls.some(([input]) => String(input).includes('/token/scoped'))
-    ).toBe(false);
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/token/scoped'))).toBe(
+      false
+    );
   });
 
   it('(e) mints session installation tokens with repository-only narrowed permissions and no members:read', async () => {

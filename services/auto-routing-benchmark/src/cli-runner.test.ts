@@ -1,4 +1,6 @@
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it, vi } from 'vitest';
+import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import {
   BENCHMARK_CASE_STOP_REASONS,
   BenchmarkCaseCancelledError,
@@ -917,6 +919,62 @@ describe('checkPaidCaseAdmission', () => {
         admittedGeneration
       )
     ).resolves.toEqual({ live: false, reason: 'ledger_unavailable' });
+  });
+
+  it('seeks the composite executor case index instead of scanning the executor run', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    try {
+      applyBenchmarkMigrations(sqlite);
+      sqlite
+        .prepare(
+          `INSERT INTO benchmark_case_runs (
+            engine_identity, model, variant, rep, case_id, status, generation,
+            executor_run_id, executor_token, platform_covered, result_usable,
+            created_at, updated_at, started_at
+          ) VALUES ('engine-x', ?, ?, ?, ?, 'running', 4, ?, 'claim-token', 0, 0, ?, ?, ?)`
+        )
+        .run(
+          admittedGeneration.model,
+          admittedGeneration.variant,
+          admittedGeneration.rep,
+          admittedGeneration.caseId,
+          admittedGeneration.runId,
+          '2026-01-01T00:00:00.000Z',
+          '2026-01-01T00:00:00.000Z',
+          new Date(admittedGeneration.attemptStartedAt).toISOString()
+        );
+
+      const base = sqliteD1(sqlite);
+      const captured: string[] = [];
+      const db = new Proxy(base, {
+        get(target, property) {
+          if (property === 'prepare')
+            return (statement: string) => {
+              captured.push(statement);
+              return target.prepare(statement);
+            };
+          return Reflect.get(target, property);
+        },
+      }) as D1Database;
+
+      await expect(checkPaidCaseAdmission(db, admittedGeneration)).resolves.toEqual({
+        live: true,
+        generation: 4,
+      });
+      const detail = (
+        sqlite.prepare(`EXPLAIN QUERY PLAN ${captured[0] as string}`).all() as {
+          detail: string;
+        }[]
+      )
+        .map(row => row.detail)
+        .join('\n');
+      expect(detail).toContain(
+        'SEARCH benchmark_case_runs USING INDEX IX_benchmark_case_runs_executor_case ' +
+          '(executor_run_id=? AND model=? AND variant=? AND rep=? AND case_id=?)'
+      );
+    } finally {
+      sqlite.close();
+    }
   });
 });
 

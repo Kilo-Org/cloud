@@ -1056,6 +1056,15 @@ export const benchmarkCaseRuns = sqliteTable(
       columns: [table.engine_identity, table.model, table.variant, table.rep, table.case_id],
     }),
     index('IX_benchmark_case_runs_executor').on(table.executor_run_id),
+    // Paid-case admission seeks the exact executor case key; `executor_run_id` alone
+    // would scan every case row of the run.
+    index('IX_benchmark_case_runs_executor_case').on(
+      table.executor_run_id,
+      table.model,
+      table.variant,
+      table.rep,
+      table.case_id
+    ),
     index('IX_benchmark_case_runs_status').on(table.status, table.updated_at),
     // The sticky coverage latch: find a pair's still-uncovered live slots without
     // scanning every terminal row of the table.

@@ -790,11 +790,11 @@ export type PaidAdmissionCheck =
  *
  * The runner checks the canonical `benchmark_case_runs` row the paid start claimed — not
  * `scheduler_executions`, which survives a pause or cancel so a late callback stays
- * attributable. One indexed lookup on `executor_run_id` (IX_benchmark_case_runs_executor)
- * must find a row with the same run, claim token and start, keyed by the same case, in
- * status `running`; when the caller knows the canonical generation (or the engine
- * identity), those are compared too. Anything else means this exact generation is no
- * longer executing, so nothing may start.
+ * attributable. One indexed point lookup on the executor case key
+ * (IX_benchmark_case_runs_executor_case) must find a row with the same run, claim token
+ * and start, keyed by the same case, in status `running`; when the caller knows the
+ * canonical generation (or the engine identity), those are compared too. Anything else
+ * means this exact generation is no longer executing, so nothing may start.
  *
  * A D1 fault fails closed: the caller reports known not started and does no provider work.
  * The scheduler's canonical start time (`now`, stored as `started_at` text) must equal the

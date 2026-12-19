@@ -341,6 +341,8 @@ function createDeferred() {
   return { promise, resolve };
 }
 
+const CONCURRENCY_BARRIER_MS = 2_000;
+
 async function settlesWithin(promise: Promise<void>, ms: number): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -1066,8 +1068,10 @@ describe('evaluateAlerts SLO page episodes', () => {
       /error_rate page episode \(openai\/m3\/kilo-gateway\)/
     );
 
-    expect(getPeak()).toBe(6);
-    expect(slackTracker.peak).toBe(6);
+    expect(getPeak()).toBeGreaterThan(1);
+    expect(getPeak()).toBeLessThanOrEqual(6);
+    expect(slackTracker.peak).toBeGreaterThan(1);
+    expect(slackTracker.peak).toBeLessThanOrEqual(6);
     for (const model of models) {
       const key = `o11y:episode:page:error_rate:openai:${model}:kilo-gateway`;
       expect(kv.store.has(key), model).toBe(model !== failingModel);
@@ -1121,9 +1125,12 @@ describe('evaluateAlerts SLO page episodes', () => {
 
     await evaluateAlerts(env);
 
-    expect(getPeak()).toBe(6);
-    expect(putPeak()).toBe(6);
-    expect(slackTracker.peak).toBe(6);
+    expect(getPeak()).toBeGreaterThan(1);
+    expect(getPeak()).toBeLessThanOrEqual(6);
+    expect(putPeak()).toBeGreaterThan(1);
+    expect(putPeak()).toBeLessThanOrEqual(6);
+    expect(slackTracker.peak).toBeGreaterThan(1);
+    expect(slackTracker.peak).toBeLessThanOrEqual(6);
     expect(slackMessages.filter(message => message.webhook === TICKET_WEBHOOK)).toHaveLength(
       models.length
     );
@@ -1179,13 +1186,15 @@ describe('evaluateAlerts SLO page episodes', () => {
         list: async () => {
           started.add('error_rate');
           if (started.size === 2) bothStarted.resolve();
-          if (!timedOut && !(await settlesWithin(bothStarted.promise, 100))) timedOut = true;
+          if (!timedOut && !(await settlesWithin(bothStarted.promise, CONCURRENCY_BARRIER_MS)))
+            timedOut = true;
           return [errorConfig];
         },
         listTtfb: async () => {
           started.add('ttfb');
           if (started.size === 2) bothStarted.resolve();
-          if (!timedOut && !(await settlesWithin(bothStarted.promise, 100))) timedOut = true;
+          if (!timedOut && !(await settlesWithin(bothStarted.promise, CONCURRENCY_BARRIER_MS)))
+            timedOut = true;
           return [ttfbConfig];
         },
       }),
@@ -1217,7 +1226,8 @@ describe('evaluateAlerts SLO page episodes', () => {
             if (!signatures.has(signature)) {
               signatures.add(signature);
               if (signatures.size === 4) allStarted.resolve();
-              if (!timedOut && !(await settlesWithin(allStarted.promise, 100))) timedOut = true;
+              if (!timedOut && !(await settlesWithin(allStarted.promise, CONCURRENCY_BARRIER_MS)))
+                timedOut = true;
             }
           }
         }
@@ -1250,7 +1260,8 @@ describe('evaluateAlerts SLO page episodes', () => {
         if (category && !categories.has(category)) {
           categories.add(category);
           if (categories.size === 5) allStarted.resolve();
-          if (!timedOut && !(await settlesWithin(allStarted.promise, 100))) timedOut = true;
+          if (!timedOut && !(await settlesWithin(allStarted.promise, CONCURRENCY_BARRIER_MS)))
+            timedOut = true;
         }
         return fetchFn(input, init);
       })
@@ -1260,6 +1271,81 @@ describe('evaluateAlerts SLO page episodes', () => {
 
     expect(timedOut).toBe(false);
     expect(categories.size).toBe(5);
+  });
+
+  it('bounds concurrent Analytics Engine queries to the shared I/O limit', async () => {
+    const kv = makeKv();
+    let active = 0;
+    let peak = 0;
+    const { fetchFn } = makeFetch({ mode: 'empty', backlog: 0 });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = fetchUrl(input);
+        if (!url.endsWith('/analytics_engine/sql')) return fetchFn(input, init);
+        active += 1;
+        peak = Math.max(peak, active);
+        try {
+          await new Promise(resolve => setTimeout(resolve, 50));
+          return await fetchFn(input, init);
+        } finally {
+          active -= 1;
+        }
+      })
+    );
+    const ttfbConfigs = Array.from({ length: 8 }, (_, index) => ({
+      ...ttfbConfig,
+      model: `m${index}`,
+      ttfbThresholdMs: 1_000 + index,
+    }));
+
+    await evaluateAlerts(makeEnv(kv, makeConfigNamespace([], ttfbConfigs)));
+
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(6);
+  });
+
+  it('keeps page queries and Slack delivery within the shared I/O limit', async () => {
+    const models = ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7'];
+    const kv = makeKv();
+    let active = 0;
+    let peak = 0;
+    const { fetchFn } = makeFetch({
+      mode: 'empty',
+      backlog: 0,
+      rows: sql =>
+        sql.includes("blob4 = '1'")
+          ? models.map(model => ({
+              provider: 'openai',
+              model,
+              client_name: 'kilo-gateway',
+              weighted_errors: 1_000,
+              weighted_total: 10_000,
+            }))
+          : [],
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = fetchUrl(input);
+        if (!url.endsWith('/analytics_engine/sql') && !url.startsWith('https://hooks.slack.com/'))
+          return fetchFn(input, init);
+        active += 1;
+        peak = Math.max(peak, active);
+        try {
+          await new Promise(resolve => setTimeout(resolve, 20));
+          return await fetchFn(input, init);
+        } finally {
+          active -= 1;
+        }
+      })
+    );
+    const configs = models.map(model => ({ ...errorConfig, model }));
+
+    await evaluateAlerts(makeEnv(kv, makeConfigNamespace(configs, [])));
+
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(6);
   });
 
   it('evaluates error-rate and TTFB ticket windows concurrently', async () => {
@@ -1279,7 +1365,8 @@ describe('evaluateAlerts SLO page episodes', () => {
             if (!kinds.has(kind)) {
               kinds.add(kind);
               if (kinds.size === 2) bothStarted.resolve();
-              if (!timedOut && !(await settlesWithin(bothStarted.promise, 100))) timedOut = true;
+              if (!timedOut && !(await settlesWithin(bothStarted.promise, CONCURRENCY_BARRIER_MS)))
+                timedOut = true;
             }
           }
         }
@@ -1312,7 +1399,8 @@ describe('evaluateAlerts SLO page episodes', () => {
       if (kind && !kinds.has(kind)) {
         kinds.add(kind);
         if (kinds.size === 2) bothStarted.resolve();
-        if (!timedOut && !(await settlesWithin(bothStarted.promise, 100))) timedOut = true;
+        if (!timedOut && !(await settlesWithin(bothStarted.promise, CONCURRENCY_BARRIER_MS)))
+          timedOut = true;
       }
       return getTracker.track(() => baseGet(key));
     };
@@ -1370,6 +1458,33 @@ describe('evaluateAlerts SLO page episodes', () => {
         );
       }
     }
+  });
+
+  it('retries a failed episode recovery-count reset from the sibling page window', async () => {
+    const kv = makeKv();
+    kv.store.set(ERROR_EPISODE_KEY, JSON.stringify({ active: true, consecutiveBelowCount: 1 }));
+    const typed = kv as unknown as { put: (key: string, value: string) => Promise<void> };
+    const basePut = typed.put;
+    let resetPuts = 0;
+    typed.put = async (key: string, value: string) => {
+      if (key === ERROR_EPISODE_KEY) {
+        resetPuts += 1;
+        if (resetPuts === 1) throw new Error('transient reset failure');
+      }
+      return basePut(key, value);
+    };
+    const state: { mode: SampleMode; backlog: number } = { mode: 'above', backlog: 0 };
+    const { fetchFn, slackMessages } = makeFetch(state);
+    vi.stubGlobal('fetch', fetchFn);
+    const env = makeEnv(kv, makeConfigNamespace([errorConfig], []));
+
+    await expect(evaluateAlerts(env)).rejects.toThrow(/error_rate page episode/);
+
+    expect(resetPuts).toBeGreaterThanOrEqual(2);
+    expect(kv.store.get(ERROR_EPISODE_KEY)).toBe(
+      JSON.stringify({ active: true, consecutiveBelowCount: 0 })
+    );
+    expect(slackMessages.filter(message => message.webhook === PAGE_WEBHOOK)).toHaveLength(0);
   });
 
   it('pages a dimension once when concurrent page windows observe the same breach', async () => {

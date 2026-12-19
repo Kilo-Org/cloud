@@ -64,8 +64,9 @@ function isUsableSample(total: number, bad: number, minRequests: number): boolea
 }
 
 /**
- * Per-dimension alert I/O runs with bounded concurrency, matching Cloudflare
- * Workers' simultaneous outbound connection limit.
+ * Alert outbound I/O (Analytics Engine queries, KV, Slack, and Cloudflare API)
+ * shares one bounded pool, matching Cloudflare Workers' simultaneous outbound
+ * connection limit.
  */
 const ALERT_IO_CONCURRENCY = 6;
 
@@ -131,11 +132,13 @@ function readEpisodeCached(
   clientName: string
 ): Promise<AlertEpisodeRead> {
   const key = episodeCacheKey(scope, provider, model, clientName);
-  let pending = cache.get(key);
-  if (!pending) {
-    pending = readAlertEpisodeState(kv, scope, provider, model, clientName);
-    cache.set(key, pending);
-  }
+  const existing = cache.get(key);
+  if (existing) return existing;
+  const pending = readAlertEpisodeState(kv, scope, provider, model, clientName).catch(err => {
+    cache.delete(key);
+    throw err;
+  });
+  cache.set(key, pending);
   return pending;
 }
 
@@ -240,7 +243,8 @@ async function collectErrorRateWindow(
   env: Env,
   ctx: SecretsExecutionContext | undefined,
   errors: unknown[],
-  onOutcome: (outcome: WindowOutcome) => Promise<void>
+  onOutcome: (outcome: WindowOutcome) => Promise<void>,
+  ioLimiter: IoLimiter
 ): Promise<void> {
   const outcome: WindowOutcome = new Map();
   if (configByModel.size === 0) {
@@ -253,7 +257,9 @@ async function collectErrorRateWindow(
     if (config.enabled) enabledModels.push(model);
   }
 
-  const longRows = await queryErrorRates(window.longWindowMinutes, 1, env, ctx, enabledModels);
+  const longRows = await withIoSlot(ioLimiter, () =>
+    queryErrorRates(window.longWindowMinutes, 1, env, ctx, enabledModels)
+  );
   if (longRows.length === 0) {
     await onOutcome(outcome);
     return;
@@ -292,12 +298,14 @@ async function collectErrorRateWindow(
   let shortMap: Map<DimensionKey, ErrorRateRow>;
   try {
     shortMap = rowsToMap(
-      await queryErrorRates(
-        window.shortWindowMinutes,
-        1,
-        env,
-        ctx,
-        tripped.map(entry => entry.row.model)
+      await withIoSlot(ioLimiter, () =>
+        queryErrorRates(
+          window.shortWindowMinutes,
+          1,
+          env,
+          ctx,
+          tripped.map(entry => entry.row.model)
+        )
       )
     );
   } catch (err) {
@@ -370,7 +378,8 @@ async function collectTtfbWindow(
   env: Env,
   ctx: SecretsExecutionContext | undefined,
   errors: unknown[],
-  onOutcome: (outcome: WindowOutcome) => Promise<void>
+  onOutcome: (outcome: WindowOutcome) => Promise<void>,
+  ioLimiter: IoLimiter
 ): Promise<void> {
   if (configByModel.size === 0) {
     await onOutcome(new Map());
@@ -382,13 +391,8 @@ async function collectTtfbWindow(
       const outcome: WindowOutcome = new Map();
       let longRows: TtfbExceedRow[];
       try {
-        longRows = await queryTtfbExceedRates(
-          window.longWindowMinutes,
-          1,
-          thresholdMs,
-          env,
-          ctx,
-          modelSet
+        longRows = await withIoSlot(ioLimiter, () =>
+          queryTtfbExceedRates(window.longWindowMinutes, 1, thresholdMs, env, ctx, modelSet)
         );
       } catch (err) {
         // One threshold group failing must not discard another group's outcome.
@@ -433,13 +437,15 @@ async function collectTtfbWindow(
       let shortMap: Map<DimensionKey, TtfbExceedRow>;
       try {
         shortMap = rowsToMap(
-          await queryTtfbExceedRates(
-            window.shortWindowMinutes,
-            1,
-            thresholdMs,
-            env,
-            ctx,
-            tripped.map(entry => entry.row.model)
+          await withIoSlot(ioLimiter, () =>
+            queryTtfbExceedRates(
+              window.shortWindowMinutes,
+              1,
+              thresholdMs,
+              env,
+              ctx,
+              tripped.map(entry => entry.row.model)
+            )
           )
         );
       } catch (err) {
@@ -542,11 +548,12 @@ async function applyPageCrossings(
   for (const [key, sample] of outcome) {
     if (sample.alert === null) continue;
     // Error rate and TTFB share dimension keys, so the in-tick guard is scoped
-    // by alert type as well. Claim it synchronously, before any await, so a
-    // concurrent window cannot also page or race this dimension's KV writes.
+    // by alert type as well. Skip dimensions whose page is already being
+    // handled by a concurrent window; the guard is claimed only once the
+    // episode transition confirms a page, so recovery-count resets stay
+    // eligible for retry.
     const guard = `${alertType}:${key}`;
     if (pagedThisTick.has(guard)) continue;
-    pagedThisTick.add(guard);
     eligible.push({ key, sample, alert: sample.alert });
   }
 
@@ -554,6 +561,7 @@ async function applyPageCrossings(
     eligible,
     async ({ key, sample, alert }) => {
       const guard = `${alertType}:${key}`;
+      let claimed = false;
       try {
         const scope = `page:${alertType}`;
         const current = await readEpisodeCached(
@@ -569,7 +577,9 @@ async function applyPageCrossings(
         if (!transition.page) {
           // The page was delivered by an earlier tick. Record that before any
           // recovery-count reset, so a failed write cannot let an alternate
-          // ticket repeat a page on-call already received.
+          // ticket repeat a page on-call already received. Resets do not claim
+          // the paging guard: a failed write in one window must not stop a
+          // sibling window from retrying it in the same tick.
           deliveredPages.add(guard);
           if (transition.stateChanged) {
             await writeAlertEpisodeState(
@@ -591,6 +601,12 @@ async function applyPageCrossings(
           }
           return;
         }
+
+        // Claim the paging guard synchronously once the transition confirms a
+        // page, before any await, so a concurrent window cannot duplicate it.
+        if (pagedThisTick.has(guard)) return;
+        pagedThisTick.add(guard);
+        claimed = true;
 
         // A marker may stand in for the page only when no episode state exists,
         // i.e. before episodes shipped. An explicit closed record means the
@@ -640,6 +656,7 @@ async function applyPageCrossings(
           );
         }
       } catch (err) {
+        if (claimed && !deliveredPages.has(guard)) pagedThisTick.delete(guard);
         errors.push(
           new Error(
             `${alertType} page episode (${sample.provider}/${sample.model}/${sample.clientName})`,
@@ -910,8 +927,14 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
     pageTasks.push(
       (async () => {
         try {
-          await collectErrorRateWindow(window, configByModel, env, ctx, errors, outcome =>
-            applyEvidence('error_rate', errorRatePages, outcome)
+          await collectErrorRateWindow(
+            window,
+            configByModel,
+            env,
+            ctx,
+            errors,
+            outcome => applyEvidence('error_rate', errorRatePages, outcome),
+            ioLimiter
           );
         } catch (err) {
           errors.push(
@@ -924,8 +947,14 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
     pageTasks.push(
       (async () => {
         try {
-          await collectTtfbWindow(window, ttfbConfigByModel, env, ctx, errors, outcome =>
-            applyEvidence('ttfb', ttfbPages, outcome)
+          await collectTtfbWindow(
+            window,
+            ttfbConfigByModel,
+            env,
+            ctx,
+            errors,
+            outcome => applyEvidence('ttfb', ttfbPages, outcome),
+            ioLimiter
           );
         } catch (err) {
           errors.push(new Error(`ttfb window (${window.longWindowMinutes}m)`, { cause: err }));
@@ -944,7 +973,9 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
   const infrastructureErrors = await Promise.all([
     (async () => {
       try {
-        await evaluateContainerAllocations(env, e => queryContainerAllocations(e, fetch, ctx));
+        await withIoSlot(ioLimiter, () =>
+          evaluateContainerAllocations(env, e => queryContainerAllocations(e, fetch, ctx))
+        );
       } catch (err) {
         return new Error('container_allocations evaluation', { cause: err });
       }
@@ -955,22 +986,28 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
         // of backlog age, consumer concurrency and DeleteMessage outcomes, so a
         // magnitude change does not page again. A failed post leaves the episode
         // state unwritten and the next tick retries it.
-        await evaluateQueueBacklogAlert(env, e => queryQueueBacklog(e, fetch, undefined, ctx));
+        await withIoSlot(ioLimiter, () =>
+          evaluateQueueBacklogAlert(env, e => queryQueueBacklog(e, fetch, undefined, ctx))
+        );
       } catch (err) {
         return new Error('queue_backlog evaluation', { cause: err });
       }
     })(),
     (async () => {
       try {
-        await evaluateQueueBacklogAlert(env, e => queryUsageQueueBacklog(e, ctx));
+        await withIoSlot(ioLimiter, () =>
+          evaluateQueueBacklogAlert(env, e => queryUsageQueueBacklog(e, ctx))
+        );
       } catch (err) {
         return new Error('usage_queue_backlog evaluation', { cause: err });
       }
     })(),
     (async () => {
       try {
-        await evaluateDeadLetterQueueAlert(env, undefined, (e, queueName) =>
-          queryDeadLetterQueue(e, fetch, queueName, ctx)
+        await withIoSlot(ioLimiter, () =>
+          evaluateDeadLetterQueueAlert(env, undefined, (e, queueName) =>
+            queryDeadLetterQueue(e, fetch, queueName, ctx)
+          )
         );
       } catch (err) {
         return new Error('dead_letter_queue evaluation', { cause: err });
@@ -978,8 +1015,10 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
     })(),
     (async () => {
       try {
-        await evaluateDeadLetterQueueAlert(env, ENKRYPT_DEAD_LETTER_QUEUE_NAME, (e, queueName) =>
-          queryDeadLetterQueue(e, fetch, queueName, ctx)
+        await withIoSlot(ioLimiter, () =>
+          evaluateDeadLetterQueueAlert(env, ENKRYPT_DEAD_LETTER_QUEUE_NAME, (e, queueName) =>
+            queryDeadLetterQueue(e, fetch, queueName, ctx)
+          )
         );
       } catch (err) {
         return new Error('enkrypt_dead_letter_queue evaluation', { cause: err });
@@ -995,16 +1034,23 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
     ticketTasks.push(
       (async () => {
         try {
-          await collectErrorRateWindow(window, configByModel, env, ctx, errors, collected =>
-            fireWindowAlerts(
-              collected,
-              'error_rate',
-              env,
-              errorRatePageBreaches,
-              deliveredPages,
-              errors,
-              ioLimiter
-            )
+          await collectErrorRateWindow(
+            window,
+            configByModel,
+            env,
+            ctx,
+            errors,
+            collected =>
+              fireWindowAlerts(
+                collected,
+                'error_rate',
+                env,
+                errorRatePageBreaches,
+                deliveredPages,
+                errors,
+                ioLimiter
+              ),
+            ioLimiter
           );
         } catch (err) {
           errors.push(
@@ -1019,16 +1065,23 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
         try {
           // Each threshold group's ticket is delivered in its own callback, so a
           // stalled short query in another group cannot hold it.
-          await collectTtfbWindow(window, ttfbConfigByModel, env, ctx, errors, collected =>
-            fireWindowAlerts(
-              collected,
-              'ttfb',
-              env,
-              ttfbPageBreaches,
-              deliveredPages,
-              errors,
-              ioLimiter
-            )
+          await collectTtfbWindow(
+            window,
+            ttfbConfigByModel,
+            env,
+            ctx,
+            errors,
+            collected =>
+              fireWindowAlerts(
+                collected,
+                'ttfb',
+                env,
+                ttfbPageBreaches,
+                deliveredPages,
+                errors,
+                ioLimiter
+              ),
+            ioLimiter
           );
         } catch (err) {
           errors.push(new Error(`ttfb window (${window.longWindowMinutes}m)`, { cause: err }));

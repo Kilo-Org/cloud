@@ -17,10 +17,19 @@ import {
   utsScopeEntry,
   type FeedReaderBinding,
 } from '@kilocode/uts-contracts';
-import { runWithFeedAuthWaitUntil, stsFeedAuthFromEnv } from '@kilocode/worker-uts-auth';
+import {
+  runWithFeedAuthWaitUntil,
+  stsFeedAuthFromEnv,
+  type FeedAuth,
+} from '@kilocode/worker-uts-auth';
 import { AUTH_PATHS } from '../auth/http';
 import { isUtsBearer } from './bearer';
-import { createKiloMcpUts, resourceMetadataUrlOf } from './reader';
+import {
+  createKiloMcpUts,
+  misconfiguredResponse,
+  resourceMetadataUrlOf,
+  type KiloMcpUtsDeployment,
+} from './reader';
 import { createUtsTokenExchange } from './exchange';
 import type { UtsForwardedAuth } from '../types';
 import type { DelegationRefusal } from './delegation';
@@ -62,16 +71,19 @@ function configuration(env: McpUtsEnv) {
   };
 }
 
-const reader = createKiloMcpUts((env: McpUtsEnv, waitUntil) => {
-  const config = configuration(env);
-  if (config === null) return null;
-  const sources = feedReaderSources(
-    config.feed,
-    stsFeedAuthFromEnv(env, config.environment, 'kilo-mcp')
-  );
+type UtsConfiguration = NonNullable<ReturnType<typeof configuration>>;
+
+function deploymentFor(
+  config: UtsConfiguration,
+  env: McpUtsEnv,
+  feedAuth: FeedAuth | undefined,
+  waitUntil: (promise: Promise<unknown>) => void
+): KiloMcpUtsDeployment {
+  const sources = feedReaderSources(config.feed, feedAuth);
   return {
     environment: config.environment,
     issuer: config.issuer,
+    resource: config.resource,
     scopeRegistry: utsScopeEntry,
     orgPendingInteractionsEnabled: usesOrgPendingInteractions(env),
     sources: { jwks: sources.jwks, revocation: sources.feed, bootstrap: sources.bootstrap },
@@ -83,7 +95,7 @@ const reader = createKiloMcpUts((env: McpUtsEnv, waitUntil) => {
             brokerProof: brokerProofFromEnv(env, 'kilo-mcp', config.environment),
           }).get(
             { audience: 'uts', scope: UTS_TOKEN_EXCHANGE_STS_SCOPE },
-            waitUntil ? { waitUntil } : undefined,
+            { waitUntil },
             { signal }
           );
           signal.throwIfAborted();
@@ -101,7 +113,9 @@ const reader = createKiloMcpUts((env: McpUtsEnv, waitUntil) => {
       },
     }),
   };
-});
+}
+
+const reader = createKiloMcpUts();
 
 export function utsMetadata(request: Request, env: McpUtsEnv): Response {
   const config = configuration(env);
@@ -132,14 +146,14 @@ export async function readUtsRequest(
   const bearer = /^Bearer (\S+)$/i.exec(request.headers.get('authorization') ?? '')?.[1];
   if (!bearer || !isUtsBearer(bearer)) return null;
   const config = configuration(env);
-  const feedAuth =
-    config === null ? undefined : stsFeedAuthFromEnv(env, config.environment, 'kilo-mcp');
+  if (config === null) return misconfiguredResponse('uts_not_wired');
+  const feedAuth = stsFeedAuthFromEnv(env, config.environment, 'kilo-mcp');
   const waitUntil = (promise: Promise<unknown>) => ctx.waitUntil(promise);
+  const deployment = deploymentFor(config, env, feedAuth, waitUntil);
   return await runWithFeedAuthWaitUntil(feedAuth, waitUntil, async () => {
-    const result = await reader.read(bearer, request, env, waitUntil);
+    const result = await reader.read(bearer, request, deployment, waitUntil);
     if (result.kind === 'refused') return result.response;
-    const forwarded = reader.forwardedAuth(result.props, env, waitUntil);
-    if (forwarded === null) return new Response(null, { status: 503 });
+    const forwarded = reader.forwardedAuth(result.props, deployment, waitUntil);
     return {
       ...forwarded,
       kiloApiAuthorization: target =>

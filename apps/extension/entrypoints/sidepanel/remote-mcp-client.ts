@@ -19,6 +19,7 @@ import type {
 } from '../../src/shared/remote-mcp';
 import {
   boundCachedTools,
+  MAX_CACHED_TOOLS_PER_SERVER,
   REMOTE_MCP_STORAGE_KEY,
   updateRemoteMcpServerStatus,
   updateRemoteMcpStore,
@@ -105,6 +106,8 @@ const buildAuthHeaders = (auth: RemoteMcpAuth) => {
 const CONNECT_TIMEOUT_MS = 20_000;
 // Interactive OAuth blocks on the user, so the auth-carrying connect gets a far longer budget.
 const AUTH_TIMEOUT_MS = 5 * 60_000;
+// A paginated tools/list can run indefinitely against a misbehaving server; cap the page count.
+const MAX_LIST_TOOLS_PAGES = 64;
 
 const combineSignal = (signal: AbortSignal | undefined, timeoutMs: number): AbortSignal =>
   signal === undefined
@@ -784,6 +787,50 @@ const makeTransport = (
     requestInit: { headers: buildAuthHeaders(server.auth) },
   });
 
+/*
+ * Follow MCP tools/list cursor pagination until the server stops returning a
+ * nextCursor, repeats a cursor, or a bound is reached. The first request omits
+ * params so single-page servers see the same wire request as before.
+ */
+const listAllTools = async (
+  client: Client,
+  signal: AbortSignal
+): Promise<RemoteMcpCachedTool[]> => {
+  const tools: RemoteMcpCachedTool[] = [];
+  const seenCursors = new Set<string>();
+  let cursor: string | undefined;
+
+  for (let page = 0; page < MAX_LIST_TOOLS_PAGES; page += 1) {
+    // eslint-disable-next-line no-await-in-loop -- pages must be fetched in cursor order.
+    const result =
+      cursor === undefined
+        ? await client.listTools(undefined, { signal })
+        : await client.listTools({ cursor }, { signal });
+
+    for (const tool of result.tools) {
+      tools.push({
+        description: tool.description,
+        inputSchema: tool.inputSchema,
+        name: tool.name,
+      });
+    }
+
+    const nextCursor = result.nextCursor;
+    if (
+      nextCursor === undefined ||
+      nextCursor === '' ||
+      tools.length >= MAX_CACHED_TOOLS_PER_SERVER ||
+      seenCursors.has(nextCursor)
+    ) {
+      break;
+    }
+    seenCursors.add(nextCursor);
+    cursor = nextCursor;
+  }
+
+  return tools;
+};
+
 export const connectRemoteMcpServer = async ({
   allowInteractiveSignIn = true,
   fetch: fetchFn,
@@ -833,21 +880,15 @@ export const connectRemoteMcpServer = async ({
         signal: combineSignal(signal, CONNECT_TIMEOUT_MS),
       });
     }
-    return client.listTools(undefined, { signal: combineSignal(signal, CONNECT_TIMEOUT_MS) });
+    return listAllTools(client, combineSignal(signal, CONNECT_TIMEOUT_MS));
   };
 
   try {
-    const { tools } = await connectAndList();
-
-    const cachedTools: RemoteMcpCachedTool[] = tools.map(tool => ({
-      description: tool.description,
-      inputSchema: tool.inputSchema,
-      name: tool.name,
-    }));
+    const tools = await connectAndList();
 
     return {
       ...server,
-      cachedTools: boundCachedTools(cachedTools),
+      cachedTools: boundCachedTools(tools),
       lastConnectedAt: new Date().toISOString(),
       lastError: undefined,
       status: 'connected',

@@ -133,16 +133,18 @@ export async function handleQueue(
   const results = await Promise.allSettled(
     batch.messages.map(message => processMessage(message, env, ctx))
   );
-  results.forEach((result, index) => {
-    if (result.status === 'fulfilled') return;
+  for (const [index, result] of results.entries()) {
+    if (result.status === 'fulfilled') continue;
     const message = batch.messages[index];
-    console.error('[gmail-push] Queue message processing failed, retrying message');
+    console.error('[gmail-push] Queue message processing failed, retrying message', result.reason);
     try {
-      message.retry();
+      const msg = message.body;
+      await retryWithBackoff(env, msg, msg.attempt ?? 0);
+      message.ack();
     } catch (retryError) {
       console.error('[gmail-push] Failed to retry queue message', retryError);
     }
-  });
+  }
 }
 
 async function processMessage(
@@ -169,9 +171,10 @@ async function processMessage(
         message.ack();
         return;
       }
-    } catch {
-      console.error(`[gmail-push] Idempotency check failed for user ${userId}`);
-      message.retry({ delaySeconds: BASE_DELAY_SECONDS });
+    } catch (error) {
+      console.error(`[gmail-push] Idempotency check failed for user ${userId}`, error);
+      await retryWithBackoff(env, msg, attempt);
+      message.ack();
       return;
     }
   }

@@ -952,11 +952,12 @@ describe('handleQueue', () => {
       expect(idFromName).toHaveBeenCalledWith(TEST_USER);
     });
 
-    it('retries the attempt-0 message when the idempotency lookup fails', async () => {
+    it('re-enqueues with backoff and acks when the idempotency lookup fails', async () => {
+      const idempotencyError = new Error('DO unavailable');
       const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
       const kiloclawFetch = vi.fn().mockResolvedValue(new Response('ok', { status: 200 }));
       const idempotencyStub = {
-        checkAndMark: vi.fn().mockRejectedValue(new Error('DO unavailable')),
+        checkAndMark: vi.fn().mockRejectedValue(idempotencyError),
       };
       const { env, queueSend } = createMockEnv(kiloclawFetch, idempotencyStub);
       globalThis.fetch = vi.fn().mockResolvedValue(new Response('ok', { status: 200 }));
@@ -968,61 +969,71 @@ describe('handleQueue', () => {
 
       await handleQueue(createBatch([msg]), env);
 
-      expect(msg.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
-      expect(msg.ack).not.toHaveBeenCalled();
-      expect(queueSend).not.toHaveBeenCalled();
+      expect(queueSend).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ attempt: 1, messageId: TEST_MESSAGE_ID }),
+        { delaySeconds: 60 }
+      );
+      expect(msg.ack).toHaveBeenCalledOnce();
+      expect(msg.retry).not.toHaveBeenCalled();
       expect(kiloclawFetch).not.toHaveBeenCalled();
       expect(globalThis.fetch).not.toHaveBeenCalled();
-      expect(error).toHaveBeenCalledWith(expect.stringContaining('Idempotency check failed'));
+      expect(error).toHaveBeenCalledWith(
+        expect.stringContaining('Idempotency check failed'),
+        idempotencyError
+      );
     });
   });
 
   describe('queue failure handling', () => {
-    it('logs and retries a message when processMessage rejects', async () => {
+    it('re-enqueues a rejected message with the next attempt and logs the reason', async () => {
+      const processingError = new Error('queue unavailable');
       const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-      const { env } = createMockEnv(vi.fn());
+      const idempotencyStub = {
+        checkAndMark: vi.fn().mockRejectedValue(new Error('DO unavailable')),
+      };
+      const { env, queueSend } = createMockEnv(vi.fn(), idempotencyStub);
+      queueSend.mockRejectedValueOnce(processingError).mockResolvedValue(undefined);
       const msg = createMockMessage({
         userId: TEST_USER,
         pubSubBody: TEST_PUBSUB_BODY,
         messageId: TEST_MESSAGE_ID,
-      });
-      Object.defineProperty(msg, 'body', {
-        get() {
-          throw new Error('malformed message');
-        },
       });
 
       await handleQueue(createBatch([msg]), env);
 
       expect(error).toHaveBeenCalledWith(
-        expect.stringContaining('Queue message processing failed')
+        expect.stringContaining('Queue message processing failed'),
+        processingError
       );
-      expect(msg.retry).toHaveBeenCalledOnce();
-      expect(msg.ack).not.toHaveBeenCalled();
+      expect(queueSend).toHaveBeenCalledTimes(2);
+      expect(queueSend).toHaveBeenLastCalledWith(
+        expect.objectContaining({ attempt: 1, messageId: TEST_MESSAGE_ID }),
+        { delaySeconds: 60 }
+      );
+      expect(msg.ack).toHaveBeenCalledOnce();
+      expect(msg.retry).not.toHaveBeenCalled();
     });
 
-    it('does not reject handleQueue when retrying the failed message also throws', async () => {
+    it('does not reject handleQueue when re-enqueuing the failed message throws', async () => {
+      const retryError = new Error('queue unavailable');
       const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-      const { env } = createMockEnv(vi.fn());
+      const idempotencyStub = {
+        checkAndMark: vi.fn().mockRejectedValue(new Error('DO unavailable')),
+      };
+      const { env, queueSend } = createMockEnv(vi.fn(), idempotencyStub);
+      queueSend.mockRejectedValue(retryError);
       const msg = createMockMessage({
         userId: TEST_USER,
         pubSubBody: TEST_PUBSUB_BODY,
         messageId: TEST_MESSAGE_ID,
       });
-      Object.defineProperty(msg, 'body', {
-        get() {
-          throw new Error('malformed message');
-        },
-      });
-      msg.retry.mockImplementation(() => {
-        throw new Error('retry unavailable');
-      });
 
       await expect(handleQueue(createBatch([msg]), env)).resolves.toBeUndefined();
       expect(error).toHaveBeenCalledWith(
         expect.stringContaining('Failed to retry queue message'),
-        expect.any(Error)
+        retryError
       );
+      expect(msg.ack).not.toHaveBeenCalled();
     });
   });
 

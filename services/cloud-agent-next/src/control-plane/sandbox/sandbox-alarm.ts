@@ -268,62 +268,64 @@ export async function runSandboxAlarm(
             }
           }
         );
-        if (state.kind === 'creating' && owners.launch.busy()) {
-          // The in-flight attempt owns the create deadline and dispatches
-          // its own result, so the tick waits. The alarm keeps its backstop.
-          return;
-        }
-        let restoreFailed = false;
-        let restoreCheckFailed = false;
-        const restoreRetryAt = backoff.get(SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline);
-        if (restoreRetryAt !== undefined && Date.now() < restoreRetryAt) {
-          // The previous restore check failed and is still waiting to retry.
-          restoreCheckFailed = true;
-        } else {
-          try {
-            if (
-              state.kind === 'starting' &&
-              state.firstConnectDeadlineAt !== null &&
-              Date.now() >= state.firstConnectDeadlineAt
-            )
-              restoreFailed = await failPendingWorkspaceRestore(
-                platform,
-                db,
-                owners,
-                state,
-                'transient'
-              );
-            backoff.delete(SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline);
-          } catch (error) {
+        // The in-flight attempt owns the create deadline and dispatches its own result, so only
+        // the generic tick waits. The post-tick workspace obligations still run.
+        let skipAllocationTick = state.kind === 'creating' && owners.launch.busy();
+        if (!skipAllocationTick) {
+          let restoreFailed = false;
+          let restoreCheckFailed = false;
+          const restoreRetryAt = backoff.get(SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline);
+          if (restoreRetryAt !== undefined && Date.now() < restoreRetryAt) {
+            // The previous restore check failed and is still waiting to retry.
             restoreCheckFailed = true;
-            backoff.set(
-              SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline,
-              Date.now() + ALARM_FAILURE_BACKOFF_MS
-            );
-            logAlarmObligationFailure(
-              platform,
-              SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline,
-              error
-            );
+          } else {
+            try {
+              if (
+                state.kind === 'starting' &&
+                state.firstConnectDeadlineAt !== null &&
+                Date.now() >= state.firstConnectDeadlineAt
+              )
+                restoreFailed = await failPendingWorkspaceRestore(
+                  platform,
+                  db,
+                  owners,
+                  state,
+                  'transient'
+                );
+              backoff.delete(SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline);
+            } catch (error) {
+              restoreCheckFailed = true;
+              backoff.set(
+                SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline,
+                Date.now() + ALARM_FAILURE_BACKOFF_MS
+              );
+              logAlarmObligationFailure(
+                platform,
+                SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline,
+                error
+              );
+            }
           }
+          // A failed restore check must not let the generic tick stop the allocation.
+          skipAllocationTick = restoreFailed || restoreCheckFailed;
         }
-        // A failed restore check must not let the generic tick stop the allocation.
-        if (restoreFailed || restoreCheckFailed) return;
-        await runAlarmObligation(
-          platform,
-          backoff,
-          SANDBOX_ALARM_OBLIGATIONS.allocationTick,
-          async () => {
-            await platform.dispatch({
-              type: 'tick',
-              at: Date.now(),
-              nextAllocationId: crypto.randomUUID(),
-              retryAllowed: await routeRetryAllowed(
-                owners.routes.context(await owners.allocation.read())
-              ),
-            });
-          }
-        );
+        if (!skipAllocationTick) {
+          await runAlarmObligation(
+            platform,
+            backoff,
+            SANDBOX_ALARM_OBLIGATIONS.allocationTick,
+            async () => {
+              await platform.dispatch({
+                type: 'tick',
+                at: Date.now(),
+                nextAllocationId: crypto.randomUUID(),
+                retryAllowed: await routeRetryAllowed(
+                  owners.routes.context(await owners.allocation.read())
+                ),
+              });
+            }
+          );
+        }
         await runAlarmObligation(
           platform,
           backoff,
@@ -532,7 +534,8 @@ async function alarmCandidates(
       : null;
   const disk = readWorkspaceSnapshotAllocation(db);
   const snapshotRoutes = disk === undefined ? [] : liveWorkspaceRoutes(await listRoutes(db));
-  const workspaceOwned = isSandboxV1Workspace(readWorkspaceSpec(db));
+  const workspaceSpec = readWorkspaceSpec(db);
+  const workspaceOwned = isSandboxV1Workspace(workspaceSpec);
   const snapshotSocket = owners.wrapper.bound(state);
   let snapshotAt: number | null = null;
   let snapshotReason: string;
@@ -583,6 +586,14 @@ async function alarmCandidates(
         )
       : undefined;
   const readyRetryAt = owners.credentials.readyRetryAt(state);
+  const prepareDeadline = workspacePrepareDeadlineAt(workspaceSpec);
+  const prepareDeadlineAt =
+    workspaceSpec !== null &&
+    prepareDeadline !== null &&
+    prepareDeadline <= Date.now() &&
+    owners.prepare.dispatching(workspaceSpec.prepareAttempt)
+      ? Date.now() + ALARM_FAILURE_BACKOFF_MS
+      : prepareDeadline;
   return [
     {
       obligations: [SANDBOX_ALARM_OBLIGATIONS.factoryStop],
@@ -652,8 +663,10 @@ async function alarmCandidates(
       at: nextWorkspaceArtifactOrphanSweepAt(platform, owners),
     },
     {
+      // A dispatch in flight enforces its own deadline; backing off avoids a tight alarm loop
+      // while it winds down.
       obligations: [SANDBOX_ALARM_OBLIGATIONS.workspacePrepareDeadline],
-      at: workspacePrepareDeadlineAt(readWorkspaceSpec(db)),
+      at: prepareDeadlineAt,
     },
     {
       obligations: [SANDBOX_ALARM_OBLIGATIONS.workspaceProcessSignals],

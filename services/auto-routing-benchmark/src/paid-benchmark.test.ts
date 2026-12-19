@@ -306,7 +306,9 @@ describe('paid benchmark endpoint', () => {
 
     captured.length = 0;
     await reconcilePaidBenchmarkRequests(paidBindings(db));
-    expect(captured.some(sql => /FROM\s+paid_benchmark_quotes\b/i.test(sql))).toBe(false);
+    expect(
+      captured.some(sql => /SELECT[\s\S]*\bplan\b[\s\S]*FROM\s+paid_benchmark_quotes/i.test(sql))
+    ).toBe(false);
   });
 
   it('is idempotent when the same click is retried', async () => {
@@ -3095,22 +3097,186 @@ describe('terminal unusable measurement', () => {
 
 describe('bounded plan reads', () => {
   it('splits the served set so one plan query stays inside its byte budget', () => {
-    const rows = (count: number) =>
-      Array.from({ length: count }, (_, index) => ({ quote_id: `q${index}` }));
+    const rows = (planCases: number, count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        quote_id: `q${index}`,
+        plan_cases: planCases,
+      }));
     // Wide plans (~250 KB each) never share a query beyond the 2 MB budget.
-    const wide = new Map(rows(12).map(row => [row.quote_id, 250_000]));
-    const wideChunks = planReadChunks(rows(12), wide);
+    const wideChunks = planReadChunks(rows(121_788, 12));
     expect(wideChunks.map(chunk => chunk.length)).toEqual([8, 4]);
-    for (const chunk of wideChunks)
-      expect(
-        chunk.reduce((sum, row) => sum + (wide.get(row.quote_id) ?? 0), 0)
-      ).toBeLessThanOrEqual(2 * 1024 * 1024);
     // Typical plans (~18 KB) all fit in one read.
-    const typical = new Map(rows(50).map(row => [row.quote_id, 18_000]));
-    expect(planReadChunks(rows(50), typical)).toHaveLength(1);
+    expect(planReadChunks(rows(7_000, 50))).toHaveLength(1);
     // A single oversized plan still gets its own chunk, so it can never be unreachable.
-    const huge = new Map([['q0', 9_000_000]]);
-    expect(planReadChunks(rows(1), huge)).toHaveLength(1);
+    expect(planReadChunks(rows(4_500_000, 1))).toEqual([
+      [expect.objectContaining({ plan_cases: 4_500_000 })],
+    ]);
+  });
+});
+
+describe('paid benchmark storage optimizations', () => {
+  function insertQuoteRow(input: {
+    id: string;
+    expiresAt: string;
+    startedRequestId: string | null;
+  }): void {
+    const at = '2026-01-01T00:00:00.000Z';
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_quotes
+          (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+            engine_identity, context, plan, estimate_microdollars, maximum_microdollars,
+            plan_cases, expires_at, started_request_id, created_at, updated_at)
+        VALUES (?, 'user', 'user-1', NULL, 'efficient', ?, 'pool-v1', ?, '{}', '{}', 0, 0, 0,
+          ?, ?, ?, ?)`
+      )
+      .run(input.id, ROUTER_ID, ENGINE, input.expiresAt, input.startedRequestId, at, at);
+  }
+
+  it('prunes expired unstarted quotes best-effort without aborting reconciliation', async () => {
+    insertQuoteRow({
+      id: 'expired-unstarted',
+      expiresAt: '2020-01-01T00:00:00.000Z',
+      startedRequestId: null,
+    });
+    insertQuoteRow({
+      id: 'expired-started',
+      expiresAt: '2020-01-01T00:00:00.000Z',
+      startedRequestId: 'request-1',
+    });
+    insertQuoteRow({
+      id: 'live-unstarted',
+      expiresAt: '2999-01-01T00:00:00.000Z',
+      startedRequestId: null,
+    });
+
+    await reconcilePaidBenchmarkRequests(paidBindings(db), { now: Date.now() });
+    const remaining = (
+      sqlite.prepare('SELECT id FROM paid_benchmark_quotes ORDER BY id').all() as Array<{
+        id: string;
+      }>
+    ).map(row => row.id);
+    expect(remaining).toEqual(['expired-started', 'live-unstarted']);
+
+    // A prune storage fault is logged and swallowed: reconciliation still returns its summary.
+    let pruneAttempts = 0;
+    const faulty = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            if (/DELETE FROM paid_benchmark_quotes/i.test(sql)) {
+              pruneAttempts += 1;
+              throw new Error('D1_ERROR: prune failed');
+            }
+            return target.prepare(sql);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(faulty));
+    expect(pruneAttempts).toBe(1);
+    expect(summary.closed).toEqual([]);
+  });
+
+  it('reads preparing plan JSON without a length(plan) sizing pre-read', async () => {
+    const quoted = await quote();
+    if (quoted.status !== 'ready') throw new Error('quote not ready');
+    const started = await startResult(await post(startRequest(quoted.id)));
+    if (started.status !== 'started' || started.request.status !== 'preparing')
+      throw new Error('expected a preparing request');
+
+    const captured: string[] = [];
+    const capturing = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            captured.push(sql);
+            return target.prepare(sql);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    await reconcilePaidBenchmarkRequests(paidBindings(capturing));
+    expect(
+      captured.some(sql => /SELECT id, plan FROM paid_benchmark_quotes/i.test(sql))
+    ).toBe(true);
+    expect(captured.some(sql => /length\(plan\)/i.test(sql))).toBe(false);
+  });
+
+  it('batches per-pair evidence and platform ownership reads for a slice', async () => {
+    const plan: PaidBenchmarkPlan = {
+      version: 1,
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      revision: ACTIVE_MEASUREMENT_REVISION,
+      repetitions: 1,
+      caseIds: ['case-a'],
+      pairs: ['vendor/one', 'vendor/two'].map(model => ({
+        model,
+        variant: '',
+        serving: false,
+        missing: btoa(String.fromCharCode(0xff)),
+        covered: btoa(String.fromCharCode(0xff)),
+        cost: [1],
+      })),
+      counts: { reused: 0, covered: 2, shared: 0, exclusive: 0 },
+      estimateMicrodollars: 2,
+      maximumMicrodollars: 2,
+      aliases: [],
+      projectId: 'bench-pool-project',
+    };
+    const at = new Date().toISOString();
+    const requestId = crypto.randomUUID();
+    const quoteId = crypto.randomUUID();
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_quotes
+          (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+            engine_identity, context, plan, estimate_microdollars, maximum_microdollars,
+            plan_cases, expires_at, started_request_id, created_at, updated_at)
+        VALUES (?, 'user', 'user-1', NULL, 'efficient', ?, 'pool-v1', ?, '{}', ?, 0, 0, 2,
+          '2999-01-01T00:00:00.000Z', ?, ?, ?)`
+      )
+      .run(quoteId, ROUTER_ID, ENGINE, JSON.stringify(plan), requestId, at, at);
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_requests
+          (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+            engine_identity, status, quote_id, estimate_microdollars, maximum_microdollars,
+            charged_microdollars, plan_cases, staged_cases, pause_reason, actor_user_id,
+            context, created_at, updated_at)
+        VALUES (?, 'user', 'user-1', NULL, 'efficient', ?, 'pool-v1', ?, 'preparing', ?, 0, 0, 0,
+          2, 0, NULL, 'user-1', '{}', ?, ?)`
+      )
+      .run(requestId, ROUTER_ID, ENGINE, quoteId, at, at);
+    for (const pair of plan.pairs)
+      sqlite
+        .prepare(
+          `INSERT INTO benchmark_profiles
+            (router, model, variant, engine_identity, repetitions, status, requested_at,
+              updated_at, platform_requested, user_requested)
+          VALUES ('efficient', ?, '', ?, 1, 'pending', ?, ?, 1, 0)`
+        )
+        .run(pair.model, ENGINE, at, at);
+
+    let roundTrips = 0;
+    const counted = sqliteD1(sqlite, () => {
+      roundTrips += 1;
+    });
+    const request = sqlite
+      .prepare('SELECT * FROM paid_benchmark_requests WHERE id = ?')
+      .get(requestId);
+    const staged = await stagePaidBenchmarkRequest(
+      paidBindings(counted) as never,
+      request as never,
+      plan,
+      { budgetSlots: 100, now: Date.now() }
+    );
+    expect(staged).toEqual({ status: 'staged', staged: 2, total: 2, complete: true });
+    // one staged-count read, one evidence batch, one ownership read, one write batch
+    expect(roundTrips).toBe(4);
   });
 });
 
@@ -4114,9 +4280,11 @@ describe('paid request staging liveness', () => {
         if (property === 'batch')
           return async (statements: D1PreparedStatement[]) => {
             batches += 1;
-            sqlite
-              .prepare(`UPDATE paid_benchmark_requests SET status = 'paused' WHERE id = ?`)
-              .run(requestId!);
+            // The first batch is the slice's evidence read; pause before the staging write.
+            if (batches > 1)
+              sqlite
+                .prepare(`UPDATE paid_benchmark_requests SET status = 'paused' WHERE id = ?`)
+                .run(requestId!);
             return target.batch(statements);
           };
         const value = Reflect.get(target, property);
@@ -4130,7 +4298,7 @@ describe('paid request staging liveness', () => {
       { budgetSlots: SLOTS }
     );
     expect(staged).toMatchObject({ status: 'staged', staged: 0 });
-    expect(batches).toBe(1);
+    expect(batches).toBe(2);
   });
 
   it('stops a staging pass when a slice does not advance the cursor', async () => {
@@ -4146,7 +4314,7 @@ describe('paid request staging liveness', () => {
             batches += 1;
             const results = await target.batch(statements);
             const last = results[results.length - 1];
-            return batches === 1 && last
+            return batches === 2 && last
               ? [...results.slice(0, -1), { ...last, results: [{ staged_cases: 0 }] }]
               : results;
           };
@@ -4161,7 +4329,7 @@ describe('paid request staging liveness', () => {
       { budgetSlots: SLOTS }
     );
     expect(staged).toMatchObject({ status: 'staged', staged: 0 });
-    expect(batches).toBe(1);
+    expect(batches).toBe(2);
   });
 
   it('aborts quoted reuse when its evidence is invalidated between staging slices', async () => {
@@ -4206,15 +4374,16 @@ describe('paid request staging liveness', () => {
           return async (statements: D1PreparedStatement[]) => {
             const results = await target.batch(statements);
             batches += 1;
-            if (batches === 1)
+            // Batch 1 is the evidence read; batch 2 is the first staging write.
+            if (batches === 2)
               sqlite
                 .prepare(
                   `INSERT INTO benchmark_profiles
                     (router, model, variant, engine_identity, repetitions, status,
                       invalidated_at, requested_at, updated_at)
-                  VALUES ('efficient', 'vendor/shared', '', ?, 3, 'failed',
-                    '2026-01-02T00:00:00.000Z', '2026-01-01T00:00:00.000Z',
-                    '2026-01-01T00:00:00.000Z')`
+                    VALUES ('efficient', 'vendor/shared', '', ?, 3, 'failed',
+                      '2026-01-02T00:00:00.000Z', '2026-01-01T00:00:00.000Z',
+                      '2026-01-01T00:00:00.000Z')`
                 )
                 .run(ENGINE);
             return results;
@@ -4233,7 +4402,7 @@ describe('paid request staging liveness', () => {
       status: 'aborted',
       reason: 'A reused result for vendor/shared is no longer available; request a new estimate.',
     });
-    expect(batches).toBe(2);
+    expect(batches).toBe(4);
   });
 
   it('re-evaluates a missing slot invalidated between slices as a measurement', async () => {
@@ -4277,15 +4446,16 @@ describe('paid request staging liveness', () => {
           return async (statements: D1PreparedStatement[]) => {
             const results = await target.batch(statements);
             batches += 1;
-            if (batches === 1)
+            // Batch 1 is the evidence read; batch 2 is the first staging write.
+            if (batches === 2)
               sqlite
                 .prepare(
                   `INSERT INTO benchmark_profiles
                     (router, model, variant, engine_identity, repetitions, status,
                       invalidated_at, requested_at, updated_at)
-                  VALUES ('efficient', 'vendor/shared', '', ?, 3, 'failed',
-                    '2026-01-02T00:00:00.000Z', '2026-01-01T00:00:00.000Z',
-                    '2026-01-01T00:00:00.000Z')`
+                    VALUES ('efficient', 'vendor/shared', '', ?, 3, 'failed',
+                      '2026-01-02T00:00:00.000Z', '2026-01-01T00:00:00.000Z',
+                      '2026-01-01T00:00:00.000Z')`
                 )
                 .run(ENGINE);
             return results;
@@ -4301,7 +4471,7 @@ describe('paid request staging liveness', () => {
       { budgetSlots: 264 }
     );
     expect(staged).toMatchObject({ status: 'staged', staged: 264 });
-    expect(batches).toBe(4);
+    expect(batches).toBe(6);
     // One evidence read before the first slice and one fresh read after the suppressed slice;
     // the widened recheck window keeps the remaining slice from refreshing it again.
     expect(evidenceReads).toHaveLength(2);

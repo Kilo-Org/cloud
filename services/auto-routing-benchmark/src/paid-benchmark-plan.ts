@@ -529,14 +529,18 @@ function paidSlotBindings(input: PaidPairSlotInput): Array<string | number> {
   ];
 }
 
+export function pairStoredDrawsStatement(
+  db: D1Database,
+  input: PaidPairSlotInput
+): D1PreparedStatement {
+  return db.prepare(paidReuseDrawsSql(paidSlotFilters(input))).bind(...paidSlotBindings(input));
+}
+
 export async function readPairStoredDraws(
   db: D1Database,
   input: PaidPairSlotInput
 ): Promise<StoredDraw[]> {
-  const rows = await db
-    .prepare(paidReuseDrawsSql(paidSlotFilters(input)))
-    .bind(...paidSlotBindings(input))
-    .all<StoredDraw>();
+  const rows = await pairStoredDrawsStatement(db, input).all<StoredDraw>();
   return rows.results;
 }
 
@@ -553,15 +557,65 @@ export type OpenCaseRun = {
 /** Live (or usable) case runs for one concrete pair, with their current payer count. */
 
 /** Slots whose only live evidence is a recoverable pending output (free, not a new job). */
+export function pairPendingOutputsStatement(
+  db: D1Database,
+  input: PaidPairSlotInput
+): D1PreparedStatement {
+  return db.prepare(paidPendingOutputsSql(paidSlotFilters(input))).bind(...paidSlotBindings(input));
+}
+
 export async function readPairPendingOutputs(
   db: D1Database,
   input: PaidPairSlotInput
 ): Promise<Array<{ case_id: string; rep: number }>> {
-  const rows = await db
-    .prepare(paidPendingOutputsSql(paidSlotFilters(input)))
-    .bind(...paidSlotBindings(input))
-    .all<{ case_id: string; rep: number }>();
+  const rows = await pairPendingOutputsStatement(db, input).all<{ case_id: string; rep: number }>();
   return rows.results;
+}
+
+export function openCaseRunsStatement(
+  db: D1Database,
+  input: {
+    engineIdentity: string;
+    pair: BenchmarkPair;
+    /** Restrict to a staging slice; a maximal plan must not rescan the pair per batch. */
+    caseIds?: readonly string[];
+    reps?: readonly number[];
+    /**
+     * Whether callers need the distinct payer count. Staging only reads status and
+     * platform coverage, so skipping the correlated payer subquery avoids one extra
+     * probe per open case run.
+     */
+    includePayers?: boolean;
+  }
+): D1PreparedStatement {
+  const caseIds = input.caseIds ?? [];
+  const reps = input.reps ?? [];
+  const caseFilter =
+    caseIds.length > 0 ? ` AND run.case_id IN (SELECT value FROM json_each(?))` : '';
+  const repFilter = reps.length > 0 ? ` AND run.rep IN (SELECT value FROM json_each(?))` : '';
+  const payersColumn =
+    input.includePayers === false
+      ? `0 AS payers`
+      : `(SELECT COUNT(DISTINCT payer.owner_type || ':' || payer.owner_id)
+          FROM benchmark_case_payers AS payer
+          WHERE payer.engine_identity = run.engine_identity AND payer.model = run.model
+            AND payer.variant = run.variant AND payer.rep = run.rep
+            AND payer.case_id = run.case_id
+            AND payer.status IN ('eligible', 'accepted')) AS payers`;
+  return db
+    .prepare(
+      `SELECT run.case_id, run.rep, run.status, run.platform_covered, run.result_usable,
+        ${payersColumn}
+      FROM benchmark_case_runs AS run
+      WHERE run.engine_identity = ? AND run.model = ? AND run.variant = ?${caseFilter}${repFilter}`
+    )
+    .bind(
+      input.engineIdentity,
+      input.pair.model,
+      variantToStorage(input.pair.variant),
+      ...(caseIds.length > 0 ? [JSON.stringify(caseIds)] : []),
+      ...(reps.length > 0 ? [JSON.stringify(reps)] : [])
+    );
 }
 
 export async function readOpenCaseRuns(
@@ -580,35 +634,7 @@ export async function readOpenCaseRuns(
     includePayers?: boolean;
   }
 ): Promise<OpenCaseRun[]> {
-  const caseIds = input.caseIds ?? [];
-  const reps = input.reps ?? [];
-  const caseFilter =
-    caseIds.length > 0 ? ` AND run.case_id IN (SELECT value FROM json_each(?))` : '';
-  const repFilter = reps.length > 0 ? ` AND run.rep IN (SELECT value FROM json_each(?))` : '';
-  const payersColumn =
-    input.includePayers === false
-      ? `0 AS payers`
-      : `(SELECT COUNT(DISTINCT payer.owner_type || ':' || payer.owner_id)
-          FROM benchmark_case_payers AS payer
-          WHERE payer.engine_identity = run.engine_identity AND payer.model = run.model
-            AND payer.variant = run.variant AND payer.rep = run.rep
-            AND payer.case_id = run.case_id
-            AND payer.status IN ('eligible', 'accepted')) AS payers`;
-  const rows = await db
-    .prepare(
-      `SELECT run.case_id, run.rep, run.status, run.platform_covered, run.result_usable,
-        ${payersColumn}
-      FROM benchmark_case_runs AS run
-      WHERE run.engine_identity = ? AND run.model = ? AND run.variant = ?${caseFilter}${repFilter}`
-    )
-    .bind(
-      input.engineIdentity,
-      input.pair.model,
-      variantToStorage(input.pair.variant),
-      ...(caseIds.length > 0 ? [JSON.stringify(caseIds)] : []),
-      ...(reps.length > 0 ? [JSON.stringify(reps)] : [])
-    )
-    .all<OpenCaseRun>();
+  const rows = await openCaseRunsStatement(db, input).all<OpenCaseRun>();
   return rows.results;
 }
 

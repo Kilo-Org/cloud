@@ -6,6 +6,7 @@ import {
   StoreError,
   type SessionStoreService,
   type StoredExchange,
+  type StoredSession,
 } from '../../core/storage.js';
 import type { Turn, TurnPart } from '../../core/turn.js';
 import { connectionOf, transact, type Connection, type SqlDriver } from './driver.js';
@@ -37,6 +38,17 @@ const attempt = <A>(
 ): Effect.Effect<A, StoreError> => Effect.tryPromise({ try: run, catch: failing(operation) });
 
 type Db = ReturnType<typeof drizzle>;
+
+/** One session, as its row. Every optional column is named, so the SQL shape never varies. */
+const sessionRow = (session: StoredSession) => ({
+  id: session.id,
+  system: session.system,
+  model: session.model,
+  effort: session.effort ?? null,
+  maxTokens: session.maxTokens ?? null,
+  prompted: session.prompted ?? null,
+  tools: toolsIn(session.tools) ?? null,
+});
 
 /** One part, as its row. Every column is named, so the SQL shape never varies. */
 const partRow = (turn: Turn, part: TurnPart) => ({
@@ -129,7 +141,7 @@ const storeOn = (connection: Connection): SessionStoreService => {
     create: session =>
       attempt('create', () =>
         connection.write(async () => {
-          await db.insert(sessions).values({ ...session, tools: toolsIn(session.tools) });
+          await db.insert(sessions).values(sessionRow(session));
         })
       ),
 

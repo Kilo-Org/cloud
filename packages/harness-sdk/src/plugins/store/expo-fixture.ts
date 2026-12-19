@@ -27,6 +27,8 @@ interface StandIn {
   readonly open: () => number;
   /** How many statements were prepared for the SQL texts holding this text. */
   readonly prepared: (holding: string) => number;
+  /** Every distinct SQL text a statement was prepared for. */
+  readonly sqls: () => readonly string[];
   /** Whether a write ran while a read was between its run and its rows. */
   readonly wroteDuringRead: () => boolean;
   /** Holds the next read after its run until the returned release is called. */
@@ -185,6 +187,7 @@ const standIn = (options: StandInOptions = {}): StandIn => {
         (sum, [source, count]) => (source.includes(holding) ? sum + count : sum),
         0
       ),
+    sqls: () => [...counting.perText.keys()],
     wroteDuringRead: () => connection.wrote,
     parkReads: () => {
       const reached = Promise.withResolvers<void>();

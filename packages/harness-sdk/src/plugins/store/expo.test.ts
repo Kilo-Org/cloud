@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { Effect, Layer } from 'effect';
+import { Effect, Layer, Option } from 'effect';
 import { expect, it } from 'vitest';
 import { SessionStore, type SessionStoreService } from '../../core/storage.js';
 import { expoDriver, type ExpoDatabase } from './expo.js';
@@ -27,6 +27,13 @@ const use = <A, E>(
       )
     )
   );
+
+/** The row counts of each prepared INSERT for one table, one entry per shape. */
+const insertBatchRows = (sqls: readonly string[], table: string, columns: number): number[] =>
+  sqls
+    .filter(sql => sql.startsWith(`insert into "${table}" (`))
+    .map(sql => (sql.match(/\?/g) ?? []).length / columns)
+    .sort((one, two) => one - two);
 
 const oneTurn = (id: string, body: string, prompted: number) => ({
   sessionId: id,
@@ -79,7 +86,7 @@ it('prepares each SQL text once and runs it again for the next load', async () =
 });
 
 it('keeps prepared statements bounded as exchanges change shape and size', async () => {
-  const { database, prepared } = standIn();
+  const { database, prepared, sqls } = standIn();
   const partKinds = [
     { kind: 'text', body: 'text' },
     { kind: 'summary', body: 'summary' },
@@ -95,7 +102,7 @@ it('keeps prepared statements bounded as exchanges change shape and size', async
   const loaded = await use(database, store =>
     Effect.gen(function* () {
       yield* store.create(session);
-      for (const turnsCount of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 40]) {
+      for (const turnsCount of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 20, 40]) {
         yield* store.append({
           sessionId: session.id,
           turns: Array.from({ length: turnsCount }, (_, turnIndex) => {
@@ -115,9 +122,59 @@ it('keeps prepared statements bounded as exchanges change shape and size', async
     })
   );
 
-  expect(loaded).toHaveLength(95);
-  expect(prepared('insert into "turns"')).toBeLessThanOrEqual(6);
-  expect(prepared('insert into "parts"')).toBeLessThanOrEqual(6);
+  expect(loaded).toHaveLength(115);
+  expect(loaded.flatMap(turn => turn.parts)).toHaveLength(115);
+  expect(prepared('insert into "turns"')).toBe(6);
+  expect(prepared('insert into "parts"')).toBe(6);
+
+  /* Every configured batch shape was prepared, and nothing else: one INSERT
+     text per batch size, with the rows spilling into the next smaller size. */
+  expect(insertBatchRows(sqls(), 'turns', 3)).toEqual([1, 2, 4, 8, 16, 32]);
+  expect(insertBatchRows(sqls(), 'parts', 10)).toEqual([1, 2, 4, 8, 16, 32]);
+});
+
+it('prepares one insert statement for sessions regardless of optional fields', async () => {
+  const { database, prepared, sqls } = standIn();
+  const created = [
+    { id: 'ses_minimal', system: 'sys', model: 'claude-opus-5' },
+    { id: 'ses_effort', system: 'sys', model: 'claude-opus-5', effort: 'high' as const },
+    {
+      id: 'ses_full',
+      system: 'sys',
+      model: 'claude-opus-5',
+      effort: 'low' as const,
+      maxTokens: 1024,
+      prompted: 0,
+      tools: ['read', 'write'],
+    },
+    { id: 'ses_empty_tools', system: 'sys', model: 'claude-opus-5', maxTokens: 512, tools: [] },
+  ];
+
+  const read = await use(database, store =>
+    Effect.gen(function* () {
+      for (const item of created) {
+        yield* store.create(item);
+      }
+      return yield* Effect.all(created.map(item => store.read(item.id)));
+    })
+  );
+
+  expect(prepared('insert into "sessions"')).toBe(1);
+  expect(insertBatchRows(sqls(), 'sessions', 7)).toEqual([1]);
+  expect(read.map(Option.getOrThrow)).toEqual([
+    { id: 'ses_minimal', system: 'sys', model: 'claude-opus-5' },
+    { id: 'ses_effort', system: 'sys', model: 'claude-opus-5', effort: 'high' },
+    {
+      id: 'ses_full',
+      system: 'sys',
+      model: 'claude-opus-5',
+      effort: 'low',
+      maxTokens: 1024,
+      prompted: 0,
+      tools: ['read', 'write'],
+    },
+    { id: 'ses_empty_tools', system: 'sys', model: 'claude-opus-5', maxTokens: 512 },
+  ]);
 });
 
 it('runs two reads of one SQL text at once without either losing its rows', async () => {

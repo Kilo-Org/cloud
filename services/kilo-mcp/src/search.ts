@@ -159,32 +159,32 @@ const WRITE_INTENT_TOKENS = new Set([
  * `organizations`, `pr` vs `pull request`, `repo` vs `repository`). Applied
  * only when the primary token/stem did not match directly.
  */
-const GENERAL_ABBREVIATIONS: Readonly<Record<string, readonly string[]>> = {
-  org: ['organization'],
-  orgs: ['organization'],
-  pr: ['pull', 'request', 'pr'],
-  prs: ['pull', 'request', 'pr'],
-  repo: ['repository'],
-  repos: ['repository'],
-  topup: ['top', 'up'],
-  apikey: ['api', 'key', 'byok'],
-  oauth: ['auth', 'provider'],
-  ci: ['check', 'checks'],
-  sub: ['subscription'],
-  subs: ['subscription'],
-  stats: ['summary', 'analytics'],
-  resync: ['refresh', 'sync'],
-  remove: ['delete', 'remove', 'uninstall'],
-  add: ['create', 'add'],
-  get: ['list'],
-  view: ['get', 'list', 'view'],
-  check: ['get', 'check', 'status'],
-  run: ['invoke', 'run', 'trigger'],
-  retry: ['retrigger', 'retry'],
-  start: ['create', 'start', 'begin', 'prepare'],
-  change: ['update', 'change', 'set'],
-  stop: ['interrupt', 'cancel', 'stop'],
-};
+const GENERAL_ABBREVIATIONS: ReadonlyMap<string, readonly string[]> = new Map([
+  ['org', ['organization']],
+  ['orgs', ['organization']],
+  ['pr', ['pull', 'request', 'pr']],
+  ['prs', ['pull', 'request', 'pr']],
+  ['repo', ['repository']],
+  ['repos', ['repository']],
+  ['topup', ['top', 'up']],
+  ['apikey', ['api', 'key', 'byok']],
+  ['oauth', ['auth', 'provider']],
+  ['ci', ['check', 'checks']],
+  ['sub', ['subscription']],
+  ['subs', ['subscription']],
+  ['stats', ['summary', 'analytics']],
+  ['resync', ['refresh', 'sync']],
+  ['remove', ['delete', 'remove', 'uninstall']],
+  ['add', ['create', 'add']],
+  ['get', ['list']],
+  ['view', ['get', 'list', 'view']],
+  ['check', ['get', 'check', 'status']],
+  ['run', ['invoke', 'run', 'trigger']],
+  ['retry', ['retrigger', 'retry']],
+  ['start', ['create', 'start', 'begin', 'prepare']],
+  ['change', ['update', 'change', 'set']],
+  ['stop', ['interrupt', 'cancel', 'stop']],
+]);
 
 const ORG_INTENT_TOKENS = new Set(['org', 'orgs', 'organization', 'organizations']);
 
@@ -233,7 +233,7 @@ export function stemToken(token: string): string {
   }
   if (
     current.endsWith('e') &&
-    current.length > 4 &&
+    current.length >= 4 &&
     !current.endsWith('ee') &&
     !current.endsWith('ie') &&
     !current.endsWith('ye')
@@ -364,7 +364,7 @@ function prepareQuery(query: string, index: CatalogIndex): PreparedQuery | null 
     if (seenStems.has(stem)) continue;
     seenStems.add(stem);
     const weight = index.idf.get(stem) ?? unseenWeight;
-    const rawSyns = GENERAL_ABBREVIATIONS[token];
+    const rawSyns = GENERAL_ABBREVIATIONS.get(token);
     const synonyms = rawSyns ? [...new Set(rawSyns.map(stemToken))] : [];
     units.push({ raw: token, stem, synonyms, weight });
     totalWeight += weight;

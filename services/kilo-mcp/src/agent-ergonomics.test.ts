@@ -95,10 +95,25 @@ describe('agent-friendliness ergonomics', () => {
     expect(stemToken('deleting')).toBe(stemToken('delete'));
     expect(stemToken('updated')).toBe(stemToken('update'));
     expect(stemToken('creating')).toBe(stemToken('create'));
+    expect(stemToken('saving')).toBe(stemToken('save'));
+    expect(stemToken('saved')).toBe(stemToken('save'));
+    expect(stemToken('moving')).toBe(stemToken('move'));
+    expect(stemToken('moved')).toBe(stemToken('move'));
     expect(stemToken('settings')).toBe(stemToken('setting'));
     expect(stemToken('linked')).toBe('link');
     expect(stemToken('pass')).toBe('pass');
     expect(stemToken('status')).toBe('status');
+  });
+
+  it('handles Object.prototype property names in queries without throwing', async () => {
+    const results = await searchCatalog('constructor toString valueOf __proto__', {
+      catalog: liveCatalog,
+      limit: 5,
+    });
+    expect(Array.isArray(results)).toBe(true);
+    expect(
+      Array.isArray(suggestSimilarPaths(liveCatalog, 'constructor.toString', { limit: 3 }))
+    ).toBe(true);
   });
 
   it('skips unknown-path suggestions when the path exceeds MAX_SEARCH_QUERY_LENGTH', () => {
@@ -177,19 +192,26 @@ describe('agent-friendliness ergonomics', () => {
       expect(row?.debug).not.toBe(true);
     }
 
-    // `call_protected` without adminEnabled also never suggests guarded paths.
-    await expect(
-      requestProtectedCall({
+    // `call_protected` without adminEnabled must not emit any `suggestions` field.
+    let protectedErr: unknown;
+    try {
+      await requestProtectedCall({
         catalog: liveCatalog,
         path: 'admin.nope',
         input: undefined,
         auth: USER_AUTH,
         webBaseUrl: 'https://app.kilo.ai',
-      })
-    ).rejects.toMatchObject({
+      });
+    } catch (err) {
+      protectedErr = err;
+    }
+    expect(protectedErr).toMatchObject({
       code: -32602,
       data: { path: 'admin.nope' },
     });
+    expect((protectedErr as { data?: Record<string, unknown> }).data).not.toHaveProperty(
+      'suggestions'
+    );
   });
 
   it('includes a static expected-fields summary on schema mismatch without echoing caller values', () => {
@@ -208,5 +230,39 @@ describe('agent-friendliness ergonomics', () => {
     expect(message).toContain('Expected fields:');
     expect(message).toContain('* = required');
     expect(message).not.toContain('SECRET_CALLER_VALUE_12345');
+
+    // Required fields must appear before optional fields so >10-field schemas never truncate them.
+    const wideRow = {
+      path: 'wide.test',
+      kind: 'mutation' as const,
+      summary: 'Wide schema test',
+      tags: ['wide'],
+      searchBlob: 'wide.test',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          opt1: { type: 'string' },
+          opt2: { type: 'string' },
+          opt3: { type: 'string' },
+          opt4: { type: 'string' },
+          opt5: { type: 'string' },
+          opt6: { type: 'string' },
+          opt7: { type: 'string' },
+          opt8: { type: 'string' },
+          opt9: { type: 'string' },
+          opt10: { type: 'string' },
+          opt11: { type: 'string' },
+          criticalRequiredField: { type: 'string' },
+        },
+        required: ['criticalRequiredField'],
+      },
+    };
+    let wideCaught: unknown;
+    try {
+      assertInputMatchesSchema(wideRow, 'wide.test', {});
+    } catch (err) {
+      wideCaught = err;
+    }
+    expect((wideCaught as Error).message).toContain('criticalRequiredField* (string)');
   });
 });

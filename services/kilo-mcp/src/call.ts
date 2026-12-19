@@ -395,8 +395,14 @@ function summarizeExpectedInput(inputSchema: Record<string, unknown>): string | 
       : []
   );
 
+  // Place required fields first so truncation never drops a required parameter.
+  const ordered = [
+    ...entries.filter(([key]) => requiredSet.has(key)),
+    ...entries.filter(([key]) => !requiredSet.has(key)),
+  ];
+
   const MAX_HINT_FIELDS = 10;
-  const formatted = entries.slice(0, MAX_HINT_FIELDS).map(([key, prop]) => {
+  const formatted = ordered.slice(0, MAX_HINT_FIELDS).map(([key, prop]) => {
     const reqMark = requiredSet.has(key) ? '*' : '';
     if (typeof prop !== 'object' || prop === null || Array.isArray(prop)) {
       return `${key}${reqMark}`;

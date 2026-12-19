@@ -118,6 +118,31 @@ const InterruptSessionOutputSchema = z.looseObject({
   message: z.string().optional(),
 });
 
+const GetSessionMessagesPageOutputSchema = z.looseObject({
+  messages: z.array(z.record(z.string(), z.unknown())).optional(),
+});
+
+const MESSAGE_ID_REGEX = /^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/;
+
+function extractMessageIdFromPage(
+  messages: ReadonlyArray<Record<string, unknown>>
+): string | undefined {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const entry = messages[i];
+    if (!entry) continue;
+    const info =
+      typeof entry['info'] === 'object' && entry['info'] !== null
+        ? (entry['info'] as Record<string, unknown>)
+        : undefined;
+    for (const candidate of [entry['messageId'], entry['id'], info?.['id'], info?.['messageId']]) {
+      if (typeof candidate === 'string' && MESSAGE_ID_REGEX.test(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return undefined;
+}
+
 export function isTerminalTaskStatus(status: McpTaskStatus): boolean {
   return status === 'completed' || status === 'failed' || status === 'cancelled';
 }
@@ -176,12 +201,17 @@ function messageResultToTask(
   };
 }
 
-function sessionFallbackToTask(session: z.infer<typeof GetSessionOutputSchema>): McpTask {
+function sessionFallbackToTask(
+  session: z.infer<typeof GetSessionOutputSchema>,
+  hasRunHistory: boolean
+): McpTask {
   const exec = session.execution ?? null;
-  // Without an initialMessageId (so getMessageResult cannot prove a terminal outcome),
-  // fail closed to 'working' when execution is null (idle/pre-dispatch) rather than
-  // falsely claiming the task completed.
-  const status: McpTaskStatus = exec === null ? 'working' : mapExecutionStatus(exec.status);
+  // When execution is null and there is no initialMessageId:
+  // - If the session already has persisted messages (e.g. a hosted sibling chat
+  //   launched via create_child_chat + send_message), its run finished -> 'completed'.
+  // - If the session has zero messages (clone-only / pre-dispatch), stay 'working'.
+  const status: McpTaskStatus =
+    exec === null ? (hasRunHistory ? 'completed' : 'working') : mapExecutionStatus(exec.status);
   const statusMessage =
     (typeof exec?.error === 'string' && exec.error.length > 0 ? exec.error : undefined) ??
     (typeof session.title === 'string' && session.title.length > 0 ? session.title : undefined);
@@ -288,6 +318,31 @@ async function resolveTaskSnapshot(
     messageId = session.initialMessageId;
   }
 
+  // Hosted sibling chats (e.g. create_child_chat + send_message) may queue and
+  // finish turns without setting metadata.initialMessageId. When execution is
+  // idle (null), inspect the first page of persisted messages to either recover
+  // a msg_* ID for getMessageResult or distinguish a finished run from an
+  // unstarted pre-dispatch session.
+  let hasRunHistory = false;
+  if (messageId === undefined && session && (session.execution ?? null) === null) {
+    try {
+      const rawPage = await fetchChildProcedure(options, 'getSessionMessagesPage', {
+        sessionId: taskId,
+        limit: 5,
+      });
+      const parsedPage = GetSessionMessagesPageOutputSchema.safeParse(rawPage);
+      const pageMessages = parsedPage.success ? (parsedPage.data.messages ?? []) : [];
+      hasRunHistory = pageMessages.length > 0;
+      messageId = extractMessageIdFromPage(pageMessages);
+    } catch (error) {
+      if (isNotFoundError(error)) {
+        hasRunHistory = false;
+      } else {
+        throw error;
+      }
+    }
+  }
+
   if (messageId !== undefined) {
     let rawMsg: unknown;
     try {
@@ -315,12 +370,11 @@ async function resolveTaskSnapshot(
     };
   }
 
-  // Session has no initialMessageId recorded yet — fall back to getSession execution state.
   if (!session) {
     throw new JsonRpcFailure(-32602, `Task not found: "${taskId}".`);
   }
   return {
-    task: sessionFallbackToTask(session),
+    task: sessionFallbackToTask(session, hasRunHistory),
     session,
   };
 }

@@ -545,20 +545,40 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
     expect(seenSignals.every(sig => sig === controller.signal)).toBe(true);
   });
 
-  it('fails closed to working with pollInterval when getSession has no initialMessageId and execution is null', async () => {
-    const fetchImpl = vi.fn(async () => {
-      return new Response(
-        JSON.stringify({
-          result: {
-            data: {
-              sessionId: CHILD_ID_1,
-              title: 'Idle prepared session',
-              execution: null,
-            },
-          },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
+  it('returns working before first dispatch when initialMessageId is absent, execution is null, and message history is empty', async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
       );
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: {
+                sessionId: CHILD_ID_1,
+                title: 'Idle prepared session',
+                execution: null,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSessionMessagesPage') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: {
+                kind: 'success',
+                messages: [],
+                nextCursor: null,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('not found', { status: 404 });
     }) as unknown as typeof fetch;
 
     const task = await getMcpTask(
@@ -572,5 +592,115 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
     );
     expect(task.status).toBe('working');
     expect(task.pollInterval).toBeGreaterThan(0);
+  });
+
+  it('resolves completed (and recovers messageId via getMessageResult) for finished sibling chats without initialMessageId', async () => {
+    // Case A: page message carries a msg_* ID -> resolves authoritative outcome via getMessageResult
+    const withMsgIdFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: {
+                sessionId: CHILD_ID_1,
+                title: 'Sibling chat with msg id',
+                execution: null,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSessionMessagesPage') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: {
+                kind: 'success',
+                messages: [{ info: { id: MSG_ID_1, role: 'user' } }],
+                nextCursor: null,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.getMessageResult') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: realMessageResultPayload(CHILD_ID_1, MSG_ID_1, 'completed', {
+                assistantText: 'Sibling chat finished cleanly.',
+              }),
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const resolvedViaMsgId = await getMcpTask(
+      {
+        auth: CHILD_AUTH,
+        catalog: CATALOG,
+        webBaseUrl: 'https://app.kilo.ai',
+        fetchImpl: withMsgIdFetch,
+      },
+      CHILD_ID_1
+    );
+    expect(resolvedViaMsgId.status).toBe('completed');
+    expect(resolvedViaMsgId.pollInterval).toBeUndefined();
+
+    // Case B: page has persisted messages without a msg_* ID -> still settles as completed instead of stuck working
+    const withoutMsgIdFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: {
+                sessionId: CHILD_ID_1,
+                title: 'Sibling chat with legacy messages',
+                execution: null,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSessionMessagesPage') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: {
+                kind: 'success',
+                messages: [{ role: 'assistant', text: 'Done' }],
+                nextCursor: null,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const settledFallback = await getMcpTask(
+      {
+        auth: CHILD_AUTH,
+        catalog: CATALOG,
+        webBaseUrl: 'https://app.kilo.ai',
+        fetchImpl: withoutMsgIdFetch,
+      },
+      CHILD_ID_1
+    );
+    expect(settledFallback.status).toBe('completed');
+    expect(settledFallback.pollInterval).toBeUndefined();
   });
 });

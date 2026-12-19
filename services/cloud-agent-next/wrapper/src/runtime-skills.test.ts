@@ -3,11 +3,22 @@ import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { loadLibc } from './control-plane/sandbox-files.js';
 import { materializeRuntimeProfile } from './control-plane/runtime-profile.js';
 import { invalidateRuntimeSkillsPnpmCache, writeRuntimeSkills } from './runtime-skills.js';
 import type { ExecResult, ProcessOptions } from './utils.js';
 
 const success: ExecResult = { exitCode: 0, stdout: '', stderr: '' };
+
+function requireLibc(): NonNullable<ReturnType<typeof loadLibc>> {
+  const libc = loadLibc();
+  if (libc === null) throw new Error('libc unavailable');
+  return libc;
+}
+
+function cName(value: Buffer | string): string {
+  return Buffer.isBuffer(value) ? value.toString('utf8').replace(/\0$/, '') : value;
+}
 
 async function captureRejection(promise: Promise<unknown>): Promise<unknown> {
   return promise.then(
@@ -48,19 +59,22 @@ describe('skills.sh container installation', () => {
           runtimeSkills: [{ name: 'previous', rawMarkdown: 'Keep me' }],
         });
         const skills = path.join(home, '.kilocode', 'skills');
-        const rename = fs.rename.bind(fs);
+        const libc = requireLibc();
+        const rename = libc.renameat.bind(libc);
         const replacementError = new Error('replacement failed');
         const rollbackError = new Error('rollback failed');
-        const renameSpy = spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-          if (to === skills) {
-            if (String(from).endsWith('previous-skills')) {
-              if (rollbackFails) throw rollbackError;
-            } else {
-              throw replacementError;
+        const renameSpy = spyOn(libc, 'renameat').mockImplementation(
+          (fromFd, fromName, toFd, toName) => {
+            if (cName(toName) === 'skills') {
+              if (cName(fromName) === 'previous-skills') {
+                if (rollbackFails) throw rollbackError;
+              } else {
+                throw replacementError;
+              }
             }
+            return rename(fromFd, fromName, toFd, toName);
           }
-          await rename(from, to);
-        });
+        );
         try {
           const replacing = materializeRuntimeProfile(home, {
             runtimeSkills: [{ name: 'next', rawMarkdown: 'Next' }],
@@ -260,6 +274,38 @@ describe('skills.sh container installation', () => {
       expect(attempts).toBe(1);
     } finally {
       await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a symlinked installed skill directory', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-link-'));
+    const home = path.join(root, 'home');
+    const outside = path.join(root, 'outside');
+    await fs.mkdir(home);
+    await fs.mkdir(outside);
+    await fs.writeFile(path.join(outside, 'SKILL.md'), '# Outside');
+    try {
+      const error = await captureRejection(
+        materializeRuntimeProfile(
+          home,
+          { runtimeSkills: [{ name: 'find-skills', source: 'vercel-labs/skills' }] },
+          {
+            pnpmCacheDir: path.join(home, 'pnpm-cache'),
+            run: async (_command, args, options) => {
+              const name = args[args.indexOf('--skill') + 1]!;
+              const directory = path.join(String(options?.env?.HOME), '.agents/skills', name);
+              await fs.mkdir(path.dirname(directory), { recursive: true });
+              await fs.symlink(outside, directory);
+              return success;
+            },
+          }
+        )
+      );
+      expect(error).toMatchObject({ code: 'ELOOP' });
+      expect(existsSync(path.join(home, '.kilocode/skills/find-skills'))).toBe(false);
+      expect(await fs.readFile(path.join(outside, 'SKILL.md'), 'utf8')).toBe('# Outside');
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
     }
   });
 

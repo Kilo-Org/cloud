@@ -1,5 +1,6 @@
 import { writeRuntimeSkills, type RuntimeSkillInstallOptions } from '../runtime-skills.js';
 import { existsSync } from 'node:fs';
+import fsSync from 'node:fs';
 import { describe, expect, it, spyOn } from 'bun:test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -16,7 +17,17 @@ import {
   RuntimeProfileMismatchError,
   withRuntimeProfileEnvironment,
 } from './runtime-profile.js';
-import { closePinnedDescriptor, pinTrustedHome } from './sandbox-files.js';
+import { closePinnedDescriptor, loadLibc, pinTrustedHome } from './sandbox-files.js';
+
+function requireLibc(): NonNullable<ReturnType<typeof loadLibc>> {
+  const libc = loadLibc();
+  if (libc === null) throw new Error('libc unavailable');
+  return libc;
+}
+
+function cName(value: Buffer | string): string {
+  return Buffer.isBuffer(value) ? value.toString('utf8').replace(/\0$/, '') : value;
+}
 
 async function captureRejection(promise: Promise<unknown>): Promise<unknown> {
   return promise.then(
@@ -25,6 +36,13 @@ async function captureRejection(promise: Promise<unknown>): Promise<unknown> {
     },
     (error: unknown) => error
   );
+}
+
+async function waitForCondition(condition: () => boolean, timeoutMs = 2_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition() && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
 }
 
 const skillsShProfile = {
@@ -247,11 +265,16 @@ describe('runtime profile materialization', () => {
     try {
       await createRuntimeProfileMaterializer().materialize(home, previousProfile);
       const skills = path.join(home, '.kilocode', 'skills');
-      const rename = fs.rename.bind(fs);
-      const renameSpy = spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-        if (from === skills) throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' });
-        await rename(from, to);
-      });
+      const libc = requireLibc();
+      const rename = libc.renameat.bind(libc);
+      const renameSpy = spyOn(libc, 'renameat').mockImplementation(
+        (fromFd, fromName, toFd, toName) => {
+          if (cName(fromName) === 'skills' && cName(toName) === 'previous-skills') {
+            throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' });
+          }
+          return rename(fromFd, fromName, toFd, toName);
+        }
+      );
       try {
         await createRuntimeProfileMaterializer().materialize(home, nextProfile);
       } finally {
@@ -277,13 +300,17 @@ describe('runtime profile preparation failures', () => {
       try {
         await materializeRuntimeProfile(home, previousProfile);
         const previousConfig = await fs.readFile(profileConfigPath(home), 'utf8');
-        const skills = path.join(home, '.kilocode', 'skills');
-        const rename = fs.rename.bind(fs);
+        const libc = requireLibc();
+        const rename = libc.renameat.bind(libc);
         const replacementError = new Error('replacement failed');
-        const renameSpy = spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-          if (to === skills && !String(from).endsWith('previous-skills')) throw replacementError;
-          await rename(from, to);
-        });
+        const renameSpy = spyOn(libc, 'renameat').mockImplementation(
+          (fromFd, fromName, toFd, toName) => {
+            if (cName(toName) === 'skills' && cName(fromName) !== 'previous-skills') {
+              throw replacementError;
+            }
+            return rename(fromFd, fromName, toFd, toName);
+          }
+        );
         try {
           expect(await captureRejection(materializeRuntimeProfile(home, next))).toBe(
             replacementError
@@ -305,14 +332,16 @@ describe('runtime profile preparation failures', () => {
     try {
       await materializeRuntimeProfile(home, previousProfile);
       const previousConfig = await fs.readFile(profileConfigPath(home), 'utf8');
-      const skills = path.join(home, '.kilocode', 'skills');
-      const rename = fs.rename.bind(fs);
-      const renameSpy = spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-        if (to === skills && !String(from).endsWith('previous-skills')) {
-          controller.abort(new Error('stopped'));
+      const libc = requireLibc();
+      const rename = libc.renameat.bind(libc);
+      const renameSpy = spyOn(libc, 'renameat').mockImplementation(
+        (fromFd, fromName, toFd, toName) => {
+          if (cName(toName) === 'skills' && cName(fromName) !== 'previous-skills') {
+            controller.abort(new Error('stopped'));
+          }
+          return rename(fromFd, fromName, toFd, toName);
         }
-        await rename(from, to);
-      });
+      );
       try {
         expect(
           await captureRejection(
@@ -336,17 +365,22 @@ describe('runtime profile preparation failures', () => {
       try {
         await materializeRuntimeProfile(home, previousProfile);
         const previousConfig = await fs.readFile(profileConfigPath(home), 'utf8');
-        const config = profileConfigPath(home);
-        const skills = path.join(home, '.kilocode', 'skills');
-        const rename = fs.rename.bind(fs);
+        const libc = requireLibc();
+        const rename = libc.renameat.bind(libc);
         const configError = new Error('config commit failed');
-        const renameSpy = spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-          if (from === skills && directory === 'a restored directory') {
-            throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' });
+        const renameSpy = spyOn(libc, 'renameat').mockImplementation(
+          (fromFd, fromName, toFd, toName) => {
+            if (
+              directory === 'a restored directory' &&
+              cName(fromName) === 'skills' &&
+              cName(toName) === 'previous-skills'
+            ) {
+              throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' });
+            }
+            if (cName(toName) === 'profile.json') throw configError;
+            return rename(fromFd, fromName, toFd, toName);
           }
-          if (to === config) throw configError;
-          await rename(from, to);
-        });
+        );
         try {
           expect(await captureRejection(materializeRuntimeProfile(home, nextProfile))).toBe(
             configError
@@ -367,12 +401,12 @@ describe('runtime profile preparation failures', () => {
     try {
       await materializeRuntimeProfile(home, previousProfile);
       const previousConfig = await fs.readFile(profileConfigPath(home), 'utf8');
-      const config = profileConfigPath(home);
-      const remove = fs.rm.bind(fs);
+      const libc = requireLibc();
+      const unlink = libc.unlinkat.bind(libc);
       const configError = new Error('config deletion failed');
-      const removeSpy = spyOn(fs, 'rm').mockImplementation(async (target, options) => {
-        if (target === config) throw configError;
-        await remove(target, options);
+      const removeSpy = spyOn(libc, 'unlinkat').mockImplementation((dirFd, name, flags) => {
+        if (cName(name) === 'profile.json') throw configError;
+        return unlink(dirFd, name, flags);
       });
       try {
         expect(
@@ -396,12 +430,15 @@ describe('runtime profile preparation failures', () => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-profile-'));
     try {
       const config = profileConfigPath(home);
-      const rename = fs.rename.bind(fs);
+      const libc = requireLibc();
+      const rename = libc.renameat.bind(libc);
       const configError = new Error('config commit failed');
-      const renameSpy = spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-        if (to === config) throw configError;
-        await rename(from, to);
-      });
+      const renameSpy = spyOn(libc, 'renameat').mockImplementation(
+        (fromFd, fromName, toFd, toName) => {
+          if (cName(toName) === 'profile.json') throw configError;
+          return rename(fromFd, fromName, toFd, toName);
+        }
+      );
       try {
         expect(await captureRejection(materializeRuntimeProfile(home, nextProfile))).toBe(
           configError
@@ -528,10 +565,11 @@ describe('workspace profile single-flight', () => {
   it('does not pin a HOME when the last sibling releases during the final commit', async () => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-profile-commit-abort-'));
     const controller = new AbortController();
-    const rename = fs.rename.bind(fs);
-    const commit = spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-      if (to === profileConfigPath(home)) controller.abort(new Error('released'));
-      return rename(from, to);
+    const libc = requireLibc();
+    const rename = libc.renameat.bind(libc);
+    const commit = spyOn(libc, 'renameat').mockImplementation((fromFd, fromName, toFd, toName) => {
+      if (cName(toName) === 'profile.json') controller.abort(new Error('released'));
+      return rename(fromFd, fromName, toFd, toName);
     });
     try {
       const materializer = createRuntimeProfileMaterializer();
@@ -1074,17 +1112,19 @@ describe('runtime profile trusted staging', () => {
       await fs.mkdir(path.join(outside, 'skills'), { recursive: true });
       await fs.writeFile(path.join(outside, 'skills', 'keep.txt'), 'Keep');
       await materializeRuntimeProfile(home, previousProfile);
-      const config = profileConfigPath(home);
-      const rename = fs.rename.bind(fs);
+      const libc = requireLibc();
+      const rename = libc.renameat.bind(libc);
       const configError = new Error('config commit failed');
-      const renameSpy = spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-        if (to === config) {
-          await rename(kilocode, moved);
-          await fs.symlink(outside, kilocode);
-          throw configError;
+      const renameSpy = spyOn(libc, 'renameat').mockImplementation(
+        (fromFd, fromName, toFd, toName) => {
+          if (cName(toName) === 'profile.json') {
+            fsSync.renameSync(kilocode, moved);
+            fsSync.symlinkSync(outside, kilocode);
+            throw configError;
+          }
+          return rename(fromFd, fromName, toFd, toName);
         }
-        await rename(from, to);
-      });
+      );
       try {
         const error = await captureRejection(materializeRuntimeProfile(home, nextProfile));
         expect(error).toBeInstanceOf(AggregateError);
@@ -1163,6 +1203,56 @@ describe('runtime profile trusted staging', () => {
     }
   });
 
+  it('rejects HOME and ancestor directories as pnpm cache roots', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-profile-cache-roots-'));
+    try {
+      const home = path.join(root, 'home');
+      await fs.mkdir(home);
+      const installer = skillsInstaller();
+      for (const pnpmCacheDir of [home, root]) {
+        expect(
+          await captureRejection(
+            materializeRuntimeProfile(home, skillsShProfile, {
+              run: installer.run,
+              pnpmCacheDir,
+            })
+          )
+        ).toMatchObject({ code: 'EACCES' });
+      }
+      expect(installer.installs()).toBe(0);
+      expect(await fs.readdir(root)).toEqual(['home']);
+      expect(await fs.readdir(home)).toEqual([]);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('prunes expired cache entries after a failed remote install', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-profile-cache-prune-'));
+    try {
+      const cacheDir = path.join(home, '.cache', 'kilo', 'runtime-skills-pnpm');
+      const expired = path.join(cacheDir, 'expired.bin');
+      await fs.mkdir(cacheDir, { recursive: true });
+      await fs.writeFile(expired, 'old');
+      const past = new Date(Date.now() - 60 * 60 * 1_000);
+      await fs.utimes(expired, past, past);
+      const error = await captureRejection(
+        materializeRuntimeProfile(home, skillsShProfile, {
+          pnpmCacheDir: cacheDir,
+          pnpmCacheTtlMs: 60_000,
+          run: async () => ({ exitCode: 1, stdout: '', stderr: '' }),
+        })
+      );
+      expect(error).toMatchObject({
+        message: expect.stringContaining('Failed to install skills.sh skill'),
+      });
+      await waitForCondition(() => !existsSync(expired));
+      expect(existsSync(expired)).toBe(false);
+    } finally {
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('rejects symlinked and untrusted pnpm cache directories', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-profile-cache-untrusted-'));
     const shared = path.join(root, 'shared');
@@ -1207,17 +1297,19 @@ describe('runtime profile trusted staging', () => {
       const home = path.join(root, 'home');
       const moved = path.join(root, 'moved-home');
       await materializeRuntimeProfile(home, previousProfile);
-      const config = profileConfigPath(home);
-      const rename = fs.rename.bind(fs);
+      const libc = requireLibc();
+      const rename = libc.renameat.bind(libc);
       const configError = new Error('config commit failed');
-      const renameSpy = spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-        if (to === config) {
-          await rename(home, moved);
-          await fs.symlink(moved, home);
-          throw configError;
+      const renameSpy = spyOn(libc, 'renameat').mockImplementation(
+        (fromFd, fromName, toFd, toName) => {
+          if (cName(toName) === 'profile.json') {
+            fsSync.renameSync(home, moved);
+            fsSync.symlinkSync(moved, home);
+            throw configError;
+          }
+          return rename(fromFd, fromName, toFd, toName);
         }
-        await rename(from, to);
-      });
+      );
       try {
         const error = await captureRejection(materializeRuntimeProfile(home, nextProfile));
         expect(error).toBeInstanceOf(AggregateError);

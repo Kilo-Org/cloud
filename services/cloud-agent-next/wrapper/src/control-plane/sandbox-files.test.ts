@@ -5,9 +5,17 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   SandboxFiles,
+  closePinnedDescriptor,
+  copyTrustedDirectoryAt,
+  ensureTrustedChildDirectory,
   loadLibc,
+  openTrustedChildDirectory,
+  pinTrustedHome,
   pinWorkspaceDirectory,
+  readTrustedFileAt,
+  removeTrustedPathAt,
   sandboxFileError,
+  writeTrustedFileAt,
   type SandboxFilesOptions,
 } from './sandbox-files.js';
 import {
@@ -678,5 +686,193 @@ describe('pinned traversal availability', () => {
     expect(pinWorkspaceDirectory(workspace, '../outside')).toBeNull();
     await fs.symlink(outside, path.join(workspace, 'escape-dir'));
     expect(pinWorkspaceDirectory(workspace, 'escape-dir')).toBeNull();
+  });
+});
+
+describe('pinned trusted entries', () => {
+  it('creates private directories and files relative to a pinned home', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'trusted-entries-'));
+    const pin = pinTrustedHome(home);
+    try {
+      const dirFd = ensureTrustedChildDirectory(pin.fd, 'nested');
+      try {
+        expect((await fs.stat(path.join(home, 'nested'))).mode & 0o777).toBe(0o700);
+        writeTrustedFileAt(dirFd, 'note.md', 'hello', { createMode: 0o600 });
+        expect(readTrustedFileAt(dirFd, 'note.md')).toBe('hello');
+        expect(readTrustedFileAt(dirFd, 'missing.md')).toBeNull();
+        expect((await fs.stat(path.join(home, 'nested', 'note.md'))).mode & 0o777).toBe(0o600);
+      } finally {
+        closePinnedDescriptor(dirFd);
+      }
+    } finally {
+      closePinnedDescriptor(pin.fd);
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('reports a symlinked child directory as a link', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'trusted-link-'));
+    const pin = pinTrustedHome(root);
+    try {
+      await fs.symlink(outside, path.join(root, 'linked'));
+      expect(() => openTrustedChildDirectory(pin.fd, 'linked')).toThrow(
+        expect.objectContaining({ code: 'ELOOP' })
+      );
+      expect(openTrustedChildDirectory(pin.fd, 'absent')).toBeNull();
+    } finally {
+      closePinnedDescriptor(pin.fd);
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('copies a directory tree with files, subdirectories and links', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'trusted-copy-'));
+    const source = path.join(root, 'source');
+    const destination = path.join(root, 'destination');
+    await fs.mkdir(path.join(source, 'sub'), { recursive: true });
+    await fs.mkdir(destination);
+    await fs.writeFile(path.join(source, 'file.txt'), 'content');
+    await fs.writeFile(path.join(source, 'sub', 'nested.txt'), 'nested');
+    await fs.symlink(path.join(outside, 'secret.txt'), path.join(source, 'link'));
+    const sourceFd = fsSync.openSync(
+      source,
+      fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+    );
+    const destinationFd = fsSync.openSync(
+      destination,
+      fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+    );
+    try {
+      copyTrustedDirectoryAt(sourceFd, destinationFd, 'copy');
+      expect(await fs.readFile(path.join(destination, 'copy', 'file.txt'), 'utf8')).toBe('content');
+      expect(await fs.readFile(path.join(destination, 'copy', 'sub', 'nested.txt'), 'utf8')).toBe(
+        'nested'
+      );
+      const link = await fs.readlink(path.join(destination, 'copy', 'link'));
+      expect(link).toBe(path.join(outside, 'secret.txt'));
+    } finally {
+      closePinnedDescriptor(sourceFd);
+      closePinnedDescriptor(destinationFd);
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.getuid?.() === 0)(
+    'reports a permission error instead of skipping an unreadable file during copy',
+    async () => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'trusted-copy-perm-'));
+      const source = path.join(root, 'source');
+      const destination = path.join(root, 'destination');
+      await fs.mkdir(source);
+      await fs.mkdir(destination);
+      const file = path.join(source, 'secret.txt');
+      await fs.writeFile(file, 'hidden');
+      await fs.chmod(file, 0o000);
+      const sourceFd = fsSync.openSync(
+        source,
+        fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+      );
+      const destinationFd = fsSync.openSync(
+        destination,
+        fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+      );
+      try {
+        expect(() => copyTrustedDirectoryAt(sourceFd, destinationFd, 'copy')).toThrow(
+          expect.objectContaining({ code: 'EACCES' })
+        );
+      } finally {
+        closePinnedDescriptor(sourceFd);
+        closePinnedDescriptor(destinationFd);
+        await fs.chmod(file, 0o600).catch(() => undefined);
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.skipIf(process.getuid?.() === 0)(
+    'does not probe a descriptor path when directory creation fails',
+    async () => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'trusted-create-'));
+      const parent = path.join(root, 'parent');
+      await fs.mkdir(parent);
+      await fs.chmod(parent, 0o500);
+      const parentFd = fsSync.openSync(
+        parent,
+        fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+      );
+      const statfs = spyOn(fsSync, 'statfsSync');
+      try {
+        expect(() => ensureTrustedChildDirectory(parentFd, 'child')).toThrow(
+          expect.objectContaining({ code: 'EACCES' })
+        );
+        expect(statfs).not.toHaveBeenCalled();
+      } finally {
+        statfs.mockRestore();
+        closePinnedDescriptor(parentFd);
+        await fs.chmod(parent, 0o700).catch(() => undefined);
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.skipIf(process.getuid?.() === 0)(
+    'reports a full filesystem when directory creation fails on a capacity limit',
+    async () => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'trusted-create-space-'));
+      const parent = path.join(root, 'parent');
+      await fs.mkdir(parent);
+      await fs.chmod(parent, 0o500);
+      const parentFd = fsSync.openSync(
+        parent,
+        fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+      );
+      const statfs = spyOn(fsSync, 'statfsSync').mockReturnValue({
+        bavail: 0,
+        files: 100,
+        ffree: 10,
+      } as unknown as ReturnType<typeof fsSync.statfsSync>);
+      try {
+        expect(() =>
+          ensureTrustedChildDirectory(parentFd, 'child', { lexicalParent: parent })
+        ).toThrow(expect.objectContaining({ code: 'ENOSPC' }));
+      } finally {
+        statfs.mockRestore();
+        closePinnedDescriptor(parentFd);
+        await fs.chmod(parent, 0o700).catch(() => undefined);
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it('removes nested paths relative to a pinned root and refuses links', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'trusted-remove-'));
+    const cache = path.join(root, 'cache');
+    const outsideDir = path.join(root, 'outside');
+    await fs.mkdir(path.join(cache, 'pnpm-cache', 'dlx', 'entry'), { recursive: true });
+    await fs.mkdir(outsideDir);
+    await fs.writeFile(path.join(cache, 'pnpm-cache', 'dlx', 'entry', 'file'), 'x');
+    await fs.writeFile(path.join(outsideDir, 'keep.txt'), 'keep');
+    await fs.symlink(outsideDir, path.join(cache, 'link'));
+    const cacheFd = fsSync.openSync(
+      cache,
+      fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+    );
+    try {
+      expect(removeTrustedPathAt(cacheFd, path.join('pnpm-cache', 'dlx', 'entry'))).toBe('removed');
+      expect(fsSync.existsSync(path.join(cache, 'pnpm-cache', 'dlx', 'entry'))).toBe(false);
+      expect(removeTrustedPathAt(cacheFd, 'missing')).toBe('missing');
+      expect(() => removeTrustedPathAt(cacheFd, path.join('..', 'outside'))).toThrow();
+      let linkedResult: string | undefined;
+      try {
+        linkedResult = removeTrustedPathAt(cacheFd, path.join('link', 'keep.txt'));
+      } catch {
+        linkedResult = undefined;
+      }
+      expect(linkedResult).not.toBe('removed');
+      expect(await fs.readFile(path.join(outsideDir, 'keep.txt'), 'utf8')).toBe('keep');
+    } finally {
+      closePinnedDescriptor(cacheFd);
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 });

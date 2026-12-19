@@ -1,3 +1,4 @@
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -6,6 +7,17 @@ import {
   RuntimeSkillsSchema,
   type RuntimeSkillInput,
 } from '../../src/shared/runtime-profile.js';
+import {
+  closePinnedDescriptor,
+  copyTrustedDirectoryAt,
+  duplicatePinnedDirectory,
+  ensureTrustedChildDirectory,
+  openPinnedDirectoryAt,
+  removeTrustedEntryAt,
+  removeTrustedPathAt,
+  renameTrustedEntryAt,
+  writeTrustedFileAt,
+} from './control-plane/sandbox-files.js';
 import { createSafeProcessDiagnostic, runProcess } from './utils.js';
 import { workspaceBootstrapError } from './bootstrap-error.js';
 
@@ -20,6 +32,10 @@ export type RuntimeSkillInstallOptions = {
   pnpmCacheDir?: string;
   pnpmCacheMaxBytes?: number;
   pnpmCacheTtlMs?: number;
+  /** Pinned descriptor the staged skill tree is written through, when provided. */
+  homeFd?: number;
+  /** Pinned descriptor for the validated pnpm cache root, when provided. */
+  pnpmCacheFd?: number;
 };
 
 type CacheRootState = {
@@ -167,28 +183,60 @@ async function collectCacheEntries(root: string): Promise<CacheEntry[]> {
   return entries;
 }
 
-async function prunePnpmCache(root: string, maxBytes: number, ttlMs: number): Promise<void> {
+async function removeCacheEntry(
+  root: string,
+  rootFd: number | undefined,
+  entryPath: string
+): Promise<void> {
+  if (rootFd === undefined) {
+    await fs.rm(entryPath, { recursive: true, force: true });
+    return;
+  }
+  removeTrustedPathAt(rootFd, path.relative(root, entryPath));
+}
+
+async function prunePnpmCache(
+  root: string,
+  maxBytes: number,
+  ttlMs: number,
+  rootFd?: number
+): Promise<void> {
   const isActive = () => (cacheRootStates.get(root)?.active ?? 0) > 0;
   if (isActive()) return;
-  let entries = await collectCacheEntries(root);
-  const cutoff = Date.now() - ttlMs;
-  const expired = entries.filter(entry => entry.mtimeMs < cutoff);
-  for (const entry of expired) {
-    if (isActive()) return;
-    await fs.rm(entry.path, { recursive: true, force: true });
-  }
-  if (expired.length > 0) {
-    const expiredPaths = new Set(expired.map(entry => entry.path));
-    entries = entries.filter(entry => !expiredPaths.has(entry.path));
-  }
-  let totalBytes = entries.reduce((total, entry) => total + entry.size, 0);
-  if (totalBytes <= maxBytes) return;
-  entries.sort((left, right) => left.mtimeMs - right.mtimeMs);
-  for (const entry of entries) {
-    if (isActive()) return;
-    await fs.rm(entry.path, { recursive: true, force: true });
-    totalBytes -= entry.size;
+  let ownedFd: number | undefined;
+  try {
+    if (rootFd !== undefined) {
+      try {
+        ownedFd = duplicatePinnedDirectory(rootFd);
+        const lexical = fsSync.statSync(root);
+        const pinned = fsSync.fstatSync(ownedFd);
+        if (lexical.dev !== pinned.dev || lexical.ino !== pinned.ino) return;
+      } catch {
+        return;
+      }
+    }
+    let entries = await collectCacheEntries(root);
+    const cutoff = Date.now() - ttlMs;
+    const expired = entries.filter(entry => entry.mtimeMs < cutoff);
+    for (const entry of expired) {
+      if (isActive()) return;
+      await removeCacheEntry(root, ownedFd, entry.path);
+    }
+    if (expired.length > 0) {
+      const expiredPaths = new Set(expired.map(entry => entry.path));
+      entries = entries.filter(entry => !expiredPaths.has(entry.path));
+    }
+    let totalBytes = entries.reduce((total, entry) => total + entry.size, 0);
     if (totalBytes <= maxBytes) return;
+    entries.sort((left, right) => left.mtimeMs - right.mtimeMs);
+    for (const entry of entries) {
+      if (isActive()) return;
+      await removeCacheEntry(root, ownedFd, entry.path);
+      totalBytes -= entry.size;
+      if (totalBytes <= maxBytes) return;
+    }
+  } finally {
+    if (ownedFd !== undefined) closePinnedDescriptor(ownedFd);
   }
 }
 
@@ -196,7 +244,8 @@ async function releasePnpmCache(
   root: string,
   maxBytes: number,
   ttlMs: number,
-  wait: boolean
+  wait: boolean,
+  rootFd?: number
 ): Promise<void> {
   const state = cacheRootStates.get(root);
   if (state === undefined) return;
@@ -204,7 +253,7 @@ async function releasePnpmCache(
   if (state.active > 0) return;
   notifyIdleWaiters(state);
   if (state.invalidation !== undefined || state.maintenance !== undefined) return;
-  const maintenance = prunePnpmCache(root, maxBytes, ttlMs)
+  const maintenance = prunePnpmCache(root, maxBytes, ttlMs, rootFd)
     .catch(() => undefined)
     .finally(() => {
       if (state.maintenance === maintenance) state.maintenance = undefined;
@@ -270,11 +319,101 @@ async function writeBundledSkill(
   }
 }
 
+function writeBundledSkillFileAt(
+  parentFd: number,
+  segments: readonly string[],
+  content: string,
+  lexicalParent: string
+): void {
+  let currentFd = parentFd;
+  let owns = false;
+  let currentPath = lexicalParent;
+  const filename = segments.at(-1);
+  if (filename === undefined) throw new Error('Missing skill file name');
+  try {
+    for (const segment of segments.slice(0, -1)) {
+      const next = ensureTrustedChildDirectory(currentFd, segment, {
+        lexicalParent: currentPath,
+      });
+      if (owns) closePinnedDescriptor(currentFd);
+      currentFd = next;
+      owns = true;
+      currentPath = path.join(currentPath, segment);
+    }
+    writeTrustedFileAt(currentFd, filename, content, {
+      createMode: 0o644,
+      lexicalParent: currentPath,
+    });
+  } finally {
+    if (owns) closePinnedDescriptor(currentFd);
+  }
+}
+
+function writeBundledSkillPinned(
+  skillsFd: number,
+  skillName: string,
+  lexicalSkills: string,
+  skill: Extract<RuntimeSkillInput, { rawMarkdown: string }>
+): void {
+  const skillFd = ensureTrustedChildDirectory(skillsFd, skillName, {
+    lexicalParent: lexicalSkills,
+  });
+  try {
+    const skillPath = path.join(lexicalSkills, skillName);
+    writeTrustedFileAt(skillFd, 'SKILL.md', skill.rawMarkdown, {
+      createMode: 0o644,
+      lexicalParent: skillPath,
+    });
+    for (const [relativePath, content] of Object.entries(skill.files ?? {})) {
+      if (relativePath.toLowerCase() === 'skill.md') continue;
+      writeBundledSkillFileAt(skillFd, relativePath.split('/'), content, skillPath);
+    }
+  } finally {
+    closePinnedDescriptor(skillFd);
+  }
+}
+
+type SkillInstallTarget =
+  | { kind: 'path'; skillDir: string }
+  | { kind: 'fd'; skillsFd: number; skillName: string };
+
+function installPinnedSkillDirectory(installed: string, skillsFd: number, skillName: string): void {
+  const sourceParent = path.dirname(installed);
+  const sourceName = path.basename(installed);
+  const sourceParentFd = fsSync.openSync(
+    sourceParent,
+    fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY | fsSync.constants.O_NOFOLLOW
+  );
+  try {
+    const sourceFd = openPinnedDirectoryAt(sourceParentFd, sourceName);
+    if (sourceFd === null) {
+      const info = fsSync.lstatSync(installed, { throwIfNoEntry: false });
+      throw Object.assign(new Error(`Refusing to install non-directory skill ${skillName}`), {
+        code: info?.isSymbolicLink() ? 'ELOOP' : 'ENOTDIR',
+      });
+    }
+    try {
+      removeTrustedEntryAt(skillsFd, skillName);
+      try {
+        renameTrustedEntryAt(sourceParentFd, sourceName, skillsFd, skillName);
+        return;
+      } catch (error) {
+        if (!(error instanceof Error && 'code' in error && error.code === 'EXDEV')) throw error;
+      }
+      copyTrustedDirectoryAt(sourceFd, skillsFd, skillName);
+    } finally {
+      closePinnedDescriptor(sourceFd);
+    }
+  } finally {
+    fsSync.closeSync(sourceParentFd);
+  }
+}
+
 async function installSkillsShSkill(
   installerHome: string,
   cacheRoot: string,
   cacheTtlMs: number,
-  skillDir: string,
+  target: SkillInstallTarget,
   source: string,
   name: string,
   options: RuntimeSkillInstallOptions,
@@ -361,7 +500,11 @@ async function installSkillsShSkill(
           false
         );
       }
-      await fs.cp(installed, skillDir, { recursive: true });
+      if (target.kind === 'path') {
+        await fs.cp(installed, target.skillDir, { recursive: true });
+      } else {
+        installPinnedSkillDirectory(installed, target.skillsFd, target.skillName);
+      }
       return;
     }
   } catch (error) {
@@ -443,6 +586,7 @@ export async function writeRuntimeSkills(
   let batchRoot: string | undefined;
   let cacheAcquired = false;
   let completed = false;
+  let skillsFd: number | null = null;
   const remoteState: { failure?: unknown; failed: boolean } = { failed: false };
 
   const writeBundledGroup = async (group: {
@@ -454,7 +598,11 @@ export async function writeRuntimeSkills(
       throwIfAborted();
       if (remoteState.failed) throw remoteState.failure;
       if (skill.source !== undefined) continue;
-      await writeBundledSkill(skill, skillDir);
+      if (skillsFd !== null) {
+        writeBundledSkillPinned(skillsFd, group.name, baseDir, skill);
+      } else {
+        await writeBundledSkill(skill, skillDir);
+      }
     }
   };
 
@@ -467,15 +615,23 @@ export async function writeRuntimeSkills(
       throwIfAborted();
       if (batchAbort.signal.aborted) batchAbort.signal.throwIfAborted();
       if (skill.source === undefined) {
-        await writeBundledSkill(skill, skillDir);
+        if (skillsFd !== null) {
+          writeBundledSkillPinned(skillsFd, group.name, baseDir, skill);
+        } else {
+          await writeBundledSkill(skill, skillDir);
+        }
         continue;
       }
       const installerHome = await fs.mkdtemp(path.join(root, 'skill-'));
+      const target: SkillInstallTarget =
+        skillsFd !== null
+          ? { kind: 'fd', skillsFd, skillName: group.name }
+          : { kind: 'path', skillDir };
       await installSkillsShSkill(
         installerHome,
         cacheRoot,
         cacheTtlMs,
-        skillDir,
+        target,
         skill.source,
         skill.name,
         options,
@@ -508,6 +664,19 @@ export async function writeRuntimeSkills(
     await Promise.all(Array.from({ length: workerCount }, () => worker()));
   };
 
+  if (options.homeFd !== undefined) {
+    const kilocodeFd = ensureTrustedChildDirectory(options.homeFd, '.kilocode', {
+      lexicalParent: home,
+    });
+    try {
+      skillsFd = ensureTrustedChildDirectory(kilocodeFd, 'skills', {
+        lexicalParent: path.join(home, '.kilocode'),
+      });
+    } finally {
+      closePinnedDescriptor(kilocodeFd);
+    }
+  }
+
   let remoteCompletion: Promise<void> = Promise.resolve();
   try {
     throwIfAborted();
@@ -518,7 +687,7 @@ export async function writeRuntimeSkills(
       });
       cacheAcquired = true;
       throwIfAborted();
-      await fs.mkdir(cacheRoot, { recursive: true });
+      if (options.pnpmCacheFd === undefined) await fs.mkdir(cacheRoot, { recursive: true });
       batchRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'profile-skills-'));
       remoteCompletion = runRemoteGroups(batchRoot);
     }
@@ -541,7 +710,8 @@ export async function writeRuntimeSkills(
     if (cacheAcquired) {
       // Prune in the background on failures so abort/error propagation is not
       // delayed by cache maintenance; successful batches wait for the result.
-      await releasePnpmCache(cacheRoot, cacheMaxBytes, cacheTtlMs, completed);
+      await releasePnpmCache(cacheRoot, cacheMaxBytes, cacheTtlMs, completed, options.pnpmCacheFd);
     }
+    if (skillsFd !== null) closePinnedDescriptor(skillsFd);
   }
 }

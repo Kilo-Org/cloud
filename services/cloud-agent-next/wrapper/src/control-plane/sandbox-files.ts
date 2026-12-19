@@ -92,6 +92,43 @@ type Libc = {
     flags: number
   ): number;
   unlinkat(dirfd: number, name: Buffer, flags: number): number;
+  symlinkat(target: Buffer, newDirFd: number, linkPath: Buffer): number;
+  readlinkat(dirfd: number, name: Buffer, buffer: Buffer, size: number): number;
+  errno(): number;
+};
+
+type BunFfiRead = { i32(ptr: number): number };
+
+const ERRNO_CODES_LINUX: Record<number, string> = {
+  1: 'EPERM',
+  2: 'ENOENT',
+  13: 'EACCES',
+  17: 'EEXIST',
+  18: 'EXDEV',
+  20: 'ENOTDIR',
+  21: 'EISDIR',
+  22: 'EINVAL',
+  28: 'ENOSPC',
+  30: 'EROFS',
+  36: 'ENAMETOOLONG',
+  39: 'ENOTEMPTY',
+  40: 'ELOOP',
+};
+
+const ERRNO_CODES_DARWIN: Record<number, string> = {
+  1: 'EPERM',
+  2: 'ENOENT',
+  13: 'EACCES',
+  17: 'EEXIST',
+  18: 'EXDEV',
+  20: 'ENOTDIR',
+  21: 'EISDIR',
+  22: 'EINVAL',
+  28: 'ENOSPC',
+  30: 'EROFS',
+  62: 'ELOOP',
+  63: 'ENAMETOOLONG',
+  66: 'ENOTEMPTY',
 };
 
 const LIBC_NAMES = ['libc.so.6', 'libc.so', 'libSystem.B.dylib', 'libSystem.dylib'];
@@ -112,6 +149,12 @@ export function loadLibc(): Libc | null {
     return null;
   }
   const { dlopen, FFIType } = ffi;
+  const read = (ffi as unknown as { read?: BunFfiRead }).read;
+  if (read === undefined) {
+    cachedLibc = null;
+    return null;
+  }
+  const errnoSymbol = process.platform === 'darwin' ? '__error' : '__errno_location';
   for (const name of LIBC_NAMES) {
     try {
       const lib = dlopen(name, {
@@ -147,8 +190,26 @@ export function loadLibc(): Libc | null {
           args: [FFIType.i32, FFIType.ptr, FFIType.i32],
           returns: FFIType.i32,
         },
+        symlinkat: {
+          args: [FFIType.ptr, FFIType.i32, FFIType.ptr],
+          returns: FFIType.i32,
+        },
+        readlinkat: {
+          args: [FFIType.i32, FFIType.ptr, FFIType.ptr, FFIType.u32],
+          returns: FFIType.i32,
+        },
+        [errnoSymbol]: {
+          args: [],
+          returns: FFIType.ptr,
+        },
       });
-      cachedLibc = lib.symbols as unknown as Libc;
+      const errnoLocation = (lib.symbols as unknown as Record<string, unknown>)[errnoSymbol];
+      if (typeof errnoLocation !== 'function') continue;
+      const location = errnoLocation as unknown as () => number;
+      cachedLibc = {
+        ...(lib.symbols as unknown as Omit<Libc, 'errno'>),
+        errno: () => read.i32(location()),
+      };
       return cachedLibc;
     } catch {
       continue;
@@ -457,6 +518,20 @@ export function closePinnedDescriptor(fd: number): void {
   }
 }
 
+/** Opens an independent descriptor for the same pinned directory. */
+export function duplicatePinnedDirectory(fd: number): number {
+  const libc = requireLibc();
+  const flags = flagsForArch();
+  const copy = libc.openat(
+    fd,
+    cstring('.'),
+    O_RDONLY | flags.O_DIRECTORY | flags.O_NOFOLLOW | flags.O_CLOEXEC,
+    0
+  );
+  if (copy < 0) throw libcCallError(libc, 'Unable to duplicate pinned directory');
+  return copy;
+}
+
 export type TrustedDirectoryPin = {
   fd: number;
   path: string;
@@ -528,37 +603,114 @@ function trustedChildTargetPath(
   return path.join(pinnedDescriptorPath(parentFd), name);
 }
 
-function inspectTrustedChild(parentFd: number, name: string, message: string): Stats | null {
-  try {
-    return fs.lstatSync(path.join(pinnedDescriptorPath(parentFd), name));
-  } catch (error) {
-    if (error instanceof Error && 'code' in error) {
-      if (error.code === 'ENOENT') return null;
-      throw trustedPathError(String(error.code), message);
+function errnoCode(value: number): string {
+  const table = process.platform === 'darwin' ? ERRNO_CODES_DARWIN : ERRNO_CODES_LINUX;
+  return table[value] ?? 'EACCES';
+}
+
+function libcCallError(libc: Libc, message: string): NodeJS.ErrnoException {
+  return trustedPathError(errnoCode(libc.errno()), message);
+}
+
+type TrustedChildKind = 'symlink' | 'directory' | 'file' | 'other';
+type TrustedChildInfo = { kind: TrustedChildKind };
+
+function probeOpenFlags(flags: PlatformFlags): number {
+  return process.platform === 'darwin'
+    ? 0x200000 | flags.O_CLOEXEC
+    : 0o10000000 | flags.O_NOFOLLOW | flags.O_CLOEXEC;
+}
+
+/**
+ * Classifies one child relative to a pinned parent with nonblocking `openat`
+ * probes. `lstat` through `/proc/self/fd` is Linux-only: Darwin's `/dev/fd`
+ * devfs nodes do not allow traversing through the descriptor to a child.
+ */
+function inspectTrustedChild(
+  parentFd: number,
+  name: string,
+  message: string
+): TrustedChildInfo | null {
+  const libc = loadLibc();
+  if (libc === null) throw trustedPathError('ENOSYS', message);
+  const flags = flagsForArch();
+  const direct = libc.openat(
+    parentFd,
+    cstring(name),
+    O_RDONLY | flags.O_NOFOLLOW | flags.O_NONBLOCK | flags.O_CLOEXEC,
+    0
+  );
+  if (direct >= 0) {
+    try {
+      const info = fs.fstatSync(direct);
+      return {
+        kind: info.isDirectory() ? 'directory' : info.isFile() ? 'file' : 'other',
+      };
+    } finally {
+      closePinnedDescriptor(direct);
     }
-    throw trustedPathError('EACCES', message);
   }
+  const probe = libc.openat(parentFd, cstring(name), probeOpenFlags(flags), 0);
+  if (probe >= 0) {
+    try {
+      const info = fs.fstatSync(probe);
+      return {
+        kind: info.isSymbolicLink()
+          ? 'symlink'
+          : info.isDirectory()
+            ? 'directory'
+            : info.isFile()
+              ? 'file'
+              : 'other',
+      };
+    } finally {
+      closePinnedDescriptor(probe);
+    }
+  }
+  const code = errnoCode(libc.errno());
+  if (code === 'ENOENT') return null;
+  if (code === 'ELOOP') return { kind: 'symlink' };
+  throw trustedPathError(code, message);
 }
 
 function trustedChildOpenError(
-  info: Stats | null,
+  info: TrustedChildInfo | null,
   kind: 'directory' | 'file',
   message: string
 ): NodeJS.ErrnoException {
   if (info === null) return trustedPathError('ENOENT', message);
-  if (info.isSymbolicLink()) return trustedPathError('ELOOP', message);
-  if (kind === 'directory' && !info.isDirectory()) return trustedPathError('ENOTDIR', message);
-  if (kind === 'file' && info.isDirectory()) return trustedPathError('EISDIR', message);
+  if (info.kind === 'symlink') return trustedPathError('ELOOP', message);
+  if (kind === 'directory' && info.kind !== 'directory') {
+    return trustedPathError('ENOTDIR', message);
+  }
+  if (kind === 'file' && info.kind === 'directory') return trustedPathError('EISDIR', message);
   return trustedPathError('EACCES', message);
 }
 
 /**
- * Bun's FFI reports no errno for a failed `*at` create. When the target is
- * missing the creation itself failed (read-only parent, full disk, long name),
- * which is a permission/capacity error rather than ENOENT.
+ * When the target is missing the creation itself failed. A long name is a path
+ * error and a full filesystem is a capacity error, not a permission refusal.
  */
-function trustedChildCreateError(name: string, message: string): NodeJS.ErrnoException {
-  if (Buffer.byteLength(name) > NAME_MAX) return trustedPathError('ENAMETOOLONG', message);
+function trustedChildCreateError(
+  name: string,
+  message: string,
+  directory: string | undefined,
+  createCode?: string
+): NodeJS.ErrnoException {
+  if (Buffer.byteLength(name) > NAME_MAX || createCode === 'ENAMETOOLONG') {
+    return trustedPathError('ENAMETOOLONG', message);
+  }
+  if (createCode === 'ENOSPC') return trustedPathError('ENOSPC', message);
+  if (directory !== undefined) {
+    try {
+      const disk = fs.statfsSync(directory);
+      if (disk.bavail === 0 || (disk.files > 0 && disk.ffree === 0)) {
+        return trustedPathError('ENOSPC', message);
+      }
+    } catch {
+      // An unreadable filesystem says nothing about the cause.
+    }
+  }
   return trustedPathError('EACCES', message);
 }
 
@@ -596,8 +748,7 @@ function walkTrustedHome(home: string, create: boolean): TrustedDirectoryPin {
     throw trustedPathError('EACCES', `Unable to open /`);
   }
   try {
-    for (let index = 0; index < segments.length; index++) {
-      const segment = segments[index]!;
+    for (const [index, segment] of segments.entries()) {
       const partialPath = path.join('/', ...segments.slice(0, index + 1));
       const isDarwinSystemLink =
         process.platform === 'darwin' &&
@@ -613,20 +764,24 @@ function walkTrustedHome(home: string, create: boolean): TrustedDirectoryPin {
       let next = libc.openat(current, cstring(segment), noFollowFlags, 0);
       let created = false;
       let createAttempted = false;
+      let createCode: string | undefined;
       if (next < 0 && create) {
         createAttempted = true;
-        created = libc.mkdirat(current, cstring(segment), 0o700) === 0;
+        if (libc.mkdirat(current, cstring(segment), 0o700) === 0) created = true;
+        else createCode = errnoCode(libc.errno());
         next = libc.openat(current, cstring(segment), noFollowFlags, 0);
       }
       if (next < 0) {
         const message = `Refusing untrusted directory ${partialPath}`;
         const info = inspectTrustedChild(current, segment, message);
-        if (info === null && createAttempted) throw trustedChildCreateError(segment, message);
+        if (info === null && createAttempted) {
+          throw trustedChildCreateError(segment, message, path.dirname(partialPath), createCode);
+        }
         throw trustedChildOpenError(info, 'directory', message);
       }
-      if (created) libc.fchmod(next, 0o700);
-      const info = fs.fstatSync(next);
       try {
+        if (created) fs.fchmodSync(next, 0o700);
+        const info = fs.fstatSync(next);
         assertTrustedDirectoryStat(
           info,
           index === segments.length - 1 ? 'home' : 'ancestor',
@@ -711,20 +866,24 @@ export function ensureTrustedChildDirectory(
   let fd = libc.openat(parentFd, cstring(name), openFlags, 0);
   let created = false;
   let createAttempted = false;
+  let createCode: string | undefined;
   if (fd < 0) {
     createAttempted = true;
-    created = libc.mkdirat(parentFd, cstring(name), 0o700) === 0;
+    if (libc.mkdirat(parentFd, cstring(name), 0o700) === 0) created = true;
+    else createCode = errnoCode(libc.errno());
     fd = libc.openat(parentFd, cstring(name), openFlags, 0);
   }
   if (fd < 0) {
     const targetPath = trustedChildTargetPath(parentFd, name, options.lexicalParent);
     const message = `Refusing untrusted directory ${targetPath}`;
     const info = inspectTrustedChild(parentFd, name, message);
-    if (info === null && createAttempted) throw trustedChildCreateError(name, message);
+    if (info === null && createAttempted) {
+      throw trustedChildCreateError(name, message, options.lexicalParent, createCode);
+    }
     throw trustedChildOpenError(info, 'directory', message);
   }
-  if (created) libc.fchmod(fd, 0o700);
   try {
+    if (created) fs.fchmodSync(fd, 0o700);
     const info = fs.fstatSync(fd);
     assertTrustedDirectoryStat(info, 'internal', name);
     return fd;
@@ -746,24 +905,47 @@ export function openTrustedFileAt(
     throw trustedPathError('ENOSYS', 'Pinned directory traversal is unavailable');
   }
   const flags = flagsForArch();
-  const openFlags =
-    options.mode === 'read'
-      ? O_RDONLY | flags.O_NOFOLLOW | flags.O_NONBLOCK | flags.O_CLOEXEC
-      : O_WRONLY | flags.O_NOFOLLOW | flags.O_NONBLOCK | flags.O_CLOEXEC | flags.O_CREAT;
-  const fd = libc.openat(
-    parentFd,
-    cstring(name),
-    openFlags,
-    options.mode === 'write' ? (options.createMode ?? 0o600) : 0
-  );
+  const mode = options.createMode ?? 0o600;
+  let fd: number;
+  let created = false;
+  let createAttempted = false;
+  let createCode: string | undefined;
+  if (options.mode === 'read') {
+    fd = libc.openat(
+      parentFd,
+      cstring(name),
+      O_RDONLY | flags.O_NOFOLLOW | flags.O_NONBLOCK | flags.O_CLOEXEC,
+      0
+    );
+  } else {
+    const writeFlags = O_WRONLY | flags.O_NOFOLLOW | flags.O_NONBLOCK | flags.O_CLOEXEC;
+    fd = libc.openat(parentFd, cstring(name), writeFlags, 0);
+    if (fd < 0 && errnoCode(libc.errno()) === 'ENOENT') {
+      createAttempted = true;
+      fd = libc.openat(parentFd, cstring(name), writeFlags | flags.O_CREAT | flags.O_EXCL, mode);
+      if (fd >= 0) created = true;
+      else {
+        createCode = errnoCode(libc.errno());
+        if (createCode === 'EEXIST') {
+          fd = libc.openat(parentFd, cstring(name), writeFlags, 0);
+        }
+      }
+    }
+  }
   if (fd < 0) {
     const targetPath = trustedChildTargetPath(parentFd, name, options.lexicalParent);
     const message = `Refusing untrusted file ${targetPath}`;
     const info = inspectTrustedChild(parentFd, name, message);
-    if (info === null && options.mode === 'write') throw trustedChildCreateError(name, message);
+    if (info === null && createAttempted) {
+      throw trustedChildCreateError(name, message, options.lexicalParent, createCode);
+    }
     throw trustedChildOpenError(info, 'file', message);
   }
   try {
+    // Bun's FFI does not deliver openat's variadic mode on every platform, so
+    // tighten a newly created file before touching it and a rewritten file
+    // before truncation or data write.
+    if (created) fs.fchmodSync(fd, mode);
     const info = fs.fstatSync(fd);
     if (info.isDirectory()) {
       throw trustedPathError('EISDIR', `Refusing directory as file ${name}`);
@@ -782,10 +964,14 @@ export function openTrustedFileAt(
     ) {
       throw trustedPathError('EACCES', `Refusing writable file ${name}`);
     }
-    if (options.mode === 'write') fs.ftruncateSync(fd, 0);
+    if (options.mode === 'write') {
+      if (!created) fs.fchmodSync(fd, mode);
+      fs.ftruncateSync(fd, 0);
+    }
     return fd;
   } catch (error) {
     closePinnedDescriptor(fd);
+    if (created) libc.unlinkat(parentFd, cstring(name), 0);
     throw error;
   }
 }
@@ -821,7 +1007,6 @@ export function writeTrustedFileAt(
   const fd = openTrustedFileAt(parentFd, name, { ...options, mode: 'write', createMode: mode });
   try {
     fs.writeFileSync(fd, data);
-    fs.fchmodSync(fd, mode);
   } finally {
     closePinnedDescriptor(fd);
   }
@@ -843,9 +1028,339 @@ export function unlinkTrustedFileAt(
   const message = `Refusing to remove untrusted file ${targetPath}`;
   const info = inspectTrustedChild(parentFd, name, message);
   if (info === null) return 'missing';
-  if (info.isDirectory()) throw trustedPathError('EISDIR', message);
-  if (info.isSymbolicLink()) throw trustedPathError('ELOOP', message);
+  if (info.kind === 'directory') throw trustedPathError('EISDIR', message);
+  if (info.kind === 'symlink') throw trustedPathError('ELOOP', message);
   throw trustedPathError('EACCES', message);
+}
+
+function requireLibc(message = 'Pinned directory traversal is unavailable'): Libc {
+  const libc = loadLibc();
+  if (libc === null) throw trustedPathError('ENOSYS', message);
+  return libc;
+}
+
+function assertRemovableComponent(name: string): void {
+  if (
+    name.length === 0 ||
+    name === '.' ||
+    name === '..' ||
+    name.includes('/') ||
+    name.includes('\0')
+  ) {
+    throw trustedPathError('EACCES', 'Refusing unsafe path component');
+  }
+}
+
+/** Renames one entry relative to two pinned parent descriptors without following links. */
+export function renameTrustedEntryAt(
+  oldParentFd: number,
+  oldName: string,
+  newParentFd: number,
+  newName: string
+): void {
+  assertSafeComponent(oldName);
+  assertSafeComponent(newName);
+  const libc = requireLibc();
+  if (libc.renameat(oldParentFd, cstring(oldName), newParentFd, cstring(newName)) !== 0) {
+    throw libcCallError(libc, `Refusing to rename ${oldName}`);
+  }
+}
+
+function removeDirectoryContents(
+  libc: Libc,
+  flags: PlatformFlags,
+  dirFd: number,
+  depth: number,
+  label: string
+): void {
+  if (depth > 64) throw trustedPathError('EACCES', `Refusing deep directory ${label}`);
+  const children = fs.readdirSync(pinnedDescriptorPath(dirFd), { withFileTypes: true });
+  for (const child of children) {
+    const name = child.name;
+    if (child.isDirectory()) {
+      const childFd = libc.openat(
+        dirFd,
+        cstring(name),
+        O_RDONLY | flags.O_DIRECTORY | flags.O_NOFOLLOW | flags.O_CLOEXEC,
+        0
+      );
+      if (childFd < 0) throw libcCallError(libc, `Refusing to remove directory ${name}`);
+      try {
+        removeDirectoryContents(libc, flags, childFd, depth + 1, name);
+      } finally {
+        closePinnedDescriptor(childFd);
+      }
+      if (libc.unlinkat(dirFd, cstring(name), flags.AT_REMOVEDIR) !== 0) {
+        throw libcCallError(libc, `Refusing to remove directory ${name}`);
+      }
+      continue;
+    }
+    if (libc.unlinkat(dirFd, cstring(name), 0) === 0) continue;
+    const unlinkCode = errnoCode(libc.errno());
+    const message = `Refusing to remove ${name}`;
+    const info = inspectTrustedChild(dirFd, name, message);
+    if (info === null) continue;
+    if (info.kind === 'directory') {
+      const childFd = libc.openat(
+        dirFd,
+        cstring(name),
+        O_RDONLY | flags.O_DIRECTORY | flags.O_NOFOLLOW | flags.O_CLOEXEC,
+        0
+      );
+      if (childFd < 0) throw libcCallError(libc, `Refusing to remove directory ${name}`);
+      try {
+        removeDirectoryContents(libc, flags, childFd, depth + 1, name);
+      } finally {
+        closePinnedDescriptor(childFd);
+      }
+      if (libc.unlinkat(dirFd, cstring(name), flags.AT_REMOVEDIR) !== 0) {
+        throw libcCallError(libc, `Refusing to remove directory ${name}`);
+      }
+      continue;
+    }
+    throw trustedPathError(unlinkCode, message);
+  }
+}
+
+function removeTrustedEntryUnchecked(
+  libc: Libc,
+  flags: PlatformFlags,
+  parentFd: number,
+  name: string
+): 'removed' | 'missing' {
+  const dirFd = libc.openat(
+    parentFd,
+    cstring(name),
+    O_RDONLY | flags.O_DIRECTORY | flags.O_NOFOLLOW | flags.O_CLOEXEC,
+    0
+  );
+  if (dirFd >= 0) {
+    try {
+      removeDirectoryContents(libc, flags, dirFd, 0, name);
+    } finally {
+      closePinnedDescriptor(dirFd);
+    }
+    if (libc.unlinkat(parentFd, cstring(name), flags.AT_REMOVEDIR) !== 0) {
+      throw libcCallError(libc, `Refusing to remove directory ${name}`);
+    }
+    return 'removed';
+  }
+  const openCode = errnoCode(libc.errno());
+  const message = `Refusing to remove ${name}`;
+  const info = inspectTrustedChild(parentFd, name, message);
+  if (info === null) return 'missing';
+  if (info.kind === 'directory') {
+    throw trustedPathError(openCode, message);
+  }
+  if (libc.unlinkat(parentFd, cstring(name), 0) === 0) return 'removed';
+  const unlinkCode = errnoCode(libc.errno());
+  if (inspectTrustedChild(parentFd, name, message) === null) return 'missing';
+  throw trustedPathError(unlinkCode, message);
+}
+
+/** Removes a file, symlink or directory tree relative to a pinned parent. */
+export function removeTrustedEntryAt(parentFd: number, name: string): 'removed' | 'missing' {
+  assertRemovableComponent(name);
+  const libc = requireLibc();
+  return removeTrustedEntryUnchecked(libc, flagsForArch(), parentFd, name);
+}
+
+/** Removes one path beneath a pinned root, refusing traversal or links. */
+export function removeTrustedPathAt(rootFd: number, relativePath: string): 'removed' | 'missing' {
+  if (relativePath.length === 0 || relativePath.includes('\0') || path.isAbsolute(relativePath)) {
+    throw trustedPathError('EACCES', 'Refusing unsafe removal path');
+  }
+  const segments = relativePath.split(path.sep).filter(segment => segment.length > 0);
+  if (segments.length === 0 || segments.some(segment => segment === '.' || segment === '..')) {
+    throw trustedPathError('EACCES', 'Refusing unsafe removal path');
+  }
+  const libc = requireLibc();
+  const flags = flagsForArch();
+  const targetName = segments.at(-1);
+  if (targetName === undefined) throw trustedPathError('EACCES', 'Refusing unsafe removal path');
+  let current = rootFd;
+  let owns = false;
+  try {
+    for (const segment of segments.slice(0, -1)) {
+      const next = libc.openat(
+        current,
+        cstring(segment),
+        O_RDONLY | flags.O_DIRECTORY | flags.O_NOFOLLOW | flags.O_CLOEXEC,
+        0
+      );
+      if (next < 0) {
+        const code = errnoCode(libc.errno());
+        if (code === 'ENOENT' || code === 'ENOTDIR') return 'missing';
+        throw trustedPathError(code, 'Refusing unsafe removal path');
+      }
+      if (owns) closePinnedDescriptor(current);
+      current = next;
+      owns = true;
+    }
+    return removeTrustedEntryUnchecked(libc, flags, current, targetName);
+  } finally {
+    if (owns) closePinnedDescriptor(current);
+  }
+}
+
+function createCopiedDirectory(
+  libc: Libc,
+  flags: PlatformFlags,
+  parentFd: number,
+  name: string,
+  sourceMode: number
+): number {
+  const mode = ((sourceMode & 0o777) | 0o700) & 0o777;
+  if (libc.mkdirat(parentFd, cstring(name), mode) !== 0) {
+    throw libcCallError(libc, `Refusing to create directory ${name}`);
+  }
+  const fd = libc.openat(
+    parentFd,
+    cstring(name),
+    O_RDONLY | flags.O_DIRECTORY | flags.O_NOFOLLOW | flags.O_CLOEXEC,
+    0
+  );
+  if (fd < 0) throw libcCallError(libc, `Refusing to open directory ${name}`);
+  try {
+    fs.fchmodSync(fd, mode);
+    return fd;
+  } catch (error) {
+    closePinnedDescriptor(fd);
+    throw error;
+  }
+}
+
+type CopyState = { scratch: Buffer | null };
+
+function copyTrustedFile(
+  libc: Libc,
+  flags: PlatformFlags,
+  sourceDirFd: number,
+  destDirFd: number,
+  name: string,
+  state: CopyState
+): void {
+  const sourceFd = libc.openat(
+    sourceDirFd,
+    cstring(name),
+    O_RDONLY | flags.O_NOFOLLOW | flags.O_NONBLOCK | flags.O_CLOEXEC,
+    0
+  );
+  if (sourceFd < 0) throw libcCallError(libc, `Refusing to open ${name}`);
+  try {
+    const sourceStat = fs.fstatSync(sourceFd);
+    if (!sourceStat.isFile()) throw trustedPathError('EACCES', `Refusing non-regular file ${name}`);
+    const mode = sourceStat.mode & 0o777;
+    const destFd = libc.openat(
+      destDirFd,
+      cstring(name),
+      O_WRONLY | flags.O_CREAT | flags.O_EXCL | flags.O_NOFOLLOW | flags.O_CLOEXEC,
+      mode
+    );
+    if (destFd < 0) throw libcCallError(libc, `Refusing to create ${name}`);
+    try {
+      fs.fchmodSync(destFd, mode);
+      if (sourceStat.size > 0) {
+        let scratch = state.scratch;
+        if (scratch === null) {
+          scratch = Buffer.allocUnsafe(Math.min(sourceStat.size, 64 * 1024));
+          state.scratch = scratch;
+        }
+        for (;;) {
+          const read = fs.readSync(sourceFd, scratch, 0, scratch.length, null);
+          if (read <= 0) break;
+          let offset = 0;
+          while (offset < read) {
+            const written = fs.writeSync(destFd, scratch, offset, read - offset);
+            if (written <= 0) throw trustedPathError('EIO', `Refusing partial write ${name}`);
+            offset += written;
+          }
+        }
+      }
+    } finally {
+      closePinnedDescriptor(destFd);
+    }
+  } finally {
+    closePinnedDescriptor(sourceFd);
+  }
+}
+
+function copyDirectoryContents(
+  libc: Libc,
+  flags: PlatformFlags,
+  sourceDirFd: number,
+  destDirFd: number,
+  depth: number,
+  state: CopyState
+): void {
+  if (depth > 64) throw trustedPathError('EACCES', 'Refusing deep directory copy');
+  const children = fs.readdirSync(pinnedDescriptorPath(sourceDirFd), { withFileTypes: true });
+  for (const child of children) {
+    const name = child.name;
+    const info = inspectTrustedChild(sourceDirFd, name, `Refusing untrusted source entry ${name}`);
+    if (info === null) continue;
+    if (info.kind === 'directory') {
+      const childSourceFd = libc.openat(
+        sourceDirFd,
+        cstring(name),
+        O_RDONLY | flags.O_DIRECTORY | flags.O_NOFOLLOW | flags.O_CLOEXEC,
+        0
+      );
+      if (childSourceFd < 0) throw libcCallError(libc, `Refusing to open directory ${name}`);
+      let childDestFd: number | null = null;
+      try {
+        const mode = fs.fstatSync(childSourceFd).mode & 0o777;
+        childDestFd = createCopiedDirectory(libc, flags, destDirFd, name, mode);
+        copyDirectoryContents(libc, flags, childSourceFd, childDestFd, depth + 1, state);
+      } finally {
+        if (childDestFd !== null) closePinnedDescriptor(childDestFd);
+        closePinnedDescriptor(childSourceFd);
+      }
+      continue;
+    }
+    if (info.kind === 'symlink') {
+      const buffer = Buffer.alloc(4096);
+      const length = libc.readlinkat(sourceDirFd, cstring(name), buffer, buffer.length);
+      if (length < 0) throw libcCallError(libc, `Refusing to read link ${name}`);
+      const target = buffer.subarray(0, length).toString('utf8');
+      if (libc.symlinkat(cstring(target), destDirFd, cstring(name)) !== 0) {
+        throw libcCallError(libc, `Refusing to copy link ${name}`);
+      }
+      continue;
+    }
+    if (info.kind === 'file') {
+      copyTrustedFile(libc, flags, sourceDirFd, destDirFd, name, state);
+      continue;
+    }
+    throw trustedPathError('EACCES', `Refusing unsupported source entry ${name}`);
+  }
+}
+
+/** Copies a directory tree into a new child of a pinned parent without following links. */
+export function copyTrustedDirectoryAt(
+  sourceDirFd: number,
+  destParentFd: number,
+  destName: string
+): void {
+  assertRemovableComponent(destName);
+  const libc = requireLibc();
+  const flags = flagsForArch();
+  const sourceInfo = fs.fstatSync(sourceDirFd);
+  if (!sourceInfo.isDirectory()) {
+    throw trustedPathError('ENOTDIR', `Refusing non-directory copy source ${destName}`);
+  }
+  const destFd = createCopiedDirectory(
+    libc,
+    flags,
+    destParentFd,
+    destName,
+    sourceInfo.mode & 0o777
+  );
+  try {
+    copyDirectoryContents(libc, flags, sourceDirFd, destFd, 0, { scratch: null });
+  } finally {
+    closePinnedDescriptor(destFd);
+  }
 }
 
 export type SandboxFilesOptions = {
@@ -1119,12 +1634,11 @@ export class SandboxFiles {
   ): { type: SandboxFileEntry['type']; size: null; mtimeMs: null } | null {
     if (!(listedNames?.has(name) ?? fs.readdirSync(this.dirFdPath(dirfd)).includes(name)))
       return null;
-    const probe = this.libc().openat(
-      dirfd,
-      cstring(name),
-      this.probeFlags() | this.flags.O_CLOEXEC,
-      0
-    );
+    const probeFlags =
+      this.probeFlags() |
+      this.flags.O_CLOEXEC |
+      (process.platform === 'darwin' ? 0 : this.flags.O_NOFOLLOW);
+    const probe = this.libc().openat(dirfd, cstring(name), probeFlags, 0);
     if (probe >= 0) {
       try {
         if (fs.fstatSync(probe).isSymbolicLink())

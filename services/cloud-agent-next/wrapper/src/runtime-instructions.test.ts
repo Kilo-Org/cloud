@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, spyOn } from 'bun:test';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -97,6 +98,29 @@ describe('runtime instruction cleanup', () => {
       expect(await fs.readFile(file, 'utf8')).toBe('Keep existing content');
     } finally {
       await fs.chmod(file, 0o600).catch(() => undefined);
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('restricts a new instruction file before writing its content', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-instructions-'));
+    const file = path.join(home, '.kilocode/rules/rule.md');
+    const writeError = new Error('write failed');
+    let observedMode: number | undefined;
+    const writeSpy = spyOn(fsSync, 'writeFileSync').mockImplementation(((fd: unknown) => {
+      if (typeof fd === 'number') {
+        observedMode = fsSync.fstatSync(fd).mode & 0o777;
+      }
+      throw writeError;
+    }) as typeof fsSync.writeFileSync);
+    try {
+      expect(
+        await rejectionOf(writeRuntimeInstructions(home, [{ name: 'rule', content: 'Content' }]))
+      ).toBe(writeError);
+      expect(observedMode).toBe(0o600);
+      expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
+    } finally {
+      writeSpy.mockRestore();
       await fs.rm(home, { recursive: true, force: true });
     }
   });

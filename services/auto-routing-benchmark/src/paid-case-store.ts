@@ -25,15 +25,16 @@
  */
 import type { PaidBenchmarkProgress } from '@kilocode/auto-routing-contracts';
 import { BENCHMARK_PLATFORM_PROJECT_ID } from '@kilocode/auto-routing-contracts';
-import type {
-  PaidBenchmarkRequestCaseRowStatus,
-  PaidBenchmarkRequestRowStatus,
-  PaidBillingOutboxKind,
-  PaidBillingOutboxStatus,
-  PaidCaseCancellationStatus,
-  PaidCasePayerStatus,
-  PaidCaseRunRowStatus,
-  PaidModelRequestState,
+import {
+  activePlatformRequestedProfileSql,
+  type PaidBenchmarkRequestCaseRowStatus,
+  type PaidBenchmarkRequestRowStatus,
+  type PaidBillingOutboxKind,
+  type PaidBillingOutboxStatus,
+  type PaidCaseCancellationStatus,
+  type PaidCasePayerStatus,
+  type PaidCaseRunRowStatus,
+  type PaidModelRequestState,
 } from './db-schema';
 import { STAGE_SLICE_MAX_SLOTS } from './d1-limits';
 import {
@@ -2465,7 +2466,8 @@ export function platformCoverageStatements(
          * current membership row of the same (router, engine identity, model, variant,
          * repetitions) that the sync just wrote, so a stale snapshot at another
          * repetition count or another router can never latch Kilo onto a removed pair.
-         * Pool membership is authoritative: no status filter narrows it.
+         * The membership row must also be live: not parked, and post-cutover unless its
+         * ready measurement names a real provenance run.
          */
         membership: {
           router: string;
@@ -2507,7 +2509,7 @@ export function platformCoverageStatements(
               AND profile.variant = ?
               AND profile.engine_identity = ?
               AND profile.repetitions = ?
-              AND profile.platform_requested = 1
+              AND ${activePlatformRequestedProfileSql('profile')}
           )`
       )
       .bind(
@@ -4021,6 +4023,145 @@ export function failUnavailablePaidRequestStatements(
     ],
     now: input.now,
   });
+}
+
+/**
+ * Covered pairs of one request whose live slots still lack a latched platform case run.
+ *
+ * A paired quote can promise Kilo coverage either because the platform owns the registry row
+ * at launch or because the case runs were already latched. If ownership disappeared and a
+ * live covered slot was never latched, the launch cannot cover that slot and must ask the
+ * owner for a fresh estimate instead of leaving the staged work without a run.
+ */
+export async function readCoveredPairsNeedingOwnership(
+  db: D1Database,
+  input: {
+    requestId: string;
+    engineIdentity: string;
+    /** Storage-form variant keys ('' = default). */
+    pairs: readonly { model: string; variant: string }[];
+  }
+): Promise<Array<{ model: string; variant: string }>> {
+  if (input.pairs.length === 0) return [];
+  const rows = await db
+    .prepare(
+      `SELECT json_extract(wanted.value, '$.model') AS model,
+        json_extract(wanted.value, '$.variant') AS variant
+      FROM json_each(?) AS wanted
+      WHERE EXISTS (
+        SELECT 1 FROM paid_benchmark_request_cases AS rc
+        WHERE rc.request_id = ? AND rc.engine_identity = ?
+          AND rc.model = json_extract(wanted.value, '$.model')
+          AND rc.variant = json_extract(wanted.value, '$.variant')
+          AND rc.covered_by_kilo = 1
+          AND rc.status IN ('queued', 'running')
+          AND NOT EXISTS (
+            SELECT 1 FROM benchmark_case_runs AS run
+            WHERE run.engine_identity = rc.engine_identity
+              AND run.model = rc.model AND run.variant = rc.variant
+              AND run.rep = rc.rep AND run.case_id = rc.case_id
+              AND run.platform_covered = 1
+          )
+      )`
+    )
+    .bind(
+      JSON.stringify(input.pairs.map(pair => ({ model: pair.model, variant: pair.variant }))),
+      input.requestId,
+      input.engineIdentity
+    )
+    .all<{ model: string; variant: string }>();
+  return rows.results;
+}
+
+/**
+ * Fail a confirmed request whose covered slots lost platform ownership before launch.
+ *
+ * The close is retryable and asks for a fresh estimate: a new quote re-prices the affected
+ * pairs as user-paid work. The guard keeps a concurrent launcher that committed the run row
+ * authoritative and re-proves in the same write that at least one named covered slot still
+ * lacks both platform ownership and a latched platform case run, so restored coverage or a
+ * fresh latch defers the refusal instead of failing live work. The same batch releases any
+ * uncommitted profile claims for this run id once the close commits, so a concurrent launcher
+ * can neither commit a run for the failed request nor leave its claims stuck.
+ */
+export function failCoverageLostPaidRequestStatements(
+  db: D1Database,
+  input: {
+    requestId: string;
+    runId: string;
+    router: string;
+    engineIdentity: string;
+    repetitions: number;
+    /** Storage-form variant keys ('' = default). */
+    pairs: readonly { model: string; variant: string }[];
+    reason: string;
+    now?: number;
+  }
+): D1PreparedStatement[] {
+  const nowMs = input.now ?? Date.now();
+  const at = iso(nowMs);
+  const stillLost = `EXISTS (
+    SELECT 1 FROM paid_benchmark_request_cases AS lost_case
+    WHERE lost_case.request_id = ? AND lost_case.engine_identity = ?
+      AND lost_case.covered_by_kilo = 1
+      AND lost_case.status IN ('queued', 'running')
+      AND (lost_case.model || char(31) || lost_case.variant)
+        IN (SELECT value FROM json_each(?))
+      AND NOT EXISTS (
+        SELECT 1 FROM benchmark_case_runs AS latched_run
+        WHERE latched_run.engine_identity = lost_case.engine_identity
+          AND latched_run.model = lost_case.model
+          AND latched_run.variant = lost_case.variant
+          AND latched_run.rep = lost_case.rep
+          AND latched_run.case_id = lost_case.case_id
+          AND latched_run.platform_covered = 1
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM benchmark_profiles AS active_profile
+        WHERE active_profile.router = ?
+          AND active_profile.engine_identity = ?
+          AND active_profile.repetitions = ?
+          AND active_profile.model = lost_case.model
+          AND active_profile.variant = lost_case.variant
+          AND ${activePlatformRequestedProfileSql('active_profile')}
+      )
+  )`;
+  const statements = guardedPaidRequestFailStatements(db, {
+    requestId: input.requestId,
+    reason: input.reason,
+    retryable: true,
+    guardSql: `NOT EXISTS (
+        SELECT 1 FROM benchmark_runs AS committed_run WHERE committed_run.id = ?
+      )
+      AND ${stillLost}`,
+    guardParams: [
+      input.runId,
+      input.requestId,
+      input.engineIdentity,
+      JSON.stringify(input.pairs.map(pair => `${pair.model}\u001f${pair.variant}`)),
+      input.router,
+      input.engineIdentity,
+      input.repetitions,
+    ],
+    now: nowMs,
+  });
+  statements.push(
+    db
+      .prepare(
+        // Only after this exact close committed, and only while this run id has no committed
+        // run row, so a concurrent launcher's uncommitted claims go back to the queue.
+        `UPDATE benchmark_profiles
+        SET status = 'pending', run_id = NULL, updated_at = ?
+        WHERE run_id = ? AND status = 'running'
+          AND NOT EXISTS (SELECT 1 FROM benchmark_runs WHERE id = ?)
+          AND EXISTS (
+            SELECT 1 FROM paid_benchmark_requests AS closed
+            WHERE closed.id = ? AND closed.status = 'failed' AND closed.failure_reason = ?
+          )`
+      )
+      .bind(at, input.runId, input.runId, input.requestId, input.reason)
+  );
+  return statements;
 }
 
 const PROGRESS_CASE_STATUSES = ['queued', 'running', 'reused', 'done', 'failed', 'paused'] as const;

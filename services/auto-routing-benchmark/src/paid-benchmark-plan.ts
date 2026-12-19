@@ -35,6 +35,7 @@ import * as z from 'zod';
 import { getBenchmarkConfig } from './config';
 import caseComplexity from './datasets/case-complexity.json';
 import { exactPairKey, listReadyCurrentProfilesForEntries } from './db';
+import { activePlatformRequestedProfileSql } from './db-schema';
 import type { PaidCaseKey, PaidCreditOwner } from './paid-case-store';
 import {
   ACTIVE_MEASUREMENT_REVISION,
@@ -484,7 +485,7 @@ export async function readPlatformRequestedPairs(
         AND profile.variant = wanted.value ->> 1
         AND profile.engine_identity = ?
         AND profile.repetitions = ?
-      WHERE profile.platform_requested = 1`
+      WHERE ${activePlatformRequestedProfileSql('profile')}`
     )
     .bind(JSON.stringify(pairs), input.router, input.engineIdentity, input.repetitions)
     .all<{ model: string; variant: string }>();

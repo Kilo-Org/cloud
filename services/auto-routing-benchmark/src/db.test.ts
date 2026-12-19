@@ -7,11 +7,14 @@ import {
   exactPairKey,
   getRoutingCaseResultsForEntries,
   getSummariesForRuns,
+  isPlatformPoolPair,
+  listQueuedRemeasures,
   listReadyCurrentProfilesForEntries,
   mapRunRow,
   mapSummaryRow,
   markProfilesReadyForEntries,
   markProfilesRunningForRun,
+  PARKED_REQUESTED_AT,
   readRunLaneAccounting,
   releaseProfileClaimsForEntries,
   routingTableToRows,
@@ -251,6 +254,182 @@ describe('batched profile claims and routing-table reads', () => {
         })
       ).toEqual([]);
       expect(roundTrips).toBe(0);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('refuses parked and pre-cutover platform claims unless the caller opts in', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    const db = sqliteD1(sqlite);
+    const now = '2026-03-01T00:00:00.000Z';
+    const insertProfile = sqlite.prepare(
+      `INSERT INTO benchmark_profiles
+        (router, model, variant, engine_identity, repetitions, status, run_id, requested_at,
+          updated_at, platform_requested, user_requested)
+       VALUES ('efficient', ?, '', 'engine-1', 1, 'pending', NULL, ?, ?, ?, 0)`
+    );
+    insertProfile.run('parked', PARKED_REQUESTED_AT, now, 1);
+    insertProfile.run('live', now, now, 1);
+    insertProfile.run('user-only', PARKED_REQUESTED_AT, now, 0);
+    const entries = ['parked', 'live', 'user-only'].map(model => ({
+      model,
+      variant: null,
+    }));
+    try {
+      // No cutover row: only the parked-request guard can reject the parked platform row.
+      expect(
+        await markProfilesRunningForRun(
+          db,
+          'run-1',
+          entries,
+          { engineIdentity: 'engine-1', repetitions: 1 },
+          now
+        )
+      ).toEqual([
+        { model: 'live', variant: null },
+        { model: 'user-only', variant: null },
+      ]);
+      expect(
+        await markProfilesRunningForRun(
+          db,
+          'run-2',
+          entries,
+          { engineIdentity: 'engine-1', repetitions: 1 },
+          now,
+          { includeRemeasures: false, allowParkedPlatform: entry => entry.model === 'parked' }
+        )
+      ).toEqual([{ model: 'parked', variant: null }]);
+
+      // With a cutover marker, a pre-cutover non-ready platform row is refused too.
+      sqlite
+        .prepare(
+          "INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, '2026-02-01T00:00:00.000Z')"
+        )
+        .run();
+      insertProfile.run('pre-cutover', '2026-01-15T00:00:00.000Z', now, 1);
+      expect(
+        await markProfilesRunningForRun(
+          db,
+          'run-3',
+          [{ model: 'pre-cutover', variant: null }],
+          { engineIdentity: 'engine-1', repetitions: 1 },
+          now
+        )
+      ).toEqual([]);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('treats only live platform rows as pool members and claimable post-cutover', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    const db = sqliteD1(sqlite);
+    const now = '2026-03-01T00:00:00.000Z';
+    sqlite.prepare('INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, ?)').run(now);
+    const insertProfile = sqlite.prepare(
+      `INSERT INTO benchmark_profiles
+        (router, model, variant, engine_identity, repetitions, status, run_id, requested_at,
+          updated_at, platform_requested, user_requested)
+       VALUES ('efficient', ?, '', 'engine-1', 1, ?, ?, ?, ?, ?, 0)`
+    );
+    insertProfile.run('parked', 'pending', null, PARKED_REQUESTED_AT, now, 1);
+    insertProfile.run('parked-ready', 'ready', 'run-parked', PARKED_REQUESTED_AT, now, 1);
+    insertProfile.run('pre-cutover', 'pending', null, '2026-02-01T00:00:00.000Z', now, 1);
+    insertProfile.run('ready-pre-cutover', 'ready', null, '2026-02-01T00:00:00.000Z', now, 1);
+    insertProfile.run(
+      'ready-pre-cutover-ranked',
+      'ready',
+      'run-ranked',
+      '2026-02-01T00:00:00.000Z',
+      now,
+      1
+    );
+    insertProfile.run('live', 'pending', null, now, now, 1);
+    insertProfile.run('user-parked', 'pending', null, PARKED_REQUESTED_AT, now, 0);
+    const current = { engineIdentity: 'engine-1', repetitions: 1 };
+    try {
+      for (const [model, expected] of [
+        ['parked', false],
+        ['parked-ready', false],
+        ['pre-cutover', false],
+        ['ready-pre-cutover', false],
+        ['ready-pre-cutover-ranked', true],
+        ['live', true],
+        ['user-parked', false],
+      ] as const) {
+        expect(await isPlatformPoolPair(db, current, model, '')).toBe(expected);
+      }
+      expect(
+        await markProfilesRunningForRun(
+          db,
+          'run-live',
+          [
+            { model: 'parked', variant: null },
+            { model: 'pre-cutover', variant: null },
+            { model: 'live', variant: null },
+          ],
+          current,
+          now
+        )
+      ).toEqual([{ model: 'live', variant: null }]);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('excludes parked platform remeasures from the platform listing and claim', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    const db = sqliteD1(sqlite);
+    const now = '2026-03-01T00:00:00.000Z';
+    sqlite
+      .prepare(
+        "INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, '2026-02-01T00:00:00.000Z')"
+      )
+      .run();
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id, requested_at,
+            updated_at, platform_requested, user_requested)
+         VALUES ('efficient', 'parked-ready', '', 'engine-1', 1, 'ready', 'prior-run', ?, ?, 1, 0),
+                ('efficient', 'live-ready', '', 'engine-1', 1, 'ready', 'prior-run', ?, ?, 1, 0)`
+      )
+      .run(PARKED_REQUESTED_AT, now, now, now);
+    sqlite
+      .prepare(
+        `INSERT INTO profile_remeasures
+          (router, model, variant, engine_identity, repetitions, run_id, requested_at)
+         VALUES ('efficient', 'parked-ready', '', 'engine-1', 1, NULL, ?),
+                ('efficient', 'live-ready', '', 'engine-1', 1, NULL, ?)`
+      )
+      .run(now, now);
+    const current = { engineIdentity: 'engine-1', repetitions: 1 };
+    try {
+      expect((await listQueuedRemeasures(db, current, 'platform')).map(row => row.model)).toEqual([
+        'live-ready',
+      ]);
+      expect(
+        await markProfilesRunningForRun(
+          db,
+          'run-1',
+          [
+            { model: 'parked-ready', variant: null },
+            { model: 'live-ready', variant: null },
+          ],
+          current,
+          now
+        )
+      ).toEqual([{ model: 'live-ready', variant: null }]);
+      expect(
+        sqlite.prepare('SELECT model, run_id FROM profile_remeasures ORDER BY model').all()
+      ).toEqual([
+        { model: 'live-ready', run_id: 'run-1' },
+        { model: 'parked-ready', run_id: null },
+      ]);
     } finally {
       sqlite.close();
     }

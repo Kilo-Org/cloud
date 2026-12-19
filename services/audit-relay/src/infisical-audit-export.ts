@@ -924,8 +924,12 @@ export async function runInfisicalAuditExport(
   const baseUrl = env.INFISICAL_AUDIT_URL ?? INFISICAL_AUDIT_DEFAULT_URL;
   const oidcIdentityId = env.INFISICAL_AUDIT_IDENTITY_ID?.trim() ?? '';
   let secret: ExportToken;
-  if (env.INFISICAL_AUDIT_OIDC !== undefined || oidcIdentityId !== '') {
-    // Fail closed: once OIDC is configured (binding or identity id), never fall back to STS.
+  if (
+    env.AUDIT_ENVIRONMENT === 'production' ||
+    env.INFISICAL_AUDIT_OIDC !== undefined ||
+    oidcIdentityId !== ''
+  ) {
+    // Fail closed: production, or any OIDC configuration, never falls back to a stored token.
     if (env.INFISICAL_AUDIT_OIDC === undefined) {
       const detail = 'oidc_binding_missing';
       console.error(JSON.stringify({ event: 'infisical_audit.export_failed', error: detail }));

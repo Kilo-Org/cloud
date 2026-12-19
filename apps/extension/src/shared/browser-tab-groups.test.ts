@@ -288,6 +288,40 @@ describe('browser tab groups', () => {
     expect(write).toHaveBeenCalledTimes(1);
   });
 
+  it('does not adopt a session whose close is still updating its group', async () => {
+    const updateGate = Promise.withResolvers<void>();
+    const update = createUpdateMock();
+    const controller = createBrowserTabGroupController({
+      api: { group: createGroupMock(3), update },
+    });
+    await controller.openSession({ controllerId: 'c1', sessionHandle: 'a', title: 'Alpha' });
+    await controller.shareActiveTab({ sessionHandle: 'a', tabId: 7 });
+    update.mockImplementationOnce(async () => {
+      await updateGate.promise;
+    });
+
+    const closing = controller.closeSession({ sessionHandle: 'a' });
+    await vi.waitFor(() => {
+      expect(update).toHaveBeenCalledWith(3, {
+        collapsed: true,
+        color: 'grey',
+        title: 'Kilo · ended',
+      });
+    });
+
+    await expect(controller.adoptEnded({ sessionHandle: 'b' })).resolves.toStrictEqual({
+      kind: 'none',
+    });
+
+    updateGate.resolve();
+    await closing;
+    await expect(controller.adoptEnded({ sessionHandle: 'b' })).resolves.toStrictEqual({
+      groupId: 3,
+      kind: 'adopted',
+    });
+    expect(controller.tabsForSession('b')).toStrictEqual([7]);
+  });
+
   it('resolves closeSession for an unknown session without throwing', async () => {
     const update = createUpdateMock();
     const controller = createBrowserTabGroupController({ api: { update } });
@@ -685,6 +719,80 @@ describe('browser tab groups across a service-worker restart', () => {
     await vi.waitFor(() => {
       expect(writes.at(-1)).toStrictEqual(expected);
     });
+  });
+
+  it('bounds adopted handles kept while failed reads delay the write', async () => {
+    let failReads = true;
+    const writes: (readonly string[] | undefined)[] = [];
+    const controller = createBrowserTabGroupController({
+      api: {},
+      persistence: {
+        read: () => (failReads ? Promise.reject(new Error('storage busy')) : Promise.resolve([])),
+        write: async (_sessions, options) => {
+          writes.push(options?.adopted);
+        },
+      },
+    });
+    let lastAdopted = '';
+
+    for (let index = 0; index < 70; index += 1) {
+      const endedHandle = `ended-${index}`;
+      // eslint-disable-next-line no-await-in-loop -- adoptions arrive in order
+      await controller.openSession({ controllerId: 'c1', sessionHandle: endedHandle, title: 'E' });
+      // eslint-disable-next-line no-await-in-loop -- see above
+      await controller.closeSession({ sessionHandle: endedHandle });
+      // eslint-disable-next-line no-await-in-loop -- see above
+      await controller.adoptEnded({ sessionHandle: `target-${index}` });
+      lastAdopted = endedHandle;
+    }
+
+    failReads = false;
+    await controller.openSession({ controllerId: 'c1', sessionHandle: 'flush', title: 'F' });
+    await vi.waitFor(() => {
+      expect(writes.at(-1)).toContain(lastAdopted);
+    });
+
+    expect(writes.at(-1)?.length).toBeLessThanOrEqual(64);
+  });
+
+  it('retries a failed adoption batch ahead of adoptions that arrived while it failed', async () => {
+    const gate = Promise.withResolvers<void>();
+    const writes: (readonly string[] | undefined)[] = [];
+    let writeCount = 0;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const controller = createBrowserTabGroupController({
+      api: {},
+      persistence: {
+        read: async () => [
+          { ended: true, endedAt: 1, sessionHandle: 'alpha', tabs: [1], title: 'Alpha' },
+          { ended: true, endedAt: 2, sessionHandle: 'beta', tabs: [2], title: 'Beta' },
+        ],
+        write: async (_sessions, options) => {
+          writes.push(options?.adopted);
+          writeCount += 1;
+          if (writeCount === 1) {
+            await gate.promise;
+            throw new Error('storage busy');
+          }
+        },
+      },
+    });
+    await controller.restore();
+
+    // The newest ended session (beta) is adopted into a write that will fail.
+    const firstAdoption = controller.adoptEnded({ sessionHandle: 'first-target' });
+    await vi.waitFor(() => {
+      expect(writes).toStrictEqual([['beta']]);
+    });
+    // Another adoption arrives while the failed write is still in flight.
+    const secondAdoption = controller.adoptEnded({ sessionHandle: 'second-target' });
+
+    gate.resolve();
+    await Promise.all([firstAdoption, secondAdoption]);
+
+    // The older failed batch stays ahead of the newer handle on the retry.
+    expect(writes).toStrictEqual([['beta'], ['beta', 'alpha']]);
+    warn.mockRestore();
   });
 
   it('keeps only the newest 64 ended sessions', async () => {

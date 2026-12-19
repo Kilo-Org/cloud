@@ -132,11 +132,14 @@ export type LocalAgentControllerRegistry = {
   invalidate(): void;
   /** The tab-group view of the canonical record: live sessions plus adoptable ended ones. */
   readTabGroupSessions(): Promise<PersistedTabGroupSession[] | undefined>;
-  /** Writes tab-group state into the canonical record without adding a second store. */
+  /**
+   * Writes tab-group state into the canonical record without adding a second
+   * store, and answers the resulting canonical session list.
+   */
   writeTabGroupSessions(
     sessions: readonly PersistedTabGroupSession[],
     options?: BrowserTabGroupWriteOptions
-  ): Promise<void>;
+  ): Promise<readonly PersistedTabGroupSession[]>;
 };
 
 export type LocalAgentSessionLookup =
@@ -441,6 +444,36 @@ export const createLocalAgentControllerRegistry = ({
     };
   };
 
+  /** The canonical record as the tab-group controller sees it. */
+  const tabGroupSessionsOf = (state: LocalAgentRegistryState): PersistedTabGroupSession[] => {
+    const sessions: PersistedTabGroupSession[] = [];
+
+    for (const controller of state.controllers) {
+      for (const session of controller.sessions) {
+        sessions.push({
+          ended: false,
+          ...(session.groupId === undefined ? {} : { groupId: session.groupId }),
+          sessionHandle: session.sessionHandle,
+          tabs: session.tabs === undefined ? [] : [...session.tabs],
+          title: session.title,
+        });
+      }
+    }
+
+    for (const session of state.endedSessions) {
+      sessions.push({
+        ended: true,
+        endedAt: session.endedAt,
+        ...(session.groupId === undefined ? {} : { groupId: session.groupId }),
+        sessionHandle: session.sessionHandle,
+        tabs: [...session.tabs],
+        title: session.title,
+      });
+    }
+
+    return sessions;
+  };
+
   /** Removes moved live sessions and appends them as bounded adoptable ended sessions. */
   const appendEnded = (
     state: LocalAgentRegistryState,
@@ -601,36 +634,7 @@ export const createLocalAgentControllerRegistry = ({
     readTabGroupSessions: async () => {
       const snapshot = await readSnapshot();
 
-      if (!snapshot.readable) {
-        return;
-      }
-
-      const sessions: PersistedTabGroupSession[] = [];
-
-      for (const controller of snapshot.state.controllers) {
-        for (const session of controller.sessions) {
-          sessions.push({
-            ended: false,
-            ...(session.groupId === undefined ? {} : { groupId: session.groupId }),
-            sessionHandle: session.sessionHandle,
-            tabs: session.tabs === undefined ? [] : [...session.tabs],
-            title: session.title,
-          });
-        }
-      }
-
-      for (const session of snapshot.state.endedSessions) {
-        sessions.push({
-          ended: true,
-          endedAt: session.endedAt,
-          ...(session.groupId === undefined ? {} : { groupId: session.groupId }),
-          sessionHandle: session.sessionHandle,
-          tabs: [...session.tabs],
-          title: session.title,
-        });
-      }
-
-      return sessions;
+      return snapshot.readable ? tabGroupSessionsOf(snapshot.state) : undefined;
     },
 
     registerController: input => {
@@ -715,25 +719,32 @@ export const createLocalAgentControllerRegistry = ({
           }
         }
 
+        const adopted = new Set(options?.adopted);
         const controllers = state.controllers.map(controller => {
           let changed = false;
-          const nextSessions = controller.sessions.map(session => {
-            const entry = entries.get(session.sessionHandle);
+          const nextSessions: LocalAgentSession[] = [];
 
-            if (entry === undefined) {
-              return session;
+          for (const session of controller.sessions) {
+            // The adopted handle's tabs now belong to a live session; its row must not survive.
+            if (adopted.has(session.sessionHandle)) {
+              changed = true;
+            } else {
+              const entry = entries.get(session.sessionHandle);
+
+              if (entry === undefined) {
+                nextSessions.push(session);
+              } else {
+                const next = withTabGroupState(session, entry);
+
+                if (sameTabGroupState(session, next)) {
+                  nextSessions.push(session);
+                } else {
+                  changed = true;
+                  nextSessions.push(next);
+                }
+              }
             }
-
-            const next = withTabGroupState(session, entry);
-
-            if (sameTabGroupState(session, next)) {
-              return session;
-            }
-
-            changed = true;
-
-            return next;
-          });
+          }
 
           return changed ? replaceSessions(controller, nextSessions) : controller;
         });
@@ -742,7 +753,6 @@ export const createLocalAgentControllerRegistry = ({
             controller.sessions.map(session => session.sessionHandle)
           )
         );
-        const adopted = new Set(options?.adopted);
         const endedSessions = state.endedSessions
           .filter(
             session =>
@@ -771,10 +781,11 @@ export const createLocalAgentControllerRegistry = ({
 
             return ended;
           });
+        const nextState = { ...state, controllers, endedSessions };
 
         return {
-          next: { ...state, controllers, endedSessions },
-          result: undefined,
+          next: nextState,
+          result: tabGroupSessionsOf(nextState),
         };
       }),
   };

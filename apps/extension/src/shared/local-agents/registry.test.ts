@@ -788,7 +788,15 @@ describe('canonical tab-group session storage', () => {
     await registry.removeController(CONTROLLER_ID);
 
     // A tab event or another session's write can still carry the snapshot taken before removal.
-    await persistence.write(preRemoval);
+    await persistence.write([
+      {
+        ended: false,
+        groupId: 8,
+        sessionHandle: opened.sessionHandle,
+        tabs: [9],
+        title: 'Stale',
+      },
+    ]);
 
     const restarted = createRegistry(storage).registry;
     await expect(restarted.readTabGroupSessions()).resolves.toStrictEqual([
@@ -879,6 +887,181 @@ describe('canonical tab-group session storage', () => {
         title: 'Work',
       }),
     ]);
+  });
+
+  it('retires an adopted handle that is still live in a controller', async () => {
+    const { registry, storage } = createRegistry();
+    const persistence = createRegistryTabGroupPersistence(registry);
+
+    await registry.registerController({ controllerId: CONTROLLER_ID, transport: 'native' });
+    await registry.registerController({
+      controllerId: SECOND_CONTROLLER_ID,
+      transport: 'native',
+    });
+    const adopted = await registry.openSession(CONTROLLER_ID, SESSION);
+    const live = await registry.openSession(SECOND_CONTROLLER_ID, SESSION);
+    await persistence.write([
+      {
+        ended: false,
+        groupId: 7,
+        sessionHandle: adopted.sessionHandle,
+        tabs: [1, 2],
+        title: SESSION.title,
+      },
+      {
+        ended: false,
+        sessionHandle: live.sessionHandle,
+        tabs: [],
+        title: SESSION.title,
+      },
+    ]);
+
+    await persistence.write(
+      [
+        {
+          ended: false,
+          groupId: 7,
+          sessionHandle: live.sessionHandle,
+          tabs: [1, 2],
+          title: SESSION.title,
+        },
+      ],
+      { adopted: [adopted.sessionHandle] }
+    );
+
+    await expect(registry.readTabGroupSessions()).resolves.toStrictEqual([
+      {
+        ended: false,
+        groupId: 7,
+        sessionHandle: live.sessionHandle,
+        tabs: [1, 2],
+        title: SESSION.title,
+      },
+    ]);
+    await expect(registry.lookupSession(adopted.sessionHandle)).resolves.toStrictEqual({
+      kind: 'missing',
+    });
+    await expect(createRegistry(storage).registry.readTabGroupSessions()).resolves.toStrictEqual([
+      {
+        ended: false,
+        groupId: 7,
+        sessionHandle: live.sessionHandle,
+        tabs: [1, 2],
+        title: SESSION.title,
+      },
+    ]);
+  });
+
+  it('uses the canonical ended ordering across mixed close paths and a restart', async () => {
+    const { registry, storage } = createRegistry();
+    const persistence = createRegistryTabGroupPersistence(registry);
+
+    await registry.registerController({ controllerId: CONTROLLER_ID, transport: 'native' });
+    await registry.registerController({
+      controllerId: SECOND_CONTROLLER_ID,
+      transport: 'native',
+    });
+    const first = await registry.openSession(CONTROLLER_ID, SESSION);
+    const second = await registry.openSession(SECOND_CONTROLLER_ID, SESSION);
+    let nextGroupId = 1;
+    const controller = createBrowserTabGroupController({
+      api: { group: () => Promise.resolve(nextGroupId++) },
+      persistence,
+    });
+    await controller.restore();
+    await controller.openSession({
+      controllerId: CONTROLLER_ID,
+      sessionHandle: first.sessionHandle,
+      title: 'One',
+    });
+    await controller.shareActiveTab({ sessionHandle: first.sessionHandle, tabId: 11 });
+    await controller.openSession({
+      controllerId: SECOND_CONTROLLER_ID,
+      sessionHandle: second.sessionHandle,
+      title: 'Two',
+    });
+    await controller.shareActiveTab({ sessionHandle: second.sessionHandle, tabId: 22 });
+
+    // A registry-first close stamps second before the browser closes it.
+    await registry.removeController(SECOND_CONTROLLER_ID);
+    // A browser-first close of first gets an older local timestamp, then the registry stamps it newer.
+    await controller.closeSession({ sessionHandle: first.sessionHandle });
+    await registry.closeSession(CONTROLLER_ID, first.sessionHandle);
+    // Closing the registry-first session afterwards syncs both timestamps from the canonical record.
+    await controller.closeSession({ sessionHandle: second.sessionHandle });
+
+    const snapshot = structuredClone(storage.items.get(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY));
+    const cloneStorage = createMemoryStorage();
+    cloneStorage.items.set(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, snapshot);
+    const cloneRegistry = createRegistry(cloneStorage).registry;
+    const cloneController = createBrowserTabGroupController({
+      api: {},
+      persistence: createRegistryTabGroupPersistence(cloneRegistry),
+    });
+    await cloneController.restore();
+    const cloneTarget = await cloneRegistry.openSession(CONTROLLER_ID, SESSION);
+    await expect(
+      cloneController.adoptEnded({ sessionHandle: cloneTarget.sessionHandle })
+    ).resolves.toStrictEqual({ groupId: 1, kind: 'adopted' });
+
+    // The live worker picks the same newest group without an extra write.
+    const target = await registry.openSession(CONTROLLER_ID, SESSION);
+    await expect(
+      controller.adoptEnded({ sessionHandle: target.sessionHandle })
+    ).resolves.toStrictEqual({ groupId: 1, kind: 'adopted' });
+  });
+
+  it('keeps consecutive browser-first closes ordered after the registry stamps them', async () => {
+    const { registry, storage } = createRegistry();
+    const persistence = createRegistryTabGroupPersistence(registry);
+
+    await registry.registerController({ controllerId: CONTROLLER_ID, transport: 'native' });
+    const first = await registry.openSession(CONTROLLER_ID, SESSION);
+    const second = await registry.openSession(CONTROLLER_ID, SESSION);
+    let nextGroupId = 1;
+    const controller = createBrowserTabGroupController({
+      api: { group: () => Promise.resolve(nextGroupId++) },
+      persistence,
+    });
+    await controller.restore();
+    await controller.openSession({
+      controllerId: CONTROLLER_ID,
+      sessionHandle: first.sessionHandle,
+      title: 'One',
+    });
+    await controller.shareActiveTab({ sessionHandle: first.sessionHandle, tabId: 11 });
+    await controller.openSession({
+      controllerId: CONTROLLER_ID,
+      sessionHandle: second.sessionHandle,
+      title: 'Two',
+    });
+    await controller.shareActiveTab({ sessionHandle: second.sessionHandle, tabId: 22 });
+
+    // Both close browser-first: the registry stamps each one after its browser write.
+    await controller.closeSession({ sessionHandle: first.sessionHandle });
+    await registry.closeSession(CONTROLLER_ID, first.sessionHandle);
+    await controller.closeSession({ sessionHandle: second.sessionHandle });
+    await registry.closeSession(CONTROLLER_ID, second.sessionHandle);
+
+    const snapshot = structuredClone(storage.items.get(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY));
+    const cloneStorage = createMemoryStorage();
+    cloneStorage.items.set(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, snapshot);
+    const cloneRegistry = createRegistry(cloneStorage).registry;
+    const cloneController = createBrowserTabGroupController({
+      api: {},
+      persistence: createRegistryTabGroupPersistence(cloneRegistry),
+    });
+    await cloneController.restore();
+    const cloneTarget = await cloneRegistry.openSession(CONTROLLER_ID, SESSION);
+    await expect(
+      cloneController.adoptEnded({ sessionHandle: cloneTarget.sessionHandle })
+    ).resolves.toStrictEqual({ groupId: 2, kind: 'adopted' });
+
+    // The live worker agrees with a restored one without another write.
+    const target = await registry.openSession(CONTROLLER_ID, SESSION);
+    await expect(
+      controller.adoptEnded({ sessionHandle: target.sessionHandle })
+    ).resolves.toStrictEqual({ groupId: 2, kind: 'adopted' });
   });
 
   it('reads undefined when the canonical record is unreadable', async () => {

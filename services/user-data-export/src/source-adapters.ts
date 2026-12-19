@@ -443,18 +443,35 @@ const NULL_CURSOR_SENTINEL = '-';
  * cursor expression that differs from the index expression cannot use the index.
  */
 const NULL_CURSOR_NUMBER = -1;
+
+/** The owner column the scope has not pinned. */
+function oppositeScopeColumn(scope: keyof typeof SCOPE_COLUMNS): string {
+  return scope === 'user' ? SCOPE_COLUMNS.organization : SCOPE_COLUMNS.user;
+}
+
+/** The COALESCE form the warehouse's expression indexes were built on. */
+function coalescedCursorExpression(
+  column: string,
+  sentinel: string | number = `'${NULL_CURSOR_SENTINEL}'`
+): string {
+  return `COALESCE(${column}, ${sentinel})`;
+}
+
+/** Must agree with the COALESCE in the query, or a page resumes from a key it never produced. */
+function cursorKeyOrSentinel(value: string | null): string {
+  return value ?? NULL_CURSOR_SENTINEL;
+}
+
 function systemPromptPageQuery(scope: keyof typeof SCOPE_COLUMNS): string {
-  // The dimension the scope does not already pin: scoping by user leaves org varying,
-  // and scoping by org leaves user varying.
-  const cursorColumn = scope === 'user' ? SCOPE_COLUMNS.organization : SCOPE_COLUMNS.user;
+  const cursorSecondary = coalescedCursorExpression(oppositeScopeColumn(scope));
   return `SELECT system_prompt_prefix_id::text AS system_prompt_prefix_id,
-  COALESCE(${cursorColumn}, '${NULL_CURSOR_SENTINEL}') AS cursor_secondary,
+  ${cursorSecondary} AS cursor_secondary,
   system_prompt_prefix
 FROM system_prompt_prefix
 WHERE ${SCOPE_COLUMNS[scope]} = $1
   AND ($2::bigint IS NULL
-    OR (system_prompt_prefix_id, COALESCE(${cursorColumn}, '${NULL_CURSOR_SENTINEL}')) > ($2::bigint, $3::text))
-ORDER BY system_prompt_prefix.system_prompt_prefix_id, COALESCE(${cursorColumn}, '${NULL_CURSOR_SENTINEL}')
+    OR (system_prompt_prefix_id, ${cursorSecondary}) > ($2::bigint, $3::text))
+ORDER BY system_prompt_prefix.system_prompt_prefix_id, ${cursorSecondary}
 LIMIT $4`;
 }
 
@@ -976,16 +993,15 @@ const platformIntegrationQueries = subjectPageQueries({
  * them is read as a cursor column and deliberately not returned. Same shape on
  * `usage_daily`.
  */
-function externalUsageDailyPageQuery(scope: keyof typeof SCOPE_COLUMNS): string {
-  // The owner the scope has not pinned: scoping by user leaves the org varying, and the
-  // other way round.
-  const cursorOwner = scope === 'user' ? SCOPE_COLUMNS.organization : SCOPE_COLUMNS.user;
-  const keyed = [
-    `COALESCE(${cursorOwner}, '${NULL_CURSOR_SENTINEL}')`,
-    `COALESCE(geoip_country_code, '${NULL_CURSOR_SENTINEL}')`,
-  ];
-  return `SELECT ${cursorOwner} AS cursor_owner, geoip_country_code
-FROM external_usage_daily
+function usageDailyPageQuery(
+  table: 'external_usage_daily' | 'usage_daily',
+  countryColumn: 'geoip_country_code' | 'country_code',
+  scope: keyof typeof SCOPE_COLUMNS
+): string {
+  const cursorOwner = oppositeScopeColumn(scope);
+  const keyed = [coalescedCursorExpression(cursorOwner), coalescedCursorExpression(countryColumn)];
+  return `SELECT ${cursorOwner} AS cursor_owner, ${countryColumn}
+FROM ${table}
 WHERE ${SCOPE_COLUMNS[scope]} = $1
   AND ($2::text IS NULL OR (${keyed.join(', ')}) > ($2::text, $3::text))
 ORDER BY ${keyed.join(', ')}
@@ -993,8 +1009,8 @@ LIMIT $4`;
 }
 
 const externalUsageDailyQueries: Record<ExportSubject['type'], string> = {
-  user: externalUsageDailyPageQuery('user'),
-  organization: externalUsageDailyPageQuery('organization'),
+  user: usageDailyPageQuery('external_usage_daily', 'geoip_country_code', 'user'),
+  organization: usageDailyPageQuery('external_usage_daily', 'geoip_country_code', 'organization'),
 };
 
 /**
@@ -1022,12 +1038,12 @@ const externalUsageDailyQueries: Record<ExportSubject['type'], string> = {
  * so the cursor value for it travels as digits and binds as `bigint`.
  */
 function microdollarUsageHourlyPageQuery(scope: keyof typeof SCOPE_COLUMNS): string {
-  const cursorOwner = scope === 'user' ? SCOPE_COLUMNS.organization : SCOPE_COLUMNS.user;
+  const cursorOwner = oppositeScopeColumn(scope);
   const keyed = [
-    `COALESCE(${cursorOwner}, '${NULL_CURSOR_SENTINEL}')`,
-    `COALESCE(project_id, '${NULL_CURSOR_SENTINEL}')`,
-    `COALESCE(vercel_ip_country_id, ${NULL_CURSOR_NUMBER})`,
-    `COALESCE(vercel_ip_country, '${NULL_CURSOR_SENTINEL}')`,
+    coalescedCursorExpression(cursorOwner),
+    coalescedCursorExpression('project_id'),
+    coalescedCursorExpression('vercel_ip_country_id', NULL_CURSOR_NUMBER),
+    coalescedCursorExpression('vercel_ip_country'),
   ];
   // The coalesced forms are SELECTed as well as ordered on, which `SELECT DISTINCT`
   // requires: Postgres rejects an ORDER BY expression that is not in the select list of a
@@ -1083,23 +1099,9 @@ const microdollarUsageHourlyQueries: Record<ExportSubject['type'], string> = {
  * all. Nothing here treats the column as an identifier; it is a predicate and a cursor
  * value, and it is not returned.
  */
-function usageDailyPageQuery(scope: keyof typeof SCOPE_COLUMNS): string {
-  const cursorOwner = scope === 'user' ? SCOPE_COLUMNS.organization : SCOPE_COLUMNS.user;
-  const keyed = [
-    `COALESCE(${cursorOwner}, '${NULL_CURSOR_SENTINEL}')`,
-    `COALESCE(country_code, '${NULL_CURSOR_SENTINEL}')`,
-  ];
-  return `SELECT ${cursorOwner} AS cursor_owner, country_code
-FROM usage_daily
-WHERE ${SCOPE_COLUMNS[scope]} = $1
-  AND ($2::text IS NULL OR (${keyed.join(', ')}) > ($2::text, $3::text))
-ORDER BY ${keyed.join(', ')}
-LIMIT $4`;
-}
-
 const usageDailyQueries: Record<ExportSubject['type'], string> = {
-  user: usageDailyPageQuery('user'),
-  organization: usageDailyPageQuery('organization'),
+  user: usageDailyPageQuery('usage_daily', 'country_code', 'user'),
+  organization: usageDailyPageQuery('usage_daily', 'country_code', 'organization'),
 };
 
 const securityFindingQueries = subjectPageQueries({
@@ -1908,19 +1910,16 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             country_code: warehouseText(row.country_code),
           }))
         );
-        // Must agree exactly with the COALESCE in the query, or a page would resume from
-        // a key the WHERE clause never produced.
-        const keyed = (value: string | null): string => value ?? NULL_CURSOR_SENTINEL;
         return {
           records: rows.map(row => ({
             source: 'usage_daily',
-            id: keyed(row.country_code),
+            id: cursorKeyOrSentinel(row.country_code),
             field: 'country_code',
             value: row.country_code,
           })),
           nextCursor: nextKeyCursor(rows, input.limit, row => [
-            keyed(row.cursor_owner),
-            keyed(row.country_code),
+            cursorKeyOrSentinel(row.cursor_owner),
+            cursorKeyOrSentinel(row.country_code),
           ]),
         };
       },
@@ -1993,19 +1992,16 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             geoip_country_code: warehouseText(row.geoip_country_code),
           }))
         );
-        // Must agree exactly with the COALESCE in the query, or a page would resume from
-        // a key the WHERE clause never produced.
-        const keyed = (value: string | null): string => value ?? NULL_CURSOR_SENTINEL;
         return {
           records: rows.map(row => ({
             source: 'external_usage_daily',
-            id: keyed(row.geoip_country_code),
+            id: cursorKeyOrSentinel(row.geoip_country_code),
             field: 'geoip_country_code',
             value: row.geoip_country_code,
           })),
           nextCursor: nextKeyCursor(rows, input.limit, row => [
-            keyed(row.cursor_owner),
-            keyed(row.geoip_country_code),
+            cursorKeyOrSentinel(row.cursor_owner),
+            cursorKeyOrSentinel(row.geoip_country_code),
           ]),
         };
       },

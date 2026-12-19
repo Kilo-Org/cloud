@@ -26,7 +26,7 @@ export async function uploadGzipStream(input: {
   let hasError = false;
   let firstError: unknown;
   let uploadFailed = false;
-  let cancelPromise: Promise<void> | null = null;
+  const cancellation: { promise: Promise<void> | null } = { promise: null };
 
   const failUpload = (error: unknown) => {
     if (uploadFailed) return;
@@ -36,9 +36,9 @@ export async function uploadGzipStream(input: {
       firstError = error;
     }
     try {
-      cancelPromise = Promise.resolve(reader.cancel(error)).catch(() => {});
+      cancellation.promise = Promise.resolve(reader.cancel(error)).catch(() => {});
     } catch {
-      cancelPromise = null;
+      cancellation.promise = null;
     }
   };
 
@@ -61,7 +61,7 @@ export async function uploadGzipStream(input: {
         (error: unknown) => {
           failUpload(error);
           settle();
-        },
+        }
       );
     } catch (error) {
       failUpload(error);
@@ -122,7 +122,7 @@ export async function uploadGzipStream(input: {
     while (inFlight.size > 0) {
       await Promise.all(inFlight);
     }
-    if (cancelPromise !== null) await cancelPromise;
+    if (cancellation.promise !== null) await cancellation.promise;
     if (hasError) throw firstError;
   } finally {
     reader.releaseLock();

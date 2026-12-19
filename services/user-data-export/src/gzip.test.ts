@@ -185,7 +185,7 @@ describe('uploadGzipStream', () => {
       (reason: unknown) => {
         settled = true;
         rejection = reason;
-      },
+      }
     );
 
     await flushMicrotasks();
@@ -230,7 +230,7 @@ describe('uploadGzipStream', () => {
           calls += 1;
           throw error;
         },
-      }),
+      })
     ).rejects.toBe(error);
     expect(calls).toBe(1);
     expect(cancelled).toBe(true);
@@ -267,7 +267,7 @@ describe('uploadGzipStream', () => {
       (reason: unknown) => {
         settled = true;
         rejection = reason;
-      },
+      }
     );
 
     controller.enqueue(new Uint8Array([1, 2, 3, 4]));
@@ -293,7 +293,7 @@ describe('uploadGzipStream', () => {
           stream: new Blob([new Uint8Array([1])]).stream(),
           partBytes,
           uploadPart,
-        }),
+        })
       ).rejects.toBeInstanceOf(RangeError);
     }
     for (const maxConcurrency of [0, -1, 1.5, Number.NaN]) {
@@ -303,7 +303,7 @@ describe('uploadGzipStream', () => {
           partBytes: 1,
           maxConcurrency,
           uploadPart,
-        }),
+        })
       ).rejects.toBeInstanceOf(RangeError);
     }
   });

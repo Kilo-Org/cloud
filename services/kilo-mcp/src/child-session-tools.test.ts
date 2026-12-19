@@ -9,7 +9,9 @@ import {
   childSessionTools,
   childSessionToolsForList,
   clearChildSessionToolSchemaCache,
+  clearModelCatalogCache,
   clearWorkspaceFolderStatusCache,
+  invalidateModelCatalogCache,
   invalidateWorkspaceFolderStatusCache,
   runChildSessionTool,
   workspaceFolderToolsVisible,
@@ -84,6 +86,7 @@ async function rpc(method: string, params: Record<string, unknown>, connection =
 }
 
 beforeEach(() => {
+  clearModelCatalogCache();
   clearWorkspaceFolderStatusCache();
   fetchImpl.mockReset().mockImplementation(async input => {
     const url = new URL(input instanceof Request ? input.url : input.toString());
@@ -1257,6 +1260,92 @@ describe('model identifier discovery', () => {
   it('surfaces upstream transport failures rather than returning an empty catalog', async () => {
     fetchImpl.mockRejectedValueOnce(new Error('network unavailable'));
     await expect(run('search_models')).rejects.toMatchObject({ data: { retryable: true } });
+  });
+
+  it('caches the validated catalog per scope and filters per call', async () => {
+    models([
+      model,
+      { ...model, id: 'other/preferred', name: 'Other: Preferred', isPreferred: true },
+    ]);
+    const first = await run('search_models', { query: model.id });
+    const second = await run('search_models', { limit: 1 });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    expect(JSON.parse(first.text)).toEqual({ models: [model], hasMore: false });
+    expect(JSON.parse(second.text).models).toHaveLength(1);
+  });
+
+  it('scopes cached catalogs by web base URL and auth scope', async () => {
+    models([model]);
+    const connection = {
+      ...auth,
+      organizationId,
+      cloudAgentAuthority: { ...authority, organizationId },
+    };
+    await run('search_models');
+    await run('search_models', {}, connection);
+    await runChildSessionTool({
+      name: 'search_models',
+      args: {},
+      auth,
+      catalog,
+      webBaseUrl: 'https://other.invalid',
+      fetchImpl,
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not cache transport failures or invalid catalogs', async () => {
+    fetchImpl
+      .mockRejectedValueOnce(new Error('network unavailable'))
+      .mockResolvedValueOnce(Response.json({ result: { data: [{ id: 'incomplete' }] } }))
+      .mockResolvedValueOnce(Response.json({ result: { data: [model] } }));
+    await expect(run('search_models')).rejects.toMatchObject({ data: { retryable: true } });
+    await expect(run('search_models')).rejects.toThrow('invalid model catalog');
+    await expect(run('search_models')).resolves.toMatchObject({ truncated: false });
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+
+  it('expires cached catalogs after the TTL', async () => {
+    models([model]);
+    let now = 1_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      await run('search_models');
+      now += 60 * 1000 + 1;
+      await run('search_models');
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('evicts the least recently used catalog when the cache is full', async () => {
+    models([model]);
+    const connection = (index: number) => ({
+      ...auth,
+      cloudAgentAuthority: {
+        ...authority,
+        authorizationId: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      },
+    });
+    for (let index = 0; index < 64; index += 1) {
+      await run('search_models', {}, connection(index));
+    }
+    await run('search_models', {}, connection(0));
+    expect(fetchImpl).toHaveBeenCalledTimes(64);
+    await run('search_models', {}, connection(64));
+    await run('search_models', {}, connection(0));
+    expect(fetchImpl).toHaveBeenCalledTimes(65);
+    await run('search_models', {}, connection(1));
+    expect(fetchImpl).toHaveBeenCalledTimes(66);
+  });
+
+  it('supports explicit catalog invalidation', async () => {
+    models([model]);
+    await run('search_models');
+    invalidateModelCatalogCache({ auth, webBaseUrl: 'https://fixture.invalid' });
+    await run('search_models');
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
   it.each([

@@ -204,6 +204,7 @@ describe('MCP 2026-07-28 dual-era stateless protocol', () => {
     expect(okEncoded.status).toBe(200);
     expect(decodeMcpHeaderValue(encodedPath)).toBe('organizations.list');
     expect(decodeMcpHeaderValue('=?base64?not!!valid?=')).toBeNull();
+    expect(decodeMcpHeaderValue('=?base64?=')).toBeNull();
   });
 
   it('returns UnsupportedProtocolVersionError (-32022) on unknown versions and HTTP 404 (-32601) on unknown modern methods', async () => {

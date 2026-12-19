@@ -1800,6 +1800,19 @@ describe('runInfisicalAuditExport with Workers OIDC', () => {
     await cursorUntouched();
   });
 
+  it('fails closed in production without OIDC configuration, never reading a stored token', async () => {
+    await resetCursor();
+    const mock = oidcSink(() => Response.json({ accessToken: 'short-lived-access' }));
+    const result = await runInfisicalAuditExport(
+      { ...testEnv(TOKEN), AUDIT_ENVIRONMENT: 'production' },
+      NOW,
+      mock.impl
+    );
+    expect(result).toEqual({ status: 'failed', detail: 'oidc_binding_missing' });
+    expect(mock.requests).toEqual([]);
+    await cursorUntouched();
+  });
+
   it('fails closed when the OIDC token is unavailable', async () => {
     await resetCursor();
     const mock = oidcSink(() => Response.json({ accessToken: 'short-lived-access' }));

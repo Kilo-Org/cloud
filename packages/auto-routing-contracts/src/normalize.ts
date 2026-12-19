@@ -1,3 +1,4 @@
+import { isCredentialKeyName } from '@kilocode/app-shared/credential-keys';
 import * as z from 'zod';
 import type { JsonValue, NormalizedClassifierInput } from './input';
 
@@ -45,64 +46,6 @@ export const PROMPT_WALK_MAX_DEPTH = 64;
 // block larger than the window keeps its opening text: the gathered prefix ends
 // before the block's closer, so the closer is never stripped.
 const PROMPT_TEXT_MAX_LENGTH = TEXT_PREFIX_MAX_LENGTH * 1024;
-// Credential keys are matched on token boundaries: key names split at
-// separators, digits, and camelCase humps into tokens, and a credential token
-// matches exactly, so ordinary words that merely contain those letters stay
-// intact. A credential word joined to a credential qualifier without any
-// boundary counts as a credential key.
-const SENSITIVE_KEY_WORDS = [
-  'apikey',
-  'authorization',
-  'cookie',
-  'credential',
-  'key',
-  'pass',
-  'passkey',
-  'passphrase',
-  'password',
-  'passwd',
-  'pwd',
-  'secret',
-  'token',
-];
-// A vendor name joined directly to a short password word (`dbpass`, `pgpass`,
-// `mongopass`) is a credential key only when the vendor is listed here, because a
-// broader rule would also classify ordinary words that end in `pass`, such as
-// `compass`. The list holds the products whose clients ship such a key name.
-const SENSITIVE_KEY_QUALIFIERS = [
-  'access',
-  'account',
-  'api',
-  'app',
-  'auth',
-  'client',
-  'db',
-  'encryption',
-  'master',
-  'mongo',
-  'mssql',
-  'mysql',
-  'oracle',
-  'pg',
-  'postgres',
-  'postgresql',
-  'private',
-  'public',
-  'redis',
-  'root',
-  'secret',
-  'service',
-  'session',
-  'signing',
-  'sql',
-  'subscription',
-];
-// A qualifier only counts when it ends immediately before a credential word, so
-// the scan before each occurrence never needs more than the longest qualifier.
-const MAX_QUALIFIER_LENGTH = Math.max(...SENSITIVE_KEY_QUALIFIERS.map(q => q.length));
-// These words also begin common English words, so they count only as an exact
-// token or a qualified occurrence, not at any token start.
-const TOKEN_START_EXCLUDED_WORDS: Record<string, true> = { pass: true };
 // Content-part `type` values that carry a tool/function result rather than text.
 const TOOL_RESULT_CONTENT_TYPES: ReadonlySet<string> = new Set([
   'function_call_output',
@@ -598,7 +541,9 @@ function toJsonValue(value: unknown, budget: { remaining: number }): JsonValue {
       break;
     }
     budget.remaining -= 1;
-    result[keptKey(key)] = isSensitiveKey(key) ? REDACTED_VALUE : toJsonValue(value[key], budget);
+    result[keptKey(key)] = isCredentialKeyName(key)
+      ? REDACTED_VALUE
+      : toJsonValue(value[key], budget);
   }
 
   return result;
@@ -622,34 +567,6 @@ function keyFingerprint(key: string) {
     hash = Math.imul(hash, 0x01000193) >>> 0;
   }
   return hash.toString(16).padStart(8, '0');
-}
-
-function isSensitiveKey(key: string) {
-  return splitKeyTokens(key).some(isSensitiveToken);
-}
-
-function splitKeyTokens(key: string) {
-  return key
-    .replaceAll(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .replaceAll(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
-    .toLowerCase()
-    .split(/[^a-z]+/)
-    .filter(token => token.length > 0);
-}
-
-function isSensitiveToken(token: string) {
-  const singular = token.endsWith('s') ? token.slice(0, -1) : token;
-  if (SENSITIVE_KEY_WORDS.some(word => word === token || word === singular)) return true;
-  for (const word of SENSITIVE_KEY_WORDS) {
-    for (let index = token.indexOf(word); index !== -1; index = token.indexOf(word, index + 1)) {
-      // A token that starts with a credential word is a credential key, unless
-      // the word is one that also begins ordinary words.
-      if (index === 0 && !TOKEN_START_EXCLUDED_WORDS[word]) return true;
-      const window = token.slice(Math.max(0, index - MAX_QUALIFIER_LENGTH), index);
-      if (SENSITIVE_KEY_QUALIFIERS.some(qualifier => window.endsWith(qualifier))) return true;
-    }
-  }
-  return false;
 }
 
 // True only for a non-array object, so the narrowed type matches what the

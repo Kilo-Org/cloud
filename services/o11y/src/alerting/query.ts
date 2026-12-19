@@ -245,6 +245,75 @@ export async function queryTtfbExceedRates(
   return queryWeightedRows(sql, TtfbExceedRowSchema, env, ctx);
 }
 
+/**
+ * Query TTFB exceed rates for many models at once, each evaluated against its
+ * own threshold. Threshold groups share one Analytics Engine query: models are
+ * combined into a single slow-request predicate and one model filter.
+ *
+ * Thresholds must be finite positive numbers and model ids must be valid before
+ * any request is issued.
+ */
+export async function queryTtfbExceedRatesByThresholds(
+  windowMinutes: number,
+  minRequests: number,
+  thresholdGroups: Iterable<[number, Iterable<string>]>,
+  env: AeQueryEnv,
+  ctx?: SecretsExecutionContext
+): Promise<TtfbExceedRow[]> {
+  const groups: Array<{ thresholdMs: number; models: string[] }> = [];
+  const allModels: string[] = [];
+  const seenModels = new Set<string>();
+
+  for (const [thresholdMs, models] of thresholdGroups) {
+    if (!Number.isFinite(thresholdMs) || thresholdMs <= 0) {
+      throw new Error(`Invalid TTFB threshold: ${thresholdMs}`);
+    }
+    const validatedModels: string[] = [];
+    for (const model of models) {
+      const validated = parseModelId(model);
+      if (seenModels.has(validated)) continue;
+      seenModels.add(validated);
+      allModels.push(validated);
+      validatedModels.push(escapeSqlString(validated));
+    }
+    if (validatedModels.length > 0) {
+      groups.push({ thresholdMs, models: validatedModels });
+    }
+  }
+
+  if (allModels.length === 0) return [];
+
+  const modelFilter = buildModelFilterSql(allModels);
+  if (modelFilter === null) return [];
+
+  const predicates = groups.map(({ thresholdMs, models }) => {
+    const modelPredicate =
+      models.length === 1
+        ? `blob2 = '${models[0]}'`
+        : `blob2 IN (${models.map(value => `'${value}'`).join(', ')})`;
+    return `(${modelPredicate} AND double1 > ${thresholdMs})`;
+  });
+  const slowPredicate = predicates.length === 1 ? predicates[0] : `(${predicates.join(' OR ')})`;
+
+  const sql = `
+		SELECT
+			blob1 AS provider,
+			blob2 AS model,
+			blob3 AS client_name,
+			SUM(_sample_interval * IF(${slowPredicate}, 1, 0)) AS weighted_slow,
+			SUM(_sample_interval) AS weighted_total
+		FROM o11y_api_metrics
+		WHERE timestamp > NOW() - INTERVAL '${windowMinutes}' MINUTE
+			AND blob4 = '0'
+			AND blob6 = '0'
+			${modelFilter}
+		GROUP BY provider, model, client_name
+		HAVING weighted_total >= ${minRequests}
+		FORMAT JSON
+	`;
+  return queryWeightedRows(sql, TtfbExceedRowSchema, env, ctx);
+}
+
 export type TtfbBaselineRow = {
   p50_ttfb_3d: number;
   p95_ttfb_3d: number;

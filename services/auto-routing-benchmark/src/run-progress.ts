@@ -1,5 +1,5 @@
 import type { BenchmarkRunProgress } from '@kilocode/auto-routing-contracts';
-import { listRunProgressCounts } from './db';
+import { listRunProgressCounts, type RunProgressCountRow } from './db';
 import { computeEngineIdentity, expectedCaseCount } from './run';
 
 /**
@@ -10,7 +10,13 @@ export async function loadRunProgress(
   db: D1Database,
   runIds: readonly string[]
 ): Promise<Map<string, BenchmarkRunProgress>> {
-  const rows = await listRunProgressCounts(db, runIds);
+  return buildRunProgress(await listRunProgressCounts(db, runIds));
+}
+
+/** Turn progress-count rows into the wire progress map, deduplicating dataset hashes. */
+export function buildRunProgress(
+  rows: readonly RunProgressCountRow[]
+): Map<string, BenchmarkRunProgress> {
   const progress = new Map<string, BenchmarkRunProgress>();
   const currentDatasetHashes = new Map<string, string>();
   for (const row of rows) {

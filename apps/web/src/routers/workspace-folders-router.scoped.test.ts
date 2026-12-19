@@ -214,6 +214,74 @@ describe('scoped workspace folder grant status', () => {
       })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
+
+  function grantStatusForAuthority() {
+    return callerFor(authorityFor(null)).workspaceFolders.grantStatus({ organizationId: null });
+  }
+
+  function workerError(message: string, code: string, httpStatus: number) {
+    return new TRPCClientError(message, {
+      result: { error: { code: -32603, message, data: { code, httpStatus } } },
+    });
+  }
+
+  it.each([
+    [
+      'a TimeoutError',
+      () =>
+        TRPCClientError.from(
+          new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+        ),
+    ],
+    [
+      'an AbortError',
+      () => TRPCClientError.from(new DOMException('The operation was aborted', 'AbortError')),
+    ],
+    [
+      'a nested timeout',
+      () =>
+        TRPCClientError.from(
+          new Error('The operation was aborted', {
+            cause: new DOMException('The operation timed out', 'TimeoutError'),
+          })
+        ),
+    ],
+    [
+      'a fetch network failure',
+      () =>
+        TRPCClientError.from(
+          new TypeError('fetch failed', {
+            cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }),
+          })
+        ),
+    ],
+    ['a raw transport timeout', () => new DOMException('Timed out', 'TimeoutError')],
+    [
+      'a Worker SERVICE_UNAVAILABLE',
+      () =>
+        workerError('Workspace authority is temporarily unavailable', 'SERVICE_UNAVAILABLE', 503),
+    ],
+    ['a Worker TIMEOUT', () => workerError('Worker timed out', 'TIMEOUT', 408)],
+  ])('answers %s with a retryable SERVICE_UNAVAILABLE', async (_label, createError) => {
+    mockWorkspaceSidebarStatus.mockRejectedValueOnce(createError());
+    await expect(grantStatusForAuthority()).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Workspace authority is temporarily unavailable',
+    });
+  });
+
+  it.each([
+    ['UNAUTHORIZED', 401, 'Parent authority is missing'],
+    ['FORBIDDEN', 403, 'Parent authority was revoked'],
+  ] as const)('preserves a Worker %s refusal', async (code, httpStatus, message) => {
+    mockWorkspaceSidebarStatus.mockRejectedValueOnce(workerError(message, code, httpStatus));
+    await expect(grantStatusForAuthority()).rejects.toMatchObject({ code, message });
+  });
+
+  it('fails closed when the Worker answer is not a boolean grant status', async () => {
+    mockWorkspaceSidebarStatus.mockResolvedValueOnce({ allowed: 'yes' });
+    await expect(grantStatusForAuthority()).rejects.toBeInstanceOf(Error);
+  });
 });
 
 describe('scoped workspace folder moves', () => {

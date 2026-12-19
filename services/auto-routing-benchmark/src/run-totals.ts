@@ -1,5 +1,5 @@
 import type { BenchmarkModelTotals, BenchmarkRunTotals } from '@kilocode/auto-routing-contracts';
-import { listRunModelTotals, listRunTotals, type RunModelTotalsRow } from './db';
+import { listRunModelTotals, listRunTotals, type RunModelTotalsRow, type RunTotalsRow } from './db';
 import { variantFromStorage } from './reasoning-effort';
 
 /**
@@ -11,7 +11,11 @@ export async function loadRunTotals(
   db: D1Database,
   runIds: readonly string[]
 ): Promise<Map<string, BenchmarkRunTotals>> {
-  const rows = await listRunTotals(db, runIds);
+  return buildRunTotals(await listRunTotals(db, runIds));
+}
+
+/** Turn aggregate rows into the per-run totals map the admin list returns. */
+export function buildRunTotals(rows: readonly RunTotalsRow[]): Map<string, BenchmarkRunTotals> {
   return new Map(
     rows.map(row => [
       row.runId,

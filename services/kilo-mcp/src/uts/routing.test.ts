@@ -3,8 +3,9 @@ import {
   KILO_MCP_CATALOG_READ_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
 } from '@kilocode/uts-contracts';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ORGANIZATION_ID_HEADER } from '../auth';
+import { clearSemanticCandidatesCache } from '../search-knn';
 import bundledCatalog from '../../catalog.json';
 import worker, { createMcpHandler } from '../index';
 import { fetchCatalogCall } from '../call';
@@ -668,6 +669,10 @@ describe('UTS /mcp handler wiring', () => {
   function searchRequest(query: string): Request {
     return rpc('tools/call', { name: 'search', arguments: { query } });
   }
+
+  beforeEach(() => {
+    clearSemanticCandidatesCache();
+  });
 
   afterEach(() => {
     vi.mocked(readUtsRequest).mockReset();

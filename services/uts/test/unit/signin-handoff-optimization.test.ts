@@ -7,6 +7,7 @@ import { signInHandoff } from '../../src/signin/handoff';
 import type { SignInDeps } from '../../src/signin/deps';
 import type { SignInMethods } from '../../src/signin/flows';
 import { readSignInConfig } from '../../src/signin/providers/config';
+import type * as FlowStore from '../../src/signin/providers/flow-store';
 import type { ProviderSignInStore, StartFlowInput } from '../../src/signin/providers/store';
 import { identityStoreProviderSignIn } from '../../src/signin/providers/store';
 import { SESSION_COOKIE } from '../../src/signin/session';
@@ -26,7 +27,7 @@ import { signInInput } from '../secrets-support';
 const flowStartSpy = vi.hoisted(() => vi.fn());
 
 vi.mock('../../src/signin/providers/flow-store', async importOriginal => {
-  const actual = await importOriginal<typeof import('../../src/signin/providers/flow-store')>();
+  const actual = await importOriginal<typeof FlowStore>();
   return { ...actual, startFlow: flowStartSpy };
 });
 

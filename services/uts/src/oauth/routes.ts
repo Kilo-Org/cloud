@@ -284,7 +284,7 @@ export function oauthService(
     );
   const orgs = memoizeOrgsDirectory(freshOrgs);
   const ports: AuthorityPorts = { orgs, sso };
-  const thirdParty = thirdPartyAccess(binding.connectionString, ctx, freshOrgs, sso);
+  const thirdParty = thirdPartyAccess(binding.connectionString, ctx, freshOrgs, sso, session);
   const signInOptions = {
     freshSso: liveSso,
     freshOrgs,

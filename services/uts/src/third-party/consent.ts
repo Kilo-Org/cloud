@@ -589,29 +589,34 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           // Check live session & org SSO policy BEFORE creating a Service Account so a non-SSO
           // session on an SSO-enforced org never writes an orphan Service Account in Web.
           const preCreateHash = await sha256(preCreateCookie);
-          const ssoAdmission = await deps.thirdParty(store =>
-            store.checkOrgConsentSso
-              ? store.checkOrgConsentSso(preCreateHash, orgId)
-              : Promise.resolve('org_denied' as const)
-          );
+          const needsStepUp = needsPasskeyStepUp(session.authTime, now());
+          const { ssoAdmission, hasStepUp } = await deps.thirdParty(async store => {
+            const admission = store.checkOrgConsentSso
+              ? await store.checkOrgConsentSso(preCreateHash, orgId)
+              : ('org_denied' as const);
+            if (admission !== 'allowed' || !needsStepUp) {
+              return { ssoAdmission: admission, hasStepUp: true };
+            }
+            return {
+              ssoAdmission: admission,
+              hasStepUp: await store.hasFreshGateStepUp(session.accountId, session.sessionId),
+            };
+          });
           if (ssoAdmission !== 'allowed') {
             return { status: 'denied' };
           }
           // Check Tier B step-up BEFORE creating a Service Account so a stale session never leaves an orphan row.
-          if (needsPasskeyStepUp(session.authTime, now())) {
-            const hasStepUp = await deps.thirdParty(store =>
-              store.hasFreshGateStepUp(session.accountId, session.sessionId)
+          if (!hasStepUp) {
+            return await view(
+              'gate',
+              orgField.status === 'present' ? submittedOrg : undefined,
+              ticked,
+              '__create__',
+              rawNewSaName
             );
-            if (!hasStepUp) {
-              return await view(
-                'gate',
-                orgField.status === 'present' ? submittedOrg : undefined,
-                ticked,
-                '__create__',
-                rawNewSaName
-              );
-            }
           }
+          // Service Account creation is external HTTP: never hold the session's Postgres client across it.
+          deps.thirdParty.release?.();
           const created = await deps.createServiceAccount({
             appUserId: session.accountId,
             organizationId: orgId,
@@ -876,17 +881,21 @@ export async function handleAppsPage(request: Request, deps: AppsPageDeps): Prom
       }
       if (withdrawn.outcome === 'not_found') {
         message = 'That access was already withdrawn.';
-      } else if ((await deps.publish(withdrawn.feedEntries)) === 'published') {
-        message =
-          withdrawn.remainingForClient > 0
-            ? 'That access was withdrawn. The app still has other access you allowed.'
-            : 'Access withdrawn. The app can no longer act for you.';
       } else {
-        message =
-          withdrawn.remainingForClient > 0
-            ? 'That access was withdrawn. It can take a few minutes to stop everywhere. The app still has other access you allowed.'
-            : 'Access withdrawn. It can take a few minutes to stop everywhere.';
-        status = 202;
+        // Feed publishing is external HTTP: never hold the session's Postgres client across it.
+        deps.thirdParty.release?.();
+        if ((await deps.publish(withdrawn.feedEntries)) === 'published') {
+          message =
+            withdrawn.remainingForClient > 0
+              ? 'That access was withdrawn. The app still has other access you allowed.'
+              : 'Access withdrawn. The app can no longer act for you.';
+        } else {
+          message =
+            withdrawn.remainingForClient > 0
+              ? 'That access was withdrawn. It can take a few minutes to stop everywhere. The app still has other access you allowed.'
+              : 'Access withdrawn. It can take a few minutes to stop everywhere.';
+          status = 202;
+        }
       }
     }
     const listing = await deps.thirdParty(store => store.listConsents(sessionTokenHash, cursor));

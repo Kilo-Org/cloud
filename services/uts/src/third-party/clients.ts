@@ -197,6 +197,8 @@ async function refresh(
   // The version the fetch started from: the save replaces only that row, so an answer that
   // commits after another fetch's newer document never overwrites it.
   const expectedFetchedAt = cached?.status === 'active' ? cached.fetchedAt : null;
+  // The metadata fetch is external HTTP: never hold the session's Postgres client across it.
+  deps.store.release?.();
   const fetched: MetadataFetchOutcome = await fetchClientMetadata(clientId, etag, deps.fetcher);
   switch (fetched.kind) {
     case 'not_modified': {
@@ -246,6 +248,8 @@ async function refresh(
         console.warn(
           JSON.stringify({ event: 'uts.client_metadata.mismatch_revoked', entries: entries.length })
         );
+        // Feed publishing is external HTTP: never hold the session's Postgres client across it.
+        deps.store.release?.();
         await deps.publish(entries);
       }
       return remember(

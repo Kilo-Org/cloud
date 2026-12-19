@@ -6114,6 +6114,9 @@ export const bitbucket_code_review_grants = pgTable(
     uniqueIndex('UQ_bitbucket_code_review_grants_live_integration')
       .on(table.platform_integration_id)
       .where(isNull(table.revoked_at)),
+    index('IDX_bitbucket_code_review_grants_platform_integration')
+      .on(table.platform_integration_id)
+      .concurrently(),
     index('IDX_bitbucket_code_review_grants_organization').on(table.organization_id),
     index('IDX_bitbucket_code_review_grants_user').on(table.kilo_user_id),
   ]

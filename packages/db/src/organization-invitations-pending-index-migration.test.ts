@@ -64,9 +64,7 @@ function planPendingWork(
 ) {
   const pending = rows.filter(
     row =>
-      row.organization_id === organizationId &&
-      row.accepted_at === null &&
-      row.expires_at > now
+      row.organization_id === organizationId && row.accepted_at === null && row.expires_at > now
   );
   const partialPending = index.where?.sql === `"organization_invitations"."accepted_at" IS NULL`;
   const first = index.columns[0];
@@ -188,9 +186,7 @@ describe('organization invitations pending index', () => {
       tables: Record<string, { indexes: Record<string, unknown> }>;
     };
     expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
-    expect(
-      currentSnapshot.tables['public.organization_invitations']?.indexes[INDEX_NAME]
-    ).toEqual({
+    expect(currentSnapshot.tables['public.organization_invitations']?.indexes[INDEX_NAME]).toEqual({
       name: INDEX_NAME,
       columns: [
         { expression: 'organization_id', isExpression: false, asc: true, nulls: 'last' },

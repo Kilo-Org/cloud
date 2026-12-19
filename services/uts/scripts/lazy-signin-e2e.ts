@@ -472,7 +472,7 @@ try {
       NEXT_TELEMETRY_DISABLED: '1',
     }
   );
-  await ready('Web', `${web}/api/auth/providers`);
+  await ready('Web', `${web}/api/up`);
   const resolver = await fetch(`${web}${UTS_SIGN_IN_RESOLVE_PATH}`, {
     method: 'POST',
     signal: AbortSignal.timeout(60_000),

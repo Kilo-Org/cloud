@@ -44,6 +44,10 @@ jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => mockTrpc,
 }));
 
+jest.mock('@/lib/auth/browser-sign-out', () => ({
+  useBrowserSignOut: () => mockSignOut,
+}));
+
 jest.mock('@tanstack/react-query', () => {
   function QueryClient(..._args: unknown[]) {}
 

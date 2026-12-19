@@ -760,42 +760,6 @@ it('queries the exact organization roster for confirmed UTS', async () => {
   }
 });
 
-it('queries and refreshes only the exact organization roster for confirmed legacy auth', async () => {
-  mockLegacyStatus = 'authenticated';
-  mockRelayEnabled = true;
-  mockOnSystemEvent.mockClear();
-  mockRosterRefetch.mockClear();
-  const mounted = await mountLayout({ currentUserId, organizationId });
-  try {
-    const rosterRequests = mockUseQueryCalls.filter(
-      call => call.__testKind === 'activeSessions.list'
-    );
-    expect(rosterRequests).toContainEqual(
-      expect.objectContaining({ enabled: true, input: { organizationId } })
-    );
-    expect(rosterRequests).not.toContainEqual(expect.objectContaining({ input: undefined }));
-    // The roster keeps the exact organization query; every relay event
-    // reconciles it with its own read, as at base.
-    if (mockOnSystemEvent.mock.calls.length === 0)
-      throw new Error('Legacy roster did not subscribe to relay events');
-    const rosterListener = mockOnSystemEvent.mock.calls[0][0];
-    await act(async () => {
-      rosterListener({ event: 'sessions.list', data: { sessions: [] } });
-    });
-    expect(mockRosterRefetch).toHaveBeenCalledWith({ cancelRefetch: false });
-    mockRosterRefetch.mockClear();
-    await act(async () => {
-      rosterListener({
-        event: 'sessions.heartbeat',
-        data: { connectionId: 'conn-1', sessions: [] },
-      });
-    });
-    expect(mockRosterRefetch).toHaveBeenCalledWith({ cancelRefetch: false });
-  } finally {
-    mounted.cleanup();
-  }
-});
-
 it('does not queue openChatTab when arriving directly at a standalone session', async () => {
   mockSearchParams.set('sessionId', 'ses_standalone');
   const mounted = await mountLayout({ currentUserId });

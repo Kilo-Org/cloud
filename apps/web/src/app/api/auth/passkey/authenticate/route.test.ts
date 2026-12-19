@@ -62,19 +62,13 @@ import {
   createAuthenticationOptions,
   verifyAuthentication,
   verifyAuthenticationOwner,
-  verifyAuthenticationOwnerCredential,
   PasskeyVerificationError,
 } from '@/lib/auth/passkey';
 import { checkRateLimit } from '@vercel/firewall';
 import { captureMessage } from '@sentry/nextjs';
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import {
-  auth_audit_logs,
-  kilocode_users,
-  passkey_credentials,
-  passkey_sign_in_tickets,
-} from '@kilocode/db/schema';
+import { auth_audit_logs, passkey_credentials, passkey_sign_in_tickets } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   authAuditEmailHash,
@@ -93,13 +87,11 @@ import {
   generateKiloWebTestKey,
 } from '@kilocode/web-shared/tests/helpers/uts-kilo-web.helper';
 import { PASSKEY_WEB_SIGN_IN_HEADER } from '@/lib/auth/passkey-browser-session';
-import { AFTER_SIGN_IN_ATTRIBUTION_PROOF_COOKIE } from '@/lib/auth/after-sign-in-attribution-proof';
 import {
   createBrowserBinding,
   publishBrowserAuthority,
   readBrowserAuthority,
   reserveBrowserAuthority,
-  retireBrowserAuthority,
   storeBrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
@@ -112,7 +104,6 @@ import { __test__ as rateLimitTest } from '@/lib/auth/firewall-rate-limit';
 const mockCreateAuthenticationOptions = jest.mocked(createAuthenticationOptions);
 const mockVerifyAuthentication = jest.mocked(verifyAuthentication);
 const mockVerifyAuthenticationOwner = jest.mocked(verifyAuthenticationOwner);
-const mockVerifyAuthenticationOwnerCredential = jest.mocked(verifyAuthenticationOwnerCredential);
 const mockCheckRateLimit = jest.mocked(checkRateLimit);
 const mockFindUserById = jest.mocked(findUserById);
 const mockCaptureMessage = jest.mocked(captureMessage);
@@ -620,234 +611,6 @@ describe('Web passkey browser-session check', () => {
       ).toEqual([]);
     }
   );
-
-  it('with the switch off, a passkey-only user signs back in on a browser a UTS sign-out ended', async () => {
-    const user = await insertTestUser({ google_user_email: `passkey-${randomUUID()}@gmail.com` });
-    const { cookie: signedIn } = await installIssuer(user.id);
-    const name = (pair: string) => pair.slice(0, pair.indexOf('='));
-    /** The browser's cookie jar after a response's `Set-Cookie` headers. */
-    const receive = (jar: string, setCookies: readonly string[]) => {
-      const pairs = setCookies.map(value => value.split(';')[0]);
-      const replaced = new Set(pairs.map(name));
-      return [
-        ...jar.split('; ').filter(pair => !replaced.has(name(pair))),
-        ...pairs.filter(pair => !pair.endsWith('=')),
-      ].join('; ');
-    };
-    // A normal sign-out: the binding stays, ended, and its session cookie expires.
-    const current = await readBrowserAuthority(signedIn, false);
-    if (current.kind !== 'current') throw new Error('Expected the UTS browser session');
-    const { binding_hash, generation } = current.authority;
-    const end = randomUUID();
-    expect(await reserveBrowserAuthority(binding_hash, generation, end, 'end')).toBe(true);
-    const expired = await retireBrowserAuthority(
-      current.authority,
-      end,
-      false,
-      signedIn,
-      'confirmed'
-    );
-    if (expired === null) throw new Error('Expected the sign-out to settle');
-    const cookie = receive(signedIn, expired);
-    expect(await readBrowserAuthority(cookie, false)).toMatchObject({ kind: 'ended' });
-
-    environment.mockReturnValue(null);
-    const actual = jest.requireActual<typeof Passkey>('@/lib/auth/passkey');
-    const authenticator = createTestAuthenticator();
-    await db.insert(passkey_credentials).values({
-      kilo_user_id: user.id,
-      credential_id: authenticator.credentialId,
-      public_key: Buffer.from(authenticator.cosePublicKey).toString('base64url'),
-      sign_count: 1,
-    });
-    mockCreateAuthenticationOptions.mockImplementationOnce(actual.createAuthenticationOptions);
-    mockVerifyAuthenticationOwnerCredential.mockImplementationOnce(
-      actual.verifyAuthenticationOwnerCredential
-    );
-    const browser = { ...optIn, cookie, origin };
-    const started = await POST(createRequest({ action: 'options' }, browser));
-    expect(started.status).toBe(200);
-    const { challengeId, options } = await started.json();
-    const response = buildAuthenticationResponse(authenticator, {
-      challenge: options.challenge,
-      counter: 2,
-      origin,
-    });
-    const verified = await POST(
-      createRequest({ action: 'verify', challengeId, response }, browser)
-    );
-    expect(verified.status).toBe(200);
-    const reply = await verified.json();
-    expect(reply).toEqual({
-      outcome: 'browser_session_ready',
-      receipt: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
-    });
-    const published = await POST(
-      createRequest(
-        {
-          action: 'continue',
-          receipt: reply.receipt,
-          callbackUrl: '/users/after-sign-in?im_ref=passkey',
-        },
-        browser
-      )
-    );
-    expect(published.status).toBe(200);
-    expect(await published.json()).toMatchObject({ outcome: 'browser_session_signed_in' });
-    expect(
-      published.headers
-        .getSetCookie()
-        .some(value => value.startsWith(`${AFTER_SIGN_IN_ATTRIBUTION_PROOF_COOKIE}=`))
-    ).toBe(true);
-    expect(
-      await readBrowserAuthority(receive(cookie, published.headers.getSetCookie()), false)
-    ).toMatchObject({ kind: 'current', authority: { family: 'nextauth', user_id: user.id } });
-    expect(mockVerifyAuthentication).not.toHaveBeenCalled();
-  });
-
-  it('refuses the reauth finish when the pepper rotated after verification, releasing the authority', async () => {
-    const user = await insertTestUser({ google_user_email: `passkey-${randomUUID()}@gmail.com` });
-    const { cookie: signedIn } = await installIssuer(user.id);
-    const name = (pair: string) => pair.slice(0, pair.indexOf('='));
-    const receive = (jar: string, setCookies: readonly string[]) => {
-      const pairs = setCookies.map(value => value.split(';')[0]);
-      const replaced = new Set(pairs.map(name));
-      return [
-        ...jar.split('; ').filter(pair => !replaced.has(name(pair))),
-        ...pairs.filter(pair => !pair.endsWith('=')),
-      ].join('; ');
-    };
-    const current = await readBrowserAuthority(signedIn, false);
-    if (current.kind !== 'current') throw new Error('Expected the UTS browser session');
-    const { binding_hash, generation } = current.authority;
-    const end = randomUUID();
-    expect(await reserveBrowserAuthority(binding_hash, generation, end, 'end')).toBe(true);
-    const expired = await retireBrowserAuthority(
-      current.authority,
-      end,
-      false,
-      signedIn,
-      'confirmed'
-    );
-    if (expired === null) throw new Error('Expected the sign-out to settle');
-    const cookie = receive(signedIn, expired);
-    expect(await readBrowserAuthority(cookie, false)).toMatchObject({ kind: 'ended' });
-
-    environment.mockReturnValue(null);
-    const actual = jest.requireActual<typeof Passkey>('@/lib/auth/passkey');
-    const authenticator = createTestAuthenticator();
-    await db.insert(passkey_credentials).values({
-      kilo_user_id: user.id,
-      credential_id: authenticator.credentialId,
-      public_key: Buffer.from(authenticator.cosePublicKey).toString('base64url'),
-      sign_count: 1,
-    });
-    mockCreateAuthenticationOptions.mockImplementationOnce(actual.createAuthenticationOptions);
-    mockVerifyAuthenticationOwnerCredential.mockImplementationOnce(
-      actual.verifyAuthenticationOwnerCredential
-    );
-    const browser = { ...optIn, cookie, origin };
-    const started = await POST(createRequest({ action: 'options' }, browser));
-    expect(started.status).toBe(200);
-    const { challengeId, options } = await started.json();
-    const response = buildAuthenticationResponse(authenticator, {
-      challenge: options.challenge,
-      counter: 2,
-      origin,
-    });
-    const verified = await POST(
-      createRequest({ action: 'verify', challengeId, response }, browser)
-    );
-    expect(verified.status).toBe(200);
-    const reply = await verified.json();
-    expect(reply).toEqual({
-      outcome: 'browser_session_ready',
-      receipt: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
-    });
-    // The generation rotates between verify and continue: the receipt's captured
-    // binding no longer matches a fresh primary read.
-    await db
-      .update(kilocode_users)
-      .set({ web_session_pepper: 'rotated-after-verify' })
-      .where(eq(kilocode_users.id, user.id));
-    const refusedFinish = await POST(
-      createRequest({ action: 'continue', receipt: reply.receipt }, browser)
-    );
-    expect(refusedFinish.status).toBe(403);
-    expect(await refusedFinish.json()).toEqual({ error: 'browser_session_refused' });
-    // Nothing published, and the authority was released (still ended, no live claim).
-    expect(await readBrowserAuthority(cookie, false)).toMatchObject({ kind: 'ended' });
-    expect(mockVerifyAuthentication).not.toHaveBeenCalled();
-  });
-
-  it('refuses the reauth finish when the verified passkey was deleted after verification', async () => {
-    const user = await insertTestUser({ google_user_email: `passkey-${randomUUID()}@gmail.com` });
-    const { cookie: signedIn } = await installIssuer(user.id);
-    const name = (pair: string) => pair.slice(0, pair.indexOf('='));
-    const receive = (jar: string, setCookies: readonly string[]) => {
-      const pairs = setCookies.map(value => value.split(';')[0]);
-      const replaced = new Set(pairs.map(name));
-      return [
-        ...jar.split('; ').filter(pair => !replaced.has(name(pair))),
-        ...pairs.filter(pair => !pair.endsWith('=')),
-      ].join('; ');
-    };
-    const current = await readBrowserAuthority(signedIn, false);
-    if (current.kind !== 'current') throw new Error('Expected the UTS browser session');
-    const { binding_hash, generation } = current.authority;
-    const end = randomUUID();
-    expect(await reserveBrowserAuthority(binding_hash, generation, end, 'end')).toBe(true);
-    const expired = await retireBrowserAuthority(
-      current.authority,
-      end,
-      false,
-      signedIn,
-      'confirmed'
-    );
-    if (expired === null) throw new Error('Expected the sign-out to settle');
-    const cookie = receive(signedIn, expired);
-    environment.mockReturnValue(null);
-
-    const actual = jest.requireActual<typeof Passkey>('@/lib/auth/passkey');
-    const authenticator = createTestAuthenticator();
-    await db.insert(passkey_credentials).values({
-      kilo_user_id: user.id,
-      credential_id: authenticator.credentialId,
-      public_key: Buffer.from(authenticator.cosePublicKey).toString('base64url'),
-      sign_count: 1,
-    });
-    mockCreateAuthenticationOptions.mockImplementationOnce(actual.createAuthenticationOptions);
-    mockVerifyAuthenticationOwnerCredential.mockImplementationOnce(
-      actual.verifyAuthenticationOwnerCredential
-    );
-    const browser = { ...optIn, cookie, origin };
-    const started = await POST(createRequest({ action: 'options' }, browser));
-    expect(started.status).toBe(200);
-    const { challengeId, options } = await started.json();
-    const response = buildAuthenticationResponse(authenticator, {
-      challenge: options.challenge,
-      counter: 2,
-      origin,
-    });
-    const verified = await POST(
-      createRequest({ action: 'verify', challengeId, response }, browser)
-    );
-    expect(verified.status).toBe(200);
-    const reply = await verified.json();
-
-    // The passkey is removed (or the account recovered) after it verified:
-    // the parked receipt must not finish the sign-in.
-    await db
-      .delete(passkey_credentials)
-      .where(eq(passkey_credentials.credential_id, authenticator.credentialId));
-
-    const published = await POST(
-      createRequest({ action: 'continue', receipt: reply.receipt }, browser)
-    );
-    expect(published.status).toBe(403);
-    expect(await published.json()).toEqual({ error: 'browser_session_refused' });
-    expect(await readBrowserAuthority(cookie, false)).toMatchObject({ kind: 'ended' });
-  });
 
   it.each([
     ['missing incoming', 403, 'browser_session_refused'],

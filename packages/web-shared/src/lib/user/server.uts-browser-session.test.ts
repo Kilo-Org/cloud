@@ -241,31 +241,19 @@ describe('the retired NextAuth cookie', () => {
     ['the switch is off', { UTS_BROWSER_SESSIONS: undefined }],
     ['the switch has any other value', { UTS_BROWSER_SESSIONS: 'true' }],
     ['a preview deployment', { VERCEL_TARGET_ENV: 'preview' }],
-  ])('where %s, a NextAuth session signs the browser in exactly as before', async (_case, env) => {
-    const bffUser = await insertTestUser();
+  ])('where %s, a retired NextAuth cookie never signs the browser in', async (_case, env) => {
     const legacyUser = await insertTestUser();
-    const cookie = await signInThroughUts(bffUser);
     jest.replaceProperty(process, 'env', { ...process.env, ...env });
     fetchSpy.mockClear();
-    requestWith(`${cookie}; next-auth.session-token=x`);
+    requestWith('next-auth.session-token=x');
     legacySession(legacyUser);
 
     const result = await getUserFromAuth({ adminOnly: false });
-    expect(result.user?.id).toBe(legacyUser.id);
-    expect(await getBrowserSessionState()).toMatchObject({
-      status: 'signed_in',
-      family: 'nextauth',
-      isNewUser: false,
-    });
-    expect(await getUserFromAuthOrRedirect()).toMatchObject({ id: legacyUser.id });
-    expect(mockRedirect).not.toHaveBeenCalled();
-    // The UTS cookie is not read where the switch does not select UTS.
-    expect(fetchSpy).not.toHaveBeenCalled();
-
-    // A rotated pepper still ends that NextAuth session.
-    await revokeWebSessions(legacyUser.id);
-    expect((await getUserFromAuth({ adminOnly: false })).authFailedResponse?.status).toBe(401);
+    expect(result.user).toBeNull();
+    expect(result.authFailedResponse?.status).toBe(401);
     expect(await getBrowserSessionState()).toEqual({ status: 'signed_out' });
+    expect(mockGetServerSession).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
 

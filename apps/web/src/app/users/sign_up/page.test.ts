@@ -14,10 +14,6 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: (...args: unknown[]) => mockGetUserFromAuth(...args),
 }));
 
-jest.mock('@/components/auth/SignInForm', () => ({
-  SignInForm: ({ title }: { title: string }) => React.createElement('h1', null, title),
-}));
-
 jest.mock('next/navigation', () => ({
   redirect: (path: string) => mockRedirect(path),
 }));
@@ -132,16 +128,6 @@ describe('SignUpPage', () => {
     ).rejects.toThrow(
       'redirect:/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3Fsource%3Dmarketing%26utm_source%3Dblog%26callbackPath%3D%252Fprofile%26signup%3Dtrue&mode=signup'
     );
-  });
-
-  it('keeps the NextAuth create form when the deployment does not serve UTS sign-in', async () => {
-    Object.assign(process.env, { UTS_BROWSER_SESSIONS: undefined });
-    const html = renderToStaticMarkup(
-      await SignUpPage({ searchParams: Promise.resolve({ callbackPath: '/profile' }) })
-    );
-    expect(html).toContain('<h1>Create your account</h1>');
-    expect(html).not.toContain('/api/auth/uts/start');
-    expect(mockState).not.toHaveBeenCalled();
   });
 
   it('redirects a cross-site arrival straight to the start route, which owns the Continue page', async () => {

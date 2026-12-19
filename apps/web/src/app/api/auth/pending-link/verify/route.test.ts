@@ -133,18 +133,21 @@ describe('POST /api/auth/pending-link/verify', () => {
     expect(mockComplete).not.toHaveBeenCalled();
   });
 
-  it('reserves with the stored challenge and signs in on success', async () => {
+  it('reserves with the stored challenge and completes the link on success', async () => {
     mockGetPending.mockResolvedValue(pendingRow('challenge-1'));
     mockReserve.mockResolvedValue('ok');
     mockComplete.mockResolvedValue({ status: 'linked', provider: 'github' });
     mockCommit.mockResolvedValue(true);
-    mockMagic.mockResolvedValue({ plaintext_token: 'magic-1' } as never);
 
     const response = await POST(verifyRequest());
 
     expect(response.status).toBe(200);
     expect(mockReserve).toHaveBeenCalledWith('user@example.com', '123456', 'challenge-1');
-    expect(await response.json()).toMatchObject({ token: 'magic-1' });
+    expect(await response.json()).toMatchObject({
+      callbackUrl: '/users/after-sign-in',
+      provider: 'github',
+    });
+    expect(mockMagic).not.toHaveBeenCalled();
   });
 
   it('does not attach the provider link or mint a token when the code can no longer be settled', async () => {

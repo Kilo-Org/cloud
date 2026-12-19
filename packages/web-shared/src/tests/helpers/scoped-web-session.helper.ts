@@ -1,6 +1,7 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { User } from '@kilocode/db/schema';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
+import { browserSessionPepperBinding } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   createBrowserBinding,
   publishBrowserAuthority,
@@ -72,7 +73,7 @@ export async function scopedWebSessionCookie(
   const generation = randomUUID();
   const issuedAt = Math.floor(Date.now() / 1000);
   const expSeconds = Math.floor(expiresAt.getTime() / 1000);
-  const handle = `uts-handle-${randomUUID()}`;
+  const handle = randomBytes(32).toString('base64url');
   uts.sessions.set(handle, {
     session_id: webSessionId,
     subject: user.id,
@@ -91,7 +92,7 @@ export async function scopedWebSessionCookie(
       generation,
       family: 'uts',
       userId: user.id,
-      credential: handle,
+      credential: `${handle}.${browserSessionPepperBinding(user.web_session_pepper ?? null)}`,
       expiresAt: expiresAt.toISOString(),
     },
     secure,

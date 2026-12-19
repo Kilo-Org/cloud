@@ -182,10 +182,10 @@ describe('runPasskeySignIn', () => {
     const options = { challenge: 'server-challenge', rpId: 'localhost' };
     mockFetch
       .mockResolvedValueOnce(jsonResponse({ challengeId: 'challenge-1', options }))
-      .mockResolvedValueOnce(jsonResponse({ ticket: 'ticket-1' }));
+      .mockResolvedValueOnce(Response.json({ outcome: 'browser_session_current', receipt }));
     mockStartAuthentication.mockResolvedValue(ASSERTION);
 
-    await runPasskeySignIn('/next');
+    await runPasskeySignIn('/next', true);
 
     expect(mockStartAuthentication).toHaveBeenCalledWith({ optionsJSON: options });
   });

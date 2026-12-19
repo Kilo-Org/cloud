@@ -1167,8 +1167,6 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     actionClass: 'platform_read',
     surface: 'rest',
     reads: [
-      { snippet: 'session.isAdmin=castToken.isAdmin||false;', use: 'claim' },
-      { snippet: 'session.isAdmin=castToken.isAdmin||false;', use: 'claim' },
       { snippet: 'is_admin:primaryAdmission.is_admin', use: 'claim' },
       { snippet: 'if(opts.adminOnly&&!user.is_admin)', use: 'prefilter' },
     ],

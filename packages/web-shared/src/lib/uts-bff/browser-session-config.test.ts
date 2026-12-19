@@ -11,21 +11,53 @@ import {
 
 describe('utsBrowserSessionEnvironment', () => {
   test.each([
-    [{}, 'development'],
-    [{ VERCEL: '1' }, null],
-    [{ VERCEL: '1', VERCEL_ENV: 'production' }, null],
+    [{}, null],
+    [{ UTS_BROWSER_SESSIONS: 'true' }, null],
+    [{ UTS_BROWSER_SESSIONS: 'on' }, 'development'],
+    [{ UTS_BROWSER_SESSIONS: 'on', VERCEL: '1' }, null],
+    [{ UTS_BROWSER_SESSIONS: 'on', VERCEL: '1', VERCEL_ENV: 'production' }, null],
     [{ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' }, 'production'],
-    [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }, null],
-    [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }, null],
-    [{ VERCEL_ENV: 'development' }, 'development'],
-    [{ VERCEL_ENV: 'development', VERCEL_TARGET_ENV: 'development' }, 'development'],
-    [{ VERCEL: '1', VERCEL_ENV: 'development' }, null],
-    [{ VERCEL_ENV: 'development', VERCEL_TARGET_ENV: 'production' }, null],
-    [{ VERCEL_TARGET_ENV: 'staging' }, null],
+    [
+      { UTS_BROWSER_SESSIONS: 'off', VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' },
+      'production',
+    ],
+    [{ UTS_BROWSER_SESSIONS: 'on', VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }, null],
+    [{ UTS_BROWSER_SESSIONS: 'on', VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }, null],
+    [{ UTS_BROWSER_SESSIONS: 'on', VERCEL_ENV: 'development' }, 'development'],
+    [
+      { UTS_BROWSER_SESSIONS: 'on', VERCEL_ENV: 'development', VERCEL_TARGET_ENV: 'development' },
+      'development',
+    ],
+    [{ UTS_BROWSER_SESSIONS: 'on', VERCEL: '1', VERCEL_ENV: 'development' }, null],
+    [
+      { UTS_BROWSER_SESSIONS: 'on', VERCEL_ENV: 'development', VERCEL_TARGET_ENV: 'production' },
+      null,
+    ],
+    [{ UTS_BROWSER_SESSIONS: 'on', VERCEL_TARGET_ENV: 'staging' }, null],
   ])('%j serves %s', (runtime, expected) => {
     expect(utsBrowserSessionEnvironment(runtime)).toBe(expected);
-    expect(utsBrowserSessionServingEnvironment(runtime)).toBe(expected);
   });
+});
+
+test('utsBrowserSessionServingEnvironment identifies registered deployments', () => {
+  expect(
+    utsBrowserSessionServingEnvironment({
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+    })
+  ).toBe('production');
+  expect(
+    utsBrowserSessionServingEnvironment({
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'staging',
+    })
+  ).toBeNull();
+  expect(
+    utsBrowserSessionServingEnvironment({
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
+    })
+  ).toBeNull();
 });
 
 describe('hasNextAuthSessionCookie', () => {

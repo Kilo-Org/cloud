@@ -529,15 +529,13 @@ describe('startOpenAiChatGptConnect', () => {
 
   async function loadConnect() {
     const connect = await import('@/lib/auth/openai/connect');
-    const nextAuth = await import('next-auth/react');
     return {
       startOpenAiChatGptConnect: connect.startOpenAiChatGptConnect,
-      signIn: jest.mocked(nextAuth.signIn),
     };
   }
 
   it('creates the account-linking session before starting standalone OpenAI authorization', async () => {
-    const { startOpenAiChatGptConnect, signIn } = await loadConnect();
+    const { startOpenAiChatGptConnect } = await loadConnect();
     const createLinkingSession = jest.fn(async () => ({}));
 
     await startOpenAiChatGptConnect(createLinkingSession);
@@ -551,7 +549,6 @@ describe('startOpenAiChatGptConnect', () => {
     expect(mockAssign).toHaveBeenCalledWith(
       'https://auth.openai.com/api/accounts/authorize?state=s1'
     );
-    expect(signIn).not.toHaveBeenCalled();
     expect(createLinkingSession.mock.invocationCallOrder[0]).toBeLessThan(
       mockFetch.mock.invocationCallOrder[0]
     );
@@ -571,7 +568,7 @@ describe('startOpenAiChatGptConnect', () => {
   });
 
   it('does not start the OpenAI authorization when the linking session fails', async () => {
-    const { startOpenAiChatGptConnect, signIn } = await loadConnect();
+    const { startOpenAiChatGptConnect } = await loadConnect();
     const createLinkingSession = jest.fn(async () => {
       throw new Error('linking session failed');
     });
@@ -581,7 +578,6 @@ describe('startOpenAiChatGptConnect', () => {
     );
     expect(mockFetch).not.toHaveBeenCalled();
     expect(mockAssign).not.toHaveBeenCalled();
-    expect(signIn).not.toHaveBeenCalled();
   });
 });
 

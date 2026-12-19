@@ -51,11 +51,12 @@ describe('checkBrowserSession', () => {
     expect(await checkBrowserSession(undefined, fetchImpl)).toMatchObject({ signedIn: null });
   });
 
-  test('accepts server-verified NextAuth status without any identity fields', async () => {
+  test('rejects retired nextauth family status as unreadable', async () => {
     const nextAuth = { ...status, family: 'nextauth' };
     expect(await checkBrowserSession(undefined, answering(200, nextAuth))).toEqual({
-      kind: 'signed_in',
-      signedIn: nextAuth,
+      kind: 'unavailable',
+      retryAfterSeconds: null,
+      signedIn: null,
     });
   });
 });

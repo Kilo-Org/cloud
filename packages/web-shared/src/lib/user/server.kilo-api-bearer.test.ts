@@ -976,22 +976,6 @@ describe('UTS bearer admission', () => {
     expect(result.authFailedResponse?.status).toBe(401);
   });
 
-  test('a browser session on an opted-in route reads the session as before', async () => {
-    const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
-    mockHeaders.mockResolvedValue(new Headers({ Cookie: 'next-auth.session-token=session' }));
-    mockGetServerSession.mockResolvedValue({
-      kiloUserId: user.id,
-      webSessionPepper: 'current-web-session-pepper',
-      isNewUser: false,
-    });
-
-    const result = await getUserFromAuth(ROUTE);
-
-    expect(result.user?.id).toBe(user.id);
-    expect(result.credential).toBe('session');
-    expect(mockVerifierState).not.toHaveBeenCalled();
-  });
-
   test('an admin route cannot opt in', async () => {
     bearer(await utsToken({ sub: 'any' }));
 
@@ -1565,37 +1549,6 @@ describe('the discovery challenge needs a request that presented no session', ()
     expect(mockVerifierState).not.toHaveBeenCalled();
   }
 
-  test('a NextAuth session revoked by a pepper rotation keeps its 401', async () => {
-    const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
-    mockHeaders.mockResolvedValue(new Headers({ cookie: 'next-auth.session-token=test-session' }));
-    mockGetServerSession.mockResolvedValue({
-      kiloUserId: user.id,
-      webSessionPepper: 'revoked-web-session-pepper',
-    });
-
-    await expectPlainRefusal(await getUserFromAuth(ROUTE), 'Reauthentication required');
-    expect(mockGetServerSession).toHaveBeenCalledTimes(1);
-  });
-
-  test('a NextAuth session naming no account keeps its plain 401', async () => {
-    mockHeaders.mockResolvedValue(new Headers({ cookie: 'next-auth.session-token=test-session' }));
-    mockGetServerSession.mockResolvedValue({
-      kiloUserId: `missing-user-${Math.random()}`,
-      webSessionPepper: null,
-    });
-
-    await expectPlainRefusal(await getUserFromAuth(ROUTE), 'Unauthorized (D)');
-    expect(mockGetServerSession).toHaveBeenCalledTimes(1);
-  });
-
-  test('a NextAuth session without an account id keeps its plain 401', async () => {
-    mockHeaders.mockResolvedValue(new Headers({ cookie: 'next-auth.session-token=test-session' }));
-    mockGetServerSession.mockResolvedValue({ webSessionPepper: null });
-
-    await expectPlainRefusal(await getUserFromAuth(ROUTE), 'Unauthorized');
-    expect(mockGetServerSession).toHaveBeenCalledTimes(1);
-  });
-
   test.each([
     'next-auth.session-token=expired',
     '__Secure-next-auth.session-token=undecodable',
@@ -1624,18 +1577,6 @@ describe('the discovery challenge needs a request that presented no session', ()
       `Bearer ${RESOURCE_METADATA}`
     );
     expect(result.authFailedResponse?.headers.get('cache-control')).toBe('no-store');
-  });
-
-  test('an accepted NextAuth session is answered without discovery', async () => {
-    const user = await insertTestUser();
-    mockHeaders.mockResolvedValue(new Headers({ cookie: 'next-auth.session-token=session' }));
-    mockGetServerSession.mockResolvedValue({ kiloUserId: user.id, webSessionPepper: null });
-
-    const result = await getUserFromAuth(ROUTE);
-
-    expect(result.user?.id).toBe(user.id);
-    expect(result.utsDiscoveryChallenge).toBeUndefined();
-    expect(mockVerifierState).not.toHaveBeenCalled();
   });
 
   describe('a UTS session cookie this deployment did not read', () => {

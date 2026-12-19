@@ -30,7 +30,7 @@ describe('authorization redirect parsing', () => {
 
   it('throws when the expected state is empty', () => {
     expect(() =>
-      parseAuthorizationRedirect(`${redirectBase}?code=the-code&state=${expectedState}`, '')
+      parseAuthorizationRedirect(`${redirectBase}?code=the-code&state=`, '')
     ).toThrow(/state/iu);
   });
 

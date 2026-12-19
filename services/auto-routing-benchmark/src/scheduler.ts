@@ -758,13 +758,7 @@ export async function renewDispatchLease(
         SELECT 1 FROM scheduler_dispatch_lock WHERE id = ?4 AND lease_until > ?5)
     RETURNING token
   `)
-    .bind(
-      DISPATCH_LEASE_ID,
-      token,
-      now + SCHEDULER_DISPATCH_LEASE_MS,
-      DEPLOY_INTENT_ID,
-      now
-    )
+    .bind(DISPATCH_LEASE_ID, token, now + SCHEDULER_DISPATCH_LEASE_MS, DEPLOY_INTENT_ID, now)
     .first<{ token: string }>();
   return renewed !== null;
 }

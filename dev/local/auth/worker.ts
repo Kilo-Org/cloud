@@ -14,7 +14,7 @@ import {
   localGitAssertionJwks,
   localGitEnvelopeVars,
   localGitHubAppIdentityVars,
-  localIdentityFiles,
+  localIdentityProofs,
   localSharedAppSecret,
   localWebJwk,
   privateFile,
@@ -393,13 +393,7 @@ async function main() {
     );
   }
   if (service === 'sts') {
-    const identities = Object.fromEntries(
-      Object.entries(localIdentityFiles()).map(([caller, file]) => [
-        caller,
-        readFileSync(file, 'utf8'),
-      ])
-    );
-    writeFileSync(varsPath, `LOCAL_STS_IDENTITIES='${JSON.stringify(identities)}'\n`);
+    writeFileSync(varsPath, `LOCAL_STS_IDENTITIES='${JSON.stringify(localIdentityProofs())}'\n`);
   } else if (service === 'uts') {
     const handoff = readFileSync(
       privateFile('uts.fixture-handoff', () => randomBytes(32).toString('base64url')),

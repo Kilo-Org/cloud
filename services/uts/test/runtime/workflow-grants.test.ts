@@ -457,9 +457,11 @@ describe('POST /account/workflow-grants', () => {
     );
     const shared = { config: factoryConfig, policies: factoryPolicies, grants: store.access };
     const body = { grant_id: grantId, scope: SANDBOX_V1_SCOPES.use };
-    const token = await stsToken('factory', UTS_WORKFLOW_TOKEN_MINT_SCOPE);
-    const exchange = (fields: typeof body) =>
-      handleWorkflowTokenRequest(mintRequest(fields, token), tokenDeps(shared));
+    const exchange = async (fields: typeof body) =>
+      handleWorkflowTokenRequest(
+        mintRequest(fields, await stsToken('factory', UTS_WORKFLOW_TOKEN_MINT_SCOPE)),
+        tokenDeps(shared)
+      );
     expect((await exchange(body)).status).toBe(403);
 
     const response = await call(

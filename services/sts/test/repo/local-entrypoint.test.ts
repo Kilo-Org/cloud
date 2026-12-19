@@ -101,6 +101,8 @@ describe('local policies', () => {
     const cloudAgent = policies.get('development', 'cloud-agent-next');
     expect(factory?.audiences).toEqual(['uts']);
     expect(factory?.scopes).toEqual([STS_UTS_WORKFLOW_TOKEN_MINT.scope]);
+    expect(factory?.secrets).toEqual([]);
+    expect(policies.get('production', 'factory')).toBeNull();
     expect(cloudAgent?.audiences).toContain('uts');
     expect(cloudAgent?.scopes).toContain(STS_UTS_WORKFLOW_GRANT_VERIFY.scope);
     expect(cloudAgent?.scopes).not.toContain(STS_UTS_WORKFLOW_TOKEN_MINT.scope);

@@ -14,20 +14,20 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
 import { parseEnv } from 'node:util';
 import { z } from 'zod';
 import { generateEnvelopeKeypair, LOCAL_ENVELOPE_KEY_SPECS } from '../envelope-keys';
 import { authDir } from './paths';
 
-export const nodeWorkloads = ['web', 'ai-gateway', 'dev-stack', 'cloud-agent-next'] as const;
+const httpWorkloads = ['web', 'ai-gateway', 'dev-stack', 'cloud-agent-next', 'factory'] as const;
 
-export function privateFile(name: string, create: () => string): string {
-  mkdirSync(authDir, { recursive: true, mode: 0o700 });
-  const path = join(authDir, name);
+export function privateFile(name: string, create: () => string, directory = authDir): string {
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const path = join(directory, name);
   if (!existsSync(path)) {
-    const temporary = join(authDir, `.${randomBytes(16).toString('hex')}`);
+    const temporary = join(directory, `.${randomBytes(16).toString('hex')}`);
     try {
       writeFileSync(temporary, create(), { flag: 'wx', mode: 0o600 });
       linkSync(temporary, path);
@@ -44,12 +44,26 @@ export function privateFile(name: string, create: () => string): string {
   return path;
 }
 
-export function localIdentityFiles() {
+export function localIdentityFiles(directory = authDir) {
   return Object.fromEntries(
-    nodeWorkloads.map(workload => [
+    httpWorkloads.map(workload => [
       workload,
-      privateFile(`${workload}.identity`, () => randomBytes(32).toString('base64url')),
+      privateFile(`${workload}.identity`, () => randomBytes(32).toString('base64url'), directory),
     ])
+  );
+}
+
+export function localIdentityProofs(directory = authDir) {
+  return Object.fromEntries(
+    Object.entries(localIdentityFiles(directory)).map(([workload, file]) => {
+      const proof = readFileSync(file, 'utf8');
+      if (!/^[A-Za-z0-9_-]{43}$/.test(proof)) {
+        throw new Error(
+          `Invalid local STS proof: ${basename(file)}. Stop the stack, remove that file and restart.`
+        );
+      }
+      return [workload, proof];
+    })
   );
 }
 

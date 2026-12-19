@@ -1,12 +1,45 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 
 import {
+  localIdentityFiles,
+  localIdentityProofs,
   resolveLocalGitHubAppIdentityVars,
   resolveLocalGitHubAppSecrets,
   resolveSharedSecret,
 } from './state.js';
+
+void test('Factory receives a private, independent identity that persists until rotated', t => {
+  const parent = mkdtempSync(join(tmpdir(), 'local-factory-sts-'));
+  t.after(() => rmSync(parent, { recursive: true, force: true }));
+  const directory = join(parent, 'dev-auth');
+  const files = localIdentityFiles(directory);
+  const path = files.factory;
+  assert.equal(path, join(directory, 'factory.identity'));
+  assert.equal(statSync(directory).mode & 0o777, 0o700);
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+  const first = readFileSync(path, 'utf8');
+  assert.ok(/^[A-Za-z0-9_-]{43}$/.test(first));
+  assert.ok(
+    Object.values(files).every(file => file === path || readFileSync(file, 'utf8') !== first)
+  );
+  assert.ok(readFileSync(localIdentityFiles(directory).factory, 'utf8') === first);
+
+  rmSync(path);
+  assert.ok(readFileSync(localIdentityFiles(directory).factory, 'utf8') !== first);
+  assert.ok(localIdentityProofs(directory).factory === readFileSync(path, 'utf8'));
+  writeFileSync(path, 'malformed');
+  assert.throws(() => localIdentityProofs(directory), /Invalid local STS proof: factory.identity/);
+  chmodSync(path, 0o644);
+  assert.throws(
+    () => localIdentityFiles(directory),
+    /Local auth file is not private: factory.identity/
+  );
+});
 
 void test('resolveSharedSecret uses the env file value when the environment is unset', () => {
   assert.equal(

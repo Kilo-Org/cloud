@@ -124,8 +124,8 @@ type GitTokenKmsEncryptFailure =
  * unused DEK and belongs in a `finally`.
  */
 export type PreparedGitTokenKmsSeals<Kind extends string> = {
-  seal(kind: Kind, plaintext: string): Promise<string>;
-  wipe(): void;
+  seal: (kind: Kind, plaintext: string) => Promise<string>;
+  wipe: () => void;
 };
 
 export type GitTokenKmsPrepareResult<Kind extends string> =

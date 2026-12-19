@@ -21,11 +21,13 @@ import { browserSessions, secretCrudConfirmations, webauthnChallenges } from '..
 import { roleAllowsScopes } from '../grants/refresh-queries';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
+  authorityAnswerVersion,
+  authorityFenceSql,
   authorityForBoundRow,
   browserSessionSatisfiesOrgSso,
-  lockSelectedOrgAuthority,
   orgAuthorityIsMember,
   orgAuthorityRole,
+  orgAuthorityUnavailable,
 } from '../subjects/selected-sso';
 import { accessTokenLifetimeSeconds } from './mint';
 
@@ -47,12 +49,8 @@ export async function mintBrowserToken(
   // same statement carries the transaction `now()` and the freshness flags, so neither the mint
   // time nor a touch/step-up decision needs a second clock read.
   const hash = byteaParameter(input.handleHash);
-  const { state, proofAccepted, connectionLive } = await webSessionStateWithAssertion(
-    tx,
-    hash,
-    assertion,
-    sessionSso
-  );
+  const { state, proofAccepted, connectionLive, subjectLocked } =
+    await webSessionStateWithAssertion(tx, hash, assertion, sessionSso, true);
   if (state?.sessionLive && !state.accountActive && state.accountHeld) {
     return { outcome: 'temporarily_unavailable' };
   }
@@ -84,6 +82,11 @@ export async function mintBrowserToken(
       return { outcome: 'invalid_session' };
     }
   }
+  if (!subjectLocked) orgAuthorityUnavailable();
+  // The shared subject lock was acquired in the snapshot statement, strictly before the
+  // row-lock statements below, so their projected authority fence reads a fresh snapshot.
+  const boundAuthority = authorityForBoundRow(orgId, authority);
+  const fenceVersion = orgId === null ? undefined : authorityAnswerVersion(boundAuthority);
   const needs_touch = state.needsTouch;
   const fresh_passkey = state.freshPasskey;
   let touch = false;
@@ -94,7 +97,7 @@ export async function mintBrowserToken(
     // of last_seen_at/idle_expires_at. SKIP LOCKED lets followers skip the touch instead of
     // queuing behind the winner.
     const [claimed] = await tx
-      .select({ id: session.id })
+      .select({ id: session.id, fenced: authorityFenceSql(live.accountId, fenceVersion) })
       .from(session)
       .where(
         and(
@@ -105,6 +108,7 @@ export async function mintBrowserToken(
         )
       )
       .for('no key update', { skipLocked: true });
+    if (claimed?.fenced) orgAuthorityUnavailable();
     touch = claimed !== undefined;
   }
   if (!touch) {
@@ -113,26 +117,25 @@ export async function mintBrowserToken(
     // complete. SHARE is compatible across concurrent mints, so followers wake up and complete in
     // parallel once the touch commits, reading the refreshed deadline.
     const [current] = await tx
-      .select({ id: session.id, deadline })
+      .select({
+        id: session.id,
+        deadline,
+        fenced: authorityFenceSql(live.accountId, fenceVersion),
+      })
       .from(session)
       .where(
         and(eq(session.id, live.id), eq(session.handleHash, hash), eq(session.status, 'active'))
       )
       .for('share');
     if (!current) return { outcome: 'invalid_session' };
+    if (current.fenced) orgAuthorityUnavailable();
     sessionDeadline = new Date(current.deadline);
   }
-  // The session row is locked above, but that re-read checks only id/handle/status. Run the
-  // subject-wide prepared-hold fence for personal mints too (the org path runs the same fence
-  // with its answer below): a hold that commits after the snapshot must not still mint.
-  if (orgId === null) await lockSelectedOrgAuthority(tx, live.accountId);
   let orgRole: UtsOrgRole | null = null;
   if (inheritedMembership !== undefined && orgId === null) return { outcome: 'org_denied' };
   if (orgId !== null) {
     // Web's live answer already carries inherited memberships, so an asserted inherited role
     // proves nothing on its own: the live membership, its SSO proof and its role decide.
-    authorityForBoundRow(orgId, authority);
-    await lockSelectedOrgAuthority(tx, live.accountId, authority);
     if (!orgAuthorityIsMember(authority) || !browserSessionSatisfiesOrgSso(authority, live))
       return { outcome: 'org_denied' };
     orgRole = orgAuthorityRole(authority);

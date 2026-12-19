@@ -1934,7 +1934,11 @@ describe('FeedReader entrypoint', () => {
       CF_VERSION_METADATA: { ...VERSION, id: `reader-widget-${args.caller}` },
     });
     expect(
-      await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'], undefined, auth.token)
+      await reader.widgetRevocations(
+        ['00000000-0000-4000-8000-000000000001'],
+        undefined,
+        auth.token
+      )
     ).toEqual(args.answer);
     expect(status).toHaveBeenCalledTimes(args.answer.status === 'ok' ? 1 : 0);
     await waitOnExecutionContext(ctx);

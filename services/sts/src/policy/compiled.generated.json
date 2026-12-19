@@ -3451,6 +3451,19 @@
       "uts:tickets.redeem"
     ]
   },
+  "sts.yaml": {
+    "workload": "sts",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "worker-binding"
+    },
+    "secrets": [],
+    "scopes": [
+      "uts-feed:revocation.read"
+    ]
+  },
   "usage-ingest.yaml": {
     "workload": "usage-ingest",
     "environments": [

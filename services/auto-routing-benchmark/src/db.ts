@@ -4728,6 +4728,48 @@ export async function recordPublishedDesiredPairs(
   return result.meta.changes ?? 0;
 }
 
+function parseRoutingTable(
+  tableRow: RoutingTableRow,
+  candidateRows: RoutingTableCandidateRow[]
+): RoutingTable | null {
+  const assembled = rowsToRoutingTable(tableRow, candidateRows);
+  const parsed = RoutingTableSchema.safeParse(assembled);
+  if (!parsed.success) {
+    console.warn(
+      JSON.stringify({
+        event: 'routing_table_invalid',
+        run_id: tableRow.run_id,
+        error: parsed.error.message,
+      })
+    );
+    return null;
+  }
+  return parsed.data;
+}
+
+/**
+ * Latest publication identity of a router, read without loading the routing table's
+ * candidate rows or validating its routes. Pointer sync only needs `version publishedAt`;
+ * the table row's metadata must still parse, so a row with invalid metadata is treated as
+ * absent by pointer sync. Response loading validates the full table, and a null publication
+ * clears any pointer written for a route-invalid table.
+ */
+export async function getLatestRoutingTablePublication(
+  db: D1Database,
+  router: AutoRouter = 'efficient'
+): Promise<{ version: string; publishedAt: string } | null> {
+  const tableRow = await drizzle(db)
+    .select()
+    .from(routingTables)
+    .where(eq(routingTables.router, router))
+    .orderBy(desc(routingTables.published_at))
+    .limit(1)
+    .get();
+
+  if (!tableRow || parseRoutingTable(tableRow, []) === null) return null;
+  return { version: tableRow.run_id, publishedAt: tableRow.published_at };
+}
+
 export async function getLatestRoutingTable(
   db: D1Database,
   router: AutoRouter = 'efficient'
@@ -4754,21 +4796,11 @@ export async function getLatestRoutingTable(
     .where(eq(routingTableCandidates.run_id, tableRow.run_id))
     .orderBy(routingTableCandidates.route_key, routingTableCandidates.rank);
 
-  const assembled = rowsToRoutingTable(tableRow, candidateRows);
-  const parsed = RoutingTableSchema.safeParse(assembled);
-  if (!parsed.success) {
-    console.warn(
-      JSON.stringify({
-        event: 'routing_table_invalid',
-        run_id: tableRow.run_id,
-        error: parsed.error.message,
-      })
-    );
-    return null;
-  }
+  const table = parseRoutingTable(tableRow, candidateRows);
+  if (table === null) return null;
 
   return {
-    table: parsed.data,
+    table,
     publishedAt: tableRow.published_at,
     desiredPairs: tableRow.desired_pairs ?? null,
   };

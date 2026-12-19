@@ -1,4 +1,8 @@
-import type { WorktreeChangesFile } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
+import type {
+  GetWorktreeChangesOutput,
+  GetWorktreeFileOutput,
+  WorktreeChangesFile,
+} from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
 import type { SessionStub } from '../sandbox-session/session-stub.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
@@ -6,6 +10,7 @@ import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
 import { V1Failure, notFound, unavailable } from './errors.js';
 import { listWorkspaceChats } from './workspaces.js';
+import type { V1WorkspaceControl } from './workspace-peer.js';
 
 /** The capture scope a changed file is listed under; a file read must name it exactly. */
 type WorktreeChangesScope = NonNullable<WorktreeChangesFile['scope']>;
@@ -44,10 +49,15 @@ function assertHasRepository(workspace: WorkspaceSpecRecord | null): void {
   if (workspace?.spec.mode === 'blank') throw noRepository();
 }
 
+function changesUnavailable(): V1Failure {
+  return unavailable('changes_unavailable', 'The workspace changes are unavailable', 2);
+}
+
 /**
- * The first root session of the worktree whose shared capture exists. Any root reads the same
- * durable capture, and a sibling that has not reported yet is skipped instead of read as empty.
- * A root without a cloud session id cannot serve a capture and is never asked. A Durable Object
+ * The first root session of the worktree whose shared capture exists. The Sandbox DO owns the
+ * shared capture, but a worktree that has not migrated yet can still hold its only capture in
+ * Session DO storage; reading one of those sessions seeds the Sandbox DO before serving it. A
+ * root without a cloud session id cannot serve a capture and is never asked. A Durable Object
  * failure is kept and rethrown, so an outage stays a retryable 5xx instead of "not captured".
  */
 async function captureSession(
@@ -69,9 +79,7 @@ async function captureSession(
       lastError = error;
     }
   }
-  if (lastError !== undefined) {
-    throw unavailable('changes_unavailable', 'The workspace changes are unavailable', 2);
-  }
+  if (lastError !== undefined) throw changesUnavailable();
   return null;
 }
 
@@ -82,12 +90,20 @@ async function captureSession(
 export async function readChangesCapture(
   env: Env,
   auth: V1Auth,
+  control: Pick<V1WorkspaceControl, 'getSavedWorktreeChanges'>,
   worktreeId: string,
   workspace: WorkspaceSpecRecord | null
 ): Promise<ChangesCapture> {
   assertHasRepository(workspace);
-  const capture = await captureSession(env, auth, worktreeId);
-  const snapshot = capture?.states.snapshot ?? null;
+  let snapshot: GetWorktreeChangesOutput['snapshot'];
+  try {
+    snapshot = (await control.getSavedWorktreeChanges(worktreeId)).snapshot;
+  } catch {
+    throw changesUnavailable();
+  }
+  if (snapshot === null) {
+    snapshot = (await captureSession(env, auth, worktreeId))?.states.snapshot ?? null;
+  }
   if (snapshot === null) throw notCaptured();
   return {
     revision: snapshot.revision,
@@ -108,18 +124,32 @@ export async function readChangesCapture(
 export async function readChangeFile(
   env: Env,
   auth: V1Auth,
+  control: Pick<V1WorkspaceControl, 'getSavedWorktreeFile'>,
   worktreeId: string,
   workspace: WorkspaceSpecRecord | null,
   query: { path: string; scope?: WorktreeChangesScope; revision: number }
 ): Promise<Response> {
   assertHasRepository(workspace);
-  const capture = await captureSession(env, auth, worktreeId);
-  if (capture === null) throw notCaptured();
-  const result = await capture.stub.getWorktreeFile({
+  const fileQuery = {
     path: query.path,
     ...(query.scope === undefined ? {} : { scope: query.scope }),
     expectedRevision: query.revision,
-  });
+  };
+  let result: GetWorktreeFileOutput;
+  try {
+    result = await control.getSavedWorktreeFile(worktreeId, fileQuery);
+  } catch {
+    throw changesUnavailable();
+  }
+  if (result.status === 'not_captured') {
+    const capture = await captureSession(env, auth, worktreeId);
+    if (capture === null) throw notCaptured();
+    try {
+      result = await capture.stub.getWorktreeFile(fileQuery);
+    } catch {
+      throw changesUnavailable();
+    }
+  }
   switch (result.status) {
     case 'available':
     case 'omitted': {

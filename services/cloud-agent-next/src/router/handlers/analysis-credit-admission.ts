@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
+import { analysisCreditAdmissionResultSchema } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { authorizeBotSession, botGrantDenied } from '../../bot-work-grant.js';
 import { validateBalanceOnly } from '../../balance-validation.js';
 import { protectedProcedure } from '../auth.js';
@@ -9,11 +10,7 @@ import {
   sameOrganizationId,
 } from '../../shared/organization-id.js';
 
-export const analysisCreditAdmissionResultSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('admitted') }),
-  z.object({ outcome: z.literal('insufficient_credits'), message: z.string() }),
-  z.object({ outcome: z.literal('unavailable'), message: z.string() }),
-]);
+export { analysisCreditAdmissionResultSchema };
 
 /**
  * Reads the credit admission that `initiateFromKilocodeSessionV2` will apply.

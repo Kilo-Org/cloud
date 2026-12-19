@@ -35,10 +35,12 @@ export type { Owner, MCPServerConfig } from './types.js';
 
 export {
   CLOUD_AGENT_NEXT_BILLING_ERROR_PATTERNS,
+  analysisCreditAdmissionResultSchema,
   createCloudAgentNextFetchClient,
   isCloudAgentNextBillingErrorBody,
 } from './cloud-agent-next-client.js';
 export type {
+  AnalysisCreditAdmissionResult,
   CloudAgentNextFetchClient,
   CallbackTarget,
   CloudAgentTerminalReason,

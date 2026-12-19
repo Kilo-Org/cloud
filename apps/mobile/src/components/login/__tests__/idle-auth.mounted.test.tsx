@@ -241,9 +241,7 @@ function legalLinkRow(root: I): I {
 function mainColumn(root: I): I {
   const columns = root.findAll(
     n =>
-      typeof n.type === 'string' &&
-      (n.type as string) === 'View' &&
-      n.props.className === 'gap-6'
+      typeof n.type === 'string' && (n.type as string) === 'View' && n.props.className === 'gap-6'
   );
   expect(columns).toHaveLength(1);
   return columns[0] as I;
@@ -1455,9 +1453,7 @@ describe('IdleAuth sign-in hierarchy', () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>(), undefined, { compact: true });
     const columns = renderer.root.findAll(
       n =>
-        typeof n.type === 'string' &&
-        (n.type as string) === 'View' &&
-        n.props.className === 'gap-3'
+        typeof n.type === 'string' && (n.type as string) === 'View' && n.props.className === 'gap-3'
     );
     expect(columns).toHaveLength(1);
     const column = columns[0];

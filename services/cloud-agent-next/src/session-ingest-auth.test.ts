@@ -8,6 +8,11 @@ import {
 } from './session-ingest-auth.js';
 
 const BROKER_KEY = 'synthetic-cloud-agent-next-test-broker-key';
+const stsEnv = (STS: MintBinding) => ({
+  STS,
+  STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
+  STS_ENVIRONMENT: 'production',
+});
 
 function mintingSts(token: string) {
   const requested: { audience: string; scope: string }[] = [];
@@ -52,12 +57,7 @@ describe('sessionIngest', () => {
     const sts = mintingSts('sts-session-ingest-token');
     const ingest = fakeIngest();
     const waitUntil = vi.fn();
-    const env = {
-      SESSION_INGEST: ingest.binding,
-      STS: sts.binding,
-      STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
-      STS_ENVIRONMENT: 'production',
-    };
+    const env = { SESSION_INGEST: ingest.binding, ...stsEnv(sts.binding) };
 
     await sessionIngest(env, { waitUntil }).createSessionForCloudAgent(createParams);
     await sessionIngest(env, { waitUntil }).resolveTenantCloudAgentRootSession(null, {
@@ -106,23 +106,19 @@ describe('sessionIngest', () => {
   });
 
   it('forwards fetch untouched', async () => {
+    const sts = mintingSts('sts-session-ingest-token');
     const ingest = fakeIngest();
     const request = new Request('https://session-ingest/internal/session/x/export');
-    await sessionIngest({ SESSION_INGEST: ingest.binding }).fetch(request);
-    expect(ingest.fetch).toHaveBeenCalledWith(request);
+    await sessionIngest({ SESSION_INGEST: ingest.binding, ...stsEnv(sts.binding) }).fetch(request);
+    expect(ingest.fetch.mock.calls).toEqual([[request]]);
+    expect(sts.requested).toEqual([]);
   });
 });
 
 describe('sessionIngestAuthHeaders', () => {
   it('carries the minted token as a bearer service authorization header', async () => {
     const sts = mintingSts('sts-export-token');
-    await expect(
-      sessionIngestAuthHeaders({
-        STS: sts.binding,
-        STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
-        STS_ENVIRONMENT: 'production',
-      })
-    ).resolves.toEqual({
+    await expect(sessionIngestAuthHeaders(stsEnv(sts.binding))).resolves.toEqual({
       [SESSION_INGEST_SERVICE_AUTHORIZATION_HEADER]: 'Bearer sts-export-token',
     });
   });

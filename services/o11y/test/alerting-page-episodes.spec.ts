@@ -333,6 +333,32 @@ function makeConcurrencyTracker() {
   };
 }
 
+function createDeferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(r => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+async function settlesWithin(promise: Promise<void>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise.then(() => true),
+      new Promise<boolean>(resolve => {
+        timer = setTimeout(() => resolve(false), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function fetchUrl(input: RequestInfo | URL): string {
+  return typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+}
+
 function trackKvIo(kv: KVNamespace) {
   const getTracker = makeConcurrencyTracker();
   const putTracker = makeConcurrencyTracker();
@@ -1140,5 +1166,232 @@ describe('evaluateAlerts SLO page episodes', () => {
         JSON.stringify({ active: true, consecutiveBelowCount: 1 })
       );
     }
+  });
+
+  it('loads error-rate and TTFB configs concurrently', async () => {
+    const kv = makeKv();
+    const bothStarted = createDeferred();
+    const started = new Set<string>();
+    let timedOut = false;
+    const configNamespace = {
+      idFromName: () => 'global' as unknown as DurableObjectId,
+      get: () => ({
+        list: async () => {
+          started.add('error_rate');
+          if (started.size === 2) bothStarted.resolve();
+          if (!timedOut && !(await settlesWithin(bothStarted.promise, 100))) timedOut = true;
+          return [errorConfig];
+        },
+        listTtfb: async () => {
+          started.add('ttfb');
+          if (started.size === 2) bothStarted.resolve();
+          if (!timedOut && !(await settlesWithin(bothStarted.promise, 100))) timedOut = true;
+          return [ttfbConfig];
+        },
+      }),
+    } as unknown as Env['ALERT_CONFIG_DO'];
+    const { fetchFn } = makeFetch({ mode: 'below', backlog: 0 });
+    vi.stubGlobal('fetch', fetchFn);
+
+    await evaluateAlerts(makeEnv(kv, configNamespace));
+
+    expect(timedOut).toBe(false);
+    expect(started.size).toBe(2);
+  });
+
+  it('evaluates error-rate and TTFB page windows concurrently', async () => {
+    const kv = makeKv();
+    const allStarted = createDeferred();
+    const signatures = new Set<string>();
+    let timedOut = false;
+    const { fetchFn } = makeFetch({ mode: 'below', backlog: 0 });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = fetchUrl(input);
+        if (url.endsWith('/analytics_engine/sql')) {
+          const sql = requestBody(init);
+          const interval = /INTERVAL '(\d+)' MINUTE/.exec(sql)?.[1];
+          if (interval === '5' || interval === '30') {
+            const signature = `${sql.includes('double1 >') ? 'ttfb' : 'error'}:${interval}`;
+            if (!signatures.has(signature)) {
+              signatures.add(signature);
+              if (signatures.size === 4) allStarted.resolve();
+              if (!timedOut && !(await settlesWithin(allStarted.promise, 100))) timedOut = true;
+            }
+          }
+        }
+        return fetchFn(input, init);
+      })
+    );
+
+    await evaluateAlerts(makeEnv(kv));
+
+    expect(timedOut).toBe(false);
+    expect([...signatures].sort()).toEqual(['error:30', 'error:5', 'ttfb:30', 'ttfb:5']);
+  });
+
+  it('runs the five infrastructure evaluators concurrently', async () => {
+    const kv = makeKv();
+    const allStarted = createDeferred();
+    const categories = new Set<string>();
+    let timedOut = false;
+    const { fetchFn } = makeFetch({ mode: 'below', backlog: 0 });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = fetchUrl(input);
+        let category: string | undefined;
+        if (url.includes('/containers/')) category = 'containers';
+        else if (url.includes('/queues?name=usage-ingest-processing-eu')) category = 'usage';
+        else if (url.includes('/queues?name=usage-ingest-processing-dlq-eu')) category = 'dlq';
+        else if (url.includes('/queues?name=usage-ingest-enkrypt-dlq-eu')) category = 'enkrypt';
+        else if (url.includes(`/queues/${MONITORED_QUEUE_ID}/metrics`)) category = 'session';
+        if (category && !categories.has(category)) {
+          categories.add(category);
+          if (categories.size === 5) allStarted.resolve();
+          if (!timedOut && !(await settlesWithin(allStarted.promise, 100))) timedOut = true;
+        }
+        return fetchFn(input, init);
+      })
+    );
+
+    await evaluateAlerts(makeEnv(kv));
+
+    expect(timedOut).toBe(false);
+    expect(categories.size).toBe(5);
+  });
+
+  it('evaluates error-rate and TTFB ticket windows concurrently', async () => {
+    const kv = makeKv();
+    const bothStarted = createDeferred();
+    const kinds = new Set<string>();
+    let timedOut = false;
+    const { fetchFn } = makeFetch({ mode: 'below', backlog: 0 });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = fetchUrl(input);
+        if (url.endsWith('/analytics_engine/sql')) {
+          const sql = requestBody(init);
+          if (sql.includes("INTERVAL '360' MINUTE")) {
+            const kind = sql.includes('double1 >') ? 'ttfb' : 'error';
+            if (!kinds.has(kind)) {
+              kinds.add(kind);
+              if (kinds.size === 2) bothStarted.resolve();
+              if (!timedOut && !(await settlesWithin(bothStarted.promise, 100))) timedOut = true;
+            }
+          }
+        }
+        return fetchFn(input, init);
+      })
+    );
+
+    await evaluateAlerts(makeEnv(kv));
+
+    expect(timedOut).toBe(false);
+    expect([...kinds].sort()).toEqual(['error', 'ttfb']);
+  });
+
+  it('runs error-rate and TTFB recovery scans concurrently under the shared I/O bound', async () => {
+    const models = ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7'];
+    const kv = makeKv();
+    const getTracker = makeConcurrencyTracker();
+    const putTracker = makeConcurrencyTracker();
+    const typed = kv as unknown as {
+      get: (key: string) => Promise<string | null>;
+      put: (key: string, value: string, options?: unknown) => Promise<void>;
+    };
+    const baseGet = typed.get;
+    const basePut = typed.put;
+    const bothStarted = createDeferred();
+    const kinds = new Set<string>();
+    let timedOut = false;
+    typed.get = async (key: string) => {
+      const kind = /o11y:episode:page:(error_rate|ttfb):/.exec(key)?.[1];
+      if (kind && !kinds.has(kind)) {
+        kinds.add(kind);
+        if (kinds.size === 2) bothStarted.resolve();
+        if (!timedOut && !(await settlesWithin(bothStarted.promise, 100))) timedOut = true;
+      }
+      return getTracker.track(() => baseGet(key));
+    };
+    typed.put = (key: string, value: string, options?: unknown) =>
+      putTracker.track(() => basePut(key, value, options));
+
+    for (const model of models) {
+      kv.store.set(
+        `o11y:episode:page:error_rate:openai:${model}:kilo-gateway`,
+        JSON.stringify({ active: true, consecutiveBelowCount: 0 })
+      );
+      kv.store.set(
+        `o11y:episode:page:ttfb:openai:${model}:kilo-gateway`,
+        JSON.stringify({ active: true, consecutiveBelowCount: 0 })
+      );
+    }
+    const { fetchFn } = makeFetch({
+      mode: 'empty',
+      backlog: 0,
+      rows: sql => {
+        if (sql.includes('double1 >')) {
+          return models.map(model => ({
+            provider: 'openai',
+            model,
+            client_name: 'kilo-gateway',
+            weighted_slow: 0,
+            weighted_total: 10_000,
+          }));
+        }
+        if (sql.includes("blob4 = '1'")) {
+          return models.map(model => ({
+            provider: 'openai',
+            model,
+            client_name: 'kilo-gateway',
+            weighted_errors: 0,
+            weighted_total: 10_000,
+          }));
+        }
+        return [];
+      },
+    });
+    vi.stubGlobal('fetch', fetchFn);
+    const errorConfigs = models.map(model => ({ ...errorConfig, model }));
+    const ttfbConfigs = models.map(model => ({ ...ttfbConfig, model }));
+
+    await evaluateAlerts(makeEnv(kv, makeConfigNamespace(errorConfigs, ttfbConfigs)));
+
+    expect(timedOut).toBe(false);
+    expect(getTracker.peak).toBe(6);
+    expect(putTracker.peak).toBe(6);
+    for (const model of models) {
+      for (const alertType of ['error_rate', 'ttfb']) {
+        expect(kv.store.get(`o11y:episode:page:${alertType}:openai:${model}:kilo-gateway`)).toBe(
+          JSON.stringify({ active: true, consecutiveBelowCount: 1 })
+        );
+      }
+    }
+  });
+
+  it('pages a dimension once when concurrent page windows observe the same breach', async () => {
+    const kv = makeKv();
+    const typed = kv as unknown as { get: (key: string) => Promise<string | null> };
+    const baseGet = typed.get;
+    typed.get = async (key: string) => {
+      await new Promise(resolve => setTimeout(resolve, 20));
+      return baseGet(key);
+    };
+    const state: { mode: SampleMode; backlog: number } = { mode: 'above', backlog: 0 };
+    const { fetchFn, slackMessages } = makeFetch(state);
+    vi.stubGlobal('fetch', fetchFn);
+
+    await evaluateAlerts(makeEnv(kv, makeConfigNamespace([errorConfig], [])));
+
+    const errorPages = slackMessages.filter(
+      message =>
+        message.webhook === PAGE_WEBHOOK &&
+        JSON.stringify(message.body).includes('LLM Error Rate SLO Breach')
+    );
+    expect(errorPages).toHaveLength(1);
+    expect(kv.gets.get(ERROR_EPISODE_KEY)).toBe(1);
   });
 });

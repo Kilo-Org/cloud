@@ -4,7 +4,10 @@ import jwt from 'jsonwebtoken';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { SessionReadUnavailableError } from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
 import { CLOUD_AGENT_SELF_TARGET_REFUSAL_MESSAGE } from '@kilocode/web-shared/lib/trpc/cloud-agent-self-target';
-import { CLOUD_AGENT_SELF_TARGET_ERROR_CODE } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  CLOUD_AGENT_SELF_TARGET_ERROR_CODE,
+  WRAPPER_SOCKET_LOSS_ERROR_CODE,
+} from '@kilocode/app-shared/cloud-agent-error';
 import {
   cli_sessions_v2,
   cloud_agent_pending_uploads,
@@ -679,13 +682,18 @@ describe('cloudAgentNextRouter session read failures', () => {
   const cloudAgentSessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
 
   /** A cloud-agent Worker error envelope, as the tRPC client surfaces it. */
-  function workerTrpcError(code: string, httpStatus: number, retryable: boolean) {
+  function workerTrpcError(
+    code: string,
+    httpStatus: number,
+    retryable: boolean,
+    clientCode = code
+  ) {
     return new TRPCClientError(`Worker ${code}`, {
       result: {
         error: {
           code: -32603,
           message: `Worker ${code}`,
-          data: { code, httpStatus, clientError: { code, message: code, retryable } },
+          data: { code, httpStatus, clientError: { code: clientCode, message: code, retryable } },
         },
       },
     });
@@ -978,8 +986,14 @@ describe('cloudAgentNextRouter session read failures', () => {
 
     it.each([
       [
-        'a Worker outage',
-        () => workerTrpcError('SERVICE_UNAVAILABLE', 503, true),
+        'a marked wrapper socket loss',
+        () =>
+          workerTrpcError(
+            'SERVICE_UNAVAILABLE',
+            503,
+            true,
+            WRAPPER_SOCKET_LOSS_ERROR_CODE
+          ),
         'worker_unavailable',
       ],
       ['a Worker timeout', () => workerTrpcError('TIMEOUT', 408, true), 'worker_unavailable'],
@@ -1013,7 +1027,34 @@ describe('cloudAgentNextRouter session read failures', () => {
       }
     );
 
-    it('answers a transport network failure as unavailable without an internal error', async () => {
+    it('answers an unmarked Worker SERVICE_UNAVAILABLE as a reportable 503', async () => {
+      const cause = workerTrpcError('SERVICE_UNAVAILABLE', 503, true);
+      readMock().mockRejectedValueOnce(cause);
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        const thrown = await read({ cloudAgentSessionId }).then(
+          () => undefined,
+          (error: unknown) => error
+        );
+
+        expect(thrown).toBeInstanceOf(TRPCError);
+        expect(thrown).not.toBeInstanceOf(SessionReadUnavailableError);
+        expect(thrown).toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+          message: unavailableMessage,
+          cause,
+        });
+        expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+          type: 'session_read_unavailable',
+          path: procedure,
+          causeClass: 'worker_unavailable',
+        });
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    it('answers a transport network failure as the typed retryable error', async () => {
       readMock().mockRejectedValueOnce(TRPCClientError.from(new TypeError('fetch failed')));
 
       const thrown = await read({ cloudAgentSessionId }).then(
@@ -1021,11 +1062,11 @@ describe('cloudAgentNextRouter session read failures', () => {
         (error: unknown) => error
       );
 
-      expect(thrown).toBeInstanceOf(TRPCError);
+      expect(thrown).toBeInstanceOf(SessionReadUnavailableError);
       expect(thrown).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message: unavailableMessage });
     });
 
-    it('answers a Worker not-ready precondition as unavailable instead of an internal error', async () => {
+    it('answers a Worker not-ready precondition as the typed retryable error', async () => {
       readMock().mockRejectedValueOnce(workerTrpcError('PRECONDITION_FAILED', 412, false));
 
       const thrown = await read({ cloudAgentSessionId }).then(
@@ -1033,12 +1074,27 @@ describe('cloudAgentNextRouter session read failures', () => {
         (error: unknown) => error
       );
 
-      expect(thrown).toBeInstanceOf(TRPCError);
+      expect(thrown).toBeInstanceOf(SessionReadUnavailableError);
       expect(thrown).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message: unavailableMessage });
     });
 
-    it('answers a Worker outage as an HTTP 503', async () => {
-      readMock().mockRejectedValueOnce(workerTrpcError('SERVICE_UNAVAILABLE', 503, true));
+    it.each([
+      [
+        'a marked wrapper socket loss',
+        () =>
+          workerTrpcError(
+            'SERVICE_UNAVAILABLE',
+            503,
+            true,
+            WRAPPER_SOCKET_LOSS_ERROR_CODE
+          ),
+      ],
+      [
+        'an unmarked Worker SERVICE_UNAVAILABLE',
+        () => workerTrpcError('SERVICE_UNAVAILABLE', 503, true),
+      ],
+    ])('answers %s as an HTTP 503', async (_label, createError) => {
+      readMock().mockRejectedValueOnce(createError());
       const log = jest.spyOn(console, 'log').mockImplementation(() => {});
       try {
         const { cloudAgentNextRouter } = await import('./cloud-agent-next-router');

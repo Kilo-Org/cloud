@@ -4,6 +4,7 @@ import { inspect } from 'node:util';
 import jwt from 'jsonwebtoken';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { SessionReadUnavailableError } from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
+import { WRAPPER_SOCKET_LOSS_ERROR_CODE } from '@kilocode/app-shared/cloud-agent-error';
 import { DrizzleQueryError } from 'drizzle-orm';
 import type * as TrpcInitModule from '@kilocode/web-shared/lib/trpc/init';
 import type { createWorktreeChat as CreateWorktreeChat } from '@/lib/cloud-agent-next/worktree-chat';
@@ -895,13 +896,18 @@ describe('organizationCloudAgentNextRouter board and activity session read failu
   const input = { organizationId: ORGANIZATION_ID, cloudAgentSessionId };
   const unavailableMessage = 'Session state is temporarily unavailable. Try again.';
 
-  function workerTrpcError(code: string, httpStatus: number, retryable: boolean) {
+  function workerTrpcError(
+    code: string,
+    httpStatus: number,
+    retryable: boolean,
+    clientCode = code
+  ) {
     return new TRPCClientError(`Worker ${code}`, {
       result: {
         error: {
           code: -32603,
           message: `Worker ${code}`,
-          data: { code, httpStatus, clientError: { code, message: code, retryable } },
+          data: { code, httpStatus, clientError: { code: clientCode, message: code, retryable } },
         },
       },
     });
@@ -928,8 +934,14 @@ describe('organizationCloudAgentNextRouter board and activity session read failu
 
     it.each([
       [
-        'a Worker outage',
-        () => workerTrpcError('SERVICE_UNAVAILABLE', 503, true),
+        'a marked wrapper socket loss',
+        () =>
+          workerTrpcError(
+            'SERVICE_UNAVAILABLE',
+            503,
+            true,
+            WRAPPER_SOCKET_LOSS_ERROR_CODE
+          ),
         'worker_unavailable',
       ],
       ['a Worker timeout', () => workerTrpcError('TIMEOUT', 408, true), 'worker_unavailable'],
@@ -963,7 +975,34 @@ describe('organizationCloudAgentNextRouter board and activity session read failu
       }
     );
 
-    it('answers a transport network failure as unavailable without an internal error', async () => {
+    it('answers an unmarked Worker SERVICE_UNAVAILABLE as a reportable 503', async () => {
+      const cause = workerTrpcError('SERVICE_UNAVAILABLE', 503, true);
+      readMock().mockRejectedValueOnce(cause);
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        const thrown = await read().then(
+          () => undefined,
+          (error: unknown) => error
+        );
+
+        expect(thrown).toBeInstanceOf(TRPCError);
+        expect(thrown).not.toBeInstanceOf(SessionReadUnavailableError);
+        expect(thrown).toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+          message: unavailableMessage,
+          cause,
+        });
+        expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+          type: 'session_read_unavailable',
+          path: procedure,
+          causeClass: 'worker_unavailable',
+        });
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    it('answers a transport network failure as the typed retryable error', async () => {
       readMock().mockRejectedValueOnce(TRPCClientError.from(new TypeError('fetch failed')));
 
       const thrown = await read().then(
@@ -971,11 +1010,11 @@ describe('organizationCloudAgentNextRouter board and activity session read failu
         (error: unknown) => error
       );
 
-      expect(thrown).toBeInstanceOf(TRPCError);
+      expect(thrown).toBeInstanceOf(SessionReadUnavailableError);
       expect(thrown).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message: unavailableMessage });
     });
 
-    it('answers a Worker not-ready precondition as unavailable instead of an internal error', async () => {
+    it('answers a Worker not-ready precondition as the typed retryable error', async () => {
       readMock().mockRejectedValueOnce(workerTrpcError('PRECONDITION_FAILED', 412, false));
 
       const thrown = await read().then(
@@ -983,12 +1022,27 @@ describe('organizationCloudAgentNextRouter board and activity session read failu
         (error: unknown) => error
       );
 
-      expect(thrown).toBeInstanceOf(TRPCError);
+      expect(thrown).toBeInstanceOf(SessionReadUnavailableError);
       expect(thrown).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message: unavailableMessage });
     });
 
-    it('answers a Worker outage as an HTTP 503', async () => {
-      readMock().mockRejectedValueOnce(workerTrpcError('SERVICE_UNAVAILABLE', 503, true));
+    it.each([
+      [
+        'a marked wrapper socket loss',
+        () =>
+          workerTrpcError(
+            'SERVICE_UNAVAILABLE',
+            503,
+            true,
+            WRAPPER_SOCKET_LOSS_ERROR_CODE
+          ),
+      ],
+      [
+        'an unmarked Worker SERVICE_UNAVAILABLE',
+        () => workerTrpcError('SERVICE_UNAVAILABLE', 503, true),
+      ],
+    ])('answers %s as an HTTP 503', async (_label, createError) => {
+      readMock().mockRejectedValueOnce(createError());
       const log = jest.spyOn(console, 'log').mockImplementation(() => {});
       try {
         const { organizationCloudAgentNextRouter } =

@@ -171,11 +171,15 @@ import {
 import { WORKER_SESSION_NOT_FOUND_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { observeArtifactPathRefusal } from '@kilocode/web-shared/lib/trpc/artifact-path-refusal';
 import {
+  passiveSessionReadTrpcError,
   sessionItemNotFoundError,
   sessionReadNotRegisteredError,
   sessionReadTrpcError,
   sessionTrpcErrorCode,
 } from '@/lib/session-trpc-errors';
+import {
+  SessionReadUnavailableError,
+} from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
 
 /**
  * Retryable copy for a cloud-agent read that did not settle inside the mobile
@@ -203,9 +207,9 @@ const SANDBOX_STATUS_UNAVAILABLE_MESSAGE = 'Sandbox status is temporarily unavai
 function workerSessionReadPreconditionError(
   error: unknown,
   message: string
-): TRPCError | undefined {
+): SessionReadUnavailableError | undefined {
   if (sessionTrpcErrorCode(error) !== 'PRECONDITION_FAILED') return undefined;
-  return new TRPCError({ code: 'SERVICE_UNAVAILABLE', message, cause: error });
+  return new SessionReadUnavailableError(message, error);
 }
 
 function buildTerminalUrl(params: {
@@ -1838,7 +1842,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           unavailable: SESSION_STATE_UNAVAILABLE_MESSAGE,
         };
         throw (
-          sessionReadTrpcError(error, messages, {
+          passiveSessionReadTrpcError(error, messages, {
             path: ctx.trpcPath,
             startedAt: readStartedAt,
           }) ??
@@ -1891,7 +1895,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           unavailable: SESSION_STATE_UNAVAILABLE_MESSAGE,
         };
         throw (
-          sessionReadTrpcError(error, messages, {
+          passiveSessionReadTrpcError(error, messages, {
             path: ctx.trpcPath,
             startedAt: readStartedAt,
           }) ??

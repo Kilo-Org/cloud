@@ -2,7 +2,10 @@ import 'server-only';
 
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
-import { sessionReadUnavailableMessage } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  sessionReadUnavailableMessage,
+  WRAPPER_SOCKET_LOSS_ERROR_CODE,
+} from '@kilocode/app-shared/cloud-agent-error';
 import {
   SessionReadUnavailableError,
   isSessionReadUnavailableError,
@@ -28,7 +31,7 @@ export function sessionReadUnavailableError(error: unknown): TRPCError | undefin
 type SessionTrpcErrorData = {
   code?: string;
   httpStatus?: number;
-  clientError?: { retryable?: unknown };
+  clientError?: { code?: unknown; retryable?: unknown };
 };
 
 /** The worker error envelope, from `data` or the shape a serialized error keeps. */
@@ -213,6 +216,40 @@ export type SessionReadErrorMessages = {
   /** A worker outage, timeout, or network failure a later retry may resolve. */
   unavailable: string;
 };
+
+function isUnmarkedWorkerServiceUnavailable(error: unknown): boolean {
+  const errorData = sessionTrpcErrorData(error);
+  if (errorData?.code !== 'SERVICE_UNAVAILABLE') return false;
+  const clientError = errorData.clientError;
+  const clientCode =
+    typeof clientError === 'object' && clientError !== null && 'code' in clientError
+      ? clientError.code
+      : undefined;
+  return clientCode !== WRAPPER_SOCKET_LOSS_ERROR_CODE;
+}
+
+/**
+ * The retryable answer for a passive Session Durable Object read.
+ *
+ * A marked wrapper socket loss is expected retryable noise and becomes a
+ * {@link SessionReadUnavailableError}, which the server Sentry `beforeSend`
+ * drops. An unmarked Worker SERVICE_UNAVAILABLE is a thrown Session DO RPC
+ * failure: it answers the same HTTP 503, but stays a plain TRPCError so Sentry
+ * keeps reporting it.
+ */
+export function passiveSessionReadTrpcError(
+  error: unknown,
+  messages: SessionReadErrorMessages,
+  record?: SessionReadFailureRecord
+): TRPCError | undefined {
+  const mapped = sessionReadTrpcError(error, messages, record);
+  if (mapped === undefined || mapped.code !== 'SERVICE_UNAVAILABLE') return mapped;
+  if (isUnmarkedWorkerServiceUnavailable(error)) {
+    return new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: mapped.message, cause: error });
+  }
+  if (isSessionReadUnavailableError(mapped)) return mapped;
+  return new SessionReadUnavailableError(mapped.message, error);
+}
 
 /**
  * The tRPC error one cloud-agent worker failure on a session read becomes, or

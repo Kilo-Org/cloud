@@ -1,6 +1,12 @@
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { IdentityStore, UtsDb } from '../../src/db/client';
-import { readBotKeys, readPats, validateOrgSession } from '../../src/account/credential-reads';
+import {
+  lockAccountSession,
+  readBotKeys,
+  readPats,
+  validateOrgSession,
+} from '../../src/account/credential-reads';
 import { identityStoreAccount } from '../../src/account/store';
 import type { OrgAuthority } from '../../src/sso-authority/ports';
 
@@ -27,12 +33,20 @@ const OTHER_CONNECTION_AUTHORITY: OrgAuthority = {
   workosConnectionId: 'conn_other',
 };
 
+const dialect = new PgDialect();
+
+function compiled(query: unknown): { sql: string; params: unknown[] } {
+  const result = dialect.sqlToQuery(query as Parameters<typeof dialect.sqlToQuery>[0]);
+  return { sql: result.sql.replace(/\s+/g, ' '), params: [...result.params] };
+}
+
 const state = {
   rows: [] as Row[],
   holderRows: [] as Row[],
   queries: 0,
   shareLocks: 0,
   executes: 0,
+  executed: [] as { sql: string; params: unknown[] }[],
 };
 
 function selectBuilder(fields: Record<string, unknown> | undefined) {
@@ -62,7 +76,7 @@ function selectBuilder(fields: Record<string, unknown> | undefined) {
     },
     then(onFulfilled?: (value: Row[]) => unknown, onRejected?: (reason: unknown) => unknown) {
       state.queries++;
-      const rows = fields && 'pats' in fields ? state.rows : state.holderRows;
+      const rows = fields && ('pats' in fields || 'keys' in fields) ? state.rows : state.holderRows;
       return Promise.resolve(rows).then(onFulfilled, onRejected);
     },
   };
@@ -73,8 +87,9 @@ const db = {
   select(fields?: Record<string, unknown>) {
     return selectBuilder(fields);
   },
-  execute() {
+  execute(query: unknown) {
     state.executes++;
+    state.executed.push(compiled(query));
     return Promise.resolve({ rows: [{ keys: [] }] });
   },
   $with(_name: string) {
@@ -101,6 +116,7 @@ beforeEach(() => {
   state.queries = 0;
   state.shareLocks = 0;
   state.executes = 0;
+  state.executed = [];
 });
 
 describe('readPats', () => {
@@ -220,9 +236,37 @@ describe('validateOrgSession', () => {
   });
 });
 
+describe('lockAccountSession', () => {
+  it('locks refresh_grants and browser_sessions with for share in one statement', async () => {
+    await lockAccountSession(db, { accountId: ACCOUNT, grantId: GRANT });
+
+    expect(state.executes).toBe(1);
+    expect(state.shareLocks).toBe(0);
+    expect(state.executed).toHaveLength(1);
+    const [{ sql, params }] = state.executed;
+    const grantStart = sql.indexOf('grant_lock as materialized');
+    const browserStart = sql.indexOf('browser_lock as materialized');
+    expect(grantStart).toBeGreaterThanOrEqual(0);
+    expect(browserStart).toBeGreaterThan(grantStart);
+    const grantCte = sql.slice(grantStart, browserStart);
+    const browserCte = sql.slice(browserStart);
+    expect(grantCte).toContain('from "uts"."refresh_grants"');
+    expect(grantCte).toContain('for share');
+    expect(browserCte).toContain('from "uts"."browser_sessions"');
+    expect(browserCte).toContain('for share');
+    expect(params).toEqual([GRANT, ACCOUNT, GRANT, ACCOUNT]);
+  });
+});
+
 describe('readBotKeys', () => {
-  it('locks the session before validating and reading the bot keys', async () => {
-    state.holderRows = [{ selectedSsoConnection: 'conn_1', selectedSsoOrganization: 'org_1' }];
+  it('locks the session in one statement and reads holder and keys in one query', async () => {
+    state.rows = [
+      {
+        selectedSsoConnection: 'conn_1',
+        selectedSsoOrganization: 'org_1',
+        keys: [],
+      },
+    ];
 
     const result = await readBotKeys(
       db,
@@ -232,8 +276,42 @@ describe('readBotKeys', () => {
     );
 
     expect(result).toEqual({ outcome: 'listed', keys: [] });
-    expect(state.shareLocks).toBe(2);
     expect(state.executes).toBe(1);
+    expect(state.queries).toBe(1);
+    expect(state.shareLocks).toBe(0);
+  });
+
+  it('refuses a missing holder session without reading keys', async () => {
+    const result = await readBotKeys(
+      db,
+      { ...INPUT, orgId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' },
+      null,
+      LIVE_AUTHORITY
+    );
+
+    expect(result).toEqual({ outcome: 'invalid_session' });
+    expect(state.executes).toBe(1);
+    expect(state.queries).toBe(1);
+  });
+
+  it('refuses an organization SSO proof mismatch with org_sso_required', async () => {
+    state.rows = [
+      {
+        selectedSsoConnection: 'conn_1',
+        selectedSsoOrganization: 'org_1',
+        keys: [],
+      },
+    ];
+
+    const result = await readBotKeys(
+      db,
+      { ...INPUT, orgId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' },
+      OTHER_CONNECTION_AUTHORITY
+    );
+
+    expect(result).toEqual({ outcome: 'org_sso_required' });
+    expect(state.executes).toBe(1);
+    expect(state.queries).toBe(1);
   });
 });
 

@@ -478,9 +478,7 @@ describe('sandbox process query projections and pruning', () => {
     expect(query).toBeDefined();
     expect(query!.sql).not.toMatch(/argv_json/i);
     expect(query!.sql).toMatch(/limit/i);
-    expect(
-      /limit\s+1\b/i.test(query!.sql) || query!.params.some(param => param === 1)
-    ).toBe(true);
+    expect(/limit\s+1\b/i.test(query!.sql) || query!.params.some(param => param === 1)).toBe(true);
   });
 
   it('throttles terminal pruning during reconciliation but prunes on start classification', async () => {

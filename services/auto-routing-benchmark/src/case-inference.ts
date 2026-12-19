@@ -59,7 +59,7 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   admitPaidModelRequestStatements,
   CASE_INFERENCE_MAX_REQUESTS,
-  CASE_INFERENCE_MAX_SPEND_MICRODOLLARS,
+  paidCaseBudgetExhausted,
   paidCaseBudgetFromRow,
   paidCaseBudgetStatement,
   readPaidCaseBudget,
@@ -67,13 +67,14 @@ import {
   paidModelRequestAdmission,
   refusePaidModelRequestStatements,
   selectPaidModelRequestPayerStatements,
+  terminalizeCaseGenerationStatements,
   type PaidCaseBudget,
   type PaidCaseKey,
   type PaidCaseRunRow,
   type PaidModelRequestRow,
 } from './paid-case-store';
 import { PaidBenchmarkPlanSchema } from './paid-benchmark-plan';
-import { reconcilePaidPayerReceipts } from './paid-benchmark';
+import { reconcilePaidPayerReceipts, reconcilePaidUsageReceipts } from './paid-benchmark';
 
 /** A disconnected runner's drain stops here; the writer has already seen the real usage. */
 const ADMITTED_DRAIN_MAX_BYTES = 32 * 1024 * 1024;
@@ -103,6 +104,9 @@ export const BENCHMARK_CASE_STOP_REASONS = [
   'no_payer',
   'cancelled',
   'not_live',
+  // A per-case inference limit (request, spend or output-token cap) ended this generation:
+  // never graded, never paused as unfunded, never a failure streak, and never retried.
+  'case_limit_exceeded',
   // The Worker could not run its own billing/admission infrastructure before any provider
   // call: nothing was spent, so the case is neither graded nor paused nor counted as a
   // model attempt. The lane retries through normal backoff under the usual admission fence.
@@ -287,7 +291,13 @@ export type CaseInferenceDeps = {
    */
   reconcilePayer?: (
     payer: CaseInferencePayer,
-    options?: { signal?: AbortSignal; deadline?: number }
+    options?: {
+      signal?: AbortSignal;
+      deadline?: number;
+      key?: PaidCaseKey;
+      generation?: number;
+      excludeModelRequestId?: string;
+    }
   ) => Promise<void>;
   fetchImpl?: typeof fetch;
   now?: () => number;
@@ -331,12 +341,16 @@ type CaseInferenceCapCode =
   | 'case_budget_exceeded';
 
 /**
- * A per-case budget refusal ends this generation without grading, pausing as unfunded,
- * detaching a payer, rotating or retrying. `not_live` is the existing trusted stop the runner
- * records without a grade, a pause or a retry.
+ * A per-case request or spend limit refusal ends this generation without grading,
+ * pausing as unfunded, detaching a payer, rotating or retrying. The runner closes the
+ * exact generation on this trusted stop.
  */
 function capResponse(code: CaseInferenceCapCode, message: string): Response {
-  return stopResponse('not_live', failure(code, message), 403);
+  return stopResponse('case_limit_exceeded', failure(code, message), 403);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
 }
 
 function validateTokenLimit(value: unknown, field: string): CaseInferenceFailure | null {
@@ -398,7 +412,10 @@ function liveCaseRunRow(
 export async function readRequestBody(
   request: Request,
   invocation: BenchmarkCaseInvocation
-): Promise<{ ok: true; payload: unknown } | { ok: false; response: CaseInferenceFailure }> {
+): Promise<
+  | { ok: true; payload: unknown }
+  | { ok: false; response: CaseInferenceFailure; stop?: true }
+> {
   const declared = request.headers.get('content-length');
   if (declared !== null && Number(declared) > CASE_INFERENCE_BODY_MAX_BYTES)
     return { ok: false, response: failure('body_too_large', 'Case request body is too large.') };
@@ -413,7 +430,7 @@ export async function readRequestBody(
   } catch {
     return { ok: false, response: failure('invalid_body', 'Case request body is not JSON.') };
   }
-  if (typeof parsed !== 'object' || parsed === null || !('model' in parsed))
+  if (!isRecord(parsed) || !('model' in parsed))
     return { ok: false, response: failure('missing_model', 'Case request body has no model.') };
   const model = parsed.model;
   if (typeof model !== 'string' || model.length === 0)
@@ -428,22 +445,18 @@ export async function readRequestBody(
       ok: false,
       response: failure('model_mismatch', 'Case request model does not match the signed case.'),
     };
-  const bodyObject = parsed as Record<string, unknown>;
   for (const field of ['max_tokens', 'max_completion_tokens', 'max_output_tokens'] as const) {
-    const violation = validateTokenLimit(bodyObject[field], field);
-    if (violation) return { ok: false, response: violation };
+    const violation = validateTokenLimit(parsed[field], field);
+    if (violation) return { ok: false, response: violation, stop: true };
   }
-  const thinking = bodyObject.thinking;
-  if (typeof thinking === 'object' && thinking !== null && 'budget_tokens' in thinking) {
-    const violation = validateTokenLimit(
-      (thinking as Record<string, unknown>).budget_tokens,
-      'thinking.budget_tokens'
-    );
-    if (violation) return { ok: false, response: violation };
+  const thinking = parsed.thinking;
+  if (isRecord(thinking) && 'budget_tokens' in thinking) {
+    const violation = validateTokenLimit(thinking.budget_tokens, 'thinking.budget_tokens');
+    if (violation) return { ok: false, response: violation, stop: true };
   }
   for (const field of ['n', 'best_of'] as const) {
-    const violation = validateFanout(bodyObject[field], field);
-    if (violation) return { ok: false, response: violation };
+    const violation = validateFanout(parsed[field], field);
+    if (violation) return { ok: false, response: violation, stop: true };
   }
   return { ok: true, payload: parsed };
 }
@@ -652,6 +665,42 @@ export async function handleCaseInference(
       409
     );
 
+  // End this exact running generation when a per-case cap is reached. The runner also
+  // closes it on the trusted limit stop, so a lost answer cannot leave a running generation
+  // behind; the exact run/token/generation fence makes both writes idempotent.
+  const terminalizeLiveGeneration = async (reason: string): Promise<void> => {
+    if (live.executor_token === null) return;
+    try {
+      await input.db.batch(
+        terminalizeCaseGenerationStatements(input.db, {
+          key: caseKey,
+          generation: {
+            runId: live.executor_run_id ?? invocation.runId,
+            token: live.executor_token,
+            generation: live.generation,
+          },
+          reason,
+          transitionId: `case-limit:${invocation.runId}:${invocation.caseId}:${invocation.generation}`,
+        })
+      );
+    } catch (error) {
+      console.warn(
+        JSON.stringify({
+          event: 'benchmark_case_limit_terminalize_failed',
+          caseId: invocation.caseId,
+          error: error instanceof Error ? error.message : 'unknown',
+        })
+      );
+    }
+  };
+  const limitResponse = async (
+    code: CaseInferenceCapCode,
+    message: string
+  ): Promise<Response> => {
+    await terminalizeLiveGeneration(message);
+    return capResponse(code, message);
+  };
+
   // The runner mints one id per logical model call and reuses it on every retry of the same
   // HTTP request, so a duplicated delivery cannot admit twice. Without it there is no
   // one-time admit, so the request is refused rather than given a fresh identity.
@@ -677,25 +726,32 @@ export async function handleCaseInference(
   } catch {
     return cancelled();
   }
-  if (!body.ok) return jsonResponse(body.response, 400);
+  if (!body.ok) {
+    if (body.stop === true)
+      return stopResponse('case_limit_exceeded', body.response, 400);
+    return jsonResponse(body.response, 400);
+  }
 
   if (input.request.signal.aborted) return cancelled();
 
-  const budgetCap = (budget: PaidCaseBudget): Response | null => {
+  const budgetCap = (
+    budget: PaidCaseBudget
+  ): { code: CaseInferenceCapCode; message: string } | null => {
     if (budget.executedRequests >= CASE_INFERENCE_MAX_REQUESTS)
-      return capResponse(
-        'case_request_limit_exceeded',
-        'This case generation exhausted its model request budget.'
-      );
-    if (budget.spendMicrodollars >= CASE_INFERENCE_MAX_SPEND_MICRODOLLARS)
-      return capResponse(
-        'case_spend_limit_exceeded',
-        'This case generation exhausted its spend budget.'
-      );
+      return {
+        code: 'case_request_limit_exceeded',
+        message: 'This case generation exhausted its model request budget.',
+      };
+    if (paidCaseBudgetExhausted(budget))
+      return {
+        code: 'case_spend_limit_exceeded',
+        message: 'This case generation exhausted its spend budget.',
+      };
     return null;
   };
   const preSelectionCap = budgetCap(initialBudget);
-  if (preSelectionCap) return preSelectionCap;
+  if (preSelectionCap)
+    return limitResponse(preSelectionCap.code, preSelectionCap.message);
 
   if (!deps.resolvePayer)
     // No payer boundary means an unauthenticated inference call would bill nobody. Nothing
@@ -744,7 +800,7 @@ export async function handleCaseInference(
         selection.refused === 'case_request_limit_exceeded' ||
         selection.refused === 'case_spend_limit_exceeded'
       )
-        return capResponse(
+        return limitResponse(
           selection.refused,
           selection.refused === 'case_request_limit_exceeded'
             ? 'This case generation exhausted its model request budget.'
@@ -802,7 +858,8 @@ export async function handleCaseInference(
     // ceiling; the same batch that checked the outstanding permit read it.
     if (priorReceipt.budget) {
       const postReceiptCap = budgetCap(priorReceipt.budget);
-      if (postReceiptCap) return postReceiptCap;
+      if (postReceiptCap)
+        return limitResponse(postReceiptCap.code, postReceiptCap.message);
     }
     if (priorReceipt.status === 'pending')
       // Still outstanding at the deadline. Keep the money state pending: not a funding verdict,
@@ -996,11 +1053,8 @@ export async function handleCaseInference(
           generation: invocation.generation,
           excludeModelRequestId: modelRequestId,
         });
-        if (
-          budget.executedRequests >= CASE_INFERENCE_MAX_REQUESTS ||
-          budget.spendMicrodollars >= CASE_INFERENCE_MAX_SPEND_MICRODOLLARS
-        )
-          return capResponse(
+        if (paidCaseBudgetExhausted(budget))
+          return limitResponse(
             'case_budget_exceeded',
             'This case generation exhausted its model request or spend budget.'
           );
@@ -1328,7 +1382,50 @@ export async function createCaseInferenceDeps(
     payer,
     options = {}
   ) => {
-    if (payer.platformOrganizationId !== null) return;
+    if (payer.platformOrganizationId !== null) {
+      // A platform-covered row has no pool owner; reconcile its generation's own unbooked
+      // admitted requests so the spend cap sees the receipts that already committed.
+      const caseKey = options.key;
+      const generation = options.generation;
+      if (caseKey === undefined || generation === undefined) return;
+      try {
+        const rows = await env.BENCH_DB.prepare(
+          `SELECT id FROM paid_model_requests
+          WHERE engine_identity = ? AND model = ? AND variant = ? AND rep = ? AND case_id = ?
+            AND generation = ? AND state = 'admitted'
+            AND assignment_id IS NOT NULL AND usage_id IS NOT NULL
+            AND id <> ?
+          ORDER BY updated_at, id LIMIT 5`
+        )
+          .bind(
+            caseKey.engineIdentity,
+            caseKey.model,
+            caseKey.variant,
+            caseKey.rep,
+            caseKey.caseId,
+            generation,
+            options.excludeModelRequestId ?? ''
+          )
+          .all<{ id: string }>();
+        if (rows.results.length === 0) return;
+        await reconcilePaidUsageReceipts(env, {
+          limit: rows.results.length,
+          fetchImpl,
+          modelRequestIds: rows.results.map(row => row.id),
+          signal: options.signal,
+          deadline: options.deadline,
+          ctx,
+        });
+      } catch (error) {
+        console.warn(
+          JSON.stringify({
+            event: 'benchmark_case_payer_reconcile_failed',
+            error: error instanceof Error ? error.message : 'unknown',
+          })
+        );
+      }
+      return;
+    }
     if (payer.ownerId.length === 0) return;
     // The platform path bills the run's organization, not a pool owner, and has its own
     // coverage latch; a pool call reconciles the exact owner it will be charged against.
@@ -1412,9 +1509,10 @@ async function poolPermitAndCaseBudget(
       .bind(payer.ownerType, payer.ownerId, modelRequestId),
     paidCaseBudgetStatement(db, budgetInput),
   ]);
+  const budget = paidCaseBudgetFromRow(results[1]?.results?.[0]);
   return {
-    blocked: (results[0]?.results?.length ?? 0) > 0,
-    budget: paidCaseBudgetFromRow(results[1]?.results?.[0]),
+    blocked: (results[0]?.results?.length ?? 0) > 0 || budget.reservedMicrodollars > 0,
+    budget,
   };
 }
 
@@ -1424,8 +1522,8 @@ type PriorReceiptBooking = {
 };
 
 /**
- * Wait, inside this request's own bounded budget, for this pool account's outstanding permit to
- * book.
+ * Wait, inside this request's own bounded budget, for this pool account's outstanding permit
+ * (and any admitted-but-unbooked request of this generation) to book.
  *
  * Back-to-back paid calls are ordinary, so hitting the store's pool-account rule is not a payer
  * failure — but it is also not permission to forward on a read we know is stale. This books the
@@ -1435,13 +1533,13 @@ type PriorReceiptBooking = {
  *
  * The abort and budget checks run **first on every iteration**, including the one right after a
  * reconcile that may itself have taken longer than the budget: a receipt that lands during a
- * wait after the caller left is still not permission to forward. A platform-covered payer is not
- * subject to the pool-account guard at all, so it never waits.
+ * wait after the caller left is still not permission to forward. A platform-covered payer
+ * still waits for its own generation's unbooked receipts, because that spend counts against the
+ * same per-case cap.
  *
  * `clear` means the caller may forward. `pending` means it must not: the money state stays
- * pending. For a pool payer the returned budget is the same-round-trip read taken with the
- * outstanding check, so the caller can enforce the spend cap after receipts book without a
- * second serial query.
+ * pending. The returned budget is the same-round-trip read taken with the outstanding check,
+ * so the caller can enforce the spend cap after receipts book without a second serial query.
  */
 async function awaitPriorReceiptBooking(
   deps: CaseInferenceDeps,
@@ -1452,15 +1550,34 @@ async function awaitPriorReceiptBooking(
   signal: AbortSignal | undefined,
   budgetInput: { key: PaidCaseKey; generation: number }
 ): Promise<PriorReceiptBooking> {
-  // A platform-covered call bills the run's organization through the coverage latch, which the
-  // pool-account guard skips entirely: Kilo-paid multi-call work must not wait on a pool receipt.
-  if (payer.platformOrganizationId !== null) return { status: 'clear', budget: null };
   const now = () => deps.now?.() ?? Date.now();
   const check = () =>
     poolPermitAndCaseBudget(db, payer, modelRequestId, {
       ...budgetInput,
       excludeModelRequestId: modelRequestId,
     });
+  // A platform-covered call bills the run's organization through the coverage latch, which the
+  // pool-account guard skips entirely. It still checks the generation's own budget in one round
+  // trip so an unbooked platform receipt is accounted for before forwarding.
+  if (payer.platformOrganizationId !== null) {
+    const initial = await check();
+    if (!initial.blocked)
+      return { status: 'clear', budget: initial.budget };
+    const platformBudgetMs = Math.min(PRIOR_RECEIPT_WAIT_MS, requestDeadline - now());
+    if (platformBudgetMs <= 0)
+      return { status: 'pending', budget: initial.budget };
+    await deps.reconcilePayer?.(payer, {
+      signal,
+      deadline: now() + platformBudgetMs,
+      key: budgetInput.key,
+      generation: budgetInput.generation,
+      excludeModelRequestId: modelRequestId,
+    });
+    if (signal?.aborted === true || now() >= requestDeadline)
+      return { status: 'pending', budget: null };
+    const outcome = await check();
+    return { status: outcome.blocked ? 'pending' : 'clear', budget: outcome.budget };
+  }
   const budgetMs = Math.min(PRIOR_RECEIPT_WAIT_MS, requestDeadline - now());
   if (budgetMs <= 0) {
     const outcome = await check();
@@ -1468,7 +1585,13 @@ async function awaitPriorReceiptBooking(
   }
   // Exactly one reconcile per request: the helper polls internally, so calling it in a loop
   // here would poll twice. Its awaits are bounded by the same deadline and abort.
-  await deps.reconcilePayer?.(payer, { signal, deadline: now() + budgetMs });
+  await deps.reconcilePayer?.(payer, {
+    signal,
+    deadline: now() + budgetMs,
+    key: budgetInput.key,
+    generation: budgetInput.generation,
+    excludeModelRequestId: modelRequestId,
+  });
   // Re-checked before accepting the answer, so a receipt that lands after the caller left or
   // after the budget ran out cannot authorize a forward.
   if (signal?.aborted === true || now() >= requestDeadline)
@@ -1703,15 +1826,13 @@ async function handleCaseAdmit(env: CaseInferenceBindings, body: unknown): Promi
   if (racedRow.assignment_id !== assignment.assignmentId) return attemptSuperseded();
   if (racedRow.state !== 'selecting')
     return jsonResponse({ decision: 'refuse', reason: 'duplicate_attempt', retryable: false }, 409);
-  const racedBudget = batchRow<{
-    executed_requests: number;
-    spend_microdollars: number;
+  const racedBudgetRow = batchRow<{
+    executed_requests?: number | null;
+    spend_microdollars?: number | null;
+    reserved_microdollars?: number | null;
   }>(racedResults, 3);
-  if (
-    racedBudget &&
-    (Number(racedBudget.executed_requests) >= CASE_INFERENCE_MAX_REQUESTS ||
-      Number(racedBudget.spend_microdollars) >= CASE_INFERENCE_MAX_SPEND_MICRODOLLARS)
-  )
+  const racedBudget = racedBudgetRow === null ? null : paidCaseBudgetFromRow(racedBudgetRow);
+  if (racedBudget && paidCaseBudgetExhausted(racedBudget))
     return jsonResponse(
       { decision: 'refuse', reason: 'pre_upstream_refused', retryable: false },
       409

@@ -402,6 +402,7 @@ describe('case inference handler', () => {
         db,
       });
       expect(response.status).toBe(400);
+      expect(response.headers.get(STOP)).toBe('case_limit_exceeded');
       expect(await response.json()).toMatchObject({
         error: { code: 'invalid_token_limit' },
       });
@@ -422,6 +423,7 @@ describe('case inference handler', () => {
         db,
       });
       expect(response.status).toBe(400);
+      expect(response.headers.get(STOP)).toBe('case_limit_exceeded');
       expect(await response.json()).toMatchObject({
         error: { code: 'token_limit_exceeded' },
       });
@@ -472,12 +474,21 @@ describe('case inference handler', () => {
       db,
     });
     expect(response.status).toBe(403);
-    expect(response.headers.get(STOP)).not.toBe('no_payer');
+    expect(response.headers.get(STOP)).toBe('case_limit_exceeded');
     expect(await response.json()).toMatchObject({
       error: { code: 'case_request_limit_exceeded' },
     });
     expect(resolvePayer).not.toHaveBeenCalled();
     expect(upstream).toHaveLength(0);
+    expect(
+      sqlite
+        .prepare(
+          `SELECT status FROM benchmark_case_runs
+           WHERE engine_identity = 'engine-test' AND model = 'vendor/alpha' AND variant = 'high'
+             AND rep = 0 AND case_id = 'case-a'`
+        )
+        .get()
+    ).toEqual({ status: 'cancelled' });
   });
 
   it('refuses a case generation that exhausted its spend cap before selection', async () => {

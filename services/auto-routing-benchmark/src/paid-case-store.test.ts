@@ -1053,8 +1053,51 @@ describe('per-model request payer selection', () => {
       modelRequestId: UUID_1,
       platformOrganizationId: 'org-benchmark',
     });
-    expect(selected).toMatchObject({ state: 'refused', reason: 'case_spend_limit_exceeded' });
-    expect(selected?.project_id).toBeNull();
+    expect(selected).toMatchObject({
+      state: 'refused',
+      reason: 'case_spend_limit_exceeded',
+      owner_type: null,
+      owner_id: null,
+      pool_request_id: null,
+      platform_covered: 0,
+      platform_organization_id: null,
+      project_id: null,
+    });
+  });
+
+  it('reserves estimated spend for admitted-but-unbooked requests', async () => {
+    const run = await caseRun(db);
+    await db.batch(platformCoverageStatements(db, { key: key() }));
+    const spent = seedExecutedModelRequest(sqlite, { generation: run.generation });
+    seedModelRequestUsage(
+      sqlite,
+      spent,
+      CASE_INFERENCE_MAX_SPEND_MICRODOLLARS - 3_000_000,
+      { generation: run.generation }
+    );
+    const first = await selectModelRequest(db, {
+      generation: run.generation,
+      modelRequestId: UUID_1,
+      platformOrganizationId: 'org-benchmark',
+    });
+    expect(first).toMatchObject({ state: 'selecting', platform_covered: 1 });
+    expect(
+      await admitModelRequest(db, {
+        generation: run.generation,
+        modelRequestId: UUID_1,
+        assignmentId: ASSIGNMENT_1,
+      })
+    ).toMatchObject({ state: 'admitted' });
+
+    const second = await selectModelRequest(db, {
+      generation: run.generation,
+      modelRequestId: UUID_2,
+      assignmentId: ASSIGNMENT_2,
+      usageId: USAGE_2,
+      platformOrganizationId: 'org-benchmark',
+    });
+    expect(second).toMatchObject({ state: 'refused', reason: 'case_spend_limit_exceeded' });
+    expect(second.platform_covered).toBe(0);
   });
 
   it('refuses pool admission at the request cap after selection', async () => {

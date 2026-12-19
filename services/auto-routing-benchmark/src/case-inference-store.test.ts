@@ -1738,7 +1738,7 @@ describe('per-case inference caps through the store', () => {
   it('does not count a refused request of another id against the request cap', async () => {
     seedPool();
     for (let index = 0; index < CASE_INFERENCE_MAX_REQUESTS - 1; index += 1)
-      seedExecutedModelRequest();
+      seedExecutedModelRequest({ state: 'completed' });
     seedExecutedModelRequest({ state: 'refused' });
     const resolved = await createCaseInferenceDeps(bindings);
     const result = await resolved.resolvePayer!({

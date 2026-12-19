@@ -1314,4 +1314,53 @@ describe('startSecurityAnalysis preloaded finding', () => {
 
     expect(getSecurityFindingById).not.toHaveBeenCalled();
   });
+
+  it('reports a deleted preloaded finding as not found when the lease is skipped', async () => {
+    vi.mocked(getSecurityFindingStatusById).mockResolvedValue(null);
+    const params = {
+      ...createParams(false, vi.fn() as never),
+      preReserved: true,
+      finding: finding as never,
+    };
+
+    await expect(startSecurityAnalysis(params)).resolves.toEqual({
+      started: false,
+      error: `Finding not found: ${finding.id}`,
+    });
+
+    expect(tryAcquireAnalysisStartLease).not.toHaveBeenCalled();
+    expect(getSecurityFindingById).not.toHaveBeenCalled();
+    expect(getSecurityFindingStatusById).toHaveBeenCalledWith({}, finding.id);
+  });
+
+  it('rejects a superseded preloaded finding when the lease is skipped', async () => {
+    vi.mocked(getSecurityFindingStatusById).mockResolvedValue({ status: 'fixed' } as never);
+    const params = {
+      ...createParams(false, vi.fn() as never),
+      preReserved: true,
+      finding: finding as never,
+    };
+
+    await expect(startSecurityAnalysis(params)).resolves.toEqual({
+      started: false,
+      error: "Finding status is 'fixed', analysis requires 'open' status",
+    });
+
+    expect(getSecurityFindingStatusById).toHaveBeenCalledWith({}, finding.id);
+  });
+
+  it('starts a current preloaded finding when the lease is skipped', async () => {
+    vi.mocked(getSecurityFindingStatusById).mockResolvedValue({ status: 'open' } as never);
+    const params = {
+      ...createParams(false, launchFetch() as never),
+      preReserved: true,
+      finding: finding as never,
+    };
+
+    await expect(startSecurityAnalysis(params)).resolves.toMatchObject({ started: true });
+
+    expect(tryAcquireAnalysisStartLease).not.toHaveBeenCalled();
+    expect(getSecurityFindingById).not.toHaveBeenCalled();
+    expect(getSecurityFindingStatusById).toHaveBeenCalledWith({}, finding.id);
+  });
 });

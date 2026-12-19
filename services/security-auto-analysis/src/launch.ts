@@ -217,23 +217,26 @@ export async function startSecurityAnalysis(
   const leaseAcquired = preReserved
     ? true
     : await tryAcquireAnalysisStartLease(params.db, params.findingId);
-  if (!leaseAcquired) {
-    // A preloaded row can be stale or deleted; revalidate only the mutable
-    // scalar status so classification stays exact without refetching JSONB.
-    let status: SecurityFindingRecord['status'];
-    if (preloadedFinding) {
-      const current = await getSecurityFindingStatusById(params.db, params.findingId);
-      if (!current) {
-        return { started: false, error: `Finding not found: ${params.findingId}` };
-      }
-      status = current.status;
-    } else {
-      status = finding.status;
+  // A preloaded row can be stale or deleted. Revalidate only the mutable scalar
+  // status without refetching JSONB when the lease did not prove it is current:
+  // on lease failure, or when a reservation skipped the lease entirely.
+  if (preloadedFinding && (preReserved || !leaseAcquired)) {
+    const current = await getSecurityFindingStatusById(params.db, params.findingId);
+    if (!current) {
+      return { started: false, error: `Finding not found: ${params.findingId}` };
     }
-    if (status !== 'open') {
+    if (current.status !== 'open') {
       return {
         started: false,
-        error: `Finding status is '${status}', analysis requires 'open' status`,
+        error: `Finding status is '${current.status}', analysis requires 'open' status`,
+      };
+    }
+  }
+  if (!leaseAcquired) {
+    if (!preloadedFinding && finding.status !== 'open') {
+      return {
+        started: false,
+        error: `Finding status is '${finding.status}', analysis requires 'open' status`,
       };
     }
     return { started: false, error: 'Analysis already in progress' };

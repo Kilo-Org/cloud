@@ -18,6 +18,7 @@ import { classifyFailure } from '../oauth/errors';
 import { readBoundedText } from '../request-body';
 import { isCliOrgPermissionPolicy } from '../subjects/selected-sso';
 import { sha256 } from '../token/credentials';
+import type { OrgAuthority } from '../sso-authority/ports';
 import type { SignInDeps } from './deps';
 import { CLI_ORG_SSO_CONTINUATION, cliOrgSsoContinuation } from './cli-org-continuation';
 import { beginConnectionFlow, cookieHeaderBinder, returnPathOf, signInChoices } from './flows';
@@ -33,7 +34,7 @@ import {
   unavailablePage,
 } from './pages';
 import type { SsoConfig } from './providers/config';
-import type { SsoConnectionCard } from './providers/flow-store';
+import { type SsoConnectionCard, ssoConnectionCardOf } from './providers/flow-store';
 import { authorizationFormBinding, idpConfirmationBinding, isSameOriginPost } from './requests';
 import { sessionCookieValue } from './session';
 import { bindSignupJa4Cookie } from './signup/ja4';
@@ -72,7 +73,12 @@ function needsStepUp(pending: PendingAuthorization, session: BrowserSession): bo
 }
 
 /** The confirmation a browser must post back for an IdP-initiated sign-in's connection. */
-type IdpChoice = { card: SsoConnectionCard; binding: string; alternative: string };
+type IdpChoice = {
+  card: SsoConnectionCard;
+  authority?: OrgAuthority;
+  binding: string;
+  alternative: string;
+};
 
 /**
  * The connection an IdP-initiated sign-in named, with the card that offers it and the binding the
@@ -90,7 +96,15 @@ async function idpChoice(
   session: BrowserSession | null
 ): Promise<IdpChoice | null> {
   try {
-    const card = await deps.methods.ssoConnectionCard?.(connectionId);
+    let authority: OrgAuthority | null = null;
+    let card: SsoConnectionCard | undefined;
+    if (deps.methods.ssoAuthorityOf) {
+      authority = await deps.methods.ssoAuthorityOf(connectionId);
+      if (authority !== null) card = ssoConnectionCardOf(connectionId, authority);
+    }
+    if (card === undefined && authority === null) {
+      card = await deps.methods.ssoConnectionCard?.(connectionId);
+    }
     if (card === undefined) return null;
     const url = new URL(request.url);
     const alternative = new URL(url);
@@ -99,6 +113,7 @@ async function idpChoice(
     alternative.searchParams.set(UTS_SIGNIN_CHOICE_PARAM, '1');
     return {
       card,
+      ...(authority === null ? {} : { authority }),
       binding: await idpConfirmationBinding(
         {
           connectionId,
@@ -161,7 +176,9 @@ async function idpResponse(
         request,
         deps.methods,
         sso,
-        choice.card,
+        choice.authority === undefined
+          ? choice.card
+          : { ...choice.card, authority: choice.authority },
         returnTo,
         'page'
       );

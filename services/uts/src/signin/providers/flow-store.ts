@@ -123,15 +123,14 @@ export type SsoConnectionCard = {
 };
 
 /**
- * The card of an IdP-initiated sign-in's connection: a live connection whose organization's
- * policy the authority serves, with a WorkOS organization and at least one verified domain.
- * Undefined for a connection this issuer must not offer.
+ * The card of an IdP-initiated sign-in's connection from an authority already read: a live
+ * connection whose organization's policy the authority serves, with a WorkOS organization and at
+ * least one verified domain. Undefined for a connection this issuer must not offer.
  */
-export async function ssoConnectionCard(
-  sso: SsoAuthority,
-  connectionId: string
-): Promise<SsoConnectionCard | undefined> {
-  const authority = await ssoAuthorityForConnection(sso, connectionId);
+export function ssoConnectionCardOf(
+  connectionId: string,
+  authority: OrgAuthority
+): SsoConnectionCard | undefined {
   if (
     authority.kind !== 'ok' ||
     authority.verifiedDomains.length === 0 ||
@@ -144,6 +143,17 @@ export async function ssoConnectionCard(
     domains: [...authority.verifiedDomains].sort(),
     appOrganizationId: authority.appOrganizationId,
   };
+}
+
+/**
+ * The card of an IdP-initiated sign-in's connection, read live from the authority. Undefined for a
+ * connection this issuer must not offer.
+ */
+export async function ssoConnectionCard(
+  sso: SsoAuthority,
+  connectionId: string
+): Promise<SsoConnectionCard | undefined> {
+  return ssoConnectionCardOf(connectionId, await ssoAuthorityForConnection(sso, connectionId));
 }
 
 /**

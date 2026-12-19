@@ -101,6 +101,11 @@ export type StartFlowInput = {
    * by callers that have none, which resolve it live inside the store.
    */
   cliAuthority?: OrgAuthorityAnswer | null;
+  /**
+   * The live authority an IdP confirmation already resolved in the same request. Omitted by callers
+   * that have none, which resolve it live inside the store.
+   */
+  ssoAuthority?: OrgAuthority | null;
 };
 
 export type StartFlowResult =
@@ -619,7 +624,10 @@ export function identityStoreProviderSignIn(
   // the callback's verification never serve a memoized result.
   return {
     startFlow: async input => {
-      const authority = await startAuthority(freshSso, input);
+      const authority =
+        input.ssoAuthority !== undefined
+          ? input.ssoAuthority
+          : await startAuthority(freshSso, input);
       const cliAuthority =
         input.cliAuthority !== undefined
           ? input.cliAuthority

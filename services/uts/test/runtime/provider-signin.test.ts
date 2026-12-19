@@ -394,6 +394,11 @@ function methodsWith(
     },
     completeSignUp: record('completeSignUp', implementation.completeSignUp),
   };
+  const ssoAuthorityOf =
+    implementation.ssoAuthorityOf ??
+    (implementation.ssoConnectionCard === undefined
+      ? async (): Promise<OrgAuthority | null> => ({ kind: 'absent' })
+      : undefined);
   const methods: SignInMethods = {
     config,
     settings: readSignInConfig(
@@ -414,9 +419,7 @@ function methodsWith(
     ...(implementation.ssoConnectionCard === undefined
       ? {}
       : { ssoConnectionCard: implementation.ssoConnectionCard }),
-    ssoAuthorityOf:
-      implementation.ssoAuthorityOf ??
-      (async (): Promise<OrgAuthority | null> => ({ kind: 'absent' })),
+    ...(ssoAuthorityOf === undefined ? {} : { ssoAuthorityOf }),
   };
   return { methods, calls };
 }

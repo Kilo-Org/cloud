@@ -1,4 +1,8 @@
-import { KILO_API_UTS_SCOPES, UTS_SIGNIN_CHOICE_PARAM } from '@kilocode/uts-contracts';
+import {
+  KILO_API_UTS_SCOPES,
+  UTS_SIGNIN_CHOICE_PARAM,
+  type UtsSsoResolveResponse,
+} from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IdentityStore } from '../../src/db/client';
 import { readConfig, type Env } from '../../src/env';
@@ -6,9 +10,11 @@ import type { PendingAuthorization } from '../../src/oauth/authorize';
 import { signInHandoff } from '../../src/signin/handoff';
 import type { SignInDeps } from '../../src/signin/deps';
 import type { SignInMethods } from '../../src/signin/flows';
+import type * as FlowStoreModule from '../../src/signin/providers/flow-store';
 import { readSignInConfig } from '../../src/signin/providers/config';
 import type { ProviderSignInStore, StartFlowInput } from '../../src/signin/providers/store';
 import { identityStoreProviderSignIn } from '../../src/signin/providers/store';
+import { idpConfirmationBinding } from '../../src/signin/requests';
 import { SESSION_COOKIE } from '../../src/signin/session';
 import type {
   BrowserSession,
@@ -16,17 +22,19 @@ import type {
   SignInAccess,
   SignInStore,
 } from '../../src/signin/store';
-import type {
-  OrgAuthorityAnswer,
-  OrgsDirectory,
-  SsoAuthority,
+import {
+  type OrgAuthority,
+  type OrgAuthorityAnswer,
+  type OrgsDirectory,
+  type SsoAuthority,
+  ssoAuthorityForConnection,
 } from '../../src/sso-authority/ports';
 import { signInInput } from '../secrets-support';
 
 const flowStartSpy = vi.hoisted(() => vi.fn());
 
 vi.mock('../../src/signin/providers/flow-store', async importOriginal => {
-  const actual = await importOriginal<typeof import('../../src/signin/providers/flow-store')>();
+  const actual = await importOriginal<typeof FlowStoreModule>();
   return { ...actual, startFlow: flowStartSpy };
 });
 
@@ -510,5 +518,134 @@ describe('provider sign-in CLI authority reuse', () => {
       organization,
       sso: { kind: 'not_checked' },
     });
+  });
+});
+
+describe('IdP confirmation authority reuse', () => {
+  const CONNECTION = 'conn_idp_target';
+  const WORKOS_ORGANIZATION = 'org_workos';
+  const DOMAIN = 'corp.example';
+  const authority: OrgAuthority = {
+    kind: 'ok',
+    appOrganizationId: ORG_ID,
+    orgName: 'Acme',
+    workosOrganizationId: WORKOS_ORGANIZATION,
+    workosConnectionIds: [CONNECTION],
+    workosConnectionId: CONNECTION,
+    verifiedDomains: [DOMAIN],
+    enforcement: 'required',
+  };
+  const ssoResponse: UtsSsoResolveResponse = {
+    outcome: 'ok',
+    appOrganizationId: ORG_ID,
+    orgName: 'Acme',
+    workosOrganizationId: WORKOS_ORGANIZATION,
+    workosConnectionIds: [CONNECTION],
+    workosConnectionId: CONNECTION,
+    verifiedDomains: [DOMAIN],
+    enforcement: 'required',
+  };
+
+  function fakeStore() {
+    const tx = {};
+    const store = {
+      drizzle: async () => {
+        throw new Error('unexpected drizzle read');
+      },
+      transaction: async (work: (tx: unknown) => Promise<unknown>) => await work(tx),
+    } as unknown as IdentityStore;
+    return { store, tx };
+  }
+
+  const idpPending: PendingAuthorization = {
+    client: { kind: 'confidential_web', clientId: 'kilo-web', name: 'Kilo' },
+    redirectUri: 'https://example.test/api/auth/uts/callback',
+    scopes: ['openid'],
+    audiences: ['kilo-api'],
+    orgHint: null,
+    ssoConnectionId: CONNECTION,
+  };
+
+  it('reuses the confirmation POST authority instead of reading it a second time', async () => {
+    const { store, tx } = fakeStore();
+    const sso = vi.fn<SsoAuthority>(async () => ssoResponse);
+    flowStartSpy.mockResolvedValue({ outcome: 'started', workosConnectionId: CONNECTION });
+    const providerStore = identityStoreProviderSignIn(store, null, { freshSso: sso });
+    const methods: SignInMethods = {
+      config,
+      settings,
+      store: work => work(providerStore),
+      email: { status: 'off' },
+      ssoAuthorityOf: connectionId => ssoAuthorityForConnection(sso, connectionId),
+    };
+    const handoff = signInHandoff(
+      { config, signIn: work => work({} as SignInStore), methods },
+      null
+    );
+    const url = new URL(
+      `/authorize?${new URLSearchParams({
+        client_id: 'kilo-web',
+        redirect_uri: 'https://example.test/api/auth/uts/callback',
+        connection_id: CONNECTION,
+      }).toString()}`,
+      config.endpoints.issuer
+    );
+    const binding = await idpConfirmationBinding(
+      {
+        connectionId: CONNECTION,
+        sessionId: 'anonymous',
+        organizationId: WORKOS_ORGANIZATION,
+        domains: [DOMAIN],
+      },
+      new Request(url)
+    );
+    const post = new Request(url, {
+      method: 'POST',
+      headers: {
+        Origin: config.endpoints.issuer,
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'CF-Connecting-IP': '203.0.113.50',
+      },
+      body: new URLSearchParams({ confirmation: binding }).toString(),
+    });
+
+    const result = await handoff(post, idpPending);
+
+    expect(result.status).toBe('interaction');
+    expect(sso).toHaveBeenCalledTimes(1);
+    expect(flowStartSpy).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({
+        provider: 'workos',
+        ssoConnectionId: CONNECTION,
+        ssoConfirmed: { organizationId: WORKOS_ORGANIZATION, domains: [DOMAIN] },
+        ssoAuthority: authority,
+      }),
+      authority,
+      null
+    );
+  });
+
+  it('resolves the connection authority live when a start does not supply one', async () => {
+    const { store, tx } = fakeStore();
+    const sso = vi.fn<SsoAuthority>(async () => ssoResponse);
+    flowStartSpy.mockResolvedValue({ outcome: 'started', workosConnectionId: CONNECTION });
+    const provider = identityStoreProviderSignIn(store, null, { freshSso: sso });
+
+    const result = await provider.startFlow({
+      environment: 'development',
+      stateHash: new Uint8Array(32).fill(1),
+      binderHash: new Uint8Array(32).fill(2),
+      provider: 'workos',
+      intent: { kind: 'sign_in' },
+      ssoDomain: null,
+      ssoConnectionId: CONNECTION,
+      ssoConfirmed: null,
+      returnTo: `/authorize?client_id=kilo-web&connection_id=${CONNECTION}`,
+    });
+
+    expect(result).toEqual({ outcome: 'started', workosConnectionId: CONNECTION });
+    expect(sso).toHaveBeenCalledTimes(1);
+    expect(flowStartSpy).toHaveBeenCalledWith(tx, expect.anything(), authority, null);
   });
 });

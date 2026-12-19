@@ -111,6 +111,7 @@ describe('customRouterCli', () => {
 
   afterEach(() => {
     globalThis.fetch = nativeFetch;
+    jest.restoreAllMocks();
   });
 
   test('proxies a personal decide call without organization scope', async () => {
@@ -129,6 +130,7 @@ describe('customRouterCli', () => {
     const [url, init] = fetchMock.mock.calls[0] ?? [];
     expect(url).toBe('https://auto-routing.example.com/v1/decide');
     expect(init?.method).toBe('POST');
+    expect(init?.redirect).toBe('error');
     const headers = new Headers(init?.headers);
     expect(headers.get('content-type')).toBe('application/json');
     expect(headers.get('authorization')).toBe('Bearer minted-token');
@@ -173,6 +175,49 @@ describe('customRouterCli', () => {
       caller.customRouterCli.decide({ ...decideRequest, organizationId: ORG_ID })
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test('refuses an organization-bound credential acting in personal scope', async () => {
+    const signedCaller = createCaller({ user, signedOrganizationId: ORG_ID });
+
+    await expect(signedCaller.customRouterCli.decide(decideRequest)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(mockedEnsureOrganizationAccess).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test('refuses an organization-bound credential naming another organization', async () => {
+    const otherOrgId = '33333333-3333-4333-8333-333333333333';
+    const signedCaller = createCaller({ user, signedOrganizationId: ORG_ID });
+
+    await expect(
+      signedCaller.customRouterCli.decide({ ...decideRequest, organizationId: otherOrgId })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockedEnsureOrganizationAccess).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test('canonicalizes an uppercase organizationId before scoping and forwarding', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(decideResponse));
+
+    await caller.customRouterCli.decide({
+      ...decideRequest,
+      organizationId: ORG_ID.toUpperCase(),
+    });
+
+    expect(mockedEnsureOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ user }),
+      ORG_ID,
+      undefined
+    );
+    expect(mockedGenerateApiToken).toHaveBeenCalledWith(
+      expect.objectContaining({ id: user.id }),
+      { organizationId: ORG_ID },
+      { expiresIn: 300 }
+    );
+    const [, init] = fetchMock.mock.calls[0] ?? [];
+    expect(new Headers(init?.headers).get('x-kilocode-organizationid')).toBe(ORG_ID);
   });
 
   test('requires billing roles for organization evalPlan and never calls the worker on refusal', async () => {
@@ -258,6 +303,33 @@ describe('customRouterCli', () => {
     });
   });
 
+  test('preserves Retry-After and status on worker internal_error responses', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(
+          { error: { code: 'internal_error', message: 'Account checks are unavailable' } },
+          { status: 503, headers: { 'retry-after': '5' } }
+        )
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          { error: { code: 'internal_error', message: 'Internal error' } },
+          { status: 500, headers: { 'retry-after': '3' } }
+        )
+      );
+
+    await expect(caller.customRouterCli.decide(decideRequest)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Account checks are unavailable',
+      cause: expect.objectContaining({ retryAfterSeconds: 5 }),
+    });
+    await expect(caller.customRouterCli.decide(decideRequest)).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Internal error',
+      cause: expect.objectContaining({ retryAfterSeconds: 3 }),
+    });
+  });
+
   test('maps insufficient_balance to PRECONDITION_FAILED', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse(
@@ -279,11 +351,59 @@ describe('customRouterCli', () => {
       code: 'SERVICE_UNAVAILABLE',
     });
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(mockedGenerateApiToken).not.toHaveBeenCalled();
+  });
+
+  test('refuses a non-HTTPS off-loopback worker URL before minting a token', async () => {
+    mockWorkerUrl.value = 'http://auto-routing.example.com';
+
+    await expect(caller.customRouterCli.decide(decideRequest)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(mockedGenerateApiToken).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test('starts the request deadline before minting the worker token', async () => {
+    const controller = new AbortController();
+    const timeoutSpy = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    const mintStarted = Promise.withResolvers<void>();
+    mockedGenerateApiToken.mockImplementation(() => {
+      mintStarted.resolve();
+      return new Promise<string>(() => undefined);
+    });
+
+    const pending = caller.customRouterCli.decide(decideRequest);
+    await mintStarted.promise;
+    controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+
+    await expect(pending).rejects.toMatchObject({ code: 'TIMEOUT' });
+    expect(timeoutSpy).toHaveBeenCalledWith(60_000);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   test('maps a worker timeout to TIMEOUT', async () => {
     fetchMock.mockRejectedValue(Object.assign(new Error('timed out'), { name: 'TimeoutError' }));
 
+    await expect(caller.customRouterCli.decide(decideRequest)).rejects.toMatchObject({
+      code: 'TIMEOUT',
+    });
+  });
+
+  test('maps a timeout during response body reads to TIMEOUT', async () => {
+    const bodyTimeout = Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+    const okResponse = jsonResponse(decideResponse);
+    jest.spyOn(okResponse, 'json').mockRejectedValue(bodyTimeout);
+    const errorResponse = jsonResponse(
+      { error: { code: 'internal_error', message: 'Internal error' } },
+      { status: 500 }
+    );
+    jest.spyOn(errorResponse, 'json').mockRejectedValue(bodyTimeout);
+    fetchMock.mockResolvedValueOnce(okResponse).mockResolvedValueOnce(errorResponse);
+
+    await expect(caller.customRouterCli.decide(decideRequest)).rejects.toMatchObject({
+      code: 'TIMEOUT',
+    });
     await expect(caller.customRouterCli.decide(decideRequest)).rejects.toMatchObject({
       code: 'TIMEOUT',
     });

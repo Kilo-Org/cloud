@@ -11,7 +11,10 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { RetryAfterError } from '@kilocode/web-shared/lib/trpc/transport';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import {
@@ -23,7 +26,7 @@ import {
 } from '@/lib/auto-routing-cli-client';
 
 const CliScopeInput = z.object({
-  organizationId: z.uuid().optional(),
+  organizationId: z.uuid().toLowerCase().optional(),
 });
 
 const DecideInput = CustomRouterDecideRequestSchema.extend(CliScopeInput.shape);
@@ -36,6 +39,7 @@ async function requireScope(
   organizationId: string | undefined,
   roles?: Parameters<typeof ensureOrganizationAccess>[2]
 ): Promise<void> {
+  assertSignedOrganizationScope(ctx, organizationId);
   if (organizationId === undefined) return;
   await ensureOrganizationAccess(ctx, organizationId, roles);
 }
@@ -79,7 +83,11 @@ function toTRPCError(error: unknown): TRPCError {
     case 'stale_engine_identity':
       return new TRPCError({ code: 'CONFLICT', message: error.message });
     case 'internal_error':
-      return new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: error.message });
+      return new TRPCError({
+        code: error.status === 503 ? 'SERVICE_UNAVAILABLE' : 'INTERNAL_SERVER_ERROR',
+        message: error.message,
+        ...retry,
+      });
     case undefined:
       break;
   }
@@ -106,7 +114,7 @@ function toTRPCError(error: unknown): TRPCError {
     case 504:
       return new TRPCError({ code: 'TIMEOUT', message: error.message });
     default:
-      return new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: error.message });
+      return new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: error.message, ...retry });
   }
 }
 

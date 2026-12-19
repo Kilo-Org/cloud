@@ -26,7 +26,9 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import type { User } from '@kilocode/db/schema';
 import { AUTO_ROUTING_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
+import { parseInternalServiceEndpoint } from '@kilocode/web-shared/lib/internal-service-url';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
+import { untilAborted } from '@/lib/bounded-service-fetch';
 import type * as z from 'zod';
 
 const REQUEST_TIMEOUT_MS = 60_000;
@@ -73,22 +75,36 @@ function parseRetryAfterSeconds(value: string | null): number | undefined {
   return Math.max(0, Math.ceil((at - Date.now()) / 1000));
 }
 
-function workerUrl(path: string): string {
-  const base = AUTO_ROUTING_WORKER_URL.trim();
-  if (base === '') {
+function workerEndpoint(path: string): URL {
+  const endpoint = parseInternalServiceEndpoint(AUTO_ROUTING_WORKER_URL, path);
+  if (endpoint === null) {
     throw new AutoRoutingCliError('Auto-routing worker is not configured', {
       failure: 'unavailable',
     });
   }
-  return `${base.replace(/\/+$/, '')}${path}`;
+  return endpoint;
 }
 
-async function readWorkerError(response: Response): Promise<AutoRoutingCliError> {
+function isTimeoutError(error: unknown): boolean {
+  return error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+}
+
+function timeoutError(): AutoRoutingCliError {
+  return new AutoRoutingCliError('Auto-routing worker timed out. Try again.', {
+    failure: 'timeout',
+  });
+}
+
+async function readWorkerError(
+  response: Response,
+  signal: AbortSignal
+): Promise<AutoRoutingCliError> {
   const retryAfterSeconds = parseRetryAfterSeconds(response.headers.get('retry-after'));
   let payload: unknown;
   try {
     payload = await response.json();
-  } catch {
+  } catch (error) {
+    if (isTimeoutError(error) || signal.aborted) return timeoutError();
     payload = undefined;
   }
   const parsed = CustomRouterErrorResponseSchema.safeParse(payload);
@@ -113,15 +129,20 @@ async function postJson<T>(
   responseSchema: z.ZodType<T>,
   options: AutoRoutingCliRequestOptions
 ): Promise<T> {
-  const url = workerUrl(path);
+  const url = workerEndpoint(path);
+  const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   let token: string;
   try {
-    token = await generateApiToken(
-      options.user,
-      options.organizationId ? { organizationId: options.organizationId } : undefined,
-      { expiresIn: TOKEN_EXPIRY.fiveMinutes }
+    token = await untilAborted(
+      generateApiToken(
+        options.user,
+        options.organizationId ? { organizationId: options.organizationId } : undefined,
+        { expiresIn: TOKEN_EXPIRY.fiveMinutes }
+      ),
+      signal
     );
-  } catch {
+  } catch (error) {
+    if (isTimeoutError(error) || signal.aborted) throw timeoutError();
     throw new AutoRoutingCliError('Could not authenticate with the auto-routing worker', {
       failure: 'unavailable',
     });
@@ -129,7 +150,7 @@ async function postJson<T>(
 
   let response: Response;
   try {
-    response = await fetch(url, {
+    response = await fetch(url.toString(), {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -139,26 +160,23 @@ async function postJson<T>(
           : { [AUTO_ROUTING_ORGANIZATION_HEADER]: options.organizationId }),
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal,
+      redirect: 'error',
     });
   } catch (error) {
-    const name = error instanceof Error ? error.name : '';
-    if (name === 'TimeoutError' || name === 'AbortError') {
-      throw new AutoRoutingCliError('Auto-routing worker timed out. Try again.', {
-        failure: 'timeout',
-      });
-    }
+    if (isTimeoutError(error) || signal.aborted) throw timeoutError();
     throw new AutoRoutingCliError('Auto-routing worker is unavailable. Try again.', {
       failure: 'unavailable',
     });
   }
 
-  if (!response.ok) throw await readWorkerError(response);
+  if (!response.ok) throw await readWorkerError(response, signal);
 
   let payload: unknown;
   try {
     payload = await response.json();
-  } catch {
+  } catch (error) {
+    if (isTimeoutError(error) || signal.aborted) throw timeoutError();
     throw new AutoRoutingCliError('Auto-routing worker returned an invalid response', {
       failure: 'invalid_response',
       status: response.status,

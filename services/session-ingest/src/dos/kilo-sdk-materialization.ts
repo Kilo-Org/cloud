@@ -21,9 +21,44 @@ import {
 import { ingestItems } from '../db/sqlite-schema';
 import {
   comparePartIngestOrder,
+  getPartItemIdentityPrefixRange,
   parsePartItemIdentity,
+  previousPartLayoutOverlapsPartPrefix,
   streamMessagePartRows,
 } from '../util/compaction';
+
+export type PreviousPartLayoutChecker = (messageId: string) => boolean;
+
+/**
+ * Lazily checks, at most once per read, whether any part row uses a layout outside the current
+ * `part/<messageId>/<partId>` prefix. Message ids overlapping that prefix always keep the previous
+ * layout enabled so their legacy rows are never missed.
+ */
+export function createPreviousPartLayoutChecker(
+  db: DrizzleSqliteDODatabase
+): PreviousPartLayoutChecker {
+  let hasPreviousLayoutRows: boolean | undefined;
+  return messageId => {
+    if (previousPartLayoutOverlapsPartPrefix(messageId)) return true;
+    if (hasPreviousLayoutRows === undefined) {
+      const range = getPartItemIdentityPrefixRange();
+      hasPreviousLayoutRows = Boolean(
+        db
+          .select({ id: ingestItems.id })
+          .from(ingestItems)
+          .where(
+            and(
+              eq(ingestItems.item_type, 'part'),
+              or(lt(ingestItems.item_id, range.start), gte(ingestItems.item_id, range.end))
+            )
+          )
+          .limit(1)
+          .get()
+      );
+    }
+    return hasPreviousLayoutRows;
+  };
+}
 
 export const MAX_KILO_SDK_HISTORY_MATERIALIZATION_BYTES = 8 * 1024 * 1024;
 export const MAX_KILO_SDK_SESSION_SNAPSHOT_BYTES = 8 * 1024 * 1024;
@@ -160,6 +195,7 @@ export async function readKiloSdkMessages(
   params: { limit?: number; before?: string }
 ): Promise<KiloSdkMessagesRead> {
   const budget = createKiloSdkHistoryReadBudget();
+  const includePreviousLayout = createPreviousPartLayoutChecker(db);
   const before =
     params.before === undefined ? undefined : decodeKiloSdkMessagesCursor(params.before);
   const requestedLimit = params.limit ?? 0;
@@ -172,7 +208,14 @@ export async function readKiloSdkMessages(
   }
   const enumerated =
     limit > 0
-      ? await enumerateBoundedKiloSdkMessageInfos(db, r2, budget, limit, before)
+      ? await enumerateBoundedKiloSdkMessageInfos(
+          db,
+          r2,
+          budget,
+          limit,
+          before,
+          includePreviousLayout
+        )
       : await enumerateUnboundedKiloSdkMessageInfos(db, r2, budget);
   if (isKiloSdkHistoryReadFailure(enumerated)) {
     return enumerated;
@@ -211,7 +254,7 @@ export async function readKiloSdkMessages(
 
   for (const message of enumerated.pageNewestFirst) {
     if (partHydrationStopped) {
-      const omittedParts = countKiloSdkMessagePartRows(db, message.identity);
+      const omittedParts = countKiloSdkMessagePartRows(db, message.identity, includePreviousLayout);
       if (omittedParts.kind === 'invalid_data') {
         return omittedParts;
       }
@@ -224,7 +267,8 @@ export async function readKiloSdkMessages(
       r2,
       budget,
       message.identity,
-      limit > 0 ? 'skip' : 'fail'
+      limit > 0 ? 'skip' : 'fail',
+      includePreviousLayout
     );
     if (isKiloSdkHistoryReadFailure(hydratedParts)) {
       return hydratedParts;
@@ -247,6 +291,7 @@ export async function readLatestAssistantResult(
   r2: R2Bucket
 ): Promise<LatestAssistantResult> {
   const encoder = new TextEncoder();
+  const includePreviousLayout = createPreviousPartLayoutChecker(db);
   let remainingBytes = RESULT_MAX_SOURCE_BYTES;
   let remainingParts = RESULT_MAX_PARTS;
   const messages = db
@@ -279,10 +324,12 @@ export async function readLatestAssistantResult(
 
     let textBytes = 0;
     const textParts: Array<{ id: number; ingested_at: number | null; text: string }> = [];
+    const messageId = message.itemId.slice('message/'.length);
     for (const row of streamMessagePartRows<AssistantResultPartRow>({
-      messageId: message.itemId.slice('message/'.length),
+      messageId,
       order: 'row-id',
       batchSize: 4,
+      includePreviousLayout: includePreviousLayout(messageId),
       fetchPage: (range, after, limit) =>
         db
           .select({
@@ -472,7 +519,8 @@ async function enumerateBoundedKiloSdkMessageInfos(
   r2: R2Bucket,
   budget: KiloSdkHistoryReadBudget,
   limit: number,
-  before: KiloSdkMessagesCursor | undefined
+  before: KiloSdkMessagesCursor | undefined,
+  includePreviousLayout: PreviousPartLayoutChecker
 ): Promise<KiloSdkMessageInfoEnumeration | KiloSdkHistoryReadFailure> {
   const pageNewestFirst: MaterializedKiloSdkMessage[] = [];
   let omittedItemCount = 0;
@@ -533,7 +581,11 @@ async function enumerateBoundedKiloSdkMessageInfos(
         const outcome = resolveKiloSdkHistoryCandidateOutcome(materialized, 'skip', 'message_scan');
         if (outcome.kind === 'skip') {
           if (materialized.kind === 'intrinsically_too_large') {
-            const omittedRows = countOmittedKiloSdkMessageRows(db, row.item_id);
+            const omittedRows = countOmittedKiloSdkMessageRows(
+              db,
+              row.item_id,
+              includePreviousLayout
+            );
             if (omittedRows.kind === 'invalid_data') {
               return omittedRows;
             }
@@ -550,7 +602,11 @@ async function enumerateBoundedKiloSdkMessageInfos(
             return { kind: 'invalid_data' };
           }
           if (!fitsKiloSdkMessagesCursorId(identity.id)) {
-            const omittedRows = countOmittedKiloSdkMessageRows(db, row.item_id);
+            const omittedRows = countOmittedKiloSdkMessageRows(
+              db,
+              row.item_id,
+              includePreviousLayout
+            );
             if (omittedRows.kind === 'invalid_data') {
               return omittedRows;
             }
@@ -673,6 +729,7 @@ function parsePersistedKiloSdkPartStorageIdentity(
 function countKiloSdkMessagePartRowsByMessageId(
   db: DrizzleSqliteDODatabase,
   messageId: string,
+  includePreviousLayout: PreviousPartLayoutChecker,
   afterRowId = 0
 ): KiloSdkMessagePartRowCount {
   if (!messageIdSchema.safeParse(messageId).success) return { kind: 'invalid_data' };
@@ -681,6 +738,7 @@ function countKiloSdkMessagePartRowsByMessageId(
     messageId,
     order: 'row-id',
     batchSize: KILO_SDK_HISTORY_ENUMERATION_BATCH_SIZE,
+    includePreviousLayout: includePreviousLayout(messageId),
     fetchPage: (range, after, limit) =>
       db
         .select({
@@ -710,18 +768,24 @@ function countKiloSdkMessagePartRowsByMessageId(
 function countKiloSdkMessagePartRows(
   db: DrizzleSqliteDODatabase,
   identity: KiloSdkMessagesCursor,
+  includePreviousLayout: PreviousPartLayoutChecker,
   afterRowId = 0
 ): KiloSdkMessagePartRowCount {
-  return countKiloSdkMessagePartRowsByMessageId(db, identity.id, afterRowId);
+  return countKiloSdkMessagePartRowsByMessageId(db, identity.id, includePreviousLayout, afterRowId);
 }
 
 function countOmittedKiloSdkMessageRows(
   db: DrizzleSqliteDODatabase,
-  messageItemId: string
+  messageItemId: string,
+  includePreviousLayout: PreviousPartLayoutChecker
 ): KiloSdkMessagePartRowCount {
   const storageIdentity = parsePersistedKiloSdkMessageStorageIdentity(messageItemId);
   if (!storageIdentity) return { kind: 'invalid_data' };
-  const parts = countKiloSdkMessagePartRowsByMessageId(db, storageIdentity.messageId);
+  const parts = countKiloSdkMessagePartRowsByMessageId(
+    db,
+    storageIdentity.messageId,
+    includePreviousLayout
+  );
   return parts.kind === 'invalid_data' ? parts : { kind: 'count', count: 1 + parts.count };
 }
 
@@ -732,7 +796,8 @@ async function hydrateKiloSdkMessageParts(
   r2: R2Bucket,
   budget: KiloSdkHistoryReadBudget,
   identity: KiloSdkMessagesCursor,
-  oversizedItemPolicy: KiloSdkOversizedItemPolicy
+  oversizedItemPolicy: KiloSdkOversizedItemPolicy,
+  includePreviousLayout: PreviousPartLayoutChecker
 ): Promise<
   | {
       parts: Array<Record<string, unknown>>;
@@ -747,6 +812,7 @@ async function hydrateKiloSdkMessageParts(
     messageId: identity.id,
     order: 'row-id',
     batchSize: KILO_SDK_HISTORY_ENUMERATION_BATCH_SIZE,
+    includePreviousLayout: includePreviousLayout(identity.id),
     fetchPage: (range, after, limit) =>
       db
         .select({
@@ -783,7 +849,12 @@ async function hydrateKiloSdkMessageParts(
     );
     if (materialized.kind === 'too_large') {
       if (oversizedItemPolicy === 'fail') return materialized;
-      const remainingParts = countKiloSdkMessagePartRows(db, identity, partRowId.id);
+      const remainingParts = countKiloSdkMessagePartRows(
+        db,
+        identity,
+        includePreviousLayout,
+        partRowId.id
+      );
       if (remainingParts.kind === 'invalid_data') {
         return remainingParts;
       }

@@ -59,6 +59,32 @@ function purgeAtMsFor(expiresAtMs: number, now: number): number | null {
   return Number.isSafeInteger(purgeAtMs) ? purgeAtMs : null;
 }
 
+/**
+ * Atomically claims a nonce in the legacy per-nonce layout (KV `used` marker
+ * plus cleanup alarm). Previous Worker versions call single-argument
+ * `consume(expiresAtMs)` on the object named after the nonce and expect a
+ * boolean, so this legacy path must never migrate the object to SQLite.
+ */
+async function claimLegacyNonce(
+  storage: DurableObjectStorage,
+  expiresAtMs: number
+): Promise<boolean> {
+  if (!Number.isFinite(expiresAtMs) || Date.now() >= expiresAtMs) {
+    return false;
+  }
+  // Arm before the write: if the object is evicted between the transaction
+  // and the alarm write, the used marker would otherwise never be reclaimed.
+  if ((await storage.getAlarm()) === null) {
+    await storage.setAlarm(expiresAtMs + STREAM_TICKET_NONCE_ALARM_GRACE_MS);
+  }
+  return storage.transaction(async txn => {
+    const used = await txn.get('used');
+    if (used !== undefined) return false;
+    await txn.put('used', { usedAt: Date.now() });
+    return true;
+  });
+}
+
 function createPreparedStatements(db: DrizzleSqliteDODatabase) {
   return {
     insertNonce: db
@@ -125,11 +151,27 @@ export class StreamTicketNonceDO extends DurableObject<Env> {
     return this.initialization;
   }
 
-  async consume(nonce: string, expiresAtMs: number): Promise<StreamTicketNonceConsumeResult> {
-    const purgeAtMs = purgeAtMsFor(expiresAtMs, Date.now());
-    if (typeof nonce !== 'string' || nonce.length === 0 || purgeAtMs === null) {
+  /**
+   * One-time consume for both layouts during the rollout. Shard callers pass
+   * `(nonce, expiresAtMs)` and receive the shard result. Previous Worker
+   * versions pass single-argument `(expiresAtMs)` to legacy per-nonce objects
+   * and expect a boolean, so a non-string first argument keeps the legacy KV
+   * `used` marker contract and never migrates the object to SQLite.
+   */
+  async consume(expiresAtMs: number): Promise<boolean>;
+  async consume(nonce: string, expiresAtMs: number): Promise<StreamTicketNonceConsumeResult>;
+  async consume(
+    nonceOrExpiresAtMs: string | number,
+    maybeExpiresAtMs?: number
+  ): Promise<boolean | StreamTicketNonceConsumeResult> {
+    if (typeof nonceOrExpiresAtMs !== 'string') {
+      return claimLegacyNonce(this.ctx.storage, nonceOrExpiresAtMs);
+    }
+    const purgeAtMs = purgeAtMsFor(maybeExpiresAtMs ?? Number.NaN, Date.now());
+    if (nonceOrExpiresAtMs.length === 0 || purgeAtMs === null) {
       return { consumed: false, legacyRolloutDeadlineMs: 0 };
     }
+    const nonce = nonceOrExpiresAtMs;
 
     if (!this.ready) {
       await this.ensureShardInitialized();
@@ -146,30 +188,6 @@ export class StreamTicketNonceDO extends DurableObject<Env> {
       consumed: this.statements.insertNonce.values({ nonce, purgeAtMs }).length > 0,
       legacyRolloutDeadlineMs: this.legacyRolloutDeadlineMs ?? 0,
     };
-  }
-
-  /**
-   * Atomically claims a nonce in the legacy per-nonce layout (KV `used` marker
-   * plus cleanup alarm). Consulted and seeded during the bounded sharding
-   * rollout so neither a ticket consumed by the previous layout can be replayed
-   * through a shard nor a consume here can be replayed by a concurrent previous
-   * Worker version.
-   */
-  async claimLegacyNonce(expiresAtMs: number): Promise<boolean> {
-    if (!Number.isFinite(expiresAtMs) || Date.now() >= expiresAtMs) {
-      return false;
-    }
-    // Arm before the write: if the object is evicted between the transaction
-    // and the alarm write, the used marker would otherwise never be reclaimed.
-    if ((await this.ctx.storage.getAlarm()) === null) {
-      await this.ctx.storage.setAlarm(expiresAtMs + STREAM_TICKET_NONCE_ALARM_GRACE_MS);
-    }
-    return this.ctx.storage.transaction(async txn => {
-      const used = await txn.get('used');
-      if (used !== undefined) return false;
-      await txn.put('used', { usedAt: Date.now() });
-      return true;
-    });
   }
 
   async alarm(): Promise<void> {
@@ -249,6 +267,12 @@ export async function consumeStreamTicketNonce(
   // legacy per-nonce layout. Tickets minted after the legacy layout stopped
   // serving (and every ticket after the persisted deadline) skip this entirely.
   if (now >= legacyRolloutDeadlineMs || expiresAtMs > legacyRolloutDeadlineMs) return true;
-  const legacyStub = env.STREAM_TICKET_NONCE_DO.get(env.STREAM_TICKET_NONCE_DO.idFromName(nonce));
-  return legacyStub.claimLegacyNonce(expiresAtMs);
+  // Call the legacy single-argument `consume(expiresAtMs)` entry point, not a
+  // new method: an old-code legacy object only implements that shape, and a
+  // missing method RPC here would reject a ticket whose shard row was already
+  // inserted.
+  const legacyStub = env.STREAM_TICKET_NONCE_DO.get(
+    env.STREAM_TICKET_NONCE_DO.idFromName(nonce)
+  ) as unknown as { consume(expiresAtMs: number): Promise<boolean> };
+  return legacyStub.consume(expiresAtMs);
 }

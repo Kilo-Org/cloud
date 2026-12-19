@@ -105,10 +105,13 @@ describe('StreamTicketNonceDO SQLite shards', () => {
   it('claims and erases legacy per-nonce KV state without creating SQLite tables', async () => {
     const nonce = crypto.randomUUID();
     const stub = namespace.get(namespace.idFromName(nonce));
+    const legacyStub = stub as unknown as {
+      consume(expiresAtMs: number): Promise<boolean>;
+    };
     const expiresAt = Date.now() + 60_000;
 
-    expect(await stub.claimLegacyNonce(expiresAt)).toBe(true);
-    expect(await stub.claimLegacyNonce(expiresAt)).toBe(false);
+    expect(await legacyStub.consume(expiresAt)).toBe(true);
+    expect(await legacyStub.consume(expiresAt)).toBe(false);
     await runInDurableObject(stub, async (_instance, state) => {
       expect(await state.storage.get('used')).toBeDefined();
       expect(await state.storage.getAlarm()).toBe(expiresAt + STREAM_TICKET_NONCE_ALARM_GRACE_MS);

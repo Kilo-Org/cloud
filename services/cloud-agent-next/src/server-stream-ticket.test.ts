@@ -745,9 +745,9 @@ describe('StreamTicketNonceDO shard routing', () => {
       const env = createEnv();
       env.STREAM_TICKET_NONCE_DO.idFromName.mockImplementation((name: string) => name);
       const consume = vi.fn().mockResolvedValue(nonceConsumeResult(true, deadline));
-      const claimLegacyNonce = vi.fn().mockResolvedValue(false);
+      const legacyConsume = vi.fn().mockResolvedValue(false);
       env.STREAM_TICKET_NONCE_DO.get.mockImplementation((name: string) =>
-        name.startsWith('shard:') ? { consume } : { claimLegacyNonce }
+        name.startsWith('shard:') ? { consume } : { consume: legacyConsume }
       );
 
       expect(await consumeStreamTicketNonce(env as unknown as Env, 'nonce-1', now + 60_000)).toBe(
@@ -756,7 +756,7 @@ describe('StreamTicketNonceDO shard routing', () => {
 
       expect(consume).toHaveBeenCalledWith('nonce-1', now + 60_000);
       expect(env.STREAM_TICKET_NONCE_DO.idFromName).toHaveBeenCalledWith('nonce-1');
-      expect(claimLegacyNonce).toHaveBeenCalledWith(now + 60_000);
+      expect(legacyConsume).toHaveBeenCalledWith(now + 60_000);
     } finally {
       vi.useRealTimers();
     }
@@ -771,9 +771,9 @@ describe('StreamTicketNonceDO shard routing', () => {
       const env = createEnv();
       env.STREAM_TICKET_NONCE_DO.idFromName.mockImplementation((name: string) => name);
       const consume = vi.fn().mockResolvedValue(nonceConsumeResult(true, deadline));
-      const claimLegacyNonce = vi.fn().mockResolvedValue(true);
+      const legacyConsume = vi.fn().mockResolvedValue(true);
       env.STREAM_TICKET_NONCE_DO.get.mockImplementation((name: string) =>
-        name.startsWith('shard:') ? { consume } : { claimLegacyNonce }
+        name.startsWith('shard:') ? { consume } : { consume: legacyConsume }
       );
 
       expect(await consumeStreamTicketNonce(env as unknown as Env, 'nonce-1', now + 60_000)).toBe(
@@ -781,7 +781,7 @@ describe('StreamTicketNonceDO shard routing', () => {
       );
 
       expect(env.STREAM_TICKET_NONCE_DO.idFromName).toHaveBeenCalledWith('nonce-1');
-      expect(claimLegacyNonce).toHaveBeenCalledWith(now + 60_000);
+      expect(legacyConsume).toHaveBeenCalledWith(now + 60_000);
     } finally {
       vi.useRealTimers();
     }
@@ -800,9 +800,9 @@ describe('StreamTicketNonceDO shard routing', () => {
         .mockResolvedValueOnce(
           nonceConsumeResult(true, now + STREAM_TICKET_NONCE_LEGACY_ROLLOUT_WINDOW_MS + 60_000)
         );
-      const claimLegacyNonce = vi.fn().mockResolvedValue(true);
+      const legacyConsume = vi.fn().mockResolvedValue(true);
       env.STREAM_TICKET_NONCE_DO.get.mockImplementation((name: string) =>
-        name.startsWith('shard:') ? { consume } : { claimLegacyNonce }
+        name.startsWith('shard:') ? { consume } : { consume: legacyConsume }
       );
 
       expect(await consumeStreamTicketNonce(env as unknown as Env, 'nonce-1', now + 60_000)).toBe(
@@ -811,7 +811,7 @@ describe('StreamTicketNonceDO shard routing', () => {
       expect(
         await consumeStreamTicketNonce(env as unknown as Env, 'nonce-2', now + 20 * 60_000)
       ).toBe(true);
-      expect(claimLegacyNonce).not.toHaveBeenCalled();
+      expect(legacyConsume).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
@@ -1030,12 +1030,15 @@ describe('StreamTicketNonceDO alarm lifecycle', () => {
     expect(await storage.getAlarm()).toBeNull();
   });
 
-  it('claims a legacy nonce atomically, arms cleanup, and never migrates SQLite', async () => {
+  it('keeps the legacy single-argument consume compatible for previous Worker versions', async () => {
     const expiresAt = Date.now() + 60_000;
     const { instance, kv, alarms, statements, sqlite } = createNonceDO();
 
-    expect(await instance.claimLegacyNonce(expiresAt)).toBe(true);
-    expect(await instance.claimLegacyNonce(expiresAt)).toBe(false);
+    expect(await instance.consume(Number.NaN)).toBe(false);
+    expect(await instance.consume(Date.now() - 1)).toBe(false);
+    expect(kv.get('used')).toBeUndefined();
+    expect(await instance.consume(expiresAt)).toBe(true);
+    expect(await instance.consume(expiresAt)).toBe(false);
     expect(kv.get('used')).toBeDefined();
     expect(alarms).toEqual([expiresAt + STREAM_TICKET_NONCE_ALARM_GRACE_MS]);
     expect(statements).toEqual([]);
@@ -1045,7 +1048,7 @@ describe('StreamTicketNonceDO alarm lifecycle', () => {
   it('erases legacy per-nonce objects on alarm without migrating SQLite', async () => {
     const expiresAt = Date.now() + 60_000;
     const { instance, kv, storage, deleteAllCalls, statements, sqlite } = createNonceDO();
-    await instance.claimLegacyNonce(expiresAt);
+    await instance.consume(expiresAt);
 
     await instance.alarm();
 

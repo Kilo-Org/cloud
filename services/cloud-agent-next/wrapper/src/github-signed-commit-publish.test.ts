@@ -249,10 +249,7 @@ describe('publishSignedCommit remote URL resolution', () => {
             args[4] === published.outcome.commitOid
         )
       ).toBe(true);
-      expect(published.calls).toContainEqual([
-        'branch',
-        '--set-upstream-to=origin/feature/work',
-      ]);
+      expect(published.calls).toContainEqual(['branch', '--set-upstream-to=origin/feature/work']);
     });
   }
 });

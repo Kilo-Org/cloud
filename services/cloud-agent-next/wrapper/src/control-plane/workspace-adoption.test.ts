@@ -253,9 +253,7 @@ describe('refreshAdoptedRepository targeted fetches', () => {
     });
 
     expect(start).toBe('refs/remotes/origin/HEAD');
-    expect(calls).toEqual([
-      ['remote', 'set-url', 'origin', 'https://github.com/acme/repo.git'],
-    ]);
+    expect(calls).toEqual([['remote', 'set-url', 'origin', 'https://github.com/acme/repo.git']]);
   });
 
   it('removes a stale tracking ref and returns origin HEAD for a stacked missing branch', async () => {

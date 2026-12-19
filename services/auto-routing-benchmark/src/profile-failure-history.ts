@@ -95,9 +95,9 @@ const COPIED_COLUMNS_MATCH_SQL = COPIED_CASE_RESULT_COLUMNS.map(
  * measurement in a strictly earlier decider run of the same router and engine.
  *
  * Join order is load-bearing: `run_pairs` derives the run's own pairs with the
- * `run_id` prefix of the `case_results` PK, `prev_run` seeks
- * `IX_benchmark_runs_router_kind_status_started`, `prev` seeks `(run_id, model, variant)` on the same
- * PK, and `curr` probes the full five-column PK. Comparing the copied columns inside
+ * `run_id` prefix of the `case_results` PK, `prev_run` seeks the partial covering
+ * `IX_benchmark_runs_decider_settled_engine_started`, `prev` seeks `(run_id, model, variant)`
+ * on the same PK, and `curr` probes the full five-column PK. Comparing the copied columns inside
  * SQLite avoids returning historical result bodies over the wire, and deriving the pairs
  * in SQL keeps the whole answer in one statement for a single-snapshot batch.
  *

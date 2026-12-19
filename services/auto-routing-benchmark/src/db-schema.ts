@@ -158,6 +158,10 @@ export const benchmarkRuns = sqliteTable(
       table.engine_identity,
       table.completed_at
     ),
+    // Decider copy detection seeks settled prior runs of one engine by (started_at, id).
+    index('IX_benchmark_runs_decider_settled_engine_started')
+      .on(table.router, table.engine_identity, table.started_at, table.id, table.kind, table.status)
+      .where(sql`${table.kind} = 'decider' AND ${table.status} IN ('completed', 'failed')`),
   ]
 );
 

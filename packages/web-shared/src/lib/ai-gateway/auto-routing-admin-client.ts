@@ -158,7 +158,10 @@ async function postCustomRouterCli<T>(
     });
     const retryAfterSeconds = parseRetryAfterSeconds(response.headers);
     if (!response.ok) {
-      const raw: unknown = await response.json().catch(() => undefined);
+      const raw: unknown = await response.json().catch((error: unknown) => {
+        if (signal.aborted) throw error;
+        return undefined;
+      });
       const customRouterError = CustomRouterErrorResponseSchema.safeParse(raw);
       if (customRouterError.success) {
         return {

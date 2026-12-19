@@ -2386,11 +2386,9 @@ describe('internal custom router CLI admin proxy', () => {
       organizationId: ORG_ID,
     });
     const forwarded = JSON.parse(
-      String(
-        benchmarkFetch.mock.calls.find(
-          ([url]) => new URL(url).pathname === CUSTOM_ROUTER_EVAL_PLAN_PATH
-        )?.[1]?.body
-      )
+      benchmarkFetch.mock.calls.find(
+        ([url]) => new URL(url).pathname === CUSTOM_ROUTER_EVAL_PLAN_PATH
+      )?.[1]?.body as string
     ) as Record<string, unknown>;
     expect(forwarded).toMatchObject({
       routerId: ROUTER_ID,
@@ -2411,7 +2409,9 @@ describe('internal custom router CLI admin proxy', () => {
       caller: { userId: USER_ID, organizationId: ORG_ID },
     });
     expect(memberRes.status).toBe(403);
-    expect(await errorCode(memberRes)).toBe('forbidden');
+    expect(await errorResponse(memberRes)).toEqual({
+      error: { code: 'forbidden', message: 'Only router editors can run evals' },
+    });
 
     findEffectiveOrganizationMemberRole.mockResolvedValue(null);
     const nonMemberRes = await postAdmin(CUSTOM_ROUTER_ADMIN_EVAL_RESULT_PATH, {
@@ -2429,7 +2429,9 @@ describe('internal custom router CLI admin proxy', () => {
       caller: { userId: USER_ID, organizationId: ORG_ID },
     });
     expect(nonMemberRes.status).toBe(403);
-    expect(await errorCode(nonMemberRes)).toBe('forbidden');
+    expect(await errorResponse(nonMemberRes)).toEqual({
+      error: { code: 'forbidden', message: 'Not a member of the organization' },
+    });
     expect(benchmarkFetch).not.toHaveBeenCalled();
   });
 });

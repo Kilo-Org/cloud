@@ -138,6 +138,22 @@ describe('customRouterCli', () => {
     );
   });
 
+  test('canonicalizes an uppercase organization id before access and forwarding', async () => {
+    mockedEnsureOrganizationAccess.mockResolvedValue('member');
+    mockedDecide.mockResolvedValue({ ok: true, body: { decision, decisionId: 'signed-token' } });
+
+    await createCliCaller().customRouterCli.decide({
+      ...decideRequest,
+      organizationId: ORG_ID.toUpperCase(),
+    });
+
+    expect(mockedEnsureOrganizationAccess).toHaveBeenCalledWith(expect.anything(), ORG_ID);
+    expect(mockedDecide).toHaveBeenCalledWith(
+      { userId: USER.id, organizationId: ORG_ID },
+      decideRequest
+    );
+  });
+
   test('allows an organization billing manager to read an eval plan', async () => {
     mockedEnsureOrganizationAccess.mockResolvedValue('billing_manager');
     mockedEvalPlan.mockResolvedValue({ ok: true, body: plan });

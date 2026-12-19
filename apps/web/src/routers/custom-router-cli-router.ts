@@ -29,7 +29,7 @@ import {
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 
-const organizationIdInput = z.uuid().optional();
+const organizationIdInput = z.uuid().toLowerCase().optional();
 
 const DecideInput = CustomRouterDecideRequestSchema.extend({
   organizationId: organizationIdInput,

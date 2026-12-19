@@ -370,6 +370,37 @@ describe('serving definition read', () => {
     expect(state.reads).toBe(2);
   });
 
+  it('does not let an older observation replace a newer one when the database clock ties', async () => {
+    const held = Promise.withResolvers<void>();
+    state.holdRead = held.promise;
+    state.rows = [storedRow([aliasEntry])];
+    const slow = findServingCustomRouter(env, OWNER, 'mine');
+
+    state.rows = [storedRow([pinnedAliasEntry])];
+    const newer = await findServingCustomRouter(env, OWNER, 'mine');
+    expect(newer?.router.entries).toEqual([pinnedAliasEntry]);
+
+    held.resolve();
+    expect((await slow)?.router.entries).toEqual([aliasEntry]);
+    // The newer observation keeps the cached definition even though both reads saw the same clock.
+    expect((await findCustomRouter(env, OWNER, 'mine'))?.entries).toEqual([pinnedAliasEntry]);
+    expect(state.reads).toBe(2);
+  });
+
+  it('keeps a newer database observation when a later-started read sees an older clock', async () => {
+    state.rows = [storedRow([pinnedAliasEntry])];
+    state.observedAtMs = 1_766_000_100_000;
+    await findServingCustomRouter(env, OWNER, 'mine');
+
+    state.rows = [storedRow([aliasEntry])];
+    state.observedAtMs = 1_766_000_000_000;
+    await findServingCustomRouter(env, OWNER, 'mine');
+
+    // The cached observation's database clock is newer, so the older snapshot is not cached.
+    expect((await findCustomRouter(env, OWNER, 'mine'))?.entries).toEqual([pinnedAliasEntry]);
+    expect(state.reads).toBe(2);
+  });
+
   it('fails closed when the freshness read returns no database clock', async () => {
     state.rows = [storedRow([aliasEntry])];
     state.observedAtMs = null;

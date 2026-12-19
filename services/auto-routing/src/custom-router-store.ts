@@ -219,8 +219,9 @@ function rememberObservation(
   const hit = cache.get(key);
   if (hit !== undefined) {
     if (hit.observedAtMs !== null) {
-      // Database time orders non-null observations against each other.
+      // Database time orders non-null observations; equal clock values fall back to start order.
       if (hit.observedAtMs > observedAtMs) return;
+      if (hit.observedAtMs === observedAtMs && hit.sequence > sequence) return;
     } else if (hit !== started && hit.sequence > sequence) {
       // A newer read cached a value without a database clock (a null or a TTL read).
       return;

@@ -9,6 +9,7 @@ import {
   UTS_SIGN_IN_LINK_PATH,
   UTS_SIGN_IN_LINK_SCOPE,
   UtsSignInLinkRequestSchema,
+  type UtsEnvironment,
   type UtsSignInLinkResponse,
 } from '@kilocode/uts-contracts';
 import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
@@ -20,9 +21,29 @@ import { WebAuthorityHoldUnavailable } from '@kilocode/web-shared/lib/uts-bff/we
 
 const headers = { 'Cache-Control': 'no-store' };
 const grants = [{ scope: UTS_SIGN_IN_LINK_SCOPE, workload: 'uts', caller: 'uts' }];
+const MAX_OBSERVED_AT_FUTURE_SKEW_MS = 60_000;
+const MAX_OBSERVED_AT_PAST_SKEW_MS = 600_000;
 
 function json(body: UtsSignInLinkResponse, status = 200): Response {
   return Response.json(body, { status, headers });
+}
+
+/**
+ * Bounds a caller-supplied provider observation instant to the same `[now - 10m, now + 60s]`
+ * window as `sign-in/resolve` so a skewed timestamp cannot outlive future observations or bypass
+ * mailbox-hold checks. Out-of-window values fall back to the server clock.
+ */
+function boundedObservedAt(value: string): string {
+  const parsed = Date.parse(value);
+  const now = Date.now();
+  if (
+    !Number.isFinite(parsed) ||
+    parsed > now + MAX_OBSERVED_AT_FUTURE_SKEW_MS ||
+    parsed < now - MAX_OBSERVED_AT_PAST_SKEW_MS
+  ) {
+    return new Date(now).toISOString();
+  }
+  return new Date(parsed).toISOString();
 }
 
 /**
@@ -41,7 +62,17 @@ export async function POST(request: Request): Promise<Response> {
   if (!webAccountCopyEnabled()) {
     return new Response(null, { status: 404, headers });
   }
-  const input = parsed.data;
+  try {
+    return await executeLink(parsed.data, admission.deployment.environment);
+  } catch {
+    return json({ outcome: 'retry' }, 503);
+  }
+}
+
+async function executeLink(
+  input: ReturnType<typeof UtsSignInLinkRequestSchema.parse>,
+  environment: UtsEnvironment
+): Promise<Response> {
   const webProvider = webAuthProviderId(input.provider);
 
   const user = await findUserById(input.accountId);
@@ -74,8 +105,8 @@ export async function POST(request: Request): Promise<Response> {
       emailVerified: input.emailVerified,
       clientId: input.clientId,
       hostedDomain: input.hostedDomain,
-      observedAt: input.observedAt,
-      environment: admission.deployment.environment,
+      observedAt: boundedObservedAt(input.observedAt),
+      environment,
     },
     { readContinuity }
   );

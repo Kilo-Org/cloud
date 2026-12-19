@@ -466,4 +466,47 @@ describe('POST /api/internal/uts/sign-in/link', () => {
       ).json()
     ).toEqual({ outcome: 'refused', reason: 'account_blocked' });
   });
+
+  it('clamps out-of-window future or stale observedAt timestamps to the server clock', async () => {
+    const before = Date.now();
+    const res = await POST(
+      makeRequest({
+        accountId: USER.id,
+        provider: 'github',
+        subject: 'skew-sub',
+        email: 'octo@example.com',
+        emailVerified: true,
+        clientId: 'github-client-1',
+        observedAt: '2099-01-01T00:00:00.000Z',
+      })
+    );
+    const after = Date.now();
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ outcome: 'linked' });
+    const callOptions = mockLinkAccountToExistingUser.mock.calls[0]?.[3] as {
+      utsImportProof?: { observedAt?: string };
+    };
+    const recordedMs = Date.parse(callOptions?.utsImportProof?.observedAt ?? '');
+    expect(recordedMs).toBeGreaterThanOrEqual(before);
+    expect(recordedMs).toBeLessThanOrEqual(after);
+  });
+
+  it('returns 503 retry when an unexpected dependency error escapes during linking', async () => {
+    mockFindUserById.mockRejectedValueOnce(new Error('pg pool timeout'));
+    const res = await POST(
+      makeRequest({
+        accountId: USER.id,
+        provider: 'github',
+        subject: '998877',
+        email: 'octo@example.com',
+        emailVerified: true,
+        clientId: 'github-client-1',
+        observedAt: '2026-12-19T01:00:00.000Z',
+      })
+    );
+
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ outcome: 'retry' });
+  });
 });

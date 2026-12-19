@@ -493,26 +493,22 @@ export type PreloadedAnalysisCallbackState = {
   activeAttemptToken: string | null;
 };
 
-export async function finalizeCompletedAnalysisCallback(params: {
+export type AnalysisCallbackPreludeResult =
+  | { status: 'missing' | Exclude<CallbackDisposition, 'process'> }
+  | { status: 'process'; finding: SecurityFindingRecord; attemptToken: string };
+
+export async function resolveAnalysisCallbackPrelude(params: {
   db: WorkerDb;
   findingId: string;
   attemptToken?: string;
   payload: SecurityAnalysisCallbackPayload;
-  ctx?: ExecutionContext;
   preloaded?: PreloadedAnalysisCallbackState;
-  extractSandboxAnalysis: ExtractSandboxAnalysis;
-  maybeAutoDismissAnalysis?: MaybeAutoDismissAnalysis;
-  maybeAutoRemediateAnalysis?: MaybeAutoRemediateAnalysis;
-  trackCompletedAnalysis?: TrackCompletedAnalysis;
-  fetchLatestAssistantText?: (params: {
-    kiloSessionId: string;
-    claim: string;
-    analysis: SecurityFindingRecord['analysis'];
-  }) => Promise<AnalysisResultRead>;
-  sleep?: (ms: number) => Promise<void>;
-}): Promise<{
-  status: CompletedCallbackStatus;
-}> {
+  resolveAlreadyTerminal: (finding: SecurityFindingRecord) => {
+    findingStatus: 'completed' | 'failed';
+    failureCode: AutoAnalysisFailureCode | null;
+    errorMessage: string | null;
+  };
+}): Promise<AnalysisCallbackPreludeResult> {
   const finding = params.preloaded
     ? params.preloaded.finding
     : await getSecurityFindingById(params.db, params.findingId);
@@ -534,36 +530,76 @@ export async function finalizeCompletedAnalysisCallback(params: {
         active: activeAttemptToken,
       })
     : classifyAnalysisCallback(finding, params.payload);
-  if (disposition === 'stale-session') return { status: disposition };
-  if (disposition === 'stale-attempt') return { status: disposition };
+  if (disposition === 'stale-session' || disposition === 'stale-attempt') {
+    return { status: disposition };
+  }
   if (disposition === 'already-terminal') {
-    const findingStatus = finding.analysis_status === 'failed' ? 'failed' : 'completed';
-    if (!attemptToken) return { status: disposition };
-    await transitionAnalysisCallbackLifecycle(params.db, {
-      findingId: params.findingId,
-      attemptToken,
-      outcome: {
-        type: 'already-terminal',
+    if (attemptToken) {
+      await transitionAnalysisCallbackLifecycle(params.db, {
+        findingId: params.findingId,
+        attemptToken,
+        outcome: {
+          type: 'already-terminal',
+          ...params.resolveAlreadyTerminal(finding),
+        },
+      });
+    }
+    return { status: disposition };
+  }
+  if (disposition === 'superseded') {
+    if (attemptToken) {
+      await transitionAnalysisCallbackLifecycle(params.db, {
+        findingId: params.findingId,
+        attemptToken,
+        outcome: { type: 'superseded' },
+      });
+    }
+    return { status: disposition };
+  }
+  if (!attemptToken) return { status: 'stale-attempt' };
+  return { status: 'process', finding, attemptToken };
+}
+
+export async function finalizeCompletedAnalysisCallback(params: {
+  db: WorkerDb;
+  findingId: string;
+  attemptToken?: string;
+  payload: SecurityAnalysisCallbackPayload;
+  ctx?: ExecutionContext;
+  preloaded?: PreloadedAnalysisCallbackState;
+  extractSandboxAnalysis: ExtractSandboxAnalysis;
+  maybeAutoDismissAnalysis?: MaybeAutoDismissAnalysis;
+  maybeAutoRemediateAnalysis?: MaybeAutoRemediateAnalysis;
+  trackCompletedAnalysis?: TrackCompletedAnalysis;
+  fetchLatestAssistantText?: (params: {
+    kiloSessionId: string;
+    claim: string;
+    analysis: SecurityFindingRecord['analysis'];
+  }) => Promise<AnalysisResultRead>;
+  sleep?: (ms: number) => Promise<void>;
+}): Promise<{
+  status: CompletedCallbackStatus;
+}> {
+  const prelude = await resolveAnalysisCallbackPrelude({
+    db: params.db,
+    findingId: params.findingId,
+    attemptToken: params.attemptToken,
+    payload: params.payload,
+    preloaded: params.preloaded,
+    resolveAlreadyTerminal: finding => {
+      const findingStatus = finding.analysis_status === 'failed' ? 'failed' : 'completed';
+      return {
         findingStatus,
         failureCode: findingStatus === 'failed' ? 'START_CALL_AMBIGUOUS' : null,
         errorMessage:
           findingStatus === 'failed'
             ? 'Analysis completed but callback result text was missing'
             : null,
-      },
-    });
-    return { status: disposition };
-  }
-  if (disposition === 'superseded') {
-    if (!attemptToken) return { status: disposition };
-    await transitionAnalysisCallbackLifecycle(params.db, {
-      findingId: params.findingId,
-      attemptToken,
-      outcome: { type: 'superseded' },
-    });
-    return { status: disposition };
-  }
-  if (!attemptToken) return { status: 'stale-attempt' };
+      };
+    },
+  });
+  if (prelude.status !== 'process') return { status: prelude.status };
+  const { finding, attemptToken } = prelude;
 
   const readResult = params.fetchLatestAssistantText;
   const rawMarkdown = await resolveCompletedCallbackMarkdown({
@@ -675,62 +711,31 @@ export async function finalizeFailedAnalysisCallback(params: {
   payload: SecurityAnalysisCallbackPayload;
   preloaded?: PreloadedAnalysisCallbackState;
 }): Promise<{ status: 'missing' | CallbackDisposition | 'failed-finalized' }> {
-  const finding = params.preloaded
-    ? params.preloaded.finding
-    : await getSecurityFindingById(params.db, params.findingId);
-  if (!finding) return { status: 'missing' };
-  const activeAttemptToken = params.preloaded
-    ? params.preloaded.activeAttemptToken
-    : await getActiveAnalysisAttemptToken(params.db, params.findingId);
-  const attemptToken = params.attemptToken ?? activeAttemptToken ?? undefined;
-  if (
-    !attemptToken &&
-    (finding.analysis_status === 'pending' || finding.analysis_status === 'running')
-  ) {
-    return { status: 'stale-attempt' };
-  }
-
-  const disposition = attemptToken
-    ? classifyAnalysisCallback(finding, params.payload, {
-        expected: attemptToken,
-        active: activeAttemptToken,
-      })
-    : classifyAnalysisCallback(finding, params.payload);
-  if (disposition === 'stale-session') return { status: disposition };
-  if (disposition === 'stale-attempt') return { status: disposition };
-  if (disposition === 'already-terminal') {
-    const findingStatus = finding.analysis_status === 'completed' ? 'completed' : 'failed';
-    const failure =
-      findingStatus === 'failed'
-        ? mapAnalysisCallbackFailure({
-            status: params.payload.status === 'interrupted' ? 'interrupted' : 'failed',
-            errorMessage: params.payload.errorMessage,
-            failure: params.payload.failure,
-          })
-        : null;
-    if (!attemptToken) return { status: disposition };
-    await transitionAnalysisCallbackLifecycle(params.db, {
-      findingId: params.findingId,
-      attemptToken,
-      outcome: {
-        type: 'already-terminal',
+  const prelude = await resolveAnalysisCallbackPrelude({
+    db: params.db,
+    findingId: params.findingId,
+    attemptToken: params.attemptToken,
+    payload: params.payload,
+    preloaded: params.preloaded,
+    resolveAlreadyTerminal: finding => {
+      const findingStatus = finding.analysis_status === 'completed' ? 'completed' : 'failed';
+      const failure =
+        findingStatus === 'failed'
+          ? mapAnalysisCallbackFailure({
+              status: params.payload.status === 'interrupted' ? 'interrupted' : 'failed',
+              errorMessage: params.payload.errorMessage,
+              failure: params.payload.failure,
+            })
+          : null;
+      return {
         findingStatus,
         failureCode: failure?.failureCode ?? null,
         errorMessage: failure?.errorMessage ?? null,
-      },
-    });
-    return { status: disposition };
-  }
-  if (disposition === 'superseded') {
-    if (!attemptToken) return { status: disposition };
-    await transitionAnalysisCallbackLifecycle(params.db, {
-      findingId: params.findingId,
-      attemptToken,
-      outcome: { type: 'superseded' },
-    });
-    return { status: disposition };
-  }
-  if (!attemptToken) return { status: 'stale-attempt' };
+      };
+    },
+  });
+  if (prelude.status !== 'process') return { status: prelude.status };
+  const { attemptToken } = prelude;
 
   const failure = mapAnalysisCallbackFailure({
     status: params.payload.status === 'interrupted' ? 'interrupted' : 'failed',

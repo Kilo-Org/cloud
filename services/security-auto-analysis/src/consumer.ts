@@ -315,6 +315,64 @@ function queueOwnerKey(owner: QueueOwner): string {
   return `${owner.type}:${owner.id}`;
 }
 
+export async function settleScheduledLifecycleClaim(params: {
+  db: WorkerDb;
+  jobId: string;
+  counters: Pick<ProcessCounters, 'failed' | 'requeued'>;
+  row: ClaimedQueueRow;
+  owner: QueueOwner;
+  outcome: {
+    errorMessage: string;
+    queueStatus: 'failed' | 'queued';
+    failureCode: AutoAnalysisFailureCode;
+    incrementAttempt: boolean;
+    nextRetryAt: string | null;
+  };
+  attemptCount: number;
+  actor?: { userId: string; mode: ActorResolutionMode };
+  retryOnce?: boolean;
+}): Promise<QueueTransitionOutcome> {
+  const runTransition = () =>
+    transitionAnalysisStartLifecycle(params.db, {
+      claim: {
+        source: 'scheduled',
+        findingId: params.row.finding_id,
+        queueRowId: params.row.id,
+        claimToken: params.row.claim_token,
+      },
+      outcome: {
+        type: 'start-failed',
+        ...params.outcome,
+      },
+    });
+  const settlement = params.retryOnce
+    ? await runTransition().catch(runTransition)
+    : await runTransition();
+  const transitionOutcome: QueueTransitionOutcome = settlement.transitioned
+    ? 'applied'
+    : 'guard_rejected';
+  logQueueTransition({
+    jobId: params.jobId,
+    owner: params.owner,
+    findingId: params.row.finding_id,
+    queueId: params.row.id,
+    fromState: settlement.fromState ?? 'pending',
+    toState: params.outcome.queueStatus,
+    failureCode: params.outcome.failureCode,
+    attemptCount: settlement.attemptCount ?? params.attemptCount,
+    actorUserId: params.actor?.userId,
+    actorResolutionMode: params.actor?.mode,
+    outcome: transitionOutcome,
+  });
+  if (!settlement.transitioned) return transitionOutcome;
+  if (params.outcome.queueStatus === 'failed') {
+    params.counters.failed += 1;
+  } else {
+    params.counters.requeued += 1;
+  }
+  return transitionOutcome;
+}
+
 async function processOwnerMessage(params: {
   env: CloudflareEnv;
   owner: QueueOwner;
@@ -659,39 +717,24 @@ async function processOwnerMessage(params: {
       }
 
       if (startResult.registrationUnconfirmed) {
-        const settle = () =>
-          transitionAnalysisStartLifecycle(db, {
-            claim: {
-              source: 'scheduled',
-              findingId: row.finding_id,
-              queueRowId: row.id,
-              claimToken: row.claim_token,
-            },
+        try {
+          await settleScheduledLifecycleClaim({
+            db,
+            jobId,
+            counters,
+            row,
+            owner: launchOwner,
             outcome: {
-              type: 'start-failed',
               errorMessage: UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
               queueStatus: 'failed',
               failureCode: 'START_CALL_AMBIGUOUS',
               incrementAttempt: true,
               nextRetryAt: null,
             },
+            attemptCount: row.attempt_count,
+            actor: actorLog,
+            retryOnce: true,
           });
-        try {
-          const settlement = await settle().catch(settle);
-          logQueueTransition({
-            jobId,
-            owner: launchOwner,
-            findingId: row.finding_id,
-            queueId: row.id,
-            fromState: settlement.fromState ?? 'pending',
-            toState: 'failed',
-            failureCode: 'START_CALL_AMBIGUOUS',
-            attemptCount: settlement.attemptCount ?? row.attempt_count,
-            actorUserId: actorResolution.user.id,
-            actorResolutionMode: actorResolution.mode,
-            outcome: settlement.transitioned ? 'applied' : 'guard_rejected',
-          });
-          if (settlement.transitioned) counters.failed += 1;
         } catch (error) {
           logger.warn('Unconfirmed analysis registration settlement left for stale recovery', {
             queue_id: row.id,
@@ -720,42 +763,22 @@ async function processOwnerMessage(params: {
       const retryAt = terminal ? null : nextRetryAt(nextAttemptCount);
 
       if (startResult.failureNeedsLifecycleTransition) {
-        const settlement = await transitionAnalysisStartLifecycle(db, {
-          claim: {
-            source: 'scheduled',
-            findingId: row.finding_id,
-            queueRowId: row.id,
-            claimToken: row.claim_token,
-          },
+        await settleScheduledLifecycleClaim({
+          db,
+          jobId,
+          counters,
+          row,
+          owner: launchOwner,
           outcome: {
-            type: 'start-failed',
             errorMessage: startResult.error ?? 'Security analysis start failed',
             queueStatus: terminal ? 'failed' : 'queued',
             failureCode: classification.code,
             incrementAttempt: true,
             nextRetryAt: retryAt?.toISOString() ?? null,
           },
+          attemptCount: nextAttemptCount,
+          actor: actorLog,
         });
-        logQueueTransition({
-          jobId,
-          owner: launchOwner,
-          findingId: row.finding_id,
-          queueId: row.id,
-          fromState: settlement.fromState ?? 'pending',
-          toState: terminal ? 'failed' : 'queued',
-          failureCode: classification.code,
-          attemptCount: settlement.attemptCount ?? nextAttemptCount,
-          actorUserId: actorResolution.user.id,
-          actorResolutionMode: actorResolution.mode,
-          outcome: settlement.transitioned ? 'applied' : 'guard_rejected',
-        });
-        if (settlement.transitioned) {
-          if (terminal) {
-            counters.failed += 1;
-          } else {
-            counters.requeued += 1;
-          }
-        }
         return;
       }
 
@@ -774,35 +797,21 @@ async function processOwnerMessage(params: {
         creditBlockedOwners.add(ownerKey);
         await ensureMarkOwnerCreditFailure(launchOwner);
 
-        const settlement = await transitionAnalysisStartLifecycle(db, {
-          claim: {
-            source: 'scheduled',
-            findingId: row.finding_id,
-            queueRowId: row.id,
-            claimToken: row.claim_token,
-          },
+        await settleScheduledLifecycleClaim({
+          db,
+          jobId,
+          counters,
+          row,
+          owner: launchOwner,
           outcome: {
-            type: 'start-failed',
             errorMessage: error instanceof Error ? error.message : String(error),
             queueStatus: 'queued',
             failureCode: classification.code,
             incrementAttempt: false,
             nextRetryAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
           },
+          attemptCount: row.attempt_count,
         });
-        logQueueTransition({
-          jobId,
-          owner: launchOwner,
-          findingId: row.finding_id,
-          queueId: row.id,
-          fromState: settlement.fromState ?? 'pending',
-          toState: 'queued',
-          failureCode: classification.code,
-          attemptCount: settlement.attemptCount ?? row.attempt_count,
-          outcome: settlement.transitioned ? 'applied' : 'guard_rejected',
-        });
-
-        if (settlement.transitioned) counters.requeued += 1;
         return;
       }
 
@@ -810,24 +819,14 @@ async function processOwnerMessage(params: {
       const terminal =
         classification.class !== 'retryable' || nextAttemptCount >= AUTO_ANALYSIS_MAX_ATTEMPTS;
 
-      if (terminal) {
-        await settleClaim(row, launchOwner, {
-          status: 'failed',
-          failureCode: classification.code,
-          errorMessage: error instanceof Error ? error.message : String(error),
-          incrementAttempt: true,
-          attemptCount: nextAttemptCount,
-        });
-      } else {
-        await settleClaim(row, launchOwner, {
-          status: 'queued',
-          failureCode: classification.code,
-          errorMessage: error instanceof Error ? error.message : String(error),
-          incrementAttempt: true,
-          nextRetryAt: nextRetryAt(nextAttemptCount),
-          attemptCount: nextAttemptCount,
-        });
-      }
+      await settleClaim(row, launchOwner, {
+        status: terminal ? 'failed' : 'queued',
+        failureCode: classification.code,
+        errorMessage: error instanceof Error ? error.message : String(error),
+        incrementAttempt: true,
+        nextRetryAt: terminal ? undefined : nextRetryAt(nextAttemptCount),
+        attemptCount: nextAttemptCount,
+      });
     }
   };
 

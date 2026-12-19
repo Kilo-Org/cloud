@@ -75,6 +75,10 @@ export type ConsentDeps = {
   createServiceAccount?: ServiceAccountCreator;
   /** The clock the consent screen reads to decide whether the sign-in is recent; tests fix it. */
   now?: () => number;
+  /** Runs work in the request's identity-store reuse scope so statements share one client. */
+  withStoreScope?: <Result>(work: () => Promise<Result>) => Promise<Result>;
+  /** Ends the request's held connection before external HTTP or Durable Object RPC calls. */
+  releaseStore?: () => void;
 };
 
 /** Design 5.11: a tier B approval accepts a sign-in this recent, or a passkey step-up. */
@@ -169,7 +173,7 @@ export async function consentOrganizationPicker(
 
 export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentStep {
   const now = deps.now ?? Date.now;
-  return async (request, pending, session) => {
+  const step: ConsentStep = async (request, pending, session) => {
     const lines = consentLines(pending.scopes, deps.scopes);
     if (lines === null || pending.client.kind !== 'third_party') {
       console.error(JSON.stringify({ event: 'uts.consent.no_consent_line' }));
@@ -452,6 +456,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         )
       );
     }
+    deps.releaseStore?.();
     const form = await readForm(request);
     if (form.status === 'invalid') {
       return interaction(
@@ -535,6 +540,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       }
       let callerMembership;
       try {
+        deps.releaseStore?.();
         callerMembership = await orgMembershipOf(deps.orgs, session.accountId, orgId);
         if (callerMembership.kind === 'unavailable') {
           return failed(
@@ -612,6 +618,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
               );
             }
           }
+          deps.releaseStore?.();
           const created = await deps.createServiceAccount({
             appUserId: session.accountId,
             organizationId: orgId,
@@ -653,6 +660,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           }
           serviceAccountId = created.serviceAccount.kiloUserId;
         } else {
+          deps.releaseStore?.();
           const saMembership = await orgMembershipOf(deps.orgs, rawSa, orgId);
           if (saMembership.kind === 'unavailable') {
             return failed(
@@ -715,6 +723,10 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         return { status: 'denied' };
     }
   };
+  const withStoreScope = deps.withStoreScope;
+  return withStoreScope === undefined
+    ? step
+    : (request, pending, session) => withStoreScope(() => step(request, pending, session));
 }
 
 function signInAgainUrl(requestUrl: string): string {
@@ -799,6 +811,11 @@ function encodeCursor(cursor: ConsentCursor): string {
 
 /** GET /signin/apps lists the account's apps; POST withdraws one, from this page only. */
 export async function handleAppsPage(request: Request, deps: AppsPageDeps): Promise<Response> {
+  const work = () => handleAppsPageWork(request, deps);
+  return deps.withStoreScope === undefined ? work() : deps.withStoreScope(work);
+}
+
+async function handleAppsPageWork(request: Request, deps: AppsPageDeps): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'POST') {
     const response = messagePage('Apps with access', 'Use the apps page.', 405, UTS_APPS_PAGE_PATH);
     response.headers.set('Allow', 'GET, POST');
@@ -842,6 +859,7 @@ export async function handleAppsPage(request: Request, deps: AppsPageDeps): Prom
       if (!isSameOriginPost(request)) {
         return messagePage('Apps with access', 'Open this page again.', 403, returnPath);
       }
+      deps.releaseStore?.();
       const form = await readForm(request);
       const consentParam = form.status === 'ok' ? form.params.one('consent_id') : null;
       if (consentParam?.status !== 'present' || !UUID.test(consentParam.value)) {
@@ -876,17 +894,20 @@ export async function handleAppsPage(request: Request, deps: AppsPageDeps): Prom
       }
       if (withdrawn.outcome === 'not_found') {
         message = 'That access was already withdrawn.';
-      } else if ((await deps.publish(withdrawn.feedEntries)) === 'published') {
-        message =
-          withdrawn.remainingForClient > 0
-            ? 'That access was withdrawn. The app still has other access you allowed.'
-            : 'Access withdrawn. The app can no longer act for you.';
       } else {
-        message =
-          withdrawn.remainingForClient > 0
-            ? 'That access was withdrawn. It can take a few minutes to stop everywhere. The app still has other access you allowed.'
-            : 'Access withdrawn. It can take a few minutes to stop everywhere.';
-        status = 202;
+        deps.releaseStore?.();
+        if ((await deps.publish(withdrawn.feedEntries)) === 'published') {
+          message =
+            withdrawn.remainingForClient > 0
+              ? 'That access was withdrawn. The app still has other access you allowed.'
+              : 'Access withdrawn. The app can no longer act for you.';
+        } else {
+          message =
+            withdrawn.remainingForClient > 0
+              ? 'That access was withdrawn. It can take a few minutes to stop everywhere. The app still has other access you allowed.'
+              : 'Access withdrawn. It can take a few minutes to stop everywhere.';
+          status = 202;
+        }
       }
     }
     const listing = await deps.thirdParty(store => store.listConsents(sessionTokenHash, cursor));

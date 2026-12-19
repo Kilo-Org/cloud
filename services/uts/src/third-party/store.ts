@@ -9,8 +9,10 @@ import { and, desc, eq, gt, isNotNull, isNull, sql, type SQL } from 'drizzle-orm
 import {
   IdentityStoreError,
   type IdentityStore,
+  type IdentityStoreRun,
+  type IdentityStoreSession,
   type WaitUntil,
-  withIdentityStore,
+  createIdentityStoreSession,
 } from '../db/client';
 import {
   accounts,
@@ -271,9 +273,11 @@ export type ThirdPartyStore = {
   revokeClientFamilies(clientId: string): Promise<FeedEntry[]>;
 };
 
-export type ThirdPartyAccess = <Result>(
-  work: (store: ThirdPartyStore) => Promise<Result>
-) => Promise<Result>;
+export type ThirdPartyAccess = {
+  <Result>(work: (store: ThirdPartyStore) => Promise<Result>): Promise<Result>;
+  /** Ends the request's held connection now, before external HTTP or Durable Object RPC calls. */
+  release?: () => void;
+};
 
 export const declaresDeviceGrant = sql<boolean>`${thirdPartyClients.document} @> ${JSON.stringify({ grant_types: [UTS_GRANT_TYPES.deviceCode] })}::jsonb`;
 
@@ -381,6 +385,21 @@ export function identityStoreThirdParty(
   orgs: OrgsDirectory | null,
   sso: SsoAuthority | null
 ): ThirdPartyStore {
+  return thirdPartyStore(
+    work => work(store),
+    () => undefined,
+    orgs,
+    sso
+  );
+}
+
+/** Every third-party statement lazily over the request's identity-store runner. */
+function thirdPartyStore(
+  run: IdentityStoreRun,
+  release: () => void,
+  orgs: OrgsDirectory | null,
+  sso: SsoAuthority | null
+): ThirdPartyStore {
   const unavailable = () =>
     new IdentityStoreError('retryable', {
       sqlState: '40001',
@@ -398,8 +417,11 @@ export function identityStoreThirdParty(
     sessionTokenHash: Uint8Array
   ): Promise<OrgAuthority | null | undefined> => {
     if (sso === null) return undefined;
-    const target = await store.drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
+    const target = await run(store =>
+      store.drizzle(db => sessionAuthorityTarget(db, sessionTokenHash))
+    );
     const connection = target?.connection ?? null;
+    if (connection !== null) release();
     return connection === null ? null : await ssoAuthorityForConnection(sso, connection);
   };
   /**
@@ -413,109 +435,119 @@ export function identityStoreThirdParty(
     requireSsoAuthority: boolean
   ): Promise<[OrgAuthorityAnswer | null, OrgAuthority | null | undefined]> => {
     if (sso === null) return [null, undefined];
-    const target = await store.drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
+    const target = await run(store =>
+      store.drizzle(db => sessionAuthorityTarget(db, sessionTokenHash))
+    );
     const connection = target?.connection ?? null;
+    const accountId = target?.accountId ?? null;
+    if (connection !== null || (orgs !== null && orgId !== null && accountId !== null)) release();
     return await Promise.all([
-      consentAuthority(orgs, sso, target?.accountId ?? null, orgId, requireSsoAuthority),
+      consentAuthority(orgs, sso, accountId, orgId, requireSsoAuthority),
       connection === null ? null : ssoAuthorityForConnection(sso, connection),
     ]);
   };
   return {
     async readClient(clientId) {
-      return store.drizzle(async db => {
-        const [row] = await db
-          .select({ ...clientFields, fresh: sql<boolean>`${clientFresh}` })
-          .from(thirdPartyClients)
-          .where(eq(thirdPartyClients.clientId, clientId));
-        return row ? cachedClient(clientId, row) : null;
-      });
+      return run(store =>
+        store.drizzle(async db => {
+          const [row] = await db
+            .select({ ...clientFields, fresh: sql<boolean>`${clientFresh}` })
+            .from(thirdPartyClients)
+            .where(eq(thirdPartyClients.clientId, clientId));
+          return row ? cachedClient(clientId, row) : null;
+        })
+      );
     },
 
     async saveClient(input) {
       const { clientId, metadata, etag, cacheSeconds, expectedFetchedAt } = input;
       const { fetchedAt, cacheExpiresAt } = cacheWindow(cacheSeconds);
-      return store.transaction(async tx => {
-        // The write replaces only the version the fetch started from: a row that another fetch
-        // committed first is the newer document, and the older answer leaves it alone.
-        const written =
-          expectedFetchedAt === null
-            ? await tx.execute<{ fetched_at: string }>(sql`
-                INSERT INTO ${thirdPartyClients} (
-                  client_id, client_name, redirect_uris, document, etag, fetched_at, cache_expires_at
-                ) VALUES (
-                  ${clientId}, ${metadata.client_name}, ${sql.param(metadata.redirect_uris)}::text[],
-                  ${JSON.stringify(metadata)}::jsonb, ${etag}, ${fetchedAt}, ${cacheExpiresAt}
-                )
-                ON CONFLICT ON CONSTRAINT third_party_clients_pkey DO NOTHING
-                RETURNING fetched_at::text AS fetched_at
-              `)
-            : await tx.execute<{ fetched_at: string }>(sql`
-                UPDATE ${thirdPartyClients} SET
-                  client_name = ${metadata.client_name},
-                  redirect_uris = ${sql.param(metadata.redirect_uris)}::text[],
-                  document = ${JSON.stringify(metadata)}::jsonb,
-                  etag = ${etag},
-                  fetched_at = ${fetchedAt},
-                  cache_expires_at = ${cacheExpiresAt}
-                WHERE client_id = ${clientId}
-                  AND status = 'active'
-                  AND fetched_at = ${expectedFetchedAt}::timestamptz
-                RETURNING fetched_at::text AS fetched_at
-              `);
-        if (written.rows.length > 0) {
-          return cachedClient(clientId, {
-            status: 'active',
-            name: metadata.client_name,
-            redirectUris: metadata.redirect_uris,
-            authorizationCode:
-              metadata.grant_types?.includes(UTS_GRANT_TYPES.authorizationCode) ?? true,
-            deviceGrant: metadata.grant_types?.includes(UTS_GRANT_TYPES.deviceCode) ?? false,
-            etag,
-            fetchedAt: written.rows[0].fetched_at,
-            fresh: true,
-          });
-        }
+      return run(store =>
+        store.transaction(async tx => {
+          // The write replaces only the version the fetch started from: a row that another fetch
+          // committed first is the newer document, and the older answer leaves it alone.
+          const written =
+            expectedFetchedAt === null
+              ? await tx.execute<{ fetched_at: string }>(sql`
+                  INSERT INTO ${thirdPartyClients} (
+                    client_id, client_name, redirect_uris, document, etag, fetched_at, cache_expires_at
+                  ) VALUES (
+                    ${clientId}, ${metadata.client_name}, ${sql.param(metadata.redirect_uris)}::text[],
+                    ${JSON.stringify(metadata)}::jsonb, ${etag}, ${fetchedAt}, ${cacheExpiresAt}
+                  )
+                  ON CONFLICT ON CONSTRAINT third_party_clients_pkey DO NOTHING
+                  RETURNING fetched_at::text AS fetched_at
+                `)
+              : await tx.execute<{ fetched_at: string }>(sql`
+                  UPDATE ${thirdPartyClients} SET
+                    client_name = ${metadata.client_name},
+                    redirect_uris = ${sql.param(metadata.redirect_uris)}::text[],
+                    document = ${JSON.stringify(metadata)}::jsonb,
+                    etag = ${etag},
+                    fetched_at = ${fetchedAt},
+                    cache_expires_at = ${cacheExpiresAt}
+                  WHERE client_id = ${clientId}
+                    AND status = 'active'
+                    AND fetched_at = ${expectedFetchedAt}::timestamptz
+                  RETURNING fetched_at::text AS fetched_at
+                `);
+          if (written.rows.length > 0) {
+            return cachedClient(clientId, {
+              status: 'active',
+              name: metadata.client_name,
+              redirectUris: metadata.redirect_uris,
+              authorizationCode:
+                metadata.grant_types?.includes(UTS_GRANT_TYPES.authorizationCode) ?? true,
+              deviceGrant: metadata.grant_types?.includes(UTS_GRANT_TYPES.deviceCode) ?? false,
+              etag,
+              fetchedAt: written.rows[0].fetched_at,
+              fresh: true,
+            });
+          }
 
-        // The row another writer committed decides: a blocked client is refused, and a document
-        // that replaced the one the fetch started from answers its own current redirect URIs.
-        const [current] = await tx
-          .select({ ...clientFields, fresh: sql<boolean>`${clientFresh}` })
-          .from(thirdPartyClients)
-          .where(eq(thirdPartyClients.clientId, clientId));
-        if (!current) throw new Error('client upsert returned no row');
-        return cachedClient(clientId, current);
-      });
+          // The row another writer committed decides: a blocked client is refused, and a document
+          // that replaced the one the fetch started from answers its own current redirect URIs.
+          const [current] = await tx
+            .select({ ...clientFields, fresh: sql<boolean>`${clientFresh}` })
+            .from(thirdPartyClients)
+            .where(eq(thirdPartyClients.clientId, clientId));
+          if (!current) throw new Error('client upsert returned no row');
+          return cachedClient(clientId, current);
+        })
+      );
     },
 
     async extendClient(clientId, cacheSeconds, expectedEtag) {
       const { cacheExpiresAt } = cacheWindow(cacheSeconds);
-      return store.transaction(async tx => {
-        const [extended] = await tx
-          .update(thirdPartyClients)
-          // A 304 says the document is the one the row already holds: the cache window moves, and
-          // `fetched_at` stays the generation `saveClient`'s compare-and-set replaces, so a fetch
-          // that started from it still replaces this row.
-          .set({ cacheExpiresAt })
-          .where(
-            and(
-              eq(thirdPartyClients.clientId, clientId),
-              eq(thirdPartyClients.status, 'active'),
-              expectedEtag === null
-                ? isNull(thirdPartyClients.etag)
-                : eq(thirdPartyClients.etag, expectedEtag)
+      return run(store =>
+        store.transaction(async tx => {
+          const [extended] = await tx
+            .update(thirdPartyClients)
+            // A 304 says the document is the one the row already holds: the cache window moves, and
+            // `fetched_at` stays the generation `saveClient`'s compare-and-set replaces, so a fetch
+            // that started from it still replaces this row.
+            .set({ cacheExpiresAt })
+            .where(
+              and(
+                eq(thirdPartyClients.clientId, clientId),
+                eq(thirdPartyClients.status, 'active'),
+                expectedEtag === null
+                  ? isNull(thirdPartyClients.etag)
+                  : eq(thirdPartyClients.etag, expectedEtag)
+              )
             )
-          )
-          .returning({ ...clientFields, fresh: sql<boolean>`true` });
-        if (extended) return cachedClient(clientId, extended);
-        // Another isolate blocked the client or replaced its document while the 304 was in
-        // flight. The row it wrote decides: a blocked client is refused, and a replaced document
-        // answers its current redirect URIs.
-        const [current] = await tx
-          .select({ ...clientFields, fresh: sql<boolean>`${clientFresh}` })
-          .from(thirdPartyClients)
-          .where(eq(thirdPartyClients.clientId, clientId));
-        return current ? cachedClient(clientId, current) : null;
-      });
+            .returning({ ...clientFields, fresh: sql<boolean>`true` });
+          if (extended) return cachedClient(clientId, extended);
+          // Another isolate blocked the client or replaced its document while the 304 was in
+          // flight. The row it wrote decides: a blocked client is refused, and a replaced document
+          // answers its current redirect URIs.
+          const [current] = await tx
+            .select({ ...clientFields, fresh: sql<boolean>`${clientFresh}` })
+            .from(thirdPartyClients)
+            .where(eq(thirdPartyClients.clientId, clientId));
+          return current ? cachedClient(clientId, current) : null;
+        })
+      );
     },
 
     async findConsent(input) {
@@ -523,70 +555,77 @@ export function identityStoreThirdParty(
         const browser = input.selectedOrganizationBrowser;
         const orgId = input.orgId;
         if (input.scopes.length !== 1 || orgId === null || browser === undefined) return null;
+        if (orgs !== null && sso !== null) release();
         const authority = await consentAuthority(orgs, sso, input.accountId, orgId, true);
-        return store.transaction(async tx => {
-          // Read-only consent lookup: a fenced (stale) answer finds no consent.
-          if (await authorityAnswerFenced(tx, input.accountId, authority)) return null;
-          const proof = await selectedOrgSsoFromBrowser(
-            tx,
-            authority,
-            browser.sessionId,
-            input.accountId,
-            browser.authTime.toISOString(),
-            orgId
-          );
-          if (!proof) return null;
-          const { rows } = await tx.execute(sql`SELECT id FROM ${thirdPartyConsents}
+        return run(store =>
+          store.transaction(async tx => {
+            // Read-only consent lookup: a fenced (stale) answer finds no consent.
+            if (await authorityAnswerFenced(tx, input.accountId, authority)) return null;
+            const proof = await selectedOrgSsoFromBrowser(
+              tx,
+              authority,
+              browser.sessionId,
+              input.accountId,
+              browser.authTime.toISOString(),
+              orgId
+            );
+            if (!proof) return null;
+            const { rows } = await tx.execute(sql`SELECT id FROM ${thirdPartyConsents}
             WHERE account_id = ${input.accountId} AND client_id = ${input.clientId} AND org_id = ${orgId}
               AND scopes = ${sql.param(input.scopes)}::text[] AND status = 'active'
               AND selected_sso_activation = ${proof.activation}
               AND NOT requires_review AND ${sameResources(input.resources)}`);
-          return typeof rows[0]?.id === 'string' ? rows[0].id : null;
-        });
+            return typeof rows[0]?.id === 'string' ? rows[0].id : null;
+          })
+        );
       }
-      return store.drizzle(async db => {
-        const [row] = await db
-          .select({ id: thirdPartyConsents.id })
-          .from(thirdPartyConsents)
-          .where(
-            and(
-              eq(thirdPartyConsents.accountId, input.accountId),
-              eq(thirdPartyConsents.clientId, input.clientId),
-              sql`${thirdPartyConsents.orgId} IS NOT DISTINCT FROM ${input.orgId}::uuid`,
-              sql`${thirdPartyConsents.scopes} @> ${sql.param(input.scopes)}::text[]`,
-              sql`${thirdPartyConsents.serviceAccountId} IS NULL`,
-              sameResources(input.resources),
-              eq(thirdPartyConsents.requiresReview, false),
-              eq(thirdPartyConsents.status, 'active')
+      return run(store =>
+        store.drizzle(async db => {
+          const [row] = await db
+            .select({ id: thirdPartyConsents.id })
+            .from(thirdPartyConsents)
+            .where(
+              and(
+                eq(thirdPartyConsents.accountId, input.accountId),
+                eq(thirdPartyConsents.clientId, input.clientId),
+                sql`${thirdPartyConsents.orgId} IS NOT DISTINCT FROM ${input.orgId}::uuid`,
+                sql`${thirdPartyConsents.scopes} @> ${sql.param(input.scopes)}::text[]`,
+                sql`${thirdPartyConsents.serviceAccountId} IS NULL`,
+                sameResources(input.resources),
+                eq(thirdPartyConsents.requiresReview, false),
+                eq(thirdPartyConsents.status, 'active')
+              )
             )
-          )
-          .orderBy(desc(thirdPartyConsents.grantedAt))
-          .limit(1);
-        return row?.id ?? null;
-      });
+            .orderBy(desc(thirdPartyConsents.grantedAt))
+            .limit(1);
+          return row?.id ?? null;
+        })
+      );
     },
 
     exactConsentedOrganizations: (accountId, clientId, scopes, resources) =>
-      store.drizzle(async db => {
-        const rows = await db
-          .select({ orgId: thirdPartyConsents.orgId })
-          .from(thirdPartyConsents)
-          .where(
-            and(
-              eq(thirdPartyConsents.accountId, accountId),
-              eq(thirdPartyConsents.clientId, clientId),
-              // The statement's own test (`consent-store.ts`): the same scope and resource sets,
-              // the same status, and no selected SSO activation, so a picker offers exactly what
-              // it reuses.
-              sql`${thirdPartyConsents.scopes} = ${sql.param(scopes)}::text[]`,
-              sameResources(resources),
-              isNull(thirdPartyConsents.selectedSsoActivation),
-              isNull(thirdPartyConsents.serviceAccountId),
-              eq(thirdPartyConsents.status, 'active')
-            )
-          );
-        return new Set(rows.map(row => row.orgId));
-      }),
+      run(store =>
+        store.drizzle(async db => {
+          const rows = await db
+            .select({ orgId: thirdPartyConsents.orgId })
+            .from(thirdPartyConsents)
+            .where(
+              and(
+                eq(thirdPartyConsents.accountId, accountId),
+                eq(thirdPartyConsents.clientId, clientId),
+                // The statement's own test (`consent-store.ts`): the same scope and resource sets,
+                // the same status, and no selected SSO activation, so a picker offers exactly what
+                // it reuses.
+                sql`${thirdPartyConsents.scopes} = ${sql.param(scopes)}::text[]`,
+                sameResources(resources),
+                isNull(thirdPartyConsents.selectedSsoActivation),
+                isNull(thirdPartyConsents.serviceAccountId),
+                eq(thirdPartyConsents.status, 'active')
+              )
+            );
+          return new Set(rows.map(row => row.orgId));
+        })
+      ),
     async readConsentView(input) {
       const directory = orgs;
       if (input.organizations && directory === null) throw unavailable();
@@ -647,17 +686,24 @@ export function identityStoreThirdParty(
           exactConsentedOrganizations: undefined,
         };
       }
-      const query = store.drizzle(db =>
-        db.execute<{
-          last_organization?: string | null;
-          has_fresh_gate_step_up?: boolean;
-          has_passkey?: boolean | null;
-          exact_consented_organizations?: (string | null)[] | null;
-        }>(sql`WITH gate AS (SELECT ${gateFresh} AS fresh) SELECT ${sql.join(fields, sql`, `)}`)
-      );
+      let directoryPending = input.organizations && directory !== null;
+      const query = run(store =>
+        store.drizzle(db =>
+          db.execute<{
+            last_organization?: string | null;
+            has_fresh_gate_step_up?: boolean;
+            has_passkey?: boolean | null;
+            exact_consented_organizations?: (string | null)[] | null;
+          }>(sql`WITH gate AS (SELECT ${gateFresh} AS fresh) SELECT ${sql.join(fields, sql`, `)}`)
+        )
+      ).finally(() => {
+        if (directoryPending) release();
+      });
       const listed: Promise<UtsOrgsListResponse | null> =
         input.organizations && directory !== null
-          ? (async () => directory({ appUserId: input.accountId }))()
+          ? (async () => directory({ appUserId: input.accountId }))().finally(() => {
+              directoryPending = false;
+            })
           : Promise.resolve(null);
       const [queryResult, listedResult] = await Promise.allSettled([query, listed]);
       let organizations: readonly UtsOrgsListItem[] = [];
@@ -680,40 +726,47 @@ export function identityStoreThirdParty(
       };
     },
     hasFreshGateStepUp: (accountId, browserSessionId) =>
-      store.drizzle(async db => {
-        const [row] = await db
-          .select({ accountId: stepUps.accountId })
-          .from(stepUps)
-          .where(
-            and(
-              eq(stepUps.accountId, accountId),
-              eq(stepUps.browserSessionId, browserSessionId),
-              isNull(stepUps.deviceSessionId),
-              eq(stepUps.purpose, 'gate'),
-              gt(stepUps.completedAt, sql`now() - ${recentSignInInterval}`),
-              gt(stepUps.expiresAt, sql`now()`)
+      run(store =>
+        store.drizzle(async db => {
+          const [row] = await db
+            .select({ accountId: stepUps.accountId })
+            .from(stepUps)
+            .where(
+              and(
+                eq(stepUps.accountId, accountId),
+                eq(stepUps.browserSessionId, browserSessionId),
+                isNull(stepUps.deviceSessionId),
+                eq(stepUps.purpose, 'gate'),
+                gt(stepUps.completedAt, sql`now() - ${recentSignInInterval}`),
+                gt(stepUps.expiresAt, sql`now()`)
+              )
             )
-          )
-          .limit(1);
-        return row !== undefined;
-      }),
+            .limit(1);
+          return row !== undefined;
+        })
+      ),
     hasPasskey: (accountId, rpId) =>
-      store.drizzle(async db => {
-        const [row] = await db
-          .select({ credentialId: passkeyCredentials.credentialId })
-          .from(passkeyCredentials)
-          .where(
-            and(eq(passkeyCredentials.accountId, accountId), eq(passkeyCredentials.rpId, rpId))
-          )
-          .limit(1);
-        return row !== undefined;
-      }),
+      run(store =>
+        store.drizzle(async db => {
+          const [row] = await db
+            .select({ credentialId: passkeyCredentials.credentialId })
+            .from(passkeyCredentials)
+            .where(
+              and(eq(passkeyCredentials.accountId, accountId), eq(passkeyCredentials.rpId, rpId))
+            )
+            .limit(1);
+          return row !== undefined;
+        })
+      ),
 
     async consentOrganizations(accountId, clientId) {
       if (orgs === null) throw unavailable();
       const directory = orgs;
-      const [listedResult, lastOrganizationResult] = await Promise.allSettled([
-        directory({ appUserId: accountId }),
+      let directoryPending = true;
+      const directoryResult = directory({ appUserId: accountId }).finally(() => {
+        directoryPending = false;
+      });
+      const query = run(store =>
         store.drizzle(db =>
           db
             .select({ id: thirdPartyConsents.orgId })
@@ -729,7 +782,13 @@ export function identityStoreThirdParty(
             .orderBy(desc(thirdPartyConsents.grantedAt), desc(thirdPartyConsents.id))
             .limit(1)
             .then(rows => rows[0]?.id ?? null)
-        ),
+        )
+      ).finally(() => {
+        if (directoryPending) release();
+      });
+      const [listedResult, lastOrganizationResult] = await Promise.allSettled([
+        directoryResult,
+        query,
       ]);
       if (listedResult.status === 'rejected') throw unavailable();
       const listed = orgsListOf(listedResult.value);
@@ -740,8 +799,8 @@ export function identityStoreThirdParty(
 
     checkOrgConsentSso: async (sessionTokenHash, orgId) => {
       const [authority, sessionSso] = await consentPrefetch(sessionTokenHash, orgId, false);
-      return await store.drizzle(db =>
-        checkOrgConsentSso(db, sessionTokenHash, orgId, authority, sessionSso)
+      return await run(store =>
+        store.drizzle(db => checkOrgConsentSso(db, sessionTokenHash, orgId, authority, sessionSso))
       );
     },
 
@@ -751,72 +810,80 @@ export function identityStoreThirdParty(
         input.orgId,
         requiresSelectedOrgProof(input.scopes)
       );
-      return await store.transaction(tx => grantConsent(tx, input, authority, sessionSso));
+      return await run(store =>
+        store.transaction(tx => grantConsent(tx, input, authority, sessionSso))
+      );
     },
 
     async listConsents(sessionTokenHash, cursor) {
-      const rows = await store.drizzle(async db => {
-        const consents = db
-          .select({
-            consentId: thirdPartyConsents.id,
-            accountId: thirdPartyConsents.accountId,
-            clientId: thirdPartyConsents.clientId,
-            clientName: thirdPartyClients.clientName,
-            scopes: thirdPartyConsents.scopes,
-            orgId: thirdPartyConsents.orgId,
-            grantedAt: thirdPartyConsents.grantedAt,
-          })
-          .from(thirdPartyConsents)
-          .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, thirdPartyConsents.clientId))
-          .where(eq(thirdPartyConsents.status, 'active'))
-          .as('active_consents');
-        const rows = await db
-          .select({
-            accountId: accounts.id,
-            primaryEmail: accounts.primaryEmail,
-            ssoConnectionId: browserSessions.ssoConnectionId,
-            ssoOrganizationId: browserSessions.ssoOrganizationId,
-            consent: {
-              consentId: consents.consentId,
-              clientId: consents.clientId,
-              clientName: consents.clientName,
-              scopes: consents.scopes,
-              orgId: consents.orgId,
-              grantedAt: consents.grantedAt,
-            },
-          })
-          .from(browserSessions)
-          .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
-          .leftJoin(
-            consents,
-            and(
-              eq(consents.accountId, browserSessions.accountId),
-              ...(cursor === null || cursor === undefined
-                ? []
-                : [
-                    sql`(${consents.grantedAt} < ${cursor.grantedAt}::timestamptz OR (${consents.grantedAt} = ${cursor.grantedAt}::timestamptz AND ${consents.consentId} > ${cursor.consentId}::uuid))`,
-                  ])
+      const rows = await run(store =>
+        store.drizzle(async db => {
+          const consents = db
+            .select({
+              consentId: thirdPartyConsents.id,
+              accountId: thirdPartyConsents.accountId,
+              clientId: thirdPartyConsents.clientId,
+              clientName: thirdPartyClients.clientName,
+              scopes: thirdPartyConsents.scopes,
+              orgId: thirdPartyConsents.orgId,
+              grantedAt: thirdPartyConsents.grantedAt,
+            })
+            .from(thirdPartyConsents)
+            .innerJoin(
+              thirdPartyClients,
+              eq(thirdPartyClients.clientId, thirdPartyConsents.clientId)
             )
-          )
-          .where(
-            and(
-              sql`${browserSessions.tokenHash} = ${sessionTokenHash}`,
-              eq(browserSessions.status, 'active'),
-              gt(browserSessions.idleExpiresAt, sql`now()`),
-              gt(browserSessions.expiresAt, sql`now()`),
-              eq(accounts.status, 'active'),
-              subjectNotRevoked(db, browserSessions.accountId, browserSessions.createdAt)
+            .where(eq(thirdPartyConsents.status, 'active'))
+            .as('active_consents');
+          const rows = await db
+            .select({
+              accountId: accounts.id,
+              primaryEmail: accounts.primaryEmail,
+              ssoConnectionId: browserSessions.ssoConnectionId,
+              ssoOrganizationId: browserSessions.ssoOrganizationId,
+              consent: {
+                consentId: consents.consentId,
+                clientId: consents.clientId,
+                clientName: consents.clientName,
+                scopes: consents.scopes,
+                orgId: consents.orgId,
+                grantedAt: consents.grantedAt,
+              },
+            })
+            .from(browserSessions)
+            .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
+            .leftJoin(
+              consents,
+              and(
+                eq(consents.accountId, browserSessions.accountId),
+                ...(cursor === null || cursor === undefined
+                  ? []
+                  : [
+                      sql`(${consents.grantedAt} < ${cursor.grantedAt}::timestamptz OR (${consents.grantedAt} = ${cursor.grantedAt}::timestamptz AND ${consents.consentId} > ${cursor.consentId}::uuid))`,
+                    ])
+              )
             )
-          )
-          .orderBy(sql`${consents.grantedAt} DESC NULLS LAST`, consents.consentId)
-          .limit(201);
-        return rows;
-      });
+            .where(
+              and(
+                sql`${browserSessions.tokenHash} = ${sessionTokenHash}`,
+                eq(browserSessions.status, 'active'),
+                gt(browserSessions.idleExpiresAt, sql`now()`),
+                gt(browserSessions.expiresAt, sql`now()`),
+                eq(accounts.status, 'active'),
+                subjectNotRevoked(db, browserSessions.accountId, browserSessions.createdAt)
+              )
+            )
+            .orderBy(sql`${consents.grantedAt} DESC NULLS LAST`, consents.consentId)
+            .limit(201);
+          return rows;
+        })
+      );
       if (rows.length === 0) return null;
       // The `/signin/apps` listing reads only a session whose stored SSO proof still names
       // its live authority; a missing or unavailable authority fails closed. The authority
       // is resolved after the read-only query completes, so no query stays open across it.
       if (sso !== null && rows[0].ssoConnectionId !== null) {
+        release();
         const sessionSso = await ssoAuthorityForConnection(sso, rows[0].ssoConnectionId);
         if (sessionSso.kind === 'unavailable') orgAuthorityUnavailable();
         if (!browserSessionProofMatches(sessionSso, rows[0])) return null;
@@ -843,7 +910,7 @@ export function identityStoreThirdParty(
 
     withdrawConsent: async input => {
       const sessionSso = await sessionSsoFor(input.sessionTokenHash);
-      return store.transaction(tx => withdrawConsent(tx, input, sessionSso));
+      return run(store => store.transaction(tx => withdrawConsent(tx, input, sessionSso)));
     },
 
     revokeClientFamilies: async clientId => {
@@ -851,8 +918,9 @@ export function identityStoreThirdParty(
       const entries: FeedEntry[] = [];
       const revokeFamilyBatches = async () => {
         for (;;) {
-          const { revokedFamilies, batchEntries } = await store.transaction(async tx => {
-            const { rows } = await tx.execute<{ id: string }>(sql`
+          const { revokedFamilies, batchEntries } = await run(store =>
+            store.transaction(async tx => {
+              const { rows } = await tx.execute<{ id: string }>(sql`
               UPDATE ${thirdPartyGrantFamilies} AS family
               SET status = 'revoked', revoked_at = now(), revoke_reason = 'client_blocked'
               WHERE family.id IN (
@@ -862,16 +930,17 @@ export function identityStoreThirdParty(
               ) AND family.status = 'active'
               RETURNING family.id
             `);
-            if (rows.length === 0) return { revokedFamilies: 0, batchEntries: [] };
-            await recordThirdPartyFamilyRevocations(
-              tx,
-              rows.map(row => row.id)
-            );
-            return {
-              revokedFamilies: rows.length,
-              batchEntries: await feedEntriesOfTransaction(tx),
-            };
-          });
+              if (rows.length === 0) return { revokedFamilies: 0, batchEntries: [] };
+              await recordThirdPartyFamilyRevocations(
+                tx,
+                rows.map(row => row.id)
+              );
+              return {
+                revokedFamilies: rows.length,
+                batchEntries: await feedEntriesOfTransaction(tx),
+              };
+            })
+          );
           entries.push(...batchEntries);
           if (revokedFamilies === 0) break;
         }
@@ -885,8 +954,9 @@ export function identityStoreThirdParty(
       // (which locks the consent FOR SHARE) from creating a new family between passes, and the
       // deferred `third_party_consents_require_family_revocation` constraint is satisfied on commit.
       for (;;) {
-        const { revokedConsents, batchEntries } = await store.transaction(async tx => {
-          const { rows: consentRows } = await tx.execute<{ id: string }>(sql`
+        const { revokedConsents, batchEntries } = await run(store =>
+          store.transaction(async tx => {
+            const { rows: consentRows } = await tx.execute<{ id: string }>(sql`
             UPDATE ${thirdPartyConsents} AS consent
             SET status = 'revoked', revoked_at = now()
             WHERE consent.id IN (
@@ -896,26 +966,27 @@ export function identityStoreThirdParty(
             ) AND consent.status = 'active'
             RETURNING consent.id
           `);
-          if (consentRows.length === 0) return { revokedConsents: 0, batchEntries: [] };
-          const consentIds = consentRows.map(row => row.id);
-          const { rows: familyRows } = await tx.execute<{ id: string }>(sql`
+            if (consentRows.length === 0) return { revokedConsents: 0, batchEntries: [] };
+            const consentIds = consentRows.map(row => row.id);
+            const { rows: familyRows } = await tx.execute<{ id: string }>(sql`
             UPDATE ${thirdPartyGrantFamilies} AS family
             SET status = 'revoked', revoked_at = now(), revoke_reason = 'client_blocked'
             WHERE family.consent_id = ANY(${sql.param(consentIds)}::uuid[])
               AND family.status = 'active'
             RETURNING family.id
           `);
-          if (familyRows.length > 0) {
-            await recordThirdPartyFamilyRevocations(
-              tx,
-              familyRows.map(row => row.id)
-            );
-          }
-          return {
-            revokedConsents: consentRows.length,
-            batchEntries: await feedEntriesOfTransaction(tx),
-          };
-        });
+            if (familyRows.length > 0) {
+              await recordThirdPartyFamilyRevocations(
+                tx,
+                familyRows.map(row => row.id)
+              );
+            }
+            return {
+              revokedConsents: consentRows.length,
+              batchEntries: await feedEntriesOfTransaction(tx),
+            };
+          })
+        );
         entries.push(...batchEntries);
         if (revokedConsents === 0) break;
       }
@@ -926,15 +997,21 @@ export function identityStoreThirdParty(
   };
 }
 
-/** Each call opens one identity-store connection for its work and closes it in the background. */
+/**
+ * Runs third-party work with a lazily opened identity-store connection: statements inside an
+ * active reuse scope share one pg.Client, and the connection is released before external calls.
+ */
 export function thirdPartyAccess(
   connectionString: string,
   context: WaitUntil,
   orgs: OrgsDirectory | null,
-  sso: SsoAuthority | null
+  sso: SsoAuthority | null,
+  session?: IdentityStoreSession
 ): ThirdPartyAccess {
-  return work =>
-    withIdentityStore(connectionString, context, store =>
-      work(identityStoreThirdParty(store, orgs, sso))
-    );
+  const active = session ?? createIdentityStoreSession(connectionString, context);
+  const release = (): void => active.release();
+  const store = thirdPartyStore(active.access, release, orgs, sso);
+  const access: ThirdPartyAccess = work => active.scope(() => work(store));
+  access.release = release;
+  return access;
 }

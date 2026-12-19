@@ -1,10 +1,17 @@
 import { createExecutionContext } from 'cloudflare:test';
 import type { MintResult } from '@kilocode/sts-contracts';
-import { UTS_SIGN_IN_RESOLVE_SCOPE } from '@kilocode/uts-contracts';
+import {
+  UTS_SIGN_IN_LINK_PATH,
+  UTS_SIGN_IN_LINK_SCOPE,
+  UTS_SIGN_IN_RESOLVE_SCOPE,
+} from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../../src/env';
-import { signInResolver as createSignInResolver } from '../../src/signin/lazy-import';
+import {
+  signInLinker as createSignInLinker,
+  signInResolver as createSignInResolver,
+} from '../../src/signin/lazy-import';
 import { config } from '../runtime/test-env';
 
 /**
@@ -428,5 +435,74 @@ describe('lazy import failures', () => {
       expect(await resolve(input)).toEqual(answer);
     }
     expect(errors.mock.calls).toEqual([]);
+  });
+});
+
+describe('signInLinker', () => {
+  const linkInput = {
+    accountId: 'web-account-1',
+    provider: 'github' as const,
+    subject: 'github-subject-1',
+    email: 'person@example.com',
+    emailVerified: true,
+    clientId: 'github-client',
+    observedAt: new Date().toISOString(),
+  };
+  const linker = () =>
+    createSignInLinker(
+      sts({
+        status: 'ok',
+        tokens: [
+          {
+            status: 'issued',
+            audience: 'web',
+            scope: UTS_SIGN_IN_LINK_SCOPE,
+            token: 'sts-link-token',
+            jti: 'jti-link',
+            expiresAt: futureSeconds(),
+          },
+        ],
+      }),
+      config,
+      createExecutionContext(),
+      {
+        key: 'synthetic-uts-signin-test-broker-key',
+        caller: 'uts',
+        environment: config.environment,
+      }
+    );
+
+  it('posts the exact link request to Web’s link route and hands back each answer', async () => {
+    const answers = [
+      { outcome: 'linked' },
+      { outcome: 'method_in_use' },
+      { outcome: 'provider_already_linked' },
+      { outcome: 'sso_required' },
+      { outcome: 'refused', reason: 'account_blocked' },
+    ] as const;
+    for (const answer of answers) {
+      const request = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(answer));
+      expect(await linker()(linkInput)).toEqual(answer);
+      const [url, init] = request.mock.calls[0];
+      expect(String(url instanceof Request ? url.url : url)).toContain(UTS_SIGN_IN_LINK_PATH);
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer sts-link-token');
+      expect(init?.body).toBe(JSON.stringify(linkInput));
+      vi.restoreAllMocks();
+    }
+  });
+
+  it.each([
+    ['a 503 retry answer', () => Response.json({ outcome: 'retry' }, { status: 503 })],
+    ['a 200 retry answer', () => Response.json({ outcome: 'retry' })],
+    ['an unknown outcome', () => Response.json({ outcome: 'ready', accountId: 'x' })],
+    ['a body that is not JSON', () => new Response('<html>', { status: 200 })],
+  ])('answers retry and logs one line without the input for %s', async (_name, answer) => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    standIn(answer);
+    expect(await linker()(linkInput)).toEqual({ outcome: 'retry' });
+    const lines = logged(errors);
+    expect(lines).toEqual([expect.objectContaining({ event: 'uts.signin.link_failed' })]);
+    expect(JSON.stringify(lines)).not.toContain(linkInput.subject);
+    expect(JSON.stringify(lines)).not.toContain(linkInput.email);
   });
 });

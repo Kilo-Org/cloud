@@ -1,8 +1,12 @@
 import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_UTS_SCOPES,
+  UTS_BROWSER_METHOD_ADD_DEFAULT_RETURN_PATH,
+  UtsOAuthProviderSchema,
   describePasskeyAuthenticator,
+  utsAppReturnPath,
 } from '@kilocode/uts-contracts';
+import { startUtsBrowserMethodAdd } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   baseProcedure,
   createTRPCRouter,
@@ -41,7 +45,10 @@ import {
   sendSignInCodeEmail,
   sendSignInMethodChangeCodeEmail,
 } from '@kilocode/web-shared/lib/email';
-import { AUTH_PROVIDER_DISPLAY_NAMES } from '@kilocode/web-shared/lib/auth/constants';
+import {
+  AUTH_PROVIDER_DISPLAY_NAMES,
+  utsProviderIdForWebProvider,
+} from '@kilocode/web-shared/lib/auth/constants';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import {
   consumeSignInMethodChangeCode,
@@ -104,7 +111,11 @@ import {
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
 import * as z from 'zod';
-import { assertNoTrpcError, successResult } from '@kilocode/web-shared/lib/maybe-result';
+import {
+  assertNoTrpcError,
+  successResult,
+  type SuccessResult,
+} from '@kilocode/web-shared/lib/maybe-result';
 import { isBrowserSessionCredential } from '@kilocode/web-shared/lib/admin/privileged-access';
 import {
   db,
@@ -352,8 +363,16 @@ const LinkAuthProviderInputSchema = z.object({
   /** Set when the person connects the organization's shared-services account. */
   chatGptScope: z.literal('shared_services').optional(),
   openAiIntent: z.literal('connect').optional(),
+  /** The app page the link returns to: a canonical relative path, never another origin. */
+  callbackPath: z
+    .string()
+    .refine(value => utsAppReturnPath(value) === value, 'Invalid callback path')
+    .optional(),
   ...SignInMethodChangeCodeInput,
 });
+
+/** A started link: `redirectUrl` is the issuer's provider start when UTS runs the link. */
+type LinkAuthProviderResult = SuccessResult<{ redirectUrl?: string }>;
 
 const UnlinkAuthProviderInputSchema = z.object({
   provider: AuthProviderIdSchema,
@@ -1307,7 +1326,7 @@ export const userRouter = createTRPCRouter({
           email: ctx.user.google_user_email,
           skipSuccessRow: true,
         },
-        async () => {
+        async (): Promise<LinkAuthProviderResult> => {
           // Account linking requires the web session that started it. A
           // provider whose callback cannot carry that session (Apple) completes
           // through the pending-link bounce instead. Refuse every provider the
@@ -1367,8 +1386,46 @@ export const userRouter = createTRPCRouter({
 
           const binding = await signInMethodChangeBinding(ctx, 'link', input.provider);
           await assertLinkNotBlockedByAuthorityHold(ctx.user.id, input.provider);
+
+          // A UTS browser session links through UTS: the issuer opens the Tier A pass of this
+          // very session and answers the provider start the browser follows. A BYOK connect
+          // (an organization or the ChatGPT connect intent) keeps the linking session, as does
+          // every NextAuth session and a deployment rolled back off UTS.
+          const utsLink =
+            scopedOpenAi &&
+            ctx.browserSessionFamily === 'uts' &&
+            !input.organizationId &&
+            input.openAiIntent !== 'connect';
+          const utsProvider = utsLink
+            ? UtsOAuthProviderSchema.safeParse(utsProviderIdForWebProvider(input.provider))
+            : null;
+          if (utsProvider !== null && !utsProvider.success) {
+            throw new TRPCError({
+              code: 'BAD_REQUEST',
+              message: 'This sign-in method cannot be added to an account.',
+            });
+          }
+
           const refusal = await spendSignInMethodChangeCode(binding, input.code, input.challengeId);
           if (refusal) throw refusal;
+
+          if (utsProvider !== null) {
+            const started = await startUtsBrowserMethodAdd({
+              session: ctx.utsBrowserSession,
+              provider: utsProvider.data,
+              returnPath: input.callbackPath ?? UTS_BROWSER_METHOD_ADD_DEFAULT_RETURN_PATH,
+            });
+            if (started.kind === 'invalid_session') {
+              throw signInMethodChangeRefused('sessionReauthRequired');
+            }
+            if (started.kind !== 'started') {
+              throw new TRPCError({
+                code: 'SERVICE_UNAVAILABLE',
+                message: 'Adding a sign-in method is unavailable. Try again in a moment.',
+              });
+            }
+            return successResult({ redirectUrl: started.linkStartUrl });
+          }
 
           try {
             // Create a secure linking session, bound to this browser session

@@ -1,4 +1,8 @@
-import { UtsOAuthProviderSchema, utsProviderCallbackPath } from '@kilocode/uts-contracts';
+import {
+  UTS_LINK_HANDOFF_PARAM,
+  UtsOAuthProviderSchema,
+  utsProviderCallbackPath,
+} from '@kilocode/uts-contracts';
 import { jsonResponse } from '../../responses';
 import {
   type SignInMethods,
@@ -80,6 +84,7 @@ export async function handleProviderRequest(
         returnTo: returnPathOf(params.get('return_to')),
         intent: params.get('intent'),
         gatePass: params.get('gate_pass'),
+        handoff: params.get(UTS_LINK_HANDOFF_PARAM),
         ssoDomain: null,
         answer: 'redirect',
       },

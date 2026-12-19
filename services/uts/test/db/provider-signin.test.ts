@@ -652,6 +652,120 @@ it('reads a renewal session without advancing its activity', async () => {
   expect(await activity()).toEqual(before);
 });
 
+describe('a kilo-web link through a sealed handoff', () => {
+  const RETURN_TO = '/.web-link/connected-accounts';
+
+  async function webLink(accountId: string, sessionId: string, gatePassId: string) {
+    return await startFlow('github', {
+      intent: { kind: 'web_link', sessionId, accountId, gatePassId },
+      returnTo: RETURN_TO,
+    });
+  }
+
+  async function importedAccount() {
+    const accountId = await insertAccount(owner);
+    await owner.query('UPDATE uts.accounts SET imported_at = now() WHERE id = $1', [accountId]);
+    return accountId;
+  }
+
+  async function claim(flow: Flow, subject = randomUUID()) {
+    return await store.claimWebLink?.({
+      stateHash: sha256(flow.state),
+      binderHash: sha256(flow.binder),
+      provider: 'github',
+      subject,
+      verifiedEmail: null,
+    });
+  }
+
+  const statusOf = async (table: 'gate_passes' | 'sign_in_flows', column: string, id: unknown) =>
+    (await owner.query(`SELECT status FROM uts.${table} WHERE ${column} = $1`, [id])).rows;
+
+  it('starts one flow per handoff: a copied start URL never starts a second link', async () => {
+    const accountId = await importedAccount();
+    const session = await browserSession(accountId);
+    const gatePassId = await insertGatePass(owner, accountId, 'method_add', session.id);
+    expect((await webLink(accountId, session.id, gatePassId)).result.outcome).toBe('started');
+    expect((await webLink(accountId, session.id, gatePassId)).result).toEqual({
+      outcome: 'gate_required',
+    });
+    const flows = await owner.query(
+      'SELECT intent, link_session_id, return_to FROM uts.sign_in_flows WHERE gate_pass_id = $1',
+      [gatePassId]
+    );
+    expect(flows.rows).toEqual([
+      { intent: 'link', link_session_id: session.id, return_to: RETURN_TO },
+    ]);
+  });
+
+  it('refuses a start for another account’s session, an ended session or a spent pass', async () => {
+    const accountId = await importedAccount();
+    const session = await browserSession(accountId);
+    const gatePassId = await insertGatePass(owner, accountId, 'method_add', session.id);
+    const other = await importedAccount();
+    expect((await webLink(other, session.id, gatePassId)).result).toEqual({
+      outcome: 'no_session',
+    });
+    await owner.query(
+      `UPDATE uts.gate_passes SET status = 'consumed', consumed_at = now() WHERE id = $1`,
+      [gatePassId]
+    );
+    expect((await webLink(accountId, session.id, gatePassId)).result).toEqual({
+      outcome: 'gate_required',
+    });
+    const ended = await browserSession(accountId);
+    const endedPass = await insertGatePass(owner, accountId, 'method_add', ended.id);
+    await owner.query(
+      `UPDATE uts.browser_sessions SET status = 'revoked', revoked_at = now(),
+         revoke_reason = 'sign_out' WHERE id = $1`,
+      [ended.id]
+    );
+    expect((await webLink(accountId, ended.id, endedPass)).result).toEqual({
+      outcome: 'no_session',
+    });
+  });
+
+  it('claims a Web-managed account’s flow once, spending the flow and the pass', async () => {
+    const accountId = await importedAccount();
+    const session = await browserSession(accountId);
+    const gatePassId = await insertGatePass(owner, accountId, 'method_add', session.id);
+    const { flow } = await webLink(accountId, session.id, gatePassId);
+    expect(await claim(flow)).toEqual({ outcome: 'claimed', accountId, returnTo: RETURN_TO });
+    expect(await statusOf('gate_passes', 'id', gatePassId)).toEqual([{ status: 'consumed' }]);
+    expect(await statusOf('sign_in_flows', 'gate_pass_id', gatePassId)).toEqual([
+      { status: 'consumed' },
+    ]);
+    expect(await claim(flow)).toEqual({ outcome: 'invalid_state' });
+    // UTS adds no method of its own for a Web-managed account: Web's copy brings it.
+    const methods = await owner.query('SELECT 1 FROM uts.sign_in_methods WHERE account_id = $1', [
+      accountId,
+    ]);
+    expect(methods.rows).toEqual([]);
+  });
+
+  it('refuses the claim once the session ended, and never reports it claimed', async () => {
+    const accountId = await importedAccount();
+    const session = await browserSession(accountId);
+    const gatePassId = await insertGatePass(owner, accountId, 'method_add', session.id);
+    const { flow } = await webLink(accountId, session.id, gatePassId);
+    await owner.query('UPDATE uts.accounts SET revoked_before = clock_timestamp() WHERE id = $1', [
+      accountId,
+    ]);
+    expect(await claim(flow)).toEqual({ outcome: 'no_session', returnTo: RETURN_TO });
+    expect(await statusOf('gate_passes', 'id', gatePassId)).toEqual([{ status: 'open' }]);
+  });
+
+  it('leaves the flow of an account UTS manages for its own link statement', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    const gatePassId = await insertGatePass(owner, accountId, 'method_add', session.id);
+    const { flow } = await webLink(accountId, session.id, gatePassId);
+    expect(await claim(flow)).toEqual({ outcome: 'local' });
+    expect((await complete(flow, {})).result).toEqual({ outcome: 'linked', returnTo: RETURN_TO });
+    expect(await statusOf('gate_passes', 'id', gatePassId)).toEqual([{ status: 'consumed' }]);
+  });
+});
+
 describe('linking inside a session', () => {
   async function linkFlow(provider: FlowProvider, session: { token: string }, gatePassId: string) {
     return await startFlow(provider, {

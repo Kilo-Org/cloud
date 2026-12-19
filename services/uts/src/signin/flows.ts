@@ -2,6 +2,7 @@ import {
   SubjectSchema,
   UTS_APPS_PAGE_PATH,
   UTS_AUTHORIZE_PATH,
+  UTS_BROWSER_METHOD_ADD_DEFAULT_RETURN_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_OAUTH_PROVIDERS,
   UTS_PASSKEYS_PAGE_PATH,
@@ -11,6 +12,7 @@ import {
   UtsOAuthProviderSchema,
   firstPartyClient,
   type UtsOAuthProvider,
+  type UtsSignInLinkResponse,
   type UtsSignInRefusalReason,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -44,6 +46,7 @@ import { anonymousWriteRetryAfter, type AnonymousWrite } from './limits';
 import { requestNetwork } from './network';
 import {
   PROVIDER_TILES,
+  appOriginOf,
   appSignInHref,
   type SignInChoices,
   continuePage,
@@ -53,13 +56,16 @@ import {
   ssoContinuationPage,
   unavailablePage,
 } from './pages';
-import type { SignInCreator, SignInResolver } from './lazy-import';
+import type { SignInCreator, SignInLinker, SignInResolver } from './lazy-import';
+import { appLinkReturnTo, appLinkUrl, openLinkHandoff, readAppLinkReturnTo } from './link-handoff';
 import type { SignInConfig, SsoConfig } from './providers/config';
 import { type FlowValues, type IdentityResult, workosAuthorizationUrl } from './providers/exchange';
 import type { SsoConnectionCard, SsoDispatch } from './providers/flow-store';
 import type {
+  ClaimWebLinkResult,
   FlowIntent,
   FlowProvider,
+  ProviderIdentity,
   ProviderSignInAccess,
   StartFlowResult,
 } from './providers/store';
@@ -89,6 +95,11 @@ export type SignInMethods = {
   ssoAuthorityOf?: (connectionId: string) => Promise<OrgAuthority | null>;
   /** The Web create a new account's card calls; absent where the Web API is unreachable. */
   create?: SignInCreator;
+  /**
+   * The Web link a `kilo-web` link flow of a Web-managed account calls; absent where the Web API
+   * is unreachable, so such a link ends on the account-settings refusal.
+   */
+  link?: SignInLinker;
   signupJa4?: SignupJa4BrowserAccess;
   /** The create card's Turnstile check; absent where the mail settings are off. */
   turnstile?: TurnstileCheck;
@@ -700,6 +711,121 @@ export async function readForm(request: Request): Promise<URLSearchParams | null
 }
 
 /**
+ * The `/connected-accounts` error codes a `kilo-web` link ends with, as the app's error
+ * notification names them (`AuthErrorNotification`).
+ */
+const WEB_LINK_FAILED = 'LINKING-FAILED';
+const WEB_LINK_ERRORS: Record<
+  Exclude<UtsSignInLinkResponse['outcome'], 'linked' | 'retry'>,
+  string
+> = {
+  method_in_use: 'ACCOUNT-ALREADY-LINKED',
+  provider_already_linked: 'PROVIDER-ALREADY-LINKED',
+  sso_required: 'SIGN-IN-METHOD-SSO-REQUIRED',
+  refused: WEB_LINK_FAILED,
+};
+
+/** Back to the app page a `kilo-web` link returns to, with `params` on its query. */
+function webLinkRedirect(
+  webLink: { appOrigin: string; returnPath: string },
+  params: Record<string, string>,
+  cookies: readonly string[] = []
+): Response {
+  return redirectWithCookies(appLinkUrl(webLink.appOrigin, webLink.returnPath, params), cookies);
+}
+
+/** A finished `kilo-web` link: the app page with the provider's name in Web's vocabulary. */
+function webLinkLinked(
+  webLink: { appOrigin: string; returnPath: string },
+  provider: FlowProvider,
+  cleared: string
+): Response {
+  return webLinkRedirect(webLink, { linked: provider === 'anthropic' ? 'claude' : provider }, [
+    cleared,
+  ]);
+}
+
+/**
+ * Finishes a `kilo-web` link of a Web-managed account: claims the flow and its open Tier A pass
+ * with the session re-read live (`claimWebLink`), then asks Web to attach the identity the
+ * provider just proved to the claimed account. The account id comes only from that claim and the
+ * address verification only from the provider's proof, never from the request. Null when the
+ * account is not Web-managed: `completeFlow` adds the method itself.
+ */
+async function finishWebLink(
+  request: Request,
+  methods: SignInMethods,
+  link: SignInLinker,
+  provider: UtsOAuthProvider,
+  flow: { stateHash: Uint8Array; binderHash: Uint8Array },
+  proved: ProviderIdentity,
+  observedAt: string,
+  webLink: { appOrigin: string; returnPath: string },
+  cleared: string
+): Promise<Response | null> {
+  const failed = () => webLinkRedirect(webLink, { error: WEB_LINK_FAILED }, [cleared]);
+  const back = appLinkUrl(webLink.appOrigin, webLink.returnPath, {});
+  const profile = proved.profile;
+  let claim: ClaimWebLinkResult;
+  try {
+    claim = await methods.store(async store =>
+      store.claimWebLink === undefined
+        ? { outcome: 'local' as const }
+        : await store.claimWebLink({
+            stateHash: flow.stateHash,
+            binderHash: flow.binderHash,
+            provider,
+            subject: proved.subject,
+            verifiedEmail: proved.emailProven ? proved.email : null,
+          })
+    );
+  } catch (error) {
+    const retryable = classifyFailure(error, 'signin_link_claim') === 'retryable';
+    const response = unavailablePage(retryable, back);
+    response.headers.append('Set-Cookie', cleared);
+    return response;
+  }
+  if (claim.outcome === 'local') return null;
+  if (claim.outcome !== 'claimed' || profile === undefined || profile.clientId.length === 0) {
+    await logSignInOutcome(
+      request,
+      'link',
+      provider,
+      claim.outcome === 'claimed' ? 'no_client' : claim.outcome,
+      methods.clientGeoHashKey
+    );
+    return failed();
+  }
+  const clientIp = requestNetwork(request).clientIp;
+  const result = await link({
+    accountId: claim.accountId,
+    provider,
+    subject: proved.subject,
+    email: proved.email,
+    emailVerified: proved.emailProven,
+    clientId: profile.clientId,
+    observedAt,
+    ...(clientIp === null ? {} : { clientIp }),
+    ...(profile.name ? { name: profile.name } : {}),
+    ...(profile.imageUrl ? { imageUrl: profile.imageUrl } : {}),
+    ...(profile.hostedDomain ? { hostedDomain: profile.hostedDomain } : {}),
+  });
+  await logSignInOutcome(request, 'link', provider, result.outcome, methods.clientGeoHashKey);
+  switch (result.outcome) {
+    case 'linked':
+      return webLinkLinked(webLink, provider, cleared);
+    case 'retry': {
+      // The flow and the pass are spent, so the retry starts again from the app page.
+      const response = unavailablePage(true, back);
+      response.headers.append('Set-Cookie', cleared);
+      return response;
+    }
+    default:
+      return webLinkRedirect(webLink, { error: WEB_LINK_ERRORS[result.outcome] }, [cleared]);
+  }
+}
+
+/**
  * The start of a provider or SSO flow, shared by both. `intent=link` with `gate_pass` (the id of a
  * tier A `method_add` pass of the request's browser session) adds the method to the signed-in
  * account instead of signing in (design 5.2, 5.11). The statement stores the flow; the answer sets
@@ -713,6 +839,11 @@ export async function beginFlow(
     returnTo: string;
     intent: string | null;
     gatePass: string | null;
+    /**
+     * The sealed `method-add` handoff of a `kilo-web` link start (src/signin/link-handoff.ts);
+     * null for every other start. Only a provider start carries one.
+     */
+    handoff?: string | null;
     ssoDomain: string | null;
     /**
      * `redirect` for a link's GET start; `page` for a form post's start, which answers with a page
@@ -743,8 +874,50 @@ export async function beginFlow(
   // A failure returns to the page that started it, which keeps a device continuation's code.
   // The renewal binding never leaves the server, so a way back carries the path without it.
   const failureBack = params.failureReturnTo ?? params.returnTo;
-  const back = readDeviceRenewal(failureBack)?.returnTo ?? failureBack;
-  if (params.intent === 'link') {
+  let back = readDeviceRenewal(failureBack)?.returnTo ?? failureBack;
+  let returnTo = params.returnTo;
+  /** The app page a `kilo-web` link returns to, and the origin it lives on. */
+  let webLink: { appOrigin: string; returnPath: string } | null = null;
+  const sealedHandoff = params.handoff ?? null;
+  if (params.intent === 'link' && sealedHandoff !== null) {
+    const appOrigin = appOriginOf(methods.config.environment);
+    const linkProvider = UtsOAuthProviderSchema.safeParse(provider);
+    if (appOrigin === null || !linkProvider.success) {
+      return messagePage('Sign in to Kilo', 'Unknown sign-in request.', 400, null);
+    }
+    const key = methods.emailHashKey;
+    if (key === undefined) {
+      return unavailablePage(
+        methods.settings.emailHashKey.status === 'unavailable',
+        null,
+        null,
+        appLinkUrl(appOrigin, UTS_BROWSER_METHOD_ADD_DEFAULT_RETURN_PATH, {})
+      );
+    }
+    const handoff = await openLinkHandoff(key, sealedHandoff, linkProvider.data, Date.now());
+    if (handoff === null) {
+      await logSignInOutcome(
+        request,
+        'flow_start',
+        provider,
+        'invalid_handoff',
+        methods.clientGeoHashKey
+      );
+      return webLinkRedirect(
+        { appOrigin, returnPath: UTS_BROWSER_METHOD_ADD_DEFAULT_RETURN_PATH },
+        { error: WEB_LINK_FAILED }
+      );
+    }
+    webLink = { appOrigin, returnPath: handoff.returnPath };
+    returnTo = appLinkReturnTo(handoff.returnPath);
+    back = appLinkUrl(appOrigin, handoff.returnPath, {});
+    intent = {
+      kind: 'web_link',
+      sessionId: handoff.sessionId,
+      accountId: handoff.accountId,
+      gatePassId: handoff.gatePassId,
+    };
+  } else if (params.intent === 'link') {
     const sessionValue = sessionCookieValue(request);
     const gatePass = z.uuid().safeParse(params.gatePass);
     if (sessionValue === null) return refusalPage('no_session', back, deviceRecovery);
@@ -758,7 +931,7 @@ export async function beginFlow(
     return messagePage('Sign in to Kilo', 'Unknown sign-in request.', 400, back, deviceRecovery);
   }
   const start = await startStoredFlow(request, methods, provider, {
-    returnTo: params.returnTo,
+    returnTo,
     intent,
     ssoDomain: params.ssoDomain,
     ssoConnectionId: null,
@@ -777,6 +950,7 @@ export async function beginFlow(
         start.outcome,
         methods.clientGeoHashKey
       );
+      if (webLink !== null) return webLinkRedirect(webLink, { error: WEB_LINK_FAILED });
       return refusalPage(start.outcome, back, deviceRecovery);
     case 'changed':
       // Only a confirmed IdP card start carries the authority snapshot this reports on.
@@ -1155,6 +1329,15 @@ export async function finishFlow(
   const rawReturnTo = flow.returnTo;
   const renewal = readDeviceRenewal(rawReturnTo);
   const storedReturnTo = renewal?.returnTo ?? rawReturnTo;
+  // A `kilo-web` link returns to its app page on the app origin, never to an issuer path.
+  const webLinkPath = flow.intent === 'link' ? readAppLinkReturnTo(rawReturnTo) : null;
+  const webLinkOrigin = webLinkPath === null ? null : appOriginOf(methods.config.environment);
+  const webLink =
+    webLinkPath === null || webLinkOrigin === null
+      ? null
+      : { appOrigin: webLinkOrigin, returnPath: webLinkPath };
+  const webLinkBack =
+    webLink === null ? null : appLinkUrl(webLink.appOrigin, webLink.returnPath, {});
   const currentSession = sessionCookieValue(request);
   // A failed renewal gets the one way out that cannot bounce: end the session it was bound to and
   // sign in again. Only that session's cookie may be offered: another tab's session must not be
@@ -1166,7 +1349,7 @@ export async function finishFlow(
       : { recovery: null, suppressBack: false };
   const deviceRecovery = bound.recovery;
   const pageBack = (path: string | null) =>
-    bound.suppressBack || path === null ? null : plainReturnPath(path);
+    webLinkBack ?? (bound.suppressBack || path === null ? null : plainReturnPath(path));
   if (renewal?.kind === 'invalid')
     return withCleared(refusalPage('invalid_state', pageBack(storedReturnTo), deviceRecovery));
   if (renewal?.kind === 'bound' && currentSession === null)
@@ -1509,6 +1692,20 @@ export async function finishFlow(
       );
     }
   }
+  if (webLink !== null && provider !== 'workos' && methods.link !== undefined) {
+    const linked = await finishWebLink(
+      request,
+      methods,
+      methods.link,
+      provider,
+      { stateHash, binderHash },
+      proved,
+      observedAt,
+      webLink,
+      cleared
+    );
+    if (linked !== null) return linked;
+  }
   const sessionToken = randomCredential();
   let result;
   try {
@@ -1552,6 +1749,18 @@ export async function finishFlow(
       ),
       [cleared]
     );
+  }
+  if (webLink !== null) {
+    await logSignInOutcome(request, 'link', provider, result.outcome, methods.clientGeoHashKey);
+    if (result.outcome === 'linked') {
+      return webLinkLinked(webLink, provider, cleared);
+    }
+    if (result.outcome === 'authority_unavailable') {
+      return withCleared(unavailablePage(true, webLinkBack));
+    }
+    const error =
+      result.outcome === 'method_in_use' ? WEB_LINK_ERRORS.method_in_use : WEB_LINK_FAILED;
+    return webLinkRedirect(webLink, { error }, [cleared]);
   }
   // A return path to the device page leaves with no code in it (src/signin/device/continuation.ts).
   switch (result.outcome) {

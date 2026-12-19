@@ -3,6 +3,7 @@ import {
   BrowserSessionEndAllSchema,
   BrowserSessionEndSchema,
   BrowserSessionGrantSchema,
+  BrowserSessionMethodAddSchema,
   BrowserSessionReadSchema,
   BrowserSessionTicketSchema,
   BrowserSessionTokenSchema,
@@ -42,6 +43,7 @@ import { deployedStsCallers } from '../../src/sts-callers';
 import { handleOAuthRequest } from '../../src/oauth/routes';
 import { s256Challenge } from '../../src/oauth/pkce';
 import { signInHandoff } from '../../src/signin/handoff';
+import { openLinkHandoff } from '../../src/signin/link-handoff';
 import { signupJa4HashOfReturn } from '../../src/signin/signup/ja4';
 import { browserSessionHandleOfExchange, randomCredential } from '../../src/token/credentials';
 import {
@@ -172,6 +174,7 @@ function fakeSessions(implementation: Partial<WebSessionStore> = {}): FakeSessio
     exchangeCode: recorded('exchangeCode', implementation.exchangeCode),
     read: recorded('read', implementation.read),
     issueTicket: recorded('issueTicket', implementation.issueTicket),
+    openMethodAdd: recorded('openMethodAdd', implementation.openMethodAdd),
     mint: recorded('mint', implementation.mint),
     end: recorded('end', implementation.end),
     endAll: recorded('endAll', implementation.endAll),
@@ -2199,5 +2202,130 @@ describe('secret-crud approve mint', () => {
     });
     expect(await errorOf(response)).toBe('invalid_request');
     expect(calls).toEqual([]);
+  });
+});
+
+describe('kilo-web method-add', () => {
+  const METHOD_ADD = '/account/browser-sessions/method-add';
+  const SEAL_KEY = new Uint8Array(32).fill(7);
+  const GATE_PASS = '0b8f7f8e-3c1d-4a5b-9e2f-6d7c8b9a0e1f';
+  const sealed = { sealKey: async () => ({ status: 'on' as const, key: SEAL_KEY }) };
+  const opened = (expiresAt = new Date(Date.now() + 600_000)) =>
+    fakeSessions({
+      openMethodAdd: async () => ({
+        outcome: 'opened',
+        gatePassId: GATE_PASS,
+        sessionId: SESSION_ID,
+        accountId: SUBJECT,
+        expiresAt,
+      }),
+    });
+  const form = async (fields: Record<string, string>) =>
+    formRequest(METHOD_ADD, {
+      ...(await assertionFields(ISSUER)),
+      session_handle: randomCredential(),
+      ...fields,
+    });
+
+  it('opens the pass and answers a start URL whose handoff binds the pass, session, account, provider and page', async () => {
+    const sessions = opened();
+    const now = Date.now();
+    const response = await call(
+      await form({ provider: 'google', return_path: '/app-shell/connected-accounts' }),
+      webDeps(sessions, { ...sealed, now: () => now })
+    );
+    expect(response.status).toBe(200);
+    const body = BrowserSessionMethodAddSchema.parse(await response.json());
+    expect(body.gate_pass).toBe(GATE_PASS);
+    expect(body.expires_at).toBe(Math.floor((now + 120_000) / 1000));
+    const start = new URL(body.link_start_url);
+    expect(`${start.origin}${start.pathname}`).toBe(`${ISSUER}/signin/oauth/google/start`);
+    expect(start.searchParams.get('intent')).toBe('link');
+    const handoff = await openLinkHandoff(
+      SEAL_KEY,
+      start.searchParams.get('handoff') ?? '',
+      'google',
+      now
+    );
+    expect(handoff).toEqual({
+      gatePassId: GATE_PASS,
+      sessionId: SESSION_ID,
+      accountId: SUBJECT,
+      provider: 'google',
+      returnPath: '/app-shell/connected-accounts',
+      exp: now + 120_000,
+    });
+    // The handoff opens for its own provider only, and never with another key.
+    expect(
+      await openLinkHandoff(SEAL_KEY, start.searchParams.get('handoff') ?? '', 'github', now)
+    ).toBeNull();
+    expect(
+      await openLinkHandoff(
+        new Uint8Array(32),
+        start.searchParams.get('handoff') ?? '',
+        'google',
+        now
+      )
+    ).toBeNull();
+    expect(sessions.calls).toEqual([
+      { method: 'openMethodAdd', input: expect.objectContaining({ provider: 'google' }) },
+    ]);
+  });
+
+  it('returns to /connected-accounts when the caller names no page', async () => {
+    const now = Date.now();
+    const response = await call(
+      await form({ provider: 'github' }),
+      webDeps(opened(), { ...sealed, now: () => now })
+    );
+    const body = BrowserSessionMethodAddSchema.parse(await response.json());
+    const handoff = await openLinkHandoff(
+      SEAL_KEY,
+      new URL(body.link_start_url).searchParams.get('handoff') ?? '',
+      'github',
+      now
+    );
+    expect(handoff?.returnPath).toBe('/connected-accounts');
+  });
+
+  it.each([
+    [{ provider: 'workos' }],
+    [{ provider: 'google', return_path: '//evil.example/x' }],
+    [{ provider: 'google', return_path: 'https://evil.example/x' }],
+    [{ provider: 'google', return_path: '/api/trpc' }],
+    [{ provider: 'google', return_path: '/a/../b' }],
+    [{}],
+  ])('refuses %o before any statement', async fields => {
+    const sessions = opened();
+    const response = await call(await form(fields), webDeps(sessions, sealed));
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(sessions.calls).toEqual([]);
+  });
+
+  it('is not served without a seal key and answers 503 while the key is unavailable', async () => {
+    const sessions = opened();
+    const missing = await call(await form({ provider: 'google' }), webDeps(sessions));
+    expect(missing.status).toBe(404);
+    const unavailable = await call(
+      await form({ provider: 'google' }),
+      webDeps(sessions, { sealKey: async () => ({ status: 'unavailable' }) })
+    );
+    expect(unavailable.status).toBe(503);
+    expect(sessions.calls).toEqual([]);
+  });
+
+  it('answers the statement’s refusal: invalid session, replayed assertion, held account', async () => {
+    for (const [outcome, status] of [
+      ['invalid_session', 401],
+      ['temporarily_unavailable', 503],
+    ] as const) {
+      const sessions = fakeSessions({ openMethodAdd: async () => ({ outcome }) });
+      const response = await call(await form({ provider: 'google' }), webDeps(sessions, sealed));
+      expect(response.status).toBe(status);
+    }
+    const replay = fakeSessions({ openMethodAdd: async () => ({ outcome: 'assertion_replay' }) });
+    const replayed = await call(await form({ provider: 'google' }), webDeps(replay, sealed));
+    expect(await errorOf(replayed)).toBe('invalid_client');
   });
 });

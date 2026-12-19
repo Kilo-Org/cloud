@@ -6,8 +6,11 @@ import {
   adoptReusableCaseResult,
   exactPairKey,
   getRoutingCaseResultsForEntries,
+  getSummariesForRuns,
+  listReadyCurrentProfilesForEntries,
   mapRunRow,
   mapSummaryRow,
+  markProfilesRunningForRun,
   routingTableToRows,
   rowsToRoutingTable,
 } from './db';
@@ -32,22 +35,12 @@ describe('routing case results provenance read', () => {
         ('run-null', 'null/model', '', 'null-variant', 'debugging/bug_fixing', 0, 1, 0.03, 300, NULL),
         ('run-null', 'null/model', '', 'no-route', NULL, 0, 1, 0.03, 300, NULL);
     `);
-    const binding = {
-      prepare(sqlText: string) {
-        const statement = sqlite.prepare(sqlText);
-        return {
-          bind(...params: unknown[]) {
-            return {
-              async raw() {
-                return statement.all(...(params as never[])).map(row => Object.values(row));
-              },
-            };
-          },
-        };
-      },
-    } as D1Database;
+    let roundTrips = 0;
+    const db = sqliteD1(sqlite, () => {
+      roundTrips += 1;
+    });
     try {
-      const results = await getRoutingCaseResultsForEntries(binding, [
+      const results = await getRoutingCaseResultsForEntries(db, [
         { entry: { model: 'shared/model', variant: 'low' }, runId: 'run-a' },
         { entry: { model: 'shared/model', variant: 'high' }, runId: 'run-b' },
         { entry: { model: 'null/model', variant: null }, runId: 'run-null' },
@@ -61,7 +54,251 @@ describe('routing case results provenance read', () => {
       expect(results.flatMap(pair => pair.results).every(result => result.split === 'train')).toBe(
         true
       );
-      expect(await getRoutingCaseResultsForEntries(binding, [])).toEqual([]);
+      expect(roundTrips).toBe(1);
+      roundTrips = 0;
+      expect(await getRoutingCaseResultsForEntries(db, [])).toEqual([]);
+      expect(roundTrips).toBe(0);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('reads more than 30 entries in one batched round trip', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    sqlite.exec(`
+      CREATE TABLE case_results (
+        run_id TEXT, model TEXT, variant TEXT, case_id TEXT, route_key TEXT,
+        rep INTEGER, score REAL, cost_usd REAL, latency_ms INTEGER, error TEXT
+      );
+    `);
+    const entries = Array.from({ length: 35 }, (_, index) => ({
+      entry: { model: `model-${index}`, variant: index % 2 === 0 ? ('low' as const) : null },
+      runId: `run-${index}`,
+    }));
+    const insert = sqlite.prepare('INSERT INTO case_results VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    for (let index = 0; index < entries.length; index++) {
+      const { entry, runId } = entries[index]!;
+      insert.run(
+        runId,
+        entry.model,
+        variantToStorage(entry.variant),
+        `case-${index}`,
+        'implementation/code_generation',
+        0,
+        1,
+        0.01,
+        100,
+        null
+      );
+    }
+    let roundTrips = 0;
+    const db = sqliteD1(sqlite, () => {
+      roundTrips += 1;
+    });
+    try {
+      const results = await getRoutingCaseResultsForEntries(db, entries);
+      expect(results).toHaveLength(35);
+      expect(results.flatMap(pair => pair.results.map(result => result.caseId))).toHaveLength(35);
+      expect(roundTrips).toBe(1);
+    } finally {
+      sqlite.close();
+    }
+  });
+});
+
+describe('batched profile claims and routing-table reads', () => {
+  it('claims pending profiles and remeasure fallbacks in at most two D1 round trips', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    let roundTrips = 0;
+    const db = sqliteD1(sqlite, () => {
+      roundTrips += 1;
+    });
+    const router = 'efficient';
+    const engineIdentity = 'engine-1';
+    const repetitions = 1;
+    const now = '2026-01-01T00:00:00.000Z';
+    const insertProfile = (model: string, status: string, runId: string | null) => {
+      sqlite
+        .prepare(
+          `INSERT INTO benchmark_profiles
+            (router, model, variant, engine_identity, repetitions, status, run_id, requested_at, updated_at)
+           VALUES (?, ?, '', ?, ?, ?, ?, ?, ?)`
+        )
+        .run(router, model, engineIdentity, repetitions, status, runId, now, now);
+    };
+    const insertRemeasure = (model: string) => {
+      sqlite
+        .prepare(
+          `INSERT INTO profile_remeasures
+            (router, model, variant, engine_identity, repetitions, run_id, requested_at)
+           VALUES (?, ?, '', ?, ?, NULL, ?)`
+        )
+        .run(router, model, engineIdentity, repetitions, now);
+    };
+    try {
+      const ready = Array.from({ length: 4 }, (_, index) => `ready-${index}`);
+      const pending = Array.from({ length: 35 }, (_, index) => `pending-${index}`);
+      for (const model of ready) {
+        insertProfile(model, 'ready', 'prior-run');
+        insertRemeasure(model);
+      }
+      for (const model of pending) insertProfile(model, 'pending', null);
+      insertProfile('other-running', 'running', 'other-run');
+      insertRemeasure('other-running');
+      const entries = [
+        ...ready.map(model => ({ model, variant: null })),
+        ...pending.map(model => ({ model, variant: null })),
+        { model: 'other-running', variant: null },
+        { model: 'absent', variant: null },
+      ];
+      const claimed = await markProfilesRunningForRun(
+        db,
+        'run-1',
+        entries,
+        { engineIdentity, repetitions },
+        now
+      );
+      expect(claimed).toEqual([
+        ...ready.map(model => ({ model, variant: null })),
+        ...pending.map(model => ({ model, variant: null })),
+      ]);
+      expect(roundTrips).toBe(2);
+      const running = sqlite
+        .prepare(
+          "SELECT model FROM benchmark_profiles WHERE status = 'running' AND run_id = 'run-1'"
+        )
+        .all()
+        .map(row => row.model);
+      expect(running.toSorted()).toEqual([...pending].toSorted());
+      const claimedRemeasures = sqlite
+        .prepare("SELECT model, claimed_at FROM profile_remeasures WHERE run_id = 'run-1'")
+        .all();
+      expect(claimedRemeasures).toHaveLength(ready.length);
+      expect(claimedRemeasures.every(row => row.claimed_at === now)).toBe(true);
+      expect(
+        (
+          sqlite
+            .prepare("SELECT run_id FROM benchmark_profiles WHERE model = 'other-running'")
+            .get() as { run_id: string }
+        ).run_id
+      ).toBe('other-run');
+      expect(
+        (
+          sqlite
+            .prepare("SELECT run_id FROM profile_remeasures WHERE model = 'other-running'")
+            .get() as { run_id: string | null }
+        ).run_id
+      ).toBeNull();
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('claims only fresh profiles in one round trip when remeasures are excluded', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    let roundTrips = 0;
+    const db = sqliteD1(sqlite, () => {
+      roundTrips += 1;
+    });
+    const now = '2026-01-01T00:00:00.000Z';
+    try {
+      sqlite
+        .prepare(
+          `INSERT INTO benchmark_profiles
+            (router, model, variant, engine_identity, repetitions, status, run_id, requested_at, updated_at)
+           VALUES ('efficient', 'fresh', '', 'engine-1', 1, 'pending', NULL, ?, ?),
+                  ('efficient', 'ready', '', 'engine-1', 1, 'ready', 'prior-run', ?, ?)`
+        )
+        .run(now, now, now, now);
+      sqlite
+        .prepare(
+          `INSERT INTO profile_remeasures
+            (router, model, variant, engine_identity, repetitions, run_id, requested_at)
+           VALUES ('efficient', 'ready', '', 'engine-1', 1, NULL, ?)`
+        )
+        .run(now);
+      const entries = [
+        { model: 'ready', variant: null },
+        { model: 'fresh', variant: null },
+      ];
+      const claimed = await markProfilesRunningForRun(
+        db,
+        'run-1',
+        entries,
+        { engineIdentity: 'engine-1', repetitions: 1 },
+        now,
+        { includeRemeasures: false }
+      );
+      expect(claimed).toEqual([{ model: 'fresh', variant: null }]);
+      expect(roundTrips).toBe(1);
+      expect(
+        (
+          sqlite.prepare("SELECT run_id FROM profile_remeasures WHERE model = 'ready'").get() as {
+            run_id: string | null;
+          }
+        ).run_id
+      ).toBeNull();
+      roundTrips = 0;
+      expect(
+        await markProfilesRunningForRun(db, 'run-1', [], {
+          engineIdentity: 'engine-1',
+          repetitions: 1,
+        })
+      ).toEqual([]);
+      expect(roundTrips).toBe(0);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('reads ready profiles and summaries over 30 entries in one batched round trip', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    let roundTrips = 0;
+    const db = sqliteD1(sqlite, () => {
+      roundTrips += 1;
+    });
+    const now = '2026-01-01T00:00:00.000Z';
+    try {
+      const insertProfile = sqlite.prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id, requested_at, updated_at)
+         VALUES ('efficient', ?, '', 'engine-1', 1, 'ready', ?, ?, ?)`
+      );
+      const insertSummary = sqlite.prepare(
+        `INSERT INTO model_summaries
+          (run_id, model, variant, route_key, accuracy, avg_latency_ms, cases, errors)
+         VALUES (?, ?, '', 'implementation/code_generation', 1, 100, 1, 0)`
+      );
+      const entries = Array.from({ length: 35 }, (_, index) => ({
+        model: `model-${index}`,
+        variant: null,
+      }));
+      for (let index = 0; index < entries.length; index++) {
+        insertProfile.run(entries[index]!.model, `run-${index}`, now, now);
+        insertSummary.run(`run-${index}`, entries[index]!.model);
+      }
+      const current = { engineIdentity: 'engine-1', repetitions: 1 };
+      const ready = await listReadyCurrentProfilesForEntries(db, current, entries);
+      expect(ready).toHaveLength(35);
+      expect(ready.map(row => row.model).toSorted()).toEqual(
+        entries.map(entry => entry.model).toSorted()
+      );
+      expect(roundTrips).toBe(1);
+
+      roundTrips = 0;
+      const runIds = entries.map((_, index) => `run-${index}`);
+      const summaries = await getSummariesForRuns(db, runIds);
+      expect(summaries).toHaveLength(35);
+      expect(summaries.map(summary => summary.runId).toSorted()).toEqual(runIds.toSorted());
+      expect(roundTrips).toBe(1);
+
+      roundTrips = 0;
+      expect(await listReadyCurrentProfilesForEntries(db, current, [])).toEqual([]);
+      expect(await getSummariesForRuns(db, [])).toEqual([]);
+      expect(roundTrips).toBe(0);
     } finally {
       sqlite.close();
     }

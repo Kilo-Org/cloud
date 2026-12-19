@@ -39,8 +39,13 @@ vi.mock('#imports', () => ({
   browser: {
     identity: {
       getRedirectURL: () => 'https://abc.chromiumapp.org/remote-mcp',
-      // eslint-disable-next-line promise/prefer-await-to-then
-      launchWebAuthFlow: () => Promise.resolve('https://abc.chromiumapp.org/remote-mcp?code=x'),
+      launchWebAuthFlow: ({ url }: { url: string }) => {
+        const state = new URL(url).searchParams.get('state');
+        // eslint-disable-next-line promise/prefer-await-to-then
+        return Promise.resolve(
+          `https://abc.chromiumapp.org/remote-mcp?code=x&state=${state ?? ''}`
+        );
+      },
     },
   },
 }));

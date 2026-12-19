@@ -70,7 +70,7 @@ const git = async (args, options) => {
 };
 await mock.module(${JSON.stringify(join(import.meta.dir, 'utils.js'))}, () => ({ ...actual, git }));
 const { publishSignedCommit } = await import(${JSON.stringify(join(import.meta.dir, 'github-signed-commit.js'))});
-const run = async ({ remoteUrl, origin }) => {
+const run = async ({ remoteUrl, origin, upstreamName }) => {
   calls = [];
   originUrl = origin;
   const requests = [];
@@ -78,7 +78,7 @@ const run = async ({ remoteUrl, origin }) => {
     workspacePath: '/workspace',
     ...(remoteUrl === undefined ? {} : { remoteUrl }),
     branch: 'feature/work',
-    trackingUpstream: false,
+    upstreamName,
     env: { GH_TOKEN: 'token' },
     log: () => {},
     fetchImpl: async (url, init) => {
@@ -93,12 +93,21 @@ const supplied = await run({
   origin: 'https://github.com/acme/other.git',
 });
 const fallback = await run({ origin: 'https://github.com/kilo-org/fallback.git' });
-console.log(JSON.stringify({ supplied, fallback }));
+const tracked = await run({
+  origin: 'https://github.com/kilo-org/fallback.git',
+  upstreamName: 'origin/feature/work',
+});
+const nonOrigin = await run({
+  origin: 'https://github.com/kilo-org/fallback.git',
+  upstreamName: 'backup/feature/work',
+});
+console.log(JSON.stringify({ supplied, fallback, tracked, nonOrigin }));
 `;
 
 type PublishRun = {
   outcome: {
     kind: string;
+    reason?: string;
     commitOid?: string;
     commitMessage?: string;
     localSync?: string;
@@ -110,7 +119,12 @@ type PublishRun = {
   }>;
 };
 
-let result: { supplied: PublishRun; fallback: PublishRun };
+let result: {
+  supplied: PublishRun;
+  fallback: PublishRun;
+  tracked: PublishRun;
+  nonOrigin: PublishRun;
+};
 let homeDirectory = '';
 
 beforeAll(async () => {
@@ -125,11 +139,36 @@ beforeAll(async () => {
   });
   const stderr = child.stderr.toString();
   expect(child.exitCode, stderr).toBe(0);
-  result = JSON.parse(child.stdout.toString()) as { supplied: PublishRun; fallback: PublishRun };
+  result = JSON.parse(child.stdout.toString()) as typeof result;
 });
 
 afterAll(async () => {
   if (homeDirectory !== '') await rm(homeDirectory, { recursive: true, force: true });
+});
+
+describe('publishSignedCommit upstream validation', () => {
+  it('reuses the resolved upstream without another rev-parse lookup', () => {
+    const { tracked } = result;
+    expect(tracked.outcome).toMatchObject({
+      kind: 'committed',
+      commitOid: signedOid,
+      localSync: 'synced',
+    });
+    expect(
+      tracked.calls.filter(args => args[0] === 'rev-parse' && args.at(-1) === '@{u}')
+    ).toEqual([]);
+  });
+
+  it('rejects a resolved non-origin upstream without another rev-parse lookup', () => {
+    const { nonOrigin } = result;
+    expect(nonOrigin.outcome).toEqual({
+      kind: 'unavailable',
+      reason: 'the branch tracks a remote other than origin',
+    });
+    expect(
+      nonOrigin.calls.filter(args => args[0] === 'rev-parse' && args.at(-1) === '@{u}')
+    ).toEqual([]);
+  });
 });
 
 describe('publishSignedCommit remote URL resolution', () => {

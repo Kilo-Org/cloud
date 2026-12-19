@@ -75,6 +75,31 @@ function allowsProtectedBranch(
   );
 }
 
+type ClassifiedUpstream =
+  | { kind: 'none' }
+  | { kind: 'non_origin'; name: string }
+  | { kind: 'invalid'; name: string }
+  | { kind: 'protected'; name: string; branch: string }
+  | { kind: 'ok'; name: string; branch: string };
+
+function classifyUpstream(
+  upstreamName: string | undefined,
+  currentBranch: string,
+  requestedBranch: string | undefined
+): ClassifiedUpstream {
+  if (upstreamName === undefined) return { kind: 'none' };
+  if (!upstreamName.startsWith('origin/')) return { kind: 'non_origin', name: upstreamName };
+  const branch = upstreamName.slice('origin/'.length);
+  if (!isValidBranchName(branch)) return { kind: 'invalid', name: upstreamName };
+  if (
+    isProtectedBranchName(branch) &&
+    !allowsProtectedBranch(branch, currentBranch, requestedBranch)
+  ) {
+    return { kind: 'protected', name: upstreamName, branch };
+  }
+  return { kind: 'ok', name: upstreamName, branch };
+}
+
 /**
  * The push Git runs for an auto-commit. The explicit URL, source commit,
  * target refspec and non-force mode are pinned: a checkout can carry a push
@@ -568,37 +593,32 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     const upstreamName = await resolveUpstreamBranch();
     let trackingUpstream = upstreamName !== undefined;
     logToFile(`auto-commit: hasGitUpstream=${trackingUpstream}`);
-    if (upstreamName !== undefined && upstreamName.startsWith('origin/')) {
-      const upstreamBranch = upstreamName.slice('origin/'.length);
-      if (!isValidBranchName(upstreamBranch)) {
-        logToFile('auto-commit: skipping - invalid upstream branch name');
-        emitCompleted(
-          onEvent,
-          {
-            success: true,
-            message: 'Skipped: invalid upstream branch name',
-            skipped: true,
-          },
-          messageId
-        );
-        return { success: true, skipped: true };
-      }
-      if (
-        isProtectedBranchName(upstreamBranch) &&
-        !allowsProtectedBranch(upstreamBranch, branch, opts.upstreamBranch)
-      ) {
-        logToFile(`auto-commit: skipping - protected upstream branch ${upstreamName}`);
-        emitCompleted(
-          onEvent,
-          {
-            success: true,
-            message: `Skipped: cannot commit to ${upstreamName}`,
-            skipped: true,
-          },
-          messageId
-        );
-        return { success: true, skipped: true };
-      }
+    const upstream = classifyUpstream(upstreamName, branch, opts.upstreamBranch);
+    if (upstream.kind === 'invalid') {
+      logToFile('auto-commit: skipping - invalid upstream branch name');
+      emitCompleted(
+        onEvent,
+        {
+          success: true,
+          message: 'Skipped: invalid upstream branch name',
+          skipped: true,
+        },
+        messageId
+      );
+      return { success: true, skipped: true };
+    }
+    if (upstream.kind === 'protected') {
+      logToFile(`auto-commit: skipping - protected upstream branch ${upstream.name}`);
+      emitCompleted(
+        onEvent,
+        {
+          success: true,
+          message: `Skipped: cannot commit to ${upstream.name}`,
+          skipped: true,
+        },
+        messageId
+      );
+      return { success: true, skipped: true };
     }
 
     emitStarted(onEvent, 'Generating commit message...', messageId);
@@ -712,32 +732,30 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     trackingUpstream = committedUpstreamName !== undefined;
     logToFile(`auto-commit: hasGitUpstream=${trackingUpstream} after commit`);
     let pushTarget = currentBranch;
-    if (committedUpstreamName !== undefined) {
-      const upstreamName = committedUpstreamName;
-      if (!upstreamName.startsWith('origin/')) {
-        const msg = 'Changes committed (push failed: the branch tracks a remote other than origin)';
-        logToFile(`auto-commit: ${msg}`);
-        pushStatus = 'failed';
-        return completeLocalCommit(msg);
-      }
-      const upstreamBranch = upstreamName.slice('origin/'.length);
-      if (!isValidBranchName(upstreamBranch)) {
-        const msg = 'Changes committed (push failed: invalid upstream branch name)';
-        logToFile(`auto-commit: ${msg}`);
-        pushStatus = 'failed';
-        return completeLocalCommit(msg);
-      }
-      if (
-        isProtectedBranchName(upstreamBranch) &&
-        !allowsProtectedBranch(upstreamBranch, currentBranch, opts.upstreamBranch)
-      ) {
-        const msg = `Changes committed (push failed: protected branch ${upstreamBranch})`;
-        logToFile(`auto-commit: ${msg}`);
-        pushStatus = 'failed';
-        return completeLocalCommit(msg);
-      }
-      pushTarget = upstreamBranch;
+    const committedUpstream = classifyUpstream(
+      committedUpstreamName,
+      currentBranch,
+      opts.upstreamBranch
+    );
+    if (committedUpstream.kind === 'non_origin') {
+      const msg = 'Changes committed (push failed: the branch tracks a remote other than origin)';
+      logToFile(`auto-commit: ${msg}`);
+      pushStatus = 'failed';
+      return completeLocalCommit(msg);
     }
+    if (committedUpstream.kind === 'invalid') {
+      const msg = 'Changes committed (push failed: invalid upstream branch name)';
+      logToFile(`auto-commit: ${msg}`);
+      pushStatus = 'failed';
+      return completeLocalCommit(msg);
+    }
+    if (committedUpstream.kind === 'protected') {
+      const msg = `Changes committed (push failed: protected branch ${committedUpstream.branch})`;
+      logToFile(`auto-commit: ${msg}`);
+      pushStatus = 'failed';
+      return completeLocalCommit(msg);
+    }
+    if (committedUpstream.kind === 'ok') pushTarget = committedUpstream.branch;
 
     // Resolve the trusted destination before publication: the signed-commit
     // path also reads from and publishes to this URL, never to the repository's
@@ -761,7 +779,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
         workspacePath,
         remoteUrl: destination.url,
         branch,
-        trackingUpstream,
+        upstreamName: committedUpstreamName,
         ...(env === undefined ? {} : { env }),
         ...(signal === undefined ? {} : { signal }),
         log: logToFile,

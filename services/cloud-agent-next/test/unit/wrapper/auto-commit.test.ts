@@ -21,7 +21,6 @@ vi.mock('../../../wrapper/src/utils.js', async () => {
     ...actual,
     git: vi.fn(),
     getCurrentBranch: vi.fn(),
-    hasGitUpstream: vi.fn(),
     logToFile: vi.fn(),
   };
 });
@@ -30,13 +29,11 @@ vi.mock('../../../wrapper/src/utils.js', async () => {
 import {
   git,
   getCurrentBranch,
-  hasGitUpstream,
   logToFile,
   withTimeoutAndAbort,
 } from '../../../wrapper/src/utils.js';
 
 const mockGetCurrentBranch = vi.mocked(getCurrentBranch);
-const mockHasGitUpstream = vi.mocked(hasGitUpstream);
 const mockGit = vi.mocked(git);
 const baseMockGitImplementation = mockGit.mockImplementation.bind(mockGit);
 mockGit.mockImplementation = ((implementation: typeof git) =>
@@ -247,7 +244,7 @@ function setupSignedCommitGit(input: {
 describe('runAutoCommit', () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    mockHasGitUpstream.mockResolvedValue(true);
+
   });
 
   afterEach(() => {
@@ -504,7 +501,7 @@ describe('runAutoCommit', () => {
   });
 
   it.each([true, false])('pins non-signing push arguments with tracking=%s', async tracking => {
-    mockHasGitUpstream.mockResolvedValue(tracking);
+
     mockGetCurrentBranch.mockResolvedValue('feature/topic');
     mockGit.mockImplementation(async args => {
       if (args[0] === 'rev-parse' && args.at(-1) === '@{u}')
@@ -1100,7 +1097,7 @@ describe('runAutoCommit', () => {
       await Promise.allSettled(pending);
       mockGit.mockReset();
       mockGetCurrentBranch.mockReset();
-      mockHasGitUpstream.mockReset();
+
     }
   });
 
@@ -1133,7 +1130,7 @@ describe('runAutoCommit', () => {
           { mode: 0o755 }
         );
         mockGetCurrentBranch.mockImplementation(actual.getCurrentBranch);
-        mockHasGitUpstream.mockImplementation(actual.hasGitUpstream);
+
         mockGit.mockImplementation(async (args, options) => {
           const result = await actual.git(args, options);
           if (args[0] === 'commit') {
@@ -1213,7 +1210,7 @@ describe('runAutoCommit', () => {
         ]);
         await fs.writeFile(path.join(workspacePath, 'file.txt'), 'managed A\n');
         mockGetCurrentBranch.mockImplementation(actual.getCurrentBranch);
-        mockHasGitUpstream.mockImplementation(actual.hasGitUpstream);
+
         mockGit.mockImplementation(async (args, options) => {
           if (args[0] === 'push') {
             expect(capturedHash).toMatch(/^[0-9a-f]{40}$/);
@@ -1304,7 +1301,7 @@ describe('runAutoCommit', () => {
         { mode: 0o755 }
       );
       mockGetCurrentBranch.mockImplementation(actual.getCurrentBranch);
-      mockHasGitUpstream.mockImplementation(actual.hasGitUpstream);
+
       mockGit.mockImplementation((args, options) =>
         actual.git(args, {
           ...options,
@@ -1367,7 +1364,7 @@ describe('runAutoCommit', () => {
         return generated.promise;
       });
       mockGetCurrentBranch.mockImplementation(actual.getCurrentBranch);
-      mockHasGitUpstream.mockImplementation(actual.hasGitUpstream);
+
       mockGit.mockImplementation(async (args, options) => {
         if (args[0] === 'push') {
           pushing.resolve();
@@ -1441,7 +1438,6 @@ describe('runAutoCommit', () => {
         await Promise.allSettled(pending);
         mockGit.mockReset();
         mockGetCurrentBranch.mockReset();
-        mockHasGitUpstream.mockReset();
         await fs.rm(root, { recursive: true, force: true });
       }
     },
@@ -1465,7 +1461,7 @@ describe('runAutoCommit', () => {
     vi.stubEnv('AUTOCOMMIT_PARENT_ONLY', 'wrapper-only-value');
     mockGit.mockImplementation(actual.git);
     mockGetCurrentBranch.mockImplementation(actual.getCurrentBranch);
-    mockHasGitUpstream.mockImplementation(actual.hasGitUpstream);
+
     try {
       await fs.mkdir(workspacePath);
       await fs.mkdir(home);
@@ -1501,7 +1497,7 @@ describe('runAutoCommit', () => {
       vi.unstubAllEnvs();
       mockGit.mockReset();
       mockGetCurrentBranch.mockReset();
-      mockHasGitUpstream.mockReset();
+
       await fs.rm(root, { recursive: true, force: true });
     }
   }, 30_000);
@@ -1538,7 +1534,7 @@ describe('runAutoCommit', () => {
       await run(['config', 'remote.origin.pushurl', redirected]);
       await fs.writeFile(path.join(workspacePath, 'result.txt'), 'trusted destination\n');
       mockGetCurrentBranch.mockImplementation(actual.getCurrentBranch);
-      mockHasGitUpstream.mockImplementation(actual.hasGitUpstream);
+
       mockGit.mockImplementation(actual.git);
 
       const { opts } = createOpts({ workspacePath, env, remoteUrl: trusted });
@@ -1550,7 +1546,7 @@ describe('runAutoCommit', () => {
     } finally {
       mockGit.mockReset();
       mockGetCurrentBranch.mockReset();
-      mockHasGitUpstream.mockReset();
+
       await fs.rm(root, { recursive: true, force: true });
     }
   });
@@ -1587,7 +1583,7 @@ describe('runAutoCommit', () => {
       );
       await fs.writeFile(path.join(workspacePath, 'result.txt'), 'valueless config\n');
       mockGetCurrentBranch.mockImplementation(actual.getCurrentBranch);
-      mockHasGitUpstream.mockImplementation(actual.hasGitUpstream);
+
       mockGit.mockImplementation(actual.git);
 
       const { opts } = createOpts({ workspacePath, env, remoteUrl: trusted });
@@ -1598,7 +1594,7 @@ describe('runAutoCommit', () => {
     } finally {
       mockGit.mockReset();
       mockGetCurrentBranch.mockReset();
-      mockHasGitUpstream.mockReset();
+
       await fs.rm(root, { recursive: true, force: true });
     }
   });
@@ -1634,7 +1630,7 @@ describe('runAutoCommit', () => {
       await run(['config', `url.${redirected}.pushInsteadOf`, trusted]);
       await fs.writeFile(path.join(workspacePath, 'result.txt'), 'rewritten destination\n');
       mockGetCurrentBranch.mockImplementation(actual.getCurrentBranch);
-      mockHasGitUpstream.mockImplementation(actual.hasGitUpstream);
+
       mockGit.mockImplementation(actual.git);
 
       const { opts, events } = createOpts({ workspacePath, env, remoteUrl: trusted });
@@ -1646,7 +1642,7 @@ describe('runAutoCommit', () => {
     } finally {
       mockGit.mockReset();
       mockGetCurrentBranch.mockReset();
-      mockHasGitUpstream.mockReset();
+
       await fs.rm(root, { recursive: true, force: true });
     }
   });
@@ -1683,7 +1679,7 @@ describe('runAutoCommit', () => {
       await run(['config', `remote.${trusted}.pushurl`, redirected]);
       await fs.writeFile(path.join(workspacePath, 'result.txt'), 'shadowed destination\n');
       mockGetCurrentBranch.mockImplementation(actual.getCurrentBranch);
-      mockHasGitUpstream.mockImplementation(actual.hasGitUpstream);
+
       mockGit.mockImplementation(actual.git);
 
       const { opts, events } = createOpts({ workspacePath, env, remoteUrl: trusted });
@@ -1695,7 +1691,7 @@ describe('runAutoCommit', () => {
     } finally {
       mockGit.mockReset();
       mockGetCurrentBranch.mockReset();
-      mockHasGitUpstream.mockReset();
+
       await fs.rm(root, { recursive: true, force: true });
     }
   });
@@ -1904,7 +1900,7 @@ describe('runAutoCommit', () => {
     ).toBe(true);
     expect(
       mockGit.mock.calls.filter(([args]) => args[0] === 'rev-parse' && args.at(-1) === '@{u}')
-    ).toHaveLength(3);
+    ).toHaveLength(2);
     expect(events.at(-1)?.data).toMatchObject({
       success: true,
       commitHash: signedServerCommit,
@@ -2000,7 +1996,7 @@ describe('runAutoCommit with personal commit signing', () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
-    mockHasGitUpstream.mockResolvedValue(true);
+
     mockGetCurrentBranch.mockResolvedValue('feature/signed');
   });
 
@@ -2142,7 +2138,7 @@ describe('runAutoCommit with personal commit signing', () => {
   });
 
   it('pins the destination when the branch has no upstream yet', async () => {
-    mockHasGitUpstream.mockResolvedValue(false);
+
     mockGit.mockImplementation(async args => {
       if (args[0] === 'status') return ok(' M file.ts');
       if (args[0] === 'commit') return ok();

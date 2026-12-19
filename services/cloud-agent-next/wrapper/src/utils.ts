@@ -502,26 +502,6 @@ export async function getCurrentBranch(
   return result.stdout.trim();
 }
 
-/** Check if the current branch has a remote tracking branch configured in git. */
-export async function hasGitUpstream(
-  workspacePath: string,
-  timeoutMs?: number,
-  signal?: AbortSignal,
-  env?: NodeJS.ProcessEnv
-): Promise<boolean> {
-  try {
-    const result = await git(['rev-parse', '--abbrev-ref', '@{upstream}'], {
-      cwd: workspacePath,
-      timeoutMs,
-      signal,
-      ...(env ? { env, inheritEnv: false } : {}),
-    });
-    return result.exitCode === 0 && result.stdout.trim() !== '';
-  } catch {
-    return false;
-  }
-}
-
 export function wrapperLogPath(env: Record<string, string | undefined> = process.env): string {
   return env.WRAPPER_LOG_PATH || CONTROL_WRAPPER_LOG_PATH;
 }

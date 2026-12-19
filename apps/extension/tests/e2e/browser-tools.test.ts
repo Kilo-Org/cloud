@@ -40,7 +40,6 @@ const secondPageHtml =
 
 const launchFixturePage = async (
   options: {
-    bodyHtml?: string;
     pathJson?: Record<string, string>;
     pathText?: Record<string, string>;
   } = {}
@@ -52,17 +51,26 @@ const launchFixturePage = async (
   userDataDir: string;
 }> => {
   const fixture = await startFixtureServer({
-    bodyHtml: options.bodyHtml ?? fixtureBodyHtml,
+    bodyHtml: fixtureBodyHtml,
     pathHtml: { [secondPath]: secondPageHtml },
     ...(options.pathJson === undefined ? {} : { pathJson: options.pathJson }),
     ...(options.pathText === undefined ? {} : { pathText: options.pathText }),
     title: fixtureTitle,
   });
-  const { context, extensionId, userDataDir } = await launchExtensionContext();
-  const page = await context.newPage();
-  await page.goto(fixture.url);
+  const cleanups: (() => Promise<void>)[] = [fixture.close];
+  try {
+    const { context, extensionId, userDataDir } = await launchExtensionContext();
+    cleanups.push(() =>
+      context.close().finally(() => rm(userDataDir, { force: true, recursive: true }))
+    );
+    const page = await context.newPage();
+    await page.goto(fixture.url);
 
-  return { context, extensionId, fixture, page, userDataDir };
+    return { context, extensionId, fixture, page, userDataDir };
+  } catch (error) {
+    await Promise.allSettled(cleanups.map(cleanup => cleanup()));
+    throw error;
+  }
 };
 
 const openAuthedSidePanel = async (context: BrowserContext, extensionId: string): Promise<Page> => {

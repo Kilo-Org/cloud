@@ -174,17 +174,20 @@ const expectNothingSaved = async (downloadsPath: string): Promise<void> => {
 
 test('a session whose browser caller was disposed keeps no tab or approval of its own', async () => {
   test.setTimeout(180_000);
-  const fixture = await startDownloadFixture();
-  const hub = await startFakeHub();
-  const launch = await launchRealDownloadBrowser();
-  const { context, downloadsPath, extensionId } = launch;
-  await mockKiloApi(context, {});
-  await context.addInitScript({
-    content:
-      "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
-  });
-
+  const cleanups: (() => Promise<void>)[] = [];
   try {
+    const fixture = await startDownloadFixture();
+    cleanups.push(fixture.close);
+    const hub = await startFakeHub();
+    cleanups.push(hub.close);
+    const launch = await launchRealDownloadBrowser();
+    cleanups.push(launch.close);
+    const { context, downloadsPath, extensionId } = launch;
+    await mockKiloApi(context, {});
+    await context.addInitScript({
+      content:
+        "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
+    });
     const sidePanel = await context.newPage();
     const agentPage = await context.newPage();
 
@@ -277,8 +280,6 @@ test('a session whose browser caller was disposed keeps no tab or approval of it
     // The repeat's own request is answered with a page, so no file was written at all.
     await expectNothingSaved(downloadsPath);
   } finally {
-    await launch.close();
-    await hub.close();
-    await fixture.close();
+    await Promise.allSettled(cleanups.map(cleanup => cleanup()));
   }
 });

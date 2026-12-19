@@ -23,7 +23,9 @@ const state = vi.hoisted(() => ({
   providerMounts: [] as (string | null)[],
   storageKeysRead: [] as string[],
   storageRead: (_key: string): Promise<unknown> => Promise.resolve(undefined),
+  storageRemove: (_key: string): Promise<void> => Promise.resolve(),
   storageRemoved: [] as string[],
+  storageSet: (_key: string, _value: string): Promise<void> => Promise.resolve(),
   storageWritten: [] as { key: string; value: string }[],
 }));
 
@@ -37,11 +39,11 @@ vi.mock('#imports', () => ({
     },
     removeItem: (key: string) => {
       state.storageRemoved.push(key);
-      return Promise.resolve();
+      return state.storageRemove(key);
     },
     setItem: (key: string, value: string) => {
       state.storageWritten.push({ key, value });
-      return Promise.resolve();
+      return state.storageSet(key, value);
     },
   },
 }));
@@ -193,7 +195,9 @@ beforeEach(() => {
   state.providerMounts = [];
   state.storageKeysRead = [];
   state.storageRead = () => Promise.resolve(undefined);
+  state.storageRemove = () => Promise.resolve();
   state.storageRemoved = [];
+  state.storageSet = () => Promise.resolve();
   state.storageWritten = [];
   hookResult = undefined;
 });
@@ -443,6 +447,41 @@ describe('organization credit account hook', () => {
     expect(hookResult?.selectedOrganizationId).toBe('');
     expect(hookResult?.organizationOptions).toStrictEqual([]);
     expect(state.storageRemoved).toStrictEqual([]);
+  });
+
+  it('ignores rejected storage writes and removals while updating selection', async () => {
+    const unhandledRejections: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown): void => {
+      unhandledRejections.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandledRejection);
+
+    try {
+      state.fetchOrganizations = () => Promise.resolve([{ id: 'org-1', name: 'Acme' }]);
+      state.storageRead = () => Promise.resolve('org-1');
+      state.storageSet = () => Promise.reject(new Error('storage write failed'));
+      state.storageRemove = () => Promise.reject(new Error('storage remove failed'));
+
+      renderOrganizationHook();
+      await waitFor(() => {
+        expect(hookResult?.isHydrated).toBe(true);
+      });
+
+      act(() => {
+        hookResult?.selectOrganization('org-2');
+      });
+      expect(hookResult?.selectedOrganizationId).toBe('org-2');
+
+      act(() => {
+        hookResult?.selectOrganization('');
+      });
+      expect(hookResult?.selectedOrganizationId).toBe('');
+
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(unhandledRejections).toStrictEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection);
+    }
   });
 
   it('keeps the persisted organization when a failed organizations query later succeeds', async () => {

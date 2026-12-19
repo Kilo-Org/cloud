@@ -128,7 +128,7 @@ export const useOrganizationCreditAccount = (
       hasStoredOrganizationRef.current
     ) {
       hasStoredOrganizationRef.current = false;
-      void storage.removeItem(selectedOrganizationStorageKey);
+      void storage.removeItem(selectedOrganizationStorageKey).catch(() => {});
     }
   }, [reconciliationOrganizations]);
 
@@ -140,12 +140,12 @@ export const useOrganizationCreditAccount = (
 
     if (organizationId === '') {
       hasStoredOrganizationRef.current = false;
-      void storage.removeItem(selectedOrganizationStorageKey);
+      void storage.removeItem(selectedOrganizationStorageKey).catch(() => {});
       return;
     }
 
     hasStoredOrganizationRef.current = true;
-    void storage.setItem(selectedOrganizationStorageKey, organizationId);
+    void storage.setItem(selectedOrganizationStorageKey, organizationId).catch(() => {});
   };
 
   return {

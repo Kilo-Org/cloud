@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   boundSlashCommandCatalog,
-  parseSlashInvocation,
   slashCommandCatalogStatus,
   toSlashCommandInfo,
   commandsOrDefault,
@@ -10,52 +9,6 @@ import {
   type SlashCommandInfo,
 } from './slash-commands.js';
 import { DEFAULT_SLASH_COMMANDS } from './default-slash-commands.generated';
-
-describe('parseSlashInvocation', () => {
-  it('parses bare command', () => {
-    expect(parseSlashInvocation('/review')).toEqual({ command: 'review', arguments: '' });
-  });
-
-  it('parses command with single arg', () => {
-    expect(parseSlashInvocation('/review main')).toEqual({
-      command: 'review',
-      arguments: 'main',
-    });
-  });
-
-  it('parses command with multi-word args, preserving inner whitespace', () => {
-    expect(parseSlashInvocation('/review  main branch ')).toEqual({
-      command: 'review',
-      arguments: 'main branch',
-    });
-  });
-
-  it('tolerates leading whitespace', () => {
-    expect(parseSlashInvocation('   /review  arg')).toEqual({
-      command: 'review',
-      arguments: 'arg',
-    });
-  });
-
-  it('returns null for non-slash text', () => {
-    expect(parseSlashInvocation('hello world')).toBeNull();
-  });
-
-  it('returns null for empty string', () => {
-    expect(parseSlashInvocation('')).toBeNull();
-  });
-
-  it('returns null for bare slash', () => {
-    expect(parseSlashInvocation('/')).toBeNull();
-  });
-
-  it('accepts dotted and dashed names', () => {
-    expect(parseSlashInvocation('/local-review-uncommitted')?.command).toBe(
-      'local-review-uncommitted'
-    );
-    expect(parseSlashInvocation('/foo.bar')?.command).toBe('foo.bar');
-  });
-});
 
 describe('toSlashCommandInfo', () => {
   it('strips template and validates required fields', () => {

@@ -382,6 +382,7 @@ type PolicyContext = {
   mayCover(left: string, right: string): boolean;
   toolPolicy(tool: string): ToolPolicy | undefined;
   sessionHasDenial(): boolean;
+  sessionHasGlobKey: boolean;
 };
 
 /**
@@ -453,6 +454,7 @@ function createPolicyContext(session: PermissionMap): PolicyContext {
       sessionHasDenial ??= Object.values(session).some(valueHasDenial);
       return sessionHasDenial;
     },
+    sessionHasGlobKey: Object.keys(session).some(hasGlobChars),
   };
 }
 
@@ -630,11 +632,22 @@ function composeRuleMap(
   return Object.keys(rules).length > 0 ? rules : undefined;
 }
 
+function hasGlobChars(value: string): boolean {
+  return value.includes('*') || value.includes('?') || value.includes('\\');
+}
+
 /** A single tool value denies when it is `deny` or holds a `deny` rule. */
 function valueHasDenial(value: PermissionValue | undefined): boolean {
   if (value === undefined) return false;
-  if (value === 'deny') return true;
+  if (typeof value === 'string') return value === 'deny';
   return Object.values(value).includes('deny');
+}
+
+/** A single tool value asks when it is `ask` or holds an `ask` rule. */
+function valueHasAsk(value: PermissionValue | undefined): boolean {
+  if (value === undefined) return false;
+  if (typeof value === 'string') return value === 'ask';
+  return Object.values(value).includes('ask');
 }
 
 function narrowPermissionWithContext(
@@ -653,10 +666,31 @@ function narrowPermissionWithContext(
   if (typeof agent !== 'object' || agent === null) return undefined;
   const narrowed: PermissionMap = {};
   for (const [tool, agentValue] of Object.entries(agent)) {
-    const sessionValue = session[tool];
+    const exactToolKey = !context.sessionHasGlobKey && !hasGlobChars(tool);
+    let sessionEntries: Array<[string, PermissionValue]> | undefined;
+    const overlappingSessionEntries = (): Array<[string, PermissionValue]> => {
+      sessionEntries ??= Object.entries(session).filter(([sessionTool]) =>
+        context.mayCover(tool, sessionTool)
+      );
+      return sessionEntries;
+    };
     if (isPermissionAction(agentValue)) {
-      if (agentValue !== 'deny' && valueHasDenial(sessionValue)) continue;
-      narrowed[tool] = sessionValue === 'ask' && agentValue === 'allow' ? 'ask' : agentValue;
+      if (exactToolKey) {
+        const sessionValue = session[tool];
+        if (agentValue !== 'deny' && valueHasDenial(sessionValue)) continue;
+        narrowed[tool] = valueHasAsk(sessionValue) && agentValue === 'allow' ? 'ask' : agentValue;
+        continue;
+      }
+      if (agentValue === 'deny') {
+        narrowed[tool] = agentValue;
+        continue;
+      }
+      const entries = overlappingSessionEntries();
+      if (entries.some(([, sessionValue]) => valueHasDenial(sessionValue))) continue;
+      narrowed[tool] =
+        agentValue === 'allow' && entries.some(([, sessionValue]) => valueHasAsk(sessionValue))
+          ? 'ask'
+          : agentValue;
       continue;
     }
     if (typeof agentValue !== 'object' || agentValue === null) continue;
@@ -667,10 +701,35 @@ function narrowPermissionWithContext(
       if (isPermissionAction(value)) agentRules[pattern] = value;
     }
     if (Object.keys(agentRules).length === 0) continue;
-    // A flat session action covers every pattern, so it composes as the single
-    // wildcard rule and both policies apply to each call.
-    const rules = composeRuleMap(context, context.toolPolicy(tool), agentRules);
-    if (rules !== undefined) narrowed[tool] = rules;
+    if (exactToolKey) {
+      // A flat session action covers every pattern, so it composes as the single
+      // wildcard rule and both policies apply to each call.
+      const rules = composeRuleMap(context, context.toolPolicy(tool), agentRules);
+      if (rules !== undefined) narrowed[tool] = rules;
+      continue;
+    }
+    const entries = overlappingSessionEntries();
+    if (entries.length === 0 || entries.every(([, sessionValue]) => sessionValue === 'allow')) {
+      // The profile's own rules still resolve broadest first, so its most
+      // specific pattern is the one the runtime applies last.
+      narrowed[tool] = Object.fromEntries(
+        agentEntriesBroadestFirst(context, Object.entries(agentRules))
+      );
+      continue;
+    }
+    if (!hasGlobChars(tool) && entries.length === 1) {
+      const rules = composeRuleMap(context, context.toolPolicy(entries[0][0]), agentRules);
+      if (rules !== undefined) narrowed[tool] = rules;
+      continue;
+    }
+    // A wildcard/glob tool key can name tools the session policy restricts, so
+    // only refusals can safely narrow it further; allowances and asks are
+    // dropped rather than risk widening a restriction.
+    const denyRules: PermissionRuleMap = {};
+    for (const [pattern, action] of Object.entries(agentRules)) {
+      if (action === 'deny') denyRules[pattern] = action;
+    }
+    if (Object.keys(denyRules).length > 0) narrowed[tool] = denyRules;
   }
   return Object.keys(narrowed).length > 0 ? narrowed : undefined;
 }

@@ -519,7 +519,28 @@ async function handleRequest(
   return answer;
 }
 
+/**
+ * NextAuth v4 parses a POST body it labels `application/json` with an unguarded `req.json()`,
+ * so a malformed body would surface as a 500. A body that is not JSON is the client's error.
+ */
+async function isMalformedJsonPost(request: NextRequest): Promise<boolean> {
+  if (request.method !== 'POST' || !request.body) return false;
+  if (!request.headers.get('content-type')?.includes('application/json')) return false;
+  try {
+    JSON.parse(await request.clone().text());
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 async function handler(request: NextRequest, context: { params: Promise<{ nextauth: string[] }> }) {
+  if (await isMalformedJsonPost(request)) {
+    return NextResponse.json(
+      { error: 'Invalid JSON' },
+      { status: 400, headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
   return withAfterSignInAttributionProof(request, () => handleRequest(request, context));
 }
 

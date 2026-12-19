@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
-import { cronAuthorizationRefusal } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal, cronUnauthorizedResponse } from '@/lib/cron-auth';
 import { drainPendingReadProxyRevocations } from '@/lib/internal-read-proxy/revocation-outbox';
 
 const DRAIN_LIMIT = 50;
@@ -23,7 +23,7 @@ export async function GET(request: Request) {
   // rejection quietly: per-request Sentry warnings here are unauthenticated log spam. Authorized
   // drain failures below keep their alerts.
   if (authHeader === null || !/^Bearer \S+$/.test(authHeader)) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    return cronUnauthorizedResponse();
   }
   const secretStartedAt = Date.now();
   const refusal = await cronAuthorizationRefusal(request);

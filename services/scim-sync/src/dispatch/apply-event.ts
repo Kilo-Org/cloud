@@ -170,11 +170,14 @@ async function dispatch(ctx: AppCallContext, event: Event): Promise<AttemptOutco
       // The payload carries the whole group and the whole user, which is every
       // field their upserts need, so both run first and the event no longer
       // depends on its `group.created` and `user.created` having been seen.
-      // Both are no-ops in the normal case.
-      const group = await upsertGroup(ctx, event.data.group);
+      // Both are no-ops in the normal case. They touch independent rows and are
+      // idempotent, so issue them concurrently; the membership add still waits
+      // until both prerequisites have applied.
+      const [group, user] = await Promise.all([
+        upsertGroup(ctx, event.data.group),
+        upsertUser(ctx, event.data.user),
+      ]);
       if (group.class !== 'applied') return group;
-
-      const user = await upsertUser(ctx, event.data.user);
       if (user.class !== 'applied') return user;
 
       const body: DirectoryMembership = {
@@ -217,7 +220,7 @@ async function dispatch(ctx: AppCallContext, event: Event): Promise<AttemptOutco
   }
 }
 
-function upsertGroup(ctx: AppCallContext, group: DirectoryGroup): Promise<AttemptOutcome> {
+async function upsertGroup(ctx: AppCallContext, group: DirectoryGroup): Promise<AttemptOutcome> {
   const body: DirectorySubOrganizationUpsert = {
     directoryId: group.directoryId,
     directoryIdpId: group.idpId,
@@ -232,15 +235,13 @@ function upsertGroup(ctx: AppCallContext, group: DirectoryGroup): Promise<Attemp
   });
 }
 
-function upsertUser(ctx: AppCallContext, user: DirectoryUser): Promise<AttemptOutcome> {
+async function upsertUser(ctx: AppCallContext, user: DirectoryUser): Promise<AttemptOutcome> {
   // The SDK types `email` nullable and the endpoint requires it, because a
   // Kilo account cannot exist without an address. A directory user without
   // one is terminal without a call: no request body can express it, and no
   // later event re-sends this one.
   if (user.email === null || user.email === '') {
-    return Promise.resolve(
-      terminalPayload('directory user carries no email, which the user upsert requires')
-    );
+    return terminalPayload('directory user carries no email, which the user upsert requires');
   }
 
   const body: DirectoryUserUpsert = {

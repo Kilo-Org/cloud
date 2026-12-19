@@ -7,6 +7,7 @@ import {
   readIsolatedSensitivePresence,
   readIsolatedTargetProbe,
 } from './browser-agent-isolated-probe';
+import type { IsolatedTargetProbeAnswer } from './browser-agent-isolated-probe';
 import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
 
 /**
@@ -1440,14 +1441,17 @@ export type ClassifiableTarget =
 /**
  * Classifies one target element. It resolves and probes inside the frame's
  * isolated world, so page script cannot shadow `type`/`getAttribute`; any
- * failure is unknown (sensitive), never plain.
+ * failure is unknown (sensitive), never plain. A caller that already probed the
+ * target passes that memoized combined answer so classification does not inject
+ * a second time.
  */
-// eslint-disable-next-line max-params -- session, target, known frame, and already-resolved target stay explicit
+// eslint-disable-next-line max-params -- session, target, known frame, already-resolved target, and cached probe stay explicit
 export const classifyTargetElement = async (
   session: ProbeSession,
   target: string,
   frameId?: string,
-  resolvedTarget?: ClassifiableTarget
+  resolvedTarget?: ClassifiableTarget,
+  readTargetProbe?: () => Promise<IsolatedTargetProbeAnswer | undefined>
 ): Promise<SensitiveVerdict> => {
   try {
     if (session.isolatedProbe !== undefined) {
@@ -1461,16 +1465,21 @@ export const classifyTargetElement = async (
         return { cause: 'the selector matches several elements', kind: 'unknown' };
       }
 
+      if (resolved.kind !== 'selector') {
+        return { cause: 'the target has no selector to probe', kind: 'unknown' };
+      }
+
       // The scripting backend resolves every target to its unique selector in the frame that holds it.
-      return resolved.kind === 'selector'
-        ? classifyProbePayload(
-            await readIsolatedTargetProbe(
+      const answer =
+        readTargetProbe === undefined
+          ? await readIsolatedTargetProbe(
               session.isolatedProbe,
               resolved.selector,
               resolved.frameId
             )
-          )
-        : { cause: 'the target has no selector to probe', kind: 'unknown' };
+          : await readTargetProbe();
+
+      return classifyProbePayload(answer?.probe);
     }
 
     if (resolvedTarget?.kind === 'ref' && resolvedTarget.objectId !== undefined) {

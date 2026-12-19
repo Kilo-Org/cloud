@@ -338,6 +338,29 @@ export function profileAttemptInsertStatement(
   return orm.insert(profileAttemptHistory).values(attemptRow(input)).onConflictDoNothing();
 }
 
+/** Running/queued-chunk guard for requested pairs (`?1` router, `?2` engine, `?3` reps, `?4` selection). */
+export const PROFILE_REFRESH_RUNNING_CONFLICT_SQL = `EXISTS (
+  SELECT 1 FROM json_each(?4) AS checked
+  CROSS JOIN benchmark_profiles AS running ON running.router = ?1
+    AND running.model = json_extract(checked.value, '$.model')
+    AND running.variant = json_extract(checked.value, '$.variant')
+    AND running.engine_identity = ?2 AND running.repetitions = ?3
+  WHERE running.status = 'running' OR EXISTS (SELECT 1 FROM scheduler_chunks AS chunk
+    WHERE chunk.run_id = running.run_id AND chunk.model = running.model
+      AND chunk.variant = running.variant AND chunk.status IN ('queued', 'active')))`;
+/** Shared row-selection predicate; `readmit` only takes failed/unavailable, repair proves `repairRunIdSql`. */
+export function profileAdmissionSelectionWhereSql(repairRunIdSql: string): string {
+  return `CASE WHEN ?5 = 'readmit' THEN +profile.status IN ('failed', 'unavailable')
+      ELSE +profile.status != 'running' END AND NOT (${PROFILE_REFRESH_RUNNING_CONFLICT_SQL})
+    AND (?5 IN ('refresh', 'readmit') OR profile.run_id = ${repairRunIdSql})`;
+}
+/** Shared reset-marker key: `admit:<admittedAt>:<batchId>:<model>:<variant>`. */
+export const profileAdmissionResetRunIdSql = (
+  at: string,
+  batch: string,
+  model: string,
+  variant: string
+): string => `'admit:' || ${at} || ':' || ${batch} || ':' || ${model} || ':' || ${variant}`;
 export type ProfileAdmissionResetBatchInput = {
   router: AutoRouter;
   engineIdentity: string;
@@ -355,7 +378,7 @@ INSERT INTO profile_attempt_history (
   failure_class, failure_reason, attempted_at
 )
 SELECT profile.router, profile.model, profile.variant, profile.engine_identity,
-  'admit:' || ?6 || ':' || ?7 || ':' || profile.model || ':' || profile.variant,
+  ${profileAdmissionResetRunIdSql('?6', '?7', 'profile.model', 'profile.variant')},
   profile.repetitions, 'reset', NULL, NULL, ?6
 FROM json_each(?4) AS requested
 CROSS JOIN benchmark_profiles AS profile
@@ -365,24 +388,7 @@ CROSS JOIN benchmark_profiles AS profile
  AND profile.engine_identity = ?2
  AND profile.repetitions = ?3
 WHERE json_extract(requested.value, '$.available') = 1
-  AND profile.status != 'running'
-  AND NOT EXISTS (
-    SELECT 1 FROM json_each(?4) AS checked
-    CROSS JOIN benchmark_profiles AS running
-      ON running.router = ?1
-     AND running.model = json_extract(checked.value, '$.model')
-     AND running.variant = json_extract(checked.value, '$.variant')
-     AND running.engine_identity = ?2
-     AND running.repetitions = ?3
-    WHERE running.status = 'running' OR EXISTS (
-      SELECT 1 FROM scheduler_chunks AS chunk
-      WHERE chunk.run_id = running.run_id AND chunk.model = running.model
-        AND chunk.variant = running.variant AND chunk.status IN ('queued', 'active')
-    )
-  )
-  AND (?5 <> 'readmit' OR profile.status IN ('failed', 'unavailable'))
-  AND (?5 IN ('refresh', 'readmit')
-    OR profile.run_id = json_extract(requested.value, '$.repairRunId'))
+  AND ${profileAdmissionSelectionWhereSql("json_extract(requested.value, '$.repairRunId')")}
 ON CONFLICT (router, model, variant, engine_identity, run_id) DO NOTHING`;
 
 /**

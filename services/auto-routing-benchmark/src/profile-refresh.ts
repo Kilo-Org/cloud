@@ -6,7 +6,12 @@ import type {
 import type { z } from 'zod';
 import { isExactModelUnavailableResult } from './cli-runner';
 import { benchmarkPairUnavailability, type BenchmarkModelCatalogSchema } from './platform-models';
-import { profileAdmissionResetBatchStatement } from './profile-failure-history';
+import {
+  PROFILE_REFRESH_RUNNING_CONFLICT_SQL,
+  profileAdmissionResetBatchStatement,
+  profileAdmissionResetRunIdSql,
+  profileAdmissionSelectionWhereSql,
+} from './profile-failure-history';
 import { variantFromStorage, variantToStorage } from './reasoning-effort';
 
 type RefreshInput = {
@@ -86,21 +91,7 @@ export async function refreshCurrentProfiles(
   let entries = [...deduped.values()];
   let selectionJson = JSON.stringify(entries);
   let bindings = [input.router, input.engineIdentity, input.repetitions, selectionJson] as const;
-  const runningConflictSql = `EXISTS (
-    SELECT 1 FROM json_each(?4) AS checked
-    CROSS JOIN benchmark_profiles AS running
-      ON running.router = ?1
-     AND running.model = json_extract(checked.value, '$.model')
-     AND running.variant = json_extract(checked.value, '$.variant')
-     AND running.engine_identity = ?2
-     AND running.repetitions = ?3
-    WHERE running.status = 'running' OR EXISTS (
-      SELECT 1 FROM scheduler_chunks AS chunk
-      WHERE chunk.run_id = running.run_id AND chunk.model = running.model
-        AND chunk.variant = running.variant AND chunk.status IN ('queued', 'active')
-    )
-  )`;
-  const runningSql = `SELECT 1 WHERE ${runningConflictSql}`;
+  const runningSql = `SELECT 1 WHERE ${PROFILE_REFRESH_RUNNING_CONFLICT_SQL}`;
   if (input.mode === 'repair_unavailable') {
     const repairRows = (
       await db
@@ -148,11 +139,7 @@ export async function refreshCurrentProfiles(
       json_extract(value, '$.repairRunId') AS repairRunId
     FROM json_each(?4)
   )`;
-  const selectionWhereSql = `CASE WHEN ?5 = 'readmit'
-      THEN +profile.status IN ('failed', 'unavailable')
-      ELSE +profile.status != 'running' END
-    AND NOT (${runningConflictSql})
-    AND (?5 IN ('refresh', 'readmit') OR profile.run_id = requested.repairRunId)`;
+  const selectionWhereSql = profileAdmissionSelectionWhereSql('requested.repairRunId');
   const selectionJoinSql = `FROM requested
     CROSS JOIN benchmark_profiles AS profile
       ON profile.router = ?1
@@ -207,8 +194,12 @@ export async function refreshCurrentProfiles(
         WHERE history.router = ?1 AND history.model = profile.model
           AND history.variant = profile.variant
           AND history.engine_identity = ?2
-          AND history.run_id = 'admit:' || ?5 || ':' || ?7 || ':' ||
-            profile.model || ':' || profile.variant
+          AND history.run_id = ${profileAdmissionResetRunIdSql(
+            '?5',
+            '?7',
+            'profile.model',
+            'profile.variant'
+          )}
           AND history.outcome = 'reset'
       )`
       : '';
@@ -240,7 +231,7 @@ export async function refreshCurrentProfiles(
       AND +profile.status = 'unavailable'
       AND +requested.available = 1
       AND (?6 IN ('refresh', 'readmit') OR requested.repairRunId IS NOT NULL)
-      AND NOT (${runningConflictSql})
+      AND NOT (${PROFILE_REFRESH_RUNNING_CONFLICT_SQL})
       AND NOT EXISTS (
         SELECT 1 FROM scheduler_chunks AS chunk
         WHERE chunk.run_id = profile.run_id

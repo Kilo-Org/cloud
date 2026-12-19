@@ -2892,6 +2892,162 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
     });
 
+    it('allows one infra retry for a wrapper_failed session over the token bound below the cost cap', async () => {
+      const retryFlow = mockCreatedInfraRetryFlow({
+        failedAttemptId: '00000000-0000-0000-0000-000000000215',
+        retryAttemptId: '00000000-0000-0000-0000-000000000216',
+        sessionId: 'agent-wrapper-failed-over-token',
+        cliSessionId: 'ses_wrapper_failed_over_token',
+      });
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ status: 'running', session_id: retryFlow.sessionId })
+      );
+      mockGetSessionUsageFromBilling.mockResolvedValue({
+        model: 'anthropic/claude-sonnet-4.6',
+        totalTokensIn: 250_000,
+        totalTokensOut: 0,
+        tokensIn: 250_000,
+        tokensOut: 0,
+        cachedTokens: 240_000,
+        totalCostMusd: 150_000,
+      });
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          cloudAgentSessionId: retryFlow.sessionId,
+          kiloSessionId: retryFlow.cliSessionId,
+          errorMessage: 'Background work did not finish in time',
+          failure: {
+            stage: 'post_dispatch_no_activity',
+            code: 'wrapper_no_output',
+            message: 'Background work did not finish in time',
+          },
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({ success: true, retried: true });
+      expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'failed', terminalReason: 'wrapper_failed' })
+      );
+      expect(mockGetSessionUsageFromBilling).toHaveBeenCalledWith(
+        'ses_wrapper_failed_over_token',
+        '2025-01-01T00:00:00Z'
+      );
+      expect(mockCreateInfraRetryAttemptIfMissing).toHaveBeenCalledWith({
+        codeReviewId: REVIEW_ID,
+        retryOfAttemptId: retryFlow.failedAttemptId,
+        retryReason: 'infra_failure',
+      });
+      expect(mockRetryReviewFresh).toHaveBeenCalledWith(REVIEW_ID, {
+        sessionId: retryFlow.sessionId,
+        reason: 'Background work did not finish in time',
+        failedAttemptId: retryFlow.failedAttemptId,
+        retryAttemptId: retryFlow.retryAttemptId,
+        authToken: 'retry-workflow-token',
+      });
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+    });
+
+    it('skips a wrapper_failed session at the cost cap as expensive_session', async () => {
+      const retryFlow = mockCreatedInfraRetryFlow({
+        failedAttemptId: '00000000-0000-0000-0000-000000000217',
+        retryAttemptId: '00000000-0000-0000-0000-000000000218',
+        sessionId: 'agent-wrapper-failed-cost-cap',
+        cliSessionId: 'ses_wrapper_failed_cost_cap',
+      });
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ status: 'running', session_id: retryFlow.sessionId })
+      );
+      mockGetSessionUsageFromBilling.mockResolvedValue({
+        model: 'anthropic/claude-sonnet-4.6',
+        totalTokensIn: 250_000,
+        totalTokensOut: 0,
+        tokensIn: 250_000,
+        tokensOut: 0,
+        cachedTokens: 240_000,
+        totalCostMusd: 200_000,
+      });
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          cloudAgentSessionId: retryFlow.sessionId,
+          kiloSessionId: retryFlow.cliSessionId,
+          errorMessage: 'Background work did not finish in time',
+          terminalReason: 'wrapper_failed',
+          failure: { stage: 'post_dispatch_no_activity', code: 'wrapper_no_output' },
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockCreateInfraRetryAttemptIfMissing).not.toHaveBeenCalled();
+      expect(mockRetryReviewFresh).not.toHaveBeenCalled();
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] Skipping infra retry after expensive failed session',
+        expect.objectContaining({
+          totalCostMusd: 200_000,
+          failedSessionTokens: 250_000,
+        })
+      );
+      expect(mockWarnExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] Review needs a manual restart',
+        expect.objectContaining({
+          reviewId: REVIEW_ID,
+          terminalReason: 'wrapper_failed',
+          reason: 'expensive_session',
+        })
+      );
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'failed',
+        expect.objectContaining({ terminalReason: 'wrapper_failed' })
+      );
+    });
+
+    it('keeps the token bound for another terminal reason at the same low cost', async () => {
+      const retryFlow = mockCreatedInfraRetryFlow({
+        failedAttemptId: '00000000-0000-0000-0000-000000000219',
+        retryAttemptId: '00000000-0000-0000-0000-000000000220',
+        sessionId: 'agent-non-wrapper-over-token',
+        cliSessionId: 'ses_non_wrapper_over_token',
+      });
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ status: 'running', session_id: retryFlow.sessionId })
+      );
+      mockGetSessionUsageFromBilling.mockResolvedValue({
+        model: 'anthropic/claude-sonnet-4.6',
+        totalTokensIn: 250_000,
+        totalTokensOut: 0,
+        tokensIn: 250_000,
+        tokensOut: 0,
+        cachedTokens: 240_000,
+        totalCostMusd: 150_000,
+      });
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          cloudAgentSessionId: retryFlow.sessionId,
+          kiloSessionId: retryFlow.cliSessionId,
+          errorMessage: 'Unexpected backend failure after a long run',
+          terminalReason: 'upstream_error',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockCreateInfraRetryAttemptIfMissing).not.toHaveBeenCalled();
+      expect(mockRetryReviewFresh).not.toHaveBeenCalled();
+      expect(mockWarnExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] Review needs a manual restart',
+        expect.objectContaining({ reviewId: REVIEW_ID, reason: 'expensive_session' })
+      );
+    });
+
     it('allows one fresh retry for a pre-dispatch sandbox connection failure when usage is unavailable', async () => {
       const retryFlow = mockCreatedInfraRetryFlow({
         sessionId: 'agent-sandbox-connect-failed',
@@ -3591,6 +3747,54 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           reviewId: REVIEW_ID,
           reason: 'usage_unavailable_retries_exhausted',
         })
+      );
+    });
+
+    it('terminalizes a wrapper_failed retry attempt without creating a second retry', async () => {
+      const retryAttempt = makeAttempt({
+        id: '00000000-0000-0000-0000-000000000602',
+        attempt_number: 2,
+        status: 'failed',
+        session_id: 'agent-wrapper-retry',
+        cli_session_id: 'ses_wrapper_retry',
+        retry_reason: 'infra_failure',
+        retry_of_attempt_id: '00000000-0000-0000-0000-000000000601',
+      });
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ status: 'running', session_id: 'agent-wrapper-retry' })
+      );
+      mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(retryAttempt);
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(retryAttempt);
+      mockGetSessionUsageFromBilling.mockResolvedValue({
+        model: 'anthropic/claude-sonnet-4.6',
+        totalTokensIn: 250_000,
+        totalTokensOut: 0,
+        tokensIn: 250_000,
+        tokensOut: 0,
+        cachedTokens: 240_000,
+        totalCostMusd: 150_000,
+      });
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          cloudAgentSessionId: 'agent-wrapper-retry',
+          kiloSessionId: 'ses_wrapper_retry',
+          errorMessage: 'Background work did not finish in time',
+          terminalReason: 'wrapper_failed',
+          failure: { stage: 'post_dispatch_no_activity', code: 'wrapper_no_output' },
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockGetSessionUsageFromBilling).not.toHaveBeenCalled();
+      expect(mockCreateInfraRetryAttemptIfMissing).not.toHaveBeenCalled();
+      expect(mockRetryReviewFresh).not.toHaveBeenCalled();
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'failed',
+        expect.objectContaining({ terminalReason: 'wrapper_failed' })
       );
     });
 

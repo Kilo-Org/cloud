@@ -20,7 +20,7 @@ import {
   type RemoteMcpClientDeps,
   type RemoteMcpTool,
 } from './client.js';
-import { type RemoteMcpCallAnswered } from './deps.js';
+import { type RemoteMcpCallAnswered, type RemoteMcpHostResolver } from './deps.js';
 import { type RemoteMcpResource } from './resource.js';
 import {
   remoteMcpSignIn,
@@ -74,6 +74,7 @@ export type {
   RemoteMcpClient,
   RemoteMcpClientDeps,
   RemoteMcpFailure,
+  RemoteMcpHostResolver,
   RemoteMcpOfferedTool,
   RemoteMcpResource,
   RemoteMcpServer,

@@ -708,7 +708,10 @@ A server that refuses the credential, has gone away, or answers an error is a
 failed tool result rather than the end of the conversation: the model reads what
 happened and decides what to do about it. A caller wiring the client by hand
 gets the same failures as a tagged `RemoteMcpError`, whose `kind` tells
-`unreachable`, `unauthorized`, `missing` and `protocol` apart.
+`unreachable`, `unauthorized`, `missing` and `protocol` apart. A runtime that
+resolves hostnames supplies `deps.resolveHostAddresses`; every address a
+hostname answers with is checked against the same destination policy before a
+request is sent, and a failed lookup or any non-public answer rejects it.
 
 A tool may carry an MCP Apps view: the server names a `ui://` resource in the
 tool's `_meta`, and the host renders it beside the conversation. Discovery

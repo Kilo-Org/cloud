@@ -1,4 +1,9 @@
 import type { RemoteMcpServer } from './server.js';
+import {
+  assertAllowedResolvedDestination,
+  loopbackOriginOf,
+  type DestinationPolicy,
+} from './url.js';
 
 /**
  * The runtime seam of the remote MCP plugin: the deadline, the request, and the
@@ -53,6 +58,12 @@ declare const clearTimeout: (handle: unknown) => void;
 /** A runtime's `fetch`, as the caller hands it over. */
 type RemoteMcpFetch = (url: string | URL, init?: RemoteMcpRequest) => Promise<Response>;
 
+/** Resolves a hostname to every address it answers with, within one signal. */
+type RemoteMcpHostResolver = (
+  hostname: string,
+  signal: RemoteMcpAbort
+) => Promise<readonly string[]>;
+
 /**
  * The caller of that `fetch`.
  *
@@ -62,6 +73,12 @@ type RemoteMcpFetch = (url: string | URL, init?: RemoteMcpRequest) => Promise<Re
  */
 interface RemoteMcpFetchHost {
   fetch(url: string | URL, init?: RemoteMcpRequest): Promise<Response>;
+  /**
+   * Resolves a hostname to every address it answers with, when the runtime can
+   * do so. Each address is checked against the destination policy before the
+   * request is handed to `fetch`.
+   */
+  resolveHostAddresses?: RemoteMcpHostResolver;
 }
 
 /** How long discovery may take when the caller names no deadline. */
@@ -107,6 +124,9 @@ const makeDeadline = (timeoutMs: number, caller: RemoteMcpAbort | undefined): De
     }
     linked.add(signal);
     signal.addEventListener?.('abort', abort);
+    if (signal.aborted) {
+      abort();
+    }
   };
   if (caller !== undefined) {
     link(caller);
@@ -133,8 +153,14 @@ const parseUrl = (value: string): URL | undefined => {
   }
 };
 
-/** Parses a request URL, requires `http:` or `https:`, and strips its fragment. */
-const canonicalRequestUrl = (requested: string | URL): string => {
+/**
+ * Parses a request URL, requires `http:` or `https:`, applies the destination
+ * policy, and strips its fragment.
+ */
+const canonicalRequestUrl = async (
+  requested: string | URL,
+  policy: DestinationPolicy
+): Promise<string> => {
   const parsed = parseUrl(typeof requested === 'string' ? requested : requested.href);
   if (parsed === undefined) {
     throw new Error('remote MCP request URL is invalid');
@@ -142,6 +168,7 @@ const canonicalRequestUrl = (requested: string | URL): string => {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error(`remote MCP request must use http or https (${parsed.protocol})`);
   }
+  await assertAllowedResolvedDestination(parsed, policy);
   parsed.hash = '';
   return parsed.href;
 };
@@ -200,15 +227,23 @@ const discard = (response: Response): void => {
  * 3xx or opaque redirect uniformly across runtimes, and the reply is refused
  * before the transport reads it.
  */
-const bounded =
-  (host: RemoteMcpFetchHost, deadline: Deadline): RemoteMcpFetch =>
-  async (url, init) => {
-    const asked = canonicalRequestUrl(url);
+const bounded = (
+  host: RemoteMcpFetchHost,
+  deadline: Deadline,
+  serverUrl?: string
+): RemoteMcpFetch => {
+  const policy: DestinationPolicy = {
+    loopbackOrigin: loopbackOriginOf(serverUrl),
+    resolveHostAddresses: host.resolveHostAddresses?.bind(host),
+    signal: deadline.signal,
+  };
+  return async (url, init) => {
     const upstream = init?.signal;
     if (upstream !== undefined && upstream !== null) {
       deadline.link(upstream);
     }
-    const response = await host.fetch(url, {
+    const asked = await canonicalRequestUrl(url, policy);
+    const response = await host.fetch(asked, {
       ...init,
       signal: deadline.signal,
       redirect: 'manual',
@@ -220,6 +255,7 @@ const bounded =
     }
     return response;
   };
+};
 
 /**
  * What one request carries.
@@ -233,5 +269,12 @@ const headersFor = (
   credential: Readonly<Record<string, string>>
 ): Readonly<Record<string, string>> => ({ ...server.headers, ...credential });
 
-export type { Deadline, RemoteMcpAbort, RemoteMcpFetch, RemoteMcpFetchHost, RemoteMcpRequest };
+export type {
+  Deadline,
+  RemoteMcpAbort,
+  RemoteMcpFetch,
+  RemoteMcpFetchHost,
+  RemoteMcpHostResolver,
+  RemoteMcpRequest,
+};
 export { bounded, defaultCallTimeoutMs, defaultTimeoutMs, headersFor, makeDeadline };

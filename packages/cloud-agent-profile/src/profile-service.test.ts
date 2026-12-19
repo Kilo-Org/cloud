@@ -126,7 +126,9 @@ describe('profile listing queries', () => {
     const rendered = renderSubqueries(queries[0].selection);
     expect(rendered.match(/count\(\*\)::int/g)).toHaveLength(7);
     for (const table of CHILD_TABLES) {
-      expect(rendered).toContain(table);
+      expect(rendered).toContain(
+        `where "${table}"."profile_id" = "agent_environment_profiles"."id"`
+      );
     }
   });
 
@@ -167,7 +169,9 @@ describe('profile listing queries', () => {
     const rendered = renderSubqueries(queries[0].selection);
     expect(rendered.match(/count\(\*\)::int/g)).toHaveLength(7);
     for (const table of CHILD_TABLES) {
-      expect(rendered).toContain(table);
+      expect(rendered).toContain(
+        `where "${table}"."profile_id" = "agent_environment_profiles"."id"`
+      );
     }
   });
 

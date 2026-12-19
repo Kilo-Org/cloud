@@ -21,7 +21,7 @@ import {
   resolveBuildScmCredential,
   type BuildScmGrant,
 } from './scm-credentials.js';
-import { parseBuildInput, type BuildStore } from './store.js';
+import { parseBuildInput, type BuildRow, type BuildStore } from './store.js';
 
 const stateSchema = z
   .object({
@@ -61,10 +61,10 @@ export function createNativeBuildScm(deps: {
   ).toString();
   const scm = createBuildScm({ env: deps.env, transaction: write => deps.transaction(write), now });
 
-  /** The build as this environment's Cloudflare builder; throws when it is not one. */
-  function pinned(buildId: string): BuildScmTarget {
-    const build = deps.store.build(buildId);
-    if (!build || build.allocation_id === null) throw new BuildInactiveError();
+  /** The target for one build row; `readState` supplies its decoded provider state. */
+  function targetFor(build: BuildRow, readState: () => unknown): BuildScmTarget {
+    if (build.allocation_id === null) throw new BuildInactiveError();
+    const buildId = build.id;
     const input = parseBuildInput(build);
     if (
       (input.target?.provider ?? 'cloudflare-containers') !== 'cloudflare-containers' ||
@@ -98,13 +98,30 @@ export function createNativeBuildScm(deps: {
     return {
       issue,
       assertActive: () => assertBuildActive({ store: deps.store, now }, build, deps.environmentId),
-      read: () => cell(deps.store.providerState(buildId)),
+      read: () => cell(readState()),
       write: value => {
         const next = { format: 1, scm: value };
         cell(next);
         deps.store.setProviderState(buildId, next);
       },
     };
+  }
+
+  /** The build as this environment's Cloudflare builder; throws when it is not one. */
+  function pinned(buildId: string): BuildScmTarget {
+    const build = deps.store.build(buildId);
+    if (!build || build.allocation_id === null) throw new BuildInactiveError();
+    return targetFor(build, () => deps.store.providerState(buildId));
+  }
+
+  /** The stored provider state text, decoded as `store.providerState()` does. */
+  function decodeProviderState(raw: string | null): unknown {
+    if (raw == null) return undefined;
+    try {
+      return JSON.parse(raw) as unknown;
+    } catch {
+      return raw;
+    }
   }
 
   async function active(buildId: string): Promise<BuildScmTarget> {
@@ -133,8 +150,16 @@ export function createNativeBuildScm(deps: {
     let target: BuildScmTarget;
     let cell: BuildScmCell;
     try {
-      target = pinned(build.id);
-      target.assertActive();
+      const environment = deps.store.environment();
+      if (
+        build.state !== 'preparing' ||
+        build.deadline_at <= now() ||
+        !environment ||
+        environment.environmentId !== deps.environmentId ||
+        environment.deletedAt != null
+      )
+        throw new BuildInactiveError();
+      target = targetFor(build, () => decodeProviderState(build.provider_state));
       cell = target.read();
     } catch {
       return closed;
@@ -187,6 +212,7 @@ export function createNativeBuildScm(deps: {
     },
     /** The SCM capability behind an alias of the current build, or null. Exactly `{ credential }`. */
     async resolveCredential(request: OutboundRequest): Promise<{ credential: string } | null> {
+      let unchangedGrant = false;
       const result = await admitScopedScmRequest<BuildScmGrant, typeof closed>(
         {
           target: { url: request.url, method: request.method },
@@ -200,8 +226,21 @@ export function createNativeBuildScm(deps: {
             context.outboundContainerId === request.outboundContainerId
               ? { ok: true, isCurrent: () => true }
               : { ok: false, status: 403, code: 'invalid_identity' },
-          resolve: input => resolveBuildScmCredential({ ...input, env: deps.env, now: now() }),
-          persist: grant => scm.persist(pinned(grant.buildId), grant),
+          resolve: async input => {
+            const resolved = await resolveBuildScmCredential({
+              ...input,
+              env: deps.env,
+              now: now(),
+            });
+            unchangedGrant =
+              resolved !== null &&
+              JSON.stringify(resolved.grant) === JSON.stringify(input.grant);
+            return resolved;
+          },
+          persist: grant => {
+            if (unchangedGrant) return;
+            scm.persist(pinned(grant.buildId), grant);
+          },
           memberIds: grant => [grant.buildId],
           now,
         }

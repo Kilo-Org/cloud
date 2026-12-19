@@ -112,6 +112,25 @@ describe('build repository authority', () => {
     expect(build.cell()).toBe(renewed);
   });
 
+  it('skips writing an unchanged grant but still checks the build', async () => {
+    const issued = { issued: true } as unknown as BuildScmGrant;
+    const build = target(issued);
+    const write = vi.spyOn(build, 'write');
+    const assertActive = vi.spyOn(build, 'assertActive');
+
+    await scm.serial(async () => {
+      scm.persist(build, issued);
+    });
+
+    expect(assertActive).toHaveBeenCalledOnce();
+    expect(write).not.toHaveBeenCalled();
+
+    await scm.serial(async () => {
+      scm.persist(build, { renewed: true } as unknown as BuildScmGrant);
+    });
+    expect(write).toHaveBeenCalledOnce();
+  });
+
   it('refuses a late renewal while another admission runs, and stores that one', async () => {
     vi.useFakeTimers();
     try {

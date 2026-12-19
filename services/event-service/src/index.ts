@@ -109,7 +109,14 @@ function durableObjectFailureReason(error: unknown): DurableObjectFailureReason 
       ? error.message
       : '';
   if (message.startsWith(DO_INTERNAL_ERROR_PREFIX)) return 'do_internal_error';
-  if (message.startsWith(DO_OVERLOADED_PREFIX) || message.startsWith(DO_ACCOUNT_OVERLOAD_PREFIX)) {
+  if (
+    (typeof error === 'object' &&
+      error !== null &&
+      'overloaded' in error &&
+      error.overloaded === true) ||
+    message.startsWith(DO_OVERLOADED_PREFIX) ||
+    message.startsWith(DO_ACCOUNT_OVERLOAD_PREFIX)
+  ) {
     return 'do_overloaded';
   }
   if (message === DO_CONNECTION_LOST_MESSAGE) return 'do_connection_lost';

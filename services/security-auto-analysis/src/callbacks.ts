@@ -13,7 +13,7 @@ import {
   type SecurityFindingRecord,
 } from './db/queries.js';
 import { transitionAnalysisCallbackLifecycle } from './analysis-start-lifecycle.js';
-import { analysisAttemptState } from './callback-attempt.js';
+import { verifyAnalysisCallbackAttempt } from './callback-attempt.js';
 import { logger, sanitizedExceptionName } from './logger.js';
 import { readSecurityAutoAnalysisSecret } from './secrets';
 import { generateTriageToken } from './token.js';
@@ -488,12 +488,18 @@ export async function resolveCompletedCallbackMarkdown(params: {
   return null;
 }
 
+export type PreloadedAnalysisCallbackState = {
+  finding: SecurityFindingRecord;
+  activeAttemptToken: string | null;
+};
+
 export async function finalizeCompletedAnalysisCallback(params: {
   db: WorkerDb;
   findingId: string;
   attemptToken?: string;
   payload: SecurityAnalysisCallbackPayload;
   ctx?: ExecutionContext;
+  preloaded?: PreloadedAnalysisCallbackState;
   extractSandboxAnalysis: ExtractSandboxAnalysis;
   maybeAutoDismissAnalysis?: MaybeAutoDismissAnalysis;
   maybeAutoRemediateAnalysis?: MaybeAutoRemediateAnalysis;
@@ -507,9 +513,13 @@ export async function finalizeCompletedAnalysisCallback(params: {
 }): Promise<{
   status: CompletedCallbackStatus;
 }> {
-  const finding = await getSecurityFindingById(params.db, params.findingId);
+  const finding = params.preloaded
+    ? params.preloaded.finding
+    : await getSecurityFindingById(params.db, params.findingId);
   if (!finding) return { status: 'missing' };
-  const activeAttemptToken = await getActiveAnalysisAttemptToken(params.db, params.findingId);
+  const activeAttemptToken = params.preloaded
+    ? params.preloaded.activeAttemptToken
+    : await getActiveAnalysisAttemptToken(params.db, params.findingId);
   const attemptToken = params.attemptToken ?? activeAttemptToken ?? undefined;
   if (
     !attemptToken &&
@@ -663,10 +673,15 @@ export async function finalizeFailedAnalysisCallback(params: {
   findingId: string;
   attemptToken?: string;
   payload: SecurityAnalysisCallbackPayload;
+  preloaded?: PreloadedAnalysisCallbackState;
 }): Promise<{ status: 'missing' | CallbackDisposition | 'failed-finalized' }> {
-  const finding = await getSecurityFindingById(params.db, params.findingId);
+  const finding = params.preloaded
+    ? params.preloaded.finding
+    : await getSecurityFindingById(params.db, params.findingId);
   if (!finding) return { status: 'missing' };
-  const activeAttemptToken = await getActiveAnalysisAttemptToken(params.db, params.findingId);
+  const activeAttemptToken = params.preloaded
+    ? params.preloaded.activeAttemptToken
+    : await getActiveAnalysisAttemptToken(params.db, params.findingId);
   const attemptToken = params.attemptToken ?? activeAttemptToken ?? undefined;
   if (
     !attemptToken &&
@@ -742,13 +757,17 @@ export async function finalizeFailedAnalysisCallbackFromEnv(params: {
   attemptToken?: string;
   payload: SecurityAnalysisCallbackPayload;
   ctx?: ExecutionContext;
+  db?: WorkerDb;
+  preloaded?: PreloadedAnalysisCallbackState;
 }): Promise<{ status: 'missing' | CallbackDisposition | 'failed-finalized' }> {
-  const db = getWorkerDb(params.env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
+  const db =
+    params.db ?? getWorkerDb(params.env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
   const result = await finalizeFailedAnalysisCallback({
     db,
     findingId: params.findingId,
     attemptToken: params.attemptToken,
     payload: params.payload,
+    preloaded: params.preloaded,
   });
   if (result.status === 'failed-finalized') {
     await runDeferredOrInline({
@@ -774,16 +793,20 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
   attemptToken?: string;
   payload: SecurityAnalysisCallbackPayload;
   ctx?: ExecutionContext;
+  db?: WorkerDb;
+  preloaded?: PreloadedAnalysisCallbackState;
 }): Promise<{
   status: CompletedCallbackStatus;
 }> {
-  const db = getWorkerDb(params.env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
+  const db =
+    params.db ?? getWorkerDb(params.env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
   const result = await finalizeCompletedAnalysisCallback({
     db,
     findingId: params.findingId,
     attemptToken: params.attemptToken,
     payload: params.payload,
     ctx: params.ctx,
+    preloaded: params.preloaded,
     fetchLatestAssistantText: ({ kiloSessionId, claim, analysis }) =>
       fetchAnalysisResult(
         params.env,
@@ -916,6 +939,8 @@ export async function finalizeAnalysisCallbackFromEnv(params: {
   attemptToken?: string;
   payload: SecurityAnalysisCallbackPayload;
   ctx?: ExecutionContext;
+  db?: WorkerDb;
+  preloaded?: PreloadedAnalysisCallbackState;
 }): Promise<{
   status: CompletedCallbackStatus | 'failed-finalized';
 }> {
@@ -994,18 +1019,29 @@ export async function consumeAnalysisCallbackBatch(
     }
     let stage: AnalysisCallbackStage = 'attempt_verification';
     try {
+      let db: WorkerDb | undefined;
+      let preloaded: PreloadedAnalysisCallbackState | undefined;
       if (parsed.data.requireRunning) {
-        const state = parsed.data.attemptToken
-          ? await analysisAttemptState(env, parsed.data.findingId, parsed.data.attemptToken)
-          : 'inactive';
-        if (state !== 'running') {
+        const verified = parsed.data.attemptToken
+          ? await verifyAnalysisCallbackAttempt(
+              env,
+              parsed.data.findingId,
+              parsed.data.attemptToken
+            )
+          : { status: 'inactive' as const };
+        if (verified.status !== 'running') {
           console.warn('Security analysis binding callback dropped', {
             findingId: parsed.data.findingId,
-            state,
+            state: verified.status,
           });
           message.ack();
           continue;
         }
+        db = verified.db;
+        preloaded = {
+          finding: verified.finding,
+          activeAttemptToken: verified.activeAttemptToken,
+        };
       }
       stage = 'callback_finalization';
       await finalizeCallback({
@@ -1014,6 +1050,8 @@ export async function consumeAnalysisCallbackBatch(
         attemptToken: parsed.data.attemptToken,
         payload: parsed.data.payload,
         ctx,
+        db,
+        preloaded,
       });
       message.ack();
     } catch (error) {

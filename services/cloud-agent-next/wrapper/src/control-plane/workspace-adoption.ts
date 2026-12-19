@@ -109,10 +109,10 @@ export async function refreshAdoptedRepository(input: {
     // longer serves, so remove it before falling back to the default branch.
     const removed = await git(['update-ref', '-d', remoteRef]);
     if (removed.exitCode !== 0) throw gitOperationError(removed, 'checkout', redact, input.route);
-    if (stackedWithoutFetch) {
-      // The caller fetches the stacked base branch itself.
-      return originHead;
-    }
+  }
+  if (stackedWithoutFetch) {
+    // The caller fetches the stacked base branch itself.
+    return originHead;
   }
   return resolveDefaultBranch();
 }

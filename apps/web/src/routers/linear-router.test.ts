@@ -54,16 +54,13 @@ describe('linearRouter authorization', () => {
   });
 
   describe('uninstallApp', () => {
-    test.each(['billing_manager', 'member'] as const)(
-      'rejects an organization %s',
-      async role => {
-        const user = role === 'billing_manager' ? billingManager : member;
-        const caller = await createCallerForUser(user.id);
-        await expect(
-          caller.linear.uninstallApp({ organizationId: trialExpiredOrg.id })
-        ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
-      }
-    );
+    test.each(['billing_manager', 'member'] as const)('rejects an organization %s', async role => {
+      const user = role === 'billing_manager' ? billingManager : member;
+      const caller = await createCallerForUser(user.id);
+      await expect(
+        caller.linear.uninstallApp({ organizationId: trialExpiredOrg.id })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    });
 
     test.each(['owner', 'admin'] as const)('authorizes an organization %s', async role => {
       const user = role === 'owner' ? owner : admin;
@@ -85,18 +82,15 @@ describe('linearRouter authorization', () => {
   });
 
   describe('updateModel', () => {
-    test.each(['billing_manager', 'member'] as const)(
-      'rejects an organization %s',
-      async role => {
-        const user = role === 'billing_manager' ? billingManager : member;
-        const caller = await createCallerForUser(user.id);
-        await expect(
-          caller.linear.updateModel({
-            organizationId: trialExpiredOrg.id,
-            modelSlug: 'test/model',
-          })
-        ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
-      }
-    );
+    test.each(['billing_manager', 'member'] as const)('rejects an organization %s', async role => {
+      const user = role === 'billing_manager' ? billingManager : member;
+      const caller = await createCallerForUser(user.id);
+      await expect(
+        caller.linear.updateModel({
+          organizationId: trialExpiredOrg.id,
+          modelSlug: 'test/model',
+        })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    });
   });
 });

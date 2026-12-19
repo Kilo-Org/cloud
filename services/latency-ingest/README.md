@@ -19,7 +19,7 @@ Headers:
 
 | Header | Required | Purpose |
 |---|---|---|
-| `authorization: Bearer <session>` | yes | Session identity, presence-checked only (the Worker cannot verify it). Never logged or stored, and never the rate-limit key. |
+| `authorization: Bearer <token>` | yes | Verified before any telemetry is read: a UTS session access token (audience `latency-ingest`, scope `latency-ingest:telemetry.write`) against the revocation feed, or a legacy Kilo JWT against the account signing secret. Never logged or stored, and never the rate-limit key. |
 | `x-kilo-app-version` | yes | Must match `/^\d+(\.\d+)*$/`, be at most 32 characters, and be at least `MIN_APP_VERSION`. |
 | `x-kilo-app-platform` | no | `ios` or `android`; any other or absent value is logged as `unknown`. |
 | `cf-connecting-ip` | set by the edge | The trusted rate-limit identity. Cloudflare overwrites any caller value. |
@@ -47,10 +47,11 @@ Responses:
 |---|---|
 | `204` | Accepted. An empty batch (`{"samples":[]}`) is also accepted with no log lines. |
 | `400` | Unparseable JSON or a schema mismatch (unknown keys included). |
-| `401` | Missing or non-bearer `authorization`. |
+| `401` | Missing or non-bearer `authorization`, or credentials that failed verification (invalid token, wrong UTS scope, or incomplete UTS configuration). |
 | `403` | Missing, malformed, longer than 32 characters, or below-minimum `x-kilo-app-version`. |
 | `413` | Body over 64 KiB (enforced while reading, so an oversized chunked body is never buffered), or more than 50 samples in the batch. |
 | `429` | The rate limiter rejected the client (120 requests / 60 s per Cloudflare edge client IP). |
+| `503` | Verification could not run: the UTS revocation feed is unavailable, or the account signing secret is unavailable or empty. The client may retry. |
 
 Each accepted sample logs one line:
 
@@ -104,11 +105,14 @@ Wrangler serves the Worker at `http://localhost:8816`. The rate-limit binding wo
 the limits above apply in dev too. A local request carries no `cf-connecting-ip`, so every caller
 there shares the one `client:unknown` bucket.
 
-Smoke test:
+Smoke test with a valid locally signed legacy Kilo JWT (audience `kilo-api`, signed with the same
+`NEXTAUTH_SECRET`; for example mint one with `signKiloToken` from
+`@kilocode/worker-utils/kilo-token`) or a local UTS token:
 
 ```bash
+TOKEN='<valid local token>'
 curl -i -X POST http://localhost:8816/v1/latency \
-  -H 'authorization: Bearer local-session' \
+  -H "authorization: Bearer $TOKEN" \
   -H 'x-kilo-app-version: 1.0.12' \
   -H 'x-kilo-app-platform: ios' \
   -H 'content-type: application/json' \
@@ -120,15 +124,20 @@ curl http://localhost:8816/health
 ```
 
 Local development reads `NEXTAUTH_SECRET` from `.dev.vars` as a plain string (see
-`.dev.vars.example`); the deployed Worker reads it from the STS bundle.
+`.dev.vars.example`), and binds `UTS_FEED` to the `uts-feed-local` `FeedReader` service
+(`props.caller` `latency-ingest-local`). The deployed Worker reads the secret from the STS bundle
+and binds `UTS_FEED` to `uts-feed`.
 
 ## Deployment Configuration
 
 - Custom domain route `latency.kiloapps.io` (zone `kiloapps.io`).
 - Rate-limit binding `LATENCY_RATE_LIMITER` (namespace `1004`, 120 requests / 60 s per key).
-  The key is the Cloudflare edge client IP (`cf-connecting-ip`), because the caller-supplied
-  bearer is not verified and would let a caller rotate a fresh bucket per request.
+  The key is the Cloudflare edge client IP (`cf-connecting-ip`). The limiter runs before any
+  credential, revocation-feed, or secret read, so an unauthenticated flood costs one limiter call
+  and no verifier work.
 - `MIN_APP_VERSION` var — bump it when a release must be retired.
+- `UTS_FEED` service binding to the `uts-feed` `FeedReader` entrypoint (`props.caller`
+  `latency-ingest`) for UTS access-token revocation checks.
 - `NEXTAUTH_SECRET` is read over the `STS` `SecretsBroker` service binding from Infisical
   `/shared`; `services/sts/policy/latency-ingest.yaml` grants it.
 - `observability.enabled` and `logpush: true` so the structured lines reach Axiom.

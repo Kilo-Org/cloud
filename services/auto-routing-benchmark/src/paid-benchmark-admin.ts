@@ -1,16 +1,22 @@
 import {
   PaidBenchmarkCaseStatusSchema,
   type AutoRouter,
+  type PaidBenchmarkAdminCase,
   type PaidBenchmarkAdminListResponse,
   type PaidBenchmarkAdminPayer,
+  type PaidBenchmarkAdminProgressResponse,
   type PaidBenchmarkAdminRequest,
 } from '@kilocode/auto-routing-contracts';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { drainPaidBillingOutbox, type PaidBillingEnv } from './paid-billing';
 import {
+  decodeProgressCursor,
+  encodeProgressCursor,
+  paidCaseRunId,
   pausePaidBenchmarkRequestStatements,
-  readPaidBenchmarkProgress,
+  perCaseUsageCoverageSql,
   readPaidBenchmarkRequest,
+  wireCaseReason,
   type PaidBenchmarkRequestRow,
 } from './paid-case-store';
 
@@ -504,73 +510,204 @@ export async function listPaidBenchmarkAdminRequests(
   };
 }
 
+type AdminProgressCaseRow = {
+  engine_identity: string;
+  model: string;
+  variant: string;
+  rep: number;
+  case_id: string;
+  status: PaidBenchmarkAdminCase['status'];
+  covered_by_kilo: number;
+  reason: string | null;
+};
+
+type AdminProgressUsageRow = {
+  engine_identity: string;
+  model: string;
+  variant: string;
+  rep: number;
+  case_id: string;
+  billed: number;
+  billed_microdollars: number;
+  covered: number;
+  covered_microdollars: number;
+};
+
 /**
  * One request plus a page of its case rows, with each case's billed model requests and
- * spend. The page and its cursor come from the owner progress reader; the usage totals are
- * one grouped read over the request's receipts.
+ * spend. One D1 batch reads the request row, status counts, case page, per-case usage and
+ * coverage, payer split and detach trail from a single atomic snapshot: six statements in
+ * one round trip, with the request row, counts, user receipts and recursive coverage CTE
+ * each executed once.
  */
 export async function readPaidBenchmarkAdminProgress(
   db: D1Database,
   input: { requestId: string; cursor?: string; limit?: number }
-) {
-  const progress = await readPaidBenchmarkProgress(db, input);
-  if (progress.status === 'empty') {
-    return { status: 'empty' as const, request: null, cases: [], nextCursor: null };
+): Promise<PaidBenchmarkAdminProgressResponse> {
+  const limit = Math.min(Math.max(input.limit ?? 50, 1), 100);
+  // A malformed cursor on a missing request must still answer `empty` (a 404), not a 500: the
+  // decode error only means something once the request is known to exist.
+  let cursor: ReturnType<typeof decodeProgressCursor> | null = null;
+  if (input.cursor) {
+    try {
+      cursor = decodeProgressCursor(input.cursor);
+    } catch (error) {
+      const exists = await readPaidBenchmarkRequest(db, input.requestId);
+      if (!exists) return { status: 'empty', request: null, cases: [], nextCursor: null };
+      throw error;
+    }
   }
-  const [request, usage] = await Promise.all([
-    readPaidBenchmarkAdminRequest(db, input.requestId),
-    // Per-case USER spend only: `request_id` is the paying pool request, and the contract's
-    // case row has no coverage amount (Kilo's cover is a request-level total plus the
-    // `coveredByKilo` flag, both already on the request row and the staged case row).
+  const cursorPredicate = cursor
+    ? `AND (
+        engine_identity > ? OR
+        (engine_identity = ? AND (
+          model > ? OR
+          (model = ? AND (
+            variant > ? OR
+            (variant = ? AND (rep > ? OR (rep = ? AND case_id > ?)))
+          ))
+        ))
+      )`
+    : '';
+  const cursorBindings = cursor
+    ? [
+        cursor[0],
+        cursor[0],
+        cursor[1],
+        cursor[1],
+        cursor[2],
+        cursor[2],
+        cursor[3],
+        cursor[3],
+        cursor[4],
+      ]
+    : [];
+  const batchResults = await db.batch([
+    db
+      .prepare(`SELECT ${ADMIN_REQUEST_COLUMNS} FROM paid_benchmark_requests WHERE id = ?`)
+      .bind(input.requestId),
     db
       .prepare(
-        `SELECT u.model, u.variant, u.rep, u.case_id,
-          COUNT(DISTINCT u.model_request_id) AS billed,
-          COALESCE(SUM(u.microdollars), 0) AS spend
-        FROM paid_attempt_usage u
-        WHERE u.platform_covered = 0 AND u.request_id = ?
-        GROUP BY u.model, u.variant, u.rep, u.case_id`
+        `SELECT status, COUNT(*) AS count FROM paid_benchmark_request_cases
+        WHERE request_id = ? GROUP BY status`
       )
-      .bind(input.requestId)
-      .all<{
-        model: string;
-        variant: string;
-        rep: number;
-        case_id: string;
-        billed: number;
-        spend: number;
-      }>(),
+      .bind(input.requestId),
+    db
+      .prepare(
+        `SELECT engine_identity, model, variant, rep, case_id, status, covered_by_kilo, reason
+        FROM paid_benchmark_request_cases
+        WHERE request_id = ? ${cursorPredicate}
+        ORDER BY engine_identity, model, variant, rep, case_id LIMIT ?`
+      )
+      .bind(input.requestId, ...cursorBindings, limit + 1),
+    db.prepare(perCaseUsageCoverageSql('r.id = ?1')).bind(input.requestId),
+    db
+      .prepare(
+        `${PAYER_SPLIT_SQL} AND m.pool_request_id = ?
+        GROUP BY m.owner_type, m.owner_id`
+      )
+      .bind(input.requestId),
+    db
+      .prepare(
+        `${PAYER_DETACH_SQL} AND rc.request_id = ?
+        GROUP BY rc.request_id, a.owner_type, a.owner_id`
+      )
+      .bind(input.requestId),
   ]);
-  if (!request) {
-    return { status: 'empty' as const, request: null, cases: [], nextCursor: null };
+  const row = batchResults[0]?.results[0] as AdminRequestRow | undefined;
+  if (!row) return { status: 'empty', request: null, cases: [], nextCursor: null };
+  const counts = emptyCounts();
+  const countRows = batchResults[1] as
+    | { results: { status: string; count: number }[] }
+    | undefined;
+  for (const entry of countRows?.results ?? []) {
+    applyStatusCount(counts, entry.status, Number(entry.count));
   }
-  const usageByCase = new Map(
-    usage.results.map(entry => [
-      JSON.stringify([entry.model, entry.variant, entry.rep, entry.case_id]),
-      entry,
-    ])
-  );
+  const caseRows =
+    (batchResults[2] as { results: AdminProgressCaseRow[] } | undefined)?.results ?? [];
+  const usageRows =
+    (batchResults[3] as { results: AdminProgressUsageRow[] } | undefined)?.results ?? [];
+  const payerRows =
+    (batchResults[4] as { results: Omit<PayerRow, 'request_id'>[] } | undefined)?.results ?? [];
+  const detachRows =
+    (batchResults[5] as { results: DetachRow[] } | undefined)?.results ?? [];
+  // The aggregate is two indexed branches (own charges, shared Kilo coverage), so a case
+  // can appear twice: merge by case, summing the disjoint counters.
+  const usageByCase = new Map<string, AdminProgressUsageRow>();
+  for (const entry of usageRows) {
+    const id = paidCaseRunId({
+      engineIdentity: entry.engine_identity,
+      model: entry.model,
+      variant: entry.variant,
+      rep: entry.rep,
+      caseId: entry.case_id,
+    });
+    const existing = usageByCase.get(id);
+    if (!existing) {
+      usageByCase.set(id, { ...entry });
+      continue;
+    }
+    existing.billed += Number(entry.billed);
+    existing.billed_microdollars += Number(entry.billed_microdollars);
+    existing.covered += Number(entry.covered);
+    existing.covered_microdollars += Number(entry.covered_microdollars);
+  }
+  let billed = 0;
+  let spend = 0;
+  let covered = 0;
+  let coveredSpend = 0;
+  for (const entry of usageByCase.values()) {
+    billed += Number(entry.billed);
+    spend += Number(entry.billed_microdollars);
+    covered += Number(entry.covered);
+    coveredSpend += Number(entry.covered_microdollars);
+  }
+  const page = caseRows.slice(0, limit);
   return {
-    status: progress.status,
-    request,
-    cases: progress.cases.map(entry => {
-      const totals = usageByCase.get(
-        JSON.stringify([entry.model, entry.variant ?? '', entry.repetition, entry.caseId])
-      );
-      return {
-        id: entry.id,
+    status: row.status,
+    request: requestFields(
+      row,
+      counts,
+      {
+        billed,
+        spend,
+        kilo_covered_requests: covered,
+        kilo_covered_spend: coveredSpend,
+      },
+      payerRows.map(entry => ({ ...entry, request_id: input.requestId })),
+      new Map(
+        detachRows.map(entry => [
+          detachKey(entry.request_id, entry.owner_type, entry.owner_id),
+          entry.detach_reason,
+        ])
+      )
+    ),
+    cases: page.map(entry => {
+      const id = paidCaseRunId({
+        engineIdentity: entry.engine_identity,
         model: entry.model,
         variant: entry.variant,
-        caseId: entry.caseId,
-        repetition: entry.repetition,
+        rep: entry.rep,
+        caseId: entry.case_id,
+      });
+      const totals = usageByCase.get(id);
+      return {
+        id,
+        model: entry.model,
+        variant: entry.variant === '' ? null : entry.variant,
+        caseId: entry.case_id,
+        repetition: entry.rep,
         status: entry.status,
-        coveredByKilo: entry.coveredByKilo,
+        coveredByKilo: entry.covered_by_kilo === 1 || Number(totals?.covered ?? 0) > 0,
         billedModelRequests: Number(totals?.billed ?? 0),
-        chargedMicrodollars: Number(totals?.spend ?? 0),
-        reason: entry.reason,
+        chargedMicrodollars: Number(totals?.billed_microdollars ?? 0),
+        reason: wireCaseReason(entry.reason),
       };
     }),
-    nextCursor: progress.nextCursor,
+    nextCursor:
+      caseRows.length > limit && page.length > 0
+        ? encodeProgressCursor(page[page.length - 1])
+        : null,
   };
 }
 

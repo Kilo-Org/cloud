@@ -4,7 +4,7 @@ import {
   worktreeSessionManifestEntrySchema,
   type WorktreeSessionManifestEntry,
 } from '@kilocode/session-ingest-contracts';
-import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
 import type { WorktreeTransaction } from './worktree-deletion.js';
@@ -67,52 +67,109 @@ function worktreesBySession(rows: readonly DeletedManifestSession[]): Map<string
 }
 
 /**
+ * The locked workspace manifests, keyed by worktree id. `null` marks an absent workspace, so an
+ * existing row whose `session_manifest` is SQL or JSONB `null` remains distinguishable.
+ */
+export type LockedWorktreeManifests = Map<string, { session_manifest: unknown } | null>;
+
+async function selectWorktreeManifestsForUpdate(
+  tx: WorktreeTransaction,
+  worktreeIds: readonly string[]
+): Promise<LockedWorktreeManifests> {
+  const uniqueIds = [...new Set(worktreeIds)].sort();
+  const locked: LockedWorktreeManifests = new Map();
+  if (uniqueIds.length === 0) return locked;
+  for (const worktreeId of uniqueIds) locked.set(worktreeId, null);
+  const rows = await tx
+    .select({
+      worktreeId: cloud_agent_worktrees.worktree_id,
+      session_manifest: cloud_agent_worktrees.session_manifest,
+    })
+    .from(cloud_agent_worktrees)
+    .where(inArray(cloud_agent_worktrees.worktree_id, uniqueIds))
+    .orderBy(asc(cloud_agent_worktrees.worktree_id))
+    .for('update');
+  for (const row of rows) {
+    locked.set(row.worktreeId, { session_manifest: row.session_manifest });
+  }
+  return locked;
+}
+
+/**
  * Locks the workspace rows a delete will update, in a stable order, before the caller locks or
  * deletes any session row. Create, delete and full-workspace deletion all take the same workspace
- * lock first, so a same-id create and a delete cannot deadlock.
+ * lock first, so a same-id create and a delete cannot deadlock. The returned manifests are locked
+ * for the caller's transaction and can be handed to `removeDeletedSessionsFromManifests`.
  */
 export async function lockWorktreeManifests(
   tx: WorktreeTransaction,
   worktreeIds: readonly string[]
-): Promise<void> {
-  for (const worktreeId of [...new Set(worktreeIds)].sort()) {
-    await tx
-      .select({ session_manifest: cloud_agent_worktrees.session_manifest })
-      .from(cloud_agent_worktrees)
-      .where(eq(cloud_agent_worktrees.worktree_id, worktreeId))
-      .limit(1)
-      .for('update');
-  }
+): Promise<LockedWorktreeManifests> {
+  return selectWorktreeManifestsForUpdate(tx, worktreeIds);
 }
 
 /**
  * Removes deleted chats from every workspace manifest they belong to, inside the caller's
  * transaction. The caller already holds the workspace locks from `lockWorktreeManifests`, so a
- * concurrent append cannot lose this removal. A workspace that disappeared is ignored.
+ * concurrent append cannot lose this removal. Locked manifests can be passed to avoid re-reading
+ * rows the caller just locked; any workspace not present there is locked in one batched read. A
+ * workspace that disappeared is ignored.
  */
 export async function removeDeletedSessionsFromManifests(
   tx: WorktreeTransaction,
-  rows: readonly DeletedManifestSession[]
+  rows: readonly DeletedManifestSession[],
+  lockedManifests?: LockedWorktreeManifests
 ): Promise<void> {
-  for (const [worktreeId, sessionIds] of worktreesBySession(rows)) {
-    const [worktree] = await tx
-      .select({ session_manifest: cloud_agent_worktrees.session_manifest })
-      .from(cloud_agent_worktrees)
-      .where(eq(cloud_agent_worktrees.worktree_id, worktreeId))
-      .limit(1)
-      .for('update');
-    if (!worktree) continue;
-    const current = readWorktreeSessionManifest(worktree.session_manifest);
+  const byWorktree = worktreesBySession(rows);
+  if (byWorktree.size === 0) return;
+
+  const manifests: LockedWorktreeManifests = new Map();
+  const missing: string[] = [];
+  for (const worktreeId of byWorktree.keys()) {
+    if (lockedManifests?.has(worktreeId)) {
+      manifests.set(worktreeId, lockedManifests.get(worktreeId) ?? null);
+    } else {
+      missing.push(worktreeId);
+    }
+  }
+  if (missing.length > 0) {
+    const locked = await selectWorktreeManifestsForUpdate(tx, missing);
+    for (const [worktreeId, manifest] of locked) manifests.set(worktreeId, manifest);
+  }
+
+  const changes: Array<{ worktreeId: string; entries: WorktreeSessionManifestEntry[] }> = [];
+  for (const worktreeId of [...byWorktree.keys()].sort()) {
+    const manifest = manifests.get(worktreeId);
+    if (manifest === null || manifest === undefined) continue;
+    const current = readWorktreeSessionManifest(manifest.session_manifest);
     if (!current.valid) {
       console.warn(JSON.stringify({ event: 'worktree_session_manifest_invalid', worktreeId }));
     }
-    const next = removeWorktreeSessionManifestSessions(current.entries, sessionIds);
+    const next = removeWorktreeSessionManifestSessions(
+      current.entries,
+      byWorktree.get(worktreeId) ?? []
+    );
     if (next.length === current.entries.length) continue;
+    changes.push({ worktreeId, entries: next });
+  }
+  if (changes.length === 0) return;
+  if (changes.length === 1) {
+    const [change] = changes;
     await tx
       .update(cloud_agent_worktrees)
-      .set({ session_manifest: next })
-      .where(eq(cloud_agent_worktrees.worktree_id, worktreeId));
+      .set({ session_manifest: change.entries })
+      .where(eq(cloud_agent_worktrees.worktree_id, change.worktreeId));
+    return;
   }
+  const worktreeIds = changes.map(change => change.worktreeId);
+  const sessionManifests = changes.map(change => JSON.stringify(change.entries));
+  await tx
+    .update(cloud_agent_worktrees)
+    .set({ session_manifest: sql`updates.session_manifest` })
+    .from(
+      sql`unnest(${sql.param(worktreeIds)}::text[], ${sql.param(sessionManifests)}::jsonb[]) AS updates(worktree_id, session_manifest)`
+    )
+    .where(eq(cloud_agent_worktrees.worktree_id, sql`updates.worktree_id`));
 }
 
 /**

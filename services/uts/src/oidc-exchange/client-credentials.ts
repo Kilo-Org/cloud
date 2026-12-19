@@ -28,6 +28,8 @@ import {
 
 /** Maximum lifetime of a `private_key_jwt` client assertion (5 minutes). */
 const MAX_CLIENT_ASSERTION_LIFETIME_SECONDS = 300;
+/** Maximum allowed clock skew for `iat` relative to `now` (matches jose `clockTolerance`). */
+const MAX_CLIENT_ASSERTION_CLOCK_SKEW_SECONDS = 30;
 /**
  * Ledger retention buffer past `exp` (jose `clockTolerance` is 30 s, plus 5 s margin so the
  * every-minute `dpop_proofs` prune never deletes a row while the assertion is still verifiable).
@@ -129,9 +131,19 @@ export async function exchangeClientCredentialsAssertion(params: {
   if (!serviceAccountId.startsWith('bot-sa-')) {
     return refusal(401, 'invalid_client', 'client_id must be a managed service account ID');
   }
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  if (unverified.data.iat > nowSeconds + MAX_CLIENT_ASSERTION_CLOCK_SKEW_SECONDS) {
+    return refusal(
+      401,
+      'invalid_client',
+      'client_assertion iat must not be in the future beyond clock skew'
+    );
+  }
   if (
     unverified.data.exp <= unverified.data.iat ||
-    unverified.data.exp - unverified.data.iat > MAX_CLIENT_ASSERTION_LIFETIME_SECONDS
+    unverified.data.exp - unverified.data.iat > MAX_CLIENT_ASSERTION_LIFETIME_SECONDS ||
+    unverified.data.exp >
+      nowSeconds + MAX_CLIENT_ASSERTION_LIFETIME_SECONDS + MAX_CLIENT_ASSERTION_CLOCK_SKEW_SECONDS
   ) {
     return refusal(
       401,
@@ -178,8 +190,18 @@ export async function exchangeClientCredentialsAssertion(params: {
     accepts: payload => {
       const parsed = claimsSchema.safeParse(payload);
       if (!parsed.success) return false;
+      const verifiedNow = Math.floor(Date.now() / 1000);
+      if (parsed.data.iat > verifiedNow + MAX_CLIENT_ASSERTION_CLOCK_SKEW_SECONDS) return false;
       if (parsed.data.exp <= parsed.data.iat) return false;
       if (parsed.data.exp - parsed.data.iat > MAX_CLIENT_ASSERTION_LIFETIME_SECONDS) return false;
+      if (
+        parsed.data.exp >
+        verifiedNow +
+          MAX_CLIENT_ASSERTION_LIFETIME_SECONDS +
+          MAX_CLIENT_ASSERTION_CLOCK_SKEW_SECONDS
+      ) {
+        return false;
+      }
       if (parsed.data.jti !== unverified.data.jti) return false;
       return true;
     },

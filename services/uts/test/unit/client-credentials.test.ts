@@ -323,6 +323,23 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
       fetchImpl: jwksFetch(),
     });
     expect(tokenUrlAud).toMatchObject({ ok: false, status: 401, error: 'invalid_client' });
+
+    const now = Math.floor(Date.now() / 1000);
+    const futureIat = await exchangeClientCredentialsAssertion({
+      store: fakeStore([policy()]).store,
+      utsIssuer: UTS_ISSUER,
+      environment: 'production',
+      request: {
+        clientId: BOT,
+        clientAssertionType: UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
+        clientAssertion: await clientAssertion({ iat: now + 600, exp: now + 900 }),
+        resources: [GATEWAY_RESOURCE],
+      },
+      isServiceAccountActive: async () => 'active',
+      signInferenceToken: async () => 'never',
+      fetchImpl: jwksFetch(),
+    });
+    expect(futureIat).toMatchObject({ ok: false, status: 401, error: 'invalid_client' });
   });
 
   it('rejects ID-JAG typ and shared secrets (client_secret / Basic auth)', async () => {

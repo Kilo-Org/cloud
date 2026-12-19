@@ -100,6 +100,44 @@ it('starts a round of its own when the call finally answers', async () => {
   expect(said.join('')).toContain('has finished');
 });
 
+it('reports a zero-wait call later without tracking it as running', async () => {
+  const started = Effect.runSync(Deferred.make<boolean>());
+  const gate = Effect.runSync(Deferred.make<string>());
+  const { value, calls } = await runWith({
+    options,
+    replies: [
+      { deltas: [], calls: [call], stop: 'tools' },
+      { deltas: ['I will wait'] },
+      { deltas: ['the build passed'] },
+    ],
+    tools: registry(
+      tool('slow', () => Effect.andThen(Deferred.succeed(started, true), Deferred.await(gate)))
+    ),
+    use: session =>
+      Effect.gen(function* () {
+        const watching = yield* Effect.forkChild(
+          Stream.runDrain(Stream.take(session.continued, 2))
+        );
+        const asking = yield* Effect.forkChild(Stream.runDrain(session.ask('start the build')));
+        yield* Deferred.await(started);
+        const running = yield* session.running;
+        const backgrounded = yield* session.background(call.id);
+        yield* Fiber.join(asking);
+        yield* Deferred.succeed(gate, 'exit 0');
+        yield* Fiber.join(watching);
+        return { running, backgrounded };
+      }),
+  });
+
+  /* A zero-wait call never joins the running map: it cannot be sent away. */
+  expect(value.running).toEqual([]);
+  expect(value.backgrounded).toBe(false);
+  /* And its work still runs to completion and reports in a round of its own. */
+  const said = askedWith(calls[2]?.prompt.messages.at(-1)?.parts ?? []).join('');
+  expect(said).toContain('exit 0');
+  expect(said).toContain('has finished');
+});
+
 it('writes the round it started on its own, like any other exchange', async () => {
   const store = recordingStore();
   await runWith({

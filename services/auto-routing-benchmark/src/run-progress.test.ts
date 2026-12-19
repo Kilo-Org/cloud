@@ -5,26 +5,10 @@ import { DECIDER_CASES } from './datasets/decider-cases';
 import { deciderCasesForRouter, MEASUREMENT_REVISION } from './measurement-revision';
 import { clearEngineIdentityCache, computeEngineIdentity } from './run';
 import { loadRunProgress } from './run-progress';
+import { sqliteD1 } from '../test/sqlite-d1';
 
 const classifierIdentity = computeEngineIdentity('classifier', 'efficient');
 const deciderIdentity = computeEngineIdentity('decider', 'efficient');
-
-function sqliteD1(sqlite: DatabaseSync): D1Database {
-  return {
-    prepare(sqlText: string) {
-      const statement = sqlite.prepare(sqlText);
-      return {
-        bind(...params: unknown[]) {
-          return {
-            async raw() {
-              return statement.all(...(params as never[])).map(row => Object.values(row));
-            },
-          };
-        },
-      };
-    },
-  } as D1Database;
-}
 
 function seed(sqlite: DatabaseSync): void {
   sqlite.exec(`

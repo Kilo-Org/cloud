@@ -886,10 +886,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
     });
   }
 
+  private wakeupPolicyInstance?: ReturnType<typeof createSandboxWakeupPolicy>;
+
   private wakeupPolicy() {
-    return createSandboxWakeupPolicy(this.ctx.storage.kv, orgId =>
+    return (this.wakeupPolicyInstance ??= createSandboxWakeupPolicy(this.ctx.storage.kv, orgId =>
       isCloudWakeupEnabledForOrg(this.env, orgId)
-    );
+    ));
   }
 
   async endWakeup(sessionId: string, id: string): Promise<void> {

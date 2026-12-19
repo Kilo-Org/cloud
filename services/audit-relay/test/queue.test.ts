@@ -10,17 +10,54 @@ import {
 } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
+import wrangler from '../wrangler.jsonc?raw';
 import worker from '../src';
 import type { Env } from '../src/env';
 import { getRegistryDOStub } from '../src/dos/RegistryDO';
 import { getStreamDOStub } from '../src/dos/StreamDO';
-import { archiveRetryDelaySeconds } from '../src/queue';
+import { MESSAGE_CONCURRENCY, archiveRetryDelaySeconds } from '../src/queue';
 import { deadLetterKey } from '../src/relay/archive';
 import { directBatchKey } from '../src/relay/direct-archive';
 import { canonicalJson } from '../src/relay/canonical';
 import { auditBatch, captureLogs, env, listObjectKeys, uniqueStream } from './helpers';
 
 const AXIOM_PREFIX = 'https://axiom.test/';
+
+/** Parses JSONC (comments and trailing commas) without altering string contents. */
+function parseJsonc(source: string): unknown {
+  let out = '';
+  let inString = false;
+  for (let i = 0; i < source.length; i += 1) {
+    const char = source[i]!;
+    if (inString) {
+      out += char;
+      if (char === '\\') {
+        out += source[i + 1] ?? '';
+        i += 1;
+      } else if (char === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+      out += char;
+      continue;
+    }
+    if (char === '/' && source[i + 1] === '/') {
+      while (i < source.length && source[i] !== '\n') i += 1;
+      out += '\n';
+      continue;
+    }
+    if (char === ',') {
+      let next = i + 1;
+      while (next < source.length && /\s/.test(source[next]!)) next += 1;
+      if (source[next] === '}' || source[next] === ']') continue;
+    }
+    out += char;
+  }
+  return JSON.parse(out);
+}
 
 type AxiomPost = { url: string; ids: string[]; events: unknown[] };
 
@@ -323,6 +360,112 @@ describe('audit-relay direct hot path', () => {
     expect(result.explicitAcks).toHaveLength(1);
     expect(sink.posts).toHaveLength(1);
     expect(axiomStartedWhileR2Open).toBe(true);
+  });
+
+  it('processes a full main-queue delivery in one concurrent wave', async () => {
+    const batches = Array.from({ length: MESSAGE_CONCURRENCY }, (_, index) =>
+      auditBatch(index * 2 + 1, index * 2 + 2, uniqueStream(`wave-${index}`))
+    );
+    const bodies = await Promise.all(batches.map(encoded));
+    const sink = axiomSink(post => receipt(post.ids.length));
+    vi.stubGlobal('fetch', sink.impl);
+    let open = 0;
+    let mostOpen = 0;
+    let release!: () => void;
+    const allOpen = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const target: Env = {
+      ...env,
+      AUDIT_ARCHIVE: {
+        ...env.AUDIT_ARCHIVE,
+        put: async (...args: Parameters<R2Bucket['put']>) => {
+          open += 1;
+          mostOpen = Math.max(mostOpen, open);
+          if (open === bodies.length) release();
+          try {
+            await Promise.race([allOpen, new Promise<void>(resolve => setTimeout(resolve, 250))]);
+            return await env.AUDIT_ARCHIVE.put(...args);
+          } finally {
+            open -= 1;
+          }
+        },
+      },
+    };
+
+    const { result } = await runDelivery(
+      'kilo-audit',
+      bodies.map(body => ({ body, attempts: 1 })),
+      target
+    );
+
+    expect(result.retryMessages).toEqual([]);
+    expect(result.explicitAcks).toHaveLength(MESSAGE_CONCURRENCY);
+    expect(MESSAGE_CONCURRENCY).toBe(10);
+    expect(mostOpen).toBe(MESSAGE_CONCURRENCY);
+  });
+
+  it('bounds a larger dead-letter delivery to MESSAGE_CONCURRENCY concurrent writes', async () => {
+    const total = MESSAGE_CONCURRENCY * 2;
+    const batches = Array.from({ length: total }, (_, index) =>
+      auditBatch(index * 2 + 1, index * 2 + 2, uniqueStream(`dlq-wave-${index}`))
+    );
+    const bodies = await Promise.all(batches.map(encoded));
+    const sink = axiomSink(post => receipt(post.ids.length));
+    vi.stubGlobal('fetch', sink.impl);
+    let open = 0;
+    let mostOpen = 0;
+    let release!: () => void;
+    const enoughOpen = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const target: Env = {
+      ...env,
+      AUDIT_ARCHIVE: {
+        ...env.AUDIT_ARCHIVE,
+        put: async (...args: Parameters<R2Bucket['put']>) => {
+          open += 1;
+          mostOpen = Math.max(mostOpen, open);
+          if (open === MESSAGE_CONCURRENCY) release();
+          try {
+            await Promise.race([
+              enoughOpen,
+              new Promise<void>(resolve => setTimeout(resolve, 250)),
+            ]);
+            return await env.AUDIT_ARCHIVE.put(...args);
+          } finally {
+            open -= 1;
+          }
+        },
+      },
+    };
+
+    const { result } = await runDelivery(
+      'kilo-audit-dlq',
+      bodies.map(body => ({ body, attempts: 1 })),
+      target
+    );
+
+    expect(result.retryMessages).toEqual([]);
+    expect(result.explicitAcks).toHaveLength(total);
+    expect(mostOpen).toBe(MESSAGE_CONCURRENCY);
+  });
+
+  it('matches MESSAGE_CONCURRENCY to the largest main-queue batch size in wrangler.jsonc', () => {
+    type Consumer = { queue: string; max_batch_size: number };
+    type Queues = { queues?: { consumers?: Consumer[] } };
+    const config = parseJsonc(wrangler) as Queues & { env?: { local?: Queues } };
+    const consumers = [
+      ...(config.queues?.consumers ?? []),
+      ...(config.env?.local?.queues?.consumers ?? []),
+    ];
+    const main = consumers.filter(consumer => !consumer.queue.endsWith('-dlq'));
+
+    expect(main.length).toBeGreaterThan(0);
+    expect(Math.max(...main.map(consumer => consumer.max_batch_size))).toBe(MESSAGE_CONCURRENCY);
+    for (const consumer of main) {
+      expect(consumer.max_batch_size, consumer.queue).toBeLessThanOrEqual(MESSAGE_CONCURRENCY);
+    }
   });
 
   it.each([
@@ -764,7 +907,7 @@ describe('audit-relay direct hot path', () => {
     expect(counters.attempts).toBe(delivered);
     expect(counters.written).toBe(unique.length);
     expect(counters.existing).toBe(delivered - unique.length);
-    expect(counters.mostOpen).toBeLessThanOrEqual(8);
+    expect(counters.mostOpen).toBeLessThanOrEqual(MESSAGE_CONCURRENCY);
     expect(counters.mostOpen).toBeGreaterThan(1);
     expect(sink.posts).toHaveLength(delivered);
     expect(sink.posts.every(post => post.url.startsWith(AXIOM_PREFIX))).toBe(true);

@@ -34,7 +34,7 @@ type ActiveFilter = {
   value: string;
 };
 
-type OrganizationSummary = {
+export type OrganizationSummary = {
   organizationId: string;
   organizationName: string;
 };
@@ -54,6 +54,23 @@ export const PERSONAL_VIEW_ALL_USAGE = 'all-usage';
  * value as an org id.
  */
 export type PersonalView = string;
+
+/**
+ * Clamp a personal-view selection to an option the caller can actually pick.
+ * Unknown organization ids (for example from a stale or hand-edited deep link)
+ * fall back to personal-only so the selector label and scoped queries match.
+ */
+export function resolvePersonalView(
+  personalView: PersonalView,
+  organizations: readonly OrganizationSummary[]
+): PersonalView {
+  if (personalView === PERSONAL_VIEW_PERSONAL_ONLY || personalView === PERSONAL_VIEW_ALL_USAGE) {
+    return personalView;
+  }
+  return organizations.some(o => o.organizationId === personalView)
+    ? personalView
+    : PERSONAL_VIEW_PERSONAL_ONLY;
+}
 
 export type ViewAs = 'self' | 'org-wide';
 
@@ -178,14 +195,15 @@ export function UsageAnalyticsSidebar({
   // page and only when the caller may view org-wide usage.
   const showOrgScopeSelector = isOrgContext && canViewAllOrgUsers && !!pageOrganizationId;
   const pageOrgLabel = pageOrganizationName ?? 'Organization';
+  const resolvedPersonalView = resolvePersonalView(personalView, organizations);
 
   const personalViewLabel =
-    personalView === PERSONAL_VIEW_PERSONAL_ONLY
+    resolvedPersonalView === PERSONAL_VIEW_PERSONAL_ONLY
       ? 'Personal'
-      : personalView === PERSONAL_VIEW_ALL_USAGE
+      : resolvedPersonalView === PERSONAL_VIEW_ALL_USAGE
         ? 'All Usage'
-        : (organizations.find(o => o.organizationId === personalView)?.organizationName ??
-          'Personal');
+        : (organizations.find(o => o.organizationId === resolvedPersonalView)?.organizationName ??
+          'Organization');
   const orgScopeLabel =
     orgScope === ORG_SCOPE_SELF
       ? 'My Usage'
@@ -194,7 +212,7 @@ export function UsageAnalyticsSidebar({
         : orgScope === pageOrganizationId
           ? pageOrgLabel
           : (childOrganizations.find(o => o.organizationId === orgScope)?.organizationName ??
-            pageOrgLabel);
+            'Organization');
   const groupByLabel = groupBy === 'none' ? 'Date' : DIMENSION_LABELS[groupBy];
 
   const groupByOptions: (Dimension | 'none')[] = useMemo(() => {
@@ -221,7 +239,7 @@ export function UsageAnalyticsSidebar({
       <div className="flex flex-col gap-5 p-4 text-sm">
         {showPersonalViewSelector && (
           <Section title="Scope">
-            <Select value={personalView} onValueChange={onPersonalViewChange}>
+            <Select value={resolvedPersonalView} onValueChange={onPersonalViewChange}>
               <SelectTrigger className="w-full">
                 <SelectValue>{personalViewLabel}</SelectValue>
               </SelectTrigger>

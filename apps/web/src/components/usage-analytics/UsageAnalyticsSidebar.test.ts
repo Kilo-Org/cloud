@@ -1,8 +1,10 @@
+import { createRequire } from 'node:module';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   PERSONAL_VIEW_ALL_USAGE,
   PERSONAL_VIEW_PERSONAL_ONLY,
+  resolvePersonalView,
   UsageAnalyticsSidebar,
 } from './UsageAnalyticsSidebar';
 import { EMPTY_FILTERS } from './hooks';
@@ -18,6 +20,18 @@ type UsageAnalyticsSidebarProps = React.ComponentProps<typeof UsageAnalyticsSide
 // The web Jest transform compiles JSX with the classic runtime, so components
 // without an explicit React import resolve `React` as a free variable.
 (globalThis as { React?: typeof React }).React = React;
+
+const { parseHTML } = createRequire(__filename)('linkedom') as {
+  parseHTML: (html: string) => { document: Document };
+};
+
+function selectValueLabels(markup: string): string[] {
+  const { document } = parseHTML(`<html><body>${markup}</body></html>`);
+  return Array.from(
+    document.querySelectorAll('[data-slot="select-value"]'),
+    element => element.textContent?.trim() ?? ''
+  );
+}
 
 const pageOrgId = 'org-parent';
 const childOrg = { organizationId: 'org-child', organizationName: 'Child Org' };
@@ -71,24 +85,40 @@ describe('UsageAnalyticsSidebar selected labels', () => {
   it('renders resolved selected labels in SSR markup for every org-context filter', () => {
     const markup = renderToStaticMarkup(React.createElement(UsageAnalyticsSidebar, baseProps()));
 
-    expect(markup).toContain('Parent Org');
-    expect(markup).toContain('Past Week');
-    expect(markup).toContain('Hour');
-    expect(markup).toContain('Cost');
-    expect(markup).toContain('Requests');
-    expect(markup).toContain('Date');
+    expect(selectValueLabels(markup)).toEqual([
+      'Parent Org',
+      'Past Week',
+      'Hour',
+      'Cost',
+      'Requests',
+      'Date',
+    ]);
   });
 
   it('renders the selected child org and self scope labels', () => {
     const childMarkup = renderToStaticMarkup(
       React.createElement(UsageAnalyticsSidebar, baseProps({ orgScope: childOrg.organizationId }))
     );
-    expect(childMarkup).toContain('Child Org');
+    expect(selectValueLabels(childMarkup)[0]).toBe('Child Org');
 
     const selfMarkup = renderToStaticMarkup(
       React.createElement(UsageAnalyticsSidebar, baseProps({ orgScope: ORG_SCOPE_SELF }))
     );
-    expect(selfMarkup).toContain('My Usage');
+    expect(selectValueLabels(selfMarkup)[0]).toBe('My Usage');
+  });
+
+  it('does not label an unresolved child org scope as the parent organization', () => {
+    const markup = renderToStaticMarkup(
+      React.createElement(
+        UsageAnalyticsSidebar,
+        baseProps({
+          orgScope: childOrg.organizationId,
+          childOrganizations: [],
+        })
+      )
+    );
+
+    expect(selectValueLabels(markup)[0]).toBe('Organization');
   });
 
   it('renders personal scope and advanced filter selections', () => {
@@ -109,11 +139,14 @@ describe('UsageAnalyticsSidebar selected labels', () => {
       )
     );
 
-    expect(markup).toContain('All Usage');
-    expect(markup).toContain('Past Month');
-    expect(markup).toContain('Day');
-    expect(markup).toContain('Estimated Market Cost');
-    expect(markup).toContain('Model');
+    expect(selectValueLabels(markup)).toEqual([
+      'All Usage',
+      'Past Month',
+      'Day',
+      'Estimated Market Cost',
+      'Estimated Market Cost',
+      'Model',
+    ]);
 
     const personalOnlyMarkup = renderToStaticMarkup(
       React.createElement(
@@ -126,7 +159,7 @@ describe('UsageAnalyticsSidebar selected labels', () => {
         })
       )
     );
-    expect(personalOnlyMarkup).toContain('Personal');
+    expect(selectValueLabels(personalOnlyMarkup)[0]).toBe('Personal');
 
     const orgViewMarkup = renderToStaticMarkup(
       React.createElement(
@@ -139,6 +172,25 @@ describe('UsageAnalyticsSidebar selected labels', () => {
         })
       )
     );
-    expect(orgViewMarkup).toContain('Acme');
+    expect(selectValueLabels(orgViewMarkup)[0]).toBe('Acme');
+  });
+
+  it('clamps an unknown personal-view organization to personal only', () => {
+    const organizations = [{ organizationId: 'org-1', organizationName: 'Acme' }];
+    expect(resolvePersonalView('missing-org', organizations)).toBe(PERSONAL_VIEW_PERSONAL_ONLY);
+    expect(resolvePersonalView('org-1', organizations)).toBe('org-1');
+
+    const markup = renderToStaticMarkup(
+      React.createElement(
+        UsageAnalyticsSidebar,
+        baseProps({
+          context: 'personal',
+          organizationId: null,
+          organizations,
+          personalView: 'missing-org',
+        })
+      )
+    );
+    expect(selectValueLabels(markup)[0]).toBe('Personal');
   });
 });

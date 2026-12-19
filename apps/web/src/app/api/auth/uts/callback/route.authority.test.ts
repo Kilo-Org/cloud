@@ -116,7 +116,14 @@ beforeEach(() => {
     .mockImplementation(async (value, expected, _kind, _action, operation) => {
       if (value !== state || proof?.generation !== expected.generation || !operation)
         return undefined;
-      const claimedOperation = typeof operation === 'string' ? operation : operation.onClaim(proof);
+      const claimedOperation =
+        typeof operation === 'string'
+          ? operation
+          : 'onClaim' in operation
+            ? operation.onClaim(proof)
+            : proof.facts === null && proof.user_id === operation.userId
+              ? operation.operation
+              : null;
       if (claimedOperation === null) return undefined;
       const claimed = proof;
       proof = undefined;

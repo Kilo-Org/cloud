@@ -134,6 +134,9 @@ export async function consumeSignupJa4(
 
 const SIGNAL_DEADLINE_MS = 500;
 const SIGNAL_CONNECT_TIMEOUT_MS = 200;
+const SIGNAL_CONNECT_DEADLINE_MS = 200;
+const SIGNAL_OPERATION_DEADLINE_MS = 300;
+const SIGNAL_STATEMENT_TIMEOUT_MS = 250;
 const MAX_IN_FLIGHT_REGISTRATIONS = 16;
 const MAX_IN_FLIGHT_BINDS = 8;
 const MAX_IN_FLIGHT_READS = 16;
@@ -164,12 +167,12 @@ export function signupJa4Access(connectionString: string, context: WaitUntil) {
     withIdentityStore(
       connectionString,
       context,
-      store =>
-        store.transaction(async tx => {
-          await tx.execute(sql`SET LOCAL statement_timeout = '250ms'`);
-          return await work(tx);
-        }),
-      { connectionTimeoutMillis: SIGNAL_CONNECT_TIMEOUT_MS }
+      store => store.transaction(work, { statementTimeoutMillis: SIGNAL_STATEMENT_TIMEOUT_MS }),
+      {
+        connectionTimeoutMillis: SIGNAL_CONNECT_TIMEOUT_MS,
+        connectDeadlineMillis: SIGNAL_CONNECT_DEADLINE_MS,
+        operationDeadlineMillis: SIGNAL_OPERATION_DEADLINE_MS,
+      }
     );
   return {
     register: async (txHash: Uint8Array, ja4: string) => {

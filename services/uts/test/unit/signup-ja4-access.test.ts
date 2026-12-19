@@ -1,0 +1,231 @@
+import pg from 'pg';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { IdentityStore, type WaitUntil } from '../../src/db/client';
+import { signupJa4Access } from '../../src/signin/signup/ja4';
+
+const CONNECTION_STRING = 'postgres://user@127.0.0.1:5432/db';
+const TX_HASH = new Uint8Array(32).fill(1);
+const BINDER_HASH = new Uint8Array(32).fill(2);
+
+type RecordedQuery = { text: string; values: readonly unknown[]; arrayRowMode: boolean };
+
+let queries: RecordedQuery[] = [];
+let ends = 0;
+let onQuery: ((query: RecordedQuery) => Promise<void> | void) | undefined;
+let onConnect: (() => Promise<void> | void) | undefined;
+
+function queryParts(arg: unknown, values?: readonly unknown[]): RecordedQuery {
+  if (typeof arg === 'string') return { text: arg, values: values ?? [], arrayRowMode: false };
+  const query = arg as { text?: string; values?: readonly unknown[]; rowMode?: string };
+  return {
+    text: query.text ?? '',
+    values: query.values ?? values ?? [],
+    arrayRowMode: query.rowMode === 'array',
+  };
+}
+
+function collector(): { context: WaitUntil; promises: Promise<unknown>[] } {
+  const promises: Promise<unknown>[] = [];
+  return { context: { waitUntil: promise => void promises.push(promise) }, promises };
+}
+
+beforeEach(() => {
+  queries = [];
+  ends = 0;
+  onQuery = undefined;
+  onConnect = undefined;
+  vi.spyOn(pg.Client.prototype, 'connect').mockImplementation(async function (this: pg.Client) {
+    if (onConnect !== undefined) await onConnect();
+  });
+  vi.spyOn(pg.Client.prototype, 'end').mockImplementation(async function (this: pg.Client) {
+    ends += 1;
+  });
+  vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (
+    this: pg.Client,
+    arg: unknown,
+    values?: readonly unknown[]
+  ) {
+    const query = queryParts(arg, values);
+    queries.push(query);
+    const text = query.text;
+    const returning = text.toLowerCase().includes('returning');
+    const command =
+      text === 'COMMIT'
+        ? 'COMMIT'
+        : text.startsWith('BEGIN')
+          ? 'BEGIN'
+          : text.trimStart().startsWith('insert')
+            ? 'INSERT'
+            : 'UPDATE';
+    const result = {
+      command,
+      rowCount: command === 'UPDATE' || command === 'INSERT' ? 1 : 0,
+      rows: returning ? [query.arrayRowMode ? ['fake_ja4'] : { ja4: 'fake_ja4' }] : [],
+      fields: [],
+    };
+    const hook = onQuery?.(query);
+    return hook === undefined ? Promise.resolve(result) : hook.then(() => result);
+  } as never);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe('IdentityStore transaction statement timeout', () => {
+  it('keeps the default BEGIN batch unchanged and batches a custom statement timeout', async () => {
+    const recorded: string[] = [];
+    const client = {
+      query: async (arg: unknown) => {
+        const text = typeof arg === 'string' ? arg : (arg as { text: string }).text;
+        recorded.push(text);
+        return {
+          rows: [],
+          fields: [],
+          rowCount: 0,
+          command: text === 'COMMIT' ? 'COMMIT' : 'BEGIN',
+        };
+      },
+    };
+    const store = new IdentityStore(client as unknown as pg.Client);
+
+    await store.transaction(async () => undefined);
+    await store.transaction(async () => undefined, { statementTimeoutMillis: 250 });
+
+    expect(recorded).toHaveLength(4);
+    expect(recorded[0]).toBe(`BEGIN;
+  SET LOCAL statement_timeout = '5s';
+  SET LOCAL lock_timeout = '1s';
+  SET LOCAL idle_in_transaction_session_timeout = '10s';
+  SET LOCAL transaction_timeout = '10s'`);
+    expect(recorded[1]).toBe('COMMIT');
+    expect(recorded[2]).toContain("SET LOCAL statement_timeout = '250ms'");
+    expect(recorded[2].startsWith('BEGIN;')).toBe(true);
+    expect(recorded[3]).toBe('COMMIT');
+    expect(recorded.filter(text => text.includes('SET LOCAL'))).toHaveLength(2);
+  });
+
+  it('rejects invalid statement timeouts before querying or making the store unusable', async () => {
+    let queryCount = 0;
+    const client = {
+      query: async (arg: unknown) => {
+        queryCount += 1;
+        const text = typeof arg === 'string' ? arg : (arg as { text: string }).text;
+        return {
+          rows: [],
+          fields: [],
+          rowCount: 0,
+          command: text === 'COMMIT' ? 'COMMIT' : 'BEGIN',
+        };
+      },
+    };
+    const store = new IdentityStore(client as unknown as pg.Client);
+
+    for (const invalid of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(
+        store.transaction(async () => undefined, { statementTimeoutMillis: invalid })
+      ).rejects.toBeInstanceOf(RangeError);
+    }
+    expect(queryCount).toBe(0);
+
+    await expect(
+      store.transaction(async () => 'ok', { statementTimeoutMillis: 250 })
+    ).resolves.toBe('ok');
+    expect(queryCount).toBe(2);
+  });
+});
+
+describe('signupJa4Access database round trips', () => {
+  it.each(['register', 'bind', 'read'] as const)(
+    '%s runs exactly three client queries with the statement timeout in BEGIN',
+    async operation => {
+      const { context, promises } = collector();
+      const access = signupJa4Access(CONNECTION_STRING, context);
+
+      if (operation === 'register') {
+        await access.register(TX_HASH, 'fake_ja4');
+      } else if (operation === 'bind') {
+        expect(await access.bind(TX_HASH, BINDER_HASH)).toBe(true);
+      } else {
+        expect(await access.read(TX_HASH, BINDER_HASH)).toBe('fake_ja4');
+      }
+      await Promise.all(promises);
+
+      expect(queries).toHaveLength(3);
+      expect(queries[0].text).toContain("SET LOCAL statement_timeout = '250ms'");
+      expect(queries[0].text.startsWith('BEGIN;')).toBe(true);
+      expect(queries[1].text).toMatch(operation === 'register' ? /^\s*insert\b/i : /^\s*update\b/i);
+      expect(queries[1].text).not.toContain('SET LOCAL');
+      expect(queries[2].text).toBe('COMMIT');
+      expect(ends).toBe(1);
+    }
+  );
+});
+
+describe('signupJa4Access socket deadlines', () => {
+  it('aborts a hung connect at 200ms and releases its in-flight slot', async () => {
+    vi.useFakeTimers();
+    const { context, promises } = collector();
+    onConnect = () => new Promise(() => undefined);
+    const access = signupJa4Access(CONNECTION_STRING, context);
+
+    const pending = access.register(TX_HASH, 'fake_ja4');
+    const outcome = pending.then(
+      () => null,
+      (error: unknown) => error
+    );
+    let settled = false;
+    void outcome.then(() => {
+      settled = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(199);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await outcome).toMatchObject({ failure: 'retryable', systemCode: 'ETIMEDOUT' });
+    await Promise.all(promises);
+    expect(ends).toBe(1);
+
+    onConnect = undefined;
+    onQuery = undefined;
+    await expect(access.register(TX_HASH, 'fake_ja4')).resolves.toBeUndefined();
+    expect(ends).toBe(2);
+  });
+
+  it('aborts a hung statement at 300ms, ends the client, and releases its in-flight slot', async () => {
+    vi.useFakeTimers();
+    const { context, promises } = collector();
+    const entered = Promise.withResolvers<void>();
+    onQuery = query => {
+      if (query.text.startsWith('BEGIN')) {
+        entered.resolve();
+        return new Promise(() => undefined);
+      }
+      return undefined;
+    };
+    const access = signupJa4Access(CONNECTION_STRING, context);
+
+    const pending = access.register(TX_HASH, 'fake_ja4');
+    const outcome = pending.then(
+      () => null,
+      (error: unknown) => error
+    );
+    let settled = false;
+    void outcome.then(() => {
+      settled = true;
+    });
+
+    await entered.promise;
+    await vi.advanceTimersByTimeAsync(299);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await outcome).toMatchObject({ failure: 'retryable', systemCode: 'ETIMEDOUT' });
+    await Promise.all(promises);
+    expect(ends).toBe(1);
+
+    onQuery = undefined;
+    await expect(access.register(TX_HASH, 'fake_ja4')).resolves.toBeUndefined();
+    expect(ends).toBe(2);
+  });
+});

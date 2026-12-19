@@ -151,8 +151,9 @@ export const TRANSACTION_LOCK_TIMEOUT = '1s';
 
 // Put the bounds in the same round trip as BEGIN, so even an interrupted caller leaves a
 // bounded transaction. Hyperdrive holds this backend until COMMIT/ROLLBACK.
+const DEFAULT_STATEMENT_TIMEOUT = '5s';
 const BEGIN_BOUNDED = `BEGIN;
-  SET LOCAL statement_timeout = '5s';
+  SET LOCAL statement_timeout = '${DEFAULT_STATEMENT_TIMEOUT}';
   SET LOCAL lock_timeout = '${TRANSACTION_LOCK_TIMEOUT}';
   SET LOCAL idle_in_transaction_session_timeout = '10s';
   SET LOCAL transaction_timeout = '10s'`;
@@ -160,10 +161,25 @@ const BEGIN_BOUNDED = `BEGIN;
 export type IdentityStoreTransactionOptions = {
   isolationLevel?: 'read committed' | 'repeatable read' | 'serializable';
   accessMode?: 'read only' | 'read write';
+  /** Positive integer milliseconds for `SET LOCAL statement_timeout`, batched into `BEGIN`. */
+  statementTimeoutMillis?: number;
 };
 
+function validateStatementTimeout(statementTimeoutMillis: number | undefined): void {
+  if (
+    statementTimeoutMillis !== undefined &&
+    (!Number.isInteger(statementTimeoutMillis) || statementTimeoutMillis <= 0)
+  ) {
+    throw new RangeError('statementTimeoutMillis must be a positive integer');
+  }
+}
+
 function beginBounded(options: IdentityStoreTransactionOptions): string {
-  if (options.isolationLevel === undefined && options.accessMode === undefined) {
+  if (
+    options.isolationLevel === undefined &&
+    options.accessMode === undefined &&
+    options.statementTimeoutMillis === undefined
+  ) {
     return BEGIN_BOUNDED;
   }
   const isolation =
@@ -173,8 +189,16 @@ function beginBounded(options: IdentityStoreTransactionOptions): string {
         ? 'SERIALIZABLE'
         : 'READ COMMITTED';
   const access = options.accessMode === 'read only' ? 'READ ONLY' : 'READ WRITE';
-  return `BEGIN TRANSACTION ISOLATION LEVEL ${isolation} ${access};
-  SET LOCAL statement_timeout = '5s';
+  const begin =
+    options.isolationLevel === undefined && options.accessMode === undefined
+      ? 'BEGIN'
+      : `BEGIN TRANSACTION ISOLATION LEVEL ${isolation} ${access}`;
+  const statementTimeout =
+    options.statementTimeoutMillis === undefined
+      ? DEFAULT_STATEMENT_TIMEOUT
+      : `${options.statementTimeoutMillis}ms`;
+  return `${begin};
+  SET LOCAL statement_timeout = '${statementTimeout}';
   SET LOCAL lock_timeout = '${TRANSACTION_LOCK_TIMEOUT}';
   SET LOCAL idle_in_transaction_session_timeout = '10s';
   SET LOCAL transaction_timeout = '10s'`;
@@ -216,6 +240,7 @@ export class IdentityStore {
     work: (tx: UtsDb) => PromiseLike<Result>,
     options: IdentityStoreTransactionOptions = {}
   ): Promise<Result> {
+    validateStatementTimeout(options.statementTimeoutMillis);
     this.#assertAvailable();
     if (this.#activeQueries > 0) {
       throw new Error('Await outstanding identity-store queries before starting a transaction');

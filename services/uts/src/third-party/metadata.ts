@@ -18,7 +18,8 @@ import { readBoundedBody, withTimeoutSignal } from '@kilocode/worker-utils';
  * - the answer must be `200` (or `304` for a revalidation) with a JSON content type and at most
  *   8 KiB of body, read as a stream that stops at the limit, within 5 seconds in all;
  * - the cache time comes from `Cache-Control: max-age`, bounded to 5 minutes to 24 hours, 1 hour
- *   when the answer names none (`no-store`, `no-cache` and `max-age=0` clamp to the 5-minute floor).
+ *   when the answer names none; `no-store` and unqualified `private` refuse the answer, while
+ *   `no-cache` and `max-age=0` clamp to the 5-minute floor.
  */
 
 /** The longest document body UTS reads. The identity store keeps at most 16 KiB of its JSON text. */
@@ -404,40 +405,113 @@ export type MetadataFetchOutcome =
 export const CLIENT_ID_MISMATCH_REASON = 'document names another client id';
 
 /**
- * The cache time of an answer: `s-maxage`, else `max-age`, within the 5-minute to 24-hour bounds,
- * the default without either. UTS is a shared cache, so `s-maxage` overrides `max-age` and
- * `private` forbids storing (RFC 9111 sections 5.2.2.7 and 5.2.2.10). `no-store`, `no-cache`,
- * `private` and a zero age clamp to the 5-minute floor so multi-step authorization and
- * device-grant transactions stay fresh within the per-network fetch limit.
+ * The refusal of a document whose Cache-Control forbids shared-cache storage (RFC 9111
+ * section 3 and the no-store and unqualified private directives of section 5.2).
  */
-export function cacheSecondsOf(cacheControl: string | null): number {
-  const directives = (cacheControl ?? '')
-    .toLowerCase()
-    .split(',')
-    .map(part => part.trim());
+export const CLIENT_METADATA_NOT_CACHEABLE_REASON = 'not cacheable';
+
+type CacheDirective = { name: string; value: string | undefined };
+
+/** Splits a Cache-Control value on commas outside quoted strings (RFC 9111 section 5.2). */
+function splitCacheControl(value: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let quoted = false;
+  let escaped = false;
+  for (let index = 0; index < value.length; index += 1) {
+    const character = value[index];
+    if (escaped) {
+      escaped = false;
+    } else if (quoted && character === '\\') {
+      escaped = true;
+    } else if (character === '"') {
+      quoted = !quoted;
+    } else if (character === ',' && !quoted) {
+      parts.push(value.slice(start, index));
+      start = index + 1;
+    }
+  }
+  parts.push(value.slice(start));
+  return parts;
+}
+
+function parseCacheControl(cacheControl: string | null): CacheDirective[] {
+  const directives: CacheDirective[] = [];
+  for (const part of splitCacheControl(cacheControl ?? '')) {
+    const trimmed = part.trim();
+    if (trimmed.length === 0) continue;
+    const separator = trimmed.indexOf('=');
+    if (separator === -1) {
+      directives.push({ name: trimmed.toLowerCase(), value: undefined });
+      continue;
+    }
+    const name = trimmed.slice(0, separator).trim().toLowerCase();
+    let value = trimmed.slice(separator + 1).trim();
+    if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
+      value = value.slice(1, -1).replace(/\\(.)/g, '$1');
+    }
+    directives.push({ name, value });
+  }
+  return directives;
+}
+
+type CachePolicy = { seconds: number | null; omitEtag: boolean };
+
+function cachePolicyOf(cacheControl: string | null): CachePolicy {
+  const directives = parseCacheControl(cacheControl);
+  const omitEtag = directives.some(
+    directive =>
+      directive.name === 'private' &&
+      directive.value !== undefined &&
+      directive.value.split(/[,\s]+/).some(field => field.toLowerCase() === 'etag')
+  );
   if (
-    directives.includes('no-store') ||
-    directives.includes('no-cache') ||
-    directives.includes('private')
+    directives.some(
+      directive =>
+        directive.name === 'no-store' ||
+        (directive.name === 'private' && directive.value === undefined)
+    )
   ) {
-    return CLIENT_METADATA_MIN_CACHE_SECONDS;
+    return { seconds: null, omitEtag };
+  }
+  if (
+    directives.some(directive => directive.name === 'no-cache' && directive.value === undefined)
+  ) {
+    return { seconds: CLIENT_METADATA_MIN_CACHE_SECONDS, omitEtag };
   }
   let maxAge: string | undefined;
   let sharedMaxAge: string | undefined;
   for (const directive of directives) {
-    const match = /^(s-maxage|max-age)=(\d{1,10})$/.exec(directive);
-    if (match?.[1] === 's-maxage') {
-      sharedMaxAge ??= match[2];
-    } else if (match !== null) {
-      maxAge ??= match[2];
+    if (directive.value === undefined || !/^\d{1,10}$/.test(directive.value)) continue;
+    if (directive.name === 's-maxage') {
+      sharedMaxAge ??= directive.value;
+    } else if (directive.name === 'max-age') {
+      maxAge ??= directive.value;
     }
   }
   const age = sharedMaxAge ?? maxAge;
   const seconds = age === undefined ? CLIENT_METADATA_DEFAULT_CACHE_SECONDS : Number(age);
-  return Math.min(
-    CLIENT_METADATA_MAX_CACHE_SECONDS,
-    Math.max(CLIENT_METADATA_MIN_CACHE_SECONDS, seconds)
-  );
+  return {
+    seconds: Math.min(
+      CLIENT_METADATA_MAX_CACHE_SECONDS,
+      Math.max(CLIENT_METADATA_MIN_CACHE_SECONDS, seconds)
+    ),
+    omitEtag,
+  };
+}
+
+/**
+ * The cache time of an answer: `s-maxage`, else `max-age`, within the 5-minute to 24-hour bounds,
+ * the default without either. UTS is a shared cache, so `s-maxage` overrides `max-age` and
+ * `no-store` or unqualified `private` forbids storing the answer at all, answered as null
+ * (RFC 9111 section 3 and the no-store and unqualified private directives of section 5.2).
+ * `no-cache` and a zero age clamp to the 5-minute
+ * floor so multi-step authorization and device-grant transactions stay fresh within the
+ * per-network fetch limit; qualified `no-cache` and `private` name fields only and stay
+ * storable, with `fetchClientMetadata` omitting the ETag when `private` names `etag`.
+ */
+export function cacheSecondsOf(cacheControl: string | null): number | null {
+  return cachePolicyOf(cacheControl).seconds;
 }
 
 /**
@@ -504,12 +578,11 @@ async function fetchClientMetadataWithSignal(
   const cacheControl = response.headers.get('Cache-Control');
   if (response.status === 304) {
     void response.body?.cancel().catch(() => undefined);
-    return etag !== null
-      ? {
-          kind: 'not_modified',
-          cacheSeconds: cacheSecondsOf(cacheControl),
-        }
-      : { kind: 'refused', reason: 'unexpected 304' };
+    if (etag === null) return { kind: 'refused', reason: 'unexpected 304' };
+    const cacheSeconds = cacheSecondsOf(cacheControl);
+    return cacheSeconds === null
+      ? { kind: 'refused', reason: CLIENT_METADATA_NOT_CACHEABLE_REASON }
+      : { kind: 'not_modified', cacheSeconds };
   }
 
   if (response.status !== 200) {
@@ -520,6 +593,12 @@ async function fetchClientMetadataWithSignal(
     return response.status >= 500 || response.status === 429 || response.status === 408
       ? { kind: 'unavailable', reason: `status ${response.status}` }
       : { kind: 'refused', reason: `status ${response.status}` };
+  }
+  const cachePolicy = cachePolicyOf(cacheControl);
+  const cacheSeconds = cachePolicy.seconds;
+  if (cacheSeconds === null) {
+    void response.body?.cancel().catch(() => undefined);
+    return { kind: 'refused', reason: CLIENT_METADATA_NOT_CACHEABLE_REASON };
   }
   if (!isJsonContentType(response.headers.get('Content-Type'))) {
     void response.body?.cancel().catch(() => undefined);
@@ -555,7 +634,10 @@ async function fetchClientMetadataWithSignal(
   return {
     kind: 'document',
     metadata: parsed.data,
-    etag: responseEtag !== null && responseEtag.length <= MAX_ETAG_LENGTH ? responseEtag : null,
-    cacheSeconds: cacheSecondsOf(cacheControl),
+    etag:
+      !cachePolicy.omitEtag && responseEtag !== null && responseEtag.length <= MAX_ETAG_LENGTH
+        ? responseEtag
+        : null,
+    cacheSeconds,
   };
 }

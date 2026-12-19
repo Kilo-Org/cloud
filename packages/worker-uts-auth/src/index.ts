@@ -72,8 +72,9 @@ type UtsConfig = UserBearerEnv & {
  *
  * `runtimeActor` names the one workload of a runtime-lease scope (registry issuance
  * `runtime_lease`): the route then accepts only a token that this workload holds for the user,
- * with `client_id`, `req` and the single `act.sub` all naming it. A route without it refuses every
- * delegated token.
+ * with `client_id`, `req` and the single `act.sub` all naming it. A route without `runtimeActor`
+ * may still admit delegated tokens through `actorWorkloads` (when `authorizeCaller` is absent) or
+ * `authorizeCaller`; only a route with none of the three refuses delegated tokens.
  */
 export type UtsUserRoute = {
   scope: string;
@@ -83,9 +84,11 @@ export type UtsUserRoute = {
   runtimeActor?: string;
   /**
    * The STS workloads whose durable workflow grants (`POST /internal/workflow-tokens`) may mint a
-   * token for this route, from a fixed per-service list. A delegated token is accepted only when
-   * its one `act.sub` is on this list; every other route refuses a token that acts for a user on
-   * another party's behalf.
+   * token for this route, from a fixed per-service list. It applies only when the route has no
+   * `runtimeActor` and no `authorizeCaller`: a delegated token is then accepted only with a
+   * `workflow_grant`, `req` equal to its single `act.sub`, no nested `act`, and `act.sub` listed
+   * here. A `runtimeActor` or `authorizeCaller` route decides delegated admission through its own
+   * contract; a route with none of the three refuses delegated tokens.
    */
   actorWorkloads?: readonly string[];
   authorizeCaller?: (claims: UtsAccessTokenClaims) => boolean;

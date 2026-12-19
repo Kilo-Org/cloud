@@ -980,14 +980,24 @@ describe('Vercel exchanged function tokens', () => {
     expect(isVercelExchangedFunctionToken(valid, 'https://oidc.vercel.com/acme')).toBe(true);
   });
 
+  function withOwner(owner: unknown): Record<string, unknown> {
+    const slug = String(owner);
+    return {
+      ...valid,
+      owner,
+      iss: `https://oidc.vercel.com/${slug}`,
+      act: { aud: `https://vercel.com/${slug}` },
+    };
+  }
+
   it.each([
-    ['a non-string owner', { ...valid, owner: 1 }],
-    ['an empty owner', { ...valid, owner: '' }],
-    ['a nested owner', { owner: 'acme/project', iss: 'https://oidc.vercel.com/acme/project' }],
+    ['a non-string owner', withOwner(1)],
+    ['an empty owner', withOwner('')],
+    ['a nested owner', withOwner('acme/project')],
     ['a mismatched issuer', { ...valid, iss: 'https://oidc.vercel.com/other' }],
     ['a missing act', { owner: 'acme', iss: 'https://oidc.vercel.com/acme' }],
     ['a null act', { ...valid, act: null }],
-    ['an array act', { ...valid, act: [] }],
+    ['an array act', { ...valid, act: Object.assign([], { aud: 'https://vercel.com/acme' }) }],
     ['a nested act', { ...valid, act: { aud: 'https://vercel.com/acme', act: {} } }],
     ['an act without aud', { ...valid, act: {} }],
     ['an act with another audience', { ...valid, act: { aud: 'https://vercel.com/other' } }],

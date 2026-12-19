@@ -1,4 +1,4 @@
-import { Effect, Ref, Stream } from 'effect';
+import { Effect, Option, Ref, Stream } from 'effect';
 import type { AskOptions } from './ask.js';
 import { isFull } from './compact.js';
 import {
@@ -49,18 +49,19 @@ const defaultMaxRounds = 24;
 
 /**
  * One question beats the session, and the session beats the catalog. The
- * catalog is only asked when nobody named a number, so the usual path costs
- * no lookup. A catalog that cannot answer is not an error here — the package
- * falls back rather than refusing to ask the question.
+ * catalog was asked once when the session opened, so there is no lookup here.
+ * A catalog that could not answer leaves the package falling back rather than
+ * refusing to ask the question.
  */
-const ceilingOf = (wiring: Wiring, options: AskOptions | undefined): Effect.Effect<number> => {
+const ceilingOf = (wiring: Wiring, options: AskOptions | undefined): number => {
   const named = options?.maxTokens ?? wiring.maxTokens;
-  return named === undefined
-    ? wiring.catalog.facts(wiring.model).pipe(
-        Effect.map(facts => facts.maxOutputTokens ?? defaultMaxTokens),
-        Effect.orElseSucceed(() => defaultMaxTokens)
-      )
-    : Effect.succeed(named);
+  if (named !== undefined) {
+    return named;
+  }
+  return Option.match(wiring.facts, {
+    onNone: () => defaultMaxTokens,
+    onSome: facts => facts.maxOutputTokens ?? defaultMaxTokens,
+  });
 };
 
 /** The stream one question answers with. */
@@ -84,7 +85,7 @@ const requestFor = (round: Round, offer: boolean): Effect.Effect<ModelRequest> =
     /* Everything from the last summary onward. Before the first compaction
        that is every turn, and the call costs one scan of a list already held. */
     const asked = sinceSummary(turns);
-    const maxTokens = yield* ceilingOf(wiring, round.options);
+    const maxTokens = ceilingOf(wiring, round.options);
     const tools = offer ? definitionsOf(wiring.tools, wiring.inlineFor) : [];
     return {
       prompt: wiring.assembler.assemble({ system: wiring.system, turns: asked }),
@@ -96,11 +97,15 @@ const requestFor = (round: Round, offer: boolean): Effect.Effect<ModelRequest> =
     };
   });
 
+/** The tool-call decision for the round that just finished. */
+type Settled = Ref.Ref<Option.Option<readonly ToolCall[]>>;
+
 /** Everything one round hears, kept where it belongs. */
 const heard = (
   round: Round,
   offered: boolean,
-  event: ModelEvent
+  event: ModelEvent,
+  settled: Settled
 ): Effect.Effect<void, StoreError> => {
   switch (event.kind) {
     case 'delta': {
@@ -116,9 +121,17 @@ const heard = (
       return called(round.exchange.spoken, event.call);
     }
     case 'done': {
-      return Effect.andThen(endRound(round.wiring, round.exchange, event), () =>
-        closedRound(round, offered)
-      );
+      return Effect.gen(function* () {
+        const turn = yield* endRound(round.wiring, round.exchange, event);
+        const calls = offered && event.stop === 'tools' ? callsIn(turn) : [];
+        yield* Ref.set(settled, Option.some(calls));
+        /* The write happens while the `done` event is still being handled, so
+           a caller that closes the session on the last event cannot lose the
+           exchange between the event and the end of the stream. */
+        if (calls.length === 0) {
+          yield* commit(round.wiring, round.exchange);
+        }
+      });
     }
     /* Made here, from a tool, and never by the model. It is on the stream for
        the caller to show, and there is nothing to collect. */
@@ -132,42 +145,17 @@ const heard = (
 const mayContinue = (wiring: Wiring, rounds: number): Effect.Effect<boolean> =>
   Effect.map(isFull(wiring), full => !full && rounds < (wiring.maxRounds ?? defaultMaxRounds));
 
-/** Whether the round that just ended was the last one this exchange gets. */
-const endsRound = (
-  round: Round,
-  offered: boolean
-): Effect.Effect<readonly ToolCall[], StoreError> =>
-  Effect.gen(function* () {
-    const stop = yield* Ref.get(round.exchange.stop);
-    const written = yield* Ref.get(round.exchange.written);
-    const last = written.at(-1);
-    const calls = last === undefined ? [] : callsIn(last);
-    return !offered || stop !== 'tools' || calls.length === 0 ? [] : calls;
-  });
-
-/**
- * Writes the exchange as soon as the round that ends it has ended.
- *
- * The write happens while the `done` event is still being handled, so a caller
- * that closes the session on the last event cannot lose the exchange between
- * the event and the end of the stream.
- */
-const closedRound = (round: Round, offered: boolean): Effect.Effect<void, StoreError> =>
-  Effect.gen(function* () {
-    const next = yield* endsRound(round, offered);
-    if (next.length === 0) {
-      yield* commit(round.wiring, round.exchange);
-    }
-  });
-
-const roundsFrom = (round: Round, offer: boolean): Answer =>
+const roundsFrom = (round: Round, offer: boolean, rounds = 1): Answer =>
   Stream.unwrap(
-    Effect.map(Effect.andThen(nextRound(round.exchange), requestFor(round, offer)), request =>
-      round.wiring.client.stream(request).pipe(
-        Stream.tap(event => heard(round, offer, event)),
-        Stream.concat(Stream.unwrap(afterRound(round, offer)))
-      )
-    )
+    Effect.gen(function* () {
+      yield* nextRound(round.exchange);
+      const request = yield* requestFor(round, offer);
+      const settled = yield* Ref.make<Option.Option<readonly ToolCall[]>>(Option.none());
+      return round.wiring.client.stream(request).pipe(
+        Stream.tap(event => heard(round, offer, event, settled)),
+        Stream.concat(Stream.unwrap(afterRound(round, rounds, settled)))
+      );
+    })
   );
 
 /**
@@ -176,33 +164,44 @@ const roundsFrom = (round: Round, offer: boolean): Answer =>
  * The results reach the caller as events of their own, so a harness can show
  * what its tools did without reading the transcript back.
  */
-const answering = (round: Round, calls: ReturnType<typeof callsIn>): Effect.Effect<Answer> =>
+const answering = (
+  round: Round,
+  calls: readonly ToolCall[],
+  rounds: number
+): Effect.Effect<Answer> =>
   Effect.gen(function* () {
     const results = yield* runCalls(round.wiring, calls);
     yield* collect(round.wiring, round.exchange, yield* resultsTurn(round.wiring, results));
-    const rounds = yield* Ref.get(round.exchange.rounds);
     const again = yield* mayContinue(round.wiring, rounds);
     const events = results.map((result): ModelEvent => ({ kind: 'toolResult', result }));
-    return Stream.concat(Stream.fromIterable(events), roundsFrom(round, again));
+    return Stream.concat(Stream.fromIterable(events), roundsFrom(round, again, rounds + 1));
   });
 
 /**
  * What happens when a round's stream ends: either the exchange is written, or
  * the tools run and the model is asked again.
  */
-const afterRound = (round: Round, offered: boolean): Effect.Effect<Answer, StoreError> =>
+const afterRound = (
+  round: Round,
+  rounds: number,
+  settled: Settled
+): Effect.Effect<Answer, StoreError> =>
   Effect.gen(function* () {
-    const calls = yield* endsRound(round, offered);
-    if (calls.length === 0) {
-      /* The `done` handler writes it, so a stream that ends without one still
-         has this path to fall back on. */
-      const answered = yield* Ref.get(round.exchange.answered);
-      if (!answered) {
-        yield* commit(round.wiring, round.exchange);
-      }
-      return Stream.empty;
-    }
-    return yield* answering(round, calls);
+    const decided = yield* Ref.get(settled);
+    return yield* Option.match(decided, {
+      onNone: () =>
+        Effect.gen(function* () {
+          /* The `done` handler writes it, so a stream that ends without one
+             still has this path to fall back on. */
+          const answered = yield* Ref.get(round.exchange.answered);
+          if (!answered) {
+            yield* commit(round.wiring, round.exchange);
+          }
+          return Stream.empty;
+        }),
+      onSome: calls =>
+        calls.length === 0 ? Effect.succeed(Stream.empty) : answering(round, calls, rounds),
+    });
   });
 
 export type { Answer, Round };

@@ -57,15 +57,15 @@ const defaultCompactAt = 0.8;
  * context before the next question. A catalog that names no window never
  * compacts: guessing one could truncate a conversation that fit.
  */
-const windowOf = (wiring: Wiring): Effect.Effect<Option.Option<number>> =>
-  wiring.catalog.facts(wiring.model).pipe(
-    Effect.map(facts => Option.fromNullishOr(facts.contextWindow)),
-    Effect.orElseSucceed(() => Option.none())
-  );
+const windowOf = (wiring: Wiring): Option.Option<number> =>
+  Option.match(wiring.facts, {
+    onNone: () => Option.none(),
+    onSome: facts => Option.fromNullishOr(facts.contextWindow),
+  });
 
 const isFull = (wiring: Wiring): Effect.Effect<boolean> =>
-  Effect.zipWith(Ref.get(wiring.prompted), windowOf(wiring), (prompted, window) =>
-    Option.match(window, {
+  Effect.map(Ref.get(wiring.prompted), prompted =>
+    Option.match(windowOf(wiring), {
       onNone: () => false,
       onSome: size => prompted >= size * (wiring.compactAt ?? defaultCompactAt),
     })

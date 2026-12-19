@@ -1,5 +1,6 @@
 import { Duration, Effect, Layer, Semaphore, Stream } from 'effect';
 import { expect, it } from 'vitest';
+import { ModelCatalog } from './catalog.js';
 import type { ModelEvent, ModelRequest } from './model.js';
 import { recordingStore, runWith, texts } from './session-fixture.js';
 import { type Tool, type ToolCall, ToolFailure, ToolRegistry } from './tool.js';
@@ -161,6 +162,30 @@ it('runs the calls of one turn at once, and leaves a tool to serialise itself', 
   /* The two calls to `serial` do not: its own permit holds the second back. */
   const serial = order.filter(step => step.startsWith('serial'));
   expect(serial).toEqual(['serial in', 'serial out', 'serial in', 'serial out']);
+});
+
+it('looks up the session model facts once across every tool round', async () => {
+  let lookups = 0;
+  const catalog = Layer.succeed(ModelCatalog, {
+    facts: () =>
+      Effect.sync(() => {
+        lookups += 1;
+        return { apiKinds: ['messages'] as const, maxOutputTokens: 2048, contextWindow: 10000 };
+      }),
+  });
+  const { calls } = await runWith({
+    options: { system: 'sys', model: 'claude-opus-5', tools: ['weather'] },
+    tools: registry(saying('weather', 'it rains')),
+    catalog,
+    replies: [
+      { deltas: [], calls: [call('tc_1', 'weather')], stop: 'tools' },
+      { deltas: ['it rains outside'] },
+    ],
+    use: session => Stream.runDrain(session.ask('what is it like out')),
+  });
+
+  expect(lookups).toBe(1);
+  expect(calls.map(request => request.maxTokens)).toEqual([2048, 2048]);
 });
 
 it('stops offering tools at the round ceiling and asks for an answer in words', async () => {

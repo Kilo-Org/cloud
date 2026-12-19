@@ -1,6 +1,6 @@
-import { type Deferred, type Duration, Effect, type Option, PubSub, Ref, type Scope } from 'effect';
+import { type Deferred, type Duration, Effect, Option, PubSub, Ref, type Scope } from 'effect';
 import type { SessionBusyError } from './ask.js';
-import { ModelCatalog, type ModelCatalogService } from './catalog.js';
+import { ModelCatalog, type ModelCatalogService, type ModelFacts } from './catalog.js';
 import { EntropySource, type EntropySourceService } from './entropy.js';
 import {
   type Effort,
@@ -80,6 +80,12 @@ interface Wiring extends Omit<SessionOptions, 'tools'> {
   readonly entropy: EntropySourceService;
   readonly assembler: PromptAssemblerService;
   readonly client: ModelClientService;
+  /**
+   * What the catalog said about the session's model, resolved once when the
+   * session opened. None when the catalog could not answer, which makes the
+   * session fall back rather than fail to open.
+   */
+  readonly facts: Option.Option<ModelFacts>;
   readonly store: Option.Option<SessionStoreService>;
   readonly state: Ref.Ref<Session>;
   readonly totals: Ref.Ref<ModelUsage>;
@@ -177,13 +183,19 @@ const wiringFor = (
 ): Effect.Effect<Wiring, ToolMissingError, SessionContext> =>
   Effect.gen(function* () {
     const tools = yield* resolveTools(options.tools ?? []);
+    const catalog = yield* ModelCatalog;
+    const facts = yield* catalog.facts(options.model).pipe(
+      Effect.map(Option.some),
+      Effect.orElseSucceed(() => Option.none<ModelFacts>())
+    );
     const wiring: Wiring = {
       ...options,
       id: session.id,
       entropy: yield* EntropySource,
       assembler: yield* PromptAssembler,
       client: yield* ModelClient,
-      catalog: yield* ModelCatalog,
+      catalog,
+      facts,
       store: yield* Effect.serviceOption(SessionStore),
       state: yield* Ref.make(session),
       totals: yield* Ref.make(zeroUsage),

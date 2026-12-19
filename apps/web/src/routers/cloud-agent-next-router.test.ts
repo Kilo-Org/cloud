@@ -973,7 +973,7 @@ describe('cloudAgentNextRouter session read failures', () => {
   ] as const)('%s session read failures', (procedure, readMock) => {
     const unavailableMessage = 'Session state is temporarily unavailable. Try again.';
 
-    function read(input: { cloudAgentSessionId: string }) {
+    function read(input: { cloudAgentSessionId: string }): Promise<unknown> {
       return createCaller({ user })[procedure](input);
     }
 

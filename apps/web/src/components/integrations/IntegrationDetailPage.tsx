@@ -6,7 +6,10 @@ import { notFound } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
 import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
+import {
+  canManageOrganization,
+  canManageOrganizationBilling,
+} from '@kilocode/app-shared/organizations';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -140,7 +143,7 @@ const integrationDetailRegistry = {
           organizationId={organizationId}
           success={search.success === 'installed'}
           error={search.error}
-          canManage={!role || canManageOrganizationBilling(role)}
+          canManage={!role || canManageOrganization(role)}
         />
       );
     },

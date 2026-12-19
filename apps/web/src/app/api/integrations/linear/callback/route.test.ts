@@ -25,7 +25,7 @@ import {
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { createSignedToken } from '@/lib/signed-token';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
-import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
 import {
@@ -683,7 +683,7 @@ describe('GET /api/integrations/linear/callback organization authority', () => {
     mockConsumeProviderOAuthAttempt.mockResolvedValue(true);
     mockCancelProviderOAuthAttempt.mockResolvedValue(true);
     mockedVerifyLinearBotLinkState.mockResolvedValue(null);
-    mockedEnsureMemberOrganizationAccess.mockResolvedValue('billing_manager');
+    mockedEnsureMemberOrganizationAccess.mockResolvedValue('admin');
     mockedGetUserFromAuth.mockResolvedValue({
       user: { id: USER_ID },
       authFailedResponse: null,
@@ -727,7 +727,7 @@ describe('GET /api/integrations/linear/callback organization authority', () => {
     expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
       expect.objectContaining({ id: USER_ID }),
       ORGANIZATION_ID,
-      ORGANIZATION_BILLING_ROLES
+      ORGANIZATION_MANAGE_ROLES
     );
     expect(mockConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
     expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
@@ -755,7 +755,7 @@ describe('GET /api/integrations/linear/callback organization authority', () => {
     expect(mockConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
   });
 
-  test.each(['billing_manager', 'admin', 'owner'] as const)(
+  test.each(['admin', 'owner'] as const)(
     'completes an organization install for a %s',
     async role => {
       mockedEnsureMemberOrganizationAccess.mockResolvedValue(role);
@@ -895,7 +895,7 @@ describe('GET /api/integrations/linear/callback organization authority', () => {
     expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
       expect.objectContaining({ id: USER_ID }),
       ORGANIZATION_ID,
-      ORGANIZATION_BILLING_ROLES
+      ORGANIZATION_MANAGE_ROLES
     );
     expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
       expect.objectContaining({ browserSso: {} }),

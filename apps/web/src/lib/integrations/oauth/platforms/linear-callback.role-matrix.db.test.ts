@@ -168,17 +168,20 @@ beforeEach(async () => {
 });
 
 describe('Linear organization install completion roles', () => {
-  it('does not complete an organization install without the organization role', async () => {
-    const { response, attempt } = await completeOrgInstall(users.member);
+  it.each(['billing_manager', 'member'] as const)(
+    'does not complete an organization install as a %s',
+    async role => {
+      const { response, attempt } = await completeOrgInstall(users[role]);
 
-    expect(redirectLocation(response)).toEqual({
-      pathname: `/organizations/${organization.id}/integrations/linear`,
-      error: 'permission_required',
-    });
-    expect(attempt?.status).toBe('pending');
-    expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
-    expect(mockedUpsertLinearInstallation).not.toHaveBeenCalled();
-  });
+      expect(redirectLocation(response)).toEqual({
+        pathname: `/organizations/${organization.id}/integrations/linear`,
+        error: 'permission_required',
+      });
+      expect(attempt?.status).toBe('pending');
+      expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
+      expect(mockedUpsertLinearInstallation).not.toHaveBeenCalled();
+    }
+  );
 
   it('reports a missing organization membership with its own error code', async () => {
     const { response, attempt } = await completeOrgInstall(users.non_member);
@@ -191,7 +194,7 @@ describe('Linear organization install completion roles', () => {
     expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
   });
 
-  it.each(['billing_manager', 'admin', 'owner'] as const)(
+  it.each(['admin', 'owner'] as const)(
     'completes and consumes the attempt for a %s',
     async role => {
       const { response, attempt } = await completeOrgInstall(users[role]);

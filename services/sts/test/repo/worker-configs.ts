@@ -395,24 +395,42 @@ const HyperdriveBindingSchema = z.strictObject({
   remote: z.boolean().optional(),
 });
 
-/** A federated credential: the Worker's own Cloudflare identity exchanged for a cloud role. */
-const FederatedCredentialSchema = z.strictObject({
-  binding: z.string(),
-  provider: z.string(),
-  role_arn: z.string().optional(),
-  region: z.string().optional(),
-  workload_identity_provider: z.string().optional(),
-  service_account: z.string().optional(),
-  scopes: z.array(z.string()).optional(),
-  subject: z.string().optional(),
-  target_url: z.string().optional(),
-  audience: z.string().optional(),
-  identity_provider_id: z.string().optional(),
-  federation_rule_id: z.string().optional(),
-  organization_id: z.string().optional(),
-  workspace_id: z.string().optional(),
-  service_account_id: z.string().optional(),
-});
+/** A federated credential: the Worker's own Cloudflare identity exchanged for a provider role. */
+const FederatedCredentialSchema = z.discriminatedUnion('provider', [
+  z.strictObject({
+    binding: z.string(),
+    provider: z.literal('aws'),
+    role_arn: z.string(),
+    region: z.string(),
+    audience: z.string().optional(),
+  }),
+  z.strictObject({
+    binding: z.string(),
+    provider: z.literal('gcp'),
+    workload_identity_provider: z.string(),
+    service_account: z.string().optional(),
+    scopes: z.array(z.string()).optional(),
+    subject: z.string().optional(),
+    target_url: z.string().optional(),
+    audience: z.string().optional(),
+  }),
+  z.strictObject({
+    binding: z.string(),
+    provider: z.literal('anthropic'),
+    federation_rule_id: z.string(),
+    organization_id: z.string(),
+    service_account_id: z.string().optional(),
+    workspace_id: z.string().optional(),
+    audience: z.string().optional(),
+  }),
+  z.strictObject({
+    binding: z.string(),
+    provider: z.literal('openai'),
+    identity_provider_id: z.string(),
+    service_account_id: z.string(),
+    audience: z.string().optional(),
+  }),
+]);
 
 /** An OIDC token binding: the Worker mints ID tokens for its own identity. */
 const OidcTokenSchema = z.strictObject({
@@ -517,7 +535,9 @@ export const CLASSIFIED_KEYS: Readonly<Record<string, readonly string[]>> = {
   'exports.*': EXPORT_KEYS,
   'secrets_store_secrets[]': Object.keys(SecretsStoreSecretSchema.shape),
   'hyperdrive[]': Object.keys(HyperdriveBindingSchema.shape),
-  'federated_credentials[]': Object.keys(FederatedCredentialSchema.shape),
+  'federated_credentials[]': [
+    ...new Set(FederatedCredentialSchema.options.flatMap(option => Object.keys(option.shape))),
+  ],
   'oidc_tokens[]': Object.keys(OidcTokenSchema.shape),
 };
 
@@ -1197,11 +1217,11 @@ function identityBindingProblems(path: string, block: Block): string[] {
   return [
     ...(block.bindings.federated_credentials ?? []).map(
       credential =>
-        `${block.where}: federated credential ${credential.binding} binds a production identity outside a deployed top level`
+        `${block.where}: federated credential ${credential.binding} binds a Worker identity outside the top level of a deployed wrangler.jsonc`
     ),
     ...(block.bindings.oidc_tokens ?? []).map(
       token =>
-        `${block.where}: OIDC token ${token.binding} binds a production identity outside a deployed top level`
+        `${block.where}: OIDC token ${token.binding} binds a Worker identity outside the top level of a deployed wrangler.jsonc`
     ),
   ];
 }

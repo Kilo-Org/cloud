@@ -389,9 +389,24 @@ describe('federated credential and OIDC token bindings', () => {
     oidc_tokens: [{ binding: 'OIDC', audience: 'https://example.test' }],
   };
   const problems = (where: string) => [
-    `${where}: federated credential KMS binds a production identity outside a deployed top level`,
-    `${where}: OIDC token OIDC binds a production identity outside a deployed top level`,
+    `${where}: federated credential KMS binds a Worker identity outside the top level of a deployed wrangler.jsonc`,
+    `${where}: OIDC token OIDC binds a Worker identity outside the top level of a deployed wrangler.jsonc`,
   ];
+
+  it("fails the parse on a field from another provider's credential", () => {
+    expect(() =>
+      consumer({
+        federated_credentials: [
+          {
+            binding: 'KMS',
+            provider: 'aws',
+            region: 'eu-central-1',
+            service_account: 'signer@example.iam.gserviceaccount.com',
+          },
+        ],
+      })
+    ).toThrow(/Unrecognized key: "service_account"/);
+  });
 
   it('allows them on the top level of a deployed config', () => {
     expect(problemsOf(consumer(identity))).toEqual([]);

@@ -15,13 +15,14 @@ import { buildClassifierUsage } from './classifier-usage';
 import { stsBinding } from './test-support/sts-bundle';
 
 const fetchMock = vi.fn<typeof fetch>();
+const realSetImmediate = globalThis.setImmediate;
 const writerEnv = {
   STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
   KILO_WEB_API_BASE_URL: 'https://web.example.test',
   STS: stsBinding({ INTERNAL_API_SECRET: 'test-secret' }),
 };
 
-async function classifierUsage() {
+async function classifierUsage(index = 0) {
   return buildClassifierUsage(
     MirrorPayloadSchema.parse({
       userId: 'user-1',
@@ -48,9 +49,9 @@ async function classifierUsage() {
       scope: 'efficient',
       conversationKey: 'conversation-1',
       classifierModel: 'test/classifier',
-      contentHash: 'hash',
+      contentHash: index === 0 ? 'hash' : `hash-${index}`,
       kind: 'sync',
-      requestStart: '1767225600123:10',
+      requestStart: `${1767225600123 + index}:10`,
       requestedModel: 'kilo-auto/efficient',
     },
     0.000013,
@@ -107,9 +108,17 @@ function createFakeStorage() {
     deleteAll: vi.fn(async () => {
       entries.clear();
     }),
-    list: vi.fn(async (options?: { limit?: number }) => {
-      const all = [...entries] as Array<[string, unknown]>;
-      return new Map(options?.limit === undefined ? all : all.slice(0, options.limit));
+    list: vi.fn(async (options?: { limit?: number; startAfter?: string }) => {
+      const sorted = ([...entries] as Array<[string, unknown]>).sort(([left], [right]) =>
+        left < right ? -1 : left > right ? 1 : 0
+      );
+      let start = 0;
+      if (options?.startAfter !== undefined) {
+        while (start < sorted.length && sorted[start][0] <= options.startAfter) start += 1;
+      }
+      // Storage returns at most one bounded page per list() call.
+      const limit = Math.min(options?.limit ?? 128, 128);
+      return new Map(sorted.slice(start, start + limit));
     }),
   };
 }
@@ -339,6 +348,53 @@ describe('AutoRoutingDecisionCacheDO', () => {
 
     expect(storage.deleteAll).not.toHaveBeenCalled();
     expect([...storage.entries.keys()]).toEqual(['unknown']);
+  });
+
+  it('paginates the alarm sweep across all storage pages before reclaiming or scheduling', async () => {
+    const { cacheDO, storage } = createCacheDO();
+    const now = Date.now();
+    const expiredAt = now - 31 * 60 * 1000;
+    for (let index = 0; index < 128; index += 1) {
+      storage.entries.set(`a-${String(index).padStart(3, '0')}`, {
+        value: classification,
+        storedAt: expiredAt,
+      });
+    }
+    const usage = await classifierUsage();
+    const usageKey = `usage:${usage.core.id}`;
+    const retryAt = now + 40 * 60 * 1000;
+    storage.entries.set(usageKey, {
+      usage,
+      attempts: 1,
+      firstAttemptAt: now,
+      nextAttemptAt: retryAt,
+    });
+    storage.entries.set('z-expired', { value: classification, storedAt: expiredAt });
+    storage.entries.set('z-live', { value: classification, storedAt: now });
+    storage.entries.set('zz-unrecognized', { value: classification });
+    storage.clearAlarmForTest();
+    storage.list.mockClear();
+    storage.delete.mockClear();
+
+    await cacheDO.alarm();
+
+    expect(storage.list).toHaveBeenCalledTimes(2);
+    expect(storage.list).toHaveBeenNthCalledWith(1, { limit: 128 });
+    expect(storage.list).toHaveBeenNthCalledWith(2, {
+      startAfter: 'a-127',
+      limit: 128,
+    });
+    expect(storage.deleteAll).not.toHaveBeenCalled();
+    expect(storage.delete).toHaveBeenCalledTimes(2);
+    expect(
+      storage.delete.mock.calls.map(([keys]) => (Array.isArray(keys) ? keys.length : 1))
+    ).toEqual([128, 1]);
+    expect(storage.entries.has('a-000')).toBe(false);
+    expect(storage.entries.has('z-expired')).toBe(false);
+    expect(storage.entries.has('z-live')).toBe(true);
+    expect(storage.entries.has(usageKey)).toBe(true);
+    expect(storage.entries.has('zz-unrecognized')).toBe(true);
+    await expect(storage.getAlarm()).resolves.toBe(now + 30 * 60 * 1000);
   });
 });
 
@@ -621,6 +677,133 @@ describe('classifier usage retries', () => {
     expect(storage.deleteAll).not.toHaveBeenCalled();
     expect(storage.entries.has('model:concurrent')).toBe(true);
     await expect(storage.getAlarm()).resolves.toBe(concurrentAlarm);
+  });
+
+  it('batches retry leases and outcomes while draining due usage with bounded concurrency', async () => {
+    const { cacheDO, storage } = createCacheDO();
+    const now = Date.now();
+    const usages = await Promise.all(
+      Array.from({ length: 13 }, (_, index) => classifierUsage(index))
+    );
+    const entries = usages
+      .map(usage => ({ usage, key: `usage:${usage.core.id}` }))
+      .sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0));
+    for (const { usage, key } of entries) {
+      storage.entries.set(key, {
+        usage,
+        attempts: 1,
+        firstAttemptAt: now,
+        nextAttemptAt: now - 1,
+      });
+    }
+    const succeededByUsageId = new Map(
+      entries.slice(0, 8).map(({ usage }) => [usage.core.id, usage])
+    );
+    let inFlight = 0;
+    let maxInFlight = 0;
+    fetchMock.mockImplementation(async (_input, init) => {
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
+      const usageId = body?.core?.id as string;
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise<void>(resolve => realSetImmediate(resolve));
+      inFlight -= 1;
+      const succeededUsage = succeededByUsageId.get(usageId);
+      if (!succeededUsage) return Response.json({ status: 'not_recorded', result: null });
+      return Response.json({
+        status: 'recorded',
+        result: {
+          usageId,
+          createdAt: succeededUsage.core.created_at,
+          newMicrodollarsUsed: succeededUsage.core.cost,
+        },
+      });
+    });
+    storage.clearAlarmForTest();
+    storage.put.mockClear();
+    storage.delete.mockClear();
+    storage.getAlarm.mockClear();
+    storage.setAlarm.mockClear();
+    storage.deleteAll.mockClear();
+
+    await cacheDO.alarm();
+
+    expect(maxInFlight).toBe(6);
+    expect(fetchMock).toHaveBeenCalledTimes(13);
+    expect(
+      storage.put.mock.calls.map(([arg]) => (typeof arg === 'string' ? 1 : Object.keys(arg).length))
+    ).toEqual([13, 4, 1]);
+    expect(
+      storage.delete.mock.calls.map(([keys]) => (Array.isArray(keys) ? keys.length : 1))
+    ).toEqual([6, 2]);
+    expect(storage.put.mock.calls[0]?.[0]).toEqual(
+      Object.fromEntries(
+        entries.map(({ key, usage }) => [
+          key,
+          expect.objectContaining({
+            usage: toUsageRecordWireBody(usage),
+            nextAttemptAt: now + 160_000,
+          }),
+        ])
+      )
+    );
+    expect(storage.getAlarm).toHaveBeenCalledTimes(1);
+    expect(storage.setAlarm).toHaveBeenCalledTimes(1);
+    expect(storage.deleteAll).not.toHaveBeenCalled();
+    expect([...storage.entries.keys()].sort()).toEqual(
+      entries.slice(8).map(({ key }) => key).sort()
+    );
+    for (const { key, usage } of entries.slice(8)) {
+      expect(storage.entries.get(key)).toEqual(
+        expect.objectContaining({
+          usage: toUsageRecordWireBody(usage),
+          attempts: 2,
+          nextAttemptAt: now + 2000,
+        })
+      );
+    }
+    await expect(storage.getAlarm()).resolves.toBe(now + 2000);
+  });
+
+  it('splits retry lease writes into batches of at most 128 keys', async () => {
+    const { cacheDO, storage } = createCacheDO();
+    const now = Date.now();
+    const usages = await Promise.all(
+      Array.from({ length: 130 }, (_, index) => classifierUsage(index))
+    );
+    for (const usage of usages) {
+      storage.entries.set(`usage:${usage.core.id}`, {
+        usage,
+        attempts: 0,
+        firstAttemptAt: now,
+        nextAttemptAt: now - 1,
+      });
+    }
+    fetchMock.mockImplementation(async () =>
+      Response.json({ status: 'not_recorded', result: null })
+    );
+    storage.clearAlarmForTest();
+    storage.put.mockClear();
+    storage.delete.mockClear();
+    storage.getAlarm.mockClear();
+    storage.setAlarm.mockClear();
+    storage.deleteAll.mockClear();
+
+    await cacheDO.alarm();
+
+    const batchSizes = storage.put.mock.calls.map(([arg]) =>
+      typeof arg === 'string' ? 1 : Object.keys(arg).length
+    );
+    expect(batchSizes.slice(0, 2)).toEqual([128, 2]);
+    expect(batchSizes.every(size => size <= 128)).toBe(true);
+    expect(storage.put.mock.calls.every(([arg]) => typeof arg !== 'string')).toBe(true);
+    expect(storage.entries.size).toBe(130);
+    for (const usage of usages) {
+      expect(storage.entries.get(`usage:${usage.core.id}`)).toEqual(
+        expect.objectContaining({ attempts: 1, nextAttemptAt: now + 1000 })
+      );
+    }
+    await expect(storage.getAlarm()).resolves.toBe(now + 1000);
   });
 });
 

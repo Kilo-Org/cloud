@@ -36,8 +36,15 @@ type UsageRetryEntry = z.infer<typeof UsageRetryEntrySchema>;
 function storedRetryEntry(entry: UsageRetryEntry): UsageRetryEntry {
   return { ...entry, usage: toUsageRecordWireBody(entry.usage) };
 }
-// Cloudflare caps storage.delete() at 128 keys per call.
-const DELETE_BATCH_SIZE = 128;
+// Cloudflare caps storage.delete() and storage.put() at 128 keys per call.
+const STORAGE_BATCH_SIZE = 128;
+const LIST_PAGE_SIZE = 128;
+// Bound concurrent classifier-usage deliveries to avoid a thundering herd of writer requests.
+const USAGE_RETRY_CONCURRENCY = 6;
+
+type UsageDeliveryResult =
+  | { kind: 'delete'; key: string }
+  | { kind: 'retry'; key: string; stored: UsageRetryEntry; nextAttemptAt: number };
 
 // Workers RPC maps non-serializable method types to never, so use a concrete
 // union rather than unknown. Persisted values are still validated on read.
@@ -139,14 +146,22 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
 
   /** Returns the next retry time it stored, or null once the entry is gone. */
   private async attemptUsage(key: string, entry: UsageRetryEntry): Promise<number | null> {
-    const outcome = await writeClassifierUsage(this.env, entry.usage, this.ctx);
+    const result = await this.deliverUsage(key, entry);
     // External I/O may have raced with concurrent storage writes or alarm changes.
     this.scheduledAlarm = undefined;
     this.stickyEntry = undefined;
-    if (outcome.kind !== 'unavailable') {
-      await this.ctx.storage.delete(key);
+    if (result.kind === 'delete') {
+      await this.ctx.storage.delete(result.key);
       return null;
     }
+    await this.ctx.storage.put(result.key, result.stored);
+    await this.scheduleAlarm(result.nextAttemptAt);
+    return result.nextAttemptAt;
+  }
+
+  private async deliverUsage(key: string, entry: UsageRetryEntry): Promise<UsageDeliveryResult> {
+    const outcome = await writeClassifierUsage(this.env, entry.usage, this.ctx);
+    if (outcome.kind !== 'unavailable') return { kind: 'delete', key };
     const now = Date.now();
     const attempts = entry.attempts + 1;
     if (now - entry.firstAttemptAt >= USAGE_RETRY_RETENTION_MS) {
@@ -158,16 +173,37 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
           reason: outcome.reason,
         })
       );
-      await this.ctx.storage.delete(key);
-      return null;
+      return { kind: 'delete', key };
     }
     const nextAttemptAt = Math.min(
       now + Math.min(USAGE_RETRY_BASE_MS * 2 ** Math.min(attempts - 1, 20), USAGE_RETRY_MAX_MS),
       entry.firstAttemptAt + USAGE_RETRY_RETENTION_MS
     );
-    await this.ctx.storage.put(key, storedRetryEntry({ ...entry, attempts, nextAttemptAt }));
-    await this.scheduleAlarm(nextAttemptAt);
-    return nextAttemptAt;
+    return {
+      kind: 'retry',
+      key,
+      stored: storedRetryEntry({ ...entry, attempts, nextAttemptAt }),
+      nextAttemptAt,
+    };
+  }
+
+  private async deleteKeys(keys: string[]): Promise<void> {
+    for (let start = 0; start < keys.length; start += STORAGE_BATCH_SIZE) {
+      await this.ctx.storage.delete(keys.slice(start, start + STORAGE_BATCH_SIZE));
+    }
+  }
+
+  private async putUsageEntries(entries: Record<string, UsageRetryEntry>): Promise<void> {
+    const keys = Object.keys(entries);
+    for (let start = 0; start < keys.length; start += STORAGE_BATCH_SIZE) {
+      const batch: Record<string, UsageRetryEntry> = {};
+      const end = Math.min(start + STORAGE_BATCH_SIZE, keys.length);
+      for (let index = start; index < end; index += 1) {
+        const key = keys[index];
+        batch[key] = entries[key];
+      }
+      await this.ctx.storage.put(batch);
+    }
   }
 
   private async scheduleAlarm(time: number): Promise<void> {
@@ -274,31 +310,41 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
     // The runtime clears the firing alarm before invoking alarm(); cached state is stale.
     this.scheduledAlarm = undefined;
     this.stickyEntry = undefined;
-    // One list pass feeds both the expired sweep and the next alarm; a usage retry that lands
-    // during the run reports its own next attempt instead of forcing a second scan.
-    const entries = await this.ctx.storage.list<StoredEntry | UsageRetryEntry>();
+    // One paginated list pass feeds both the expired sweep and the next alarm; a usage retry
+    // that lands during the run reports its own next attempt instead of forcing a second scan.
     const now = Date.now();
     const expiredKeys: string[] = [];
     const dueUsage: Array<[string, UsageRetryEntry]> = [];
     let nextAlarm = Infinity;
     let canReclaim = true;
-    for (const [key, entry] of entries) {
-      if (key.startsWith(USAGE_PREFIX)) {
-        canReclaim = false;
-        const retry = UsageRetryEntrySchema.parse(entry);
-        if (retry.nextAttemptAt <= now) dueUsage.push([key, retry]);
-        else nextAlarm = Math.min(nextAlarm, retry.nextAttemptAt);
-        continue;
+    let cursor: string | undefined;
+    for (;;) {
+      const page = await this.ctx.storage.list<StoredEntry | UsageRetryEntry>({
+        ...(cursor === undefined ? {} : { startAfter: cursor }),
+        limit: LIST_PAGE_SIZE,
+      });
+      let lastKey: string | undefined;
+      for (const [key, entry] of page) {
+        lastKey = key;
+        if (key.startsWith(USAGE_PREFIX)) {
+          canReclaim = false;
+          const retry = UsageRetryEntrySchema.parse(entry);
+          if (retry.nextAttemptAt <= now) dueUsage.push([key, retry]);
+          else nextAlarm = Math.min(nextAlarm, retry.nextAttemptAt);
+          continue;
+        }
+        if (!('storedAt' in entry)) {
+          canReclaim = false;
+          continue;
+        }
+        if (now - entry.storedAt >= ENTRY_TTL_MS) expiredKeys.push(key);
+        else {
+          canReclaim = false;
+          nextAlarm = Math.min(nextAlarm, entry.storedAt + ENTRY_TTL_MS);
+        }
       }
-      if (!('storedAt' in entry)) {
-        canReclaim = false;
-        continue;
-      }
-      if (now - entry.storedAt >= ENTRY_TTL_MS) expiredKeys.push(key);
-      else {
-        canReclaim = false;
-        nextAlarm = Math.min(nextAlarm, entry.storedAt + ENTRY_TTL_MS);
-      }
+      if (page.size < LIST_PAGE_SIZE || lastKey === undefined || lastKey === cursor) break;
+      cursor = lastKey;
     }
     if (dueUsage.length === 0 && canReclaim) {
       await this.ctx.storage.deleteAll();
@@ -306,19 +352,36 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
       this.stickyEntry = undefined;
       return;
     }
-    for (let start = 0; start < expiredKeys.length; start += DELETE_BATCH_SIZE) {
-      await this.ctx.storage.delete(expiredKeys.slice(start, start + DELETE_BATCH_SIZE));
-    }
-    for (const [key, retry] of dueUsage) {
-      await this.ctx.storage.put(
-        key,
-        storedRetryEntry({ ...retry, nextAttemptAt: now + USAGE_WRITER_TIMEOUT_MS })
-      );
-      const nextAttemptAt = await this.attemptUsage(key, retry);
-      if (nextAttemptAt !== null) nextAlarm = Math.min(nextAlarm, nextAttemptAt);
+    await this.deleteKeys(expiredKeys);
+    if (dueUsage.length > 0) {
+      const leases: Record<string, UsageRetryEntry> = {};
+      for (const [key, retry] of dueUsage) {
+        leases[key] = storedRetryEntry({ ...retry, nextAttemptAt: now + USAGE_WRITER_TIMEOUT_MS });
+      }
+      await this.putUsageEntries(leases);
+      for (let start = 0; start < dueUsage.length; start += USAGE_RETRY_CONCURRENCY) {
+        const wave = dueUsage.slice(start, start + USAGE_RETRY_CONCURRENCY);
+        const results = await Promise.all(
+          wave.map(([key, retry]) => this.deliverUsage(key, retry))
+        );
+        // External I/O may have raced with concurrent storage writes or alarm changes.
+        this.scheduledAlarm = undefined;
+        this.stickyEntry = undefined;
+        const keysToDelete: string[] = [];
+        const entriesToPut: Record<string, UsageRetryEntry> = {};
+        for (const result of results) {
+          if (result.kind === 'delete') keysToDelete.push(result.key);
+          else {
+            entriesToPut[result.key] = result.stored;
+            nextAlarm = Math.min(nextAlarm, result.nextAttemptAt);
+          }
+        }
+        await this.deleteKeys(keysToDelete);
+        await this.putUsageEntries(entriesToPut);
+      }
     }
     if (!Number.isFinite(nextAlarm)) {
-      // attemptUsage() awaited external I/O, so re-check for writes that landed meanwhile.
+      // Usage deliveries awaited external I/O, so re-check for writes that landed meanwhile.
       if (dueUsage.length > 0) {
         const remaining = await this.ctx.storage.list({ limit: 1 });
         if (remaining.size === 0) {
@@ -332,7 +395,7 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
       }
       return;
     }
-    // attemptUsage() awaits external I/O, so a concurrent write may have armed an earlier run
+    // Usage deliveries await external I/O, so a concurrent write may have armed an earlier run
     // (including one that already became due while awaiting); never overwrite it.
     await this.scheduleAlarm(nextAlarm);
   }

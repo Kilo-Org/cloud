@@ -157,11 +157,12 @@ export function validateModernHeaders(options: {
   if (
     method === 'tools/call' &&
     expectedName !== undefined &&
-    Object.prototype.hasOwnProperty.call(toolsWithPathHeader, expectedName) &&
-    isPlainObject(params) &&
-    isPlainObject(params['arguments'])
+    Object.prototype.hasOwnProperty.call(toolsWithPathHeader, expectedName)
   ) {
-    const pathArg = params['arguments']['path'];
+    const pathArg =
+      isPlainObject(params) && isPlainObject(params['arguments'])
+        ? params['arguments']['path']
+        : undefined;
     const rawParamHeader = request.headers.get('Mcp-Param-Path');
     if (typeof pathArg === 'string') {
       if (rawParamHeader === null) {

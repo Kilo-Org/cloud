@@ -1115,6 +1115,13 @@ async function handleRpcMessage(
   try {
     switch (method) {
       case 'server/discover': {
+        if (!isModern) {
+          return jsonRpcError(
+            id,
+            METHOD_NOT_FOUND,
+            'Unknown method "server/discover" in legacy protocol version.'
+          );
+        }
         analytics.sessionStarted({
           identity: callerIdentity,
           protocolVersion: MODERN_PROTOCOL_VERSION,
@@ -1481,8 +1488,14 @@ export function createMcpHandler(deps: McpHandlerDeps) {
       );
     }
 
+    const isNotification = reqId === null && parsed.data.method.startsWith('notifications/');
+    if (isNotification) {
+      return withCorsHeaders(new Response(null, { status: 202 }));
+    }
+
     const isModern =
-      requestedVersion === MODERN_PROTOCOL_VERSION || parsed.data.method === 'server/discover';
+      requestedVersion === MODERN_PROTOCOL_VERSION ||
+      (parsed.data.method === 'server/discover' && requestedVersion === undefined);
 
     if (isModern) {
       const validationFailure = validateModernHeaders({

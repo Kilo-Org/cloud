@@ -98,11 +98,10 @@ const mergeReservedConversationIds = (
 ): readonly string[] | undefined => {
   const merged = new Set<string>();
   for (const list of lists) {
-    if (list === undefined) {
-      continue;
-    }
-    for (const conversationId of list) {
-      merged.add(conversationId);
+    if (list !== undefined) {
+      for (const conversationId of list) {
+        merged.add(conversationId);
+      }
     }
   }
   return merged.size === 0 ? undefined : [...merged];
@@ -161,7 +160,7 @@ export const createDefaultStoredConversations = (
     activeConversationId: '',
     conversations: [],
     openConversationIds: [],
-    reservedConversationIds,
+    ...(reservedConversationIds === undefined ? {} : { reservedConversationIds }),
   });
   const conversationId = createConversationId(number);
 
@@ -383,6 +382,7 @@ export const deleteStoredConversation = (
   }
 
   const nextStore = {
+    ...store,
     activeConversationId:
       store.activeConversationId === conversationId
         ? (openConversationIds[0] ?? '')

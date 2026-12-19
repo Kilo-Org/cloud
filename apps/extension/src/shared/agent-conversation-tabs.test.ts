@@ -445,6 +445,36 @@ describe('agent conversation tabs', () => {
       expect(store.activeConversationId).toBe('conversation-2');
       expect(createNextStoredConversation(store).activeConversationId).toBe('conversation-3');
     });
+
+    it('preserves reserved ids when deleting a conversation opens a fallback', () => {
+      const store = normalizeStoredConversations({
+        reservedConversationIds: ['conversation-3'],
+        store: {
+          activeConversationId: 'conversation-1',
+          conversations: [
+            {
+              events: [createUserMessage('Kept history')],
+              id: 'conversation-1',
+              title: 'Conversation 1',
+              updatedAt: '2026-06-24T10:00:00.000Z',
+            },
+            {
+              events: [createUserMessage('Closed history')],
+              id: 'conversation-2',
+              title: 'Conversation 2',
+              updatedAt: '2026-06-24T11:00:00.000Z',
+            },
+          ],
+          openConversationIds: ['conversation-1'],
+        },
+      });
+
+      const deleted = deleteStoredConversation(store, 'conversation-1');
+
+      expect(deleted.reservedConversationIds).toStrictEqual(['conversation-3']);
+      expect(deleted.activeConversationId).toBe('conversation-4');
+      expect(createNextStoredConversation(deleted).activeConversationId).toBe('conversation-5');
+    });
   });
 
   it('creates new conversations with zero events', () => {

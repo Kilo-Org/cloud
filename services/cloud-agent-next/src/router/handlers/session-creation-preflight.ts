@@ -6,10 +6,7 @@ import {
 } from '../../environment-secret-reads.js';
 import {
   ENVIRONMENT_SETUP_LIMITS,
-  getAutoGitSettings,
-  getBuiltinAgentSettings,
-  getModelContextLimits,
-  getWebSearchPreference,
+  getCloudAgentUserSettings,
   hasBuiltinAgentSettings,
   hasModelContextLimits,
   isAgentWritableSetupRunStatus,
@@ -380,87 +377,64 @@ function assertResolvedConfigurationWithinSessionLimits(
   }
 }
 
-async function loadBuiltinAgentSettingsForSession(
-  ctx: Pick<TRPCContext, 'env' | 'userId'>,
-  db?: WorkerDb
-): Promise<BuiltinAgentSettings> {
-  try {
-    return await getBuiltinAgentSettings(db ?? getPgDb(ctx.env), ctx.userId);
-  } catch (error) {
-    logger
-      .withFields({
-        userId: ctx.userId,
-        errorClass: error instanceof Error ? error.name : typeof error,
-      })
-      .warn('Unable to load built-in agent preferences; using defaults');
-    return {};
-  }
-}
-
-async function loadModelContextLimitsForSession(
-  ctx: Pick<TRPCContext, 'env' | 'userId'>,
-  db?: WorkerDb
-): Promise<ModelContextLimits> {
-  try {
-    return await getModelContextLimits(db ?? getPgDb(ctx.env), ctx.userId);
-  } catch (error) {
-    logger
-      .withFields({
-        userId: ctx.userId,
-        errorClass: error instanceof Error ? error.name : typeof error,
-      })
-      .warn('Unable to load model context limit preferences; using defaults');
-    return {};
-  }
-}
-
-async function loadWebSearchPreferenceForSession(
-  ctx: Pick<TRPCContext, 'env' | 'userId'>,
-  db?: WorkerDb
-): Promise<WebSearchPreference> {
-  try {
-    return await getWebSearchPreference(db ?? getPgDb(ctx.env), ctx.userId);
-  } catch (error) {
-    logger
-      .withFields({
-        userId: ctx.userId,
-        errorClass: error instanceof Error ? error.name : typeof error,
-      })
-      .warn('Unable to load web search preferences; using defaults');
-    return 'default';
-  }
-}
+type UserSettingsForSession = {
+  builtinAgents: BuiltinAgentSettings;
+  modelContextLimits: ModelContextLimits;
+  webSearchPreference: WebSearchPreference;
+  autoGit: AutoGitSettings | undefined;
+};
 
 /**
- * The user's automatic git defaults apply to the same origins that receive the
- * user's implicit web profile. An automation origin such as code review keeps
- * its own explicit choice, and an omitted value stays off.
+ * Reads every personal Cloud Agent preference in one primary-key SELECT.
+ * Web search and automatic git only apply where the session can use them:
+ * organization workspaces ignore the personal web search choice, and
+ * automation origins keep their own explicit git defaults.
  *
  * A failed read never declines the session (completion-rate policy). It keeps
  * publication off until a later read succeeds, so a saved opt-out can never be
  * bypassed by a database error.
  */
-async function loadAutoGitSettingsForSession(
+async function loadUserSettingsForSession(
   ctx: Pick<TRPCContext, 'env' | 'userId'>,
-  createdOnPlatform: string | undefined,
+  options: { includeWebSearch: boolean; includeAutoGit: boolean },
   db?: WorkerDb
-): Promise<AutoGitSettings | undefined> {
-  if (
-    createdOnPlatform === undefined ||
-    !IMPLICIT_PROFILE_RESOLUTION_ORIGINS.has(createdOnPlatform)
-  )
-    return undefined;
+): Promise<UserSettingsForSession> {
   try {
-    return await getAutoGitSettings(db ?? getPgDb(ctx.env), ctx.userId);
+    const settings = await getCloudAgentUserSettings(db ?? getPgDb(ctx.env), ctx.userId);
+    return {
+      builtinAgents: settings.builtinAgents,
+      modelContextLimits: settings.modelContextLimits,
+      webSearchPreference: options.includeWebSearch ? settings.webSearchPreference : 'default',
+      autoGit: options.includeAutoGit ? settings.autoGit : undefined,
+    };
   } catch (error) {
+    const errorClass = error instanceof Error ? error.name : typeof error;
     logger
-      .withFields({
-        event: 'cloud_agent_auto_git_preferences_read_failed',
-        userId: ctx.userId,
-        errorClass: error instanceof Error ? error.name : typeof error,
-      })
-      .warn('Unable to load automatic git preferences; keeping publication off');
-    return { autoCommit: false, autoBranch: true };
+      .withFields({ userId: ctx.userId, errorClass })
+      .warn('Unable to load built-in agent preferences; using defaults');
+    logger
+      .withFields({ userId: ctx.userId, errorClass })
+      .warn('Unable to load model context limit preferences; using defaults');
+    if (options.includeWebSearch) {
+      logger
+        .withFields({ userId: ctx.userId, errorClass })
+        .warn('Unable to load web search preferences; using defaults');
+    }
+    if (options.includeAutoGit) {
+      logger
+        .withFields({
+          event: 'cloud_agent_auto_git_preferences_read_failed',
+          userId: ctx.userId,
+          errorClass,
+        })
+        .warn('Unable to load automatic git preferences; keeping publication off');
+    }
+    return {
+      builtinAgents: {},
+      modelContextLimits: {},
+      webSearchPreference: 'default',
+      autoGit: options.includeAutoGit ? { autoCommit: false, autoBranch: true } : undefined,
+    };
   }
 }
 
@@ -485,18 +459,23 @@ export async function resolveEffectiveSessionConfiguration(
     launch: launchRepositoryIdentity(input.repository),
     requested: input.requestedEnvironment,
   });
-  const [resolved, builtinAgents, modelContextLimits, webSearchPreference, autoGit] =
-    await Promise.all([
-      environment !== null || shouldResolveProfile(input, policy)
-        ? resolveProfileForSessionCreateRequest(ctx, input, environment?.layer, db)
-        : Promise.resolve(null),
-      loadBuiltinAgentSettingsForSession(ctx, db),
-      loadModelContextLimitsForSession(ctx, db),
-      input.options?.kilocodeOrganizationId
-        ? Promise.resolve('default' as const)
-        : loadWebSearchPreferenceForSession(ctx, db),
-      loadAutoGitSettingsForSession(ctx, input.options?.createdOnPlatform, db),
-    ]);
+  const createdOnPlatform = input.options?.createdOnPlatform;
+  const [resolved, userSettings] = await Promise.all([
+    environment !== null || shouldResolveProfile(input, policy)
+      ? resolveProfileForSessionCreateRequest(ctx, input, environment?.layer, db)
+      : Promise.resolve(null),
+    loadUserSettingsForSession(
+      ctx,
+      {
+        includeWebSearch: !input.options?.kilocodeOrganizationId,
+        includeAutoGit:
+          createdOnPlatform !== undefined &&
+          IMPLICIT_PROFILE_RESOLUTION_ORIGINS.has(createdOnPlatform),
+      },
+      db
+    ),
+  ]);
+  const { builtinAgents, modelContextLimits, webSearchPreference, autoGit } = userSettings;
 
   // Drafts cannot use an environment snapshot, so their setup commands run in the session.
   const resolvedRequest = applyProfileResolution(

@@ -283,8 +283,10 @@ export {
   type ModelContextLimits,
 } from './model-context-limits';
 export { getModelContextLimits, setModelContextLimits } from './model-context-limits-service';
+export { getCloudAgentUserSettings, type CloudAgentUserSettings } from './user-settings-service';
 export {
   getWebSearchPreference,
+  parseWebSearchPreference,
   setWebSearchPreference,
   webSearchPreferenceSchema,
   type WebSearchPreference,
@@ -294,6 +296,7 @@ export {
   autoGitSettingsSchema,
   autoGitSettingsUpdateSchema,
   getAutoGitSettings,
+  parseAutoGitSettings,
   setAutoGitSettings,
   type AutoGitSettings,
   type AutoGitSettingsUpdate,

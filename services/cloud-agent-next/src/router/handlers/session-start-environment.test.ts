@@ -29,6 +29,7 @@ function environmentLoad(
 const {
   mergeProfileConfigurationMock,
   getBuiltinAgentSettingsMock,
+  getCloudAgentUserSettingsMock,
   loadEnvironmentForSessionMock,
   assertKiloModelAvailableMock,
   assertRepositoryAccessMock,
@@ -37,6 +38,12 @@ const {
 } = vi.hoisted(() => ({
   mergeProfileConfigurationMock: vi.fn().mockResolvedValue({}),
   getBuiltinAgentSettingsMock: vi.fn().mockResolvedValue({}),
+  getCloudAgentUserSettingsMock: vi.fn().mockResolvedValue({
+    builtinAgents: {},
+    modelContextLimits: {},
+    webSearchPreference: 'default',
+    autoGit: { autoCommit: true, autoBranch: true },
+  }),
   loadEnvironmentForSessionMock: vi.fn().mockResolvedValue({ status: 'none' }),
   assertKiloModelAvailableMock: vi.fn().mockResolvedValue(undefined),
   assertRepositoryAccessMock: vi.fn().mockResolvedValue(undefined),
@@ -59,6 +66,7 @@ vi.mock('@kilocode/cloud-agent-profile', async importActual => {
     ...actual,
     mergeProfileConfiguration: mergeProfileConfigurationMock,
     getBuiltinAgentSettings: getBuiltinAgentSettingsMock,
+    getCloudAgentUserSettings: getCloudAgentUserSettingsMock,
     getWebSearchPreference: async () => 'default',
     loadEnvironmentForSession: loadEnvironmentForSessionMock,
   };
@@ -104,6 +112,12 @@ describe('startSession environment propagation', () => {
     vi.clearAllMocks();
     mergeProfileConfigurationMock.mockResolvedValue({});
     getBuiltinAgentSettingsMock.mockResolvedValue({});
+    getCloudAgentUserSettingsMock.mockResolvedValue({
+      builtinAgents: {},
+      modelContextLimits: {},
+      webSearchPreference: 'default',
+      autoGit: { autoCommit: true, autoBranch: true },
+    });
     loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });
     assertRepositoryAccessMock.mockResolvedValue(undefined);
     assertOrganizationMembershipMock.mockResolvedValue(undefined);

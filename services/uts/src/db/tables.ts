@@ -2824,6 +2824,7 @@ export const runtimeHandles = uts.table(
       foreignColumns: [sandboxGrants.id],
       name: 'runtime_handles_sandbox_grant_id_fkey',
     }).onDelete('cascade'),
+    index('runtime_handles_expires_idx').using('btree', table.expiresAt),
     unique('runtime_handles_credential_hash_key').on(table.credentialHash),
     check('runtime_handles_credential_hash_check', sql`(octet_length(credential_hash) = 32)`),
   ]

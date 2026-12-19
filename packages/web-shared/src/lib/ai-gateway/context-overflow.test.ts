@@ -4,7 +4,7 @@ import type {
   GatewayRequest,
   OpenRouterChatCompletionRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
-import { GEMMA_4_26B_A4B_IT_FREE_ID } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
+import { AUTO_SMALL_TARGET_MODELS } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 
 function chatRequest(body: OpenRouterChatCompletionRequest): GatewayRequest {
@@ -211,16 +211,15 @@ describe('detectContextOverflow', () => {
   });
 
   it('triggers on a generic 500 when our estimate exceeds the window', async () => {
-    // Gemma 4 has context_length 262_144 and max_completion_tokens 32_768.
-    // This request estimates to more than 282_000 tokens, exceeding the context window.
+    // The funded route always uses Nano's full 1M-token window.
     const hugeRequest = chatRequest({
-      model: GEMMA_4_26B_A4B_IT_FREE_ID,
-      messages: [{ role: 'user', content: 'x'.repeat(1_000_000) }],
+      model: AUTO_SMALL_TARGET_MODELS.free,
+      messages: [{ role: 'user', content: 'x'.repeat(4_200_000) }],
       max_tokens: 32_768,
     });
 
     const result = await detectContextOverflow({
-      requestedModel: GEMMA_4_26B_A4B_IT_FREE_ID,
+      requestedModel: AUTO_SMALL_TARGET_MODELS.free,
       request: hugeRequest,
       response: new Response('Internal Server Error', { status: 500 }),
     });
@@ -233,7 +232,7 @@ describe('detectContextOverflow', () => {
 
   it('does not estimate without a chat request', async () => {
     const result = await detectContextOverflow({
-      requestedModel: GEMMA_4_26B_A4B_IT_FREE_ID,
+      requestedModel: AUTO_SMALL_TARGET_MODELS.free,
       request: null,
       response: new Response('Internal Server Error', { status: 500 }),
     });
@@ -243,12 +242,13 @@ describe('detectContextOverflow', () => {
 
   it('does not trigger on a 500 when the estimate fits the window', async () => {
     const smallRequest = chatRequest({
-      model: GEMMA_4_26B_A4B_IT_FREE_ID,
-      messages: [{ role: 'user', content: 'hi' }],
+      model: AUTO_SMALL_TARGET_MODELS.free,
+      // Fits Nano, even though it would exceed the paid enterprise fallback's window.
+      messages: [{ role: 'user', content: 'x'.repeat(1_200_000) }],
     });
 
     const result = await detectContextOverflow({
-      requestedModel: GEMMA_4_26B_A4B_IT_FREE_ID,
+      requestedModel: AUTO_SMALL_TARGET_MODELS.free,
       request: smallRequest,
       response: new Response('Internal Server Error', { status: 500 }),
     });

@@ -86,6 +86,7 @@ import {
   autoRoutingUnavailableResponse,
   customRouterErrorResponse,
   invalidAutoDecisionResponse,
+  modelNotAllowedResponse,
   noFreeModelsAvailableResponse,
   organizationAutoConfigurationResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
@@ -115,6 +116,7 @@ type AutoRoutingFailure =
   | { kind: 'decision_secret_missing' }
   | { kind: 'invalid_auto_decision'; reason: AutoDecisionRejection }
   | { kind: 'no_free_models_available' }
+  | { kind: 'model_not_allowed' }
   | { kind: 'organization_auto_configuration'; message: string }
   | { kind: 'custom_router'; code: CustomRouterErrorCode; message: string }
   | { kind: 'unavailable' };
@@ -533,6 +535,12 @@ async function resolveAutoModelId(
           plan,
         })
       ),
+      isAutoSmallModelAllowed: async modelId => {
+        const policy = await ctx.organizationGroupPolicyPromise;
+        // A missing balance row carries no plan. The policy itself grants non-enterprise access.
+        if (!policy) return true;
+        return (await getEffectiveModelDecision(policy, modelId)).allowed;
+      },
       isAutoFreeCandidateAllowed: async modelId => {
         const [policy, routing] = await Promise.all([
           ctx.organizationGroupPolicyPromise,
@@ -575,6 +583,8 @@ async function resolveAutoModelId(
         routingUsage: answerRoutingUsage(builtInDecision, result.routingOutcome),
         ...(result.autoFreeStickiness ? { autoFreeStickiness: result.autoFreeStickiness } : {}),
       };
+    case 'model_not_allowed':
+      return rejected({ kind: 'model_not_allowed' }, autoModel);
     case 'no_free_models_available':
       return rejected({ kind: 'no_free_models_available' }, autoModel, classifierCostUsd);
     case 'organization_auto_configuration_error':
@@ -685,6 +695,8 @@ export function autoRoutingFailureResponse(failure: AutoRoutingFailure, requeste
       return temporarilyUnavailableResponse();
     case 'invalid_auto_decision':
       return invalidAutoDecisionResponse(failure.reason);
+    case 'model_not_allowed':
+      return modelNotAllowedResponse();
     case 'no_free_models_available':
       return noFreeModelsAvailableResponse();
     case 'organization_auto_configuration':

@@ -108,23 +108,17 @@ describe('addAutoRoutingModels', () => {
     ]);
   });
 
-  test('annotates the small auto model with its visible targets', async () => {
+  test('only advertises Gemma for Auto Small after an enterprise policy decision', async () => {
     const smallModel = makeModel('kilo-auto/small');
-    const paidModel = makeModel('google/gemma-4-26b-a4b-it');
-    const freeModel = makeModel('google/gemma-4-26b-a4b-it:free');
-
-    const result = await addAutoRoutingModels([smallModel, paidModel, freeModel]);
-
-    expect(result).toEqual([
-      {
-        ...smallModel,
-        autoRouting: {
-          models: ['google/gemma-4-26b-a4b-it', 'google/gemma-4-26b-a4b-it:free'],
-        },
-      },
-      paidModel,
-      freeModel,
-    ]);
+    const nano = makeModel('mistralai/mistral-5-nano');
+    const gemma = makeModel('google/gemma-4-26b-a4b-it');
+    const normal = await addAutoRoutingModels([smallModel, nano, gemma]);
+    expect(normal[0]?.autoRouting).toEqual({ models: [nano.id] });
+    const missing = await addAutoRoutingModels([smallModel, gemma]);
+    expect(missing).toEqual([smallModel, gemma]);
+    const restricted = { ...smallModel, autoRouting: { models: [gemma.id] } };
+    expect(await addAutoRoutingModels([restricted, gemma])).toEqual([restricted, gemma]);
+    expect(await addAutoRoutingModels([restricted])).toEqual([]);
   });
 
   test('excludes virtual auto ids and dedupes and sorts candidates', async () => {

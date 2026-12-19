@@ -9,6 +9,7 @@ import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import { TRPCError } from '@trpc/server';
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import { KILO_AUTO_SMALL_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import {
   normalizeInferenceProviderId,
   normalizeInferenceProviderIds,
@@ -165,6 +166,18 @@ export async function getEffectiveModelDecision(
   if (policy.memberGrant.mode === 'unrestricted') {
     return { allowed: true };
   }
+  const grantedByModel =
+    policy.memberGrant.mode === 'selected' &&
+    policy.memberGrant.modelAllowList.has(normalizedModelId);
+  // Auto ids need no catalog grant, but an explicit block on Small applies before choosing a target.
+  if (
+    normalizedModelId === KILO_AUTO_SMALL_MODEL.id &&
+    policy.organizationModelDenyList.includes(normalizedModelId) &&
+    isOrganizationModelDenied() &&
+    !grantedByModel
+  ) {
+    return organizationModelDenial();
+  }
   if (await isModelRestrictionExempt(modelId, policy.customLlmGrantee)) {
     return { allowed: true };
   }
@@ -203,7 +216,7 @@ export async function getEffectiveModelDecision(
   if (policy.memberGrant.mode === 'organization_baseline') {
     return await decisionWithinOrganizationBaseline();
   }
-  if (policy.memberGrant.modelAllowList.has(normalizedModelId)) {
+  if (grantedByModel) {
     return { allowed: true };
   }
   if (policy.memberGrant.providerAllowList.size > 0) {

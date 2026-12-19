@@ -862,6 +862,51 @@ describe('effective organization model access', () => {
     });
   });
 
+  it('honors an explicit Auto Small block without requiring a virtual id in a concrete model pin', async () => {
+    for (const { settings, allowed } of [
+      { settings: { model_deny_list: ['kilo-auto/small'] }, allowed: false },
+      { settings: { model_allow_list: ['google/gemma-4-26b-a4b-it'] }, allowed: true },
+    ]) {
+      const policy = evaluateEffectiveModelAccessPolicy(
+        context({
+          organization: { ...context().organization, settings },
+          defaultPolicies: [{ type: 'model_access', data: { mode: 'all' } }],
+        })
+      );
+      expect((await getEffectiveModelDecision(policy, 'kilo-auto/small')).allowed).toBe(allowed);
+    }
+  });
+
+  it('honors a selected group grant for Small while still requiring a concrete model grant', async () => {
+    const small = 'kilo-auto/small';
+    const policy = evaluateEffectiveModelAccessPolicy(
+      context({
+        organization: { ...context().organization, settings: { model_deny_list: [small] } },
+        groups: [
+          {
+            id: GROUP_ID,
+            policies: [
+              {
+                type: 'model_access',
+                data: { mode: 'selected', model_allow_list: [small], provider_allow_list: [] },
+              },
+            ],
+          },
+        ],
+      })
+    );
+    expect((await getEffectiveModelDecision(policy, small)).allowed).toBe(true);
+    expect(
+      (
+        await getEffectiveModelDecision(
+          policy,
+          'mistralai/mistral-5-nano',
+          async () => new Set(['mistral'])
+        )
+      ).allowed
+    ).toBe(false);
+  });
+
   describe('virtual routers', () => {
     const ROUTER = 'openrouter/auto';
     const routerLookup = async (modelId: string) =>

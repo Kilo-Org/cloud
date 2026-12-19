@@ -3268,10 +3268,10 @@ describe('rewriteModelResponse', () => {
   test('returns zero cost for free models outside the Kilo organization', async () => {
     const result = await rewriteModelResponse({
       response: jsonResponse({
-        model: 'google/gemma-4-26b-a4b-it:free',
-        usage: { cost: 0, is_byok: false },
+        model: 'mistralai/mistral-5-nano',
+        usage: { cost: 0.5, is_byok: false },
       }),
-      model: 'google/gemma-4-26b-a4b-it:free',
+      model: 'mistralai/mistral-5-nano:free',
       providerId: 'openrouter',
       kind: 'chat_completions',
       isFree: true,
@@ -3283,7 +3283,7 @@ describe('rewriteModelResponse', () => {
 
     expect(result).not.toBeNull();
     expect(await result?.json()).toEqual({
-      model: 'google/gemma-4-26b-a4b-it:free',
+      model: 'mistralai/mistral-5-nano:free',
       usage: { cost: 0, is_byok: false },
     });
   });

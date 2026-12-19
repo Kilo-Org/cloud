@@ -2,8 +2,8 @@ import { describe, expect, test } from '@jest/globals';
 import { isAutoSmallFreeModel } from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
 import { AUTO_SMALL_TARGET_MODELS } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 
-const freeModelId = 'google/gemma-4-26b-a4b-it:free';
-const paidModelId = 'google/gemma-4-26b-a4b-it';
+const freeModelId = 'mistralai/mistral-5-nano:free';
+const paidModelId = 'mistralai/mistral-5-nano';
 
 describe('isAutoSmallFreeModel', () => {
   test('matches the free model kilo-auto/small routes to', () => {

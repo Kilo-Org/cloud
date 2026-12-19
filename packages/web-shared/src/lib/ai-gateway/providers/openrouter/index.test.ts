@@ -32,6 +32,7 @@ import {
   AUTO_MODELS,
   AUTO_SMALL_TARGET_MODELS,
   KILO_AUTO_EFFICIENT_MODEL,
+  KILO_AUTO_SMALL_MODEL,
   ORG_AUTO_MODEL,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import {
@@ -321,6 +322,15 @@ describe('auto models', () => {
     global.fetch = originalFetch;
   });
 
+  it('does not advertise temperature on Auto Small', () => {
+    expect(buildAutoModelCatalogEntry(KILO_AUTO_SMALL_MODEL).supported_parameters).not.toContain(
+      'temperature'
+    );
+    expect(buildAutoModelCatalogEntry(KILO_AUTO_EFFICIENT_MODEL).supported_parameters).toContain(
+      'temperature'
+    );
+  });
+
   it('includes kilo-auto/efficient in the public model list', async () => {
     const models = await getEnhancedOpenRouterModels({ countryCode: null });
 
@@ -564,7 +574,16 @@ describe('auto models', () => {
     expect(models.data.some(model => model.id === 'vendor/unavailable')).toBe(false);
   });
 
-  it('hides the hard-coded unavailable Gemma model', async () => {
+  it.each([KILO_AUTO_SMALL_MODEL.id, AUTO_SMALL_TARGET_MODELS.paid])(
+    'hides Auto Small when %s is configured unavailable',
+    async id => {
+      jest.mocked(getUnavailableModelIds).mockResolvedValueOnce(new Set([id]));
+      const models = await getEnhancedOpenRouterModels({ countryCode: null });
+      expect(models.data.some(model => model.id === KILO_AUTO_SMALL_MODEL.id)).toBe(false);
+    }
+  );
+
+  it('hides the internal Auto Small billing alias', async () => {
     global.fetch = jest.fn(() =>
       Promise.resolve(
         createMockResponse({

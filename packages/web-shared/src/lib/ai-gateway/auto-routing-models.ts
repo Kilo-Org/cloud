@@ -55,10 +55,10 @@ export async function addAutoRoutingModels(
     availableModelIds
   );
   const freeModelIds = visibleConcreteModelIds(autoFreeCandidates ?? [], availableModelIds);
-  const smallModelIds = visibleConcreteModelIds(
-    Object.values(AUTO_SMALL_TARGET_MODELS),
-    availableModelIds
-  );
+  const smallTarget =
+    models.find(model => model.id === KILO_AUTO_SMALL_MODEL.id)?.autoRouting?.models[0] ??
+    AUTO_SMALL_TARGET_MODELS.paid;
+  const smallModelIds = visibleConcreteModelIds([smallTarget], availableModelIds);
   const hideAutoFreeModel = autoFreeCandidates !== null && freeModelIds.length === 0;
   const autoRoutingChoices = new Map([
     [KILO_AUTO_FRONTIER_MODEL.id, frontierModelIds],
@@ -71,6 +71,9 @@ export async function addAutoRoutingModels(
   return models.flatMap(model => {
     const modelIds = autoRoutingChoices.get(model.id);
     if (hideAutoFreeModel && model.id === KILO_AUTO_FREE_MODEL.id) {
+      return [];
+    }
+    if (model.id === KILO_AUTO_SMALL_MODEL.id && model.autoRouting && !smallModelIds.length) {
       return [];
     }
     return [modelIds?.length ? { ...model, autoRouting: { models: modelIds } } : model];

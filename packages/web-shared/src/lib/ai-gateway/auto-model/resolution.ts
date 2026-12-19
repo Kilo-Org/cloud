@@ -70,6 +70,7 @@ type ResolveAutoModelParams = {
   apiKind: GatewayRequest['kind'] | null;
   clientIp: string | null;
   isAutoFreeCandidateAllowed: ((modelId: string) => Promise<boolean>) | null;
+  isAutoSmallModelAllowed?: (modelId: string) => Promise<boolean>;
   // Decisions are lazy so only the selected router captures the request body.
   efficientDecision?: () => Promise<AutoRoutingDecision | null>;
   frontierDecision?: () => Promise<AutoRoutingDecision | null>;
@@ -172,6 +173,7 @@ export type ResolveAutoModelResult =
       autoFreeStickiness?: AutoFreeStickiness;
     }
   | { kind: 'no_free_models_available' }
+  | { kind: 'model_not_allowed' }
   | { kind: 'organization_auto_configuration_error'; message: string }
   | { kind: 'custom_router_error'; code: CustomRouterErrorCode; message: string }
   | { kind: 'auto_routing_unavailable' };
@@ -399,13 +401,20 @@ export async function resolveAutoModel(
       : { kind: 'no_free_models_available' };
   }
   if (model === KILO_AUTO_SMALL_MODEL.id) {
+    const { paid, free, enterpriseFallback } = AUTO_SMALL_TARGET_MODELS;
+    const hasBalance = (await balancePromise) > 0;
+    const allowed = params.isAutoSmallModelAllowed;
+    if (allowed && !(await allowed(model))) return { kind: 'model_not_allowed' };
+    // The funded id is a billing alias, not a separate model or a way around Nano's policy.
+    if (allowed && !(await allowed(paid))) {
+      if (!hasBalance || !(await allowed(enterpriseFallback))) return { kind: 'model_not_allowed' };
+      return { kind: 'ok', resolved: { model: enterpriseFallback } };
+    }
     return {
       kind: 'ok',
       resolved: {
-        model:
-          (await balancePromise) > 0
-            ? AUTO_SMALL_TARGET_MODELS.paid
-            : AUTO_SMALL_TARGET_MODELS.free,
+        model: hasBalance ? paid : free,
+        reasoning: { enabled: true, effort: 'low' },
       },
     };
   }

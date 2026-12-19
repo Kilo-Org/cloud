@@ -368,6 +368,14 @@ describe('model access predicates', () => {
     });
   });
 
+  test('rejects an explicit Auto Small block before exempting virtual ids', async () => {
+    const isAllowed = createAllowPredicateFromRestrictions({
+      ...unrestricted,
+      modelDenyList: ['kilo-auto/small'],
+    });
+    await expect(isAllowed('kilo-auto/small')).resolves.toBe(false);
+  });
+
   test.each(['kilo-auto/balanced', 'kimi-coding/kimi-for-coding'])(
     'keeps %s exempt from Enterprise model restrictions',
     async modelId => {

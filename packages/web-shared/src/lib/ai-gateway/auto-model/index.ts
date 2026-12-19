@@ -4,10 +4,8 @@ import {
   type OpenCodeSettings,
   type Verbosity,
 } from '@kilocode/db/schema-types';
-import {
-  GEMMA_4_26B_A4B_IT_FREE_ID,
-  GEMMA_4_26B_A4B_IT_ID,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/google';
+import { GEMMA_4_26B_A4B_IT_ID } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
+import { MISTRAL_5_NANO_ID } from '@kilocode/web-shared/lib/ai-gateway/providers/mistral-model';
 import {
   customRouterModelId,
   isCustomRouterModelId,
@@ -104,9 +102,10 @@ export const KILO_AUTO_SMALL_MODEL: AutoModel = {
 };
 
 export const AUTO_SMALL_TARGET_MODELS = {
-  paid: GEMMA_4_26B_A4B_IT_ID,
+  paid: MISTRAL_5_NANO_ID,
+  enterpriseFallback: GEMMA_4_26B_A4B_IT_ID,
   // Internal-only, Kilo-funded alias served through the paid target, unavailable for direct requests.
-  free: GEMMA_4_26B_A4B_IT_FREE_ID,
+  free: `${MISTRAL_5_NANO_ID}:free`,
 } as const;
 
 export const KILO_AUTO_EFFICIENT_MODEL: AutoModel = {

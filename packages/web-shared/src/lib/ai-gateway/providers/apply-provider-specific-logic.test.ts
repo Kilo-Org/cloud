@@ -26,7 +26,7 @@ import {
   type BYOKResult,
   type Provider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
-import { GEMMA_4_26B_A4B_IT_FREE_ID } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
+import { AUTO_SMALL_TARGET_MODELS } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import { EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order';
 import { TEST_BYOK_ONLY_PROVIDERS_CONFIG } from '@kilocode/web-shared/tests/helpers/byok-only-providers.helper';
@@ -117,7 +117,7 @@ function makeMessagesRequest(model: string): Extract<GatewayRequest, { kind: 'me
 
 describe('removeUnsupportedRequestServiceTier', () => {
   it('removes and logs the request-level tier for the auto small free model', () => {
-    const model = GEMMA_4_26B_A4B_IT_FREE_ID;
+    const model = AUTO_SMALL_TARGET_MODELS.free;
     const request = makeRequest(model);
     request.body.service_tier = 'priority';
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -140,7 +140,7 @@ describe('removeUnsupportedRequestServiceTier', () => {
   it.each(['auto', 'default', 'flex', 'priority', 'scale'] as const)(
     'records the recognized tier verbatim (%s)',
     tier => {
-      const model = GEMMA_4_26B_A4B_IT_FREE_ID;
+      const model = AUTO_SMALL_TARGET_MODELS.free;
       const request = makeRequest(model);
       request.body.service_tier = tier;
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -159,7 +159,7 @@ describe('removeUnsupportedRequestServiceTier', () => {
   it.each(['unrecognized-tier', 'constructor', '__proto__', 42, null] as const)(
     'records only a recognized tier value (%s)',
     tier => {
-      const model = GEMMA_4_26B_A4B_IT_FREE_ID;
+      const model = AUTO_SMALL_TARGET_MODELS.free;
       const request = makeRequest(model);
       request.body.service_tier = tier as unknown as typeof request.body.service_tier;
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -261,6 +261,81 @@ async function applyRequest(provider: Provider, model: string, request: GatewayR
     dataRegion: null,
   });
 }
+
+describe('Mistral 5 Nano temperature', () => {
+  const nano = 'mistralai/mistral-5-nano';
+
+  it.each([0, 0.1, undefined])('omits temperature %s on every request API', async temperature => {
+    const sampling = temperature === undefined ? {} : { temperature };
+    const requests: GatewayRequest[] = [
+      { kind: 'chat_completions', body: { ...makeRequest(nano).body, ...sampling } },
+      { kind: 'messages', body: { ...makeMessagesRequest(nano).body, ...sampling } },
+      { kind: 'responses', body: { model: nano, input: 'hello', ...sampling } },
+      {
+        kind: 'generate_content',
+        body: { model: nano, generationConfig: { ...sampling, maxOutputTokens: 64 } },
+      },
+    ];
+    for (const request of requests) {
+      await applyRequest(OPENROUTER, nano, request);
+      expect(request.body).not.toHaveProperty('temperature');
+      if (request.kind === 'generate_content') {
+        expect(request.body.generationConfig).toEqual({ maxOutputTokens: 64 });
+      }
+    }
+  });
+
+  it('strips provider-injected generateContent temperatures without changing shared provider settings', async () => {
+    const request: GatewayRequest = { kind: 'generate_content', body: { model: nano } };
+    const config = { temperature: 0, topP: 0.5 };
+    await applyRequest(
+      {
+        ...makeProvider(null),
+        async transformRequest({ request }) {
+          Object.assign(request.body, {
+            generation_config: { ...config },
+            generationConfig: config,
+          });
+        },
+      },
+      nano,
+      request
+    );
+    expect(request.body).toMatchObject({
+      generation_config: { topP: 0.5 },
+      generationConfig: { topP: 0.5 },
+    });
+    expect(request.body).not.toHaveProperty('generation_config.temperature');
+    expect(request.body).not.toHaveProperty('generationConfig.temperature');
+    expect(config.temperature).toBe(0);
+  });
+
+  it('removes temperature reintroduced by a provider serving Nano under its own id', async () => {
+    const request = makeRequest('custom/chat');
+    await applyRequest(
+      {
+        ...makeProvider(null),
+        async transformRequest() {
+          request.body.model = 'mistral/mistral-5-nano';
+          request.body.temperature = 0.1;
+        },
+      },
+      request.body.model,
+      request
+    );
+    expect(request.body).not.toHaveProperty('temperature');
+  });
+
+  it.each(['mistralai/mistral-small', 'google/gemma-4-26b-a4b-it'])(
+    'retains temperature on %s',
+    async model => {
+      const request = makeRequest(model);
+      request.body.temperature = 0;
+      await applyRequest(OPENROUTER, model, request);
+      expect(request.body.temperature).toBe(0);
+    }
+  );
+});
 
 describe('applyProviderSpecificLogic OpenAI function tools', () => {
   it.each([VERCEL_AI_GATEWAY, OPENROUTER])(

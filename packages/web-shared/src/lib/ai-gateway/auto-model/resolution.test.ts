@@ -114,7 +114,10 @@ describe('resolveAutoModel Auto Small', () => {
       Promise.resolve(balance)
     );
 
-    expect(result).toEqual({ kind: 'ok', resolved: { model: target } });
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: target, reasoning: { enabled: true, effort: 'low' } },
+    });
   });
 });
 

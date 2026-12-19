@@ -123,7 +123,10 @@ import {
   readAutoFreeStickyModel,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
 import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
-import { KILO_AUTO_EFFICIENT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import {
+  AUTO_SMALL_TARGET_MODELS,
+  KILO_AUTO_EFFICIENT_MODEL,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import type * as AutoModelResolution from '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution';
 import type * as AutoRoutingDecisionModule from '@kilocode/web-shared/lib/ai-gateway/auto-routing-decision';
 import type * as AutoRoutingSenderModule from '@kilocode/web-shared/lib/ai-gateway/auto-routing-sender';
@@ -147,7 +150,6 @@ import { readJsonBody } from '@kilocode/web-shared/tests/helpers/request-body.he
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { readLatestAliasTargets } from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
 import { isFreeModelRateLimited } from '@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit';
-import { GEMMA_4_26B_A4B_IT_FREE_ID } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 import {
   evaluateEffectiveModelAccessPolicy,
   getEffectiveModelDecision,
@@ -321,7 +323,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/unavailable-models', () => ({
   isConfiguredUnavailableModel: jest.fn(async () => false),
   isUnavailableModel: jest.fn(async (modelId: string) =>
     [
-      'google/gemma-4-26b-a4b-it:free',
+      'mistralai/mistral-5-nano:free',
       'google/gemma-4-31b-it:free',
       'thinkingmachines/inkling:free',
     ].includes(modelId)
@@ -2175,6 +2177,179 @@ describe('POST /api/v1/chat/completions request handling', () => {
     });
     mockedEmitApiMetricsForResponse.mockReturnValue(undefined);
     mockedAccountForMicrodollarUsage.mockReturnValue(usageAccountingResult());
+  });
+
+  describe('Auto Small', () => {
+    const small = 'kilo-auto/small';
+    const nano = 'mistralai/mistral-5-nano';
+    const gemma = 'google/gemma-4-26b-a4b-it';
+    const request = () =>
+      makeRequest({ ...makeBody(small), temperature: 0.1, reasoning_effort: 'none' });
+
+    beforeEach(() => {
+      mockedApplyResolvedAutoModel.mockImplementationOnce(
+        jest.requireActual<typeof AutoModelResolution>(
+          '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
+        ).applyResolvedAutoModel
+      );
+    });
+
+    afterEach(() => {
+      mockedGetEffectiveModelDecision.mockResolvedValue({ allowed: true });
+      mockedIsConfiguredUnavailableModel.mockResolvedValue(false);
+    });
+
+    function enterprise(overrides: Partial<EffectiveOrganizationModelPolicy>, balance = 1000) {
+      mockedGetUserFromAuth.mockResolvedValue({
+        user: { id: 'user-123', microdollars_used: 0 } as User,
+        authFailedResponse: null,
+        organizationId: 'org-1',
+      });
+      mockedGetBalanceAndOrgSettings.mockResolvedValue({
+        balance,
+        plan: 'enterprise',
+        settings: {},
+      });
+      const policy: EffectiveOrganizationModelPolicy = {
+        memberGrant: { mode: 'organization_baseline' },
+        organizationModelDenyList: [],
+        requireModelInCurrentSnapshot: true,
+        policyRevision: 1,
+        customLlmGrantee: { organizationId: 'org-1', groupIds: [] },
+        ...overrides,
+      };
+      const actual = jest.requireActual<{
+        getEffectiveModelDecision: typeof getEffectiveModelDecision;
+      }>('@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server');
+      mockedGetEffectiveModelDecision.mockImplementation(async (_, id) =>
+        actual.getEffectiveModelDecision(
+          policy,
+          id,
+          async model => new Set(model === nano ? ['mistral'] : model === gemma ? ['google'] : [])
+        )
+      );
+    }
+
+    it.each([1000, 0])(
+      'serves Nano at balance %i and accounts against the correct id',
+      async balance => {
+        mockedGetBalanceAndOrgSettings.mockResolvedValue({ balance });
+        mockedGetProvider.mockResolvedValue(
+          providerResult({
+            provider,
+            userByok: null,
+            isFree: balance === 0,
+            bypassAccessCheck: false,
+          })
+        );
+        const response = await handleLlmProxyRequest(request());
+        expect(response.status).toBe(200);
+        const id = balance === 0 ? `${nano}:free` : nano;
+        expect(mockedGetProvider.mock.calls[0]?.[0].requestedModel).toBe(id);
+        const body = mockedUpstreamRequest.mock.calls[0]?.[0].request.body;
+        expect(body).toMatchObject({ model: nano, reasoning: { effort: 'low' } });
+        expect(body).not.toHaveProperty('temperature');
+        expect(body).not.toHaveProperty('reasoning_effort');
+        expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+          requested_model: id,
+          auto_model: small,
+          is_free: balance === 0,
+          user_byok: false,
+        });
+      }
+    );
+
+    it('checks the enterprise Small block even when the balance read has no plan', async () => {
+      enterprise({ organizationModelDenyList: [small] });
+      mockedGetBalanceAndOrgSettings.mockResolvedValue({ balance: 0, settings: {} });
+      mockedGetProvider.mockResolvedValue(
+        providerResult({ provider, userByok: null, isFree: true, bypassAccessCheck: false })
+      );
+      const response = await handleLlmProxyRequest(request());
+      expect(await response.json()).toMatchObject({ error_type: 'model_not_allowed' });
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    });
+
+    it('enforces the requested privacy on the funded Nano upstream rather than treating it as a training route', async () => {
+      mockedGetBalanceAndOrgSettings.mockResolvedValue({ balance: 0 });
+      mockedGetProvider.mockResolvedValue(
+        providerResult({ provider, userByok: null, isFree: true, bypassAccessCheck: false })
+      );
+      const privacy = { data_collection: 'deny', zdr: true };
+      const response = await handleLlmProxyRequest(
+        makeRequest({ ...makeBody(small), provider: privacy })
+      );
+      expect(response.status).toBe(200);
+      expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body).toMatchObject({
+        model: nano,
+        provider: privacy,
+      });
+      expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+        is_free: true,
+        user_byok: false,
+      });
+    });
+
+    it('prefers Nano when enterprise policy allows both models', async () => {
+      enterprise({ organizationProviderCeiling: ['mistral', 'google'] });
+      expect((await handleLlmProxyRequest(request())).status).toBe(200);
+      expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body).toMatchObject({
+        model: nano,
+        provider: { only: ['mistral'] },
+      });
+    });
+
+    it.each([
+      { organizationModelAllowList: new Set([gemma]) },
+      { organizationProviderCeiling: ['google'] },
+      {
+        memberGrant: {
+          mode: 'selected' as const,
+          includeOrganizationBaseline: false,
+          modelAllowList: new Set<string>(),
+          providerAllowList: new Set(['google']),
+        },
+      },
+    ])('falls back to paid Gemma only under a policy excluding Nano: %j', async policy => {
+      enterprise(policy);
+      expect((await handleLlmProxyRequest(request())).status).toBe(200);
+      expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body).toMatchObject({
+        model: gemma,
+        temperature: 0.1,
+        reasoning_effort: 'none',
+      });
+      expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+        requested_model: gemma,
+        auto_model: small,
+        is_free: false,
+      });
+    });
+
+    it.each([
+      { denied: [nano, gemma], balance: 1000 },
+      { denied: [small, nano], balance: 1000 },
+      { denied: [nano], balance: 0 },
+    ])('refuses denied targets $denied at balance $balance', async ({ denied, balance }) => {
+      enterprise({ organizationModelDenyList: denied }, balance);
+      const response = await handleLlmProxyRequest(request());
+      expect(response.status).toBe(404);
+      expect(await response.json()).toMatchObject({ error_type: 'model_not_allowed' });
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [small, 1000],
+      [nano, 1000],
+      [nano, 0],
+      [`${nano}:free`, 0],
+    ] as const)('respects operator unavailability of %s at balance %i', async (id, balance) => {
+      enterprise({}, balance);
+      mockedIsConfiguredUnavailableModel.mockImplementation(async model => model === id);
+      const response = await handleLlmProxyRequest(request());
+      expect(response.status).toBe(404);
+      expect(await response.json()).toMatchObject({ error_type: 'unavailable_model' });
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    });
   });
 
   it('rejects providerOptions and directs clients to provider', async () => {
@@ -4458,7 +4633,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
   );
 
   it.each([
-    'google/gemma-4-26b-a4b-it:free',
+    'mistralai/mistral-5-nano:free',
     'google/gemma-4-31b-it:free',
     'thinkingmachines/inkling:free',
   ])('rejects the unavailable model %s before upstream', async modelId => {
@@ -4474,7 +4649,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
     expect(mockedUpstreamRequest).not.toHaveBeenCalled();
   });
 
-  it.each([GEMMA_4_26B_A4B_IT_FREE_ID, 'test/free-model:free', 'openrouter/free'])(
+  it.each([AUTO_SMALL_TARGET_MODELS.free, 'test/free-model:free', 'openrouter/free'])(
     'applies free-model rate limiting per IP to anonymous callers of the free model %s',
     async modelId => {
       setAnonymousAuth();
@@ -4757,7 +4932,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
 
     const { handleLlmProxyRequest } = await import('./llm-proxy');
     const response = await handleLlmProxyRequest(
-      makeRequest(makeBody(GEMMA_4_26B_A4B_IT_FREE_ID), {
+      makeRequest(makeBody(AUTO_SMALL_TARGET_MODELS.free), {
         authorization: `Bearer ${signedToken(KILO_GATEWAY_AUDIENCE)}`,
         ...headers,
       }) as never
@@ -4818,7 +4993,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
 
     const { handleLlmProxyRequest } = await import('./llm-proxy');
     const response = await handleLlmProxyRequest(
-      makeRequest(makeBody(GEMMA_4_26B_A4B_IT_FREE_ID)) as never
+      makeRequest(makeBody(AUTO_SMALL_TARGET_MODELS.free)) as never
     );
 
     expect(response.status).toBe(429);
@@ -4844,7 +5019,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
 
     const { handleLlmProxyRequest } = await import('./llm-proxy');
     const response = await handleLlmProxyRequest(
-      makeRequest(makeBody(GEMMA_4_26B_A4B_IT_FREE_ID), {
+      makeRequest(makeBody(AUTO_SMALL_TARGET_MODELS.free), {
         authorization: `Bearer ${token()}`,
       }) as never
     );
@@ -4861,7 +5036,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
 
     const { handleLlmProxyRequest } = await import('./llm-proxy');
     const response = await handleLlmProxyRequest(
-      makeRequest(makeBody(GEMMA_4_26B_A4B_IT_FREE_ID), {
+      makeRequest(makeBody(AUTO_SMALL_TARGET_MODELS.free), {
         'x-forwarded-for': '104.16.0.1',
         'x-kilocode-feature': 'cloud-agent',
       }) as never

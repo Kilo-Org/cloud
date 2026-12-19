@@ -17,7 +17,11 @@ import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/pro
 import { listAvailableCustomLlms } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/listAvailableCustomLlms';
 import { getDirectByokModels } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { getAllowedDirectByokCatalogServing } from '@kilocode/web-shared/lib/ai-gateway/byok/organization-inference-provider-user-byok';
-import { ORG_AUTO_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import {
+  AUTO_SMALL_TARGET_MODELS,
+  KILO_AUTO_SMALL_MODEL,
+  ORG_AUTO_MODEL,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { isOrganizationAutoEnabled } from '@kilocode/web-shared/lib/organizations/organization-auto-model';
 import {
   addDirectByokCatalogAvailability,
@@ -274,8 +278,12 @@ async function applyModelPolicyToCatalog(
   }
 
   const inferenceCheck = { checked: 0, withoutProviders: 0 };
+  let nanoAllowed: boolean | undefined;
+  let gemmaAllowed: boolean | undefined;
   for (const model of candidates) {
     const decision = await getEffectiveModelDecision(policy, model.id);
+    if (model.id === AUTO_SMALL_TARGET_MODELS.paid) nanoAllowed = decision.allowed;
+    if (model.id === AUTO_SMALL_TARGET_MODELS.enterpriseFallback) gemmaAllowed = decision.allowed;
     if (!decision.allowed && !directByokCatalogServing.has(model.id)) {
       if (!allowsInferenceProviderUserByok(decision)) {
         continue;
@@ -297,6 +305,25 @@ async function applyModelPolicyToCatalog(
     );
     if (decision.eligibleProviderRoutes) {
       allowedProvidersByModel.set(model.id, decision.eligibleProviderRoutes);
+    }
+  }
+  // The catalog may lag policy. Reuse decisions above, checking missing targets only for Small.
+  const index = filteredModels.findIndex(model => model.id === KILO_AUTO_SMALL_MODEL.id);
+  if (index !== -1) {
+    nanoAllowed ??= (await getEffectiveModelDecision(policy, AUTO_SMALL_TARGET_MODELS.paid))
+      .allowed;
+    if (!nanoAllowed) {
+      gemmaAllowed ??= (
+        await getEffectiveModelDecision(policy, AUTO_SMALL_TARGET_MODELS.enterpriseFallback)
+      ).allowed;
+      if (gemmaAllowed) {
+        filteredModels[index] = {
+          ...filteredModels[index],
+          autoRouting: { models: [AUTO_SMALL_TARGET_MODELS.enterpriseFallback] },
+        };
+      } else {
+        filteredModels.splice(index, 1);
+      }
     }
   }
   // One record per pass: this loop touches every catalog model, so a per-model

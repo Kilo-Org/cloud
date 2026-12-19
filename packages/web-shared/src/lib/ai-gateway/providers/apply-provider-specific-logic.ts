@@ -7,8 +7,10 @@ import {
 import {
   applyMistralModelSettings,
   applyMistralThinkingRequestTransform,
+  dropNanoTemperature,
   isMistralModel,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/mistral';
+import { isMistral5Nano } from '@kilocode/web-shared/lib/ai-gateway/providers/mistral-model';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import {
   AUTO_SMALL_FREE_MODEL_UPSTREAM_ID,
@@ -436,6 +438,14 @@ export async function applyProviderSpecificLogic({
   applyReasoningDetailsTransform(provider, requestToMutate);
 
   const { body } = requestToMutate;
+  // Nano rejects even temperature: 0. Check after provider rewrites, including the funded alias
+  // and extra_body, but retain the catalog identity for providers with bespoke wire ids.
+  if (
+    isMistral5Nano(servedModel) ||
+    (typeof body.model === 'string' && isMistral5Nano(body.model))
+  ) {
+    dropNanoTemperature(requestToMutate);
+  }
   if (typeof body.model === 'string') {
     const preferences = await withOpenRouterTrainingPolicy(
       provider.type,

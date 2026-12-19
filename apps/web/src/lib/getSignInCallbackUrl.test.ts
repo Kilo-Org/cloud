@@ -1,5 +1,9 @@
 import { describe, test, expect } from '@jest/globals';
-import getSignInCallbackUrl, { isValidCallbackPath, stripHost } from '@/lib/getSignInCallbackUrl';
+import getSignInCallbackUrl, {
+  isValidCallbackPath,
+  PRESERVED_SIGN_IN_QUERY_PARAMS,
+  stripHost,
+} from '@/lib/getSignInCallbackUrl';
 
 describe('getSignInCallbackUrl', () => {
   describe('URL validity', () => {
@@ -327,6 +331,28 @@ describe('getSignInCallbackUrl', () => {
       expect(result).toBe(
         '/users/after-sign-in?_saasquatch=opaque-referral-cookie&rsCode=ref-code&rsShareMedium=email&rsEngagementMedium=link'
       );
+    });
+
+    test('emits every preserved attribution parameter in canonical order', () => {
+      const allParams = {
+        source: 'extension',
+        im_ref: 'impact-click',
+        _saasquatch: 'referral-cookie',
+        rsCode: 'ref-code',
+        rsShareMedium: 'email',
+        rsEngagementMedium: 'link',
+        utm_source: 'newsletter',
+        utm_medium: 'email',
+        utm_campaign: 'launch',
+        utm_term: 'auth',
+        utm_content: 'cta',
+      };
+
+      expect(PRESERVED_SIGN_IN_QUERY_PARAMS).toEqual(Object.keys(allParams));
+      const expectedQuery = PRESERVED_SIGN_IN_QUERY_PARAMS.map(
+        key => `${key}=${allParams[key]}`
+      ).join('&');
+      expect(getSignInCallbackUrl(allParams)).toBe(`/users/after-sign-in?${expectedQuery}`);
     });
 
     test('preserves KiloClaw callback paths and referral UTM metadata', () => {

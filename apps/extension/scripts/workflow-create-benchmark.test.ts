@@ -5,7 +5,7 @@ import type { BrowserContext, Page } from '@playwright/test';
 import { access, chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { BenchEvent } from '../src/shared/agent-workflow-bench-scoring';
 import {
   buildAttemptRecord,
@@ -13,6 +13,7 @@ import {
   cleanupAttempt,
   CleanupBlockerError,
   createConversationStoreReader,
+  launchContext,
   snapshotTurn,
   StorageParseError,
 } from './workflow-create-benchmark.ts';
@@ -524,6 +525,48 @@ describe('benchmark attempt records', () => {
       kind: 'record',
       record: { failureReason: 'deadline', success: false },
     });
+  });
+});
+
+describe('benchmark browser launch', () => {
+  const readyContext = (): BrowserContext =>
+    ({
+      serviceWorkers: () => [{ url: () => 'chrome-extension://benchmark/' }],
+    }) as unknown as BrowserContext;
+
+  it('returns pending cleanup when a timed-out headed launch never settles', async () => {
+    vi.useFakeTimers();
+    try {
+      let launchCalls = 0;
+      const launched = launchContext('/tmp/unused-profile', () => {
+        launchCalls += 1;
+        return Promise.withResolvers<BrowserContext>().promise;
+      });
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.advanceTimersByTimeAsync(30_000);
+      const result = await launched;
+
+      expect(result.kind).toBe('pending-cleanup');
+      expect(launchCalls).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('falls back to headless without re-awaiting a rejected headed launch', async () => {
+    const headlessModes: boolean[] = [];
+    const launches: Promise<BrowserContext>[] = [
+      Promise.reject(new Error('headed launch failed')),
+      Promise.resolve(readyContext()),
+    ];
+    const result = await launchContext('/tmp/unused-profile', (_dir, options) => {
+      headlessModes.push(options.headless);
+      return launches.shift()!;
+    });
+
+    expect(headlessModes).toStrictEqual([false, true]);
+    expect(result).toMatchObject({ headless: true, kind: 'ready' });
   });
 });
 

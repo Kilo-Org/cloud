@@ -2769,13 +2769,19 @@ describe('SandboxContainers stop', () => {
     setPutGate(() => 'fail');
     await expect(reconstruct().stop(overflowRef, true)).rejects.toThrow('storage put failed');
     await expect(reconstruct().stop(overflowRef, true)).resolves.toBe('terminal');
-    await expect(launch(reconstruct(), overflowRef)).rejects.toThrow('fence capacity reached');
+    await expect(launch(reconstruct(), overflowRef)).resolves.toMatchObject({
+      started: false,
+      startupFailure: 'cleanup_required',
+    });
     expect(container.destroyCalls).toBe(0);
     expect(readRecord().allocationRef).toBe(REF_B);
 
     await expect(reconstruct().stop(REF_B, true)).resolves.toBe('terminal');
     expect(container.destroyCalls).toBe(1);
-    await expect(launch(reconstruct(), 'new-ref')).rejects.toThrow('fence capacity reached');
+    await expect(launch(reconstruct(), 'new-ref')).resolves.toMatchObject({
+      started: false,
+      startupFailure: 'cleanup_required',
+    });
     expect(container.startCalls).toHaveLength(1);
     expect(
       [...storage.map.keys()].filter(key => key.startsWith('fenced_allocation:'))

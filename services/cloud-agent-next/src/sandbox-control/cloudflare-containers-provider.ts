@@ -240,6 +240,7 @@ export function createCloudflareContainersProviderAdapter(deps: {
         },
       });
       const { startSource, snapshotFailed, snapshotFailureReason, startupFailure } = result;
+      if (startupFailure === 'cleanup_required') throw new ProviderCreationError(startupFailure);
       if (startupFailure === 'native_startup_probe_timeout')
         throw new NativeStartupProbeTimeoutError();
       if (snapshotFailed)

@@ -329,12 +329,15 @@ export async function launchWithSnapshotRetry(
         if (timedOut) throw new SandboxLaunchDeadlineError();
         throw error;
       }
-      if (workspaceRestoreRequiresHello) {
-        const providerFailure = providerFailureReason(error);
-        if (providerFailure !== undefined && providerFailure !== 'sandbox_lost') {
-          logAttempt('failed', providerFailure);
-          throw error;
-        }
+      const providerFailure = providerFailureReason(error);
+      if (
+        providerFailure === 'provider_cleanup_required' ||
+        (workspaceRestoreRequiresHello &&
+          providerFailure !== undefined &&
+          providerFailure !== 'sandbox_lost')
+      ) {
+        logAttempt('failed', providerFailure);
+        throw error;
       }
       failure = {
         failureStage: timedOut ? 'launch_deadline' : 'provider_rejection',

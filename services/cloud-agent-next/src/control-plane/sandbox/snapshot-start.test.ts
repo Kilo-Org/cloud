@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { logger } from '../../logger.js';
-import type { ProviderAdapter } from '../../sandbox-control/provider.js';
+import { ProviderCreationError, type ProviderAdapter } from '../../sandbox-control/provider.js';
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 import type { AllocationState } from './allocation.js';
 import type { Platform } from './platform.js';
@@ -32,12 +32,21 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it('ends the stop wait within the retry stop bound when no stop is confirmed', async () => {
+it.each([
+  [
+    'bounds stop recovery after a transient launch failure',
+    new TypeError('provider rejected start'),
+  ],
+  [
+    'does not retry an environment snapshot after a permanent cleanup refusal',
+    new ProviderCreationError('cleanup_required'),
+  ],
+] as const)('%s', async (_, launchError) => {
   vi.useFakeTimers();
   vi.setSystemTime(10_000);
   const fields = vi.spyOn(logger, 'withFields');
   const launch = vi.fn(async () => {
-    throw new TypeError('provider rejected start');
+    throw launchError;
   });
   // Each stop uses its whole attempt bound and is not confirmed.
   const stopRef = vi.fn(async () => {
@@ -90,6 +99,13 @@ it('ends the stop wait within the retry stop bound when no stop is confirmed', a
       },
     },
   }).catch(error => error);
+  if (launchError instanceof ProviderCreationError) {
+    expect(await failed).toBe(launchError);
+    expect(launch).toHaveBeenCalledOnce();
+    expect(stopRef).not.toHaveBeenCalled();
+    expect(startSnapshotRetry).not.toHaveBeenCalled();
+    return;
+  }
   await vi.advanceTimersByTimeAsync(snapshotRetryStopMs);
 
   expect(await failed).toMatchObject({ reason: 'transient' });

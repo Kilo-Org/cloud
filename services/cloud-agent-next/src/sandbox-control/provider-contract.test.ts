@@ -460,6 +460,19 @@ describe('wrapper log fallback', () => {
 });
 
 describe('provider-specific contract differences', () => {
+  it('converts a container cleanup refusal to a permanent provider failure without renewing the lease', async () => {
+    const harness = containersHarness({
+      launchResult: { started: false, startSource: 'image', startupFailure: 'cleanup_required' },
+    });
+    const ref = await harness.create();
+    await expect(
+      harness.adapter.launch(ref, { command: supervisorStartup(), env: {} })
+    ).rejects.toMatchObject({
+      permanentReason: 'provider_cleanup_required',
+    });
+    expect(harness.leaseCalls()).toBe(0);
+  });
+
   it('sends a native startup timeout to allocation recovery without renewing the lease', async () => {
     const harness = containersHarness({
       launchResult: {

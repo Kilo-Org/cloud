@@ -90,7 +90,7 @@ import {
   type CaptureRecord,
 } from './native-capture.js';
 import type { Env } from '../types.js';
-import type { ProviderStartupCommand } from '../sandbox-control/provider.js';
+import { ProviderCreationError, type ProviderStartupCommand } from '../sandbox-control/provider.js';
 import { EgressAuditRequestSchema, type GetEgressAuditInput } from '../shared/egress-audit.js';
 import { EgressAuditStore } from './egress-audit.js';
 import { nativeEgressAllowlistSchema } from '../sandbox-control/egress-policy.js';
@@ -143,7 +143,7 @@ export type ContainersLaunchResult = {
   startSource: ContainersStartSource;
   snapshotFailed?: true;
   snapshotFailureReason?: SnapshotStartFailureReason;
-  startupFailure?: 'native_startup_probe_timeout';
+  startupFailure?: 'native_startup_probe_timeout' | 'cleanup_required';
 };
 
 export type ContainersObservation = {
@@ -399,7 +399,7 @@ export class SandboxContainers extends DurableObject<Env> {
   }): Promise<{ ref: string; stored: ContainersRecord }> {
     const ref = input.allocationRef;
     if ((await this.ctx.storage.get(LAUNCHES_FENCED_KEY)) === true) {
-      throw new Error('Container allocation fence capacity reached');
+      throw new ProviderCreationError('cleanup_required');
     }
     if ((await this.ctx.storage.get(ALLOCATION_FENCE_PREFIX + ref)) === true) {
       throw new ContainersAllocationConflictError(ref);
@@ -433,11 +433,14 @@ export class SandboxContainers extends DurableObject<Env> {
     }
     input = this.withValidatedEgressAllowlist(input);
     return this.runLaunch(input.allocationRef, async signal => {
-      const { ref, stored } = await this.prepareLaunch(input);
-      signal.throwIfAborted();
       try {
+        const { ref, stored } = await this.prepareLaunch(input);
+        signal.throwIfAborted();
         return await this.launchEntry(stored, ref, input, signal);
       } catch (error) {
+        if (error instanceof ProviderCreationError && error.code === 'cleanup_required') {
+          return { started: false, startSource: 'image', startupFailure: error.code };
+        }
         if (!(error instanceof NativeStartupProbeTimeout)) throw error;
         return {
           started: false,

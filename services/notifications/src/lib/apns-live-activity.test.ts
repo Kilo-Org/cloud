@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   buildLiveActivityApnsRequest,
+  clearApnsAuthCache,
   sendLiveActivityApns,
   signApnsJwt,
   type ApnsCredentials,
@@ -229,6 +230,177 @@ describe('signApnsJwt', () => {
 
     expect(decode(headerPart)).toEqual({ alg: 'ES256', kid: KEY_ID });
     expect(decode(claimsPart)).toEqual({ iss: TEAM_ID, iat: 1_750_000_000 });
+  });
+});
+
+describe('APNs auth caching', () => {
+  beforeEach(() => {
+    clearApnsAuthCache();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    clearApnsAuthCache();
+  });
+
+  it('reuses the imported key and signed provider token across repeated sends', async () => {
+    const privateKeyPem = await generateTestPrivateKeyPem();
+    const importSpy = vi.spyOn(crypto.subtle, 'importKey');
+    const signSpy = vi.spyOn(crypto.subtle, 'sign');
+    const credentials: ApnsCredentials = {
+      teamId: TEAM_ID,
+      keyId: KEY_ID,
+      privateKeyPem,
+      topic: TOPIC,
+    };
+    const fetchFn = vi.fn<typeof fetch>(async () => new Response(null, { status: 200 }));
+
+    for (let i = 0; i < 3; i += 1) {
+      const result = await sendLiveActivityApns({
+        credentials,
+        tokens: [{ token: TOPIC, event: 'update' }],
+        contentState: { revision: i },
+        nowSeconds: 1_750_000_000 + i,
+        fetchFn,
+      });
+      expect(result).toEqual({ attempted: 1, ok: 1, failed: 0 });
+    }
+
+    expect(importSpy).toHaveBeenCalledTimes(1);
+    expect(signSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-signs an expired token with the cached key without re-importing it', async () => {
+    const privateKeyPem = await generateTestPrivateKeyPem();
+    const importSpy = vi.spyOn(crypto.subtle, 'importKey');
+    const signSpy = vi.spyOn(crypto.subtle, 'sign');
+    const credentials: ApnsCredentials = {
+      teamId: TEAM_ID,
+      keyId: KEY_ID,
+      privateKeyPem,
+      topic: TOPIC,
+    };
+
+    const first = await signApnsJwt(credentials, 1_750_000_000);
+    const second = await signApnsJwt(credentials, 1_750_000_000 + 45 * 60);
+
+    expect(second).not.toBe(first);
+    expect(importSpy).toHaveBeenCalledTimes(1);
+    expect(signSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('re-imports the key after its TTL expires', async () => {
+    const privateKeyPem = await generateTestPrivateKeyPem();
+    const importSpy = vi.spyOn(crypto.subtle, 'importKey');
+    const credentials: ApnsCredentials = {
+      teamId: TEAM_ID,
+      keyId: KEY_ID,
+      privateKeyPem,
+      topic: TOPIC,
+    };
+
+    await signApnsJwt(credentials, 1_750_000_000);
+    await signApnsJwt(credentials, 1_750_000_000 + 55 * 60);
+
+    expect(importSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not reuse a token after credential rotation', async () => {
+    const firstPem = await generateTestPrivateKeyPem();
+    const secondPem = await generateTestPrivateKeyPem();
+    const base: ApnsCredentials = {
+      teamId: TEAM_ID,
+      keyId: KEY_ID,
+      privateKeyPem: firstPem,
+      topic: TOPIC,
+    };
+
+    const first = await signApnsJwt(base, 1_750_000_000);
+    const rotatedKeyId = await signApnsJwt({ ...base, keyId: `${KEY_ID}9` }, 1_750_000_001);
+    const rotatedTeamId = await signApnsJwt({ ...base, teamId: `${TEAM_ID}9` }, 1_750_000_002);
+    const rotatedPem = await signApnsJwt({ ...base, privateKeyPem: secondPem }, 1_750_000_003);
+
+    expect(rotatedKeyId).not.toBe(first);
+    expect(rotatedTeamId).not.toBe(first);
+    expect(rotatedPem).not.toBe(first);
+  });
+
+  it('mints a fresh token when asked for an earlier issuance time', async () => {
+    const privateKeyPem = await generateTestPrivateKeyPem();
+    const credentials: ApnsCredentials = {
+      teamId: TEAM_ID,
+      keyId: KEY_ID,
+      privateKeyPem,
+      topic: TOPIC,
+    };
+
+    const first = await signApnsJwt(credentials, 1_750_000_100);
+    const earlier = await signApnsJwt(credentials, 1_750_000_000);
+
+    expect(earlier).not.toBe(first);
+    expect(JSON.parse(atob(earlier.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')))).toEqual(
+      { iss: TEAM_ID, iat: 1_750_000_000 }
+    );
+  });
+
+  it('bounds both caches and evicts the oldest entries', async () => {
+    const importSpy = vi.spyOn(crypto.subtle, 'importKey');
+    const distinctPems: string[] = [];
+    for (let i = 0; i < 17; i += 1) distinctPems.push(await generateTestPrivateKeyPem());
+    const credentials = (privateKeyPem: string): ApnsCredentials => ({
+      teamId: TEAM_ID,
+      keyId: KEY_ID,
+      privateKeyPem,
+      topic: TOPIC,
+    });
+
+    for (let i = 0; i < 17; i += 1) {
+      await signApnsJwt(credentials(distinctPems[i]), 1_750_000_000 + i);
+    }
+    // The first entry was evicted; the last entry is still cached.
+    await signApnsJwt(credentials(distinctPems[16]), 1_750_000_020);
+    expect(importSpy).toHaveBeenCalledTimes(17);
+
+    // Re-inserting the evicted key now evicts the next oldest.
+    await signApnsJwt(credentials(distinctPems[0]), 1_750_000_021);
+    expect(importSpy).toHaveBeenCalledTimes(18);
+  });
+
+  it('does not cache a rejected key import', async () => {
+    const privateKeyPem = await generateTestPrivateKeyPem();
+    const importSpy = vi
+      .spyOn(crypto.subtle, 'importKey')
+      .mockRejectedValue(new Error('invalid key'));
+    const credentials: ApnsCredentials = {
+      teamId: TEAM_ID,
+      keyId: KEY_ID,
+      privateKeyPem,
+      topic: TOPIC,
+    };
+
+    await expect(signApnsJwt(credentials, 1_750_000_000)).rejects.toThrow('invalid key');
+    await expect(signApnsJwt(credentials, 1_750_000_001)).rejects.toThrow('invalid key');
+    expect(importSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates cached tokens and keys via clearApnsAuthCache', async () => {
+    const privateKeyPem = await generateTestPrivateKeyPem();
+    const importSpy = vi.spyOn(crypto.subtle, 'importKey');
+    const signSpy = vi.spyOn(crypto.subtle, 'sign');
+    const credentials: ApnsCredentials = {
+      teamId: TEAM_ID,
+      keyId: KEY_ID,
+      privateKeyPem,
+      topic: TOPIC,
+    };
+
+    const first = await signApnsJwt(credentials, 1_750_000_000);
+    clearApnsAuthCache();
+    const second = await signApnsJwt(credentials, 1_750_000_001);
+
+    expect(second).not.toBe(first);
+    expect(importSpy).toHaveBeenCalledTimes(2);
+    expect(signSpy).toHaveBeenCalledTimes(2);
   });
 });
 

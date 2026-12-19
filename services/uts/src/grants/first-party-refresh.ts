@@ -172,9 +172,11 @@ export async function refreshFirstParty(
   if (!grant.grantLive) return { outcome: 'invalid_grant' };
   if (!grant.jkt.equals(input.proof.jkt)) {
     // The denied-audit claim updates the grant row; take the non-blocking lock upgrade first so
-    // a concurrent refresh or introspection holding FOR SHARE never deadlocks the refusal.
+    // a concurrent refresh or introspection holding FOR SHARE never deadlocks the refusal. When
+    // the upgrade is skipped because another transaction holds the row, still write the denial
+    // and drop only the throttle claim: overlapping mismatches must not silently lose the audit.
     if (
-      (await tryUpgradeGrantLock(tx, grant.id)) &&
+      !(await tryUpgradeGrantLock(tx, grant.id)) ||
       (await claimDeniedAudit(tx, 'first_party', grant.id))
     ) {
       await writeAuditEvent(tx, {

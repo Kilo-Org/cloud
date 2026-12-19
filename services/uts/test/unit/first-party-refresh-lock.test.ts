@@ -193,14 +193,12 @@ function input(proofJkt: Uint8Array = JKT): FirstPartyRefreshInput {
 
 const selects = (statements: readonly Statement[]) =>
   statements.filter(
-    (statement): statement is Extract<Statement, { kind: 'select' }> =>
-      statement.kind === 'select'
+    (statement): statement is Extract<Statement, { kind: 'select' }> => statement.kind === 'select'
   );
 
 const updates = (statements: readonly Statement[]) =>
   statements.filter(
-    (statement): statement is Extract<Statement, { kind: 'update' }> =>
-      statement.kind === 'update'
+    (statement): statement is Extract<Statement, { kind: 'update' }> => statement.kind === 'update'
   );
 
 const executes = (statements: readonly Statement[]) =>
@@ -313,7 +311,7 @@ describe('first-party refresh row locks', () => {
     expect(statements.some(statement => statement.kind === 'insert')).toBe(false);
   });
 
-  it('refuses a DPoP mismatch without the denied-audit write when the upgrade is contended', async () => {
+  it('writes the denied audit on a contended DPoP mismatch while skipping the throttle claim', async () => {
     const { tx, statements } = fakeDb({ contended: true });
     await expect(refreshFirstParty(tx, input(OTHER_JKT), null)).resolves.toEqual({
       outcome: 'dpop_mismatch',
@@ -323,7 +321,7 @@ describe('first-party refresh row locks', () => {
     expect(upgrades).toHaveLength(1);
     expect(upgrades[0]?.lock).toEqual({ mode: 'no key update', skipLocked: true });
     expect(updates(statements)).toEqual([]);
-    expect(hasAuditWrite(statements)).toBe(false);
+    expect(hasAuditWrite(statements)).toBe(true);
     expect(statements.some(statement => statement.kind === 'insert')).toBe(false);
   });
 });

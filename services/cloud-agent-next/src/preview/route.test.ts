@@ -51,8 +51,8 @@ const WORKTREE_LABEL = `w${PORT}-${WORKTREE_HEX}`;
 const SUFFIX = 'preview.test';
 const HOST = `${LABEL}.${SUFFIX}`;
 const WORKTREE_HOST = `${WORKTREE_LABEL}.${SUFFIX}`;
-const ORIGIN = `http://${HOST}`;
-const WORKTREE_ORIGIN = `http://${WORKTREE_HOST}`;
+const ORIGIN = `https://${HOST}`;
+const WORKTREE_ORIGIN = `https://${WORKTREE_HOST}`;
 
 const env = { NEXTAUTH_SECRET: SECRET, PREVIEW_HOST_SUFFIX: SUFFIX } as unknown as Env;
 
@@ -273,11 +273,75 @@ it('preserves the one-use entry until the target is ready', async () => {
 it('refuses selected preview entry and cookies over non-loopback HTTP', async () => {
   const { deps, resolvePreviewTarget } = fixture();
   const selected = { ...env, ENVIRONMENT: 'development' };
-  const entry = new Request(`${ORIGIN}${PREVIEW_ENTER_PATH}?issuer=uts&ticket=${'a'.repeat(43)}`);
+  const entry = new Request(
+    `http://${HOST}${PREVIEW_ENTER_PATH}?issuer=uts&ticket=${'a'.repeat(43)}`
+  );
   expect((await handlePreviewRequest(entry, selected, deps)).status).toBe(401);
   expect(
-    (await handlePreviewRequest(proxyRequest(`kilo_pvs_${'a'.repeat(43)}`), selected, deps)).status
+    (
+      await handlePreviewRequest(
+        new Request(`http://${HOST}/page`, {
+          headers: { Cookie: `${PREVIEW_COOKIE_NAME}=kilo_pvs_${'a'.repeat(43)}` },
+        }),
+        selected,
+        deps
+      )
+    ).status
   ).toBe(401);
+  expect(resolvePreviewTarget).not.toHaveBeenCalled();
+});
+
+it('rejects legacy preview entry over non-loopback HTTP before validating or consuming the ticket', async () => {
+  const { deps, consumeTicketNonce, resolvePreviewTarget } = fixture();
+  const selected = { ...env, ENVIRONMENT: 'development' };
+  const response = await handlePreviewRequest(
+    new Request(`http://${HOST}${PREVIEW_ENTER_PATH}?ticket=${entryTicket()}`),
+    selected,
+    deps
+  );
+  expect(response.status).toBe(401);
+  expect(response.headers.get('set-cookie')).toBeNull();
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+  expect(consumeTicketNonce).not.toHaveBeenCalled();
+  expect(resolvePreviewTarget).not.toHaveBeenCalled();
+});
+
+it('rejects v1 preview entry over non-loopback HTTP before validating the credential', async () => {
+  const generation = 'allocation-1';
+  const credential = { kind: 'pat', patId: 'pat-1', exp: Math.floor(Date.now() / 1000) + 300 };
+  const ticket = workspaceEntryTicket({ allocationGeneration: generation, credential });
+  const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential').mockResolvedValue(true);
+  try {
+    const { deps, consumeTicketNonce, resolveWorkspaceTarget } = fixture();
+    const selected = { ...env, ENVIRONMENT: 'production' };
+    const response = await handlePreviewRequest(
+      new Request(`http://${WORKTREE_HOST}${PREVIEW_ENTER_PATH}?ticket=${ticket}`),
+      selected,
+      deps
+    );
+    expect(response.status).toBe(401);
+    expect(response.headers.get('set-cookie')).toBeNull();
+    expect(proof).not.toHaveBeenCalled();
+    expect(consumeTicketNonce).not.toHaveBeenCalled();
+    expect(resolveWorkspaceTarget).not.toHaveBeenCalled();
+  } finally {
+    proof.mockRestore();
+  }
+});
+
+it('rejects legacy preview cookies over non-loopback HTTP before validating them', async () => {
+  const { deps, validateAccess, resolvePreviewTarget } = fixture();
+  const selected = { ...env, ENVIRONMENT: 'development' };
+  const response = await handlePreviewRequest(
+    new Request(`http://${HOST}/page`, {
+      headers: { Cookie: `${PREVIEW_COOKIE_NAME}=${sessionToken()}` },
+    }),
+    selected,
+    deps
+  );
+  expect(response.status).toBe(401);
+  expect(validateAccess).not.toHaveBeenCalled();
   expect(resolvePreviewTarget).not.toHaveBeenCalled();
 });
 
@@ -358,8 +422,10 @@ function proxyRequest(
 }
 
 function workspaceProxyRequest(token: string | null): Request {
+  const secure = WORKTREE_ORIGIN.startsWith('https:');
+  const cookieName = secure ? PREVIEW_HOST_COOKIE_NAME : PREVIEW_COOKIE_NAME;
   const headers = new Headers();
-  if (token !== null) headers.set('Cookie', `${PREVIEW_COOKIE_NAME}=${token}`);
+  if (token !== null) headers.set('Cookie', `${cookieName}=${token}`);
   return new Request(`${WORKTREE_ORIGIN}/page?q=1`, { headers });
 }
 
@@ -398,8 +464,8 @@ describe('preview entry', () => {
     expect(response.headers.get('referrer-policy')).toBe('no-referrer');
     expect(response.headers.get('cache-control')).toBe('no-store');
     const cookie = response.headers.get('set-cookie') ?? '';
-    expect(cookie).toContain(`${PREVIEW_COOKIE_NAME}=`);
-    expect(cookie).not.toContain(`${PREVIEW_HOST_COOKIE_NAME}=`);
+    expect(cookie).toContain(`${PREVIEW_HOST_COOKIE_NAME}=`);
+    expect(cookie).toContain('Secure');
     expect(cookie).toContain('HttpOnly');
     expect(cookie).toContain('Path=/');
     expect(cookie).toContain('SameSite=Lax');
@@ -834,8 +900,8 @@ describe('preview proxy denials that never reach the resolver or stub', () => {
     const { deps, fetchUpstream } = fixture();
     const host = `p3000-${HEX}.${SUFFIX}`;
     await handlePreviewRequest(
-      new Request(`http://${host}/page`, {
-        headers: { Cookie: `${PREVIEW_COOKIE_NAME}=${sessionToken({ port: 3000 })}` },
+      new Request(`https://${host}/page`, {
+        headers: { Cookie: `${PREVIEW_HOST_COOKIE_NAME}=${sessionToken({ port: 3000 })}` },
       }),
       env,
       deps
@@ -1155,7 +1221,7 @@ describe('sandbox v1 preview entry', () => {
       },
       SECRET
     );
-    const cookiePair = `${PREVIEW_COOKIE_NAME}=${legacyV1Cookie}`;
+    const cookiePair = `${PREVIEW_HOST_COOKIE_NAME}=${legacyV1Cookie}`;
     const { deps, fetchUpstream } = fixture({ workspaceTarget: target });
     const httpRes = await handlePreviewRequest(
       new Request(`${WORKTREE_ORIGIN}/app`, { headers: { cookie: cookiePair } }),
@@ -1190,6 +1256,7 @@ describe('preview open hop on the worker host', () => {
     const ticket = entryTicket();
     const response = await handlePreviewOpen(openRequest(ticket), {
       ...env,
+      ENVIRONMENT: 'development',
       PREVIEW_HOST_SUFFIX: 'localhost',
     } as Env);
     expect(response.status).toBe(303);
@@ -1205,6 +1272,7 @@ describe('preview open hop on the worker host', () => {
     const ticket = workspaceEntryTicket();
     const response = await handlePreviewOpen(openRequest(ticket), {
       ...env,
+      ENVIRONMENT: 'development',
       PREVIEW_HOST_SUFFIX: 'localhost',
     } as Env);
     expect(response.status).toBe(303);
@@ -1219,7 +1287,7 @@ describe('preview open hop on the worker host', () => {
     const query = new URLSearchParams({ ticket, path });
     const response = await handlePreviewOpen(
       new Request(`http://localhost:8794/preview/open?${query.toString()}`),
-      { ...env, PREVIEW_HOST_SUFFIX: 'localhost' } as Env
+      { ...env, ENVIRONMENT: 'development', PREVIEW_HOST_SUFFIX: 'localhost' } as Env
     );
     expect(response.status).toBe(303);
     const location = new URL(response.headers.get('location') ?? '');
@@ -1230,6 +1298,7 @@ describe('preview open hop on the worker host', () => {
   it('adds no path to the entry when none is requested', async () => {
     const response = await handlePreviewOpen(openRequest(entryTicket()), {
       ...env,
+      ENVIRONMENT: 'development',
       PREVIEW_HOST_SUFFIX: 'localhost',
     } as Env);
     const location = new URL(response.headers.get('location') ?? '');
@@ -1271,6 +1340,26 @@ describe('preview open hop on the worker host', () => {
       env
     );
     expect(response.status).toBe(405);
+  });
+
+  it('rejects a non-HTTPS preview open hop on a non-loopback host', async () => {
+    const response = await handlePreviewOpen(
+      openRequest(entryTicket(), 'http://worker.example.test'),
+      { ...env, ENVIRONMENT: 'production' } as Env
+    );
+    expect(response.status).toBe(401);
+    expect(response.headers.get('location')).toBeNull();
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+  });
+
+  it('rejects a loopback HTTP open hop derived to a non-loopback preview host', async () => {
+    const response = await handlePreviewOpen(openRequest(entryTicket()), {
+      ...env,
+      ENVIRONMENT: 'development',
+    } as Env);
+    expect(response.status).toBe(401);
+    expect(response.headers.get('location')).toBeNull();
   });
 });
 
@@ -1373,7 +1462,7 @@ describe('preview Origin policy', () => {
   it.each(['GET', 'HEAD'] as const)(
     'rejects a %s with a foreign or null Origin before cookie validation or RPC',
     async method => {
-      for (const origin of ['https://evil.test', 'null', ORIGIN.replace('http:', 'https:')]) {
+      for (const origin of ['https://evil.test', 'null', ORIGIN.replace('https:', 'http:')]) {
         const { deps, validateAccess, resolvePreviewTarget, fetchUpstream } = fixture();
         const response = await handlePreviewRequest(
           proxyRequest(null, { method, headers: { Origin: origin } }),
@@ -1659,7 +1748,7 @@ describe('preview upstream forwarding', () => {
     expect(response.headers.get('content-length')).toBeNull();
     expect(response.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
     expect(response.headers.get('x-frame-options')).toBe('DENY');
-    expect(response.headers.get('set-cookie')).toBe('a=1; Path=/');
+    expect(response.headers.get('set-cookie')).toBe('a=1; Secure; Path=/');
   });
 
   it.each(['127.0.0.2', '127.255.255.254', '[::ffff:7f00:1]', 'localhost.', 'app.localhost'])(
@@ -1841,7 +1930,7 @@ describe('preview proxy lookup parallelization and coalescing', () => {
     const ws = await handlePreviewRequest(
       new Request(`${ORIGIN}/ws`, {
         headers: {
-          Cookie: `${PREVIEW_COOKIE_NAME}=${sessionToken()}`,
+          Cookie: `${PREVIEW_HOST_COOKIE_NAME}=${sessionToken()}`,
           Origin: ORIGIN,
           Upgrade: 'websocket',
         },
@@ -2156,8 +2245,8 @@ describe('preview proxy lookup parallelization and coalescing', () => {
     const session2 = 'workspace_33333333-3333-4333-8333-333333333333';
     const token2 = sessionToken({ cloudAgentSessionId: session2 });
     const request2 = () =>
-      new Request(`http://p${PORT}-${hex2}.${SUFFIX}/page`, {
-        headers: { Cookie: `${PREVIEW_COOKIE_NAME}=${token2}` },
+      new Request(`https://p${PORT}-${hex2}.${SUFFIX}/page`, {
+        headers: { Cookie: `${PREVIEW_HOST_COOKIE_NAME}=${token2}` },
       });
     expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
     expect((await handlePreviewRequest(request2(), env, deps)).status).toBe(200);
@@ -2204,8 +2293,8 @@ describe('preview proxy lookup parallelization and coalescing', () => {
         16
       )}-${hex.slice(16, 20)}-${hex.slice(20)}`;
       const token = sessionToken({ cloudAgentSessionId: sessionId });
-      return new Request(`http://p${PORT}-${hex}.${SUFFIX}/page`, {
-        headers: { Cookie: `${PREVIEW_COOKIE_NAME}=${token}` },
+      return new Request(`https://p${PORT}-${hex}.${SUFFIX}/page`, {
+        headers: { Cookie: `${PREVIEW_HOST_COOKIE_NAME}=${token}` },
       });
     };
     for (let i = 1; i <= PREVIEW_PROXY_LOOKUP_MAX_ENTRIES + 1; i += 1) {
@@ -2368,7 +2457,7 @@ describe('upgraded preview WebSocket revalidation', () => {
       const response = await handlePreviewRequest(
         new Request(`${WORKTREE_ORIGIN}/ws`, {
           headers: {
-            Cookie: `${PREVIEW_COOKIE_NAME}=${workspaceToken({
+            Cookie: `${PREVIEW_HOST_COOKIE_NAME}=${workspaceToken({
               allocationGeneration: generation,
               credential,
               organizationId: 'org-1',
@@ -2429,7 +2518,7 @@ describe('upgraded preview WebSocket revalidation', () => {
       const upgrade = await handlePreviewRequest(
         new Request(`${WORKTREE_ORIGIN}/ws`, {
           headers: {
-            Cookie: `${PREVIEW_COOKIE_NAME}=${token}`,
+            Cookie: `${PREVIEW_HOST_COOKIE_NAME}=${token}`,
             Origin: WORKTREE_ORIGIN,
             Upgrade: 'websocket',
             Connection: 'Upgrade',
@@ -2472,7 +2561,7 @@ describe('upgraded preview WebSocket revalidation', () => {
       const response = await handlePreviewRequest(
         new Request(`${WORKTREE_ORIGIN}/ws`, {
           headers: {
-            Cookie: `${PREVIEW_COOKIE_NAME}=${workspaceToken({ organizationId: 'org-1' })}`,
+            Cookie: `${PREVIEW_HOST_COOKIE_NAME}=${workspaceToken({ organizationId: 'org-1' })}`,
             Origin: WORKTREE_ORIGIN,
             Upgrade: 'websocket',
             Connection: 'Upgrade',
@@ -2523,7 +2612,7 @@ describe('upgraded preview WebSocket revalidation', () => {
       const response = await handlePreviewRequest(
         new Request(`${WORKTREE_ORIGIN}/ws`, {
           headers: {
-            Cookie: `${PREVIEW_COOKIE_NAME}=${workspaceToken({
+            Cookie: `${PREVIEW_HOST_COOKIE_NAME}=${workspaceToken({
               allocationGeneration: generation,
               credential,
             })}`,

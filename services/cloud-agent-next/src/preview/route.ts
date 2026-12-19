@@ -63,7 +63,7 @@ export const PREVIEW_ENTER_PATH = '/.kilo-preview/enter';
 const UTS_ENTRY_MARKER = 'uts';
 const OPAQUE_ENTRY_TICKET = /^[A-Za-z0-9_-]{43}$/;
 
-function utsPreviewTransportAllowed(url: URL, environment: string | undefined): boolean {
+function previewTransportAllowed(url: URL, environment: string | undefined): boolean {
   if (url.protocol === 'https:') return true;
   const { hostname } = url;
   return (
@@ -626,12 +626,20 @@ export async function handlePreviewOpen(
     return entryResponse(404, 'Preview is not configured');
   }
   const url = new URL(request.url);
+  if (!previewTransportAllowed(url, env.ENVIRONMENT)) {
+    return entryResponse(401, 'Secure preview transport required');
+  }
+  if (url.protocol !== 'https:') {
+    const derived = new URL(PREVIEW_ENTER_PATH, url);
+    derived.hostname = `preview.${suffix}`;
+    if (!previewTransportAllowed(derived, env.ENVIRONMENT)) {
+      return entryResponse(401, 'Secure preview transport required');
+    }
+  }
   const ticket = url.searchParams.get('ticket');
   const selected = url.searchParams.has('target') || url.searchParams.has('port');
   let label: string | null = null;
   if (selected) {
-    if (!utsPreviewTransportAllowed(url, env.ENVIRONMENT))
-      return entryResponse(401, 'Secure preview transport required');
     const target = PreviewTicketTargetSchema.safeParse({
       targetId: url.searchParams.get('target'),
       port: Number(url.searchParams.get('port')),
@@ -656,6 +664,9 @@ export async function handlePreviewOpen(
   }
   const entry = new URL(PREVIEW_ENTER_PATH, url);
   entry.hostname = `${label}.${suffix}`;
+  if (!previewTransportAllowed(entry, env.ENVIRONMENT)) {
+    return entryResponse(401, 'Secure preview transport required');
+  }
   const params = new URLSearchParams({ ticket });
   if (selected) params.set('issuer', UTS_ENTRY_MARKER);
   const path = url.searchParams.get('path');
@@ -682,13 +693,14 @@ async function handleEntry(
     return entryResponse(405, 'Method not allowed');
   }
   const url = new URL(request.url);
+  if (!previewTransportAllowed(url, env.ENVIRONMENT)) {
+    return entryResponse(401, 'Secure preview transport required');
+  }
   const selected = url.searchParams.get('issuer');
   const rawTicket = url.searchParams.get('ticket');
   let claims: PreviewEntryClaims;
   let legacy: { secret: string; nonce: string; expiresAtMs: number } | null = null;
   if (selected === UTS_ENTRY_MARKER) {
-    if (!utsPreviewTransportAllowed(url, env.ENVIRONMENT))
-      return entryResponse(401, 'Secure preview transport required');
     if (!rawTicket || !OPAQUE_ENTRY_TICKET.test(rawTicket)) {
       return entryResponse(401, 'Preview ticket is missing or invalid');
     }
@@ -913,6 +925,9 @@ async function handleProxy(
     return fixed(431, 'Preview request headers are too large');
   }
   const url = new URL(request.url);
+  if (!previewTransportAllowed(url, env.ENVIRONMENT)) {
+    return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
+  }
   if (isPreviewReservedPath(url.pathname)) {
     return fixed(404, 'Not found');
   }
@@ -957,9 +972,6 @@ async function handleProxy(
   let credentialOutcome: Promise<CredentialOutcome> | null = null;
   let socketCheck: (() => Promise<UtsSocketRevocationOutcome>) | undefined;
   if (credential.startsWith(UTS_PREVIEW_SESSION_PREFIX)) {
-    if (!utsPreviewTransportAllowed(url, env.ENVIRONMENT)) {
-      return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
-    }
     const result = await verifyUtsPreviewSession(env, credential, url.host, match, ctx, {
       bypassCache: websocket,
     });

@@ -16,6 +16,7 @@ import { logSafely, queueMetrics } from './diagnostics';
 import { logFinalAttemptFailure } from './final-attempt';
 import { parseQueuedUsage, type QueuedUsage } from './queued-usage';
 import { usageRetryDelaySeconds } from './retry-policy';
+import { pinnedOrigin } from './pinned-destination';
 import { createWriterCredentials, type WriterCredential } from './writer-auth';
 
 const INVOCATION_BUDGET_MS = 840_000;
@@ -31,13 +32,6 @@ const LLM_WRITER_PATH = '/api/internal/usage/record';
  */
 const CANONICAL_WRITER_ORIGINS: Readonly<Record<string, string>> = {
   production: 'https://app.kilo.ai',
-};
-
-/** The explicit local-development writer: a loopback host, never a deployed destination. */
-const LOOPBACK_WRITER_HOSTS: Readonly<Record<string, true>> = {
-  localhost: true,
-  '127.0.0.1': true,
-  '[::1]': true,
 };
 
 /** The three writer endpoints of one batch, all siblings of the validated origin. */
@@ -147,37 +141,21 @@ async function processQueue(
  * elsewhere. The Enkrypt and Exa writers are siblings of that validated origin.
  */
 function writerEndpoints(env: Env): WriterEndpoints | null {
-  const configured = env.USAGE_WRITER_URL;
-  if (configured === undefined) return null;
-  let url: URL;
-  try {
-    url = new URL(configured);
-  } catch {
-    return null;
-  }
-  if (
-    url.pathname !== LLM_WRITER_PATH ||
-    url.search !== '' ||
-    url.hash !== '' ||
-    url.username !== '' ||
-    url.password !== ''
-  ) {
-    return null;
-  }
   const canonical =
     env.STS_ENVIRONMENT === 'production'
       ? CANONICAL_WRITER_ORIGINS[env.STS_ENVIRONMENT]
       : undefined;
-  const loopback =
-    env.STS_ENVIRONMENT !== 'production' &&
-    url.protocol === 'http:' &&
-    url.port !== '' &&
-    Object.hasOwn(LOOPBACK_WRITER_HOSTS, url.hostname);
-  if (url.origin !== canonical && !loopback) return null;
+  const origin = pinnedOrigin(
+    env.USAGE_WRITER_URL,
+    LLM_WRITER_PATH,
+    canonical,
+    env.STS_ENVIRONMENT
+  );
+  if (origin === null) return null;
   return {
-    llm: `${url.origin}${LLM_WRITER_PATH}`,
-    enkrypt: `${url.origin}${ENKRYPT_USAGE_WRITE_PATH}`,
-    exa: `${url.origin}${EXA_USAGE_WRITE_PATH}`,
+    llm: `${origin}${LLM_WRITER_PATH}`,
+    enkrypt: `${origin}${ENKRYPT_USAGE_WRITE_PATH}`,
+    exa: `${origin}${EXA_USAGE_WRITE_PATH}`,
   };
 }
 

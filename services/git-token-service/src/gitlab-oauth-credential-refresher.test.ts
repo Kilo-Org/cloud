@@ -6,7 +6,10 @@ import {
   oauth_refresh_exchange_leases,
 } from '@kilocode/db/schema';
 import { GitLabCredentialCrypto } from './gitlab-credential-crypto.js';
-import { GitLabOAuthCredentialRefresher } from './gitlab-oauth-credential-refresher.js';
+import {
+  GitLabOAuthCredentialRefresher,
+  buildGitLabOAuthRefreshRowQuery,
+} from './gitlab-oauth-credential-refresher.js';
 
 const { getWorkerDbMock } = vi.hoisted(() => ({ getWorkerDbMock: vi.fn() }));
 
@@ -195,6 +198,24 @@ function refreshedTokenResponse() {
 describe('GitLabOAuthCredentialRefresher', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('requires a non-deleted organization only for organization-owned refresh rows', async () => {
+    const actualDbClient =
+      await vi.importActual<typeof import('@kilocode/db/client')>('@kilocode/db/client');
+    const db = actualDbClient.getWorkerDb('postgres://unused:unused@localhost:0/unused');
+    const orgId = '123e4567-e89b-12d3-a456-426614174040';
+    const orgInput = {
+      ...refreshInput(),
+      owner: { type: 'org' as const, id: orgId },
+      parent: { ...refreshInput().parent, ownedByOrganizationId: orgId, ownedByUserId: null },
+    };
+    const orgQuery = buildGitLabOAuthRefreshRowQuery(db, orgInput).toSQL();
+    expect(orgQuery.sql).toContain('"organizations"."id" is not null');
+    expect(orgQuery.sql).toContain('"organizations"."deleted_at" is null');
+
+    const personalQuery = buildGitLabOAuthRefreshRowQuery(db, refreshInput()).toSQL();
+    expect(personalQuery.sql).not.toContain('"organizations"."deleted_at" is null');
   });
 
   it('classifies missing database configuration as temporary unavailability', async () => {

@@ -57,6 +57,16 @@ describe('buildAuthorizedGitLabIntegrationQuery', () => {
     expect(query.params).toContain(params.userId);
   });
 
+  it('excludes integrations of soft-deleted organizations without affecting personal lookups', () => {
+    const orgId = '123e4567-e89b-12d3-a456-426614174022';
+    const orgQuery = buildAuthorizedGitLabIntegrationQuery(db, { ...params, orgId }).toSQL();
+    expect(orgQuery.sql).toContain('"organizations"."id" is not null');
+    expect(orgQuery.sql).toContain('"organizations"."deleted_at" is null');
+
+    const personalQuery = buildAuthorizedGitLabIntegrationQuery(db, params).toSQL();
+    expect(personalQuery.sql).not.toContain('"organizations"."deleted_at" is null');
+  });
+
   it('filters a pinned integration while retaining requester ownership', () => {
     const integrationId = '123e4567-e89b-12d3-a456-426614174011';
     const query = buildAuthorizedGitLabIntegrationQuery(db, params, integrationId).toSQL();

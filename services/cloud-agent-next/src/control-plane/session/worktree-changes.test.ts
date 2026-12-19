@@ -245,7 +245,8 @@ describe('control-plane worktree changes', () => {
     const { changes, values, savedPayloads, setSeed, refresh, getWorktreeChanges } = fixture();
     seedLegacy(values);
     const order: string[] = [];
-    const refreshGate = deferred<{ status: 'failed'; snapshot: null }>();
+    const refreshedSnapshot: WorktreeChangesSnapshot = { ...legacySnapshot, revision: 4 };
+    const refreshGate = deferred<{ status: 'failed'; snapshot: WorktreeChangesSnapshot }>();
     refresh.mockImplementation(async () => {
       order.push('refresh');
       return refreshGate.promise;
@@ -262,8 +263,9 @@ describe('control-plane worktree changes', () => {
 
     await expect(changes.get()).resolves.toEqual({ snapshot: null });
     expect(getWorktreeChanges).toHaveBeenCalledTimes(2);
-    refreshGate.resolve({ status: 'failed', snapshot: null });
-    await refreshing;
+    refreshGate.resolve({ status: 'failed', snapshot: refreshedSnapshot });
+    await expect(refreshing).resolves.toEqual({ status: 'failed', snapshot: refreshedSnapshot });
+    expect(getWorktreeChanges).toHaveBeenCalledTimes(2);
   });
 
   it('leaves standalone sessions without a worktree on local storage', async () => {

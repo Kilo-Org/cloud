@@ -209,14 +209,8 @@ export function createControlPlaneWorktreeChanges(deps: ControlPlaneWorktreeChan
         return shared(current, (peer, input) => peer.getWorktreeChangeStates(input));
       return Promise.resolve(manager.savedStates());
     },
-    async refresh(): Promise<RefreshWorktreeChangesOutput> {
-      const result = await manager.refresh();
-      const current = context();
-      if (current?.worktreeId && result.status !== 'refreshed') {
-        const saved = await shared(current, (peer, input) => peer.getWorktreeChanges(input));
-        return { ...result, snapshot: saved.snapshot };
-      }
-      return result;
+    refresh(): Promise<RefreshWorktreeChangesOutput> {
+      return manager.refresh();
     },
     /**
      * A `session.*` event carries its own kilo session id; child-session events

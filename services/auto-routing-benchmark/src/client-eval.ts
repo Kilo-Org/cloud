@@ -22,6 +22,7 @@ import {
   type InternalClientEvalResultRequest,
   type PolicySettingSource,
 } from '@kilocode/auto-routing-contracts';
+import { truncateUtf16Prefix } from '@kilocode/auto-routing-contracts/classifier';
 import {
   UsageRecordRequestSchema,
   toUsageRecordWireBody,
@@ -286,9 +287,10 @@ export async function gradeClientEvalResult(
           userPrompt: benchCase.userPrompt,
           output:
             benchCase.check.kind === 'judged'
-              ? request.output.slice(0, MAX_DECIDER_JUDGE_OUTPUT_LENGTH)
+              ? truncateUtf16Prefix(request.output, MAX_DECIDER_JUDGE_OUTPUT_LENGTH)
               : request.output,
-          judge: benchCase.check.kind === 'judged' ? await deps.createJudge() : null,
+          judge:
+            benchCase.check.kind === 'judged' ? await deps.createJudge().catch(() => null) : null,
         })
       : { score: 0, costUsd: 0, graderError: null };
     if (grade.score === null) {
@@ -323,7 +325,7 @@ export async function gradeClientEvalResult(
       case_id: request.caseId,
       rep: request.rep,
       route_key: taxonomyRouteKey(benchCase),
-      output: request.output.slice(0, STORED_OUTPUT_MAX_LENGTH),
+      output: truncateUtf16Prefix(request.output, STORED_OUTPUT_MAX_LENGTH),
       cost_usd: request.costUsd,
       duration_ms: Math.round(request.durationMs),
       exit_code: request.exitCode,

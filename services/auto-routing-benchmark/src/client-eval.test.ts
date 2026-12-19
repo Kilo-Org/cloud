@@ -21,6 +21,7 @@ import {
   type ClientEvalDeps,
 } from './client-eval';
 import {
+  CLIENT_GRADING_ATTEMPT_WINDOW_MS,
   deleteClientCaseUpload,
   ensureClientProfile,
   listOwnerClientProfiles,
@@ -618,6 +619,41 @@ describe('client eval (real SQLite)', () => {
     expect(judge).toHaveBeenCalledTimes(3);
   });
 
+  it.each(['judge', 'createJudge', 'usage'] as const)(
+    'resets failed grading attempts after the retry window: %s',
+    async failure => {
+      const judgedUpload = upload({ caseId: judgedCase.id });
+      if (failure === 'judge') judge.mockRejectedValue(new Error('judge down'));
+      if (failure === 'createJudge') createJudge.mockRejectedValue(new Error('provider down'));
+      if (failure === 'usage') {
+        writeUsage.mockResolvedValue({ kind: 'unavailable', reason: 'http_error' } as never);
+      }
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await expect(gradeClientEvalResult(db, CONFIG, judgedUpload, deps)).rejects.toMatchObject({
+          code: 'internal_error',
+        });
+      }
+      await expect(gradeClientEvalResult(db, CONFIG, judgedUpload, deps)).rejects.toMatchObject({
+        code: 'quota_exceeded',
+      });
+
+      judge.mockResolvedValue({ probability: 0.75, costUsd: 0.0021 });
+      createJudge.mockResolvedValue(judge);
+      writeUsage.mockResolvedValue({
+        kind: 'recorded',
+        result: { usageId: 'usage-id' } as never,
+      });
+      deps.now = () =>
+        new Date(Date.parse('2026-10-16T12:00:00.000Z') + CLIENT_GRADING_ATTEMPT_WINDOW_MS);
+      await expect(gradeClientEvalResult(db, CONFIG, judgedUpload, deps)).resolves.toEqual({
+        score: 0.75,
+      });
+      expect(sqlite.prepare('SELECT COUNT(*) AS n FROM client_case_grading_claims').get()).toEqual({
+        n: 0,
+      });
+    }
+  );
+
   it('keeps a live final grading attempt retryable rather than exhausted', async () => {
     const judgedUpload = upload({ caseId: judgedCase.id });
     judge
@@ -663,6 +699,28 @@ describe('client eval (real SQLite)', () => {
     expect(input.output).toBe(output.slice(0, 32_000));
   });
 
+  it('does not split a surrogate pair when bounding the judged grader output', async () => {
+    const prefix = 'x'.repeat(32_000 - 1);
+    const output = `${prefix}😀tail`;
+    expect(
+      await gradeClientEvalResult(db, CONFIG, upload({ caseId: judgedCase.id, output }), deps)
+    ).toEqual({ score: 0.75 });
+    expect(judge).toHaveBeenCalledOnce();
+    const [input] = judge.mock.calls[0]!;
+    expect(input.output).toBe(prefix);
+  });
+
+  it('does not split a surrogate pair when storing the bounded copy', async () => {
+    const prefix = 'x'.repeat(200_000 - 1);
+    const output = `${prefix}😀tail`;
+    expect(
+      await gradeClientEvalResult(db, CONFIG, upload({ caseId: judgedCase.id, output }), deps)
+    ).toEqual({ score: 0.75 });
+    expect(sqlite.prepare('SELECT output FROM client_case_results').get()).toEqual({
+      output: prefix,
+    });
+  });
+
   it('takes over a grading claim whose holder stopped responding', async () => {
     await gradeClientEvalResult(db, CONFIG, upload(), deps);
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM client_case_grading_claims').get()).toEqual({
@@ -675,6 +733,29 @@ describe('client eval (real SQLite)', () => {
         (profile_id, case_id, rep, token, lease_until, created_at)
         VALUES (?, ?, 0, 'abandoned', ?, '2026-10-16T11:59:00.000Z')`)
       .run(profile.id, judgedCase.id, Date.parse('2026-10-16T12:00:00.000Z') - 1);
+
+    await expect(
+      gradeClientEvalResult(db, CONFIG, upload({ caseId: judgedCase.id }), deps)
+    ).resolves.toEqual({ score: 0.75 });
+    expect(judge).toHaveBeenCalledOnce();
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM client_case_grading_claims').get()).toEqual({
+      n: 0,
+    });
+  });
+
+  it('reclaims an exhausted claim after the retry window when its holder vanished', async () => {
+    await gradeClientEvalResult(db, CONFIG, upload(), deps);
+    const [profile] = await listOwnerClientProfiles(db, context, 'efficient');
+    if (!profile) throw new Error('profile missing');
+    sqlite
+      .prepare(`INSERT INTO client_case_grading_claims
+        (profile_id, case_id, rep, token, lease_until, created_at, attempts)
+        VALUES (?, ?, 0, 'abandoned', ?, '2026-10-16T11:59:00.000Z', 3)`)
+      .run(
+        profile.id,
+        judgedCase.id,
+        Date.parse('2026-10-16T12:00:00.000Z') - CLIENT_GRADING_ATTEMPT_WINDOW_MS
+      );
 
     await expect(
       gradeClientEvalResult(db, CONFIG, upload({ caseId: judgedCase.id }), deps)

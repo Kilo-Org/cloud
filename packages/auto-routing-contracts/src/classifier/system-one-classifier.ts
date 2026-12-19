@@ -148,14 +148,18 @@ const CLASSIFIER_QUESTIONS = {
   },
 } as const;
 
+/** Truncate to maxLength UTF-16 code units without leaving a trailing high surrogate. */
+export function truncateUtf16Prefix(value: string, maxLength: number): string {
+  const prefix = value.slice(0, maxLength);
+  const finalCodeUnit = prefix.charCodeAt(prefix.length - 1);
+  return finalCodeUnit >= 0xd800 && finalCodeUnit <= 0xdbff ? prefix.slice(0, -1) : prefix;
+}
+
 function classifierPromptPrefix(
   value: string | null | undefined,
   maxLength: number
 ): string | null {
-  if (value == null) return null;
-  const prefix = value.slice(0, maxLength);
-  const finalCodeUnit = prefix.charCodeAt(prefix.length - 1);
-  return finalCodeUnit >= 0xd800 && finalCodeUnit <= 0xdbff ? prefix.slice(0, -1) : prefix;
+  return value == null ? null : truncateUtf16Prefix(value, maxLength);
 }
 
 export function buildClassifierState(input: NormalizedClassifierInput) {

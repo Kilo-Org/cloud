@@ -66,6 +66,16 @@ describe('createDeciderJudge', () => {
     );
   });
 
+  it('does not split a surrogate pair at the answer boundary', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json(body));
+    vi.stubGlobal('fetch', fetchMock);
+    const prefix = 'x'.repeat(MAX_DECIDER_JUDGE_OUTPUT_LENGTH - 1);
+    await createDeciderJudge(client)({ ...input, output: `${prefix}😀tail` });
+    const options = fetchMock.mock.calls[0]?.[1];
+    if (typeof options?.body !== 'string') throw new Error('Expected request body');
+    expect(JSON.parse(options.body).state.answer).toBe(prefix);
+  });
+
   it('supports an explicit model and absent reference', async () => {
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json(body));
     vi.stubGlobal('fetch', fetchMock);

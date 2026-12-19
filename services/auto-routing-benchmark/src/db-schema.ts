@@ -801,7 +801,8 @@ export const clientCaseGradingClaims = sqliteTable(
     lease_until: integer('lease_until').notNull(),
     created_at: text('created_at').notNull(),
     // Paid grading attempts made for this case identity, including the active one. A failed
-    // attempt expires its lease without deleting the row so retries stay bounded.
+    // attempt expires its lease without deleting the row so retries stay bounded within the
+    // retry window.
     attempts: integer('attempts').notNull().default(1),
   },
   table => [primaryKey({ columns: [table.profile_id, table.case_id, table.rep] })]

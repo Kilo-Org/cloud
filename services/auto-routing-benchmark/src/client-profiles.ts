@@ -6,7 +6,7 @@ import {
   type CustomRouterEntryRef,
   type OwnerType,
 } from '@kilocode/auto-routing-contracts';
-import { and, eq, getTableColumns, inArray, lt, lte, not, sql } from 'drizzle-orm';
+import { and, eq, getTableColumns, inArray, lt, lte, not, or, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import {
   clientCaseGradingClaims,
@@ -361,6 +361,9 @@ export async function saveClientCaseResult(
 // leaves a claim the next upload takes over.
 export const CLIENT_GRADING_LEASE_MS = 60_000;
 export const MAX_CLIENT_GRADING_ATTEMPTS = 3;
+// Failed attempts older than this window do not count against the budget, so an upstream
+// outage or a vanished holder cannot permanently wedge a case.
+export const CLIENT_GRADING_ATTEMPT_WINDOW_MS = 5 * 60_000;
 
 type ClientCaseGradingKey = { profileId: string; caseId: string; rep: number };
 
@@ -368,9 +371,9 @@ export type ClientCaseGradingClaim = 'claimed' | 'busy' | 'exhausted';
 
 /**
  * Take the grading claim for one case identity. Returns whether this call holds the claim, or
- * that another request holds a live lease, or that the case used every allowed attempt. The
- * caller re-reads the stored case after winning, because a grading that finished just before
- * the claim leaves a result to return.
+ * that another request holds a live lease, or that the case used every allowed attempt within
+ * the attempt window. The caller re-reads the stored case after winning, because a grading
+ * that finished just before the claim leaves a result to return.
  */
 export async function claimClientCaseGrading(
   db: D1Database,
@@ -380,6 +383,7 @@ export async function claimClientCaseGrading(
   nowMs: number
 ): Promise<ClientCaseGradingClaim> {
   const lease = { token, lease_until: nowMs + CLIENT_GRADING_LEASE_MS, created_at: nowIso };
+  const attemptWindowStart = nowMs - CLIENT_GRADING_ATTEMPT_WINDOW_MS;
   const orm = drizzle(db);
   const [claimed] = await orm
     .insert(clientCaseGradingClaims)
@@ -390,10 +394,16 @@ export async function claimClientCaseGrading(
         clientCaseGradingClaims.case_id,
         clientCaseGradingClaims.rep,
       ],
-      set: { ...lease, attempts: sql`${clientCaseGradingClaims.attempts} + 1` },
+      set: {
+        ...lease,
+        attempts: sql`CASE WHEN ${clientCaseGradingClaims.lease_until} <= ${attemptWindowStart} THEN 1 ELSE ${clientCaseGradingClaims.attempts} + 1 END`,
+      },
       setWhere: and(
         lte(clientCaseGradingClaims.lease_until, nowMs),
-        lt(clientCaseGradingClaims.attempts, MAX_CLIENT_GRADING_ATTEMPTS)
+        or(
+          lt(clientCaseGradingClaims.attempts, MAX_CLIENT_GRADING_ATTEMPTS),
+          lte(clientCaseGradingClaims.lease_until, attemptWindowStart)
+        )
       ),
     })
     .returning({ token: clientCaseGradingClaims.token });
@@ -412,7 +422,12 @@ export async function claimClientCaseGrading(
         eq(clientCaseGradingClaims.rep, key.rep)
       )
     );
-  if (row && row.attempts >= MAX_CLIENT_GRADING_ATTEMPTS && row.lease_until <= nowMs) {
+  if (
+    row &&
+    row.attempts >= MAX_CLIENT_GRADING_ATTEMPTS &&
+    row.lease_until <= nowMs &&
+    row.lease_until > attemptWindowStart
+  ) {
     return 'exhausted';
   }
   return 'busy';

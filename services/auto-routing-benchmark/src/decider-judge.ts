@@ -1,6 +1,7 @@
 import * as z from 'zod';
 import {
   requestSystemOne,
+  truncateUtf16Prefix,
   type SystemOneClient,
 } from '@kilocode/auto-routing-contracts/classifier';
 import type { DeciderJudge } from './grading';
@@ -25,7 +26,7 @@ export function createDeciderJudge(
         model,
         state: {
           task: userPrompt,
-          answer: output.slice(0, MAX_DECIDER_JUDGE_OUTPUT_LENGTH),
+          answer: truncateUtf16Prefix(output, MAX_DECIDER_JUDGE_OUTPUT_LENGTH),
           rubric,
           reference: reference ?? null,
         },

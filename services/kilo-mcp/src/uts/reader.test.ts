@@ -8,7 +8,10 @@ const unavailable = async (): Promise<never> => {
 const reader = createKiloMcpUts(() => ({
   environment: 'development',
   issuer: 'http://localhost:8790',
-  sources: { jwks: unavailable, revocation: { head: unavailable, list: unavailable } },
+  sources: {
+    jwks: unavailable,
+    revocation: { head: unavailable, list: unavailable, lists: unavailable },
+  },
   scopeRegistry: () => null,
   delegation: unavailable,
 }));

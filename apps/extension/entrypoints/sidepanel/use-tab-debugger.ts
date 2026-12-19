@@ -3,8 +3,9 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import { z } from 'zod';
 import { getTabListQueryKey } from '@/src/shared/side-panel-query-options';
-import { LIST_INSPECTABLE_TABS_MESSAGE, parseTabDebuggerResponse } from '@/src/shared/tab-debugger';
+import { LIST_INSPECTABLE_TABS_MESSAGE } from '@/src/shared/tab-debugger';
 import type { InspectableTab } from '@/src/shared/tab-debugger';
+import { sendTabDebuggerMessage } from './tab-debugger-transport';
 
 const getErrorMessage = (error: unknown, fallback: string): string =>
   error instanceof Error ? error.message : fallback;
@@ -43,11 +44,10 @@ export interface TabDebuggerSnapshot {
 }
 
 const fetchInspectableTabs = async (): Promise<InspectableTab[]> => {
-  const response: unknown = await browser.runtime.sendMessage({
-    type: LIST_INSPECTABLE_TABS_MESSAGE,
-  });
-  const parsedResponse = parseTabDebuggerResponse(response, LIST_INSPECTABLE_TABS_MESSAGE);
-
+  const parsedResponse = await sendTabDebuggerMessage(
+    { type: LIST_INSPECTABLE_TABS_MESSAGE },
+    'Failed to load tabs.'
+  );
   if (!parsedResponse.ok) {
     throw new Error(parsedResponse.error);
   }

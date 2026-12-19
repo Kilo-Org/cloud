@@ -1,14 +1,13 @@
-import { browser } from '#imports';
 import { z } from 'zod';
 import type { WebMcpToolCallEvent } from '@/src/shared/agent-conversation';
 import {
   WEB_MCP_DISCOVER_MESSAGE,
   WEB_MCP_EXECUTE_MESSAGE,
-  parseTabDebuggerResponse,
   webMcpDiscoveryResultSchema,
 } from '@/src/shared/tab-debugger';
 import type { EvalTabResult, WebMcpDiscoveryResult } from '@/src/shared/tab-debugger';
 import { capRemoteMcpToolResult } from '@/src/shared/remote-mcp-tools';
+import { sendTabDebuggerMessage } from './tab-debugger-transport';
 
 /*
  * Chrome's eval returns a JSON string. Parse it into a structured value so the
@@ -41,27 +40,21 @@ const parseWebMcpResult = (value: unknown) => {
 export const discoverWebMcpTools = async (
   tabId: number
 ): Promise<WebMcpDiscoveryResult | undefined> => {
-  try {
-    const response: unknown = await browser.runtime.sendMessage({
-      tabId,
-      type: WEB_MCP_DISCOVER_MESSAGE,
-    });
-
-    const parsedResponse = parseTabDebuggerResponse(response, WEB_MCP_DISCOVER_MESSAGE);
-    if (!parsedResponse.ok) {
-      return undefined;
-    }
-
-    if (!parsedResponse.response.result.ok) {
-      return undefined;
-    }
-
-    const parsed = webMcpDiscoveryResultSchema.safeParse(parsedResponse.response.result.value);
-
-    return parsed.success ? parsed.data : undefined;
-  } catch {
+  const parsedResponse = await sendTabDebuggerMessage(
+    { tabId, type: WEB_MCP_DISCOVER_MESSAGE },
+    'Failed to discover WebMCP tools.'
+  );
+  if (!parsedResponse.ok) {
     return undefined;
   }
+
+  if (!parsedResponse.response.result.ok) {
+    return undefined;
+  }
+
+  const parsed = webMcpDiscoveryResultSchema.safeParse(parsedResponse.response.result.value);
+
+  return parsed.success ? parsed.data : undefined;
 };
 
 /*
@@ -72,16 +65,17 @@ export const discoverWebMcpTools = async (
  */
 export const executeWebMcpToolCall = async (event: WebMcpToolCallEvent): Promise<EvalTabResult> => {
   try {
-    const response: unknown = await browser.runtime.sendMessage({
-      arguments: JSON.stringify(event.arguments),
-      definitionSignature: event.definitionSignature,
-      documentId: event.documentId,
-      tabId: event.tabId,
-      toolName: event.name,
-      type: WEB_MCP_EXECUTE_MESSAGE,
-    });
-
-    const parsedResponse = parseTabDebuggerResponse(response, WEB_MCP_EXECUTE_MESSAGE);
+    const parsedResponse = await sendTabDebuggerMessage(
+      {
+        arguments: JSON.stringify(event.arguments),
+        definitionSignature: event.definitionSignature,
+        documentId: event.documentId,
+        tabId: event.tabId,
+        toolName: event.name,
+        type: WEB_MCP_EXECUTE_MESSAGE,
+      },
+      'Failed to run WebMCP tool.'
+    );
     if (!parsedResponse.ok) {
       return { error: parsedResponse.error, ok: false };
     }

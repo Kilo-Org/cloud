@@ -48,6 +48,7 @@ const fixture = vi.hoisted(() => {
         }) => Promise<readonly { readonly id?: number | undefined }[]>
       >(),
     sendMessage: vi.fn<(request: unknown) => Promise<unknown>>(),
+    sendTabDebuggerMessage: vi.fn(),
   };
 });
 
@@ -67,6 +68,12 @@ vi.mock('#imports', () => ({
   },
   storage: { getItem: vi.fn(), setItem: vi.fn() },
 }));
+
+vi.mock(import('./tab-debugger-transport'), async importOriginal => {
+  const actual = await importOriginal();
+  fixture.sendTabDebuggerMessage.mockImplementation(actual.sendTabDebuggerMessage);
+  return { ...actual, sendTabDebuggerMessage: fixture.sendTabDebuggerMessage };
+});
 
 // eslint-disable-next-line import/first
 import { LIST_INSPECTABLE_TABS_MESSAGE } from '@/src/shared/tab-debugger';
@@ -140,6 +147,7 @@ describe('useTabDebugger hook', () => {
 
   it('does not poll after the initial load while no tab events fire', async () => {
     vi.useFakeTimers();
+    fixture.sendTabDebuggerMessage.mockClear();
 
     const { result, unmount } = renderHook(() => useTabDebugger(), { wrapper: createWrapper() });
 
@@ -148,6 +156,10 @@ describe('useTabDebugger hook', () => {
     });
 
     expect(result.current.inspectableTabs).toStrictEqual(okResponse.tabs);
+    expect(fixture.sendTabDebuggerMessage).toHaveBeenCalledWith(
+      { type: LIST_INSPECTABLE_TABS_MESSAGE },
+      'Failed to load tabs.'
+    );
     expect(fixture.sendMessage).toHaveBeenCalledTimes(1);
     expect(fixture.query).toHaveBeenCalledTimes(1);
     unmount();

@@ -29,9 +29,16 @@ export function useSavedWorktreeChanges({
 }) {
   const trpcClient = useRawTRPCClient();
   const queryClient = useQueryClient();
+  const sessionScopedId = worktreeId === undefined ? cloudAgentSessionId : '';
   const queryKey = useMemo(
-    () => getWorktreeChangesQueryKey({ userId, organizationId, worktreeId, cloudAgentSessionId }),
-    [userId, organizationId, worktreeId, cloudAgentSessionId]
+    () =>
+      getWorktreeChangesQueryKey({
+        userId,
+        organizationId,
+        worktreeId,
+        cloudAgentSessionId: sessionScopedId,
+      }),
+    [userId, organizationId, worktreeId, sessionScopedId]
   );
   const previousRefresh = useRef({ queryKey, refreshToken });
   useEffect(() => {

@@ -64,6 +64,9 @@ async function answerControlPlane(
     personalRuntimeControl: credential.personalRuntimeControl,
     cloudAgentSessionId: sessionId,
     resolvedPayer,
+    ...(metadata.identity.userId === userId && metadata.identity.sessionId === sessionId
+      ? { prefetchedMetadata: metadata }
+      : {}),
     reply,
   });
   switch (outcome.outcome) {

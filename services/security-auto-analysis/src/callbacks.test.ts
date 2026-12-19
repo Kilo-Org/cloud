@@ -1750,6 +1750,11 @@ describe('resolveAnalysisCallbackPrelude', () => {
       },
     });
 
+    const skippedMapper = vi.fn(() => ({
+      findingStatus: 'failed' as const,
+      failureCode: 'UPSTREAM_5XX' as const,
+      errorMessage: 'upstream 503',
+    }));
     vi.mocked(transitionAnalysisCallbackLifecycle).mockClear();
     await expect(
       resolveAnalysisCallbackPrelude({
@@ -1760,11 +1765,13 @@ describe('resolveAnalysisCallbackPrelude', () => {
           finding: { ...baseFinding, analysis_status: 'completed' } as never,
           activeAttemptToken: null,
         },
-        resolveAlreadyTerminal,
+        resolveAlreadyTerminal: skippedMapper,
       })
     ).resolves.toEqual({ status: 'already-terminal' });
     expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
+    expect(skippedMapper).not.toHaveBeenCalled();
 
+    vi.mocked(transitionAnalysisCallbackLifecycle).mockClear();
     await expect(
       resolveAnalysisCallbackPrelude({
         db: { select: vi.fn() } as never,
@@ -1783,5 +1790,26 @@ describe('resolveAnalysisCallbackPrelude', () => {
       attemptToken: ATTEMPT_TOKEN,
       outcome: { type: 'superseded' },
     });
+
+    vi.mocked(transitionAnalysisCallbackLifecycle).mockClear();
+    skippedMapper.mockClear();
+    await expect(
+      resolveAnalysisCallbackPrelude({
+        db: { select: vi.fn() } as never,
+        findingId,
+        payload: failedPayload,
+        preloaded: {
+          finding: {
+            ...baseFinding,
+            analysis_status: 'completed',
+            ignored_reason: 'superseded:commit',
+          } as never,
+          activeAttemptToken: null,
+        },
+        resolveAlreadyTerminal: skippedMapper,
+      })
+    ).resolves.toEqual({ status: 'superseded' });
+    expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
+    expect(skippedMapper).not.toHaveBeenCalled();
   });
 });

@@ -1839,12 +1839,39 @@ describe('resolveManualAnalysisPrerequisites', () => {
     expect(releaseOrphanedStartReservation).toHaveBeenCalledWith(routeFailureOnlyDb, finding.id);
   });
 
+  it('rethrows non-retryable repository failures without settling on the final attempt', async () => {
+    const settleRepositoryFailure = vi.fn(async () => undefined);
+    const env = {
+      ...manualStartEnv(),
+      GIT_TOKEN_SERVICE: {
+        getTokenForRepo: async () => {
+          throw new Error('unexpected repository lookup failure');
+        },
+      },
+    } as unknown as CloudflareEnv;
+    const db = configDb();
+
+    await expect(
+      resolveManualAnalysisPrerequisites({
+        env,
+        db: db as never,
+        finding: finding as never,
+        actorUserId: command.actorUserId,
+        owner,
+        isFinalAttempt: true,
+        settleRepositoryFailure,
+      })
+    ).rejects.toThrow('unexpected repository lookup failure');
+    expect(settleRepositoryFailure).not.toHaveBeenCalled();
+    expect(releaseOrphanedStartReservation).not.toHaveBeenCalled();
+  });
+
   it('settles missing repository tokens and releases the reservation', async () => {
     const settleRepositoryFailure = vi.fn(async () => undefined);
     const env = {
       ...manualStartEnv(),
       GIT_TOKEN_SERVICE: {
-        getTokenForRepo: async () => ({ success: false, error: 'no token' }),
+        getTokenForRepo: async () => ({ success: false, reason: 'no_installation_found' }),
       },
     } as unknown as CloudflareEnv;
     const db = configDb();

@@ -1,0 +1,139 @@
+import {
+  brokerProofFromEnv,
+  STS_GIT_TOKEN_SERVICE_RPC_CLOUD_AGENT,
+  STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ,
+  type MintRequest,
+} from '@kilocode/sts-contracts';
+import { describe, expect, it, vi } from 'vitest';
+import { gitTokenReadAuth, gitTokenRpcAuth } from './git-token-rpc-auth.js';
+
+const BROKER_KEY = 'synthetic-worker-utils-test-broker-key';
+const MINTED = 'minted.git.token';
+
+function issuingSts() {
+  return {
+    mintTokens: vi.fn(async (request: MintRequest) => ({
+      status: 'ok' as const,
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued' as const,
+        audience,
+        scope,
+        token: MINTED,
+        jti: 'jti-git-token',
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    })),
+  };
+}
+
+function brokerProof(env: { STS_BROKER_CALLER_HMAC_KEY?: string }) {
+  return () => brokerProofFromEnv(env, 'worker-utils', 'production');
+}
+
+describe('gitTokenRpcAuth', () => {
+  it('mints the tokens.read scope', async () => {
+    const STS = issuingSts();
+    const env = { STS, STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY };
+
+    await expect(gitTokenRpcAuth(env, 'tokens.read', undefined, brokerProof(env))).resolves.toBe(
+      MINTED
+    );
+    expect(STS.mintTokens).toHaveBeenCalledExactlyOnceWith(
+      { tokens: [STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ] },
+      expect.any(String)
+    );
+  });
+
+  it('mints the cloud-agent scope', async () => {
+    const STS = issuingSts();
+    const env = { STS, STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY };
+
+    await expect(gitTokenRpcAuth(env, 'cloud-agent', undefined, brokerProof(env))).resolves.toBe(
+      MINTED
+    );
+    expect(STS.mintTokens).toHaveBeenCalledExactlyOnceWith(
+      { tokens: [STS_GIT_TOKEN_SERVICE_RPC_CLOUD_AGENT] },
+      expect.any(String)
+    );
+  });
+
+  it('returns undefined without minting when STS cannot mint', async () => {
+    const STS = { mintTokens: 'not-a-function' };
+
+    await expect(
+      gitTokenRpcAuth(
+        { STS, STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY },
+        'tokens.read',
+        undefined,
+        brokerProof({})
+      )
+    ).resolves.toBeUndefined();
+  });
+
+  it.each([undefined, ''])(
+    'returns undefined without minting when the broker key is %j',
+    async STS_BROKER_CALLER_HMAC_KEY => {
+      const STS = issuingSts();
+      const env = { STS, STS_BROKER_CALLER_HMAC_KEY };
+
+      await expect(
+        gitTokenRpcAuth(env, 'tokens.read', undefined, brokerProof(env))
+      ).resolves.toBeUndefined();
+      expect(STS.mintTokens).not.toHaveBeenCalled();
+    }
+  );
+
+  it('returns undefined when broker proof construction throws', async () => {
+    const STS = issuingSts();
+    const env = { STS, STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY };
+
+    await expect(
+      gitTokenRpcAuth(env, 'tokens.read', undefined, () => {
+        throw new Error('malformed broker key');
+      })
+    ).resolves.toBeUndefined();
+    expect(STS.mintTokens).not.toHaveBeenCalled();
+  });
+
+  it('returns undefined when STS denies the scope', async () => {
+    const STS = {
+      mintTokens: vi.fn(async (request: MintRequest) => ({
+        status: 'ok' as const,
+        tokens: request.tokens.map(({ audience, scope }) => ({
+          status: 'denied' as const,
+          audience,
+          scope,
+          reason: 'scope_not_allowed' as const,
+        })),
+      })),
+    };
+    const env = { STS, STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY };
+
+    await expect(
+      gitTokenRpcAuth(env, 'cloud-agent', undefined, brokerProof(env))
+    ).resolves.toBeUndefined();
+    expect(STS.mintTokens).toHaveBeenCalledOnce();
+  });
+
+  it('returns undefined when the mint transport fails', async () => {
+    const STS = { mintTokens: vi.fn(async () => Promise.reject(new Error('transport failed'))) };
+    const env = { STS, STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY };
+
+    await expect(
+      gitTokenRpcAuth(env, 'tokens.read', undefined, brokerProof(env))
+    ).resolves.toBeUndefined();
+  });
+});
+
+describe('gitTokenReadAuth', () => {
+  it('mints the tokens.read scope', async () => {
+    const STS = issuingSts();
+    const env = { STS, STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY };
+
+    await expect(gitTokenReadAuth(env, undefined, brokerProof(env))).resolves.toBe(MINTED);
+    expect(STS.mintTokens).toHaveBeenCalledExactlyOnceWith(
+      { tokens: [STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ] },
+      expect.any(String)
+    );
+  });
+});

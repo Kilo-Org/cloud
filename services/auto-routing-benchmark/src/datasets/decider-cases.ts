@@ -251,7 +251,11 @@ const V1_DECIDER_CASES: readonly DeciderCase[] = [
     systemPrompt: CODE_SYS,
     userPrompt:
       'What does this program print, in order? Answer with the four uppercase letters joined by commas, e.g. "A,B,C,D".\n\nconsole.log("A");\nPromise.resolve().then(() => console.log("B"));\nsetTimeout(() => console.log("C"), 0);\nconsole.log("D");',
-    check: { kind: 'regex', pattern: '^\\s*A\\s*,\\s*D\\s*,\\s*B\\s*,\\s*C\\s*$', flags: 'im' },
+    check: {
+      kind: 'regex',
+      pattern: '^[ \\t]*A[ \\t]*,[ \\t]*D[ \\t]*,[ \\t]*B[ \\t]*,[ \\t]*C[ \\t]*$',
+      flags: 'im',
+    },
   },
   {
     id: 'debug-rca-shared-ref',
@@ -269,7 +273,11 @@ const V1_DECIDER_CASES: readonly DeciderCase[] = [
     systemPrompt: CODE_SYS,
     userPrompt:
       'What does this print? Answer with the three numbers joined by commas, e.g. "1,2,3".\n\nconst fns = [];\nfor (var i = 0; i < 3; i++) {\n  fns.push(() => i);\n}\nconsole.log(fns[0]() + "," + fns[1]() + "," + fns[2]());',
-    check: { kind: 'regex', pattern: '^\\s*3\\s*,\\s*3\\s*,\\s*3\\s*$', flags: 'm' },
+    check: {
+      kind: 'regex',
+      pattern: '^[ \\t]*3[ \\t]*,[ \\t]*3[ \\t]*,[ \\t]*3[ \\t]*$',
+      flags: 'm',
+    },
   },
   {
     id: 'debug-rca-float-equality',
@@ -389,7 +397,11 @@ const V1_DECIDER_CASES: readonly DeciderCase[] = [
     systemPrompt: CODE_SYS,
     userPrompt:
       'A loop variable was migrated from var to let. What does the migrated code print? Answer with the three numbers joined by commas, e.g. "1,2,3".\n\nconst fns = [];\nfor (let i = 0; i < 3; i++) {\n  fns.push(() => i);\n}\nconsole.log(fns[0]() + "," + fns[1]() + "," + fns[2]());',
-    check: { kind: 'regex', pattern: '^\\s*0\\s*,\\s*1\\s*,\\s*2\\s*$', flags: 'm' },
+    check: {
+      kind: 'regex',
+      pattern: '^[ \\t]*0[ \\t]*,[ \\t]*1[ \\t]*,[ \\t]*2[ \\t]*$',
+      flags: 'm',
+    },
   },
 
   {

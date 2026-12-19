@@ -104,7 +104,10 @@ const parts = sqliteTable(
     name: text('name'),
     failed: integer('failed', { mode: 'boolean' }),
   },
-  table => [index('parts_session_id_id').on(table.sessionId, table.id)]
+  table => [
+    index('parts_session_id_id').on(table.sessionId, table.id),
+    index('parts_turn_id').on(table.turnId),
+  ]
 );
 
 export { parts, sessions, turns };

@@ -15,7 +15,6 @@ let ipv4: Bun.Server<undefined>;
 let ipv6: Bun.Server<undefined>;
 let kiloLike: Bun.Server<undefined>;
 let silent: Bun.Server<undefined>;
-let closedPort: number;
 let lastSeen: Seen | undefined;
 let releaseSecondChunk: (() => void) | undefined;
 const releaseSilent = Promise.withResolvers<void>();
@@ -25,6 +24,24 @@ let bunConnectCalls = 0;
 function portOf(server: Bun.Server<unknown>): number {
   if (server.port === undefined) throw new Error('server has no TCP port');
   return server.port;
+}
+
+function closedLoopbackPort(): number {
+  const socket = { data() {} };
+  // The same port can belong to different listeners on IPv4 and IPv6.
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const ipv4 = Bun.listen({ hostname: '127.0.0.1', port: 0, socket });
+    try {
+      const ipv6 = Bun.listen({ hostname: '::1', port: ipv4.port, socket });
+      ipv6.stop(true);
+      return ipv4.port;
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'EADDRINUSE')) throw error;
+    } finally {
+      ipv4.stop(true);
+    }
+  }
+  throw new Error('Could not reserve the same port on both loopback addresses');
 }
 
 async function appFetch(request: Request): Promise<Response> {
@@ -105,7 +122,7 @@ async function response(request: PreviewHttpRequest): Promise<Response> {
   return result.value;
 }
 
-beforeAll(async () => {
+beforeAll(() => {
   (Bun as unknown as { connect: (...args: unknown[]) => unknown }).connect = (
     ...args: unknown[]
   ) => {
@@ -135,9 +152,6 @@ beforeAll(async () => {
       return new Response('late');
     },
   });
-  const closed = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('x') });
-  closedPort = portOf(closed);
-  await closed.stop(true);
   forwarder = createPreviewForwarder({
     refusedPorts: () => [RESERVED_PORT, portOf(kiloLike)],
     headTimeoutMs: 300,
@@ -182,7 +196,10 @@ describe('preview forwarder refusals', () => {
   });
 
   it('reports a port with nothing listening', async () => {
-    expect(await forwarder.fetch(get(closedPort))).toEqual({ ok: false, reason: 'not_listening' });
+    expect(await forwarder.fetch(get(closedLoopbackPort()))).toEqual({
+      ok: false,
+      reason: 'not_listening',
+    });
   });
 
   it('reports an upstream that sends no headers in time', async () => {
@@ -581,7 +598,7 @@ describe('preview forwarder WebSocket', () => {
 
   it('reports a port with nothing listening', async () => {
     const result = await forwarder.openSocket({
-      port: closedPort,
+      port: closedLoopbackPort(),
       path: '/',
       headers: new Headers(),
       protocols: [],

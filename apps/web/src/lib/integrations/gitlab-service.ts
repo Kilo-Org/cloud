@@ -1,5 +1,6 @@
 import 'server-only';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { retryStaleCredentialSeal, StaleCredentialSealError } from '@/lib/gcp/kms-envelope';
 import type { PlatformIntegration } from '@kilocode/db/schema';
 import {
   agent_configs,
@@ -1557,17 +1558,33 @@ async function provisionGitLabProjectAccessToken(
 
       if (rotatedToken?.token) {
         // Keep persistence outside the provider fallback so a version conflict fails closed.
-        assertLeaseOwned?.();
-        const rotatedVersion = await updateStoredProjectAccessToken(
-          integration,
-          projectIdStr,
-          rotatedToken,
-          {
-            credentialId: storedCredential.credentialId,
-            credentialVersion: storedCredential.credentialVersion,
-          },
-          assertLeaseOwned
-        );
+        let rotatedVersion: { credentialId: string; credentialVersion: number };
+        try {
+          assertLeaseOwned?.();
+          rotatedVersion = await updateStoredProjectAccessToken(
+            integration,
+            projectIdStr,
+            rotatedToken,
+            {
+              credentialId: storedCredential.credentialId,
+              credentialVersion: storedCredential.credentialVersion,
+            },
+            assertLeaseOwned
+          );
+        } catch (error) {
+          // GitLab already rotated the token, but its new value was never stored (a store,
+          // seal, or Cloud KMS failure). Revoke it so no live, unstored token is left behind.
+          await revokeOrphanedProjectToken({
+            integration,
+            projectId,
+            projectIdStr,
+            tokenId: rotatedToken.id,
+            userToken,
+            instanceUrl,
+            signal,
+          });
+          throw error;
+        }
 
         logExceptInTest('[getOrCreateProjectAccessToken] Token rotated successfully', {
           projectId,
@@ -1688,40 +1705,16 @@ async function provisionGitLabProjectAccessToken(
     } catch (error) {
       // The provider token was minted but never stored — most often because a concurrent
       // recovery or enrolment stored its own credential first and the expected-state check
-      // refused the overwrite. Revoke the orphan so no live, unstored token is left behind;
-      // a failed revocation is logged and never masks the storing failure.
-      try {
-        await (signal
-          ? revokeProjectAccessToken(userToken, projectId, newToken.id, instanceUrl, signal)
-          : revokeProjectAccessToken(userToken, projectId, newToken.id, instanceUrl));
-      } catch (revokeError) {
-        logExceptInTest(
-          '[getOrCreateProjectAccessToken] Failed to revoke orphaned project access token',
-          {
-            projectId,
-            tokenId: newToken.id,
-            error: revokeError instanceof Error ? revokeError.message : String(revokeError),
-          }
-        );
-        // Keep the live orphan reachable for the next cleanup without touching the credential row.
-        try {
-          await retainUnrevokedProjectTokenId(
-            integration.id,
-            projectIdStr,
-            newToken.id,
-            instanceUrl
-          );
-        } catch (retainError) {
-          logExceptInTest(
-            '[getOrCreateProjectAccessToken] Failed to retain an unrevoked orphaned token',
-            {
-              projectId,
-              tokenId: newToken.id,
-              error: retainError instanceof Error ? retainError.message : String(retainError),
-            }
-          );
-        }
-      }
+      // refused the overwrite.
+      await revokeOrphanedProjectToken({
+        integration,
+        projectId,
+        projectIdStr,
+        tokenId: newToken.id,
+        userToken,
+        instanceUrl,
+        signal,
+      });
       throw error;
     }
 
@@ -1787,9 +1780,68 @@ type GitLabUnenrolledProvisioningFence = {
 };
 
 /**
- * Stores only the exact encrypted project credential.
+ * Best-effort revocation of a provider project token that was minted or rotated but never
+ * stored, so no live, unstored token is left behind. A failed revocation is logged, the
+ * token id is retained for the next cleanup, and the caller's own failure still surfaces.
+ */
+async function revokeOrphanedProjectToken({
+  integration,
+  projectId,
+  projectIdStr,
+  tokenId,
+  userToken,
+  instanceUrl,
+  signal,
+}: {
+  integration: PlatformIntegration;
+  projectId: string | number;
+  projectIdStr: string;
+  tokenId: number;
+  userToken: string;
+  instanceUrl: string;
+  signal?: AbortSignal;
+}): Promise<void> {
+  try {
+    await (signal
+      ? revokeProjectAccessToken(userToken, projectId, tokenId, instanceUrl, signal)
+      : revokeProjectAccessToken(userToken, projectId, tokenId, instanceUrl));
+  } catch (revokeError) {
+    logExceptInTest(
+      '[getOrCreateProjectAccessToken] Failed to revoke orphaned project access token',
+      {
+        projectId,
+        tokenId,
+        error: revokeError instanceof Error ? revokeError.message : String(revokeError),
+      }
+    );
+    // Keep the live orphan reachable for the next cleanup without touching the credential row.
+    try {
+      await retainUnrevokedProjectTokenId(integration.id, projectIdStr, tokenId, instanceUrl);
+    } catch (retainError) {
+      logExceptInTest(
+        '[getOrCreateProjectAccessToken] Failed to retain an unrevoked orphaned token',
+        {
+          projectId,
+          tokenId,
+          error: retainError instanceof Error ? retainError.message : String(retainError),
+        }
+      );
+    }
+  }
+}
+
+/**
+ * Stores only the exact encrypted project credential. The token is sealed before the
+ * locks; a seal a concurrent writer made stale is redone outside them.
  */
 async function updateStoredProjectAccessToken(
+  ...args: Parameters<typeof writeStoredProjectAccessToken>
+): Promise<{ credentialId: string; credentialVersion: number }> {
+  return retryStaleCredentialSeal(() => writeStoredProjectAccessToken(...args));
+}
+
+/** One seal-then-lock attempt; throws `StaleCredentialSealError` on a stale seal. */
+async function writeStoredProjectAccessToken(
   integration: PlatformIntegration,
   projectId: string,
   providerToken: GitLabProjectAccessToken,
@@ -1820,6 +1872,42 @@ async function updateStoredProjectAccessToken(
   });
   const validatedAt = new Date().toISOString();
   const ownerLockKey = `agent-config:${owner.type}:${owner.id}:gitlab:code_review`;
+  const projectCredentialCondition = and(
+    eq(platform_access_token_credentials.platform_integration_id, integration.id),
+    eq(platform_access_token_credentials.provider_credential_type, 'project_access_token'),
+    eq(platform_access_token_credentials.provider_resource_id, projectId)
+  );
+  const sealProjectToken = (credentialId: string, credentialVersion: number) =>
+    encryptGitLabProjectAccessToken({
+      token,
+      credentialId,
+      integrationId: integration.id,
+      providerBaseUrl,
+      owner,
+      providerResourceId: projectId,
+      credentialVersion,
+    });
+
+  // Seal before the locks, so the Cloud KMS round trip never holds the config advisory
+  // lock or the integration row lock. The AAD binds the credential id and next version:
+  // the caller's expectation names them, otherwise an unlocked read does; both are
+  // re-checked under the locks below.
+  const [observed] =
+    expected === 'absent'
+      ? []
+      : expected !== undefined
+        ? [{ id: expected.credentialId, credentialVersion: expected.credentialVersion }]
+        : await db
+            .select({
+              id: platform_access_token_credentials.id,
+              credentialVersion: platform_access_token_credentials.credential_version,
+            })
+            .from(platform_access_token_credentials)
+            .where(projectCredentialCondition)
+            .limit(1);
+  const sealedCredentialId = observed?.id ?? randomUUID();
+  const sealedCredentialVersion = (observed?.credentialVersion ?? 0) + 1;
+  const tokenEncrypted = await sealProjectToken(sealedCredentialId, sealedCredentialVersion);
 
   return db.transaction(async tx => {
     // Same order as `enrollGitLabForgeGrant` and the agent-config writers: the advisory config
@@ -1904,13 +1992,7 @@ async function updateStoredProjectAccessToken(
     const [existingCredential] = await tx
       .select()
       .from(platform_access_token_credentials)
-      .where(
-        and(
-          eq(platform_access_token_credentials.platform_integration_id, integration.id),
-          eq(platform_access_token_credentials.provider_credential_type, 'project_access_token'),
-          eq(platform_access_token_credentials.provider_resource_id, projectId)
-        )
-      )
+      .where(projectCredentialCondition)
       .limit(1);
     if (expected === 'absent') {
       if (existingCredential) throw new ProjectCredentialReplacedError();
@@ -1921,17 +2003,14 @@ async function updateStoredProjectAccessToken(
     ) {
       throw new ProjectCredentialReplacedError();
     }
-    const credentialId = existingCredential?.id ?? randomUUID();
+    const credentialId = existingCredential?.id ?? sealedCredentialId;
     const credentialVersion = (existingCredential?.credential_version ?? 0) + 1;
-    const tokenEncrypted = encryptGitLabProjectAccessToken({
-      token,
-      credentialId,
-      integrationId: integration.id,
-      providerBaseUrl,
-      owner,
-      providerResourceId: projectId,
-      credentialVersion,
-    });
+    if (credentialId !== sealedCredentialId || credentialVersion !== sealedCredentialVersion) {
+      // Another writer committed between the unlocked read and the locks, so the sealed
+      // AAD names a stale row or version. No Cloud KMS call runs under the locks: the
+      // whole write seals again outside them.
+      throw new StaleCredentialSealError();
+    }
 
     if (existingCredential) {
       const updatedCredential = await tx
@@ -2197,57 +2276,12 @@ export async function connectWithPAT(
       );
     }
 
-    await db.transaction(async tx => {
-      existingMetadata = await readGitLabMetadataInTransaction(tx, existingIntegration.id);
-      const [currentIntegration] = await tx
-        .select({
-          platform_account_id: platform_integrations.platform_account_id,
-          platform_installation_id: platform_integrations.platform_installation_id,
-        })
-        .from(platform_integrations)
-        .where(eq(platform_integrations.id, existingIntegration.id))
-        .for('update')
-        .limit(1);
-      const currentAccountId =
-        currentIntegration?.platform_account_id ?? currentIntegration?.platform_installation_id;
-      isInstanceChange = storedInstanceUrlChanges(
-        readStoredInstanceUrl(existingMetadata),
-        normalizedInstanceUrl
-      );
-      isAccountChange =
-        !isInstanceChange && currentAccountId != null && currentAccountId !== connectedAccountId;
-      if (!instanceChangeRequested && isInstanceChange) {
-        throw new TRPCError({
-          code: 'CONFLICT',
-          message:
-            'GitLab integration changed while connecting. Reload the integration and try again.',
-        });
-      }
-      if (isInstanceChange) {
-        const remaining = await listProjectIdsWithStoredTokens({
-          id: existingIntegration.id,
-          metadata: existingMetadata,
-        });
-        if (remaining.length > 0) {
-          throw new TRPCError({
-            code: 'PRECONDITION_FAILED',
-            message: gitlabProjectTokensUnsettledMessage(remaining),
-          });
-        }
-      }
-      const [existingPrimaryCredential] = await tx
-        .select()
-        .from(platform_access_token_credentials)
-        .where(
-          and(
-            eq(platform_access_token_credentials.platform_integration_id, existingIntegration.id),
-            isNull(platform_access_token_credentials.provider_resource_id)
-          )
-        )
-        .limit(1);
-      const credentialId = existingPrimaryCredential?.id ?? randomUUID();
-      const credentialVersion = (existingPrimaryCredential?.credential_version ?? 0) + 1;
-      const tokenEncrypted = encryptGitLabPersonalAccessToken({
+    const primaryCredentialCondition = and(
+      eq(platform_access_token_credentials.platform_integration_id, existingIntegration.id),
+      isNull(platform_access_token_credentials.provider_resource_id)
+    );
+    const sealPersonalToken = (credentialId: string, credentialVersion: number) =>
+      encryptGitLabPersonalAccessToken({
         token,
         credentialId,
         integrationId: existingIntegration.id,
@@ -2256,64 +2290,160 @@ export async function connectWithPAT(
         authorizedByUserId,
         credentialVersion,
       });
-
-      const retirement = retireGitLabForgeGrantMetadata(existingMetadata);
-      await mutateGitLabMetadataInTransaction(tx, existingIntegration.id, {
-        set: {
-          gitlab_instance_url: normalizedInstanceUrl,
-          auth_type: 'pat',
-          webhook_secret: isInstanceChange
-            ? randomBytes(32).toString('hex')
-            : (readOptionalMetadataString(existingMetadata, 'webhook_secret') ??
-              randomBytes(32).toString('hex')),
-          ...(retirement.set ?? {}),
-        },
-        delete: [
-          'access_token',
-          'refresh_token',
-          'token_expires_at',
-          'client_id',
-          'client_secret',
-          ...retirement.delete,
-          ...(isInstanceChange ? ['configured_webhooks', 'project_tokens'] : []),
-        ],
-      });
-
-      await tx
-        .update(platform_integrations)
-        .set({
-          integration_type: 'pat',
-          platform_installation_id: String(validatedUser.id),
-          platform_account_id: String(validatedUser.id),
-          platform_account_login: validatedUser.username,
-          scopes: validation.tokenInfo?.scopes ?? ['api'],
-          integration_status: INTEGRATION_STATUS.ACTIVE,
-          auth_invalid_at: null,
-          auth_invalid_reason: null,
-          suspended_at: null,
-          ...(isInstanceChange || isAccountChange
-            ? { repositories: null, repositories_synced_at: null }
-            : {}),
-          suspended_by: null,
-          updated_at: new Date().toISOString(),
+    await retryStaleCredentialSeal(async () => {
+      // Seal before the locks, so the Cloud KMS round trip never holds the integration row
+      // lock. The AAD binds the credential id and next version, read here without a lock
+      // and re-checked under it below.
+      const [observedPrimaryCredential] = await db
+        .select({
+          id: platform_access_token_credentials.id,
+          credentialVersion: platform_access_token_credentials.credential_version,
         })
-        .where(eq(platform_integrations.id, existingIntegration.id));
-      if (isInstanceChange || isAccountChange) {
-        await fenceInstallationWorkGrants(tx, [existingIntegration.id]);
-      }
+        .from(platform_access_token_credentials)
+        .where(primaryCredentialCondition)
+        .limit(1);
+      const sealedCredentialId = observedPrimaryCredential?.id ?? randomUUID();
+      const sealedCredentialVersion = (observedPrimaryCredential?.credentialVersion ?? 0) + 1;
+      const tokenEncrypted = await sealPersonalToken(sealedCredentialId, sealedCredentialVersion);
 
-      if (isInstanceChange) {
+      await db.transaction(async tx => {
+        existingMetadata = await readGitLabMetadataInTransaction(tx, existingIntegration.id);
+        const [currentIntegration] = await tx
+          .select({
+            platform_account_id: platform_integrations.platform_account_id,
+            platform_installation_id: platform_integrations.platform_installation_id,
+          })
+          .from(platform_integrations)
+          .where(eq(platform_integrations.id, existingIntegration.id))
+          .for('update')
+          .limit(1);
+        const currentAccountId =
+          currentIntegration?.platform_account_id ?? currentIntegration?.platform_installation_id;
+        isInstanceChange = storedInstanceUrlChanges(
+          readStoredInstanceUrl(existingMetadata),
+          normalizedInstanceUrl
+        );
+        isAccountChange =
+          !isInstanceChange && currentAccountId != null && currentAccountId !== connectedAccountId;
+        if (!instanceChangeRequested && isInstanceChange) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message:
+              'GitLab integration changed while connecting. Reload the integration and try again.',
+          });
+        }
+        if (isInstanceChange) {
+          const remaining = await listProjectIdsWithStoredTokens({
+            id: existingIntegration.id,
+            metadata: existingMetadata,
+          });
+          if (remaining.length > 0) {
+            throw new TRPCError({
+              code: 'PRECONDITION_FAILED',
+              message: gitlabProjectTokensUnsettledMessage(remaining),
+            });
+          }
+        }
+        const [existingPrimaryCredential] = await tx
+          .select()
+          .from(platform_access_token_credentials)
+          .where(primaryCredentialCondition)
+          .limit(1);
+        const credentialId = existingPrimaryCredential?.id ?? sealedCredentialId;
+        const credentialVersion = (existingPrimaryCredential?.credential_version ?? 0) + 1;
+        if (credentialId !== sealedCredentialId || credentialVersion !== sealedCredentialVersion) {
+          // Another writer committed between the unlocked read and the lock, so the sealed
+          // AAD names a stale row or version. No Cloud KMS call runs under the lock: the
+          // whole write seals again outside it.
+          throw new StaleCredentialSealError();
+        }
+
+        const retirement = retireGitLabForgeGrantMetadata(existingMetadata);
+        await mutateGitLabMetadataInTransaction(tx, existingIntegration.id, {
+          set: {
+            gitlab_instance_url: normalizedInstanceUrl,
+            auth_type: 'pat',
+            webhook_secret: isInstanceChange
+              ? randomBytes(32).toString('hex')
+              : (readOptionalMetadataString(existingMetadata, 'webhook_secret') ??
+                randomBytes(32).toString('hex')),
+            ...(retirement.set ?? {}),
+          },
+          delete: [
+            'access_token',
+            'refresh_token',
+            'token_expires_at',
+            'client_id',
+            'client_secret',
+            ...retirement.delete,
+            ...(isInstanceChange ? ['configured_webhooks', 'project_tokens'] : []),
+          ],
+        });
+
         await tx
-          .delete(platform_access_token_credentials)
-          .where(
-            eq(platform_access_token_credentials.platform_integration_id, existingIntegration.id)
-          );
-      }
-
-      if (existingPrimaryCredential && !isInstanceChange) {
-        const updatedCredential = await tx
-          .update(platform_access_token_credentials)
+          .update(platform_integrations)
           .set({
+            integration_type: 'pat',
+            platform_installation_id: String(validatedUser.id),
+            platform_account_id: String(validatedUser.id),
+            platform_account_login: validatedUser.username,
+            scopes: validation.tokenInfo?.scopes ?? ['api'],
+            integration_status: INTEGRATION_STATUS.ACTIVE,
+            auth_invalid_at: null,
+            auth_invalid_reason: null,
+            suspended_at: null,
+            ...(isInstanceChange || isAccountChange
+              ? { repositories: null, repositories_synced_at: null }
+              : {}),
+            suspended_by: null,
+            updated_at: new Date().toISOString(),
+          })
+          .where(eq(platform_integrations.id, existingIntegration.id));
+        if (isInstanceChange || isAccountChange) {
+          await fenceInstallationWorkGrants(tx, [existingIntegration.id]);
+        }
+
+        if (isInstanceChange) {
+          await tx
+            .delete(platform_access_token_credentials)
+            .where(
+              eq(platform_access_token_credentials.platform_integration_id, existingIntegration.id)
+            );
+        }
+
+        if (existingPrimaryCredential && !isInstanceChange) {
+          const updatedCredential = await tx
+            .update(platform_access_token_credentials)
+            .set({
+              token_encrypted: tokenEncrypted,
+              expires_at: null,
+              provider_credential_type: 'personal_access_token',
+              provider_resource_id: null,
+              provider_base_url: normalizedInstanceUrl,
+              authorized_by_user_id: authorizedByUserId,
+              provider_metadata: providerMetadata,
+              provider_scopes: validation.tokenInfo?.scopes ?? null,
+              provider_verified_at: validatedAt,
+              credential_version: credentialVersion,
+              last_validated_at: validatedAt,
+            })
+            .where(
+              and(
+                eq(platform_access_token_credentials.id, existingPrimaryCredential.id),
+                eq(
+                  platform_access_token_credentials.credential_version,
+                  existingPrimaryCredential.credential_version
+                )
+              )
+            )
+            .returning({ id: platform_access_token_credentials.id });
+          if (updatedCredential.length !== 1) {
+            throw new Error('GitLab PAT was replaced concurrently');
+          }
+        } else {
+          await tx.insert(platform_access_token_credentials).values({
+            id: credentialId,
+            platform_integration_id: existingIntegration.id,
             token_encrypted: tokenEncrypted,
             expires_at: null,
             provider_credential_type: 'personal_access_token',
@@ -2325,41 +2455,13 @@ export async function connectWithPAT(
             provider_verified_at: validatedAt,
             credential_version: credentialVersion,
             last_validated_at: validatedAt,
-          })
-          .where(
-            and(
-              eq(platform_access_token_credentials.id, existingPrimaryCredential.id),
-              eq(
-                platform_access_token_credentials.credential_version,
-                existingPrimaryCredential.credential_version
-              )
-            )
-          )
-          .returning({ id: platform_access_token_credentials.id });
-        if (updatedCredential.length !== 1) {
-          throw new Error('GitLab PAT was replaced concurrently');
+          });
         }
-      } else {
-        await tx.insert(platform_access_token_credentials).values({
-          id: credentialId,
-          platform_integration_id: existingIntegration.id,
-          token_encrypted: tokenEncrypted,
-          expires_at: null,
-          provider_credential_type: 'personal_access_token',
-          provider_resource_id: null,
-          provider_base_url: normalizedInstanceUrl,
-          authorized_by_user_id: authorizedByUserId,
-          provider_metadata: providerMetadata,
-          provider_scopes: validation.tokenInfo?.scopes ?? null,
-          provider_verified_at: validatedAt,
-          credential_version: credentialVersion,
-          last_validated_at: validatedAt,
-        });
-      }
 
-      await tx
-        .delete(platform_oauth_credentials)
-        .where(eq(platform_oauth_credentials.platform_integration_id, existingIntegration.id));
+        await tx
+          .delete(platform_oauth_credentials)
+          .where(eq(platform_oauth_credentials.platform_integration_id, existingIntegration.id));
+      });
     });
 
     if (isInstanceChange) {
@@ -2439,7 +2541,7 @@ export async function connectWithPAT(
   const integrationId = randomUUID();
   const credentialId = randomUUID();
   const credentialVersion = 1;
-  const tokenEncrypted = encryptGitLabPersonalAccessToken({
+  const tokenEncrypted = await encryptGitLabPersonalAccessToken({
     token,
     credentialId,
     integrationId,

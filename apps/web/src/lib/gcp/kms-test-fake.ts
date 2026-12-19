@@ -1,4 +1,5 @@
-import type { VercelWifTokenMinter } from '@kilocode/encryption';
+import { createGcpKmsDecrypter, type VercelWifTokenMinter } from '@kilocode/encryption';
+import { WEB_KMS_KEY_NAMES } from './kms-envelope';
 
 /**
  * Test-only fake Cloud KMS REST endpoint and Vercel WIF minter.
@@ -77,6 +78,21 @@ export function fakeGcpKms() {
       failureStatus = status;
     },
   };
+}
+
+/**
+ * The unwrap git-token-service performs on `scm-oauth`, against the same fake.
+ * Web holds no `scm-oauth` decrypter, so writer tests prove readability with this.
+ */
+export function fakeScmOauthReader(kms: { options: { fetch: typeof fetch } }) {
+  return createGcpKmsDecrypter({
+    keyName: WEB_KMS_KEY_NAMES['scm-oauth'],
+    fetch: kms.options.fetch,
+    getAccessToken: async () => ({
+      accessToken: FAKE_GCP_ACCESS_TOKEN,
+      expiresAt: Date.now() + 60 * 60 * 1000,
+    }),
+  });
 }
 
 /** Flips one byte of the sealed payload while keeping the `gcp-kms` scheme. */

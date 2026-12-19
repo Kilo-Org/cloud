@@ -12,7 +12,8 @@ import {
 } from '@/lib/bot/platform-helpers';
 
 jest.mock('@/lib/integrations/platforms/slack/credential-store', () => ({
-  writeSlackCredential: async () => ({ id: 'credential-1' }),
+  sealSlackCredential: async (input: { slackTeamId: string }) => ({ input }),
+  writeSealedSlackCredential: async () => ({ id: 'credential-1' }),
 }));
 
 const DETACHED_AT = '2026-10-20T00:00:00.000Z';

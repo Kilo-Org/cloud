@@ -6,6 +6,7 @@ import {
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY,
 } from '@kilocode/web-shared/lib/config.server';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { resolveWebKmsEncrypter, type WebKmsEncrypter } from '@/lib/gcp/kms-envelope';
 import { INTEGRATION_STATUS } from '@/lib/integrations/core/constants';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
@@ -89,6 +90,8 @@ export type ConnectBitbucketWorkspaceAccessTokenInput = {
   actorUserId: string;
   accessToken: string;
   createWorkflowGrant?: (organizationId: string) => Promise<string>;
+  /** Test seam; production resolves the `scm-oauth` encrypter itself. */
+  kmsEncrypter?: WebKmsEncrypter;
 };
 
 export type RotateBitbucketWorkspaceAccessTokenInput = {
@@ -98,6 +101,8 @@ export type RotateBitbucketWorkspaceAccessTokenInput = {
   accessToken: string;
   /** Fresh consent for the replacement token; the previous grant is ended after it commits. */
   createWorkflowGrant?: (organizationId: string) => Promise<string>;
+  /** Test seam; production resolves the `scm-oauth` encrypter itself. */
+  kmsEncrypter?: WebKmsEncrypter;
 };
 
 export type DisconnectBitbucketWorkspaceAccessTokenInput = {
@@ -189,25 +194,41 @@ async function preauthorizeOrganizationManager(
   );
 }
 
-function encryptAccessToken(input: {
+/**
+ * Seals under `scm-oauth` in Vercel production (or with an injected encrypter) without
+ * reading the RSA key. Any failure, KMS included, is `encryption_failed`; a KMS failure
+ * never falls back to RSA.
+ */
+async function encryptAccessToken(input: {
   accessToken: string;
   credentialId: string;
   integrationId: string;
   organizationId: string;
   credentialVersion: number;
-}): string {
+  kmsEncrypter?: WebKmsEncrypter;
+}): Promise<string> {
+  const aad = buildBitbucketWorkspaceAccessTokenAad({
+    credentialId: input.credentialId,
+    integrationId: input.integrationId,
+    organizationId: input.organizationId,
+    credentialVersion: input.credentialVersion,
+  });
+  const kms = resolveWebKmsEncrypter('scm-oauth', input.kmsEncrypter);
+  if (kms) {
+    try {
+      return await kms.encrypt(input.accessToken, aad);
+    } catch {
+      // Do not retain provider-controlled KMS details in the cause chain.
+      throw new BitbucketWorkspaceAccessTokenCredentialError('encryption_failed');
+    }
+  }
   const encryptionKey = requireCredentialEncryptionKey();
   try {
     return encryptKeyedEnvelope(
       input.accessToken,
       BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME,
       encryptionKey,
-      buildBitbucketWorkspaceAccessTokenAad({
-        credentialId: input.credentialId,
-        integrationId: input.integrationId,
-        organizationId: input.organizationId,
-        credentialVersion: input.credentialVersion,
-      })
+      aad
     );
   } catch {
     throw new BitbucketWorkspaceAccessTokenCredentialError('encryption_failed');
@@ -426,12 +447,13 @@ export async function rotateBitbucketWorkspaceAccessToken(
   });
   const credentialVersion = observed.credentialVersion + 1;
   const validatedAt = new Date().toISOString();
-  const tokenEncrypted = encryptAccessToken({
+  const tokenEncrypted = await encryptAccessToken({
     accessToken: input.accessToken,
     credentialId: observed.credentialId,
     integrationId: observed.integrationId,
     organizationId,
     credentialVersion,
+    kmsEncrypter: input.kmsEncrypter,
   });
   const repositories = cacheRepositories(validation.repositories);
 
@@ -637,12 +659,13 @@ export async function connectBitbucketWorkspaceAccessToken(
   const credentialId = randomUUID();
   const credentialVersion = INITIAL_CREDENTIAL_VERSION;
   const validatedAt = new Date().toISOString();
-  const tokenEncrypted = encryptAccessToken({
+  const tokenEncrypted = await encryptAccessToken({
     accessToken: input.accessToken,
     credentialId,
     integrationId,
     organizationId,
     credentialVersion,
+    kmsEncrypter: input.kmsEncrypter,
   });
   const repositories = cacheRepositories(validation.repositories);
 

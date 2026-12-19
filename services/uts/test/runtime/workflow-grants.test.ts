@@ -5,6 +5,7 @@ import {
   BITBUCKET_CODE_REVIEW_SCOPES,
   SANDBOX_V1_SCOPES,
   UTS_FACTORY_WORKFLOW_MANAGE_SCOPE,
+  UTS_FACTORY_WORKFLOW_INACTIVE_HEADER,
   UTS_FACTORY_WORKFLOW_RECOVER_PATH,
   UTS_FACTORY_WORKFLOW_REVOKE_PATH,
   UTS_FACTORY_WORKFLOW_VERIFY_PATH,
@@ -1709,9 +1710,14 @@ describe('Factory consent management', () => {
 
   it('recovers only the grant reference, with canonical identity, and does not mint', async () => {
     const { store, call } = setup();
-    expect((await call('recover', { deps: { policies: { status: 'off' } } })).status).toBe(404);
+    const disabled = await call('recover', { deps: { policies: { status: 'off' } } });
+    expect(disabled.status).toBe(404);
+    expect(disabled.headers.has(UTS_FACTORY_WORKFLOW_INACTIVE_HEADER)).toBe(false);
     expect(store.recoverFactory).not.toHaveBeenCalled();
-    expect((await call('recover')).status).toBe(404);
+    const inactive = await call('recover');
+    expect(inactive.status).toBe(404);
+    expect(inactive.headers.get(UTS_FACTORY_WORKFLOW_INACTIVE_HEADER)).toBe('true');
+    expect(await inactive.json()).toEqual({ error: 'not_found' });
     store.recoverFactory.mockResolvedValue(GRANT);
     const response = await call('recover', { body: { ...body, org: ORG.toUpperCase() } });
     expect(response.status).toBe(200);

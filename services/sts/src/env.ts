@@ -1,10 +1,11 @@
 import {
+  DbMigrationLeaseTargetSchema,
   MANAGER_AUTH_PATH,
   MANAGER_JWKS_PATH,
   StsEnvironmentSchema,
+  type DbMigrationLeaseTarget,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
-import type { DbMigrationLeaseTarget } from '@kilocode/sts-contracts';
 import type { FeedReaderBinding } from '@kilocode/uts-contracts';
 import {
   DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
@@ -121,12 +122,10 @@ const DbMigrationTargetConfigSchema = z
     }
   );
 
-const DbMigrationTargetsMapSchema = z.strictObject({
-  app: DbMigrationTargetConfigSchema.optional(),
-  uts: DbMigrationTargetConfigSchema.optional(),
-  'app-readonly': DbMigrationTargetConfigSchema.optional(),
-  'app-dml': DbMigrationTargetConfigSchema.optional(),
-});
+const DbMigrationTargetsMapSchema = z.partialRecord(
+  DbMigrationLeaseTargetSchema,
+  DbMigrationTargetConfigSchema
+);
 
 /**
  * JSON map of configured DB migration lease targets (`{ "app": ..., "uts": ... }`), or empty when

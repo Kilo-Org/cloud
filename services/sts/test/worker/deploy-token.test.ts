@@ -43,6 +43,7 @@ import {
 } from '../../src/constants';
 import type { CloudflareTokenPolicy } from '../../src/cloudflare/client';
 import { serveDeployToken } from '../../src/deploy-tokens/serve';
+import { selectDeployTokenScriptTags } from '../../src/deploy-tokens/script-selection';
 import { mintDoCapability } from '../../src/dos/capability-auth';
 import {
   DeployTokenDO,
@@ -1138,6 +1139,55 @@ describe('mint', () => {
     ).toMatchObject({ status: 'ok' });
     expect(oldMint.mock.calls[0]?.[0].grant.allowAllScripts).toBe(true);
     expect(oldMint.mock.calls[1]?.[0].grant).not.toHaveProperty('allowAllScripts');
+  });
+
+  it('selects deploy-token script tags according to the grant scope, rejecting drift', () => {
+    const scoped = { scriptTags: { bouncer: SCRIPT_TAG } };
+    const optedIn = {
+      scriptTags: { bouncer: SCRIPT_TAG, web: OTHER_SCRIPT_TAG },
+      allowAllScripts: true as const,
+    };
+    expect(selectDeployTokenScriptTags({}, undefined)).toEqual({
+      ok: true,
+      selectedTags: undefined,
+    });
+    expect(selectDeployTokenScriptTags({}, 'bouncer')).toEqual({
+      ok: false,
+      reason: 'script_not_allowed',
+    });
+    expect(selectDeployTokenScriptTags(scoped, 'bouncer')).toEqual({
+      ok: true,
+      selectedTags: [SCRIPT_TAG],
+    });
+    expect(selectDeployTokenScriptTags(scoped, 'toString')).toEqual({
+      ok: false,
+      reason: 'script_not_allowed',
+    });
+    expect(selectDeployTokenScriptTags(scoped, undefined)).toEqual({
+      ok: false,
+      reason: 'script_not_allowed',
+    });
+    expect(selectDeployTokenScriptTags(optedIn, undefined)).toEqual({
+      ok: true,
+      selectedTags: [SCRIPT_TAG, OTHER_SCRIPT_TAG],
+    });
+    expect(selectDeployTokenScriptTags({ scriptTags: { bouncer: '' } }, 'bouncer')).toEqual({
+      ok: false,
+      reason: 'script_not_allowed',
+    });
+  });
+
+  it('refuses a named script on an unscoped grant without calling the deploy-token object', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const mintSpy = vi.spyOn(DeployTokenDO.prototype, 'mint');
+    const { status, result } = await mint(JOB_CLAIMS, '{"script":"bouncer"}');
+    expect(status).toBe(403);
+    expect(result).toEqual({ status: 'denied', reason: 'script_not_allowed' });
+    expect(mintSpy).not.toHaveBeenCalled();
+    expect(cloudflare.calls).toEqual([]);
+    const denials = (await flushedDenials()).map(event => event.data.attributes);
+    expect(denials.map(attributes => attributes.reason)).toEqual(['script_not_allowed']);
   });
 
   it('refuses an unscoped mint on a policy that maps scripts, with no Cloudflare call', async () => {

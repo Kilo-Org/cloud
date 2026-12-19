@@ -33,6 +33,8 @@ import {
   getBitbucketWorkspaceAccessTokenStatus,
   readCachedBitbucketWorkspaceAccessTokenRepositories,
 } from './workspace-access-token-repository-cache';
+import { createWebKmsEncrypter } from '@/lib/gcp/kms-envelope';
+import { fakeGcpKms, fakeScmOauthReader } from '@/lib/gcp/kms-test-fake';
 
 jest.mock('@kilocode/web-shared/lib/organizations/organization-audit-logs', () => {
   const actual = jest.requireActual<typeof OrganizationAuditLogsModule>(
@@ -57,6 +59,7 @@ const mockBitbucketCredentialEncryptionConfig = {
 };
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  isConfirmedProductionRuntime: () => false,
   get BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID() {
     return mockBitbucketCredentialEncryptionConfig.keyId;
   },
@@ -1701,5 +1704,95 @@ describe('Bitbucket Workspace Access Token credentials', () => {
         .from(platform_integrations)
         .where(eq(platform_integrations.owned_by_organization_id, organization.id))
     ).resolves.toEqual([]);
+  });
+});
+
+describe('Bitbucket Workspace Access Token KMS writer', () => {
+  beforeEach(() => {
+    mockCreateAuditLog.mockImplementation(actualCreateAuditLog);
+    // No RSA key: any write that reaches the RSA path fails as `encryption_failed`.
+    mockBitbucketCredentialEncryptionConfig.keyId = '';
+    mockBitbucketCredentialEncryptionConfig.publicKey = '';
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    await db.delete(organization_audit_logs);
+    await db.delete(platform_access_token_credentials);
+    await db.delete(platform_integrations);
+    await db.delete(organizations);
+    await db.delete(kilocode_users);
+  });
+
+  it('connects and rotates under scm-oauth so the reader opens each generation with no RSA key', async () => {
+    const actor = await insertTestUser();
+    const organization = await createTestOrganization('KMS Organization', actor.id, 0);
+    const kms = fakeGcpKms();
+    const kmsEncrypter = createWebKmsEncrypter('scm-oauth', kms.options);
+    const reader = fakeScmOauthReader(kms);
+    const readCredential = async (integrationId: string) => {
+      const [credential] = await db
+        .select()
+        .from(platform_access_token_credentials)
+        .where(eq(platform_access_token_credentials.platform_integration_id, integrationId));
+      if (!credential) throw new Error('Expected a Workspace Access Token credential');
+      return credential;
+    };
+
+    mockSuccessfulProviderValidation();
+    const connected = await connectBitbucketWorkspaceAccessToken({
+      organizationId: organization.id,
+      actorUserId: actor.id,
+      accessToken: ACCESS_TOKEN,
+      kmsEncrypter,
+    });
+    const first = await readCredential(connected.integrationId);
+    const aad = (credentialVersion: number) =>
+      buildBitbucketWorkspaceAccessTokenAad({
+        credentialId: first.id,
+        integrationId: connected.integrationId,
+        organizationId: organization.id,
+        credentialVersion,
+      });
+    expect(JSON.parse(first.token_encrypted)).toMatchObject({ scheme: 'gcp-kms-aes-256-gcm' });
+    await expect(reader.decrypt(first.token_encrypted, aad(1))).resolves.toBe(ACCESS_TOKEN);
+
+    mockSuccessfulProviderValidation();
+    await rotateBitbucketWorkspaceAccessToken({
+      organizationId: organization.id,
+      actorUserId: actor.id,
+      integrationId: connected.integrationId,
+      accessToken: 'ATCT-rotated-workspace-secret',
+      kmsEncrypter,
+    });
+    const rotated = await readCredential(connected.integrationId);
+    await expect(reader.decrypt(rotated.token_encrypted, aad(2))).resolves.toBe(
+      'ATCT-rotated-workspace-secret'
+    );
+    await expect(reader.decrypt(rotated.token_encrypted, aad(1))).rejects.toThrow();
+  });
+
+  it('maps a KMS failure to encryption_failed and writes no row, even with an RSA key configured', async () => {
+    mockBitbucketCredentialEncryptionConfig.keyId = 'bitbucket-workspace-token-key-v1';
+    mockBitbucketCredentialEncryptionConfig.publicKey = Buffer.from(testKeyPair.publicKey).toString(
+      'base64'
+    );
+    const actor = await insertTestUser();
+    const organization = await createTestOrganization('KMS Failure Organization', actor.id, 0);
+    const kms = fakeGcpKms();
+    kms.failWith(503);
+    mockSuccessfulProviderValidation();
+
+    const failure = await connectBitbucketWorkspaceAccessToken({
+      organizationId: organization.id,
+      actorUserId: actor.id,
+      accessToken: ACCESS_TOKEN,
+      kmsEncrypter: createWebKmsEncrypter('scm-oauth', kms.options),
+    }).catch((error: unknown) => error);
+
+    expect(failure).toMatchObject({ code: 'encryption_failed' });
+    expect(failure).not.toHaveProperty('cause');
+    await expect(db.select().from(platform_access_token_credentials)).resolves.toEqual([]);
+    await expect(db.select().from(platform_integrations)).resolves.toEqual([]);
   });
 });

@@ -43,6 +43,7 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  isConfirmedProductionRuntime: () => false,
   get USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID() {
     return mockTokenEncryptionConfig.keyId;
   },

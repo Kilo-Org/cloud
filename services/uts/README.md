@@ -619,7 +619,9 @@ Design 5.9. A third-party client id is the HTTPS URL of its Client ID Metadata D
   - HTTPS on the default port only; no IP literal, single label, `localhost` or private name space;
   - no redirect; 200 or 304 only; a JSON body of at most 8 KiB; 5 seconds in all;
   - a cache time of `s-maxage` or `max-age` bounded to 5 minutes to 24 hours (1 hour without one;
-    `no-store`, `no-cache`, `private` and `max-age=0` clamp to the 5-minute floor).
+    `no-store` and unqualified `private` refuse the document, while `no-cache` and `max-age=0`
+    clamp to the 5-minute floor; a qualified `private` that names `etag` drops the ETag on a 200
+    and clears the stored ETag on a 304).
 
   `grant_types` and `response_types` keep only the values UTS serves; a document left with no
   interactive grant or no `code` is refused, as is one whose `token_endpoint_auth_method` is not

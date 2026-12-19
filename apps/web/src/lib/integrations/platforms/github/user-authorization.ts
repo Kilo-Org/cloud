@@ -159,13 +159,13 @@ export async function exchangeAndStoreGitHubUserAuthorization(input: {
       credential_source: 'github_app',
       github_user_id: githubUserId,
       github_login: user.login,
-      access_token_encrypted: encryptUserGithubTokenEnvelope(tokens.access_token, {
+      access_token_encrypted: await encryptUserGithubTokenEnvelope(tokens.access_token, {
         kiloUserId: input.kiloUserId,
         githubUserId,
         tokenType: 'access',
       }),
       access_token_expires_at: new Date(now + tokens.expires_in * 1000).toISOString(),
-      refresh_token_encrypted: encryptUserGithubTokenEnvelope(tokens.refresh_token, {
+      refresh_token_encrypted: await encryptUserGithubTokenEnvelope(tokens.refresh_token, {
         kiloUserId: input.kiloUserId,
         githubUserId,
         tokenType: 'refresh',

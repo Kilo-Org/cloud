@@ -52,38 +52,62 @@ customer BYOK; this keyring is only for Kilo-owned Postgres envelopes.
 | Principal | Token path | Key | Role |
 |:---|:---|:---|:---|
 | `apps/web` | Vercel OIDC -> GCP WIF (`mintVercelWifAccessToken`, Step 05 M2) wrapped by `createVercelWifAccessTokenSource` | `scm-oauth`, `slack-oauth`, `byoc-credentials`, `cloud-agent-env`, `kiloclaw-env` | `roles/cloudkms.cryptoKeyEncrypter` |
+| `apps/web` (scoped Slack exception, `WEB_SLACK_OAUTH_DECRYPT_EXCEPTION=1`) | same | `slack-oauth` only | `roles/cloudkms.cryptoKeyDecrypter` |
 | `services/git-token-service` | Cloudflare Workers `federated_credentials` (`KMS_GCP`, `provider: "gcp"`) -> GCP WIF `cloudflare-workers/kilo-federated` -> `kilo-kms-git-token-service@kilocode.iam.gserviceaccount.com` | `scm-oauth` | `roles/cloudkms.cryptoKeyDecrypter` |
-| `services/git-token-service` (writer prerequisite) | same | `scm-oauth` | `roles/cloudkms.cryptoKeyEncrypter` once refreshes write KMS envelopes |
+| `services/git-token-service` (refresh writers, `GIT_TOKEN_SERVICE_REFRESH_WRITES=1`) | same | `scm-oauth` | `roles/cloudkms.cryptoKeyEncrypter` |
 | `services/cloud-agent-next` | Cloudflare Workers `federated_credentials` (`KMS_GCP`, `provider: "gcp"`) -> GCP WIF `cloudflare-workers/kilo-federated` -> `kilo-kms-cloud-agent-next@kilocode.iam.gserviceaccount.com` | `byoc-credentials`, `cloud-agent-env` | `roles/cloudkms.cryptoKeyDecrypter` |
 | `services/cloud-agent-next` (`/v1` writers) | same | `cloud-agent-env` only | `roles/cloudkms.cryptoKeyEncrypter` (`CLOUD_AGENT_NEXT_V1_WRITES=1`, the default); never on `byoc-credentials` or any other key |
 
-`apps/web` is encrypt-only on `scm-oauth`, `byoc-credentials`, and
-`cloud-agent-env`: it holds no decrypter binding there, so a web compromise can
-write new credentials but cannot read existing SCM, BYOC, or agent-env rows. The
-one exception is code-scoped: `apps/web/src/lib/gcp/kms-envelope.ts` exports
-`createWebSlackKmsDecrypter`, pinned to `slack-oauth` for the Slack reader below.
-It takes no key name, the Slack reader builds it only on a confirmed Vercel
-production deployment, and it works only after the scoped `slack-oauth`
-decrypter exception is granted.
+`apps/web` is encrypt-only on `scm-oauth`, `byoc-credentials`, `cloud-agent-env`,
+and `kiloclaw-env`: it holds no decrypter binding there, so a web compromise can
+write new credentials but cannot read existing SCM, BYOC, agent-env, or KiloClaw
+rows. The one approved exception is `roles/cloudkms.cryptoKeyDecrypter` on
+`slack-oauth` alone (`WEB_SLACK_OAUTH_DECRYPT_EXCEPTION=1`, the default), because
+the Slack Web API client still runs in `apps/web`. It is scoped twice: the IAM
+binding exists on `slack-oauth` only, and the script's matrix fails if Web can
+decrypt any other key; in code, `apps/web/src/lib/gcp/kms-envelope.ts` exports
+only `createWebSlackKmsDecrypter`, which takes no key name and is built only on a
+confirmed Vercel production deployment.
 
 `git-token-service` refreshes rotated GitHub, GitLab, and Bitbucket credentials
 and writes them back (for example `gitlab-oauth-credential-refresher.ts` writes
-the access token, refresh token, and a custom client secret). A KMS re-wrap of
-either SCM table is therefore blocked until one of these is true:
+the access token, refresh token, and a custom client secret). It holds
+`cryptoKeyEncrypter` on `scm-oauth` (`GIT_TOKEN_SERVICE_REFRESH_WRITES=1`, the
+default), so with `KMS_GCP` bound every refresh writes a `gcp-kms` envelope.
 
-- `git-token-service` holds `cryptoKeyEncrypter` on `scm-oauth`
-  (`GIT_TOKEN_SERVICE_REFRESH_WRITES=1`), or
-- refreshes write through a `apps/web` path that re-wraps the token, or
-- the refresh writer is changed to stop writing that table.
-
-Do not switch an SCM table or retire its RSA key while refreshes still write
-legacy envelopes under a principal that cannot encrypt.
+Every refresh wraps its new DEKs (`GcpKmsEncrypter.prepareSeal`) and unwraps the
+stored refresh token (and a GitLab custom client secret) before it claims the
+refresh lease, outside any transaction, so the lease window covers only the provider
+exchange and the local commit. Under the claim lock the row must still store the
+exact ciphertexts that were unwrapped; a row that changed gives the lease back.
+GitHub refresh tokens are single-use and GitLab and Bitbucket rotate theirs, so a
+Cloud KMS failure after the exchange would discard the rotated grant.
+When the pre-wrap fails, the refresh claims no lease, never calls the provider, and
+leaves the stored generation untouched. The commit transaction then seals locally
+with AES-256-GCM and makes no Cloud KMS call under its lock; each prepared DEK is
+one-shot and zeroed after use or abort. A GitHub disconnect prepares its writer and
+unwraps the stored access and refresh tokens from an unlocked read before it opens
+its transaction, and revokes with the access token its refresh returned; only a row
+that changed in between is unwrapped again.
 
 ### Wave 1 readers (`IMP-19` Phase 2)
 
 Every Wave 1 reader routes on `classifyEnvelope` before it loads an RSA key. A
 `gcp-kms` row decrypts with the row's existing AAD and never falls back to RSA;
-`legacy-rsa` and `unknown` rows keep the unchanged RSA path. No writer changes.
+`legacy-rsa` and `unknown` rows keep the unchanged RSA path.
+
+### Wave 1 writers (`IMP-19` Phase 3)
+
+`scm-oauth` and `slack-oauth` writers seal under Cloud KMS with the readers' exact
+AAD builders: `apps/web` on a confirmed Vercel production deployment, and
+`git-token-service` refreshes wherever `KMS_GCP` is bound. Neither path loads an
+RSA public key, and a KMS failure fails the write closed with no RSA fallback.
+Elsewhere (local, preview, tests) the RSA writers are unchanged. `apps/web`
+writers seal before they open a transaction or take an advisory or row lock (the
+Slack install callback seals before the workspace installation lock). When a
+concurrent writer moved the credential id or version in between, the locked write
+throws `StaleCredentialSealError` and the whole write seals again outside the
+lock, up to two attempts; no Cloud KMS call ever runs under a lock.
 
 `git-token-service` validates the stored envelope and its CryptoKey before any
 Cloud KMS call (`decryptGitTokenKmsEnvelope`), then sorts every failure into one
@@ -107,11 +131,10 @@ of three classes:
 | Bitbucket workspace token | `temporarily_unavailable` | `temporarily_unavailable` | stored envelope or local AES-GCM failure: `encryption_unreadable` invalidation; Cloud KMS 400: `reconnect_required` without invalidation |
 | `apps/web` Slack OAuth (own mapping) | `SlackCredentialDecryptionError` (also outside Vercel production, with no token exchange) | `transient`: `SlackCredentialKeysetReadError` (retryable); unusable answer: `SlackCredentialDecryptionError` | `SlackCredentialDecryptionError` |
 
-`slack-oauth` needs one extra step before its writer moves: the Slack Web API
-client still runs in `apps/web` and reads `slack_oauth_credentials`. Keep that
-table on RSA until the client moves to a Worker, or record a reviewed, scoped
-`cryptoKeyDecrypter` exception for `apps/web` on `slack-oauth` alone. The script
-stays encrypt-only for web; no decrypter binding is added by default.
+The Slack Web API client still runs in `apps/web` and reads
+`slack_oauth_credentials`, so the `slack-oauth` writer depends on the scoped
+`cryptoKeyDecrypter` exception above. Revoke it (`WEB_SLACK_OAUTH_DECRYPT_EXCEPTION=0`)
+only after that client moves to a Worker.
 
 Both Workers authenticate with Cloudflare Workers native `federated_credentials`
 and hold zero static service-account JSON keys. The production top-level
@@ -167,8 +190,9 @@ validated before any resource write, and all four principals must be distinct.
 | `CLOUD_AGENT_NEXT_SA_EMAIL` | `cloud-agent-next` service account |
 | `KILOCLAW_SA_EMAIL` | Optional, `kiloclaw` service account; default `kilo-kms-kiloclaw@$KILO_GCP_PROJECT.iam.gserviceaccount.com` (WIF subject `worker:9889c4fa567048e3801f182a4f0f8972`) |
 | `KILOCLAW_REWRAP_WRITES` | Optional, `1` grants the `kiloclaw-env` encrypter prerequisite once DO re-wrap writes are enabled (default `0` forbids it) |
+| `GIT_TOKEN_SERVICE_REFRESH_WRITES` | Optional, default `1` grants `git-token-service` the `scm-oauth` encrypter its refresh writers use; `0` forbids it |
+| `WEB_SLACK_OAUTH_DECRYPT_EXCEPTION` | Optional, default `1` grants `apps/web` the decrypter on `slack-oauth` only; `0` forbids it. Web decrypt stays denied on every other key either way |
 | `CLOUD_AGENT_NEXT_V1_WRITES` | Optional, default `1` grants and verifies the `cloud-agent-env` encrypter for `CLOUD_AGENT_NEXT_SA_EMAIL` (its `/v1` writers); `0` forbids it. The encrypter stays forbidden on `byoc-credentials` and every other key |
-| `GIT_TOKEN_SERVICE_REFRESH_WRITES` | Optional, `1` grants the SCM encrypter prerequisite |
 | `MODE` | Optional, `provision` (default) or `verify-only` |
 | `VERIFY_EFFECTIVE_IAM` | Optional, `0` skips the effective permission matrix |
 | `IAM_PROPAGATION_TIMEOUT_SECONDS` | Optional, default `60`; bounds the post-grant wait |
@@ -285,8 +309,8 @@ integration with a custom OAuth client stores its client secret there, and the
 refresh writer re-encrypts it. It moves with the other OAuth secrets. The dead
 column is `kiloclaw_google_oauth_connections.oauth_client_secret_encrypted`.
 
-Move `slack_oauth_credentials` only after the Slack client move or an approved
-scoped decrypter exception, because its reader is still `apps/web`.
+`slack_oauth_credentials` moves under the approved `slack-oauth` decrypter
+exception for `apps/web` (section 2), because its reader is still `apps/web`.
 
 ### Wave 2 — key `byoc-credentials` / `cloud-agent-env`
 

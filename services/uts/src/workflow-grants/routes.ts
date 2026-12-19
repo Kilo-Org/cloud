@@ -6,6 +6,7 @@ import {
   FactoryWorkflowVerifyRequestSchema,
   FactoryWorkflowVerifyResponseSchema,
   SANDBOX_V1_SCOPES,
+  UTS_FACTORY_WORKFLOW_INACTIVE_HEADER,
   UTS_FACTORY_WORKFLOW_MANAGE_SCOPE,
   UTS_FACTORY_WORKFLOW_VERIFY_SCOPE,
   UTS_SANDBOX_WORKLOAD,
@@ -527,7 +528,9 @@ export async function handleFactoryWorkflowManageRequest(
     if (action === 'recover') {
       const grantId = await deps.grants(store => store.recoverFactory(input));
       return grantId === null
-        ? jsonResponse({ error: 'not_found' }, 404)
+        ? jsonResponse({ error: 'not_found' }, 404, {
+            [UTS_FACTORY_WORKFLOW_INACTIVE_HEADER]: 'true',
+          })
         : jsonResponse(WorkflowGrantResponseSchema.parse({ grant_id: grantId }), 200);
     }
     const entries = await deps.grants(store => store.revokeFactory(input));

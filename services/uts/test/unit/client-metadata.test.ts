@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   CLIENT_METADATA_MAX_BYTES,
+  CLIENT_METADATA_NOT_CACHEABLE_REASON,
   type MetadataFetcher,
   cacheSecondsOf,
   clientIdUrlProblem,
@@ -181,23 +182,29 @@ describe('cache time', () => {
     ['public, max-age=7200', 7200],
     ['max-age=10', 300],
     ['max-age=999999', 86_400],
-    // Directives requesting immediate revalidation clamp to the 5-minute floor.
-    ['no-store', 300],
+    // `no-cache` and a zero age clamp to the 5-minute floor.
     ['no-cache, max-age=600', 300],
     ['max-age=0', 300],
     ['public, max-age=0, must-revalidate', 300],
-    // A qualified `no-cache` names header fields only (RFC 9111 section 5.2.2.4).
+    // Qualified field names stay storable: commas inside quotes are not directive separators.
     ['no-cache="set-cookie", max-age=600', 600],
+    ['no-cache="set-cookie, x", max-age=600', 600],
+    ['private="set-cookie", max-age=600', 600],
+    ['private="etag, set-cookie", max-age=600', 600],
     ['max-age=abc', 3600],
     // UTS is a shared cache: `s-maxage` overrides `max-age`, and `private` forbids storing.
     ['max-age=600, s-maxage=7200', 7200],
     ['s-maxage=1200, max-age=600', 1200],
     ['s-maxage=10, max-age=7200', 300],
     ['s-maxage=999999', 86_400],
-    ['private', 300],
-    ['private, max-age=7200', 300],
-    ['public, s-maxage=7200, private', 300],
-  ])('reads %s as %i seconds', (header, seconds) => {
+    // `no-store` and unqualified `private` forbid shared-cache storage regardless of ages.
+    ['no-store', null],
+    ['no-store, max-age=7200', null],
+    ['public, s-maxage=7200, no-store', null],
+    ['private', null],
+    ['private, max-age=7200', null],
+    ['public, s-maxage=7200, private', null],
+  ])('reads %s as %s', (header, seconds) => {
     expect(cacheSecondsOf(header)).toBe(seconds);
   });
 });
@@ -225,18 +232,19 @@ describe('metadata fetch', () => {
     expect(await fetchClientMetadata(CLIENT_ID, '"v1"', fetcher)).toEqual({
       kind: 'not_modified',
       cacheSeconds: 1200,
+      omitEtag: false,
     });
     expect(new Headers(requests[0].init.headers).get('If-None-Match')).toBe('"v1"');
   });
 
-  it('uses the default cache time on a 304 without Cache-Control, and the floor on no-store', async () => {
+  it('uses the default cache time on a 304 without Cache-Control, and refuses a no-store 304', async () => {
     expect(
       await fetchClientMetadata(
         CLIENT_ID,
         '"v1"',
         answering(new Response(null, { status: 304 })).fetcher
       )
-    ).toEqual({ kind: 'not_modified', cacheSeconds: 3600 });
+    ).toEqual({ kind: 'not_modified', cacheSeconds: 3600, omitEtag: false });
     expect(
       await fetchClientMetadata(
         CLIENT_ID,
@@ -244,17 +252,89 @@ describe('metadata fetch', () => {
         answering(new Response(null, { status: 304, headers: { 'Cache-Control': 'no-store' } }))
           .fetcher
       )
-    ).toEqual({ kind: 'not_modified', cacheSeconds: 300 });
+    ).toEqual({ kind: 'refused', reason: CLIENT_METADATA_NOT_CACHEABLE_REASON });
   });
 
-  it('caches a document that says no-store for the 5-minute floor', async () => {
+  it('refuses documents whose Cache-Control forbids shared-cache storage without reading the body', async () => {
+    for (const cacheControl of [
+      'no-store',
+      'no-store, max-age=7200',
+      'private',
+      'public, max-age=600, private',
+    ]) {
+      let cancelled = false;
+      const encoded = new TextEncoder().encode(JSON.stringify(document()));
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.enqueue(encoded);
+          controller.close();
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      const response = new Response(body, {
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': cacheControl },
+      });
+      expect(await fetchClientMetadata(CLIENT_ID, null, answering(response).fetcher)).toEqual({
+        kind: 'refused',
+        reason: CLIENT_METADATA_NOT_CACHEABLE_REASON,
+      });
+      expect(cancelled).toBe(true);
+    }
+  });
+
+  it('clears the ETag on a 304 whose qualified private names etag', async () => {
     expect(
       await fetchClientMetadata(
         CLIENT_ID,
-        null,
-        answering(json(document(), { 'Cache-Control': 'no-store' })).fetcher
+        '"v1"',
+        answering(
+          new Response(null, {
+            status: 304,
+            headers: { 'Cache-Control': 'private="etag", max-age=900' },
+          })
+        ).fetcher
       )
-    ).toMatchObject({ kind: 'document', cacheSeconds: 300 });
+    ).toEqual({ kind: 'not_modified', cacheSeconds: 900, omitEtag: true });
+    expect(
+      await fetchClientMetadata(
+        CLIENT_ID,
+        '"v1"',
+        answering(
+          new Response(null, {
+            status: 304,
+            headers: { 'Cache-Control': 'private="set-cookie", max-age=900' },
+          })
+        ).fetcher
+      )
+    ).toEqual({ kind: 'not_modified', cacheSeconds: 900, omitEtag: false });
+  });
+
+  it('drops the ETag when qualified private names it, but keeps it otherwise', async () => {
+    const withoutEtag = await fetchClientMetadata(
+      CLIENT_ID,
+      null,
+      answering(
+        json(document(), {
+          ETag: '"v1"',
+          'Cache-Control': 'private="etag, set-cookie", max-age=900',
+        })
+      ).fetcher
+    );
+    expect(withoutEtag).toMatchObject({ kind: 'document', etag: null, cacheSeconds: 900 });
+
+    const withEtag = await fetchClientMetadata(
+      CLIENT_ID,
+      null,
+      answering(
+        json(document(), {
+          ETag: '"v1"',
+          'Cache-Control': 'private="set-cookie", max-age=900',
+        })
+      ).fetcher
+    );
+    expect(withEtag).toMatchObject({ kind: 'document', etag: '"v1"', cacheSeconds: 900 });
   });
 
   it('keeps only the grant and response types UTS serves', async () => {

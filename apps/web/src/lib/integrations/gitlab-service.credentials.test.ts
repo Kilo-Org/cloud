@@ -107,6 +107,7 @@ const keyPair = generateKeyPairSync('rsa', {
 });
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  isConfirmedProductionRuntime: () => false,
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: KEY_ID,
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: Buffer.from(keyPair.publicKey).toString('base64'),
 }));
@@ -3978,6 +3979,75 @@ describe('GitLab encrypted credential persistence', () => {
     );
     expect(credential.provider_metadata).toEqual(
       expect.objectContaining({ providerCredentialId: '888' })
+    );
+  });
+
+  it('revokes a rotated project token whose new value could not be stored', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    let [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    await getOrCreateProjectAccessToken(integration, 42, { userId: user.id });
+    [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    const projectCredential = and(
+      eq(platform_access_token_credentials.platform_integration_id, connected.integration.id),
+      eq(platform_access_token_credentials.provider_resource_id, '42')
+    );
+    const nearExpiry = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+    await db
+      .update(platform_access_token_credentials)
+      .set({
+        provider_metadata: {
+          providerCredentialId: '777',
+          expiresOn: nearExpiry,
+          authorizedAccountId: '123',
+        },
+      })
+      .where(projectCredential);
+    mockRotateProjectAccessToken.mockImplementationOnce(async () => {
+      // A concurrent writer moves the stored generation while GitLab rotates, so the
+      // rotated value can no longer be stored over the generation this run observed.
+      await db
+        .update(platform_access_token_credentials)
+        .set({
+          credential_version: sql`${platform_access_token_credentials.credential_version} + 1`,
+        })
+        .where(projectCredential);
+      return {
+        id: 999,
+        name: 'Kilo Code Review Bot',
+        token: 'glpat-rotated-unstored',
+        expires_at: '2027-07-13',
+        scopes: ['api', 'self_rotate'],
+        access_level: 30,
+        active: true,
+        revoked: false,
+        created_at: '2026-07-13T00:00:00.000Z',
+        last_used_at: null,
+        user_id: 123,
+      };
+    });
+    mockRevokeProjectAccessToken.mockClear();
+
+    await expect(
+      getOrCreateProjectAccessToken(integration, 42, { userId: user.id })
+    ).rejects.toThrow();
+
+    expect(mockRevokeProjectAccessToken).toHaveBeenCalledWith(
+      'glpat-primary-token',
+      expect.anything(),
+      999,
+      'https://gitlab.com'
     );
   });
 

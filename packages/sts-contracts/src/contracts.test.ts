@@ -6,15 +6,20 @@ import {
   AuditBatchSchema,
   AuditBatchTooLargeError,
   type AuditEvent,
+  AuditStreamSchema,
   decodeAuditBatch,
   encodeAuditBatch,
+  encodePrevalidatedAuditBatchJson,
 } from './audit';
 import {
+  BUNDLE_DENIED_REASONS,
   BundleEtagSchema,
   BundleResultSchema,
+  CALLER_DENIED_REASONS,
   STS_BUNDLE_HTTP_PATH,
   bundleResultHttpStatus,
 } from './bundle';
+import { CI_CALLER_DENIED_REASONS } from './ci-route';
 import { BotKeyRecordSchema, type BotKeyRecord } from './index';
 
 function auditEvent(filler: string): AuditEvent {
@@ -105,6 +110,28 @@ describe('audit batches', () => {
     await expect(decodeAuditBatch(bomb)).rejects.toBeInstanceOf(AuditBatchDecompressionLimitError);
   });
 
+  it('references AuditStreamSchema for batch stream validation', async () => {
+    expect(AuditBatchSchema.shape.stream).toBe(AuditStreamSchema);
+    const invalidStream = 'Bad Stream';
+    expect(() =>
+      AuditBatchSchema.parse({
+        schemaVersion: 1,
+        stream: invalidStream,
+        fromSeq: 1,
+        toSeq: 1,
+        events: [auditEvent('a')],
+      })
+    ).toThrow();
+    await expect(
+      encodePrevalidatedAuditBatchJson({
+        stream: invalidStream,
+        fromSeq: 1,
+        toSeq: 1,
+        rawEventJsons: [JSON.stringify(auditEvent('a'))],
+      })
+    ).rejects.toThrow();
+  });
+
   it('requires the sequence range to match the event count', () => {
     const result = AuditBatchSchema.safeParse({
       schemaVersion: 1,
@@ -171,6 +198,15 @@ describe('bundle results', () => {
 
   it('keeps the HTTP path the route table serves', () => {
     expect(STS_BUNDLE_HTTP_PATH).toBe('/v1/bundle');
+  });
+
+  it('derives every caller denial reason list and schema from CALLER_DENIED_REASONS', () => {
+    expect(BUNDLE_DENIED_REASONS).toBe(CALLER_DENIED_REASONS);
+    expect(CI_CALLER_DENIED_REASONS).toBe(CALLER_DENIED_REASONS);
+    for (const reason of CALLER_DENIED_REASONS) {
+      expect(BundleResultSchema.safeParse({ status: 'denied', reason }).success).toBe(true);
+    }
+    expect(CALLER_DENIED_REASONS).toContain('environment_mismatch');
   });
 });
 

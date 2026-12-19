@@ -27,6 +27,7 @@ import {
   SlackCredentialDecryptionError,
   decryptSlackCredentialSecret,
   encryptSlackCredentialSecret,
+  resolveSlackCredentialWriter,
   type SlackCredentialIdentity,
 } from './credential-encryption';
 import {
@@ -61,7 +62,9 @@ describe('Slack credential encryption', () => {
 
   it('round-trips a secret and does not leak the plaintext into the envelope', async () => {
     const { active } = await requireSlackCredentialKeyset();
-    const ciphertext = encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access', active);
+    const ciphertext = await encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access', {
+      activeKey: active,
+    });
 
     expect(ciphertext).not.toContain(BOT_TOKEN);
     expect(JSON.parse(ciphertext)).toMatchObject({
@@ -76,7 +79,9 @@ describe('Slack credential encryption', () => {
 
   it('binds the ciphertext to the secret kind', async () => {
     const { active } = await requireSlackCredentialKeyset();
-    const ciphertext = encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access', active);
+    const ciphertext = await encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access', {
+      activeKey: active,
+    });
 
     await expect(decryptSlackCredentialSecret(ciphertext, identity, 'refresh')).rejects.toThrow(
       SlackCredentialDecryptionError
@@ -93,7 +98,9 @@ describe('Slack credential encryption', () => {
     ['a bumped credential version', { credentialVersion: 2 }],
   ])('refuses to decrypt under %s', async (_label, override) => {
     const { active } = await requireSlackCredentialKeyset();
-    const ciphertext = encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access', active);
+    const ciphertext = await encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access', {
+      activeKey: active,
+    });
 
     await expect(
       decryptSlackCredentialSecret(ciphertext, { ...identity, ...override }, 'access')
@@ -102,7 +109,9 @@ describe('Slack credential encryption', () => {
 
   it('does not include the underlying error message in the thrown error', async () => {
     const { active } = await requireSlackCredentialKeyset();
-    const ciphertext = encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access', active);
+    const ciphertext = await encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access', {
+      activeKey: active,
+    });
 
     try {
       await decryptSlackCredentialSecret(
@@ -122,7 +131,9 @@ describe('Slack credential encryption', () => {
 
   it('rejects an envelope written under a different scheme', async () => {
     const { active } = await requireSlackCredentialKeyset();
-    const ciphertext = encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access', active);
+    const ciphertext = await encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access', {
+      activeKey: active,
+    });
     const foreign = JSON.stringify({ ...JSON.parse(ciphertext), scheme: 'some-other-scheme' });
 
     await expect(decryptSlackCredentialSecret(foreign, identity, 'access')).rejects.toThrow(
@@ -234,11 +245,83 @@ describe('Slack credential dual-read', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it('writes a KMS envelope that the dual reader opens with no RSA keyset', async () => {
+    const kms = fakeGcpKms();
+    const ciphertext = await encryptSlackCredentialSecret(BOT_TOKEN, identity, 'refresh', {
+      kmsEncrypter: createWebKmsEncrypter('slack-oauth', kms.options),
+    });
+
+    expect(ciphertext).not.toContain(BOT_TOKEN);
+    expect(JSON.parse(ciphertext)).toMatchObject({ scheme: 'gcp-kms-aes-256-gcm' });
+    await expect(
+      decryptSlackCredentialSecret(
+        ciphertext,
+        identity,
+        'refresh',
+        undefined,
+        createWebSlackKmsDecrypter(kms.options)
+      )
+    ).resolves.toBe(BOT_TOKEN);
+    await expect(
+      decryptSlackCredentialSecret(
+        ciphertext,
+        identity,
+        'access',
+        undefined,
+        createWebSlackKmsDecrypter(kms.options)
+      )
+    ).rejects.toThrow(SlackCredentialDecryptionError);
+  });
+
+  it('resolves the KMS writer in Vercel production without reading the RSA keyset', async () => {
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+
+    // `beforeEach` installs an unusable keyset; an RSA read would throw here.
+    const writer = await resolveSlackCredentialWriter();
+    expect(writer.kmsEncrypter).toBeDefined();
+    expect(writer.activeKey).toBeUndefined();
+  });
+
+  it('fails closed on a KMS write failure and never falls back to RSA', async () => {
+    process.env.SLACK_CREDENTIAL_KEYSET_JSON = testKeyset;
+    const kms = fakeGcpKms();
+    kms.failWith(503);
+
+    await expect(
+      encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access', {
+        kmsEncrypter: createWebKmsEncrypter('slack-oauth', kms.options),
+      })
+    ).rejects.toThrow();
+
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('network down'));
+    await expect(encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access')).rejects.toThrow();
+  });
+
+  it('keeps the RSA writer outside Vercel production', async () => {
+    process.env.SLACK_CREDENTIAL_KEYSET_JSON = testKeyset;
+    process.env.VERCEL_ENV = 'preview';
+    process.env.VERCEL_TARGET_ENV = 'preview';
+
+    const ciphertext = await encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access');
+    expect(JSON.parse(ciphertext)).toMatchObject({
+      scheme: SLACK_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
+      keyId: TEST_KEY_ID,
+    });
+    await expect(decryptSlackCredentialSecret(ciphertext, identity, 'access')).resolves.toBe(
+      BOT_TOKEN
+    );
+  });
+
   it('keeps legacy RSA envelopes on the keyset path', async () => {
     // `process.env` is the replaced copy from `beforeEach`, restored after the test.
     process.env.SLACK_CREDENTIAL_KEYSET_JSON = testKeyset;
     const { active } = await requireSlackCredentialKeyset();
-    const ciphertext = encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access', active);
+    const ciphertext = await encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access', {
+      activeKey: active,
+    });
     const kmsDecrypter = { decrypt: jest.fn(async () => 'unexpected') };
 
     await expect(

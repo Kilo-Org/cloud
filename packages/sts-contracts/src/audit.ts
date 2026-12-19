@@ -60,6 +60,9 @@ export const AUDIT_BATCH_MAX_COMPRESSED_BYTES = 60_000;
 /** A consumer stops inflating a message past this size, so a gzip bomb cannot exhaust its memory. */
 export const AUDIT_BATCH_MAX_DECOMPRESSED_BYTES = 1024 * 1024;
 
+/** The stream name a batch carries; validated for prevalidated batches built from stored rows. */
+export const AuditStreamSchema = z.string().regex(/^[a-z0-9][a-z0-9:._-]{0,190}$/);
+
 /**
  * One relay batch from one audit stream. A stream is one ordered producer log, for example one
  * Durable Object. Sequence numbers are contiguous per stream and start at 1.
@@ -67,7 +70,7 @@ export const AUDIT_BATCH_MAX_DECOMPRESSED_BYTES = 1024 * 1024;
 export const AuditBatchSchema = z
   .strictObject({
     schemaVersion: z.literal(1),
-    stream: z.string().regex(/^[a-z0-9][a-z0-9:._-]{0,190}$/),
+    stream: AuditStreamSchema,
     fromSeq: z.number().int().positive(),
     toSeq: z.number().int().positive(),
     events: z.array(AuditEventSchema).min(1).max(AUDIT_BATCH_MAX_EVENTS),
@@ -79,9 +82,6 @@ export type AuditBatch = z.infer<typeof AuditBatchSchema>;
 
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder();
-
-/** The stream name a batch carries; validated for prevalidated batches built from stored rows. */
-export const AuditStreamSchema = z.string().regex(/^[a-z0-9][a-z0-9:._-]{0,190}$/);
 
 /** The producer splits a batch that throws this: it is above the compressed or the decompressed limit. */
 export class AuditBatchTooLargeError extends Error {

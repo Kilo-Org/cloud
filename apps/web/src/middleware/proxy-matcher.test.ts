@@ -24,6 +24,7 @@ const MATCHER_CASES = [
   ['/api/users/avatar.webp', true],
   ['/api/uploads', true],
   ['/api/auth/session', true],
+  ['/factory-workflow-approval', true],
   ['/admin/users', true],
   ['/admin/users/x.png', true],
   ['/admin/api/users/avatar.webp', true],
@@ -280,6 +281,7 @@ describe('proxy CSP on self-contained UTS HTML routes', () => {
     '/api/trpc/foo',
     '/profile',
     '/users/sign_in',
+    '/factory-workflow-approval-other',
   ])(
     'applies generic X-Frame-Options and Referrer-Policy on non-HTML-auth route %s',
     async pathname => {
@@ -307,6 +309,16 @@ describe('proxy CSP on self-contained UTS HTML routes', () => {
     expect(response?.headers.get('x-frame-options')).toBe('DENY');
     expect(response?.headers.get('referrer-policy')).toBe('strict-origin-when-cross-origin');
   });
+
+  test.each(['/factory-workflow-approval', '/factory-workflow-%61pproval/?request=fixture'])(
+    'uses same-origin referrers on %s',
+    async pathname => {
+      const response = await run(pathname);
+      expect(response?.headers.get('referrer-policy')).toBe('same-origin');
+      expect(response?.headers.get('x-frame-options')).toBe('SAMEORIGIN');
+      expect(response?.headers.get('content-security-policy')).toContain("default-src 'self'");
+    }
+  );
 
   test.each([
     '/api/auth/uts/session',

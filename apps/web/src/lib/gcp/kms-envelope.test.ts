@@ -6,6 +6,8 @@ import {
   createWebSlackKmsDecrypter,
   isWebGcpKmsEnabled,
   KILO_KMS_WEB_SERVICE_ACCOUNT,
+  retryStaleCredentialSeal,
+  StaleCredentialSealError,
   WEB_KMS_KEY_NAMES,
   type WebKmsKeyName,
 } from './kms-envelope';
@@ -118,4 +120,29 @@ describe('createWebSlackKmsDecrypter', () => {
       expect(kms.calls).toEqual([]);
     }
   );
+});
+
+describe('retryStaleCredentialSeal', () => {
+  it('seals again after one stale write and returns the second result', async () => {
+    const write = jest
+      .fn<() => Promise<string>>()
+      .mockRejectedValueOnce(new StaleCredentialSealError())
+      .mockResolvedValueOnce('written');
+
+    await expect(retryStaleCredentialSeal(write)).resolves.toBe('written');
+    expect(write).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops after two stale attempts and passes any other failure through at once', async () => {
+    const stale = jest
+      .fn<() => Promise<string>>()
+      .mockRejectedValue(new StaleCredentialSealError());
+    await expect(retryStaleCredentialSeal(stale)).rejects.toBeInstanceOf(StaleCredentialSealError);
+    expect(stale).toHaveBeenCalledTimes(2);
+
+    const failure = new Error('kms unavailable');
+    const failing = jest.fn<() => Promise<string>>().mockRejectedValue(failure);
+    await expect(retryStaleCredentialSeal(failing)).rejects.toBe(failure);
+    expect(failing).toHaveBeenCalledTimes(1);
+  });
 });

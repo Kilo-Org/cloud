@@ -23,7 +23,14 @@ set +a
 #   KILO_KMS_LOCATION (default europe-west3)
 #   KILO_KMS_KEYRING (default kilo-envelopes)
 #   MODE=provision (default) or verify-only (no key/binding writes)
-#   GIT_TOKEN_SERVICE_REFRESH_WRITES=1 grants the SCM encrypter prerequisite
+#   GIT_TOKEN_SERVICE_REFRESH_WRITES=1 (default) grants git-token-service the scm-oauth
+#     encrypter its refresh writers use; 0 forbids it
+#   WEB_SLACK_OAUTH_DECRYPT_EXCEPTION=1 (default) grants the web deployment the
+#     decrypter on slack-oauth only, for the Slack Web API client that still runs in
+#     Web; 0 forbids it. Web stays denied decrypt on every other key either way.
+#   CLOUD_AGENT_NEXT_V1_WRITES=1 grants cloud-agent-next the cloud-agent-env encrypter
+#     its v1 environment writes use (default 0 forbids it); byoc-credentials stays
+#     decrypt-only
 #   VERIFY_EFFECTIVE_IAM=0 skips the impersonated permission matrix
 #   IAM_PROPAGATION_TIMEOUT_SECONDS=60 bounds the post-grant convergence wait
 #   DRY_RUN=1 prints the plan and makes no gcloud/curl call.
@@ -55,7 +62,9 @@ WEB_SA_EMAIL="${WEB_SA_EMAIL:-}"
 GIT_TOKEN_SERVICE_SA_EMAIL="${GIT_TOKEN_SERVICE_SA_EMAIL:-}"
 CLOUD_AGENT_NEXT_SA_EMAIL="${CLOUD_AGENT_NEXT_SA_EMAIL:-}"
 KILOCLAW_SA_EMAIL="${KILOCLAW_SA_EMAIL:-kilo-kms-kiloclaw@${PROJECT}.iam.gserviceaccount.com}"
-GIT_TOKEN_SERVICE_REFRESH_WRITES="${GIT_TOKEN_SERVICE_REFRESH_WRITES:-0}"
+GIT_TOKEN_SERVICE_REFRESH_WRITES="${GIT_TOKEN_SERVICE_REFRESH_WRITES:-1}"
+WEB_SLACK_OAUTH_DECRYPT_EXCEPTION="${WEB_SLACK_OAUTH_DECRYPT_EXCEPTION:-1}"
+CLOUD_AGENT_NEXT_V1_WRITES="${CLOUD_AGENT_NEXT_V1_WRITES:-0}"
 KILOCLAW_REWRAP_WRITES="${KILOCLAW_REWRAP_WRITES:-0}"
 CLOUD_AGENT_NEXT_V1_WRITES="${CLOUD_AGENT_NEXT_V1_WRITES:-1}"
 VERIFY_EFFECTIVE_IAM="${VERIFY_EFFECTIVE_IAM:-1}"
@@ -123,6 +132,16 @@ case "$GIT_TOKEN_SERVICE_REFRESH_WRITES" in
   *) fail "GIT_TOKEN_SERVICE_REFRESH_WRITES must be 0 or 1" ;;
 esac
 
+case "$WEB_SLACK_OAUTH_DECRYPT_EXCEPTION" in
+  0 | 1) ;;
+  *) fail "WEB_SLACK_OAUTH_DECRYPT_EXCEPTION must be 0 or 1" ;;
+esac
+
+case "$CLOUD_AGENT_NEXT_V1_WRITES" in
+  0 | 1) ;;
+  *) fail "CLOUD_AGENT_NEXT_V1_WRITES must be 0 or 1" ;;
+esac
+
 case "$KILOCLAW_REWRAP_WRITES" in
   0 | 1) ;;
   *) fail "KILOCLAW_REWRAP_WRITES must be 0 or 1" ;;
@@ -172,6 +191,9 @@ print_plan() {
   for key in "${KEYS[@]}"; do
     echo "gcloud kms keys add-iam-policy-binding $key --project=$PROJECT --location=$LOCATION --keyring=$KEYRING --member=serviceAccount:$WEB_SA_EMAIL --role=roles/cloudkms.cryptoKeyEncrypter --quiet"
   done
+  if [ "$WEB_SLACK_OAUTH_DECRYPT_EXCEPTION" = "1" ]; then
+    echo "gcloud kms keys add-iam-policy-binding slack-oauth --project=$PROJECT --location=$LOCATION --keyring=$KEYRING --member=serviceAccount:$WEB_SA_EMAIL --role=roles/cloudkms.cryptoKeyDecrypter --quiet"
+  fi
   echo "gcloud kms keys add-iam-policy-binding scm-oauth --project=$PROJECT --location=$LOCATION --keyring=$KEYRING --member=serviceAccount:$GIT_TOKEN_SERVICE_SA_EMAIL --role=roles/cloudkms.cryptoKeyDecrypter --quiet"
   echo "gcloud kms keys add-iam-policy-binding byoc-credentials --project=$PROJECT --location=$LOCATION --keyring=$KEYRING --member=serviceAccount:$CLOUD_AGENT_NEXT_SA_EMAIL --role=roles/cloudkms.cryptoKeyDecrypter --quiet"
   echo "gcloud kms keys add-iam-policy-binding cloud-agent-env --project=$PROJECT --location=$LOCATION --keyring=$KEYRING --member=serviceAccount:$CLOUD_AGENT_NEXT_SA_EMAIL --role=roles/cloudkms.cryptoKeyDecrypter --quiet"
@@ -490,7 +512,11 @@ check_direct_bindings() {
     [ "$code" -eq 0 ] || fail "cannot read the IAM policy for $key (exit $code)"
 
     require_binding "$policy" "$key" roles/cloudkms.cryptoKeyEncrypter "$WEB_SA_EMAIL"
-    forbid_binding "$policy" "$key" roles/cloudkms.cryptoKeyDecrypter "$WEB_SA_EMAIL"
+    if [ "$key" = "slack-oauth" ] && [ "$WEB_SLACK_OAUTH_DECRYPT_EXCEPTION" = "1" ]; then
+      require_binding "$policy" "$key" roles/cloudkms.cryptoKeyDecrypter "$WEB_SA_EMAIL"
+    else
+      forbid_binding "$policy" "$key" roles/cloudkms.cryptoKeyDecrypter "$WEB_SA_EMAIL"
+    fi
 
     case "$key" in
       scm-oauth)
@@ -530,7 +556,11 @@ check_effective_matrix() {
   mint_kms_tokens
   for key in "${KEYS[@]}"; do
     assert_effective_permission "$key" "$WEB_SA_EMAIL" "$ENCRYPT_PERMISSION" allowed
-    assert_effective_permission "$key" "$WEB_SA_EMAIL" "$DECRYPT_PERMISSION" denied
+    if [ "$key" = "slack-oauth" ] && [ "$WEB_SLACK_OAUTH_DECRYPT_EXCEPTION" = "1" ]; then
+      assert_effective_permission "$key" "$WEB_SA_EMAIL" "$DECRYPT_PERMISSION" allowed
+    else
+      assert_effective_permission "$key" "$WEB_SA_EMAIL" "$DECRYPT_PERMISSION" denied
+    fi
   done
   for key in scm-oauth slack-oauth kiloclaw-env; do
     assert_effective_permission "$key" "$CLOUD_AGENT_NEXT_SA_EMAIL" "$ENCRYPT_PERMISSION" denied
@@ -571,7 +601,9 @@ print_effective_iam_guidance() {
   cat <<EOF
 WARNING: effective IAM was not checked. A key policy cannot see project-level
 inherited roles. Verify the full 4x5x2 matrix by impersonation before rollout:
-  WEB (all keys): $ENCRYPT_PERMISSION allowed, $DECRYPT_PERMISSION denied
+  WEB (all keys): $ENCRYPT_PERMISSION allowed
+  WEB (slack-oauth): $DECRYPT_PERMISSION $([ "$WEB_SLACK_OAUTH_DECRYPT_EXCEPTION" = "1" ] && echo allowed || echo denied)
+  WEB (other keys): $DECRYPT_PERMISSION denied
   GIT TOKEN SERVICE (scm-oauth): $DECRYPT_PERMISSION allowed,
     $ENCRYPT_PERMISSION $([ "$GIT_TOKEN_SERVICE_REFRESH_WRITES" = "1" ] && echo allowed || echo denied)
   GIT TOKEN SERVICE (other keys): both denied
@@ -602,13 +634,16 @@ for key in "${KEYS[@]}"; do
 done
 
 if [ "$MODE" = "provision" ]; then
-  # The web deployment is encrypt-only on every key: it may write new
-  # credentials but cannot read existing SCM, BYOC, or agent-environment rows.
-  # A reviewed Slack decrypter exception must change this script in the same
-  # reviewed change; the matrix below deliberately fails until then.
+  # The web deployment may write new credentials under every key but cannot read
+  # existing SCM, BYOC, agent-environment, or KiloClaw rows. The one reviewed
+  # exception is the slack-oauth decrypter: the Slack Web API client still runs in
+  # Web. The matrix below fails if Web can decrypt anything else.
   for key in "${KEYS[@]}"; do
     bind_key "$key" roles/cloudkms.cryptoKeyEncrypter "$WEB_SA_EMAIL"
   done
+  if [ "$WEB_SLACK_OAUTH_DECRYPT_EXCEPTION" = "1" ]; then
+    bind_key slack-oauth roles/cloudkms.cryptoKeyDecrypter "$WEB_SA_EMAIL"
+  fi
   bind_key scm-oauth roles/cloudkms.cryptoKeyDecrypter "$GIT_TOKEN_SERVICE_SA_EMAIL"
   bind_key byoc-credentials roles/cloudkms.cryptoKeyDecrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
   bind_key cloud-agent-env roles/cloudkms.cryptoKeyDecrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"

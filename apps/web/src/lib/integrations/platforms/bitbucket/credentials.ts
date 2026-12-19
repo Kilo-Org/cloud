@@ -7,6 +7,7 @@ import {
 } from '@kilocode/web-shared/lib/config.server';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import { resolveWebKmsEncrypter, type WebKmsEncrypter } from '@/lib/gcp/kms-envelope';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import type { Owner } from '@/lib/integrations/core/types';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
@@ -123,7 +124,44 @@ async function writeOrganizationConnectAudit(input: {
   });
 }
 
-export async function storeBitbucketIntegration(input: StoreBitbucketIntegrationInput): Promise<{
+/**
+ * Seals both tokens under `scm-oauth` in Vercel production (or with an injected
+ * encrypter) without reading the RSA key; a KMS failure rejects, never falling back.
+ */
+async function encryptBitbucketOAuthTokens(
+  tokens: { accessToken: string; refreshToken: string },
+  aad: (kind: 'access' | 'refresh') => string,
+  kmsEncrypter?: WebKmsEncrypter
+): Promise<{ accessTokenEncrypted: string; refreshTokenEncrypted: string }> {
+  const kms = resolveWebKmsEncrypter('scm-oauth', kmsEncrypter);
+  if (kms) {
+    const [accessTokenEncrypted, refreshTokenEncrypted] = await Promise.all([
+      kms.encrypt(tokens.accessToken, aad('access')),
+      kms.encrypt(tokens.refreshToken, aad('refresh')),
+    ]);
+    return { accessTokenEncrypted, refreshTokenEncrypted };
+  }
+  const encryptionKey = requireCredentialEncryptionKey();
+  return {
+    accessTokenEncrypted: encryptKeyedEnvelope(
+      tokens.accessToken,
+      BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
+      encryptionKey,
+      aad('access')
+    ),
+    refreshTokenEncrypted: encryptKeyedEnvelope(
+      tokens.refreshToken,
+      BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
+      encryptionKey,
+      aad('refresh')
+    ),
+  };
+}
+
+export async function storeBitbucketIntegration(
+  input: StoreBitbucketIntegrationInput,
+  kmsEncrypter?: WebKmsEncrypter
+): Promise<{
   status: 'connected' | 'workspace_selection_required';
   integrationId: string;
 }> {
@@ -142,31 +180,18 @@ export async function storeBitbucketIntegration(input: StoreBitbucketIntegration
       : { state: 'workspace_selection_required', availableWorkspaces }
   );
   const status = selectedWorkspace ? 'connected' : 'workspace_selection_required';
-  const encryptionKey = requireCredentialEncryptionKey();
   const accessTokenExpiresAt = new Date(Date.now() + input.tokens.expiresIn * 1000).toISOString();
-  const accessTokenEncrypted = encryptKeyedEnvelope(
-    input.tokens.accessToken,
-    BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
-    encryptionKey,
-    buildBitbucketOAuthCredentialAad({
-      credentialId,
-      integrationId,
-      owner: input.owner,
-      authorizedByUserId: input.authorizedByUserId,
-      kind: 'access',
-    })
-  );
-  const refreshTokenEncrypted = encryptKeyedEnvelope(
-    input.tokens.refreshToken,
-    BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
-    encryptionKey,
-    buildBitbucketOAuthCredentialAad({
-      credentialId,
-      integrationId,
-      owner: input.owner,
-      authorizedByUserId: input.authorizedByUserId,
-      kind: 'refresh',
-    })
+  const { accessTokenEncrypted, refreshTokenEncrypted } = await encryptBitbucketOAuthTokens(
+    input.tokens,
+    kind =>
+      buildBitbucketOAuthCredentialAad({
+        credentialId,
+        integrationId,
+        owner: input.owner,
+        authorizedByUserId: input.authorizedByUserId,
+        kind,
+      }),
+    kmsEncrypter
   );
   const credentialValues: NewPlatformOAuthCredential = {
     id: credentialId,

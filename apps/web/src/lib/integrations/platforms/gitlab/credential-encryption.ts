@@ -1,11 +1,12 @@
 import 'server-only';
 
-import { createHash, createPublicKey } from 'node:crypto';
+import { createPublicKey } from 'node:crypto';
 import {
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID,
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY,
 } from '@kilocode/web-shared/lib/config.server';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
+import { resolveWebKmsEncrypter, type WebKmsEncrypter } from '@/lib/gcp/kms-envelope';
 import {
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
   GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME,
@@ -21,7 +22,6 @@ import {
 type CredentialEncryptionKey = {
   keyId: string;
   publicKeyPem: Buffer;
-  publicKeySha256: string;
 };
 
 export class GitLabCredentialEncryptionError extends Error {
@@ -39,7 +39,6 @@ function requireCredentialEncryptionKey(): CredentialEncryptionKey {
   }
 
   const publicKeyPem = Buffer.from(encodedPublicKey, 'base64');
-  let publicKeySha256: string;
   try {
     if (publicKeyPem.toString('utf8').includes('PRIVATE KEY')) {
       throw new Error('Private key material is not allowed');
@@ -48,22 +47,26 @@ function requireCredentialEncryptionKey(): CredentialEncryptionKey {
     if (publicKey.asymmetricKeyType !== 'rsa') {
       throw new Error('RSA public key is required');
     }
-    publicKeySha256 = createHash('sha256')
-      .update(publicKey.export({ type: 'spki', format: 'der' }))
-      .digest('hex');
   } catch {
     throw new GitLabCredentialEncryptionError();
   }
 
-  return { keyId, publicKeyPem, publicKeySha256 };
+  return { keyId, publicKeyPem };
 }
 
-export function getGitLabCredentialEncryptionPublicKeyInfo(): {
-  keyId: string;
-  publicKeySha256: string;
-} {
-  const { keyId, publicKeySha256 } = requireCredentialEncryptionKey();
-  return { keyId, publicKeySha256 };
+/**
+ * One writer per credential write: `scm-oauth` in Vercel production (or with an
+ * injected encrypter), never reading the RSA key there; otherwise the legacy RSA
+ * active key. A KMS failure rejects and never falls back to RSA.
+ */
+function gitLabCredentialSealer(
+  scheme: string,
+  kmsEncrypter: WebKmsEncrypter | undefined
+): (value: string, aad: string) => Promise<string> {
+  const kms = resolveWebKmsEncrypter('scm-oauth', kmsEncrypter);
+  if (kms) return (value, aad) => kms.encrypt(value, aad);
+  const encryptionKey = requireCredentialEncryptionKey();
+  return async (value, aad) => encryptKeyedEnvelope(value, scheme, encryptionKey, aad);
 }
 
 export type EncryptGitLabOAuthCredentialsInput = Omit<GitLabOAuthCredentialAadInput, 'kind'> & {
@@ -78,39 +81,35 @@ export type EncryptedGitLabOAuthCredentials = {
   oauthClientSecretEncrypted: string | null;
 };
 
-export function encryptGitLabOAuthCredentials(
-  input: EncryptGitLabOAuthCredentialsInput
-): EncryptedGitLabOAuthCredentials {
-  const encryptionKey = requireCredentialEncryptionKey();
+export async function encryptGitLabOAuthCredentials(
+  input: EncryptGitLabOAuthCredentialsInput,
+  kmsEncrypter?: WebKmsEncrypter
+): Promise<EncryptedGitLabOAuthCredentials> {
+  const seal = gitLabCredentialSealer(GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME, kmsEncrypter);
   const encrypt = (value: string, kind: GitLabOAuthCredentialAadInput['kind']) =>
-    encryptKeyedEnvelope(
-      value,
-      GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
-      encryptionKey,
-      buildGitLabOAuthCredentialAad({ ...input, kind })
-    );
+    seal(value, buildGitLabOAuthCredentialAad({ ...input, kind }));
 
-  return {
-    accessTokenEncrypted: encrypt(input.accessToken, 'access'),
-    refreshTokenEncrypted: encrypt(input.refreshToken, 'refresh'),
-    oauthClientSecretEncrypted:
+  const [accessTokenEncrypted, refreshTokenEncrypted, oauthClientSecretEncrypted] =
+    await Promise.all([
+      encrypt(input.accessToken, 'access'),
+      encrypt(input.refreshToken, 'refresh'),
       input.oauthClientSecret === null
         ? null
         : encrypt(input.oauthClientSecret, 'oauth-client-secret'),
-  };
+    ]);
+  return { accessTokenEncrypted, refreshTokenEncrypted, oauthClientSecretEncrypted };
 }
 
 export type EncryptGitLabPersonalAccessTokenInput = GitLabPersonalAccessTokenAadInput & {
   token: string;
 };
 
-export function encryptGitLabPersonalAccessToken(
-  input: EncryptGitLabPersonalAccessTokenInput
-): string {
-  return encryptKeyedEnvelope(
+export async function encryptGitLabPersonalAccessToken(
+  input: EncryptGitLabPersonalAccessTokenInput,
+  kmsEncrypter?: WebKmsEncrypter
+): Promise<string> {
+  return gitLabCredentialSealer(GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME, kmsEncrypter)(
     input.token,
-    GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME,
-    requireCredentialEncryptionKey(),
     buildGitLabPersonalAccessTokenAad(input)
   );
 }
@@ -119,13 +118,12 @@ export type EncryptGitLabProjectAccessTokenInput = GitLabProjectAccessTokenAadIn
   token: string;
 };
 
-export function encryptGitLabProjectAccessToken(
-  input: EncryptGitLabProjectAccessTokenInput
-): string {
-  return encryptKeyedEnvelope(
+export async function encryptGitLabProjectAccessToken(
+  input: EncryptGitLabProjectAccessTokenInput,
+  kmsEncrypter?: WebKmsEncrypter
+): Promise<string> {
+  return gitLabCredentialSealer(GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME, kmsEncrypter)(
     input.token,
-    GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME,
-    requireCredentialEncryptionKey(),
     buildGitLabProjectAccessTokenAad(input)
   );
 }

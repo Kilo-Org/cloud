@@ -1054,19 +1054,24 @@ describe('SessionIngestDO live activity + cost persist', () => {
             item_type: string;
             item_data: string;
             item_data_r2_key: string | null;
-          }) => ({
-            id: row.id,
-            item_id: row.item_id,
-            item_type: row.item_type,
-            // The scan projects a body away when it is R2-offloaded, or when its bytes exceed
-            // the per-row ceiling the SQL measures with length(CAST(item_data AS BLOB)).
-            item_data:
-              row.item_data_r2_key !== null ||
-              new TextEncoder().encode(row.item_data).byteLength >
-                SESSION_METRICS_WINDOW_MAX_ROW_BYTES
-                ? ''
-                : row.item_data,
-          });
+          }) => {
+            const bytes =
+              row.item_data_r2_key !== null
+                ? 0
+                : new TextEncoder().encode(row.item_data).byteLength;
+            return {
+              id: row.id,
+              item_id: row.item_id,
+              item_type: row.item_type,
+              // The scan projects a body away when it is R2-offloaded, or when its bytes exceed
+              // the per-row ceiling the SQL measures with length(CAST(item_data AS BLOB)).
+              item_data:
+                row.item_data_r2_key !== null || bytes > SESSION_METRICS_WINDOW_MAX_ROW_BYTES
+                  ? ''
+                  : row.item_data,
+              body_bytes: bytes,
+            };
+          };
           if (boundKeys.includes('kilo_meta')) {
             return [...itemRows.values()]
               .filter(row => row.item_type === 'session' || row.item_type === 'kilo_meta')

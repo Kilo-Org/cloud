@@ -51,6 +51,7 @@ type ScannedRow = {
   item_id: string;
   item_type: string;
   item_data: string;
+  body_bytes: number;
 };
 
 /**
@@ -67,11 +68,14 @@ function windowColumns() {
         OR length(CAST(${ingestItems.item_data} AS BLOB)) > ${SESSION_METRICS_WINDOW_MAX_ROW_BYTES} THEN ''
       ELSE ${ingestItems.item_data}
     END`,
+    body_bytes: sql<number>`CASE
+      WHEN ${ingestItems.item_data_r2_key} IS NOT NULL THEN 0
+      ELSE length(CAST(${ingestItems.item_data} AS BLOB))
+    END`,
   };
 }
 
 export function readSessionMetricsWindow(db: DrizzleSqliteDODatabase): SessionMetricsWindow {
-  const encoder = new TextEncoder();
   const rows: ScannedRow[] = [];
   const seenItemIds = new Set<string>();
   let consumedBytes = 0;
@@ -109,7 +113,7 @@ export function readSessionMetricsWindow(db: DrizzleSqliteDODatabase): SessionMe
         droppedBody = true;
         continue;
       }
-      const rowBytes = encoder.encode(row.item_data).byteLength;
+      const rowBytes = row.body_bytes;
       if (rowBytes > SESSION_METRICS_WINDOW_MAX_ROW_BYTES) {
         droppedBody = true;
         continue;

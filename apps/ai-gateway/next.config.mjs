@@ -91,10 +91,6 @@ const nextConfig = {
         headers: corsHeaders,
       },
       {
-        source: '/api/openapi.json',
-        headers: corsHeaders,
-      },
-      {
         source: '/api/v1/:path((?!internal(?:/|$)).*)',
         headers: corsHeaders,
       },

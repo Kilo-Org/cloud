@@ -20,11 +20,14 @@ function jsonResponse(description: string, schema: JsonSchema = { type: 'object'
 const ERROR_RESPONSE_STATUS: Record<string, string> = {
   BadRequest: '400',
   Unauthorized: '401',
+  PaymentRequired: '402',
   Forbidden: '403',
   NotFound: '404',
   Conflict: '409',
+  PayloadTooLarge: '413',
   TooManyRequests: '429',
   InternalError: '500',
+  BadGateway: '502',
   ServiceUnavailable: '503',
 };
 
@@ -36,6 +39,19 @@ function errorResponses(...names: string[]): Record<string, JsonSchema> {
   return Object.fromEntries(
     names.map(name => [ERROR_RESPONSE_STATUS[name], errorResponseReference(name)])
   );
+}
+
+function systemOneErrorResponses(...names: string[]): Record<string, JsonSchema> {
+  const schema: JsonSchema = {
+    anyOf: [schemaRef('ErrorEnvelope'), schemaRef('SystemOneError')],
+  };
+  return Object.fromEntries(
+    names.map(name => [ERROR_RESPONSE_STATUS[name], jsonResponse(`${name} error.`, schema)])
+  );
+}
+
+function emptyResponse(description: string): JsonSchema {
+  return { description };
 }
 
 function sseResponse(description: string): JsonSchema {
@@ -66,17 +82,13 @@ function headResponse(description: string): JsonSchema {
   return {
     description,
     headers: {
-      'Content-Type': {
-        description: 'The media type of the corresponding GET representation.',
-        schema: { type: 'string' },
-      },
       'Cache-Control': {
         description: 'Cache directives of the corresponding GET representation.',
         schema: { type: 'string' },
       },
-      ETag: {
-        description: 'Validator of the corresponding GET representation, when available.',
-        schema: { type: 'string' },
+      'Content-Length': {
+        description: 'Size in bytes of the corresponding GET representation.',
+        schema: { type: 'integer' },
       },
     },
   };
@@ -97,11 +109,7 @@ function pathParameter(
   };
 }
 
-const organizationIdParameter = pathParameter(
-  'id',
-  'Kilo organization identifier.',
-  'org_123'
-);
+const organizationIdParameter = pathParameter('id', 'Kilo organization identifier.', 'org_123');
 const providerParameter = pathParameter('provider', 'Model provider identifier.', 'anthropic');
 const modelParameter = pathParameter('model', 'URL-encoded model identifier.', 'claude-sonnet-4');
 const geminiModelParameter = pathParameter(
@@ -109,24 +117,44 @@ const geminiModelParameter = pathParameter(
   'URL-encoded Gemini model identifier, possibly with a provider prefix.',
   'google/gemini-2.5-pro'
 );
-const oauthResourceParameter = pathParameter(
-  'resource',
-  'Gateway endpoint path appended to the RFC 9728 metadata URL.',
-  'api/v1/chat/completions'
-);
 
 const bearerSecurity = [{ bearerAuth: [] }];
 const optionalBearerSecurity = [{}, { bearerAuth: [] }];
 
-const catalogQueryParameters = [
-  {
-    name: 'organization',
-    in: 'query',
-    required: false,
-    description: 'Organization whose member-effective catalog is requested.',
-    schema: { type: 'string' },
-  },
-];
+const organizationHeaderParameter = {
+  name: 'x-kilocode-organizationid',
+  in: 'header',
+  required: false,
+  description:
+    'Kilo organization identifier selecting the organization whose member-effective catalog or payer is requested. The credential must permit the selected organization.',
+  schema: { type: 'string' },
+};
+
+function oauthEndpointMetadataPath(operationId: string, summary: string) {
+  return {
+    get: {
+      operationId,
+      tags: ['OAuth'],
+      summary,
+      security: [],
+      responses: {
+        '200': jsonResponse(
+          'OAuth protected-resource metadata for the endpoint.',
+          schemaRef('ProtectedResourceMetadata')
+        ),
+        '404': emptyResponse('Protected-resource metadata is not available for this endpoint.'),
+      },
+    },
+  };
+}
+
+const audienceQueryParameter = {
+  name: 'audience',
+  in: 'query',
+  required: false,
+  description: 'Model catalog audience to return.',
+  schema: { type: 'string', enum: ['member', 'shared_services'] },
+};
 
 const catalogSchemas = {
   Model: {
@@ -186,12 +214,14 @@ function generateGatewayOpenApiDocument() {
           'Authentication required or invalid.',
           schemaRef('ErrorEnvelope')
         ),
-        Forbidden: jsonResponse('Access denied.', schemaRef('ErrorEnvelope')),
-        NotFound: jsonResponse('Resource not found.', schemaRef('ErrorEnvelope')),
-        Conflict: jsonResponse(
-          'Request conflicts with gateway state.',
+        PaymentRequired: jsonResponse(
+          'Insufficient credits or balance to cover the request.',
           schemaRef('ErrorEnvelope')
         ),
+        Forbidden: jsonResponse('Access denied.', schemaRef('ErrorEnvelope')),
+        NotFound: jsonResponse('Resource not found.', schemaRef('ErrorEnvelope')),
+        Conflict: jsonResponse('Request conflicts with gateway state.', schemaRef('ErrorEnvelope')),
+        PayloadTooLarge: jsonResponse('Request body is too large.', schemaRef('ErrorEnvelope')),
         TooManyRequests: {
           ...jsonResponse('Rate limit exceeded.', schemaRef('ErrorEnvelope')),
           headers: {
@@ -202,6 +232,7 @@ function generateGatewayOpenApiDocument() {
           },
         },
         InternalError: jsonResponse('Unexpected gateway error.', schemaRef('ErrorEnvelope')),
+        BadGateway: jsonResponse('Upstream provider failed.', schemaRef('ErrorEnvelope')),
         ServiceUnavailable: {
           ...jsonResponse('Gateway temporarily unavailable.', schemaRef('ErrorEnvelope')),
           headers: {
@@ -219,7 +250,7 @@ function generateGatewayOpenApiDocument() {
             message: { type: 'string' },
             type: { type: 'string' },
             param: { type: ['string', 'null'] },
-            code: { type: ['string', 'null'] },
+            code: { type: ['string', 'integer', 'null'] },
           },
           required: ['message'],
           additionalProperties: true,
@@ -361,9 +392,11 @@ function generateGatewayOpenApiDocument() {
           properties: {
             model: { type: 'string' },
             input: {
+              description: 'Text, array of texts, array of token IDs, or array of token-ID arrays.',
               oneOf: [
                 { type: 'string' },
                 { type: 'array', items: { type: 'string' } },
+                { type: 'array', items: { type: 'integer' } },
                 { type: 'array', items: { type: 'array', items: { type: 'integer' } } },
               ],
             },
@@ -388,7 +421,10 @@ function generateGatewayOpenApiDocument() {
                 required: ['embedding', 'index'],
                 properties: {
                   object: { type: 'string' },
-                  embedding: { type: 'array', items: { type: 'number' } },
+                  embedding: {
+                    description: 'Embedding vector, or its base64 string when requested.',
+                    oneOf: [{ type: 'array', items: { type: 'number' } }, { type: 'string' }],
+                  },
                   index: { type: 'integer' },
                 },
                 additionalProperties: true,
@@ -400,13 +436,20 @@ function generateGatewayOpenApiDocument() {
         },
         FimCompletionRequest: {
           type: 'object',
-          required: ['model'],
+          required: ['model', 'prompt', 'max_tokens'],
           properties: {
             model: { type: 'string' },
             prompt: { type: 'string' },
             suffix: { type: 'string' },
-            max_tokens: { type: 'integer' },
-            temperature: { type: 'number' },
+            max_tokens: {
+              type: 'integer',
+              minimum: 1,
+              maximum: 1000,
+              description:
+                'Maximum number of tokens to generate. Required, and must be at most 1000; requests missing it or exceeding 1000 return 503.',
+            },
+            min_tokens: { type: 'integer' },
+            stop: { type: 'array', items: { type: 'string' } },
             stream: { type: 'boolean' },
           },
           additionalProperties: true,
@@ -425,20 +468,21 @@ function generateGatewayOpenApiDocument() {
           type: 'object',
           required: ['model', 'input_audio'],
           properties: {
-            model: { type: 'string' },
+            model: { type: 'string', minLength: 1 },
             input_audio: {
               type: 'object',
               required: ['data', 'format'],
               properties: {
-                data: { type: 'string', description: 'Base64-encoded audio bytes.' },
+                data: { type: 'string', minLength: 1, description: 'Base64-encoded audio bytes.' },
                 format: {
                   type: 'string',
+                  minLength: 1,
                   description: 'Audio format, for example `wav` or `mp3`.',
                 },
               },
               additionalProperties: true,
             },
-            language: { type: 'string' },
+            language: { type: 'string', minLength: 1 },
             temperature: { type: 'number' },
             provider: { type: 'object', additionalProperties: true },
             safety_identifier: { type: 'string' },
@@ -451,7 +495,11 @@ function generateGatewayOpenApiDocument() {
           required: ['model', 'file'],
           properties: {
             model: { type: 'string' },
-            file: { type: 'string', format: 'binary' },
+            file: {
+              type: 'string',
+              contentMediaType: 'application/octet-stream',
+              description: 'Audio file upload.',
+            },
             language: { type: 'string' },
           },
           additionalProperties: true,
@@ -465,22 +513,178 @@ function generateGatewayOpenApiDocument() {
           },
           additionalProperties: true,
         },
+        SystemOneEntry: {
+          description: 'JSON value used as System One state, instruction, or criterion.',
+          oneOf: [
+            { type: 'string' },
+            { type: 'object', additionalProperties: true },
+            { type: 'array', items: true },
+            { type: 'null' },
+          ],
+        },
+        SystemOneQuestion: {
+          description: 'One System One question definition.',
+          oneOf: [
+            {
+              type: 'object',
+              required: ['type'],
+              properties: {
+                type: { const: 'noul' },
+                instructions: schemaRef('SystemOneEntry'),
+                criteria: {
+                  oneOf: [
+                    { type: 'null' },
+                    {
+                      type: 'object',
+                      properties: {
+                        true: schemaRef('SystemOneEntry'),
+                        false: schemaRef('SystemOneEntry'),
+                      },
+                      additionalProperties: true,
+                    },
+                  ],
+                },
+              },
+              additionalProperties: true,
+            },
+            {
+              type: 'object',
+              required: ['type', 'criteria'],
+              properties: {
+                type: { const: 'choice' },
+                instructions: schemaRef('SystemOneEntry'),
+                criteria: {
+                  type: 'object',
+                  additionalProperties: schemaRef('SystemOneEntry'),
+                },
+              },
+              additionalProperties: true,
+            },
+            {
+              type: 'object',
+              required: ['type', 'criteria'],
+              properties: {
+                type: { const: 'score' },
+                instructions: schemaRef('SystemOneEntry'),
+                criteria: {
+                  type: 'array',
+                  minItems: 2,
+                  items: schemaRef('SystemOneEntry'),
+                },
+              },
+              additionalProperties: true,
+            },
+          ],
+        },
+        SystemOneAnswer: {
+          description: 'One answer returned for a System One question.',
+          oneOf: [
+            {
+              type: 'object',
+              required: ['type', 'noul'],
+              properties: {
+                type: { const: 'noul' },
+                noul: { type: 'number', minimum: 0, maximum: 1 },
+              },
+              additionalProperties: true,
+            },
+            {
+              type: 'object',
+              required: ['type', 'choice', 'confidence', 'probabilities'],
+              properties: {
+                type: { const: 'choice' },
+                choice: { type: 'string' },
+                confidence: { type: 'number', minimum: 0, maximum: 1 },
+                probabilities: {
+                  type: 'object',
+                  additionalProperties: { type: 'number', minimum: 0, maximum: 1 },
+                },
+              },
+              additionalProperties: true,
+            },
+            {
+              type: 'object',
+              required: ['type', 'score', 'confidence', 'probabilities', 'legend'],
+              properties: {
+                type: { const: 'score' },
+                score: { type: 'number', minimum: 0 },
+                confidence: { type: 'number', minimum: 0, maximum: 1 },
+                probabilities: {
+                  type: 'object',
+                  additionalProperties: { type: 'number', minimum: 0, maximum: 1 },
+                },
+                legend: {
+                  type: 'object',
+                  additionalProperties: schemaRef('SystemOneEntry'),
+                },
+              },
+              additionalProperties: true,
+            },
+          ],
+        },
         SystemOneRequest: {
           type: 'object',
-          required: ['model', 'messages'],
+          required: ['state', 'questions'],
           properties: {
-            model: { type: 'string' },
-            messages: { type: 'array', items: { type: 'object', additionalProperties: true } },
-            stream: { type: 'boolean' },
+            model: {
+              type: 'string',
+              default: 'typesafe/jev-1.13',
+              description: 'System One model identifier. Defaults to `typesafe/jev-1.13`.',
+            },
+            state: {
+              ...schemaRef('SystemOneEntry'),
+              description:
+                'JSON value used as System One state. At most 128 KiB serialized is accepted.',
+            },
+            provider: {
+              type: 'object',
+              properties: {
+                data_collection: { type: 'string', enum: ['allow', 'deny'] },
+                zdr: { type: 'boolean' },
+              },
+              additionalProperties: true,
+            },
+            questions: {
+              type: 'object',
+              minProperties: 1,
+              maxProperties: 64,
+              description:
+                'Map of question identifiers to questions. At least one question is required; at most 64 questions and 128 KiB serialized are accepted.',
+              additionalProperties: schemaRef('SystemOneQuestion'),
+            },
           },
           additionalProperties: true,
         },
         SystemOneResponse: {
           type: 'object',
+          required: ['id', 'model', 'answers', 'usage'],
           properties: {
-            id: { type: 'string' },
-            choices: { type: 'array', items: { type: 'object', additionalProperties: true } },
-            usage: { type: 'object', additionalProperties: true },
+            id: { type: 'string', minLength: 1 },
+            model: { type: 'string', minLength: 1 },
+            provider: { type: 'string' },
+            answers: {
+              type: 'object',
+              additionalProperties: schemaRef('SystemOneAnswer'),
+            },
+            usage: {
+              type: 'object',
+              required: ['input_tokens', 'output_tokens', 'cost'],
+              properties: {
+                input_tokens: { type: 'integer', minimum: 0 },
+                output_tokens: { type: 'integer', minimum: 0 },
+                cost: { type: 'number', minimum: 0 },
+              },
+              additionalProperties: true,
+            },
+          },
+          additionalProperties: true,
+        },
+        SystemOneError: {
+          type: 'object',
+          required: ['message', 'error_type'],
+          properties: {
+            message: { type: 'string' },
+            error_type: { type: 'string' },
           },
           additionalProperties: true,
         },
@@ -492,13 +696,31 @@ function generateGatewayOpenApiDocument() {
           },
           additionalProperties: true,
         },
+        EmbeddingModel: {
+          type: 'object',
+          required: ['id', 'name', 'scoreThreshold'],
+          properties: {
+            id: { type: 'string' },
+            name: { type: 'string' },
+            dimension: { type: 'integer' },
+            scoreThreshold: { type: 'number' },
+            note: { type: 'string' },
+            dimensionMode: { type: 'string', enum: ['fixed'] },
+          },
+          additionalProperties: false,
+        },
         EmbeddingModelsResponse: {
           type: 'object',
-          required: ['data'],
+          required: ['defaultModel', 'models', 'aliases'],
           properties: {
-            data: { type: 'array', items: schemaRef('Model') },
+            defaultModel: { type: 'string' },
+            models: { type: 'array', items: schemaRef('EmbeddingModel') },
+            aliases: {
+              type: 'object',
+              additionalProperties: { type: 'string' },
+            },
           },
-          additionalProperties: true,
+          additionalProperties: false,
         },
         TranscriptionModelsResponse: {
           type: 'object',
@@ -572,19 +794,147 @@ function generateGatewayOpenApiDocument() {
           required: ['prompt', 'profile'],
           properties: {
             prompt: { type: 'string', minLength: 1, maxLength: 8000 },
-            profile: { type: 'object', additionalProperties: true },
-            currentModel: { type: 'object', additionalProperties: true },
+            profile: { type: 'string', enum: ['efficient', 'frontier'] },
+            currentModel: {
+              type: 'object',
+              required: ['model', 'variant'],
+              properties: {
+                model: { type: 'string', minLength: 1 },
+                variant: { type: ['string', 'null'], minLength: 1 },
+              },
+              additionalProperties: false,
+            },
           },
           additionalProperties: false,
         },
+        AutoRoutingComparisonCandidate: {
+          type: 'object',
+          required: [
+            'model',
+            'variant',
+            'avgCostUsdPerBenchmarkCase',
+            'taskFit',
+            'benchmarkRuns',
+            'predicted',
+            'current',
+          ],
+          properties: {
+            model: { type: 'string', minLength: 1 },
+            variant: { type: ['string', 'null'], minLength: 1 },
+            avgCostUsdPerBenchmarkCase: { type: ['number', 'null'], minimum: 0 },
+            taskFit: {
+              type: ['string', 'null'],
+              enum: ['meets_threshold', 'below_threshold', null],
+            },
+            benchmarkRuns: { type: ['integer', 'null'], minimum: 0 },
+            predicted: { type: 'boolean' },
+            current: { type: 'boolean' },
+          },
+          additionalProperties: false,
+        },
+        AutoRoutingComparisons: {
+          description:
+            'Benchmark comparison for a draft routing preview. It uses no usage or billing data and has no tier recommendation.',
+          oneOf: [
+            {
+              type: 'object',
+              required: ['status', 'tableVersion', 'tableGeneratedAt', 'candidates'],
+              properties: {
+                status: { const: 'available' },
+                tableVersion: { type: 'string', minLength: 1 },
+                tableGeneratedAt: { type: ['string', 'null'], minLength: 1 },
+                candidates: {
+                  type: 'array',
+                  items: schemaRef('AutoRoutingComparisonCandidate'),
+                },
+              },
+              additionalProperties: false,
+            },
+            {
+              type: 'object',
+              required: ['status', 'reason'],
+              properties: {
+                status: { const: 'unavailable' },
+                reason: {
+                  type: 'string',
+                  enum: ['no_comparison_context', 'no_benchmark_numbers', 'policy_check_failed'],
+                },
+              },
+              additionalProperties: false,
+            },
+          ],
+        },
         AutoRoutingPreviewResponse: {
           type: 'object',
+          required: [
+            'model',
+            'predictedVariant',
+            'taskType',
+            'subtaskType',
+            'classifierAttributes',
+            'comparisons',
+          ],
           properties: {
-            selection: { type: 'object', additionalProperties: true },
-            benchmark: { type: 'object', additionalProperties: true },
-            comparisons: { type: 'array', items: { type: 'object', additionalProperties: true } },
+            model: { type: ['string', 'null'], minLength: 1 },
+            predictedVariant: { type: ['string', 'null'], minLength: 1 },
+            taskType: {
+              type: 'string',
+              enum: [
+                'implementation',
+                'debugging',
+                'refactoring',
+                'planning_design',
+                'investigation',
+                'agentic_execution',
+              ],
+            },
+            subtaskType: {
+              type: 'string',
+              enum: [
+                'feature_development',
+                'code_generation',
+                'test_creation',
+                'bug_fixing',
+                'test_repair',
+                'root_cause_analysis',
+                'code_cleanup',
+                'architecture_improvement',
+                'migration',
+                'architecture_design',
+                'technical_planning',
+                'system_design',
+                'repo_exploration',
+                'codebase_understanding',
+                'external_research',
+                'tool_usage',
+                'terminal_operations',
+                'multi_step_execution',
+              ],
+            },
+            classifierAttributes: {
+              type: 'object',
+              required: [
+                'contextComplexity',
+                'reasoningComplexity',
+                'riskLevel',
+                'executionMode',
+                'requiresTools',
+              ],
+              properties: {
+                contextComplexity: { type: 'string', enum: ['small', 'medium', 'large'] },
+                reasoningComplexity: { type: 'string', enum: ['low', 'medium', 'high'] },
+                riskLevel: { type: 'string', enum: ['low', 'medium', 'high'] },
+                executionMode: {
+                  type: 'string',
+                  enum: ['answer_only', 'code_change', 'command_execution', 'multi_step_project'],
+                },
+                requiresTools: { type: 'boolean' },
+              },
+              additionalProperties: false,
+            },
+            comparisons: schemaRef('AutoRoutingComparisons'),
           },
-          additionalProperties: true,
+          additionalProperties: false,
         },
         ProfileResponse: {
           type: 'object',
@@ -657,36 +1007,12 @@ function generateGatewayOpenApiDocument() {
       },
     },
     paths: {
-      '/api/openapi.json': {
-        get: {
-          operationId: 'getOpenApiDocument',
-          tags: ['OpenAPI'],
-          summary: 'Get the OpenAPI 3.1.0 specification',
-          description: 'Returns the public AI Gateway OpenAPI specification at the app root.',
-          security: [],
-          responses: {
-            '200': jsonResponse('OpenAPI 3.1.0 specification.', schemaRef('OpenApiDocument')),
-            ...errorResponses('InternalError'),
-          },
-        },
-        head: {
-          operationId: 'headOpenApiDocument',
-          tags: ['OpenAPI'],
-          summary: 'Get OpenAPI specification headers',
-          security: [],
-          responses: {
-            '200': headResponse('Headers for the OpenAPI 3.1.0 specification.'),
-            ...errorResponses('InternalError'),
-          },
-        },
-      },
       '/api/v1/openapi.json': {
         get: {
           operationId: 'getV1OpenApiDocument',
           tags: ['OpenAPI'],
           summary: 'Get the OpenAPI 3.1.0 specification under /api/v1',
-          description:
-            'Returns the same public AI Gateway OpenAPI specification as /api/openapi.json.',
+          description: 'Returns the public AI Gateway OpenAPI 3.1.0 specification.',
           security: [],
           responses: {
             '200': jsonResponse('OpenAPI 3.1.0 specification.', schemaRef('OpenApiDocument')),
@@ -741,11 +1067,14 @@ function generateGatewayOpenApiDocument() {
             ...errorResponses(
               'BadRequest',
               'Unauthorized',
+              'PaymentRequired',
               'Forbidden',
               'NotFound',
               'Conflict',
               'TooManyRequests',
-              'InternalError'
+              'InternalError',
+              'BadGateway',
+              'ServiceUnavailable'
             ),
           },
         },
@@ -777,11 +1106,14 @@ function generateGatewayOpenApiDocument() {
             ...errorResponses(
               'BadRequest',
               'Unauthorized',
+              'PaymentRequired',
               'Forbidden',
               'NotFound',
               'Conflict',
               'TooManyRequests',
-              'InternalError'
+              'InternalError',
+              'BadGateway',
+              'ServiceUnavailable'
             ),
           },
         },
@@ -813,11 +1145,14 @@ function generateGatewayOpenApiDocument() {
             ...errorResponses(
               'BadRequest',
               'Unauthorized',
+              'PaymentRequired',
               'Forbidden',
               'NotFound',
               'Conflict',
               'TooManyRequests',
-              'InternalError'
+              'InternalError',
+              'BadGateway',
+              'ServiceUnavailable'
             ),
           },
         },
@@ -841,10 +1176,13 @@ function generateGatewayOpenApiDocument() {
             ...errorResponses(
               'BadRequest',
               'Unauthorized',
+              'PaymentRequired',
               'Forbidden',
               'NotFound',
               'TooManyRequests',
-              'InternalError'
+              'InternalError',
+              'BadGateway',
+              'ServiceUnavailable'
             ),
           },
         },
@@ -878,10 +1216,13 @@ function generateGatewayOpenApiDocument() {
             ...errorResponses(
               'BadRequest',
               'Unauthorized',
+              'PaymentRequired',
               'Forbidden',
               'NotFound',
               'TooManyRequests',
-              'InternalError'
+              'InternalError',
+              'BadGateway',
+              'ServiceUnavailable'
             ),
           },
         },
@@ -906,10 +1247,13 @@ function generateGatewayOpenApiDocument() {
             ...errorResponses(
               'BadRequest',
               'Unauthorized',
+              'PaymentRequired',
               'Forbidden',
               'NotFound',
               'TooManyRequests',
-              'InternalError'
+              'InternalError',
+              'BadGateway',
+              'ServiceUnavailable'
             ),
           },
         },
@@ -943,10 +1287,155 @@ function generateGatewayOpenApiDocument() {
             ...errorResponses(
               'BadRequest',
               'Unauthorized',
+              'PaymentRequired',
               'Forbidden',
               'NotFound',
               'TooManyRequests',
-              'InternalError'
+              'InternalError',
+              'BadGateway',
+              'ServiceUnavailable'
+            ),
+          },
+        },
+      },
+      '/api/v1/{model}:generateContent': {
+        post: {
+          operationId: 'generateContentBareV1',
+          tags: ['Inference'],
+          summary: 'Generate Gemini content for a model without the models/ prefix',
+          description:
+            'Gemini `generateContent` endpoint for a model id sent without the `models/` prefix, used when the id contains a slash.',
+          security: optionalBearerSecurity,
+          parameters: [geminiModelParameter],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': { schema: schemaRef('GenerateContentRequest') },
+            },
+          },
+          responses: {
+            '200': jsonResponse('Generated content.', schemaRef('GenerateContentResponse')),
+            ...errorResponses(
+              'BadRequest',
+              'Unauthorized',
+              'PaymentRequired',
+              'Forbidden',
+              'NotFound',
+              'TooManyRequests',
+              'InternalError',
+              'BadGateway',
+              'ServiceUnavailable'
+            ),
+          },
+        },
+      },
+      '/api/v1/{model}:streamGenerateContent': {
+        post: {
+          operationId: 'streamGenerateContentBareV1',
+          tags: ['Inference'],
+          summary: 'Stream Gemini content for a model without the models/ prefix',
+          description:
+            'Gemini `streamGenerateContent` endpoint for a model id sent without the `models/` prefix. Requires `?alt=sse`.',
+          security: optionalBearerSecurity,
+          parameters: [
+            geminiModelParameter,
+            {
+              name: 'alt',
+              in: 'query',
+              required: true,
+              description: 'Must be `sse` for streamed requests.',
+              schema: { type: 'string', enum: ['sse'] },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': { schema: schemaRef('GenerateContentRequest') },
+            },
+          },
+          responses: {
+            '200': sseResponse('Generated content stream.'),
+            ...errorResponses(
+              'BadRequest',
+              'Unauthorized',
+              'PaymentRequired',
+              'Forbidden',
+              'NotFound',
+              'TooManyRequests',
+              'InternalError',
+              'BadGateway',
+              'ServiceUnavailable'
+            ),
+          },
+        },
+      },
+      '/api/v1beta/{model}:generateContent': {
+        post: {
+          operationId: 'generateContentBareV1Beta',
+          tags: ['Inference'],
+          summary: 'Generate Gemini content for a model without the models/ prefix',
+          description:
+            'Gemini `generateContent` endpoint served under `/api/v1beta` for a model id sent without the `models/` prefix.',
+          security: optionalBearerSecurity,
+          parameters: [geminiModelParameter],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': { schema: schemaRef('GenerateContentRequest') },
+            },
+          },
+          responses: {
+            '200': jsonResponse('Generated content.', schemaRef('GenerateContentResponse')),
+            ...errorResponses(
+              'BadRequest',
+              'Unauthorized',
+              'PaymentRequired',
+              'Forbidden',
+              'NotFound',
+              'TooManyRequests',
+              'InternalError',
+              'BadGateway',
+              'ServiceUnavailable'
+            ),
+          },
+        },
+      },
+      '/api/v1beta/{model}:streamGenerateContent': {
+        post: {
+          operationId: 'streamGenerateContentBareV1Beta',
+          tags: ['Inference'],
+          summary: 'Stream Gemini content for a model without the models/ prefix',
+          description:
+            'Gemini `streamGenerateContent` endpoint served under `/api/v1beta` for a model id sent without the `models/` prefix. Requires `?alt=sse`.',
+          security: optionalBearerSecurity,
+          parameters: [
+            geminiModelParameter,
+            {
+              name: 'alt',
+              in: 'query',
+              required: true,
+              description: 'Must be `sse` for streamed requests.',
+              schema: { type: 'string', enum: ['sse'] },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': { schema: schemaRef('GenerateContentRequest') },
+            },
+          },
+          responses: {
+            '200': sseResponse('Generated content stream.'),
+            ...errorResponses(
+              'BadRequest',
+              'Unauthorized',
+              'PaymentRequired',
+              'Forbidden',
+              'NotFound',
+              'TooManyRequests',
+              'InternalError',
+              'BadGateway',
+              'ServiceUnavailable'
             ),
           },
         },
@@ -969,10 +1458,13 @@ function generateGatewayOpenApiDocument() {
             ...errorResponses(
               'BadRequest',
               'Unauthorized',
+              'PaymentRequired',
               'Forbidden',
               'NotFound',
               'TooManyRequests',
-              'InternalError'
+              'InternalError',
+              'BadGateway',
+              'ServiceUnavailable'
             ),
           },
         },
@@ -983,12 +1475,20 @@ function generateGatewayOpenApiDocument() {
           tags: ['Embeddings'],
           summary: 'List embedding models',
           security: optionalBearerSecurity,
+          parameters: [organizationHeaderParameter],
           responses: {
             '200': jsonResponse(
               'Available embedding models.',
               schemaRef('EmbeddingModelsResponse')
             ),
-            ...errorResponses('BadRequest', 'Unauthorized', 'InternalError'),
+            ...errorResponses(
+              'BadRequest',
+              'Unauthorized',
+              'Forbidden',
+              'Conflict',
+              'InternalError',
+              'ServiceUnavailable'
+            ),
           },
         },
         head: {
@@ -996,9 +1496,17 @@ function generateGatewayOpenApiDocument() {
           tags: ['Embeddings'],
           summary: 'List embedding models headers',
           security: optionalBearerSecurity,
+          parameters: [organizationHeaderParameter],
           responses: {
             '200': headResponse('Headers for the embedding models catalog.'),
-            ...errorResponses('BadRequest', 'Unauthorized', 'InternalError'),
+            ...errorResponses(
+              'BadRequest',
+              'Unauthorized',
+              'Forbidden',
+              'Conflict',
+              'InternalError',
+              'ServiceUnavailable'
+            ),
           },
         },
       },
@@ -1008,7 +1516,7 @@ function generateGatewayOpenApiDocument() {
           tags: ['Completions'],
           summary: 'Create a fill-in-the-middle completion',
           description: 'Fill-in-the-middle completions endpoint.',
-          security: optionalBearerSecurity,
+          security: bearerSecurity,
           requestBody: {
             required: true,
             content: {
@@ -1028,10 +1536,13 @@ function generateGatewayOpenApiDocument() {
             ...errorResponses(
               'BadRequest',
               'Unauthorized',
+              'PaymentRequired',
               'Forbidden',
               'NotFound',
               'TooManyRequests',
-              'InternalError'
+              'InternalError',
+              'BadGateway',
+              'ServiceUnavailable'
             ),
           },
         },
@@ -1043,7 +1554,7 @@ function generateGatewayOpenApiDocument() {
           summary: 'Transcribe audio',
           description:
             'Accepts a JSON input_audio payload or a multipart audio upload and returns a transcription.',
-          security: optionalBearerSecurity,
+          security: bearerSecurity,
           requestBody: {
             required: true,
             content: {
@@ -1056,10 +1567,13 @@ function generateGatewayOpenApiDocument() {
             ...errorResponses(
               'BadRequest',
               'Unauthorized',
+              'PaymentRequired',
               'Forbidden',
               'NotFound',
               'TooManyRequests',
-              'InternalError'
+              'InternalError',
+              'BadGateway',
+              'ServiceUnavailable'
             ),
           },
         },
@@ -1070,12 +1584,19 @@ function generateGatewayOpenApiDocument() {
           tags: ['Audio'],
           summary: 'List transcription models',
           security: optionalBearerSecurity,
+          parameters: [organizationHeaderParameter],
           responses: {
             '200': jsonResponse(
               'Available transcription models.',
               schemaRef('TranscriptionModelsResponse')
             ),
-            ...errorResponses('BadRequest', 'Unauthorized', 'InternalError'),
+            ...errorResponses(
+              'BadRequest',
+              'Unauthorized',
+              'Forbidden',
+              'InternalError',
+              'ServiceUnavailable'
+            ),
           },
         },
         head: {
@@ -1083,9 +1604,16 @@ function generateGatewayOpenApiDocument() {
           tags: ['Audio'],
           summary: 'List transcription models headers',
           security: optionalBearerSecurity,
+          parameters: [organizationHeaderParameter],
           responses: {
             '200': headResponse('Headers for the transcription models catalog.'),
-            ...errorResponses('BadRequest', 'Unauthorized', 'InternalError'),
+            ...errorResponses(
+              'BadRequest',
+              'Unauthorized',
+              'Forbidden',
+              'InternalError',
+              'ServiceUnavailable'
+            ),
           },
         },
       },
@@ -1094,8 +1622,8 @@ function generateGatewayOpenApiDocument() {
           operationId: 'createSystemOneCompletion',
           tags: ['SystemOne'],
           summary: 'Run a SystemOne request',
-          description: 'SystemOne classifier/prompt endpoint for the typesafe gateway route.',
-          security: optionalBearerSecurity,
+          description: 'Runs a SystemOne classification request and returns the answers as JSON.',
+          security: bearerSecurity,
           requestBody: {
             required: true,
             content: {
@@ -1103,22 +1631,17 @@ function generateGatewayOpenApiDocument() {
             },
           },
           responses: {
-            '200': {
-              description: 'SystemOne JSON or server-sent event stream.',
-              content: {
-                'application/json': { schema: schemaRef('SystemOneResponse') },
-                'text/event-stream': {
-                  schema: { type: 'string', description: 'Server-sent event stream.' },
-                },
-              },
-            },
-            ...errorResponses(
+            '200': jsonResponse('SystemOne result.', schemaRef('SystemOneResponse')),
+            ...systemOneErrorResponses(
               'BadRequest',
               'Unauthorized',
+              'PaymentRequired',
               'Forbidden',
               'NotFound',
               'TooManyRequests',
-              'InternalError'
+              'InternalError',
+              'BadGateway',
+              'ServiceUnavailable'
             ),
           },
         },
@@ -1129,10 +1652,16 @@ function generateGatewayOpenApiDocument() {
           tags: ['Models'],
           summary: 'List the model catalog',
           security: optionalBearerSecurity,
-          parameters: catalogQueryParameters,
+          parameters: [organizationHeaderParameter],
           responses: {
             '200': jsonResponse('Model catalog.', schemaRef('CatalogResponse')),
-            ...errorResponses('BadRequest', 'Unauthorized', 'InternalError'),
+            ...errorResponses(
+              'BadRequest',
+              'Unauthorized',
+              'Forbidden',
+              'InternalError',
+              'ServiceUnavailable'
+            ),
           },
         },
         head: {
@@ -1140,10 +1669,16 @@ function generateGatewayOpenApiDocument() {
           tags: ['Models'],
           summary: 'List the model catalog headers',
           security: optionalBearerSecurity,
-          parameters: catalogQueryParameters,
+          parameters: [organizationHeaderParameter],
           responses: {
             '200': headResponse('Headers for the model catalog.'),
-            ...errorResponses('BadRequest', 'Unauthorized', 'InternalError'),
+            ...errorResponses(
+              'BadRequest',
+              'Unauthorized',
+              'Forbidden',
+              'InternalError',
+              'ServiceUnavailable'
+            ),
           },
         },
       },
@@ -1161,7 +1696,13 @@ function generateGatewayOpenApiDocument() {
           },
           responses: {
             '200': jsonResponse('Validation result.', schemaRef('ModelValidationResponse')),
-            ...errorResponses('BadRequest', 'Unauthorized', 'InternalError'),
+            ...errorResponses(
+              'BadRequest',
+              'Unauthorized',
+              'Forbidden',
+              'InternalError',
+              'ServiceUnavailable'
+            ),
           },
         },
       },
@@ -1174,7 +1715,13 @@ function generateGatewayOpenApiDocument() {
           parameters: [providerParameter, modelParameter],
           responses: {
             '200': jsonResponse('Model endpoints.', schemaRef('ModelEndpointsResponse')),
-            ...errorResponses('BadRequest', 'Unauthorized', 'NotFound', 'InternalError'),
+            ...errorResponses(
+              'BadRequest',
+              'Unauthorized',
+              'NotFound',
+              'InternalError',
+              'ServiceUnavailable'
+            ),
           },
         },
         head: {
@@ -1185,7 +1732,13 @@ function generateGatewayOpenApiDocument() {
           parameters: [providerParameter, modelParameter],
           responses: {
             '200': headResponse('Headers for the model endpoints response.'),
-            ...errorResponses('BadRequest', 'Unauthorized', 'NotFound', 'InternalError'),
+            ...errorResponses(
+              'BadRequest',
+              'Unauthorized',
+              'NotFound',
+              'InternalError',
+              'ServiceUnavailable'
+            ),
           },
         },
       },
@@ -1195,12 +1748,19 @@ function generateGatewayOpenApiDocument() {
           tags: ['Models'],
           summary: 'List models grouped by provider',
           security: optionalBearerSecurity,
+          parameters: [organizationHeaderParameter],
           responses: {
             '200': jsonResponse(
               'Models grouped by provider.',
               schemaRef('ModelsByProviderResponse')
             ),
-            ...errorResponses('BadRequest', 'Unauthorized', 'InternalError'),
+            ...errorResponses(
+              'BadRequest',
+              'Unauthorized',
+              'Forbidden',
+              'InternalError',
+              'ServiceUnavailable'
+            ),
           },
         },
         head: {
@@ -1208,9 +1768,16 @@ function generateGatewayOpenApiDocument() {
           tags: ['Models'],
           summary: 'List models grouped by provider headers',
           security: optionalBearerSecurity,
+          parameters: [organizationHeaderParameter],
           responses: {
             '200': headResponse('Headers for the models-by-provider response.'),
-            ...errorResponses('BadRequest', 'Unauthorized', 'InternalError'),
+            ...errorResponses(
+              'BadRequest',
+              'Unauthorized',
+              'Forbidden',
+              'InternalError',
+              'ServiceUnavailable'
+            ),
           },
         },
       },
@@ -1222,7 +1789,13 @@ function generateGatewayOpenApiDocument() {
           security: optionalBearerSecurity,
           responses: {
             '200': jsonResponse('Model providers.', schemaRef('ProvidersResponse')),
-            ...errorResponses('BadRequest', 'Unauthorized', 'InternalError'),
+            ...errorResponses(
+              'BadRequest',
+              'Unauthorized',
+              'Forbidden',
+              'InternalError',
+              'ServiceUnavailable'
+            ),
           },
         },
         head: {
@@ -1232,7 +1805,13 @@ function generateGatewayOpenApiDocument() {
           security: optionalBearerSecurity,
           responses: {
             '200': headResponse('Headers for the providers list.'),
-            ...errorResponses('BadRequest', 'Unauthorized', 'InternalError'),
+            ...errorResponses(
+              'BadRequest',
+              'Unauthorized',
+              'Forbidden',
+              'InternalError',
+              'ServiceUnavailable'
+            ),
           },
         },
       },
@@ -1242,13 +1821,19 @@ function generateGatewayOpenApiDocument() {
           tags: ['Organizations'],
           summary: 'List the member-effective organization model catalog',
           security: bearerSecurity,
-          parameters: [organizationIdParameter],
+          parameters: [organizationIdParameter, audienceQueryParameter],
           responses: {
             '200': jsonResponse(
               'Organization model catalog.',
               schemaRef('OrganizationModelsResponse')
             ),
-            ...errorResponses('BadRequest', 'Unauthorized', 'Forbidden', 'InternalError'),
+            ...errorResponses(
+              'BadRequest',
+              'Unauthorized',
+              'Forbidden',
+              'InternalError',
+              'ServiceUnavailable'
+            ),
           },
         },
       },
@@ -1267,7 +1852,13 @@ function generateGatewayOpenApiDocument() {
           },
           responses: {
             '200': jsonResponse('Validation result.', schemaRef('ModelValidationResponse')),
-            ...errorResponses('BadRequest', 'Unauthorized', 'Forbidden', 'InternalError'),
+            ...errorResponses(
+              'BadRequest',
+              'Unauthorized',
+              'Forbidden',
+              'InternalError',
+              'ServiceUnavailable'
+            ),
           },
         },
       },
@@ -1284,16 +1875,18 @@ function generateGatewayOpenApiDocument() {
             },
           },
           responses: {
-            '200': jsonResponse(
-              'Auto-routing preview.',
-              schemaRef('AutoRoutingPreviewResponse')
-            ),
+            '200': jsonResponse('Auto-routing preview.', schemaRef('AutoRoutingPreviewResponse')),
             ...errorResponses(
               'BadRequest',
               'Unauthorized',
+              'PaymentRequired',
               'Forbidden',
+              'NotFound',
+              'PayloadTooLarge',
               'TooManyRequests',
-              'InternalError'
+              'InternalError',
+              'BadGateway',
+              'ServiceUnavailable'
             ),
           },
         },
@@ -1329,35 +1922,64 @@ function generateGatewayOpenApiDocument() {
               'OAuth protected-resource metadata.',
               schemaRef('ProtectedResourceMetadata')
             ),
-            ...errorResponses('NotFound', 'InternalError'),
+            '404': emptyResponse('Protected-resource metadata is not available.'),
           },
         },
       },
-      '/.well-known/oauth-protected-resource/{resource}': {
-        get: {
-          operationId: 'getEndpointOAuthProtectedResourceMetadata',
-          tags: ['OAuth'],
-          summary: 'Get RFC 9728 protected-resource metadata for an endpoint',
-          security: [],
-          parameters: [oauthResourceParameter],
-          responses: {
-            '200': jsonResponse(
-              'OAuth protected-resource metadata for the endpoint.',
-              schemaRef('ProtectedResourceMetadata')
-            ),
-            ...errorResponses('NotFound', 'InternalError'),
-          },
-        },
-      },
+      '/.well-known/oauth-protected-resource/api/v1/chat/completions': oauthEndpointMetadataPath(
+        'getChatCompletionsOAuthProtectedResourceMetadata',
+        'Get RFC 9728 protected-resource metadata for chat completions'
+      ),
+      '/.well-known/oauth-protected-resource/api/v1/responses': oauthEndpointMetadataPath(
+        'getResponsesOAuthProtectedResourceMetadata',
+        'Get RFC 9728 protected-resource metadata for responses'
+      ),
+      '/.well-known/oauth-protected-resource/api/v1/messages': oauthEndpointMetadataPath(
+        'getMessagesOAuthProtectedResourceMetadata',
+        'Get RFC 9728 protected-resource metadata for messages'
+      ),
+      '/.well-known/oauth-protected-resource/api/v1/embeddings': oauthEndpointMetadataPath(
+        'getEmbeddingsOAuthProtectedResourceMetadata',
+        'Get RFC 9728 protected-resource metadata for embeddings'
+      ),
+      '/.well-known/oauth-protected-resource/api/v1/audio/transcriptions':
+        oauthEndpointMetadataPath(
+          'getAudioTranscriptionsOAuthProtectedResourceMetadata',
+          'Get RFC 9728 protected-resource metadata for audio transcriptions'
+        ),
+      '/.well-known/oauth-protected-resource/api/v1/fim/completions': oauthEndpointMetadataPath(
+        'getFimCompletionsOAuthProtectedResourceMetadata',
+        'Get RFC 9728 protected-resource metadata for FIM completions'
+      ),
+      '/.well-known/oauth-protected-resource/api/v1/systemone': oauthEndpointMetadataPath(
+        'getSystemOneOAuthProtectedResourceMetadata',
+        'Get RFC 9728 protected-resource metadata for SystemOne'
+      ),
+      '/.well-known/oauth-protected-resource/api/v1/profile': oauthEndpointMetadataPath(
+        'getProfileOAuthProtectedResourceMetadata',
+        'Get RFC 9728 protected-resource metadata for the account profile'
+      ),
     },
   };
 }
 
 let cachedDocument: ReturnType<typeof generateGatewayOpenApiDocument> | undefined;
+let cachedSerialized: { body: string; byteLength: number } | undefined;
 
 function gatewayOpenApiDocument() {
   cachedDocument ??= generateGatewayOpenApiDocument();
   return cachedDocument;
+}
+
+function gatewayOpenApiSerialized() {
+  if (cachedSerialized === undefined) {
+    const body = JSON.stringify(gatewayOpenApiDocument());
+    cachedSerialized = {
+      body,
+      byteLength: new TextEncoder().encode(body).byteLength,
+    };
+  }
+  return cachedSerialized;
 }
 
 export { generateGatewayOpenApiDocument };
@@ -1367,11 +1989,11 @@ export { generateGatewayOpenApiDocument };
  * cached representation. HEAD returns the same headers with an empty body.
  */
 export function handleGatewayOpenApiRequest(request: Request): Response {
-  const body = JSON.stringify(gatewayOpenApiDocument());
+  const { body, byteLength } = gatewayOpenApiSerialized();
   const headers = {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': OPENAPI_CACHE_CONTROL,
-    'content-length': String(new TextEncoder().encode(body).byteLength),
+    'content-length': String(byteLength),
   };
   if (request.method === 'HEAD') {
     return new Response(null, { status: 200, headers });

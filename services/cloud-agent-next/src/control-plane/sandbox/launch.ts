@@ -546,18 +546,17 @@ export async function runCreate(
             const workspaceDeadline = owners.prepare.dispatching(workspace.prepareAttempt)
               ? workspacePrepareDeadlineAt(workspace)
               : null;
-            const cutoff = Math.min(
-              Math.max(routeDeadline ?? 0, workspaceDeadline ?? 0),
-              retry.retryDeadlineAt ?? Infinity
-            );
-            if (Date.now() >= cutoff) {
+            const at = Date.now();
+            const demandDeadline = Math.max(routeDeadline ?? 0, workspaceDeadline ?? 0);
+            if (at >= Math.min(demandDeadline, retry.retryDeadlineAt ?? Infinity)) {
               storage.kv.delete(FACTORY_CREATE_RETRY);
               await platform.dispatch({
                 type: 'create-failed',
                 allocationId,
-                at: Date.now(),
+                at,
                 nextAllocationId: retry.nextAllocationId,
-                retryAllowed: false,
+                retryAllowed: demandDeadline > at,
+                retryBudgetExpired: true,
               });
               return;
             }
@@ -653,7 +652,13 @@ export async function runCreate(
         billingAdmissionDeadlineAt = undefined;
       }
       if ('unresolved' in created) {
-        willRetrySnapshotCreate = await dispatchCreateFailed(platform, db, owners, allocationId);
+        willRetrySnapshotCreate = await dispatchCreateFailed(
+          platform,
+          storage,
+          db,
+          owners,
+          allocationId
+        );
         return;
       }
       if (
@@ -974,6 +979,7 @@ export async function runCreate(
       }
       willRetrySnapshotCreate = await dispatchCreateFailed(
         platform,
+        storage,
         db,
         owners,
         allocationId,
@@ -1103,6 +1109,7 @@ async function recordLaunch(
 
 async function dispatchCreateFailed(
   platform: Platform,
+  storage: DurableObjectStorage,
   db: LaunchDatabase,
   owners: LaunchOwners,
   allocationId: string,
@@ -1137,14 +1144,15 @@ async function dispatchCreateFailed(
     launchFailure,
     transientStorage,
   };
-  const next = await platform.enqueue(() => platform.dispatch(event));
-  return (
-    (next.kind === 'creating' && next.allocationId === nextAllocationId) ||
-    (factory &&
-      next.kind === 'stopping' &&
-      next.allocationId === allocationId &&
-      event.retryAllowed)
-  );
+  return platform.enqueue(async () => {
+    const next = await platform.dispatch(event);
+    if (next.kind === 'creating' && next.allocationId === nextAllocationId) return true;
+    if (!factory || next.kind !== 'stopping' || next.allocationId !== allocationId) return false;
+    const retained = storage.kv.get<typeof event>(FACTORY_CREATE_RETRY);
+    return (
+      retained?.allocationId === allocationId && retained.nextAllocationId === nextAllocationId
+    );
+  });
 }
 
 async function stopFailedLaunch(
@@ -1314,7 +1322,7 @@ export async function reconcileLaunch(
       });
       if (cleanup) return;
       await stopFailedLaunch(storage, owners, state.providerRef, state.allocationId);
-      await dispatchCreateFailed(platform, db, owners, state.allocationId);
+      await dispatchCreateFailed(platform, storage, db, owners, state.allocationId);
     }
   } finally {
     owners.launch.end();

@@ -141,9 +141,10 @@ export type AllocationEvent =
       at: number;
       allocationId: string;
       nextAllocationId: string;
-      /** Whether the routes table still has a pending attempt deadline. */
+      /** Whether a live route or workspace preparation is still waiting. */
       retryAllowed: boolean;
       retryDeadlineAt?: number;
+      retryBudgetExpired?: true;
       fenceBeforeRetry?: true;
       launchFailure?: 'native_startup_probe_timeout' | 'launch_deadline';
       /**
@@ -474,7 +475,7 @@ export function reduceAllocation(
       if (state.kind !== 'creating' || state.allocationId !== event.allocationId) {
         return { state, effects: NO_EFFECTS };
       }
-      const retry = createRetryPlan(state, event, timers);
+      const retry = event.retryBudgetExpired ? null : createRetryPlan(state, event, timers);
       if (event.fenceBeforeRetry) {
         return {
           ...enterStopping(state, event.at, timers, 'sandbox_create_failed'),

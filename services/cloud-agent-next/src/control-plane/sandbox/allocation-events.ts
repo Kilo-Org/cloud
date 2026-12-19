@@ -186,10 +186,23 @@ export async function applyAllocationEvent(
         factoryPrepareDeadline ?? 0,
         (await pendingRouteDeadlineAt(db)) ?? 0
       );
-      event = {
-        ...event,
-        retryAllowed: deadline > event.at && (retry.retryDeadlineAt ?? Infinity) > event.at,
-      };
+      const hasDemand = deadline > event.at;
+      if (
+        hasDemand &&
+        event.at >= (retry.retryDeadlineAt ?? Infinity) &&
+        previous.allocationId !== null
+      ) {
+        event = {
+          type: 'create-failed',
+          at: event.at,
+          allocationId: previous.allocationId,
+          nextAllocationId: retry.nextAllocationId,
+          retryAllowed: true,
+          retryBudgetExpired: true,
+        };
+      } else {
+        event = { ...event, retryAllowed: hasDemand };
+      }
     }
   }
   if (
@@ -283,11 +296,16 @@ export async function applyAllocationEvent(
     }
     if (event.type === 'create-failed' && event.allocationId === previous.allocationId) {
       const { retryDeadlineAt, at } = event;
-      const retryAllowed =
-        event.retryAllowed && (retryDeadlineAt === undefined || retryDeadlineAt > at);
-      event = { ...event, retryAllowed, fenceBeforeRetry: true };
+      const retryBudgetExpired =
+        event.retryBudgetExpired || (retryDeadlineAt !== undefined && retryDeadlineAt <= at);
+      event = {
+        ...event,
+        ...(retryBudgetExpired && { retryBudgetExpired: true }),
+        fenceBeforeRetry: true,
+      };
       if (
-        retryAllowed &&
+        event.retryAllowed &&
+        !retryBudgetExpired &&
         (event.transientStorage || previous.createAttempt < CREATE_ATTEMPT_LIMIT)
       ) {
         storage.kv.put(FACTORY_CREATE_RETRY, event);

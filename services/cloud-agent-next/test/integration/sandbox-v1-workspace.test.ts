@@ -1333,7 +1333,7 @@ describe('sandbox v1 admission and previews without chats', () => {
     });
   });
 
-  it.each(['retry', 'stop', 'expired'] as const)(
+  it.each(['retry', 'stop', 'expired', 'expires during preflight', 'attempts exhausted'] as const)(
     'handles %s while a transient Factory create is fenced',
     async outcome => {
       const grantId = crypto.randomUUID();
@@ -1370,10 +1370,12 @@ describe('sandbox v1 admission and previews without chats', () => {
           state.storage.kv.put(key, { ...retry, retryDeadlineAt: Date.now() });
         });
       }
+      if (outcome === 'attempts exhausted')
+        create.mockRejectedValueOnce(new Error('transient again'));
       if (failed.stopAt === null) throw new Error('Expected a retryable stop');
       await alarmAt(stub, failed.stopAt);
       const retry = await stub.getAllocationState();
-      if (outcome !== 'retry') {
+      if (outcome === 'stop' || outcome === 'expired') {
         expect(retry).toMatchObject({ kind: 'stopped', unconfirmedProviderRef: null });
         expect(create).toHaveBeenCalledOnce();
         return;
@@ -1385,7 +1387,29 @@ describe('sandbox v1 admission and previews without chats', () => {
         allocations: [{ allocationId: failed.allocationId, stoppedAt: expect.any(Number) }],
       });
       if (retry.createDeadlineAt === null) throw new Error('Expected a create retry');
+      if (outcome === 'expires during preflight') {
+        await runInDurableObject(stub, (instance, { storage }) => {
+          setComputeAdmission(instance, async () => {
+            const key = 'factory-create-retry-after-stop';
+            const pending = storage.kv.get<Record<string, unknown>>(key);
+            if (pending) storage.kv.put(key, { ...pending, retryDeadlineAt: Date.now() });
+            return admitted();
+          });
+        });
+      }
       await alarmAt(stub, retry.createDeadlineAt);
+      if (outcome === 'expires during preflight' || outcome === 'attempts exhausted') {
+        await waitFor(() =>
+          runInDurableObject(stub, (_, { storage }) => {
+            expect(readWorkspaceSpec(drizzle(storage, { logger: false }))).toMatchObject({
+              lastError: 'sandbox_create_failed',
+            });
+            expect(storage.kv.get('factory-create-retry-after-stop')).toBeUndefined();
+          })
+        );
+        expect(create).toHaveBeenCalledTimes(outcome === 'attempts exhausted' ? 2 : 1);
+        return;
+      }
       await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
       const replacement = await stub.getAllocationState();
       expect(replacement).toMatchObject({ createAttempt: 2 });

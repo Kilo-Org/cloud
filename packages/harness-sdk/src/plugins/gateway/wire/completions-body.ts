@@ -49,88 +49,87 @@ interface CallBlock {
   readonly function: { readonly name: string; readonly arguments: string };
 }
 
-/** Reasoning is not content; direct assistant turns replay it as reasoning_content. */
-const renderPart = (part: PromptPart): ContentBlock | undefined => {
+interface CollectedParts {
+  readonly content: ContentBlock[];
+  readonly calls: CallBlock[];
+  readonly results: WireMessage[];
+}
+
+/** Collects one part into the message's arrays, returning its reasoning text when kept. */
+const collectPart = (
+  part: PromptPart,
+  collected: CollectedParts,
+  keepReasoning: boolean
+): string | undefined => {
   switch (part.kind) {
-    case 'text': {
-      return { type: 'text', text: part.text };
-    }
+    case 'text':
     case 'image': {
-      return { type: 'image_url', image_url: { url: dataUri(part) } };
-    }
-    /* Calls and results are rendered separately, as is direct assistant reasoning. */
-    case 'reasoning':
-    case 'redacted':
-    case 'toolCall':
-    case 'toolResult': {
+      collected.content.push(
+        'text' in part
+          ? { type: 'text', text: part.text }
+          : { type: 'image_url', image_url: { url: dataUri(part) } }
+      );
       return undefined;
     }
-  }
-};
-
-const callBlock = (part: PromptPart): CallBlock | undefined =>
-  part.kind === 'toolCall'
-    ? {
+    case 'toolCall': {
+      collected.calls.push({
         id: part.callId,
         type: 'function',
         function: { name: part.name, arguments: part.arguments },
-      }
-    : undefined;
-
-/**
- * A result is its own message here, one per result, and it must follow the
- * message that made the call. The turns arrive in order, so it does.
- *
- * There is no flag for a failed result, so the text says so instead.
- */
-const resultMessage = (part: PromptPart): WireMessage | undefined =>
-  part.kind === 'toolResult'
-    ? {
+      });
+      return undefined;
+    }
+    case 'toolResult': {
+      collected.results.push({
         role: 'tool',
         tool_call_id: part.callId,
         content: resultText(part.body, part.failed),
-      }
-    : undefined;
-
-const reasoningIn = (parts: readonly PromptPart[]): string | undefined => {
-  let text = '';
-  let present = false;
-  for (const part of parts) {
-    if (part.kind === 'reasoning') {
-      present = true;
-      text += part.text;
+      });
+      return undefined;
+    }
+    case 'reasoning': {
+      return keepReasoning ? part.text : undefined;
+    }
+    case 'redacted': {
+      return undefined;
     }
   }
-  return present ? text : undefined;
 };
 
 /**
  * One turn, as the messages this shape takes: what was said, then every result
  * it carried. A turn of nothing but results produces no message of its own,
  * because a message with no content is refused.
+ *
+ * A result is its own message here, one per result, and it must follow the
+ * message that made the call. The turns arrive in order, so it does.
+ *
+ * There is no flag for a failed result, so the text says so instead.
+ *
+ * Reasoning is not content; direct assistant turns replay it as reasoning_content.
  */
 const renderMessage = (message: PromptMessage, plainText = false): readonly WireMessage[] => {
-  const content = message.parts.map(renderPart).filter(part => part !== undefined);
-  const calls = message.parts.map(callBlock).filter(block => block !== undefined);
-  const results = message.parts.map(resultMessage).filter(item => item !== undefined);
-  const rendered =
-    plainText && content.every(part => part.type === 'text')
-      ? content.map(part => part.text).join('')
-      : content;
-  const reasoning =
-    plainText && message.role === 'assistant' ? reasoningIn(message.parts) : undefined;
+  const collected: CollectedParts = { content: [], calls: [], results: [] };
+  let reasoning: string | undefined = undefined;
+  for (const part of message.parts) {
+    const text = collectPart(part, collected, plainText && message.role === 'assistant');
+    reasoning = text === undefined ? reasoning : (reasoning ?? '') + text;
+  }
   const said: readonly WireMessage[] =
-    content.length === 0 && calls.length === 0 && reasoning === undefined
+    collected.content.length === 0 && collected.calls.length === 0 && reasoning === undefined
       ? []
       : [
           {
             role: message.role,
-            content: rendered,
-            ...(calls.length === 0 ? {} : { tool_calls: calls }),
+            content:
+              plainText && collected.content.every(part => part.type === 'text')
+                ? collected.content.map(part => part.text).join('')
+                : collected.content,
+            ...(collected.calls.length === 0 ? {} : { tool_calls: collected.calls }),
             ...(reasoning === undefined ? {} : { reasoning_content: reasoning }),
           },
         ];
-  return [...said, ...results];
+  return [...said, ...collected.results];
 };
 
 /** A tool, as this shape takes one: a function, wrapped in an envelope. */

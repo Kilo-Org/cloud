@@ -1067,6 +1067,11 @@ export const emailCodes = uts.table(
     index('email_codes_lookup_idx')
       .using('btree', table.emailHash, table.purpose, table.createdAt)
       .where(sql`(status = 'pending'::uts.email_code_status)`),
+    index('email_codes_open_sign_in_email_idx')
+      .using('btree', table.email)
+      .where(
+        sql`((purpose = ANY (ARRAY['sign_in'::uts.email_code_purpose, 'mailbox_recovery'::uts.email_code_purpose])) AND (status = ANY (ARRAY['pending'::uts.email_code_status, 'exhausted'::uts.email_code_status])))`
+      ),
     foreignKey({
       columns: [table.accountId],
       foreignColumns: [accounts.id],

@@ -53,11 +53,13 @@ export function directoryIdOf(event: Event): string | null {
  * Maps one WorkOS directory event onto the app's internal endpoints and
  * applies it.
  *
- * The calls an event maps to run in order and stop at the first that is not
- * `applied`: a membership add whose group upsert conflicted has nothing to add
- * the user to. The caller commits the cursor only when every call applied, so
- * a partial event replays in full — which is safe, because every route is an
- * idempotent upsert keyed on a WorkOS identifier.
+ * An event stops at the first call that is not `applied`. A membership add
+ * issues its group and user upserts concurrently, because they touch
+ * independent rows and are idempotent, then adds the membership only once both
+ * applied: a conflicted prerequisite leaves nothing to add the user to. The
+ * caller commits the cursor only when every call applied, so a partial event
+ * replays in full — which is safe, because every route is an idempotent upsert
+ * keyed on a WorkOS identifier.
  *
  * Total, like `callApp`: an unexpected throw becomes an outcome for *this*
  * event rather than unwinding into the poll's catch, where it would be

@@ -48,7 +48,8 @@ one.
 
 The budget is checked **before every event**, not only before every page. A
 page is up to 100 events and a single `dsync.group.user_added` issues three
-sequential calls each bounded by `REQUEST_TIMEOUT_MS`, so a per-page check
+calls each bounded by `REQUEST_TIMEOUT_MS` — the group and user upserts run
+concurrently, then the membership add waits for both — so a per-page check
 alone would let one page run minutes past the budget the alarm schedule is
 built on. A drain that stops mid-page leaves the cursor at the last applied
 event and reports not caught up, so the one-second re-arm resumes from exactly

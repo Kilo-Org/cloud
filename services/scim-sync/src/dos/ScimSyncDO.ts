@@ -203,11 +203,12 @@ export class ScimSyncDO extends DurableObject<Env> {
 
         for (const event of page.data) {
           // Per event, not only per page: a page is up to `PAGE_LIMIT` events
-          // and one `dsync.group.user_added` issues three sequential calls,
-          // each bounded by `REQUEST_TIMEOUT_MS`, so checking only in the
-          // outer `while` lets one page run minutes past the budget the alarm
-          // schedule is built on. Stopping here leaves the cursor where the
-          // last applied event put it, and the next alarm resumes from there.
+          // and one `dsync.group.user_added` issues three calls, each bounded
+          // by `REQUEST_TIMEOUT_MS` — its group and user upserts concurrently,
+          // then the membership add — so checking only in the outer `while`
+          // lets one page run minutes past the budget the alarm schedule is
+          // built on. Stopping here leaves the cursor where the last applied
+          // event put it, and the next alarm resumes from there.
           if (Date.now() >= deadline) {
             budgetSpent = true;
             // Not caught up, whatever this page's length said: it still has

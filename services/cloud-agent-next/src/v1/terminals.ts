@@ -10,7 +10,7 @@ import {
 import { assertWorkspaceEntitled } from './admission.js';
 import type { V1Auth } from './auth.js';
 import { V1Failure, invalid, notFound, parseBody, readJsonBody } from './errors.js';
-import { json, requireAuth, type V1Handler } from './http.js';
+import { json, type V1Handler } from './http.js';
 import { claimIdempotency, readIdempotencyKey, replayResponse } from './idempotency.js';
 import { controlError, requireReady } from './sandbox-ready.js';
 import { terminalCreateSchema } from './schemas.js';
@@ -195,9 +195,8 @@ export function relayAuthorized(
 }
 
 export const terminalHandlers: Readonly<Record<TerminalRouteId, V1Handler>> = {
-  'POST /v1/sandboxes/:id/terminals': async c => {
+  'POST /v1/sandboxes/:id/terminals': async (c, auth) => {
     const id = c.req.param('id') ?? '';
-    const auth = requireAuth(c);
     const body = parseBody(terminalCreateSchema, await readJsonBody(c.req.raw, CREATE_BODY_BYTES));
     const handle = await requireSandbox(c.env, auth, id);
     const key = readIdempotencyKey(c.req.raw);
@@ -233,9 +232,8 @@ export const terminalHandlers: Readonly<Record<TerminalRouteId, V1Handler>> = {
     }
   },
 
-  'GET /v1/sandboxes/:id/terminals/:tid/connect': async c => {
+  'GET /v1/sandboxes/:id/terminals/:tid/connect': async (c, auth) => {
     const id = c.req.param('id') ?? '';
-    const auth = requireAuth(c);
     if (c.req.header('Upgrade')?.toLowerCase() !== 'websocket') {
       throw invalid('upgrade_required', 'Connect with a WebSocket upgrade');
     }
@@ -259,9 +257,8 @@ export const terminalHandlers: Readonly<Record<TerminalRouteId, V1Handler>> = {
     return new Response(null, { status: 101, webSocket: pair[0] });
   },
 
-  'DELETE /v1/sandboxes/:id/terminals/:tid': async c => {
+  'DELETE /v1/sandboxes/:id/terminals/:tid': async (c, auth) => {
     const id = c.req.param('id') ?? '';
-    const auth = requireAuth(c);
     const terminalId = terminalIdOf(c.req.param('tid'));
     const handle = await requireSandbox(c.env, auth, id, 'cleanup');
     if (handle.status === 'stopped') throw notFound('No such terminal');

@@ -29,7 +29,7 @@ import {
   updateProfileBodySchema,
 } from './config-schemas.js';
 import { conflict, forbidden, invalid, notFound, parseBody, readJsonBody } from './errors.js';
-import { json, requireAuth, type V1Handler } from './http.js';
+import { json, type V1Handler } from './http.js';
 
 /** A profile create may carry up to 50 variables and 20 commands in one transaction. */
 export const PROFILE_BODY_BYTES = 1_024 * 1_024;
@@ -123,16 +123,14 @@ function sqlState(error: unknown): string | null {
 }
 
 export const profileHandlers = {
-  'GET /v1/profiles': async c => {
-    const auth = requireAuth(c);
+  'GET /v1/profiles': async (c, auth) => {
     const items = await listProfiles(getPgDb(c.env), profileOwner(auth)).catch(
       mapConfigServiceFailure
     );
     return json(profileListResponseSchema.parse({ items }));
   },
 
-  'POST /v1/profiles': async c => {
-    const auth = requireAuth(c);
+  'POST /v1/profiles': async (c, auth) => {
     const body = parseBody(
       createProfileBodySchema,
       await readJsonBody(c.req.raw, PROFILE_BODY_BYTES)
@@ -226,8 +224,7 @@ export const profileHandlers = {
     }
   },
 
-  'GET /v1/profiles/:id': async c => {
-    const auth = requireAuth(c);
+  'GET /v1/profiles/:id': async (c, auth) => {
     const id = c.req.param('id') ?? '';
     if (!isUuid(id)) throw notFound('No such profile');
     const owner = profileOwner(auth);
@@ -259,8 +256,7 @@ export const profileHandlers = {
     return json(profileResponseSchema.parse(profile));
   },
 
-  'PATCH /v1/profiles/:id': async c => {
-    const auth = requireAuth(c);
+  'PATCH /v1/profiles/:id': async (c, auth) => {
     const id = c.req.param('id') ?? '';
     const body = parseBody(
       updateProfileBodySchema,
@@ -282,8 +278,7 @@ export const profileHandlers = {
     return json(successResponseSchema.parse({ success: true }));
   },
 
-  'DELETE /v1/profiles/:id': async c => {
-    const auth = requireAuth(c);
+  'DELETE /v1/profiles/:id': async (c, auth) => {
     const id = c.req.param('id') ?? '';
     const owner = await requireProfileAccess(c.env, auth, id, 'manage');
     await deleteProfile(getPgDb(c.env), id, owner).catch(error => {

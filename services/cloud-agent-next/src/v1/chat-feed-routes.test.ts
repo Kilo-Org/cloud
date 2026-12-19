@@ -5,7 +5,7 @@ import type { HonoContext } from '../hono-context.js';
 import type { V1Auth } from './auth.js';
 import { decodeChatCursor, encodeChatCursor } from './chat-feed-schemas.js';
 import { authenticationUnavailable, notFound, V1Failure } from './errors.js';
-import { rememberAuth } from './http.js';
+import type { V1Handler } from './http.js';
 import { FACTORY_WORKFLOW_ROUTES } from './scopes.js';
 
 const stub = {
@@ -39,13 +39,18 @@ function workflowAuth(revalidate: V1Auth['revalidate']): V1Auth {
   };
 }
 
-function context(url: string, params: Record<string, string>, auth = owner): Context<HonoContext> {
-  const raw = new Request(url);
-  rememberAuth(raw, auth);
+type TestContext = Context<HonoContext> & { v1Auth: V1Auth };
+
+function context(url: string, params: Record<string, string>, auth = owner): TestContext {
   return {
     env: {},
-    req: { url, raw, param: (name: string) => params[name] },
-  } as unknown as Context<HonoContext>;
+    v1Auth: auth,
+    req: { url, raw: new Request(url), param: (name: string) => params[name] },
+  } as unknown as TestContext;
+}
+
+function withAuth(handler: V1Handler): (c: TestContext) => Promise<Response> {
+  return c => handler(c, c.v1Auth);
 }
 
 async function failure(promise: Promise<Response>): Promise<V1Failure> {
@@ -73,7 +78,7 @@ describe('the chat feed cursor', () => {
 });
 
 describe('GET /v1/chats/:id/events', () => {
-  const events = chatFeedHandlers['GET /v1/chats/:id/events'];
+  const events = withAuth(chatFeedHandlers['GET /v1/chats/:id/events']);
 
   it('refuses a foreign cursor before it reads the chat', async () => {
     const error = await failure(
@@ -166,7 +171,7 @@ describe('GET /v1/chats/:id/events', () => {
 });
 
 describe('GET /v1/chats/:id/tools/:ref', () => {
-  const tools = chatFeedHandlers['GET /v1/chats/:id/tools/:ref'];
+  const tools = withAuth(chatFeedHandlers['GET /v1/chats/:id/tools/:ref']);
 
   it('does not opt into Factory workflow authentication', () => {
     expect(FACTORY_WORKFLOW_ROUTES.has('GET /v1/chats/:id/tools/:ref')).toBe(false);
@@ -178,6 +183,15 @@ describe('GET /v1/chats/:id/tools/:ref', () => {
     );
     expect(error.status).toBe(404);
     expect(stub.readToolRef).not.toHaveBeenCalled();
+  });
+
+  it('uses the verified auth supplied by the caller', async () => {
+    const auth = workflowAuth(async () => true);
+    stub.readToolRef.mockResolvedValue({ kind: 'not_found' });
+    await failure(
+      tools(context('https://x.test/v1/chats/chat-1/tools/ref', { id: 'chat-1', ref: 'ref' }, auth))
+    );
+    expect(requireChat).toHaveBeenCalledWith(expect.anything(), auth, 'chat-1');
   });
 
   it('returns the output with truncation metadata', async () => {
@@ -211,7 +225,7 @@ describe('GET /v1/chats/:id/tools/:ref', () => {
 });
 
 describe('GET /v1/chats/:id/turns/:messageId/digest', () => {
-  const digest = chatFeedHandlers['GET /v1/chats/:id/turns/:messageId/digest'];
+  const digest = withAuth(chatFeedHandlers['GET /v1/chats/:id/turns/:messageId/digest']);
 
   it.each([false, authenticationUnavailable()])(
     'fails closed when the workflow cannot be revalidated: %s',

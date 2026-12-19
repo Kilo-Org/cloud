@@ -22,7 +22,6 @@ import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import type * as SandboxControlStubModule from '../sandbox-control/stub.js';
 import type { V1Auth } from './auth.js';
 import { V1Failure } from './errors.js';
-import { rememberAuth } from './http.js';
 import { relayAuthorized, terminalHandlers } from './terminals.js';
 
 type Listener = (event: unknown) => void;
@@ -443,7 +442,6 @@ describe('relayAuthorized', () => {
         previewCredential: { exp: Math.floor(Date.now() / 1000) + 3600 },
         revalidate: async () => true,
       } as V1Auth;
-      rememberAuth(request, connectAuth);
       const context = {
         env: {},
         req: {
@@ -467,7 +465,8 @@ describe('relayAuthorized', () => {
       });
 
       const response = await terminalHandlers['GET /v1/sandboxes/:id/terminals/:tid/connect'](
-        context as never
+        context as never,
+        connectAuth
       );
       expect(response.status).toBe(101);
       expect(mocks.assertWorkspaceEntitled).toHaveBeenCalledTimes(1);

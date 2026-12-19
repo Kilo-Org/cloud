@@ -75,7 +75,7 @@ import {
   readJsonBody,
 } from './errors.js';
 import { environmentSecretPins } from './environment-secret-pins.js';
-import { json, requireAuth, type V1Handler } from './http.js';
+import { json, type V1Handler } from './http.js';
 
 /** A create or update may carry 50 secrets of up to 8 KiB; JSON keeps it under this bound. */
 export const ENVIRONMENT_BODY_BYTES = 1_024 * 1_024;
@@ -376,16 +376,14 @@ function v1Identity(
  * Postgres commit.
  */
 export const environmentHandlers = {
-  'GET /v1/environments': async c => {
-    const auth = requireAuth(c);
+  'GET /v1/environments': async (c, auth) => {
     const items = await listEnvironmentsForOwner(getPgDb(c.env), environmentOwner(auth)).catch(
       mapConfigServiceFailure
     );
     return json(environmentListResponseSchema.parse({ items }));
   },
 
-  'POST /v1/environments': async c => {
-    const auth = requireAuth(c);
+  'POST /v1/environments': async (c, auth) => {
     const body = parseBody(
       createEnvironmentBodySchema,
       await readJsonBody(c.req.raw, ENVIRONMENT_BODY_BYTES)
@@ -498,8 +496,7 @@ export const environmentHandlers = {
     }
   },
 
-  'GET /v1/environments/:id': async c => {
-    const auth = requireAuth(c);
+  'GET /v1/environments/:id': async (c, auth) => {
     const id = c.req.param('id') ?? '';
     await requireEnvironmentAccess(c.env, auth, id, 'read');
     const environment = await getEnvironment(getPgDb(c.env), id, environmentOwner(auth)).catch(
@@ -508,8 +505,7 @@ export const environmentHandlers = {
     return json(environmentResponseSchema.parse(environment));
   },
 
-  'PATCH /v1/environments/:id': async c => {
-    const auth = requireAuth(c);
+  'PATCH /v1/environments/:id': async (c, auth) => {
     const id = c.req.param('id') ?? '';
     await requireEnvironmentAccess(c.env, auth, id, 'manage');
     const body = parseBody(
@@ -578,8 +574,7 @@ export const environmentHandlers = {
     );
   },
 
-  'DELETE /v1/environments/:id': async c => {
-    const auth = requireAuth(c);
+  'DELETE /v1/environments/:id': async (c, auth) => {
     const id = c.req.param('id') ?? '';
     // PostgreSQL matches a UUID regardless of case; the build coordinator is named by the
     // stored canonical id, the same one every build route uses.

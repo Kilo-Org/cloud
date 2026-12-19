@@ -215,6 +215,7 @@ it.each(['sleep', 'stay-awake'] as const)(
           },
         },
       });
+      expect(process.env.KILO_CLOUD_WAKEUP_SECRET).toBeUndefined();
 
       const due = new Date(dueAt).toISOString();
       const modeLabel = mode === 'sleep' ? 'Sleep' : 'Stay awake';
@@ -318,7 +319,7 @@ it('strips wakeup variables from disabled routes', async () => {
   }
 });
 
-it('revokes a runtime key credential once its last session is released', async () => {
+it('keeps a runtime key credential when a session releases while a sibling prepares', async () => {
   const wakeups = createWrapperWakeups({
     clear: () => undefined,
     report: () => undefined,
@@ -331,26 +332,40 @@ it('revokes a runtime key credential once its last session is released', async (
   } as ControlPlaneRouteSpec;
   try {
     const first = await wakeups.environment(spec, 'workspace', {});
-    const firstSecret = first.KILO_CLOUD_WAKEUP_SECRET;
-    wakeups.release(spec.sessionId);
-    const afterEarlyRelease = await wakeups.environment(spec, 'workspace', {});
-    expect(afterEarlyRelease.KILO_CLOUD_WAKEUP_SECRET).not.toBe(firstSecret);
-
+    const shared = first.KILO_CLOUD_WAKEUP_SECRET;
     wakeups.register(spec, 'workspace');
-    const shared = afterEarlyRelease.KILO_CLOUD_WAKEUP_SECRET;
+
+    wakeups.release(spec.sessionId);
     const siblingEnv = await wakeups.environment(sibling, 'workspace', {});
     expect(siblingEnv.KILO_CLOUD_WAKEUP_SECRET).toBe(shared);
-    wakeups.register(sibling, 'workspace');
 
-    wakeups.release(spec.sessionId);
-    expect((await wakeups.environment(sibling, 'workspace', {})).KILO_CLOUD_WAKEUP_SECRET).toBe(
+    wakeups.register(sibling, 'workspace');
+    expect((await wakeups.environment(spec, 'workspace', {})).KILO_CLOUD_WAKEUP_SECRET).toBe(
       shared
     );
 
-    wakeups.release(sibling.sessionId);
+    wakeups.releaseKey('workspace');
     expect((await wakeups.environment(sibling, 'workspace', {})).KILO_CLOUD_WAKEUP_SECRET).not.toBe(
       shared
     );
+  } finally {
+    await wakeups.stop();
+  }
+});
+
+it('revokes a runtime key credential after a preparation that never commits', async () => {
+  const wakeups = createWrapperWakeups({
+    clear: () => undefined,
+    report: () => undefined,
+    send: () => false,
+  });
+  try {
+    const failed = await wakeups.environment(spec, 'workspace', {});
+    const failedSecret = failed.KILO_CLOUD_WAKEUP_SECRET;
+    wakeups.release(spec.sessionId);
+    wakeups.releaseKey('workspace');
+    const next = await wakeups.environment(spec, 'workspace', {});
+    expect(next.KILO_CLOUD_WAKEUP_SECRET).not.toBe(failedSecret);
   } finally {
     await wakeups.stop();
   }

@@ -29,8 +29,6 @@ export function createWrapperWakeups(options: {
   requestTimeoutMs?: number;
 }) {
   const credentials = new Map<string, string>();
-  const keySessions = new Map<string, Set<string>>();
-  const sessionKeys = new Map<string, Set<string>>();
   const routes = new Map<
     string,
     { spec: ControlPlaneRouteSpec; key: string; pendingId?: string }
@@ -125,35 +123,12 @@ export function createWrapperWakeups(options: {
     for (const settle of requests.values()) settle(unavailable, 'closed');
   }
 
-  function track(sessionId: string, key: string) {
-    let sessions = keySessions.get(key);
-    if (!sessions) {
-      sessions = new Set();
-      keySessions.set(key, sessions);
-    }
-    sessions.add(sessionId);
-    let keys = sessionKeys.get(sessionId);
-    if (!keys) {
-      keys = new Set();
-      sessionKeys.set(sessionId, keys);
-    }
-    keys.add(key);
-  }
-
   function release(sessionId: string) {
     for (const [id, entry] of routes) if (entry.spec.sessionId === sessionId) routes.delete(id);
-    const keys = sessionKeys.get(sessionId);
-    if (!keys) return;
-    sessionKeys.delete(sessionId);
-    for (const key of keys) {
-      const sessions = keySessions.get(key);
-      if (!sessions) continue;
-      sessions.delete(sessionId);
-      if (sessions.size === 0) {
-        keySessions.delete(key);
-        credentials.delete(key);
-      }
-    }
+  }
+
+  function releaseKey(key: string) {
+    credentials.delete(key);
   }
 
   return {
@@ -172,7 +147,6 @@ export function createWrapperWakeups(options: {
         secret = randomBytes(32).toString('base64url');
         credentials.set(key, secret);
       }
-      track(spec.sessionId, key);
       return {
         ...trustedEnv,
         KILO_CLOUD_WAKEUP_SECRET: secret,
@@ -184,12 +158,10 @@ export function createWrapperWakeups(options: {
     },
     register(spec: ControlPlaneRouteSpec, key: string) {
       if (!spec.cloudWakeup) release(spec.sessionId);
-      else {
-        track(spec.sessionId, key);
-        if (!routes.has(spec.kiloSessionId)) routes.set(spec.kiloSessionId, { spec, key });
-      }
+      else if (!routes.has(spec.kiloSessionId)) routes.set(spec.kiloSessionId, { spec, key });
     },
     release,
+    releaseKey,
     result(frame: Extract<ControlPlaneWrapperFrame, { type: 'wakeup.result' }>) {
       requests.get(frame.requestId)?.(frame.result);
     },
@@ -208,8 +180,6 @@ export function createWrapperWakeups(options: {
     async stop() {
       disconnected();
       routes.clear();
-      keySessions.clear();
-      sessionKeys.clear();
       credentials.clear();
       await endpoint?.stop(true);
       if (plugin) await rm((await plugin).root, { recursive: true, force: true });

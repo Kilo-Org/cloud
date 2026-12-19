@@ -7,6 +7,7 @@ export default {
     const secret = wakeupSecret || process.env.KILO_CLOUD_WAKEUP_SECRET;
     if (!secret) throw new Error('Cloud wakeup secret is not configured.');
     wakeupSecret = secret;
+    process.env.KILO_CLOUD_WAKEUP_SECRET = '';
     delete process.env.KILO_CLOUD_WAKEUP_SECRET;
     const activeGoals = new Set();
     const lifetime = new AbortController();

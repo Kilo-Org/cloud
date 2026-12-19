@@ -292,8 +292,6 @@ const FORBIDDEN_STATUS = 403;
  *   localized copy and treat `FORBIDDEN` as terminal (no retry is offered).
  * - `codeReviews.get` / `githubPrReview.listChecks`: the screens classify
  *   `FORBIDDEN` into a rendered permission state.
- * - `user.unlinkAuthProvider`: the login-methods screen maps the refusal to
- *   its own catalog copy and state.
  * Procedures not listed stay reported: their `FORBIDDEN` also comes from the
  * organization access middleware, where it still names a state worth
  * reporting. The one outage typed as a refusal — a failed support-grant
@@ -308,7 +306,6 @@ const HANDLED_FORBIDDEN_PROCEDURES: ReadonlySet<string> = new Set([
   'organizations.securityAgent.saveConfig',
   'codeReviews.get',
   'githubPrReview.listChecks',
-  'user.unlinkAuthProvider',
 ]);
 
 /**

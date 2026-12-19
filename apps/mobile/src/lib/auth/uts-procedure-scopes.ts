@@ -34,7 +34,6 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'user.revokeCurrentDeviceSession': 'kilo-api:account-security.write',
   'user.revokeDeviceSessionById': 'kilo-api:account-security.write',
   'user.signOutBrowserSessions': 'kilo-api:account-security.write',
-  'user.unlinkAuthProvider': 'kilo-api:account-security.write',
   'userExports.createDownload': 'kilo-api:account-security.write',
   'userExports.list': 'kilo-api:account-security.write',
   'userExports.request': 'kilo-api:account-security.write',

@@ -2,7 +2,8 @@ import { describe, expect, test } from 'vitest';
 import type { WorkerDb } from '@kilocode/db';
 import { agent_environment_profiles } from '@kilocode/db/schema';
 import { SQL } from 'drizzle-orm';
-import { PgDialect } from 'drizzle-orm/pg-core';
+import { PgDialect, type PgTable } from 'drizzle-orm/pg-core';
+import { drizzle } from 'drizzle-orm/node-postgres';
 import {
   applyDefaultProfile,
   getProfileOverview,
@@ -48,13 +49,13 @@ function createSelectTestDb(rows: unknown[]) {
   return { db, queries };
 }
 
-function renderSubqueries(selection: Record<string, unknown>): string {
-  const dialect = new PgDialect();
-  return Object.values(selection)
-    .filter((value): value is SQL => value instanceof SQL)
-    .map(value => dialect.sqlToQuery(value).sql)
-    .join('\n')
-    .toLowerCase();
+function renderQuerySql(selection: Record<string, unknown>, table: unknown): string {
+  const queryDb = drizzle({ client: {} as never });
+  const query = queryDb
+    .select(selection as Record<string, SQL>)
+    .from(table as PgTable)
+    .getSQL();
+  return new PgDialect().sqlToQuery(query).sql.toLowerCase();
 }
 
 function assertOwnershipFilter(condition: unknown, profileId: string, owner: ProfileOwner) {
@@ -92,7 +93,7 @@ describe('profile listing queries', () => {
 
     expect(queries).toHaveLength(1);
     expect(queries[0].table).toBe(agent_environment_profiles);
-    expect(renderSubqueries(queries[0].selection)).toBe('');
+    expect(renderQuerySql(queries[0].selection, queries[0].table)).not.toContain('count(*)');
   });
 
   test('listProfiles folds all child-table counts into one parent SELECT', async () => {
@@ -123,7 +124,7 @@ describe('profile listing queries', () => {
 
     expect(queries).toHaveLength(1);
     expect(queries[0].table).toBe(agent_environment_profiles);
-    const rendered = renderSubqueries(queries[0].selection);
+    const rendered = renderQuerySql(queries[0].selection, queries[0].table);
     expect(rendered.match(/count\(\*\)::int/g)).toHaveLength(7);
     for (const table of CHILD_TABLES) {
       expect(rendered).toContain(
@@ -166,7 +167,7 @@ describe('profile listing queries', () => {
     expect(queries).toHaveLength(1);
     expect(queries[0].table).toBe(agent_environment_profiles);
     assertOwnershipFilter(queries[0].where, metadataRow.id, OWNER);
-    const rendered = renderSubqueries(queries[0].selection);
+    const rendered = renderQuerySql(queries[0].selection, queries[0].table);
     expect(rendered.match(/count\(\*\)::int/g)).toHaveLength(7);
     for (const table of CHILD_TABLES) {
       expect(rendered).toContain(

@@ -7,6 +7,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { openPaidDatabase } from '../test/paid-benchmark-d1';
 import { sqliteD1 } from '../test/sqlite-d1';
+import { PARKED_REQUESTED_AT } from './paid-case-store';
 import type { MeasuredCase } from './measurement-revision';
 import {
   buildPaidBenchmarkPlan,
@@ -1044,6 +1045,33 @@ describe('platform ownership', () => {
     expect(outcome.plan.counts).toEqual({ reused: 0, covered: 9, shared: 0, exclusive: 0 });
     expect(outcome.plan.estimateMicrodollars).toBe(0);
     expect(outcome.plan.maximumMicrodollars).toBe(0);
+  });
+
+  it('quotes a parked platform-requested pair at normal user cost', async () => {
+    const { db, sqlite } = openPaidDatabase();
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, requested_at,
+            updated_at, platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/alpha', 'high', ?, 3, 'pending', ?, ?, 1, 0)`
+      )
+      .run(ENGINE, PARKED_REQUESTED_AT, PARKED_REQUESTED_AT);
+    const outcome = await buildPaidBenchmarkPlan(
+      { db, env: { KILO_WEB_API_BASE_URL: 'https://web.test' }, fetchImpl: fetchCatalog() },
+      {
+        context: context([{ kind: 'gateway', model: 'vendor/alpha' }]),
+        engineIdentity: ENGINE,
+        projectId: PROJECT_ID,
+        config: CONFIG,
+        cases: CASES,
+      }
+    );
+    expect(outcome.status).toBe('ready');
+    if (outcome.status !== 'ready') return;
+    expect(outcome.plan.counts).toEqual({ reused: 0, covered: 0, shared: 0, exclusive: 9 });
+    expect(outcome.plan.estimateMicrodollars).toBeGreaterThan(0);
+    expect(outcome.plan.maximumMicrodollars).toBeGreaterThan(0);
   });
 
   it('does not treat another engine or repetition count as platform-owned', async () => {

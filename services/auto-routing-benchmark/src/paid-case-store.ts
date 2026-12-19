@@ -57,6 +57,22 @@ export type PaidCreditOwner = {
   ownerId: string;
 };
 
+/**
+ * `requested_at` of work that is parked: earlier than any cutover, so the drain's
+ * `requested_at >= cutover` filter never picks it up. An explicit admin requeue or a new
+ * membership commit re-stamps it.
+ */
+export const PARKED_REQUESTED_AT = '1970-01-01T00:00:00.000Z';
+
+/**
+ * SQL predicate for a profile row that is live platform ownership: requested for the
+ * platform, not parked, and requested at or after the paid cutover. Requires the profile
+ * table to be aliased as `profile`. The cutover probe is an uncorrelated scalar subquery.
+ */
+export const LIVE_PLATFORM_PROFILE_SQL = `profile.platform_requested = 1
+  AND profile.requested_at <> '${PARKED_REQUESTED_AT}'
+  AND profile.requested_at >= COALESCE((SELECT cutover_at FROM benchmark_cutover WHERE id = 1), '')`;
+
 export type PaidCaseKey = {
   engineIdentity: string;
   model: string;
@@ -2329,7 +2345,7 @@ export function platformCoverageStatements(
               AND profile.variant = ?
               AND profile.engine_identity = ?
               AND profile.repetitions = ?
-              AND profile.platform_requested = 1
+              AND ${LIVE_PLATFORM_PROFILE_SQL}
           )`
       )
       .bind(

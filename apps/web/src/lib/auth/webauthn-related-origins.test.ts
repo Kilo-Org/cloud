@@ -7,9 +7,7 @@ jest.mock('@kilocode/web-shared/lib/constants', () => ({ APP_URL: 'https://app.k
 
 // This repo's transform does not hoist `jest.mock` above the static imports, so the route, which
 // reads the mocked `APP_URL`, is required here.
-const { GET, OPTIONS } = jest.requireActual<typeof RouteModule>(
-  '@/app/.well-known/webauthn/route'
-);
+const { GET, OPTIONS } = jest.requireActual<typeof RouteModule>('@/app/.well-known/webauthn/route');
 
 // The production UTS relying-party configuration (`services/uts/wrangler.jsonc`): its
 // `WEBAUTHN_RP_ID` is the app host, and its `WEBAUTHN_ORIGINS` is the issuer origin. Staging UTS

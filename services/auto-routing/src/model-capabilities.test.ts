@@ -36,8 +36,8 @@ const SAMPLE_ROUTING_TABLE: RoutingTable = {
   },
 };
 
-// Stateful KV double: `getWithMetadata` is what writeBack reads to recover
-// the union's original expiry, so every double must implement it.
+// Stateful KV double: `getWithMetadata` supplies the union's original expiry
+// to the read-through cache, so every double must implement it.
 function makeKv(initial?: Record<string, string>): {
   kv: KVNamespace;
   store: Map<string, string>;
@@ -218,7 +218,7 @@ describe('getModelCapabilities', () => {
     const second = await getModelCapabilities(env, { routingTable: table });
     expect(second).toBe(first);
     expect(routeReads).toBe(1);
-    expect(kv.get).toHaveBeenCalledTimes(1);
+    expect(kv.getWithMetadata).toHaveBeenCalledTimes(1);
   });
 
   it('folds image_url to image in the capability set', async () => {
@@ -292,6 +292,7 @@ describe('getModelCapabilities', () => {
     const env = {
       AUTO_ROUTING_CONFIG: {
         get: vi.fn(async () => null),
+        getWithMetadata: vi.fn(async () => ({ value: null, metadata: null })),
         put,
       } as unknown as KVNamespace,
       HYPERDRIVE: { connectionString: 'postgres://worker' } as Hyperdrive,
@@ -325,6 +326,7 @@ describe('getModelCapabilities', () => {
     const env = {
       AUTO_ROUTING_CONFIG: {
         get: vi.fn(async () => null),
+        getWithMetadata: vi.fn(async () => ({ value: null, metadata: null })),
         put,
       } as unknown as KVNamespace,
       HYPERDRIVE: { connectionString: 'postgres://worker' } as Hyperdrive,
@@ -604,6 +606,10 @@ describe('getModelCapabilities', () => {
       expect(options.expirationTtl).toBe(1800);
       // The original stamp is carried forward, so the next fill shrinks again.
       expect(options.metadata).toEqual({ writtenAt });
+      // The read-through hit supplied writtenAt; write-back must not re-read
+      // the same key solely to recover the metadata.
+      expect(kv.getWithMetadata).toHaveBeenCalledTimes(1);
+      expect(kv.get).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
@@ -678,10 +684,9 @@ describe('getModelCapabilities', () => {
 
   it('distinguishes an unavailable routing table from a genuinely empty one when caching capabilities', async () => {
     const put = vi.fn(async () => undefined);
-    const get = vi.fn(async () => null);
     const getWithMetadata = vi.fn(async () => ({ value: null, metadata: null }));
     const env = makeEnv(null);
-    env.AUTO_ROUTING_CONFIG = { get, getWithMetadata, put } as unknown as KVNamespace;
+    env.AUTO_ROUTING_CONFIG = { getWithMetadata, put } as unknown as KVNamespace;
 
     // (a) Routing table is unavailable: queryAllIds returns null, so the origin
     // value for kvReadThrough is null and the model_capabilities_v2 key is NOT
@@ -697,7 +702,7 @@ describe('getModelCapabilities', () => {
     clearModelCapabilitiesCache();
     const second = await getModelCapabilities(env, { additionalModelIds: ['byok/private-model'] });
     expect(second.size).toBe(0);
-    expect(get).toHaveBeenCalledTimes(2);
+    expect(getWithMetadata).toHaveBeenCalledTimes(2);
     const capabilityPutsAfter = put.mock.calls.filter(
       (call: unknown[]) => call[0] === 'model_capabilities_v2'
     );
@@ -706,7 +711,7 @@ describe('getModelCapabilities', () => {
     // (b) Routing table resolves successfully but has zero candidates: this is
     // real data, not a failure, so the empty map IS written to KV.
     put.mockClear();
-    get.mockClear();
+    getWithMetadata.mockClear();
     clearModelCapabilitiesCache();
     clearRoutingTableCache();
     mockGetRoutingTable.mockResolvedValue({
@@ -731,6 +736,7 @@ describe('getModelCapabilities', () => {
     const env = {
       AUTO_ROUTING_CONFIG: {
         get: vi.fn(async () => null),
+        getWithMetadata: vi.fn(async () => ({ value: null, metadata: null })),
         put: vi.fn(async () => undefined),
       } as unknown as KVNamespace,
       HYPERDRIVE: { connectionString: 'postgres://worker' } as Hyperdrive,
@@ -828,7 +834,7 @@ describe('getModelCapabilities', () => {
     expect(second.get('a/chat')).toBe(firstRow);
     expect(second.get('a/chat')?.inputModalities).toBe(firstModalities);
     expect(dbWhere).not.toHaveBeenCalled();
-    expect(kv.get).toHaveBeenCalledTimes(1);
+    expect(kv.getWithMetadata).toHaveBeenCalledTimes(1);
   });
 
   it('shallow-copies a partial miss without mutating the cached map or row references', async () => {

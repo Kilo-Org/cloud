@@ -91,6 +91,10 @@ function makeEnv(opts: {
     STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     AUTO_ROUTING_CONFIG: {
       get: configGet,
+      getWithMetadata: async (key: string) => ({
+        value: await configGet(key),
+        metadata: null,
+      }),
       put: configPut,
     },
     BENCHMARK_SERVICE: {
@@ -133,6 +137,9 @@ describe('classifier config', () => {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       AUTO_ROUTING_CONFIG: {
         get: configGet,
+        getWithMetadata: async () => {
+          throw new Error('KV unavailable');
+        },
         put: vi.fn(async () => {}),
       } as unknown as KVNamespace,
       BENCHMARK_SERVICE: { fetch: vi.fn() } as unknown as Fetcher,

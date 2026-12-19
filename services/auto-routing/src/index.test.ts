@@ -91,6 +91,10 @@ const env = {
   KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
   AUTO_ROUTING_CONFIG: {
     get: configGet,
+    getWithMetadata: async (key: string) => ({
+      value: await configGet(key),
+      metadata: null,
+    }),
     delete: configDelete,
     put: configPut,
   },
@@ -1529,7 +1533,11 @@ describe('auto routing worker', () => {
         await expect(response.json()).resolves.toMatchObject({
           decision: { model: expected, tableVersion: `platform-${router}` },
         });
-        expect(modeConfigIdFromName).toHaveBeenCalledWith('user:user-1');
+        if (orgMode) {
+          expect(modeConfigIdFromName).not.toHaveBeenCalledWith('user:user-1');
+        } else {
+          expect(modeConfigIdFromName).toHaveBeenCalledWith('user:user-1');
+        }
         expect(modeConfigIdFromName).toHaveBeenCalledWith(
           'org:00000000-0000-4000-8000-000000000001'
         );

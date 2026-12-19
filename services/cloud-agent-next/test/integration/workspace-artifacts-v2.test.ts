@@ -705,6 +705,60 @@ describe('workspace artifact index', () => {
     ).toEqual({ status: 'quota_exceeded' });
   });
 
+  it('allows replacing a path with a smaller file when stored totals exceed the quota', async () => {
+    const sandboxId = `artifacts_${crypto.randomUUID()}`;
+    const stub = newSandbox(sandboxId);
+    const who = identity(sandboxId);
+    await setAllocation(stub, {
+      state: 'connected',
+      allocationId: 'allocation-1',
+      wrapperId: 'wrapper-1',
+    });
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      const now = Date.now();
+      // Ten max-size files fill the total quota; the extra byte pushes stored totals over it.
+      for (let index = 0; index < 10; index += 1) {
+        db.insert(workspaceArtifacts)
+          .values({
+            relative_path: index === 0 ? 'target.bin' : `bulk/${index}.bin`,
+            object_key: `${sandboxId}/seed-${index}`,
+            content_hash: `${index}`.padStart(64, '0'),
+            size_bytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+            content_type: 'application/octet-stream',
+            updated_at: now,
+          })
+          .run();
+      }
+      db.insert(workspaceArtifacts)
+        .values({
+          relative_path: 'bulk/overflow.bin',
+          object_key: `${sandboxId}/seed-overflow`,
+          content_hash: HASH_A,
+          size_bytes: 1,
+          content_type: 'application/octet-stream',
+          updated_at: now,
+        })
+        .run();
+    });
+
+    const reserved = await stub.reserveWorkspaceArtifactUpload(who, {
+      relativePath: 'target.bin',
+      sizeBytes: 10,
+    });
+    if (reserved.status !== 'ok') throw new Error('shrink reserve failed');
+    expect(
+      await stub.commitWorkspaceArtifact(who, {
+        relativePath: 'target.bin',
+        objectKey: reserved.objectKey,
+        contentHash: HASH_B,
+        sizeBytes: 10,
+        contentType: 'application/octet-stream',
+      })
+    ).toEqual({ status: 'committed', revision: 1 });
+  });
+
   it('bounds pending reservations for uploads that never commit', async () => {
     const sandboxId = `artifacts_${crypto.randomUUID()}`;
     const stub = newSandbox(sandboxId);

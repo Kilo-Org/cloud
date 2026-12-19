@@ -158,6 +158,8 @@ export function createWorkspaceArtifactIndex(input: {
     previousSizeBytes: number | null,
     reservedBytes = 0
   ): boolean {
+    if (previousSizeBytes !== null && sizeBytes <= previousSizeBytes && reservedBytes === 0)
+      return true;
     if (previousSizeBytes === null && current.count + 1 > WORKSPACE_ARTIFACT_MAX_FILES)
       return false;
     const growth = Math.max(0, sizeBytes - (previousSizeBytes ?? 0));

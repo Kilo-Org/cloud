@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { generateKeyPairSync } from 'node:crypto';
 import { decryptKeyedEnvelope } from '@kilocode/encryption';
 import { createWebKmsEncrypter } from '@/lib/gcp/kms-envelope';

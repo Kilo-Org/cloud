@@ -230,10 +230,8 @@ describe('workspace artifact helpers', () => {
   it('accepts an optional validated content hash on reserve input', () => {
     const hash = 'a'.repeat(64);
     expect(
-      workspaceArtifactReserveInputSchema.safeParse({
-        relativePath: 'report.txt',
-        sizeBytes: 4,
-      }).success
+      workspaceArtifactReserveInputSchema.safeParse({ relativePath: 'report.txt', sizeBytes: 4 })
+        .success
     ).toBe(true);
     expect(
       workspaceArtifactReserveInputSchema.safeParse({

@@ -283,13 +283,14 @@ describe('report outbox metadata index', () => {
     try {
       const { entries, storage } = trackedMemoryStorage();
       let obligation = 0;
+      let countDuringSend = -1;
       const outbox = createReportOutbox({
         storage,
         getQueue: () =>
           ({
             send: async () => {
               vi.setSystemTime(6_001);
-              expect(outbox.pendingCount()).toBe(2);
+              countDuringSend = outbox.pendingCount();
             },
           }) as never,
         createObligationId: () => `obligation-${++obligation}`,
@@ -306,6 +307,7 @@ describe('report outbox metadata index', () => {
 
       await outbox.repair(1_000);
 
+      expect(countDuringSend).toBe(2);
       expect(entries.has(laterKey)).toBe(false);
       expect(outbox.pendingCount()).toBe(0);
       expect(outbox.nextDueAt()).toBeUndefined();

@@ -5,7 +5,12 @@ import {
   decryptGitTokenKmsEnvelope,
   GIT_TOKEN_KMS_SCM_OAUTH_KEY_NAME,
 } from './kms-envelope';
-import { fakeKmsBinding, tamperKmsEnvelope } from './kms-test-fixture';
+import {
+  fakeKmsBinding,
+  relabelKmsEnvelopeKey,
+  tamperKmsEnvelope,
+  type FakeKmsFailure,
+} from './kms-test-fixture';
 
 describe('git-token-service KMS envelope factories', () => {
   it('returns null without the KMS_GCP binding', () => {
@@ -48,32 +53,49 @@ describe('decryptGitTokenKmsEnvelope', () => {
     expect(result).toEqual({ status: 'available', plaintext: 'gho_secret' });
   });
 
-  it('classifies every failure without falling back or echoing the envelope', async () => {
+  it('proves a row unreadable only from the stored envelope or a Cloud KMS 400', async () => {
     const kms = fakeKmsBinding();
     const envelope = await kms.seal('gho_secret', aad);
     const env = { KMS_GCP: kms.binding };
-    const unreadable = [
-      [envelope, 'scm-oauth:v1:user-2'],
-      [tamperKmsEnvelope(envelope), aad],
-      [JSON.stringify({ scheme: 'gcp-kms-aes-256-gcm' }), aad],
-    ];
 
-    expect(await decryptGitTokenKmsEnvelope({}, envelope, aad)).toEqual({
+    expect(
+      await decryptGitTokenKmsEnvelope(env, JSON.stringify({ scheme: 'gcp-kms-aes-256-gcm' }), aad)
+    ).toEqual({ status: 'unreadable', proof: 'stored_envelope' });
+    expect(await decryptGitTokenKmsEnvelope(env, tamperKmsEnvelope(envelope), aad)).toEqual({
+      status: 'unreadable',
+      proof: 'stored_envelope',
+    });
+    expect(await decryptGitTokenKmsEnvelope(env, envelope, 'scm-oauth:v1:user-2')).toEqual({
+      status: 'unreadable',
+      proof: 'kms_rejected',
+    });
+  });
+
+  it('refuses an envelope wrapped by another CryptoKey before any Cloud KMS call', async () => {
+    const kms = fakeKmsBinding();
+    const relabeled = relabelKmsEnvelopeKey(await kms.seal('gho_secret', aad));
+    kms.calls.length = 0;
+
+    expect(await decryptGitTokenKmsEnvelope({ KMS_GCP: kms.binding }, relabeled, aad)).toEqual({
       status: 'configuration_error',
     });
-    for (const [value, readAad] of unreadable) {
-      expect(await decryptGitTokenKmsEnvelope(env, value, readAad)).toEqual({
-        status: 'unreadable',
-      });
-    }
+    expect(kms.calls).toEqual([]);
+  });
 
-    kms.failWith(403);
-    expect(await decryptGitTokenKmsEnvelope(env, envelope, aad)).toEqual({
-      status: 'configuration_error',
-    });
-    kms.failWith(503);
-    expect(await decryptGitTokenKmsEnvelope(env, envelope, aad)).toEqual({
-      status: 'temporarily_unavailable',
-    });
+  it.each<[string, FakeKmsFailure | 'unbound', string]>([
+    ['a missing binding', 'unbound', 'configuration_error'],
+    ['a refused identity', 403, 'configuration_error'],
+    ['a missing CryptoKey', 404, 'configuration_error'],
+    ['a redirect', 302, 'configuration_error'],
+    ['an outage', 503, 'temporarily_unavailable'],
+    ['a malformed 200 answer', 'malformed', 'temporarily_unavailable'],
+    ['a response CRC32C mismatch', 'bad_crc', 'temporarily_unavailable'],
+  ])('never reports %s as unreadable', async (_case, failure, status) => {
+    const kms = fakeKmsBinding();
+    const envelope = await kms.seal('gho_secret', aad);
+    if (failure !== 'unbound') kms.failWith(failure);
+
+    const env = failure === 'unbound' ? {} : { KMS_GCP: kms.binding };
+    expect(await decryptGitTokenKmsEnvelope(env, envelope, aad)).toEqual({ status });
   });
 });

@@ -516,6 +516,7 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
     const currentTime = (this.dependencies.now ?? (() => new Date()))();
     const decrypted = await this.decrypt(candidate);
     if (decrypted.status === 'temporarily_unavailable') return decrypted;
+    if (decrypted.status === 'reconnect_required') return decrypted;
     if (decrypted.status === 'unreadable') {
       await this.invalidateWithStore(
         store,
@@ -584,6 +585,7 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
     | { status: 'available'; token: string }
     | { status: 'temporarily_unavailable' }
     | { status: 'unreadable' }
+    | { status: 'reconnect_required' }
   > {
     const aad = buildBitbucketWorkspaceAccessTokenAad({
       organizationId: candidate.organizationId,
@@ -592,13 +594,22 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
       credentialVersion: candidate.credentialVersion,
     });
     if (classifyEnvelope(candidate.tokenEncrypted) === 'gcp-kms') {
-      // `unreadable` invalidates the row, so only a failed authentication of
-      // the envelope or AAD reaches it; a KMS outage or refused identity never does.
+      // `unreadable` invalidates the row. A KMS row reaches it only when the stored
+      // value is not a well-formed envelope, its payload fails local AES-GCM
+      // authentication, or the authenticated token is not a Bitbucket access token.
+      // A Cloud KMS 400 is either an AAD mismatch or a key-side refusal such as a
+      // disabled version; the client cannot tell them apart, so it asks for a
+      // reconnect without invalidating. Every outage, identity refusal, wrong
+      // CryptoKey, or unusable Cloud KMS answer is temporarily unavailable.
       const result = await decryptGitTokenKmsEnvelope(this.env, candidate.tokenEncrypted, aad);
       if (result.status === 'configuration_error' || result.status === 'temporarily_unavailable') {
         return temporarilyUnavailable(`kms_${result.status}`);
       }
-      if (result.status === 'unreadable') return result;
+      if (result.status === 'unreadable') {
+        return result.proof === 'stored_envelope'
+          ? { status: 'unreadable' }
+          : { status: 'reconnect_required' };
+      }
       return acceptedWorkspaceToken(result.plaintext);
     }
 

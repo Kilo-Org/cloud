@@ -153,9 +153,11 @@ export class GitHubAppCredentialLifecycle {
   }
 
   /**
-   * A KMS row never loads the RSA keys. A transient Cloud KMS failure is not a
-   * credential verdict, so it surfaces as `temporarily_unavailable` instead of
-   * falling back to the managed installation token or revoking the grant.
+   * A KMS row never loads the RSA keys. Neither a Cloud KMS outage nor a KMS
+   * misconfiguration (missing binding, refused identity, wrong CryptoKey) is a
+   * verdict on the credential, so both surface as `temporarily_unavailable`: a
+   * `CredentialSelectionError` would silently fall back to the managed
+   * installation token.
    */
   private async decryptKmsCredential(
     encrypted: string,
@@ -171,7 +173,6 @@ export class GitHubAppCredentialLifecycle {
       case 'available':
         return result.plaintext;
       case 'configuration_error':
-        throw new CredentialSelectionError('credential_configuration_error');
       case 'temporarily_unavailable':
         throw new Error('temporarily_unavailable');
       case 'unreadable':

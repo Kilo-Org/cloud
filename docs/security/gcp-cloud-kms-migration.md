@@ -82,13 +82,27 @@ Every Wave 1 reader routes on `classifyEnvelope` before it loads an RSA key. A
 `gcp-kms` row decrypts with the row's existing AAD and never falls back to RSA;
 `legacy-rsa` and `unknown` rows keep the unchanged RSA path. No writer changes.
 
-| Reader | KMS failure mapping |
-|:---|:---|
-| `git-token-service` GitHub user credentials (`access`, `refresh`, `signing_key`) | binding absent or `auth`/`configuration`: `credential_configuration_error`; `transient`: `temporarily_unavailable` (no managed-token fallback); `format`/`rejected`/`integrity`: `credential_unreadable` |
-| `git-token-service` GitLab `decrypt` / `auditDecrypt` | binding absent, `auth`, `configuration`, `transient`: `temporarily_unavailable` / `configuration_error`; `format`/`rejected`/`integrity`: `unreadable` / `decrypt_failed` |
-| `git-token-service` Bitbucket OAuth | binding absent, `auth`, `configuration`, `transient`: `temporarily_unavailable`; `format`/`rejected`/`integrity`: `reconnect_required` |
-| `git-token-service` Bitbucket workspace token | binding absent, `auth`, `configuration`, `transient`: `temporarily_unavailable` (never invalidates the row); `format`/`rejected`/`integrity`: `encryption_unreadable` invalidation |
-| `apps/web` Slack OAuth | `transient`: `SlackCredentialKeysetReadError` (retryable); every other failure: `SlackCredentialDecryptionError` |
+`git-token-service` validates the stored envelope and its CryptoKey before any
+Cloud KMS call (`decryptGitTokenKmsEnvelope`), then sorts every failure into one
+of three classes:
+
+- **Configuration:** the `KMS_GCP` binding is absent, Cloud KMS refuses the
+  identity (401/403), answers with a redirect or a non-400 4xx (404), or the
+  envelope names a CryptoKey other than `scm-oauth`.
+- **Unavailable:** Cloud KMS stays unavailable after retries (429, 5xx,
+  transport), or its answer is unusable (bad JSON, too large, wrong DEK length,
+  CRC32C mismatch).
+- **Unreadable:** the stored value is not a well-formed envelope, its payload
+  fails local AES-GCM authentication, or Cloud KMS answers 400 to the unwrap
+  (an AAD mismatch, but also a key-side refusal such as a disabled version).
+
+| Reader | Configuration | Unavailable | Unreadable |
+|:---|:---|:---|:---|
+| GitHub user credentials (`access`, `refresh`, `signing_key`) | `temporarily_unavailable` (no managed-token fallback) | `temporarily_unavailable` | `credential_unreadable` |
+| GitLab `decrypt` / `auditDecrypt` | `temporarily_unavailable` / `configuration_error` | `temporarily_unavailable` / `configuration_error` | `unreadable` / `decrypt_failed` |
+| Bitbucket OAuth | `temporarily_unavailable` | `temporarily_unavailable` | `reconnect_required` |
+| Bitbucket workspace token | `temporarily_unavailable` | `temporarily_unavailable` | stored envelope or local AES-GCM failure: `encryption_unreadable` invalidation; Cloud KMS 400: `reconnect_required` without invalidation |
+| `apps/web` Slack OAuth (own mapping) | `SlackCredentialDecryptionError` | `transient`: `SlackCredentialKeysetReadError` (retryable); unusable answer: `SlackCredentialDecryptionError` | `SlackCredentialDecryptionError` |
 
 `slack-oauth` needs one extra step before its writer moves: the Slack Web API
 client still runs in `apps/web` and reads `slack_oauth_credentials`. Keep that

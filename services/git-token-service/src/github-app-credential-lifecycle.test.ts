@@ -6,7 +6,12 @@ import {
   GitHubAppCredentialLifecycle,
   type AuthorizationRow,
 } from './github-app-credential-lifecycle.js';
-import { fakeKmsBinding, forbiddenSts, tamperKmsEnvelope } from './kms-test-fixture';
+import {
+  fakeKmsBinding,
+  forbiddenSts,
+  relabelKmsEnvelopeKey,
+  tamperKmsEnvelope,
+} from './kms-test-fixture';
 import { testSts } from './sts-test-fixture';
 
 const EGRESS_ORIGIN = 'https://egress.example.com';
@@ -125,33 +130,32 @@ describe('GitHub App credential dual-read', () => {
     expect(reads).toEqual([]);
   });
 
-  it('reports a missing or refused KMS identity as a configuration error', async () => {
-    const kms = fakeKmsBinding();
-    const { sts, reads } = forbiddenSts();
-    const row = authorizationRow({ access: await kms.seal('ghu_access', credentialAad('access')) });
+  it.each([
+    ['a missing binding', 'unbound' as const, false],
+    ['a refused identity', 403, false],
+    ['a redirect', 302, false],
+    ['a missing CryptoKey', 404, false],
+    ['an outage', 503, false],
+    ['another CryptoKey', null, true],
+  ])(
+    'keeps %s retryable so the grant never falls back to the managed token',
+    async (_case, failure, relabel) => {
+      const kms = fakeKmsBinding();
+      const { sts, reads } = forbiddenSts();
+      const sealed = await kms.seal('ghu_access', credentialAad('access'));
+      const row = authorizationRow({ access: relabel ? relabelKmsEnvelopeKey(sealed) : sealed });
+      if (typeof failure === 'number') kms.failWith(failure);
+      const env = failure === 'unbound' ? { STS: sts } : { KMS_GCP: kms.binding, STS: sts };
 
-    await expect(kmsLifecycle({ STS: sts }).decrypt(row, 'access')).rejects.toEqual(
-      reason('credential_configuration_error')
-    );
-    kms.failWith(403);
-    await expect(
-      kmsLifecycle({ KMS_GCP: kms.binding, STS: sts }).decrypt(row, 'access')
-    ).rejects.toEqual(reason('credential_configuration_error'));
-    expect(reads).toEqual([]);
-  });
+      const outcome = await kmsLifecycle(env)
+        .decrypt(row, 'access')
+        .catch((error: unknown) => error);
 
-  it('keeps a transient KMS outage retryable instead of a credential verdict', async () => {
-    const kms = fakeKmsBinding();
-    const row = authorizationRow({ access: await kms.seal('ghu_access', credentialAad('access')) });
-    kms.failWith(503);
-
-    const failure = await kmsLifecycle({ KMS_GCP: kms.binding, STS: forbiddenSts().sts })
-      .decrypt(row, 'access')
-      .catch((error: unknown) => error);
-
-    expect(failure).not.toBeInstanceOf(CredentialSelectionError);
-    expect(failure).toEqual(new Error('temporarily_unavailable'));
-  });
+      expect(outcome).not.toBeInstanceOf(CredentialSelectionError);
+      expect(outcome).toEqual(new Error('temporarily_unavailable'));
+      expect(reads).toEqual([]);
+    }
+  );
 
   it('still opens a legacy RSA row with the KMS binding present', async () => {
     const kms = fakeKmsBinding();

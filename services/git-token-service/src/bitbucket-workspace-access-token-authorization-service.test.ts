@@ -11,7 +11,13 @@ import {
   type BitbucketWorkspaceAccessTokenInvalidationReason,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { describe, expect, it } from 'vitest';
-import { fakeKmsBinding, forbiddenSts, tamperKmsEnvelope } from './kms-test-fixture';
+import {
+  fakeKmsBinding,
+  forbiddenSts,
+  relabelKmsEnvelopeKey,
+  tamperKmsEnvelope,
+  type FakeKmsFailure,
+} from './kms-test-fixture';
 import {
   BitbucketWorkspaceAccessTokenAuthorizationService,
   buildBitbucketWorkspaceAccessTokenAuthorizationQuery,
@@ -615,18 +621,20 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService dual-read', () => {
     expect(reads).toEqual([]);
   });
 
-  it.each([
-    ['another credential generation', 'ATCT-kms-token', workspaceAad(2), false],
-    ['a tampered payload', 'ATCT-kms-token', workspaceAad(3), true],
-    ['a token outside the Bitbucket family', 'ghp_not-bitbucket', workspaceAad(3), false],
+  it.each<[string, (seal: (token: string) => Promise<string>) => Promise<string>]>([
+    [
+      'a malformed stored envelope',
+      async () => JSON.stringify({ scheme: 'gcp-kms-aes-256-gcm', version: 1 }),
+    ],
+    ['a tampered payload', async seal => tamperKmsEnvelope(await seal('ATCT-kms-token'))],
+    ['a token outside the Bitbucket family', seal => seal('ghp_not-bitbucket')],
   ])(
-    'generation-fences encryption_unreadable for a KMS row sealed under %s, never trying RSA',
-    async (_case, token, aad, tamper) => {
+    'generation-fences encryption_unreadable for a KMS row with %s, never trying RSA',
+    async (_case, storedValue) => {
       const kms = fakeKmsBinding();
       const { sts, reads } = forbiddenSts();
-      const sealed = await kms.seal(token, aad);
       const unreadableCandidate = candidate({
-        tokenEncrypted: tamper ? tamperKmsEnvelope(sealed) : sealed,
+        tokenEncrypted: await storedValue(token => kms.seal(token, workspaceAad(3))),
       });
       const store = new StatefulAuthorizationStore(unreadableCandidate);
 
@@ -645,21 +653,41 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService dual-read', () => {
     }
   );
 
-  it.each([
-    ['a missing binding', null],
-    ['a refused identity', 403],
-    ['an outage', 503],
-  ])('never invalidates a KMS row for %s', async (_case, status) => {
+  it('asks for a reconnect without invalidating when Cloud KMS rejects the AAD (400)', async () => {
     const kms = fakeKmsBinding();
     const { sts, reads } = forbiddenSts();
     const store = new StatefulAuthorizationStore(
-      candidate({ tokenEncrypted: await kms.seal('ATCT-kms-token', workspaceAad(3)) })
+      candidate({ tokenEncrypted: await kms.seal('ATCT-kms-token', workspaceAad(2)) })
     );
-    kms.failWith(status);
+
+    await expect(
+      service(store, { KMS_GCP: kms.binding, STS: sts }).getAuthorization(request)
+    ).resolves.toEqual({ status: 'reconnect_required' });
+    expect(store.used).toEqual([]);
+    expect(store.invalidations).toEqual([]);
+    expect(reads).toEqual([]);
+  });
+
+  it.each<[string, FakeKmsFailure | 'unbound' | 'other_key']>([
+    ['a missing binding', 'unbound'],
+    ['an envelope wrapped by another CryptoKey', 'other_key'],
+    ['a refused identity', 403],
+    ['a missing CryptoKey (404)', 404],
+    ['a redirect (302)', 302],
+    ['an outage', 503],
+    ['a malformed 200 answer', 'malformed'],
+    ['a response CRC32C mismatch', 'bad_crc'],
+  ])('never invalidates a KMS row for %s', async (_case, failure) => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const sealed = await kms.seal('ATCT-kms-token', workspaceAad(3));
+    const tokenEncrypted = failure === 'other_key' ? relabelKmsEnvelopeKey(sealed) : sealed;
+    const store = new StatefulAuthorizationStore(candidate({ tokenEncrypted }));
+    if (failure !== 'unbound' && failure !== 'other_key') kms.failWith(failure);
 
     await expect(
       service(store, {
-        ...(status === null ? {} : { KMS_GCP: kms.binding }),
+        ...(failure === 'unbound' ? {} : { KMS_GCP: kms.binding }),
         STS: sts,
       }).getAuthorization(request)
     ).resolves.toEqual({ status: 'temporarily_unavailable' });

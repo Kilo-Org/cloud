@@ -16,24 +16,31 @@ const unb64 = (value: string) => Uint8Array.from(Buffer.from(value, 'base64'));
 export type FakeKmsCall = { url: string; authorization: string | null };
 
 /**
+ * An HTTP status for every later call (`Retry-After: 0`), a 200 whose body is not a
+ * decrypt answer (`malformed`), or a decrypt answer whose plaintext CRC32C is wrong
+ * (`bad_crc`).
+ */
+export type FakeKmsFailure = number | 'malformed' | 'bad_crc';
+
+/**
  * Fake Cloud KMS behind a federated binding: wraps a DEK under (key, AAD) in
  * memory and refuses an unwrap under any other key or AAD, as Cloud KMS does.
- * `failWith` answers every later call with that HTTP status (`Retry-After: 0`).
  */
 export function fakeKmsBinding() {
   const calls: FakeKmsCall[] = [];
   const wrapped = new Map<string, { key: string; aad: string; dek: string }>();
-  let failureStatus: number | null = null;
+  let failure: FakeKmsFailure | null = null;
   const binding: GcpFederatedBinding = {
     async fetch(input, init) {
       const url = String(input instanceof Request ? input.url : input);
       calls.push({ url, authorization: new Headers(init?.headers).get('authorization') });
-      if (failureStatus !== null) {
+      if (typeof failure === 'number') {
         return Response.json(
-          { error: { code: failureStatus, message: 'synthetic failure' } },
-          { status: failureStatus, headers: { 'Retry-After': '0' } }
+          { error: { code: failure, message: 'synthetic failure' } },
+          { status: failure, headers: { 'Retry-After': '0' } }
         );
       }
+      if (failure === 'malformed') return Response.json({ unexpected: true });
       const match = /^https:\/\/cloudkms\.googleapis\.com\/v1\/(.+):(encrypt|decrypt)$/.exec(url);
       if (!match) return new Response('not found', { status: 404 });
       const [, key, operation] = match;
@@ -63,14 +70,19 @@ export function fakeKmsBinding() {
           { status: 400 }
         );
       }
-      return Response.json({ plaintext: entry.dek, plaintextCrc32c: crc32c(unb64(entry.dek)) });
+      const plaintextCrc32c = crc32c(unb64(entry.dek));
+      return Response.json({
+        plaintext: entry.dek,
+        plaintextCrc32c:
+          failure === 'bad_crc' ? String((Number(plaintextCrc32c) + 1) % 2 ** 32) : plaintextCrc32c,
+      });
     },
   };
   return {
     binding,
     calls,
-    failWith(status: number | null) {
-      failureStatus = status;
+    failWith(next: FakeKmsFailure | null) {
+      failure = next;
     },
     /** Writes a `gcp-kms` envelope through the production `scm-oauth` encrypter. */
     async seal(plaintext: string, aad: string): Promise<string> {
@@ -79,6 +91,18 @@ export function fakeKmsBinding() {
       return encrypter.encrypt(plaintext, aad);
     },
   };
+}
+
+/** Re-labels a sealed envelope as wrapped by another kilo-envelopes CryptoKey. */
+export function relabelKmsEnvelopeKey(envelope: string): string {
+  const parsed = JSON.parse(envelope) as { kmsKeyVersionName: string };
+  return JSON.stringify({
+    ...parsed,
+    kmsKeyVersionName: parsed.kmsKeyVersionName.replace(
+      '/cryptoKeys/scm-oauth/',
+      '/cryptoKeys/byoc-credentials/'
+    ),
+  });
 }
 
 /** Flips one byte of the sealed payload while keeping the `gcp-kms` scheme. */

@@ -5,10 +5,10 @@ import {
   BROWSER_TOOL_MESSAGE,
   DISPOSE_BROWSER_CALLER_MESSAGE,
   RELEASE_BROWSER_CALLER_MESSAGE,
-  parseTabDebuggerResponse,
 } from '@/src/shared/tab-debugger';
 import type { BrowserTabTakeOverRequest, EvalTabResult } from '@/src/shared/tab-debugger';
 import { requestTabTakeOver } from './browser-tab-takeover';
+import { sendTabDebuggerMessage } from './tab-debugger-transport';
 
 type BrowserToolCallOutcome =
   | { readonly kind: 'result'; readonly result: EvalTabResult }
@@ -32,17 +32,18 @@ const sendBrowserToolCall = async (
   { caller, safeMode }: BrowserToolCallTarget,
   takeOver: boolean
 ): Promise<BrowserToolCallOutcome> => {
-  const response: unknown = await browser.runtime.sendMessage({
-    arguments: event.arguments,
-    caller,
-    safeMode,
-    tabId: event.tabId,
-    takeOver,
-    tool: event.name,
-    type: BROWSER_TOOL_MESSAGE,
-  });
-
-  const parsedResponse = parseTabDebuggerResponse(response, BROWSER_TOOL_MESSAGE);
+  const parsedResponse = await sendTabDebuggerMessage(
+    {
+      arguments: event.arguments,
+      caller,
+      safeMode,
+      tabId: event.tabId,
+      takeOver,
+      tool: event.name,
+      type: BROWSER_TOOL_MESSAGE,
+    },
+    'Failed to run the browser tool.'
+  );
   if (!parsedResponse.ok) {
     throw new Error(parsedResponse.error);
   }

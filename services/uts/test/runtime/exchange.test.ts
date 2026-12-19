@@ -167,9 +167,25 @@ describe('work source exchange', () => {
             if (input.grantId !== grant || input.target !== target)
               return { outcome: 'invalid_grant' };
             if (!input.linkValidated) {
-              return { outcome: 'validate_link', parent_grant_id: parent, org_id: org, root };
+              const validation = await input.validateLink?.({
+                grant_id: parent,
+                root,
+                org,
+                target,
+                scope,
+              });
+              if (validation !== 'valid') return { outcome: 'invalid_grant' };
             }
-            return input.resolvedSubject === resolved
+            let resolvedSubject = input.resolvedSubject;
+            if (resolvedSubject === null) {
+              const principal = await input.resolvePrincipal?.({
+                org,
+                target: target.split(':', 2).join(':'),
+                grant_id: grant,
+              });
+              resolvedSubject = principal?.status === 'resolved' ? principal.subject : null;
+            }
+            return resolvedSubject === resolved
               ? {
                   outcome: 'issued',
                   token_id: crypto.randomUUID(),
@@ -177,7 +193,7 @@ describe('work source exchange', () => {
                   subject_id: resolved,
                   parent_grant_id: parent,
                 }
-              : { outcome: 'resolve_principal', org_id: org };
+              : { outcome: 'invalid_grant' };
           },
           revoke: async () => ({ outcome: 'not_found', feed_entries: [] }),
         },

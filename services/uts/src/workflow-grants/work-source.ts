@@ -212,38 +212,22 @@ export async function exchangeWorkSource(input: {
   const invalid = () => oauthError('invalid_grant', 400, 'the work source is invalid or revoked');
   const lookup = { environment: config.environment, actor, rule, grantId, target };
   try {
-    let linkValidated = false;
-    let stored = await service.store.exchange({ ...lookup, resolvedSubject: null, linkValidated });
-    if (stored.outcome === 'validate_link') {
-      const link = WorkGrantLinkSchema.safeParse({
-        grant_id: stored.parent_grant_id,
-        root: stored.root,
-        org: stored.org_id,
-        target,
-        scope: rule.targetScope,
-      });
-      if (!link.success) return invalid();
-      const validation = await service.validateLink(link.data);
-      if (validation === 'unavailable') return temporarilyUnavailable();
-      if (validation !== 'valid') return invalid();
-      linkValidated = true;
-      stored = await service.store.exchange({ ...lookup, resolvedSubject: null, linkValidated });
-    }
-    if (stored.outcome === 'resolve_principal') {
-      const request = SecurityPrincipalRequestSchema.parse({
-        org: stored.org_id,
-        target: target.split(':', 2).join(':'),
-        grant_id: grantId,
-      });
-      const resolved = await service.resolvePrincipal(request);
-      if (resolved.status === 'unavailable') return temporarilyUnavailable();
-      if (resolved.status !== 'resolved') return invalid();
-      stored = await service.store.exchange({
-        ...lookup,
-        resolvedSubject: resolved.subject,
-        linkValidated,
-      });
-    }
+    const stored = await service.store.exchange({
+      ...lookup,
+      resolvedSubject: null,
+      linkValidated: false,
+      validateLink: async input => {
+        const link = WorkGrantLinkSchema.safeParse(input);
+        return link.success ? await service.validateLink(link.data) : 'not_found';
+      },
+      resolvePrincipal: async input => {
+        const request = SecurityPrincipalRequestSchema.safeParse(input);
+        return request.success
+          ? await service.resolvePrincipal(request.data)
+          : { status: 'not_found' as const };
+      },
+    });
+    if (stored.outcome === 'unavailable') return temporarilyUnavailable();
     if (stored.outcome !== 'issued') return invalid();
     const lifetime = Math.min(input.maximumLifetime, UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS);
     const scope = rule.targetScope;

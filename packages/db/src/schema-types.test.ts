@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@jest/globals';
+import { describe, expect, it, test } from '@jest/globals';
 import { z } from 'zod';
 import {
   BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS,

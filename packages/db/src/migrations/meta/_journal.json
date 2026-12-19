@@ -3662,6 +3662,13 @@
       "when": 1797620000009,
       "tag": "0522_credit_transactions_positive_expiry_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 523,
+      "version": "7",
+      "when": 1797620000010,
+      "tag": "0523_restrict_organization_local_session_sync_policy_roles",
+      "breakpoints": true
     }
   ]
 }

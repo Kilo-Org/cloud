@@ -222,6 +222,136 @@ function parseRetryAfterMs(header: string | null, now: number): number | null {
   return Math.max(0, date - now);
 }
 
+type LinkPages = { next: number | null; last: number | null };
+
+function splitLinkEntries(header: string): string[] {
+  const entries: string[] = [];
+  let start = 0;
+  let inAngle = false;
+  let inQuote = false;
+  let escaped = false;
+  for (let index = 0; index < header.length; index++) {
+    const char = header[index];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (inQuote) {
+      if (char === '\\') escaped = true;
+      else if (char === '"') inQuote = false;
+      continue;
+    }
+    if (inAngle) {
+      if (char === '>') inAngle = false;
+      continue;
+    }
+    if (char === '<') {
+      inAngle = true;
+      continue;
+    }
+    if (char === '"') {
+      inQuote = true;
+      continue;
+    }
+    if (char === ',') {
+      entries.push(header.slice(start, index));
+      start = index + 1;
+    }
+  }
+  entries.push(header.slice(start));
+  return entries;
+}
+
+function parseLinkParams(input: string): Record<string, string> {
+  const params: Record<string, string> = {};
+  let index = 0;
+  while (index < input.length) {
+    while (index < input.length && (input[index] === ';' || /\s/.test(input[index]))) index++;
+    if (index >= input.length) break;
+    const keyStart = index;
+    while (
+      index < input.length &&
+      input[index] !== '=' &&
+      input[index] !== ';' &&
+      !/\s/.test(input[index])
+    ) {
+      index++;
+    }
+    const key = input.slice(keyStart, index).toLowerCase();
+    while (index < input.length && /\s/.test(input[index])) index++;
+    if (input[index] !== '=') continue;
+    index++;
+    while (index < input.length && /\s/.test(input[index])) index++;
+    let value = '';
+    if (input[index] === '"') {
+      index++;
+      while (index < input.length) {
+        const char = input[index];
+        if (char === '\\' && index + 1 < input.length) {
+          value += input[index + 1];
+          index += 2;
+          continue;
+        }
+        if (char === '"') {
+          index++;
+          break;
+        }
+        value += char;
+        index++;
+      }
+    } else {
+      const valueStart = index;
+      while (index < input.length && input[index] !== ';' && !/\s/.test(input[index])) index++;
+      value = input.slice(valueStart, index);
+    }
+    if (key.length > 0) params[key] = value;
+  }
+  return params;
+}
+
+function parseLinkPage(rawUrl: string): number | null {
+  let url: URL;
+  try {
+    url = new URL(rawUrl, 'https://api.github.com');
+  } catch {
+    return null;
+  }
+  const values = url.searchParams.getAll('page');
+  if (values.length !== 1 || !/^[1-9]\d*$/.test(values[0])) return null;
+  const page = Number(values[0]);
+  return Number.isSafeInteger(page) ? page : null;
+}
+
+function parseLinkHeader(header: string | null): LinkPages | null {
+  if (header === null || header.trim().length === 0) return null;
+  let valid = false;
+  let sawNext = false;
+  let next: number | null = null;
+  let last: number | null = null;
+  for (const rawEntry of splitLinkEntries(header)) {
+    const entry = rawEntry.trim();
+    if (!entry.startsWith('<')) continue;
+    const close = entry.indexOf('>');
+    if (close < 0) continue;
+    const rawUrl = entry.slice(1, close).trim();
+    if (rawUrl.length === 0) continue;
+    const params = parseLinkParams(entry.slice(close + 1));
+    const rels = (params.rel ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (rels.length === 0) continue;
+    valid = true;
+    if (rels.includes('next')) {
+      sawNext = true;
+      if (next === null) next = parseLinkPage(rawUrl);
+    }
+    if (rels.includes('last') && last === null) {
+      last = parseLinkPage(rawUrl);
+    }
+  }
+  if (!valid) return null;
+  if (sawNext && next === null) return null;
+  return { next, last };
+}
+
 function githubHeaders(token: string): Record<string, string> {
   return {
     Authorization: `Bearer ${token}`,
@@ -294,7 +424,7 @@ export function createGitHubReviewPublisher(
     method: 'GET' | 'POST' | 'PATCH',
     path: string,
     options: { signal: AbortSignal; body?: unknown; retryAllowed: boolean }
-  ): Promise<{ status: number; json: unknown }> {
+  ): Promise<{ status: number; headers: Headers; json: unknown }> {
     const response = await request(method, path, {
       signal: options.signal,
       ...(options.body !== undefined ? { body: options.body } : {}),
@@ -323,7 +453,7 @@ export function createGitHubReviewPublisher(
     if (response.status < 200 || response.status >= 300) {
       throw new GitHubReviewPublishError('unverified', `status ${response.status}`);
     }
-    return { status: response.status, json: response.json };
+    return { status: response.status, headers: response.headers, json: response.json };
   }
 
   async function verifyComment(
@@ -370,22 +500,124 @@ export function createGitHubReviewPublisher(
     const composedNew = composeReviewSummary({ modelBody: body });
     if (!composedNew.ok) throw new GitHubReviewPublishError('rejected_body');
 
+    type CommentPage = { rawCount: number; comments: GitHubComment[]; link: LinkPages | null };
     const comments: GitHubComment[] = [];
     let reachedScanLimit = false;
-    for (let page = 1; page <= MAX_ISSUE_COMMENT_PAGES; page++) {
-      if (signal.aborted) throw new GitHubReviewPublishError('unverified');
+
+    const fetchCommentPage = async (
+      page: number,
+      requestSignal: AbortSignal
+    ): Promise<CommentPage> => {
       const response = await performRequest(
         'GET',
         `/repos/${target.repo}/issues/${target.pullRequestNumber}/comments?per_page=${ISSUE_COMMENTS_PER_PAGE}&page=${page}`,
-        { signal, retryAllowed: true }
+        { signal: requestSignal, retryAllowed: true }
       );
       const pageItems = Array.isArray(response.json) ? response.json : [];
+      const pageComments: GitHubComment[] = [];
       for (const item of pageItems) {
         const parsed = GitHubCommentSchema.safeParse(item);
-        if (parsed.success) comments.push(parsed.data);
+        if (parsed.success) pageComments.push(parsed.data);
       }
-      if (pageItems.length === 0) break;
-      reachedScanLimit = page === MAX_ISSUE_COMMENT_PAGES;
+      return {
+        rawCount: pageItems.length,
+        comments: pageComments,
+        link: parseLinkHeader(response.headers.get('link')),
+      };
+    };
+
+    const appendPage = (page: CommentPage): void => {
+      for (const comment of page.comments) comments.push(comment);
+    };
+
+    if (signal.aborted) throw new GitHubReviewPublishError('unverified');
+    const firstPage = await fetchCommentPage(1, signal);
+    appendPage(firstPage);
+
+    let nextPage: number | null = null;
+    const firstLink = firstPage.link;
+    if (firstLink !== null) {
+      const advertisedNext = firstLink.next;
+      if (advertisedNext !== null && advertisedNext > 1) {
+        if (advertisedNext > MAX_ISSUE_COMMENT_PAGES) {
+          reachedScanLimit = true;
+        } else {
+          const batchEnd =
+            firstLink.last !== null && firstLink.last >= advertisedNext
+              ? Math.min(firstLink.last, MAX_ISSUE_COMMENT_PAGES)
+              : advertisedNext;
+          const pages: number[] = [];
+          for (let page = advertisedNext; page <= batchEnd; page++) pages.push(page);
+          const batchController = new AbortController();
+          const onAbort = () => batchController.abort();
+          if (signal.aborted) batchController.abort();
+          signal.addEventListener('abort', onAbort, { once: true });
+          let batchPages: CommentPage[];
+          try {
+            batchPages = await Promise.all(
+              pages.map(page => fetchCommentPage(page, batchController.signal))
+            );
+          } catch (error) {
+            batchController.abort();
+            throw error;
+          } finally {
+            signal.removeEventListener('abort', onAbort);
+          }
+          for (const page of batchPages) appendPage(page);
+          const lastFetchedPage = pages[pages.length - 1];
+          const lastPage = batchPages[batchPages.length - 1];
+          const lastLink = lastPage.link;
+          if (lastLink !== null) {
+            if (lastLink.next !== null) {
+              if (
+                lastFetchedPage >= MAX_ISSUE_COMMENT_PAGES ||
+                lastLink.next > MAX_ISSUE_COMMENT_PAGES
+              ) {
+                reachedScanLimit = true;
+              } else if (lastLink.next > lastFetchedPage) {
+                nextPage = lastLink.next;
+              }
+            }
+          } else if (lastPage.rawCount >= ISSUE_COMMENTS_PER_PAGE) {
+            if (lastFetchedPage >= MAX_ISSUE_COMMENT_PAGES) reachedScanLimit = true;
+            else nextPage = lastFetchedPage + 1;
+          }
+        }
+      }
+    } else if (firstPage.rawCount >= ISSUE_COMMENTS_PER_PAGE) {
+      if (MAX_ISSUE_COMMENT_PAGES <= 1) reachedScanLimit = true;
+      else nextPage = 2;
+    }
+
+    while (nextPage !== null) {
+      if (signal.aborted) throw new GitHubReviewPublishError('unverified');
+      const pageNumber = nextPage;
+      const page = await fetchCommentPage(pageNumber, signal);
+      appendPage(page);
+      const pageLink = page.link;
+      if (pageLink !== null) {
+        if (pageLink.next !== null) {
+          if (pageNumber >= MAX_ISSUE_COMMENT_PAGES || pageLink.next > MAX_ISSUE_COMMENT_PAGES) {
+            reachedScanLimit = true;
+            nextPage = null;
+          } else if (pageLink.next > pageNumber) {
+            nextPage = pageLink.next;
+          } else {
+            nextPage = null;
+          }
+        } else {
+          nextPage = null;
+        }
+      } else if (page.rawCount >= ISSUE_COMMENTS_PER_PAGE) {
+        if (pageNumber >= MAX_ISSUE_COMMENT_PAGES) {
+          reachedScanLimit = true;
+          nextPage = null;
+        } else {
+          nextPage = pageNumber + 1;
+        }
+      } else {
+        nextPage = null;
+      }
     }
 
     const owned = comments.filter(comment => String(comment.user?.id ?? '') === target.botUserId);

@@ -22,6 +22,7 @@ type QueryRecord = {
 
 const mocks = vi.hoisted(() => ({
   clients: 0,
+  activeClients: 0,
   transactions: 0,
   activeTransactions: 0,
   queries: [] as QueryRecord[],
@@ -42,8 +43,10 @@ vi.mock('pg', async importOriginal => {
     on() {}
     async connect() {
       this.connected = true;
+      mocks.activeClients++;
     }
     async end() {
+      if (this.connected) mocks.activeClients--;
       this.connected = false;
     }
     async query(input: string | { text?: string }) {
@@ -177,6 +180,7 @@ function deps(options: { username?: string; verifyStatus?: 'verified' | 'unavail
   const orgs = vi.fn<OrgsDirectory>(async () => {
     events.push('orgs');
     expect(mocks.activeTransactions).toBe(0);
+    expect(mocks.activeClients).toBe(0);
     return {
       outcome: 'ok',
       organizations: [{ id: ORG_ID, name: 'Acme', role: 'member', ssoEnforcement: 'optional' }],
@@ -186,6 +190,7 @@ function deps(options: { username?: string; verifyStatus?: 'verified' | 'unavail
   const validateLink = vi.fn(async () => {
     events.push('validate');
     expect(mocks.activeTransactions).toBe(0);
+    expect(mocks.activeClients).toBe(0);
     return 'valid' as const;
   });
   const verify = vi.fn<ServiceTokenVerifier>(async () => {
@@ -225,6 +230,7 @@ async function call(path: string, body: unknown, options?: Parameters<typeof dep
 
 beforeEach(() => {
   mocks.clients = 0;
+  mocks.activeClients = 0;
   mocks.transactions = 0;
   mocks.activeTransactions = 0;
   mocks.queries = [];
@@ -258,7 +264,8 @@ describe('discord stream request prefetch', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(mocks.clients).toBe(1);
+    expect(mocks.clients).toBe(2);
+    expect(mocks.activeClients).toBe(0);
     expect(mocks.transactions).toBe(1);
     expect(mocks.queries).toEqual([
       {
@@ -311,7 +318,8 @@ describe('discord stream request prefetch', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(mocks.clients).toBe(1);
+    expect(mocks.clients).toBe(3);
+    expect(mocks.activeClients).toBe(0);
     expect(mocks.queries).toEqual([
       {
         from: 'discord_run_streams',
@@ -367,7 +375,8 @@ describe('discord stream request prefetch', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(mocks.clients).toBe(1);
+    expect(mocks.clients).toBe(3);
+    expect(mocks.activeClients).toBe(0);
     expect(mocks.queries).toHaveLength(1);
     expect(mocks.queries[0]).toMatchObject({
       from: 'discord_run_stream_tickets',

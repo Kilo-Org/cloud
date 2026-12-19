@@ -54,6 +54,7 @@ export async function handleDiscordStream(
             store.drizzle(db => botRunBinding(db, input.data.runId))
           );
           if (binding === null) return invalid();
+          session.release();
           const authority = await resolveOrgAuthorityOrNull(
             ports,
             binding.accountId,
@@ -74,6 +75,7 @@ export async function handleDiscordStream(
             store.drizzle(db => discordStreamBinding(db, { reference }))
           );
           if (binding === null) return invalid();
+          session.release();
           const authority = await resolveOrgAuthorityOrNull(
             ports,
             binding.accountId,
@@ -85,6 +87,7 @@ export async function handleDiscordStream(
             )
           );
           if (!link) return invalid();
+          session.release();
           const valid = await validateLink(BotRuntimeLinkSchema.parse(link));
           if (valid !== 'valid') return valid === 'invalid' ? invalid() : temporarilyUnavailable();
           const ticket = `ds1.${randomCredential()}`;
@@ -105,6 +108,7 @@ export async function handleDiscordStream(
             store.drizzle(db => discordStreamBinding(db, { ticketHash: hash, runId }))
           );
           if (binding === null) return invalid();
+          session.release();
           const authority = await resolveOrgAuthorityOrNull(
             ports,
             binding.accountId,
@@ -116,6 +120,7 @@ export async function handleDiscordStream(
             )
           );
           if (!link) return invalid();
+          session.release();
           const valid = await validateLink(BotRuntimeLinkSchema.parse(link));
           if (valid !== 'valid') return valid === 'invalid' ? invalid() : temporarilyUnavailable();
           const row = await session.access(store =>

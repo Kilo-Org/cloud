@@ -1,13 +1,10 @@
 /* eslint-disable import/no-nodejs-modules, jest/no-conditional-in-test, max-lines */
 import { expect, test } from '@playwright/test';
-import type { BrowserContext, Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import { rm } from 'node:fs/promises';
 import { mockKiloApi } from './kilo-api-fixture';
-import {
-  launchExtensionContext,
-  seedExtensionAuth,
-  startFixtureServer,
-} from './extension-context-fixture';
+import { launchExtensionContext, startFixtureServer } from './extension-context-fixture';
+import { openAuthedSidePanel } from './side-panel-e2e-helpers';
 import {
   createNewConversation,
   delayConversationStoreHydration,
@@ -21,16 +18,6 @@ import {
   waitForActiveConversationSelectedTabId,
   waitForConversationStoreHydrationHold,
 } from './tab-selection-e2e-helpers';
-
-const openAuthedSidePanel = async (context: BrowserContext, extensionId: string): Promise<Page> => {
-  const sidePanel = await context.newPage();
-  await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
-  await seedExtensionAuth(sidePanel);
-  await sidePanel.reload();
-  await expect(sidePanel.getByLabel('New conversation')).toBeEnabled();
-
-  return sidePanel;
-};
 
 const waitForSettledTargetLabel = async (sidePanel: Page): Promise<string> => {
   await expect.poll(() => getSelectedTargetTabLabel(sidePanel), { timeout: 10_000 }).not.toBe('');

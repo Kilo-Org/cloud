@@ -33,8 +33,9 @@ import type { NormalizedPosthogEvent } from './posthog-fixture';
  * not install its own download behaviour. The extension then sees the same
  * event a user's Chrome dispatches.
  *
- * The browser is started headed: extension loading and the download manager are
- * the states this harness measures, and CI runs the suite under xvfb.
+ * The browser is started headed whenever a display is available (CI runs the
+ * suite under xvfb), falling back to `--headless=new` on headless Linux hosts
+ * without `DISPLAY` or `WAYLAND_DISPLAY`.
  */
 
 /** Where Chrome writes the debugging port it was asked for with `--remote-debugging-port=0`. */
@@ -264,6 +265,12 @@ export const launchRealDownloadBrowser = async (
   await writePreferences(userDataDir, downloadsPath, options.automaticDownloads === true);
 
   const executablePath = process.env['EXTENSION_E2E_EXECUTABLE_PATH'] ?? chromium.executablePath();
+  const headlessArgs =
+    process.platform === 'linux' &&
+    (process.env['DISPLAY'] ?? '').length === 0 &&
+    (process.env['WAYLAND_DISPLAY'] ?? '').length === 0
+      ? ['--headless=new', '--disable-dev-shm-usage']
+      : [];
   const args = [
     `--user-data-dir=${userDataDir}`,
     `--disable-extensions-except=${extensionDir}`,
@@ -275,6 +282,9 @@ export const launchRealDownloadBrowser = async (
     // Launch refuses to start on hosts whose kernel disables unprivileged user namespaces —
     // Every Ubuntu 23.10+ runner and this VM included. The profile is throwaway, holding no data.
     '--no-sandbox',
+    // CI runs the suite under xvfb so Chrome launches headed; fall back to unified headless mode on
+    // Linux hosts without a display server so direct targeted Playwright runs do not abort on startup.
+    ...headlessArgs,
     `--user-agent=${EXTENSION_E2E_USER_AGENT}`,
     ...EXTENSION_E2E_LAUNCH_ARGS,
     ...(options.extraLaunchArgs ?? []),

@@ -554,23 +554,33 @@ class FinancingRegistration(unittest.TestCase):
             self.assertEqual(len(report["cost_forecasts"]), 2)
             self.assertTrue(all(row["executable_for_current_version"] for row in report["cost_forecasts"]))
 
-    def test_financing_for_only_reuses_authorization_for_matching_grant(self):
+    def test_financing_helpers_do_not_accept_cached_authorization_snapshots(self):
         with tempfile.TemporaryDirectory() as temporary:
             path, out, manifest, plan = frozen_plan_campaign(Path(temporary))
             financing = complete_financing(path, manifest, plan, envelope="0.4")
             result = register_financing(path, financing)
             with ledger.readonly(path) as db:
                 current = ledger.effective_authorization(db)
-                other_grant = {**current, "grant_id": "different-grant"}
-                with mock.patch.object(ledger, "effective_authorization", wraps=ledger.effective_authorization) as effective:
-                    self.assertEqual(ledger.financing_for(db, result["financing_sha256"], authorization=current), financing)
-                    self.assertEqual(effective.call_count, 0)
-                    self.assertEqual(ledger.financing_for(db, result["financing_sha256"], authorization=other_grant), financing)
-                    effective.assert_called_once_with(db, current["grant_id"])
-                with mock.patch.object(ledger, "effective_authorization", wraps=ledger.effective_authorization) as effective:
-                    with self.assertRaisesRegex(ValueError, "stale"):
-                        ledger.financing_for(db, result["financing_sha256"], authorization=None)
-                    self.assertEqual(effective.call_count, 0)
+                with self.assertRaises(TypeError):
+                    ledger.financing_for(db, result["financing_sha256"], authorization=current)
+                with self.assertRaises(TypeError):
+                    ledger.require_current_financing(db, result["financing_sha256"], authorization=current)
+
+    def test_audit_reads_financing_authorization_in_one_read_transaction(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path, out, manifest, plan = frozen_plan_campaign(Path(temporary))
+            register_financing(path, complete_financing(path, manifest, plan, envelope="0.4"))
+            transactions = []
+            original = ledger._financing_for
+
+            def observed(db, financing_sha, authorization):
+                transactions.append(db.in_transaction)
+                return original(db, financing_sha, authorization)
+
+            with mock.patch.object(ledger, "_financing_for", side_effect=observed):
+                report = ledger.audit(path)
+            self.assertEqual(transactions, [True])
+            self.assertTrue(report["cost_forecasts"][0]["executable_for_current_version"])
 
 
 class WriterLock(unittest.TestCase):

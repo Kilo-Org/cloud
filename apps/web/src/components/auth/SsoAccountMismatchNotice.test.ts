@@ -15,18 +15,20 @@ jest.mock('@/components/auth/UtsSessionProvider', () => {
   const actual = jest.requireActual<Record<string, unknown>>(
     '@/components/auth/UtsSessionProvider'
   );
+  const { useRef } = jest.requireActual<typeof React>('react');
   return {
     ...actual,
-    useBrowserViewer: () => ({
-      status: mockViewer.status,
-      identityPending: mockViewer.status === 'loading',
-      id: mockViewer.kiloUserId,
-      kiloUserId: mockViewer.kiloUserId,
-      name: undefined,
-      email: undefined,
-      isAdmin: false,
-      isNewUser: false,
-    }),
+    usePinnedViewerUserId: (expectedUserId: string | undefined) => {
+      const pinned = useRef<string | undefined>(undefined);
+      const candidate = expectedUserId ?? mockViewer.kiloUserId;
+      if (pinned.current === undefined && candidate !== undefined) {
+        pinned.current = candidate;
+      }
+      return {
+        pinnedUserId: pinned.current,
+        identityPending: expectedUserId === undefined && mockViewer.status === 'loading',
+      };
+    },
   };
 });
 const mockAssign = jest.fn();

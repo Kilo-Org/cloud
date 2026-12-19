@@ -20,6 +20,7 @@ import {
   toolGrantClass,
 } from './browser-agent-checks';
 import { sensitiveTargetsOf } from './browser-agent-probes';
+import { BROWSER_TOOL_CONTRACT, SAFE_BROWSER_TOOL_NAMES } from './browser-tool-contract';
 
 const absentUrl: string | undefined = undefined;
 
@@ -47,8 +48,9 @@ describe('origin normalisation', () => {
 });
 
 describe('tool class mapping', () => {
-  it('maps the read tools to read', () => {
-    for (const name of ['browser_snapshot', 'browser_find', 'browser_take_screenshot']) {
+  it('maps every read-only contract tool to read', () => {
+    expect(SAFE_BROWSER_TOOL_NAMES.length).toBeGreaterThan(0);
+    for (const name of SAFE_BROWSER_TOOL_NAMES) {
       expect(toolGrantClass(name)).toBe('read');
     }
   });
@@ -56,6 +58,28 @@ describe('tool class mapping', () => {
   it('maps navigation to navigate', () => {
     expect(toolGrantClass('browser_navigate')).toBe('navigate');
     expect(toolGrantClass('browser_navigate_back')).toBe('navigate');
+  });
+
+  it('classifies every contract tool without drift', () => {
+    const navigateNames = new Set(['browser_navigate', 'browser_navigate_back']);
+    const readNames = new Set(SAFE_BROWSER_TOOL_NAMES);
+    const actNames = new Set(
+      BROWSER_TOOL_CONTRACT.map(entry => entry.name)
+        .filter(name => !readNames.has(name))
+        .filter(name => !navigateNames.has(name))
+    );
+    expect(new Set([...readNames, ...navigateNames, ...actNames]).size).toBe(
+      BROWSER_TOOL_CONTRACT.length
+    );
+    for (const name of readNames) {
+      expect(toolGrantClass(name)).toBe('read');
+    }
+    for (const name of navigateNames) {
+      expect(toolGrantClass(name)).toBe('navigate');
+    }
+    for (const name of actNames) {
+      expect(toolGrantClass(name)).toBe('act');
+    }
   });
 
   it('treats model-authored code as act (D11)', () => {

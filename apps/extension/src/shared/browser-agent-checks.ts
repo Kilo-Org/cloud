@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- One policy module owns grant classes, origin matching, sensitive classification, tokens and masking helpers. */
 import { z } from 'zod';
+import { SAFE_BROWSER_TOOL_NAMES } from './browser-tool-contract';
 
 /**
  * What an agent caller may do with an origin. The CLI holds the matching
@@ -75,48 +76,17 @@ export const authorizedGrantsSchema = z.array(
   z.object({ class: grantClassSchema, origin: z.string().min(1) })
 );
 
-/** The browser tools grouped by the grant each one needs. Every contract tool appears exactly once. */
-const READ_TOOL_NAMES: readonly string[] = [
-  'browser_console_messages',
-  'browser_find',
-  'browser_network_request',
-  'browser_network_requests',
-  'browser_snapshot',
-  'browser_take_screenshot',
-  'browser_wait_for',
-  'browser_webmcp_list',
-];
-
 const NAVIGATE_TOOL_NAMES: readonly string[] = ['browser_navigate', 'browser_navigate_back'];
 
 /**
- * Everything that changes the page or the browser, including the two tools
- * that run model-authored code: `browser_evaluate` and
- * `browser_run_code_unsafe` need the `act` grant (D11).
+ * Read-grant classification derives from the generated contract's read-only
+ * tools. Everything else — including the two tools that run model-authored
+ * code, `browser_evaluate` and `browser_run_code_unsafe` (D11) — defaults to
+ * the `act` grant.
  */
-const ACT_TOOL_NAMES: readonly string[] = [
-  'browser_click',
-  'browser_close',
-  'browser_drag',
-  'browser_drop',
-  'browser_evaluate',
-  'browser_file_upload',
-  'browser_fill_form',
-  'browser_handle_dialog',
-  'browser_hover',
-  'browser_press_key',
-  'browser_resize',
-  'browser_run_code_unsafe',
-  'browser_select_option',
-  'browser_tabs',
-  'browser_type',
-  'browser_webmcp_call',
-];
-
 const CLASS_BY_TOOL: ReadonlyMap<string, BrowserGrantClass> = new Map([
-  ...READ_TOOL_NAMES.map((name): [string, BrowserGrantClass] => [name, 'read']),
+  ...SAFE_BROWSER_TOOL_NAMES.map((name): [string, BrowserGrantClass] => [name, 'read']),
   ...NAVIGATE_TOOL_NAMES.map((name): [string, BrowserGrantClass] => [name, 'navigate']),
-  ...ACT_TOOL_NAMES.map((name): [string, BrowserGrantClass] => [name, 'act']),
 ]);
 
 /** The grant one browser tool needs; an unknown tool is treated as `act`, the strictest class. */
@@ -428,8 +398,8 @@ export const UNSERVED_BROWSER_TOOL_NAMES: ReadonlySet<string> = new Set([
 /**
  * The tools that run code in the page: model-authored code (`browser_evaluate`
  * and `browser_run_code_unsafe`) and page-registered code (`browser_webmcp_call`
- * runs a tool the page registered). The D11 `act` grant class is expressed by
- * `ACT_TOOL_NAMES`; this predicate decides which calls probe the page for a
+ * runs a tool the page registered). They all fall through to the D11 `act`
+ * grant class; this predicate decides which calls probe the page for a
  * sensitive field, not which grant class they need.
  */
 export const runsPageCode = (toolName: string): boolean =>

@@ -9,6 +9,7 @@ import {
   STALE_REF_ERROR,
 } from './browser-agent-checks';
 import { RETARGET_TO_CONTROL_FUNCTION } from './browser-agent-probes';
+import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
 import type { BrowserToolResolvedTarget, BrowserToolUniqueTarget } from './browser-tool-session';
 import type { EvalTabResult } from './tab-debugger';
 
@@ -45,7 +46,6 @@ export const INTERACT_BROWSER_TOOL_NAMES = [
 export type InteractBrowserToolName = (typeof INTERACT_BROWSER_TOOL_NAMES)[number];
 
 const INTERACT_BROWSER_TOOL_NAME_SET: ReadonlySet<string> = new Set(INTERACT_BROWSER_TOOL_NAMES);
-const KILO_BROWSER_TOOL_PREFIX = 'kilo_';
 
 const toUpstreamToolName = (name: string): string =>
   name.startsWith(KILO_BROWSER_TOOL_PREFIX) ? name.slice(KILO_BROWSER_TOOL_PREFIX.length) : name;

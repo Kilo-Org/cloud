@@ -23,11 +23,19 @@ const bindingSchema = z.strictObject({
   }),
 });
 
-export const handoffRequestSchema = bindingSchema.extend({
-  action: z.enum(['begin', 'status', 'revoke']),
+const verificationRequestSchema = bindingSchema.extend({
+  action: z.literal('verify'),
+  grantId: canonicalUuid,
+  integrationId: canonicalUuid,
 });
 
+export const handoffRequestSchema = z.discriminatedUnion('action', [
+  bindingSchema.extend({ action: z.enum(['begin', 'status', 'revoke']) }),
+  verificationRequestSchema,
+]);
+
 export type ApprovalBinding = z.infer<typeof bindingSchema>;
+export type DispatchVerification = Omit<z.infer<typeof verificationRequestSchema>, 'action'>;
 
 const repositorySchema = z.strictObject({
   liveInventory: z.literal(true).optional(),
@@ -45,6 +53,7 @@ const recordSchema = z.strictObject({
   expiresAt: z.int(),
   phase: z.enum(['pending', 'denied', 'refused', 'issuing', 'approved', 'revoking', 'revoked']),
   revision: z.uuid().optional(),
+  ssoPolicyPin: z.string().optional(),
 });
 
 export type Approval = z.infer<typeof recordSchema>;
@@ -110,6 +119,10 @@ export function transitionApproval(key: string, from: Approval, phase: ApprovalP
   return updateApproval(key, from, { phase });
 }
 
+export function startApprovalIssuance(key: string, from: Approval, ssoPolicyPin: string) {
+  return updateApproval(key, from, { phase: 'issuing', ssoPolicyPin });
+}
+
 export async function pinApprovalRepository(
   key: string,
   from: Approval,
@@ -125,7 +138,7 @@ export async function pinApprovalRepository(
 async function updateApproval(
   key: string,
   from: Approval,
-  changes: Partial<Pick<Approval, 'phase' | 'repository'>>
+  changes: Partial<Pick<Approval, 'phase' | 'repository' | 'ssoPolicyPin'>>
 ): Promise<Approval | null> {
   const redis = await getRedisClient();
   const next = recordSchema.parse({ ...from, ...changes, revision: randomUUID() });

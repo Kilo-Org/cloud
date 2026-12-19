@@ -1,7 +1,6 @@
 import 'server-only';
 
 import { createHmac } from 'node:crypto';
-import { TRPCError } from '@trpc/server';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
 import {
@@ -14,6 +13,7 @@ import {
 import { timingSafeEqual } from '@kilocode/encryption';
 import {
   FactoryWorkflowManageRequestSchema,
+  UTS_FACTORY_WORKFLOW_INACTIVE_HEADER,
   UTS_FACTORY_WORKFLOW_MANAGE_SCOPE,
   UTS_FACTORY_WORKFLOW_RECOVER_PATH,
   UTS_FACTORY_WORKFLOW_REVOKE_PATH,
@@ -21,7 +21,11 @@ import {
 } from '@kilocode/uts-contracts';
 import { db, primaryDatabaseHost } from '@kilocode/web-shared/lib/drizzle';
 import { isLoopbackHostname } from '@kilocode/web-shared/lib/loopback-host';
-import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  admitsSsoPolicy,
+  browserSsoProof,
+  resolveEffectiveOrganizationSsoPolicy,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { stsCallerToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import {
@@ -219,28 +223,51 @@ export function isApprovalBrowser(
   );
 }
 
+export async function currentApprovalSso(organizationId: string) {
+  const policy = await resolveEffectiveOrganizationSsoPolicy(organizationId);
+  switch (policy.status) {
+    case 'misconfigured':
+      return null;
+    case 'not_required':
+      return { policy, pin: 'not_required' };
+    case 'required':
+      return {
+        policy,
+        pin: JSON.stringify([
+          policy.source,
+          policy.sourceOrganizationId,
+          policy.workosOrganizationId ?? null,
+          [...policy.domains].sort(),
+        ]),
+      };
+  }
+}
+
 export async function approvalEligibility(auth: FactoryBrowser, key: string, approval: Approval) {
-  try {
-    await assertOrganizationSso(
-      {
-        browserSso: {
-          ssoOrganizationId: auth.ssoSourceOrganizationId,
-          workosOrganizationId: auth.browserSessionSsoOrganization,
-        },
-      },
-      approval.binding.organizationId
-    );
-  } catch (error) {
-    if (error instanceof TRPCError && error.code === 'FORBIDDEN')
-      return { status: 'sso_required' } as const;
-    throw error;
+  const sso = await currentApprovalSso(approval.binding.organizationId);
+  if (
+    !sso ||
+    !admitsSsoPolicy(
+      sso.policy,
+      browserSsoProof({
+        kiloSourceOrganizationId: auth.ssoSourceOrganizationId,
+        workosOrganizationId: auth.browserSessionSsoOrganization,
+      })
+    )
+  ) {
+    return { status: 'sso_required' } as const;
   }
   const current = await currentRepository(approval.binding, approval.repository);
   if (!current || !sameRepository(approval.repository, current.repository))
     return { status: 'ineligible' } as const;
   const verified = await pinApprovalRepository(key, approval, current.repository);
   if (!verified) throw new Error('Approval changed during inventory verification');
-  return { status: 'eligible', payer: current.payer, approval: verified } as const;
+  return {
+    status: 'eligible',
+    payer: current.payer,
+    approval: verified,
+    ssoPolicyPin: sso.pin,
+  } as const;
 }
 
 export function approvalBrowserAuth(headers: Headers) {
@@ -310,12 +337,21 @@ async function manageFactoryGrant(setup: FactoryApprovalSetup, approval: Approva
   });
 }
 
-export async function recoverFactoryGrant(setup: FactoryApprovalSetup, approval: Approval) {
+export async function recoverFactoryGrant(
+  setup: FactoryApprovalSetup,
+  approval: Approval,
+  options?: { requireExplicitRefusal: true }
+) {
   const response = await manageFactoryGrant(setup, approval, UTS_FACTORY_WORKFLOW_RECOVER_PATH);
   if (response.status === 200)
     return WorkflowGrantResponseSchema.parse(await response.json()).grant_id;
   void response.body?.cancel().catch(() => undefined);
-  if (response.status === 404) return null;
+  if (
+    response.status === 404 &&
+    (!options?.requireExplicitRefusal ||
+      response.headers.get(UTS_FACTORY_WORKFLOW_INACTIVE_HEADER) === 'true')
+  )
+    return null;
   throw new Error('Factory workflow grant recovery unavailable');
 }
 

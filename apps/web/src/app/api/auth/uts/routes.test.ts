@@ -67,6 +67,7 @@ import { NextRequest } from 'next/server';
 import { RequestCookies } from 'next/dist/server/web/spec-extension/cookies';
 import type { ReadonlyRequestCookies } from 'next/dist/server/web/spec-extension/adapters/request-cookies';
 import { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   createBrowserBinding,
   publishBrowserAuthority,
@@ -74,7 +75,14 @@ import {
   reserveBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
-import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
+import {
+  getBrowserSessionState,
+  getUserFromSessionForCredentialIssuance,
+} from '@kilocode/web-shared/lib/user/server';
+import {
+  readWebSessionPepper,
+  revokeWebSessions,
+} from '@kilocode/web-shared/lib/web-session-revocation';
 import {
   createFakeUts,
   generateKiloWebTestKey,

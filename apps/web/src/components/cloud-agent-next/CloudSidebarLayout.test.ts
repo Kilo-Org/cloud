@@ -396,7 +396,7 @@ async function mountLayout(
     organizationId?: string;
     children?: ReactNode;
   },
-  browserMode: BrowserSessionMode = 'nextauth'
+  browserMode: BrowserSessionMode = 'uts'
 ): Promise<MountedLayout> {
   const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
   const previous = {
@@ -724,7 +724,7 @@ describe('CloudSidebarLayout recentRepositories query input', () => {
 
 it.each([
   ['unauthenticated', 'uts', { status: 'unauthenticated', family: null }],
-  ['unresolved', 'unresolved', null],
+  ['unresolved', 'uts', null],
 ] as const)(
   'does not start an account-wide roster from an organization view (%s)',
   async (_name, mode, status) => {

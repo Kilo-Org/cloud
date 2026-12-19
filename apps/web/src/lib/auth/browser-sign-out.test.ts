@@ -35,6 +35,10 @@ function confirmed(): Response {
   return Response.json({ status: 'ended' });
 }
 
+function answer(status: number, headers?: HeadersInit): Response {
+  return new Response('{}', { status, headers });
+}
+
 function signOutBodies(): unknown[] {
   return fetchSpy.mock.calls.map(([, init]) =>
     typeof init?.body === 'string' ? JSON.parse(init.body) : null
@@ -120,7 +124,6 @@ describe('UTS mode signs out only what the server confirmed', () => {
       { action: 'commit', receipt },
     ]);
     expect(assign).toHaveBeenCalledWith('/');
-    expect(mockSignOut).not.toHaveBeenCalled();
 
     expect(setItem).toHaveBeenCalledTimes(1);
     const [key, value] = setItem.mock.calls[0];
@@ -153,7 +156,6 @@ describe('UTS mode signs out only what the server confirmed', () => {
     expect(postedPaths()).toEqual([END]);
     expect(signOutBodies()).toEqual([{ action: 'prepare', revokeAllBrowsers: true }]);
     expect(assign).not.toHaveBeenCalled();
-    expect(mockSignOut).not.toHaveBeenCalled();
     expect(setItem).not.toHaveBeenCalled();
   });
 
@@ -259,7 +261,7 @@ describe('isPeerSignOutNotice', () => {
 describe('useBrowserSignOut admits one UTS sign-out at a time', () => {
   // Renders the hook once and keeps the callable that render returned: a hook instance, like one
   // mounted control, with its own admission.
-  function attemptFrom(mode: 'nextauth' | 'uts') {
+  function attemptFrom(mode: 'uts' = 'uts') {
     let attempt: ((options: BrowserSignOutAttemptOptions) => Promise<boolean>) | undefined;
     function Probe() {
       attempt = useBrowserSignOut();
@@ -272,25 +274,21 @@ describe('useBrowserSignOut admits one UTS sign-out at a time', () => {
     return attempt;
   }
 
-  test.each(['nextauth', 'uts'] as const)(
-    '%s reports an account change from the sign-out endpoint without retrying',
-    async mode => {
-      fetchSpy.mockResolvedValueOnce(Response.json({ error: 'session_changed' }, { status: 409 }));
-      const onUnfinished = jest.fn();
+  test('reports an account change from the sign-out endpoint without retrying', async () => {
+    fetchSpy.mockResolvedValueOnce(Response.json({ error: 'session_changed' }, { status: 409 }));
+    const onUnfinished = jest.fn();
 
-      await expect(
-        attemptFrom(mode)({ callbackUrl: '/', expectedUserId: 'user-a', onUnfinished })
-      ).resolves.toBe(false);
+    await expect(
+      attemptFrom('uts')({ callbackUrl: '/', expectedUserId: 'user-a', onUnfinished })
+    ).resolves.toBe(false);
 
-      expect(postedPaths()).toEqual([mode === 'nextauth' ? REVOKE : END]);
-      expect(mockToastError).toHaveBeenCalledWith(
-        'Your sign-in changed. Refresh the page, then sign out.'
-      );
-      expect(onUnfinished).toHaveBeenCalledTimes(1);
-      expect(mockSignOut).not.toHaveBeenCalled();
-      expect(assign).not.toHaveBeenCalled();
-    }
-  );
+    expect(postedPaths()).toEqual([END]);
+    expect(mockToastError).toHaveBeenCalledWith(
+      'Your sign-in changed. Refresh the page, then sign out.'
+    );
+    expect(onUnfinished).toHaveBeenCalledTimes(1);
+    expect(assign).not.toHaveBeenCalled();
+  });
 
   test('a second attempt in flight is refused without a request or a toast', async () => {
     const end = deferredResponse();
@@ -319,7 +317,6 @@ describe('useBrowserSignOut admits one UTS sign-out at a time', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     expect(setItem).toHaveBeenCalledTimes(1);
     expect(assign).toHaveBeenCalledTimes(1);
-    expect(mockSignOut).not.toHaveBeenCalled();
   });
 
   test('the toast retries a commit on the same receipt, not a new account selection', async () => {
@@ -353,19 +350,4 @@ describe('useBrowserSignOut admits one UTS sign-out at a time', () => {
     expect(assign).toHaveBeenCalledTimes(1);
   });
 
-  test('NextAuth mode keeps its own sign-out, with no admission', async () => {
-    const pendingSignOut = Promise.withResolvers<undefined>();
-    mockSignOut.mockImplementationOnce(() => pendingSignOut.promise);
-    const attempt = attemptFrom('nextauth');
-
-    const first = attempt({ callbackUrl: '/a' });
-    // Both are admitted: NextAuth's sign-out is not this hook's to collapse.
-    await expect(attempt({ callbackUrl: '/b' })).resolves.toBe(true);
-    pendingSignOut.resolve(undefined);
-    await expect(first).resolves.toBe(true);
-
-    expect(mockSignOut.mock.calls).toEqual([[{ callbackUrl: '/a' }], [{ callbackUrl: '/b' }]]);
-    expect(fetchSpy).not.toHaveBeenCalled();
-    expect(mockToastError).not.toHaveBeenCalled();
-  });
 });

@@ -107,7 +107,6 @@ import {
   createTestAuthenticator,
 } from '@/tests/helpers/webauthn-test-authenticator';
 import { POST } from './route';
-import { GET as nextAuthGet } from '../../[...nextauth]/route';
 import { __test__ as rateLimitTest } from '@/lib/auth/firewall-rate-limit';
 
 const mockCreateAuthenticationOptions = jest.mocked(createAuthenticationOptions);
@@ -653,13 +652,6 @@ describe('Web passkey browser-session check', () => {
     expect(await readBrowserAuthority(cookie, false)).toMatchObject({ kind: 'ended' });
 
     environment.mockReturnValue(null);
-    // The sign-in page learns the browser is scoped, so its passkey button asks for reauth.
-    const advertised = await nextAuthGet(
-      new NextRequest(`${origin}/api/auth/session`, { headers: { cookie } }),
-      { params: Promise.resolve({ nextauth: ['session'] }) }
-    );
-    expect(await advertised.json()).toEqual({ browserAuthority: 'scoped' });
-
     const actual = jest.requireActual<typeof Passkey>('@/lib/auth/passkey');
     const authenticator = createTestAuthenticator();
     await db.insert(passkey_credentials).values({

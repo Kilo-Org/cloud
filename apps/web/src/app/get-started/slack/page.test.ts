@@ -19,17 +19,12 @@ jest.mock('./_components/SlackGetStartedFlow', () => ({
   SlackGetStartedFlow: () => null,
 }));
 
-jest.mock('@/components/auth/SignInForm', () => ({
-  SignInForm: () => null,
-}));
-
 jest.mock('@/components/auth/AuthPageLayout', () => ({
   AuthPageLayout: ({ children }: { children: React.ReactNode }) => children,
 }));
 
 import { redirect } from 'next/navigation';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { SignInForm } from '@/components/auth/SignInForm';
 import { GetStartedPage } from '@/components/auth/GetStartedPage';
 import { SlackGetStartedFlow } from './_components/SlackGetStartedFlow';
 import GetStartedSlackPage from './page';
@@ -161,21 +156,12 @@ describe('GetStartedSlackPage', () => {
     expect(mockedRedirect).not.toHaveBeenCalled();
   });
 
-  test('keeps the sign-up form for a signed-out visitor on the NextAuth fallback', async () => {
+  test('renders the UTS sign-up link for a signed-out visitor', async () => {
     mockedGetUserFromAuth.mockResolvedValue({ user: null } as never);
 
-    const element = await renderPage();
-    expect(element.type).toBe(GetStartedPage);
-    const signInForm = findElement(GetStartedPage(element.props), SignInForm);
-
-    expect(signInForm).toBeDefined();
-    expect(signInForm?.props).toMatchObject({
-      isSignUp: true,
-      title: 'Get Started with Kilo for Slack',
-    });
-    expect(signInForm?.props.searchParams).toEqual(
-      expect.objectContaining({ callbackPath: '/get-started/slack' })
-    );
+    const html = renderToStaticMarkup(await renderPage());
+    expect(html).toContain('Get Started with Kilo for Slack');
+    expect(html).toContain('/api/auth/uts/start');
     expect(mockedRedirect).not.toHaveBeenCalled();
   });
 });

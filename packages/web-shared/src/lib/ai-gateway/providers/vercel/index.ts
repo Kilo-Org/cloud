@@ -8,9 +8,10 @@ import {
   getRequestIgnoredVercelProviderIds,
   getVercelProviderIdForUserByok,
   isGatewayUserByokProviderId,
-  normalizeInferenceProviderId,
   normalizeVercelInferenceProviderIdForRouting,
-  openRouterToVercelInferenceProviderId,
+  openRouterEndpointSlugMatches,
+  openRouterToVercelInferenceProviderIdsForRouting,
+  isOpenRouterEndpointVariantSlug,
   VertexCredentialsSchema,
   VercelUserByokInferenceProviderIdSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
@@ -85,9 +86,9 @@ export function getVercelInferenceProvidersExcludingIgnored(
   onlyProviders: string[] | undefined,
   vercelInferenceProviders: string[]
 ) {
-  const ignored = new Set(ignoredProviders.map(openRouterToVercelInferenceProviderId));
+  const ignored = new Set(openRouterToVercelInferenceProviderIdsForRouting(ignoredProviders));
   const only = onlyProviders
-    ? new Set(onlyProviders.map(openRouterToVercelInferenceProviderId))
+    ? new Set(openRouterToVercelInferenceProviderIdsForRouting(onlyProviders))
     : null;
 
   return routableVercelProviderIds(
@@ -116,9 +117,9 @@ function getVercelOnlyProvidersExcludingIgnored(
   if (!onlyProviders) {
     throw new Error('Vercel inference provider data is unavailable to apply provider.ignore');
   }
-  const ignored = new Set(ignoredProviders.map(openRouterToVercelInferenceProviderId));
+  const ignored = new Set(openRouterToVercelInferenceProviderIdsForRouting(ignoredProviders));
   return routableVercelProviderIds(
-    onlyProviders.map(openRouterToVercelInferenceProviderId),
+    openRouterToVercelInferenceProviderIdsForRouting(onlyProviders),
     providerId => !ignored.has(providerId)
   );
 }
@@ -134,7 +135,7 @@ function effectiveVercelOnlyProviders(
   vercelInferenceProviders: string[] | null
 ): string[] | undefined {
   if (!provider?.ignore?.length) {
-    return provider?.only?.map(openRouterToVercelInferenceProviderId);
+    return provider?.only && openRouterToVercelInferenceProviderIdsForRouting(provider.only);
   }
   return getVercelOnlyProvidersExcludingIgnored(
     provider.ignore,
@@ -194,6 +195,56 @@ function prefersOpenRouterForMedia(request: GatewayRequest | undefined): boolean
   });
 }
 
+function endpointAllowedByProviderSettings(
+  endpointTag: string,
+  provider: OpenRouterProviderConfig | undefined
+): boolean {
+  if (provider?.ignore?.some(ignored => openRouterEndpointSlugMatches(ignored, endpointTag))) {
+    return false;
+  }
+  if (
+    provider?.only?.length &&
+    !provider.only.some(only => openRouterEndpointSlugMatches(only, endpointTag))
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Whether the first explicitly ordered endpoint is an OpenRouter endpoint variant Vercel cannot
+ * represent. A later base-provider fallback can still run on OpenRouter, but Vercel cannot honor
+ * the caller's first preference at all.
+ */
+async function prefersOpenRouterForEndpointOrder(
+  requestedModel: string,
+  provider: OpenRouterProviderConfig | undefined
+): Promise<boolean> {
+  const preferredEndpoint = provider?.order?.[0];
+  if (!preferredEndpoint || !isOpenRouterEndpointVariantSlug(preferredEndpoint)) return false;
+  if (provider?.allow_fallbacks === false) return true;
+
+  const openRouterModels = await readCachedWithSource(getOpenRouterModelsMetadataFromDatabase);
+  if (openRouterModels.coldDefault) {
+    throw new GatewayRoutingConfigUnavailableError('gatewayModels[openrouter]');
+  }
+  const openRouterModelId = requestedModel.startsWith('~')
+    ? getOpenRouterAliasTarget(openRouterModels.value, requestedModel)
+    : requestedModel;
+  const openRouterModel =
+    openRouterModelId !== undefined && Object.hasOwn(openRouterModels.value, openRouterModelId)
+      ? openRouterModels.value[openRouterModelId]
+      : undefined;
+  if (!openRouterModel) return false;
+
+  return openRouterModel.endpoints.some(
+    ({ tag }) =>
+      tag !== undefined &&
+      openRouterEndpointSlugMatches(preferredEndpoint, tag) &&
+      endpointAllowedByProviderSettings(tag, provider)
+  );
+}
+
 export async function shouldRouteToVercel(
   { requestedModel, request, boundedSpending, openRouterDisabled = false }: VercelRoutingInput,
   getRoutingProviderConfig: () => Promise<OpenRouterProviderConfig | undefined>
@@ -205,7 +256,18 @@ export async function shouldRouteToVercel(
     return false;
   }
 
+  // Read this once even though several independent decisions consume it: one request must not
+  // observe different provider-policy snapshots depending on which branch it takes.
+  const provider = await getRoutingProviderConfig();
+
   if (!openRouterDisabled) {
+    if (await prefersOpenRouterForEndpointOrder(requestedModel, provider)) {
+      console.debug(
+        `[shouldRouteToVercel] not routing model ${requestedModel} to Vercel because its first ordered endpoint is OpenRouter-specific`
+      );
+      return false;
+    }
+
     const routingConfig = await readCachedWithSource(getRuntimeGatewayRoutingConfig);
     if (routingConfig.coldDefault) {
       throw new GatewayRoutingConfigUnavailableError('runtimeGatewayRoutingConfig');
@@ -214,9 +276,6 @@ export async function shouldRouteToVercel(
       routingConfig.value.vercelOptOutModels.has(requestedModel) ||
       prefersOpenRouterForMedia(request);
     if (preferOpenRouter && (await isValidOpenRouterModelId(requestedModel))) {
-      // Both halves of the opt-out decision need the config. Read it once, so
-      // neither half can observe a different snapshot than the other.
-      const provider = await getRoutingProviderConfig();
       const hasProviderFilter = Boolean(provider && (provider.only || provider.ignore?.length));
       if (hasProviderFilter) {
         const [openRouterModels, vercelModelIds, overrides] = await Promise.all([
@@ -242,7 +301,7 @@ export async function shouldRouteToVercel(
   }
 
   await assertKiloVercelRoutingMetadataLoaded(requestedModel);
-  return await canRouteToVercel(requestedModel, await getRoutingProviderConfig());
+  return await canRouteToVercel(requestedModel, provider);
 }
 
 /**
@@ -272,13 +331,10 @@ async function allowsOnlyVercelProviders(
       : undefined;
   if (!openRouterModel) return false;
 
-  const onlyProviders = only && new Set(only.map(normalizeInferenceProviderId));
-  const ignoredProviders = new Set(ignore.map(normalizeInferenceProviderId));
   const openRouterServesAllowedProvider = openRouterModel.endpoints.some(({ tag }) => {
     // An endpoint without a tag could belong to any provider.
     if (!tag) return true;
-    const providerId = normalizeInferenceProviderId(tag);
-    return !ignoredProviders.has(providerId) && (!onlyProviders || onlyProviders.has(providerId));
+    return endpointAllowedByProviderSettings(tag, provider);
   });
   if (openRouterServesAllowedProvider) return false;
 
@@ -421,6 +477,16 @@ export async function canRouteToVercel(
   const { vercelModels, vercelModelId } = await resolveVercelModel(requestedModel);
   if (!vercelModels.has(vercelModelId)) {
     console.debug(`[shouldRouteToVercel] model not found in Vercel model list`);
+    return false;
+  }
+
+  if (
+    provider?.only?.length &&
+    openRouterToVercelInferenceProviderIdsForRouting(provider.only).length === 0
+  ) {
+    console.debug(
+      '[shouldRouteToVercel] none of the requested endpoint variants are representable on Vercel'
+    );
     return false;
   }
 
@@ -601,10 +667,13 @@ export function convertProviderOptions(
 
   const serviceTier =
     requestToMutate.kind === 'generate_content' ? undefined : requestToMutate.body.service_tier;
+  const order = provider?.order
+    ? openRouterToVercelInferenceProviderIdsForRouting(provider.order)
+    : undefined;
   return {
     gateway: {
       only,
-      order: provider?.order?.map(openRouterToVercelInferenceProviderId),
+      order: order?.length ? order : undefined,
       serviceTier: serviceTier === 'flex' || serviceTier === 'priority' ? serviceTier : undefined,
       ...getSharedGatewayOptions(requestToMutate),
     },
@@ -669,11 +738,14 @@ export async function getNonChatGatewayOptions(params: {
         : [],
     };
   }
+  const order = provider?.order
+    ? openRouterToVercelInferenceProviderIdsForRouting(provider.order)
+    : undefined;
   return {
     kind: 'routable',
     gateway: {
       only,
-      order: provider?.order?.map(openRouterToVercelInferenceProviderId),
+      order: order?.length ? order : undefined,
       ...dataHandling,
       ...(dataRegion && { inferenceRegion: inferenceRegionOptions(dataRegion) }),
     },

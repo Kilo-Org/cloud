@@ -184,6 +184,19 @@ describe('getVercelInferenceProvidersExcludingIgnored', () => {
     ).toEqual([]);
   });
 
+  it('does not treat endpoint variants as their base Vercel provider', () => {
+    expect(
+      getVercelInferenceProvidersExcludingIgnored([], ['fireworks/spot/flex'], ['fireworks'])
+    ).toEqual([]);
+    expect(hasVercelInferenceProviderFor(['fireworks/spot/flex'], ['fireworks'])).toBe(false);
+  });
+
+  it('does not let an endpoint-specific ignore exclude its base Vercel provider', () => {
+    expect(
+      getVercelInferenceProvidersExcludingIgnored(['fireworks/spot/flex'], undefined, ['fireworks'])
+    ).toEqual(['fireworks']);
+  });
+
   it('preserves and filters providers outside the known provider registry', () => {
     expect(
       getVercelInferenceProvidersExcludingIgnored(['future-provider'], undefined, [
@@ -272,6 +285,36 @@ describe('convertProviderOptions', () => {
 
     expect(providerOptions.gateway?.only).toEqual(['anthropic']);
     expect(provider?.only).toEqual(['anthropic', 'amazon-bedrock']);
+  });
+
+  it('drops endpoint variants from Vercel order instead of widening them to base providers', () => {
+    const request: GatewayRequest = {
+      kind: 'chat_completions',
+      body: {
+        model: 'fireworks/model',
+        messages: [{ role: 'user', content: 'hello' }],
+        provider: {
+          order: ['fireworks/spot/flex', 'amazon-bedrock'],
+        },
+      },
+    };
+
+    expect(convertProviderOptions(request, null).gateway?.order).toEqual(['bedrock']);
+  });
+
+  it('omits Vercel order when every ordered endpoint is OpenRouter-specific', () => {
+    const request: GatewayRequest = {
+      kind: 'chat_completions',
+      body: {
+        model: 'fireworks/model',
+        messages: [{ role: 'user', content: 'hello' }],
+        provider: {
+          order: ['fireworks/spot/flex'],
+        },
+      },
+    };
+
+    expect(convertProviderOptions(request, null).gateway?.order).toBeUndefined();
   });
 
   it('passes providers outside the known provider registry through unchanged', () => {
@@ -457,6 +500,111 @@ describe('shouldRouteToVercel', () => {
     await expect(shouldRouteToVercel(unrestrictedRouting, async () => undefined)).resolves.toBe(
       true
     );
+  });
+
+  describe('OpenRouter endpoint variants', () => {
+    const model = 'moonshotai/kimi-k3';
+    const endpoint = 'fireworks/spot/flex';
+
+    function loadEndpointRouting(options: Parameters<typeof loadShouldRouteToVercel>[0] = {}) {
+      return loadShouldRouteToVercel({
+        model,
+        openRouterEndpointTags: [endpoint],
+        vercelInferenceProviders: ['fireworks'],
+        ...options,
+      });
+    }
+
+    it('keeps an exact only constraint on OpenRouter even when Vercel serves its base provider', async () => {
+      const shouldRouteToVercel = await loadEndpointRouting();
+
+      await expect(
+        shouldRouteToVercel({ requestedModel: model, boundedSpending: false }, async () => ({
+          only: [endpoint],
+        }))
+      ).resolves.toBe(false);
+    });
+
+    it('keeps an exact only constraint off Vercel while Vercel provider metadata is unavailable', async () => {
+      const shouldRouteToVercel = await loadEndpointRouting({ vercelInferenceProviders: null });
+
+      await expect(
+        shouldRouteToVercel({ requestedModel: model, boundedSpending: false }, async () => ({
+          only: [endpoint],
+        }))
+      ).resolves.toBe(false);
+    });
+
+    it('prefers OpenRouter when the first ordered endpoint is OpenRouter-specific', async () => {
+      const shouldRouteToVercel = await loadEndpointRouting();
+
+      await expect(
+        shouldRouteToVercel({ requestedModel: model, boundedSpending: false }, async () => ({
+          order: [endpoint],
+        }))
+      ).resolves.toBe(false);
+    });
+
+    it('uses Vercel when the first ordered endpoint is not served for the model', async () => {
+      const shouldRouteToVercel = await loadEndpointRouting({
+        openRouterEndpointTags: ['fireworks'],
+      });
+
+      await expect(
+        shouldRouteToVercel({ requestedModel: model, boundedSpending: false }, async () => ({
+          order: [endpoint],
+        }))
+      ).resolves.toBe(true);
+    });
+
+    it('keeps an unavailable first ordered endpoint on OpenRouter when fallbacks are disabled', async () => {
+      const shouldRouteToVercel = await loadEndpointRouting({
+        openRouterEndpointTags: ['fireworks'],
+      });
+
+      await expect(
+        shouldRouteToVercel({ requestedModel: model, boundedSpending: false }, async () => ({
+          order: [endpoint],
+          allow_fallbacks: false,
+        }))
+      ).resolves.toBe(false);
+    });
+
+    it('uses Vercel when provider settings exclude the first ordered OpenRouter endpoint', async () => {
+      const shouldRouteToVercel = await loadEndpointRouting({
+        vercelInferenceProviders: ['anthropic', 'fireworks'],
+      });
+
+      await expect(
+        shouldRouteToVercel({ requestedModel: model, boundedSpending: false }, async () => ({
+          order: [endpoint],
+          ignore: ['fireworks'],
+        }))
+      ).resolves.toBe(true);
+    });
+
+    it('uses Vercel when a base provider outranks the OpenRouter endpoint', async () => {
+      const shouldRouteToVercel = await loadEndpointRouting({
+        vercelInferenceProviders: ['anthropic', 'fireworks'],
+      });
+
+      await expect(
+        shouldRouteToVercel({ requestedModel: model, boundedSpending: false }, async () => ({
+          order: ['anthropic', endpoint],
+        }))
+      ).resolves.toBe(true);
+    });
+
+    it('keeps the endpoint order preference subordinate to an OpenRouter disablement', async () => {
+      const shouldRouteToVercel = await loadEndpointRouting();
+
+      await expect(
+        shouldRouteToVercel(
+          { requestedModel: model, boundedSpending: false, openRouterDisabled: true },
+          async () => ({ order: [endpoint] })
+        )
+      ).resolves.toBe(true);
+    });
   });
 
   describe('Chat Completions media input', () => {

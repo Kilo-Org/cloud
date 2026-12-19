@@ -130,6 +130,42 @@ describe('composeProviderPreferences', () => {
     ).toEqual({ kind: 'eligible', provider: { only: ['openai'] } });
   });
 
+  it('keeps a request endpoint variant allowed by an organization base provider', () => {
+    const requestProvider: OpenRouterProviderConfig = { only: ['fireworks/spot/flex'] };
+
+    expect(
+      composeProviderPreferences({
+        requestProvider,
+        organizationOnly: ['fireworks'],
+        effectivePrivacy: getEffectiveProviderPrivacy(requestProvider),
+      })
+    ).toEqual({ kind: 'eligible', provider: { only: ['fireworks/spot/flex'] } });
+  });
+
+  it('uses the more specific organization endpoint in the intersection', () => {
+    const requestProvider: OpenRouterProviderConfig = { only: ['fireworks'] };
+
+    expect(
+      composeProviderPreferences({
+        requestProvider,
+        organizationOnly: ['fireworks/spot/flex'],
+        effectivePrivacy: getEffectiveProviderPrivacy(requestProvider),
+      })
+    ).toEqual({ kind: 'eligible', provider: { only: ['fireworks/spot/flex'] } });
+  });
+
+  it('does not intersect a tierless variant constraint with a tier endpoint', () => {
+    const requestProvider: OpenRouterProviderConfig = { only: ['fireworks/spot'] };
+
+    expect(
+      composeProviderPreferences({
+        requestProvider,
+        organizationOnly: ['fireworks/spot/flex'],
+        effectivePrivacy: getEffectiveProviderPrivacy(requestProvider),
+      })
+    ).toEqual({ kind: 'none' });
+  });
+
   it('drops an ignored provider from the intersection and keeps the ignore list', () => {
     const requestProvider: OpenRouterProviderConfig = {
       only: ['openai', 'azure'],

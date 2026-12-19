@@ -4,6 +4,9 @@ import { ByokPrivateProviderIdSchema, type ByokPrivateProviderId } from '@kiloco
 // The canonical provider-slug rule lives in app-shared so the mobile editor and
 // every web read path compare with the same rule.
 import { normalizeInferenceProviderId as normalizeInferenceProviderIdFromAppShared } from '@kilocode/app-shared/organizations/model-access-providers';
+import { isOpenRouterEndpointVariantSlug, normalizeOpenRouterEndpointSlug } from './endpoint-slug';
+
+export { isOpenRouterEndpointVariantSlug, openRouterEndpointSlugMatches } from './endpoint-slug';
 
 // To sync the provider lists in this file with the live OpenRouter and Vercel AI Gateway
 // catalogs, follow the inference-provider-sync skill (.kilo/skills/inference-provider-sync).
@@ -325,6 +328,23 @@ export function openRouterToVercelInferenceProviderId(providerId: string): strin
   return vercelInferenceProviderIdByOpenRouterId.get(normalizedProviderId) ?? normalizedProviderId;
 }
 
+/**
+ * The Vercel provider for a base OpenRouter provider slug, or null for an endpoint variant.
+ * Vercel's routing namespace names providers rather than OpenRouter endpoint variants, so mapping
+ * `fireworks/spot/flex` to `fireworks` would silently widen the caller's constraint.
+ */
+export function openRouterToVercelInferenceProviderIdForRouting(providerId: string): string | null {
+  const normalizedSlug = normalizeOpenRouterEndpointSlug(providerId);
+  if (isOpenRouterEndpointVariantSlug(normalizedSlug)) return null;
+  return openRouterToVercelInferenceProviderId(normalizedSlug);
+}
+
+export function openRouterToVercelInferenceProviderIdsForRouting(providerIds: string[]): string[] {
+  return providerIds
+    .map(openRouterToVercelInferenceProviderIdForRouting)
+    .filter((providerId): providerId is string => providerId !== null);
+}
+
 /** The Vercel provider a user BYOK key is sent to. Vercel serves Codestral keys as Mistral keys. */
 export function getVercelProviderIdForUserByok(providerId: string): string {
   return providerId === DirectUserByokInferenceProviderIdSchema.enum.codestral
@@ -339,7 +359,7 @@ export function getVercelProviderIdForUserByok(providerId: string): string {
 export function getRequestIgnoredVercelProviderIds(
   provider: { ignore?: string[] } | undefined
 ): ReadonlySet<string> {
-  return new Set((provider?.ignore ?? []).map(openRouterToVercelInferenceProviderId));
+  return new Set(openRouterToVercelInferenceProviderIdsForRouting(provider?.ignore ?? []));
 }
 
 const providerPolicyVercelProviderIds: ReadonlySet<string> = new Set(

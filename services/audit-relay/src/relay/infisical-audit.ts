@@ -65,8 +65,6 @@ const RequiredLogSchema = z.object({
 
 const AuditLogsResponseSchema = z.object({ auditLogs: z.array(z.unknown()) });
 
-const MetadataRecordSchema = z.record(z.string(), z.unknown());
-
 /** One appended JSONL line: only fields an incident responder needs. */
 export type SanitizedInfisicalAuditLog = {
   id: string;
@@ -119,9 +117,12 @@ function optionalInteger(value: unknown, max: number): number | null {
     : null;
 }
 
+const EMPTY_RECORD: Record<string, unknown> = Object.freeze({});
+
 function recordOf(value: unknown): Record<string, unknown> {
-  const parsed = MetadataRecordSchema.safeParse(value);
-  return parsed.success ? parsed.data : {};
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : EMPTY_RECORD;
 }
 
 export type SanitizeResult =

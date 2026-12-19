@@ -1505,7 +1505,7 @@ export type KiloSdkMessageHistory = z.infer<typeof kiloSdkMessageHistorySchema>;
  */
 export const MAX_KILO_SDK_MESSAGES_CURSOR_ID_BYTES = 64;
 
-const SAFE_JSON_ASCII_STRING = /^[\x20-\x21\x23-\x5b\x5d-\x7f]*$/;
+const SAFE_JSON_ASCII_STRING = /^[\x20-\x21\x23-\x5b\x5d-\x7e]*$/;
 
 /**
  * UTF-8 byte length of `JSON.stringify(value).slice(1, -1)`: the JSON-escaped

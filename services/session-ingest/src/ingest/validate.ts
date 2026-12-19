@@ -63,7 +63,7 @@ function serializedJsonStringUtf8ByteLength(value: string): number {
  * arrays, and without recursing on the JS call stack. Validation only passes
  * values parsed from the request JSON.
  */
-function serializedJsonUtf8ByteLength(root: unknown): number {
+export function serializedJsonUtf8ByteLength(root: unknown): number {
   if (root === null) return 4;
   if (typeof root === 'string') return serializedJsonStringUtf8ByteLength(root);
   if (typeof root === 'number') return Number.isFinite(root) ? String(root).length : 4;

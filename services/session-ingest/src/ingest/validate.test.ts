@@ -9,7 +9,7 @@ import {
   INGEST_CHUNK_MAX_ITEMS,
   MAX_SINGLE_ITEM_BYTES,
 } from '../util/ingest-limits';
-import { validateAndParseIngestPayload } from './validate';
+import { serializedJsonUtf8ByteLength, validateAndParseIngestPayload } from './validate';
 
 const encoder = new TextEncoder();
 
@@ -129,6 +129,19 @@ describe('JSON value byte lengths', () => {
   });
 
   it('computes byte lengths for deeply nested arrays and objects without stack overflow', () => {
+    const depth = 15_000;
+    let nestedArray: unknown = 1;
+    let nestedObject: unknown = 1;
+    for (let i = 0; i < depth; i += 1) {
+      nestedArray = [nestedArray];
+      nestedObject = { a: nestedObject };
+    }
+
+    expect(serializedJsonUtf8ByteLength(nestedArray)).toBe(depth * 2 + 1);
+    expect(serializedJsonUtf8ByteLength(nestedObject)).toBe(depth * 6 + 1);
+  });
+
+  it('validates deeply nested payloads and reports their serialized byte lengths', () => {
     const depth = 15_000;
     const nestedArrayJson = `{"nested":${'['.repeat(depth)}1${']'.repeat(depth)}}`;
     const nestedObjectJson = `${'{"a":'.repeat(depth)}1${'}'.repeat(depth)}`;

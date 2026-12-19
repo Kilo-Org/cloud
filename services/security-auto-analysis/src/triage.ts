@@ -72,6 +72,17 @@ function escapeUntrustedJson(value: unknown): string {
   return JSON.stringify(value).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
 }
 
+const MAX_RAW_DATA_CHARS = 1000;
+
+function boundRawData(rawData: unknown): string | null {
+  if (rawData === null || rawData === undefined) return null;
+  const serialized = JSON.stringify(rawData);
+  if (serialized === undefined) return null;
+  return serialized.length > MAX_RAW_DATA_CHARS
+    ? `${serialized.slice(0, MAX_RAW_DATA_CHARS)}...`
+    : serialized;
+}
+
 function buildTriagePrompt(finding: SecurityFindingRecord): string {
   const metadata = {
     package_name: finding.package_name,
@@ -85,7 +96,7 @@ function buildTriagePrompt(finding: SecurityFindingRecord): string {
     vulnerable_version_range: finding.vulnerable_version_range,
     patched_version: finding.patched_version,
     manifest_path: finding.manifest_path,
-    raw_data: finding.raw_data,
+    raw_data: boundRawData(finding.raw_data),
   };
 
   return `## Vulnerability Alert to Triage

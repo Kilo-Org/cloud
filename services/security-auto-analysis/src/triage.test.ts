@@ -183,6 +183,64 @@ describe('triageSecurityFinding', () => {
     });
   });
 
+  it('bounds oversized raw_data in the triage prompt', async () => {
+    const fetchSpy = vi.fn().mockResolvedValue(
+      triageToolResponse({
+        needsSandboxAnalysis: true,
+        needsSandboxReasoning: 'Needs analysis.',
+        suggestedAction: 'analyze_codebase',
+        confidence: 'high',
+      })
+    );
+    vi.stubGlobal('fetch', fetchSpy);
+
+    await triageSecurityFinding({
+      finding: {
+        ...finding,
+        raw_data: {
+          number: 1,
+          state: 'open',
+          dependency: {
+            package: { ecosystem: 'npm', name: 'example-package' },
+            manifest_path: 'package.json',
+            scope: 'runtime',
+          },
+          security_advisory: {
+            ghsa_id: 'GHSA-1234-5678',
+            cve_id: 'CVE-2026-1234',
+            summary: 'Example vulnerability',
+            description: 'x'.repeat(5000),
+            severity: 'high',
+          },
+          security_vulnerability: {
+            vulnerable_version_range: '<2.0.0',
+            first_patched_version: { identifier: '2.0.0' },
+          },
+          created_at: '2026-01-15T00:00:00.000Z',
+          updated_at: '2026-01-15T00:00:00.000Z',
+          fixed_at: null,
+          dismissed_at: null,
+          html_url: 'https://example.test/security/dependabot/1',
+          url: 'https://example.test/api/dependabot/alerts/1',
+        },
+      },
+      authToken: 'test-token',
+      model: 'kilo-auto/balanced',
+      backendBaseUrl: 'https://example.test',
+    });
+
+    const requestBody = JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body));
+    const userPrompt: string = requestBody.messages[1].content;
+    const startMarker = '<untrusted_vulnerability_metadata>\n';
+    const endMarker = '\n</untrusted_vulnerability_metadata>';
+    const start = userPrompt.indexOf(startMarker);
+    const end = userPrompt.indexOf(endMarker);
+    const metadataBlock = userPrompt.slice(start + startMarker.length, end);
+    const rawData: string = JSON.parse(metadataBlock).raw_data;
+    expect(rawData.length).toBeLessThanOrEqual(1003);
+    expect(rawData.endsWith('...')).toBe(true);
+  });
+
   it('overrides dismiss and skip for high-severity runtime findings', async () => {
     vi.stubGlobal(
       'fetch',

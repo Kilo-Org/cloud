@@ -16,6 +16,7 @@ import {
   GCP_OIDC_ISSUER,
   GCP_OIDC_JWKS_URL,
   GCP_OIDC_MAX_LIFETIME_SECONDS,
+  GITHUB_OIDC_ISSUER,
   PROVIDER_FETCH_TIMEOUT_MS,
 } from '../constants';
 import {
@@ -23,11 +24,13 @@ import {
   VERCEL_ISSUER_PREFIX,
   githubLegacySubject,
   githubSubject,
+  issuerForPolicyIdentity,
   type GithubIdentity,
   type Policy,
-  type PolicyIdentity,
   type VercelEnvironment,
 } from '../policy/schema';
+
+export { issuerForPolicyIdentity };
 
 /** Discovery and JWKS documents are small; a larger provider body is a provider fault. */
 const PROVIDER_BODY_MAX_BYTES = 256 * 1024;
@@ -42,25 +45,6 @@ async function readProviderText(response: Response): Promise<string> {
   const read = await readBoundedBody(response.body, PROVIDER_BODY_MAX_BYTES);
   if (!read.ok) throw new Error('provider response body could not be read');
   return new TextDecoder().decode(read.bytes);
-}
-
-const FLY_ISSUER_PREFIX = 'https://oidc.fly.io/';
-const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
-
-/** The issuer a parsed policy identity accepts tokens from; null for a worker binding. */
-export function issuerForPolicyIdentity(identity: PolicyIdentity): string | null {
-  switch (identity.kind) {
-    case 'worker-binding':
-      return null;
-    case 'fly-oidc':
-      return `${FLY_ISSUER_PREFIX}${identity.org}`;
-    case 'github-oidc':
-      return GITHUB_ISSUER;
-    case 'gcp-oidc':
-      return GCP_OIDC_ISSUER;
-    case 'vercel-oidc':
-      return `${VERCEL_ISSUER_PREFIX}${identity.teamSlug}`;
-  }
 }
 
 const DiscoverySchema = z.object({
@@ -233,7 +217,7 @@ function githubRun(payload: JWTPayload, jobWorkflowRef: string): GithubRun | nul
 
 /** Only called for an issuer some policy names, so anything else is a Fly org issuer. */
 function providerFor(issuer: string): IdentityProvider {
-  if (issuer === GITHUB_ISSUER) return 'github';
+  if (issuer === GITHUB_OIDC_ISSUER) return 'github';
   if (issuer === GCP_OIDC_ISSUER) return 'gcp';
   return issuer.startsWith(VERCEL_ISSUER_PREFIX) ? 'vercel' : 'fly';
 }

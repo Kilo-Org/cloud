@@ -355,8 +355,10 @@ const WINDOW_CHECK_SCRIPT_BASELINE_KEY = 'window_check_script_baseline';
 /** The account's Custom Domains (`[hostname, service]` pairs) at the previous check, and when. */
 const WINDOW_CHECK_CUSTOM_DOMAINS_KEY = 'window_check_custom_domains';
 /**
- * Pre-column legacy KV sidecar keys: rows minted before the SQLite columns existed read these when
- * their column is NULL, and prune/release still deletes them.
+ * Legacy KV sidecar keys: rows minted before the SQLite columns existed read these when their
+ * column is NULL, and mint still dual-writes them so a rollback to the previous DO version keeps
+ * revoking narrowed grants and checking per-script routes instead of failing open. Prune/release
+ * deletes them with the row.
  */
 const SLOT_ROUTES_BY_SCRIPT_PREFIX = 'slot_routes_by_script:';
 const SLOT_GRANT_FINGERPRINT_PREFIX = 'slot_grant_fingerprint:';
@@ -775,6 +777,20 @@ export class DeployTokenDO extends DurableObject<Env> {
         })
         .returning({ slot: schema.deployToken.slot })
         .get();
+      // Dual-write the legacy KV sidecars while rollback to the previous DO version is possible:
+      // that version reads only these, so a row minted here would otherwise fail open on it.
+      const routesByScriptKey = `${SLOT_ROUTES_BY_SCRIPT_PREFIX}${slot}`;
+      if (routesByScript === null) {
+        // A slot left over from an earlier row never lends that row's tuples to this one.
+        this.ctx.storage.kv.delete(routesByScriptKey);
+      } else {
+        this.ctx.storage.kv.put(routesByScriptKey, routesByScript);
+      }
+      this.ctx.storage.kv.put(`${SLOT_GRANT_FINGERPRINT_PREFIX}${slot}`, grantFingerprint);
+      this.ctx.storage.kv.put(
+        `${SLOT_POLICY_IDENTITY_DIGEST_PREFIX}${slot}`,
+        computedPolicyIdentityDigest
+      );
       this.#creating.add(slot);
       let outcome: { result: DeployTokenMintResult; retryDelayMs: number | null };
       try {

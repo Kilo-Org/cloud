@@ -2769,11 +2769,16 @@ describe('reaper', () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const token = issued((await mint()).result);
-    // Simulate a row minted before identity digests were stored.
+    // Simulate a row minted before identity digests were stored: no SQLite column and no
+    // legacy KV sidecar written by the old version.
     await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) => {
+      const row = state.storage.sql
+        .exec<{ slot: number }>(`SELECT slot FROM deploy_token WHERE token_id = '${token.tokenId}'`)
+        .one();
       state.storage.sql.exec(
         `UPDATE deploy_token SET policy_identity_digest = NULL WHERE token_id = '${token.tokenId}'`
       );
+      state.storage.kv.delete(`slot_identity_digest:${row.slot}`);
     });
     DeployTokenDO.policyIndexOverride = identityNarrowedIndex();
     try {
@@ -4400,12 +4405,15 @@ describe('window check', () => {
     });
     DeployTokenDO.policyIndexOverride = authority.policies;
     if (minted.status !== 'minted') throw new Error(`expected a token, got ${minted.status}`);
-    const legacySidecarKeys = async () =>
-      await runInDurableObject(stub, (_instance, state) =>
-        ['slot_routes_by_script:', 'slot_grant_fingerprint:', 'slot_identity_digest:'].flatMap(
-          prefix => [...state.storage.kv.list({ prefix })].map(([key]) => key)
-        )
-      );
+    const legacySidecars = async () =>
+      await runInDurableObject(stub, (_instance, state) => {
+        const entries = [
+          'slot_routes_by_script:',
+          'slot_grant_fingerprint:',
+          'slot_identity_digest:',
+        ].flatMap(prefix => [...state.storage.kv.list({ prefix })]);
+        return Object.fromEntries(entries);
+      });
     const metadata = await runInDurableObject(stub, (_instance, state) => {
       const row = state.storage.sql
         .exec<{
@@ -4427,15 +4435,19 @@ describe('window check', () => {
     );
     expect(metadata.grant_fingerprint).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(metadata.policy_identity_digest).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(await legacySidecarKeys()).toEqual([]);
+    // Mint dual-writes the legacy KV sidecars so a rollback to the previous DO version still
+    // enforces grant narrowing and per-script routes on rows minted by this version.
+    expect(await legacySidecars()).toEqual({
+      [`slot_routes_by_script:${metadata.slot}`]: JSON.parse(
+        metadata.intended_routes_by_script ?? '{}'
+      ),
+      [`slot_grant_fingerprint:${metadata.slot}`]: metadata.grant_fingerprint,
+      [`slot_identity_digest:${metadata.slot}`]: metadata.policy_identity_digest,
+    });
     // A row minted before the SQLite columns reads its tuples from the legacy KV sidecar.
     await runInDurableObject(stub, (_instance, state) => {
       state.storage.sql.exec(
         `UPDATE deploy_token SET intended_routes_by_script = NULL WHERE token_id = '${minted.tokenId}'`
-      );
-      state.storage.kv.put(
-        `slot_routes_by_script:${metadata.slot}`,
-        JSON.parse(metadata.intended_routes_by_script ?? '{}')
       );
     });
 
@@ -4460,7 +4472,7 @@ describe('window check', () => {
     advanceClock(DEPLOY_TOKEN_ROW_RETENTION_MS + 60_000);
     await alarmNow();
     expect(await windowCheckOf(minted.tokenId)).toBeUndefined();
-    expect(await legacySidecarKeys()).toEqual([]);
+    expect(await legacySidecars()).toEqual({});
   });
 });
 

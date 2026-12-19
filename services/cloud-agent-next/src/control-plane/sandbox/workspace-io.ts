@@ -1,4 +1,4 @@
-import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
+import { diagnosticCause, logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import {
   CONTROL_PLANE_REQUEST_TIMEOUT_MS,
   type ControlPlaneControlResult,
@@ -12,7 +12,7 @@ import { beginControlRequest, type ControlOwners } from './control-requests.js';
 import type { Platform } from './platform.js';
 import { SandboxFileTransfers } from './sandbox-files.js';
 import { readSandboxProcess, type SandboxProcessDatabase } from './sandbox-processes.js';
-import { isSandboxV1Workspace, readWorkspaceSpec, workspaceMutable } from './workspace-spec.js';
+import { readWorkspaceSpecState, workspaceMutable } from './workspace-spec.js';
 
 /**
  * The owners Sandbox v1 workspace I/O asks, besides those its control requests ask. Each answer is
@@ -39,6 +39,13 @@ type IoOwners = ControlOwners &
  * wrapper, and the workspace file API on top of it.
  */
 export class WorkspaceIo {
+  private activityTouchRunning = false;
+  private pendingActivity: {
+    generation: string | null | undefined;
+    allocationId: string | null;
+    connectionId: string | null;
+  } | null = null;
+
   /**
    * The workspace file API, confined by the wrapper to the workspace root: assembled read frames
    * and bounded write windows. A chunk goes out only on the connection that opened its upload.
@@ -72,7 +79,8 @@ export class WorkspaceIo {
     onWrapperReply?: () => void
   ): Promise<ControlPlaneControlResult> {
     const expected = await this.owners.allocation.read();
-    const generation = readWorkspaceSpec(this.db)?.allocationGeneration;
+    const generation = readWorkspaceSpecState(this.db)?.allocationGeneration;
+    let isSandboxV1: boolean = false;
     const handoff = await this.platform.enqueue(() =>
       beginControlRequest(
         this.db,
@@ -81,10 +89,10 @@ export class WorkspaceIo {
         timeoutMs,
         undefined,
         (state, socket) => {
-          const workspace = readWorkspaceSpec(this.db);
+          const workspace = readWorkspaceSpecState(this.db);
           if (workspace?.desiredState === 'deleted') return 'workspace_deleted';
-          if (isSandboxV1Workspace(workspace) && !this.owners.prepare.ready(generation))
-            return 'workspace_not_ready';
+          isSandboxV1 = workspace?.contract === 'sandbox_v1';
+          if (isSandboxV1 && !this.owners.prepare.ready(generation)) return 'workspace_not_ready';
           if (
             state.allocationId !== expected.allocationId ||
             state.connectionId !== expected.connectionId
@@ -130,22 +138,64 @@ export class WorkspaceIo {
     const result = await handoff.promise;
     if (
       result.ok &&
-      isSandboxV1Workspace(readWorkspaceSpec(this.db)) &&
+      isSandboxV1 &&
       (frame.type === 'sandbox.file.write.end' ||
         (frame.type === 'sandbox.file.op' && frame.op !== 'read' && frame.op !== 'list'))
     ) {
-      await this.platform.enqueue(async () => {
-        const state = await this.owners.allocation.read();
-        if (
-          this.owners.prepare.ready(generation) &&
-          state.allocationId === expected.allocationId &&
-          state.connectionId === expected.connectionId
-        ) {
-          await touchWorkspaceActivity(this.platform, this.db, this.owners, state.allocationId);
-        }
-      });
+      this.scheduleWorkspaceActivityTouch(generation, expected);
     }
     return result;
+  }
+
+  /**
+   * Coalesces concurrent post-mutation activity touches into one deferred serial-queue task. The
+   * mutation reply never waits for it; the latest mutation's generation and connection are checked
+   * again on the queue before the idle clock, alarm and provider lease are moved.
+   */
+  private scheduleWorkspaceActivityTouch(
+    generation: string | null | undefined,
+    expected: { allocationId: string | null; connectionId: string | null }
+  ): void {
+    this.pendingActivity = {
+      generation,
+      allocationId: expected.allocationId,
+      connectionId: expected.connectionId,
+    };
+    if (this.activityTouchRunning) return;
+    this.activityTouchRunning = true;
+    const work = this.platform
+      .enqueue(async () => {
+        try {
+          while (this.pendingActivity !== null) {
+            const activity = this.pendingActivity;
+            this.pendingActivity = null;
+            const state = await this.owners.allocation.read();
+            if (
+              this.owners.prepare.ready(activity.generation) &&
+              state.allocationId === activity.allocationId &&
+              state.connectionId === activity.connectionId
+            ) {
+              await touchWorkspaceActivity(this.platform, this.db, this.owners, state.allocationId);
+            }
+          }
+        } finally {
+          this.activityTouchRunning = false;
+        }
+      })
+      .catch(error => {
+        logControlDiagnostic(
+          'workspace_activity_touch_failed',
+          {
+            sandboxId: this.platform.sandboxId,
+            errorName: error instanceof Error ? diagnosticCause(error.name) : 'unknown',
+            cause: error instanceof Error ? diagnosticCause(error.message) : 'unknown',
+          },
+          'warn'
+        );
+        const pending = this.pendingActivity;
+        if (pending !== null) this.scheduleWorkspaceActivityTouch(pending.generation, pending);
+      });
+    this.platform.waitUntil(work);
   }
 
   readFile(path: string) {

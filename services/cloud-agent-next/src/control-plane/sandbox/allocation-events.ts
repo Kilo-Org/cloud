@@ -424,6 +424,6 @@ export async function touchWorkspaceActivity(
   allocationId: string | null
 ): Promise<void> {
   await touchActivity(platform, owners, Date.now());
-  if (requiresSandboxV1(db) && owners.provider.kind() === 'cloudflare-containers')
+  if (owners.provider.kind() === 'cloudflare-containers' && requiresSandboxV1(db))
     platform.waitUntil(renewAllocationLease(platform, db, owners, allocationId));
 }

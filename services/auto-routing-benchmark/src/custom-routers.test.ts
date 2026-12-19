@@ -2224,7 +2224,11 @@ describe('remote model catalog cache', () => {
     let catalogFetches = 0;
     const context: CustomRouterBenchmarkContext = {
       ...clientOnly,
-      entries: [{ ...localModel, variants: [], measuredAs: 'vendor/gw' }],
+      entries: [
+        { ...localModel, variants: [], measuredAs: 'vendor/gw' },
+        { kind: 'gateway', model: 'vendor/gw' },
+      ],
+      clientEvalEntryKeys: [LOCAL, 'gateway:vendor/gw'],
     };
     const version = await computeCustomRouterReadinessVersion(capture, CONFIG, context, {
       catalogEnv: { KILO_WEB_API_BASE_URL: 'https://app.test' },
@@ -2234,7 +2238,7 @@ describe('remote model catalog cache', () => {
       }) as typeof fetch,
     });
     expect(catalogFetches).toBe(0);
-    expect(queries.filter(query => /benchmark_profiles/i.test(query))).toEqual([]);
+    expect(queries).toEqual([]);
     expect(version).toBeTruthy();
   });
 
@@ -2274,24 +2278,38 @@ describe('remote model catalog cache', () => {
       },
     }) as D1Database;
     await computeCustomRouterReadinessVersion(capture, CONFIG, withGateway, source);
-    const profileQueries = queries.filter(query => /benchmark_profiles/i.test(query));
-    expect(profileQueries).toHaveLength(1);
-    const query = profileQueries[0] ?? '';
+    expect(queries).toHaveLength(1);
+    expect(queries.filter(query => /client_profiles/i.test(query))).toEqual([]);
+    const query = queries[0] ?? '';
+    expect(query).toMatch(/benchmark_profiles/i);
     expect(binds).toContain('ready');
-    expect(query).not.toMatch(/failure_reason|client_profiles|\*/i);
-    for (const column of [
-      'model',
-      'router',
-      'variant',
-      'engine_identity',
-      'repetitions',
-      'status',
-      'run_id',
+    expect(query).not.toMatch(/failure_reason|\*/i);
+    const projection = (query.match(/\bselect\s+([\s\S]*?)\s+from\b/i)?.[1] ?? '').replace(
+      /^\s*distinct\s+/i,
+      ''
+    );
+    const projectedColumns = projection
+      .split(',')
+      .map(term =>
+        term
+          .replace(/\s+as\s+.*$/i, '')
+          .replace(/[`"[\]]/g, '')
+          .trim()
+          .replace(/^.*\./, '')
+          .toLowerCase()
+      )
+      .sort();
+    expect(projectedColumns).toEqual([
       'completed_at',
+      'engine_identity',
+      'model',
+      'repetitions',
+      'router',
+      'run_id',
+      'status',
       'updated_at',
-    ]) {
-      expect(query).toContain(column);
-    }
+      'variant',
+    ]);
   });
 
   it('batches measuredAs profile lookups into one query across entries', async () => {
@@ -2303,13 +2321,34 @@ describe('remote model catalog cache', () => {
            '2026-10-01', '2026-10-01', 0, 1)`
       )
       .run(ENGINE);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
+          status, run_id, requested_at, updated_at, completed_at, platform_requested, user_requested)
+         VALUES ('efficient', 'vendor/b', 'low', ?, 3, 'ready', 'run-b', '2026-10-01',
+           '2026-10-01', '2026-10-01', 0, 1)`
+      )
+      .run(ENGINE);
     const queries: string[] = [];
+    const binds: unknown[] = [];
     const capture = new Proxy(db, {
       get(target, property) {
         if (property === 'prepare') {
           return (sql: string) => {
             queries.push(sql);
-            return target.prepare(sql);
+            const stmt = target.prepare(sql);
+            return new Proxy(stmt, {
+              get(statement, key) {
+                if (key === 'bind') {
+                  return (...args: unknown[]) => {
+                    binds.push(...args);
+                    return statement.bind(...args);
+                  };
+                }
+                const value = Reflect.get(statement, key);
+                return typeof value === 'function' ? value.bind(statement) : value;
+              },
+            });
           };
         }
         const value = Reflect.get(target, property);
@@ -2326,9 +2365,10 @@ describe('remote model catalog cache', () => {
       { db: capture, router: 'efficient' }
     );
     expect(queries.filter(query => /benchmark_profiles/i.test(query))).toHaveLength(1);
+    expect(binds).toEqual(expect.arrayContaining(['vendor/a', 'vendor/b']));
     const linked = (item: (typeof resolved)[number] | undefined) =>
       item?.measuredBy === 'client' ? [...(item.linkedVariants?.keys() ?? [])] : null;
     expect(linked(resolved[0])).toEqual(['low']);
-    expect(linked(resolved[1])).toEqual([]);
+    expect(linked(resolved[1])).toEqual(['low']);
   });
 });

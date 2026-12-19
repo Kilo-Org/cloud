@@ -2442,6 +2442,86 @@ it('strips a CLI-supplied model request id and mints one per outbound call', asy
   await running.done;
 });
 
+it('strips untrusted routing and auth headers from proxied requests while preserving protocol headers', async () => {
+  const fetch = vi.fn(async () => new Response('{}', { status: 200 }));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+
+  const untrusted = {
+    cookie: 'session=secret',
+    'x-internal-api-key': 'internal-secret',
+    'proxy-authorization': 'Basic secret',
+    forwarded: 'for=untrusted',
+    'x-forwarded-for': '203.0.113.9',
+    'x-kilocode-organizationid': 'org-secret',
+    'x-kilo-session': 'session-secret',
+  };
+  const protocol = {
+    'content-type': 'application/json',
+    accept: 'application/json',
+    'anthropic-version': '2023-06-01',
+    'anthropic-beta': 'tools-2024',
+    'openai-beta': 'assistants=v2',
+  };
+
+  const runningCase = request('/run', { ...runBody, inferenceProxy: caseInferenceProxy });
+  await flushServer();
+  expect(
+    await beginProxyRequest('POST', '/api/gateway/v1/responses', '{}', {
+      ...untrusted,
+      ...protocol,
+    }).done
+  ).toEqual({ status: 200, body: '{}' });
+  expect(
+    await beginProxyRequest('GET', '/api/openrouter/models', '', {
+      ...untrusted,
+      ...protocol,
+    }).done
+  ).toEqual({ status: 200, body: '{}' });
+  for (const [, init] of fetch.mock.calls as unknown as [URL, RequestInit][]) {
+    const headers = init.headers as Record<string, string>;
+    for (const name of Object.keys(untrusted)) {
+      expect(headers).not.toHaveProperty(name);
+    }
+    expect(headers).toMatchObject(protocol);
+  }
+  const [inferenceTarget, inferenceInit] = fetch.mock.calls[0] as unknown as [URL, RequestInit];
+  expect(String(inferenceTarget)).toBe('https://worker.test/case-inference/responses');
+  expect((inferenceInit.headers as Record<string, string>).authorization).toBe(
+    'Bearer capability-token'
+  );
+  expect(
+    (inferenceInit.headers as Record<string, string>)['x-kilo-benchmark-model-request-id']
+  ).toBeDefined();
+  const [catalogTarget, catalogInit] = fetch.mock.calls[1] as unknown as [URL, RequestInit];
+  expect(String(catalogTarget)).toBe('https://catalog.test/api/openrouter/models');
+  expect((catalogInit.headers as Record<string, string>).authorization).toBe('Bearer bot-token');
+
+  mocks.children[0].emit('close', 0);
+  await runningCase.done;
+
+  const runningDebug = request('/run', splitDebug);
+  await flushServer();
+  expect(
+    await beginProxyRequest('GET', '/api/gateway/v1/models', '', {
+      ...untrusted,
+      ...protocol,
+    }).done
+  ).toEqual({ status: 200, body: '{}' });
+  const [, debugInit] = fetch.mock.calls[2] as unknown as [URL, RequestInit];
+  const debugHeaders = debugInit.headers as Record<string, string>;
+  for (const name of Object.keys(untrusted)) {
+    expect(debugHeaders).not.toHaveProperty(name);
+  }
+  expect(debugHeaders).toEqual({
+    ...protocol,
+    authorization: `Bearer ${splitDebug.debugCatalogToken}`,
+  });
+
+  mocks.children[1].emit('close', 0);
+  await runningDebug.done;
+});
+
 it('revokes only that case generation after an ambiguous transport failure', async () => {
   const fetch = vi
     .fn()

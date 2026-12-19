@@ -17,18 +17,22 @@ const OWNER: ProfileOwner = { type: 'user', id: 'user_test' };
 type SelectQuery = {
   table: unknown;
   selection: Record<string, unknown>;
+  where?: unknown;
 };
 
 function createSelectTestDb(rows: unknown[]) {
   const queries: SelectQuery[] = [];
   const db = {
     select(selection: Record<string, unknown>) {
+      const entry: SelectQuery = { table: null, selection };
       const query = {
         from(table: unknown) {
-          queries.push({ table, selection });
+          entry.table = table;
+          queries.push(entry);
           return query;
         },
-        where() {
+        where(condition: unknown) {
+          entry.where = condition;
           return query;
         },
         orderBy() {
@@ -51,6 +55,14 @@ function renderSubqueries(selection: Record<string, unknown>): string {
     .map(value => dialect.sqlToQuery(value).sql)
     .join('\n')
     .toLowerCase();
+}
+
+function assertOwnershipFilter(condition: unknown, profileId: string, owner: ProfileOwner) {
+  expect(condition).toBeInstanceOf(SQL);
+  const rendered = new PgDialect().sqlToQuery(condition as SQL);
+  expect(rendered.sql.toLowerCase()).toContain('"id" =');
+  expect(rendered.sql.toLowerCase()).toContain('owned_by_user_id');
+  expect(rendered.params).toEqual(expect.arrayContaining([profileId, owner.id]));
 }
 
 const CHILD_TABLES = [
@@ -151,6 +163,7 @@ describe('profile listing queries', () => {
 
     expect(queries).toHaveLength(1);
     expect(queries[0].table).toBe(agent_environment_profiles);
+    assertOwnershipFilter(queries[0].where, metadataRow.id, OWNER);
     const rendered = renderSubqueries(queries[0].selection);
     expect(rendered.match(/count\(\*\)::int/g)).toHaveLength(7);
     for (const table of CHILD_TABLES) {
@@ -168,6 +181,7 @@ describe('profile listing queries', () => {
 
     expect(queries).toHaveLength(1);
     expect(queries[0].table).toBe(agent_environment_profiles);
+    assertOwnershipFilter(queries[0].where, 'profile-missing', OWNER);
   });
 });
 

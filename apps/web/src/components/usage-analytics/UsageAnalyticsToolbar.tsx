@@ -354,7 +354,7 @@ export function UsageAnalyticsMobileFilterBar({
 
   return (
     <div
-      className="bg-card border-border flex items-center gap-2 rounded-xl border p-3 lg:hidden"
+      className="bg-card border-border flex items-start gap-2 rounded-xl border p-3 lg:hidden"
       data-slot="usage-analytics-mobile-filter-bar"
     >
       <Button
@@ -366,7 +366,7 @@ export function UsageAnalyticsMobileFilterBar({
       >
         <SlidersHorizontal className="h-4 w-4" />
         Filters
-        {activeFilters.length > 0 && (
+        {showUsageControls && activeFilters.length > 0 && (
           <Badge
             variant="secondary"
             className="pointer-events-none px-1.5 py-0 text-[10px]"
@@ -377,7 +377,7 @@ export function UsageAnalyticsMobileFilterBar({
         )}
       </Button>
       <div
-        className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5"
+        className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5"
         role="group"
         aria-label="Active usage filters"
       >

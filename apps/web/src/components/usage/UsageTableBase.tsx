@@ -129,12 +129,17 @@ export function UsageTableBase({
       </CardHeader>
 
       <CardContent className="p-0">
-        <div className="overflow-x-auto rounded-b-lg">
+        <div
+          className="focus-visible:ring-brand-primary/60 overflow-x-auto rounded-b-lg focus-visible:ring-2 focus-visible:outline-none"
+          role="region"
+          aria-label={`${title} table`}
+          tabIndex={0}
+        >
           <table className="w-full">
             <thead>
               <tr className="bg-background border-muted border-b">
                 {sortedData.some(row => row.expandable) && (
-                  <th className="text-muted-foreground w-12 px-6 py-3 text-left text-xs font-medium tracking-wider uppercase"></th>
+                  <th className="text-muted-foreground w-12 px-3 py-3 text-left text-xs font-medium tracking-wider uppercase sm:px-6"></th>
                 )}
                 {columns.map(column => {
                   const columnSortable = sortable && column.sortable !== false;
@@ -142,7 +147,7 @@ export function UsageTableBase({
                     <th
                       key={column.key}
                       className={cn(
-                        'text-muted-foreground px-6 py-3 text-xs font-medium tracking-wider uppercase',
+                        'text-muted-foreground px-3 py-3 text-xs font-medium tracking-wider uppercase sm:px-6',
                         column.align === 'right' ? 'text-right' : 'text-left',
                         columnSortable && 'hover:text-foreground cursor-pointer select-none'
                       )}
@@ -171,7 +176,7 @@ export function UsageTableBase({
                       onClick={row.expandable ? () => toggleRowExpansion(rowKey) : undefined}
                     >
                       {sortedData.some(r => r.expandable) && (
-                        <td className="px-6 py-4">
+                        <td className="px-3 py-3 sm:px-6 sm:py-4">
                           {row.expandable && (
                             <Button variant="ghost" size="sm" className="h-6 w-6 p-0">
                               {isExpanded ? (
@@ -194,7 +199,7 @@ export function UsageTableBase({
                         return (
                           <td
                             key={column.key}
-                            className={`text-muted-foreground px-6 py-4 text-sm whitespace-nowrap ${
+                            className={`text-muted-foreground px-3 py-3 text-xs whitespace-nowrap sm:px-6 sm:py-4 sm:text-sm ${
                               column.align === 'right' ? 'text-right' : 'text-left'
                             } ${
                               isLastRow && !isExpanded
@@ -238,7 +243,7 @@ export function UsageTableBase({
                                 return (
                                   <td
                                     key={column.key}
-                                    className={`text-muted-foreground px-6 py-4 text-sm whitespace-nowrap ${
+                                    className={`text-muted-foreground px-3 py-3 text-xs whitespace-nowrap sm:px-6 sm:py-4 sm:text-sm ${
                                       column.align === 'right' ? 'text-right' : 'text-left'
                                     } ${isFirstCol ? 'pl-14' : ''} ${
                                       isLastExpandedRow && isLastMainRow

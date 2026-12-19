@@ -177,4 +177,21 @@ describe('UsageAnalyticsMobileFilterBar', () => {
     expect(markup).not.toContain('Group By:');
     expect(markup).toContain('2 active dimension filters');
   });
+
+  it('hides the count badge and filter chips when usage controls are off', () => {
+    const markup = renderToStaticMarkup(
+      React.createElement(UsageAnalyticsMobileFilterBar, {
+        ...baseProps({
+          showUsageControls: false,
+          activeFilters: [{ dimension: 'feature', direction: 'include', value: 'chat' }],
+        }),
+        onOpenFilters: () => {},
+      })
+    );
+
+    expect(markup).toContain('>Filters<');
+    expect(markup).not.toContain('active dimension filters');
+    expect(markup).not.toContain('data-usage-active-filter="true"');
+    expect(markup).not.toContain('Clear all');
+  });
 });

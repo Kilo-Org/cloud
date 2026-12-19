@@ -128,11 +128,7 @@ it('reports a zero-wait call later without tracking it as running', async () => 
         return { running, backgrounded };
       }),
   });
-
-  /* A zero-wait call never joins the running map: it cannot be sent away. */
-  expect(value.running).toEqual([]);
-  expect(value.backgrounded).toBe(false);
-  /* And its work still runs to completion and reports in a round of its own. */
+  expect(value).toEqual({ running: [], backgrounded: false });
   const said = askedWith(calls[2]?.prompt.messages.at(-1)?.parts ?? []).join('');
   expect(said).toContain('exit 0');
   expect(said).toContain('has finished');

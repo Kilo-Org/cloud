@@ -100,7 +100,7 @@ export default {
       return new Response(null, { status: 404 });
     }
     const caller = localCaller(request, env);
-    if (caller === null) {
+    if (caller === null || (caller === 'factory' && url.pathname === STS_BUNDLE_HTTP_PATH)) {
       // The same refusal the hosted broker answers, so a client sees one 401 shape from either.
       return url.pathname === STS_TOKEN_HTTP_PATH
         ? http.mintResponse({ status: 'identity_rejected' })

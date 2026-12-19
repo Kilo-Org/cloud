@@ -62,6 +62,8 @@ export function buildLocalWorkloads(
 ): Record<string, LocalGrants> {
   const workloads = new Map<string, LocalGrants>();
   for (const policy of policies) {
+    // The external Factory launcher is mint-only locally, regardless of its hosted grants.
+    if (policy.workload === 'factory') continue;
     if (policy.identity.kind === 'worker-binding' || policy.identity.kind === 'vercel-oidc') {
       workloads.set(policy.workload, localGrants(policy));
     }

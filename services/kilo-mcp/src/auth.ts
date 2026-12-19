@@ -66,6 +66,112 @@ export function forwardedAuthFromProps(props: GrantProps): LegacyForwardedAuth {
 /** How long to wait for apps/web to answer before treating a token as unresolved. */
 const VERIFY_TOKEN_TIMEOUT_MS = 5_000;
 
+/** Default bounds for the isolate-wide verified session token cache. */
+const SESSION_CACHE_MAX_ENTRIES = 1024;
+const SESSION_CACHE_TTL_MS = 30_000;
+
+/** A verified session identity returned by `verifyKiloSessionToken`. */
+export type VerifiedSessionIdentity = {
+  kiloUserId: string;
+  cloudAgentAuthority?: CloudAgentAuthority;
+};
+
+type VerifiedSessionCacheEntry = {
+  identity: VerifiedSessionIdentity;
+  /** Absolute expiry in epoch milliseconds. */
+  expiresAt: number;
+};
+
+function cloneIdentity(identity: VerifiedSessionIdentity): VerifiedSessionIdentity {
+  return identity.cloudAgentAuthority === undefined
+    ? { kiloUserId: identity.kiloUserId }
+    : { kiloUserId: identity.kiloUserId, cloudAgentAuthority: { ...identity.cloudAgentAuthority } };
+}
+
+/**
+ * Cache keyed by a SHA-256 digest of `(webBaseUrl, token)` so raw bearer
+ * tokens are never retained as keys. Only plain verified identities are
+ * stored (never in-flight Promises), so concurrent requests still verify
+ * independently; negative results are never cached.
+ */
+async function sessionTokenCacheKey(webBaseUrl: string, token: string): Promise<string> {
+  const bytes = new TextEncoder().encode(`${webBaseUrl}\n${token}`);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  let hex = '';
+  for (const byte of new Uint8Array(digest)) hex += byte.toString(16).padStart(2, '0');
+  return hex;
+}
+
+/**
+ * Bounded, short-TTL LRU cache of verified session identities. Entries are
+ * capped by both the cache TTL and (when present) the Cloud Agent authority's
+ * own `expiresAt`, and expired entries are evicted on read.
+ */
+export class VerifiedSessionTokenCache {
+  private readonly entries = new Map<string, VerifiedSessionCacheEntry>();
+  readonly maxEntries: number;
+  readonly ttlMs: number;
+
+  constructor(options: { maxEntries?: number; ttlMs?: number } = {}) {
+    this.maxEntries = options.maxEntries ?? SESSION_CACHE_MAX_ENTRIES;
+    this.ttlMs = options.ttlMs ?? SESSION_CACHE_TTL_MS;
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  get(key: string, now = Date.now()): VerifiedSessionIdentity | undefined {
+    const entry = this.entries.get(key);
+    if (!entry) return undefined;
+    if (entry.expiresAt <= now) {
+      this.entries.delete(key);
+      return undefined;
+    }
+    // Refresh recency so eviction drops the least recently used entry.
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+    return cloneIdentity(entry.identity);
+  }
+
+  set(key: string, identity: VerifiedSessionIdentity, expiresAt: number, now = Date.now()): void {
+    if (expiresAt <= now) return;
+    this.entries.delete(key);
+    this.entries.set(key, { identity: cloneIdentity(identity), expiresAt });
+    while (this.entries.size > this.maxEntries) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.entries.delete(oldest);
+    }
+  }
+
+  async invalidate(webBaseUrl: string, token: string): Promise<void> {
+    this.entries.delete(await sessionTokenCacheKey(webBaseUrl, token));
+  }
+
+  clear(): void {
+    this.entries.clear();
+  }
+}
+
+const defaultSessionTokenCache = new VerifiedSessionTokenCache();
+
+/** Explicitly invalidate one cached session token. */
+export async function invalidateVerifiedSessionToken(options: {
+  webBaseUrl: string;
+  token: string;
+  cache?: VerifiedSessionTokenCache;
+}): Promise<void> {
+  await (options.cache ?? defaultSessionTokenCache).invalidate(options.webBaseUrl, options.token);
+}
+
+/** Explicitly clear every cached verified session identity. */
+export function clearVerifiedSessionCache(
+  cache: VerifiedSessionTokenCache = defaultSessionTokenCache
+): void {
+  cache.clear();
+}
+
 /** Options for `verifyKiloSessionToken`; `fetchImpl` is injectable for tests. */
 export type VerifyKiloSessionTokenOptions = {
   /** Base URL of apps/web, e.g. `https://app.kilo.ai` (the worker's WEB_BASE_URL). */
@@ -74,6 +180,12 @@ export type VerifyKiloSessionTokenOptions = {
   token: string;
   /** Injectable fetch; defaults to the runtime's global fetch. */
   fetchImpl?: typeof fetch;
+  /**
+   * Explicit verified-session cache, or `false` to disable caching. When
+   * omitted, the isolate default is used only with the runtime fetch; an
+   * injected `fetchImpl` bypasses it so isolated test stubs stay isolated.
+   */
+  cache?: VerifiedSessionTokenCache | false;
 };
 
 /**
@@ -91,6 +203,17 @@ export type VerifyKiloSessionTokenOptions = {
 export async function verifyKiloSessionToken(
   options: VerifyKiloSessionTokenOptions
 ): Promise<{ kiloUserId: string; cloudAgentAuthority?: CloudAgentAuthority } | null> {
+  const cache =
+    options.cache === false
+      ? undefined
+      : (options.cache ?? (options.fetchImpl === undefined ? defaultSessionTokenCache : undefined));
+  const cacheKey = cache
+    ? await sessionTokenCacheKey(options.webBaseUrl, options.token)
+    : undefined;
+  if (cache && cacheKey) {
+    const cached = cache.get(cacheKey);
+    if (cached) return cached;
+  }
   const doFetch = options.fetchImpl ?? fetch;
   try {
     const response = await doFetch(`${options.webBaseUrl}/api/user`, {
@@ -109,6 +232,7 @@ export async function verifyKiloSessionToken(
     if (typeof body !== 'object' || body === null || Array.isArray(body)) return null;
     const id = (body as Record<string, unknown>)['id'];
     if (typeof id !== 'string' || id.length === 0) return null;
+    let identity: VerifiedSessionIdentity;
     if ('cloudAgentAuthority' in body) {
       const parsed = CloudAgentAuthoritySchema.safeParse(body.cloudAgentAuthority);
       if (
@@ -117,10 +241,20 @@ export async function verifyKiloSessionToken(
         parsed.data.expiresAt <= Math.floor(Date.now() / 1000)
       )
         return null;
-      return { kiloUserId: id, cloudAgentAuthority: parsed.data };
+      identity = { kiloUserId: id, cloudAgentAuthority: parsed.data };
+    } else {
+      if (hasCloudAgentAuthorityClaim(options.token)) return null;
+      identity = { kiloUserId: id };
     }
-    if (hasCloudAgentAuthorityClaim(options.token)) return null;
-    return { kiloUserId: id };
+    if (cache && cacheKey) {
+      const now = Date.now();
+      const ttlExpiry = now + cache.ttlMs;
+      const expiresAt = identity.cloudAgentAuthority
+        ? Math.min(ttlExpiry, identity.cloudAgentAuthority.expiresAt * 1000)
+        : ttlExpiry;
+      cache.set(cacheKey, identity, expiresAt, now);
+    }
+    return identity;
   } catch {
     // Non-2xx, malformed body, timeout and transport errors all answer the same
     // way. Swallow the cause: it could carry the request (and so the bearer).

@@ -34,6 +34,7 @@ import {
   hasCloudAgentAuthorityClaim,
   ORGANIZATION_ID_HEADER,
   verifyKiloSessionToken,
+  type VerifiedSessionIdentity,
 } from './auth';
 import { MCP_SCOPE } from './auth/http';
 import {
@@ -1156,6 +1157,18 @@ function unauthorizedResponse(request: Request): Response {
 type McpApiContext = ExecutionContext & { props?: GrantProps };
 
 /**
+ * Same-request handoff of an external-token verification: the OAuth provider
+ * calls `resolveExternalToken` and then `apiHandler.fetch` with the same
+ * `Request`. Entries are deleted on read and matched on `(webBaseUrl, token)`,
+ * so only that forwarding flow can reuse one. OAuth-wrapped KV grants never
+ * pass through `resolveExternalToken` and keep re-verifying.
+ */
+const verifiedRequestIdentities = new WeakMap<
+  Request,
+  { webBaseUrl: string; token: string; identity: VerifiedSessionIdentity }
+>();
+
+/**
  * The `apiHandler` for `/mcp`. The OAuthProvider verifies the bearer and
  * decrypts the grant props before this runs, so identity comes entirely from
  * `ctx.props`. A grant with no Kilo token bound (a stale/foreign grant) is
@@ -1172,10 +1185,17 @@ export const apiHandler = {
       return unauthorizedResponse(request);
     }
     if (props.cloudAgentAuthority !== undefined || hasCloudAgentAuthorityClaim(props.kiloToken)) {
-      const identity = await verifyKiloSessionToken({
-        webBaseUrl: env.WEB_BASE_URL,
-        token: props.kiloToken,
-      });
+      const handoff = verifiedRequestIdentities.get(request);
+      if (handoff) verifiedRequestIdentities.delete(request);
+      const identity =
+        handoff &&
+        handoff.webBaseUrl === env.WEB_BASE_URL &&
+        handoff.token === props.kiloToken
+          ? handoff.identity
+          : await verifyKiloSessionToken({
+              webBaseUrl: env.WEB_BASE_URL,
+              token: props.kiloToken,
+            });
       if (
         !identity?.cloudAgentAuthority ||
         identity.kiloUserId !== props.kiloUserId ||
@@ -1242,6 +1262,11 @@ export async function resolveExternalToken(
     token: input.token,
   });
   if (!identity) return null;
+  verifiedRequestIdentities.set(input.request, {
+    webBaseUrl: input.env.WEB_BASE_URL,
+    token: input.token,
+    identity,
+  });
 
   const requestedOrganizationId = input.request.headers.get(ORGANIZATION_ID_HEADER) ?? undefined;
   const scope = identity.cloudAgentAuthority;

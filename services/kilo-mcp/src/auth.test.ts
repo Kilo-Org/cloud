@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import { forwardedAuthFromProps, ORGANIZATION_ID_HEADER, verifyKiloSessionToken } from './auth';
+import {
+  clearVerifiedSessionCache,
+  forwardedAuthFromProps,
+  invalidateVerifiedSessionToken,
+  ORGANIZATION_ID_HEADER,
+  VerifiedSessionTokenCache,
+  verifyKiloSessionToken,
+} from './auth';
 import type { GrantProps } from './types';
 
 describe('auth (props-derived identity)', () => {
@@ -228,6 +235,193 @@ describe('verifyKiloSessionToken (apps/web is the trust anchor)', () => {
       }
     } finally {
       for (const spy of spies) spy.mockRestore();
+    }
+  });
+
+  function authorityScope(expiresAt: number) {
+    return {
+      version: 1 as const,
+      ownerId: 'user-7',
+      parentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+      organizationId: null,
+      authorizationId: '22222222-2222-4222-8222-222222222222',
+      expiresAt,
+    };
+  }
+
+  it('caches a verified identity and reuses it without another /api/user request', async () => {
+    const cache = new VerifiedSessionTokenCache();
+    const { calls, fetchImpl } = fetchStub(async () => Response.json({ id: 'user-7' }));
+    const options = {
+      webBaseUrl: 'https://app.kilo.ai',
+      token: 'cache-token',
+      fetchImpl,
+      cache,
+    };
+    expect(await verifyKiloSessionToken(options)).toEqual({ kiloUserId: 'user-7' });
+    expect(await verifyKiloSessionToken(options)).toEqual({ kiloUserId: 'user-7' });
+    expect(calls).toHaveLength(1);
+    expect(cache.size).toBe(1);
+
+    const entries = (cache as unknown as { entries: Map<string, unknown> }).entries;
+    const keys = [...entries.keys()];
+    expect(keys).toHaveLength(1);
+    expect(keys[0]).toMatch(/^[0-9a-f]{64}$/);
+    expect(keys[0]).not.toContain('cache-token');
+  });
+
+  it('expires cached identities after the cache TTL', async () => {
+    let now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const cache = new VerifiedSessionTokenCache({ ttlMs: 100 });
+      const { calls, fetchImpl } = fetchStub(async () => Response.json({ id: 'user-7' }));
+      const options = {
+        webBaseUrl: 'https://app.kilo.ai',
+        token: 'ttl-token',
+        fetchImpl,
+        cache,
+      };
+      expect(await verifyKiloSessionToken(options)).toEqual({ kiloUserId: 'user-7' });
+      expect(await verifyKiloSessionToken(options)).toEqual({ kiloUserId: 'user-7' });
+      expect(calls).toHaveLength(1);
+      now += 100;
+      expect(await verifyKiloSessionToken(options)).toEqual({ kiloUserId: 'user-7' });
+      expect(calls).toHaveLength(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('caps a cached authority entry at the authority expiresAt', async () => {
+    let now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const cache = new VerifiedSessionTokenCache({ ttlMs: 30_000 });
+      const scope = authorityScope(Math.floor(now / 1000) + 5);
+      let calls = 0;
+      const fetchImpl = vi.fn(async () => {
+        calls += 1;
+        return calls === 1
+          ? Response.json({ id: scope.ownerId, cloudAgentAuthority: scope })
+          : new Response('expired', { status: 401 });
+      }) as unknown as typeof fetch;
+      const options = {
+        webBaseUrl: 'https://app.kilo.ai',
+        token: 'authority-token',
+        fetchImpl,
+        cache,
+      };
+      expect(await verifyKiloSessionToken(options)).toEqual({
+        kiloUserId: scope.ownerId,
+        cloudAgentAuthority: scope,
+      });
+      now += 5_000;
+      expect(await verifyKiloSessionToken(options)).toBeNull();
+      expect(calls).toBe(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('evicts the least recently used identity at the max entry count', async () => {
+    const cache = new VerifiedSessionTokenCache({ maxEntries: 2, ttlMs: 30_000 });
+    const { calls, fetchImpl } = fetchStub(async () => Response.json({ id: 'user-7' }));
+    const verify = (token: string) =>
+      verifyKiloSessionToken({ webBaseUrl: 'https://app.kilo.ai', token, fetchImpl, cache });
+
+    await verify('a');
+    await verify('b');
+    await verify('a');
+    expect(calls).toHaveLength(2);
+    await verify('c');
+    expect(calls).toHaveLength(3);
+    await verify('a');
+    await verify('c');
+    expect(calls).toHaveLength(3);
+    await verify('b');
+    expect(calls).toHaveLength(4);
+    expect(cache.size).toBe(2);
+  });
+
+  it('never caches negative verification results', async () => {
+    const failureHandlers: Array<() => Promise<Response>> = [
+      async () => new Response('unauthorized', { status: 401 }),
+      async () => new Response('not json', { status: 200 }),
+      async () => Response.json({ id: '' }),
+      async () => {
+        throw new Error('network down');
+      },
+      async () => Response.json({ id: 'user-7', cloudAgentAuthority: authorityScope(1) }),
+    ];
+    for (const handler of failureHandlers) {
+      const cache = new VerifiedSessionTokenCache();
+      const { calls, fetchImpl } = fetchStub(handler);
+      const options = { webBaseUrl: 'https://app.kilo.ai', token: 'bad-token', fetchImpl, cache };
+      expect(await verifyKiloSessionToken(options)).toBeNull();
+      expect(cache.size).toBe(0);
+      expect(await verifyKiloSessionToken(options)).toBeNull();
+      expect(calls).toHaveLength(2);
+    }
+  });
+
+  it('supports explicit single-token invalidation and full cache clearing', async () => {
+    const cache = new VerifiedSessionTokenCache();
+    let calls = 0;
+    const fetchImpl = vi.fn(async () => {
+      calls += 1;
+      return Response.json({ id: 'user-7' });
+    }) as unknown as typeof fetch;
+    const base = { webBaseUrl: 'https://app.kilo.ai', fetchImpl, cache };
+
+    await verifyKiloSessionToken({ ...base, token: 'tok-a' });
+    await verifyKiloSessionToken({ ...base, token: 'tok-b' });
+    expect(calls).toBe(2);
+
+    await invalidateVerifiedSessionToken({
+      webBaseUrl: base.webBaseUrl,
+      token: 'tok-a',
+      cache,
+    });
+    await verifyKiloSessionToken({ ...base, token: 'tok-a' });
+    expect(calls).toBe(3);
+    await verifyKiloSessionToken({ ...base, token: 'tok-b' });
+    expect(calls).toBe(3);
+
+    clearVerifiedSessionCache(cache);
+    expect(cache.size).toBe(0);
+    await verifyKiloSessionToken({ ...base, token: 'tok-a' });
+    await verifyKiloSessionToken({ ...base, token: 'tok-b' });
+    expect(calls).toBe(5);
+  });
+
+  it('bypasses the isolate cache for an injected fetchImpl without an explicit cache', async () => {
+    const { calls, fetchImpl } = fetchStub(async () => Response.json({ id: 'user-7' }));
+    const options = {
+      webBaseUrl: 'https://app.kilo.ai',
+      token: 'bypass-token',
+      fetchImpl,
+    };
+    expect(await verifyKiloSessionToken(options)).toEqual({ kiloUserId: 'user-7' });
+    expect(await verifyKiloSessionToken(options)).toEqual({ kiloUserId: 'user-7' });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('uses the isolate cache with the runtime fetch and invalidates explicitly', async () => {
+    const fetchImpl = vi.fn(async () => Response.json({ id: 'user-7' }));
+    vi.stubGlobal('fetch', fetchImpl);
+    clearVerifiedSessionCache();
+    const options = { webBaseUrl: 'https://app.kilo.ai', token: 'isolate-token' };
+    try {
+      expect(await verifyKiloSessionToken(options)).toEqual({ kiloUserId: 'user-7' });
+      expect(await verifyKiloSessionToken(options)).toEqual({ kiloUserId: 'user-7' });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      await invalidateVerifiedSessionToken(options);
+      expect(await verifyKiloSessionToken(options)).toEqual({ kiloUserId: 'user-7' });
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    } finally {
+      clearVerifiedSessionCache();
+      vi.unstubAllGlobals();
     }
   });
 });

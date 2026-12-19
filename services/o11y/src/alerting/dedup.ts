@@ -58,17 +58,13 @@ export async function shouldSuppress(
   model: string,
   clientName: string
 ): Promise<boolean> {
-  const key = alertKey(severity, alertType, provider, model, clientName);
-  const existing = await kv.get(key);
-  if (existing) return true;
-
-  // A higher-severity marker for the same dimension suppresses this alert.
-  for (const higher of HIGHER_SEVERITIES[severity]) {
-    const higherExisting = await kv.get(alertKey(higher, alertType, provider, model, clientName));
-    if (higherExisting) return true;
-  }
-
-  return false;
+  // Check the current severity and each higher severity for the same dimension
+  // concurrently; any existing marker suppresses this alert.
+  const keys = [severity, ...HIGHER_SEVERITIES[severity]].map(candidate =>
+    alertKey(candidate, alertType, provider, model, clientName)
+  );
+  const results = await Promise.all(keys.map(key => kv.get(key)));
+  return results.some(result => Boolean(result));
 }
 
 /**

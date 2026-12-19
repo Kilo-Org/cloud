@@ -232,4 +232,34 @@ describe('dedup', () => {
     );
     expect(result).toBe(false);
   });
+
+  it('starts all suppression lookups before awaiting any result', async () => {
+    const pending: Array<{ key: string; resolve: (value: string | null) => void }> = [];
+    const get = vi.fn(
+      (key: string) =>
+        new Promise<string | null>(resolve => {
+          pending.push({ key, resolve });
+        })
+    );
+    const concurrentKv = { get } as unknown as KVNamespace;
+
+    const suppression = shouldSuppress(
+      concurrentKv,
+      'info',
+      'error_rate',
+      'openai',
+      'gpt-4',
+      'kilo-gateway'
+    );
+
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(pending.map(entry => entry.key)).toEqual([
+      'o11y:alert:info:error_rate:openai:gpt-4:kilo-gateway',
+      'o11y:alert:page:error_rate:openai:gpt-4:kilo-gateway',
+      'o11y:alert:ticket:error_rate:openai:gpt-4:kilo-gateway',
+    ]);
+
+    for (const entry of pending) entry.resolve(null);
+    await expect(suppression).resolves.toBe(false);
+  });
 });

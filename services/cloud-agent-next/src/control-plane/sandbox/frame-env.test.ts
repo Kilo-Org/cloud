@@ -170,7 +170,10 @@ describe('buildFrameEnv', () => {
 
   it('opens a KMS secret with its row AAD and never reads the legacy key', async () => {
     const kms = fakeKmsBinding();
-    const aad = buildAgentEnvVarAad('11111111-1111-4111-8111-111111111111', 'DATABASE_URL');
+    const aad = buildAgentEnvVarAad(
+      { type: 'organization', id: '11111111-1111-4111-8111-111111111111' },
+      'DATABASE_URL'
+    );
     const envelope = await kms.seal('cloud-agent-env', 'kms-value', aad);
     const result = await buildFrameEnv({
       specEnv: { KEEP: 'kept' },

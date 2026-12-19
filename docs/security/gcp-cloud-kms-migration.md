@@ -253,9 +253,19 @@ scoped decrypter exception, because its reader is still `apps/web`.
 | Table and columns | CryptoKey | Storage shape | New-format AAD |
 |:---|:---|:---|:---|
 | `byoc_connections.credentials_encrypted` | `byoc-credentials` | keyed envelope object | write-time BYOC purpose AAD |
-| `cloud_agent_environment_vars.value` | `cloud-agent-env` | serialized envelope string, or `{ "network": <envelope> }` | `agent-env-var:v1:<environment_id>:<key>` or `agent-network-secret:v1:<environment_id>:<key>` |
+| `cloud_agent_environment_vars.value` | `cloud-agent-env` | serialized envelope string, or `{ "network": <envelope> }` | `agent-env-var:v1:<owner_type>:<owner_id>:<key>` or `agent-network-secret:v1:<owner_type>:<owner_id>:<key>` |
 | `agent_environment_profile_vars.value` | `cloud-agent-env` | serialized envelope string, or `{ "network": <envelope> }` | `agent-profile-var:v1:<profile_id>:<key>` or `agent-profile-network-secret:v1:<profile_id>:<key>` |
 | `agent_environment_profile_mcp_servers.config` | `cloud-agent-env` | jsonb with nested `environment`/`headers` leaves | `agent-profile-mcp:v1:<profile_id>:<server_id>:<section>:<leaf>` |
+
+Environment variables bind the owner, not the environment id. `<owner_type>` is
+`user` (from `owned_by_user_id`) or `organization` (from
+`owned_by_organization_id`). A setup run copies secret ciphertext verbatim
+between a target environment and its draft (draft fork, publish, revert), and
+the encrypt-only `apps/web` cannot re-wrap it. The owner is the same on both
+sides of every copy, so a copied row still opens. A row moved to another
+tenant's environment fails at both Cloud KMS and the local AES-GCM layer. A
+personal user id can contain `:`, so `<owner_id>` is the free segment and
+`<key>`, an environment-variable name, must not contain `:`.
 
 The environment/profile/network/MCP writers currently call
 `encryptWithPublicKey(value, key)` with **no AAD** and store the raw envelope or

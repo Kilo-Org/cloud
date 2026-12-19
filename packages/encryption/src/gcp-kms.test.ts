@@ -1158,7 +1158,10 @@ describe('migrating-column envelope schemas', () => {
 
   test('a bound envelope opens with its carried AAD and fails under another row AAD', async () => {
     const mock = createKmsMock();
-    const aad = buildAgentEnvVarAad('11111111-1111-4111-8111-111111111111', 'API_TOKEN');
+    const aad = buildAgentEnvVarAad(
+      { type: 'organization', id: '11111111-1111-4111-8111-111111111111' },
+      'API_TOKEN'
+    );
     const { envelope } = await sampleEnvelope(mock, 'env-secret', aad);
     const bound = aadBoundEnvelopeSchema.parse(bindEnvelopeAad(envelope, () => aad));
     if (!('aad' in bound)) throw new Error('Expected a bound KMS envelope');
@@ -1168,7 +1171,10 @@ describe('migrating-column envelope schemas', () => {
     await expect(
       decrypter(mock).decrypt(
         stored,
-        buildAgentEnvVarAad('22222222-2222-4222-8222-222222222222', 'API_TOKEN')
+        buildAgentEnvVarAad(
+          { type: 'organization', id: '22222222-2222-4222-8222-222222222222' },
+          'API_TOKEN'
+        )
       )
     ).rejects.toBeInstanceOf(GcpKmsRejectedError);
   });
@@ -1176,17 +1182,22 @@ describe('migrating-column envelope schemas', () => {
 
 describe('Wave 2 AAD builders', () => {
   const environmentId = '11111111-1111-4111-8111-111111111111';
+  const organization = { type: 'organization', id: environmentId } as const;
+  const user = { type: 'user', id: 'oauth/google:123' } as const;
   const profileId = '22222222-2222-4222-8222-222222222222';
   const serverId = '33333333-3333-4333-8333-333333333333';
   const parameter =
     '/kilo/44444444-4444-4444-8444-444444444444/secrets/55555555-5555-4555-8555-555555555555';
 
   test('builds the canonical row-identity strings', () => {
-    expect(buildAgentEnvVarAad(environmentId, 'API_TOKEN')).toBe(
-      `agent-env-var:v1:${environmentId}:API_TOKEN`
+    expect(buildAgentEnvVarAad(organization, 'API_TOKEN')).toBe(
+      `agent-env-var:v1:organization:${environmentId}:API_TOKEN`
     );
-    expect(buildAgentNetworkSecretAad(environmentId, 'NPM_TOKEN')).toBe(
-      `agent-network-secret:v1:${environmentId}:NPM_TOKEN`
+    expect(buildAgentEnvVarAad(user, 'API_TOKEN')).toBe(
+      'agent-env-var:v1:user:oauth/google:123:API_TOKEN'
+    );
+    expect(buildAgentNetworkSecretAad(organization, 'NPM_TOKEN')).toBe(
+      `agent-network-secret:v1:organization:${environmentId}:NPM_TOKEN`
     );
     expect(buildAgentProfileVarAad(profileId, 'API_TOKEN')).toBe(
       `agent-profile-var:v1:${profileId}:API_TOKEN`
@@ -1209,11 +1220,14 @@ describe('Wave 2 AAD builders', () => {
   });
 
   test('distinct row identities never share an AAD', () => {
-    expect(buildAgentEnvVarAad(environmentId, 'A')).not.toBe(
+    expect(buildAgentEnvVarAad(organization, 'A')).not.toBe(
       buildAgentProfileVarAad(environmentId, 'A')
     );
-    expect(buildAgentEnvVarAad(environmentId, 'A')).not.toBe(
-      buildAgentNetworkSecretAad(environmentId, 'A')
+    expect(buildAgentEnvVarAad(organization, 'A')).not.toBe(
+      buildAgentNetworkSecretAad(organization, 'A')
+    );
+    expect(buildAgentEnvVarAad(organization, 'A')).not.toBe(
+      buildAgentEnvVarAad({ type: 'user', id: environmentId }, 'A')
     );
     expect(buildAgentProfileMcpSecretAad(profileId, serverId, 'environment', 'A')).not.toBe(
       buildAgentProfileMcpSecretAad(profileId, serverId, 'headers', 'A')
@@ -1221,8 +1235,17 @@ describe('Wave 2 AAD builders', () => {
   });
 
   test.each([
-    ['an empty environment id', () => buildAgentEnvVarAad('', 'KEY')],
-    ['an empty key', () => buildAgentNetworkSecretAad(environmentId, '')],
+    ['an empty owner id', () => buildAgentEnvVarAad({ type: 'user', id: '' }, 'KEY')],
+    ['an empty key', () => buildAgentNetworkSecretAad(organization, '')],
+    ['a colon in the key', () => buildAgentEnvVarAad(organization, 'A:B')],
+    [
+      'an unknown owner type',
+      () =>
+        buildAgentEnvVarAad(
+          JSON.parse('{"type":"team","id":"x"}') as { type: 'user'; id: string },
+          'KEY'
+        ),
+    ],
     ['a colon in the profile id', () => buildAgentProfileVarAad('a:b', 'KEY')],
     [
       'a colon in the server id',

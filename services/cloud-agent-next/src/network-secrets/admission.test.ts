@@ -338,8 +338,8 @@ describe('network secret admission', () => {
     ).resolves.toMatchObject({ type: 'network', value: fixture.value });
   });
   describe('KMS grant envelopes', () => {
-    const environmentId = '11111111-1111-4111-8111-111111111111';
-    const aad = buildAgentNetworkSecretAad(environmentId, 'SERVICE_TOKEN');
+    const owner = { type: 'organization', id: '11111111-1111-4111-8111-111111111111' } as const;
+    const aad = buildAgentNetworkSecretAad(owner, 'SERVICE_TOKEN');
     const TARGET = 'https://api.example.com/';
 
     async function kmsFixture(envelopeAad: string) {
@@ -368,7 +368,10 @@ describe('network secret admission', () => {
 
     it('refuses a KMS grant carried under another row AAD', async () => {
       const { fixture, keys } = await kmsFixture(
-        buildAgentNetworkSecretAad('22222222-2222-4222-8222-222222222222', 'SERVICE_TOKEN')
+        buildAgentNetworkSecretAad(
+          { type: 'organization', id: '22222222-2222-4222-8222-222222222222' },
+          'SERVICE_TOKEN'
+        )
       );
       await expect(
         admitNetworkSecretCredential(fixture.alias, fixture.deps, keys, [], TARGET)

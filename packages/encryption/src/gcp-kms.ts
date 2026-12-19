@@ -926,14 +926,38 @@ function aadSegment(name: string, value: string, mayContainColon = false): strin
   return value;
 }
 
+/** The immutable owner of a repository environment. */
+export type AgentEnvironmentAadOwner = { type: 'user' | 'organization'; id: string };
+
+/**
+ * Environment secrets bind the owner and key, not the environment id: a setup run copies
+ * ciphertext between a target and its draft (fork, publish, revert), and the encrypt-only web
+ * app cannot re-wrap it. The owner never changes across those copies, so a row still cannot
+ * move to another tenant.
+ *
+ * A personal user id can contain `:` (`oauth/google:123`), so the owner id is the free segment
+ * and the key, an environment-variable name, must not contain `:`. The type is a fixed literal,
+ * so the string has exactly one parse.
+ */
+function environmentSecretAad(
+  purpose: 'agent-env-var' | 'agent-network-secret',
+  owner: AgentEnvironmentAadOwner,
+  key: string
+): string {
+  if (owner.type !== 'user' && owner.type !== 'organization') {
+    throw new GcpKmsFormatError('AAD owner type must be user or organization');
+  }
+  return `${purpose}:v1:${owner.type}:${aadSegment('ownerId', owner.id, true)}:${aadSegment('key', key)}`;
+}
+
 /** `cloud_agent_environment_vars.value` of an env secret. */
-export function buildAgentEnvVarAad(environmentId: string, key: string): string {
-  return `agent-env-var:v1:${aadSegment('environmentId', environmentId)}:${aadSegment('key', key, true)}`;
+export function buildAgentEnvVarAad(owner: AgentEnvironmentAadOwner, key: string): string {
+  return environmentSecretAad('agent-env-var', owner, key);
 }
 
 /** `cloud_agent_environment_vars.value` of a `{ network: <envelope> }` row. */
-export function buildAgentNetworkSecretAad(environmentId: string, key: string): string {
-  return `agent-network-secret:v1:${aadSegment('environmentId', environmentId)}:${aadSegment('key', key, true)}`;
+export function buildAgentNetworkSecretAad(owner: AgentEnvironmentAadOwner, key: string): string {
+  return environmentSecretAad('agent-network-secret', owner, key);
 }
 
 /** `agent_environment_profile_vars.value` of an env secret. */

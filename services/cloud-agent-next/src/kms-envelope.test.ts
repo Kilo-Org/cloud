@@ -22,8 +22,8 @@ import {
 } from './kms-envelope.js';
 import { fakeKmsBinding } from '../test/helpers/fake-kms.js';
 
-const ENVIRONMENT_ID = '11111111-1111-4111-8111-111111111111';
-const OTHER_ENVIRONMENT_ID = '22222222-2222-4222-8222-222222222222';
+const OWNER = { type: 'organization', id: '11111111-1111-4111-8111-111111111111' } as const;
+const OTHER_OWNER = { type: 'organization', id: '22222222-2222-4222-8222-222222222222' } as const;
 
 const rsa = generateKeyPairSync('rsa', {
   modulusLength: 2048,
@@ -62,7 +62,7 @@ describe('cloud-agent-next KMS envelope decrypter', () => {
 });
 
 describe('openStoredEnvelope', () => {
-  const aad = buildAgentEnvVarAad(ENVIRONMENT_ID, 'API_TOKEN');
+  const aad = buildAgentEnvVarAad(OWNER, 'API_TOKEN');
 
   it('opens a KMS envelope with its carried row AAD and never reads the RSA key', async () => {
     const kms = fakeKmsBinding();
@@ -93,13 +93,13 @@ describe('openStoredEnvelope', () => {
 
     await expect(
       openStoredEnvelope(
-        { ...envelope, aad: buildAgentEnvVarAad(OTHER_ENVIRONMENT_ID, 'API_TOKEN') },
+        { ...envelope, aad: buildAgentEnvVarAad(OTHER_OWNER, 'API_TOKEN') },
         cloudAgentEnvelopeKeys({ KMS_GCP: kms.binding }, 'cloud-agent-env', noLegacyKey)
       )
     ).rejects.toBeInstanceOf(GcpKmsRejectedError);
     await expect(
       openStoredEnvelope(
-        { ...envelope, aad: buildAgentProfileVarAad(ENVIRONMENT_ID, 'API_TOKEN') },
+        { ...envelope, aad: buildAgentProfileVarAad(OWNER.id, 'API_TOKEN') },
         cloudAgentEnvelopeKeys({ KMS_GCP: kms.binding }, 'cloud-agent-env', noLegacyKey)
       )
     ).rejects.toBeInstanceOf(GcpKmsRejectedError);
@@ -162,7 +162,7 @@ describe('openStoredEnvelope', () => {
 describe('openStoredSecrets', () => {
   it('opens a mixed record and reads the RSA key once, only for legacy values', async () => {
     const kms = fakeKmsBinding();
-    const aad = buildAgentEnvVarAad(ENVIRONMENT_ID, 'KMS_TOKEN');
+    const aad = buildAgentEnvVarAad(OWNER, 'KMS_TOKEN');
     const envelope = await kms.seal('cloud-agent-env', 'kms-value', aad);
     let reads = 0;
     const keys = cloudAgentEnvelopeKeys({ KMS_GCP: kms.binding }, 'cloud-agent-env', () => {
@@ -191,7 +191,7 @@ describe('openStoredSecrets', () => {
 
   it('opens a KMS-only record without the RSA key', async () => {
     const kms = fakeKmsBinding();
-    const aad = buildAgentEnvVarAad(ENVIRONMENT_ID, 'KMS_TOKEN');
+    const aad = buildAgentEnvVarAad(OWNER, 'KMS_TOKEN');
     const envelope = await kms.seal('cloud-agent-env', 'kms-value', aad);
 
     await expect(

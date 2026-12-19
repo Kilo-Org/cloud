@@ -70,6 +70,7 @@ export type {
   AadBoundGcpKmsEnvelope,
   AadBoundEnvelope,
   AgentProfileMcpSection,
+  AgentEnvironmentAadOwner,
   GcpKmsEnvelope,
   GcpKmsEncrypter,
   GcpKmsDecrypter,

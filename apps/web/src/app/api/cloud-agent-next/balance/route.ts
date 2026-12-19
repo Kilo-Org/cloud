@@ -48,9 +48,28 @@ function status(code: number, headers?: HeadersInit) {
   return response;
 }
 
+function unauthorized(error?: 'invalid_token') {
+  const config = utsEnvironmentTransport();
+  const origin =
+    config.status === 'configured'
+      ? resourceOriginOf(config.transport.environment, CLOUD_AGENT_NEXT_AUDIENCE)
+      : null;
+  const metadata =
+    origin === null ? '' : `resource_metadata="${origin}/.well-known/oauth-protected-resource"`;
+  const challenge =
+    error === undefined
+      ? metadata === ''
+        ? 'Bearer'
+        : `Bearer ${metadata}`
+      : metadata === ''
+        ? `Bearer error="${error}"`
+        : `Bearer error="${error}", ${metadata}`;
+  return status(401, { 'www-authenticate': challenge });
+}
+
 export async function POST(request: Request): Promise<Response> {
   const authorization = request.headers.get('authorization');
-  if (!authorization) return status(401);
+  if (!authorization) return unauthorized();
   const parsed = continuationSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return status(400);
   const currentVerifier = balanceVerifier();
@@ -66,7 +85,9 @@ export async function POST(request: Request): Promise<Response> {
     { waitUntil }
   );
   if (!result.ok) return status(result.status, result.headers);
-  if (result.credential !== 'access_token' || result.caller.kind !== 'user') return status(401);
+  if (result.credential !== 'access_token' || result.caller.kind !== 'user') {
+    return unauthorized('invalid_token');
+  }
   const { caller, claims } = result;
   if (
     caller.clientId !== KILO_WEB_CLIENT_ID ||
@@ -84,7 +105,7 @@ export async function POST(request: Request): Promise<Response> {
     findUserById(caller.subject),
     queryPersonalRuntimeControlTarget(db, caller.subject, sessionId),
   ]);
-  if (!user || user.blocked_at || user.blocked_reason) return status(401);
+  if (!user || user.blocked_at || user.blocked_reason) return unauthorized('invalid_token');
   if (!session) return status(403);
   const { balance } = await getBalanceAndOrgSettings(undefined, user);
   return status(balance >= 1 ? 204 : 402);

@@ -788,34 +788,41 @@ describe('standalone OpenAI BYOK connect flow', () => {
     }
   });
 
-  it('falls back to OPENAI_REDIRECT_URI for legacy continuations without redirectUri and rejects unallowlisted URIs', async () => {
-    await authorizeConnect();
+  it('falls back to OPENAI_REDIRECT_URI for legacy continuations without redirectUri under production env and rejects unallowlisted URIs', async () => {
+    const prior = process.env;
+    process.env = { ...prior, VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' };
+    try {
+      await authorizeConnect();
 
-    const startRes = await startRoute(
-      new NextRequest(`${APP_ORIGIN}/api/auth/openai/connect/start`, {
-        method: 'POST',
-        headers: { origin: APP_ORIGIN, host: 'app.kilo.ai', cookie: BINDING_COOKIE },
-      })
-    );
-    const { url } = (await startRes.json()) as { url: string };
-    const state = new URL(url).searchParams.get('state')!;
-    const binder = extractBinderCookie(startRes);
+      const startRes = await startRoute(
+        new NextRequest(`${APP_ORIGIN}/api/auth/openai/connect/start`, {
+          method: 'POST',
+          headers: { origin: APP_ORIGIN, host: 'app.kilo.ai', cookie: BINDING_COOKIE },
+        })
+      );
+      const startJson: { url: string } = await startRes.json();
+      const state = new URL(startJson.url).searchParams.get('state')!;
+      const binder = extractBinderCookie(startRes);
 
-    // Strip redirectUri from stored continuation to simulate an in-flight flow from before rollout
-    const key = Array.from(continuations.keys())[0];
-    const stored = continuations.get(key)!;
-    const { redirectUri: _removed, ...legacyFacts } = stored.facts as Record<string, unknown>;
-    continuations.set(key, { ...stored, facts: legacyFacts });
+      // Strip redirectUri from stored continuation to simulate an in-flight pre-rollout flow
+      // while the callback runs in production (where new starts target the UTS callback URI).
+      const key = Array.from(continuations.keys())[0];
+      const stored = continuations.get(key)!;
+      const { redirectUri: _removed, ...legacyFacts } = stored.facts as Record<string, unknown>;
+      continuations.set(key, { ...stored, facts: legacyFacts });
 
-    const legacyRes = await callbackRoute(
-      new NextRequest(`${APP_ORIGIN}/auth/openai/callback?code=legacy-flight&state=${state}`, {
-        headers: { cookie: `${BINDING_COOKIE}; ${binder}` },
-      }),
-      {}
-    );
-    expect(legacyRes.status).toBe(302);
-    expect(legacyRes.headers.get('location')).toBe(`${APP_ORIGIN}/byok`);
-    expect(lastTokenRequestBody?.get('redirect_uri')).toBe(OPENAI_REDIRECT_URI);
+      const legacyRes = await callbackRoute(
+        new NextRequest(`${APP_ORIGIN}/auth/openai/callback?code=legacy-flight&state=${state}`, {
+          headers: { cookie: `${BINDING_COOKIE}; ${binder}` },
+        }),
+        {}
+      );
+      expect(legacyRes.status).toBe(302);
+      expect(legacyRes.headers.get('location')).toBe(`${APP_ORIGIN}/byok`);
+      expect(lastTokenRequestBody?.get('redirect_uri')).toBe(OPENAI_REDIRECT_URI);
+    } finally {
+      process.env = prior;
+    }
 
     // Tampered/unallowlisted redirectUri in continuation facts must fail schema validation
     await authorizeConnect();

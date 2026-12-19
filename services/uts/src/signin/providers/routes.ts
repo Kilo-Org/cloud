@@ -40,12 +40,12 @@ export async function handleProviderRequest(
   if (match === null) return null;
   const provider = UtsOAuthProviderSchema.safeParse(match[1]);
   if (!provider.success) return null;
-  const settings = methods.settings.providers[provider.data];
-  if (settings.status === 'off') return null;
   if (provider.data === 'openai' && match[2] === 'callback') {
     const relayed = relayOpenAiWebConnectCallback(request, methods.config.environment);
     if (relayed !== null) return relayed;
   }
+  const settings = methods.settings.providers[provider.data];
+  if (settings.status === 'off') return null;
   if (settings.status === 'unavailable') {
     const providerSpec = specWithEndpoints(provider.data, null);
     const formPostCallback =

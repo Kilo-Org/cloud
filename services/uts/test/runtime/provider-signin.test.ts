@@ -738,6 +738,27 @@ describe('provider routes', () => {
       `https://app.kilo.ai/auth/openai/callback?code=c2&state=${webState}`
     );
 
+    // 3b. Relays even when UTS's own OpenAI sign-in provider is off, while regular UTS states stay 404 (null)
+    const offMethods: SignInMethods = {
+      ...methods,
+      settings: readSignInConfig(signInInput({}), prodConfig),
+    };
+    const whileProviderOff = await handleProviderRequest(
+      new Request(`${ISSUER}/signin/oauth/openai/callback?code=c3&state=${webState}`),
+      '/signin/oauth/openai/callback',
+      offMethods
+    );
+    expect(whileProviderOff?.status).toBe(303);
+    expect(whileProviderOff?.headers.get('Location')).toBe(
+      `https://app.kilo.ai/auth/openai/callback?code=c3&state=${webState}`
+    );
+    const utsStateWhileOff = await handleProviderRequest(
+      new Request(`${ISSUER}/signin/oauth/openai/callback?code=c3&state=${'S'.repeat(43)}`),
+      '/signin/oauth/openai/callback',
+      offMethods
+    );
+    expect(utsStateWhileOff).toBeNull();
+
     // 4. Rejects non-GET, missing code+error, duplicate params, non-openai providers, and regular UTS states
     const postAttempt = await handleProviderRequest(
       new Request(`${ISSUER}/signin/oauth/openai/callback?code=c&state=${webState}`, {

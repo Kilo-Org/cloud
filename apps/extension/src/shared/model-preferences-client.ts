@@ -56,9 +56,23 @@ type ModelPreferencesRequestOptions<Data> = {
 
 const trimTrailingSlash = (value: string): string => value.replace(/\/+$/, '');
 
+export type ModelPreferencesLastSelected = {
+  readonly model: string;
+  readonly variant?: string | undefined;
+};
+
+const lastSelectedSchema = z
+  .object({
+    model: z.string(),
+    variant: z.string().optional(),
+  })
+  .strict()
+  .nullable()
+  .catch(null);
+
 const favoritesDataSchema = z.object({
   favorites: z.array(z.string()),
-  lastSelected: z.unknown().optional(),
+  lastSelected: lastSelectedSchema,
 });
 
 const mutationDataSchema = z.object({
@@ -230,7 +244,7 @@ export const fetchModelPreferences = async ({
   token,
 }: ModelPreferencesClientOptions): Promise<{
   favorites: string[];
-  lastSelected: unknown;
+  lastSelected: ModelPreferencesLastSelected | null;
 }> => {
   const data = await requestModelPreferences({
     apiBaseUrl,

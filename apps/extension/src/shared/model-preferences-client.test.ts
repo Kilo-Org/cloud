@@ -139,6 +139,20 @@ describe('model preferences client', () => {
     });
   });
 
+  it('degrades malformed lastSelected to null while keeping favorites', async () => {
+    const { fetch } = captureFetch(() =>
+      jsonResponse({
+        result: {
+          data: { favorites: ['model-a'], lastSelected: { model: 42 } },
+        },
+      })
+    );
+    await expect(fetchModelPreferences(clientOpts(fetch))).resolves.toStrictEqual({
+      favorites: ['model-a'],
+      lastSelected: null,
+    });
+  });
+
   it('posts add favorite with raw model JSON and no scope', async () => {
     const { fetch, seen } = captureFetch(() => mutationEnvelope());
     await addModelFavorite({

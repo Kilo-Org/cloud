@@ -263,6 +263,32 @@ describe('useModelPreferences hook', () => {
     vi.unstubAllGlobals();
   });
 
+  it('exposes lastSelected from the shared preferences query', async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        jsonResponse({
+          result: {
+            data: {
+              favorites: ['model-a'],
+              lastSelected: { model: 'model-a', variant: 'high' },
+            },
+          },
+        })
+      )
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const wrapper = createWrapper(createClient(), createCredential());
+    const { result } = renderHook(
+      () => useModelPreferences({ auth: signedIn('grant-a'), organizationId: undefined }),
+      { wrapper }
+    );
+
+    await waitFor(() => {
+      expect(result.current.status).toBe('ready');
+    });
+    expect(result.current.lastSelected).toStrictEqual({ model: 'model-a', variant: 'high' });
+  });
+
   it('clears terminal query failures when the identity changes', async () => {
     let resolveSecondFetch: ((response: Response) => void) | undefined;
     const fetchMock = vi

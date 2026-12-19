@@ -45,10 +45,6 @@ vi.mock('@/src/shared/kilo-api-url', () => ({
   getKiloApiBaseUrl: () => 'https://app.kilo.test',
 }));
 
-vi.mock('@/src/shared/model-preferences-client', () => ({
-  fetchModelPreferences: () => resolved({ favorites: [], lastSelected: null }),
-}));
-
 vi.mock('./use-gateway-models', () => ({
   useGatewayModels: () => ({
     isLoading: false,
@@ -61,6 +57,7 @@ vi.mock('./use-gateway-models', () => ({
 vi.mock('./use-model-preferences', () => ({
   useModelPreferences: () => ({
     favorites: new Set<string>(),
+    lastSelected: null,
     refetch: resolvedVoid,
     status: 'ready',
     toggleError: false,

@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   buildPrepareSessionInput,
   buildSubmitInput,
-  isModelPreferencesGetResult,
   submitBlockedReason,
 } from './agents-new-session';
 
@@ -20,42 +19,6 @@ vi.mock('#imports', () => ({
     }),
   },
 }));
-
-describe('isModelPreferencesGetResult helper', () => {
-  it('returns true for a valid model preferences object with lastSelected', () => {
-    const value = { favorites: ['model-a', 'model-b'], lastSelected: { model: 'model-a' } };
-    expect(isModelPreferencesGetResult(value)).toBe(true);
-  });
-
-  it('returns true when lastSelected is null', () => {
-    const value = { favorites: ['model-a'], lastSelected: null };
-    expect(isModelPreferencesGetResult(value)).toBe(true);
-  });
-
-  it('returns false when favorites is missing', () => {
-    const value = { lastSelected: { model: 'model-a' } };
-    expect(isModelPreferencesGetResult(value)).toBe(false);
-  });
-
-  it('returns false when favorites is not an array', () => {
-    const value = { favorites: 'not-an-array' };
-    expect(isModelPreferencesGetResult(value)).toBe(false);
-  });
-
-  it('returns false for null', () => {
-    expect(isModelPreferencesGetResult(null)).toBe(false);
-  });
-
-  it('returns false for a primitive', () => {
-    expect(isModelPreferencesGetResult(42)).toBe(false);
-    expect(isModelPreferencesGetResult('string')).toBe(false);
-  });
-
-  it('returns true for an empty favorites array', () => {
-    const value = { favorites: [], lastSelected: null };
-    expect(isModelPreferencesGetResult(value)).toBe(true);
-  });
-});
 
 describe('buildSubmitInput helper', () => {
   const baseParams = {

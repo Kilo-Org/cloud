@@ -1,6 +1,6 @@
 /* eslint-disable import/max-dependencies */
 /* eslint-disable max-lines -- Cohesive single view component; splitting would reduce clarity */
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useAtomValue } from 'jotai';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
@@ -9,6 +9,7 @@ import { AlertTriangle, ArrowLeft, GitPullRequest } from 'lucide-react';
 import { MESSAGE_SENT_EVENT, captureEvent } from '@/src/shared/analytics';
 import { getKiloApiBaseUrl } from '@/src/shared/kilo-api-url';
 import { isGatewayModelId } from '@/src/shared/model-picker-rows';
+import { MODEL_PREFERENCES_QUERY_ROOT } from '@/src/shared/side-panel-query-options';
 import { displayRepoName } from './agents-format';
 import type { SignedInAccount } from '@/src/shared/account-credential';
 import { useAccountCredential } from './account-credential-context';
@@ -354,6 +355,7 @@ export const AgentsSessionView = ({
   }, [manager]);
 
   const credential = useAccountCredential();
+  const queryClient = useQueryClient();
   const auth = useMemo(
     (): SignedInAccount => ({ email: undefined, identity: credential.identity }),
     [credential.identity]
@@ -398,6 +400,7 @@ export const AgentsSessionView = ({
     mutationFn: (input: { model: string }) =>
       // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- tRPC mutation input union
       trpcClient.modelPreferences.setLastSelected.mutate(input as never),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: MODEL_PREFERENCES_QUERY_ROOT }),
   });
 
   const handleModelChange = useCallback(

@@ -12,8 +12,6 @@ import {
   SheetTitle,
   SheetTrigger,
 } from '@/components/ui/sheet';
-import { SidebarTrigger } from '@/components/ui/sidebar';
-import { HideAppTopbar } from '@/components/HideAppTopbar';
 import {
   AlertTriangle,
   BookOpenText,
@@ -33,6 +31,8 @@ import { toast } from 'sonner';
 import { useSecurityAgent } from './SecurityAgentContext';
 
 const SECURITY_AGENT_DOCS_URL = 'https://kilo.ai/docs/deploy-secure/security-reviews';
+
+const SECURITY_AGENT_CONTENT_CONTAINER_CLASS = 'm-auto w-full max-w-[1140px] px-4 md:px-6';
 
 const SECURITY_AGENT_HELP_CONTENT = {
   dashboard: {
@@ -379,32 +379,27 @@ export function SecurityAgentLayout({ children }: SecurityAgentLayoutProps) {
 
   return (
     <div className="flex min-h-full flex-col">
-      <HideAppTopbar />
       <header className="border-border bg-surface-raised border-b">
-        <div className="flex min-w-0">
-          <div className="flex w-14 shrink-0 items-start justify-center pt-4 sm:w-16 sm:pt-5">
-            <SidebarTrigger
-              aria-label="Toggle sidebar"
-              className="size-control-touch sm:size-control-default"
-            />
+        <div
+          className={cn(
+            SECURITY_AGENT_CONTENT_CONTAINER_CLASS,
+            'grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-2 py-4 sm:gap-x-6 sm:py-5'
+          )}
+        >
+          <h1 id="security-agent-title" className="type-title self-center font-bold text-balance">
+            Security Agent
+          </h1>
+          <div className="col-start-2 row-start-1 self-center sm:row-span-2">
+            <SecurityAgentHelp pathname={pathname} basePath={basePath} />
           </div>
-
-          <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-2 py-4 pr-4 sm:gap-x-6 sm:py-5 sm:pr-6 lg:pr-10">
-            <h1 id="security-agent-title" className="type-title self-center font-bold text-balance">
-              Security Agent
-            </h1>
-            <div className="col-start-2 row-start-1 self-center sm:row-span-2">
-              <SecurityAgentHelp pathname={pathname} basePath={basePath} />
-            </div>
-            <p className="text-muted-foreground type-body col-span-2 col-start-1 row-start-2 text-pretty sm:col-span-1 md:whitespace-nowrap">
-              Monitor and manage Security Findings synced from Dependabot across your repositories.
-            </p>
-          </div>
+          <p className="text-muted-foreground type-body col-span-2 col-start-1 row-start-2 text-pretty sm:col-span-1">
+            Monitor and manage Security Findings synced from Dependabot across your repositories.
+          </p>
         </div>
       </header>
 
       <nav className="border-border bg-surface-background border-b" aria-label="Security Agent">
-        <div className="m-auto flex w-full max-w-[1140px] gap-1 overflow-x-auto px-4 md:px-6">
+        <div className={cn(SECURITY_AGENT_CONTENT_CONTAINER_CLASS, 'flex gap-6 overflow-x-auto')}>
           {navItems.map(item => {
             const Icon = item.icon;
             const active = isActive(item.href);
@@ -414,7 +409,7 @@ export function SecurityAgentLayout({ children }: SecurityAgentLayoutProps) {
                 href={item.href}
                 aria-current={active ? 'page' : undefined}
                 className={cn(
-                  'focus-visible:ring-ring flex min-h-control-touch shrink-0 items-center gap-2 rounded-t-md border-b-2 px-4 type-body font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none',
+                  'focus-visible:ring-ring flex min-h-control-touch shrink-0 items-center gap-2 rounded-t-md border-b-2 px-0 type-body font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none',
                   active
                     ? 'border-primary text-foreground'
                     : 'text-muted-foreground hover:text-foreground border-transparent hover:border-border'
@@ -428,7 +423,12 @@ export function SecurityAgentLayout({ children }: SecurityAgentLayoutProps) {
         </div>
       </nav>
 
-      <div className="m-auto flex w-full max-w-[1140px] flex-1 flex-col gap-6 p-4 md:p-6">
+      <div
+        className={cn(
+          SECURITY_AGENT_CONTENT_CONTAINER_CLASS,
+          'flex flex-1 flex-col gap-6 py-4 md:py-6'
+        )}
+      >
         {showPermissionRequired && (
           <Alert variant="destructive">
             <AlertTriangle className="size-4" aria-hidden="true" />

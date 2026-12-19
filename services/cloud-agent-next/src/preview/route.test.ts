@@ -1033,6 +1033,35 @@ describe('sandbox v1 preview entry', () => {
     }
   );
 
+  it('shares one in-flight credential revalidation across concurrent entry tickets', async () => {
+    const gate = deferred<boolean>();
+    const proof = vi
+      .spyOn(sandboxAuth, 'revalidatePreviewCredential')
+      .mockImplementation(() => gate.promise);
+    const { deps } = fixture({ workspaceTarget: target });
+    try {
+      const tickets = ['nonce-entry-1', 'nonce-entry-2'].map(nonce =>
+        workspaceEntryTicket({ allocationGeneration: generation, credential, nonce })
+      );
+      const requests = tickets.map(ticket =>
+        handlePreviewRequest(
+          new Request(`${WORKTREE_ORIGIN}${PREVIEW_ENTER_PATH}?ticket=${ticket}`),
+          env,
+          deps
+        )
+      );
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(proof).toHaveBeenCalledTimes(1);
+      gate.resolve(true);
+      const responses = await Promise.all(requests);
+      expect(responses.map(response => response.status)).toEqual([303, 303]);
+      expect(proof).toHaveBeenCalledTimes(1);
+    } finally {
+      gate.resolve(true);
+      proof.mockRestore();
+    }
+  });
+
   it('refuses an unfurl HEAD on the open hop', async () => {
     const ticket = workspaceEntryTicket({ allocationGeneration: generation, credential });
     const request = new Request(`https://worker.example.test/preview/open?ticket=${ticket}`, {

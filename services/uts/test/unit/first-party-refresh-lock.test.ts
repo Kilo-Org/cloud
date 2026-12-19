@@ -7,6 +7,7 @@ import { deviceSessions, dpopProofs, refreshGrants } from '../../src/db/schema';
 import { refreshFirstParty } from '../../src/grants/first-party-refresh';
 import { REFRESH_GRANT_LOCK_TIMEOUT_MS } from '../../src/grants/refresh-queries';
 import type { FirstPartyRefreshInput } from '../../src/grants/store';
+import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
 
 /**
  * The emitted row locks and opportunistic-write guards of `refreshFirstParty`: a bounded shared
@@ -38,7 +39,15 @@ function tableName(table: unknown): string {
 }
 
 /** Minimal Drizzle query-builder double recording the statements `refreshFirstParty` emits. */
-function fakeDb(options: { due?: boolean; contended?: boolean } = {}) {
+function fakeDb(
+  options: {
+    due?: boolean;
+    contended?: boolean;
+    accountActive?: boolean;
+    hold?: 'active' | 'other' | null;
+    versionFenced?: boolean;
+  } = {}
+) {
   const statements: Statement[] = [];
   const grantRow = {
     id: GRANT_ID,
@@ -62,7 +71,7 @@ function fakeDb(options: { due?: boolean; contended?: boolean } = {}) {
     amr: ['passkey'],
     ssoOrganizationId: null,
     grantLive: true,
-    accountActive: true,
+    accountActive: options.accountActive !== false,
     accountHeld: false,
     due: options.due === true,
   };
@@ -173,13 +182,27 @@ function fakeDb(options: { due?: boolean; contended?: boolean } = {}) {
       if (compiled.sql.includes('pg_try_advisory_xact_lock_shared')) {
         return { rows: [{ locked: true }] };
       }
+      if (compiled.sql.includes('"savedStatus"')) {
+        return {
+          rows: [
+            {
+              savedStatus: options.hold === 'active' ? 'active' : null,
+              hasHold: options.hold !== undefined && options.hold !== null,
+              versionFenced: options.versionFenced === true,
+            },
+          ],
+        };
+      }
       return { rows: [] };
     },
   };
   return { tx: tx as unknown as UtsDb, statements };
 }
 
-function input(proofJkt: Uint8Array = JKT): FirstPartyRefreshInput {
+function input(
+  proofJkt: Uint8Array = JKT,
+  overrides: Partial<FirstPartyRefreshInput> = {}
+): FirstPartyRefreshInput {
   return {
     environment: 'development',
     tokenHash: Buffer.alloc(32, 3),
@@ -188,7 +211,22 @@ function input(proofJkt: Uint8Array = JKT): FirstPartyRefreshInput {
     proof: { jkt: proofJkt, jti: 'proof-jti-0000000001', iat: 1_800_000_000 },
     scopes: null,
     resources: null,
+    ...overrides,
   };
+}
+
+function orgAuthority(authorityVersion: number): OrgAuthorityAnswer {
+  return {
+    kind: 'member',
+    authorityVersion,
+    organization: {
+      id: 'org-1',
+      name: 'Org One',
+      role: 'member',
+      ssoEnforcement: 'optional',
+    },
+    sso: { kind: 'not_checked' },
+  } as unknown as OrgAuthorityAnswer;
 }
 
 const selects = (statements: readonly Statement[]) =>
@@ -257,37 +295,74 @@ describe('first-party refresh row locks', () => {
     expect(updates(statements)).toEqual([]);
   });
 
-  it('upgrades with FOR NO KEY UPDATE SKIP LOCKED before a due grant metadata update', async () => {
+  it('upgrades with FOR NO KEY UPDATE SKIP LOCKED and touches both tables in one writable CTE', async () => {
     const { tx, statements } = fakeDb({ due: true });
     await expect(refreshFirstParty(tx, input(), null)).resolves.toMatchObject({
       outcome: 'issued',
     });
 
-    const upgrades = exclusiveLockSelects(statements);
-    expect(upgrades).toHaveLength(1);
-    const [upgrade] = upgrades;
-    expect(upgrade?.lock).toEqual({ mode: 'no key update', skipLocked: true });
-    expect(upgrade?.text).toMatch(/FOR NO KEY UPDATE SKIP LOCKED/);
-
-    const metadataUpdates = updates(statements);
-    expect(metadataUpdates.map(update => update.table)).toEqual([
-      'refresh_grants',
-      'device_sessions',
-    ]);
-    expect(statements.indexOf(upgrade!)).toBeLessThan(statements.indexOf(metadataUpdates[0]!));
+    expect(exclusiveLockSelects(statements)).toEqual([]);
+    expect(updates(statements)).toEqual([]);
+    const touchStatements = executes(statements).filter(statement =>
+      statement.text.includes('FOR NO KEY UPDATE SKIP LOCKED')
+    );
+    expect(touchStatements).toHaveLength(1);
+    const [touch] = touchStatements;
+    expect(touch?.text).toMatch(/WITH\s+locked\s+AS\s+MATERIALIZED/i);
+    expect(touch?.text).toMatch(/FOR\s+NO\s+KEY\s+UPDATE\s+SKIP\s+LOCKED/i);
+    expect(touch?.text).toMatch(/UPDATE\s+uts\.refresh_grants/i);
+    expect(touch?.text).toMatch(/UPDATE\s+uts\.device_sessions/i);
+    expect(touch?.text).toMatch(/IN\s*\(\s*SELECT\s+id\s+FROM\s+locked\s*\)/i);
+    expect(touch?.text).toMatch(/EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+locked\s*\)/i);
   });
 
-  it('skips due metadata updates when the lock upgrade is contended', async () => {
+  it('gates both due metadata updates on the non-blocking lock upgrade', async () => {
     const { tx, statements } = fakeDb({ due: true, contended: true });
     await expect(refreshFirstParty(tx, input(), null)).resolves.toMatchObject({
       outcome: 'issued',
     });
 
-    const upgrades = exclusiveLockSelects(statements);
-    expect(upgrades).toHaveLength(1);
-    expect(upgrades[0]?.lock).toEqual({ mode: 'no key update', skipLocked: true });
+    expect(exclusiveLockSelects(statements)).toEqual([]);
     expect(updates(statements)).toEqual([]);
+    const [touch] = executes(statements).filter(statement =>
+      statement.text.includes('FOR NO KEY UPDATE SKIP LOCKED')
+    );
+    expect(touch?.text).toMatch(/EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+locked\s*\)/i);
     expect(hasAuditWrite(statements)).toBe(true);
+  });
+
+  it('combines the post-lock hold and authority-version fence in one SQL query', async () => {
+    const { tx, statements } = fakeDb({ versionFenced: true });
+    await expect(
+      refreshFirstParty(tx, input(JKT, { requestedOrgId: 'org-1' }), orgAuthority(7))
+    ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+
+    const fenceProbes = executes(statements).filter(statement =>
+      /uts\.authority_holds|"savedStatus"/i.test(statement.text)
+    );
+    expect(fenceProbes).toHaveLength(1);
+    expect(fenceProbes[0]?.text).toMatch(/uts\.authority_holds/i);
+    expect(fenceProbes[0]?.text).toMatch(/uts\.subject_operations/i);
+    expect(fenceProbes[0]?.text).toMatch(/source_version/i);
+  });
+
+  it('keeps prepared hold precedence over a superseded authority version', async () => {
+    const active = fakeDb({ hold: 'active', versionFenced: true });
+    await expect(
+      refreshFirstParty(active.tx, input(JKT, { requestedOrgId: 'org-1' }), orgAuthority(7))
+    ).resolves.toEqual({ outcome: 'temporarily_unavailable' });
+
+    const other = fakeDb({ hold: 'other', versionFenced: true });
+    await expect(
+      refreshFirstParty(other.tx, input(JKT, { requestedOrgId: 'org-1' }), orgAuthority(7))
+    ).resolves.toEqual({ outcome: 'invalid_grant' });
+  });
+
+  it('keeps an inactive account terminal before a superseded authority version', async () => {
+    const { tx } = fakeDb({ accountActive: false, versionFenced: true });
+    await expect(
+      refreshFirstParty(tx, input(JKT, { requestedOrgId: 'org-1' }), orgAuthority(7))
+    ).resolves.toEqual({ outcome: 'invalid_grant' });
   });
 
   it('claims the throttled denied audit after an uncontended lock upgrade on DPoP mismatch', async () => {

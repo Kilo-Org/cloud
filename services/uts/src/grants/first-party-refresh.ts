@@ -7,17 +7,17 @@ import {
   KILO_MOBILE_CLIENT_ID,
   type UtsOrgRole,
 } from '@kilocode/uts-contracts';
-import { and, eq, sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
-import { authorityHolds, deviceSessions, refreshGrants } from '../db/schema';
+import { refreshGrants } from '../db/schema';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import { tryLockSubjectShared } from '../subjects/authority-locks';
 import {
-  assertAuthorityVersionFence,
   authorityForBoundRow,
   cliOrgAuthorityIsCurrent,
   isCliOrgPermissionPolicy,
+  orgAuthorityUnavailable,
   selectedCliOrgAuthority,
   selectedOrgAuthorityIsCurrent,
   storedOrgAuthority,
@@ -100,19 +100,44 @@ function grantProofIsCurrent(
 /**
  * How the subject's own hold fences a grant right now: `temporary` while a hold transaction holds
  * the subject's shared lock, or a prepared hold masked an otherwise active account; `held` for any
- * other prepared hold, which still makes the subject's grants not current; `null` for no hold.
- * A `temporary` hold clears without the account being blocked, so a caller answers a retryable 503
- * instead of the terminal refusal that would make a client delete its credentials.
+ * other prepared hold, which still makes the subject's grants not current; `fenced` when the
+ * caller's `authorityVersion` has been superseded by a newer subject operation; `null` when clear.
+ * The lock is a separate statement so the hold and version probes take a fresh `READ COMMITTED`
+ * snapshot strictly after it, and both probes run in the one query. A `temporary` hold clears
+ * without the account being blocked, so a caller answers a retryable 503 instead of the terminal
+ * refusal that would make a client delete its credentials.
  */
-async function subjectHoldState(tx: UtsDb, subject: string): Promise<'temporary' | 'held' | null> {
+async function subjectHoldState(
+  tx: UtsDb,
+  subject: string,
+  authorityVersion?: number
+): Promise<'temporary' | 'held' | 'fenced' | null> {
   if (!(await tryLockSubjectShared(tx, subject))) return 'temporary';
-  const [row] = await tx
-    .select({ savedStatus: authorityHolds.savedStatus })
-    .from(authorityHolds)
-    .where(and(eq(authorityHolds.subject, subject), eq(authorityHolds.state, 'prepared')))
-    .limit(1);
-  if (!row) return null;
-  return row.savedStatus === 'active' ? 'temporary' : 'held';
+  const versionFenced =
+    authorityVersion === undefined
+      ? sql`false`
+      : sql`EXISTS (
+          SELECT 1 FROM uts.subject_operations
+          WHERE target = ${subject}
+            AND source_version > ${String(authorityVersion)}::bigint
+        )`;
+  const { rows } = await tx.execute<{
+    savedStatus: string | null;
+    hasHold: boolean;
+    versionFenced: boolean;
+  }>(sql`
+    SELECT
+      h.saved_status AS "savedStatus",
+      (h.intent_id IS NOT NULL) AS "hasHold",
+      ${versionFenced} AS "versionFenced"
+    FROM (SELECT 1) AS probe
+    LEFT JOIN uts.authority_holds AS h
+      ON h.subject = ${subject} AND h.state = 'prepared'
+  `);
+  const row = rows[0];
+  if (row === undefined) return null;
+  if (row.hasHold) return row.savedStatus === 'active' ? 'temporary' : 'held';
+  return row.versionFenced ? 'fenced' : null;
 }
 
 /**
@@ -203,9 +228,7 @@ export async function refreshFirstParty(
   // account being blocked, so the client retries instead of deleting its credentials; any other
   // prepared hold still makes the subject's grants not current.
   if (grant.accountHeld) return { outcome: 'temporarily_unavailable' };
-  const hold = await subjectHoldState(tx, grant.accountId);
-  if (hold === 'temporary') return { outcome: 'temporarily_unavailable' };
-  if (hold === 'held' || !grant.accountActive) return { outcome: 'invalid_grant' };
+  const requestedOrgId = input.requestedOrgId ?? null;
   // Fence org-bound grants and silent-org mints alike: a personal grant presenting a requested
   // organization mints from that prefetched requested-org answer, so it needs the same version
   // check as a grant already bound to an organization. The check runs only here, after
@@ -215,15 +238,18 @@ export async function refreshFirstParty(
   // Read before the lock, the check could pass and the removal could still commit a newer
   // operation before the mint under READ COMMITTED, because a silent-org mint's personal grant
   // row is not one the removal blocks on. No proof consumption, grant write or mint precedes it.
-  const requestedOrgId = input.requestedOrgId ?? null;
-  if (grant.orgId !== null || requestedOrgId !== null)
-    await assertAuthorityVersionFence(
-      tx,
-      grant.accountId,
-      authority === null || authority.kind === 'unavailable'
+  // Hold answers keep precedence over a superseded version, and a masked active account still
+  // answers terminal `invalid_grant`, so only an active unheld subject reaches the retryable throw.
+  const versionFence =
+    grant.orgId !== null || requestedOrgId !== null
+      ? authority === null || authority.kind === 'unavailable'
         ? undefined
         : authority.authorityVersion
-    );
+      : undefined;
+  const hold = await subjectHoldState(tx, grant.accountId, versionFence);
+  if (hold === 'temporary') return { outcome: 'temporarily_unavailable' };
+  if (hold === 'held' || !grant.accountActive) return { outcome: 'invalid_grant' };
+  if (hold === 'fenced') orgAuthorityUnavailable();
   // A personal grant has no organization authority of its own to re-check, so its stored SSO
   // proof is checked here instead (src/grants/personal-sso.ts): after the grant proved live and
   // its key matched, before the proof is consumed, exactly where the organization-bound checks
@@ -321,26 +347,39 @@ export async function refreshFirstParty(
   }
 
   // Last-use and idle-window renewal is opportunistic; only the shared read is required for a
-  // refresh. Skip it when another transaction holds a conflicting row lock instead of blocking or
-  // deadlocking on a lock upgrade.
-  if (grant.due && (await tryUpgradeGrantLock(tx, grant.id))) {
-    await tx
-      .update(refreshGrants)
-      .set({
-        lastUsedAt: sql`now()`,
-        idleExpiresAt: sql`least(${refreshGrants.expiresAt}, now() +
-        CASE ${refreshGrants.clientClass} WHEN 'desktop' THEN make_interval(days => ${FIRST_PARTY_REFRESH_LIFETIMES.desktop.idleDays}) ELSE make_interval(days => ${FIRST_PARTY_REFRESH_LIFETIMES.mobile.idleDays}) END)`,
-      })
-      .where(
-        and(
-          eq(refreshGrants.id, grant.id),
-          sql`${refreshGrants.lastUsedAt} < now() - interval '1 hour'`
-        )
-      );
-    await tx
-      .update(deviceSessions)
-      .set({ lastSeenAt: sql`now()` })
-      .where(eq(deviceSessions.id, grant.deviceSessionId));
+  // refresh. One writable CTE upgrades the row with a non-blocking `SKIP LOCKED` lock, touches
+  // the grant when its hourly throttle allows, and marks the device session seen. When another
+  // transaction holds a conflicting row lock the `locked` set is empty and both updates skip
+  // without blocking or deadlocking on the shared lock.
+  if (grant.due) {
+    await tx.execute(sql`
+      WITH locked AS MATERIALIZED (
+        SELECT id FROM uts.refresh_grants
+        WHERE id = ${grant.id}
+        FOR NO KEY UPDATE SKIP LOCKED
+      ),
+      touched_grant AS (
+        UPDATE uts.refresh_grants AS g
+        SET
+          last_used_at = now(),
+          idle_expires_at = least(
+            g.expires_at,
+            now() + CASE g.client_class
+              WHEN 'desktop' THEN make_interval(days => ${FIRST_PARTY_REFRESH_LIFETIMES.desktop.idleDays})
+              ELSE make_interval(days => ${FIRST_PARTY_REFRESH_LIFETIMES.mobile.idleDays})
+            END
+          )
+        WHERE g.id IN (SELECT id FROM locked)
+          AND g.last_used_at < now() - interval '1 hour'
+      ),
+      touched_session AS (
+        UPDATE uts.device_sessions AS d
+        SET last_seen_at = now()
+        WHERE d.id = ${grant.deviceSessionId}
+          AND EXISTS (SELECT 1 FROM locked)
+      )
+      SELECT 1
+    `);
   }
 
   const tokenIds = chosen.scopes.map(() => crypto.randomUUID());

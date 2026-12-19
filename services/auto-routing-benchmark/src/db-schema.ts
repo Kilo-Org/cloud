@@ -452,7 +452,9 @@ export const routingTables = sqliteTable(
     }).$type<ProductionTokenProfile>(),
     switch_horizon_turns: integer('switch_horizon_turns'),
     low_confidence_threshold: real('low_confidence_threshold'),
-    effort_by_complexity: text('effort_by_complexity', { mode: 'json' }).$type<EffortByComplexity>(),
+    effort_by_complexity: text('effort_by_complexity', {
+      mode: 'json',
+    }).$type<EffortByComplexity>(),
     source: text('source').notNull(),
     // Exact published platform membership, so a republish is gated on a real desired-set
     // change rather than on ranked routes (a configured-but-ineligible pair is absent).

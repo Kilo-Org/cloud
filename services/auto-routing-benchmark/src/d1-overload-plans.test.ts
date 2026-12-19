@@ -787,9 +787,10 @@ describe('new indexes serve their production queries', () => {
       expect(detail).not.toContain('TEMP B-TREE');
     }
 
-    await expect(
-      getLatestRoutingTablePublication(capturingD1([]), 'frontier')
-    ).resolves.toEqual({ version: 'frontier-newest', publishedAt: '2026-12-15T00:00:00.000Z' });
+    await expect(getLatestRoutingTablePublication(capturingD1([]), 'frontier')).resolves.toEqual({
+      version: 'frontier-newest',
+      publishedAt: '2026-12-15T00:00:00.000Z',
+    });
     sqlite.prepare("DELETE FROM routing_tables WHERE router = 'frontier'").run();
     await expect(getLatestRoutingTablePublication(capturingD1([]), 'frontier')).resolves.toBeNull();
     await expect(getLatestRoutingTable(capturingD1([]), 'frontier')).resolves.toBeNull();

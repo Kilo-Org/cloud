@@ -355,12 +355,7 @@ async function redeemCodeAndSetCookie(
     return { error: 'Server configuration error.', status: 500 };
   }
 
-  if (
-    !ACCESS_CODE_PATTERN.test(code) ||
-    !userId ||
-    userId.length > 255 ||
-    /\p{Cc}/u.test(userId)
-  ) {
+  if (!ACCESS_CODE_PATTERN.test(code) || !userId || userId.length > 255 || /\p{Cc}/u.test(userId)) {
     return { error: INVALID_CODE_ERROR, status: 401 };
   }
 

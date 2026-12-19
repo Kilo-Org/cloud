@@ -272,6 +272,7 @@ function deviceDepsFor(
     signIn: signInAccessFor(session, signIn),
     methods,
     withStoreScope: work => session.scope(work),
+    releaseStore: () => session.release(),
   };
   return {
     ...signInDeps,
@@ -461,6 +462,97 @@ describe('/device verification identity-store connection reuse', () => {
     expect(queries).toHaveLength(0);
     await drain(promises);
   });
+
+  it('releases the held connection before the SSO availability read on a code lookup', async () => {
+    const { context, promises } = waitUntilCollector();
+    const session = createIdentityStoreSession('unused', context);
+    let endedAtSsoCall: boolean | undefined;
+    const methods: SignInMethods = {
+      config,
+      settings: readSignInConfig(
+        signInInput({ SIGNIN_WORKOS_CLIENT_ID: 'client_workos', SIGNIN_WORKOS_API_KEY: 'sk_test' }),
+        config
+      ),
+      store: async () => {
+        throw new Error('unexpected sign-in method store call');
+      },
+      email: { status: 'off' },
+      ssoStartAvailable: async () => {
+        endedAtSsoCall = clients[0]?.ended;
+        return false;
+      },
+    };
+    const response = await handleDevicePage(
+      postDevice({ user_code: 'BCDF-GHJK', linked_code: 'BCDF-GHJK' }),
+      deviceDepsFor(session, context, {
+        signIn: {
+          readDeviceCode: async () => ({
+            ...pendingDevice,
+            outcome: 'pending',
+            clientId: 'kilo-cli',
+            recent: false,
+            sso: true,
+            hasPasskey: false,
+          }),
+        },
+        methods,
+      })
+    );
+    expect(response.status).toBe(200);
+    expect(endedAtSsoCall).toBe(true);
+    expect(clients).toHaveLength(1);
+
+    await drain(promises);
+    expect(clients).toEqual([{ id: 1, ended: true }]);
+  });
+
+  it('releases the held connection before the SSO availability read on the entry page', async () => {
+    const { context, promises } = waitUntilCollector();
+    const session = createIdentityStoreSession('unused', context);
+    let endedAtSsoCall: boolean | undefined;
+    const methods: SignInMethods = {
+      config,
+      settings: readSignInConfig(
+        signInInput({ SIGNIN_WORKOS_CLIENT_ID: 'client_workos', SIGNIN_WORKOS_API_KEY: 'sk_test' }),
+        config
+      ),
+      store: async () => {
+        throw new Error('unexpected sign-in method store call');
+      },
+      email: { status: 'off' },
+      ssoStartAvailable: async () => {
+        endedAtSsoCall = clients[0]?.ended;
+        return false;
+      },
+    };
+    const response = await handleDevicePage(
+      new Request(`${ORIGIN}/device`, {
+        headers: {
+          Cookie: `__Host-uts_session=${COOKIE}`,
+          'Sec-Fetch-Site': 'same-origin',
+          'Sec-Fetch-Dest': 'document',
+          'Sec-Fetch-Mode': 'navigate',
+        },
+      }),
+      deviceDepsFor(session, context, {
+        signIn: {
+          readDeviceEntrySession: async () => ({
+            ...entrySession,
+            recent: false,
+            sso: true,
+            approval: { hasPasskey: false, hasFreshStepUp: false },
+          }),
+        },
+        methods,
+      })
+    );
+    expect(response.status).toBe(200);
+    expect(endedAtSsoCall).toBe(true);
+    expect(clients).toHaveLength(1);
+
+    await drain(promises);
+    expect(clients).toEqual([{ id: 1, ended: true }]);
+  });
 });
 
 describe('thirdPartyAccess request scope reuse', () => {
@@ -531,8 +623,23 @@ describe('identityStoreSignIn device code authority prefetch', () => {
   it('resolves the active session connection alongside deviceCodeAuthorityTarget', async () => {
     let ssoCalls = 0;
     let ssoCallsWhenDeviceQueryResolved = -1;
-    const freshSso = async () => {
+    let deviceQueryStarted = false;
+    let deviceQueryStartedDuringSso = false;
+    const startedWaiters: (() => void)[] = [];
+    const receivedSsoInputs: unknown[] = [];
+    const freshSso = async (input: unknown) => {
       ssoCalls++;
+      receivedSsoInputs.push(input);
+      // The device query runs in parallel; give it a bounded turn to start, and record whether
+      // it did before this callback resolved so sequential resolution in either order fails.
+      await Promise.race([
+        new Promise<void>(resolve => setTimeout(resolve, 25)),
+        new Promise<void>(resolve => {
+          if (deviceQueryStarted) resolve();
+          else startedWaiters.push(resolve);
+        }),
+      ]);
+      deviceQueryStartedDuringSso = deviceQueryStarted;
       return { outcome: 'not_found' as const };
     };
     rowsForQuery = (query, inTransaction) => {
@@ -548,6 +655,8 @@ describe('identityStoreSignIn device code authority prefetch', () => {
         query.text.includes('from "uts"."device_codes"') &&
         query.text.includes('"browser_sessions"')
       ) {
+        deviceQueryStarted = true;
+        for (const resolve of startedWaiters.splice(0)) resolve();
         return new Promise(resolve => {
           setTimeout(() => {
             ssoCallsWhenDeviceQueryResolved = ssoCalls;
@@ -567,7 +676,9 @@ describe('identityStoreSignIn device code authority prefetch', () => {
           query.text.includes('"browser_sessions"')
       )
     ).toBe(true);
+    expect(deviceQueryStartedDuringSso).toBe(true);
     expect(ssoCallsWhenDeviceQueryResolved).toBeGreaterThan(0);
+    expect(receivedSsoInputs).toEqual([{ kind: 'connection', workosConnectionId: 'conn_1' }]);
   });
 });
 
@@ -658,8 +769,7 @@ describe('third-party client resolution connection release', () => {
       )
     )(THIRD_PARTY_CLIENT, null);
     expect(response.kind).toBe('client');
-    expect(events.indexOf('release')).toBeLessThan(events.indexOf('fetch'));
-    expect(events.indexOf('fetch')).toBeLessThan(events.indexOf('saveClient'));
+    expect(events).toEqual(['readClient', 'release', 'fetch', 'saveClient']);
   });
 
   it('releases the request session connection before fetching a stale client document', async () => {
@@ -747,10 +857,14 @@ describe('third-party client resolution connection release', () => {
       )
     )(THIRD_PARTY_CLIENT, null);
     expect(response).toEqual({ kind: 'refused', reason: CLIENT_ID_MISMATCH_REASON });
-    const releases = events.flatMap((event, index) => (event === 'release' ? [index] : []));
-    expect(releases.length).toBeGreaterThanOrEqual(2);
-    expect(releases[0]).toBeLessThan(events.indexOf('fetch'));
-    expect(releases[releases.length - 1]).toBeLessThan(events.indexOf('publish'));
+    expect(events).toEqual([
+      'readClient',
+      'release',
+      'fetch',
+      'revokeClientFamilies',
+      'release',
+      'publish',
+    ]);
     expect(warn).toHaveBeenCalled();
   });
 });

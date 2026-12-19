@@ -116,6 +116,9 @@ async function ssoAvailableFor(
     return false;
   }
   try {
+    // The availability read leaves the Worker for STS: end any held identity-store
+    // connection before it instead of pinning a pooled socket across the request.
+    deps.releaseStore?.();
     return await ssoStartAvailable(ssoDomain(device.accountEmail));
   } catch {
     return false;
@@ -510,6 +513,9 @@ async function showEntryPageWithSession(
     ) {
       let available = false;
       try {
+        // The availability read leaves the Worker for STS: end any held identity-store
+        // connection before it instead of pinning a pooled socket across the request.
+        deps.releaseStore?.();
         available = await ssoStartAvailable(ssoDomain(session.accountEmail));
       } catch {
         // A failed availability read falls through to the code entry page.

@@ -329,6 +329,7 @@ export function oauthService(
       config,
       signIn: signInStore,
       withStoreScope: work => session.scope(work),
+      releaseStore: () => session.release(),
       secretCrudChallenge: secretCrudChallengeLookup(env.STS, () =>
         brokerProofFromEnv(env, 'uts', config.environment)
       ),

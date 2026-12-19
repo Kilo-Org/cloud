@@ -29,6 +29,7 @@ import {
   type SpendAlertsDraft,
   type SpendAlertsQueryData,
 } from './spendAlertsPanelState';
+import { effectivePushFor as sharedEffectivePushFor } from '../../lib/spend-alerts/push';
 
 function draftRule(
   overrides: Partial<SpendAlertRuleDraft> & { kind: SpendAlertRuleDraft['kind'] }
@@ -244,6 +245,10 @@ describe('channel agreement note', () => {
     expect(effectivePushFor(true, pushRule)).toBe(true);
     expect(effectivePushFor(false, pushRule)).toBe(false);
     expect(effectivePushFor(true, quietRule)).toBe(false);
+  });
+
+  it('re-exports the shared effectivePushFor implementation', () => {
+    expect(effectivePushFor).toBe(sharedEffectivePushFor);
   });
 
   it('offers a browser-resolvable remedy when a rule wants push but the category is off', () => {

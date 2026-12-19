@@ -8,7 +8,6 @@ import {
   spend_alert_rule_state,
   spend_alert_rules,
   spend_alert_settings,
-  user_notification_preferences,
 } from '@kilocode/db/schema';
 import { ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES } from '@kilocode/app-shared/organizations';
 import type { DrizzleTransaction, db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
@@ -85,12 +84,6 @@ export type SpendAlertSettings = {
 export type SaveSpendAlertSettingsInput = {
   enabled: boolean;
   rules: SpendAlertRuleConfig[];
-  /**
-   * The caller whose own mobile delivery gate agrees with the saved channel
-   * choices. Organization rules are org-wide, but the notification-category
-   * column is per viewer.
-   */
-  viewerUserId: string;
 };
 
 export type SpendAlertRecipients = {
@@ -133,47 +126,7 @@ const DEFAULT_RULES: DefaultRulesByKind = {
 
 const RULE_KIND_ORDER: SpendAlertRuleKind[] = ['threshold', 'anomaly'];
 
-/**
- * The mobile notification category the spend view's push channel agrees with:
- * true when any enabled rule asks for push, false otherwise. Pure so the
- * agreement is testable without a database.
- */
-export function derivePushCategoryEnabled(
-  rules: Pick<SpendAlertRuleConfig, 'enabled' | 'pushEnabled'>[]
-): boolean {
-  return rules.some(rule => rule.enabled && rule.pushEnabled);
-}
-
-/**
- * Whether a save changes the push agreement between a scope's rules and the
- * caller's own mobile notification category.
- *
- * {@link derivePushCategoryEnabled} answers what the agreement *should* be;
- * this answers whether *this* save is the one that moves it. The category is a
- * per-viewer setting the Notifications screen owns, so a save that re-sends a
- * stored push rule (editing a threshold, toggling email) must leave the column
- * where the caller put it — only a save that turns a push channel on, or the
- * last one off, agrees the category again.
- */
-export function pushCategoryChanges(
-  storedRules: Pick<SpendAlertRuleConfig, 'enabled' | 'pushEnabled'>[],
-  nextRules: Pick<SpendAlertRuleConfig, 'enabled' | 'pushEnabled'>[]
-): boolean {
-  return derivePushCategoryEnabled(storedRules) !== derivePushCategoryEnabled(nextRules);
-}
-
-/**
- * Whether a rule's push would actually be delivered to a viewer. Push is only
- * effective when the rule asks for push AND the viewer's own category is on —
- * the rule cannot override an individual's notification settings. Pure, so both
- * the web spend view and the mobile settings screen read the same rule.
- */
-export function effectivePushFor(
-  viewerCategoryEnabled: boolean,
-  rule: Pick<SpendAlertRuleConfig, 'pushEnabled'>
-): boolean {
-  return rule.pushEnabled && viewerCategoryEnabled;
-}
+export { effectivePushFor } from './push';
 
 function isDatabase(database: DbOrTx): database is Db {
   // `drizzle()` attaches `$client` to database instances; transactions never have it.
@@ -301,32 +254,13 @@ async function readSpend(tx: DrizzleTransaction, scopeKey: string): Promise<Spen
   };
 }
 
-async function readStoredRuleChannels(
-  tx: DrizzleTransaction,
-  scopeKey: string
-): Promise<Pick<SpendAlertRuleConfig, 'enabled' | 'pushEnabled'>[]> {
-  const [settingsRow] = await tx
-    .select({ id: spend_alert_settings.id })
-    .from(spend_alert_settings)
-    .where(eq(spend_alert_settings.scope_key, scopeKey))
-    .limit(1);
-  if (!settingsRow) {
-    return [];
-  }
-  return tx
-    .select({
-      enabled: spend_alert_rules.enabled,
-      pushEnabled: spend_alert_rules.push_enabled,
-    })
-    .from(spend_alert_rules)
-    .where(eq(spend_alert_rules.settings_id, settingsRow.id));
-}
-
 /**
- * Writes the settings row and both rules, and — in the same transaction — the
- * caller's `spend_alerts_enabled` agreement column when this save changes the
- * push channel choice. Upserts are keyed on the unique indexes the schema
- * declares, so a replayed save is idempotent.
+ * Writes the settings row and both rules for this scope. Per-scope push rules
+ * (`spend_alert_rules.push_enabled`) and the viewer-global notification
+ * preference (`user_notification_preferences.spend_alerts_enabled`) are owned
+ * independently: a save here never touches the user's notification preference.
+ * Upserts are keyed on the unique indexes the schema declares, so a replayed
+ * save is idempotent.
  */
 export async function writeSpendAlertSettings(
   database: DbOrTx,
@@ -334,12 +268,8 @@ export async function writeSpendAlertSettings(
   input: SaveSpendAlertSettingsInput
 ): Promise<void> {
   const scopeKey = spendAlertScopeKey(scope);
-  const categoryEnabled = derivePushCategoryEnabled(input.rules);
 
   await inTransaction(database, async tx => {
-    // Read the channel choice this save replaces before any upsert touches it.
-    const storedChannels = await readStoredRuleChannels(tx, scopeKey);
-
     const [settingsRow] = await tx
       .insert(spend_alert_settings)
       .values({
@@ -378,22 +308,6 @@ export async function writeSpendAlertSettings(
             push_enabled: rule.pushEnabled,
             updated_at: sql`now()`,
           },
-        });
-    }
-
-    // The mobile category and the spend view's push channel must not disagree:
-    // a save that turns a push channel on enables the caller's own category,
-    // and one that drops the last push turns it back off. A save that leaves
-    // the channel choices where they were writes nothing: the Notifications
-    // screen owns the column, and re-deriving it from every rule on every save
-    // silently re-enabled a category the caller had turned off there.
-    if (pushCategoryChanges(storedChannels, input.rules)) {
-      await tx
-        .insert(user_notification_preferences)
-        .values({ user_id: input.viewerUserId, spend_alerts_enabled: categoryEnabled })
-        .onConflictDoUpdate({
-          target: user_notification_preferences.user_id,
-          set: { spend_alerts_enabled: categoryEnabled, updated_at: sql`now()` },
         });
     }
   });

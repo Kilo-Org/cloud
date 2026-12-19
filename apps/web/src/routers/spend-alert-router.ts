@@ -301,7 +301,6 @@ export const spendAlertRouter = createTRPCRouter({
       await writeSpendAlertSettings(db, scope, {
         enabled: input.enabled,
         rules: input.rules.map(toStoredRule),
-        viewerUserId: ctx.user.id,
       });
 
       const [settings, pushStatus] = await Promise.all([

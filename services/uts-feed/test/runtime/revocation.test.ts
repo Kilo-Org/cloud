@@ -1660,7 +1660,7 @@ function stsReader(
  * Production `FeedReader` auth for `caller`: the env vars naming the production STS issuer and
  * a token of that issuer for `scope`, its key set served by the stand-in in `./sts`.
  */
-async function productionAuth(caller: string, scope = UTS_FEED_READ_SCOPE) {
+async function productionAuth(caller: string, scope: string = UTS_FEED_READ_SCOPE) {
   const issuer = STS_ISSUERS.production;
   resetFeedVerifier();
   await serveStsKeySet({ issuer });

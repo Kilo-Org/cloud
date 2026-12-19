@@ -248,6 +248,25 @@ there is nothing here worth optimising, and a change that claims to speed up
 a request has to say what it is actually speeding up. The perf suite gates it
 at 250 us to catch a rewrite that makes it matter.
 
+### Resolving a session's tool names
+
+`resolveTools` indexes the registry once when a session names several tools, so
+each tool definition is read at most once instead of rescanning the registry
+for every name. A session naming one tool uses a short-circuiting scan instead:
+building the index costs more than the scan it replaces. Measured on the
+indexing step alone, 2026-12-18, Node v24.22.0, linux x64, median of 7 runs:
+
+| registry | requested names | linear scan (us) | one `Map` (us) |
+|---|---:|---:|---:|
+| 8 | 1, middle | 0.12 | 0.62 |
+| 32 | 1, middle | 0.19 | 2.48 |
+| 128 | 1, middle | 0.84 | 10.13 |
+| 32 | 16, last 16 | 4.24 | 2.87 |
+| 128 | 16, last 16 | 12.35 | 10.58 |
+
+The structural test in `src/core/tool.test.ts` pins the read counts
+deterministically; the table exists so a change to this path argues from data.
+
 ### What CI runs
 
 `pnpm check` is the local gate. `pnpm check:ci` is the same thing without the

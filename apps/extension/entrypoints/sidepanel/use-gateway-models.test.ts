@@ -1,4 +1,4 @@
-/* eslint-disable jest/no-hooks, jest/no-untyped-mock-factory, vitest/prefer-called-once -- globals are off; fetch stub is installed per case */
+/* eslint-disable jest/no-hooks, jest/no-untyped-mock-factory, promise/avoid-new, vitest/prefer-called-once -- globals are off; fetch stub is installed per case */
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -155,14 +155,16 @@ describe('useGatewayModels hook', () => {
     });
 
     await act(async () => {
-      window.dispatchEvent(new Event('offline'));
+      globalThis.dispatchEvent(new Event('offline'));
       client.setQueryData(
         getGatewayModelsQueryKey({ organizationId: undefined, token: 'grant-a' }),
         [{ id: 'kilo/auto', name: 'kilo/auto' }],
         { updatedAt: Date.now() - 10 * 60_000 }
       );
-      window.dispatchEvent(new Event('online'));
-      await new Promise(resolve => setTimeout(resolve, 0));
+      globalThis.dispatchEvent(new Event('online'));
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -201,7 +203,9 @@ describe('useGatewayModels hook', () => {
         document.dispatchEvent(new Event('visibilitychange'));
         visibilityState = 'visible';
         document.dispatchEvent(new Event('visibilitychange'));
-        await new Promise(resolve => setTimeout(resolve, 0));
+        await new Promise(resolve => {
+          setTimeout(resolve, 0);
+        });
       });
 
       expect(fetchMock).toHaveBeenCalledTimes(1);

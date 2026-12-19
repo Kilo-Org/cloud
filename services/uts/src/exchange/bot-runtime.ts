@@ -25,7 +25,13 @@ import { alias } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import { writeAuditEvent } from '../audit/write';
 import type { AccessTokenKeys } from '../account/bearer';
-import { type IdentityStore, type UtsDb, withIdentityStore, type WaitUntil } from '../db/client';
+import {
+  type IdentityStore,
+  SHARED_OPERATION_DEADLINE_MS,
+  type UtsDb,
+  withIdentityStore,
+  type WaitUntil,
+} from '../db/client';
 import {
   accounts,
   botRuntimeDelegations as leases,
@@ -121,7 +127,9 @@ export function botRuntimeDelegations(
   ports: AuthorityPorts
 ): BotRuntimeStore {
   const withStore = <Result>(work: (store: IdentityStore) => Promise<Result>) =>
-    withIdentityStore(connection, context, work);
+    withIdentityStore(connection, context, work, {
+      operationDeadlineMillis: SHARED_OPERATION_DEADLINE_MS,
+    });
   const usingStore = <Result>(
     store: IdentityStore | undefined,
     work: (store: IdentityStore) => Promise<Result>
@@ -651,6 +659,47 @@ async function issuedTokenResponse(
   return jsonResponse(response, 200, { Pragma: 'no-cache' });
 }
 
+export async function readBotRuntimeRenewalLink(
+  runtime: BotRuntime,
+  id: string,
+  store?: IdentityStore
+): Promise<RuntimeLink | null> {
+  return runtime.store.read({ environment: runtime.config.environment, id }, store);
+}
+
+/** Validates before issuing; without a caller-held store, issues in a fresh store scope. */
+export async function issueBotRuntimeRenewal(
+  runtime: BotRuntime,
+  id: string,
+  pepper: PepperProof,
+  clock: () => number,
+  link: RuntimeLink | null,
+  store?: IdentityStore
+): Promise<BotRuntimeRenewal> {
+  if (link === null) return { status: 'invalid_grant' };
+  const current =
+    'scope' in link
+      ? await runtime.validateAutomation?.(link, `workspace_${id}`, 'renew')
+      : await runtime.validateLink(link);
+  if (current === 'unavailable') return { status: 'unavailable' };
+  if (current !== 'valid') return { status: 'invalid_grant' };
+  const now = Math.floor(clock() / 1000);
+  const row = await runtime.store.issue(
+    {
+      environment: runtime.config.environment,
+      id,
+      pepper,
+      issuedAt: new Date(now * 1000),
+      link,
+    },
+    store
+  );
+  if (row === null) return { status: 'invalid_grant' };
+  if (row.outcome === 'pepper_unavailable') return { status: 'unavailable' };
+  return { status: 'issued', now, link, row };
+}
+
+/** Releases the read store before validating, then issues the token on a fresh store scope. */
 export async function renewBotRuntimeStore(
   runtime: BotRuntime,
   id: string,
@@ -658,33 +707,18 @@ export async function renewBotRuntimeStore(
   clock: () => number,
   store?: IdentityStore
 ): Promise<BotRuntimeRenewal> {
-  const work = async (shared: IdentityStore | undefined): Promise<BotRuntimeRenewal> => {
-    const link = await runtime.store.read({ environment: runtime.config.environment, id }, shared);
-    if (link === null) return { status: 'invalid_grant' };
-    const current =
-      'scope' in link
-        ? await runtime.validateAutomation?.(link, `workspace_${id}`, 'renew')
-        : await runtime.validateLink(link);
-    if (current === 'unavailable') return { status: 'unavailable' };
-    if (current !== 'valid') return { status: 'invalid_grant' };
-    const now = Math.floor(clock() / 1000);
-    const row = await runtime.store.issue(
-      {
-        environment: runtime.config.environment,
-        id,
-        pepper,
-        issuedAt: new Date(now * 1000),
-        link,
-      },
-      shared
-    );
-    if (row === null) return { status: 'invalid_grant' };
-    if (row.outcome === 'pepper_unavailable') return { status: 'unavailable' };
-    return { status: 'issued', now, link, row };
-  };
-  if (store !== undefined) return work(store);
-  const open = runtime.store.withStore;
-  return open === undefined ? work(undefined) : open(shared => work(shared));
+  if (store !== undefined) {
+    const link = await readBotRuntimeRenewalLink(runtime, id, store);
+    return issueBotRuntimeRenewal(runtime, id, pepper, clock, link, store);
+  }
+  if (runtime.store.withStore === undefined) {
+    const link = await readBotRuntimeRenewalLink(runtime, id);
+    return issueBotRuntimeRenewal(runtime, id, pepper, clock, link);
+  }
+  const link = await runtime.store.withStore(shared =>
+    readBotRuntimeRenewalLink(runtime, id, shared)
+  );
+  return issueBotRuntimeRenewal(runtime, id, pepper, clock, link);
 }
 
 export async function botRuntimeRenewalResponse(

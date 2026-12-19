@@ -21,7 +21,12 @@ import type { SignerAccess } from '../token/mint';
 import type { ExchangeService } from './endpoint';
 import { windowRetryAfter } from '../windows';
 import type { ExchangeWindows } from './limits';
-import { botRuntimeRenewalResponse, renewBotRuntimeStore, type BotRuntime } from './bot-runtime';
+import {
+  botRuntimeRenewalResponse,
+  issueBotRuntimeRenewal,
+  readBotRuntimeRenewalLink,
+  type BotRuntime,
+} from './bot-runtime';
 
 function slowDown(limit: RuntimeDelegationSlowDown['limit'], wait: number): Response {
   return jsonResponse({ error: 'slow_down', limit }, 429, {
@@ -46,9 +51,21 @@ async function withSharedStore<Result>(
 ): Promise<Result> {
   const personal = deps.runtime?.store;
   const bot = deps.botRuntime?.store;
-  if (personal === undefined || bot === undefined) return work(undefined);
-  const open = personal.withStore ?? bot.withStore;
-  return open === undefined ? work(undefined) : open(work);
+  if (personal !== undefined && bot !== undefined) {
+    if (personal.withStore !== undefined) return personal.withStore(work);
+    if (bot.withStore !== undefined) return bot.withStore(work);
+  }
+  return work(undefined);
+}
+
+type StoreAttempt<Result> = { ok: true; value: Result } | { ok: false };
+
+async function storeAttempt<Result>(work: () => Promise<Result>): Promise<StoreAttempt<Result>> {
+  try {
+    return { ok: true, value: await work() };
+  } catch {
+    return { ok: false };
+  }
 }
 
 export async function handleRuntimeDelegation(
@@ -96,25 +113,38 @@ export async function handleRuntimeDelegation(
     if (delegationWait !== null) return slowDown('delegation', delegationWait);
     const input = { id, actor: caller.workload, environment: deps.config.environment };
     if (operation === 'revoke') {
+      const botRuntime = deps.botRuntime;
       const revoked = await withSharedStore(deps, async store => {
-        const personalEntries =
-          runtime === undefined ? [] : await runtime.store.revoke(input, store);
+        const personal = await storeAttempt(() =>
+          runtime === undefined ? Promise.resolve([]) : runtime.store.revoke(input, store)
+        );
         // A personal lease (or its still-live runtime_lease revocation) owns this id; revoking it
         // in the bot store too would write a spurious tombstone that blocks future registration.
-        if (deps.botRuntime === undefined || personalEntries.length !== 0)
-          return { personalEntries, bot: undefined };
-        return { personalEntries, bot: await deps.botRuntime.store.revoke(input, store) };
-      });
+        if (botRuntime === undefined || (personal.ok && personal.value.length !== 0))
+          return { personal, bot: undefined };
+        return {
+          personal,
+          bot: await storeAttempt(() => botRuntime.store.revoke(input, store)),
+        };
+      }).then(
+        value => ({ ok: true as const, value }),
+        () => ({ ok: false as const })
+      );
+      if (!revoked.ok) return temporarilyUnavailable();
+      const { personal, bot } = revoked.value;
+      const personalEntries = personal.ok ? personal.value : null;
       const personalPublished =
-        runtime === undefined ||
-        revoked.personalEntries.length === 0 ||
-        (await runtime.publish(revoked.personalEntries)) === 'published';
+        personalEntries !== null &&
+        (runtime === undefined ||
+          personalEntries.length === 0 ||
+          (await runtime.publish(personalEntries)) === 'published');
+      const botRevoked = bot !== undefined && bot.ok ? bot.value : null;
       const botPublished =
-        deps.botRuntime === undefined ||
-        revoked.bot === undefined ||
-        (revoked.bot !== null &&
-          (revoked.bot.entries.length === 0 ||
-            (await deps.botRuntime.publish(revoked.bot.entries)) === 'published'));
+        botRuntime === undefined ||
+        bot === undefined ||
+        (botRevoked !== null &&
+          (botRevoked.entries.length === 0 ||
+            (await botRuntime.publish(botRevoked.entries)) === 'published'));
       if (!personalPublished || !botPublished) return temporarilyUnavailable();
       return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
     }
@@ -139,11 +169,19 @@ export async function handleRuntimeDelegation(
       return {
         kind: 'bot' as const,
         runtime: botRuntime,
-        renewal: await renewBotRuntimeStore(botRuntime, id, pepper, deps.now, store),
+        link: await readBotRuntimeRenewalLink(botRuntime, id, store),
       };
     });
-    if (renewal.kind === 'bot')
-      return botRuntimeRenewalResponse(renewal.runtime, id, deps.now, renewal.renewal);
+    if (renewal.kind === 'bot') {
+      const botRenewal = await issueBotRuntimeRenewal(
+        renewal.runtime,
+        id,
+        pepper,
+        deps.now,
+        renewal.link
+      );
+      return botRuntimeRenewalResponse(renewal.runtime, id, deps.now, botRenewal);
+    }
     const authorized = renewal.authorized;
     if (authorized === null) return oauthError('invalid_grant', 400);
     if (authorized.outcome === 'pepper_unavailable') return temporarilyUnavailable();

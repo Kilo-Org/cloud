@@ -283,6 +283,11 @@ const CONNECT_DEADLINE_MS = 5000;
  * never retries the work: a commit that raced the deadline stays uncertain, as before.
  */
 export const OPERATION_DEADLINE_MS = 15_000;
+/**
+ * A connection shared by more than one store phase can run two bounded transactions (or a
+ * transaction and a read) under one deadline, so it needs room for the combined work.
+ */
+export const SHARED_OPERATION_DEADLINE_MS = 30_000;
 
 /**
  * Opens one connection for one request, runs `work`, and closes the connection in the

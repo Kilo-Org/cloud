@@ -181,7 +181,7 @@ describe('handleRuntimeDelegation shared connection and revoke ownership', () =>
     expect(botPublish).not.toHaveBeenCalled();
   });
 
-  it('renews a bot runtime delegation on one connection and signs after it closes', async () => {
+  it('releases the shared connection before bot validation and issues on a fresh one', async () => {
     const h = harness();
     const id = randomUUID();
     const link = BotRuntimeLinkSchema.parse({
@@ -201,23 +201,30 @@ describe('handleRuntimeDelegation shared connection and revoke ownership', () =>
       return link;
     });
     const botIssue = vi.fn<BotRuntimeStore['issue']>(async (input, store) => {
-      expect(store).toBe(sharedStore);
-      expect(input.link).toEqual(link);
-      return {
-        outcome: 'issued' as const,
-        grant_id: link.grantId,
-        subject: link.subject,
-        organization_id: link.organizationId,
-        purpose: link.purpose,
-        token_id: randomUUID(),
-        lifetime_seconds: 300,
-      };
+      expect(store).toBeUndefined();
+      return h.withStore(async shared => {
+        expect(shared).toBe(sharedStore);
+        expect(input.link).toEqual(link);
+        return {
+          outcome: 'issued' as const,
+          grant_id: link.grantId,
+          subject: link.subject,
+          organization_id: link.organizationId,
+          purpose: link.purpose,
+          token_id: randomUUID(),
+          lifetime_seconds: 300,
+        };
+      });
     });
     const runtime = runtimeStore({ withStore: h.withStore, renew: runtimeRenew });
     const bot = botRuntimeStore(
       { withStore: h.withStore, read: botRead, issue: botIssue },
       runtimePublish
     );
+    bot.validateLink = vi.fn<BotRuntime['validateLink']>(async () => {
+      expect(h.isConnectionOpen()).toBe(false);
+      return 'valid';
+    });
     const signing = vi.fn<SignerAccess>(async (_grantId, claims) => {
       expect(h.isConnectionOpen()).toBe(false);
       return { status: 'signed', tokens: claims.map(() => 'token') };
@@ -230,7 +237,7 @@ describe('handleRuntimeDelegation shared connection and revoke ownership', () =>
     );
 
     expect(response.status).toBe(200);
-    expect(h.connections.opens).toBe(1);
+    expect(h.connections.opens).toBe(2);
     expect(runtimeRenew).toHaveBeenCalledWith(expect.objectContaining({ id }), sharedStore);
     expect(botRead).toHaveBeenCalledWith(expect.objectContaining({ id }), sharedStore);
     expect(botIssue).toHaveBeenCalledOnce();
@@ -306,5 +313,90 @@ describe('handleRuntimeDelegation shared connection and revoke ownership', () =>
     expect(revoked.status).toBe(204);
     expect(withStoreCalls).toBe(0);
     expect(h.connections.opens).toBe(0);
+  });
+
+  it('still revokes and publishes the bot side when the personal revoke rejects', async () => {
+    const h = harness();
+    const id = randomUUID();
+    const runtimeRevoke = vi.fn<RuntimeDelegations['revoke']>(async (_input, store) => {
+      expect(store).toBe(sharedStore);
+      throw new Error('personal store refused');
+    });
+    const botRevoke = vi.fn<BotRuntimeStore['revoke']>(async (_input, store) => {
+      expect(store).toBe(sharedStore);
+      return { entries: [revocationEntry(id)] };
+    });
+    const runtimePublish = vi.fn<BotRuntime['publish']>(async () => 'published');
+    const botPublish = vi.fn<BotRuntime['publish']>(async entries => {
+      expect(entries).toEqual([revocationEntry(id)]);
+      return 'published';
+    });
+    const runtime = runtimeStore({ withStore: h.withStore, revoke: runtimeRevoke });
+    const bot = botRuntimeStore({ withStore: h.withStore, revoke: botRevoke }, botPublish);
+
+    const response = await handleRuntimeDelegation(
+      h.request('revoke', id),
+      'revoke',
+      h.deps(runtime, runtimePublish, bot)
+    );
+
+    expect(response.status).toBe(503);
+    expect(h.connections.opens).toBe(1);
+    expect(botRevoke).toHaveBeenCalledWith(expect.objectContaining({ id }), sharedStore);
+    expect(runtimePublish).not.toHaveBeenCalled();
+    expect(botPublish).toHaveBeenCalledWith([revocationEntry(id)]);
+  });
+
+  it('returns 503 when the bot revoke rejects after an empty personal revoke', async () => {
+    const h = harness();
+    const id = randomUUID();
+    const runtimeRevoke = vi.fn<RuntimeDelegations['revoke']>(async (_input, store) => {
+      expect(store).toBe(sharedStore);
+      return [];
+    });
+    const botRevoke = vi.fn<BotRuntimeStore['revoke']>(async (_input, store) => {
+      expect(store).toBe(sharedStore);
+      throw new Error('bot store refused');
+    });
+    const runtimePublish = vi.fn<BotRuntime['publish']>(async () => 'published');
+    const botPublish = vi.fn<BotRuntime['publish']>(async () => 'published');
+    const runtime = runtimeStore({ withStore: h.withStore, revoke: runtimeRevoke });
+    const bot = botRuntimeStore({ withStore: h.withStore, revoke: botRevoke }, botPublish);
+
+    const response = await handleRuntimeDelegation(
+      h.request('revoke', id),
+      'revoke',
+      h.deps(runtime, runtimePublish, bot)
+    );
+
+    expect(response.status).toBe(503);
+    expect(h.connections.opens).toBe(1);
+    expect(botRevoke).toHaveBeenCalledOnce();
+    expect(runtimePublish).not.toHaveBeenCalled();
+    expect(botPublish).not.toHaveBeenCalled();
+  });
+
+  it('returns 503 when the shared store cannot be opened for revocation', async () => {
+    const h = harness();
+    const id = randomUUID();
+    const withStore = async (): Promise<never> => {
+      throw new Error('connection refused');
+    };
+    const runtimeRevoke = vi.fn<RuntimeDelegations['revoke']>(async () => []);
+    const botRevoke = vi.fn<BotRuntimeStore['revoke']>(async () => ({ entries: [] }));
+    const publish = vi.fn<BotRuntime['publish']>(async () => 'published');
+    const runtime = runtimeStore({ withStore, revoke: runtimeRevoke });
+    const bot = botRuntimeStore({ withStore, revoke: botRevoke }, publish);
+
+    const response = await handleRuntimeDelegation(
+      h.request('revoke', id),
+      'revoke',
+      h.deps(runtime, publish, bot)
+    );
+
+    expect(response.status).toBe(503);
+    expect(runtimeRevoke).not.toHaveBeenCalled();
+    expect(botRevoke).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
   });
 });

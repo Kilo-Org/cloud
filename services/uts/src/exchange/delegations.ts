@@ -6,7 +6,12 @@ import {
 } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
+import {
+  type IdentityStore,
+  SHARED_OPERATION_DEADLINE_MS,
+  type WaitUntil,
+  withIdentityStore,
+} from '../db/client';
 import {
   deviceSessions,
   refreshGrants,
@@ -92,7 +97,9 @@ export function runtimeDelegations(
       : resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
 
   const withStore = <Result>(work: (store: IdentityStore) => Promise<Result>) =>
-    withIdentityStore(connectionString, context, work);
+    withIdentityStore(connectionString, context, work, {
+      operationDeadlineMillis: SHARED_OPERATION_DEADLINE_MS,
+    });
   const usingStore = <Result>(
     store: IdentityStore | undefined,
     work: (store: IdentityStore) => Promise<Result>

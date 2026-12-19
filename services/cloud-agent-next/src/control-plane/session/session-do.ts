@@ -2424,10 +2424,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     custody: RuntimeDelegationCustody,
     now: number
   ): Promise<string | null> {
-    const issued = await renewRuntimeDelegation(runtimeDelegationCall(this.env, 'lifecycle'), {
-      delegationId: custody.delegation_id,
-      signal: runtimeDelegationSignal(),
-    });
+    const issued = await renewRuntimeDelegation(
+      runtimeDelegationCall(this.env, 'lifecycle', promise => this.ctx.waitUntil(promise)),
+      {
+        delegationId: custody.delegation_id,
+        signal: runtimeDelegationSignal(),
+      }
+    );
     if (issued.status === 'refused') {
       if (issued.reason === 'invalid_grant') return null;
       throw new Error('Runtime inference renewal unavailable');
@@ -2477,7 +2480,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     const identity = runtimeDelegationIdentity(metadata);
     if (!identity || metadata.auth.kilocodeToken || metadata.allowSubagentSessions) return false;
-    const call = runtimeDelegationCall(this.env, 'exchange');
+    const call = runtimeDelegationCall(this.env, 'exchange', promise =>
+      this.ctx.waitUntil(promise)
+    );
     const pending = await this.ctx.storage.get(RUNTIME_DELEGATION_KEY);
     if (pending !== undefined) {
       const abandoned = runtimeDelegationCustodySchema.safeParse(pending);
@@ -7209,10 +7214,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     this.utsInference = undefined;
     invalidateUtsRuntimeHandleVerificationCache({ sessionId: custody.sessionId });
     try {
-      const result = await revokeRuntimeDelegation(runtimeDelegationCall(this.env, 'lifecycle'), {
-        delegationId: custody.delegation_id,
-        signal: runtimeDelegationSignal(),
-      });
+      const result = await revokeRuntimeDelegation(
+        runtimeDelegationCall(this.env, 'lifecycle', promise => this.ctx.waitUntil(promise)),
+        {
+          delegationId: custody.delegation_id,
+          signal: runtimeDelegationSignal(),
+        }
+      );
       if (result.status !== 'revoked') throw new Error('Runtime delegation revocation unavailable');
     } finally {
       // A verification that started while revocation was in flight observed the pre-revocation

@@ -173,6 +173,7 @@ describe('POST /api/internal/uts/sign-in/link', () => {
           provider: 'github',
           providerAccountId: '998877',
           subject: '998877',
+          issuer: 'https://github.com/login/oauth',
           clientId: 'github-client-1',
           verifiedEmail: 'octo@example.com',
           sourceEnvironment: 'production',

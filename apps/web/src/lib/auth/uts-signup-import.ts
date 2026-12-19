@@ -61,7 +61,7 @@ export type SignupImportPlan =
 
 const PROVIDER_ISSUER: Readonly<Record<UtsOAuthProvider, string>> = {
   google: 'https://accounts.google.com',
-  github: 'https://github.com',
+  github: 'https://github.com/login/oauth',
   discord: 'https://discord.com',
   gitlab: 'https://gitlab.com',
   apple: 'https://appleid.apple.com',

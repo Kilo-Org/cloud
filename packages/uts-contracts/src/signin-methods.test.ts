@@ -12,6 +12,8 @@ import {
   UtsSignInCreateResponseSchema,
   UtsMailboxRecoveryClaimsSchema,
   UtsMailboxRecoveryHeaderSchema,
+  UtsSignInLinkRequestSchema,
+  UtsSignInLinkResponseSchema,
   UtsSignInResolveRequestSchema,
   UtsSignInResolveResponseSchema,
   googleEmailIsAuthoritative,
@@ -224,5 +226,48 @@ describe('googleEmailIsAuthoritative', () => {
     ['spoofed googlemail suffix', 'person@notgooglemail.com', false, false],
   ])('evaluates %s', (_label, email, hasHostedDomain, expected) => {
     expect(googleEmailIsAuthoritative(email, hasHostedDomain)).toBe(expected);
+  });
+});
+
+describe('UtsSignInLinkRequestSchema & UtsSignInLinkResponseSchema', () => {
+  const baseRequest = {
+    accountId: 'user-1',
+    provider: 'github' as const,
+    subject: '998877',
+    email: 'octo@example.com',
+    emailVerified: true,
+    clientId: 'github-client-id',
+    observedAt: '2026-12-19T01:00:00.000Z',
+  };
+
+  it('accepts valid link requests and rejects missing clientId, non-ms observedAt, or oversized subject', () => {
+    expect(UtsSignInLinkRequestSchema.safeParse(baseRequest).success).toBe(true);
+    expect(
+      UtsSignInLinkRequestSchema.safeParse({ ...baseRequest, email: null, emailVerified: false })
+        .success
+    ).toBe(true);
+    const { clientId: _omitted, ...withoutClientId } = baseRequest;
+    expect(UtsSignInLinkRequestSchema.safeParse(withoutClientId).success).toBe(false);
+    expect(
+      UtsSignInLinkRequestSchema.safeParse({ ...baseRequest, observedAt: '2026-12-19T01:00:00Z' })
+        .success
+    ).toBe(false);
+    expect(
+      UtsSignInLinkRequestSchema.safeParse({ ...baseRequest, subject: 'a'.repeat(513) }).success
+    ).toBe(false);
+  });
+
+  it('accepts every documented link response outcome', () => {
+    for (const answer of [
+      { outcome: 'linked' },
+      { outcome: 'method_in_use' },
+      { outcome: 'provider_already_linked' },
+      { outcome: 'sso_required' },
+      { outcome: 'retry' },
+      { outcome: 'refused' },
+      { outcome: 'refused', reason: 'email_unverified' },
+    ]) {
+      expect(UtsSignInLinkResponseSchema.parse(answer)).toEqual(answer);
+    }
   });
 });

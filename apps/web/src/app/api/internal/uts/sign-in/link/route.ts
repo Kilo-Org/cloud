@@ -1,21 +1,21 @@
+import { captureException } from '@sentry/nextjs';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import { linkAccountToExistingUser } from '@/lib/user';
 import { authorizeSignInMethodChange } from '@/lib/auth/sign-in-method-change';
 import { webAuthProviderId } from '@/lib/auth/uts-signin-identity';
 import { settleMirror } from '@/lib/auth/uts-signin-settle';
-import { buildUtsOAuthMethodProof } from '@/lib/auth/uts-signup-import';
+import { planLinkImport } from '@/lib/auth/uts-signup-import';
 import {
-  providerSubjectKeys,
   UTS_SIGN_IN_LINK_PATH,
   UTS_SIGN_IN_LINK_SCOPE,
   UtsSignInLinkRequestSchema,
   type UtsSignInLinkResponse,
 } from '@kilocode/uts-contracts';
-import { CLAUDE_OIDC_ISSUER } from '@kilocode/web-shared/lib/auth/claude/config';
 import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
+import { createUtsImportContinuityReader } from '@kilocode/web-shared/lib/uts-bff/account-import-provider-registration';
 import { WebAuthorityHoldUnavailable } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 
 const headers = { 'Cache-Control': 'no-store' };
@@ -27,8 +27,8 @@ function json(body: UtsSignInLinkResponse, status = 200): Response {
 
 /**
  * Attaches an OAuth sign-in method UTS authenticated (after Tier A `method_add` gate verification)
- * to an existing Web-managed account, then triggers immediate mirror settlement so UTS holds the
- * updated `sign_in_methods` copy before redirecting the user back to `/connected-accounts`.
+ * to an existing Web-managed account, then settles the UTS account mirror so UTS holds the updated
+ * `sign_in_methods` copy before redirecting the user back to `/connected-accounts`.
  */
 export async function POST(request: Request): Promise<Response> {
   const admission = await verifyInternalServiceCall(request, grants, { outcome: 'retry' });
@@ -55,44 +55,70 @@ export async function POST(request: Request): Promise<Response> {
   });
   if (policyRefusal !== null) return json({ outcome: 'sso_required' });
 
-  const effectiveEmail = input.email ?? user.google_user_email;
-  if (await isEmailBlacklisted(effectiveEmail)) {
+  if (
+    (await isEmailBlacklisted(user.google_user_email)) ||
+    (input.email !== null && (await isEmailBlacklisted(input.email)))
+  ) {
     return json({ outcome: 'refused', reason: 'email_blacklisted' });
   }
 
-  const mapped = buildUtsOAuthMethodProof({
-    provider: input.provider,
-    subject: input.subject,
-    email: input.email,
-    emailVerified: input.emailVerified,
-    clientId: input.clientId,
-    hostedDomain: input.hostedDomain,
-    observedAt: input.observedAt,
-    environment: admission.deployment.environment,
-  });
+  // Gate importability (proof parsing, Anaconda mailbox verification, continuity qualification,
+  // and identity-contract validity) before writing to Postgres so a link never wedges the account's
+  // UTS mirror snapshot into `unsupported_snapshot`.
+  const readContinuity = createUtsImportContinuityReader();
+  const plan = await planLinkImport(
+    {
+      provider: input.provider,
+      subject: input.subject,
+      email: input.email,
+      emailVerified: input.emailVerified,
+      clientId: input.clientId,
+      hostedDomain: input.hostedDomain,
+      observedAt: input.observedAt,
+      environment: admission.deployment.environment,
+    },
+    { readContinuity }
+  );
+  if (!plan.importable) {
+    return plan.retry
+      ? json({ outcome: 'retry' })
+      : json({ outcome: 'refused', reason: plan.reason });
+  }
 
-  const fallbackName = effectiveEmail.split('@')[0] ?? '';
+  // Never store an unproven provider address or substitute the account's primary address into
+  // `user_auth_provider.email`: downstream readers treat certain rows' email as mailbox-verified.
+  const storedEmail = plan.verifiedEmail ?? '';
+  const fallbackName = storedEmail ? (storedEmail.split('@')[0] ?? '') : '';
   let result;
   try {
     result = await linkAccountToExistingUser(
       user.id,
       {
-        google_user_email: effectiveEmail,
-        google_user_name: input.name?.trim() || fallbackName,
-        google_user_image_url: input.imageUrl ?? '',
-        hosted_domain: mapped.hostedDomain,
         provider: webProvider,
-        provider_account_id: mapped.providerAccountId,
-        display_name: null,
+        provider_account_id: plan.providerAccountId,
+        google_user_email: storedEmail,
+        google_user_name: input.name ?? fallbackName,
+        google_user_image_url: input.imageUrl ?? '',
+        hosted_domain: plan.hostedDomain,
+        display_name: input.name ?? null,
       },
       undefined,
       {
-        utsImportProof: mapped.proof,
+        utsImportProof: plan.proof,
         auditRequest: { route: UTS_SIGN_IN_LINK_PATH, ip: input.clientIp ?? null },
+        noticeRequest: {
+          actor: 'owner',
+          occurredAt: new Date(),
+          ip: input.clientIp ?? null,
+          location: null,
+          device: null,
+        },
       }
     );
   } catch (error) {
-    if (error instanceof WebAuthorityHoldUnavailable) return json({ outcome: 'retry' });
+    if (error instanceof WebAuthorityHoldUnavailable) {
+      return json({ outcome: 'retry' });
+    }
     throw error;
   }
 
@@ -109,14 +135,33 @@ export async function POST(request: Request): Promise<Response> {
     }
   }
 
-  const [bareSubject] = providerSubjectKeys(input.provider, input.subject, CLAUDE_OIDC_ISSUER);
-  // Best-effort immediate mirror settlement: Web already committed the authoritative row and the
-  // outbox drain remains the backstop if UTS delivery returns retry or is temporarily unreachable.
-  await settleMirror({
-    subject: user.id,
-    sso: false,
-    expected: { provider: input.provider, subject: bareSubject },
-  }).catch(() => undefined);
+  let settled;
+  try {
+    settled = await settleMirror({
+      subject: user.id,
+      sso: false,
+      expected: { provider: input.provider, subject: plan.bareSubject },
+      readContinuity,
+      ...(plan.continuityRegistrations === undefined
+        ? {}
+        : { continuityRegistrations: plan.continuityRegistrations }),
+    });
+  } catch {
+    return json({ outcome: 'retry' });
+  }
 
-  return json({ outcome: 'linked' });
+  if (settled.outcome === 'ready') {
+    return json({ outcome: 'linked' });
+  }
+  if (settled.outcome === 'retry') {
+    return json({ outcome: 'retry' });
+  }
+  if (settled.outcome === 'refused') {
+    captureException(new Error(`UTS sign-in link mirror settlement refused: ${settled.reason}`), {
+      tags: { operation: 'uts_sign_in_link', provider: input.provider },
+      extra: { reason: settled.reason },
+    });
+    return json({ outcome: 'refused', reason: settled.reason });
+  }
+  return json({ outcome: 'retry' });
 }

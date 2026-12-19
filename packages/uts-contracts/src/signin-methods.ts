@@ -272,14 +272,14 @@ export type UtsSignInCreateResponse = z.output<typeof UtsSignInCreateResponseSch
 export const UtsSignInLinkRequestSchema = z.strictObject({
   accountId: AccountId,
   provider: UtsOAuthProviderSchema,
-  subject: ExactSubject,
+  subject: z.string().min(1).max(512),
   email: z.email().max(320).nullable(),
   emailVerified: z.boolean(),
-  clientId: z.string().min(1).max(512).optional(),
+  clientId: z.string().min(1).max(256),
   name: z.string().max(256).optional(),
   imageUrl: z.string().max(2048).optional(),
   hostedDomain: z.string().min(1).max(253).optional(),
-  observedAt: z.iso.datetime(),
+  observedAt: z.iso.datetime({ precision: 3 }),
   clientIp: ClientIp.optional(),
 });
 export type UtsSignInLinkRequest = z.output<typeof UtsSignInLinkRequestSchema>;

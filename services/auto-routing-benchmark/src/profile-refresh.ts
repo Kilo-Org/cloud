@@ -6,7 +6,14 @@ import type {
 import type { z } from 'zod';
 import { isExactModelUnavailableResult } from './cli-runner';
 import { benchmarkPairUnavailability, type BenchmarkModelCatalogSchema } from './platform-models';
-import { profileAdmissionResetBatchStatement } from './profile-failure-history';
+import {
+  PROFILE_REQUESTED_SELECTION_CTE_SQL,
+  PROFILE_REQUESTED_SELECTION_JOIN_SQL,
+  PROFILE_REQUESTED_SELECTION_WHERE_SQL,
+  PROFILE_RUNNING_CONFLICT_SQL,
+  profileAdmissionResetBatchStatement,
+  profileAdmissionResetMarkerSql,
+} from './profile-failure-history';
 import { variantFromStorage, variantToStorage } from './reasoning-effort';
 
 type RefreshInput = {
@@ -86,21 +93,6 @@ export async function refreshCurrentProfiles(
   let entries = [...deduped.values()];
   let selectionJson = JSON.stringify(entries);
   let bindings = [input.router, input.engineIdentity, input.repetitions, selectionJson] as const;
-  const runningConflictSql = `EXISTS (
-    SELECT 1 FROM json_each(?4) AS checked
-    CROSS JOIN benchmark_profiles AS running
-      ON running.router = ?1
-     AND running.model = json_extract(checked.value, '$.model')
-     AND running.variant = json_extract(checked.value, '$.variant')
-     AND running.engine_identity = ?2
-     AND running.repetitions = ?3
-    WHERE running.status = 'running' OR EXISTS (
-      SELECT 1 FROM scheduler_chunks AS chunk
-      WHERE chunk.run_id = running.run_id AND chunk.model = running.model
-        AND chunk.variant = running.variant AND chunk.status IN ('queued', 'active')
-    )
-  )`;
-  const runningSql = `SELECT 1 WHERE ${runningConflictSql}`;
   if (input.mode === 'repair_unavailable') {
     const repairRows = (
       await db
@@ -139,27 +131,6 @@ export async function refreshCurrentProfiles(
     selectionJson = JSON.stringify(entries);
     bindings = [input.router, input.engineIdentity, input.repetitions, selectionJson] as const;
   }
-  const requestedSelectionCte = `WITH requested AS MATERIALIZED (
-    SELECT json_extract(value, '$.model') AS model,
-      json_extract(value, '$.variant') AS variant,
-      json_extract(value, '$.available') AS available,
-      json_extract(value, '$.failureReason') AS failureReason,
-      json_extract(value, '$.failureClass') AS failureClass,
-      json_extract(value, '$.repairRunId') AS repairRunId
-    FROM json_each(?4)
-  )`;
-  const selectionWhereSql = `CASE WHEN ?5 = 'readmit'
-      THEN +profile.status IN ('failed', 'unavailable')
-      ELSE +profile.status != 'running' END
-    AND NOT (${runningConflictSql})
-    AND (?5 IN ('refresh', 'readmit') OR profile.run_id = requested.repairRunId)`;
-  const selectionJoinSql = `FROM requested
-    CROSS JOIN benchmark_profiles AS profile
-      ON profile.router = ?1
-     AND profile.model = requested.model
-     AND profile.variant = requested.variant
-     AND profile.engine_identity = ?2
-     AND profile.repetitions = ?3`;
   const selectionTargetSql = `FROM requested
     WHERE profile.rowid IN (
       SELECT selected.rowid FROM benchmark_profiles AS selected
@@ -207,8 +178,7 @@ export async function refreshCurrentProfiles(
         WHERE history.router = ?1 AND history.model = profile.model
           AND history.variant = profile.variant
           AND history.engine_identity = ?2
-          AND history.run_id = 'admit:' || ?5 || ':' || ?7 || ':' ||
-            profile.model || ':' || profile.variant
+          AND history.run_id = ${profileAdmissionResetMarkerSql('?5', '?7')}
           AND history.outcome = 'reset'
       )`
       : '';
@@ -223,7 +193,7 @@ export async function refreshCurrentProfiles(
   // matched: a pair another writer moved out of the selection clears no sibling.
   batchStatements.push(
     db
-      .prepare(`${requestedSelectionCte} UPDATE benchmark_profiles AS profile SET
+      .prepare(`${PROFILE_REQUESTED_SELECTION_CTE_SQL} UPDATE benchmark_profiles AS profile SET
       status = 'pending', failure_reason = NULL, failure_class = NULL,
       failure_attempts = 0, model_failure_attempts = 0, first_failed_at = NULL,
       retry_after = NULL, run_id = NULL, completed_at = NULL,
@@ -240,7 +210,7 @@ export async function refreshCurrentProfiles(
       AND +profile.status = 'unavailable'
       AND +requested.available = 1
       AND (?6 IN ('refresh', 'readmit') OR requested.repairRunId IS NOT NULL)
-      AND NOT (${runningConflictSql})
+      AND NOT (${PROFILE_RUNNING_CONFLICT_SQL})
       AND NOT EXISTS (
         SELECT 1 FROM scheduler_chunks AS chunk
         WHERE chunk.run_id = profile.run_id
@@ -268,9 +238,9 @@ ${siblingProofSql}`)
     refusedIndex = batchStatements.length;
     batchStatements.push(
       db
-        .prepare(`${requestedSelectionCte} SELECT profile.model, profile.variant, profile.status
-      ${selectionJoinSql}
-      WHERE ${selectionWhereSql}
+        .prepare(`${PROFILE_REQUESTED_SELECTION_CTE_SQL} SELECT profile.model, profile.variant, profile.status
+      ${PROFILE_REQUESTED_SELECTION_JOIN_SQL}
+      WHERE ${PROFILE_REQUESTED_SELECTION_WHERE_SQL}
         AND requested.available = 0
         AND profile.status IN ('failed', 'unavailable')`)
         .bind(...selectionBindings)
@@ -278,7 +248,7 @@ ${siblingProofSql}`)
   }
   batchStatements.push(
     db
-      .prepare(`${requestedSelectionCte} UPDATE benchmark_profiles AS profile SET
+      .prepare(`${PROFILE_REQUESTED_SELECTION_CTE_SQL} UPDATE benchmark_profiles AS profile SET
       status = CASE WHEN requested.available = 1 THEN 'pending' ELSE 'unavailable' END,
       failure_reason = CASE WHEN requested.available = 1 THEN NULL ELSE requested.failureReason END,
       failure_class = CASE WHEN requested.available = 1 THEN NULL ELSE requested.failureClass END,
@@ -292,7 +262,7 @@ ${siblingProofSql}`)
       invalidated_at = CASE WHEN ?5 = 'refresh'
         AND profile.status NOT IN ('failed', 'unavailable') THEN ?6 ELSE profile.invalidated_at END
     ${selectionTargetSql}
-      AND ${selectionWhereSql}
+      AND ${PROFILE_REQUESTED_SELECTION_WHERE_SQL}
       AND (+requested.available = 1
         OR +profile.status NOT IN ('failed', 'unavailable'))
     RETURNING model, variant, status`)
@@ -302,7 +272,9 @@ ${siblingProofSql}`)
   // The conflict probe rides in the same batch as the writes, so detection and every guard
   // observe one snapshot: a conflict still refuses the whole batch with no partial changes.
   const conflictIndex = batchStatements.length;
-  batchStatements.push(db.prepare(runningSql).bind(...bindings));
+  batchStatements.push(
+    db.prepare(`SELECT 1 WHERE ${PROFILE_RUNNING_CONFLICT_SQL}`).bind(...bindings)
+  );
   const batchResults = await db.batch(batchStatements);
   if ((batchResults[conflictIndex]?.results?.length ?? 0) > 0) {
     throw new ProfileRefreshConflictError();

@@ -363,6 +363,50 @@ export function profileAdmissionResetStatement(
     );
 }
 
+/** Shared conflict predicate; excludes running profiles and queued/active chunks for ?4. */
+export const PROFILE_RUNNING_CONFLICT_SQL = `EXISTS (
+  SELECT 1 FROM json_each(?4) AS checked
+  CROSS JOIN benchmark_profiles AS running
+    ON running.router = ?1
+   AND running.model = json_extract(checked.value, '$.model')
+   AND running.variant = json_extract(checked.value, '$.variant')
+   AND running.engine_identity = ?2
+   AND running.repetitions = ?3
+  WHERE running.status = 'running' OR EXISTS (
+    SELECT 1 FROM scheduler_chunks AS chunk
+    WHERE chunk.run_id = running.run_id AND chunk.model = running.model
+      AND chunk.variant = running.variant AND chunk.status IN ('queued', 'active')
+  )
+)`;
+export const PROFILE_REQUESTED_SELECTION_CTE_SQL = `WITH requested AS MATERIALIZED (
+  SELECT json_extract(value, '$.model') AS model,
+    json_extract(value, '$.variant') AS variant,
+    json_extract(value, '$.available') AS available,
+    json_extract(value, '$.failureReason') AS failureReason,
+    json_extract(value, '$.failureClass') AS failureClass,
+    json_extract(value, '$.repairRunId') AS repairRunId
+  FROM json_each(?4)
+)`;
+export const PROFILE_REQUESTED_SELECTION_JOIN_SQL = `FROM requested
+  CROSS JOIN benchmark_profiles AS profile
+    ON profile.router = ?1
+   AND profile.model = requested.model
+   AND profile.variant = requested.variant
+   AND profile.engine_identity = ?2
+   AND profile.repetitions = ?3`;
+
+/** Shared row guards; binds ?5 mode and excludes running conflicts. */
+export const PROFILE_REQUESTED_SELECTION_WHERE_SQL = `CASE WHEN ?5 = 'readmit'
+    THEN +profile.status IN ('failed', 'unavailable')
+    ELSE +profile.status != 'running' END
+  AND NOT (${PROFILE_RUNNING_CONFLICT_SQL})
+  AND (?5 IN ('refresh', 'readmit') OR profile.run_id = requested.repairRunId)`;
+
+/** Batch reset-marker `run_id` expression for the given timestamp and batch placeholders. */
+export function profileAdmissionResetMarkerSql(admittedAt: string, batchId: string): string {
+  return `'admit:' || ${admittedAt} || ':' || ${batchId} || ':' || profile.model || ':' || profile.variant`;
+}
+
 export type ProfileAdmissionResetBatchInput = {
   router: AutoRouter;
   engineIdentity: string;
@@ -375,39 +419,17 @@ export type ProfileAdmissionResetBatchInput = {
 };
 
 const PROFILE_ADMISSION_RESET_BATCH_SQL = `
+${PROFILE_REQUESTED_SELECTION_CTE_SQL}
 INSERT INTO profile_attempt_history (
   router, model, variant, engine_identity, run_id, repetitions, outcome,
   failure_class, failure_reason, attempted_at
 )
 SELECT profile.router, profile.model, profile.variant, profile.engine_identity,
-  'admit:' || ?6 || ':' || ?7 || ':' || profile.model || ':' || profile.variant,
+  ${profileAdmissionResetMarkerSql('?6', '?7')},
   profile.repetitions, 'reset', NULL, NULL, ?6
-FROM json_each(?4) AS requested
-CROSS JOIN benchmark_profiles AS profile
-  ON profile.router = ?1
- AND profile.model = json_extract(requested.value, '$.model')
- AND profile.variant = json_extract(requested.value, '$.variant')
- AND profile.engine_identity = ?2
- AND profile.repetitions = ?3
-WHERE json_extract(requested.value, '$.available') = 1
-  AND profile.status != 'running'
-  AND NOT EXISTS (
-    SELECT 1 FROM json_each(?4) AS checked
-    CROSS JOIN benchmark_profiles AS running
-      ON running.router = ?1
-     AND running.model = json_extract(checked.value, '$.model')
-     AND running.variant = json_extract(checked.value, '$.variant')
-     AND running.engine_identity = ?2
-     AND running.repetitions = ?3
-    WHERE running.status = 'running' OR EXISTS (
-      SELECT 1 FROM scheduler_chunks AS chunk
-      WHERE chunk.run_id = running.run_id AND chunk.model = running.model
-        AND chunk.variant = running.variant AND chunk.status IN ('queued', 'active')
-    )
-  )
-  AND (?5 <> 'readmit' OR profile.status IN ('failed', 'unavailable'))
-  AND (?5 IN ('refresh', 'readmit')
-    OR profile.run_id = json_extract(requested.value, '$.repairRunId'))
+${PROFILE_REQUESTED_SELECTION_JOIN_SQL}
+WHERE +requested.available = 1
+  AND ${PROFILE_REQUESTED_SELECTION_WHERE_SQL}
 ON CONFLICT (router, model, variant, engine_identity, run_id) DO NOTHING`;
 
 /**

@@ -352,6 +352,11 @@ describe('targeted benchmark refresh', () => {
       status: 'failed',
       invalidated_at: null,
     });
+    expect(
+      sqlite
+        .prepare(`SELECT COUNT(*) AS count FROM profile_attempt_history WHERE outcome = 'reset'`)
+        .get()
+    ).toEqual({ count: 0 });
   });
 
   it('does not reset an entry claimed between the initial check and update', async () => {

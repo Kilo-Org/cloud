@@ -245,6 +245,7 @@ async function fetchChildProcedure(
     auth: options.auth,
     webBaseUrl: options.webBaseUrl,
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
     ...(options.trace ? { trace: options.trace } : {}),
   });
 }
@@ -371,17 +372,17 @@ export async function cancelMcpTask(options: TaskExecOptions, taskId: string): P
   }
   const raw = await fetchChildProcedure(options, 'interruptSession', { sessionId: taskId });
   const parsed = InterruptSessionOutputSchema.safeParse(raw);
-  if (parsed.success && parsed.data.success === false) {
+  if (!parsed.success || parsed.data.success !== true) {
     throw new JsonRpcFailure(
       -32000,
-      parsed.data.message ?? `Could not interrupt child session "${taskId}".`
+      (parsed.success ? parsed.data.message : undefined) ??
+        `Could not interrupt child session "${taskId}".`
     );
   }
   return {
     ...current,
     status: 'cancelled',
-    statusMessage:
-      parsed.success && parsed.data.message ? parsed.data.message : 'Child session interrupted.',
+    statusMessage: parsed.data.message ?? 'Child session interrupted.',
     lastUpdatedAt: new Date().toISOString(),
     pollInterval: undefined,
   };

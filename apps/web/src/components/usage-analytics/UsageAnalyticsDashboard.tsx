@@ -48,6 +48,7 @@ import {
   useResolveOrgUsers,
   useBenchmarkCharges,
   useUsageBreakdown,
+  shouldRetryUsageQuery,
   useUsageSummary,
   useUsageTable,
   useUsageTimeseries,
@@ -245,11 +246,13 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
 
   // Parent/child hierarchy for the org-context Scope selector. Only fetched for
   // owners/billing_managers; members never see the expanded scope list.
-  const scopeOrgsQuery = useQuery(
-    trpc.usageAnalytics.getScopeOrganizations.queryOptions(
-      adminOrg ? { organizationId: adminOrg.organizationId } : skipToken
-    )
-  );
+  const scopeOrgsQuery = useQuery({
+    ...trpc.usageAnalytics.getScopeOrganizations.queryOptions(
+      adminOrg ? { organizationId: adminOrg.organizationId } : skipToken,
+      { trpc: { context: { skipBatch: true } } }
+    ),
+    retry: shouldRetryUsageQuery,
+  });
   const scopeOrgs = scopeOrgsQuery.data;
   const childOrganizations = useMemo(() => scopeOrgs?.children ?? [], [scopeOrgs]);
   const isParentOrg = childOrganizations.length > 0;
@@ -667,6 +670,22 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   });
 
   const retryUsageQueries = useCallback(() => {
+    // Recover only the queries that failed so a partial failure does not fire
+    // another full burst of concurrent reads against the pool.
+    const erroredRefetches = [
+      ...(summaryError ? [refetchSummary] : []),
+      ...(timeseriesError ? [refetchTimeseries] : []),
+      ...(featureBreakdownError ? [refetchFeatureBreakdown] : []),
+      ...(modelBreakdownError ? [refetchModelBreakdown] : []),
+      ...(projectBreakdownError ? [refetchProjectBreakdown] : []),
+      ...(benchmarkChargesError ? [refetchBenchmarkCharges] : []),
+      ...(tableError ? [refetchTable] : []),
+      ...(isOrgWideView && userBreakdownError ? [refetchUserBreakdown] : []),
+    ];
+    if (erroredRefetches.length > 0) {
+      for (const refetch of erroredRefetches) void refetch();
+      return;
+    }
     void refetchSummary();
     void refetchTimeseries();
     void refetchFeatureBreakdown();
@@ -677,6 +696,14 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     if (isOrgWideView) void refetchUserBreakdown();
   }, [
     isOrgWideView,
+    summaryError,
+    timeseriesError,
+    featureBreakdownError,
+    modelBreakdownError,
+    projectBreakdownError,
+    benchmarkChargesError,
+    tableError,
+    userBreakdownError,
     refetchFeatureBreakdown,
     refetchModelBreakdown,
     refetchProjectBreakdown,
@@ -980,22 +1007,21 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
                   )}
                   <UsageWarning />
 
+                  {/* Org-level panels follow the selected single org so they
+                    don't mix scopes; hidden in the All Organizations aggregate
+                    (effectiveOrgId is null) which they cannot represent. They
+                    own independent queries, so keep them visible when the
+                    detailed usage report is loading or has failed. */}
+                  {!isSalesDemo && isOrgContext && effectiveOrgId && (
+                    <AIAdoptionScoreCard organizationId={effectiveOrgId} dateRange={dateRange} />
+                  )}
+
                   {usageDashboardState === 'error' ? (
                     <UsageDataErrorState onRetry={retryUsageQueries} />
                   ) : usageDashboardState === 'pending' ? (
                     <UsageDataPendingState />
                   ) : (
                     <>
-                      {/* Org-level panels follow the selected single org so they
-                        don't mix scopes; hidden in the All Organizations aggregate
-                        (effectiveOrgId is null) which they cannot represent. */}
-                      {!isSalesDemo && isOrgContext && effectiveOrgId && (
-                        <AIAdoptionScoreCard
-                          organizationId={effectiveOrgId}
-                          dateRange={dateRange}
-                        />
-                      )}
-
                       <SummarySection
                         summary={summary}
                         loading={summaryLoading}
@@ -1097,11 +1123,11 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
                           )
                         }
                       />
-
-                      {!isSalesDemo && isOrgAdmin && effectiveOrgId && (
-                        <ActiveKiloclawsTable organizationId={effectiveOrgId} />
-                      )}
                     </>
+                  )}
+
+                  {!isSalesDemo && isOrgAdmin && effectiveOrgId && (
+                    <ActiveKiloclawsTable organizationId={effectiveOrgId} />
                   )}
                 </>
               )}

@@ -60,8 +60,6 @@ import {
   type BenchmarkRunSummariesResponse,
   type BenchmarkSchedulerConfigResponse,
   type BenchmarkSchedulerSetting,
-  type BenchmarkRunProgress,
-  type BenchmarkRunTotals,
   type CustomRoutingTableResponse,
 } from '@kilocode/auto-routing-contracts';
 import { formatError, zodJsonValidator } from '@kilocode/worker-utils';

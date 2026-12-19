@@ -201,6 +201,13 @@ function ownerKey(owner: QueueOwner): string {
   return `${owner.type}:${owner.id}`;
 }
 
+const statementTimeoutMs = 30_000;
+// The worker pool has a single connection and the owner's rows launch concurrently, so a row
+// waiting for the connection can wait behind a sibling's statement for almost its full statement
+// timeout plus connection setup. Keep the acquire bound above one statement's budget so a slow
+// sibling does not fail a row that never ran.
+const connectionTimeoutMs = statementTimeoutMs * 2;
+
 function ownerFromQueueRow(row: ClaimedQueueRow): QueueOwner | null {
   if (row.owned_by_organization_id) {
     return { type: 'org', id: row.owned_by_organization_id };
@@ -317,7 +324,10 @@ async function processOwnerMessage(params: {
   dispatchId: string;
   ctx?: ExecutionContext;
 }): Promise<ProcessCounters> {
-  const db = getWorkerDb(params.env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
+  const db = getWorkerDb(params.env.HYPERDRIVE.connectionString, {
+    statement_timeout: statementTimeoutMs,
+    connectionTimeoutMillis: connectionTimeoutMs,
+  });
   const jobId = randomUUID();
   const counters: ProcessCounters = {
     processed: 0,
@@ -351,6 +361,14 @@ async function processOwnerMessage(params: {
     return counters;
   }
 
+  const releaseClaims = () =>
+    releasePendingClaims({
+      db,
+      rows: claim.rows,
+      jobId,
+      owner: params.owner,
+    });
+
   // The claim above marked every row `pending`; `claimRowsForOwner` only reads `queued`, so a
   // rejected read here would strand the rows until the 15 minute reconciliation. Release them for
   // this message's retry before rethrowing.
@@ -371,12 +389,7 @@ async function processOwnerMessage(params: {
       ),
     ]);
   } catch (error) {
-    await releasePendingClaims({
-      db,
-      rows: claim.rows,
-      jobId,
-      owner: params.owner,
-    });
+    await releaseClaims();
     throw error;
   }
 
@@ -633,11 +646,16 @@ async function processOwnerMessage(params: {
         providerRepositoryId: finding.provider_repository_id,
       });
     } catch (error) {
-      await settleLaunchFailure({
-        row,
-        catchOwner: ownerFromQueueRow(row) ?? params.owner,
-        error,
-      });
+      try {
+        await settleLaunchFailure({
+          row,
+          catchOwner: ownerFromQueueRow(row) ?? params.owner,
+          error,
+        });
+      } catch (settlementError) {
+        await releaseClaims();
+        throw settlementError;
+      }
     }
   }
 
@@ -688,13 +706,18 @@ async function processOwnerMessage(params: {
         pendingLaunches.push({ ...item, actorResolution });
       }
     } catch (error) {
-      await releasePendingClaims({
-        db,
-        rows: claim.rows,
-        jobId,
-        owner: params.owner,
-      });
-      throw error;
+      try {
+        for (const item of group.rows) {
+          await settleLaunchFailure({
+            row: item.row,
+            catchOwner: item.launchOwner,
+            error,
+          });
+        }
+      } catch (settlementError) {
+        await releaseClaims();
+        throw settlementError;
+      }
     }
   }
 
@@ -1047,6 +1070,7 @@ async function processOwnerMessage(params: {
   );
   for (const result of launchResults) {
     if (result.status === 'rejected') {
+      await releaseClaims();
       throw result.reason;
     }
   }

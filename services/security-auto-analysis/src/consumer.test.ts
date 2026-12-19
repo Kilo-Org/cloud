@@ -453,7 +453,27 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
         } as unknown as CloudflareEnv
       );
       expect(transitionAnalysisStartLifecycle).toHaveBeenCalled();
-      expect(updateQueueFromPending).toHaveBeenCalledOnce();
+      expect(updateQueueFromPending).toHaveBeenCalledTimes(2);
+      expect(updateQueueFromPending).toHaveBeenNthCalledWith(
+        1,
+        expect.anything(),
+        expect.objectContaining({
+          rowId: queueRowId,
+          status: 'queued',
+          failureCode: 'START_CALL_AMBIGUOUS',
+          incrementAttempt: true,
+        })
+      );
+      expect(updateQueueFromPending).toHaveBeenNthCalledWith(
+        2,
+        expect.anything(),
+        expect.objectContaining({
+          rowId: queueRowId,
+          status: 'queued',
+          failureCode: null,
+          incrementAttempt: false,
+        })
+      );
       expect(message.ack).not.toHaveBeenCalled();
       expect(message.retry).toHaveBeenCalledOnce();
       expect(log).toHaveBeenCalledWith(
@@ -1326,6 +1346,234 @@ describe('consumeOwnerBatch multi-row batching', () => {
     expect(markOwnerCreditFailure).toHaveBeenCalledTimes(1);
     expect(transitionAnalysisStartLifecycle).toHaveBeenCalledTimes(2);
     expect(updateQueueFromPending).not.toHaveBeenCalled();
+  });
+
+  it('requeues only launchable rows when actor resolution fails on a mixed batch', async () => {
+    vi.mocked(claimRowsForOwner).mockResolvedValue(claimedRows([scheduledClaim, secondClaim]));
+    mockFindings([
+      {
+        id: findingId,
+        created_at: '2026-05-19T08:01:00.000Z',
+        status: 'open',
+        severity: 'high',
+        repo_full_name: 'kilo/repo',
+        provider_repository_id: '4242',
+        platform_integration_id: 'integration-a',
+      },
+      {
+        id: secondClaim.finding_id,
+        created_at: '2026-05-19T08:01:00.000Z',
+        status: 'closed',
+        severity: 'high',
+        repo_full_name: 'kilo/repo',
+        provider_repository_id: '4242',
+        platform_integration_id: 'integration-a',
+      },
+    ]);
+    vi.mocked(resolveAutoAnalysisActor).mockResolvedValue(null);
+    const message = ownerMessage('dispatch-actor-resolution-mixed');
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      scheduledEnv()
+    );
+
+    expect(markOwnerActorResolutionFailure).toHaveBeenCalledTimes(1);
+    expect(clearOwnerActorResolutionFailure).not.toHaveBeenCalled();
+    expect(updateQueueFromPending).toHaveBeenCalledTimes(2);
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: secondClaim.id,
+        status: 'completed',
+        failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
+      })
+    );
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'queued',
+        failureCode: 'ACTOR_RESOLUTION_FAILED',
+        incrementAttempt: false,
+        nextRetryAt: expect.any(String),
+      })
+    );
+    expect(updateQueueFromPending).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: secondClaim.id,
+        failureCode: 'ACTOR_RESOLUTION_FAILED',
+      })
+    );
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(message.ack).toHaveBeenCalledTimes(1);
+    expect(message.retry).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { attemptCount: 0, expectedStatus: 'queued' },
+    { attemptCount: AUTO_ANALYSIS_MAX_ATTEMPTS - 1, expectedStatus: 'failed' },
+  ])(
+    'bounds actor-resolution exceptions after attempt $attemptCount',
+    async ({ attemptCount, expectedStatus }) => {
+      vi.mocked(claimRowsForOwner).mockResolvedValue(
+        claimedRows([{ ...scheduledClaim, attempt_count: attemptCount }])
+      );
+      vi.mocked(resolveAutoAnalysisActor).mockRejectedValue(new Error('database timeout'));
+      const message = ownerMessage('dispatch-actor-resolution-throws');
+
+      await consumeOwnerBatch(
+        { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+        scheduledEnv()
+      );
+
+      expect(markOwnerActorResolutionFailure).not.toHaveBeenCalled();
+      expect(updateQueueFromPending).toHaveBeenCalledTimes(1);
+      expect(updateQueueFromPending).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          rowId: queueRowId,
+          status: expectedStatus,
+          failureCode: 'NETWORK_TIMEOUT',
+          incrementAttempt: true,
+          nextRetryAt: expectedStatus === 'failed' ? null : expect.any(String),
+        })
+      );
+      expect(startSecurityAnalysis).not.toHaveBeenCalled();
+      expect(message.ack).toHaveBeenCalledTimes(1);
+      expect(message.retry).not.toHaveBeenCalled();
+    }
+  );
+
+  it('releases still-pending claims when actor-resolution settlement rejects', async () => {
+    vi.mocked(resolveAutoAnalysisActor).mockRejectedValue(new Error('database timeout'));
+    vi.mocked(updateQueueFromPending).mockImplementation(async (_db, params) => {
+      if (params.failureCode !== null) throw new Error('settlement write failed');
+      return { updated: true, attemptCount: 0 };
+    });
+    const message = ownerMessage('dispatch-actor-resolution-settle-rejects');
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      scheduledEnv()
+    );
+
+    expect(updateQueueFromPending).toHaveBeenCalledTimes(2);
+    expect(updateQueueFromPending).toHaveBeenNthCalledWith(
+      1,
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'queued',
+        failureCode: 'NETWORK_TIMEOUT',
+        incrementAttempt: true,
+      })
+    );
+    expect(updateQueueFromPending).toHaveBeenNthCalledWith(
+      2,
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'queued',
+        failureCode: null,
+        incrementAttempt: false,
+        nextRetryAt: null,
+      })
+    );
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(message.ack).not.toHaveBeenCalled();
+    expect(message.retry).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases still-pending claims when a launch settlement rejects', async () => {
+    vi.mocked(claimRowsForOwner).mockResolvedValue(claimedRows([scheduledClaim, secondClaim]));
+    mockFindings([
+      {
+        id: findingId,
+        created_at: '2026-05-19T08:01:00.000Z',
+        status: 'open',
+        severity: 'high',
+        repo_full_name: 'kilo/repo',
+        provider_repository_id: '4242',
+        platform_integration_id: 'integration-a',
+      },
+      {
+        id: secondClaim.finding_id,
+        created_at: '2026-05-19T08:01:00.000Z',
+        status: 'open',
+        severity: 'high',
+        repo_full_name: 'kilo/repo',
+        provider_repository_id: '4242',
+        platform_integration_id: 'integration-a',
+      },
+    ]);
+    vi.mocked(startSecurityAnalysis).mockRejectedValue(new Error('upstream 502'));
+    vi.mocked(updateQueueFromPending).mockImplementation(async (_db, params) => {
+      if (params.failureCode !== null) throw new Error('settlement write failed');
+      return { updated: true, attemptCount: 0 };
+    });
+    const message = ownerMessage('dispatch-launch-settle-rejects');
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      scheduledEnv()
+    );
+
+    const calls = vi.mocked(updateQueueFromPending).mock.calls;
+    const settlementCalls = calls.filter(([, params]) => params.failureCode !== null);
+    const releaseCalls = calls.filter(
+      ([, params]) =>
+        params.failureCode === null && params.status === 'queued' && !params.incrementAttempt
+    );
+    expect(settlementCalls).toHaveLength(2);
+    expect(releaseCalls.map(([, params]) => params.rowId).sort()).toEqual(
+      [queueRowId, secondClaim.id].sort()
+    );
+    expect(startSecurityAnalysis).toHaveBeenCalledTimes(2);
+    expect(message.ack).not.toHaveBeenCalled();
+    expect(message.retry).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases still-pending claims when a preprocessing settlement rejects', async () => {
+    mockFindings([]);
+    vi.mocked(updateQueueFromPending).mockImplementation(async (_db, params) => {
+      if (params.failureCode !== null) throw new Error('settlement write failed');
+      return { updated: true, attemptCount: 0 };
+    });
+    const message = ownerMessage('dispatch-preprocessing-settle-rejects');
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      scheduledEnv()
+    );
+
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'queued',
+        failureCode: null,
+        incrementAttempt: false,
+      })
+    );
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(message.ack).not.toHaveBeenCalled();
+    expect(message.retry).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds the pool acquire wait above the statement timeout for concurrent rows', async () => {
+    await consumeOwnerBatch(
+      {
+        queue: 'security-auto-analysis-owner',
+        messages: [ownerMessage('dispatch-pool-timeout')],
+      } as never,
+      scheduledEnv()
+    );
+
+    const options = vi.mocked(getWorkerDb).mock.calls[0]?.[1];
+    expect(options?.statement_timeout).toBe(30_000);
+    expect(options?.connectionTimeoutMillis).toBeGreaterThan(30_000);
   });
 
   it('short-circuits a row reaching launch after a sibling became credit-gated', async () => {

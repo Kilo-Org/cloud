@@ -1699,6 +1699,132 @@ describe('mint', () => {
     expect(omittedRepos.result).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
     expect(installed.calls.length).toBe(callsBeforeDenials);
   });
+
+  it('matches grant repositories case-insensitively and canonicalizes direct mints', async () => {
+    const installed = fake();
+    const policy = authority.policies.get('development', 'ci-app-token');
+    const grant = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (grant === undefined) throw new Error('no grant');
+    const canonical = { ...grant, repositories: ['Kilo-Org/Widgets'] };
+    GithubAppTokenDO.policyIndexOverride = grantIndex('ci-app-token', canonical);
+    const result = await getGithubAppTokenStub(env, config).mint({
+      environment: config.environment,
+      policyIdentityDigest: await fixtureIdentityDigest(
+        authority.policies,
+        config.environment,
+        'ci-app-token'
+      ),
+      caller: {
+        workload: 'ci-app-token',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: WORKFLOW, runId: '1' },
+      },
+      grant: canonical,
+      repositories: ['kilo-org/widgets'],
+      permissions: { contents: 'read' },
+      requestedAt: Date.now(),
+    });
+    expect(result).toMatchObject({ status: 'minted' });
+    const create = installed.calls.find(
+      call => call.method === 'POST' && call.path.endsWith('/access_tokens')
+    );
+    expect((create?.body as { repositories?: string[] } | undefined)?.repositories).toEqual([
+      'Widgets',
+    ]);
+    const sealed = await runInDurableObject(
+      getGithubAppTokenStub(env, config),
+      (_instance, state) =>
+        [
+          ...state.storage.kv.list<{ repositories: string[] }>({ prefix: 'github-token-revoke:' }),
+        ].map(([, value]) => value.repositories)
+    );
+    expect(sealed).toEqual([['Kilo-Org/Widgets']]);
+  });
+
+  it('refuses a multi-entry union at the DO boundary, even with the same installation', async () => {
+    fake();
+    const policy = authority.policies.get('development', 'ci-app-token');
+    const base = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (base === undefined) throw new Error('no grant');
+    const first: GithubAppTokenGrant = {
+      ...base,
+      repositories: ['Kilo-Org/alpha'],
+      permissions: { contents: 'write' },
+    };
+    const second: GithubAppTokenGrant = {
+      ...base,
+      repositories: ['Kilo-Org/beta'],
+      permissions: { metadata: 'read' },
+    };
+    GithubAppTokenDO.policyIndexOverride = {
+      ...authority.policies,
+      get: (_environment, workload) => {
+        const found = authority.policies.get('development', workload);
+        return found !== null && workload === 'ci-app-token'
+          ? { ...found, dynamic: [first, second] }
+          : found;
+      },
+    };
+    const stub = getGithubAppTokenStub(env, config);
+    const mintAs = async (repositories: string[], permissions: Record<string, 'read' | 'write'>) =>
+      stub.mint({
+        environment: config.environment,
+        policyIdentityDigest: await fixtureIdentityDigest(
+          authority.policies,
+          config.environment,
+          'ci-app-token'
+        ),
+        caller: {
+          workload: 'ci-app-token',
+          identity: 'github',
+          channel: 'http',
+          run: { jobWorkflowRef: WORKFLOW, runId: '9' },
+        },
+        grant: first,
+        repositories,
+        permissions,
+        requestedAt: Date.now(),
+      });
+    expect(await mintAs(['Kilo-Org/alpha', 'Kilo-Org/beta'], { contents: 'write' })).toEqual({
+      status: 'denied',
+      reason: 'request_exceeds_grant',
+    });
+    expect(await mintAs(['Kilo-Org/alpha'], { metadata: 'read' })).toEqual({
+      status: 'denied',
+      reason: 'request_exceeds_grant',
+    });
+  });
+
+  it('keeps a token when only the grant spelling changes and revokes it when narrowed', async () => {
+    const installed = fake();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    issued((await mint(JOB_CLAIMS, JSON.stringify({ repositories: ['Kilo-Org/docs'] }))).result);
+    const policy = authority.policies.get('development', 'ci-app-token');
+    const grant = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (grant === undefined) throw new Error('no grant');
+    const override = (repositories: string[]) => {
+      const changed = { ...grant, repositories };
+      GithubAppTokenDO.policyIndexOverride = {
+        ...authority.policies,
+        get: (environment, workload) => {
+          const found = authority.policies.get(environment, workload);
+          return found !== null && workload === 'ci-app-token'
+            ? { ...found, dynamic: [changed] }
+            : found;
+        },
+      };
+    };
+    // Grant spelling differs only by case: the sealed token stays covered.
+    override(['Kilo-Org/Widgets', 'Kilo-Org/Docs']);
+    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    expect(installed.calls.filter(call => call.method === 'DELETE')).toEqual([]);
+
+    // Narrowing the grant no longer covers docs: the alarm revokes the token.
+    override(['Kilo-Org/Widgets']);
+    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    expect(installed.calls.filter(call => call.method === 'DELETE')).toHaveLength(1);
+  });
 });
 
 /** The shipped shape of the Web policy: the read-only grant on the production target alone. */

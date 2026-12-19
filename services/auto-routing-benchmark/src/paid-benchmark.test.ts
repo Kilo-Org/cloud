@@ -389,12 +389,19 @@ describe('paid benchmark endpoint', () => {
     expect(countRows('SELECT COUNT(*) AS count FROM paid_benchmark_requests')).toBe(1);
   });
 
-  it('rejects an expired quote', async () => {
+  it('rejects an expired quote even after the prune removed it', async () => {
     const quoted = await quote();
     if (quoted.status !== 'ready') throw new Error('quote not ready');
     sqlite
       .prepare('UPDATE paid_benchmark_quotes SET expires_at = ?')
       .run('2020-01-01T00:00:00.000Z');
+    expect((await startResult(await post(startRequest(quoted.id)))).status).toBe('quote_expired');
+    await reconcilePaidBenchmarkRequests(paidBindings(db), { now: Date.now() });
+    const remainingQuotes = countRows(
+      'SELECT COUNT(*) AS count FROM paid_benchmark_quotes WHERE id = ?',
+      quoted.id
+    );
+    expect(remainingQuotes).toBe(0);
     expect((await startResult(await post(startRequest(quoted.id)))).status).toBe('quote_expired');
   });
 
@@ -3097,14 +3104,23 @@ describe('terminal unusable measurement', () => {
 
 describe('bounded plan reads', () => {
   it('splits the served set so one plan query stays inside its byte budget', () => {
-    const rows = (planCases: number, count: number) =>
+    const rows = (
+      planCases: number,
+      count: number,
+      router: 'efficient' | 'frontier' = 'efficient'
+    ) =>
       Array.from({ length: count }, (_, index) => ({
         quote_id: `q${index}`,
         plan_cases: planCases,
+        router,
       }));
-    // Wide plans (~250 KB each) never share a query beyond the 2 MB budget.
+    // Wide efficient (3-repetition) plans (~250 KB each) share a query only inside the budget.
     const wideChunks = planReadChunks(rows(121_788, 12));
-    expect(wideChunks.map(chunk => chunk.length)).toEqual([8, 4]);
+    expect(wideChunks.map(chunk => chunk.length)).toEqual([5, 5, 2]);
+    // Frontier (1-repetition) plans store one cost per case per slot, so the same slot count
+    // is sized far more conservatively and never packs a multi-MB query into one chunk.
+    const frontierChunks = planReadChunks(rows(121_788, 12, 'frontier'));
+    expect(frontierChunks.map(chunk => chunk.length)).toEqual([2, 2, 2, 2, 2, 2]);
     // Typical plans (~18 KB) all fit in one read.
     expect(planReadChunks(rows(7_000, 50))).toHaveLength(1);
     // A single oversized plan still gets its own chunk, so it can never be unreachable.
@@ -3199,9 +3215,9 @@ describe('paid benchmark storage optimizations', () => {
       },
     }) as D1Database;
     await reconcilePaidBenchmarkRequests(paidBindings(capturing));
-    expect(
-      captured.some(sql => /SELECT id, plan FROM paid_benchmark_quotes/i.test(sql))
-    ).toBe(true);
+    expect(captured.some(sql => /SELECT id, plan FROM paid_benchmark_quotes/i.test(sql))).toBe(
+      true
+    );
     expect(captured.some(sql => /length\(plan\)/i.test(sql))).toBe(false);
   });
 

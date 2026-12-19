@@ -218,6 +218,14 @@ describe('start failure copy', () => {
     }
   });
 
+  it('treats a pruned missing quote like an expired estimate', () => {
+    const copy = startFailureCopy({ status: 'quote_mismatch', reason: 'quote_not_found' });
+    expect(copy?.title).toBe('This estimate expired');
+    expect(copy?.description).toContain('Get a fresh estimate');
+    expect(copy?.description).not.toContain('quote_not_found');
+    expect(copy?.retryable).toBe(false);
+  });
+
   it('shows the running request instead of an error when a start finds one live', () => {
     const copy = startFailureCopy({
       status: 'started',

@@ -267,6 +267,13 @@ const ALREADY_IN_PROGRESS_COPY: BenchmarkFailureCopy = {
   retryable: false,
 };
 
+const EXPIRED_QUOTE_COPY: BenchmarkFailureCopy = {
+  title: 'This estimate expired',
+  description:
+    'Get a fresh estimate to review the current cost. Nothing was charged and no benchmark ran.',
+  retryable: false,
+};
+
 export function startFailureCopy(result: PaidBenchmarkStartResult): BenchmarkFailureCopy | null {
   switch (result.status) {
     case 'started':
@@ -300,13 +307,11 @@ export function startFailureCopy(result: PaidBenchmarkStartResult): BenchmarkFai
       };
     }
     case 'quote_expired':
-      return {
-        title: 'This estimate expired',
-        description:
-          'Get a fresh estimate to review the current cost. Nothing was charged and no benchmark ran.',
-        retryable: false,
-      };
+      return EXPIRED_QUOTE_COPY;
     case 'quote_mismatch':
+      // Expired unstarted quotes are pruned, so a quote that expired before the next prune
+      // can come back missing; an older worker still reports that as `quote_not_found`.
+      if (result.reason === 'quote_not_found') return EXPIRED_QUOTE_COPY;
       return {
         title: 'This estimate no longer matches the pool',
         description: `${result.reason} Get a fresh estimate. Nothing was charged and no benchmark ran.`,

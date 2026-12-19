@@ -22,6 +22,7 @@ import {
   BENCHMARK_USAGE_RECEIPTS_PATH,
   BenchmarkUsageReceiptResponseSchema,
   PAID_BENCHMARK_PATH,
+  POLICY_SETTINGS,
   PaidBenchmarkWorkerRequestSchema,
   benchmarkProjectId,
   type CustomRouterBenchmarkContext,
@@ -446,11 +447,9 @@ export async function stagePaidBenchmarkRequest(
       for (const entry of slicePairs) {
         if (entry.pair.serving) continue;
         const pair = entry.pair;
-        let bits = pairBits.get(entry.pairIndex);
-        if (!bits) {
-          bits = decodePlanPairBits(pair);
-          pairBits.set(entry.pairIndex, bits);
-        }
+        const cachedBits = pairBits.get(entry.pairIndex);
+        const bits = cachedBits ?? decodePlanPairBits(pair);
+        if (!cachedBits) pairBits.set(entry.pairIndex, bits);
         entry.bits = bits;
         entry.resolvedPair = { model: pair.model, variant: variantFromStorage(pair.variant) };
         const pairFilter = passFilters.get(entry.pairIndex);
@@ -466,8 +465,8 @@ export async function stagePaidBenchmarkRequest(
         // the sticky platform latch check); everything else skips that read entirely.
         entry.hasMissingCovered = entry.group.some(
           slot =>
-            planBitsetHasSlot(bits!.covered, slot.caseIndex, plan.repetitions, slot.rep) &&
-            planBitsetHasSlot(bits!.missing, slot.caseIndex, plan.repetitions, slot.rep)
+            planBitsetHasSlot(bits.covered, slot.caseIndex, plan.repetitions, slot.rep) &&
+            planBitsetHasSlot(bits.missing, slot.caseIndex, plan.repetitions, slot.rep)
         );
       }
     }
@@ -520,8 +519,7 @@ export async function stagePaidBenchmarkRequest(
     }
     if (evidenceStatements.length > 0) {
       const results = await db.batch(evidenceStatements);
-      for (let index = 0; index < evidenceSlots.length; index += 1) {
-        const slot = evidenceSlots[index]!;
+      for (const [index, slot] of evidenceSlots.entries()) {
         const rows = results[index]?.results ?? [];
         if (slot.field === 'draws') slot.entry.fetched.draws = rows as StoredDraw[];
         else if (slot.field === 'pendings')
@@ -1163,7 +1161,7 @@ async function startPaidBenchmark(
   const now = options.now ?? Date.now();
   const owner = ownerOf(input.ownerType, input.ownerId);
   const quote = await readPaidBenchmarkQuote(db, input.quoteId);
-  if (!quote) return { status: 'quote_mismatch', reason: 'quote_not_found' };
+  if (!quote) return { status: 'quote_expired' };
   if (
     quote.owner_type !== owner.ownerType ||
     quote.owner_id !== owner.ownerId ||
@@ -1244,7 +1242,7 @@ async function startPaidBenchmark(
     // competing quote in another live request is reported as an active conflict without
     // consuming that request's quote.
     const reread = await readPaidBenchmarkQuote(db, quote.id);
-    if (!reread) return { status: 'quote_mismatch', reason: 'quote_not_found' };
+    if (!reread) return { status: 'quote_expired' };
     if (reread.started_request_id) {
       const winner = await readPaidBenchmarkRequest(db, reread.started_request_id);
       if (winner && requestOwnedBy(winner, owner, input.routerId))
@@ -1976,28 +1974,43 @@ const PLAN_READ_BYTE_BUDGET = 2 * 1024 * 1024;
 /** Fixed per-plan JSON overhead (fields, aliases, bitset framing) used for chunk sizing. */
 const PLAN_ESTIMATE_BASE_BYTES = 4_096;
 /**
- * Conservative bytes per planned slot: a wide plan is mostly per-pair cost arrays plus the
- * base64 missing/covered bitsets, which together stay under this rate for the real case sets.
- * Calibrated so a ~121k-slot wide plan estimates ~250 KB, matching the measured plan JSON.
+ * Conservative bytes per case cost entry (its microdollar integer plus JSON punctuation).
+ * Each pair stores one cost per case regardless of repetitions, so a repetition-1 frontier
+ * plan carries one entry per slot while an efficient plan amortises it over three.
  */
-const PLAN_ESTIMATE_BYTES_PER_SLOT = 2;
+const PLAN_ESTIMATE_BYTES_PER_CASE_COST = 8;
+/** Conservative bytes per planned slot for the two base64 missing/covered bitsets. */
+const PLAN_ESTIMATE_BITSET_BYTES_PER_SLOT = 0.5;
 
 /**
  * Split the served requests into consecutive chunks whose plans fit `PLAN_READ_BYTE_BUDGET`.
  *
- * The estimate uses `plan_cases` already loaded on each request row, so no extra query reads
- * every large `plan` blob just to size the following read. A single plan larger than the
- * budget still gets its own chunk, so a pathological quote can never make a request
- * unreachable; it is just read alone.
+ * The estimate uses `plan_cases` and the row's router already loaded on each request, so no
+ * extra query reads every large `plan` blob just to size the following read. A plan's cost
+ * arrays hold one entry per case per pair, not per slot, so the router's repetition count
+ * divides them: sizing from slots alone undercounts one-repetition frontier plans. A single
+ * plan larger than the budget still gets its own chunk, so a pathological quote can never
+ * make a request unreachable; it is just read alone.
  */
-export function planReadChunks<T extends { plan_cases: number }>(requests: readonly T[]): T[][] {
+export function planReadChunks<T extends { plan_cases: number; router: string }>(
+  requests: readonly T[]
+): T[][] {
   const chunks: T[][] = [];
   let current: T[] = [];
   let currentBytes = 0;
   for (const request of requests) {
+    // An efficient plan amortises each cost entry over three repetitions; frontier (and any
+    // unexpected router value) stores one cost per slot, so size it at one repetition.
+    const repetitions =
+      request.router === 'efficient'
+        ? POLICY_SETTINGS.deciderRepetitions.fixedByRouter.efficient
+        : POLICY_SETTINGS.deciderRepetitions.fixedByRouter.frontier;
+    const planCases = Math.max(0, request.plan_cases);
+    const costEntries = Math.ceil(planCases / repetitions);
     const size =
       PLAN_ESTIMATE_BASE_BYTES +
-      Math.max(0, request.plan_cases) * PLAN_ESTIMATE_BYTES_PER_SLOT;
+      costEntries * PLAN_ESTIMATE_BYTES_PER_CASE_COST +
+      planCases * PLAN_ESTIMATE_BITSET_BYTES_PER_SLOT;
     if (current.length > 0 && currentBytes + size > PLAN_READ_BYTE_BUDGET) {
       chunks.push(current);
       current = [];

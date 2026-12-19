@@ -98,6 +98,8 @@ const CASE_STOP_REASONS = new Set([
   'no_payer',
   'cancelled',
   'not_live',
+  // case_limit_exceeded: a per-case inference limit ended this generation.
+  'case_limit_exceeded',
   // infra_unavailable: Worker could not verify billing/gateway before any provider call.
   // model_permanently_failed: the pair is terminally failed. Both are the shared names.
   'infra_unavailable',

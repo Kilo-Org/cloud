@@ -132,6 +132,7 @@ import {
   readPaidBenchmarkRequest,
   readPaidCaseRun,
   releasePaidCaseGenerationStatements,
+  terminalizeCaseGenerationStatements,
   type LivePendingRecoveryRow,
   type PaidCaseGeneration,
   type PaidCaseKey,
@@ -4675,6 +4676,43 @@ async function processDeciderJob(
             if (outcome === 'quarantined') return;
           }
           throw new BenchmarkInfraUnavailableError('Case inference infrastructure is unavailable.');
+        }
+        if (result.stop?.reason === 'case_limit_exceeded') {
+          // A per-case request, spend or output-token limit ended this generation. Close the
+          // exact canonical generation so the run settles without grading it, pausing the
+          // request as unfunded, or counting this slot as a missing lane failure.
+          if (canonicalGeneration !== undefined) {
+            await env.BENCH_DB.batch(
+              terminalizeCaseGenerationStatements(env.BENCH_DB, {
+                key: caseKey,
+                generation: {
+                  runId: execution.runId,
+                  token: execution.token,
+                  generation: canonicalGeneration,
+                },
+                reason: 'This case reached its per-generation inference limit.',
+                transitionId: `case-limit:${execution.runId}:${benchCase.id}:${canonicalGeneration}`,
+              })
+            ).catch((error: unknown) => {
+              console.warn(
+                JSON.stringify({
+                  event: 'benchmark_case_limit_terminalize_failed',
+                  runId: message.runId,
+                  caseId: benchCase.id,
+                  errorCategory: benchmarkErrorCategory(error),
+                })
+              );
+            });
+          }
+          console.log(
+            JSON.stringify({
+              event: 'benchmark_case_limit_exceeded',
+              runId: message.runId,
+              caseId: benchCase.id,
+              generation: canonicalGeneration ?? null,
+            })
+          );
+          return;
         }
         if (result.stop?.reason === 'not_live') {
           // The generation is gone (paused elsewhere, closed, superseded). Not a measurement,

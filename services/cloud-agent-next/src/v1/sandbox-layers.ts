@@ -34,7 +34,7 @@ import { isRetiredSandboxAllocation } from '../sandbox-selection.js';
 import type { V1Provider, V1ResolvedPlacement, V1Size } from './admission.js';
 import { PROVIDER_SIZES } from './admission.js';
 import { conflict, forbidden, invalid, unavailable } from './errors.js';
-import { GcpKmsFormatError, GcpKmsIntegrityError, GcpKmsRejectedError } from '@kilocode/encryption';
+import { GcpKmsIntegrityError, GcpKmsRejectedError } from '@kilocode/encryption';
 import type { Env } from '../types.js';
 import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 import { getWorktreeWorkspacePath } from '../workspace.js';
@@ -343,16 +343,13 @@ async function resolveProfile(
   try {
     secrets = Object.keys(encrypted).length === 0 ? {} : await deps.decryptSecrets(encrypted);
   } catch (error) {
-    // A rejected, tampered or malformed KMS envelope does not open on a retry.
+    // Only proven stored-envelope/AAD authentication failures are permanent 409s; upstream
+    // Cloud KMS response format/CRC/redirect/404/408 failures stay retryable 503s.
     if (
-      error instanceof GcpKmsRejectedError ||
-      error instanceof GcpKmsIntegrityError ||
-      error instanceof GcpKmsFormatError
+      (error instanceof GcpKmsRejectedError && error.status === 400) ||
+      (error instanceof GcpKmsIntegrityError && error.reason === 'envelope_auth')
     ) {
-      throw conflict(
-        'environment_secrets_unreadable',
-        'The environment secrets cannot be read. Save them again.'
-      );
+      throw conflict('secrets_unreadable', 'The stored secrets cannot be read. Save them again.');
     }
     throw unavailable(
       'environment_secrets_unavailable',

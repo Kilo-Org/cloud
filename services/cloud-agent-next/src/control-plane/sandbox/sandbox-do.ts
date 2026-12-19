@@ -1770,16 +1770,22 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }): Promise<NetworkSecretResolution | null> {
     const matched = await this.matchWorkspaceNetworkSecret(input);
     if (matched === null || 'type' in matched) return matched;
-    const { secret, grants, workspaceId } = matched;
+    const { secret, grants, workspaceId, allocationId } = matched;
     if (!('envelope' in secret)) return null;
     const value = await openNetworkSecretEnvelope(secret.envelope, this.envelopeKeys(), Date.now());
     return this.enqueue(async () => {
-      // The grant may have expired or been replaced while the value was opened.
+      // The grant or allocation may have expired or been replaced while the value was opened.
       const latest = this.workspaceNetworkSecretAuthority();
       if (latest === null || latest.workspaceId !== workspaceId) return null;
       if (JSON.stringify(latest.grants) !== grants) return null;
       const allocation = await this.owners.allocation.read();
-      if (allocation.kind === 'stopped' || allocation.kind === 'stopping') return null;
+      if (
+        allocation.kind === 'stopped' ||
+        allocation.kind === 'stopping' ||
+        allocation.allocationId !== allocationId
+      ) {
+        return null;
+      }
       if (this.owners.credentials.outboundContainerId() !== input.outboundContainerId) return null;
       return resolvedNetworkSecretSchema.parse({
         type: 'network',
@@ -1797,7 +1803,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
     url: string;
   }): Promise<
     | NetworkSecretResolution
-    | { secret: NetworkSecretGrant; grants: string; workspaceId: string }
+    | {
+        secret: NetworkSecretGrant;
+        grants: string;
+        workspaceId: string;
+        allocationId: string;
+      }
     | null
   > {
     return this.enqueue(async () => {
@@ -1811,7 +1822,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const authority = this.workspaceNetworkSecretAuthority();
       if (authority === null) return null;
       const allocation = await this.owners.allocation.read();
-      if (allocation.kind === 'stopped' || allocation.kind === 'stopping') return null;
+      if (
+        allocation.kind === 'stopped' ||
+        allocation.kind === 'stopping' ||
+        allocation.allocationId === null
+      ) {
+        return null;
+      }
       if (this.owners.credentials.outboundContainerId() !== input.outboundContainerId) return null;
       const grantAuthority: NetworkSecretAuthority = {
         userId: authority.ownerId,
@@ -1836,6 +1853,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         secret: match.secret,
         grants: JSON.stringify(authority.grants),
         workspaceId: authority.workspaceId,
+        allocationId: allocation.allocationId,
       };
     });
   }

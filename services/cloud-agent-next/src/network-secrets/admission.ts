@@ -1,10 +1,12 @@
 import { createHash, createPrivateKey, type KeyObject } from 'node:crypto';
 import {
+  aadBoundGcpKmsEnvelopeSchema,
   assertEncryptedEnvelope,
   decryptEnvelopeDek,
   decryptEnvelopeWithDek,
   EncryptionConfigurationError,
   EncryptionFormatError,
+  GcpKmsFormatError,
   timingSafeEqual,
   type EncryptedEnvelope,
 } from '@kilocode/encryption';
@@ -122,6 +124,8 @@ function kmsValueCacheKey(envelope: KmsGrantEnvelope): string {
   return createHash('sha256')
     .update(
       JSON.stringify([
+        envelope.scheme,
+        envelope.version,
         envelope.kmsKeyVersionName,
         envelope.wrappedDek,
         envelope.iv,
@@ -149,10 +153,14 @@ export async function openNetworkSecretEnvelope(
       decryptEnvelopeWithCache(legacy, privateKey, now)
     );
   }
-  const cacheKey = kmsValueCacheKey(envelope);
+  const parsed = aadBoundGcpKmsEnvelopeSchema.safeParse(envelope);
+  if (!parsed.success) {
+    throw new GcpKmsFormatError('Invalid KMS network secret envelope');
+  }
+  const cacheKey = kmsValueCacheKey(parsed.data);
   const cached = takeCacheEntry(kmsValueCache, cacheKey, now);
   if (cached) return cached.value;
-  const value = await openStoredEnvelope(envelope, keys);
+  const value = await openStoredEnvelope(parsed.data, keys);
   storeCacheEntry(
     kmsValueCache,
     cacheKey,

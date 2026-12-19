@@ -153,7 +153,8 @@ async function createRequestLogCapture(
       });
       if (uploadError !== null) {
         logExceptInTest(
-          `[rewriteModelResponse] failed to upload api_request_log_2 blob to R2 (user=${user.id}, status=${status}, model=${model}): ${uploadError.substring(0, 4000)}`
+          `[rewriteModelResponse] failed to upload api_request_log_2 blob to R2 (user=${user.id}, status=${status}, model=${model})`,
+          uploadError
         );
         return;
       }

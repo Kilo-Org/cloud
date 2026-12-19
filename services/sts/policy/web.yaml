@@ -139,6 +139,7 @@ environmentGrants:
       - auto-routing-benchmark:routing-tables.read
       - kilo-chat:messages.post-as-user
       - kiloclaw:platform.web.call
+      - kiloclaw:kms.backfill
       - cloud-agent-next:session.prepare
       - cloud-agent-next:session.cleanup
       - cloud-agent-next:balance.bypass
@@ -149,6 +150,7 @@ environmentGrants:
       - cloud-agent-next:byoc-snapshot-build.start
       - cloud-agent-next:byoc-snapshot-build.cleanup
       - cloud-agent-next:byoc.aws-setup
+      - cloud-agent-next:kms.backfill
       - cloud-agent-next:streams.close
       - cloud-agent-next:widget-approval-key.read
       - uts:accounts.import
@@ -193,6 +195,7 @@ environmentGrants:
       - git-token-service:bitbucket.pull-request.read
       - git-token-service:bitbucket.webhooks.ensure
       - git-token-service:bitbucket.webhooks.delete
+      - git-token-service:kms.backfill
       - github-egress-rest:web
       - github-egress-git:web
       # Self-serve secret CRUD (Step 14): `/admin/secrets` calls STS's internal secret-crud

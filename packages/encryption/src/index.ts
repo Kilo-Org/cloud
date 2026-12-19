@@ -89,6 +89,24 @@ export type {
 export { KMS_CALL_CONCURRENCY, mapWithKmsConcurrency } from './kms-concurrency';
 
 export {
+  KmsBackfillModeSchema,
+  KmsBackfillActionSchema,
+  KmsBackfillRequestSchema,
+  KmsBackfillResponseSchema,
+  addKmsBackfillCount,
+  encodeKmsBackfillCursor,
+  decodeKmsBackfillCursor,
+} from './kms-backfill-contract';
+
+export type {
+  KmsBackfillMode,
+  KmsBackfillAction,
+  KmsBackfillRequest,
+  KmsBackfillResponse,
+  KmsBackfillCounts,
+} from './kms-backfill-contract';
+
+export {
   GCP_CLOUD_PLATFORM_SCOPE,
   createServiceAccountJwtTokenSource,
   createVercelWifAccessTokenSource,

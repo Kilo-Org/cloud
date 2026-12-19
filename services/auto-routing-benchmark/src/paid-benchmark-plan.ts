@@ -679,7 +679,7 @@ export async function terminalPairReason(
     engineIdentity: input.engineIdentity,
     pairs: [input.pair],
   });
-  const key = exactPairKey(input.pair.model, input.pair.variant);
+  const key = exactPairKey(input.pair.model, variantFromStorage(input.pair.variant));
   if (!reasons.has(key)) return null;
   return reasons.get(key) ?? TERMINAL_PAIR_DEFAULT_REASON;
 }

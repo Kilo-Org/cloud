@@ -112,6 +112,8 @@ function instrumentedPlanDb(sqlite: DatabaseSync) {
   let inFlight = 0;
   let maxInFlight = 0;
   const queries: { sql: string; params: unknown[] }[] = [];
+  const rawStatements = new WeakMap<D1PreparedStatement, D1PreparedStatement>();
+  const statementsMeta = new WeakMap<D1PreparedStatement, { sql: string; params: unknown[] }>();
   type AsyncMethod = (...args: unknown[]) => Promise<unknown>;
   const execute = <T>(work: () => Promise<T>): Promise<T> => {
     inFlight += 1;
@@ -126,8 +128,8 @@ function instrumentedPlanDb(sqlite: DatabaseSync) {
     statement: D1PreparedStatement,
     sql: string,
     params: unknown[]
-  ): D1PreparedStatement =>
-    new Proxy(statement, {
+  ): D1PreparedStatement => {
+    const proxy = new Proxy(statement, {
       get(target, property) {
         if (property === 'bind')
           return (...values: unknown[]) =>
@@ -148,14 +150,23 @@ function instrumentedPlanDb(sqlite: DatabaseSync) {
         return typeof value === 'function' ? value.bind(target) : value;
       },
     }) as D1PreparedStatement;
+    rawStatements.set(proxy, statement);
+    statementsMeta.set(proxy, { sql, params });
+    return proxy;
+  };
   const db = {
     prepare(sql: string) {
       return wrapStatement(base.prepare(sql), sql, []);
     },
     exec: base.exec.bind(base),
     batch(statements: D1PreparedStatement[]) {
-      queries.push({ sql: 'batch', params: [] });
-      return execute(() => base.batch(statements));
+      const raw: D1PreparedStatement[] = [];
+      for (const statement of statements) {
+        const meta = statementsMeta.get(statement);
+        queries.push(meta ?? { sql: 'batch', params: [] });
+        raw.push(rawStatements.get(statement) ?? statement);
+      }
+      return execute(() => base.batch(raw));
     },
   } as unknown as D1Database;
   return { db, queries, maxInFlight: () => maxInFlight };
@@ -1142,6 +1153,17 @@ describe('D1 batching and parallel reads', () => {
         router: 'efficient',
         engineIdentity: ENGINE,
         pair: { model: 'vendor/c', variant: null },
+      })
+    ).toBe(
+      'This model is permanently failed in the benchmark registry; an operator must re-admit it.'
+    );
+    // A caller passing the storage form of the default variant ('' instead of null) still
+    // resolves the same terminal row.
+    expect(
+      await terminalPairReason(db, {
+        router: 'efficient',
+        engineIdentity: ENGINE,
+        pair: { model: 'vendor/c', variant: '' },
       })
     ).toBe(
       'This model is permanently failed in the benchmark registry; an operator must re-admit it.'

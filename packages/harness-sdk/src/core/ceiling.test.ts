@@ -3,10 +3,10 @@ import { expect, it } from 'vitest';
 import { layerSeededEntropy } from '../plugins/entropy/seeded.js';
 import { fakeModel } from '../plugins/model/fake.js';
 import { layerAssembler } from '../plugins/prompt/default.js';
-import { ModelCatalog } from './catalog.js';
+import { ModelCatalog, type ModelFacts } from './catalog.js';
+import { textIn } from './prompt.js';
 import { openSession } from './run.js';
 import { catalogSaying, emptyCatalog, options, run, runWith } from './session-fixture.js';
-import { type Tool, ToolRegistry } from './tool.js';
 
 it('raises the token ceiling for one question only', async () => {
   const { calls } = await run([{ deltas: ['x'] }], session =>
@@ -85,36 +85,31 @@ it('asks anyway when the catalog fails and the caller named a ceiling', async ()
   expect(model.calls[0]?.maxTokens).toBe(77);
 });
 
-it('reads the catalog once per session across questions and tool rounds', async () => {
-  let lookups = 0;
+it('reads catalog facts live as they change after the session opens', async () => {
+  let facts: ModelFacts = { apiKinds: ['messages'] };
   const catalog = Layer.succeed(ModelCatalog, {
-    facts: () =>
-      Effect.sync(() => {
-        lookups += 1;
-        return { apiKinds: ['messages'], maxOutputTokens: 2048, contextWindow: 100000 };
-      }),
+    facts: () => Effect.succeed(facts),
   });
-  const weather: Tool = {
-    definition: {
-      name: 'weather',
-      description: 'weather',
-      parameters: { type: 'object', properties: {} },
-    },
-    run: () => Effect.succeed('rains'),
-  };
   const { calls } = await runWith({
     catalog,
-    options: { system: 'sys', model: 'm', tools: ['weather'] },
-    tools: Layer.succeed(ToolRegistry, { tools: [weather] }),
+    options: { system: 'sys', model: 'm' },
     replies: [
-      { deltas: [], calls: [{ id: 'tc_1', name: 'weather', arguments: '{}' }], stop: 'tools' },
-      { deltas: ['rains'] },
-      { deltas: ['again'] },
+      { deltas: ['answered'], usage: { inputTokens: 900, cacheReadTokens: 0 } },
+      { deltas: ['the notes'] },
+      { deltas: ['after'] },
     ],
     use: session =>
-      Effect.andThen(Stream.runDrain(session.ask('a')), Stream.runDrain(session.ask('b'))),
+      Effect.andThen(
+        Effect.flatMap(Stream.runDrain(session.ask('one')), () =>
+          Effect.sync(() => {
+            facts = { apiKinds: ['messages'], maxOutputTokens: 2048, contextWindow: 1000 };
+          })
+        ),
+        Effect.andThen(Stream.runDrain(session.ask('two')), session.history)
+      ),
   });
 
-  expect(lookups).toBe(1);
-  expect(calls.map(call => call.maxTokens)).toEqual([2048, 2048, 2048]);
+  expect(calls).toHaveLength(3);
+  expect(calls.map(call => call.maxTokens)).toEqual([4096, 2048, 2048]);
+  expect(calls[2]?.prompt.messages.map(textIn)[0]).toContain('Summary of the conversation');
 });

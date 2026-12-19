@@ -1,4 +1,4 @@
-import { Effect, Option, Ref, Stream } from 'effect';
+import { Effect, Ref, Stream } from 'effect';
 import type { AskOptions } from './ask.js';
 import { isFull } from './compact.js';
 import {
@@ -49,19 +49,18 @@ const defaultMaxRounds = 24;
 
 /**
  * One question beats the session, and the session beats the catalog. The
- * catalog was resolved once when the session opened; a catalog that could not
- * answer is not an error here — the package falls back rather than refusing to
- * ask the question.
+ * catalog is only asked when nobody named a number, so the usual path costs
+ * no lookup. A catalog that cannot answer is not an error here — the package
+ * falls back rather than refusing to ask the question.
  */
-const ceilingOf = (wiring: Wiring, options: AskOptions | undefined): number => {
+const ceilingOf = (wiring: Wiring, options: AskOptions | undefined): Effect.Effect<number> => {
   const named = options?.maxTokens ?? wiring.maxTokens;
-  if (named !== undefined) {
-    return named;
-  }
-  return Option.match(wiring.facts, {
-    onNone: () => defaultMaxTokens,
-    onSome: facts => facts.maxOutputTokens ?? defaultMaxTokens,
-  });
+  return named === undefined
+    ? wiring.catalog.facts(wiring.model).pipe(
+        Effect.map(facts => facts.maxOutputTokens ?? defaultMaxTokens),
+        Effect.orElseSucceed(() => defaultMaxTokens)
+      )
+    : Effect.succeed(named);
 };
 
 /** The stream one question answers with. */
@@ -91,7 +90,7 @@ const requestFor = (round: Round, offer: boolean): Effect.Effect<ModelRequest> =
     /* Everything from the last summary onward. Before the first compaction
        that is every turn, and the call costs one scan of a list already held. */
     const asked = sinceSummary(turns);
-    const maxTokens = ceilingOf(wiring, round.options);
+    const maxTokens = yield* ceilingOf(wiring, round.options);
     const tools = offer ? definitionsOf(wiring.tools, wiring.inlineFor) : [];
     return {
       prompt: wiring.assembler.assemble({ system: wiring.system, turns: asked }),

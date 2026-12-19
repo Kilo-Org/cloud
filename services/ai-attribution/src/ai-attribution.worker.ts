@@ -16,7 +16,10 @@ import {
   type AttributionUserBearerEnv,
   type AttributionUserRoute,
 } from './util/auth';
-import { attributionRateLimitMiddleware } from './util/rate-limit';
+import {
+  attributionOrgRateLimitMiddleware,
+  attributionUserRateLimitMiddleware,
+} from './util/rate-limit';
 import { adminAuthMiddleware } from './util/admin-auth';
 import { adminReceiver, adminReceiverEnv, type AdminCredentialEnv } from './util/admin-credential';
 import {
@@ -73,11 +76,13 @@ app.use('/attributions/whoami', selectUtsUserRoute('identityRead'));
 app.use('/attributions/track', selectUtsUserRoute('attributionsWrite'));
 
 // Apply auth middleware to all /attributions/* routes. The order matters: verify the
-// bearer, charge the budgets on the claimed identity, then decide whether that identity
-// may act, so a caller's own budget bounds the database work it can cause.
+// bearer, charge the caller's per-user budget before any database lookup, then decide
+// whether that identity may act, and only then charge the shared organization budget so
+// rejected or non-member callers do not consume it.
 app.use('/attributions/*', authMiddleware);
-app.use('/attributions/*', attributionRateLimitMiddleware);
+app.use('/attributions/*', attributionUserRateLimitMiddleware);
 app.use('/attributions/*', identityMiddleware);
+app.use('/attributions/*', attributionOrgRateLimitMiddleware);
 
 app.get('/attributions/whoami', c => {
   return c.json(
@@ -196,11 +201,14 @@ app.post('/admin/attributions/track', async c => {
   if (!parsed.ok) return parsed.response;
 
   const { user_id, organization_id, ...payload } = parsed.payload;
-  const [organizationOutcome, userOutcome] = await Promise.all([
-    c.env.ATTRIBUTION_TRACK_ORG_RATE_LIMITER.limit({ key: organization_id }),
-    c.env.ATTRIBUTION_TRACK_USER_RATE_LIMITER.limit({ key: user_id }),
-  ]);
-  if (!organizationOutcome.success || !userOutcome.success) {
+  const userOutcome = await c.env.ATTRIBUTION_TRACK_USER_RATE_LIMITER.limit({ key: user_id });
+  if (!userOutcome.success) {
+    return c.json(resError('Too many attribution requests, slow down'), 429);
+  }
+  const organizationOutcome = await c.env.ATTRIBUTION_TRACK_ORG_RATE_LIMITER.limit({
+    key: organization_id,
+  });
+  if (!organizationOutcome.success) {
     return c.json(resError('Too many attribution requests, slow down'), 429);
   }
 

@@ -6,7 +6,9 @@ import type { MessageInfo, ReadonlyPart } from '../types';
  * One instance per session — no sessionId params needed.
  */
 type SessionStorage = {
-  // Messages (sorted by ID — IDs are time-sortable ascending)
+  // Messages (kept in lexicographic ID order for incremental storage; this is
+  // not transcript or guaranteed time order — `orderMessageIds` derives
+  // transcript order from message timestamps)
   upsertMessage(info: MessageInfo): void;
   getMessageIds(): string[];
   getMessageInfo(messageId: string): MessageInfo | undefined;

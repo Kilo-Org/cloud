@@ -87,9 +87,10 @@ OIDC token through the Workload Identity Provider
 `projects/1000529458754/locations/global/workloadIdentityPools/cloudflare-workers/providers/kilo-federated`
 (issuer `https://oidc.cloudflare.com/accounts/e115e769bcdd4c3d66af59d3332cb394/federated`,
 condition `assertion.execution == 'deployed'`) and impersonates the Worker's
-service account, which holds `roles/iam.workloadIdentityUser` for that pool.
-`env.dev`, local, and preview configs carry no `KMS_GCP` binding, so the
-factories return `null` there.
+service account (where that Worker's WIF subject holds
+`roles/iam.workloadIdentityUser`). `env.dev`, local, and test configs carry no
+`KMS_GCP` binding (and preview blocks are disallowed by repo config checks), so
+the factories return `null` outside production.
 
 ### Keyless Worker transport
 

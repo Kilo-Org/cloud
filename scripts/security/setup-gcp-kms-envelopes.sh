@@ -28,9 +28,9 @@ set +a
 # Identity Pool `cloudflare-workers`, provider `kilo-federated`
 # (projects/1000529458754/locations/global/workloadIdentityPools/cloudflare-workers/providers/kilo-federated,
 # issuer https://oidc.cloudflare.com/accounts/e115e769bcdd4c3d66af59d3332cb394/federated,
-# condition assertion.execution == 'deployed'). Each Worker SA holds
-# roles/iam.workloadIdentityUser on that pool; no SA JSON key exists. This
-# script does not manage the pool; it grants and verifies the KMS roles only.
+# condition assertion.execution == 'deployed'). Each Worker's WIF subject holds
+# roles/iam.workloadIdentityUser on its service account; no SA JSON key exists.
+# This script does not manage the pool; it grants and verifies the KMS roles only.
 #
 # The keys serve only Kilo-owned envelope encryption. Customer BYOK stays in AWS
 # KMS and must never be added to this keyring (`Q24`).

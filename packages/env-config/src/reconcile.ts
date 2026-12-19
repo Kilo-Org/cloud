@@ -4,7 +4,12 @@ import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { computeReconcilePlan, ProtectedVarConflictError, type ReconcilePlan } from './diff';
 import { loadManifest, type LoadedManifest, type ResolvedTarget } from './load';
-import { loadStsSecretNames, runSecretGuard, type SecretGuardViolation } from './guard';
+import {
+  loadStsPolicyMetadata,
+  runSecretGuard,
+  runVercelIdentityGuard,
+  type SecretGuardViolation,
+} from './guard';
 import { spliceEnvironmentCatalog } from './adapters/docs';
 import {
   applyEasPlan,
@@ -100,16 +105,21 @@ export function loadAndValidateManifest(options: {
   enforcedVisibility?: RepoVisibility;
 }): ValidateResult {
   const manifest = loadManifest(options.manifestPath);
-  const stsSecretNames =
+  const stsMetadata =
     options.stsPolicyDir !== undefined
-      ? loadStsSecretNames(options.stsPolicyDir, {
+      ? loadStsPolicyMetadata(options.stsPolicyDir, {
           requireDirectory: options.requireStsPolicyDir ?? false,
         })
-      : new Set<string>();
-  const violations = runSecretGuard(manifest, {
-    stsSecretNames,
-    enforcedVisibility: options.enforcedVisibility,
-  });
+      : { secretNames: new Set<string>(), vercelIdentities: [] };
+  const violations = [
+    ...runSecretGuard(manifest, {
+      stsSecretNames: stsMetadata.secretNames,
+      enforcedVisibility: options.enforcedVisibility,
+    }),
+    ...runVercelIdentityGuard(manifest, {
+      stsVercelIdentities: stsMetadata.vercelIdentities,
+    }),
+  ];
   if (violations.length > 0) {
     return { ok: false, violations };
   }

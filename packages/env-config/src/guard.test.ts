@@ -3,7 +3,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadManifest } from './load';
-import { loadStsSecretNames, runSecretGuard } from './guard';
+import { loadStsPolicyMetadata, loadStsSecretNames, runSecretGuard } from './guard';
+import { loadAndValidateManifest } from './reconcile';
 
 const tempDirs: string[] = [];
 
@@ -474,5 +475,155 @@ vars:
     expect(violations.map(v => `${v.target}:${v.key}:${v.kind}`)).toEqual([
       'catalog:JSON_CATALOG_ONLY_CONFIG:secret_value_pattern',
     ]);
+  });
+});
+
+describe('Vercel identity cross-validation', () => {
+  const targetsYaml = `
+visibility: public
+targets:
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+  vercel:kilocode-app:
+    kind: vercel
+    projectName: kilocode-app
+    projectId: prj_app0001
+    teamId: team_canonical1
+`;
+  const githubYaml = `
+vars:
+  VERCEL_ORG_ID:
+    description: Vercel team ID.
+    production: team_canonical1
+    targets: [github:repo]
+  VERCEL_PROJECT_ID_APP:
+    description: Vercel project ID for kilocode-app.
+    production: prj_app0001
+    targets: [github:repo]
+`;
+  const stsPolicyYaml = `
+workload: web
+environments: [production]
+identity:
+  kind: vercel-oidc
+  teamSlug: kilocode
+  teamId: team_canonical1
+  projectId: prj_app0001
+  projectName: kilocode-app
+secrets: []
+`;
+
+  function writeVercelRepo(
+    overrides: {
+      targets?: string;
+      github?: string;
+      stsPolicy?: string;
+    } = {}
+  ): string {
+    return writeFiles({
+      'env/targets.yaml': overrides.targets ?? targetsYaml,
+      'env/github.yaml': overrides.github ?? githubYaml,
+      'sts/web.yaml': overrides.stsPolicy ?? stsPolicyYaml,
+    });
+  }
+
+  function validate(dir: string) {
+    return loadAndValidateManifest({
+      manifestPath: path.join(dir, 'env'),
+      stsPolicyDir: path.join(dir, 'sts'),
+      requireStsPolicyDir: true,
+      enforcedVisibility: 'public',
+    });
+  }
+
+  it('accepts matching Vercel targets, GitHub variables, and STS vercel-oidc policies', () => {
+    const dir = writeVercelRepo();
+    const metadata = loadStsPolicyMetadata(path.join(dir, 'sts'), { requireDirectory: true });
+    expect(metadata.vercelIdentities).toEqual([
+      {
+        workload: 'web',
+        sourceFile: 'web.yaml',
+        teamSlug: 'kilocode',
+        teamId: 'team_canonical1',
+        projectId: 'prj_app0001',
+        projectName: 'kilocode-app',
+      },
+    ]);
+    expect(validate(dir).ok).toBe(true);
+  });
+
+  it('flags a drifted VERCEL_ORG_ID in GitHub variables', () => {
+    const dir = writeVercelRepo({
+      github: githubYaml.replace('production: team_canonical1', 'production: team_drifted1'),
+    });
+    const result = validate(dir);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.violations).toContainEqual(
+      expect.objectContaining({
+        kind: 'vercel_identity_mismatch',
+        key: 'VERCEL_ORG_ID',
+        sourceFile: 'github.yaml',
+      })
+    );
+  });
+
+  it('flags a drifted VERCEL_PROJECT_ID_* variable in GitHub variables', () => {
+    const dir = writeVercelRepo({
+      github: githubYaml.replace('production: prj_app0001', 'production: prj_drifted1'),
+    });
+    const result = validate(dir);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.violations).toContainEqual(
+      expect.objectContaining({
+        kind: 'vercel_identity_mismatch',
+        key: 'VERCEL_PROJECT_ID_APP',
+        sourceFile: 'github.yaml',
+      })
+    );
+  });
+
+  it.each([
+    ['projectId', 'projectId: prj_app0001', 'projectId: prj_drifted1'],
+    ['projectName', 'projectName: kilocode-app', 'projectName: kilocode-other'],
+    ['teamId', 'teamId: team_canonical1', 'teamId: team_drifted1'],
+  ])('flags a drifted STS policy %s', (field, original, drifted) => {
+    const dir = writeVercelRepo({
+      stsPolicy: stsPolicyYaml.replace(original, drifted),
+    });
+    const result = validate(dir);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.violations).toContainEqual(
+      expect.objectContaining({
+        kind: 'vercel_identity_mismatch',
+        key: field,
+        sourceFile: 'web.yaml',
+      })
+    );
+  });
+
+  it('keeps manifests without Vercel targets backward-compatible', () => {
+    const dir = writeFiles({
+      'env/targets.yaml': `
+visibility: public
+targets:
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+vars:
+  VERCEL_ORG_ID:
+    description: Unvalidated without Vercel targets.
+    production: team_unrelated
+    targets: [github:repo]
+`,
+      'sts/landing.yaml': stsPolicyYaml.replace(
+        'projectName: kilocode-app',
+        'projectName: kilocode-landing'
+      ),
+    });
+    expect(validate(dir).ok).toBe(true);
   });
 });

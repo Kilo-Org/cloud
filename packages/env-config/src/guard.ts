@@ -10,7 +10,8 @@ export type SecretGuardViolationKind =
   | 'forbidden_secret_key_name'
   | 'ambiguous_secret_key_name'
   | 'forbidden_public_repo_key'
-  | 'secret_value_pattern';
+  | 'secret_value_pattern'
+  | 'vercel_identity_mismatch';
 
 export type SecretGuardViolation = {
   kind: SecretGuardViolationKind;
@@ -112,6 +113,16 @@ const DB_URI_SCHEME_PREFIX =
   /\b(?:postgres|postgresql|mysql|redis|rediss|mongodb|mongodb\+srv|amqp|amqps):\/\//gi;
 
 const StsPolicySubsetSchema = z.object({
+  workload: z.string().optional(),
+  identity: z
+    .object({
+      kind: z.string(),
+      teamSlug: z.string().optional(),
+      teamId: z.string().optional(),
+      projectId: z.string().optional(),
+      projectName: z.string().optional(),
+    })
+    .optional(),
   secrets: z.array(z.string()).optional(),
   localOnlySecrets: z.array(z.string()).optional(),
   environmentGrants: z
@@ -126,21 +137,36 @@ const StsPolicySubsetSchema = z.object({
     .optional(),
 });
 
+export type StsVercelIdentity = {
+  workload: string;
+  sourceFile: string;
+  teamSlug: string;
+  teamId: string;
+  projectId: string;
+  projectName: string;
+};
+
+export type StsPolicyMetadata = {
+  secretNames: Set<string>;
+  vercelIdentities: StsVercelIdentity[];
+};
+
 /**
- * Extracts every declared secret name (including `localOnlySecrets` and `aliases`) from an STS
- * policy directory (`services/sts/policy/`). Fails closed when `requireDirectory` is true and
- * the directory is missing or any policy file cannot be parsed.
+ * Extracts declared secret names and `vercel-oidc` identities from an STS policy directory
+ * (`services/sts/policy/`). Fails closed when `requireDirectory` is true and the directory is
+ * missing or any policy file cannot be parsed.
  */
-export function loadStsSecretNames(
+export function loadStsPolicyMetadata(
   stsPolicyDir: string,
   options: { requireDirectory?: boolean } = {}
-): Set<string> {
+): StsPolicyMetadata {
   const secretNames = new Set<string>();
+  const vercelIdentities: StsVercelIdentity[] = [];
   if (!fs.existsSync(stsPolicyDir)) {
     if (options.requireDirectory) {
       throw new Error(`STS policy directory does not exist: ${stsPolicyDir}`);
     }
-    return secretNames;
+    return { secretNames, vercelIdentities };
   }
 
   const entries = fs.readdirSync(stsPolicyDir, { withFileTypes: true });
@@ -173,11 +199,43 @@ export function loadStsSecretNames(
         secretNames.add(sourceName);
       }
     }
+    const identity = parsed.data.identity;
+    if (identity?.kind === 'vercel-oidc') {
+      if (
+        identity.teamSlug === undefined ||
+        identity.teamId === undefined ||
+        identity.projectId === undefined ||
+        identity.projectName === undefined
+      ) {
+        throw new Error(
+          `Incomplete vercel-oidc identity in '${entry.name}' during Vercel identity cross-check`
+        );
+      }
+      vercelIdentities.push({
+        workload: parsed.data.workload ?? entry.name.replace(/\.ya?ml$/, ''),
+        sourceFile: entry.name,
+        teamSlug: identity.teamSlug,
+        teamId: identity.teamId,
+        projectId: identity.projectId,
+        projectName: identity.projectName,
+      });
+    }
   }
   if (options.requireDirectory && loadedPolicyFiles === 0) {
     throw new Error(`No STS policy YAML files found in required directory: ${stsPolicyDir}`);
   }
-  return secretNames;
+  return { secretNames, vercelIdentities };
+}
+
+/**
+ * Extracts every declared secret name (including `localOnlySecrets` and `aliases`) from an STS
+ * policy directory (`services/sts/policy/`).
+ */
+export function loadStsSecretNames(
+  stsPolicyDir: string,
+  options: { requireDirectory?: boolean } = {}
+): Set<string> {
+  return loadStsPolicyMetadata(stsPolicyDir, options).secretNames;
 }
 
 function isKnownPublicKeyName(key: string): boolean {
@@ -593,6 +651,188 @@ export function runSecretGuard(
         targetViolations
       );
       for (const v of targetViolations) pushUnique(v);
+    }
+  }
+
+  return violations;
+}
+
+type CanonicalVercelTarget = {
+  targetId: string;
+  projectName: string;
+  projectId: string;
+  teamId?: string;
+};
+
+function vercelProjectVarSuffix(projectName: string): string {
+  const suffix = projectName.startsWith('kilocode-')
+    ? projectName.slice('kilocode-'.length)
+    : projectName;
+  return suffix
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+export type VercelIdentityGuardOptions = {
+  stsVercelIdentities?: readonly StsVercelIdentity[];
+};
+
+/**
+ * Cross-validates Vercel project/team identities from the target registry against GitHub Actions
+ * variables and STS `vercel-oidc` policies. Manifests without Vercel targets pass unchanged.
+ */
+export function runVercelIdentityGuard(
+  manifest: LoadedManifest,
+  options: VercelIdentityGuardOptions = {}
+): SecretGuardViolation[] {
+  const violations: SecretGuardViolation[] = [];
+  const seen = new Set<string>();
+  const push = (target: string, key: string, sourceFile: string, message: string): void => {
+    const dedupeKey = `vercel_identity_mismatch|${sourceFile}|${key}|${message}`;
+    if (seen.has(dedupeKey)) return;
+    seen.add(dedupeKey);
+    violations.push({
+      kind: 'vercel_identity_mismatch',
+      target,
+      env: 'production',
+      key,
+      sourceFile,
+      message,
+    });
+  };
+
+  const canonicalTargets: CanonicalVercelTarget[] = [];
+  for (const target of manifest.targets.values()) {
+    if (target.definition.kind !== 'vercel') continue;
+    canonicalTargets.push({
+      targetId: target.id,
+      projectName: target.definition.projectName,
+      projectId: target.definition.projectId,
+      teamId: target.definition.teamId,
+    });
+  }
+  if (canonicalTargets.length === 0) {
+    return violations;
+  }
+
+  const targetSource = manifest.rootPath;
+  const byProjectName = new Map<string, CanonicalVercelTarget>();
+  const byProjectId = new Map<string, CanonicalVercelTarget>();
+  let canonicalTeamId: string | undefined;
+  for (const target of canonicalTargets) {
+    const sameName = byProjectName.get(target.projectName);
+    if (sameName !== undefined) {
+      push(
+        target.targetId,
+        'projectName',
+        targetSource,
+        `Vercel targets '${sameName.targetId}' and '${target.targetId}' both declare projectName '${target.projectName}'`
+      );
+    } else {
+      byProjectName.set(target.projectName, target);
+    }
+    const sameId = byProjectId.get(target.projectId);
+    if (sameId !== undefined) {
+      push(
+        target.targetId,
+        'projectId',
+        targetSource,
+        `Vercel targets '${sameId.targetId}' and '${target.targetId}' both declare projectId '${target.projectId}'`
+      );
+    } else {
+      byProjectId.set(target.projectId, target);
+    }
+    if (target.teamId !== undefined) {
+      if (canonicalTeamId === undefined) {
+        canonicalTeamId = target.teamId;
+      } else if (target.teamId !== canonicalTeamId) {
+        push(
+          target.targetId,
+          'teamId',
+          targetSource,
+          `Vercel target '${target.targetId}' declares teamId '${target.teamId}', expected '${canonicalTeamId}'`
+        );
+      }
+    }
+  }
+
+  const expectedProjectVars = new Map<string, CanonicalVercelTarget>();
+  for (const target of canonicalTargets) {
+    expectedProjectVars.set(
+      `VERCEL_PROJECT_ID_${vercelProjectVarSuffix(target.projectName)}`,
+      target
+    );
+  }
+
+  for (const target of manifest.targets.values()) {
+    if (target.definition.kind !== 'github-repo') continue;
+    const orgVar = target.production.get('VERCEL_ORG_ID');
+    if (orgVar !== undefined && canonicalTeamId !== undefined && orgVar.value !== canonicalTeamId) {
+      push(
+        target.id,
+        'VERCEL_ORG_ID',
+        orgVar.sourceFile,
+        `GitHub variable 'VERCEL_ORG_ID' is '${orgVar.value}', but Vercel targets declare teamId '${canonicalTeamId}'`
+      );
+    }
+    for (const [varKey, vercelTarget] of expectedProjectVars) {
+      const projectVar = target.production.get(varKey);
+      if (projectVar === undefined || projectVar.value === vercelTarget.projectId) continue;
+      push(
+        target.id,
+        varKey,
+        projectVar.sourceFile,
+        `GitHub variable '${varKey}' is '${projectVar.value}', but Vercel target '${vercelTarget.targetId}' declares projectId '${vercelTarget.projectId}'`
+      );
+    }
+  }
+
+  for (const identity of options.stsVercelIdentities ?? []) {
+    const matchingTargets = canonicalTargets.filter(
+      target =>
+        target.projectName === identity.projectName || target.projectId === identity.projectId
+    );
+    for (const target of matchingTargets) {
+      if (identity.projectName !== target.projectName) {
+        push(
+          target.targetId,
+          'projectName',
+          identity.sourceFile,
+          `STS policy '${identity.workload}' declares projectName '${identity.projectName}', but Vercel target '${target.targetId}' declares '${target.projectName}'`
+        );
+      }
+      if (identity.projectId !== target.projectId) {
+        push(
+          target.targetId,
+          'projectId',
+          identity.sourceFile,
+          `STS policy '${identity.workload}' declares projectId '${identity.projectId}', but Vercel target '${target.targetId}' declares '${target.projectId}'`
+        );
+      }
+      const expectedTeamId =
+        target.teamId ?? (identity.teamSlug === 'kilocode' ? canonicalTeamId : undefined);
+      if (expectedTeamId !== undefined && identity.teamId !== expectedTeamId) {
+        push(
+          target.targetId,
+          'teamId',
+          identity.sourceFile,
+          `STS policy '${identity.workload}' declares teamId '${identity.teamId}', expected '${expectedTeamId}'`
+        );
+      }
+    }
+    if (
+      matchingTargets.length === 0 &&
+      identity.teamSlug === 'kilocode' &&
+      canonicalTeamId !== undefined &&
+      identity.teamId !== canonicalTeamId
+    ) {
+      push(
+        `sts:${identity.workload}`,
+        'teamId',
+        identity.sourceFile,
+        `STS policy '${identity.workload}' declares teamId '${identity.teamId}', expected '${canonicalTeamId}'`
+      );
     }
   }
 

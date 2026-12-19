@@ -18,7 +18,7 @@ import {
 } from './kilo2-reads.js';
 import type { HarnessActivity } from './harness-activity.js';
 import { kilo2MessageActivity, kilo2MessageRole, kilo2PartId } from './kilo2-message-activity.js';
-import type { Kilo2Message } from '../../../src/shared/kilo2-conversation.js';
+import type { Kilo2Message, Kilo2Session } from '../../../src/shared/kilo2-conversation.js';
 import { nativeErrorSchema, nativeTurnError } from './kilo2-native-error.js';
 import { logToFile } from '../utils.js';
 
@@ -26,6 +26,21 @@ export { nativeTurnError } from './kilo2-native-error.js';
 
 const MAX_FRAME_CHARS = 4 * 1024 * 1024;
 const MAX_TRACKED_MESSAGES = 1024;
+const MAX_CACHED_SESSIONS = 256;
+const SESSION_CACHE_TTL_MS = 30_000;
+const drainMarkerSchema = z.object({ sessionID: z.string(), token: z.string().min(1).max(128) });
+const textDeltaSchema = z.object({
+  assistantMessageID: z.string(),
+  ordinal: z.number().int().nonnegative(),
+  delta: z.string().optional(),
+  text: z.string().optional(),
+});
+const retryStatusSchema = z.object({
+  attempt: z.number(),
+  at: z.number(),
+  error: z.object({ message: z.string() }),
+});
+const syntheticEventIdSchema = z.string().startsWith('evt_');
 
 /** V2 uses SSE comments for heartbeats. Preserve them as wrapper liveness evidence. */
 export async function* readKilo2Sse(
@@ -134,6 +149,28 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
   };
   const projected = new Map<string, Projection>();
   const emittedPermissions = new Map<string, string>();
+  const sessionCache = new Map<string, { info: Kilo2Session; expiresAt: number }>();
+  async function readSession(id: string, forceRefresh: boolean, requestSignal: AbortSignal) {
+    if (!forceRefresh) {
+      const cached = sessionCache.get(id);
+      if (cached && cached.expiresAt > Date.now()) {
+        sessionCache.delete(id);
+        sessionCache.set(id, cached);
+        return cached.info;
+      }
+      if (cached) sessionCache.delete(id);
+    } else sessionCache.delete(id);
+    const info = await session(id, requestSignal);
+    if (!signal.aborted) {
+      sessionCache.delete(id);
+      sessionCache.set(id, { info, expiresAt: Date.now() + SESSION_CACHE_TTL_MS });
+      if (sessionCache.size > MAX_CACHED_SESSIONS) {
+        const oldest = sessionCache.keys().next().value;
+        if (oldest !== undefined) sessionCache.delete(oldest);
+      }
+    }
+    return info;
+  }
   function isSettledMessage(message: Kilo2Message) {
     if (message.type === 'compaction') return message.status === 'completed';
     if (message.type !== 'assistant') return false;
@@ -226,9 +263,7 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
       return;
     }
     if (event.type === 'rpc.kilocode.session-drain.drained') {
-      const marker = z
-        .object({ sessionID: z.string(), token: z.string().min(1).max(128) })
-        .parse(event.data);
+      const marker = drainMarkerSchema.parse(event.data);
       emit('session.drained', marker, directory);
       return;
     }
@@ -290,14 +325,7 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
         ? 'reasoning'
         : undefined;
     if (textKind) {
-      const text = z
-        .object({
-          assistantMessageID: z.string(),
-          ordinal: z.number().int().nonnegative(),
-          delta: z.string().optional(),
-          text: z.string().optional(),
-        })
-        .parse(event.data);
+      const text = textDeltaSchema.parse(event.data);
       const partId = kilo2PartId(text.assistantMessageID, textKind, text.ordinal);
       if (event.type.endsWith('.delta'))
         report(
@@ -328,29 +356,57 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
     }
     if (event.type.endsWith('.delta')) return;
     if (event.type === 'session.deleted') {
+      sessionCache.delete(id);
       emit(event.type, { info: { id } }, directory);
       return;
     }
     // Terminal and retry state does not depend on the native reads below; a failed read
     // must not leave the turn open.
     let nativeDirectory = directory;
+    const refreshSession =
+      event.type === 'session.created' ||
+      event.type === 'session.renamed' ||
+      event.type === 'session.updated' ||
+      event.type === 'session.model.selected' ||
+      event.type === 'session.agent.selected' ||
+      event.type === 'session.moved' ||
+      event.type === 'session.execution.started';
+    const readsMessageHistory =
+      event.type === 'session.inbox.delivered' ||
+      event.type.startsWith('session.step.') ||
+      event.type.startsWith('session.tool.') ||
+      event.type.startsWith('session.execution.');
+    const eventAbort = new AbortController();
+    const eventSignal = AbortSignal.any([signal, eventAbort.signal]);
+    const sessionPromise = readSession(id, refreshSession, eventSignal);
+    sessionPromise.catch(() => undefined);
+    const syntheticPromise =
+      event.type === 'session.synthetic'
+        ? (async () => {
+            const messageID = syntheticEventIdSchema.parse(event.id).replace(/^evt_/, 'msg_');
+            const message = kilo2MessageSchema.parse(
+              await api.data(`${kilo2SessionPath(id)}/message/${encodeURIComponent(messageID)}`, {
+                signal: eventSignal,
+              })
+            );
+            if (message.id !== messageID || message.type !== 'synthetic')
+              throw new Error('Native notice identity mismatch');
+            return message;
+          })()
+        : undefined;
+    syntheticPromise?.catch(() => undefined);
+    const messageHistoryPromise = readsMessageHistory ? messages(id, eventSignal) : undefined;
+    messageHistoryPromise?.catch(() => undefined);
     try {
-      const info = await session(id, signal);
+      const info = await sessionPromise;
       nativeDirectory = info.location.directory;
       emit(
         'conversation.source',
         { sessionID: id, source: { version: 'v2', session: info } },
         nativeDirectory
       );
-      if (event.type === 'session.synthetic') {
-        const messageID = z.string().startsWith('evt_').parse(event.id).replace(/^evt_/, 'msg_');
-        const message = kilo2MessageSchema.parse(
-          await api.data(`${kilo2SessionPath(id)}/message/${encodeURIComponent(messageID)}`, {
-            signal,
-          })
-        );
-        if (message.id !== messageID || message.type !== 'synthetic')
-          throw new Error('Native notice identity mismatch');
+      if (syntheticPromise) {
+        const message = await syntheticPromise;
         if (recordProjection(id, message))
           emit(
             'conversation.message.updated',
@@ -367,14 +423,9 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
       }
       // Read the native database. This preserves content ordinals, tool state,
       // and user-message identity without maintaining a second execution state machine.
-      if (
-        event.type === 'session.inbox.delivered' ||
-        event.type.startsWith('session.step.') ||
-        event.type.startsWith('session.tool.') ||
-        event.type.startsWith('session.execution.')
-      ) {
+      if (messageHistoryPromise) {
         // The prompt an assistant message answers is the user message before it.
-        const page = await messages(id, signal);
+        const page = await messageHistoryPromise;
         const stepStart = event.type === 'session.step.started';
         let lookback = page.olderCursor;
         let parentID: string | undefined;
@@ -406,7 +457,7 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
               const found = await findEarlierParent(
                 id,
                 lookback,
-                AbortSignal.any([signal, AbortSignal.timeout(2000)])
+                AbortSignal.any([eventSignal, AbortSignal.timeout(2000)])
               );
               if ('parentID' in found) parentID = found.parentID;
               else {
@@ -453,10 +504,9 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
         }
       }
     } finally {
+      eventAbort.abort();
       if (event.type === 'session.retry.scheduled') {
-        const retry = z
-          .object({ attempt: z.number(), at: z.number(), error: z.object({ message: z.string() }) })
-          .parse(event.data);
+        const retry = retryStatusSchema.parse(event.data);
         emit(
           'session.status',
           {
@@ -534,6 +584,7 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
       void consume().catch(() => undefined);
     },
     close() {
+      sessionCache.clear();
       lifetime.abort();
     },
   };

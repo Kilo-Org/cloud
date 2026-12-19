@@ -7,11 +7,6 @@ jest.mock('next/headers', () => ({
 
 const mockGetServerSession = jest.fn();
 
-jest.mock('next-auth', () => ({
-  __esModule: true,
-  ...jest.requireActual('next-auth'),
-  getServerSession: (...args: unknown[]) => mockGetServerSession(...args),
-}));
 
 const mockRedirect = jest.fn((url: string) => {
   throw new Error(`NEXT_REDIRECT:${url}`);
@@ -55,7 +50,6 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { signTestApiToken } from '@kilocode/web-shared/tests/helpers/api-token.helper';
-import { scopedNextAuthSessionCookie } from '@/tests/helpers/scoped-nextauth-session.helper';
 import AcceptInvitePage from './page';
 
 const TOKEN = 'invite-token';
@@ -195,19 +189,6 @@ describe.each([
     jest.replaceProperty(process, 'env', { ...process.env, ...env });
   });
 
-  test('gives its provenance as before and a UTS cookie is ignored', async () => {
-    const user = await insertTestUser();
-    requestWith({ cookie: 'kilo-web-session=ignored; next-auth.session-token=x' });
-    legacySession(user, { authProvider: 'workos', sso: 'org-1' });
-
-    await renderPage();
-    expect(acceptOrganizationInvite).toHaveBeenCalledTimes(1);
-    expect(acceptOrganizationInvite).toHaveBeenCalledWith(user.id, TOKEN, {
-      provider: 'workos',
-      ssoSourceOrganizationId: 'org-1',
-    });
-    expect(fetchSpy).not.toHaveBeenCalled();
-  });
 
   test('no session redirects to sign-in before any acceptance', async () => {
     requestWith({});
@@ -270,30 +251,7 @@ describe('UTS browser sessions on: one browser read decides account and provenan
     expect(mockGetServerSession).not.toHaveBeenCalled();
   });
 
-  test('an existing scoped NextAuth session supplies the account and its own provenance', async () => {
-    const user = await insertTestUser();
-    requestWith({ cookie: await scopedNextAuthSessionCookie(user, 'workos', 'org-1') });
-
-    await renderPage();
-    expect(acceptOrganizationInvite).toHaveBeenCalledTimes(1);
-    expect(acceptOrganizationInvite).toHaveBeenCalledWith(user.id, TOKEN, {
-      provider: 'workos',
-      ssoSourceOrganizationId: 'org-1',
-    });
-    expect(mockGetServerSession).not.toHaveBeenCalled();
-    expect(fetchSpy).not.toHaveBeenCalled();
-  });
-
   test.each<[string, (bearer: User, browser: User) => Promise<Record<string, string>>]>([
-    [
-      'a bearer of one account with a NextAuth SSO session of another',
-      async (bearer, browser) => {
-        return {
-          authorization: `Bearer ${signTestApiToken(bearer, undefined, { expiresIn: 3600 })}`,
-          cookie: await scopedNextAuthSessionCookie(browser, 'workos', 'org-of-the-cookie'),
-        };
-      },
-    ],
     [
       'a bearer of one account with a UTS SSO session of another',
       async (bearer, browser) => {

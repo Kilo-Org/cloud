@@ -41,7 +41,16 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-hold', () => ({
 }));
 
 // Stand in for browser admission; each fixture sign-in gets a fresh session id.
-let mockCredentialSession: { user: User; claims: Partial<JWT> } | null = null;
+type TestSessionClaims = {
+  kiloUserId?: string;
+  sub?: string;
+  webSessionPepper?: string | null;
+  webSessionId?: string;
+  authenticatedAt?: number;
+  ssoSourceOrganizationId?: string;
+  authProvider?: string;
+};
+let mockCredentialSession: { user: User; claims: Partial<TestSessionClaims> } | null = null;
 let mockCredentialSessionFamily: 'nextauth' | 'uts' = 'nextauth';
 jest.mock('@kilocode/web-shared/lib/user/server', () => {
   const actual = jest.requireActual<Record<string, unknown>>(
@@ -79,7 +88,6 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/account-operator', () => ({
   }),
 }));
 
-import { encode, type JWT } from 'next-auth/jwt';
 import { and, eq, sql } from 'drizzle-orm';
 import {
   admin_action_audit_logs,
@@ -143,8 +151,7 @@ const EXPECTED_DETAILS = {
 
 type SessionCaller = Awaited<ReturnType<typeof createSessionCallerForUser>>;
 
-/** Puts a real NextAuth session cookie for `user` on the request. */
-async function setSessionCookie(user: User, claims: Partial<JWT> = {}) {
+async function setSessionCookie(user: User, claims: Partial<TestSessionClaims> = {}) {
   const token = {
     kiloUserId: user.id,
     sub: randomUUID(),
@@ -154,13 +161,6 @@ async function setSessionCookie(user: User, claims: Partial<JWT> = {}) {
     ...claims,
   };
   mockCredentialSession = { user, claims: token };
-  cookieStore.set('next-auth.session-token', {
-    name: 'next-auth.session-token',
-    value: await encode({
-      secret: getEnvVariable('NEXTAUTH_SECRET'),
-      token,
-    }),
-  });
 }
 
 const createdUserIds: string[] = [];

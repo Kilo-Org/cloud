@@ -559,8 +559,8 @@ export async function sweepStaleRunsAndDrain(
     computeEngineIdentity('decider', router),
     10
   );
-  for (const key of recoveries) {
-    await env.BENCH_QUEUE.send({
+  const recoveryMessages = recoveries.map(key => ({
+    body: {
       runId: key.run_id,
       kind: 'decider',
       model: key.model,
@@ -568,8 +568,9 @@ export async function sweepStaleRunsAndDrain(
       rep: key.rep,
       caseIds: [key.case_id],
       recoverOutput: true,
-    } satisfies BenchmarkJobMessage);
-  }
+    } satisfies BenchmarkJobMessage,
+  }));
+  if (recoveryMessages.length > 0) await env.BENCH_QUEUE.sendBatch(recoveryMessages);
   // Each platform drain reconciles the catalog before claiming entries.
   const drained = await drainQueues(env, 'both', undefined, router, { ctx });
   if (!options.skipSchedulerDispatch) await dispatchScheduler(env, ctx);

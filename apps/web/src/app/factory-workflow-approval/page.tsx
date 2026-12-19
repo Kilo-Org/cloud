@@ -25,7 +25,8 @@ export const dynamic = 'force-dynamic';
 export const metadata: Metadata = {
   title: 'Approve a Factory workflow',
   robots: { index: false, follow: false },
-  referrer: 'no-referrer',
+  // Keep the form POST's Origin without sending a cross-origin Referer.
+  referrer: 'same-origin',
 };
 
 function Frame({ title, children }: { title: string; children: React.ReactNode }) {

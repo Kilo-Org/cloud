@@ -97,16 +97,15 @@ async function verifyWorkloadToken(
 }
 
 function json(result: SecretCrudResult, statusOverride?: number): Response {
+  const status = statusOverride ?? secretCrudResultHttpStatus(result);
   const headers: Record<string, string> = {
     'content-type': 'application/json',
     'cache-control': 'no-store',
   };
+  if (status === 401) headers['www-authenticate'] = 'Bearer';
   if (result.status === 'unavailable') headers['retry-after'] = String(result.retryAfterSeconds);
   if (result.status === 'not_configured') headers['retry-after'] = '30';
-  return new Response(JSON.stringify(result), {
-    status: statusOverride ?? secretCrudResultHttpStatus(result),
-    headers,
-  });
+  return new Response(JSON.stringify(result), { status, headers });
 }
 
 export function isSecretCrudPath(pathname: string): pathname is SecretCrudPath {

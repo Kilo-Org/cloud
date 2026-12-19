@@ -346,69 +346,59 @@ app.post('/connect-ticket', async c => {
   const token = extractBearerToken(c.req.header('authorization'));
   const result = await authenticateAndMintTicket(c.env, token, requestContext(c));
 
-  if (result.outcome === 'refused') {
-    logger.debug('connect-ticket: bearer refused');
-    logRequestDuration({
-      route: '/connect-ticket',
-      method: c.req.method,
-      status: result.response.status,
-      durationMs: Date.now() - startedAt,
-      outcome: result.outcome,
-      stage: result.stage,
-    });
-    return result.response;
-  }
+  let response: Response;
+  let status: number;
+  let stage: TicketMintStage | undefined;
+  let budget: RequestDurationLine['budget'];
 
-  if (result.outcome === 'unauthorized') {
-    logger.debug('connect-ticket: unauthorized');
-    logRequestDuration({
-      route: '/connect-ticket',
-      method: c.req.method,
-      status: 401,
-      durationMs: Date.now() - startedAt,
-      outcome: result.outcome,
-    });
-    return c.json({ error: 'Unauthorized' }, 401);
+  switch (result.outcome) {
+    case 'refused':
+      logger.debug('connect-ticket: bearer refused');
+      response = result.response;
+      status = result.response.status;
+      stage = result.stage;
+      break;
+    case 'unauthorized':
+      logger.debug('connect-ticket: unauthorized');
+      status = 401;
+      response = c.json({ error: 'Unauthorized' }, 401);
+      break;
+    case 'ok':
+      logger.setTags({ userId: result.userId });
+      logger.debug('connect-ticket: minted');
+      status = 200;
+      response = c.json({ ticket: result.ticket } satisfies ConnectTicketResponse);
+      break;
+    default: {
+      // A deadline expiry means a hop never answered, and a transient platform
+      // failure means the platform dropped it: the mint is unknown, not broken
+      // here, so both answer the retryable status and the client's
+      // reconnect-and-retry path owns it. A rejected mint stays 500 — the
+      // Durable Object did answer, and it answered with an error.
+      const retryable =
+        result.outcome === 'timeout' ||
+        result.outcome === 'mint_unavailable' ||
+        result.outcome === 'device_session_check_failed' ||
+        result.outcome === 'auth_unavailable';
+      const errorStatus = retryable ? 503 : 500;
+      status = errorStatus;
+      stage = result.stage;
+      if (result.outcome === 'timeout') budget = 'event_service_ticket_mint';
+      response = c.json({ error: 'Ticket mint failed' }, errorStatus);
+    }
   }
-
-  if (result.outcome !== 'ok') {
-    // A deadline expiry means a hop never answered, and a transient platform
-    // failure means the platform dropped it: the mint is unknown, not broken
-    // here, so both answer the retryable status and the client's
-    // reconnect-and-retry path owns it. A rejected mint stays 500 — the
-    // Durable Object did answer, and it answered with an error.
-    const status =
-      result.outcome === 'timeout' ||
-      result.outcome === 'mint_unavailable' ||
-      result.outcome === 'device_session_check_failed' ||
-      result.outcome === 'auth_unavailable'
-        ? 503
-        : 500;
-    logRequestDuration({
-      route: '/connect-ticket',
-      method: c.req.method,
-      status,
-      durationMs: Date.now() - startedAt,
-      outcome: result.outcome,
-      stage: result.stage,
-      ...(result.outcome === 'timeout' && { budget: 'event_service_ticket_mint' }),
-    });
-    return c.json({ error: 'Ticket mint failed' }, status);
-  }
-
-  logger.setTags({ userId: result.userId });
-  logger.debug('connect-ticket: minted');
 
   logRequestDuration({
     route: '/connect-ticket',
     method: c.req.method,
-    status: 200,
+    status,
     durationMs: Date.now() - startedAt,
     outcome: result.outcome,
+    ...(stage !== undefined && { stage }),
+    ...(budget !== undefined && { budget }),
   });
 
-  const response = { ticket: result.ticket } satisfies ConnectTicketResponse;
-  return c.json(response);
+  return response;
 });
 
 app.get('/connect', async c => {

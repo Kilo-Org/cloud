@@ -375,6 +375,20 @@ type PaidSlotFilters = { caseIds?: boolean; reps?: boolean };
  * this exact predicate so their guards cannot drift.
  */
 export function paidSlotEligibilitySql(filters: PaidSlotFilters = {}): string {
+  return slotEligibilitySql({ modelExpr: '?', variantExpr: '?', filters });
+}
+
+/**
+ * One predicate body for both single-pair readers (bound model/variant placeholders) and
+ * multi-pair readers (join expressions against `wanted`). Keeping the run, engine,
+ * repetition, invalidation and minimum-revision guards here prevents them drifting apart.
+ */
+function slotEligibilitySql(input: {
+  modelExpr: string;
+  variantExpr: string;
+  filters: PaidSlotFilters;
+}): string {
+  const { filters } = input;
   const caseFilter = filters.caseIds
     ? ` AND source.case_id IN (SELECT value FROM json_each(?))`
     : '';
@@ -383,7 +397,7 @@ export function paidSlotEligibilitySql(filters: PaidSlotFilters = {}): string {
       AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
       AND run.router = ? AND run.engine_identity = ?
       AND source.rep < ?
-      AND source.model = ? AND source.variant = ?${caseFilter}${repFilter}
+      AND source.model = ${input.modelExpr} AND source.variant = ${input.variantExpr}${caseFilter}${repFilter}
       AND NOT EXISTS (
         SELECT 1 FROM benchmark_profiles AS profile
         WHERE profile.router = run.router AND profile.engine_identity = run.engine_identity
@@ -507,6 +521,52 @@ type PaidPairSlotInput = {
   reps?: readonly number[];
 };
 
+type PaidPairsSlotInput = {
+  router: AutoRouter;
+  engineIdentity: string;
+  repetitions: number;
+  pairs: readonly BenchmarkPair[];
+  minimumRevisions: Record<string, number>;
+};
+
+/**
+ * Unready pairs per statement for the three paid-quote evidence readers. One pair can return
+ * up to one row per plan slot, and the documented widest pool is 68 pairs x 597 cases x 3
+ * repetitions = 121,788 slots, so a single statement reading every pair could return tens of
+ * thousands of rows. Eight pairs keep a statement near 14k rows (well below D1's 50 MB result
+ * cap) while an ordinary pool still reads in one statement per reader.
+ */
+export const PAID_EVIDENCE_PAIRS_PER_QUERY = 8;
+
+/** Deduplicated unready pairs in bounded batches, preserving first-seen order. */
+function pairBatches(pairs: readonly BenchmarkPair[]): BenchmarkPair[][] {
+  const seen = new Set<string>();
+  const unique: BenchmarkPair[] = [];
+  for (const pair of pairs) {
+    const key = exactPairKey(pair.model, pair.variant);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(pair);
+  }
+  const batches: BenchmarkPair[][] = [];
+  for (let i = 0; i < unique.length; i += PAID_EVIDENCE_PAIRS_PER_QUERY)
+    batches.push(unique.slice(i, i + PAID_EVIDENCE_PAIRS_PER_QUERY));
+  return batches;
+}
+
+/** Deduplicated `[model, storageVariant]` list bound once to `json_each(?)`. */
+function wantedPairsJson(pairs: readonly BenchmarkPair[]): string {
+  const seen = new Set<string>();
+  const wanted: [string, string][] = [];
+  for (const pair of pairs) {
+    const key = exactPairKey(pair.model, pair.variant);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    wanted.push([pair.model, variantToStorage(pair.variant)]);
+  }
+  return JSON.stringify(wanted);
+}
+
 function paidSlotFilters(input: PaidPairSlotInput): PaidSlotFilters {
   return {
     caseIds: (input.caseIds?.length ?? 0) > 0,
@@ -562,6 +622,148 @@ export async function readPairPendingOutputs(
     .bind(...paidSlotBindings(input))
     .all<{ case_id: string; rep: number }>();
   return rows.results;
+}
+
+export async function readPairsStoredDraws(
+  db: D1Database,
+  input: PaidPairsSlotInput
+): Promise<Map<string, StoredDraw[]>> {
+  const draws = new Map<string, StoredDraw[]>();
+  for (const pair of input.pairs) draws.set(exactPairKey(pair.model, pair.variant), []);
+  if (input.pairs.length === 0) return draws;
+  for (const batch of pairBatches(input.pairs)) {
+    const rows = await db
+      .prepare(
+        `WITH wanted AS (
+          SELECT value ->> 0 AS model, value ->> 1 AS variant FROM json_each(?)
+        ), ranked AS (
+          SELECT source.model, source.variant, source.case_id, source.rep, source.cost_usd,
+            ROW_NUMBER() OVER (
+              PARTITION BY source.model, source.variant, source.case_id, source.rep
+              ORDER BY run.started_at DESC, run.id DESC
+            ) AS reuse_rank
+          FROM wanted
+          CROSS JOIN case_results AS source
+          CROSS JOIN benchmark_runs AS run
+          WHERE run.id = source.run_id${slotEligibilitySql({
+            modelExpr: 'wanted.model',
+            variantExpr: 'wanted.variant',
+            filters: {},
+          })}
+            AND source.error IS NULL AND source.timed_out = 0 AND source.exit_code = 0
+        )
+        SELECT model, variant, case_id, rep, cost_usd FROM ranked WHERE reuse_rank = 1`
+      )
+      .bind(
+        wantedPairsJson(batch),
+        input.router,
+        input.engineIdentity,
+        input.repetitions,
+        JSON.stringify(input.minimumRevisions)
+      )
+      .all<StoredDraw & { model: string; variant: string }>();
+    for (const row of rows.results) {
+      draws
+        .get(exactPairKey(row.model, variantFromStorage(row.variant)))
+        ?.push({ case_id: row.case_id, rep: row.rep, cost_usd: row.cost_usd });
+    }
+  }
+  return draws;
+}
+
+export async function readPairsPendingOutputs(
+  db: D1Database,
+  input: PaidPairsSlotInput
+): Promise<Map<string, Array<{ case_id: string; rep: number }>>> {
+  const pendings = new Map<string, Array<{ case_id: string; rep: number }>>();
+  for (const pair of input.pairs) pendings.set(exactPairKey(pair.model, pair.variant), []);
+  if (input.pairs.length === 0) return pendings;
+  for (const batch of pairBatches(input.pairs)) {
+    const rows = await db
+      .prepare(
+        `WITH wanted AS (
+          SELECT value ->> 0 AS model, value ->> 1 AS variant FROM json_each(?)
+        )
+        SELECT DISTINCT source.model, source.variant, source.case_id, source.rep
+        FROM wanted
+        CROSS JOIN pending_decider_outputs AS source
+        CROSS JOIN benchmark_runs AS run
+        WHERE run.id = source.run_id${slotEligibilitySql({
+          modelExpr: 'wanted.model',
+          variantExpr: 'wanted.variant',
+          filters: {},
+        })}
+          AND CASE WHEN json_valid(source.payload) THEN
+            json_type(source.payload, '$.result.exitCode') = 'integer'
+            AND json_extract(source.payload, '$.result.exitCode') = 0
+            AND json_type(source.payload, '$.result.timedOut') = 'false'
+            AND json_extract(source.payload, '$.result.unavailableModelId') IS NULL
+          ELSE 0 END
+          AND NOT EXISTS (
+            SELECT 1 FROM case_results AS graded
+            WHERE graded.run_id = source.run_id AND graded.model = source.model
+              AND graded.variant = source.variant AND graded.case_id = source.case_id
+              AND graded.rep = source.rep
+          )`
+      )
+      .bind(
+        wantedPairsJson(batch),
+        input.router,
+        input.engineIdentity,
+        input.repetitions,
+        JSON.stringify(input.minimumRevisions)
+      )
+      .all<{ model: string; variant: string; case_id: string; rep: number }>();
+    for (const row of rows.results) {
+      pendings
+        .get(exactPairKey(row.model, variantFromStorage(row.variant)))
+        ?.push({ case_id: row.case_id, rep: row.rep });
+    }
+  }
+  return pendings;
+}
+
+export async function readOpenCaseRunsForPairs(
+  db: D1Database,
+  input: { engineIdentity: string; pairs: readonly BenchmarkPair[] }
+): Promise<Map<string, OpenCaseRun[]>> {
+  const runs = new Map<string, OpenCaseRun[]>();
+  for (const pair of input.pairs) runs.set(exactPairKey(pair.model, pair.variant), []);
+  if (input.pairs.length === 0) return runs;
+  for (const batch of pairBatches(input.pairs)) {
+    const rows = await db
+      .prepare(
+        `WITH wanted AS (
+          SELECT value ->> 0 AS model, value ->> 1 AS variant FROM json_each(?)
+        )
+        SELECT run.model, run.variant, run.case_id, run.rep, run.status, run.platform_covered,
+          run.result_usable,
+          (SELECT COUNT(DISTINCT payer.owner_type || ':' || payer.owner_id)
+            FROM benchmark_case_payers AS payer
+            WHERE payer.engine_identity = run.engine_identity AND payer.model = run.model
+              AND payer.variant = run.variant AND payer.rep = run.rep
+              AND payer.case_id = run.case_id
+              AND payer.status IN ('eligible', 'accepted')) AS payers
+        FROM wanted
+        CROSS JOIN benchmark_case_runs AS run
+        WHERE run.engine_identity = ?
+          AND run.model = wanted.model AND run.variant = wanted.variant
+          AND run.status IN ('queued', 'running')`
+      )
+      .bind(wantedPairsJson(batch), input.engineIdentity)
+      .all<OpenCaseRun & { model: string; variant: string }>();
+    for (const row of rows.results) {
+      runs.get(exactPairKey(row.model, variantFromStorage(row.variant)))?.push({
+        case_id: row.case_id,
+        rep: row.rep,
+        status: row.status,
+        platform_covered: row.platform_covered,
+        result_usable: row.result_usable,
+        payers: row.payers,
+      });
+    }
+  }
+  return runs;
 }
 
 export async function readOpenCaseRuns(
@@ -815,45 +1017,48 @@ export async function buildPaidBenchmarkPlan(
     pair => !readyPairs.has(exactPairKey(pair.model, pair.variant))
   );
 
-  // Durable platform ownership is read once per quote for the pairs that actually need
-  // pricing, and every non-ready pair's evidence reads run in the same wave rather than as a
-  // serial D1 waterfall per pair. Pairs that already serve need none of these reads.
+  // Durable platform ownership and every unready pair's evidence are read in one bounded wave
+  // of set-based queries, never one D1 query per pair. Pairs that already serve need none of
+  // these reads.
   type PairEvidence = [StoredDraw[], OpenCaseRun[], Array<{ case_id: string; rep: number }>];
   let platformPairs = new Set<string>();
   const evidenceByPair = new Map<string, PairEvidence>();
   if (unreadyPairs.length > 0) {
-    const [platform, evidence] = await Promise.all([
+    const [platform, drawsByPair, runsByPair, pendingsByPair] = await Promise.all([
       readPlatformRequestedPairs(db, {
         router,
         engineIdentity: input.engineIdentity,
         repetitions,
         pairs: unreadyPairs,
       }),
-      Promise.all(
-        unreadyPairs.map(async (pair): Promise<[string, PairEvidence]> => {
-          const [draws, runs, pendings] = await Promise.all([
-            readPairStoredDraws(db, {
-              router,
-              engineIdentity: input.engineIdentity,
-              repetitions,
-              pair,
-              minimumRevisions: minimums,
-            }),
-            readOpenCaseRuns(db, { engineIdentity: input.engineIdentity, pair }),
-            readPairPendingOutputs(db, {
-              router,
-              engineIdentity: input.engineIdentity,
-              repetitions,
-              pair,
-              minimumRevisions: minimums,
-            }),
-          ]);
-          return [exactPairKey(pair.model, pair.variant), [draws, runs, pendings]];
-        })
-      ),
+      readPairsStoredDraws(db, {
+        router,
+        engineIdentity: input.engineIdentity,
+        repetitions,
+        pairs: unreadyPairs,
+        minimumRevisions: minimums,
+      }),
+      readOpenCaseRunsForPairs(db, {
+        engineIdentity: input.engineIdentity,
+        pairs: unreadyPairs,
+      }),
+      readPairsPendingOutputs(db, {
+        router,
+        engineIdentity: input.engineIdentity,
+        repetitions,
+        pairs: unreadyPairs,
+        minimumRevisions: minimums,
+      }),
     ]);
     platformPairs = platform;
-    for (const [key, pairEvidence] of evidence) evidenceByPair.set(key, pairEvidence);
+    for (const pair of unreadyPairs) {
+      const key = exactPairKey(pair.model, pair.variant);
+      evidenceByPair.set(key, [
+        drawsByPair.get(key) ?? [],
+        runsByPair.get(key) ?? [],
+        pendingsByPair.get(key) ?? [],
+      ]);
+    }
   }
 
   const counts: Record<PaidPlanCaseClass, number> = {

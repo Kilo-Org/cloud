@@ -201,15 +201,40 @@ export function installBillingHeartbeat(
     options: { abandonAfterStoppedTimeout: boolean }
   ): Promise<void> => {
     if (isNonRetryableAdmissionError(error)) {
-      const abandoned = await abandonIfCurrent(context, {
-        nonRetryableSkuAdmissionCode: error.code,
-      });
-      if (abandoned) {
-        console.warn('Billing generation abandoned after non-retryable SKU admission rejection', {
-          code: error.code,
-          generation: context.generation,
-          instanceId: context.instanceId,
+      if (error.code === 'shadow_not_admitted' || options.abandonAfterStoppedTimeout) {
+        const abandoned = await abandonIfCurrent(context, {
+          nonRetryableSkuAdmissionCode: error.code,
         });
+        if (abandoned) {
+          console.warn('Billing generation abandoned after non-retryable SKU admission rejection', {
+            code: error.code,
+            generation: context.generation,
+            instanceId: context.instanceId,
+          });
+        }
+        return;
+      }
+      const rescheduled = await rescheduleIfCurrent(context);
+      if (!rescheduled) return;
+      await dependencies.enforceBudgetStop(
+        { verdict: 'stop' },
+        {
+          generation: context.generation,
+          startEpochMs: context.startEpochMs,
+        },
+        'BILLING_UNAVAILABLE'
+      );
+      if (!dependencies.deferBudgetStopFinalSettlement) {
+        const abandoned = await abandonIfCurrent(context, {
+          nonRetryableSkuAdmissionCode: error.code,
+        });
+        if (abandoned) {
+          console.warn('Billing generation abandoned after non-retryable SKU admission rejection', {
+            code: error.code,
+            generation: context.generation,
+            instanceId: context.instanceId,
+          });
+        }
       }
       return;
     }

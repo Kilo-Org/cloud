@@ -32,7 +32,9 @@ function render(execute: ReturnType<typeof createClaimDb>['execute'], index: num
   return dialect.sqlToQuery(execute.mock.calls[index]![0]);
 }
 
-function createActorDb(rows: Array<{ id: string; api_token_pepper: string | null; role?: string }>) {
+function createActorDb(
+  rows: Array<{ id: string; api_token_pepper: string | null; role?: string }>
+) {
   const state = {
     selectCount: 0,
     where: [] as SQL[],
@@ -115,12 +117,11 @@ describe('resolveAutoAnalysisActor', () => {
 
   it('keeps the single user lookup and owner mode for user-owned queues', async () => {
     const user = createActorDb([{ id: 'user-1', api_token_pepper: 'pepper-1' }]);
-    await expect(resolveAutoAnalysisActor(user.db, { type: 'user', id: 'user-1' })).resolves.toEqual(
-      {
-        user: { id: 'user-1', api_token_pepper: 'pepper-1' },
-        mode: 'owner',
-      }
-    );
+    const userResult = await resolveAutoAnalysisActor(user.db, { type: 'user', id: 'user-1' });
+    expect(userResult).toEqual({
+      user: { id: 'user-1', api_token_pepper: 'pepper-1' },
+      mode: 'owner',
+    });
     expect(user.state.selectCount).toBe(1);
     expect(user.state.orderBy).toHaveLength(0);
   });

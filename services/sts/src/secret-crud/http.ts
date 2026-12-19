@@ -1,4 +1,5 @@
 import {
+  ACCESS_TOKEN_TYPE,
   SECRET_CRUD_PATHS,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_INCLUDE_REJECTED_BY_HEADER,
@@ -81,6 +82,7 @@ async function verifyWorkloadToken(
       audience: STS_SECRET_CRUD.audience,
       algorithms: ['EdDSA'],
       clockTolerance: 60,
+      typ: ACCESS_TOKEN_TYPE,
     });
     const claims = ServiceTokenClaimsSchema.safeParse(payload);
     return (

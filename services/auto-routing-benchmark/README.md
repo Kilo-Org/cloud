@@ -447,12 +447,11 @@ measurements are included in routing-table version hashes.
 
 ### Daily alias snapshots
 
-- New subscriptions resolve once when admitted. Existing subscriptions check for target changes daily at 05:00 UTC.
-- Queue dispatch, publication, policy edits, and status reads use persisted targets. They do not silently retarget an existing alias.
+- The platform subscription resolves when it is synced and checks for target changes daily at 05:00 UTC.
+- Legacy owner-scoped subscription snapshots are kept as read-only provenance: daily runs do not scan, mutate, or admit them.
+- Queue dispatch, publication, policy edits, and status reads use persisted platform targets. They do not silently retarget an existing alias.
 - An unchanged target with current measurements needs no benchmark.
-- A changed target uses current cached measurements. For the platform pool that can enter the
-  platform queue; an owner pool records the target and serves its pin or live alias, and only a
-  new confirmed request measures it.
+- A changed platform target uses current cached measurements and can enter the platform queue.
 - For the platform pool, the previous serving target remains active until every replacement
   variant is ready.
 - Resolution failures, unavailable replacements, and failed measurements retain the previous serving target. A target that is still saved but has no ready measurement keeps serving instead of dropping out of the routing table, and the hold is logged as `benchmark_alias_serving_held`.
@@ -460,20 +459,21 @@ measurements are included in routing-table version hashes.
 - Daily target changes consume no admission quota and start no measurement.
 - An unchanged concrete ID has no automatic measurement expiry. Use targeted refresh after a confirmed provider change.
 
-The 05:00 run covers platform aliases and every owner subscription on both routers, in bounded
-work units it can resume: the platform aliases are re-resolved once, then owners are reconciled a
-keyset page at a time (`benchmark_daily_alias_sync`, one row per router). The one-minute tick
-continues an unfinished day, and a failed catalog resolution is retried on later ticks the same
-day until 30 attempts are spent. Each step of the daily branch — stale sweep, alias sync,
-registry sync, policy recomputation, drain, publish — runs in its own isolation, so one failure
-does not skip the others, and one `benchmark_daily_sync_summary` event per router carries every
-step's outcome. Per-owner failures are logged as `benchmark_subscription_daily_failed` and do not
-stop the pass.
+The 05:00 run reconciles the platform aliases on both routers in bounded work units it can resume
+(`benchmark_daily_alias_sync`, one row per router). The one-minute tick continues an unfinished
+day, and a failed catalog resolution is retried on later ticks the same day until 30 attempts
+are spent. Legacy owner-scoped snapshots are read-only provenance and are not reconciled. Each
+step of the daily branch — stale sweep, alias sync, registry sync, policy recomputation, drain,
+publish — runs in its own isolation, so one failure does not skip the others, and one
+`benchmark_daily_sync_summary` event per router carries every step's outcome. A platform
+resolution failure is logged as `benchmark_subscription_daily_failed` and does not stop the
+other steps.
 
-Existing benchmark subscriptions retain their persisted alias targets. Backfill known owners
-with the full model list before relying on daily coverage for historical pools. The snapshot is
-serving bookkeeping for an owner pool: it never admits, schedules or charges a measurement.
-Send the existing full pool to `POST /admin/profiles/subscriptions`:
+Platform subscriptions retain their persisted alias targets. `POST /admin/profiles/subscriptions`
+is an authenticated read-only preview for owners: it resolves the requested models against the
+owner's saved snapshot (or the catalog) and returns their profile statuses without creating,
+replacing, or removing any subscription row and without editing a custom router or admitting
+measurements:
 
 ```json
 {
@@ -483,10 +483,9 @@ Send the existing full pool to `POST /admin/profiles/subscriptions`:
 }
 ```
 
-This authenticated endpoint replaces the owner's tracked benchmark models without editing
-its custom router. Send `entries: null` to remove its subscriptions.
-Use `restorePrevious: true` only to compensate a failed router save.
-Ordinary removal and re-addition resolve a new subscription instead of restoring its previous target.
+Send `entries: null` to preview no statuses. Use `restorePrevious: true` only to preview a
+failed router save compensation against the snapshot's saved `previousEntries`; it never
+restores a row.
 Apply the additive D1 migration and deploy the benchmark worker before resuming paused benchmark queues.
 
 
@@ -1489,7 +1488,7 @@ target, and the fourth measures an owner's confirmed selection.
 |---|---|---|
 | Admin Policy tab → **Save config** | an admin, in the console | `apps/web/src/app/admin/api/auto-routing/benchmark-config/route.ts` → `PUT /admin/config` (`registerAdminRoutes`, `src/admin.ts`), then `syncRegistryAfterConfigSave` → `syncPlatformRegistry` (`src/run.ts`) |
 | Owner pool save or edit (gateway entries) | the router's owner, in their own console; **no measurement starts** | `apps/web/src/lib/auto-routing-custom-routers.ts` → `POST /admin/profiles/register` (`registerAdminRoutes`, `src/admin.ts`) → `registerProfiles` (`src/profiles.ts`); the add pre-check uses `POST /admin/custom-router-blocked-models` |
-| Alias target moves (e.g. `~openai/gpt-sol-latest` → a new concrete id) | nobody — the daily cron records the target; **no measurement starts** | `dailyReconcileSubscriptions` (`src/subscriptions.ts`) at `0 5 * * *`, resumed on the next ticks by `continueDailyReconcile` (`src/index.ts`) |
+| Platform alias target moves (e.g. `~openai/gpt-sol-latest` → a new concrete id) | nobody — the daily cron re-resolves the platform subscription and records the target; **no measurement starts** | `dailyReconcileSubscriptions` (`src/subscriptions.ts`) at `0 5 * * *`, resumed on the next ticks by `continueDailyReconcile` (`src/index.ts`) |
 | Owner pool benchmark (explicit) | the router's owner, from the pool's benchmark surface | `apps/web/src/routers/custom-router-benchmarks-router.ts` → `POST /admin/custom-router-benchmark` → `buildPaidBenchmarkPlan`, `startPaidBenchmark` (`src/paid-benchmark.ts`); the activated request's run is `startPaidRequestRun` (`src/run.ts`) |
 
 ### Steps, with what is manual and what is a wait

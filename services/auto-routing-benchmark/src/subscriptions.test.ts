@@ -217,15 +217,22 @@ describe('saved daily benchmark subscriptions', () => {
     expect(writes).toEqual([]);
   });
 
-  it('rejects owner-scoped subscription writes at runtime', async () => {
+  it('rejects owner-scoped and non-canonical platform subscription writes at runtime', async () => {
     seedDeciderModels(pool.map(entry => entry.model));
+    const nonCanonicalPlatformOwner = {
+      ownerType: 'platform',
+      ownerId: 'other',
+    } as unknown as PlatformSubscriptionOwner;
+    for (const owner of [
+      legacyOwner as unknown as PlatformSubscriptionOwner,
+      nonCanonicalPlatformOwner,
+    ]) {
+      await expect(syncSubscriptionSnapshot(env, config, owner, pool)).rejects.toThrow(
+        /platform-owned/
+      );
+    }
     await expect(
-      syncSubscriptionSnapshot(
-        env,
-        config,
-        legacyOwner as unknown as PlatformSubscriptionOwner,
-        pool
-      )
+      servingSubscriptionSnapshot(env.BENCH_DB, config, nonCanonicalPlatformOwner)
     ).rejects.toThrow(/platform-owned/);
     expect(sqlite.prepare('SELECT * FROM benchmark_subscriptions').all()).toEqual([]);
     expect(sqlite.prepare('SELECT * FROM benchmark_profiles').all()).toEqual([]);
@@ -689,10 +696,39 @@ describe('saved daily benchmark subscriptions', () => {
         "UPDATE benchmark_daily_alias_sync SET owner_done = 0, owner_pages = 0, owner_cursor_type = 'user', owner_cursor_id = 'legacy'"
       )
       .run();
+    writes = [];
     expect(await continueDailyReconcile(env, 'efficient', { now })).toBeNull();
     expect(
       sqlite.prepare('SELECT attempts, owner_done FROM benchmark_daily_alias_sync').get()
-    ).toEqual({ attempts: 0, owner_done: 0 });
+    ).toEqual({ attempts: 0, owner_done: 1 });
+    expect(writes).toEqual([
+      expect.objectContaining({
+        sql: expect.stringContaining('UPDATE benchmark_daily_alias_sync'),
+      }),
+    ]);
+    writes = [];
+    expect(await continueDailyReconcile(env, 'efficient', { now })).toBeNull();
+    expect(writes).toEqual([]);
+
+    // A settled failed row left by an earlier deployment also settles owner_done once.
+    sqlite
+      .prepare(
+        "UPDATE benchmark_daily_alias_sync SET attempts = 30, platform_status = 'failed', platform_error = 'Catalog unavailable', owner_done = 0"
+      )
+      .run();
+    expect(await continueDailyReconcile(env, 'efficient', { now })).toBeNull();
+    expect(
+      sqlite
+        .prepare(
+          'SELECT attempts, platform_status, platform_error, owner_done FROM benchmark_daily_alias_sync'
+        )
+        .get()
+    ).toEqual({
+      attempts: 30,
+      platform_status: 'failed',
+      platform_error: 'Catalog unavailable',
+      owner_done: 1,
+    });
   });
 
   it('reads legacy owner serving pairs in memory without writing the legacy row', async () => {

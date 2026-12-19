@@ -610,8 +610,9 @@ export const benchmarkSubscriptions = sqliteTable(
 /**
  * Progress of one day's alias sync, per router. The daily cron starts it and the minute
  * cron resumes it while the row says work is left: whether the platform aliases were
- * re-resolved, and a keyset cursor over owner subscriptions. `attempts` bounds how much
- * the day may repeat after a failure.
+ * re-resolved. `attempts` bounds how much the day may repeat after a failure. The legacy
+ * owner cursor columns are unused; `owner_done` stays set to 1 once the platform step
+ * settles so older workers do not keep paging legacy owner subscriptions during rollout.
  */
 export const benchmarkDailyAliasSync = sqliteTable('benchmark_daily_alias_sync', {
   router: text('router').$type<AutoRouter>().primaryKey(),

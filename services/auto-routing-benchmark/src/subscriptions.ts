@@ -29,7 +29,7 @@ const SnapshotSchema = z.array(
 const StoredSnapshotSchema = z.object({ entries: SnapshotSchema, previousEntries: SnapshotSchema });
 export type SubscriptionSnapshot = z.infer<typeof SnapshotSchema>;
 export type SubscriptionOwner = { ownerType: 'platform' | 'user' | 'org'; ownerId: string };
-export type PlatformSubscriptionOwner = { ownerType: 'platform'; ownerId: string };
+export type PlatformSubscriptionOwner = { ownerType: 'platform'; ownerId: '' };
 export const PLATFORM_SUBSCRIPTION_OWNER: PlatformSubscriptionOwner = {
   ownerType: 'platform',
   ownerId: '',
@@ -37,12 +37,12 @@ export const PLATFORM_SUBSCRIPTION_OWNER: PlatformSubscriptionOwner = {
 
 /**
  * Subscription snapshots are owned by the platform. Legacy owner-scoped rows stay readable
- * for provenance, but any write path must reject a non-platform owner at runtime too.
+ * for provenance, but any write path must reject a non-platform or non-canonical owner.
  */
 function assertPlatformSubscriptionOwner(
   owner: SubscriptionOwner
 ): asserts owner is PlatformSubscriptionOwner {
-  if (owner.ownerType !== 'platform')
+  if (owner.ownerType !== 'platform' || owner.ownerId !== '')
     throw new Error('Benchmark subscription snapshots are platform-owned.');
 }
 type SnapshotRow = {
@@ -400,6 +400,7 @@ const DailyAliasSyncRowSchema = z.object({
   attempts: z.number().int().nonnegative(),
   platform_status: z.enum(['pending', 'ok', 'failed']),
   platform_error: z.string().nullable(),
+  owner_done: z.number().int().nonnegative(),
 });
 type DailyAliasSyncRow = z.infer<typeof DailyAliasSyncRowSchema>;
 
@@ -434,6 +435,7 @@ type DailyAliasProgress = {
   attempts: number;
   platformStatus: 'pending' | 'ok' | 'failed';
   platformError: string | null;
+  ownerDone: boolean;
 };
 
 function utcDay(now: Date): string {
@@ -450,6 +452,7 @@ function emptyProgress(day: string): DailyAliasProgress {
     attempts: 0,
     platformStatus: 'pending',
     platformError: null,
+    ownerDone: false,
   };
 }
 
@@ -460,7 +463,7 @@ async function readDailyAliasProgress(
 ): Promise<DailyAliasProgress | null> {
   const row = await db
     .prepare(
-      'SELECT day, attempts, platform_status, platform_error FROM benchmark_daily_alias_sync WHERE router = ?'
+      'SELECT day, attempts, platform_status, platform_error, owner_done FROM benchmark_daily_alias_sync WHERE router = ?'
     )
     .bind(router)
     .first<DailyAliasSyncRow>();
@@ -472,6 +475,7 @@ async function readDailyAliasProgress(
     attempts: stored.attempts,
     platformStatus: stored.platform_status,
     platformError: stored.platform_error,
+    ownerDone: stored.owner_done !== 0,
   };
 }
 
@@ -565,7 +569,10 @@ async function reconcileDailyAliases(
   if (platformExhausted && progress.platformStatus === 'pending')
     progress.platformStatus = 'failed';
   if (progress.platformStatus !== 'pending') {
-    if (platformExhausted) await savePlatformOutcome(env.BENCH_DB, router, progress, nowIso);
+    if (!progress.ownerDone) {
+      await savePlatformOutcome(env.BENCH_DB, router, progress, nowIso);
+      progress.ownerDone = true;
+    }
     return aliasStepResult(router, progress);
   }
 
@@ -613,6 +620,7 @@ async function reconcileDailyAliases(
     progress.platformStatus = 'failed';
 
   await savePlatformOutcome(env.BENCH_DB, router, progress, nowIso);
+  progress.ownerDone = true;
   return aliasStepResult(router, progress);
 }
 
@@ -638,14 +646,22 @@ export async function continueDailyReconcile(
   router: AutoRouter,
   options: DailyAliasOptions = {}
 ): Promise<DailyAliasReconcileResult | null> {
-  const day = utcDay(options.now ?? new Date());
+  const now = options.now ?? new Date();
+  const day = utcDay(now);
   const progress = await readDailyAliasProgress(env.BENCH_DB, router, day);
   if (!progress) return null;
   // Once the platform step is settled there is no owner reconciliation left to do, so an
-  // in-flight legacy row with owner_done = 0 must not keep the minute tick working.
+  // in-flight legacy row with owner_done = 0 must not keep the minute tick working. Settle
+  // that flag once so older workers stop paging legacy owner subscriptions during rollout.
   const platformSettled =
     progress.platformStatus !== 'pending' || progress.attempts >= DAILY_ALIAS_ATTEMPT_LIMIT;
-  if (platformSettled) return null;
+  if (platformSettled) {
+    if (!progress.ownerDone) {
+      if (progress.platformStatus === 'pending') progress.platformStatus = 'failed';
+      await savePlatformOutcome(env.BENCH_DB, router, progress, now.toISOString());
+    }
+    return null;
+  }
   return reconcileDailyAliases(env, router, day, progress, options);
 }
 export async function servingSubscriptionSnapshot(
@@ -653,6 +669,11 @@ export async function servingSubscriptionSnapshot(
   config: BenchmarkConfig,
   owner: SubscriptionOwner
 ): Promise<SubscriptionSnapshot> {
+  let platformOwner: PlatformSubscriptionOwner | null = null;
+  if (owner.ownerType === 'platform') {
+    assertPlatformSubscriptionOwner(owner);
+    platformOwner = owner;
+  }
   const row = await readRow(db, config.router, owner);
   if (!row) return [];
   const stored = StoredSnapshotSchema.parse(JSON.parse(row.snapshot));
@@ -705,11 +726,7 @@ export async function servingSubscriptionSnapshot(
       );
     return { ...entry, servingPairs: uniquePairs([...readyPairs, ...kept]) };
   });
-  if (owner.ownerType === 'platform') {
-    const platformOwner: PlatformSubscriptionOwner = {
-      ownerType: 'platform',
-      ownerId: owner.ownerId,
-    };
+  if (platformOwner) {
     if (!(await replaceSnapshot(db, config.router, platformOwner, row, promoted, stored)))
       throw new Error('Benchmark subscriptions changed during table assembly.');
   }

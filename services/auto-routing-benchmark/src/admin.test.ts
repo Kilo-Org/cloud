@@ -2399,7 +2399,8 @@ function stubCatalog(aliasTarget = 'a/b'): void {
 
 function persistSnapshot(
   snapshot: SubscriptionSnapshot,
-  owner: SubscriptionOwner = { ownerType: 'platform', ownerId: '' }
+  owner: SubscriptionOwner = { ownerType: 'platform', ownerId: '' },
+  previousEntries: SubscriptionSnapshot = []
 ): void {
   if (owner.ownerType === 'platform') {
     sqlite.prepare("DELETE FROM config_decider_models WHERE router = 'efficient'").run();
@@ -2421,7 +2422,7 @@ function persistSnapshot(
       owner.ownerType,
       owner.ownerId,
       crypto.randomUUID(),
-      JSON.stringify({ entries: snapshot, previousEntries: [] }),
+      JSON.stringify({ entries: snapshot, previousEntries }),
       '2026-06-01T00:00:00.000Z'
     );
 }
@@ -2598,7 +2599,7 @@ describe('owner model aliases', () => {
     });
   });
 
-  it('restores a removed serving snapshot only when compensation is explicit', async () => {
+  it('previews a compensation-only snapshot restore without mutating the legacy row', async () => {
     vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
     stubCatalog();
     const owner = { ownerType: 'user' as const, ownerId: 'restore-owner' };
@@ -2607,27 +2608,57 @@ describe('owner model aliases', () => {
       { model: 'a/b', variant: 'low' },
       { model: 'a/b', variant: 'high' },
     ];
-    persistSnapshot(
-      [{ model: '~a/latest', pairs, servingPairs: pairs, resolutionError: null }],
-      owner
-    );
-    expect(
-      (await authedPost('/admin/profiles/subscriptions', { ...owner, entries: null })).status
-    ).toBe(200);
-    stubCatalog('c/d');
-    vi.mocked(lookupProfileStatuses).mockResolvedValue({
+    persistSnapshot([], owner, [
+      { model: '~a/latest', pairs, servingPairs: pairs, resolutionError: null },
+    ]);
+    const savedRow = () =>
+      sqlite
+        .prepare(
+          'SELECT revision, snapshot, updated_at FROM benchmark_subscriptions WHERE owner_type = ? AND owner_id = ?'
+        )
+        .get(owner.ownerType, owner.ownerId);
+    const before = savedRow();
+    vi.mocked(lookupProfileStatuses).mockImplementation(async (_db, _config, { pairs }) => ({
       statuses: pairs.map(entry => ({ entry, status: 'ready' as const, failureReason: null })),
+    }));
+
+    const removal = await authedPost('/admin/profiles/subscriptions', { ...owner, entries: null });
+    expect(removal.status).toBe(200);
+    await expect(removal.json()).resolves.toEqual({ statuses: [] });
+    expect(fetchExecutableBenchmarkModelCatalog).not.toHaveBeenCalled();
+    expect(lookupProfileStatuses).not.toHaveBeenCalled();
+
+    stubCatalog('c/d');
+    const ordinary = await authedPost('/admin/profiles/subscriptions', { ...owner, entries });
+    expect(ordinary.status).toBe(200);
+    await expect(ordinary.json()).resolves.toEqual({
+      statuses: [
+        {
+          entry: { model: '~a/latest', variant: null },
+          status: 'ready',
+          failureReason: null,
+        },
+      ],
     });
-    const response = await authedPost('/admin/profiles/subscriptions', {
+    expect(fetchExecutableBenchmarkModelCatalog).toHaveBeenCalledTimes(1);
+
+    vi.mocked(fetchExecutableBenchmarkModelCatalog).mockClear();
+    const explicit = await authedPost('/admin/profiles/subscriptions', {
       ...owner,
       entries,
       restorePrevious: true,
     });
-    expect(response.status).toBe(200);
-    expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual([
-      { model: '~a/latest', pairs, servingPairs: pairs, resolutionError: null },
-    ]);
+    expect(explicit.status).toBe(200);
+    await expect(explicit.json()).resolves.toEqual({
+      statuses: pairs.map(pair => ({
+        entry: { model: '~a/latest', variant: pair.variant },
+        status: 'ready',
+        failureReason: null,
+      })),
+    });
     expect(fetchExecutableBenchmarkModelCatalog).not.toHaveBeenCalled();
+    expect(savedRow()).toEqual(before);
+    expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual([]);
   });
 
   it('assembles custom tables from saved serving pairs without resolving the live alias', async () => {
@@ -3039,11 +3070,23 @@ describe('POST /admin/profiles/subscriptions', () => {
     }
   );
 
-  it('fully replaces and removes only the selected owner pool without retargeting saved aliases', async () => {
+  it('previews subscription replacements and removals without writing owner or platform snapshots', async () => {
     vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
     stubCatalog();
     const owner = { ownerType: 'user' as const, ownerId: 'owner' };
     const otherOwner = { ownerType: 'org' as const, ownerId: 'owner' };
+    const savedPairs = [
+      { model: 'a/b', variant: 'low' },
+      { model: 'a/b', variant: 'high' },
+    ];
+    const ownerSnapshot = [
+      {
+        model: '~a/latest',
+        pairs: savedPairs,
+        servingPairs: savedPairs,
+        resolutionError: null,
+      },
+    ];
     const otherSnapshot = [
       {
         model: 'c/d',
@@ -3052,18 +3095,39 @@ describe('POST /admin/profiles/subscriptions', () => {
         resolutionError: null,
       },
     ];
+    persistSnapshot(ownerSnapshot, owner);
     persistSnapshot(otherSnapshot, otherOwner);
+    const snapshotRows = () =>
+      sqlite
+        .prepare(
+          'SELECT router, owner_type, owner_id, revision, snapshot, updated_at FROM benchmark_subscriptions ORDER BY owner_type'
+        )
+        .all();
+    const rowsBefore = snapshotRows();
     vi.mocked(lookupProfileStatuses).mockImplementation(async (_db, _config, { pairs }) => ({
       statuses: pairs.map(entry => ({ entry, status: 'pending' as const, failureReason: null })),
     }));
+
     const initial = await authedPost('/admin/profiles/subscriptions', {
       ...owner,
       entries: [{ model: '~a/latest' }, { model: 'c/d' }],
     });
     expect(initial.status).toBe(200);
+    await expect(initial.json()).resolves.toEqual({
+      statuses: [
+        { entry: { model: '~a/latest', variant: 'low' }, status: 'pending', failureReason: null },
+        { entry: { model: '~a/latest', variant: 'high' }, status: 'pending', failureReason: null },
+        { entry: { model: 'c/d', variant: null }, status: 'pending', failureReason: null },
+      ],
+    });
+    expect(lookupProfileStatuses).toHaveBeenLastCalledWith(env.BENCH_DB, expect.anything(), {
+      pairs: [...savedPairs, { model: 'c/d', variant: null }],
+    });
+
+    // Existing saved alias targets are reused instead of being retargeted by a preview.
+    vi.mocked(lookupProfileStatuses).mockClear();
     vi.mocked(fetchExecutableBenchmarkModelCatalog).mockClear();
     stubCatalog('c/d');
-
     const replacement = await authedPost('/admin/profiles/subscriptions', {
       ...owner,
       entries: [{ model: '~a/latest' }],
@@ -3071,29 +3135,25 @@ describe('POST /admin/profiles/subscriptions', () => {
     expect(replacement.status).toBe(200);
     await expect(replacement.json()).resolves.toEqual({
       statuses: [
-        {
-          entry: { model: '~a/latest', variant: null },
-          status: 'pending',
-          failureReason: null,
-        },
+        { entry: { model: '~a/latest', variant: 'low' }, status: 'pending', failureReason: null },
+        { entry: { model: '~a/latest', variant: 'high' }, status: 'pending', failureReason: null },
       ],
     });
-    expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual([]);
+    expect(fetchExecutableBenchmarkModelCatalog).not.toHaveBeenCalled();
     expect(lookupProfileStatuses).toHaveBeenLastCalledWith(env.BENCH_DB, expect.anything(), {
-      pairs: [{ model: 'c/d', variant: null }],
+      pairs: savedPairs,
     });
+
     vi.mocked(lookupProfileStatuses).mockClear();
     vi.mocked(fetchExecutableBenchmarkModelCatalog).mockClear();
     const removal = await authedPost('/admin/profiles/subscriptions', { ...owner, entries: null });
     expect(removal.status).toBe(200);
     await expect(removal.json()).resolves.toEqual({ statuses: [] });
-    expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual([]);
-    expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', otherOwner)).toEqual(
-      otherSnapshot
-    );
     expect(fetchExecutableBenchmarkModelCatalog).not.toHaveBeenCalled();
     expect(lookupProfileStatuses).not.toHaveBeenCalled();
     expect(registerProfiles).not.toHaveBeenCalled();
+    expect(sqlite.prepare('SELECT model, variant FROM benchmark_profiles').all()).toEqual([]);
+    expect(snapshotRows()).toEqual(rowsBefore);
   });
 
   it('keeps unavailable subscriptions failed without blocking an executable subscription', async () => {

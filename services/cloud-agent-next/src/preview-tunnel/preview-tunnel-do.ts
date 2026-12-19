@@ -233,7 +233,6 @@ export class PreviewTunnel extends DurableObject<Env> {
     this.armedAlarmAtMs = null;
     const now = Date.now();
     const browsers: WebSocket[] = [];
-    let expired = false;
     let utsDue = false;
     for (const socket of [...this.browsersByStream.values()]) {
       const entry = this.browserMeta.get(socket);
@@ -241,7 +240,6 @@ export class PreviewTunnel extends DurableObject<Env> {
       if (socket.readyState !== WebSocket.OPEN || this.releasedBrowsers.has(socket)) continue;
       if (entry.expiresAtMs !== undefined && entry.expiresAtMs <= now) {
         this.onSocketClosed(socket, 1008, 'Preview session expired');
-        expired = true;
         continue;
       }
       const uts = entry.uts;
@@ -254,8 +252,9 @@ export class PreviewTunnel extends DurableObject<Env> {
         utsDue = true;
       browsers.push(socket);
     }
-    const coalesceUts = !expired || utsDue;
-    await Promise.all(browsers.map(socket => this.browserMayRelay(socket, coalesceUts)));
+    // Staggered UTS sockets coalesce onto one revocation recheck when any is due,
+    // while a stale tick with nothing due leaves healthy sockets untouched.
+    await Promise.all(browsers.map(socket => this.browserMayRelay(socket, utsDue)));
     await this.armBrowserAlarm();
   }
 

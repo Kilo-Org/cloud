@@ -53,6 +53,7 @@ import {
   PREVIEW_TUNNEL_JSON_MAX_BYTES,
   type PreviewTunnelFrame,
 } from '../shared/preview-tunnel-protocol.js';
+import { setPreviewParentMarkers } from '../preview/socket-auth.js';
 import { PREVIEW_MARKER_EXPIRES_HEADER } from '../shared/preview-headers.js';
 import { UTS_SOCKET_RECHECK_INTERVAL_MS } from '../uts-socket-revocation.js';
 import { BROWSER_TAG, TUNNEL_TAG } from './browser-sockets.js';
@@ -115,6 +116,10 @@ class FakeContext {
     return this.sockets
       .filter(entry => tag === undefined || entry.tags.includes(tag))
       .map(entry => entry.socket as unknown as WebSocket);
+  }
+
+  acceptWebSocket(socket: WebSocket, tags: readonly string[] = []): void {
+    this.sockets.push({ socket: socket as unknown as FakeSocket, tags });
   }
 
   getTags(socket: WebSocket): string[] {
@@ -614,22 +619,70 @@ describe('PreviewTunnel open preparation', () => {
 });
 
 describe('PreviewTunnel browser liveness alarms', () => {
-  it('arms accepts from cached in-memory deadlines without socket scans or attachment reads', async () => {
+  it('arms an accepted browser from its cached deadline without attachment reads', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(ALARM_BASE);
-    const browser = browserSocket(STREAM, utsAttachment(UTS_SID_ONE, ALARM_BASE));
-    const { instance, tunnel, ctx } = setupWithBrowsers([browser]);
-    const deadline = ALARM_BASE + UTS_SOCKET_RECHECK_INTERVAL_MS;
+    const accepted = new FakeSocket([]);
+    const client = new FakeSocket([]);
+    vi.stubGlobal(
+      'WebSocketPair',
+      class {
+        0 = client;
+        1 = accepted;
+      }
+    );
+    vi.stubGlobal(
+      'Response',
+      class {
+        readonly status: number;
+        readonly headers: Headers;
+        constructor(
+          readonly body: unknown,
+          init?: { status?: number; headers?: Headers; webSocket?: unknown }
+        ) {
+          this.status = init?.status ?? 200;
+          this.headers = init?.headers ?? new Headers();
+        }
+      }
+    );
+    const { instance, tunnel, ctx } = setupWithBrowsers([]);
+    const expiry = ALARM_BASE + 100_000;
+    const headers = new Headers({
+      'x-kilo-preview-port': '3000',
+      'x-kilo-preview-allocation': 'alloc_test',
+      Upgrade: 'websocket',
+      Connection: 'Upgrade',
+      [PREVIEW_MARKER_EXPIRES_HEADER]: String(expiry),
+    });
+    setPreviewParentMarkers(headers, {
+      sub: 'user_1',
+      sid: UTS_SID_ONE,
+      issuedAt: Math.floor(ALARM_BASE / 1000),
+    });
+    const pending = instance.fetch(new Request('https://preview.test/api', { headers }));
+    await flushMicrotasks();
+    const stream = openStreamId(tunnel);
 
-    await instance['armBrowserAlarm'](deadline);
-    await instance['armBrowserAlarm'](deadline + 5_000);
+    await instance.webSocketMessage(
+      tunnel as unknown as WebSocket,
+      encodePreviewTunnelFrame({ type: 'credit', stream, bytes: 0 }).buffer as ArrayBuffer
+    );
+    await instance.webSocketMessage(
+      tunnel as unknown as WebSocket,
+      encodePreviewTunnelFrame({ type: 'ws_accept', stream, protocol: '' }).buffer as ArrayBuffer
+    );
+    const response = await pending;
 
+    expect(response.status).toBe(101);
+    expect(ctx.alarm).toBe(ALARM_BASE + UTS_SOCKET_RECHECK_INTERVAL_MS);
     expect(ctx.getAlarmCalls).toBe(1);
     expect(ctx.setAlarmCalls).toBe(1);
-    expect(ctx.alarm).toBe(deadline);
-    expect(ctx.getWebSocketsCalls).toBe(0);
+    // One tag lookup rejects the random stream id; arming itself scans no sockets.
+    expect(ctx.getWebSocketsCalls).toBe(1);
+    expect(ctx.getTagsCalls).toBe(0);
     expect(tunnel.deserializeCalls).toBe(0);
-    expect(browser.deserializeCalls).toBe(0);
+    expect(accepted.serializeCalls).toBe(1);
+    expect(accepted.deserializeCalls).toBe(0);
   });
 
   it('keeps the earliest deadline when concurrent arm calls race on storage', async () => {
@@ -720,7 +773,23 @@ describe('PreviewTunnel browser liveness alarms', () => {
     expect(utsSpies.check).not.toHaveBeenCalled();
     expect(close).toHaveBeenCalledWith(1008, 'Preview session expired');
     expect(healthy.deserializeCalls).toBe(0);
+    expect(healthy.serializeCalls).toBe(0);
     expect(ctx.getWebSocketsCalls).toBe(0);
+  });
+
+  it('does not force UTS rechecks on a stale alarm tick when nothing is due', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(ALARM_BASE);
+    const healthy = browserSocket(STREAM, utsAttachment(UTS_SID_ONE, ALARM_BASE - 10_000));
+    const { instance, ctx } = setupWithBrowsers([healthy]);
+
+    await instance.alarm();
+
+    expect(utsSpies.check).not.toHaveBeenCalled();
+    expect(healthy.deserializeCalls).toBe(0);
+    expect(healthy.serializeCalls).toBe(0);
+    expect(ctx.alarm).toBe(ALARM_BASE + UTS_SOCKET_RECHECK_INTERVAL_MS - 10_000);
+    expect(ctx.setAlarmCalls).toBe(1);
   });
 
   it('deduplicates in-flight revocation checks sharing one UTS session and clears it afterwards', async () => {

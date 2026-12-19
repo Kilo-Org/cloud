@@ -279,9 +279,7 @@ describe('liveBotRuntimeLease query shape', () => {
       source: orgSource(),
     });
 
-    await expect(
-      liveBotRuntimeLease(tx, 'production', id, member('owner', 7))
-    ).resolves.toBeNull();
+    await expect(liveBotRuntimeLease(tx, 'production', id, member('owner', 7))).resolves.toBeNull();
 
     expect(selectLogs).toHaveLength(1);
   });

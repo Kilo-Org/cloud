@@ -231,9 +231,9 @@ describe('workflow grant mint prefetch', () => {
     expect(result.outcome).toBe('issued');
 
     const txExecutes = state.executes.filter(execute => execute.phase === 'transaction');
-    expect(
-      txExecutes.some(execute => execute.sql.includes('pg_advisory_xact_lock_shared'))
-    ).toBe(false);
+    expect(txExecutes.some(execute => execute.sql.includes('pg_advisory_xact_lock_shared'))).toBe(
+      false
+    );
     expect(
       txExecutes.some(execute => execute.sql.includes('pg_try_advisory_xact_lock_shared'))
     ).toBe(true);
@@ -255,9 +255,9 @@ describe('workflow grant mint prefetch', () => {
     expect(result.outcome).toBe('issued');
     expect(mocks.ssoAuthorityForConnection).not.toHaveBeenCalled();
     const txExecutes = state.executes.filter(execute => execute.phase === 'transaction');
-    expect(
-      txExecutes.some(execute => execute.sql.includes('pg_advisory_xact_lock_shared'))
-    ).toBe(true);
+    expect(txExecutes.some(execute => execute.sql.includes('pg_advisory_xact_lock_shared'))).toBe(
+      true
+    );
     expect(
       txExecutes.some(execute => execute.sql.includes('pg_try_advisory_xact_lock_shared'))
     ).toBe(false);

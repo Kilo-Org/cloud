@@ -3,8 +3,7 @@ import {
   type AutoRoutingPreviewRequest,
   ConsumerAutoRoutingDecisionResponseSchema,
   CustomRouterErrorResponseSchema,
-  detectRequiredInputModalities,
-  estimateRoutingTokens,
+  analyzeRoutingRequest,
   type AutoRoutingDecision,
   type AutoRoutingDecisionResponse,
   type AutoRouter,
@@ -12,7 +11,6 @@ import {
   type CustomRouterErrorResponse,
   type CustomRouterDefinition,
   type CustomRouterReference,
-  normalizeClassifierInput,
 } from '@kilocode/auto-routing-contracts';
 import type { ClassifierApiKind, MirrorPayload } from '@kilocode/auto-routing-contracts';
 import { AUTO_ROUTING_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
@@ -73,20 +71,20 @@ type FetchEfficientDecisionOptions = {
 type DecidePayload = MirrorPayload & { customRouterDefinition?: CustomRouterDefinition };
 
 function buildDecidePayload(params: EfficientDecisionParams): DecidePayload | null {
-  const normalizedInput = normalizeClassifierInput(params.apiKind, params.body, {
+  // Compute the normalized input and capability-aware routing hints in one
+  // pass over the original body (the caller mutates it after this thunk runs,
+  // so the full body is only available here). Omit each field when it carries
+  // no information, and omit `constraints` entirely when both would be absent,
+  // so today's payload shape is preserved byte-for-byte for text-only,
+  // sub-token requests.
+  const analysis = analyzeRoutingRequest(params.apiKind, params.body, {
     requestedModel: params.requestedModel,
     providerHints: params.providerHints,
   });
-  if (!normalizedInput) return null;
-
-  // Compute capability-aware routing hints from the original body (the
-  // caller mutates it after this thunk runs, so the full body is only
-  // available here). Omit each field when it carries no information, and
-  // omit `constraints` entirely when both would be absent, so today's
-  // payload shape is preserved byte-for-byte for text-only, sub-token
-  // requests.
-  const requiredInputModalities = detectRequiredInputModalities(params.body);
-  const promptTokensEstimate = estimateRoutingTokens(params.body);
+  if (!analysis) return null;
+  const normalizedInput = analysis.input;
+  const requiredInputModalities = analysis.requiredInputModalities;
+  const promptTokensEstimate = analysis.promptTokensEstimate;
   const constraints: MirrorPayload['constraints'] =
     requiredInputModalities.length > 0 || promptTokensEstimate > 0
       ? {

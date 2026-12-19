@@ -4,10 +4,8 @@ import { dirname } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import {
-  detectRequiredInputModalities,
-  estimateRoutingTokens,
+  analyzeRoutingRequest,
   MirrorPayloadSchema,
-  normalizeClassifierInput,
   type MirrorPayload,
 } from '@kilocode/auto-routing-contracts';
 import {
@@ -78,13 +76,14 @@ function decidePayload(
   body: ChatBody,
   identity: { userId: string; sessionId: string; machineId: string }
 ): MirrorPayload {
-  const input = normalizeClassifierInput('chat_completions', body, {
+  const analysis = analyzeRoutingRequest('chat_completions', body, {
     requestedModel: body.model,
     providerHints: { provider: null, providerOptions: null },
   });
-  if (!input) throw new Error('Could not normalize the synthetic request');
-  const requiredInputModalities = detectRequiredInputModalities(body);
-  const promptTokensEstimate = estimateRoutingTokens(body);
+  if (!analysis) throw new Error('Could not normalize the synthetic request');
+  const input = analysis.input;
+  const requiredInputModalities = analysis.requiredInputModalities;
+  const promptTokensEstimate = analysis.promptTokensEstimate;
   return MirrorPayloadSchema.parse({
     input,
     ...identity,

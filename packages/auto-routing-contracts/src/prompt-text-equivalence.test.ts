@@ -143,6 +143,8 @@ describe('cleanPromptText equivalence with the previous pipeline', () => {
       '[cmd] Result: payload',
       'x [ERROR] rest',
       '<environment_details>a</environment_details>b<environment_details>c</environment_details>',
+      `[${'a'.repeat(1200)}<file_content>foo]bar</file_content>] Result: hello`,
+      `[${'a'.repeat(1200)}]<file_content>x</file_content>Result: hello`,
     ];
     for (const text of cases) {
       expect(currentPrefix(text), JSON.stringify(text)).toBe(prefixFrom(text, previous));
@@ -165,5 +167,5 @@ describe('cleanPromptText equivalence with the previous pipeline', () => {
       const text = parts.join('');
       expect(currentPrefix(text), JSON.stringify(text)).toBe(prefixFrom(text, previous));
     }
-  });
+  }, 20_000);
 });

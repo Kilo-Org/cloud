@@ -24,9 +24,7 @@ import {
   CLASSIFIER_WINNER_KV_KEY,
   ClassifierWinnerSchema,
   RoutingTableSchema,
-  detectRequiredInputModalities,
-  estimateRoutingTokens,
-  normalizeClassifierInput,
+  analyzeRoutingRequest,
   routingTableKvKey,
   type AutoRouter,
   type MirrorPayload,
@@ -769,12 +767,13 @@ async function createRuntime(options: {
     bodyBytes: number;
   } {
     const body = { model: `kilo-auto/${input.router}`, messages: input.messages };
-    const normalized = normalizeClassifierInput('chat_completions', body);
-    if (!normalized) {
+    const analysis = analyzeRoutingRequest('chat_completions', body);
+    if (!analysis) {
       throw new HttpError(400, { error: 'messages_not_classifiable' });
     }
-    const requiredInputModalities = detectRequiredInputModalities(body);
-    const promptTokensEstimate = estimateRoutingTokens(body);
+    const normalized = analysis.input;
+    const requiredInputModalities = analysis.requiredInputModalities;
+    const promptTokensEstimate = analysis.promptTokensEstimate;
     const bodyBytes = Buffer.byteLength(JSON.stringify(body));
     return {
       bodyBytes,

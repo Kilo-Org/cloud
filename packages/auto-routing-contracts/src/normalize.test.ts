@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
+  analyzeRoutingRequest,
   detectRequiredInputModalities,
   estimateRoutingTokens,
   normalizeClassifierInput,
@@ -1023,5 +1024,251 @@ describe('estimateRoutingTokens', () => {
     expect(estimateRoutingTokens([])).toBe(0);
     expect(estimateRoutingTokens(['x'.repeat(400)])).toBe(0);
     expect(estimateRoutingTokens({ messages: [['x'.repeat(400)]] })).toBe(0);
+  });
+});
+
+describe('analyzeRoutingRequest', () => {
+  const chatBody = {
+    model: 'anthropic/claude-sonnet-4',
+    messages: [
+      { role: 'system', content: 'You are Kilo Code.' },
+      { role: 'user', content: 'Fix the retry bug.' },
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'tool-1',
+            name: 'read_file',
+            input: { path: 'src/retry.ts', note: 'quote " backslash \\ newline \n' },
+          },
+        ],
+      },
+      { role: 'user', content: 'Also inspect the screenshot.' },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'More detail.' },
+          { type: 'image_url', image_url: { url: 'https://example.com/a.png' } },
+        ],
+      },
+    ],
+    tools: [{ type: 'function', function: { name: 'read_file' } }],
+    max_tokens: 128,
+  };
+
+  const responsesBody = {
+    model: 'openai/gpt-5-mini',
+    instructions: 'Answer briefly.',
+    input: [
+      { role: 'user', content: 'Draft a plan.' },
+      { type: 'function_call_output', call_id: 'c1', output: 'x'.repeat(200) },
+      { role: 'assistant', content: [{ type: 'input_text', text: 'Working on it.' }] },
+      {
+        role: 'user',
+        content: [{ type: 'input_file', file_data: 'data:application/pdf;base64,AA' }],
+      },
+    ],
+  };
+
+  const messagesBody = {
+    model: 'anthropic/claude-sonnet-4',
+    system: [{ type: 'text', text: 'System prompt.' }],
+    messages: [
+      { role: 'user', content: 'Hello' },
+      { role: 'assistant', content: [{ type: 'text', text: 'Hi' }] },
+      {
+        role: 'user',
+        content: [{ type: 'document', source: { type: 'base64', data: 'AA' } }],
+      },
+    ],
+  };
+
+  const generateBody = {
+    model: 'opencode-go/gemini-4-argon',
+    stream: true,
+    systemInstruction: { parts: [{ text: 'You are a coding agent.' }] },
+    contents: [
+      { role: 'user', parts: [{ text: 'Fix the bug.' }] },
+      {
+        role: 'model',
+        parts: [
+          {
+            functionCall: {
+              name: 'read',
+              args: { path: 'src/a.ts', text: 'quoted "value"', list: [1, true, null] },
+            },
+          },
+        ],
+      },
+      { parts: [{ functionResponse: { name: 'read', response: { content: 'file text' } } }] },
+      {
+        role: 'user',
+        parts: [
+          { inlineData: { mimeType: 'image/png', data: 'AAAA' } },
+          { text: 'Now add a test.' },
+        ],
+      },
+    ],
+  };
+
+  it('matches the separate normalization, modality, and token helpers for every API kind', () => {
+    const cases = [
+      ['chat_completions', chatBody],
+      ['responses', responsesBody],
+      ['messages', messagesBody],
+      ['generate_content', generateBody],
+    ] as const;
+
+    for (const [apiKind, body] of cases) {
+      const analysis = analyzeRoutingRequest(apiKind, body);
+      expect(analysis, apiKind).not.toBeNull();
+      expect(analysis!.input).toEqual(normalizeClassifierInput(apiKind, body));
+      expect(analysis!.requiredInputModalities).toEqual(detectRequiredInputModalities(body));
+      expect(analysis!.promptTokensEstimate).toBe(estimateRoutingTokens(body));
+    }
+  });
+
+  it('matches the separate helpers with caller overrides', () => {
+    const overrides = {
+      requestedModel: 'kilo-auto/free',
+      providerHints: { provider: { order: ['anthropic'] }, providerOptions: null },
+    };
+    const analysis = analyzeRoutingRequest('chat_completions', chatBody, overrides);
+    expect(analysis).not.toBeNull();
+    expect(analysis!.input).toEqual(
+      normalizeClassifierInput('chat_completions', chatBody, overrides)
+    );
+    expect(analysis!.requiredInputModalities).toEqual(detectRequiredInputModalities(chatBody));
+    expect(analysis!.promptTokensEstimate).toBe(estimateRoutingTokens(chatBody));
+  });
+
+  it('rejects the same invalid inputs as normalizeClassifierInput', () => {
+    const invalidCases: [Parameters<typeof analyzeRoutingRequest>[0], unknown][] = [
+      ['chat_completions', { model: 'auto' }],
+      ['chat_completions', 'not an object'],
+      ['chat_completions', { model: 'm', messages: [{ role: 1 }] }],
+      ['chat_completions', { model: 'm', stream: 'yes', messages: [] }],
+      ['chat_completions', { model: 'm', tools: {}, messages: [] }],
+      ['responses', { model: '   ' }],
+      ['messages', { model: 'm', messages: 'nope' }],
+      ['generate_content', { model: 'm' }],
+      ['generate_content', { model: 'm', contents: [{ role: null }] }],
+      ['generate_content', { model: 'm', contents: [], systemInstruction: [] }],
+    ];
+    for (const [apiKind, body] of invalidCases) {
+      expect(normalizeClassifierInput(apiKind, body), JSON.stringify(body)).toBeNull();
+      expect(analyzeRoutingRequest(apiKind, body), JSON.stringify(body)).toBeNull();
+    }
+    expect(
+      analyzeRoutingRequest('chat_completions', { model: '  m  ', messages: [] })?.input
+        .requestedModel
+    ).toBe('m');
+  });
+
+  it('estimates tool payload token lengths without calling JSON.stringify', () => {
+    const anthropicInput = {
+      path: 'src/file.ts',
+      content: 'line\n"quoted"\\slash',
+      nested: { list: [1, 2.5, true, false, null, 'x'] },
+    };
+    const geminiArgs = { path: 'src/a.ts', content: 'x'.repeat(500) };
+    const geminiResponse = { stdout: 'ok', code: 0 };
+    const expectedAnthropicLength = JSON.stringify(anthropicInput).length;
+    const expectedGeminiArgsLength = JSON.stringify(geminiArgs).length;
+    const expectedGeminiResponseLength = JSON.stringify(geminiResponse).length;
+
+    const body = {
+      model: 'claude',
+      messages: [
+        {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: 't1', name: 'write', input: anthropicInput }],
+        },
+      ],
+    };
+    const gemini = {
+      model: 'gemini',
+      contents: [
+        {
+          role: 'model',
+          parts: [
+            { functionCall: { name: 'read', args: geminiArgs } },
+            { functionResponse: { name: 'read', response: geminiResponse } },
+          ],
+        },
+      ],
+    };
+
+    const spy = vi.spyOn(JSON, 'stringify');
+    try {
+      const anthropicTokens = estimateRoutingTokens(body);
+      const geminiTokens = estimateRoutingTokens(gemini);
+      const analysis = analyzeRoutingRequest('chat_completions', body);
+      const geminiAnalysis = analyzeRoutingRequest('generate_content', gemini);
+      expect(spy).not.toHaveBeenCalled();
+
+      expect(anthropicTokens).toBe(Math.round(expectedAnthropicLength / 4));
+      expect(geminiTokens).toBe(
+        Math.round((expectedGeminiArgsLength + expectedGeminiResponseLength) / 4)
+      );
+      expect(analysis?.promptTokensEstimate).toBe(anthropicTokens);
+      expect(geminiAnalysis?.promptTokensEstimate).toBe(geminiTokens);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('reads each message content once instead of once per helper', () => {
+    const makeBody = (counter: { contentReads: number }) => ({
+      model: 'anthropic/claude-sonnet-4',
+      messages: Array.from(
+        { length: 20 },
+        () =>
+          new Proxy(
+            { role: 'assistant', content: 'x'.repeat(20) },
+            {
+              get(target, property, receiver) {
+                if (property === 'content') counter.contentReads += 1;
+                return Reflect.get(target, property, receiver);
+              },
+            }
+          )
+      ),
+    });
+
+    const analysisCounter = { contentReads: 0 };
+    expect(analyzeRoutingRequest('chat_completions', makeBody(analysisCounter))).not.toBeNull();
+
+    const separateCounter = { contentReads: 0 };
+    const separateBody = makeBody(separateCounter);
+    normalizeClassifierInput('chat_completions', separateBody);
+    detectRequiredInputModalities(separateBody);
+    estimateRoutingTokens(separateBody);
+
+    expect(analysisCounter.contentReads).toBe(20);
+    expect(separateCounter.contentReads).toBeGreaterThanOrEqual(analysisCounter.contentReads * 2);
+  });
+
+  it('does not throw on deeply nested or non-JSON tool payloads and ignores inherited media keys', () => {
+    let deep: unknown = { text: 'leaf' };
+    for (let level = 0; level < 5000; level++) deep = { nested: deep };
+    const body = {
+      model: 'claude',
+      messages: [
+        { role: 'assistant', content: [{ type: 'tool_use', input: deep }] },
+        {
+          role: 'user',
+          content: [
+            Object.create({ type: 'image', image_url: 'https://example.com/inherited.png' }),
+          ],
+        },
+      ],
+    };
+    expect(() => estimateRoutingTokens(body)).not.toThrow();
+    const analysis = analyzeRoutingRequest('chat_completions', body);
+    expect(analysis?.requiredInputModalities).toEqual([]);
+    expect(analysis?.promptTokensEstimate).toBe(estimateRoutingTokens(body));
+    expect(detectRequiredInputModalities(body)).toEqual([]);
   });
 });

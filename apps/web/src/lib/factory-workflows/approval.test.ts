@@ -419,7 +419,7 @@ it('verifies the exact enrolled binding after sign-out using only the existing W
     throw new Error('Web authority database unavailable');
   });
   expect((await verify()).status).toBe(403);
-  expect(webDbRead).not.toHaveBeenCalled();
+  expect(webDbRead).toHaveBeenCalled();
   recover = () => Response.json({ grant_id: grantId });
   expect((await verify()).status).toBe(503);
   webDbRead.mockRestore();
@@ -436,8 +436,6 @@ it('refuses a changed pin and credentials outside the dedicated development hand
   await approveForDispatch();
   for (const override of [
     { userId: 'different-actor' },
-    { organizationId: crypto.randomUUID() },
-    { deployment: 'different-deployment' },
     { workflowRevision: binding.workflowRevision + 1 },
     { factory: { ...binding.factory, workspaceId: crypto.randomUUID() } },
     { factory: { ...binding.factory, workflowId: crypto.randomUUID() } },
@@ -449,6 +447,14 @@ it('refuses a changed pin and credentials outside the dedicated development hand
     const response = await verify(override);
     expect(response.status).toBe(403);
     await expect(response.json()).resolves.toEqual({ error: 'dispatch_denied' });
+  }
+  for (const override of [
+    { organizationId: crypto.randomUUID() },
+    { deployment: 'different-deployment' },
+  ]) {
+    const response = await verify(override);
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'forbidden' });
   }
   expect((await verify({}, { Authorization: 'Bearer unrelated-identity' })).status).toBe(401);
   for (const [name, value] of [
@@ -465,6 +471,34 @@ it('refuses a changed pin and credentials outside the dedicated development hand
   jest.mocked(factoryApprovalSetup).mockReturnValue(null);
   expect((await verify()).status).toBe(404);
   expect(recoverFactoryGrant).not.toHaveBeenCalled();
+});
+
+it('retries the exact issuing pin within the consent window without verifying it', async () => {
+  useLiveInventory();
+  expect((await handoff('begin')).status).toBe(200);
+  await pinFixtureGrantId();
+  createGrant.mockResolvedValueOnce({
+    kind: 'retryable',
+    reason: 'timeout',
+    retryAfterSeconds: null,
+  });
+  expect((await browserSubmit('approve')).status).toBe(303);
+
+  const response = await verify();
+  expect(response.status).toBe(503);
+  await expect(response.json()).resolves.toEqual({ error: 'dispatch_unavailable' });
+  expect((await verify({ grantId: crypto.randomUUID() })).status).toBe(403);
+  expect((await verify({ integrationId: crypto.randomUUID() })).status).toBe(403);
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + APPROVAL_WINDOW_MS);
+  expect((await verify()).status).toBe(403);
+  clock.mockRestore();
+  expect(recoverFactoryGrant).not.toHaveBeenCalled();
+
+  await expect((await handoff('status')).json()).resolves.toMatchObject({
+    status: 'approved',
+    grantId,
+  });
+  expect((await verify()).status).toBe(200);
 });
 
 it('refuses expired enrollment, cached inventory, and approvals missing a consent-time SSO pin', async () => {
@@ -549,9 +583,15 @@ it.each([false, true])(
       const before = await readApproval(key);
       expect((await verify({ grantId: crypto.randomUUID() })).status).toBe(403);
       expect(await readApproval(key)).toEqual(before);
-      return grantId;
+      return required ? grantId : null;
     });
     expect((await verify()).status).toBe(403);
+    expect(revokeFactoryGrant).toHaveBeenCalledWith(
+      setup,
+      expect.objectContaining({ phase: 'revoking' })
+    );
+    const key = approvalKey(appOrigin, setup.deployment, binding.factory.activationVersion);
+    expect(await readApproval(key)).toMatchObject({ phase: 'revoked' });
     await db
       .delete(organization_sso_domains)
       .where(eq(organization_sso_domains.organization_id, binding.organizationId));
@@ -560,6 +600,26 @@ it.each([false, true])(
     await expect((await handoff('status')).json()).resolves.toEqual({ status: 'revoked' });
   }
 );
+
+it('keeps an invalidated approval fenced if UTS revocation is unavailable and settles on status', async () => {
+  await approveForDispatch();
+  const domain = { organization_id: binding.organizationId, domain: 'factory.example' };
+  await db.insert(organization_sso_domains).values(domain);
+  jest.mocked(recoverFactoryGrant).mockResolvedValueOnce(null);
+  jest.mocked(revokeFactoryGrant).mockRejectedValueOnce(new Error('UTS unavailable'));
+
+  const response = await verify();
+  expect(response.status).toBe(403);
+  await expect(response.json()).resolves.toEqual({ error: 'dispatch_denied' });
+  const key = approvalKey(appOrigin, setup.deployment, binding.factory.activationVersion);
+  expect(await readApproval(key)).toMatchObject({ phase: 'revoking' });
+  await db
+    .delete(organization_sso_domains)
+    .where(eq(organization_sso_domains.organization_id, binding.organizationId));
+  expect((await verify()).status).toBe(403);
+  await expect((await handoff('status')).json()).resolves.toEqual({ status: 'revoked' });
+  expect(revokeFactoryGrant).toHaveBeenCalledTimes(2);
+});
 
 it('retries verification on inventory outage and never authorizes across concurrent revocation', async () => {
   const upstream = await approveForDispatch();

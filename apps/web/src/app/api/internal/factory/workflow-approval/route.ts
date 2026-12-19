@@ -111,11 +111,16 @@ async function approvalStatus(setup: FactoryApprovalSetup, key: string, record: 
   });
 }
 
+async function revokeOnSsoDrift(setup: FactoryApprovalSetup, key: string, record: Approval) {
+  const sso = await currentApprovalSso(record.binding.organizationId);
+  if (sso?.pin === record.ssoPolicyPin) return false;
+  await revokeApproval(key, record, row => revokeFactoryGrant(setup, row).catch(() => false));
+  return true;
+}
+
 async function verifyDispatch(setup: FactoryApprovalSetup, request: DispatchVerification) {
   const denied = () => reply({ error: 'dispatch_denied' }, 403);
-  if (request.deployment !== setup.deployment || request.organizationId !== setup.organizationId)
-    return denied();
-
+  const unavailable = () => reply({ error: 'dispatch_unavailable' }, 503);
   try {
     const key = approvalKey(
       setup.browser.appOrigin,
@@ -125,12 +130,11 @@ async function verifyDispatch(setup: FactoryApprovalSetup, request: DispatchVeri
     const record = await readApproval(key);
     if (
       !record ||
-      record.phase !== 'approved' ||
+      (record.phase !== 'approved' && record.phase !== 'issuing') ||
       !record.revision ||
       !record.ssoPolicyPin ||
       !sameBinding(record.binding, request) ||
-      !record.repository?.liveInventory ||
-      record.repository.associationId !== request.integrationId
+      record.repository?.associationId !== request.integrationId
     ) {
       return denied();
     }
@@ -141,27 +145,27 @@ async function verifyDispatch(setup: FactoryApprovalSetup, request: DispatchVeri
       environment: 'development',
     });
     if (request.grantId !== expectedGrantId) return denied();
+    if (record.phase === 'issuing') return Date.now() < record.expiresAt ? unavailable() : denied();
+    if (!record.repository.liveInventory) return denied();
 
     const grantId = await recoverFactoryGrant(setup, record, { requireExplicitRefusal: true });
-    if (grantId === null) return denied();
-    if (grantId !== expectedGrantId) throw new Error('Unexpected recovered grant');
-    const current = await currentRepository(record.binding, record.repository);
+    if (grantId !== null && grantId !== expectedGrantId) return unavailable();
+    const current =
+      grantId === null ? null : await currentRepository(record.binding, record.repository);
     if (
       !current?.repository.liveInventory ||
       !sameRepository(record.repository, current.repository)
-    )
-      return denied();
-    const sso = await currentApprovalSso(record.binding.organizationId);
-    if (sso?.pin !== record.ssoPolicyPin) {
-      // Fence this activation immediately; the consent status/revoke flow settles the UTS revocation.
-      await transitionApproval(key, record, 'revoking');
+    ) {
+      // Preserve the confirmed refusal even if checking or recording SSO drift fails.
+      await revokeOnSsoDrift(setup, key, record).catch(() => undefined);
       return denied();
     }
+    if (await revokeOnSsoDrift(setup, key, record)) return denied();
     const latest = await readApproval(key);
     if (latest?.phase !== 'approved' || latest.revision !== record.revision) return denied();
     return reply({ status: 'verified', ...request });
   } catch {
-    return reply({ error: 'dispatch_unavailable' }, 503);
+    return unavailable();
   }
 }
 
@@ -175,17 +179,17 @@ export async function POST(request: Request) {
       return reply({ error: 'unauthorized' }, 401);
     const body = handoffRequestSchema.safeParse(await readBoundedJson(request, 4096));
     if (!body.success) return reply({ error: 'invalid_request' }, 400);
+    if (
+      body.data.deployment !== setup.deployment ||
+      body.data.organizationId !== setup.organizationId
+    ) {
+      return reply({ error: 'forbidden' }, 403);
+    }
     if (body.data.action === 'verify') {
       const { action: _action, ...verification } = body.data;
       return await verifyDispatch(setup, verification);
     }
     const { action, ...binding } = body.data;
-    if (
-      binding.deployment !== setup.deployment ||
-      binding.organizationId !== setup.organizationId
-    ) {
-      return reply({ error: 'forbidden' }, 403);
-    }
 
     const activation = binding.factory.activationVersion;
     const key = approvalKey(setup.browser.appOrigin, setup.deployment, activation);

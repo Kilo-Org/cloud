@@ -4,7 +4,7 @@
  * must match what the store actually wrote.
  */
 import { DatabaseSync } from 'node:sqlite';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import type { PaidBillingEnv } from './paid-billing';
 import {
@@ -874,13 +874,20 @@ describe('admin progress', () => {
 });
 
 /** A worker env whose only external call is the billing ledger, answered by the stub. */
-function adminEnv() {
+function adminEnv(options: { cancelFetch?: (request: Request) => Promise<Response> } = {}) {
+  const cancelFetch =
+    options.cancelFetch ??
+    (async () => Response.json({ cancelled: false, state: 'not_running' }, { status: 200 }));
   return {
     env: {
       BENCH_DB: db,
       KILO_WEB_API_BASE_URL: 'https://web.test',
       INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
-    } as unknown as PaidBillingEnv,
+      BENCH_RUNNER: {
+        idFromName: (name: string) => name,
+        get: () => ({ fetch: cancelFetch }),
+      },
+    } as unknown as PaidBillingEnv & Pick<Env, 'BENCH_RUNNER'>,
     fetchImpl: (async () =>
       new Response(
         JSON.stringify({
@@ -1033,6 +1040,63 @@ describe('admin pause', () => {
     const afterPause = await readPaidBenchmarkAdminRequest(db, REQUEST);
     expect(afterPause?.chargedMicrodollars).toBe(700);
     expect(afterPause?.billedModelRequests).toBe(1);
+  });
+
+  it('signals a running container immediately when pausing', async () => {
+    await seedAdmittingCase();
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs (
+          id, kind, status, started_at, min_accuracy, switch_cost_factor, max_concurrency,
+          engine_identity, repetitions, purpose, measurement_revision
+        ) VALUES ('exec-1', 'decider', 'running', '2026-11-20T12:00:00.000Z', 0.7, 0.5, 4, ?, 1, 'user', 3)`
+      )
+      .run(ENGINE);
+    sqlite
+      .prepare(
+        `INSERT INTO scheduler_chunks (
+          id, run_id, model, variant, providers, rep, chunk, case_ids, status, token, slot,
+          lease_until, available_at, attempts
+        ) VALUES ('chunk-1', 'exec-1', 'openai/gpt-test', '', '[]', 0, 0, '["case-1"]',
+          'active', 'token-1', 7, ?, 0, 0)`
+      )
+      .run(Date.now() + 600_000);
+    const startedAt = Date.parse('2026-11-20T12:01:00.000Z');
+    sqlite
+      .prepare(
+        `INSERT INTO scheduler_executions (
+          run_id, model, variant, rep, case_id, token, started_at
+        ) VALUES ('exec-1', 'openai/gpt-test', '', 0, 'case-1', 'token-1', ?)`
+      )
+      .run(startedAt);
+    const cancelFetch = vi.fn(async (_request: Request) =>
+      Response.json({ cancelled: true, state: 'killed' }, { status: 200 })
+    );
+    const { env, fetchImpl } = adminEnv({ cancelFetch });
+
+    expect(await pausePaidBenchmarkAdminRequest(env, REQUEST, { fetchImpl })).toBe('paused');
+
+    expect(cancelFetch).toHaveBeenCalledTimes(1);
+    const request = cancelFetch.mock.calls[0]?.[0];
+    if (!request) throw new Error('no cancel request');
+    expect(request.method).toBe('POST');
+    expect(request.url).toBe('http://container/cancel');
+    expect(await request.json()).toEqual({
+      execution: {
+        runId: 'exec-1',
+        model: 'openai/gpt-test',
+        variant: '',
+        rep: 0,
+        caseId: 'case-1',
+        token: 'token-1',
+        attemptStartedAt: startedAt,
+      },
+    });
+    expect(
+      sqlite
+        .prepare('SELECT status FROM paid_benchmark_cancellations WHERE case_id = ?')
+        .get('case-1')
+    ).toEqual({ status: 'delivered' });
   });
 
   it('is idempotent and refuses to pause a closed request', async () => {

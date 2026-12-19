@@ -694,6 +694,18 @@ describe('startRun — registry-backed decider runs', () => {
     expect(getLatestSummariesByModel).not.toHaveBeenCalled();
   });
 
+  it('persists the admission marker it generates when starting a run', async () => {
+    await startRun(env, 'decider', {
+      purpose: 'platform',
+      entries: [{ model: 'platform/a', variant: null }],
+    });
+
+    const [, runArg] = vi.mocked(insertRun).mock.calls[0];
+    expect(runArg.admission_marker).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+    );
+  });
+
   it.each(['platform', 'user'] as const)(
     'snapshots zero reserved concurrency for a %s run',
     async purpose => {
@@ -2718,13 +2730,26 @@ it('dispatches every claim of one scheduler pass and stops when a pass claims no
     expect.any(String),
     expect.any(Object)
   );
-  expect(queueSend).toHaveBeenCalledTimes(3);
-  expect(queueSend).toHaveBeenCalledWith({
-    runId: 'decider-existing',
-    kind: 'decider',
-    model: 'platform/a',
-    claimId: 'claim-1',
-    claimToken: 'claim-token',
-  });
-  expect(queueSendBatch).not.toHaveBeenCalled();
+  expect(queueSend).toHaveBeenCalledTimes(1);
+  expect(queueSendBatch).toHaveBeenCalledTimes(1);
+  expect(queueSendBatch).toHaveBeenCalledWith([
+    {
+      body: {
+        runId: 'decider-existing',
+        kind: 'decider',
+        model: 'platform/a',
+        claimId: 'claim-1',
+        claimToken: 'claim-token',
+      },
+    },
+    {
+      body: {
+        runId: 'decider-existing',
+        kind: 'decider',
+        model: 'platform/a',
+        claimId: 'claim-2',
+        claimToken: 'claim-token-2',
+      },
+    },
+  ]);
 });

@@ -454,6 +454,7 @@ export async function insertRun(
     engine_identity: string;
     measurement_revision?: number;
     purpose?: BenchmarkRunPurpose;
+    admission_marker?: string;
   },
   models: RunModelRow[],
   carriedSummaries: BenchmarkModelSummary[],
@@ -483,7 +484,7 @@ export async function insertRun(
     // run admitted by an older image during the deploy overlap stays NULL and is never
     // claimable, initializable or dispatchable — and is exactly what `--legacy-residue`
     // reports. A classifier run needs it too: nothing retires an unmarked classifier row.
-    admission_marker: crypto.randomUUID(),
+    admission_marker: run.admission_marker ?? crypto.randomUUID(),
   } satisfies typeof benchmarkRuns.$inferInsert;
 
   const dependents = [];

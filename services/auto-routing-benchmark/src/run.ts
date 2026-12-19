@@ -345,6 +345,59 @@ export const BENCHMARK_CLASSIFIER_PARALLELISM = 80;
 // must be sliced.
 const QUEUE_SEND_BATCH_LIMIT = 100;
 
+// `benchmark_cutover` is an immutable singleton row: once written it never moves. Cache
+// only non-null timestamps so an absent row (or a failed read, which is never inserted)
+// stays fail-closed. Keyed by the binding object because one isolate can serve more than
+// one D1 database in tests and workers.
+const BENCHMARK_CUTOVER_CACHE_MAX_ENTRIES = 32;
+const BENCHMARK_CUTOVER_CACHE_TTL_MS = 60_000;
+type BenchmarkCutoverCacheEntry = { cutoverAt: string; expiresAt: number };
+const benchmarkCutoverCache = new Map<D1Database, BenchmarkCutoverCacheEntry>();
+
+/** Drops cached cutover timestamps for one binding, or all bindings when omitted. */
+export function invalidateBenchmarkCutoverCache(db?: D1Database): void {
+  if (db) benchmarkCutoverCache.delete(db);
+  else benchmarkCutoverCache.clear();
+}
+
+function cacheBenchmarkCutover(db: D1Database, cutoverAt: string): void {
+  if (
+    !benchmarkCutoverCache.has(db) &&
+    benchmarkCutoverCache.size >= BENCHMARK_CUTOVER_CACHE_MAX_ENTRIES
+  ) {
+    const oldest = benchmarkCutoverCache.keys().next().value;
+    if (oldest !== undefined) benchmarkCutoverCache.delete(oldest);
+  }
+  benchmarkCutoverCache.set(db, {
+    cutoverAt,
+    expiresAt: Date.now() + BENCHMARK_CUTOVER_CACHE_TTL_MS,
+  });
+}
+
+function readCachedCutoverValue(db: D1Database): string | null {
+  const cached = benchmarkCutoverCache.get(db);
+  if (!cached) return null;
+  if (cached.expiresAt > Date.now()) return cached.cutoverAt;
+  benchmarkCutoverCache.delete(db);
+  return null;
+}
+
+async function readCachedBenchmarkCutover(db: D1Database): Promise<string | null> {
+  const cached = readCachedCutoverValue(db);
+  if (cached !== null) return cached;
+  const cutoverAt = await readBenchmarkCutover(db);
+  if (cutoverAt !== null) cacheBenchmarkCutover(db, cutoverAt);
+  return cutoverAt;
+}
+
+async function ensureCachedBenchmarkCutover(db: D1Database): Promise<string> {
+  const cached = readCachedCutoverValue(db);
+  if (cached !== null) return cached;
+  const cutoverAt = await ensureBenchmarkCutover(db);
+  cacheBenchmarkCutover(db, cutoverAt);
+  return cutoverAt;
+}
+
 // Enqueues messages in sendBatch-sized slices. A mid-dispatch failure leaves a
 // partially-enqueued run that can never reach its expected result count, so the
 // run is marked failed (surfacing in the admin panel) before the throw
@@ -757,7 +810,7 @@ export async function publishPlatformRoutingTable(
   const desiredKeys = new Set(desired.map(pair => exactPairKey(pair.model, pair.variant)));
   // Fail closed when the cutover marker is unreadable: a worker that cannot tell whether
   // this pool predates the paid cutover must not rebuild the live artifact.
-  const cutoverAt = await readBenchmarkCutover(env.BENCH_DB).catch(() => null);
+  const cutoverAt = await readCachedBenchmarkCutover(env.BENCH_DB).catch(() => null);
   if (cutoverAt === null) {
     console.log(JSON.stringify({ event: 'routing_table_publish_skipped_no_cutover', router }));
     return null;
@@ -1363,6 +1416,10 @@ export async function startRun(
     reasoning_effort: entry.variant,
   }));
 
+  // Generate the admission marker once so the immediate-completion snapshot agrees with the
+  // value `insertRun` persists. The insert stamps it when the row commits.
+  const admissionMarker = crypto.randomUUID();
+
   try {
     const admission = await insertRun(
       env.BENCH_DB,
@@ -1385,6 +1442,7 @@ export async function startRun(
         engine_identity: engineIdentity,
         measurement_revision: ACTIVE_MEASUREMENT_REVISION,
         purpose,
+        admission_marker: admissionMarker,
       },
       runModelRows,
       carriedSummaries
@@ -1447,6 +1505,7 @@ export async function startRun(
         bestAccuracySwitchThreshold: policy.bestAccuracySwitchThreshold,
         benchmarkUserId: benchmarkIdentity.benchmarkUserId,
         benchmarkOrgId: benchmarkIdentity.benchmarkOrgId,
+        admissionMarker,
         models: runModelRows,
         repetitions,
         classifierMaxP95LatencyMs: kind === 'classifier' ? policy.classifierMaxP95LatencyMs : null,
@@ -1539,7 +1598,7 @@ export async function drainQueue(
   // deploy may measure. Without it, do nothing rather than schedule legacy work.
   let cutoverAt: string;
   try {
-    cutoverAt = await ensureBenchmarkCutover(env.BENCH_DB);
+    cutoverAt = await ensureCachedBenchmarkCutover(env.BENCH_DB);
   } catch (error) {
     console.warn(
       JSON.stringify({
@@ -1853,23 +1912,46 @@ async function dispatchClaims(
     options.token ?? crypto.randomUUID(),
     { leaseHeld: options.leaseHeld, state }
   );
-  for (const [index, claim] of claims.entries()) {
-    try {
-      await env.BENCH_QUEUE.send({
-        runId: claim.run_id,
-        kind: 'decider',
-        model: claim.model,
-        claimId: claim.id,
-        claimToken: claim.token,
-      });
-    } catch (error) {
-      for (const unsent of claims.slice(index)) {
-        // The claim never reached a worker, so no execution happened on it. A release that
-        // reaches the no-model-call bound fails the block in place; the run's next dispatch
-        // pass records its lane failure with the other terminal chunks.
-        await deferNoModelCallChunk(env.BENCH_DB, unsent.id, unsent.token, Date.now());
+  const toMessage = (claim: (typeof claims)[number]) => ({
+    runId: claim.run_id,
+    kind: 'decider' as const,
+    model: claim.model,
+    claimId: claim.id,
+    claimToken: claim.token,
+  });
+  const sendBatch = (env.BENCH_QUEUE as Partial<Pick<Queue<BenchmarkJobMessage>, 'sendBatch'>>)
+    .sendBatch;
+  if (typeof sendBatch === 'function') {
+    for (let i = 0; i < claims.length; i += QUEUE_SEND_BATCH_LIMIT) {
+      try {
+        await sendBatch.call(
+          env.BENCH_QUEUE,
+          claims.slice(i, i + QUEUE_SEND_BATCH_LIMIT).map(claim => ({ body: toMessage(claim) }))
+        );
+      } catch (error) {
+        for (const unsent of claims.slice(i)) {
+          // A rejected batch can deliver part of its slice, and a delivered claim can already
+          // have moved to `active`. Release only claims that are still `queued`, so a live
+          // execution's claim is never reset underneath it. A release that reaches the
+          // no-model-call bound fails the block in place; the run's next dispatch pass
+          // records its lane failure with the other terminal chunks.
+          await deferNoModelCallChunk(env.BENCH_DB, unsent.id, unsent.token, Date.now(), true);
+        }
+        throw error;
       }
-      throw error;
+    }
+  } else {
+    for (const [index, claim] of claims.entries()) {
+      try {
+        await env.BENCH_QUEUE.send(toMessage(claim));
+      } catch (error) {
+        for (const unsent of claims.slice(index)) {
+          // An ambiguous send failure can still have enqueued the claim, so only a claim
+          // that is still `queued` is released.
+          await deferNoModelCallChunk(env.BENCH_DB, unsent.id, unsent.token, Date.now(), true);
+        }
+        throw error;
+      }
     }
   }
   return { count: claims.length, activeSlots: state.activeSlots };
@@ -1935,7 +2017,7 @@ export async function dispatchScheduler(env: Env, ctx?: SecretsExecutionContext)
     // schedule anything (it cannot tell legacy work from admitted work).
     let cutoverAt: string;
     try {
-      cutoverAt = await ensureBenchmarkCutover(env.BENCH_DB);
+      cutoverAt = await ensureCachedBenchmarkCutover(env.BENCH_DB);
     } catch (error) {
       console.warn(
         JSON.stringify({ event: 'benchmark_cutover_unavailable', ...formatError(error) })
@@ -2026,6 +2108,52 @@ export async function dispatchScheduler(env: Env, ctx?: SecretsExecutionContext)
 }
 
 /**
+ * Refill free scheduler slots after a chunk completion without running the full maintenance
+ * pass (legacy retirement, cancellation delivery, lease recovery, settled-run sweeps and run
+ * initialization). Those stay on the cron, wake, start and dead-letter paths.
+ */
+export async function refillScheduledClaims(env: Env): Promise<void> {
+  const dispatchToken = crypto.randomUUID();
+  if (!(await acquireDispatchLease(env.BENCH_DB, dispatchToken, Date.now()))) return;
+  let leaseHeld = true;
+  const release = async () => {
+    if (!leaseHeld) return;
+    leaseHeld = false;
+    await releaseDispatchLease(env.BENCH_DB, dispatchToken);
+  };
+  try {
+    let cutoverAt: string | null;
+    try {
+      cutoverAt = await readCachedBenchmarkCutover(env.BENCH_DB);
+    } catch (error) {
+      console.warn(
+        JSON.stringify({ event: 'benchmark_cutover_unavailable', ...formatError(error) })
+      );
+      return;
+    }
+    if (cutoverAt === null) return;
+    const { config } = resolveSchedulerConfig(
+      env.BENCHMARK_SCHEDULER_CONFIG,
+      (await getSchedulerOverrides(env.BENCH_DB)).overrides
+    );
+    const { count, activeSlots } = await dispatchClaims(env, config, {
+      token: dispatchToken,
+      leaseHeld: true,
+    });
+    console.log(
+      JSON.stringify({
+        event: 'benchmark_scheduler_refilled',
+        activeSlots,
+        slots: config.slots,
+        claimed: count,
+      })
+    );
+  } finally {
+    await release();
+  }
+}
+
+/**
  * Retire every decider run without a paid-flow admission marker. Its pending/claimed work
  * is legacy measurement the deploy must not schedule: the run is failed (so no dispatcher
  * claims its chunks and `recoverChunks` completes them) and its registry claims are parked
@@ -2061,6 +2189,8 @@ async function retireLegacyRuns(env: Env, cutoverAt: string): Promise<number> {
   return ids.length;
 }
 
+export type PaidCancellationDeliveryEnv = Pick<Env, 'BENCH_DB' | 'BENCH_RUNNER'>;
+
 /**
  * Deliver durable cancellation intents to the container that runs them. The payer set and
  * the case run were already fenced in the transaction that wrote the intent, so this pass
@@ -2073,7 +2203,7 @@ async function retireLegacyRuns(env: Env, cutoverAt: string): Promise<number> {
  * only leaves the intent pending — nothing here can create new work.
  */
 export async function deliverPaidCaseCancellations(
-  env: Env,
+  env: PaidCancellationDeliveryEnv,
   scope: {
     requestId?: string;
     executorRunId?: string;
@@ -2884,14 +3014,10 @@ async function processScheduledChunk(
     }
     // An already-delivered queue message can outlive the deploy that scheduled it, so the
     // claim itself re-checks the cutover: a run that started before it is finished here
-    // without a container, a provider call or a lane failure.
-    const runAdmitted = await env.BENCH_DB.prepare(
-      'SELECT admission_marker FROM benchmark_runs WHERE id = ?'
-    )
-      .bind(claim.run_id)
-      .first<{ admission_marker: string | null }>();
-    const cutoverAt = await readBenchmarkCutover(env.BENCH_DB);
-    if (cutoverAt === null || !runAdmitted?.admission_marker) {
+    // without a container, a provider call or a lane failure. The run snapshot already
+    // carries the admission marker from `getRunWithModels`.
+    const cutoverAt = await readCachedBenchmarkCutover(env.BENCH_DB);
+    if (cutoverAt === null || !state.admissionMarker) {
       await markRunFailed(
         env.BENCH_DB,
         claim.run_id,
@@ -3150,7 +3276,7 @@ async function processScheduledChunk(
       })
     );
   }
-  await dispatchScheduler(env, ctx);
+  await refillScheduledClaims(env);
   // Run accounting reads every case result of the run, so it only runs once the
   // run's scheduled work has settled. Dispatch's settled-run sweep and the
   // dead-letter path stay responsible for settling runs that never complete.
@@ -3392,6 +3518,7 @@ type RunState = {
   bestAccuracySwitchThreshold: number;
   benchmarkUserId: string | null;
   benchmarkOrgId: string | null;
+  admissionMarker: string | null;
   models: RunModelRow[];
   repetitions: number;
   classifierMaxP95LatencyMs: number | null;
@@ -3414,6 +3541,7 @@ export async function getRunState(env: Env, runId: string): Promise<RunState> {
     bestAccuracySwitchThreshold: run.best_accuracy_switch_threshold,
     benchmarkUserId: run.benchmark_user_id,
     benchmarkOrgId: run.benchmark_org_id,
+    admissionMarker: run.admission_marker,
     models,
     repetitions: run.repetitions,
     classifierMaxP95LatencyMs: run.classifier_max_p95_latency_ms,

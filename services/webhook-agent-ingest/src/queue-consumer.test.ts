@@ -157,8 +157,10 @@ describe('existing Cloud Agent chat delivery', () => {
           })
         : new Response(null, { status });
     });
+    const cache = { get: vi.fn(async () => null as string | null), put: vi.fn() };
     const env = {
       ...makeEnv(),
+      WEBHOOK_TOKEN_CACHE: cache,
       TRIGGER_DO: { idFromName: (name: string) => name, get: () => stub },
       CLOUD_AGENT: { fetch },
     } as unknown as Env;
@@ -1782,7 +1784,7 @@ describe('queue consumer secrets source', () => {
     await h.deliver();
 
     expect(h.calls.map(call => new URL(call.url).pathname)).toEqual(['/trpc/send']);
-    expect(h.calls[0]?.headers.get('authorization')).toBe('Bearer test-token');
+    expect(h.calls[0]?.headers.get('authorization')).toBe('Bearer cached-token');
     expect(h.calls[0]?.headers.has('x-internal-api-key')).toBe(false);
     expect(h.calls[0]?.headers.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER)).toBe(false);
     expect(h.calls[0]?.headers.has(BALANCE_BYPASS_AUTHORIZATION_HEADER)).toBe(false);

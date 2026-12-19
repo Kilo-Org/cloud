@@ -13,9 +13,9 @@ import type { RequestUpdates } from './db/types';
 import { getWorkerDb } from './db/queries';
 import {
   CreatorExecutionAuthorizationError,
-  getTokenMintingService,
   PersonalExecutionAuthorizationError,
 } from './services/token-minting-service';
+import { getOrMintToken } from './services/token-cache';
 import { renderPromptTemplate } from './util/prompt-template';
 
 export class ExistingChatDeliveryError extends Error {
@@ -70,31 +70,33 @@ export async function deliverExistingChatMessage(
     throw new ExistingChatDeliveryError('Set a mode and model for the existing chat trigger.');
   }
 
-  const failure = await checkWorkspaceChatTarget(getWorkerDb(env.HYPERDRIVE.connectionString), {
-    cloudAgentSessionId,
-    userId,
-    organizationId: config.orgId,
-  });
-  if (failure) throw new ExistingChatDeliveryError(workspaceChatTargetErrors[failure]);
+  const [workspaceResult, tokenResult] = await Promise.allSettled([
+    checkWorkspaceChatTarget(getWorkerDb(env.HYPERDRIVE.connectionString), {
+      cloudAgentSessionId,
+      userId,
+      organizationId: config.orgId,
+    }),
+    getOrMintToken(env, config),
+  ]);
 
-  const { token } = await getTokenMintingService(env)
-    .mintToken({
-      userId: config.userId,
-      orgId: config.orgId,
-      executionUserId: config.executionUserId,
-      triggerId: config.triggerId,
-    })
-    .catch((error: unknown) => {
-      if (error instanceof PersonalExecutionAuthorizationError) {
-        throw new ExistingChatDeliveryError(
-          'The owner of the target Cloud Agent chat is blocked or no longer exists.'
-        );
-      }
-      if (error instanceof CreatorExecutionAuthorizationError) {
-        throw new ExistingChatDeliveryError(error.message);
-      }
-      throw error;
-    });
+  if (workspaceResult.status === 'rejected') throw workspaceResult.reason;
+  if (workspaceResult.value) {
+    throw new ExistingChatDeliveryError(workspaceChatTargetErrors[workspaceResult.value]);
+  }
+
+  if (tokenResult.status === 'rejected') {
+    const error: unknown = tokenResult.reason;
+    if (error instanceof PersonalExecutionAuthorizationError) {
+      throw new ExistingChatDeliveryError(
+        'The owner of the target Cloud Agent chat is blocked or no longer exists.'
+      );
+    }
+    if (error instanceof CreatorExecutionAuthorizationError) {
+      throw new ExistingChatDeliveryError(error.message);
+    }
+    throw error;
+  }
+  const { token } = tokenResult.value;
 
   const saveRequest = (updates: RequestUpdates) => stub.updateRequest(request.id, updates);
   if (request.processStatus === 'captured') {

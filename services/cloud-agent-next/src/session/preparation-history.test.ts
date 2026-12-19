@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
+  appendUtf8Tail,
   cloudStatusForPreparingEvent,
+  createPreparationOutputBuffer,
   finalizeOtherRunningAttemptsForMessage,
   finalizePreparationAttempt,
   getPreparationSnapshots,
@@ -8,8 +10,11 @@ import {
   materializePreparationEvent,
   readPreparationAttempt,
   reconcileStalePreparationAttempts,
+  utf8Tail,
+  type PreparationOutputBufferEntry,
 } from './preparation-history.js';
 import { readPreparationSteps } from './preparation-history.js';
+import type { EventQueries } from './queries/index.js';
 import {
   createMemoryEventQueries,
   readAttempt,
@@ -369,6 +374,185 @@ describe('listPreparationAttempts', () => {
     expect(outputTail).toBe('listening on 4096');
     expect(attempts[0]?.steps).toEqual([stepWithoutOutput]);
     expect(attempts[1]?.steps.map(step => step.status)).toEqual(['completed']);
+  });
+
+  it('reads all attempts and steps with a single prefix query', () => {
+    const base = createMemoryEventQueries();
+    const prefixes: string[] = [];
+    const eventQueries = {
+      ...base,
+      findByEntityPrefix: (prefix: string) => {
+        prefixes.push(prefix);
+        return base.findByEntityPrefix(prefix);
+      },
+    } as unknown as EventQueries;
+    seedRunningAttempt(eventQueries, { attemptId: 'attempt-1', startedAt: 1000 });
+    seedRunningAttempt(eventQueries, { attemptId: 'attempt-2', startedAt: 2000 });
+
+    const attempts = listPreparationAttempts(eventQueries);
+
+    expect(prefixes).toEqual(['preparation/attempt/']);
+    expect(attempts.map(attempt => attempt.id)).toEqual(['attempt-1', 'attempt-2']);
+    expect(attempts.every(attempt => attempt.steps.length === 1)).toBe(true);
+  });
+});
+
+describe('UTF-8 output tail boundaries', () => {
+  it('truncates on UTF-8 code point boundaries for multibyte and surrogate pairs', () => {
+    expect(utf8Tail('abcde', 4)).toEqual({ text: 'bcde', truncated: true });
+    expect(utf8Tail('é', 1)).toEqual({ text: '', truncated: true });
+    expect(utf8Tail('é', 2)).toEqual({ text: 'é', truncated: false });
+    expect(utf8Tail('a😀b', 4)).toEqual({ text: 'b', truncated: true });
+    expect(appendUtf8Tail('ab', 'cd', 4)).toEqual({ text: 'abcd', truncated: false });
+    expect(appendUtf8Tail('abcd', 'e', 4)).toEqual({ text: 'bcde', truncated: true });
+    expect(appendUtf8Tail('abcd', 'efgh', 4)).toEqual({ text: 'efgh', truncated: true });
+    expect(appendUtf8Tail('a😀', 'b', 4)).toEqual({ text: 'b', truncated: true });
+    // The surrogate pair spans the old tail and the appended chunk.
+    expect(appendUtf8Tail('a\ud83d', '\ude00b', 4)).toEqual({ text: 'b', truncated: true });
+  });
+
+  it('preserves outputTruncated and exact tail when chunks cross the 64 KB boundary', () => {
+    const eventQueries = createMemoryEventQueries();
+    const { attemptId } = seedRunningAttempt(eventQueries);
+    const emojiChunks = '😀'.repeat(16_384);
+
+    materializePreparationEvent(eventQueries, storedEvent(2000), {
+      version: 2,
+      attemptId,
+      triggerMessageId: 'msg-1',
+      revision: 3,
+      timestamp: 2000,
+      step: 'kilo_server',
+      message: 'Starting Kilo',
+      action: 'step_output',
+      stepId: 'phase:kilo_server',
+      output: emojiChunks,
+    });
+    materializePreparationEvent(eventQueries, storedEvent(2100), {
+      version: 2,
+      attemptId,
+      triggerMessageId: 'msg-1',
+      revision: 4,
+      timestamp: 2100,
+      step: 'kilo_server',
+      message: 'Starting Kilo',
+      action: 'step_output',
+      stepId: 'phase:kilo_server',
+      output: 'é',
+    });
+
+    const step = readStep(eventQueries, attemptId, 'phase:kilo_server');
+    expect(step.outputTail).toBe(`${'😀'.repeat(16_383)}é`);
+    expect(step.outputTruncated).toBe(true);
+  });
+});
+
+describe('createPreparationOutputBuffer', () => {
+  it('coalesces streamed output chunks into one materialized upsert pair per flush', () => {
+    const base = createMemoryEventQueries();
+    let upserts = 0;
+    const eventQueries = {
+      ...base,
+      upsert: (params: Parameters<EventQueries['upsert']>[0]) => {
+        upserts += 1;
+        return base.upsert(params);
+      },
+    } as unknown as EventQueries;
+    const { attemptId } = seedRunningAttempt(eventQueries);
+    upserts = 0;
+    let revision = 3;
+    const buffer = createPreparationOutputBuffer({
+      flush: entries => {
+        for (const entry of entries) {
+          materializePreparationEvent(eventQueries, storedEvent(2000 + revision), {
+            version: 2,
+            attemptId,
+            triggerMessageId: 'msg-1',
+            revision: revision++,
+            timestamp: 2000 + revision,
+            step: 'kilo_server',
+            message: 'Starting Kilo',
+            action: 'step_output',
+            stepId: 'phase:kilo_server',
+            output: entry.output,
+          });
+        }
+      },
+    });
+
+    for (let index = 0; index < 50; index += 1) buffer.append('step', 'x');
+    expect(upserts).toBe(0);
+    buffer.flush();
+    expect(upserts).toBe(2);
+    expect(readStep(eventQueries, attemptId, 'phase:kilo_server').outputTail).toBe('x'.repeat(50));
+  });
+
+  it('bounds entries, per-entry bytes, and flushes on the TTL timer', () => {
+    vi.useFakeTimers();
+    try {
+      const flushed: PreparationOutputBufferEntry[] = [];
+      const buffer = createPreparationOutputBuffer({
+        flush: entries => flushed.push(...entries),
+        maxEntries: 2,
+        maxBytesPerEntry: 8,
+        flushMs: 50,
+      });
+
+      buffer.append('a', '1234');
+      buffer.append('a', '5678');
+      buffer.append('b', 'xy');
+      expect(flushed).toEqual([]);
+
+      buffer.append('c', 'z');
+      expect(flushed).toEqual([{ key: 'a', output: '12345678' }]);
+
+      buffer.append('b', '12345678');
+      expect(flushed).toEqual([
+        { key: 'a', output: '12345678' },
+        { key: 'b', output: 'xy' },
+      ]);
+
+      vi.advanceTimersByTime(50);
+      expect(flushed).toEqual([
+        { key: 'a', output: '12345678' },
+        { key: 'b', output: 'xy' },
+        { key: 'c', output: 'z' },
+        { key: 'b', output: '12345678' },
+      ]);
+
+      buffer.append('d', 'pending');
+      buffer.clear();
+      vi.advanceTimersByTime(50);
+      expect(flushed).toHaveLength(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('accounts for accumulated UTF-8 bytes across many coalesced chunks', () => {
+    const flushed: PreparationOutputBufferEntry[] = [];
+    const buffer = createPreparationOutputBuffer({
+      flush: entries => flushed.push(...entries),
+      maxBytesPerEntry: 100,
+      flushMs: 60_000,
+    });
+
+    // 16 emoji = 64 bytes, plus 36 ASCII characters = exactly 100 bytes.
+    for (let index = 0; index < 16; index += 1) buffer.append('step', '😀');
+    for (let index = 0; index < 36; index += 1) buffer.append('step', 'a');
+    expect(flushed).toEqual([]);
+
+    // One more four-byte emoji crosses the cap, flushing the exact 100-byte
+    // entry built from the 52 accumulated chunks without splitting a chunk.
+    buffer.append('step', '😀');
+    expect(flushed).toEqual([{ key: 'step', output: `${'😀'.repeat(16)}${'a'.repeat(36)}` }]);
+
+    buffer.flush();
+    expect(flushed).toEqual([
+      { key: 'step', output: `${'😀'.repeat(16)}${'a'.repeat(36)}` },
+      { key: 'step', output: '😀' },
+    ]);
+    buffer.clear();
   });
 });
 

@@ -10,6 +10,14 @@ import { logger } from '../logger.js';
 
 const OUTPUT_TAIL_MAX_BYTES = 65_536;
 
+/** Bounded pending setup-command output limits. */
+export const PREPARATION_OUTPUT_MAX_BYTES = OUTPUT_TAIL_MAX_BYTES;
+export const PREPARATION_OUTPUT_MAX_ENTRIES = 64;
+export const PREPARATION_OUTPUT_FLUSH_MS = 100;
+
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_DECODER = new TextDecoder();
+
 // attemptId is the value embedded in the `entity_id` key and, via
 // findByEntityPrefix, in a query prefix; triggerMessageId is persisted in the
 // event payload. Both are short ASCII identifiers in normal operation
@@ -58,15 +66,30 @@ function isPreparationEvent(data: unknown): data is PreparingEventDataV2 {
   );
 }
 
-function parseSnapshot(payload: string): PreparationSnapshot | null {
+function parseSnapshotWithAttemptId(
+  payload: string
+): { snapshot: PreparationSnapshot; attemptId: string | undefined } | null {
   try {
     const data: unknown = JSON.parse(payload);
     if (!isRecord(data)) return null;
+    const attemptId = typeof data.attemptId === 'string' ? data.attemptId : undefined;
     if (data.action === 'attempt_snapshot' && isRecord(data.attempt)) {
-      return { action: data.action, attempt: data.attempt as Omit<PreparationAttempt, 'steps'> };
+      return {
+        snapshot: {
+          action: data.action,
+          attempt: data.attempt as Omit<PreparationAttempt, 'steps'>,
+        },
+        attemptId,
+      };
     }
     if (data.action === 'step_snapshot' && isRecord(data.stepSnapshot)) {
-      return { action: data.action, stepSnapshot: data.stepSnapshot as PreparationStepSnapshot };
+      return {
+        snapshot: {
+          action: data.action,
+          stepSnapshot: data.stepSnapshot as PreparationStepSnapshot,
+        },
+        attemptId,
+      };
     }
   } catch {
     return null;
@@ -74,12 +97,242 @@ function parseSnapshot(payload: string): PreparationSnapshot | null {
   return null;
 }
 
-function utf8Tail(text: string, maxBytes: number): { text: string; truncated: boolean } {
-  const bytes = new TextEncoder().encode(text);
+function parseSnapshot(payload: string): PreparationSnapshot | null {
+  return parseSnapshotWithAttemptId(payload)?.snapshot ?? null;
+}
+
+type Utf8CodePoint = { length: number; bytes: number; loneSurrogate: boolean };
+
+function utf8CodePointAt(text: string, index: number): Utf8CodePoint {
+  const code = text.charCodeAt(index);
+  if (code < 0x80) return { length: 1, bytes: 1, loneSurrogate: false };
+  if (code < 0x800) return { length: 1, bytes: 2, loneSurrogate: false };
+  if (code >= 0xd800 && code <= 0xdbff) {
+    if (index + 1 < text.length) {
+      const next = text.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        return { length: 2, bytes: 4, loneSurrogate: false };
+      }
+    }
+    return { length: 1, bytes: 3, loneSurrogate: true };
+  }
+  if (code >= 0xdc00 && code <= 0xdfff) {
+    return { length: 1, bytes: 3, loneSurrogate: true };
+  }
+  return { length: 1, bytes: 3, loneSurrogate: false };
+}
+
+function scanUtf8(text: string): { bytes: number; hasLoneSurrogate: boolean } {
+  let bytes = 0;
+  let hasLoneSurrogate = false;
+  for (let index = 0; index < text.length;) {
+    const point = utf8CodePointAt(text, index);
+    bytes += point.bytes;
+    hasLoneSurrogate ||= point.loneSurrogate;
+    index += point.length;
+  }
+  return { bytes, hasLoneSurrogate };
+}
+
+export function utf8Tail(text: string, maxBytes: number): { text: string; truncated: boolean } {
+  if (text.length === 0) return { text, truncated: false };
+  if (text.length <= maxBytes && isAscii(text)) return { text, truncated: false };
+  // Every UTF-16 code unit encodes to at most three UTF-8 bytes.
+  if (text.length * 3 <= maxBytes) return { text, truncated: false };
+  const bytes = UTF8_ENCODER.encode(text);
   if (bytes.length <= maxBytes) return { text, truncated: false };
   let start = bytes.length - maxBytes;
   while (start < bytes.length && (bytes[start] & 0b1100_0000) === 0b1000_0000) start++;
-  return { text: new TextDecoder().decode(bytes.subarray(start)), truncated: true };
+  return { text: UTF8_DECODER.decode(bytes.subarray(start)), truncated: true };
+}
+
+/**
+ * Append to an already-truncated UTF-8 tail without re-encoding or decoding
+ * the whole retained tail. The result is byte-for-byte the same as
+ * `utf8Tail(existing + output, maxBytes)`.
+ */
+export function appendUtf8Tail(
+  existing: string | undefined,
+  output: string,
+  maxBytes: number
+): { text: string; truncated: boolean } {
+  const base = existing ?? '';
+  if (base.length === 0) return utf8Tail(output, maxBytes);
+  if (output.length === 0) return utf8Tail(base, maxBytes);
+
+  const baseLast = base.charCodeAt(base.length - 1);
+  const outputFirst = output.charCodeAt(0);
+  if (baseLast >= 0xd800 && baseLast <= 0xdbff && outputFirst >= 0xdc00 && outputFirst <= 0xdfff) {
+    // A surrogate pair can span the join; encoding the two halves separately
+    // would replace each half with U+FFFD instead of one four-byte character.
+    return utf8Tail(base + output, maxBytes);
+  }
+
+  if (isAscii(base) && isAscii(output)) {
+    const total = base.length + output.length;
+    if (total <= maxBytes) return { text: base + output, truncated: false };
+    if (output.length >= maxBytes) {
+      return { text: output.slice(output.length - maxBytes), truncated: true };
+    }
+    return {
+      text: base.slice(base.length - (maxBytes - output.length)) + output,
+      truncated: true,
+    };
+  }
+
+  if (output.length >= maxBytes) {
+    return { text: utf8Tail(output, maxBytes).text, truncated: true };
+  }
+
+  const baseScan = scanUtf8(base);
+  const outputScan = scanUtf8(output);
+  if (outputScan.bytes >= maxBytes) {
+    if (outputScan.bytes > maxBytes) {
+      return { text: utf8Tail(output, maxBytes).text, truncated: true };
+    }
+    // The whole output fits exactly, but decoding its UTF-8 bytes replaces any
+    // lone surrogate code unit with U+FFFD just like the combined tail does.
+    const text = outputScan.hasLoneSurrogate
+      ? UTF8_DECODER.decode(UTF8_ENCODER.encode(output))
+      : output;
+    return { text, truncated: true };
+  }
+  const totalBytes = baseScan.bytes + outputScan.bytes;
+  if (totalBytes <= maxBytes) return { text: base + output, truncated: false };
+  if (baseScan.hasLoneSurrogate || outputScan.hasLoneSurrogate) {
+    return utf8Tail(base + output, maxBytes);
+  }
+
+  // Drop whole code points until the remaining suffix fits in maxBytes.
+  // Skipping the code point that straddles the byte cutoff matches the
+  // continuation-byte skip in utf8Tail.
+  const drop = totalBytes - maxBytes;
+  let index = 0;
+  let dropped = 0;
+  while (index < base.length && dropped < drop) {
+    const point = utf8CodePointAt(base, index);
+    dropped += point.bytes;
+    index += point.length;
+  }
+  return { text: base.slice(index) + output, truncated: true };
+}
+
+export type PreparationOutputBufferEntry = { key: string; output: string };
+
+export type PreparationOutputBuffer = {
+  append(key: string, output: string): void;
+  flush(): void;
+  clear(): void;
+};
+
+/**
+ * Bounded coalescing buffer for streamed setup-command output. Output chunks
+ * for the same step are concatenated until the caller flushes (before any
+ * non-output setup event, lifecycle transition, or preparation read) or the
+ * timer fires. Pending bytes per entry and the number of pending entries are
+ * bounded, and a chunk that would exceed an entry's byte cap flushes first so
+ * no buffered payload grows past the cap.
+ */
+export function createPreparationOutputBuffer(input: {
+  flush: (entries: PreparationOutputBufferEntry[]) => void;
+  onFlushError?: (error: unknown) => void;
+  maxEntries?: number;
+  maxBytesPerEntry?: number;
+  flushMs?: number;
+}): PreparationOutputBuffer {
+  const maxEntries = input.maxEntries ?? PREPARATION_OUTPUT_MAX_ENTRIES;
+  const maxBytesPerEntry = input.maxBytesPerEntry ?? PREPARATION_OUTPUT_MAX_BYTES;
+  const flushMs = input.flushMs ?? PREPARATION_OUTPUT_FLUSH_MS;
+  const onFlushError = input.onFlushError ?? (() => {});
+  // Keep chunks separate and track the UTF-8 byte total incrementally so
+  // appending a chunk never rescans or flattens the accumulated entry.
+  const entries = new Map<string, { chunks: string[]; bytes: number }>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  function joinChunks(chunks: string[]): string {
+    return chunks.length === 1 ? chunks[0] : chunks.join('');
+  }
+
+  function reportFlush(entriesToFlush: PreparationOutputBufferEntry[]): void {
+    if (entriesToFlush.length === 0) return;
+    try {
+      input.flush(entriesToFlush);
+    } catch (error) {
+      onFlushError(error);
+    }
+  }
+
+  function arm(): void {
+    timer ??= setTimeout(() => {
+      timer = undefined;
+      flush();
+    }, flushMs);
+  }
+
+  function flushKey(key: string): void {
+    const entry = entries.get(key);
+    if (entry === undefined) return;
+    entries.delete(key);
+    if (entries.size === 0) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    reportFlush([{ key, output: joinChunks(entry.chunks) }]);
+  }
+
+  function flush(): void {
+    clearTimeout(timer);
+    timer = undefined;
+    if (entries.size === 0) return;
+    const batch: PreparationOutputBufferEntry[] = [];
+    for (const [key, entry] of entries) {
+      batch.push({ key, output: joinChunks(entry.chunks) });
+    }
+    entries.clear();
+    reportFlush(batch);
+  }
+
+  function append(key: string, output: string): void {
+    if (output.length === 0) return;
+    const outputBytes = scanUtf8(output).bytes;
+    const existing = entries.get(key);
+    if (existing === undefined) {
+      if (entries.size >= maxEntries) {
+        const oldest = entries.keys().next().value;
+        if (oldest !== undefined) flushKey(oldest);
+      }
+      if (outputBytes > maxBytesPerEntry) {
+        reportFlush([{ key, output }]);
+        return;
+      }
+      entries.set(key, { chunks: [output], bytes: outputBytes });
+      arm();
+      return;
+    }
+    // Keep memory bounded without splitting a chunk: flush the existing entry
+    // before replacing it when appending would push it past the byte cap.
+    if (existing.bytes + outputBytes > maxBytesPerEntry) {
+      flushKey(key);
+      if (outputBytes > maxBytesPerEntry) {
+        reportFlush([{ key, output }]);
+        return;
+      }
+      entries.set(key, { chunks: [output], bytes: outputBytes });
+      arm();
+      return;
+    }
+    existing.chunks.push(output);
+    existing.bytes += outputBytes;
+    arm();
+  }
+
+  function clear(): void {
+    clearTimeout(timer);
+    timer = undefined;
+    entries.clear();
+  }
+
+  return { append, flush, clear };
 }
 
 function isTerminal(
@@ -281,7 +534,7 @@ export function materializePreparationEvent(
         revision: data.revision,
       };
     } else if (data.action === 'step_output') {
-      const tail = utf8Tail(`${step.outputTail ?? ''}${data.output}`, OUTPUT_TAIL_MAX_BYTES);
+      const tail = appendUtf8Tail(step.outputTail, data.output, OUTPUT_TAIL_MAX_BYTES);
       step = {
         ...step,
         outputTail: tail.text,
@@ -334,6 +587,17 @@ export function readPreparationAttempt(
   return snapshot?.action === 'attempt_snapshot' ? snapshot.attempt : null;
 }
 
+function comparePreparationSteps(a: PreparationStepSnapshot, b: PreparationStepSnapshot): number {
+  if ((a.startedRevision === undefined) !== (b.startedRevision === undefined)) {
+    return a.startedRevision === undefined ? -1 : 1;
+  }
+  return (
+    (a.startedRevision ?? 0) - (b.startedRevision ?? 0) ||
+    a.startedAt - b.startedAt ||
+    a.id.localeCompare(b.id)
+  );
+}
+
 /** Read the materialized step snapshots of one attempt. */
 export function readPreparationSteps(
   eventQueries: EventQueries,
@@ -344,16 +608,7 @@ export function readPreparationSteps(
     const snapshot = parseSnapshot(row.payload);
     if (snapshot?.action === 'step_snapshot') steps.push(snapshot.stepSnapshot);
   }
-  return steps.sort((a, b) => {
-    if ((a.startedRevision === undefined) !== (b.startedRevision === undefined)) {
-      return a.startedRevision === undefined ? -1 : 1;
-    }
-    return (
-      (a.startedRevision ?? 0) - (b.startedRevision ?? 0) ||
-      a.startedAt - b.startedAt ||
-      a.id.localeCompare(b.id)
-    );
-  });
+  return steps.sort(comparePreparationSteps);
 }
 
 export function readLatestPreparationAttemptForMessage(
@@ -375,14 +630,48 @@ export function readLatestPreparationAttemptForMessage(
  * Step output is left out: only an opened step shows it, and the stream sends it.
  */
 export function listPreparationAttempts(eventQueries: EventQueries): PreparationAttempt[] {
-  const attempts: PreparationAttempt[] = [];
+  const attemptsById = new Map<
+    string,
+    { attempt?: Omit<PreparationAttempt, 'steps'>; steps: PreparationAttempt['steps'] }
+  >();
   for (const row of eventQueries.findByEntityPrefix('preparation/attempt/')) {
-    const snapshot = parseSnapshot(row.payload);
-    if (snapshot?.action !== 'attempt_snapshot') continue;
-    const steps = readPreparationSteps(eventQueries, snapshot.attempt.id).map(
-      ({ outputTail: _outputTail, outputTruncated: _outputTruncated, ...step }) => step
-    );
-    attempts.push({ ...snapshot.attempt, steps });
+    const parsed = parseSnapshotWithAttemptId(row.payload);
+    if (parsed === null) continue;
+    if (parsed.snapshot.action === 'attempt_snapshot') {
+      const existing = attemptsById.get(parsed.snapshot.attempt.id);
+      if (existing === undefined) {
+        attemptsById.set(parsed.snapshot.attempt.id, {
+          attempt: parsed.snapshot.attempt,
+          steps: [],
+        });
+      } else {
+        existing.attempt = parsed.snapshot.attempt;
+      }
+      continue;
+    }
+    const attemptId = parsed.attemptId;
+    if (attemptId === undefined) continue;
+    // Step output is left out: only an opened step shows it, so strip the tail
+    // as soon as the row is parsed instead of retaining discarded 64 KB strings.
+    const {
+      outputTail: _outputTail,
+      outputTruncated: _outputTruncated,
+      ...step
+    } = parsed.snapshot.stepSnapshot;
+    const existing = attemptsById.get(attemptId);
+    if (existing === undefined) {
+      // Attempt snapshots normally precede their steps in scan order; keep a
+      // placeholder so out-of-order rows still attach once the attempt is seen.
+      attemptsById.set(attemptId, { steps: [step] });
+      continue;
+    }
+    existing.steps.push(step);
+  }
+  const attempts: PreparationAttempt[] = [];
+  for (const entry of attemptsById.values()) {
+    if (entry.attempt === undefined) continue;
+    entry.steps.sort(comparePreparationSteps);
+    attempts.push({ ...entry.attempt, steps: entry.steps });
   }
   return attempts.sort((a, b) => a.startedAt - b.startedAt);
 }

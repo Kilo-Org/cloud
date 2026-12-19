@@ -36,6 +36,10 @@ export type SessionIngestRuntimeParent = {
 
 export const SESSION_INGEST_RUNTIME_PARENT_KEY = 'session_ingest_runtime_parent';
 
+/** Resolved parent lookups in the Session DO's memory are bounded by count and time. */
+export const SESSION_INGEST_RUNTIME_CACHE_MAX_ENTRIES = 64;
+export const SESSION_INGEST_RUNTIME_CACHE_TTL_MS = 60_000;
+
 /** A held token is used until this long before it expires, then minted again. */
 const RENEW_BEFORE_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 3_000;
@@ -48,6 +52,132 @@ type Storage = {
 
 /** The token minted last, held in the Session DO's memory only. */
 export type HeldRuntimeToken = { parentId: string; token: string; renewAt: number } | null;
+
+type CachedParentEntry = {
+  value: SessionIngestRuntimeTokenRequest | null;
+  version: number;
+  fetchedAt: number;
+};
+
+type ReadFlight = {
+  version: number;
+  promise: Promise<SessionIngestRuntimeTokenRequest | null>;
+};
+
+type MintFlight = {
+  version: number;
+  startedAt: number;
+  promise: Promise<MintAnswer>;
+};
+
+type StorageState = {
+  version: number;
+  readFlight: ReadFlight | null;
+  mintFlights: Map<string, MintFlight>;
+};
+
+/** LRU of resolved parent lookups (including absent parents), keyed by storage identity. */
+const parentCache = new Map<Storage, CachedParentEntry>();
+const storageStates = new WeakMap<Storage, StorageState>();
+
+function storageStateFor(storage: Storage): StorageState {
+  let state = storageStates.get(storage);
+  if (state === undefined) {
+    state = { version: 0, readFlight: null, mintFlights: new Map() };
+    storageStates.set(storage, state);
+  }
+  return state;
+}
+
+function readCachedParent(
+  storage: Storage,
+  version: number,
+  now: number
+): { value: SessionIngestRuntimeTokenRequest | null } | undefined {
+  const entry = parentCache.get(storage);
+  if (entry === undefined) return undefined;
+  if (
+    entry.version !== version ||
+    now < entry.fetchedAt ||
+    now - entry.fetchedAt >= SESSION_INGEST_RUNTIME_CACHE_TTL_MS
+  ) {
+    parentCache.delete(storage);
+    return undefined;
+  }
+  // Refresh recency so the bounded map evicts the least recently used storage.
+  parentCache.delete(storage);
+  parentCache.set(storage, entry);
+  return { value: entry.value };
+}
+
+function writeCachedParent(
+  storage: Storage,
+  value: SessionIngestRuntimeTokenRequest | null,
+  version: number,
+  now: number
+): void {
+  parentCache.delete(storage);
+  parentCache.set(storage, { value, version, fetchedAt: now });
+  while (parentCache.size > SESSION_INGEST_RUNTIME_CACHE_MAX_ENTRIES) {
+    const oldest = parentCache.keys().next().value;
+    if (oldest === undefined) break;
+    parentCache.delete(oldest);
+  }
+}
+
+/**
+ * Drops cached parent state and active coalesced reads/mints for a storage, bumping its version
+ * so work already in flight cannot repopulate the cache or the held token. Called on parent writes
+ * and when the Session DO wipes or resets its storage.
+ */
+export function invalidateSessionIngestRuntimeCache(
+  storage: Storage,
+  held?: { current: HeldRuntimeToken }
+): void {
+  parentCache.delete(storage);
+  const state = storageStates.get(storage);
+  if (state !== undefined) {
+    state.version += 1;
+    state.readFlight = null;
+    state.mintFlights.clear();
+  }
+  if (held !== undefined) held.current = null;
+}
+
+async function resolveParentRequest(
+  storage: Storage,
+  now: () => number
+): Promise<{ parent: SessionIngestRuntimeTokenRequest | null; version: number }> {
+  const state = storageStateFor(storage);
+  for (;;) {
+    const version = state.version;
+    const cached = readCachedParent(storage, version, now());
+    if (cached !== undefined) return { parent: cached.value, version };
+    const existing = state.readFlight;
+    if (existing !== null && existing.version === version) {
+      const parent = await existing.promise;
+      if (state.version !== version) continue;
+      writeCachedParent(storage, parent, version, now());
+      return { parent, version };
+    }
+    const promise = (async () => {
+      const parsed = SessionIngestRuntimeTokenRequestSchema.safeParse(
+        await storage.get<unknown>(SESSION_INGEST_RUNTIME_PARENT_KEY)
+      );
+      return parsed.success ? parsed.data : null;
+    })();
+    const flight: ReadFlight = { version, promise };
+    state.readFlight = flight;
+    try {
+      const parent = await promise;
+      if (state.version !== version) continue;
+      writeCachedParent(storage, parent, version, now());
+      return { parent, version };
+    } finally {
+      if (state.readFlight === flight) state.readFlight = null;
+    }
+  }
+}
 
 /**
  * Records the parent lease a runtime lease registered at UTS; a new parent replaces the old. It
@@ -62,16 +192,9 @@ export async function recordSessionIngestRuntimeParent(
     root_session_id: parent.rootSessionId,
     org_id: parent.orgId,
   });
+  invalidateSessionIngestRuntimeCache(storage);
   await storage.put(SESSION_INGEST_RUNTIME_PARENT_KEY, request);
-}
-
-async function readParentRequest(
-  storage: Storage
-): Promise<SessionIngestRuntimeTokenRequest | null> {
-  const parsed = SessionIngestRuntimeTokenRequestSchema.safeParse(
-    await storage.get<unknown>(SESSION_INGEST_RUNTIME_PARENT_KEY)
-  );
-  return parsed.success ? parsed.data : null;
+  invalidateSessionIngestRuntimeCache(storage);
 }
 
 /**
@@ -155,6 +278,10 @@ async function mintFromParent(
   return { status: 'issued', token: answer.access_token, expiresIn: answer.expires_in };
 }
 
+function currentHeldToken(held: { current: HeldRuntimeToken }): HeldRuntimeToken {
+  return held.current;
+}
+
 /**
  * The `session-ingest` token of a session whose runtime lease recorded a parent: the held token
  * while it has more than a minute left, else a new one from UTS. `undefined` when no parent is
@@ -171,24 +298,52 @@ export async function sessionIngestRuntimeToken(input: {
   beforeMint?: () => Promise<boolean>;
   now?: () => number;
 }): Promise<string | undefined> {
-  const parent = await readParentRequest(input.storage);
-  if (parent === null) return undefined;
   const now = input.now ?? Date.now;
-  const held = input.held.current;
-  if (held !== null && held.parentId === parent.parent_id && held.renewAt > now()) {
-    return held.token;
+  const state = storageStateFor(input.storage);
+  for (;;) {
+    const { parent, version } = await resolveParentRequest(input.storage, now);
+    if (parent === null) return undefined;
+    const held = input.held.current;
+    if (held !== null && held.parentId === parent.parent_id && held.renewAt > now()) {
+      return held.token;
+    }
+    input.held.current = null;
+    if (input.beforeMint && !(await input.beforeMint())) {
+      throw new SessionIngestRuntimeDeniedError();
+    }
+    // Read through a helper: TS would otherwise keep the earlier `null` narrowing across the
+    // awaited beforeMint even though another caller may have populated held.
+    const afterCheck = currentHeldToken(input.held);
+    if (
+      afterCheck !== null &&
+      afterCheck.parentId === parent.parent_id &&
+      afterCheck.renewAt > now()
+    ) {
+      return afterCheck.token;
+    }
+    if (state.version !== version) continue;
+    const flightKey = `${version}\u0000${parent.parent_id}`;
+    let flight = state.mintFlights.get(flightKey);
+    if (flight === undefined) {
+      const startedAt = now();
+      const promise = mintFromParent(input.env, parent, input.ctx);
+      const started: MintFlight = { version, startedAt, promise };
+      flight = started;
+      state.mintFlights.set(flightKey, started);
+      const settle = () => {
+        if (state.mintFlights.get(flightKey) === started) state.mintFlights.delete(flightKey);
+      };
+      void promise.then(settle, settle);
+    }
+    const answer = await flight.promise;
+    if (answer.status === 'denied') throw new SessionIngestRuntimeDeniedError();
+    if (state.version === version) {
+      input.held.current = {
+        parentId: parent.parent_id,
+        token: answer.token,
+        renewAt: flight.startedAt + answer.expiresIn * 1000 - RENEW_BEFORE_MS,
+      };
+    }
+    return answer.token;
   }
-  input.held.current = null;
-  if (input.beforeMint && !(await input.beforeMint())) {
-    throw new SessionIngestRuntimeDeniedError();
-  }
-  const startedAt = now();
-  const answer = await mintFromParent(input.env, parent, input.ctx);
-  if (answer.status === 'denied') throw new SessionIngestRuntimeDeniedError();
-  input.held.current = {
-    parentId: parent.parent_id,
-    token: answer.token,
-    renewAt: startedAt + answer.expiresIn * 1000 - RENEW_BEFORE_MS,
-  };
-  return answer.token;
 }

@@ -234,6 +234,7 @@ import {
 } from '../../session/runtime-authorization-persistence.js';
 import {
   type HeldRuntimeToken,
+  invalidateSessionIngestRuntimeCache,
   SessionIngestRuntimeDeniedError,
   sessionIngestRuntimeToken,
 } from '../../session-ingest-runtime-token.js';
@@ -1791,6 +1792,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       // Old-plane or first-access instance: wipe before anything reads it, then
       // write the generation so this is one-time (Contracts, "Storage cutover").
       await this.ctx.storage.deleteAll();
+      invalidateSessionIngestRuntimeCache(this.ctx.storage, this.sessionIngestRuntimeHeld);
       this.messageCallbacks.invalidate();
       await this.ctx.storage.put(GENERATION_KEY, GENERATION);
       await migrate(this.db, migrations);
@@ -7440,6 +7442,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   private clearSessionInMemoryState(): void {
     this.chatEventWaiters.wake('deleted');
+    invalidateSessionIngestRuntimeCache(this.ctx.storage, this.sessionIngestRuntimeHeld);
     this.botRuntime.invalidate();
     this.messageCallbacks.invalidate();
     this.registration = null;

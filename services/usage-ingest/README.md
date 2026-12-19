@@ -301,7 +301,7 @@ budget or response change. Fields, with times in milliseconds from
 | Field | Meaning |
 |---|---|
 | `usage_id`, `execution_region` | The published usage ID and Vercel function region, as on the other publisher logs |
-| `usage_kind` | `enkrypt_usage` on Enkrypt publications to `/enkrypt-usage`, whose `usage_id` is the Enkrypt record id; omitted for LLM usage, as on the other publisher logs |
+| `usage_kind` | `enkrypt_usage` on Enkrypt publications to `/enkrypt-usage` or `exa_usage` on Exa publications to `/exa-usage`; `usage_id` is the respective record id. Omitted for LLM usage, as on the other publisher logs |
 | `attempt`, `max_attempts` | 1-based attempt number; `max_attempts` is 4 with retries and 1 for a single-attempt call |
 | `accepted` | The attempt received HTTP 202 |
 | `attempt_end` | `response_headers`, `timeout` (its abort signal fired) or `network_error` |
@@ -330,9 +330,10 @@ To join a publication to ingress, select the `usage_ingest_enqueue_start` and
 `usage_ingest_enqueue` events with the same `usage_id`. For asynchronous send
 failures, check the `usage_ingest_enqueue_observed` warning. Each attempt that
 reached the Worker has its own ingress start. Order them by time but do not
-subtract timestamps across hosts as exact durations. Enkrypt attempts join the
-`/enkrypt-usage` start and enqueue events on both `usage_id` and `usage_kind`. An
-accepted attempt is queue acceptance only; for LLM usage `usage_record_completion`
+subtract timestamps across hosts as exact durations. Enkrypt and Exa attempts join
+their `/enkrypt-usage` and `/exa-usage` start and enqueue events on both
+`usage_id` and `usage_kind`. An accepted attempt is queue acceptance only; for LLM
+usage `usage_record_completion`
 is the persistence signal.
 
 `duration_ms` covers the shared persistence call and its awaited follow-up work,
@@ -1066,17 +1067,19 @@ pnpm --filter cloudflare-usage-ingest queues:prepare:production
 pnpm --filter cloudflare-usage-ingest exec wrangler deploy --experimental-provision=false
 ```
 
-Production enables its public `workers.dev` URL. After an authorized
-deployment, append `/usage` to the hostname shown for `usage-ingest`
-and configure the gateway `USAGE_INGEST_URL`.
+Production enables its public `workers.dev` URL and attaches the
+`usage-ingest.kiloapps.io` custom domain; preview URLs are disabled. Every
+publisher and the Worker's STS challenge origin still name the `workers.dev`
+address, so it stays on. After an authorized deployment, append `/usage` to the
+hostname shown for `usage-ingest` and configure the gateway `USAGE_INGEST_URL`.
 `POST /usage` requires `Authorization: Bearer <USAGE_INGEST_PUBLISH_SECRET>` in non-STS local mode;
 production requires STS.
 The HTTP address alone selects no traffic: production selection requires both
 production environment labels, in any function region the
 gateway runs. There is no per-region, per-payer or exposure control.
 Verify the deployed gateway version and effective settings before drawing conclusions
-about live selection; source defaults alone do not establish deployed state. No custom
-routes or preview URLs are configured. The consumer is attached to each environment's producer queue.
+about live selection; source defaults alone do not establish deployed state. The
+consumer is attached to each environment's producer queue.
 The Worker has no direct database connection; the authenticated writer owns persistence. See
 [Wrangler automatic provisioning](https://developers.cloudflare.com/workers/wrangler/configuration/#automatic-provisioning).
 
@@ -1432,8 +1435,8 @@ jurisdiction was a latency experiment, not a residency requirement, so hedged co
 stored outside the EU jurisdiction are accepted. Cloudflare requires a DLQ to share
 its source queue's [jurisdiction](https://developers.cloudflare.com/queues/configuration/data-location/#dead-letter-queues),
 so the hedge consumer dead-letters into the global DLQ, which queue preparation keeps
-at maximum [retention](#retention). Dead-letter alerting must cover
-`usage-ingest-processing-dlq` as well as the EU DLQ.
+at maximum [retention](#retention). The dead-letter alert does not watch
+`usage-ingest-processing-dlq`; see [Dead-letter alert](#dead-letter-alert).
 
 The hedge consumer stays attached, with batch 1, timeout 0, 20 retries, retry delay 60 and
 `max_concurrency` 25. The

@@ -127,43 +127,15 @@ async function verifyCallerToken(
   return payload;
 }
 
-// Both credentials still need a live account, an allowed email domain and effective membership
-// in the request's organization. Only the legacy credential carries a pepper to compare.
-export async function authenticateCaller(
-  env: CallerEnv,
-  headers: Headers,
-  route: CustomRouterRoute,
-  ctx?: SecretsExecutionContext,
-  gate: UtsUserGate<UtsRouteName> = autoRoutingUserGate
-): Promise<Caller | Response> {
-  const token = extractBearerToken(headers.get('authorization'));
-  const headerOrganizationId = headers.get(AUTO_ROUTING_ORGANIZATION_HEADER);
-  // The header selects the organization contract, so a token bound to another organization (or
-  // to none) is refused before any account or membership read.
-  const credential = await gate.decide(
-    token,
-    userBearerEnv(env),
-    utsRouteOf(route, headerOrganizationId),
-    promise => ctx?.waitUntil(promise),
-    headerOrganizationId ?? undefined
-  );
-  if (credential.kind === 'refused') return credential.response;
-  let legacyPayload: KiloTokenPayload | undefined;
-  let userId: string;
-  let organizationId: string | null;
-  if (credential.kind === 'legacy') {
-    if (!token) throw new CustomRouterError('unauthorized', 'Authentication required');
-    legacyPayload = await verifyCallerToken(env, token, ctx);
-    userId = legacyPayload.kiloUserId;
-    // The signed claim outranks the mutable header, as it does for every legacy Kilo bearer.
-    organizationId =
-      requestOrganizationId(legacyPayload.organizationId, headerOrganizationId) ?? null;
-  } else {
-    userId = credential.caller.userId;
-    // The gate already matched this against the header: the organization it names, or none.
-    organizationId = credential.caller.org;
-  }
-
+// A live account, an allowed email domain and effective membership in the request's organization
+// are required for every caller, whatever credential or internal proxy authenticated it. Only a
+// legacy bearer carries a pepper to compare.
+async function loadVerifiedCallerAccount(
+  env: Pick<Env, 'HYPERDRIVE'>,
+  identity: { userId: string; organizationId: string | null },
+  legacyPayload?: KiloTokenPayload
+): Promise<Caller> {
+  const { userId, organizationId } = identity;
   const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 });
   const [user] = await db
     .select({
@@ -220,41 +192,6 @@ export async function authenticateCaller(
     if (organizationRole === null) {
       throw new CustomRouterError('forbidden', 'Not a member of the organization');
     }
-    // An interactive user token answers to the organization's live SSO policy. A workload or
-    // delegated token keeps its grant-based admission.
-    if (credential.kind === 'uts' && isInteractiveUserUtsGrant(credential.claims)) {
-      let admitted: boolean;
-      try {
-        admitted = await admitsInteractiveOrganizationCredential(db, {
-          organizationId,
-          amr: credential.claims.amr,
-          ...(credential.claims.org !== undefined && {
-            tokenOrganizationId: credential.claims.org,
-          }),
-          ...(credential.claims.sso_org !== undefined && {
-            ssoOrganizationId: credential.claims.sso_org,
-          }),
-        });
-      } catch (error) {
-        console.warn(
-          JSON.stringify({
-            event: 'auto_routing_sso_policy_read_failed',
-            ...formatError(error),
-          })
-        );
-        throw new CustomRouterError(
-          'internal_error',
-          'Account checks are temporarily unavailable',
-          DEPENDENCY_RETRY_AFTER_SECONDS,
-          { httpStatus: 503, cacheControlNoStore: true }
-        );
-      }
-      if (!admitted) {
-        throw new CustomRouterError('forbidden', 'Access denied', null, {
-          cacheControlNoStore: true,
-        });
-      }
-    }
   }
 
   return {
@@ -264,6 +201,100 @@ export async function authenticateCaller(
     userBalanceMicrodollars: accountBalanceMicrodollars(user),
     db,
   };
+}
+
+/**
+ * Repeats the live account and membership checks for an identity an STS-authenticated internal
+ * proxy already verified. The web app enforces its own authorization before calling; this keeps
+ * the Worker's rules authoritative even if that path changes.
+ */
+export async function loadVerifiedCaller(
+  env: Pick<Env, 'HYPERDRIVE'>,
+  identity: { userId: string; organizationId: string | null }
+): Promise<Caller> {
+  return loadVerifiedCallerAccount(env, identity);
+}
+
+// Both credentials still need a live account, an allowed email domain and effective membership
+// in the request's organization. Only the legacy credential carries a pepper to compare.
+export async function authenticateCaller(
+  env: CallerEnv,
+  headers: Headers,
+  route: CustomRouterRoute,
+  ctx?: SecretsExecutionContext,
+  gate: UtsUserGate<UtsRouteName> = autoRoutingUserGate
+): Promise<Caller | Response> {
+  const token = extractBearerToken(headers.get('authorization'));
+  const headerOrganizationId = headers.get(AUTO_ROUTING_ORGANIZATION_HEADER);
+  // The header selects the organization contract, so a token bound to another organization (or
+  // to none) is refused before any account or membership read.
+  const credential = await gate.decide(
+    token,
+    userBearerEnv(env),
+    utsRouteOf(route, headerOrganizationId),
+    promise => ctx?.waitUntil(promise),
+    headerOrganizationId ?? undefined
+  );
+  if (credential.kind === 'refused') return credential.response;
+  let legacyPayload: KiloTokenPayload | undefined;
+  let userId: string;
+  let organizationId: string | null;
+  if (credential.kind === 'legacy') {
+    if (!token) throw new CustomRouterError('unauthorized', 'Authentication required');
+    legacyPayload = await verifyCallerToken(env, token, ctx);
+    userId = legacyPayload.kiloUserId;
+    // The signed claim outranks the mutable header, as it does for every legacy Kilo bearer.
+    organizationId =
+      requestOrganizationId(legacyPayload.organizationId, headerOrganizationId) ?? null;
+  } else {
+    userId = credential.caller.userId;
+    // The gate already matched this against the header: the organization it names, or none.
+    organizationId = credential.caller.org;
+  }
+
+  const caller = await loadVerifiedCallerAccount(env, { userId, organizationId }, legacyPayload);
+
+  // An interactive user token answers to the organization's live SSO policy. A workload or
+  // delegated token keeps its grant-based admission.
+  if (
+    organizationId !== null &&
+    credential.kind === 'uts' &&
+    isInteractiveUserUtsGrant(credential.claims)
+  ) {
+    let admitted: boolean;
+    try {
+      admitted = await admitsInteractiveOrganizationCredential(caller.db, {
+        organizationId,
+        amr: credential.claims.amr,
+        ...(credential.claims.org !== undefined && {
+          tokenOrganizationId: credential.claims.org,
+        }),
+        ...(credential.claims.sso_org !== undefined && {
+          ssoOrganizationId: credential.claims.sso_org,
+        }),
+      });
+    } catch (error) {
+      console.warn(
+        JSON.stringify({
+          event: 'auto_routing_sso_policy_read_failed',
+          ...formatError(error),
+        })
+      );
+      throw new CustomRouterError(
+        'internal_error',
+        'Account checks are temporarily unavailable',
+        DEPENDENCY_RETRY_AFTER_SECONDS,
+        { httpStatus: 503, cacheControlNoStore: true }
+      );
+    }
+    if (!admitted) {
+      throw new CustomRouterError('forbidden', 'Access denied', null, {
+        cacheControlNoStore: true,
+      });
+    }
+  }
+
+  return caller;
 }
 
 // The organization pays in an organization context, within the member's allowance; otherwise

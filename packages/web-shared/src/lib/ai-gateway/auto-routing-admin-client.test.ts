@@ -1,4 +1,5 @@
 import {
+  customRouterCliDecide,
   getAutoRoutingClassifierAnalytics,
   getAutoRoutingClassifierModel,
   getAutoRoutingMode,
@@ -234,5 +235,44 @@ describe('platform routing mode admin client', () => {
       })
     );
     await expect(getAutoRoutingMode({ ownerType: 'user', ownerId: 'user-1' })).rejects.toThrow();
+  });
+});
+
+describe('custom router CLI admin client', () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+  });
+
+  it('reports a timeout when a non-OK response body stalls past the deadline', async () => {
+    const deadline = new AbortController();
+    const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+    const reading = Promise.withResolvers<void>();
+    const body = new ReadableStream<Uint8Array>({
+      start(stream) {
+        deadline.signal.addEventListener('abort', () => stream.error(deadline.signal.reason));
+      },
+      pull() {
+        reading.resolve();
+      },
+    });
+    mockFetch.mockResolvedValue(new Response(body, { status: 500 }));
+
+    const result = customRouterCliDecide(
+      { userId: 'user-1', organizationId: null },
+      {
+        model: 'kilo-auto/custom/mine',
+        messages: [{ role: 'user', content: 'hi' }],
+        sessionId: null,
+        clientEntries: [],
+      }
+    );
+    await reading.promise;
+    deadline.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+
+    await expect(result).resolves.toEqual({
+      ok: false,
+      error: { status: 504, code: null, message: 'Worker request timed out' },
+    });
+    timeout.mockRestore();
   });
 });

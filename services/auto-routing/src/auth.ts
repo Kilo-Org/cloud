@@ -1,4 +1,10 @@
 import {
+  CUSTOM_ROUTER_ADMIN_DECIDE_PATH,
+  CUSTOM_ROUTER_ADMIN_EVAL_CASE_PATH,
+  CUSTOM_ROUTER_ADMIN_EVAL_PLAN_PATH,
+  CUSTOM_ROUTER_ADMIN_EVAL_RESULT_PATH,
+} from '@kilocode/auto-routing-contracts';
+import {
   STS_AUTO_ROUTING_ADMIN_READ,
   STS_AUTO_ROUTING_ADMIN_WRITE,
   STS_AUTO_ROUTING_DECIDE,
@@ -15,7 +21,8 @@ import { requestContext } from './secrets';
  * The credential of the internal routes (`/admin/*`, `POST /decide`, `/preview` and `/classify`) (design 6.5, decision
  * D59: the shared `INTERNAL_API_SECRET` bearer moved to an STS service token with the
  * `auto-routing` audience, which is now these routes' only credential). Every other path is
- * public: `/health` liveness, the RFC 9728 metadata, the custom-router decide routes and the 404.
+ * public: `/health` liveness, the RFC 9728 metadata, the public custom-router `/v1/*` routes and
+ * the 404.
  */
 
 /** The STS audience of this Worker; all three auto-routing scopes belong to it. */
@@ -59,6 +66,10 @@ export const GOVERNED_ROUTES: readonly { method: string; path: string; family: R
   { method: 'GET', path: '/admin/routing-mode', family: 'adminRead' },
   { method: 'PUT', path: '/admin/routing-mode', family: 'adminWrite' },
   { method: 'GET', path: '/admin/classifier-analytics', family: 'adminRead' },
+  { method: 'POST', path: CUSTOM_ROUTER_ADMIN_DECIDE_PATH, family: 'adminWrite' },
+  { method: 'POST', path: CUSTOM_ROUTER_ADMIN_EVAL_PLAN_PATH, family: 'adminRead' },
+  { method: 'POST', path: CUSTOM_ROUTER_ADMIN_EVAL_CASE_PATH, family: 'adminRead' },
+  { method: 'POST', path: CUSTOM_ROUTER_ADMIN_EVAL_RESULT_PATH, family: 'adminWrite' },
   { method: 'POST', path: '/decide', family: 'decide' },
   { method: 'POST', path: '/preview', family: 'decide' },
   { method: 'POST', path: '/classify', family: 'decide' },

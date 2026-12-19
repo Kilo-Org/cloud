@@ -490,7 +490,6 @@ export function createSessionManagementHandlers() {
      * before a page refresh.
      * Security:
      * - Excludes: githubToken, gitToken, envVars values, setupCommands, mcpServers configs
-     * - Includes: counts of envVars, setupCommands, mcpServers for debugging
      */
     getSession: cloudAgentSessionReadProcedure
       .input(GetSessionInput)

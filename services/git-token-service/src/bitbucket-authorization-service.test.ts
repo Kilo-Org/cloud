@@ -15,6 +15,7 @@ const database = vi.hoisted(() => ({
   depth: 0,
   leaseDenied: false,
   releaseDenied: false,
+  leaseReleases: 0,
 }));
 
 vi.mock('@kilocode/db/client', async importOriginal => {
@@ -71,6 +72,7 @@ vi.mock('@kilocode/db/client', async importOriginal => {
           where: () => ({
             returning: async () => {
               if (table !== oauth_refresh_exchange_leases) throw new Error('Unexpected table');
+              database.leaseReleases += 1;
               return database.releaseDenied ? [] : [{ id: 'lease-1' }];
             },
           }),
@@ -641,6 +643,7 @@ describe('BitbucketAuthorizationService dual-read', () => {
     database.depth = 0;
     database.leaseDenied = false;
     database.releaseDenied = false;
+    database.leaseReleases = 0;
     vi.restoreAllMocks();
   });
 
@@ -737,6 +740,7 @@ describe('BitbucketAuthorizationService dual-read', () => {
         STS: testSts({ BITBUCKET_CLIENT_SECRET: 'client-secret' }),
       }).getAuthorization({ userId: 'user-1' }, BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS)
     ).resolves.toEqual({ status: 'temporarily_unavailable' });
+    expect(database.leaseReleases).toBe(1);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(database.updates).toEqual([]);
   });

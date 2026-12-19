@@ -222,6 +222,18 @@ describe('Slack credential dual-read', () => {
     await expect(read()).rejects.toThrow(SlackCredentialDecryptionError);
   });
 
+  it('refuses a KMS envelope outside Vercel production without any token exchange', async () => {
+    process.env.VERCEL_ENV = 'preview';
+    process.env.VERCEL_TARGET_ENV = 'preview';
+    const ciphertext = await sealKms(fakeGcpKms(), 'access');
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+
+    await expect(decryptSlackCredentialSecret(ciphertext, identity, 'access')).rejects.toThrow(
+      SlackCredentialDecryptionError
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
   it('keeps legacy RSA envelopes on the keyset path', async () => {
     // `process.env` is the replaced copy from `beforeEach`, restored after the test.
     process.env.SLACK_CREDENTIAL_KEYSET_JSON = testKeyset;

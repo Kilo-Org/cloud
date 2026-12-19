@@ -85,6 +85,9 @@ export class GitLabCredentialCrypto {
     scheme: GitLabCredentialEnvelopeScheme;
     aad: string;
   }): Promise<GitLabCredentialDecryptionResult> {
+    // A `gcp-kms` envelope carries no per-credential scheme: `input.scheme` binds a
+    // KMS row only through `input.aad`, whose GitLab builders embed the scheme. A row
+    // sealed under one credential type's AAD fails under another's at Cloud KMS.
     if (classifyEnvelope(input.ciphertext) === 'gcp-kms') {
       const result = await decryptGitTokenKmsEnvelope(this.env, input.ciphertext, input.aad);
       if (result.status === 'available') return { status: 'available', token: result.plaintext };

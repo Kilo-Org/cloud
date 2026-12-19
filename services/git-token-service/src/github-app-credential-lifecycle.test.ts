@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CredentialSelectionError,
   GitHubAppCredentialLifecycle,
+  GitHubCredentialTemporaryError,
   type AuthorizationRow,
 } from './github-app-credential-lifecycle.js';
 import {
@@ -152,7 +153,8 @@ describe('GitHub App credential dual-read', () => {
         .catch((error: unknown) => error);
 
       expect(outcome).not.toBeInstanceOf(CredentialSelectionError);
-      expect(outcome).toEqual(new Error('temporarily_unavailable'));
+      expect(outcome).toBeInstanceOf(GitHubCredentialTemporaryError);
+      expect(outcome).toMatchObject({ message: 'temporarily_unavailable' });
       expect(reads).toEqual([]);
     }
   );

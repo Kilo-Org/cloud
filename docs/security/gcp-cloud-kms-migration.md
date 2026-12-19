@@ -56,12 +56,14 @@ customer BYOK; this keyring is only for Kilo-owned Postgres envelopes.
 | `services/git-token-service` (writer prerequisite) | same | `scm-oauth` | `roles/cloudkms.cryptoKeyEncrypter` once refreshes write KMS envelopes |
 | `services/cloud-agent-next` | Cloudflare Workers `federated_credentials` (`KMS_GCP`, `provider: "gcp"`) -> GCP WIF `cloudflare-workers/kilo-federated` -> `kilo-kms-cloud-agent-next@kilocode.iam.gserviceaccount.com` | `byoc-credentials`, `cloud-agent-env` | `roles/cloudkms.cryptoKeyDecrypter` |
 
-`apps/web` uses the encrypter client only. It has no decrypter binding on any
-key, so a web compromise can write new credentials but cannot read existing SCM,
-BYOC, or agent-env rows. `apps/web/src/lib/gcp/kms-envelope.ts` holds the one
-Web decrypter, `createWebSlackKmsDecrypter`, pinned in code to `slack-oauth`
-for the Slack reader below; it takes no key name, and it works only after the
-scoped `slack-oauth` decrypter exception is granted.
+`apps/web` is encrypt-only on `scm-oauth`, `byoc-credentials`, and
+`cloud-agent-env`: it holds no decrypter binding there, so a web compromise can
+write new credentials but cannot read existing SCM, BYOC, or agent-env rows. The
+one exception is code-scoped: `apps/web/src/lib/gcp/kms-envelope.ts` exports
+`createWebSlackKmsDecrypter`, pinned to `slack-oauth` for the Slack reader below.
+It takes no key name, the Slack reader builds it only on a confirmed Vercel
+production deployment, and it works only after the scoped `slack-oauth`
+decrypter exception is granted.
 
 `git-token-service` refreshes rotated GitHub, GitLab, and Bitbucket credentials
 and writes them back (for example `gitlab-oauth-credential-refresher.ts` writes
@@ -98,11 +100,11 @@ of three classes:
 
 | Reader | Configuration | Unavailable | Unreadable |
 |:---|:---|:---|:---|
-| GitHub user credentials (`access`, `refresh`, `signing_key`) | `temporarily_unavailable` (no managed-token fallback) | `temporarily_unavailable` | `credential_unreadable` |
+| GitHub user credentials (`access`, `refresh`, `signing_key`) | `GitHubCredentialTemporaryError` (no managed-token fallback; commit signing: `signing_unavailable`) | `GitHubCredentialTemporaryError` (commit signing: `signing_unavailable`) | `credential_unreadable` (commit signing: `key_unavailable`) |
 | GitLab `decrypt` / `auditDecrypt` | `temporarily_unavailable` / `configuration_error` | `temporarily_unavailable` / `configuration_error` | `unreadable` / `decrypt_failed` |
 | Bitbucket OAuth | `temporarily_unavailable` | `temporarily_unavailable` | `reconnect_required` |
 | Bitbucket workspace token | `temporarily_unavailable` | `temporarily_unavailable` | stored envelope or local AES-GCM failure: `encryption_unreadable` invalidation; Cloud KMS 400: `reconnect_required` without invalidation |
-| `apps/web` Slack OAuth (own mapping) | `SlackCredentialDecryptionError` | `transient`: `SlackCredentialKeysetReadError` (retryable); unusable answer: `SlackCredentialDecryptionError` | `SlackCredentialDecryptionError` |
+| `apps/web` Slack OAuth (own mapping) | `SlackCredentialDecryptionError` (also outside Vercel production, with no token exchange) | `transient`: `SlackCredentialKeysetReadError` (retryable); unusable answer: `SlackCredentialDecryptionError` | `SlackCredentialDecryptionError` |
 
 `slack-oauth` needs one extra step before its writer moves: the Slack Web API
 client still runs in `apps/web` and reads `slack_oauth_credentials`. Keep that

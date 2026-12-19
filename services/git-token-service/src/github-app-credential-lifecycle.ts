@@ -80,6 +80,19 @@ export class CredentialSelectionError extends Error {
   }
 }
 
+/**
+ * A stored credential cannot be opened right now (Cloud KMS outage or
+ * misconfiguration). It is not a verdict on the credential, so callers must not
+ * fall back, revoke, or report the key as gone. The message stays
+ * `temporarily_unavailable`, which the token route answers with a 503.
+ */
+export class GitHubCredentialTemporaryError extends Error {
+  constructor() {
+    super('temporarily_unavailable');
+    this.name = 'GitHubCredentialTemporaryError';
+  }
+}
+
 export class GitHubAppCredentialLifecycle {
   constructor(
     protected env: GitHubUserAuthorizationEnv,
@@ -155,8 +168,8 @@ export class GitHubAppCredentialLifecycle {
   /**
    * A KMS row never loads the RSA keys. Neither a Cloud KMS outage nor a KMS
    * misconfiguration (missing binding, refused identity, wrong CryptoKey) is a
-   * verdict on the credential, so both surface as `temporarily_unavailable`: a
-   * `CredentialSelectionError` would silently fall back to the managed
+   * verdict on the credential, so both surface as `GitHubCredentialTemporaryError`:
+   * a `CredentialSelectionError` would silently fall back to the managed
    * installation token.
    */
   private async decryptKmsCredential(
@@ -174,7 +187,7 @@ export class GitHubAppCredentialLifecycle {
         return result.plaintext;
       case 'configuration_error':
       case 'temporarily_unavailable':
-        throw new Error('temporarily_unavailable');
+        throw new GitHubCredentialTemporaryError();
       case 'unreadable':
         throw new CredentialSelectionError('credential_unreadable');
     }

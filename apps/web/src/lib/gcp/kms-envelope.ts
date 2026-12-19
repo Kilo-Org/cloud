@@ -17,8 +17,8 @@ import { mintVercelWifAccessToken } from './vercel-wif-auth';
  * Web authenticates keylessly through Vercel OIDC -> GCP WIF as
  * `kilo-kms-web`, which holds `cryptoKeyEncrypter` on its keys. The only
  * decrypter here is scoped to `slack-oauth`, because the Slack Web API client
- * still runs in Web; Web can never open an SCM, BYOC, agent-env, or KiloClaw
- * envelope through this module.
+ * still runs in Web; Web can never open an SCM, BYOC, or agent-env envelope
+ * through this module.
  */
 
 export const KILO_KMS_WEB_SERVICE_ACCOUNT = 'kilo-kms-web@kilocode.iam.gserviceaccount.com';
@@ -30,7 +30,6 @@ export const WEB_KMS_KEY_NAMES = {
   'slack-oauth': `${KEY_RING}/cryptoKeys/slack-oauth`,
   'byoc-credentials': `${KEY_RING}/cryptoKeys/byoc-credentials`,
   'cloud-agent-env': `${KEY_RING}/cryptoKeys/cloud-agent-env`,
-  'kiloclaw-env': `${KEY_RING}/cryptoKeys/kiloclaw-env`,
 } as const;
 
 export type WebKmsKeyName = keyof typeof WEB_KMS_KEY_NAMES;

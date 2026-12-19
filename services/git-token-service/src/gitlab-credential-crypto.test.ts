@@ -2,7 +2,9 @@ import { createHash, createPublicKey, generateKeyPairSync } from 'node:crypto';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
 import {
   GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME,
+  GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME,
   buildGitLabPersonalAccessTokenAad,
+  buildGitLabProjectAccessTokenAad,
 } from '@kilocode/worker-utils/gitlab-credential';
 import { describe, expect, it } from 'vitest';
 import {
@@ -43,13 +45,19 @@ const kmsAad = (credentialVersion: number) =>
     credentialVersion,
   });
 const scheme: GitLabCredentialEnvelopeScheme = GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME;
+// With the broker key present, a stray RSA read reaches `forbiddenSts` and is recorded.
+const STS_BROKER_CALLER_HMAC_KEY = 'synthetic-sts-worker-test-broker-key';
 
 describe('GitLabCredentialCrypto dual-read', () => {
   it('opens a KMS row in decrypt and audit without loading an RSA key', async () => {
     const kms = fakeKmsBinding();
     const { sts, reads } = forbiddenSts();
     const ciphertext = await kms.seal('glpat-kms', kmsAad(1));
-    const crypto = new GitLabCredentialCrypto({ KMS_GCP: kms.binding, STS: sts });
+    const crypto = new GitLabCredentialCrypto({
+      STS_BROKER_CALLER_HMAC_KEY,
+      KMS_GCP: kms.binding,
+      STS: sts,
+    });
 
     await expect(crypto.decrypt({ ciphertext, scheme, aad: kmsAad(1) })).resolves.toEqual({
       status: 'available',
@@ -66,7 +74,11 @@ describe('GitLabCredentialCrypto dual-read', () => {
     const kms = fakeKmsBinding();
     const { sts, reads } = forbiddenSts();
     const ciphertext = await kms.seal('glpat-kms', kmsAad(1));
-    const crypto = new GitLabCredentialCrypto({ KMS_GCP: kms.binding, STS: sts });
+    const crypto = new GitLabCredentialCrypto({
+      STS_BROKER_CALLER_HMAC_KEY,
+      KMS_GCP: kms.binding,
+      STS: sts,
+    });
 
     for (const input of [
       { ciphertext, scheme, aad: kmsAad(2) },
@@ -78,16 +90,49 @@ describe('GitLabCredentialCrypto dual-read', () => {
     expect(reads).toEqual([]);
   });
 
+  it('binds a KMS row to its credential scheme through the AAD', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const identity = {
+      credentialId: 'credential-1',
+      integrationId: 'integration-1',
+      providerBaseUrl: 'https://gitlab.example.com',
+      owner: { type: 'user' as const, id: 'user-1' },
+      credentialVersion: 1,
+    };
+    const ciphertext = await kms.seal('glpat-kms', kmsAad(1));
+    const crypto = new GitLabCredentialCrypto({
+      STS_BROKER_CALLER_HMAC_KEY,
+      KMS_GCP: kms.binding,
+      STS: sts,
+    });
+    const asProjectToken = {
+      ciphertext,
+      scheme: GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME,
+      aad: buildGitLabProjectAccessTokenAad({ ...identity, providerResourceId: '42' }),
+    };
+
+    await expect(crypto.decrypt(asProjectToken)).resolves.toEqual({ status: 'unreadable' });
+    await expect(crypto.auditDecrypt(asProjectToken)).resolves.toEqual({
+      status: 'decrypt_failed',
+    });
+    expect(reads).toEqual([]);
+  });
+
   it('maps a missing binding, refused identity, and outage to a non-verdict status', async () => {
     const kms = fakeKmsBinding();
     const { sts, reads } = forbiddenSts();
     const input = { ciphertext: await kms.seal('glpat-kms', kmsAad(1)), scheme, aad: kmsAad(1) };
 
-    const unbound = new GitLabCredentialCrypto({ STS: sts });
+    const unbound = new GitLabCredentialCrypto({ STS_BROKER_CALLER_HMAC_KEY, STS: sts });
     await expect(unbound.decrypt(input)).resolves.toEqual({ status: 'temporarily_unavailable' });
     await expect(unbound.auditDecrypt(input)).resolves.toEqual({ status: 'configuration_error' });
 
-    const crypto = new GitLabCredentialCrypto({ KMS_GCP: kms.binding, STS: sts });
+    const crypto = new GitLabCredentialCrypto({
+      STS_BROKER_CALLER_HMAC_KEY,
+      KMS_GCP: kms.binding,
+      STS: sts,
+    });
     for (const status of [403, 503]) {
       kms.failWith(status);
       await expect(crypto.decrypt(input)).resolves.toEqual({ status: 'temporarily_unavailable' });

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { GcpFederatedBinding } from '@kilocode/encryption';
 import {
   createGitTokenKmsDecrypter,
   createGitTokenKmsEncrypter,
@@ -68,6 +69,15 @@ describe('decryptGitTokenKmsEnvelope', () => {
     expect(await decryptGitTokenKmsEnvelope(env, envelope, 'scm-oauth:v1:user-2')).toEqual({
       status: 'unreadable',
       proof: 'kms_rejected',
+    });
+  });
+
+  it('maps a malformed KMS_GCP binding to a configuration error instead of throwing', async () => {
+    const envelope = await fakeKmsBinding().seal('gho_secret', aad);
+    const malformed = { KMS_GCP: {} as GcpFederatedBinding };
+
+    expect(await decryptGitTokenKmsEnvelope(malformed, envelope, aad)).toEqual({
+      status: 'configuration_error',
     });
   });
 

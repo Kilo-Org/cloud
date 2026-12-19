@@ -18,6 +18,7 @@ import { readBoundedJsonBody } from './lib/bounded-read.js';
 import {
   GitHubAppCredentialLifecycle,
   CredentialSelectionError,
+  GitHubCredentialTemporaryError,
   type AuthorizationRow,
   type GitHubUserAuthorizationEnv,
 } from './github-app-credential-lifecycle.js';
@@ -374,8 +375,10 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       try {
         const privateKeyPem = await this.decryptCredential(authorization, 'signing_key');
         parsed = await parseOpenSshEd25519PrivateKey(privateKeyPem);
-      } catch {
-        return deny('key_unavailable');
+      } catch (error) {
+        // A KMS outage is the retryable `signing_unavailable` (503), never a missing key.
+        const temporary = error instanceof GitHubCredentialTemporaryError;
+        return deny(temporary ? 'signing_unavailable' : 'key_unavailable');
       }
       if (parsed.publicKey !== authorization.signing_public_key) return deny('key_mismatch');
 

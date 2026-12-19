@@ -12,6 +12,7 @@ import {
 } from '@kilocode/encryption';
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import { testSts } from './sts-test-fixture';
+import { fakeKmsBinding, tamperKmsEnvelope } from './kms-test-fixture';
 import { createKmsCommitSigner } from './github-commit-signing-kms.js';
 import type { GitHubUserAuthorizationDependencies } from './github-user-authorization-service.js';
 
@@ -488,6 +489,33 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
       commitBytes: makeCommit(),
     });
     expect(result.ok).toBe(true);
+  });
+
+  it.each([
+    ['a healthy Cloud KMS', null, false, true],
+    ['a Cloud KMS outage', 503, false, 'signing_unavailable'],
+    ['a refused Cloud KMS identity', 403, false, 'signing_unavailable'],
+    ['a tampered KMS envelope', null, true, 'key_unavailable'],
+  ])('signs with a KMS-sealed signing key under %s', async (_case, failure, tamper, expected) => {
+    const kms = fakeKmsBinding();
+    const sealed = await kms.seal(signingKey.privateKeyPem, signingKeyAad());
+    database.row = makeRow({ signing_key_encrypted: tamper ? tamperKmsEnvelope(sealed) : sealed });
+    if (failure !== null) kms.failWith(failure);
+
+    const result = await createService({}, { KMS_GCP: kms.binding }).signCommitForUser({
+      kiloUserId: KILO_USER_ID,
+      githubUserId: GITHUB_USER_ID,
+      authorizationId: AUTHORIZATION_ID,
+      connectionGeneration: CONNECTION_GENERATION,
+      signingKeyVersion: SIGNING_KEY_VERSION,
+      commitBytes: makeCommit(),
+    });
+
+    expect(result).toEqual(
+      expected === true
+        ? { ok: true, signature: expect.any(String) }
+        : { ok: false, reason: expected }
+    );
   });
 
   it.each([

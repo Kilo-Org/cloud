@@ -78,9 +78,10 @@ export async function decryptGitTokenKmsEnvelope(
     return kmsDecryptFailure({ status: 'configuration_error' }, 'key_mismatch');
   }
 
-  const decrypter = createGitTokenKmsDecrypter(env);
-  if (!decrypter) return kmsDecryptFailure({ status: 'configuration_error' }, 'binding_missing');
   try {
+    // Construction validates the binding; a malformed one is a configuration error.
+    const decrypter = createGitTokenKmsDecrypter(env);
+    if (!decrypter) return kmsDecryptFailure({ status: 'configuration_error' }, 'binding_missing');
     return { status: 'available', plaintext: await decrypter.decrypt(envelope, aad) };
   } catch (error) {
     if (!(error instanceof GcpKmsError)) {

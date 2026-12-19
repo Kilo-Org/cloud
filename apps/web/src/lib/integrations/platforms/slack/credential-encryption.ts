@@ -15,7 +15,7 @@ import {
   type SlackOAuthCredentialAadInput,
   type SlackOAuthSecretKind,
 } from '@kilocode/worker-utils/slack-credential';
-import { createWebSlackKmsDecrypter } from '@/lib/gcp/kms-envelope';
+import { createWebSlackKmsDecrypter, isWebGcpKmsEnabled } from '@/lib/gcp/kms-envelope';
 import { requireSlackCredentialKeyset, SlackCredentialKeysetReadError } from './credential-keyset';
 
 /**
@@ -62,6 +62,8 @@ export function encryptSlackCredentialSecret(
  * A KMS row never loads the RSA keyset and never falls back to it. A Cloud KMS
  * outage throws `SlackCredentialKeysetReadError`, the same retryable signal as a
  * keyset read outage; every other KMS failure is a `SlackCredentialDecryptionError`.
+ * Outside Vercel production no WIF identity exists, so without an injected decrypter a
+ * KMS row fails as unreadable instead of attempting a Vercel OIDC exchange.
  */
 export async function decryptSlackCredentialSecret(
   ciphertext: string,
@@ -71,6 +73,7 @@ export async function decryptSlackCredentialSecret(
   kmsDecrypter?: Pick<GcpKmsDecrypter, 'decrypt'>
 ): Promise<string> {
   if (classifyEnvelope(ciphertext) === 'gcp-kms') {
+    if (!kmsDecrypter && !isWebGcpKmsEnabled()) throw new SlackCredentialDecryptionError(kind);
     try {
       return await (kmsDecrypter ?? createWebSlackKmsDecrypter()).decrypt(
         ciphertext,

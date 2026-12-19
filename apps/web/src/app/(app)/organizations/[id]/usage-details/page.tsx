@@ -10,21 +10,17 @@ import { OrganizationByPageLayout } from '@/components/organizations/Organizatio
 import { UsageAnalyticsDashboard } from '@/components/usage-analytics/UsageAnalyticsDashboard';
 import { periodToDateRange } from '@/components/usage-analytics/date-range';
 import { resolveUsageView, usageViewTabs } from '@/components/usage-analytics/usage-view';
-import type { PeriodOption, UsageView } from '@/components/usage-analytics/types';
+import {
+  VALID_PERIODS,
+  VALID_USAGE_VIEWS,
+  type PeriodOption,
+  type UsageView,
+} from '@/components/usage-analytics/types';
 import { roundAIAdoptionDateRange } from '@/lib/organizations/ai-adoption-date-range';
 import { rootRouter } from '@/routers/root-router';
 
 /** A slow backend must not hold the page; the client loads what the server did not. */
 const USAGE_DETAILS_PREFETCH_TIMEOUT_MS = 1500;
-
-const VALID_PERIODS: readonly PeriodOption[] = ['today', 'yesterday', '7d', '30d', '1y'];
-const VALID_USAGE_VIEWS: readonly UsageView[] = [
-  'overview',
-  'feature-adoption',
-  'ai-usage',
-  'compute',
-  'spend-alerts',
-];
 
 type UsageDetailsSearchParams = Record<string, string | string[] | undefined>;
 

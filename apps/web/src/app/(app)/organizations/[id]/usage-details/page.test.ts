@@ -1,11 +1,18 @@
 import React, { Suspense } from 'react';
 import { HydrationBoundary, QueryClient, hydrate } from '@tanstack/react-query';
-import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { periodToDateRange } from '@/components/usage-analytics/date-range';
+import {
+  VALID_PERIODS,
+  VALID_USAGE_VIEWS,
+  type PeriodOption,
+  type UsageView,
+} from '@/components/usage-analytics/types';
 import { roundAIAdoptionDateRange } from '@/lib/organizations/ai-adoption-date-range';
 
 const ORG_ID = '00000000-0000-4000-8000-000000000008';
 const CHILD_ORG_ID = '00000000-0000-4000-8000-000000000009';
+const FIXED_NOW = new Date('2026-12-18T12:34:56.789Z');
 
 const AI_ADOPTION_DATA = {
   timeseries: [
@@ -123,14 +130,22 @@ async function loadPageElement(searchParams: Record<string, string | string[]> =
   });
 }
 
-function adoptionInput(period: '7d' | '30d') {
-  const range = roundAIAdoptionDateRange(periodToDateRange(period));
+function adoptionInput(period: PeriodOption) {
+  const range = roundAIAdoptionDateRange(periodToDateRange(period, FIXED_NOW));
   return {
     organizationId: ORG_ID,
     startDate: range.startDate,
     endDate: range.endDate,
   };
 }
+
+const EXPECTED_PREFETCH_BY_VIEW: Record<UsageView, boolean> = {
+  overview: true,
+  'feature-adoption': false,
+  'ai-usage': true,
+  compute: false,
+  'spend-alerts': false,
+};
 
 jest.mock('@sentry/nextjs', () => ({ captureException: mockCaptureException }));
 jest.mock('@/routers/root-router', () => ({ rootRouter: {} }));
@@ -150,6 +165,7 @@ jest.mock('@/components/usage-analytics/UsageAnalyticsDashboard', () => ({
 describe('OrganizationUsageStatsPage AI adoption prefetch', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.useFakeTimers({ now: FIXED_NOW });
     mockCreateTRPCContext.mockResolvedValue({ user: { id: 'user-1' } });
     mockGetAIAdoptionTimeseries.mockResolvedValue(AI_ADOPTION_DATA);
     mockLayoutAuth = {
@@ -162,6 +178,10 @@ describe('OrganizationUsageStatsPage AI adoption prefetch', () => {
       role: 'owner',
       isSupport: false,
     };
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
   });
 
   it('hydrates the AI adoption timeseries on a ?view=ai-usage deep-link reload', async () => {
@@ -238,22 +258,40 @@ describe('OrganizationUsageStatsPage AI adoption prefetch', () => {
     }
   });
 
-  it('uses the requested period for the prefetched AI adoption bounds', async () => {
-    const content = await resolveContent(
-      await loadPageElement({ view: 'ai-usage', period: '30d' })
-    );
-    const expectedInput = adoptionInput('30d');
+  it.each(VALID_PERIODS)(
+    'prefetches the requested %s period with bounds matching the shared allowlist',
+    async period => {
+      const content = await resolveContent(await loadPageElement({ view: 'ai-usage', period }));
+      const expectedInput = adoptionInput(period);
 
-    expect(mockAIAdoptionQueryOptions).toHaveBeenCalledWith(expectedInput);
-    expect(
-      hydratedQueryData(content, [
-        'organizations',
-        'usageDetails',
-        'getAIAdoptionTimeseries',
-        expectedInput,
-      ])
-    ).toEqual(AI_ADOPTION_DATA);
-  });
+      expect(mockAIAdoptionQueryOptions).toHaveBeenCalledWith(expectedInput);
+      expect(
+        hydratedQueryData(content, [
+          'organizations',
+          'usageDetails',
+          'getAIAdoptionTimeseries',
+          expectedInput,
+        ])
+      ).toEqual(AI_ADOPTION_DATA);
+    }
+  );
+
+  it.each(VALID_USAGE_VIEWS.map(view => ({ view, expected: EXPECTED_PREFETCH_BY_VIEW[view] })))(
+    'keeps prefetch gating in sync with the shared usage views: $view -> $expected',
+    async ({ view, expected }) => {
+      expect(expected).toBeDefined();
+      const content = await resolveContent(await loadPageElement({ view }));
+
+      if (expected) {
+        expect(mockAIAdoptionQueryOptions).toHaveBeenCalledTimes(1);
+        expect(hydratedState(content).queries).toHaveLength(1);
+      } else {
+        expect(mockCreateTRPCContext).not.toHaveBeenCalled();
+        expect(mockAIAdoptionQueryOptions).not.toHaveBeenCalled();
+        expect(hydratedState(content).queries).toEqual([]);
+      }
+    }
+  );
 
   it('resolves ?view=ai-usage to overview for non-enterprise organizations', async () => {
     mockLayoutAuth.organization = {
@@ -263,6 +301,19 @@ describe('OrganizationUsageStatsPage AI adoption prefetch', () => {
       settings: { is_sales_demo: false },
     };
     const content = await resolveContent(await loadPageElement({ view: 'ai-usage' }));
+
+    expect(mockAIAdoptionQueryOptions).toHaveBeenCalledWith(adoptionInput('7d'));
+    expect(hydratedState(content).queries).toHaveLength(1);
+  });
+
+  it('prefetches for a non-enterprise organization whose view request falls back to overview', async () => {
+    mockLayoutAuth.organization = {
+      id: ORG_ID,
+      name: 'Acme',
+      plan: 'pro',
+      settings: { is_sales_demo: false },
+    };
+    const content = await resolveContent(await loadPageElement({ view: 'feature-adoption' }));
 
     expect(mockAIAdoptionQueryOptions).toHaveBeenCalledWith(adoptionInput('7d'));
     expect(hydratedState(content).queries).toHaveLength(1);
@@ -328,7 +379,7 @@ describe('OrganizationUsageStatsPage AI adoption prefetch', () => {
     );
     const child = getContentElement(await loadPageElement({ view: 'ai-usage' }));
 
-    jest.useFakeTimers();
+    jest.useFakeTimers({ now: FIXED_NOW });
     try {
       const contentPromise = (child.type as unknown as AsyncContent)(child.props);
       await jest.advanceTimersByTimeAsync(0);

@@ -2,6 +2,8 @@ import { useState, useCallback, useEffect, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   parseCostSource,
+  VALID_PERIODS,
+  VALID_USAGE_VIEWS,
   type CostSource,
   type PeriodOption,
   type Granularity,
@@ -71,16 +73,8 @@ export function serializeOrgScopeParam(
   }
 }
 
-const VALID_PERIODS: PeriodOption[] = ['today', 'yesterday', '7d', '30d', '1y'];
 const VALID_GRANULARITIES: Granularity[] = ['hour', 'day', 'week', 'month'];
 const VALID_DIMENSIONS: Dimension[] = ['feature', 'model', 'mode', 'user', 'provider', 'project'];
-const VALID_USAGE_VIEWS: UsageView[] = [
-  'overview',
-  'feature-adoption',
-  'ai-usage',
-  'compute',
-  'spend-alerts',
-];
 
 const INCLUDE_DIM_KEYS: (keyof UsageFilters)[] = [
   'features',

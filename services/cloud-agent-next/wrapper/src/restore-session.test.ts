@@ -92,6 +92,40 @@ exec ${JSON.stringify(realPath)} "$@"
   fs.writeFileSync(path.join(dir, name), script, { mode: 0o755 });
 }
 
+/**
+ * Wraps jq so sanitization invocations hang after writing a chunk (proving the
+ * caller kills and awaits them on write failure) while extraction delegates to
+ * the real jq binary.
+ */
+function writeHangingJqWrapper(
+  dir: string,
+  realPath: string,
+  pidLogPath: string,
+  sanitizeOutput: string
+): void {
+  const script = `#!/bin/sh
+case "$*" in
+  *sanitize_session*)
+    printf '%s\\n' "$$" >> ${JSON.stringify(pidLogPath)}
+    printf '%s\\n' ${JSON.stringify(sanitizeOutput)}
+    exec sleep 30
+    ;;
+  *)
+    exec ${JSON.stringify(realPath)} "$@"
+    ;;
+esac
+`;
+  fs.writeFileSync(path.join(dir, 'jq'), script, { mode: 0o755 });
+}
+
+function expectLoggedPidsExited(pidLogPath: string): void {
+  const pids = fs.readFileSync(pidLogPath, 'utf8').trim().split('\n').filter(Boolean).map(Number);
+  expect(pids.length).toBeGreaterThan(0);
+  for (const pid of pids) {
+    expect(() => process.kill(pid, 0)).toThrow();
+  }
+}
+
 /** Captures the snapshot path passed to `kilo import` by copying it before exit. */
 function writeCapturingMockKilo(binDir: string, capturePath: string): void {
   const script = `#!/bin/sh
@@ -1430,6 +1464,12 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     const open = spyOn(fs.promises, 'open').mockImplementation(async (filePath, flags, mode) => {
       const handle = await realOpen(filePath, flags, mode);
       return {
+        read: (
+          buffer: Buffer,
+          offset?: number | null,
+          length?: number | null,
+          position?: number | null
+        ) => handle.read(buffer, offset ?? null, length ?? null, position ?? null),
         write: async (
           buffer: Uint8Array,
           offset?: number | null,
@@ -2137,6 +2177,12 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     const open = spyOn(fs.promises, 'open').mockImplementation(async (filePath, flags, mode) => {
       const handle = await realOpen(filePath, flags, mode);
       return {
+        read: (
+          buffer: Buffer,
+          offset?: number | null,
+          length?: number | null,
+          position?: number | null
+        ) => handle.read(buffer, offset ?? null, length ?? null, position ?? null),
         write: async (
           buffer: Uint8Array,
           offset?: number | null,
@@ -2965,6 +3011,42 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     }
   });
 
+  it('validates multi-chunk snapshots with asynchronous chunk reads', async () => {
+    const snapshot = JSON.stringify({
+      info: snapshotInfo(),
+      messages: [{ info: { text: '界'.repeat(50_000) } }],
+    });
+    const snapshotPath = path.join(tmpDir, 'large-provided.json');
+    fs.writeFileSync(snapshotPath, snapshot);
+    const realOpen = fs.promises.open.bind(fs.promises);
+    let snapshotReadCalls = 0;
+    const open = spyOn(fs.promises, 'open').mockImplementation(async (filePath, flags, mode) => {
+      const handle = await realOpen(filePath, flags, mode);
+      if (String(filePath) !== snapshotPath) return handle;
+      return {
+        read: (
+          buffer: Buffer,
+          offset?: number | null,
+          length?: number | null,
+          position?: number | null
+        ) => {
+          snapshotReadCalls++;
+          return handle.read(buffer, offset ?? null, length ?? null, position ?? null);
+        },
+        close: () => handle.close(),
+      } as unknown as fs.promises.FileHandle;
+    });
+
+    try {
+      const result = await restoreSession(SESSION_ID, workspace, snapshotPath);
+
+      expect(result.ok).toBe(true);
+      expect(snapshotReadCalls).toBeGreaterThan(1);
+    } finally {
+      open.mockRestore();
+    }
+  });
+
   it('sanitizes and extracts diffs in a single jq invocation', async () => {
     const realJq = Bun.which('jq');
     expect(realJq).toBeTruthy();
@@ -2984,6 +3066,184 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     expect(fs.readFileSync(path.join(workspace, 'single-pass.txt'), 'utf8')).toBe('ok');
     const jqCalls = fs.readFileSync(jqLog, 'utf8').trim().split('\n').filter(Boolean);
     expect(jqCalls).toHaveLength(1);
+  });
+
+  it('does not spawn jq when combined sanitization temp files cannot be created', async () => {
+    const realJq = Bun.which('jq');
+    expect(realJq).toBeTruthy();
+    const jqLog = path.join(tmpDir, 'jq-calls.log');
+    writeLoggingWrapper(binDir, 'jq', realJq ?? 'jq', jqLog);
+    const providedPath = path.join(tmpDir, 'combined-open-fail.json');
+    fs.writeFileSync(
+      providedPath,
+      makeSnapshot([{ file: 'src/open-fail.txt', after: 'restored', status: 'modified' }])
+    );
+    const realOpen = fs.promises.open.bind(fs.promises);
+    const open = spyOn(fs.promises, 'open').mockImplementation(async (filePath, flags, mode) => {
+      const base = path.basename(String(filePath));
+      if (base.startsWith('.kilo-sanitized-') || base.startsWith('.kilo-diffs-')) {
+        throw new Error('simulated temp open failure');
+      }
+      return realOpen(filePath, flags, mode);
+    });
+
+    try {
+      const result = await restoreSession(SESSION_ID, workspace, providedPath);
+
+      expect(result).toEqual({
+        ok: true,
+        downloaded: false,
+        imported: true,
+        diffs: { applied: 1, skipped: 0, total: 1 },
+      });
+    } finally {
+      open.mockRestore();
+    }
+
+    const jqCalls = fs.existsSync(jqLog)
+      ? fs.readFileSync(jqLog, 'utf8').trim().split('\n').filter(Boolean)
+      : [];
+    expect(jqCalls).toHaveLength(1);
+    expect(jqCalls[0]).not.toContain('sanitize_session');
+  });
+
+  it('does not spawn jq when snapshot sanitization temp file cannot be created', async () => {
+    const realJq = Bun.which('jq');
+    expect(realJq).toBeTruthy();
+    const jqLog = path.join(tmpDir, 'jq-calls.log');
+    writeLoggingWrapper(binDir, 'jq', realJq ?? 'jq', jqLog);
+    const providedPath = path.join(tmpDir, 'sanitize-open-fail.json');
+    fs.writeFileSync(
+      providedPath,
+      makeSnapshot([{ file: 'src/open-fail.txt', after: 'restored', status: 'modified' }])
+    );
+    const realOpen = fs.promises.open.bind(fs.promises);
+    const open = spyOn(fs.promises, 'open').mockImplementation(async (filePath, flags, mode) => {
+      if (path.basename(String(filePath)).startsWith('.kilo-sanitized-')) {
+        throw new Error('simulated temp open failure');
+      }
+      return realOpen(filePath, flags, mode);
+    });
+
+    try {
+      const result = await restoreSession(SESSION_ID, workspace, providedPath, {
+        restoreFiles: false,
+      });
+
+      expect(result).toEqual({
+        ok: true,
+        downloaded: false,
+        imported: true,
+        diffs: { applied: 0, skipped: 0, total: 0 },
+      });
+    } finally {
+      open.mockRestore();
+    }
+
+    expect(fs.existsSync(jqLog)).toBe(false);
+  });
+
+  it('kills and awaits jq when sanitization output cannot be written', async () => {
+    const realJq = Bun.which('jq');
+    expect(realJq).toBeTruthy();
+    const pidLog = path.join(tmpDir, 'jq-pids.log');
+    writeHangingJqWrapper(binDir, realJq ?? 'jq', pidLog, '{"info":{"id":"never"}}');
+    const providedPath = path.join(tmpDir, 'sanitize-write-fail.json');
+    fs.writeFileSync(
+      providedPath,
+      makeSnapshot([{ file: 'src/write-fail.txt', after: 'restored', status: 'modified' }])
+    );
+    const realOpen = fs.promises.open.bind(fs.promises);
+    const open = spyOn(fs.promises, 'open').mockImplementation(async (filePath, flags, mode) => {
+      const handle = await realOpen(filePath, flags, mode);
+      if (!path.basename(String(filePath)).startsWith('.kilo-sanitized-')) return handle;
+      return {
+        write: async () => {
+          throw new Error('simulated disk full');
+        },
+        close: () => handle.close(),
+      } as unknown as fs.promises.FileHandle;
+    });
+
+    try {
+      const result = await restoreSession(SESSION_ID, workspace, providedPath, {
+        restoreFiles: false,
+      });
+
+      expect(result.ok).toBe(true);
+      expectLoggedPidsExited(pidLog);
+    } finally {
+      open.mockRestore();
+    }
+  }, 5_000);
+
+  it('kills and awaits jq when combined sanitization output cannot be written', async () => {
+    const realJq = Bun.which('jq');
+    expect(realJq).toBeTruthy();
+    const pidLog = path.join(tmpDir, 'jq-pids.log');
+    writeHangingJqWrapper(
+      binDir,
+      realJq ?? 'jq',
+      pidLog,
+      '[{"file":"combined-fallback.txt","after":"fallback","status":"modified"}]'
+    );
+    const providedPath = path.join(tmpDir, 'combined-write-fail.json');
+    fs.writeFileSync(
+      providedPath,
+      makeSnapshot([{ file: 'src/write-fail.txt', after: 'restored', status: 'modified' }])
+    );
+    const realOpen = fs.promises.open.bind(fs.promises);
+    const open = spyOn(fs.promises, 'open').mockImplementation(async (filePath, flags, mode) => {
+      const handle = await realOpen(filePath, flags, mode);
+      const base = path.basename(String(filePath));
+      if (!base.startsWith('.kilo-sanitized-') && !base.startsWith('.kilo-diffs-')) return handle;
+      return {
+        write: async () => {
+          throw new Error('simulated disk full');
+        },
+        close: () => handle.close(),
+      } as unknown as fs.promises.FileHandle;
+    });
+
+    try {
+      const result = await restoreSession(SESSION_ID, workspace, providedPath);
+
+      expect(result).toEqual({
+        ok: true,
+        downloaded: false,
+        imported: true,
+        diffs: { applied: 1, skipped: 0, total: 1 },
+      });
+      expectLoggedPidsExited(pidLog);
+    } finally {
+      open.mockRestore();
+    }
+  }, 5_000);
+
+  it('preserves an existing file at the sanitization temp path when open fails', async () => {
+    const providedPath = path.join(tmpDir, 'existing-temp.json');
+    fs.writeFileSync(
+      providedPath,
+      makeSnapshot([{ file: 'src/existing-temp.txt', after: 'restored', status: 'modified' }])
+    );
+    const fixedNow = 1_700_000_000_000;
+    const tempPath = path.join(
+      tmpDir,
+      `.kilo-sanitized-${path.basename(providedPath)}-${process.pid}-${fixedNow}`
+    );
+    fs.writeFileSync(tempPath, 'do-not-delete');
+    const now = spyOn(Date, 'now').mockReturnValue(fixedNow);
+
+    try {
+      const result = await restoreSession(SESSION_ID, workspace, providedPath, {
+        restoreFiles: false,
+      });
+
+      expect(result.ok).toBe(true);
+      expect(fs.readFileSync(tempPath, 'utf8')).toBe('do-not-delete');
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('batches multiple patches for one workspace root into a single git apply', async () => {
@@ -3043,7 +3303,77 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     expect(applyCalls).toEqual(['apply --whitespace=nowarn']);
   });
 
+  it('kills the batch git apply before sending EOF when streaming fails mid-patch', async () => {
+    const realGit = Bun.which('git');
+    expect(realGit).toBeTruthy();
+    const startedPath = path.join(tmpDir, 'batch-started');
+    const receivedPath = path.join(tmpDir, 'batch-received');
+    const eofPath = path.join(tmpDir, 'batch-eof');
+    const pidLog = path.join(tmpDir, 'git-pids.log');
+    const gitScript = `#!/bin/sh
+if [ "$1" = "apply" ] && [ "$2" = "--whitespace=nowarn" ]; then
+  printf '%s\\n' "$$" >> ${JSON.stringify(pidLog)}
+  printf started > ${JSON.stringify(startedPath)}
+  cat > ${JSON.stringify(receivedPath)}
+  printf eof > ${JSON.stringify(eofPath)}
+  exit 0
+fi
+exec ${JSON.stringify(realGit ?? 'git')} "$@"
+`;
+    fs.writeFileSync(path.join(binDir, 'git'), gitScript, { mode: 0o755 });
+    const bigPatch = [
+      'Index: src/big.ts',
+      '--- a/src/big.ts',
+      '+++ b/src/big.ts',
+      '@@ -1 +1 @@',
+      `-${'x'.repeat(400_000)}`,
+      '+after-big',
+      '',
+    ].join('\n');
+    const smallPatch = [
+      'Index: src/small.ts',
+      '--- a/src/small.ts',
+      '+++ b/src/small.ts',
+      '@@ -1 +1 @@',
+      '-before-small',
+      '+after-small',
+      '',
+    ].join('\n');
+    mockFetchOk(
+      JSON.stringify({
+        info: snapshotInfo(),
+        messages: [],
+        sessionDiff: [
+          { file: 'src/big.ts', patch: bigPatch, after: 'after-big\n', status: 'modified' },
+          { file: 'src/small.ts', patch: smallPatch, after: 'after-small\n', status: 'modified' },
+        ],
+      })
+    );
+    const controller = new AbortController();
+    let threw = false;
+    Object.defineProperty(controller.signal, 'throwIfAborted', {
+      configurable: true,
+      value: () => {
+        if (!threw && fs.existsSync(startedPath)) {
+          threw = true;
+          throw new Error('simulated mid-stream write failure');
+        }
+      },
+    });
+
+    const result = await restoreSession(SESSION_ID, workspace, undefined, {
+      signal: controller.signal,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(fs.existsSync(startedPath)).toBe(true);
+    expect(fs.existsSync(eofPath)).toBe(false);
+    expectLoggedPidsExited(pidLog);
+  }, 5_000);
+
   it('falls back to per-file patch recovery when the atomic batch fails', async () => {
+    const realGit = Bun.which('git');
+    expect(realGit).toBeTruthy();
     const runGit = (args: string[]) =>
       Bun.spawnSync(['git', ...args], { cwd: workspace, stdout: 'pipe', stderr: 'pipe' });
     runGit(['init']);
@@ -3064,6 +3394,8 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
       '+after-batch-fallback',
       '',
     ].join('\n');
+    const gitLog = path.join(tmpDir, 'git-calls.log');
+    writeLoggingWrapper(binDir, 'git', realGit ?? 'git', gitLog);
     mockFetchOk(
       JSON.stringify({
         info: snapshotInfo(),
@@ -3100,6 +3432,14 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
       'after-batch-fallback\n'
     );
     expect(fs.readFileSync(path.join(workspace, 'src/broken.ts'), 'utf8')).toBe('restored-after\n');
+    const applyCalls = fs
+      .readFileSync(gitLog, 'utf8')
+      .trim()
+      .split('\n')
+      .filter(line => line.startsWith('apply '));
+    expect(applyCalls.length).toBeGreaterThan(1);
+    expect(applyCalls[0]).toBe('apply --whitespace=nowarn');
+    expect(applyCalls.slice(1).some(line => line.includes('--3way'))).toBe(true);
   });
 });
 

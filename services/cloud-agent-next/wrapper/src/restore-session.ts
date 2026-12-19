@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
-import { Writable } from 'node:stream';
 import type { WorkspaceFailureSubtype } from '../../src/shared/wrapper-bootstrap.js';
 import { selectedRuntimeCli } from '../../src/shared/runtime-distribution.js';
 import { routeRestoreDiffs, type RestoreRoots } from './restore-roots.js';
@@ -211,64 +210,84 @@ type SnapshotInfoValidationResult = {
   infoId?: string;
 };
 
-type JsonSyncReader = {
-  next: () => string | null;
+const NEED_CHUNK = Symbol('need-chunk');
+
+type JsonReader = {
+  tryNext: () => string | null | typeof NEED_CHUNK;
   unread: (char: string) => void;
-  close: () => void;
+  drive: <T>(body: Generator<void, T, void>) => Promise<T>;
 };
 
-function createJsonSyncReader(snapshotPath: string, signal?: AbortSignal): JsonSyncReader {
-  const fd = fs.openSync(snapshotPath, 'r');
+function createJsonReader(snapshotPath: string, signal?: AbortSignal): JsonReader {
   const buffer = Buffer.allocUnsafe(SNAPSHOT_VALIDATION_CHUNK_BYTES);
   const decoder = new TextDecoder();
+  let handle: fs.promises.FileHandle | undefined;
   let chunk = '';
   let offset = 0;
   let eof = false;
   let unreadChar: string | undefined;
-  let closed = false;
 
-  const loadChunk = (): boolean => {
-    if (eof) return false;
+  // Chunks are read asynchronously so validation of a large snapshot yields to
+  // the event loop between reads; each chunk is then parsed synchronously
+  // character by character until it is exhausted.
+  const refill = async (): Promise<void> => {
+    if (!handle) {
+      handle = await fs.promises.open(snapshotPath, 'r');
+      signal?.throwIfAborted();
+    }
     while (true) {
       signal?.throwIfAborted();
-      const bytesRead = fs.readSync(fd, buffer, 0, buffer.length, null);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+      signal?.throwIfAborted();
       if (bytesRead === 0) {
         eof = true;
         chunk = decoder.decode();
         offset = 0;
-        return chunk.length > 0;
+        return;
       }
       const decoded = decoder.decode(buffer.subarray(0, bytesRead), { stream: true });
       if (decoded.length > 0) {
         chunk = decoded;
         offset = 0;
-        return true;
+        return;
       }
     }
   };
 
+  function tryNext(): string | null | typeof NEED_CHUNK {
+    if (unreadChar !== undefined) {
+      const char = unreadChar;
+      unreadChar = undefined;
+      return char;
+    }
+    if (offset >= chunk.length) {
+      return eof ? null : NEED_CHUNK;
+    }
+    const char = chunk[offset];
+    offset += 1;
+    return char ?? null;
+  }
+
+  async function drive<T>(body: Generator<void, T, void>): Promise<T> {
+    try {
+      while (true) {
+        const step = body.next();
+        if (step.done) return step.value;
+        await refill();
+      }
+    } finally {
+      const openHandle = handle;
+      handle = undefined;
+      await openHandle?.close().catch(() => {});
+    }
+  }
+
   return {
-    next(): string | null {
-      if (unreadChar !== undefined) {
-        const char = unreadChar;
-        unreadChar = undefined;
-        return char;
-      }
-      while (offset >= chunk.length) {
-        if (!loadChunk()) return null;
-      }
-      const char = chunk[offset];
-      offset += 1;
-      return char ?? null;
-    },
+    tryNext,
     unread(char: string): void {
       unreadChar = char;
     },
-    close(): void {
-      if (closed) return;
-      closed = true;
-      fs.closeSync(fd);
-    },
+    drive,
   };
 }
 
@@ -276,18 +295,29 @@ function isJsonWhitespace(char: string): boolean {
   return char === ' ' || char === '\n' || char === '\r' || char === '\t';
 }
 
-function nextNonWhitespace(reader: JsonSyncReader): string | null {
+function* nextNonWhitespace(reader: JsonReader): Generator<void, string | null, void> {
   while (true) {
-    const char = reader.next();
+    let char = reader.tryNext();
+    while (char === NEED_CHUNK) {
+      yield;
+      char = reader.tryNext();
+    }
     if (char === null || !isJsonWhitespace(char)) return char;
   }
 }
 
-function readJsonString(reader: JsonSyncReader, options: { collect: boolean }): string | null {
+function* readJsonString(
+  reader: JsonReader,
+  options: { collect: boolean }
+): Generator<void, string | null, void> {
   let raw = '';
 
   while (true) {
-    const char = reader.next();
+    let char = reader.tryNext();
+    while (char === NEED_CHUNK) {
+      yield;
+      char = reader.tryNext();
+    }
     if (char === null || char.charCodeAt(0) < 0x20) return null;
     if (char === '"') {
       if (!options.collect) return '';
@@ -299,7 +329,11 @@ function readJsonString(reader: JsonSyncReader, options: { collect: boolean }): 
       }
     }
     if (char === '\\') {
-      const escaped = reader.next();
+      let escaped = reader.tryNext();
+      while (escaped === NEED_CHUNK) {
+        yield;
+        escaped = reader.tryNext();
+      }
       if (escaped === null) return null;
       if ('"\\/bfnrt'.includes(escaped)) {
         if (options.collect) raw += `${char}${escaped}`;
@@ -309,7 +343,11 @@ function readJsonString(reader: JsonSyncReader, options: { collect: boolean }): 
 
       let unicodeEscape = `${char}${escaped}`;
       for (let digitIndex = 0; digitIndex < 4; digitIndex++) {
-        const digit = reader.next();
+        let digit = reader.tryNext();
+        while (digit === NEED_CHUNK) {
+          yield;
+          digit = reader.tryNext();
+        }
         if (digit === null || !/^[0-9A-Fa-f]$/.test(digit)) return null;
         unicodeEscape += digit;
       }
@@ -320,10 +358,14 @@ function readJsonString(reader: JsonSyncReader, options: { collect: boolean }): 
   }
 }
 
-function skipJsonScalar(reader: JsonSyncReader, firstChar: string): boolean {
+function* skipJsonScalar(reader: JsonReader, firstChar: string): Generator<void, boolean, void> {
   let scalar = firstChar;
   while (true) {
-    const char = reader.next();
+    let char = reader.tryNext();
+    while (char === NEED_CHUNK) {
+      yield;
+      char = reader.tryNext();
+    }
     if (char === null || isJsonWhitespace(char)) break;
     if (char === ',' || char === '}' || char === ']') {
       reader.unread(char);
@@ -340,99 +382,99 @@ function skipJsonScalar(reader: JsonSyncReader, firstChar: string): boolean {
   );
 }
 
-function skipJsonObject(reader: JsonSyncReader): boolean {
-  const firstChar = nextNonWhitespace(reader);
+function* skipJsonObject(reader: JsonReader): Generator<void, boolean, void> {
+  const firstChar = yield* nextNonWhitespace(reader);
   if (firstChar === null) return false;
   if (firstChar === '}') return true;
   reader.unread(firstChar);
 
   while (true) {
-    if (nextNonWhitespace(reader) !== '"') return false;
-    if (readJsonString(reader, { collect: false }) === null) return false;
-    if (nextNonWhitespace(reader) !== ':') return false;
-    if (!skipJsonValue(reader)) return false;
+    if ((yield* nextNonWhitespace(reader)) !== '"') return false;
+    if ((yield* readJsonString(reader, { collect: false })) === null) return false;
+    if ((yield* nextNonWhitespace(reader)) !== ':') return false;
+    if (!(yield* skipJsonValue(reader))) return false;
 
-    const separator = nextNonWhitespace(reader);
+    const separator = yield* nextNonWhitespace(reader);
     if (separator === '}') return true;
     if (separator !== ',') return false;
 
-    const nextMember = nextNonWhitespace(reader);
+    const nextMember = yield* nextNonWhitespace(reader);
     if (nextMember === null || nextMember === '}') return false;
     reader.unread(nextMember);
   }
 }
 
-function skipJsonArray(reader: JsonSyncReader): boolean {
-  return validateJsonArray(reader).ok;
+function* skipJsonArray(reader: JsonReader): Generator<void, boolean, void> {
+  return (yield* validateJsonArray(reader)).ok;
 }
 
 type JsonArrayValidation = { ok: true; empty: boolean } | { ok: false };
 
-function validateJsonArray(reader: JsonSyncReader): JsonArrayValidation {
-  const firstChar = nextNonWhitespace(reader);
+function* validateJsonArray(reader: JsonReader): Generator<void, JsonArrayValidation, void> {
+  const firstChar = yield* nextNonWhitespace(reader);
   if (firstChar === null) return { ok: false };
   if (firstChar === ']') return { ok: true, empty: true };
   reader.unread(firstChar);
 
   while (true) {
-    if (!skipJsonValue(reader)) return { ok: false };
+    if (!(yield* skipJsonValue(reader))) return { ok: false };
 
-    const separator = nextNonWhitespace(reader);
+    const separator = yield* nextNonWhitespace(reader);
     if (separator === ']') return { ok: true, empty: false };
     if (separator !== ',') return { ok: false };
 
-    const nextValue = nextNonWhitespace(reader);
+    const nextValue = yield* nextNonWhitespace(reader);
     if (nextValue === null || nextValue === ']') return { ok: false };
     reader.unread(nextValue);
   }
 }
 
-function skipJsonValue(reader: JsonSyncReader): boolean {
-  const firstChar = nextNonWhitespace(reader);
+function* skipJsonValue(reader: JsonReader): Generator<void, boolean, void> {
+  const firstChar = yield* nextNonWhitespace(reader);
   if (firstChar === null) return false;
   if (firstChar === '"') {
-    return readJsonString(reader, { collect: false }) !== null;
+    return (yield* readJsonString(reader, { collect: false })) !== null;
   }
-  if (firstChar === '{') return skipJsonObject(reader);
-  if (firstChar === '[') return skipJsonArray(reader);
-  return skipJsonScalar(reader, firstChar);
+  if (firstChar === '{') return yield* skipJsonObject(reader);
+  if (firstChar === '[') return yield* skipJsonArray(reader);
+  return yield* skipJsonScalar(reader, firstChar);
 }
 
 type InfoObjectValidation = { ok: true; infoId?: string; empty: boolean } | { ok: false };
 
-function validateInfoObject(reader: JsonSyncReader): InfoObjectValidation {
+function* validateInfoObject(reader: JsonReader): Generator<void, InfoObjectValidation, void> {
   let infoId: string | undefined;
-  const firstChar = nextNonWhitespace(reader);
+  const firstChar = yield* nextNonWhitespace(reader);
   if (firstChar === null) return { ok: false };
   if (firstChar === '}') return { ok: true, empty: true };
   reader.unread(firstChar);
 
   while (true) {
-    if (nextNonWhitespace(reader) !== '"') return { ok: false };
-    const key = readJsonString(reader, { collect: true });
-    if (key === null || nextNonWhitespace(reader) !== ':') return { ok: false };
+    if ((yield* nextNonWhitespace(reader)) !== '"') return { ok: false };
+    const key = yield* readJsonString(reader, { collect: true });
+    if (key === null || (yield* nextNonWhitespace(reader)) !== ':') return { ok: false };
 
     if (key === 'id') {
-      const idValueStart = nextNonWhitespace(reader);
+      const idValueStart = yield* nextNonWhitespace(reader);
       if (idValueStart === null) return { ok: false };
       if (idValueStart === '"') {
-        const nextInfoId = readJsonString(reader, { collect: true });
+        const nextInfoId = yield* readJsonString(reader, { collect: true });
         if (nextInfoId === null) return { ok: false };
         infoId = nextInfoId;
       } else {
         reader.unread(idValueStart);
-        if (!skipJsonValue(reader)) return { ok: false };
+        if (!(yield* skipJsonValue(reader))) return { ok: false };
         infoId = undefined;
       }
-    } else if (!skipJsonValue(reader)) {
+    } else if (!(yield* skipJsonValue(reader))) {
       return { ok: false };
     }
 
-    const separator = nextNonWhitespace(reader);
+    const separator = yield* nextNonWhitespace(reader);
     if (separator === '}') return { ok: true, infoId, empty: false };
     if (separator !== ',') return { ok: false };
 
-    const nextMember = nextNonWhitespace(reader);
+    const nextMember = yield* nextNonWhitespace(reader);
     if (nextMember === null || nextMember === '}') return { ok: false };
     reader.unread(nextMember);
   }
@@ -443,107 +485,110 @@ async function validateSnapshotInfoId(
   bytesWritten: number,
   signal?: AbortSignal
 ): Promise<SnapshotInfoValidationResult> {
-  const reader = createJsonSyncReader(snapshotPath, signal);
-  try {
-    if (nextNonWhitespace(reader) !== '{') return { validation: 'invalid' };
+  const reader = createJsonReader(snapshotPath, signal);
+  return reader.drive(validateSnapshotInfoIdBody(reader, bytesWritten));
+}
 
-    let infoId: string | undefined;
-    let infoIsEmpty = false;
-    let messagesIsEmpty = false;
-    let sessionDiffIsEmpty = false;
-    let subagentsAreEmpty = true;
-    let sawInfo = false;
-    let sawMessages = false;
-    let sawSessionDiff = false;
-    let hasUnexpectedTopLevelField = false;
-    const seenTopLevelFields = new Set<string>();
-    const firstChar = nextNonWhitespace(reader);
-    if (firstChar === null) return { validation: 'invalid' };
-    if (firstChar !== '}') {
-      reader.unread(firstChar);
+function* validateSnapshotInfoIdBody(
+  reader: JsonReader,
+  bytesWritten: number
+): Generator<void, SnapshotInfoValidationResult, void> {
+  if ((yield* nextNonWhitespace(reader)) !== '{') return { validation: 'invalid' };
 
-      while (true) {
-        if (nextNonWhitespace(reader) !== '"') return { validation: 'invalid' };
-        const key = readJsonString(reader, { collect: true });
-        if (key === null || nextNonWhitespace(reader) !== ':') {
-          return { validation: 'invalid' };
-        }
+  let infoId: string | undefined;
+  let infoIsEmpty = false;
+  let messagesIsEmpty = false;
+  let sessionDiffIsEmpty = false;
+  let subagentsAreEmpty = true;
+  let sawInfo = false;
+  let sawMessages = false;
+  let sawSessionDiff = false;
+  let hasUnexpectedTopLevelField = false;
+  const seenTopLevelFields = new Set<string>();
+  const firstChar = yield* nextNonWhitespace(reader);
+  if (firstChar === null) return { validation: 'invalid' };
+  if (firstChar !== '}') {
+    reader.unread(firstChar);
 
-        if (seenTopLevelFields.has(key)) hasUnexpectedTopLevelField = true;
-        seenTopLevelFields.add(key);
-
-        if (key === 'info') {
-          sawInfo = true;
-          const infoStart = nextNonWhitespace(reader);
-          if (infoStart === null) return { validation: 'invalid' };
-          if (infoStart === '{') {
-            const infoValidation = validateInfoObject(reader);
-            if (!infoValidation.ok) return { validation: 'invalid' };
-            infoId = infoValidation.infoId;
-            infoIsEmpty = infoValidation.empty;
-          } else {
-            reader.unread(infoStart);
-            if (!skipJsonValue(reader)) return { validation: 'invalid' };
-            infoId = undefined;
-            infoIsEmpty = false;
-          }
-        } else if (key === 'messages' || key === 'sessionDiff' || key === 'subagents') {
-          const valueStart = nextNonWhitespace(reader);
-          if (valueStart === null) return { validation: 'invalid' };
-          let valueIsEmpty = false;
-          if (valueStart === '[') {
-            const arrayValidation = validateJsonArray(reader);
-            if (!arrayValidation.ok) return { validation: 'invalid' };
-            valueIsEmpty = arrayValidation.empty;
-          } else {
-            reader.unread(valueStart);
-            if (!skipJsonValue(reader)) return { validation: 'invalid' };
-          }
-
-          if (key === 'messages') {
-            sawMessages = true;
-            messagesIsEmpty = valueIsEmpty;
-          } else if (key === 'sessionDiff') {
-            sawSessionDiff = true;
-            sessionDiffIsEmpty = valueIsEmpty;
-          } else {
-            subagentsAreEmpty = valueIsEmpty;
-          }
-        } else if (!skipJsonValue(reader)) {
-          return { validation: 'invalid' };
-        } else {
-          hasUnexpectedTopLevelField = true;
-        }
-
-        const separator = nextNonWhitespace(reader);
-        if (separator === '}') break;
-        if (separator !== ',') return { validation: 'invalid' };
-
-        const nextMember = nextNonWhitespace(reader);
-        if (nextMember === null || nextMember === '}') return { validation: 'invalid' };
-        reader.unread(nextMember);
+    while (true) {
+      if ((yield* nextNonWhitespace(reader)) !== '"') return { validation: 'invalid' };
+      const key = yield* readJsonString(reader, { collect: true });
+      if (key === null || (yield* nextNonWhitespace(reader)) !== ':') {
+        return { validation: 'invalid' };
       }
-    }
 
-    if (nextNonWhitespace(reader) !== null) return { validation: 'invalid' };
-    if (
-      bytesWritten <= MAX_EMPTY_SNAPSHOT_BYTES &&
-      infoId === undefined &&
-      sawInfo &&
-      sawMessages &&
-      sawSessionDiff &&
-      infoIsEmpty &&
-      messagesIsEmpty &&
-      sessionDiffIsEmpty &&
-      subagentsAreEmpty &&
-      !hasUnexpectedTopLevelField
-    ) {
-      return { validation: 'empty' };
+      if (seenTopLevelFields.has(key)) hasUnexpectedTopLevelField = true;
+      seenTopLevelFields.add(key);
+
+      if (key === 'info') {
+        sawInfo = true;
+        const infoStart = yield* nextNonWhitespace(reader);
+        if (infoStart === null) return { validation: 'invalid' };
+        if (infoStart === '{') {
+          const infoValidation = yield* validateInfoObject(reader);
+          if (!infoValidation.ok) return { validation: 'invalid' };
+          infoId = infoValidation.infoId;
+          infoIsEmpty = infoValidation.empty;
+        } else {
+          reader.unread(infoStart);
+          if (!(yield* skipJsonValue(reader))) return { validation: 'invalid' };
+          infoId = undefined;
+          infoIsEmpty = false;
+        }
+      } else if (key === 'messages' || key === 'sessionDiff' || key === 'subagents') {
+        const valueStart = yield* nextNonWhitespace(reader);
+        if (valueStart === null) return { validation: 'invalid' };
+        let valueIsEmpty = false;
+        if (valueStart === '[') {
+          const arrayValidation = yield* validateJsonArray(reader);
+          if (!arrayValidation.ok) return { validation: 'invalid' };
+          valueIsEmpty = arrayValidation.empty;
+        } else {
+          reader.unread(valueStart);
+          if (!(yield* skipJsonValue(reader))) return { validation: 'invalid' };
+        }
+
+        if (key === 'messages') {
+          sawMessages = true;
+          messagesIsEmpty = valueIsEmpty;
+        } else if (key === 'sessionDiff') {
+          sawSessionDiff = true;
+          sessionDiffIsEmpty = valueIsEmpty;
+        } else {
+          subagentsAreEmpty = valueIsEmpty;
+        }
+      } else if (!(yield* skipJsonValue(reader))) {
+        return { validation: 'invalid' };
+      } else {
+        hasUnexpectedTopLevelField = true;
+      }
+
+      const separator = yield* nextNonWhitespace(reader);
+      if (separator === '}') break;
+      if (separator !== ',') return { validation: 'invalid' };
+
+      const nextMember = yield* nextNonWhitespace(reader);
+      if (nextMember === null || nextMember === '}') return { validation: 'invalid' };
+      reader.unread(nextMember);
     }
-    return infoId === undefined ? { validation: 'missing' } : { validation: 'valid', infoId };
-  } finally {
-    reader.close();
   }
+
+  if ((yield* nextNonWhitespace(reader)) !== null) return { validation: 'invalid' };
+  if (
+    bytesWritten <= MAX_EMPTY_SNAPSHOT_BYTES &&
+    infoId === undefined &&
+    sawInfo &&
+    sawMessages &&
+    sawSessionDiff &&
+    infoIsEmpty &&
+    messagesIsEmpty &&
+    sessionDiffIsEmpty &&
+    subagentsAreEmpty &&
+    !hasUnexpectedTopLevelField
+  ) {
+    return { validation: 'empty' };
+  }
+  return infoId === undefined ? { validation: 'missing' } : { validation: 'valid', infoId };
 }
 
 function tokenSanitizationTempPath(snapshotPath: string): string {
@@ -561,7 +606,18 @@ async function sanitizeSnapshotWithJq(
   env?: NodeJS.ProcessEnv
 ): Promise<boolean> {
   const tempPath = tokenSanitizationTempPath(snapshotPath);
+  let killProc: (() => void) | undefined;
+  let procExited: Promise<number> | undefined;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let handle: fs.promises.FileHandle | undefined;
+  let handleClosed = false;
+  let tempCreated = false;
   try {
+    signal?.throwIfAborted();
+    // Open the destination before spawning jq so a filesystem failure cannot
+    // leave an orphaned jq process blocked on unread stdout.
+    handle = await fs.promises.open(tempPath, 'wx', 0o600);
+    tempCreated = true;
     signal?.throwIfAborted();
     const proc = Bun.spawn(['jq', '-c', filter, snapshotPath], {
       stdout: 'pipe',
@@ -569,22 +625,52 @@ async function sanitizeSnapshotWithJq(
       signal,
       env,
     });
-    const writeOutput = proc.stdout.pipeTo(Writable.toWeb(fs.createWriteStream(tempPath)));
-    const exitCode = await proc.exited;
-    await writeOutput;
+    killProc = () => proc.kill();
+    procExited = proc.exited.then(
+      result => {
+        killProc = undefined;
+        return result;
+      },
+      error => {
+        killProc = undefined;
+        throw error;
+      }
+    );
+    void procExited.catch(() => {});
+    reader = proc.stdout.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) await writeAll(handle, value);
+    }
+    reader = undefined;
+    const exitCode = await procExited;
     signal?.throwIfAborted();
+    await handle.close();
+    handleClosed = true;
     if (exitCode !== 0) {
       log(`snapshot_${logLabel}_jq_unavailable exitCode=${exitCode}`);
       return false;
     }
     fs.renameSync(tempPath, snapshotPath);
+    tempCreated = false;
     return true;
   } catch {
     signal?.throwIfAborted();
     log(`snapshot_${logLabel}_jq_unavailable`);
     return false;
   } finally {
-    fs.rmSync(tempPath, { force: true });
+    if (reader) void reader.cancel().catch(() => {});
+    if (killProc) {
+      try {
+        killProc();
+      } catch {
+        // already exited
+      }
+    }
+    if (procExited) await procExited.catch(() => {});
+    if (handle && !handleClosed) await handle.close().catch(() => {});
+    if (tempCreated) fs.rmSync(tempPath, { force: true });
   }
 }
 
@@ -698,21 +784,39 @@ async function sanitizeAndExtractDiffsWithJq(
     path.dirname(snapshotPath),
     `.kilo-diffs-${path.basename(snapshotPath)}-${process.pid}-${Date.now()}`
   );
+  let killProc: (() => void) | undefined;
+  let procExited: Promise<number> | undefined;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let sanitizedHandle: fs.promises.FileHandle | undefined;
   let diffsHandle: fs.promises.FileHandle | undefined;
+  let sanitizedTempCreated = false;
+  let diffsTempCreated = false;
   try {
     signal?.throwIfAborted();
+    const sanitizedFile = await fs.promises.open(sanitizedTempPath, 'w', 0o600);
+    sanitizedHandle = sanitizedFile;
+    sanitizedTempCreated = true;
+    const diffsFile = await fs.promises.open(diffsTempPath, 'w', 0o600);
+    diffsHandle = diffsFile;
+    diffsTempCreated = true;
     const proc = Bun.spawn(['jq', '-c', JQ_SANITIZE_AND_EXTRACT_DIFFS_FILTER, snapshotPath], {
       stdout: 'pipe',
       stderr: 'ignore',
       signal,
       env,
     });
-    const sanitizedFile = await fs.promises.open(sanitizedTempPath, 'w', 0o600);
-    sanitizedHandle = sanitizedFile;
-    const diffsFile = await fs.promises.open(diffsTempPath, 'w', 0o600);
-    diffsHandle = diffsFile;
+    killProc = () => proc.kill();
+    procExited = proc.exited.then(
+      result => {
+        killProc = undefined;
+        return result;
+      },
+      error => {
+        killProc = undefined;
+        throw error;
+      }
+    );
+    void procExited.catch(() => {});
     reader = proc.stdout.getReader();
     let seenNewline = false;
     while (true) {
@@ -735,7 +839,7 @@ async function sanitizeAndExtractDiffsWithJq(
         if (rest.byteLength > 0) await writeAll(sanitizedFile, rest);
       }
     }
-    const exitCode = await proc.exited;
+    const exitCode = await procExited;
     signal?.throwIfAborted();
     if (exitCode !== 0 || !seenNewline) {
       log(`snapshot_sanitization_jq_unavailable exitCode=${exitCode}`);
@@ -749,6 +853,7 @@ async function sanitizeAndExtractDiffsWithJq(
       return { ok: false };
     }
     fs.renameSync(sanitizedTempPath, snapshotPath);
+    sanitizedTempCreated = false;
     return { ok: true, diffs: parsed as SnapshotDiff[] };
   } catch {
     signal?.throwIfAborted();
@@ -756,10 +861,18 @@ async function sanitizeAndExtractDiffsWithJq(
     return { ok: false };
   } finally {
     if (reader) void reader.cancel().catch(() => {});
+    if (killProc) {
+      try {
+        killProc();
+      } catch {
+        // already exited
+      }
+    }
+    if (procExited) await procExited.catch(() => {});
     if (diffsHandle) await diffsHandle.close().catch(() => {});
     if (sanitizedHandle) await sanitizedHandle.close().catch(() => {});
-    fs.rmSync(sanitizedTempPath, { force: true });
-    fs.rmSync(diffsTempPath, { force: true });
+    if (sanitizedTempCreated) fs.rmSync(sanitizedTempPath, { force: true });
+    if (diffsTempCreated) fs.rmSync(diffsTempPath, { force: true });
   }
 }
 
@@ -812,6 +925,57 @@ function isSnapshotDiff(value: unknown): value is SnapshotDiff {
   return isRecord(value) && typeof value.file === 'string';
 }
 
+async function runGitApplyStreaming(
+  workspacePath: string,
+  chunks: Iterable<string>,
+  extraArgs: string[],
+  signal?: AbortSignal,
+  env?: NodeJS.ProcessEnv
+): Promise<{ exitCode: number; stderr: string }> {
+  signal?.throwIfAborted();
+  const proc = Bun.spawn(['git', 'apply', ...extraArgs, '--whitespace=nowarn'], {
+    cwd: workspacePath,
+    stdin: 'pipe',
+    stdout: 'ignore',
+    stderr: 'pipe',
+    signal,
+    env,
+  });
+  const stderrPromise = new Response(proc.stderr).text().catch(() => '');
+  let writeError: unknown;
+  try {
+    for (const chunk of chunks) {
+      signal?.throwIfAborted();
+      await proc.stdin.write(chunk);
+      await proc.stdin.flush();
+    }
+    await proc.stdin.end();
+    signal?.throwIfAborted();
+  } catch (err) {
+    writeError = err;
+    // Kill before closing stdin: ending stdin flushes buffered chunks and sends
+    // EOF, which would let git apply commit the partial prefix already streamed.
+    try {
+      proc.kill();
+    } catch {
+      // already exited
+    }
+    try {
+      await proc.stdin.end();
+    } catch {
+      // stdin is already closed or the child was killed
+    }
+  }
+  const exitCode = await proc.exited;
+  const stderr = await stderrPromise;
+  if (writeError !== undefined) {
+    if (signal?.aborted) throw writeError;
+    return { exitCode: exitCode === 0 ? 1 : exitCode, stderr: stderr.trim() };
+  }
+  signal?.throwIfAborted();
+  return { exitCode, stderr: stderr.trim() };
+}
+
 async function runGitApply(
   workspacePath: string,
   patch: string,
@@ -819,18 +983,7 @@ async function runGitApply(
   signal?: AbortSignal,
   env?: NodeJS.ProcessEnv
 ): Promise<{ exitCode: number; stderr: string }> {
-  const proc = Bun.spawn(['git', 'apply', ...extraArgs, '--whitespace=nowarn'], {
-    cwd: workspacePath,
-    stdin: new Blob([patch]),
-    stdout: 'ignore',
-    stderr: 'pipe',
-    signal,
-    env,
-  });
-  const stderrPromise = new Response(proc.stderr).text();
-  const exitCode = await proc.exited;
-  const stderr = await stderrPromise;
-  return { exitCode, stderr: stderr.trim() };
+  return runGitApplyStreaming(workspacePath, [patch], extraArgs, signal, env);
 }
 
 function describePatch(patch: string): string {
@@ -933,17 +1086,26 @@ async function applyPatchBatch(
   signal?: AbortSignal,
   env?: NodeJS.ProcessEnv
 ): Promise<boolean> {
-  const patches: string[] = [];
+  if (diffs.length === 0) return false;
   for (const diff of diffs) {
-    const normalized = normalizePatchForWorkspace(workspacePath, diff);
-    if (!normalized.ok) return false;
-    patches.push(normalized.patch.endsWith('\n') ? normalized.patch : `${normalized.patch}\n`);
+    if (!diff.patch) return false;
+    if (!resolveWorkspaceRelativePath(workspacePath, diff.file)) {
+      log(`skipping patch outside workspace file=${diff.file}`);
+      return false;
+    }
   }
-  if (patches.length === 0) return false;
+  function* normalizedPatches(): Generator<string, void, void> {
+    for (const diff of diffs) {
+      signal?.throwIfAborted();
+      const normalized = normalizePatchForWorkspace(workspacePath, diff);
+      if (!normalized.ok) {
+        throw new Error(`batch patch failed normalization after validation file=${diff.file}`);
+      }
+      yield normalized.patch.endsWith('\n') ? normalized.patch : `${normalized.patch}\n`;
+    }
+  }
   try {
-    signal?.throwIfAborted();
-    const result = await runGitApply(workspacePath, patches.join(''), [], signal, env);
-    signal?.throwIfAborted();
+    const result = await runGitApplyStreaming(workspacePath, normalizedPatches(), [], signal, env);
     if (result.exitCode === 0) return true;
     log(
       `git apply batch failed files=${diffs.length} exitCode=${result.exitCode}${result.stderr ? ` stderr=${result.stderr}` : ''}`

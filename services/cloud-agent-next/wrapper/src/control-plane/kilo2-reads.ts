@@ -151,7 +151,9 @@ export function createKilo2Reads(api: Kilo2Api, defaultDirectory: string) {
       const active = z
         .record(z.string(), z.object({ type: z.literal('running') }))
         .parse(await api.data('/api/session/active', { signal }));
+      if (Object.keys(active).length === 0) return {};
       const sessions = await list(directory, signal);
+
       return Object.fromEntries(
         sessions.filter(info => active[info.id]).map(info => [info.id, { type: 'busy' }])
       );

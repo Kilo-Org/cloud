@@ -52,7 +52,7 @@ import {
   type SecurityNotificationPolicy,
 } from '@kilocode/worker-utils/security-notification-policy';
 import { resolveNotificationRecipientUserIds } from './notifications/recipients';
-import { errorClass, redactedRepoRef } from './log-redaction.js';
+import { errorClass, GitHubApiError, redactedRepoRef } from './log-redaction.js';
 
 const SecurityFindingSource = { DEPENDABOT: 'dependabot' } as const;
 
@@ -242,8 +242,9 @@ type FetchAlertsResult =
 
 /** Classify the GitHub refusal without retaining any of its body text. */
 function classifyAlertsDisabledBody(body: string): AlertsDisabledReason {
-  if (body.includes('Dependabot alerts are disabled')) return 'dependabot_alerts_disabled';
-  if (body.includes('Dependabot alerts are not available')) {
+  const normalized = body.toLowerCase();
+  if (normalized.includes('dependabot alerts are disabled')) return 'dependabot_alerts_disabled';
+  if (normalized.includes('dependabot alerts are not available')) {
     return 'dependabot_alerts_not_available';
   }
   return 'repository_archived';
@@ -1097,20 +1098,21 @@ export async function fetchAllDependabotAlerts(
 
     if (!response.ok) {
       const body = await response.text();
+      const refusal = body.toLowerCase();
 
       if (
         (response.status === 403 || response.status === 422) &&
-        body.includes('repository access blocked')
+        refusal.includes('repository access blocked')
       ) {
         return { status: 'access_blocked' };
       }
 
       if (
         (response.status === 403 || response.status === 422) &&
-        (body.includes('Dependabot alerts are disabled') ||
-          body.includes('Dependabot alerts are not available') ||
-          body.includes('archived repositories') ||
-          body.includes('archived repository'))
+        (refusal.includes('dependabot alerts are disabled') ||
+          refusal.includes('dependabot alerts are not available') ||
+          refusal.includes('archived repositories') ||
+          refusal.includes('archived repository'))
       ) {
         return {
           status: 'alerts_disabled',
@@ -1119,7 +1121,7 @@ export async function fetchAllDependabotAlerts(
         };
       }
 
-      throw new Error(`GitHub API error ${response.status} for repository ${repositoryId}`);
+      throw new GitHubApiError(response.status, 'fetch_dependabot_alerts', repositoryId);
     }
 
     const json: unknown = await response.json();

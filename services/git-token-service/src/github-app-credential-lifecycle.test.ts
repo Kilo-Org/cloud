@@ -244,7 +244,9 @@ describe('GitHub App credential KMS writer', () => {
     const service = kmsLifecycle({
       ...rsaWriterEnv,
       STS: testSts({
-        USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(rsaKeys.privateKey).toString('base64'),
+        USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(rsaKeys.privateKey).toString(
+          'base64'
+        ),
       }),
     });
 

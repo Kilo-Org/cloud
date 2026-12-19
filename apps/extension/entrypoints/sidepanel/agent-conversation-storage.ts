@@ -4,17 +4,17 @@ import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import {
+  LEGACY_PAGE_TOOL_NAMES,
   conversationEventsSchema,
   storedConversationEventsSchema,
   storedConversationIndexSchema,
   storedConversationsSchema,
 } from './agent-conversation-schemas';
 import type {
+  LegacyPageToolName,
   ParsedConversationEvent,
   StoredConversationIndex,
 } from './agent-conversation-schemas';
-import { LEGACY_PAGE_TOOL_NAMES } from './agent-conversation-schemas';
-import type { LegacyPageToolName } from './agent-conversation-schemas';
 import {
   accountScope,
   accountScopeGeneration,

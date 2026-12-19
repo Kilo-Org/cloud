@@ -10,8 +10,9 @@ import {
   createUserMessage,
   createWebMcpToolCall,
   createWorkflowToolCall,
+  SAFE_TOOL_NAMES,
+  WORKFLOW_TOOL_NAMES,
 } from '@/src/shared/agent-conversation';
-import { SAFE_TOOL_NAMES, WORKFLOW_TOOL_NAMES } from '@/src/shared/agent-conversation';
 import { SUMMARY_PREFIX } from '@/src/shared/agent-context-compaction';
 import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
 import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
@@ -584,7 +585,7 @@ describe('schema rejection of unknown workflow-shaped tool', () => {
       const result = conversationEventsSchema.safeParse([
         { arguments: {}, id: 'ev-canonical', name, tabId: 7, type: 'tool-call' },
       ]);
-      expect(result.success, name).toBe(true);
+      expect(result.success).toBe(true);
     }
   });
 });

@@ -6,8 +6,8 @@ import {
   REMOTE_MCP_TOOL_PREFIX,
   SAFE_TOOL_NAMES,
   WORKFLOW_TOOL_NAMES,
-} from '@/src/shared/agent-conversation';
-import type { WebMcpGatewayToolName } from '@/src/shared/kilo-gateway-chat-client';
+} from '../../src/shared/agent-conversation';
+import type { WebMcpGatewayToolName } from '../../src/shared/kilo-gateway-chat-client';
 
 const remoteMcpAgentToolNameSchema = z.templateLiteral([REMOTE_MCP_TOOL_PREFIX, z.string()]);
 /*

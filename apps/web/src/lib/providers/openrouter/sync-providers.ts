@@ -318,6 +318,14 @@ export async function renderProviders(params: {
 
   injectSupportedFimModels(providerModelData);
 
+  // Filter exact variants before virtual model discovery and family deduplication. An
+  // unavailable :free card must not hide or replace an available standard offering.
+  for (const data of providerModelData) {
+    data.models = data.models.filter(
+      model => !unavailableModelIds.has(getSnapshotModelVariantId(model))
+    );
+  }
+
   injectVirtualModels({
     providerModelData,
     catalogModels: openRouterCatalogModels,

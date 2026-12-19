@@ -10,6 +10,7 @@ import { applyProviderSpecificLogic } from '@kilocode/web-shared/lib/ai-gateway/
 import { buildDirectProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/build-direct-provider';
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { withOpenRouterTrainingPolicy } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy';
+import * as unavailableModels from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import { renderProviders, stageTrainingRestrictions } from './sync-providers';
 import { openRouterModelPolicy, type ZdrRoutes } from './endpoint-retention';
@@ -17,6 +18,13 @@ import { openRouterModelPolicy, type ZdrRoutes } from './endpoint-retention';
 jest.mock('./inject-direct-byok-providers', () => ({
   injectDirectByokProviders: async (providers: unknown) => providers,
 }));
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/unavailable-models', () => {
+  const actual = jest.requireActual<typeof unavailableModels>(
+    '@kilocode/web-shared/lib/ai-gateway/unavailable-models'
+  );
+  return { ...actual, getUnavailableModelIds: jest.fn(actual.getUnavailableModelIds) };
+});
 
 afterEach(() => {
   jest.restoreAllMocks();
@@ -100,6 +108,35 @@ function mistralEndpoint(snapshot: Awaited<ReturnType<typeof render>>) {
   return snapshot.providers.find(p => p.slug === 'mistral')?.models.find(m => m.slug === id)
     ?.endpoint;
 }
+
+test('an unavailable free card neither appears alone nor replaces its standard sibling', async () => {
+  jest
+    .mocked(unavailableModels.getUnavailableModelIds)
+    .mockResolvedValueOnce(new Set([`${id}:free`]));
+  const free = {
+    ...card,
+    name: 'Nano (free)',
+    endpoint: { ...card.endpoint, variant: 'free', is_free: true },
+  };
+  const snapshot = await renderProviders({
+    providerModelData: [
+      { provider, models: [card, free] },
+      { provider: { ...provider, slug: 'free-only' }, models: [free] },
+    ],
+    openRouterModels: inventory,
+    zdrRoutes: routes,
+    openRouterCatalogModels: [],
+    customLlms: [],
+    vercelModelIdOverrides: new Map(),
+    vercelModels: {},
+  });
+
+  expect(snapshot.providers.map(p => p.slug)).toEqual(['mistral']);
+  expect(mistralEndpoint(snapshot)).toMatchObject({
+    variant: 'standard',
+    data_policy: { training: false, retainsPrompts: false },
+  });
+});
 
 test('the snapshot excludes Contributor from both warnings and restricts only managed OpenRouter requests', async () => {
   const snapshot = await render();

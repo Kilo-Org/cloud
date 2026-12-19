@@ -115,6 +115,18 @@ it('leaves an already migrated database alone when it is opened again', async ()
   expect(migrations.length).toBeGreaterThan(1);
 });
 
+it('indexes parts by turn on a database migrated from the previous version', async () => {
+  const { db } = oneVersionBehind();
+  await use(db, () => Effect.void);
+
+  const indexes = db.prepare("PRAGMA index_list('parts')").all();
+  expect(indexes).toContainEqual(expect.objectContaining({ name: 'parts_turn_id' }));
+  const plan = db.prepare('EXPLAIN QUERY PLAN SELECT id FROM parts WHERE turn_id = ?').all('trn_1');
+  expect(plan).toEqual([
+    expect.objectContaining({ detail: 'SEARCH parts USING INDEX parts_turn_id (turn_id=?)' }),
+  ]);
+});
+
 it('reads the turns back in the order they were appended', async () => {
   const db = database();
   const loaded = await use(db, store =>

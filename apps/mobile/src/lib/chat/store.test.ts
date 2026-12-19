@@ -92,7 +92,26 @@ const watchedDatabase = (database: DatabaseSync, refuseAt?: number) => {
   return { db, counts };
 };
 
-/** How many rows one of the store's count queries answers, read back as a number. */
+/**
+ * The same database with its reads recorded, so a test can ask SQLite how it
+ * would run the statement the store actually built rather than a copy.
+ */
+const recordingDatabase = (database: DatabaseSync) => {
+  const plain = chatDatabase(database);
+  const queries: { readonly source: string; readonly params: (string | number)[] }[] = [];
+  const db: ChatDatabase = {
+    ...plain,
+    getAllSync: <T>(source: string, params: (string | number)[]) => {
+      queries.push({ source, params });
+      return plain.getAllSync<T>(source, params);
+    },
+  };
+  return { db, queries };
+};
+
+/**
+ * How many rows one of the store's count queries answers, read back as a number.
+ */
 const tally = (source: string): number => db.getAllSync<{ n: number }>(source, [])[0]?.n ?? 0;
 
 /**
@@ -211,6 +230,27 @@ describe('listChats', () => {
     renameChat(db, 'named', '  Composer notes  ');
 
     expect(listChats(db, 'me:personal')[0]?.title).toBe('  Composer notes  ');
+  });
+
+  it('answers both subqueries from the parts session index without scanning or sorting', () => {
+    const recording = recordingDatabase(database);
+    listChats(recording.db, 'me:personal');
+
+    expect(recording.queries).toHaveLength(1);
+    const query = recording.queries[0];
+    if (!query) {
+      throw new Error('the list did not query the database');
+    }
+    const details = database
+      .prepare(`EXPLAIN QUERY PLAN ${query.source}`)
+      .all(...query.params)
+      .map(row => String(row.detail));
+    expect(details.filter(detail => detail.includes('parts'))).toEqual([
+      'SEARCH parts USING INDEX parts_session_id_id (session_id=?)',
+      'SEARCH parts USING INDEX parts_session_id_id (session_id=?)',
+    ]);
+    expect(details.some(detail => detail.includes('SCAN parts'))).toBe(false);
+    expect(details.some(detail => detail.includes('TEMP B-TREE'))).toBe(false);
   });
 });
 

@@ -65,9 +65,11 @@ function crudClientFor(
 
 function bearer(request: Request, header: string): string | null {
   const value = request.headers.get(header);
-  if (value === null || !value.startsWith('Bearer ')) return null;
-  const token = value.slice('Bearer '.length).trim();
-  return token.length === 0 ? null : token;
+  if (value === null) return null;
+  // RFC 9110 §11.1: authentication schemes are case-insensitive; RFC 6750 §2.1:
+  // one or more spaces (1*SP) follow the scheme, then a non-empty token with no whitespace.
+  const match = /^Bearer +(\S+)$/i.exec(value.trim());
+  return match === null ? null : match[1];
 }
 
 async function verifyWorkloadToken(

@@ -3,6 +3,8 @@ import { TRPCError } from '@trpc/server';
 import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
+import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import type { KiloApiUserVerifierState } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
 import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
@@ -32,6 +34,10 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
     utsInteractiveSso: mockInteractiveSso,
   })),
 }));
+const mockVerifierState = jest.fn<KiloApiUserVerifierState, []>();
+jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
+  kiloApiUserVerifier: () => mockVerifierState(),
+}));
 jest.mock('@kilocode/worker-utils/organization-sso', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/worker-utils/organization-sso'),
   admitsInteractiveOrganizationCredential: jest.fn(),
@@ -41,6 +47,8 @@ jest.mock('@/lib/cloud-agent-next/balance-check-eligibility', () => ({
   computeCloudAgentNextBalanceCheckEligibility: jest.fn(),
 }));
 
+const RESOURCE = 'https://kilo.test';
+const METADATA = `resource_metadata="${RESOURCE}/.well-known/oauth-protected-resource"`;
 const ORG = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const OTHER = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const SESSION = `workspace_${ORG}`;
@@ -67,6 +75,8 @@ function post(organizationId: string | null = ORG, requiresBalance = true, model
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockVerifierState.mockReset();
+  mockVerifierState.mockReturnValue({ status: 'ready', resource: RESOURCE });
   mockInteractiveSso = { amr: ['sso'], ssoOrganizationId: 'org_target' };
   admits.mockReset();
   admits.mockResolvedValue(true);
@@ -177,4 +187,91 @@ test('enforces organization entitlement even when no new turn is billed', async 
     .mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN' }));
   expect((await post(ORG, false)).status).toBe(403);
   expect(getBalanceAndOrgSettings).not.toHaveBeenCalled();
+});
+
+function rawPost(authorization?: string): Promise<Response> {
+  return POST(
+    new Request('https://example.test/api/cloud-agent-next/write-admission', {
+      method: 'POST',
+      headers: authorization === undefined ? undefined : { Authorization: authorization },
+      body: JSON.stringify({
+        cloudAgentSessionId: SESSION,
+        organizationId: ORG,
+        requiresBalance: true,
+      }),
+    })
+  );
+}
+
+test.each([
+  {
+    label: 'ready verifier',
+    verifierState: { status: 'ready', resource: RESOURCE } as KiloApiUserVerifierState,
+    challenge: `Bearer ${METADATA}`,
+  },
+  {
+    label: 'unconfigured verifier',
+    verifierState: { status: 'unconfigured', reason: 'test' } as KiloApiUserVerifierState,
+    challenge: 'Bearer',
+  },
+])(
+  'a missing Authorization header returns a discovery challenge without an error ($label)',
+  async ({ verifierState, challenge }) => {
+    mockVerifierState.mockReturnValue(verifierState);
+    const response = await rawPost();
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe(challenge);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+  }
+);
+
+test('an oversized Authorization header returns an invalid_token challenge', async () => {
+  const response = await rawPost('Bearer ' + 'x'.repeat(9000));
+  expect(response.status).toBe(401);
+  expect(response.headers.get('www-authenticate')).toBe(
+    `Bearer error="invalid_token", ${METADATA}`
+  );
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(utsSignedOrganizationId).not.toHaveBeenCalled();
+});
+
+test('a non-UTS bearer returns an invalid_token challenge', async () => {
+  jest.mocked(getUserFromAuth).mockResolvedValueOnce({
+    user: { id: 'fixture-user' },
+    userBearerFamily: 'pat',
+  } as never);
+  const response = await post();
+  expect(response.status).toBe(401);
+  expect(response.headers.get('www-authenticate')).toBe(
+    `Bearer error="invalid_token", ${METADATA}`
+  );
+  expect(response.headers.get('cache-control')).toBe('no-store');
+});
+
+test('a bare 401 authFailedResponse gains the invalid_token challenge and no-store', async () => {
+  jest.mocked(getUserFromAuth).mockResolvedValueOnce({
+    user: null,
+    authFailedResponse: new Response(null, { status: 401 }),
+  } as never);
+  const response = await post();
+  expect(response.status).toBe(401);
+  expect(response.headers.get('www-authenticate')).toBe(
+    `Bearer error="invalid_token", ${METADATA}`
+  );
+  expect(response.headers.get('cache-control')).toBe('no-store');
+});
+
+test('a 401 authFailedResponse keeps its existing challenge and gains no-store', async () => {
+  const challenge = 'Bearer error="invalid_token"';
+  jest.mocked(getUserFromAuth).mockResolvedValueOnce({
+    user: null,
+    authFailedResponse: new Response(null, {
+      status: 401,
+      headers: { 'www-authenticate': challenge },
+    }),
+  } as never);
+  const response = await post();
+  expect(response.status).toBe(401);
+  expect(response.headers.get('www-authenticate')).toBe(challenge);
+  expect(response.headers.get('cache-control')).toBe('no-store');
 });

@@ -8,6 +8,7 @@ import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organ
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { kiloApiUserVerifier } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
 import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 
@@ -18,19 +19,48 @@ const admissionInput = z.strictObject({
   modelId: z.string().min(1).max(255).optional(),
 });
 
+function bearerChallenge(withInvalidTokenError: boolean): string {
+  const state = kiloApiUserVerifier();
+  const metadata =
+    state.status === 'ready'
+      ? `resource_metadata="${state.resource}/.well-known/oauth-protected-resource"`
+      : null;
+  const error = withInvalidTokenError ? 'error="invalid_token"' : null;
+  const params = [error, metadata].filter(part => part !== null).join(', ');
+  return params === '' ? 'Bearer' : `Bearer ${params}`;
+}
+
+function unauthorized(withInvalidTokenError: boolean): Response {
+  return new Response(null, {
+    status: 401,
+    headers: {
+      'www-authenticate': bearerChallenge(withInvalidTokenError),
+      'cache-control': 'no-store',
+    },
+  });
+}
+
+function ensureUnauthorizedHeaders(response: Response): Response {
+  if (response.status !== 401) return response;
+  if (!response.headers.has('www-authenticate')) {
+    response.headers.set('www-authenticate', bearerChallenge(true));
+  }
+  response.headers.set('cache-control', 'no-store');
+  return response;
+}
+
 export async function POST(request: Request): Promise<Response> {
   const authorization = request.headers.get('authorization');
-  if (!authorization || authorization.length > MAX_AUTHORIZATION_LENGTH) {
-    return new Response(null, { status: 401 });
-  }
+  if (!authorization) return unauthorized(false);
+  if (authorization.length > MAX_AUTHORIZATION_LENGTH) return unauthorized(true);
   const organizationId = await utsSignedOrganizationId(authorization);
   const auth = await getUserFromAuth({
     adminOnly: false,
     requestHeaders: request.headers,
     uts: { scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, organizationId },
   });
-  if (auth.authFailedResponse) return auth.authFailedResponse;
-  if (auth.userBearerFamily !== 'uts') return new Response(null, { status: 401 });
+  if (auth.authFailedResponse) return ensureUnauthorizedHeaders(auth.authFailedResponse);
+  if (auth.userBearerFamily !== 'uts') return unauthorized(true);
 
   const parsed = admissionInput.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return new Response(null, { status: 400 });

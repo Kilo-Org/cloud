@@ -129,25 +129,32 @@ const messageOf = (text: string): JSONRPCMessage | undefined => {
   }
 };
 
+/** The bridge transport over a surface that forwards JSON strings. */
+const transportFor = (host: RemoteMcpAppTransport): Transport => ({
+  start: async () => {},
+  send: async message => {
+    host.send(JSON.stringify(message));
+  },
+  close: async () => {},
+});
+
 /** The surface-facing half of one bridge: everything the WebView drives. */
 const surfaceOf = (bridge: AppBridge): RemoteMcpApp => {
-  let host: RemoteMcpAppTransport | undefined;
-  const transport: Transport = {
-    start: async () => {},
-    send: async message => {
-      host?.send(JSON.stringify(message));
-    },
-    close: async () => {},
-  };
+  const active: { transport?: Transport } = {};
   return {
-    connect: async next => {
-      host = next;
+    connect: async host => {
+      const transport = transportFor(host);
       await bridge.connect(transport);
+      active.transport = transport;
     },
     receive: text => {
+      const listener = active.transport?.onmessage;
+      if (listener === undefined) {
+        return;
+      }
       const message = messageOf(text);
       if (message !== undefined) {
-        transport.onmessage?.(message);
+        listener(message);
       }
     },
     input: arguments_ => bridge.sendToolInput({ arguments: arguments_ }),

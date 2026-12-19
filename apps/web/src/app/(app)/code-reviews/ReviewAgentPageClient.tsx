@@ -158,6 +158,13 @@ export function ReviewAgentPageClient({
   const isGitLabConnected = gitlabStatusData?.connected ?? false;
   const canUseGitHubJobs = isGitHubAppInstalled || localCodeReviewDevelopmentEnabled;
   const canUseGitLabJobs = isGitLabConnected || localCodeReviewDevelopmentEnabled;
+  // Only treat the integration as connected once status reports an active connection.
+  // Anything else (loading, error, disconnected) keeps Save Configuration secondary so
+  // the setup CTA remains the single filled primary action.
+  const githubIntegrationConnected =
+    localCodeReviewDevelopmentEnabled || githubStatusData?.connected === true;
+  const gitlabIntegrationConnected =
+    localCodeReviewDevelopmentEnabled || gitlabStatusData?.connected === true;
 
   // Show toast messages from URL params
   useEffect(() => {
@@ -317,7 +324,11 @@ export function ReviewAgentPageClient({
                   isRetrying={configQuery.isFetching}
                 />
               ) : (
-                <ReviewConfigForm platform="github" conversionUiEnabled={conversionUiEnabled} />
+                <ReviewConfigForm
+                  platform="github"
+                  conversionUiEnabled={conversionUiEnabled}
+                  integrationConnected={githubIntegrationConnected}
+                />
               )}
             </TabsContent>
 
@@ -432,7 +443,11 @@ export function ReviewAgentPageClient({
                   isRetrying={configQuery.isFetching}
                 />
               ) : (
-                <ReviewConfigForm platform="gitlab" conversionUiEnabled={conversionUiEnabled} />
+                <ReviewConfigForm
+                  platform="gitlab"
+                  conversionUiEnabled={conversionUiEnabled}
+                  integrationConnected={gitlabIntegrationConnected}
+                />
               )}
             </TabsContent>
 

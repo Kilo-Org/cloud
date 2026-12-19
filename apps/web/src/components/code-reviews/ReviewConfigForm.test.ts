@@ -213,8 +213,12 @@ jest.mock('@/components/ui/card', () => {
   };
 });
 jest.mock('@/components/ui/button', () => ({
-  Button: ({ children, variant: _variant, size: _size, ...props }: MockElementProps) =>
-    mockElement('button', { type: 'button', ...props }, children),
+  Button: ({ children, variant, size: _size, ...props }: MockElementProps) =>
+    mockElement(
+      'button',
+      { type: 'button', ...props, 'data-variant': variant ?? 'default' },
+      children
+    ),
 }));
 jest.mock('@/components/ui/label', () => ({
   Label: ({ children, ...props }: MockElementProps) => mockElement('label', props, children),
@@ -864,5 +868,77 @@ describe('ReviewConfigForm', () => {
     }
     expect(manualWebhookRegion).not.toBeNull();
     expect(manualWebhookRegion?.classList.contains('border')).toBe(false);
+  });
+
+  it('reserves the primary button style for Save Configuration when connected', async () => {
+    await renderForm({ platform: 'github' });
+
+    expect(buttonByText('Save Configuration').getAttribute('data-variant')).toBe('default');
+  });
+
+  it('demotes Save Configuration to secondary while the integration is disconnected', async () => {
+    queryStates.repos = {
+      data: { ...repositories, integrationInstalled: false },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'github' });
+
+    const saveButton = buttonByText('Save Configuration');
+    expect(saveButton.getAttribute('data-variant')).toBe('secondary');
+    expect(saveButton.disabled).toBe(false);
+  });
+
+  it('demotes Save Configuration when the explicit integrationConnected override is false', async () => {
+    await renderForm({ platform: 'github', integrationConnected: false });
+    expect(buttonByText('Save Configuration').getAttribute('data-variant')).toBe('secondary');
+  });
+
+  it('keeps Save Configuration primary when the explicit integrationConnected override is true', async () => {
+    await renderForm({ platform: 'github', integrationConnected: true });
+    expect(buttonByText('Save Configuration').getAttribute('data-variant')).toBe('default');
+  });
+
+  it('keeps Save Configuration secondary when an upstream connected status disagrees with the repository response', async () => {
+    // A disconnected repository response wins even if an upstream status still reports connected,
+    // so the visible "integration is not connected" warning never sits beside a yellow primary CTA.
+    queryStates.repos = {
+      data: { ...repositories, integrationInstalled: false },
+      isLoading: false,
+      error: null,
+    };
+    await renderForm({ platform: 'github', integrationConnected: true });
+    expect(buttonByText('Save Configuration').getAttribute('data-variant')).toBe('secondary');
+  });
+
+  it('keeps Save Configuration secondary while repositories are still loading', async () => {
+    queryStates.repos = { data: undefined, isLoading: true, error: null };
+
+    await renderForm({ platform: 'github' });
+
+    expect(buttonByText('Save Configuration').getAttribute('data-variant')).toBe('secondary');
+  });
+
+  it('uses neutral borders for unselected radios and brand yellow only for the selected option', async () => {
+    await renderForm({ platform: 'github' });
+
+    const radios = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button[role="radio"]')
+    );
+    expect(radios.length).toBeGreaterThan(1);
+    const selected = radios.filter(radio => radio.getAttribute('aria-checked') === 'true');
+    const unselected = radios.filter(radio => radio.getAttribute('aria-checked') === 'false');
+    expect(selected.length).toBeGreaterThan(0);
+    expect(unselected.length).toBeGreaterThan(0);
+
+    for (const radio of selected) {
+      expect(radio.className).toContain('border-primary');
+      expect(radio.className).not.toContain('border-border-strong');
+    }
+    for (const radio of unselected) {
+      expect(radio.className).toContain('border-border-strong');
+      expect(radio.className).not.toContain('border-primary');
+    }
   });
 });

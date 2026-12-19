@@ -151,11 +151,7 @@ import {
   type DelegatedRuntimeTokens,
 } from './runtime-authorization-persistence.js';
 import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
-import {
-  createCloudAgentSessionReport,
-  recordCloudAgentSandboxIdentity,
-  recordCloudAgentSessionFailure,
-} from '../telemetry/session-reports.js';
+import { createCloudAgentReportStore } from '../telemetry/report-store.js';
 import { createMessageId } from './message-id.js';
 import { canonicalRequestedEnvironment } from './requested-environment-intent.js';
 import { isPolicyBearingAuthToken } from './policy-bearing-token.js';
@@ -384,6 +380,8 @@ type SessionLedgerFailureStage =
   | 'registration'
   | 'initial_admission';
 
+type SessionReportStore = ReturnType<typeof createCloudAgentReportStore>;
+
 /**
  * Optional ledger hooks threaded through creation so the create effect records
  * progress and settles the operation exactly once. Failure hooks are
@@ -393,6 +391,7 @@ type SessionLedgerFailureStage =
  */
 type SessionCreationLedgerHooks = {
   db: WorkerDb;
+  reportStore: SessionReportStore;
   rowId: string;
   worktreeEnabled: boolean;
   finalizationVersion: 1 | 2;
@@ -711,7 +710,7 @@ export function ingestRejectionError(code: SessionCloneRejectionCode): TRPCError
   return new TRPCError({ code: 'BAD_REQUEST', message: code });
 }
 
-async function recordPostSetupFailure(record: () => Promise<void>): Promise<void> {
+async function recordPostSetupFailure(record: () => Promise<unknown>): Promise<void> {
   try {
     await record();
   } catch {
@@ -1262,6 +1261,7 @@ function sandboxSmallReplacementForSession(
 async function allocateNewSession(
   input: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
+  reportStore: SessionReportStore,
   options?: { billingOrigin?: string },
   ledger?: SessionCreationLedgerHooks
 ): Promise<NewSessionAllocation> {
@@ -1413,14 +1413,12 @@ async function allocateNewSession(
     }
 
     if (initialTurn) {
-      await createCloudAgentSessionReport(
-        {
-          cloudAgentSessionId,
-          kiloSessionId,
-          initialMessageId: initialTurn.messageId,
-        },
-        ctx.env
-      );
+      await reportStore.createSessionReport({
+        cloudAgentSessionId,
+        kiloSessionId,
+        initialMessageId: initialTurn.messageId,
+        occurredAt: new Date().toISOString(),
+      });
     }
   } catch (error) {
     rethrowAllocationFailure(ledger, 'report', error);
@@ -1476,19 +1474,17 @@ async function allocateNewSession(
     }
   } catch (error) {
     await recordPostSetupFailure(() =>
-      recordCloudAgentSessionFailure(
-        {
-          cloudAgentSessionId,
-          failure: { stage: 'sandbox_identity', code: 'sandbox_id_derivation_failed' },
-        },
-        ctx.env
-      )
+      reportStore.recordSessionFailure({
+        cloudAgentSessionId,
+        failure: { stage: 'sandbox_identity', code: 'sandbox_id_derivation_failed' },
+        occurredAt: new Date().toISOString(),
+      })
     );
     rethrowAllocationFailure(ledger, 'sandbox', error);
   }
 
   try {
-    await recordCloudAgentSandboxIdentity({ cloudAgentSessionId, sandboxId }, ctx.env);
+    await reportStore.recordSandboxIdentity({ cloudAgentSessionId, sandboxId });
   } catch (error) {
     rethrowAllocationFailure(ledger, 'sandbox', error);
   }
@@ -1543,13 +1539,11 @@ async function allocateNewSession(
     }
   } catch (error) {
     await recordPostSetupFailure(() =>
-      recordCloudAgentSessionFailure(
-        {
-          cloudAgentSessionId,
-          failure: { stage: 'transport', code: 'do_rpc_outcome_unknown' },
-        },
-        ctx.env
-      )
+      reportStore.recordSessionFailure({
+        cloudAgentSessionId,
+        failure: { stage: 'transport', code: 'do_rpc_outcome_unknown' },
+        occurredAt: new Date().toISOString(),
+      })
     );
     if (worktreeId && ledger) {
       await ledger.onTransportFailure();
@@ -2082,9 +2076,10 @@ export async function registerNewSession(
     ...(ctx.botWorkGrant === undefined ? {} : { botGrantPlatform: ctx.botWorkGrant.platform }),
     ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
   });
+  const reportStore = createCloudAgentReportStore(getPgDb(ctx.env));
   let allocation: NewSessionAllocation;
   try {
-    allocation = await allocateNewSession(input, ctx, options);
+    allocation = await allocateNewSession(input, ctx, reportStore, options);
   } catch (error) {
     // A failed signing-secret read is the one allocate failure this caller may invite a
     // retry for: nothing is staged before that read.
@@ -2103,13 +2098,11 @@ export async function registerNewSession(
     );
   } catch (error) {
     await recordPostSetupFailure(() =>
-      recordCloudAgentSessionFailure(
-        {
-          cloudAgentSessionId: allocation.cloudAgentSessionId,
-          failure: { stage: 'transport', code: 'do_rpc_outcome_unknown' },
-        },
-        ctx.env
-      )
+      reportStore.recordSessionFailure({
+        cloudAgentSessionId: allocation.cloudAgentSessionId,
+        failure: { stage: 'transport', code: 'do_rpc_outcome_unknown' },
+        occurredAt: new Date().toISOString(),
+      })
     );
     throw error;
   }
@@ -2117,10 +2110,11 @@ export async function registerNewSession(
   if (!registerResult.success) {
     const failure = { stage: 'registration', code: 'do_registration_rejected' } as const;
     await recordPostSetupFailure(() =>
-      recordCloudAgentSessionFailure(
-        { cloudAgentSessionId: allocation.cloudAgentSessionId, failure },
-        ctx.env
-      )
+      reportStore.recordSessionFailure({
+        cloudAgentSessionId: allocation.cloudAgentSessionId,
+        failure,
+        occurredAt: new Date().toISOString(),
+      })
     );
     // A bot retry uses the same ownership row as any concurrent prepare, so nothing was
     // staged for cleanup. Every other split prepare rolled back a staged ownership row.
@@ -2212,6 +2206,7 @@ async function admitInitialTurn(
 async function registerAndAdmitInitialTurn(
   input: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
+  reportStore: SessionReportStore,
   options: { billingOrigin?: string } | undefined,
   allocation: NewSessionAllocation,
   ledger: SessionCreationLedgerHooks | undefined
@@ -2232,13 +2227,11 @@ async function registerAndAdmitInitialTurn(
     );
   } catch (error) {
     await recordPostSetupFailure(() =>
-      recordCloudAgentSessionFailure(
-        {
-          cloudAgentSessionId: allocation.cloudAgentSessionId,
-          failure: { stage: 'transport', code: 'do_rpc_outcome_unknown' },
-        },
-        ctx.env
-      )
+      reportStore.recordSessionFailure({
+        cloudAgentSessionId: allocation.cloudAgentSessionId,
+        failure: { stage: 'transport', code: 'do_rpc_outcome_unknown' },
+        occurredAt: new Date().toISOString(),
+      })
     );
     if (ledger) {
       await ledger.onTransportFailure();
@@ -2252,10 +2245,11 @@ async function registerAndAdmitInitialTurn(
         ? ({ stage: 'registration', code: 'do_registration_rejected' } as const)
         : initialAdmissionFailure(admission);
     await recordPostSetupFailure(() =>
-      recordCloudAgentSessionFailure(
-        { cloudAgentSessionId: allocation.cloudAgentSessionId, failure },
-        ctx.env
-      )
+      reportStore.recordSessionFailure({
+        cloudAgentSessionId: allocation.cloudAgentSessionId,
+        failure,
+        occurredAt: new Date().toISOString(),
+      })
     );
     await allocation.rollbackCliSession();
     logger
@@ -2304,11 +2298,12 @@ async function registerAndAdmitInitialTurn(
 async function allocateSessionForCreate(
   input: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
+  reportStore: SessionReportStore,
   options: { billingOrigin?: string } | undefined,
   ledger: SessionCreationLedgerHooks | undefined
 ): Promise<NewSessionAllocation> {
   try {
-    return await allocateNewSession(input, ctx, options, ledger);
+    return await allocateNewSession(input, ctx, reportStore, options, ledger);
   } catch (error) {
     if (ledger && error instanceof SessionAllocationStageError) {
       await ledger.onFailure(error.stage, error.stage);
@@ -2329,6 +2324,7 @@ async function allocateSessionForCreate(
 async function registerAllocatedSession(
   input: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
+  reportStore: SessionReportStore,
   options: { billingOrigin?: string } | undefined,
   allocation: NewSessionAllocation,
   ledger: SessionCreationLedgerHooks | undefined
@@ -2346,13 +2342,11 @@ async function registerAllocatedSession(
     );
   } catch (error) {
     await recordPostSetupFailure(() =>
-      recordCloudAgentSessionFailure(
-        {
-          cloudAgentSessionId: allocation.cloudAgentSessionId,
-          failure: { stage: 'transport', code: 'do_rpc_outcome_unknown' },
-        },
-        ctx.env
-      )
+      reportStore.recordSessionFailure({
+        cloudAgentSessionId: allocation.cloudAgentSessionId,
+        failure: { stage: 'transport', code: 'do_rpc_outcome_unknown' },
+        occurredAt: new Date().toISOString(),
+      })
     );
     if (ledger) {
       await ledger.onTransportFailure();
@@ -2363,10 +2357,11 @@ async function registerAllocatedSession(
   if (!registerResult.success) {
     const failure = { stage: 'registration', code: 'do_registration_rejected' } as const;
     await recordPostSetupFailure(() =>
-      recordCloudAgentSessionFailure(
-        { cloudAgentSessionId: allocation.cloudAgentSessionId, failure },
-        ctx.env
-      )
+      reportStore.recordSessionFailure({
+        cloudAgentSessionId: allocation.cloudAgentSessionId,
+        failure,
+        occurredAt: new Date().toISOString(),
+      })
     );
     await allocation.rollbackCliSession();
     logger.withFields({ error: registerResult.error }).error('Failed to register session in DO');
@@ -2428,8 +2423,9 @@ export async function startNewSession(
     ...(ctx.botWorkGrant === undefined ? {} : { botGrantPlatform: ctx.botWorkGrant.platform }),
     ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
   });
-  const allocation = await allocateSessionForCreate(input, ctx, options, ledger);
-  return registerAndAdmitInitialTurn(input, ctx, options, allocation, ledger);
+  const reportStore = ledger?.reportStore ?? createCloudAgentReportStore(getPgDb(ctx.env));
+  const allocation = await allocateSessionForCreate(input, ctx, reportStore, options, ledger);
+  return registerAndAdmitInitialTurn(input, ctx, reportStore, options, allocation, ledger);
 }
 
 /**
@@ -2474,6 +2470,7 @@ function savedAllocationArgs(
 async function withLedgerSavedAllocation(
   input: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
+  reportStore: SessionReportStore,
   row: OperationLedgerRow,
   options: SessionLedgerCreateOptions,
   freshAdmission: boolean
@@ -2488,7 +2485,15 @@ async function withLedgerSavedAllocation(
     try {
       return await withSavedSandboxAllocation(input, savedAllocationArgs(ctx, options));
     } catch (error) {
-      const hooks = await buildLedgerHooks(input, ctx, options, getPgDb(ctx.env), row, 'new');
+      const hooks = await buildLedgerHooks(
+        input,
+        ctx,
+        reportStore,
+        options,
+        getPgDb(ctx.env),
+        row,
+        'new'
+      );
       await hooks.onFailure('sandbox', 'sandbox');
       throw error;
     }
@@ -2840,6 +2845,7 @@ export async function createSessionWithLedger(
   );
   await assertSandboxAllocationMembership(rawInput, ctx);
   const db = getPgDb(ctx.env);
+  const reportStore = createCloudAgentReportStore(db);
   let input = options.resolveSavedAllocationBeforeAdmission
     ? await withSavedSandboxAllocation(rawInput, savedAllocationArgs(ctx, options))
     : rawInput;
@@ -2980,6 +2986,7 @@ export async function createSessionWithLedger(
   const resolvedInput = await withLedgerSavedAllocation(
     input,
     ctx,
+    reportStore,
     admission.row,
     options,
     admission.admission === 'admitted'
@@ -2996,7 +3003,15 @@ export async function createSessionWithLedger(
 
   switch (admission.admission) {
     case 'admitted':
-      return executeLedgerCreate(effectiveInput, ctx, options, db, admission.row, 'new');
+      return executeLedgerCreate(
+        effectiveInput,
+        ctx,
+        reportStore,
+        options,
+        db,
+        admission.row,
+        'new'
+      );
     case 'duplicate_settled':
       return replaySettledCreate(db, admission.row, effectiveInput, ctx, options);
     case 'duplicate_in_flight':
@@ -3004,7 +3019,7 @@ export async function createSessionWithLedger(
       throw creationInProgressError();
     case 'takeover':
     case 'duplicate_reconcile_pending':
-      return reconcileLedgerCreate(effectiveInput, ctx, options, db, admission.row);
+      return reconcileLedgerCreate(effectiveInput, ctx, reportStore, options, db, admission.row);
   }
 }
 
@@ -3121,6 +3136,7 @@ function canonicalInitialMessage(
 async function buildLedgerHooks(
   input: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
+  reportStore: SessionReportStore,
   options: SessionLedgerCreateOptions,
   db: WorkerDb,
   row: OperationLedgerRow,
@@ -3132,6 +3148,7 @@ async function buildLedgerHooks(
 
   return {
     db,
+    reportStore,
     rowId: row.id,
     worktreeEnabled,
     finalizationVersion: finalizationVersionForCreate(row),
@@ -3189,16 +3206,23 @@ async function buildLedgerHooks(
 async function executeLedgerCreate(
   input: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
+  reportStore: SessionReportStore,
   options: SessionLedgerCreateOptions,
   db: WorkerDb,
   row: OperationLedgerRow,
   admissionKind: 'new' | 'takeover'
 ): Promise<LedgerSessionCreateResult> {
-  const hooks = await buildLedgerHooks(input, ctx, options, db, row, admissionKind);
+  const hooks = await buildLedgerHooks(input, ctx, reportStore, options, db, row, admissionKind);
   const billingOrigin = { billingOrigin: options.billingOrigin };
   if (input.initialTurn === undefined) {
-    const allocation = await allocateSessionForCreate(input, ctx, billingOrigin, hooks);
-    return registerAllocatedSession(input, ctx, billingOrigin, allocation, hooks);
+    const allocation = await allocateSessionForCreate(
+      input,
+      ctx,
+      reportStore,
+      billingOrigin,
+      hooks
+    );
+    return registerAllocatedSession(input, ctx, reportStore, billingOrigin, allocation, hooks);
   }
   const result = await startNewSession(input, ctx, billingOrigin, hooks);
   return {
@@ -3284,6 +3308,7 @@ function hasTombstoneForIds(
 async function resumeCloneCreate(
   input: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
+  reportStore: SessionReportStore,
   options: SessionLedgerCreateOptions,
   db: WorkerDb,
   row: OperationLedgerRow,
@@ -3296,7 +3321,7 @@ async function resumeCloneCreate(
   assertStoredControlPlaneSessionId(ids.cloudAgentSessionId);
 
   const allocation = await rebuildRecordedSessionAllocation(input, ctx, row, options);
-  const hooks = await buildLedgerHooks(input, ctx, options, db, row, 'takeover');
+  const hooks = await buildLedgerHooks(input, ctx, reportStore, options, db, row, 'takeover');
 
   let ingestResult: CreateSessionForCloudAgentResult | undefined;
   try {
@@ -3306,13 +3331,11 @@ async function resumeCloneCreate(
     );
   } catch (error) {
     await recordPostSetupFailure(() =>
-      recordCloudAgentSessionFailure(
-        {
-          cloudAgentSessionId: ids.cloudAgentSessionId,
-          failure: { stage: 'transport', code: 'do_rpc_outcome_unknown' },
-        },
-        ctx.env
-      )
+      hooks.reportStore.recordSessionFailure({
+        cloudAgentSessionId: ids.cloudAgentSessionId,
+        failure: { stage: 'transport', code: 'do_rpc_outcome_unknown' },
+        occurredAt: new Date().toISOString(),
+      })
     );
     await hooks.onTransportFailure();
     throw error;
@@ -3353,6 +3376,7 @@ async function resumeCloneCreate(
 async function resumeFirstWorktreeCreate(
   input: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
+  reportStore: SessionReportStore,
   options: SessionLedgerCreateOptions,
   db: WorkerDb,
   row: OperationLedgerRow,
@@ -3364,7 +3388,7 @@ async function resumeFirstWorktreeCreate(
     throw creationInProgressError();
   }
 
-  const hooks = await buildLedgerHooks(input, ctx, options, db, row, 'takeover');
+  const hooks = await buildLedgerHooks(input, ctx, reportStore, options, db, row, 'takeover');
   if (!ownershipExists) {
     let ingestResult: CreateSessionForCloudAgentResult | undefined;
     try {
@@ -3374,13 +3398,11 @@ async function resumeFirstWorktreeCreate(
       );
     } catch (error) {
       await recordPostSetupFailure(() =>
-        recordCloudAgentSessionFailure(
-          {
-            cloudAgentSessionId: allocation.cloudAgentSessionId,
-            failure: { stage: 'transport', code: 'do_rpc_outcome_unknown' },
-          },
-          ctx.env
-        )
+        hooks.reportStore.recordSessionFailure({
+          cloudAgentSessionId: allocation.cloudAgentSessionId,
+          failure: { stage: 'transport', code: 'do_rpc_outcome_unknown' },
+          occurredAt: new Date().toISOString(),
+        })
       );
       await hooks.onTransportFailure();
       throw error;
@@ -3446,10 +3468,24 @@ async function resumeAllocatedSession(
   );
   const billingOrigin = { billingOrigin: options.billingOrigin };
   if (input.initialTurn === undefined) {
-    const result = await registerAllocatedSession(input, ctx, billingOrigin, allocation, hooks);
+    const result = await registerAllocatedSession(
+      input,
+      ctx,
+      hooks.reportStore,
+      billingOrigin,
+      allocation,
+      hooks
+    );
     return { ...result, replayed: true };
   }
-  const result = await registerAndAdmitInitialTurn(input, ctx, billingOrigin, allocation, hooks);
+  const result = await registerAndAdmitInitialTurn(
+    input,
+    ctx,
+    hooks.reportStore,
+    billingOrigin,
+    allocation,
+    hooks
+  );
   return {
     cloudAgentSessionId: result.cloudAgentSessionId,
     kiloSessionId: result.kiloSessionId,
@@ -3559,6 +3595,7 @@ async function failUnrecoverableCreate(
 async function reconcileLedgerCreate(
   input: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
+  reportStore: SessionReportStore,
   options: SessionLedgerCreateOptions,
   db: WorkerDb,
   row: OperationLedgerRow
@@ -3581,7 +3618,7 @@ async function reconcileLedgerCreate(
 
   // (a) No progress IDs recorded → nothing external happened.
   if (!ids) {
-    return executeLedgerCreate(input, ctx, options, db, row, 'takeover');
+    return executeLedgerCreate(input, ctx, reportStore, options, db, row, 'takeover');
   }
 
   const worktreeAllocation = worktreeEnabledForCreate(input, ctx, row)
@@ -3604,20 +3641,29 @@ async function reconcileLedgerCreate(
     // A tombstoned destination must never be resumed: the clone was explicitly
     // rejected and its IDs are dead, so fall through to a fresh allocation.
     if (hasTombstoneForIds(row, ids)) {
-      return executeLedgerCreate(input, ctx, options, db, row, 'takeover');
+      return executeLedgerCreate(input, ctx, reportStore, options, db, row, 'takeover');
     }
     // A clone create with no ownership row resumes the stored destination IDs
     // instead of allocating fresh ones.
     if (input.clone?.cloneFromKiloSessionId) {
-      return resumeCloneCreate(input, ctx, options, db, row, ids);
+      return resumeCloneCreate(input, ctx, reportStore, options, db, row, ids);
     }
     if (worktreeAllocation) {
-      return resumeFirstWorktreeCreate(input, ctx, options, db, row, worktreeAllocation, false);
+      return resumeFirstWorktreeCreate(
+        input,
+        ctx,
+        reportStore,
+        options,
+        db,
+        row,
+        worktreeAllocation,
+        false
+      );
     }
     // Old non-clone create: the ownership row is absent, so the DO never
     // registered. Keep the existing fresh allocation. Remove this path only
     // once every non-clone create is tombstoned on rejection (out of scope).
-    return executeLedgerCreate(input, ctx, options, db, row, 'takeover');
+    return executeLedgerCreate(input, ctx, reportStore, options, db, row, 'takeover');
   }
 
   const confirm = () =>
@@ -3636,7 +3682,16 @@ async function reconcileLedgerCreate(
   // (c) Ownership present → read the DO state.
   if (!(await readSessionMetadata(ctx, ids.cloudAgentSessionId, input))) {
     if (worktreeAllocation && ctx.utsPrepareBearer === undefined) {
-      return resumeFirstWorktreeCreate(input, ctx, options, db, row, worktreeAllocation, true);
+      return resumeFirstWorktreeCreate(
+        input,
+        ctx,
+        reportStore,
+        options,
+        db,
+        row,
+        worktreeAllocation,
+        true
+      );
     }
     // A single null metadata read is NOT proof of no registration (a transient
     // read or a pending deletion intent can hide committed metadata), so read
@@ -3666,10 +3721,19 @@ async function reconcileLedgerCreate(
       // The same Session DO serializes retries against its exchange reservation. Only a
       // definite non-issuance can exchange again; a known abandoned handle is revoked there.
       if (worktreeAllocation) {
-        return resumeFirstWorktreeCreate(input, ctx, options, db, row, worktreeAllocation, true);
+        return resumeFirstWorktreeCreate(
+          input,
+          ctx,
+          reportStore,
+          options,
+          db,
+          row,
+          worktreeAllocation,
+          true
+        );
       }
       const allocation = await rebuildRecordedSessionAllocation(input, ctx, row, options);
-      const hooks = await buildLedgerHooks(input, ctx, options, db, row, 'takeover');
+      const hooks = await buildLedgerHooks(input, ctx, reportStore, options, db, row, 'takeover');
       return resumeAllocatedSession(input, ctx, options, allocation, hooks);
     }
 

@@ -6,8 +6,10 @@ import {
   AuditBatchSchema,
   AuditBatchTooLargeError,
   type AuditEvent,
+  AuditStreamSchema,
   decodeAuditBatch,
   encodeAuditBatch,
+  encodePrevalidatedAuditBatchJson,
 } from './audit';
 import {
   BundleEtagSchema,
@@ -103,6 +105,28 @@ describe('audit batches', () => {
     );
     expect(bomb.byteLength).toBeLessThan(AUDIT_BATCH_MAX_COMPRESSED_BYTES);
     await expect(decodeAuditBatch(bomb)).rejects.toBeInstanceOf(AuditBatchDecompressionLimitError);
+  });
+
+  it('references AuditStreamSchema for batch stream validation', async () => {
+    expect(AuditBatchSchema.shape.stream).toBe(AuditStreamSchema);
+    const invalidStream = 'Bad Stream';
+    expect(() =>
+      AuditBatchSchema.parse({
+        schemaVersion: 1,
+        stream: invalidStream,
+        fromSeq: 1,
+        toSeq: 1,
+        events: [auditEvent('a')],
+      })
+    ).toThrow();
+    await expect(
+      encodePrevalidatedAuditBatchJson({
+        stream: invalidStream,
+        fromSeq: 1,
+        toSeq: 1,
+        rawEventJsons: [JSON.stringify(auditEvent('a'))],
+      })
+    ).rejects.toThrow();
   });
 
   it('requires the sequence range to match the event count', () => {

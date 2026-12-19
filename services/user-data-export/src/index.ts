@@ -108,6 +108,33 @@ function userBearerEnv(env: ExportEnv): UserBearerEnv {
   };
 }
 
+/**
+ * The RFC 9110 challenge for a user-proof refusal, with a `no-store` cache policy. A missing
+ * credential gets a bare `Bearer` challenge (RFC 6750 §3.1); a rejected one names
+ * `invalid_token`. The metadata URL is advertised only while the deployment serves it.
+ */
+async function userProofUnauthorizedResponse(
+  env: ExportEnv,
+  invalidToken: boolean
+): Promise<Response> {
+  const params = invalidToken ? ['error="invalid_token"'] : [];
+  const metadata = userDataExportGate.metadata(userBearerEnv(env));
+  if (metadata.status === 200) {
+    const { resource } = (await metadata.json()) as { resource: string };
+    params.push(`resource_metadata="${resource}${RESOURCE_METADATA_PATH}"`);
+  }
+  return Response.json(
+    { error: 'Unauthorized' },
+    {
+      status: 401,
+      headers: {
+        'cache-control': 'no-store',
+        'www-authenticate': params.length === 0 ? 'Bearer' : `Bearer ${params.join(', ')}`,
+      },
+    }
+  );
+}
+
 /** The legacy assertion's user, held to its 5-minute bound; null when it does not verify. */
 async function legacyUserId(token: string, nextAuthSecret: string): Promise<string | null> {
   const verified = await verifyKiloToken(token, nextAuthSecret, {
@@ -298,7 +325,10 @@ export default {
       else void log;
       return authentication.status === 'refused'
         ? authentication.response
-        : Response.json({ error: 'Unauthorized' }, { status: 401 });
+        : await userProofUnauthorizedResponse(
+            env,
+            extractBearerToken(request.headers.get('authorization')) !== null
+          );
     }
     const kiloUserId = authentication.userId;
     try {
@@ -328,7 +358,7 @@ export default {
                 { error: 'Authentication unavailable' },
                 { status: 503, headers: { 'Retry-After': '30' } }
               )
-            : Response.json({ error: 'Unauthorized' }, { status: 401 });
+            : await userProofUnauthorizedResponse(env, true);
         }
         const { createStateDb } = await import('./databases');
         const state = createStateDb(env.PRIMARY_STATE_DB);

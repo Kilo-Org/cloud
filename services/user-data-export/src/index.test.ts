@@ -7,13 +7,14 @@ import {
 } from '@kilocode/sts-contracts';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import type { BundleBinding } from '@kilocode/secrets-client';
+import { RESOURCE_METADATA_PATH } from '@kilocode/worker-uts-auth';
 import { createUtsFixture, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { signKiloToken } from '@kilocode/worker-utils/kilo-token';
 import { USER_DATA_EXPORT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import type { ExportEnv } from './worker';
 import worker, { __test__ } from './index';
 import { dispatchExport } from './dispatch';
-import { USER_DATA_EXPORT_UTS_ROUTES } from './uts-route';
+import { USER_DATA_EXPORT_UTS_ROUTES, userDataExportGate } from './uts-route';
 import {
   EXPORT_DISPATCH_TARGET_HEADER,
   mintExportDispatchTarget,
@@ -405,6 +406,13 @@ describe('export service and user credentials', () => {
     vi.restoreAllMocks();
   });
 
+  /** The `resource_metadata` challenge parameter derived from the served UTS metadata. */
+  async function servedResourceMetadataChallenge(): Promise<string> {
+    const metadata = userDataExportGate.metadata({ environment: uts.environment, feed: uts.feed });
+    const { resource } = (await metadata.json()) as { resource: string };
+    return `resource_metadata="${resource}${RESOURCE_METADATA_PATH}"`;
+  }
+
   async function fixture(environment: 'development' | 'production' = 'development') {
     const origin = `https://${crypto.randomUUID()}.export-verifier.test`;
     const issuer = STS_ISSUERS[environment];
@@ -543,6 +551,69 @@ describe('export service and user credentials', () => {
     expect(mixed.headers.get('www-authenticate')).toContain('error="invalid_request"');
     expect(await mixed.json()).toEqual({ error: 'invalid_request' });
     expect(legacyRead).not.toHaveBeenCalled();
+  });
+
+  it('challenges user-proof 401s without UTS metadata using a bare Bearer challenge', async () => {
+    const { send, webDispatch } = await fixture();
+    const expectUnauthorized = async (response: Response, challenge: string) => {
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBe(challenge);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toEqual({ error: 'Unauthorized' });
+    };
+
+    await expectUnauthorized(await send('dispatch', webDispatch, undefined), 'Bearer');
+    await expectUnauthorized(
+      await send('dispatch', webDispatch, undefined, {
+        headers: { authorization: 'Basic not-a-bearer' },
+      }),
+      'Bearer'
+    );
+    await expectUnauthorized(
+      await send('dispatch', webDispatch, 'not-a-valid-legacy-assertion'),
+      'Bearer error="invalid_token"'
+    );
+  });
+
+  it('advertises served UTS metadata in user-proof 401 challenges', async () => {
+    const { send, webDispatch } = await fixture();
+    const env = { WORKER_ENV: uts.environment, UTS_FEED: uts.feed };
+    const resourceMetadata = await servedResourceMetadataChallenge();
+    const expectUnauthorized = async (response: Response, challenge: string) => {
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBe(challenge);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toEqual({ error: 'Unauthorized' });
+    };
+    const now = Math.floor(Date.now() / 1000);
+    const outOfBoundsUts = await uts.mint({
+      aud: USER_DATA_EXPORT_AUDIENCE,
+      scope: USER_DATA_EXPORT_UTS_ROUTES.dispatch.scope,
+      sub: 'uts-owner',
+      client_id: 'kilo-web',
+      iat: now + 45,
+      exp: now + 100,
+    });
+
+    await expectUnauthorized(
+      await send('dispatch', webDispatch, undefined, { env }),
+      `Bearer ${resourceMetadata}`
+    );
+    await expectUnauthorized(
+      await send('dispatch', webDispatch, undefined, {
+        env,
+        headers: { authorization: 'Basic not-a-bearer' },
+      }),
+      `Bearer ${resourceMetadata}`
+    );
+    await expectUnauthorized(
+      await send('dispatch', webDispatch, 'not-a-valid-legacy-assertion', { env }),
+      `Bearer error="invalid_token", ${resourceMetadata}`
+    );
+    await expectUnauthorized(
+      await send('dispatch', webDispatch, outOfBoundsUts, { env }),
+      `Bearer error="invalid_token", ${resourceMetadata}`
+    );
   });
 
   it('requires the STS token in production and never admits the retired shared key', async () => {
@@ -713,6 +784,7 @@ describe('export service and user credentials', () => {
       WORKER_ENV: uts.environment,
       UTS_FEED: uts.feed,
     };
+    const resourceMetadata = await servedResourceMetadataChallenge();
     for (const [proof, body] of [
       [bearer, { ...requestBody, generation: 5 }],
       [bearer, { ...requestBody, exportId: '3f5f42d0-92e2-4c1e-a9a3-6b7e2adf1b77' }],
@@ -724,7 +796,11 @@ describe('export service and user credentials', () => {
         headers: { [EXPORT_DISPATCH_TARGET_HEADER]: fixed },
       });
       expect(response.status).toBe(401);
-      expect(response.headers.get('www-authenticate')).toBeNull();
+      expect(response.headers.get('www-authenticate')).toBe(
+        `Bearer error="invalid_token", ${resourceMetadata}`
+      );
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toEqual({ error: 'Unauthorized' });
     }
     expect(claimOutboxGeneration).not.toHaveBeenCalled();
 

@@ -3299,15 +3299,14 @@ describe('createPreparationManager', () => {
     ]);
   });
 
-  it('creates the Kilo session when the ingest export is an empty snapshot', async () => {
+  it('creates the Kilo session when the ingest export is not found', async () => {
     const harness = createHarness();
     harness.setSessionExists(false);
     harness.setRestore(async () => ({
       ok: false,
-      code: null,
+      code: 404,
       error: 'snapshot not found (404)',
       step: 'download',
-      emptySnapshot: true,
     }));
     const spec = routeSpec();
 

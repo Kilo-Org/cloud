@@ -867,6 +867,24 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     }
   }, 2_000);
 
+  it('fails canonical empty exports as not found without an emptySnapshot flag', async () => {
+    mockFetchOk('{"info":{},"messages":[],"sessionDiff":[]}');
+    const capturePath = path.join(tmpDir, 'import-input.json');
+    writeCapturingMockKilo(binDir, capturePath);
+
+    const result = await restoreSession(SESSION_ID, workspace);
+
+    expect(result).toEqual({
+      ok: false,
+      error: 'snapshot not found (404)',
+      code: 404,
+      step: 'download',
+    });
+    expect(Object.keys(result)).not.toContain('emptySnapshot');
+    expect(fs.existsSync(capturePath)).toBe(false);
+    expect(snapshotDirectories()).toEqual([]);
+  });
+
   it('treats the same empty export bytes on a closed response as not found', async () => {
     mockFetchOk('{"info":{},"messages":[],"sessionDiff":[]}');
     const capturePath = path.join(tmpDir, 'import-input.json');
@@ -1731,7 +1749,6 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     if (!result.ok) {
       expect(result.code).toBeNull();
       expect(result.step).toBe('download');
-      expect(result).not.toHaveProperty('emptySnapshot');
     }
     expect(fs.existsSync(capturePath)).toBe(false);
   });
@@ -1767,8 +1784,7 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
         expect(result.error).toContain('snapshot missing info.id');
         expect(result.code).toBeNull();
         expect(result.step).toBe('download');
-        expect(result).not.toHaveProperty('emptySnapshot');
-      }
+        }
     });
   }
 

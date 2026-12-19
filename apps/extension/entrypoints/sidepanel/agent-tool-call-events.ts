@@ -46,18 +46,6 @@ const getStringArgument = (args: Record<string, unknown>, name: string): string 
   return parsed.success ? parsed.data : undefined;
 };
 
-// Models pass numeric arguments as numbers or numeric strings; accept both.
-const numberArgumentSchema = z.coerce.number();
-
-const getNumberArgument = (args: Record<string, unknown>, name: string): number | undefined => {
-  if (args[name] === undefined || args[name] === null) {
-    return undefined;
-  }
-  const parsed = numberArgumentSchema.safeParse(args[name]);
-
-  return parsed.success && Number.isFinite(parsed.data) ? parsed.data : undefined;
-};
-
 const isSafeToolName = (name: string): name is SafeToolName =>
   name === 'get_memory' || name === 'search_memories' || name === 'web_search';
 
@@ -181,22 +169,16 @@ export const toToolCallEvents = (
           })
         );
       } else if (isSafeToolName(toolCall.name)) {
-        const elementId = getStringArgument(toolCall.arguments, 'elementId');
         const memoryId = getStringArgument(toolCall.arguments, 'memoryId');
         const query = getStringArgument(toolCall.arguments, 'query');
-        const snapshotId = getStringArgument(toolCall.arguments, 'snapshotId');
-        const textStart = getNumberArgument(toolCall.arguments, 'textStart');
 
         events.push(
           createSafeToolCall({
             name: toolCall.name,
             providerToolCallId: toolCall.id,
-            ...(elementId === undefined ? {} : { elementId }),
             ...(memoryId === undefined ? {} : { memoryId }),
             ...(query === undefined ? {} : { query }),
-            ...(snapshotId === undefined ? {} : { snapshotId }),
             tabId: selectedTabId,
-            ...(textStart === undefined ? {} : { textStart }),
           })
         );
       }

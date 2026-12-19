@@ -274,7 +274,13 @@ describe('unified tool call router', () => {
       { arguments: { workflowId: 'wf-1' }, id: 'workflow-1', name: 'run_workflow' },
       { arguments: { query: 'hi' }, id: 'mcp-1', name: 'mcp_gone_tool' },
       {
-        arguments: { memoryId: 'mem-1', query: 'memories', textStart: '3' },
+        arguments: {
+          elementId: 'e1',
+          memoryId: 'mem-1',
+          query: 'memories',
+          snapshotId: 'snap-1',
+          textStart: '3',
+        },
         id: 'safe-1',
         name: 'search_memories',
       },
@@ -310,11 +316,42 @@ describe('unified tool call router', () => {
         type: 'tool-result',
       })
     );
-    expect([events[3], events[5], events[6]]).toMatchObject([
-      { webMcpOrigin: 'https://example.com' },
-      { remoteToolName: '', serverId: '', serverName: '' },
-      { memoryId: 'mem-1', query: 'memories', textStart: 3 },
-    ]);
+    expect({
+      remoteMcp: events[5],
+      safe: events[6],
+      webMcp: events[3],
+    }).toStrictEqual({
+      remoteMcp: {
+        arguments: { query: 'hi' },
+        id: events[5]?.id,
+        name: 'mcp_gone_tool',
+        providerToolCallId: 'mcp-1',
+        remoteToolName: '',
+        serverId: '',
+        serverName: '',
+        type: 'tool-call',
+      },
+      safe: {
+        id: events[6]?.id,
+        memoryId: 'mem-1',
+        name: 'search_memories',
+        providerToolCallId: 'safe-1',
+        query: 'memories',
+        tabId: 7,
+        type: 'tool-call',
+      },
+      webMcp: {
+        arguments: { query: 'kilo' },
+        definitionSignature: 'sig',
+        documentId: 'doc-1',
+        id: events[3]?.id,
+        name: 'search',
+        providerToolCallId: 'webmcp-1',
+        tabId: 7,
+        type: 'tool-call',
+        webMcpOrigin: 'https://example.com',
+      },
+    });
   });
 
   it('prefers a browser call over a WebMCP route with the same name', () => {

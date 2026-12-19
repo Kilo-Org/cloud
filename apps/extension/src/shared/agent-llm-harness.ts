@@ -430,11 +430,8 @@ const getToolCallArguments = (toolCall: ToolCallEvent): string => {
 
   // What remains are the safe memory tools, whose input is the query or memory id.
   return JSON.stringify({
-    ...(toolCall.elementId === undefined ? {} : { elementId: toolCall.elementId }),
     ...(toolCall.memoryId === undefined ? {} : { memoryId: toolCall.memoryId }),
     ...(toolCall.query === undefined ? {} : { query: toolCall.query }),
-    ...(toolCall.snapshotId === undefined ? {} : { snapshotId: toolCall.snapshotId }),
-    ...(toolCall.textStart === undefined ? {} : { textStart: toolCall.textStart }),
   });
 };
 

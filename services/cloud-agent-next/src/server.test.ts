@@ -804,7 +804,7 @@ describe('server runtime credential proxy', () => {
     return issueRuntimeCredentialProxyHandle(
       { NEXTAUTH_SECRET: secret } as never,
       createRuntimeProxyGrant({
-        plane: 'legacy',
+        plane: 'control',
         authorizationId: '11111111-1111-4111-8111-111111111111',
         sessionId,
         kiloSessionId,
@@ -812,7 +812,9 @@ describe('server runtime credential proxy', () => {
         orgId: 'org_proxy',
         mode: 'contained',
         allocationId: 'allocation_proxy',
-        instanceGeneration: 1,
+        providerInstanceId: 'provider_proxy',
+        connectionId: 'connection_proxy',
+        wrapperInstanceId: 'wrapper_proxy',
         leaseExpiresAt: Date.now() + 60_000,
         state: 'active',
       }),

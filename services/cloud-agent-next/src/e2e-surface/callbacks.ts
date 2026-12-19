@@ -76,7 +76,11 @@ function callbackSink(env: Env, token: string): DurableObjectStub<E2eCallbackSin
 
 function callbackToken(c: Context<HonoContext>): string | undefined {
   const token = c.req.param('token');
-  return token && token.length > 0 ? token : undefined;
+  if (!token || token.length === 0) return undefined;
+  // The route parameter is percent-decoded; compare against the raw pathname so
+  // an encoded spelling cannot alias a literal token route.
+  const pathname = new URL(c.req.url).pathname;
+  return pathname === `/__e2e/callbacks/${token}` ? token : undefined;
 }
 
 /** `POST /__e2e/callbacks` — mint a token and its delivery URL. */

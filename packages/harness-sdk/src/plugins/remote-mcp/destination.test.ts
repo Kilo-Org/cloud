@@ -171,6 +171,26 @@ describe('addresses that skip resolution', () => {
   });
 });
 
+describe('host resolver receiver', () => {
+  it('calls the resolver with its host as receiver', async () => {
+    const deadline = expireLater();
+    const receivers: unknown[] = [];
+    const host = {
+      fetch: async () => new Response('{}', { status: 200 }),
+      resolveHostAddresses(this: unknown, _hostname: string) {
+        receivers.push(this);
+        return Promise.resolve([publicAddress]);
+      },
+    };
+    try {
+      await bounded(host, deadline)('https://example.test/mcp');
+    } finally {
+      deadline.stop();
+    }
+    expect(receivers).toEqual([host]);
+  });
+});
+
 describe('request handed to fetch', () => {
   it('uses the canonical validated URL', async () => {
     const result = await attempt('https://SERVER.example:443/mcp#section');

@@ -7,11 +7,7 @@ import { RemoteMcpError, type RemoteMcpServer } from './server.js';
 /** Where a bearer server's token comes from: asked once per operation. */
 type RemoteMcpToken = () => Effect.Effect<string, RemoteMcpError>;
 
-/**
- * Fails when the deadline ends: its timer ran out or the caller let go. Raced
- * against the token, so a slow token source is held to the same bound as the
- * requests after it.
- */
+/** Fails when the deadline ended before the token source answered. */
 const ended = (server: RemoteMcpServer, deadline: Deadline): Effect.Effect<never, RemoteMcpError> =>
   Effect.callback<never, RemoteMcpError>(resume => {
     const end = (): void => {
@@ -35,12 +31,7 @@ const ended = (server: RemoteMcpServer, deadline: Deadline): Effect.Effect<never
     });
   });
 
-/**
- * The credential header for one operation, asked only where the server wants
- * one, and asked under the operation's deadline. A bearer server with no
- * accessor is a caller's mistake, and it is reported as one rather than sent as
- * an anonymous request.
- */
+/** The header for one operation, asked only where the server wants one. */
 const credentialFor = (
   server: RemoteMcpServer,
   token: RemoteMcpToken | undefined,
@@ -64,14 +55,12 @@ const credentialFor = (
   );
 };
 
-/** What the transport is handed for OAuth: the provider, or nothing at all. */
 interface RemoteMcpOAuthOption {
   readonly authProvider?: OAuthClientProvider;
 }
 
 const metadataOf = async (response: Response): Promise<unknown> => {
-  const contentType = response.headers.get('content-type') ?? '';
-  if (!contentType.toLowerCase().includes('json')) {
+  if (!response.ok) {
     return undefined;
   }
   try {
@@ -184,6 +173,32 @@ const guardProviderRedirect = (context: RedirectContext, value: unknown): unknow
   return guarded;
 };
 
+const guardedDescriptor = (
+  context: RedirectContext,
+  property: PropertyKey,
+  descriptor: PropertyDescriptor
+): PropertyDescriptor => {
+  if (property !== 'redirectToAuthorization') {
+    return { ...descriptor, configurable: true };
+  }
+  if ('value' in descriptor) {
+    return {
+      ...descriptor,
+      configurable: true,
+      value: guardProviderRedirect(context, descriptor.value),
+    };
+  }
+  const read: unknown = Reflect.get(descriptor, 'get');
+  if (typeof read !== 'function') {
+    return { ...descriptor, configurable: true };
+  }
+  return {
+    ...descriptor,
+    configurable: true,
+    get: () => guardProviderRedirect(context, Reflect.apply(read, context.provider, [])),
+  };
+};
+
 const providerHandler = (
   provider: OAuthClientProvider,
   policy: DestinationPolicy,
@@ -216,24 +231,7 @@ const providerHandler = (
       if (descriptor === undefined) {
         return;
       }
-      if (property === 'redirectToAuthorization') {
-        if ('value' in descriptor) {
-          return {
-            ...descriptor,
-            configurable: true,
-            value: guardProviderRedirect(redirectContext, descriptor.value),
-          };
-        }
-        const read = descriptor.get;
-        if (read !== undefined) {
-          return {
-            ...descriptor,
-            configurable: true,
-            get: () => guardProviderRedirect(redirectContext, Reflect.apply(read, provider, [])),
-          };
-        }
-      }
-      return { ...descriptor, configurable: true };
+      return guardedDescriptor(redirectContext, property, descriptor);
     },
     deleteProperty(_target, property) {
       return Reflect.deleteProperty(provider, property);
@@ -244,12 +242,7 @@ const providerHandler = (
   };
 };
 
-/**
- * Wraps an OAuth provider so every authorization URL is checked against the
- * remote MCP destination policy before it reaches the caller's browser. All
- * other properties, getters and methods are forwarded with their `this`
- * binding preserved.
- */
+/** Wraps the provider so every authorization URL is checked against the destination policy. */
 function guardAuthProvider<A extends OAuthClientProvider>(
   provider: A,
   policy: DestinationPolicy
@@ -275,10 +268,7 @@ function guardAuthProvider(
   return new Proxy(target, providerHandler(provider, policy, caches));
 }
 
-/**
- * The provider an `oauth` server is opened with. One without a provider is a
- * caller's mistake, reported as one rather than sent as an anonymous request.
- */
+/** The provider an oauth server opens with; missing provider is the caller's mistake. */
 const authProviderFor = (
   server: RemoteMcpServer,
   provider: OAuthClientProvider | undefined,

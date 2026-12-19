@@ -3,6 +3,8 @@ import {
   decryptDualEnvelope,
   decryptKeyedEnvelope,
   decryptWithPrivateKey,
+  GcpKmsAuthError,
+  GcpKmsConfigurationError,
   GcpKmsTransientError,
   type AnyEncryptedEnvelope,
   type GcpKmsDecrypter,
@@ -761,8 +763,12 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
         });
       } catch (error) {
         if (error instanceof AwsSetupError) throw error;
-        // A Cloud KMS outage is ours, not the stack's: ask the user to try again later.
-        if (error instanceof GcpKmsTransientError) {
+        // Cloud KMS outages, auth refusals, and missing bindings are ours, not the customer's AWS stack.
+        if (
+          error instanceof GcpKmsTransientError ||
+          error instanceof GcpKmsConfigurationError ||
+          error instanceof GcpKmsAuthError
+        ) {
           throw new AwsSetupError('byoc_aws_setup_unavailable');
         }
         throw new AwsSetupError('byoc_aws_secret_unavailable');

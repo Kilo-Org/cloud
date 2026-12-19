@@ -403,7 +403,7 @@ export async function listReadyPlatformMeasurements(
     .where(
       and(
         eq(benchmarkProfiles.router, router),
-        eq(benchmarkProfiles.status, 'ready'),
+        sql`${benchmarkProfiles.status} = 'ready'`,
         isNotNull(benchmarkProfiles.run_id)
       )
     )

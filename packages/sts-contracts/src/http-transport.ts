@@ -1,4 +1,4 @@
-import { RetryAfterSchema } from './ci-route';
+import { RetryAfterSchema } from './bundle';
 
 /**
  * The HTTP machinery the STS clients outside the Cloudflare account share:

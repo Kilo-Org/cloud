@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { AuditEvent } from './audit';
+import { RetryAfterSchema } from './bundle';
 import {
   InternalReadProxyR2AllowedBucketsSchema,
   InternalReadProxyR2AllowedGrantsSchema,
@@ -237,8 +238,6 @@ export const InternalReadProxyTokenSummarySchema = z
   })
   .superRefine(requireInternalReadProxyR2TokenBinding);
 export type InternalReadProxyTokenSummary = z.infer<typeof InternalReadProxyTokenSummarySchema>;
-
-const RetryAfterSchema = z.number().int().positive().max(3600);
 
 export const InternalReadProxyManageResultSchema = z.discriminatedUnion('status', [
   z.strictObject({

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { RetryAfterSchema } from './bundle';
 import {
   SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
   SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH,
@@ -317,7 +318,7 @@ export const SecretCrudResultSchema = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('invalid_request') }),
   z.strictObject({
     status: z.literal('unavailable'),
-    retryAfterSeconds: z.number().int().positive(),
+    retryAfterSeconds: RetryAfterSchema,
   }),
 ]);
 export type SecretCrudResult = z.infer<typeof SecretCrudResultSchema>;

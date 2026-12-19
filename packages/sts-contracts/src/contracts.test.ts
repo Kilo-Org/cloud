@@ -16,11 +16,20 @@ import {
   BundleEtagSchema,
   BundleResultSchema,
   CALLER_DENIED_REASONS,
+  RetryAfterSchema,
   STS_BUNDLE_HTTP_PATH,
   bundleResultHttpStatus,
 } from './bundle';
-import { CI_CALLER_DENIED_REASONS } from './ci-route';
-import { BotKeyRecordSchema, type BotKeyRecord } from './index';
+import { CI_CALLER_DENIED_REASONS, RetryAfterSchema as CiRouteRetryAfterSchema } from './ci-route';
+import { classifyHttpFailure } from './http-transport';
+import {
+  BotKeyRecordSchema,
+  RetryAfterSchema as RootRetryAfterSchema,
+  type BotKeyRecord,
+} from './index';
+import { InternalReadProxyManageResultSchema } from './internal-read-proxy';
+import { SecretCrudResultSchema } from './secret-crud';
+import { MintResultSchema } from './token';
 
 function auditEvent(filler: string): AuditEvent {
   return {
@@ -207,6 +216,42 @@ describe('bundle results', () => {
       expect(BundleResultSchema.safeParse({ status: 'denied', reason }).success).toBe(true);
     }
     expect(CALLER_DENIED_REASONS).toContain('environment_mismatch');
+  });
+});
+
+describe('retry-after contract', () => {
+  it('shares one RetryAfterSchema across all STS contract modules', () => {
+    expect(CiRouteRetryAfterSchema).toBe(RetryAfterSchema);
+    expect(RootRetryAfterSchema).toBe(RetryAfterSchema);
+    const schemas: readonly [
+      { safeParse(input: unknown): { success: boolean } },
+      Record<string, unknown>,
+    ][] = [
+      [BundleResultSchema, { status: 'unavailable', reason: 'internal' }],
+      [MintResultSchema, { status: 'unavailable' }],
+      [InternalReadProxyManageResultSchema, { status: 'unavailable' }],
+      [SecretCrudResultSchema, { status: 'unavailable' }],
+    ];
+    for (const [schema, base] of schemas) {
+      for (const retryAfterSeconds of [1, 3600]) {
+        expect(schema.safeParse({ ...base, retryAfterSeconds }).success).toBe(true);
+      }
+      for (const retryAfterSeconds of [0, 3601, 1.5]) {
+        expect(schema.safeParse({ ...base, retryAfterSeconds }).success).toBe(false);
+      }
+    }
+  });
+
+  it('applies the same bounds to Retry-After header parsing', () => {
+    const failure = (header: string) =>
+      classifyHttpFailure(
+        new Response(null, { status: 503, headers: { 'Retry-After': header } }),
+        'x'
+      );
+    expect(failure('3600').retryAfterSeconds).toBe(3600);
+    expect(failure('3601').retryAfterSeconds).toBeUndefined();
+    expect(failure('0').retryAfterSeconds).toBeUndefined();
+    expect(failure('1.5').retryAfterSeconds).toBeUndefined();
   });
 });
 

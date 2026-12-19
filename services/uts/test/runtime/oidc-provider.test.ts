@@ -3,7 +3,9 @@ import { Buffer } from 'node:buffer';
 import {
   AuthorizationServerMetadataSchema,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  OIDC_WIRE_SCOPES,
   OpenIdProviderMetadataSchema,
+  ProtectedResourceMetadataSchema,
   TokenResponseSchema,
   UTS_ACR_AAL1,
   UTS_ACR_AAL2,
@@ -1245,6 +1247,33 @@ describe('OIDC /userinfo', () => {
     const put = await fetchMint(userinfoRequest(body.access_token, 'PUT'));
     expect(put.status).toBe(405);
     expect(put.headers.get('Allow')).toBe('GET, POST, OPTIONS');
+  });
+
+  it('advertises the OIDC wire scopes in the protected-resource metadata its challenges name', async () => {
+    // The insufficient_scope challenge of /userinfo names its resource metadata and `openid`.
+    const denied = await fetchMint(
+      userinfoRequest(await accessToken({ scope: UTS_PATS_MANAGE_SCOPE }))
+    );
+    expect(denied.status).toBe(403);
+    const challenge = denied.headers.get('WWW-Authenticate') ?? '';
+    expect(challenge).toContain('scope="openid"');
+    const metadataUrl = /resource_metadata="([^"]+)"/.exec(challenge)?.[1];
+    expect(metadataUrl).toBe(`${ISSUER}/.well-known/oauth-protected-resource`);
+
+    const response = await fetchMint(new Request(metadataUrl ?? ''));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toContain('application/json');
+    expect(response.headers.get('Cache-Control')).toBe('public, max-age=300');
+    expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    const document = ProtectedResourceMetadataSchema.parse(await response.json());
+    expect(document.resource).toBe(ISSUER);
+    expect(document.authorization_servers).toEqual([ISSUER]);
+    expect(document.bearer_methods_supported).toEqual(['header']);
+    expect(document.scopes_supported).toEqual(
+      expect.arrayContaining([UTS_PATS_MANAGE_SCOPE, 'uts:bot-keys.manage', ...OIDC_WIRE_SCOPES])
+    );
+    expect(document.scopes_supported.filter(scope => scope === 'openid')).toHaveLength(1);
+    expect(document.scopes_supported.filter(scope => scope.startsWith('uts:openid'))).toEqual([]);
   });
 
   it('refuses a first-party token, a malformed header, and a token whose grant family ended', async () => {

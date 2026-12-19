@@ -46,7 +46,6 @@ import {
 } from './conversation-identity';
 import type { ContentHashes } from './conversation-identity';
 import {
-  STICKY_REFRESH_INTERVAL_MS,
   getHotCachedClassification,
   readConversationState,
   putCachedClassification,
@@ -504,7 +503,6 @@ export async function runDecision(
   const preparedClassification = (async (): Promise<{
     ctx: DecisionContext;
     sticky: StickyDecision | null;
-    stickyStoredAt?: number;
     speculative: ClassificationRun | null;
     pendingCacheRead: Promise<ConversationState | undefined> | null;
     outcome:
@@ -607,13 +605,12 @@ export async function runDecision(
         };
       }
     }
-    const { classification: cached, sticky, stickyStoredAt } = await cacheReadPromise;
+    const { classification: cached, sticky } = await cacheReadPromise;
     timings.cacheReadMs ??= performance.now() - cacheReadStartedAt;
     if (cached) {
       return {
         ctx,
         sticky,
-        stickyStoredAt,
         speculative,
         pendingCacheRead: null,
         outcome: { kind: 'cache_hit', classifierModel, classification: cached },
@@ -676,7 +673,7 @@ export async function runDecision(
     shadowRoutingTable,
     customTable,
   } = routing;
-  const { ctx, sticky, stickyStoredAt, speculative, pendingCacheRead, outcome } = prepared;
+  const { ctx, sticky, speculative, pendingCacheRead, outcome } = prepared;
   const incumbent = stickyToIncumbent(sticky);
   // Only Auto Efficient and Frontier decisions carry the routing record.
   const reported = (
@@ -809,21 +806,19 @@ export async function runDecision(
       onSelection: captureSelection,
     });
     if (decision) {
-      const model = decision.model;
-      const variant = decisionVariant(decision);
-      const routeKey = taxonomyRouteKey(cached);
-      const stickyFresh =
-        stickyStoredAt !== undefined && Date.now() - stickyStoredAt < STICKY_REFRESH_INTERVAL_MS;
-      const stickyMatches =
-        sticky !== null &&
-        sticky.model === model &&
-        (sticky.variant ?? null) === variant &&
-        (sticky.routeKey ?? null) === routeKey;
-      if (!(stickyFresh && stickyMatches)) {
-        c.executionCtx.waitUntil(
-          putStickyDecision(c.env, ctx.conversationKey, model, variant, routeKey, generation, scope)
-        );
-      }
+      // Always send the sticky write: the DO advances its stored generation even when the
+      // value is unchanged, fencing out older requests that settle later.
+      c.executionCtx.waitUntil(
+        putStickyDecision(
+          c.env,
+          ctx.conversationKey,
+          decision.model,
+          decisionVariant(decision),
+          taxonomyRouteKey(cached),
+          generation,
+          scope
+        )
+      );
     }
     const shadow =
       shadowRoutingTable === null

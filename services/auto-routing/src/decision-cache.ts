@@ -18,7 +18,7 @@ import { writeClassifierUsage } from './classifier-usage';
 
 const CLASSIFICATION_HOT_CACHE_LIMIT = 5000;
 const ENTRY_TTL_MS = 30 * 60 * 1000;
-export const STICKY_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
+const STICKY_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 const USAGE_RETRY_BASE_MS = 1000;
 const USAGE_RETRY_MAX_MS = 15 * 60 * 1000;
 const USAGE_RETRY_RETENTION_MS = 24 * 60 * 60 * 1000;
@@ -52,8 +52,13 @@ type StoredEntry = {
 type StoredConversationState = {
   classification: StoredEntry | null;
   sticky: StoredValue | null;
-  stickyStoredAt?: number;
 };
+
+type StickyWritePlan =
+  | { kind: 'reject' }
+  | { kind: 'noop' }
+  | { kind: 'advance'; entry: StoredEntry }
+  | { kind: 'write'; entry: StoredEntry };
 
 function stickyVariant(value: StoredValue): string | null {
   return 'variant' in value ? (value.variant ?? null) : null;
@@ -113,7 +118,6 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
     return {
       classification: entries.get(classificationKey) ?? null,
       sticky: stickyEntry?.value ?? null,
-      ...(stickyEntry ? { stickyStoredAt: stickyEntry.storedAt } : {}),
     };
   }
 
@@ -196,33 +200,34 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
     value: StickyDecision,
     generation: number,
     now: number
-  ): StoredEntry | null | 'skip' {
-    if (generation < (current?.stickyGeneration ?? 0)) return 'skip';
+  ): StickyWritePlan {
+    const currentGeneration = current?.stickyGeneration ?? 0;
+    if (generation < currentGeneration) return { kind: 'reject' };
     if (
       current &&
       isSameStickyValue(current.value, value) &&
       now - current.storedAt < STICKY_REFRESH_INTERVAL_MS
     ) {
-      // Advance the in-memory generation so older writes still lose ordering checks.
-      this.stickyEntry = { ...current, stickyGeneration: generation };
-      return 'skip';
+      if (generation === currentGeneration) return { kind: 'noop' };
+      // Persist the advanced generation so an older request settling later cannot overwrite it.
+      return { kind: 'advance', entry: { ...current, stickyGeneration: generation } };
     }
-    return { value, storedAt: now, stickyGeneration: generation };
+    return { kind: 'write', entry: { value, storedAt: now, stickyGeneration: generation } };
   }
 
   async putStickyDecision(value: StickyDecision, generation: number): Promise<void> {
     const now = Date.now();
     const current = await this.getStickyEntry();
-    const next = this.planStickyWrite(current, value, generation, now);
-    if (next === 'skip') return;
+    const plan = this.planStickyWrite(current, value, generation, now);
+    if (plan.kind === 'reject' || plan.kind === 'noop') return;
     try {
-      await this.ctx.storage.put(STICKY_DECISION_KEY, next);
+      await this.ctx.storage.put(STICKY_DECISION_KEY, plan.entry);
     } catch (error) {
       this.stickyEntry = undefined;
       throw error;
     }
-    this.stickyEntry = next;
-    await this.scheduleAlarm(now + ENTRY_TTL_MS);
+    this.stickyEntry = plan.entry;
+    if (plan.kind === 'write') await this.scheduleAlarm(now + ENTRY_TTL_MS);
   }
 
   async putConversationState(
@@ -235,8 +240,8 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
     const classificationEntry = { value: classification, storedAt: now } satisfies StoredEntry;
     let stickyToWrite: StoredEntry | null = null;
     if (sticky !== null) {
-      const next = this.planStickyWrite(await this.getStickyEntry(), sticky, generation, now);
-      if (next !== 'skip') stickyToWrite = next;
+      const plan = this.planStickyWrite(await this.getStickyEntry(), sticky, generation, now);
+      if (plan.kind === 'advance' || plan.kind === 'write') stickyToWrite = plan.entry;
     }
     const entries: Record<string, StoredEntry> = {
       [classificationKey]: classificationEntry,
@@ -379,7 +384,6 @@ export type StickyDecision = z.infer<typeof StickyDecisionSchema>;
 export type ConversationState = {
   classification: ClassifierOutput | null;
   sticky: StickyDecision | null;
-  stickyStoredAt?: number;
 };
 
 export async function readConversationState(
@@ -404,9 +408,6 @@ export async function readConversationState(
     return {
       classification,
       sticky: sticky.success ? sticky.data : null,
-      ...(sticky.success && state.stickyStoredAt !== undefined
-        ? { stickyStoredAt: state.stickyStoredAt }
-        : {}),
     };
   } catch {
     return { classification: null, sticky: null };
@@ -442,16 +443,25 @@ export async function putConversationState(
   generation: number,
   scope: DecisionScope = DEFAULT_AUTO_ROUTER
 ): Promise<void> {
+  const key = entryKey(contentHash, classifierModel, scope);
+  const storedAt = Date.now();
+  const stub = cacheStub(env, conversationKey, scope);
   try {
-    const key = entryKey(contentHash, classifierModel, scope);
-    const storedAt = Date.now();
-    await cacheStub(env, conversationKey, scope).putConversationState(
-      key,
-      classification,
-      sticky,
-      generation
-    );
+    await stub.putConversationState(key, classification, sticky, generation);
     cacheClassification(key, classification, storedAt);
+    return;
+  } catch {
+    // Rolling deploys can still run a DO class without this batched RPC; fall back to
+    // the retained writes instead of dropping the cache update.
+  }
+  try {
+    const [classificationResult] = await Promise.allSettled([
+      stub.putEntry(key, classification),
+      ...(sticky === null ? [] : [stub.putStickyDecision(sticky, generation)]),
+    ]);
+    if (classificationResult?.status === 'fulfilled') {
+      cacheClassification(key, classification, storedAt);
+    }
   } catch {
     // Cache writes are best effort and must not fail the decision.
   }

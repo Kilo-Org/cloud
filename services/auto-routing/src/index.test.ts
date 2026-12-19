@@ -262,19 +262,16 @@ function mirrorPayload(overrides: Record<string, unknown> = {}): MirrorPayload {
 type TestConversationState = {
   classification: { value: unknown; storedAt: number } | null;
   sticky: unknown;
-  stickyStoredAt?: number;
 };
 
 function conversationState(
   classification: unknown = null,
-  sticky: unknown = null,
-  stickyStoredAt?: number
+  sticky: unknown = null
 ): TestConversationState {
   return {
     classification:
       classification === null ? null : { value: classification, storedAt: Date.now() },
     sticky,
-    ...(sticky !== null && stickyStoredAt !== undefined ? { stickyStoredAt } : {}),
   };
 }
 
@@ -1710,38 +1707,29 @@ describe('auto routing worker', () => {
     );
   });
 
-  it('skips the sticky write RPC on a cache hit with a fresh matching sticky', async () => {
-    cacheReadConversationState.mockResolvedValueOnce(
-      conversationState(
-        mockClassification,
-        {
-          model: 'google/gemini-2.5-flash-lite',
-          variant: null,
-          routeKey: 'implementation/feature_development',
-        },
-        Date.now()
-      )
-    );
+  it('sends the sticky write on a cache hit with a fresh matching sticky to advance its generation', async () => {
+    const sticky = {
+      model: 'google/gemini-2.5-flash-lite',
+      variant: null,
+      routeKey: 'implementation/feature_development',
+    };
+    cacheReadConversationState.mockResolvedValueOnce(conversationState(mockClassification, sticky));
 
     const response = await decideRequest(mirrorPayload());
 
     expect(response.status).toBe(200);
     await drainBackgroundTasks();
-    expect(cachePutStickyDecision).not.toHaveBeenCalled();
-    expect(cachePutEntry).not.toHaveBeenCalled();
+    expect(cachePutStickyDecision).toHaveBeenCalledTimes(1);
+    expect(cachePutStickyDecision).toHaveBeenCalledWith(sticky, expect.any(Number));
   });
 
   it('rewrites a fresh sticky entry when the decision changes on a cache hit', async () => {
     cacheReadConversationState.mockResolvedValueOnce(
-      conversationState(
-        mockClassification,
-        {
-          model: 'other/model',
-          variant: null,
-          routeKey: 'implementation/feature_development',
-        },
-        Date.now()
-      )
+      conversationState(mockClassification, {
+        model: 'other/model',
+        variant: null,
+        routeKey: 'implementation/feature_development',
+      })
     );
 
     const response = await decideRequest(mirrorPayload());
@@ -1767,6 +1755,22 @@ describe('auto routing worker', () => {
       },
       expect.any(Number)
     );
+  });
+
+  it('falls back to retained cache writes when putConversationState is unavailable', async () => {
+    cachePutConversationState.mockRejectedValueOnce(
+      new Error('The RPC method is not implemented by this Durable Object')
+    );
+
+    const response = await decideRequest(mirrorPayload());
+
+    expect(response.status).toBe(200);
+    await drainBackgroundTasks();
+    expect(cachePutEntry).toHaveBeenCalledWith(
+      expect.stringMatching(/^efficient:google\/gemini-2\.5-flash-lite:[0-9a-f]{16}$/),
+      expect.objectContaining({ taskType: 'implementation' })
+    );
+    expect(cachePutStickyDecision).toHaveBeenCalledTimes(1);
   });
 
   it('waits for classification on the first turn', async () => {

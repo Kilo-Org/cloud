@@ -850,3 +850,57 @@ test('native event schemas reject invalid ordinals and retain unknown message fi
   );
   expect(projected[1]?.message['tokens']).toEqual(extendedTokens);
 });
+
+test('native event schemas retain nested unknown fields', () => {
+  const error = {
+    type: 'provider',
+    message: 'failed',
+    response: { body: 'quota', headers: { requestID: 'req_1' } },
+    metadata: { retained: true },
+  };
+  let projected = applyNativeEvent(
+    startAnswer([other], 1),
+    frame('session.step.failed', { assistantMessageID: 'msg_answer', error }, 2)
+  );
+  expect(projected[1]?.message['error']).toEqual(error);
+
+  const content = [
+    {
+      type: 'reasoning',
+      text: 'reasoned',
+      time: { created: 1, completed: 2, extra: 'kept' },
+      extra: 'part',
+    },
+  ];
+  projected = applyNativeEvent(
+    projected,
+    frame('session.message.content.updated', { messageID: 'msg_answer', content }, 3)
+  );
+  expect(projected[1]?.message['content']).toEqual(content);
+
+  const mediaUri = `media:${'a'.repeat(64)}`;
+  const files = [
+    {
+      mime: 'image/png',
+      name: 'inline.png',
+      data: 'AA==',
+      extra: 'attachment',
+      source: { type: 'inline', extra: 'source' },
+    },
+    {
+      mime: 'image/png',
+      uri: mediaUri,
+      extra: 'attachment',
+      source: { type: 'uri', uri: mediaUri, extra: 'source' },
+    },
+  ];
+  projected = applyNativeEvent(
+    projected,
+    frame(
+      'session.inbox.enqueued',
+      { inboxID: 'msg_inbox', item: { type: 'user', payload: { text: 'hello', files } } },
+      4
+    )
+  );
+  expect(projected.at(-1)?.message['files']).toEqual(files);
+});

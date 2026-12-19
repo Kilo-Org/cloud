@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { kilo2EventSchema, kilo2MessageSchema } from '@kilocode/session-ingest-contracts';
+import {
+  KILO2_ERROR_BODY_MAX_LENGTH,
+  kilo2EventSchema,
+  kilo2MessageSchema,
+} from '@kilocode/session-ingest-contracts';
 import type { NativeEvent } from './native-sync';
 import { messageIDFromEventID } from './message-id';
 import {
@@ -11,22 +15,43 @@ import {
 const recordSchema = z.record(z.string(), z.unknown());
 const optionalRecordSchema = recordSchema.optional().default({});
 const modelSchema = kilo2MessageSchema.shape.model.unwrap().passthrough();
-const errorSchema = kilo2MessageSchema.shape.error.unwrap().passthrough();
+const errorResponseSchema = z
+  .object({ body: z.string().max(KILO2_ERROR_BODY_MAX_LENGTH) })
+  .passthrough()
+  .optional()
+  .catch(() => undefined);
+const errorSchema = kilo2MessageSchema.shape.error
+  .unwrap()
+  .extend({ response: errorResponseSchema })
+  .passthrough();
 const tokensBaseSchema = kilo2MessageSchema.shape.tokens.unwrap();
 const tokenCacheSchema = tokensBaseSchema.shape.cache.passthrough();
 const tokensSchema = tokensBaseSchema.extend({ cache: tokenCacheSchema }).passthrough();
 const messageContentElement = kilo2MessageSchema.shape.content.unwrap().element;
 const toolStateBaseSchema = messageContentElement.shape.state.unwrap();
 const toolStateSchema = toolStateBaseSchema.extend({ error: errorSchema.optional() }).passthrough();
+const contentPartTimeSchema = messageContentElement.shape.time.unwrap().passthrough();
 const contentPartSchema = messageContentElement
-  .extend({ state: toolStateSchema.optional() })
+  .extend({ state: toolStateSchema.optional(), time: contentPartTimeSchema.optional() })
   .passthrough();
 const contentSchema = z.array(contentPartSchema);
 const retryBaseSchema = kilo2MessageSchema.shape.retry.unwrap();
 const retrySchema = retryBaseSchema.extend({ error: errorSchema }).passthrough();
+const userFileBaseSchema = kilo2MessageSchema.shape.files.unwrap().element;
+const fileSourceSchema = z.union(
+  userFileBaseSchema.options[0].shape.source.options.map(option => option.passthrough())
+);
+const filesSchema = z.array(
+  z.union(
+    userFileBaseSchema.options.map(option =>
+      option.extend({ source: fileSourceSchema }).passthrough()
+    )
+  )
+);
 const messageSchema = kilo2MessageSchema
   .extend({
     content: contentSchema.optional(),
+    files: filesSchema.optional(),
     model: modelSchema.optional(),
     tokens: tokensSchema.optional(),
     error: errorSchema.optional(),

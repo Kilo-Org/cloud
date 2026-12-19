@@ -4634,6 +4634,14 @@ export const LatestAliasTargetsConfigSchema = z.object({
 
 export type LatestAliasTargetsConfig = z.infer<typeof LatestAliasTargetsConfigSchema>;
 
+/** Parses stored alias target config into an alias-to-target map, empty when absent or invalid. */
+export function parseLatestAliasTargetMap(config: unknown): Map<string, string> {
+  if (config === null || config === undefined) return new Map();
+  const parsed = LatestAliasTargetsConfigSchema.safeParse(config);
+  if (!parsed.success) return new Map();
+  return new Map(parsed.data.aliases.map(alias => [alias.alias, alias.target] as const));
+}
+
 export const PREFERRED_PROVIDER_ORDER_MAX_RULES = 200;
 export const PREFERRED_PROVIDER_ORDER_MAX_PROVIDERS = 20;
 

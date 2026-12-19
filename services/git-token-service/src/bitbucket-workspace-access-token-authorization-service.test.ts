@@ -658,8 +658,10 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService dual-read', () => {
     kms.failWith(status);
 
     await expect(
-      service(store, { ...(status === null ? {} : { KMS_GCP: kms.binding }), STS: sts })
-        .getAuthorization(request)
+      service(store, {
+        ...(status === null ? {} : { KMS_GCP: kms.binding }),
+        STS: sts,
+      }).getAuthorization(request)
     ).resolves.toEqual({ status: 'temporarily_unavailable' });
     expect(store.used).toEqual([]);
     expect(store.invalidations).toEqual([]);

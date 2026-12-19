@@ -73,16 +73,17 @@ describe('createWebSlackKmsDecrypter', () => {
     );
   });
 
-  it.each(
-    (Object.keys(WEB_KMS_KEY_NAMES) as WebKmsKeyName[]).filter(key => key !== 'slack-oauth')
-  )('refuses a %s envelope before any Cloud KMS unwrap', async key => {
-    const kms = fakeGcpKms();
-    const envelope = await createWebKmsEncrypter(key, kms.options).encrypt('secret', aad);
-    kms.calls.length = 0;
+  it.each((Object.keys(WEB_KMS_KEY_NAMES) as WebKmsKeyName[]).filter(key => key !== 'slack-oauth'))(
+    'refuses a %s envelope before any Cloud KMS unwrap',
+    async key => {
+      const kms = fakeGcpKms();
+      const envelope = await createWebKmsEncrypter(key, kms.options).encrypt('secret', aad);
+      kms.calls.length = 0;
 
-    await expect(createWebSlackKmsDecrypter(kms.options).decrypt(envelope, aad)).rejects.toThrow(
-      GcpKmsFormatError
-    );
-    expect(kms.calls).toEqual([]);
-  });
+      await expect(createWebSlackKmsDecrypter(kms.options).decrypt(envelope, aad)).rejects.toThrow(
+        GcpKmsFormatError
+      );
+      expect(kms.calls).toEqual([]);
+    }
+  );
 });

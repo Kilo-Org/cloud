@@ -42,7 +42,7 @@ type KmsCall = {
   name: string;
   body: Record<string, string>;
   authorization: string | null;
-  redirect: RequestRedirect | undefined;
+  redirect: RequestInit['redirect'];
 };
 
 type KmsOverride = (call: KmsCall) => Response | undefined | Promise<Response | undefined>;

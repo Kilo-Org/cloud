@@ -162,6 +162,34 @@ export function parseCreateSessionResponse(raw: unknown): CreateSessionParseResu
 export type CreateRemoteSessionRawResult = unknown;
 
 /**
+ * Send one `create_session` intent through `send`, degrading to a single bare
+ * `{ protocolVersion: 1 }` retry on the exact old-CLI rejection error.
+ *
+ * Shared by both create paths so fallback eligibility, wire-shape
+ * construction, and mutation-id derivation stay identical. Clone creates
+ * never take the bare fallback because it would provision a fresh session.
+ */
+export async function sendCreateSessionWithLegacyFallback(
+  send: (data: CreateSessionWireData, mutationId: string | undefined) => Promise<unknown>,
+  input?: CreateRemoteSessionInput
+): Promise<unknown> {
+  const wireData = buildCreateSessionWireData(input);
+  const wireMutationIds = createSessionWireMutationIds(input?.mutationId);
+  const hasExtendedFields = hasExtendedCreateSessionFields(wireData);
+  const hasCloneField = input?.cloneFromKiloSessionId !== undefined;
+  try {
+    return await send(wireData, wireMutationIds.extended);
+  } catch (error) {
+    // Only bare-retry when extended fields made the original wire differ from
+    // `{ protocolVersion: 1 }`; otherwise the retry is identical.
+    if (!hasCloneField && hasExtendedFields && isInvalidCreateSessionCommand(error)) {
+      return send({ protocolVersion: 1 }, wireMutationIds.bare);
+    }
+    throw error;
+  }
+}
+
+/**
  * Connection-scoped `create_session` for the `kilo remote` process-per-session
  * spawn flow. Unlike the session-scoped `createSession` in
  * `cli-live-transport.ts` (which fences the command to a known Kilo sessionId),
@@ -189,32 +217,16 @@ export async function createRemoteSessionOnConnection(
   connectionId: string,
   input?: CreateRemoteSessionInput
 ): Promise<CreateRemoteSessionRawResult> {
-  const data = buildCreateSessionWireData(input);
-  // `directory` is an extended field; the `:bare` retry omits it for old CLIs.
-  // Remove `:bare` when every supported CLI accepts it.
-  const hasExtendedFields = hasExtendedCreateSessionFields(data);
-  const hasCloneField = input?.cloneFromKiloSessionId !== undefined;
-  const { extended: extendedMutationId, bare: bareMutationId } = createSessionWireMutationIds(
-    input?.mutationId
-  );
-  try {
-    return await connection.sendCommandToConnection({
-      command: 'create_session',
-      data,
-      expectedConnectionId: connectionId,
-      ...(extendedMutationId !== undefined ? { mutationId: extendedMutationId } : {}),
-    });
-  } catch (error) {
-    if (!hasCloneField && hasExtendedFields && isInvalidCreateSessionCommand(error)) {
-      return connection.sendCommandToConnection({
+  return sendCreateSessionWithLegacyFallback(
+    (data, mutationId) =>
+      connection.sendCommandToConnection({
         command: 'create_session',
-        data: { protocolVersion: 1 },
+        data,
         expectedConnectionId: connectionId,
-        ...(bareMutationId !== undefined ? { mutationId: bareMutationId } : {}),
-      });
-    }
-    throw error;
-  }
+        ...(mutationId !== undefined ? { mutationId } : {}),
+      }),
+    input
+  );
 }
 
 /**

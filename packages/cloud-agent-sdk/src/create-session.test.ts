@@ -2,6 +2,7 @@ import {
   createRemoteSessionOnConnection,
   createSessionResponseV1Schema,
   parseCreateSessionResponse,
+  sendCreateSessionWithLegacyFallback,
 } from './create-session';
 import { CommandDeliveredError, UserWebCommandError } from './user-web-connection';
 
@@ -520,5 +521,62 @@ describe('createRemoteSessionOnConnection', () => {
       })
     ).rejects.toBeInstanceOf(CommandDeliveredError);
     expect(connection.sendCommandToConnection).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('sendCreateSessionWithLegacyFallback', () => {
+  it('retries extended attempts once with the bare wire shape and bare identity', async () => {
+    const send = jest
+      .fn()
+      .mockRejectedValueOnce(new CommandDeliveredError('invalid create_session command'))
+      .mockResolvedValueOnce({ protocolVersion: 1, sessionID: VALID_SESSION_ID });
+
+    const result = await sendCreateSessionWithLegacyFallback(send, {
+      mutationId: 'intent-1',
+      agent: 'code',
+    });
+
+    expect(result).toEqual({ protocolVersion: 1, sessionID: VALID_SESSION_ID });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenNthCalledWith(
+      1,
+      { protocolVersion: 1, agent: 'code' },
+      'intent-1:ext'
+    );
+    expect(send).toHaveBeenNthCalledWith(2, { protocolVersion: 1 }, 'intent-1:bare');
+  });
+
+  it('never bare-retries a clone create even when extended fields are present', async () => {
+    const send = jest
+      .fn()
+      .mockRejectedValue(new CommandDeliveredError('invalid create_session command'));
+
+    await expect(
+      sendCreateSessionWithLegacyFallback(send, {
+        agent: 'code',
+        cloneFromKiloSessionId: 'ses_clone_123456789012345678901',
+      })
+    ).rejects.toBeInstanceOf(CommandDeliveredError);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(
+      {
+        protocolVersion: 1,
+        agent: 'code',
+        cloneFromKiloSessionId: 'ses_clone_123456789012345678901',
+      },
+      undefined
+    );
+  });
+
+  it('rejects an overlong mutation id before sending anything', async () => {
+    const send = jest.fn();
+
+    await expect(
+      sendCreateSessionWithLegacyFallback(send, {
+        mutationId: 'x'.repeat(124),
+        agent: 'code',
+      })
+    ).rejects.toThrow('Create intent key must be at most 123 characters');
+    expect(send).not.toHaveBeenCalled();
   });
 });

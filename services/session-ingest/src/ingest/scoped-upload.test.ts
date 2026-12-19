@@ -69,8 +69,12 @@ describe('lockUploadAccess', () => {
     expect(text).toContain('session AS MATERIALIZED');
     expect(text.indexOf('kilocode_users')).toBeGreaterThanOrEqual(0);
     expect(text.indexOf('kilocode_users')).toBeLessThan(text.indexOf('cli_sessions_v2'));
-    expect(text.indexOf('FOR SHARE')).toBeLessThan(text.indexOf('FOR NO KEY UPDATE OF s'));
-    expect(text.match(/FOR SHARE/g)).toHaveLength(3);
+    const sessionLockAt = text.indexOf('FOR NO KEY UPDATE OF s');
+    const shareLockPositions = [...text.matchAll(/FOR SHARE/g)].map(match => match.index ?? -1);
+    expect(shareLockPositions).toHaveLength(3);
+    expect(shareLockPositions[0]).toBeLessThan(sessionLockAt);
+    expect(sessionLockAt).toBeLessThan(shareLockPositions[1]);
+    expect(shareLockPositions[1]).toBeLessThan(shareLockPositions[2]);
     expect(text).toContain('LEFT JOIN LATERAL');
     expect(text).toContain('deleted_at');
     expect(text).toContain('parent_organization_id');
@@ -134,12 +138,18 @@ describe('lockUploadAccess', () => {
     expect(eligible.queries[0].sql).toContain('s.organization_id IS NULL');
     expect(eligible.queries[0].params).not.toContain(organizationId);
 
-    const scoped = makeTx([makeRow({ ...personal, cloud_agent_worktree_id: 'worktree' })]);
-    await expect(lockScopedUploadAccess(scoped.tx, userId, sessionId, null)).resolves.toEqual({
-      organizationId: null,
-      revision,
-      personalDiffEligible: false,
-    });
+    for (const scope of [
+      { cloud_agent_session_id: 'cloud-agent' },
+      { cloud_agent_session_scope_id: 'scope' },
+      { cloud_agent_worktree_id: 'worktree' },
+    ] satisfies Partial<LockRow>[]) {
+      const scoped = makeTx([makeRow({ ...personal, ...scope })]);
+      await expect(lockScopedUploadAccess(scoped.tx, userId, sessionId, null)).resolves.toEqual({
+        organizationId: null,
+        revision,
+        personalDiffEligible: false,
+      });
+    }
   });
 
   it('checks the locked session organization when no organization is supplied', async () => {

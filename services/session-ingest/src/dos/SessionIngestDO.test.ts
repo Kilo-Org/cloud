@@ -1307,13 +1307,10 @@ describe('SessionIngestDO live activity + cost persist', () => {
     };
     const pgDialect = new PgDialect();
     const execute = vi.fn(async (query: SQL) => {
-      const { params } = pgDialect.sqlToQuery(query);
+      const { sql: queryText, params } = pgDialect.sqlToQuery(query);
+      const organizationParam = /AND s\.organization_id = \$(\d+)/.exec(queryText);
       const organizationId =
-        params.find(
-          (value): value is string =>
-            typeof value === 'string' &&
-            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
-        ) ?? null;
+        organizationParam === null ? null : (params[Number(organizationParam[1]) - 1] as string);
       return {
         rows: [
           {

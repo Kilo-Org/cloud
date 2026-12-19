@@ -29,8 +29,22 @@ vi.mock('@kilocode/db/client', () => {
     };
     return chain;
   };
+  const execute = async () => ({
+    rows: [
+      {
+        revision: policy.revision,
+        organization_id: null,
+        cloud_agent_session_id: policy.hosted ? 'hosted' : null,
+        cloud_agent_session_scope_id: null,
+        cloud_agent_worktree_id: null,
+        direct_member: false,
+        inherited_member: false,
+      },
+    ],
+  });
   const tx = {
     select,
+    execute,
     insert: () => ({
       values: () => ({
         onConflictDoUpdate: async () => {

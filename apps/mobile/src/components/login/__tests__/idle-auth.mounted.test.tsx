@@ -241,9 +241,7 @@ function legalLinkRow(root: I): I {
 function mainColumn(root: I): I {
   const columns = root.findAll(
     n =>
-      typeof n.type === 'string' &&
-      (n.type as string) === 'View' &&
-      n.props.className === 'grow justify-between gap-6'
+      typeof n.type === 'string' && (n.type as string) === 'View' && n.props.className === 'gap-6'
   );
   expect(columns).toHaveLength(1);
   return columns[0] as I;
@@ -1422,7 +1420,7 @@ describe('IdleAuth sign-in hierarchy', () => {
     });
   });
 
-  it('anchors the legal footer in a trailing group while keeping field-to-Continue spacing intact', async () => {
+  it('groups the legal footer below the sign-in controls while keeping field-to-Continue spacing intact', async () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
     const column = mainColumn(renderer.root);
     const [controls, footer] = directViewChildren(column);
@@ -1430,7 +1428,7 @@ describe('IdleAuth sign-in hierarchy', () => {
       throw new Error('expected sign-in controls and legal footer groups');
     }
 
-    expect(column.props.className).toBe('grow justify-between gap-6');
+    expect(column.props.className).toBe('gap-6');
     expect(controls.props.className).toBe('gap-3');
     expect(footer.props.className).toBe('gap-1');
 
@@ -1451,20 +1449,18 @@ describe('IdleAuth sign-in hierarchy', () => {
     });
   });
 
-  it('tightens the controls rhythm on a compact viewport while keeping the footer anchored', async () => {
+  it('tightens the controls rhythm on a compact viewport while preserving the footer grouping', async () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>(), undefined, { compact: true });
     const columns = renderer.root.findAll(
       n =>
-        typeof n.type === 'string' &&
-        (n.type as string) === 'View' &&
-        String(n.props.className).includes('grow justify-between')
+        typeof n.type === 'string' && (n.type as string) === 'View' && n.props.className === 'gap-3'
     );
     expect(columns).toHaveLength(1);
     const column = columns[0];
     if (!column) {
       throw new Error('expected the sign-in column');
     }
-    expect(column.props.className).toBe('grow justify-between gap-3');
+    expect(column.props.className).toBe('gap-3');
 
     const [controls, footer] = directViewChildren(column);
     if (!controls || !footer) {

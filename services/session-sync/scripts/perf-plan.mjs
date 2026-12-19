@@ -13,6 +13,7 @@ import {
   assertGenerator,
   checkWatchdog,
   inspectLive,
+  memoizeCredentials,
   operatorAPI,
   resolveOperatorToken,
 } from './perf-identity.mjs';
@@ -84,7 +85,7 @@ if (profile === 'refresh') {
   assert.equal(approval.budgetHash, sha256(readFileSync(manifest.budgetFile)));
   const inspection = await inspectLive(
     manifest,
-    operatorAPI(() => resolveOperatorToken(manifest.wrangler))
+    operatorAPI(memoizeCredentials(() => resolveOperatorToken(manifest.wrangler)))
   );
   const budget = JSON.parse(readFileSync(manifest.budgetFile, 'utf8'));
   for (const [index, node] of cluster.nodes.entries()) {

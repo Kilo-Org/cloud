@@ -1374,9 +1374,13 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
       expect(apns.map(request => request.aps.event)).toEqual(
         arrivalOrder === 'end-first' ? ['end', 'start'] : ['start', 'end']
       );
+      // Surfaces dispatch concurrently behind the fence, so the first refresh's
+      // Expo wake has already started before the delayed APNs response is superseded.
       expect(messages.map(message => message.data)).toMatchObject([
-        { status: 'happy', needsInput: 1 },
-        { status: 'happy', needsInput: 1 },
+        { status: 'empty', running: 0, revision: 1 },
+        { status: 'empty', running: 0, revision: 1 },
+        { status: 'happy', needsInput: 1, revision: 2 },
+        { status: 'happy', needsInput: 1, revision: 2 },
       ]);
     }
   );
@@ -1858,8 +1862,10 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
     ]);
     expect(apns[1].aps.timestamp).toBeLessThan(apns[0].aps.timestamp);
     expect(messages.map(message => message.data)).toMatchObject([
-      { status: 'empty', running: 0 },
-      { status: 'empty', running: 0 },
+      { status: 'happy', running: 2, revision: 1 },
+      { status: 'happy', running: 2, revision: 1 },
+      { status: 'empty', running: 0, revision: 2 },
+      { status: 'empty', running: 0, revision: 2 },
     ]);
   });
 
@@ -1928,8 +1934,10 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
           ]
     );
     expect(messages.map(message => message.data)).toMatchObject([
-      { status: 'empty', running: 0, needsInputSince: null },
-      { status: 'empty', running: 0, needsInputSince: null },
+      { status: 'happy', running: 2, revision: 1 },
+      { status: 'happy', running: 2, revision: 1 },
+      { status: 'empty', running: 0, needsInputSince: null, revision: 2 },
+      { status: 'empty', running: 0, needsInputSince: null, revision: 2 },
     ]);
   });
 
@@ -2910,5 +2918,206 @@ describe('deliverGlanceableSnapshot', () => {
       { token: 'new-activity', event: 'update' },
       { token: 'old-activity', event: 'end' },
     ]);
+  });
+
+  async function flushMicrotasks(): Promise<void> {
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+  }
+
+  it('starts the independent token reads concurrently', async () => {
+    const iosExpo = Promise.withResolvers<{ token: string; locale: string | null }[]>();
+    const { deps } = fakeDeps({
+      listIosExpoTokens: vi.fn(() => iosExpo.promise),
+      listIosActivityTokens: vi.fn(async () => []),
+      hasAndroidOngoingToken: vi.fn(async () => false),
+    });
+
+    const delivery = deliverGlanceableSnapshot({ userId: 'u1', organizationId: null }, deps);
+    try {
+      await flushMicrotasks();
+      expect(deps.listIosExpoTokens).toHaveBeenCalledExactlyOnceWith('u1', null);
+      expect(deps.listIosActivityTokens).toHaveBeenCalledExactlyOnceWith('u1', null);
+      expect(deps.hasAndroidOngoingToken).toHaveBeenCalledExactlyOnceWith('u1', null);
+    } finally {
+      iosExpo.resolve([]);
+      await delivery;
+    }
+  });
+
+  it('starts every active delivery surface before any of them settles', async () => {
+    const live = Promise.withResolvers<void>();
+    const card = Promise.withResolvers<boolean>();
+    const widget = Promise.withResolvers<void>();
+    const expo = Promise.withResolvers<void>();
+    const sendIosLiveActivity = vi.fn<GlanceableDeliveryDeps['sendIosLiveActivity']>(
+      () => live.promise
+    );
+    const sendIosSessionLiveActivity = vi.fn<
+      NonNullable<GlanceableDeliveryDeps['sendIosSessionLiveActivity']>
+    >(() => card.promise);
+    const sendIosWidgetHints = vi.fn<NonNullable<GlanceableDeliveryDeps['sendIosWidgetHints']>>(
+      () => widget.promise
+    );
+    const sendExpoPush = vi.fn<GlanceableDeliveryDeps['sendExpoPush']>(() => expo.promise);
+    const { deps } = fakeDeps({
+      buildSnapshot: vi.fn(async () => ({
+        ...snapshot,
+        sessionCards: [
+          {
+            sessionId: 'ses_followed',
+            row: {
+              title: 'Followed',
+              status: 'busy',
+              statusUpdatedAt: '2026-08-27T09:00:00.000Z',
+              scheduledAt: null,
+              approvalKey: null,
+            },
+          },
+        ],
+      })),
+      listIosActivityTokens: vi.fn(async () => [
+        {
+          token: 'activity-token',
+          kind: 'ios_activity' as const,
+          id: 'row-0',
+          updated_at: snapshot.updatedAt,
+        },
+      ]),
+      listIosExpoTokens: vi.fn(async () => [{ token: 'ExponentPushToken[ios]', locale: null }]),
+      hasAndroidOngoingToken: vi.fn(async () => true),
+      listAndroidExpoTokens: vi.fn(async () => [
+        { token: 'ExponentPushToken[android]', locale: null },
+      ]),
+      listIosSessionActivityTokens: vi.fn(async () => [
+        { token: 'card-token', sessionId: 'ses_followed' },
+      ]),
+      sendIosLiveActivity,
+      sendIosSessionLiveActivity,
+      sendIosWidgetHints,
+      sendExpoPush,
+    });
+
+    const delivery = deliverGlanceableSnapshot({ userId: 'u1', organizationId: null }, deps);
+    try {
+      await flushMicrotasks();
+      expect(sendIosLiveActivity).toHaveBeenCalled();
+      expect(sendIosSessionLiveActivity).toHaveBeenCalled();
+      expect(sendIosWidgetHints).toHaveBeenCalled();
+      expect(sendExpoPush).toHaveBeenCalledTimes(2);
+    } finally {
+      live.resolve();
+      card.resolve(true);
+      widget.resolve();
+      expo.resolve();
+      await delivery;
+    }
+  });
+
+  it('settles every started surface before rethrowing a rejection', async () => {
+    const widget = Promise.withResolvers<void>();
+    let settled = false;
+    const sendIosLiveActivity = vi.fn<GlanceableDeliveryDeps['sendIosLiveActivity']>(async () => {
+      throw new Error('apns down');
+    });
+    const sendIosWidgetHints = vi.fn<NonNullable<GlanceableDeliveryDeps['sendIosWidgetHints']>>(
+      () => widget.promise
+    );
+    const { deps } = fakeDeps({
+      listIosActivityTokens: vi.fn(async () => [
+        {
+          token: 'activity-token',
+          kind: 'ios_activity' as const,
+          id: 'row-0',
+          updated_at: snapshot.updatedAt,
+        },
+      ]),
+      sendIosLiveActivity,
+      sendIosWidgetHints,
+    });
+
+    const delivery = deliverGlanceableSnapshot({ userId: 'u1', organizationId: null }, deps);
+    const outcome = delivery.then(
+      () => {
+        settled = true;
+        return { status: 'fulfilled' as const };
+      },
+      (error: unknown) => {
+        settled = true;
+        return { status: 'rejected' as const, error };
+      }
+    );
+    try {
+      await flushMicrotasks();
+      expect(sendIosLiveActivity).toHaveBeenCalled();
+      expect(sendIosWidgetHints).toHaveBeenCalled();
+      expect(settled).toBe(false);
+    } finally {
+      widget.resolve();
+    }
+
+    const result = await outcome;
+    expect(result.status).toBe('rejected');
+    if (result.status === 'rejected') {
+      expect(result.error).toMatchObject({ message: 'apns down' });
+    }
+  });
+
+  it('checks the generation fence after token reads and skips all sends when superseded', async () => {
+    const sendIosLiveActivity = vi.fn<GlanceableDeliveryDeps['sendIosLiveActivity']>(
+      async () => undefined
+    );
+    const sendIosWidgetHints = vi.fn<NonNullable<GlanceableDeliveryDeps['sendIosWidgetHints']>>(
+      async () => undefined
+    );
+    const sendExpoPush = vi.fn<GlanceableDeliveryDeps['sendExpoPush']>(async () => undefined);
+    const { deps } = fakeDeps({
+      listIosActivityTokens: vi.fn(async () => [
+        {
+          token: 'activity-token',
+          kind: 'ios_activity' as const,
+          id: 'row-0',
+          updated_at: snapshot.updatedAt,
+        },
+      ]),
+      listIosExpoTokens: vi.fn(async () => [{ token: 'ExponentPushToken[ios]', locale: null }]),
+      hasAndroidOngoingToken: vi.fn(async () => true),
+      listAndroidExpoTokens: vi.fn(async () => [
+        { token: 'ExponentPushToken[android]', locale: null },
+      ]),
+      isCurrent: vi.fn(async () => false),
+      sendIosLiveActivity,
+      sendIosWidgetHints,
+      sendExpoPush,
+    });
+
+    await deliverGlanceableSnapshot({ userId: 'u1', organizationId: null }, deps);
+
+    expect(deps.listIosExpoTokens).toHaveBeenCalled();
+    expect(deps.listIosActivityTokens).toHaveBeenCalled();
+    expect(deps.hasAndroidOngoingToken).toHaveBeenCalled();
+    expect(deps.isCurrent).toHaveBeenCalled();
+    expect(deps.listAndroidExpoTokens).not.toHaveBeenCalled();
+    expect(sendIosLiveActivity).not.toHaveBeenCalled();
+    expect(sendIosWidgetHints).not.toHaveBeenCalled();
+    expect(sendExpoPush).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the generation fence after reading Android Expo tokens', async () => {
+    let current = true;
+    const sendExpoPush = vi.fn<GlanceableDeliveryDeps['sendExpoPush']>(async () => undefined);
+    const { deps } = fakeDeps({
+      hasAndroidOngoingToken: vi.fn(async () => true),
+      listAndroidExpoTokens: vi.fn(async () => {
+        current = false;
+        return [{ token: 'ExponentPushToken[android]', locale: null }];
+      }),
+      isCurrent: vi.fn(async () => current),
+      sendExpoPush,
+    });
+
+    await deliverGlanceableSnapshot({ userId: 'u1', organizationId: null }, deps);
+
+    expect(deps.listAndroidExpoTokens).toHaveBeenCalledOnce();
+    expect(sendExpoPush).not.toHaveBeenCalled();
   });
 });

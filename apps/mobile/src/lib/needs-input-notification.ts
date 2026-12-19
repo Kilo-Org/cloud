@@ -35,10 +35,10 @@ import { type AppState } from 'react-native';
 
 import {
   androidChannelIdForPushData,
-  genericPushContentForPushData,
   needsInputCategoryId,
   type PushData,
 } from '@kilocode/notifications';
+import { genericPushContentForPushData } from '@kilocode/notifications/i18n';
 
 import { type CachedActiveSession, isAttentionStatus } from '@/lib/active-sessions-live';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';

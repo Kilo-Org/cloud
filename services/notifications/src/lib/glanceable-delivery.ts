@@ -14,10 +14,10 @@ import {
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   aggregateLiveActivityRelevance,
-  genericPushContentForPushData,
   type GlanceableLiveActivityContentState,
   type PushData,
 } from '@kilocode/notifications';
+import { genericPushContentForPushData } from '@kilocode/notifications/i18n';
 
 import type { LiveActivityAlert, LiveActivityEvent } from './apns-live-activity';
 import type { ExpoPushMessage } from './expo-push';

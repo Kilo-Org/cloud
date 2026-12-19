@@ -10,7 +10,7 @@ import type {
 } from './browser-tab-groups';
 import { createTabLeaseRegistry } from './browser-tab-leases';
 import type { TabLeaseRegistry } from './browser-tab-leases';
-import { createBrowserRuntime } from './browser-runtime';
+import { createBrowserRuntime, createSessionAbortRegistry } from './browser-runtime';
 import type {
   BrowserDownloadItem,
   BrowserDownloadsApi,
@@ -2850,6 +2850,36 @@ describe('agent browser calls', () => {
     ).not.toContain('disposed-session');
   });
 
+  it('keeps a later call registered when an earlier call unregisters again', () => {
+    const registry = createSessionAbortRegistry();
+    const firstAborted = vi.fn();
+    const secondAborted = vi.fn();
+    const unregisterFirst = registry.register('session-1', firstAborted);
+
+    unregisterFirst();
+    registry.register('session-1', secondAborted);
+    unregisterFirst();
+    registry.abortAll('session-1');
+
+    expect(firstAborted).not.toHaveBeenCalled();
+    expect(secondAborted).toHaveBeenCalledWith();
+  });
+
+  it('treats unregistering the same callback as a one-shot operation', () => {
+    const registry = createSessionAbortRegistry();
+    const aborted = vi.fn();
+    const keepAlive = vi.fn();
+    const unregister = registry.register('session-1', aborted);
+
+    registry.register('session-1', keepAlive);
+    unregister();
+    registry.register('session-1', aborted);
+    unregister();
+    registry.abortAll('session-1');
+
+    expect(aborted).toHaveBeenCalledWith();
+  });
+
   it('aborts a call whose session closes while its interceptor is being enabled', async () => {
     const { cdp, runtime } = await createHarness({ downloadsGranted: false });
     const enableGate = Promise.withResolvers<void>();
@@ -2950,6 +2980,209 @@ describe('agent browser calls', () => {
 
     disableGate.resolve();
     await closing;
+  });
+
+  it('keeps a reopened session interceptor armed when an aborted call settles later', async () => {
+    const otherTabId = 8;
+    const firstTab: BrowserTabInfo = {
+      id: TAB_ID,
+      title: 'Example',
+      url: `${MAIN_ORIGIN}/dashboard`,
+    };
+    const otherTab: BrowserTabInfo = {
+      id: otherTabId,
+      title: 'Other',
+      url: `${MAIN_ORIGIN}/other`,
+    };
+    const tabsApi: BrowserTabsApi = {
+      get: async tabId => (tabId === otherTabId ? otherTab : firstTab),
+      query: async () => [firstTab, otherTab],
+    };
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false, tabsApi });
+
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: otherTabId });
+
+    await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+      arguments: { url: `${MAIN_ORIGIN}/dashboard` },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_navigate',
+    });
+
+    const preflightGate = Promise.withResolvers<void>();
+    const preflightReached = Promise.withResolvers<void>();
+    let parked = false;
+
+    cdp.setHandlers({
+      'Page.getFrameTree': async (_params, target) => {
+        if (target?.tabId === TAB_ID && !parked) {
+          parked = true;
+          preflightReached.resolve();
+          await preflightGate.promise;
+        }
+
+        return frameTreePayload(`${MAIN_ORIGIN}/dashboard`);
+      },
+    });
+
+    const aborted = runtime.runTool({
+      agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+      arguments: { url: `${MAIN_ORIGIN}/dashboard` },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_navigate',
+    });
+
+    await preflightReached.promise;
+    await runtime.closeSession({ sessionHandle: 'session-1' });
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Reopened',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: otherTabId });
+
+    await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+      arguments: { url: `${MAIN_ORIGIN}/other` },
+      caller: agent(),
+      tabId: otherTabId,
+      toolName: 'browser_navigate',
+    });
+
+    preflightGate.resolve();
+    const outcome = await aborted;
+
+    expect(outcome).toMatchObject({
+      kind: 'result',
+      result: { error: TAB_TAKEN_ERROR, ok: false },
+    });
+
+    cdp.emitOn(otherTabId, 'Fetch.requestPaused', {
+      documentURL: `${MAIN_ORIGIN}/later.pdf`,
+      networkId: 'net-reopened',
+      requestId: 'reopened-pause',
+      responseHeaders: [
+        { name: 'Content-Disposition', value: 'attachment; filename="later.pdf"' },
+        { name: 'Content-Type', value: 'application/pdf' },
+      ],
+      responseStatusCode: 200,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(
+      cdp
+        .sent()
+        .filter(command => command.method === 'Fetch.failRequest')
+        .map(command => command.params?.['requestId'])
+    ).toContain('reopened-pause');
+  });
+
+  it('leaves another session interceptor armed when a closed call settles after reopen', async () => {
+    const otherTabId = 8;
+    const firstTab: BrowserTabInfo = {
+      id: TAB_ID,
+      title: 'Example',
+      url: `${MAIN_ORIGIN}/dashboard`,
+    };
+    const otherTab: BrowserTabInfo = {
+      id: otherTabId,
+      title: 'Other',
+      url: `${MAIN_ORIGIN}/other`,
+    };
+    const tabsApi: BrowserTabsApi = {
+      get: async tabId => (tabId === otherTabId ? otherTab : firstTab),
+      query: async () => [firstTab, otherTab],
+    };
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false, tabsApi });
+
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-2',
+      title: 'Other',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-2', tabId: otherTabId });
+
+    await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+      arguments: { url: `${MAIN_ORIGIN}/dashboard` },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_navigate',
+    });
+
+    const preflightGate = Promise.withResolvers<void>();
+    const preflightReached = Promise.withResolvers<void>();
+    let parked = false;
+
+    cdp.setHandlers({
+      'Page.getFrameTree': async (_params, target) => {
+        if (target?.tabId === TAB_ID && !parked) {
+          parked = true;
+          preflightReached.resolve();
+          await preflightGate.promise;
+        }
+
+        return frameTreePayload(`${MAIN_ORIGIN}/dashboard`);
+      },
+    });
+
+    const aborted = runtime.runTool({
+      agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+      arguments: { url: `${MAIN_ORIGIN}/dashboard` },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_navigate',
+    });
+
+    await preflightReached.promise;
+    await runtime.closeSession({ sessionHandle: 'session-1' });
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Reopened',
+    });
+
+    await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+      arguments: { url: `${MAIN_ORIGIN}/other` },
+      caller: agent('session-2'),
+      tabId: otherTabId,
+      toolName: 'browser_navigate',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: otherTabId });
+
+    preflightGate.resolve();
+    const outcome = await aborted;
+
+    expect(outcome).toMatchObject({
+      kind: 'result',
+      result: { error: TAB_TAKEN_ERROR, ok: false },
+    });
+
+    cdp.emitOn(otherTabId, 'Fetch.requestPaused', {
+      documentURL: `${MAIN_ORIGIN}/other-session.pdf`,
+      networkId: 'net-other-session',
+      requestId: 'other-session-pause',
+      responseHeaders: [
+        { name: 'Content-Disposition', value: 'attachment; filename="other-session.pdf"' },
+        { name: 'Content-Type', value: 'application/pdf' },
+      ],
+      responseStatusCode: 200,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(
+      cdp
+        .sent()
+        .filter(command => command.method === 'Fetch.failRequest')
+        .map(command => command.params?.['requestId'])
+    ).toContain('other-session-pause');
   });
 
   it('keeps disarming a closed session interceptor after its handle reopens', async () => {
@@ -3116,6 +3349,99 @@ describe('agent browser calls', () => {
 
     await tabReached.promise;
     const closing = runtime.closeSession({ sessionHandle: 'session-1' });
+    tabGate.resolve();
+    await closing;
+
+    expect(cdp.detachedTabs()).toContain(TAB_ID);
+    expect(cdp.commands()).not.toContain('Fetch.enable');
+  });
+
+  it('releases the stale debugger when its caller is disposed during restore', async () => {
+    const { persistence, store } = createInterceptPersistence();
+    store.set(RESPONSE_INTERCEPT_STATE_KEY, {
+      armed: [{ ownerSession: 'session-1', tabId: TAB_ID }],
+      late: {},
+    });
+    const tab: BrowserTabInfo = {
+      id: TAB_ID,
+      title: 'Example',
+      url: `${MAIN_ORIGIN}/dashboard`,
+    };
+    const tabGate = Promise.withResolvers<void>();
+    const tabReached = Promise.withResolvers<void>();
+    let parked = false;
+    const tabsApi: BrowserTabsApi = {
+      get: async tabId => {
+        if (tabId === TAB_ID && !parked) {
+          parked = true;
+          tabReached.resolve();
+          await tabGate.promise;
+        }
+
+        return tab;
+      },
+      query: async () => [tab],
+    };
+    const { cdp, runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: persistence,
+      share: false,
+      tabsApi,
+    });
+
+    await tabReached.promise;
+    runtime.disposeCaller(agent());
+    tabGate.resolve();
+
+    for (let turn = 0; turn < 20; turn += 1) {
+      // eslint-disable-next-line no-await-in-loop -- let hydration and the dispose sweep settle
+      await Promise.resolve();
+    }
+
+    expect(cdp.detachedTabs()).toContain(TAB_ID);
+    expect(cdp.commands()).not.toContain('Fetch.enable');
+  });
+
+  it('releases the stale debugger when a close overlaps restore and the handle reopens', async () => {
+    const { persistence, store } = createInterceptPersistence();
+    store.set(RESPONSE_INTERCEPT_STATE_KEY, {
+      armed: [{ ownerSession: 'session-1', tabId: TAB_ID }],
+      late: {},
+    });
+    const tab: BrowserTabInfo = {
+      id: TAB_ID,
+      title: 'Example',
+      url: `${MAIN_ORIGIN}/dashboard`,
+    };
+    const tabGate = Promise.withResolvers<void>();
+    const tabReached = Promise.withResolvers<void>();
+    let parked = false;
+    const tabsApi: BrowserTabsApi = {
+      get: async tabId => {
+        if (tabId === TAB_ID && !parked) {
+          parked = true;
+          tabReached.resolve();
+          await tabGate.promise;
+        }
+
+        return tab;
+      },
+      query: async () => [tab],
+    };
+    const { cdp, runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: persistence,
+      share: false,
+      tabsApi,
+    });
+
+    await tabReached.promise;
+    const closing = runtime.closeSession({ sessionHandle: 'session-1' });
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Reopened',
+    });
     tabGate.resolve();
     await closing;
 

@@ -964,7 +964,11 @@ interface ResponseInterceptor {
    * Arms (or re-arms after a debugger re-attach) Fetch interception. `active` opens this call's stopped-response
    * ledger; a restore or dormant wake leaves pauses for the late queue instead.
    */
-  readonly arm: (ownerSession: string | undefined, active?: boolean) => Promise<boolean>;
+  readonly arm: (
+    ownerSession: string | undefined,
+    active: boolean,
+    ownerIncarnation: number
+  ) => Promise<boolean>;
   /** Stops watching, awaits answers already in flight, and sends Fetch.disable only while the tab is still attached. */
   readonly disarm: () => Promise<void>;
   /** Detaches the active call's stopped-response ledger if the call throws before its settle. */
@@ -973,6 +977,8 @@ interface ResponseInterceptor {
   readonly ownedBy: (session: string) => boolean;
   /** The session this interceptor was last armed for, if any. */
   readonly ownerSession: () => string | undefined;
+  /** The session incarnation this interceptor was last armed for, so a deferred disarm cannot release a later one. */
+  readonly armIncarnation: () => number;
   /**
    * The settle's own wait: `settle` owns which pauses it has answered, and the caller only says what the tab started.
    */
@@ -1008,6 +1014,7 @@ const createTabResponseInterceptor = (
   onActivity: () => void
 ): ResponseInterceptor => {
   let ownerSession: string | undefined = undefined;
+  let ownedArmIncarnation = 0;
   let activeStopped: InterceptedStop[] | undefined = undefined;
   let disarmed = false;
   let disarmPromise: Promise<void> | undefined = undefined;
@@ -1141,12 +1148,13 @@ const createTabResponseInterceptor = (
   };
 
   return {
-    arm: async (owner, active = true) => {
+    arm: async (owner, active, incarnation) => {
       if (disarmed) {
         return false;
       }
 
       ownerSession = owner;
+      ownedArmIncarnation = incarnation;
       activeStopped = active ? [] : undefined;
       // Chromium's Fetch request ids restart after a debugger detach and re-attach: a re-armed interceptor must not
       // Mistake a reused id for a pause it already answered and leave the response unanswered.
@@ -1169,6 +1177,7 @@ const createTabResponseInterceptor = (
 
       return true;
     },
+    armIncarnation: () => ownedArmIncarnation,
     disarm,
     endCall: () => {
       const stopped = activeStopped;
@@ -1829,6 +1838,49 @@ const disposeBrowserToolSession = async (
 };
 
 /**
+ * Tracks in-flight session calls so closing a session aborts each one, while a stale duplicate unregister from an
+ * earlier call cannot drop a newer call's registration.
+ */
+export const createSessionAbortRegistry = () => {
+  const abortsBySession = new Map<string, Set<() => void>>();
+
+  return {
+    abortAll: (session: string) => {
+      const aborts = abortsBySession.get(session);
+
+      if (aborts === undefined) {
+        return;
+      }
+
+      for (const abort of aborts) {
+        abort();
+      }
+    },
+    register: (session: string, abort: () => void) => {
+      const aborts = abortsBySession.get(session) ?? new Set<() => void>();
+
+      aborts.add(abort);
+      abortsBySession.set(session, aborts);
+
+      let unregistered = false;
+
+      return () => {
+        if (unregistered) {
+          return;
+        }
+
+        unregistered = true;
+        aborts.delete(abort);
+
+        if (aborts.size === 0 && abortsBySession.get(session) === aborts) {
+          abortsBySession.delete(session);
+        }
+      };
+    },
+  };
+};
+
+/**
  * The background's one browser runtime. Every caller — a side-panel
  * conversation, a workflow run, or a CLI agent — reaches a tab through here:
  * the lease decides who may use the tab, the serial chain keeps one call in
@@ -1867,10 +1919,30 @@ export const createBrowserRuntime = ({
   /** Each tab's persistent response interceptor while the optional `downloads` permission is not granted. */
   const tabInterceptors = new Map<number, ResponseInterceptor>();
   /**
+   * Monotonic ids separating each session handle's incarnations, so a deferred sweep releases only guards armed for
+   * the incarnation it observed. Ids start at 1, leaving 0 to the record restored from a previous worker.
+   */
+  let nextSessionIncarnation = 0;
+  const sessionIncarnations = new Map<string, number>();
+  /** The handle's current incarnation; 0 until a close or dispose ends its first one. */
+  const sessionIncarnation = (session: string): number => sessionIncarnations.get(session) ?? 0;
+  /** Starts a new incarnation for the handle and returns the one that ended. */
+  const rotateSessionIncarnation = (session: string): number => {
+    const ended = sessionIncarnations.get(session) ?? 0;
+
+    nextSessionIncarnation += 1;
+    sessionIncarnations.set(session, nextSessionIncarnation);
+
+    return ended;
+  };
+  /**
    * Tabs whose interceptor was disarmed before the worker went idle, with the session each still belongs to. The
    * record keeps them so the next call, or a woken worker, arms the watcher again before the session continues.
    */
-  const dormantInterceptors = new Map<number, string | undefined>();
+  const dormantInterceptors = new Map<
+    number,
+    { readonly ownerSession: string | undefined; readonly incarnation: number }
+  >();
   /** Per-tab serialization of interceptor arm/disarm transitions, so Fetch.disable cannot overtake Fetch.enable. */
   const tabInterceptorTransitions = new Map<number, Promise<void>>();
   /**
@@ -1901,32 +1973,8 @@ export const createBrowserRuntime = ({
     { readonly hook: () => void; readonly session: string | undefined }
   >();
   // In-flight agent calls by session, aborted when the session closes so none dispatches a tool or keeps guarding after.
-  const sessionCallAborts = new Map<string, Set<() => void>>();
-  const registerSessionCallAbort = (session: string, abort: () => void): (() => void) => {
-    const aborts = sessionCallAborts.get(session) ?? new Set<() => void>();
-
-    aborts.add(abort);
-    sessionCallAborts.set(session, aborts);
-
-    return () => {
-      aborts.delete(abort);
-
-      if (aborts.size === 0) {
-        sessionCallAborts.delete(session);
-      }
-    };
-  };
-  const abortSessionCalls = (session: string): void => {
-    const aborts = sessionCallAborts.get(session);
-
-    if (aborts === undefined) {
-      return;
-    }
-
-    for (const abort of aborts) {
-      abort();
-    }
-  };
+  const { abortAll: abortSessionCalls, register: registerSessionCallAbort } =
+    createSessionAbortRegistry();
   // The linger a finished call left armed on a tab: the next download-capable call on that tab ends it before it
   // Can act on what that call starts. A read leaves it on duty, and the records below survive it either way.
   const lingers = new Map<number, () => void>();
@@ -1982,9 +2030,9 @@ export const createBrowserRuntime = ({
       armed.set(tabId, interceptor.ownerSession());
     }
 
-    for (const [tabId, ownerSession] of dormantInterceptors) {
+    for (const [tabId, dormant] of dormantInterceptors) {
       if (!armed.has(tabId)) {
-        armed.set(tabId, ownerSession);
+        armed.set(tabId, dormant.ownerSession);
       }
     }
 
@@ -3017,20 +3065,41 @@ export const createBrowserRuntime = ({
 
   /**
    * Explicitly ends a tab's response interception and drops its watcher from the map. `dormant` keeps the tab's
-   * wanted interception in the persisted record for the next call or woken worker to arm again.
+   * wanted interception in the persisted record for the next call or woken worker to arm again. `upTo` only
+   * releases a guard owned by `session` in an incarnation up to the one it observed, never a later one.
    */
-  const disarmTabInterceptor = (tabId: number, dormant = false): Promise<void> => {
+  const disarmTabInterceptor = (
+    tabId: number,
+    dormant = false,
+    upTo?: { readonly session: string; readonly incarnation: number }
+  ): Promise<void> => {
     if (!dormant && !interceptStateHydrated) {
       disarmedTabsBeforeHydration.add(tabId);
     }
 
     return serializeTabInterceptor(tabId, async () => {
       const interceptor = tabInterceptors.get(tabId);
+
+      if (upTo !== undefined) {
+        const dormantMatch = interceptor === undefined ? dormantInterceptors.get(tabId) : undefined;
+        const incarnation =
+          interceptor === undefined ? dormantMatch?.incarnation : interceptor.armIncarnation();
+        const owner =
+          interceptor === undefined ? dormantMatch?.ownerSession : interceptor.ownerSession();
+
+        if (owner !== upTo.session || incarnation === undefined || incarnation > upTo.incarnation) {
+          return;
+        }
+      }
+
       let changed = false;
 
       if (dormant) {
         if (interceptor !== undefined) {
-          dormantInterceptors.set(tabId, interceptor.ownerSession());
+          dormantInterceptors.set(tabId, {
+            incarnation: interceptor.armIncarnation(),
+            ownerSession: interceptor.ownerSession(),
+          });
           changed = true;
         }
       } else if (dormantInterceptors.delete(tabId)) {
@@ -3106,11 +3175,19 @@ export const createBrowserRuntime = ({
   const armTabInterceptor = (
     tabId: number,
     ownerSession: string | undefined,
-    active = true
+    {
+      active = true,
+      incarnation: ownerIncarnation,
+    }: { readonly active?: boolean; readonly incarnation: number }
   ): Promise<ResponseInterceptor | undefined> =>
     serializeTabInterceptor(tabId, async () => {
+      const ownerIncarnationEnded = (): boolean =>
+        ownerSession !== undefined &&
+        (closedSessions.has(ownerSession) ||
+          (sessionIncarnations.get(ownerSession) ?? 0) !== ownerIncarnation);
+
       // A session that ended while this call was queued must not arm a watcher whose late stops would be dropped.
-      if (ownerSession !== undefined && closedSessions.has(ownerSession)) {
+      if (ownerIncarnationEnded()) {
         return;
       }
 
@@ -3133,7 +3210,7 @@ export const createBrowserRuntime = ({
 
       dormantInterceptors.delete(tabId);
 
-      const armed = await interceptor.arm(ownerSession, active);
+      const armed = await interceptor.arm(ownerSession, active, ownerIncarnation);
 
       if (!armed) {
         if (tabInterceptors.get(tabId) === interceptor) {
@@ -3144,8 +3221,8 @@ export const createBrowserRuntime = ({
         return;
       }
 
-      if (ownerSession !== undefined && closedSessions.has(ownerSession)) {
-        // The session closed while Fetch.enable was in flight: release the domain that was just armed.
+      if (ownerIncarnationEnded()) {
+        // The session ended while Fetch.enable was in flight: release the domain that was just armed.
         if (tabInterceptors.get(tabId) === interceptor) {
           tabInterceptors.delete(tabId);
         }
@@ -3217,27 +3294,26 @@ export const createBrowserRuntime = ({
     permissionGranted: boolean
   ): Promise<void> => {
     const { ownerSession, tabId } = armed;
+    const ownerEnded = (): boolean =>
+      ownerSession !== undefined &&
+      (closedSessions.has(ownerSession) || sessionIncarnations.has(ownerSession));
 
     if (tabInterceptors.has(tabId)) {
       return;
     }
 
-    const ownerClosed = ownerSession !== undefined && closedSessions.has(ownerSession);
     const explicitlyDisarmed = disarmedTabsBeforeHydration.has(tabId);
 
-    if (ownerClosed || permissionGranted || explicitlyDisarmed || debuggerApi === undefined) {
+    if (ownerEnded() || permissionGranted || explicitlyDisarmed || debuggerApi === undefined) {
       await releaseStaleResponseInterceptor(tabId);
       return;
     }
 
     const tabExists = await persistedTabExists(tabId);
 
-    // The session may have closed or the tab been disarmed while the tab read was pending: release the stale debugger
+    // The session may have ended or the tab been disarmed while the tab read was pending: release the stale debugger
     // Instead of leaving it attached with no watcher.
-    if (
-      (ownerSession !== undefined && closedSessions.has(ownerSession)) ||
-      disarmedTabsBeforeHydration.has(tabId)
-    ) {
+    if (ownerEnded() || disarmedTabsBeforeHydration.has(tabId)) {
       await releaseStaleResponseInterceptor(tabId);
       return;
     }
@@ -3246,13 +3322,13 @@ export const createBrowserRuntime = ({
       return;
     }
 
-    const restored = await armTabInterceptor(tabId, ownerSession, false);
+    // The record predates this worker: incarnation 0 is the base every close or dispose sweep reaches.
+    const restored = await armTabInterceptor(tabId, ownerSession, {
+      active: false,
+      incarnation: 0,
+    });
 
-    if (
-      restored === undefined &&
-      ((ownerSession !== undefined && closedSessions.has(ownerSession)) ||
-        disarmedTabsBeforeHydration.has(tabId))
-    ) {
+    if (restored === undefined && (ownerEnded() || disarmedTabsBeforeHydration.has(tabId))) {
       await releaseStaleResponseInterceptor(tabId);
     }
   };
@@ -3296,29 +3372,49 @@ export const createBrowserRuntime = ({
     }
   };
 
-  /** Explicitly ends every response interceptor owned by or grouped under one session. */
-  const disarmSessionInterceptors = async (session: string): Promise<void> => {
+  /**
+   * Explicitly ends every response interceptor owned by or grouped under one session. With `upToIncarnation`, only
+   * guards owned by the session in an incarnation up to that one are released: a deferred close cannot reach an
+   * interceptor a later call armed for the same reopened handle.
+   */
+  const disarmSessionInterceptors = async (
+    session: string,
+    upToIncarnation?: number
+  ): Promise<void> => {
     await interceptHydration.promise;
 
     const tabs = new Set<number>();
+    const candidates = new Set<number>([...tabInterceptors.keys(), ...dormantInterceptors.keys()]);
 
-    for (const [tabId, interceptor] of tabInterceptors) {
-      if (interceptor.ownedBy(session) || groups.sessionForTab(tabId) === session) {
+    for (const tabId of candidates) {
+      const interceptor = tabInterceptors.get(tabId);
+      const dormant = interceptor === undefined ? dormantInterceptors.get(tabId) : undefined;
+      const owner = interceptor === undefined ? dormant?.ownerSession : interceptor.ownerSession();
+      const incarnation =
+        interceptor === undefined ? dormant?.incarnation : interceptor.armIncarnation();
+
+      const owned = owner === session;
+
+      if (upToIncarnation === undefined) {
+        if (owned || groups.sessionForTab(tabId) === session) {
+          tabs.add(tabId);
+        }
+      } else if (owned && incarnation !== undefined && incarnation <= upToIncarnation) {
         tabs.add(tabId);
       }
     }
 
-    for (const [tabId, ownerSession] of dormantInterceptors) {
-      if (ownerSession === session || groups.sessionForTab(tabId) === session) {
-        tabs.add(tabId);
-      }
-    }
+    const disarmable = [...tabs].filter(tabId => !activeCallSessions.has(tabId));
 
-    const disarmable = [...tabs].filter(
-      tabId => activeCallSessions.get(tabId)?.session !== session
+    await Promise.all(
+      disarmable.map(tabId =>
+        disarmTabInterceptor(
+          tabId,
+          false,
+          upToIncarnation === undefined ? undefined : { incarnation: upToIncarnation, session }
+        )
+      )
     );
-
-    await Promise.all(disarmable.map(tabId => disarmTabInterceptor(tabId)));
   };
 
   void hydrateResponseInterceptState();
@@ -3907,6 +4003,8 @@ export const createBrowserRuntime = ({
     toolName,
   }: BrowserToolRunInput): Promise<BrowserToolRunOutcome> => {
     const callerSession = caller.kind === 'agent' ? caller.sessionHandle : undefined;
+    // The incarnation this call observes: its arms and deferred cleanup belong to it alone, across a close or reopen.
+    const callerIncarnation = callerSession === undefined ? 0 : sessionIncarnation(callerSession);
     // The closure of this call's session is latched when its abort fires, so eviction from the bounded closed set
     // Or a reopened handle cannot make a closed call look live again. A session already closed before this call began
     // Is latched from the start.
@@ -4845,11 +4943,14 @@ export const createBrowserRuntime = ({
           downloadsPermission === undefined &&
           dormantInterceptors.has(runTabId)
         ) {
-          const dormantOwner = dormantInterceptors.get(runTabId);
+          const dormantOwner = dormantInterceptors.get(runTabId)?.ownerSession;
 
           if (dormantOwner === undefined || dormantOwner === sessionKey) {
             // An idle disarm left the tab guarded but unarmed: wake it before this call touches the page.
-            await armTabInterceptor(runTabId, dormantOwner ?? sessionKey, false);
+            await armTabInterceptor(runTabId, dormantOwner ?? sessionKey, {
+              active: false,
+              incarnation: callerIncarnation,
+            });
           }
         }
 
@@ -4863,7 +4964,9 @@ export const createBrowserRuntime = ({
 
         const responseInterceptor =
           interceptGuards && downloadGuard === undefined
-            ? await armTabInterceptor(runTabId, sessionKey)
+            ? await armTabInterceptor(runTabId, sessionKey, {
+                incarnation: callerIncarnation,
+              })
             : undefined;
 
         activeResponseInterceptor.current = responseInterceptor;
@@ -5577,9 +5680,10 @@ export const createBrowserRuntime = ({
           activeCallSessions.delete(drivenTabId);
         }
 
-        // A close that found this call active kept its interceptor armed until the call settled; release it now.
+        // A close that found this call active kept its interceptor armed until the call settled; release only guards
+        // Of this call's incarnation, never one a later call armed for a reopened handle.
         if (callerSession !== undefined && sessionClosed()) {
-          await disarmSessionInterceptors(callerSession);
+          await disarmSessionInterceptors(callerSession, callerIncarnation);
         }
 
         // The guard has settled by now (its own finally ran first), so the next call on the driven tab may start.
@@ -5641,6 +5745,9 @@ export const createBrowserRuntime = ({
     }
 
     if (caller.kind === 'agent') {
+      // This caller's guards end with it; a later call on the live handle starts a new incarnation whose guards this
+      // Sweep cannot reach.
+      const endedIncarnation = rotateSessionIncarnation(caller.sessionHandle);
       // The caller is disposed: its downloads are settled with no report, because there is no model left to tell,
       // And a later session must never be asked to redeem a token bound to this one. The session handle stays live.
       closeDownloads(caller.sessionHandle, false);
@@ -5651,8 +5758,8 @@ export const createBrowserRuntime = ({
         }
       }
 
-      // Its response interception ends with the session: stop watching and release the Fetch domain on its tabs.
-      void disarmSessionInterceptors(caller.sessionHandle);
+      // Its response interception ends with the caller: stop watching and release the Fetch domain on its tabs.
+      void disarmSessionInterceptors(caller.sessionHandle, endedIncarnation);
     }
 
     return leases.releaseCaller(caller);
@@ -5795,14 +5902,16 @@ export const createBrowserRuntime = ({
     adoptEnded: input => groups.adoptEnded(input),
     claimTab,
     closeSession: async input => {
+      // Every guard of the closing incarnation ends with this close; a later reopen starts from a new id.
+      const closingIncarnation = rotateSessionIncarnation(input.sessionHandle);
       // A closed session owes no approval: whatever it left stopped is settled here, not handed to the next one.
       closeDownloads(input.sessionHandle, true);
 
       // The session's response interception ends with it: release the Fetch domain on every tab it held. A final
       // Sweep after the group closes catches an interceptor an in-flight call tried to arm in between.
-      await disarmSessionInterceptors(input.sessionHandle);
+      await disarmSessionInterceptors(input.sessionHandle, closingIncarnation);
       await groups.closeSession(input);
-      await disarmSessionInterceptors(input.sessionHandle);
+      await disarmSessionInterceptors(input.sessionHandle, closingIncarnation);
     },
     disposeCaller,
     disposeTab,

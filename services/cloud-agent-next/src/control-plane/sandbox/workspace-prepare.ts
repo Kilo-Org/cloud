@@ -46,6 +46,7 @@ import {
   hasWorkspaceLayers,
   isSandboxV1Workspace,
   readWorkspaceSpec,
+  readWorkspaceSpecState,
   recordWorkspacePrepareSpec,
   requireLiveWorkspace,
   workspacePrepareDeadlineAt,
@@ -107,7 +108,7 @@ export function createWorkspacePrepareState(db: ReturnType<typeof drizzle>) {
      * asks again before it acts, so a stop, a new preparation or a deletion in between refuses it.
      */
     ready(generation: string | null | undefined): boolean {
-      const workspace = readWorkspaceSpec(db);
+      const workspace = readWorkspaceSpecState(db);
       return workspace?.desiredState === 'ready' && workspace.allocationGeneration === generation;
     },
   };

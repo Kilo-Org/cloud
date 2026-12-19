@@ -176,6 +176,33 @@ export function readWorkspaceSpec(db: WorkspaceSpecDatabase): WorkspaceSpecRecor
   return row === undefined ? null : toRecord(row);
 }
 
+export type WorkspaceSpecState = Pick<
+  WorkspaceSpecRecord,
+  'contract' | 'desiredState' | 'allocationGeneration'
+>;
+
+/**
+ * The scalar workspace columns hot paths gate on. It deliberately does not select, parse or
+ * validate `spec_json`.
+ */
+export function readWorkspaceSpecState(db: WorkspaceSpecDatabase): WorkspaceSpecState | null {
+  const row = db
+    .select({
+      contract: workspaceSpecTable.contract,
+      desiredState: workspaceSpecTable.desired_state,
+      allocationGeneration: workspaceSpecTable.allocation_generation,
+    })
+    .from(workspaceSpecTable)
+    .where(eq(workspaceSpecTable.id, WORKSPACE_SPEC_ROW_ID))
+    .get();
+  if (row === undefined) return null;
+  return {
+    contract: row.contract as WorkspaceContract,
+    desiredState: row.desiredState as WorkspaceDesiredState,
+    allocationGeneration: row.allocationGeneration,
+  };
+}
+
 export type AdoptWorkspaceInput = {
   workspaceId: string;
   contract: WorkspaceContract;
@@ -380,12 +407,12 @@ export function isSandboxV1Workspace(record: WorkspaceSpecRecord | null): boolea
  * without the sandbox-v1 runtime.
  */
 export function requiresSandboxV1(db: WorkspaceSpecDatabase): boolean {
-  return isSandboxV1Workspace(readWorkspaceSpec(db));
+  return readWorkspaceSpecState(db)?.contract === 'sandbox_v1';
 }
 
 /** False once the workspace is being deleted; a sandbox with no workspace spec is mutable. */
 export function workspaceMutable(db: WorkspaceSpecDatabase): boolean {
-  return readWorkspaceSpec(db)?.desiredState !== 'deleted';
+  return readWorkspaceSpecState(db)?.desiredState !== 'deleted';
 }
 
 /** The workspace record, or a fault when there is none or it is being deleted. */

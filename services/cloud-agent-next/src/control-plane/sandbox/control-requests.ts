@@ -249,8 +249,8 @@ export async function beginControlRequest(
     return { error: controlRequestFailure('not_ready', WRAPPER_NOT_CONNECTED, true) };
   }
   if (
-    requiresSandboxV1(db) &&
-    (frame.type === 'worktree.git' || frame.type.startsWith('terminal.'))
+    (frame.type === 'worktree.git' || frame.type.startsWith('terminal.')) &&
+    requiresSandboxV1(db)
   ) {
     if (!workspaceMutable(db) || owners.stop.inFlight())
       return {

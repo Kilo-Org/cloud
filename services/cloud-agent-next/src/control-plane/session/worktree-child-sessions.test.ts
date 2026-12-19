@@ -148,9 +148,7 @@ describe('readWorktreeChildSessions', () => {
       }),
     ]);
 
-    expect(
-      readWorktreeChildSessions({ db, sessionId, ownKiloSessionId, directory })
-    ).toEqual([
+    expect(readWorktreeChildSessions({ db, sessionId, ownKiloSessionId, directory })).toEqual([
       { sessionId: firstChild, parentSessionId: ownKiloSessionId },
       { sessionId: secondChild, parentSessionId: ownKiloSessionId },
     ]);

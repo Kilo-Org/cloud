@@ -1466,9 +1466,8 @@ export const AgentChatPanel = ({
       setRunningConversationIds(currentIds =>
         currentIds.filter(currentId => currentId !== conversationId)
       );
-      flushConversationStore();
     },
-    [flushConversationStore, setRunningConversationIds, store]
+    [setRunningConversationIds, store]
   );
 
   const closeConversation = useCallback(

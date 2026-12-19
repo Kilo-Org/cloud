@@ -263,6 +263,42 @@ describe('useStoredAgentConversations persistence', () => {
     expect(mockRemoveItem).not.toHaveBeenCalled();
   });
 
+  it('refuses to flush a loaded store under another scope after an account switch', async () => {
+    const accountAKey = `${conversationKey}:account-a`;
+    const accountALegacyKey = `${legacyKey}:account-a`;
+    setAccountScope('account-a');
+    mockGetItem.mockImplementation((key: string) =>
+      Promise.resolve(key === accountAKey ? streamingConversationStore : undefined)
+    );
+    mockSetItem.mockResolvedValue(undefined);
+    mockRemoveItem.mockResolvedValue(undefined);
+
+    const rendered = renderHook();
+    await waitFor(() => {
+      expect(hook?.[2]).toBe(true);
+    });
+    await waitFor(() => {
+      expect(mockRemoveItem).toHaveBeenCalledWith(accountALegacyKey);
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+    mockSetItem.mockClear();
+    mockRemoveItem.mockClear();
+
+    await act(async () => {
+      hook![4](current => setAssistantText(current, 'before sign-out'));
+    });
+    setAccountScope(null);
+    rendered.unmount();
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(mockSetItem).not.toHaveBeenCalled();
+    expect(mockRemoveItem).not.toHaveBeenCalled();
+  });
+
   it('retries legacy cleanup on the next store update after removeItem rejects', async () => {
     mockGetItem.mockImplementation((key: string) =>
       Promise.resolve(key === legacyKey ? [] : undefined)
@@ -366,7 +402,7 @@ describe('useStoredAgentConversations persistence', () => {
     await waitFor(() => {
       expect(mockSetItem).toHaveBeenCalledTimes(1);
     });
-    expect(mockSetItem.mock.calls[0]?.[1]).toEqual(
+    expect(mockSetItem.mock.calls[0]?.[1]).toStrictEqual(
       expect.objectContaining({
         conversations: [
           expect.objectContaining({
@@ -420,7 +456,7 @@ describe('useStoredAgentConversations persistence', () => {
     await waitFor(() => {
       expect(mockSetItem).toHaveBeenCalledTimes(1);
     });
-    expect(mockSetItem.mock.calls[0]?.[1]).toEqual(
+    expect(mockSetItem.mock.calls[0]?.[1]).toStrictEqual(
       expect.objectContaining({
         conversations: [
           expect.objectContaining({
@@ -456,12 +492,12 @@ describe('useStoredAgentConversations persistence', () => {
       hook![4](current => setAssistantText(current, 'before pagehide'));
     });
     await act(async () => {
-      window.dispatchEvent(new Event('pagehide'));
+      globalThis.dispatchEvent(new Event('pagehide'));
     });
     await waitFor(() => {
       expect(mockSetItem).toHaveBeenCalledTimes(1);
     });
-    expect(mockSetItem.mock.calls[0]?.[1]).toEqual(
+    expect(mockSetItem.mock.calls[0]?.[1]).toStrictEqual(
       expect.objectContaining({
         conversations: [
           expect.objectContaining({
@@ -470,6 +506,9 @@ describe('useStoredAgentConversations persistence', () => {
         ],
       })
     );
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
 
     mockSetItem.mockClear();
     await act(async () => {
@@ -477,7 +516,7 @@ describe('useStoredAgentConversations persistence', () => {
     });
     rendered.unmount();
     expect(mockSetItem).toHaveBeenCalledTimes(1);
-    expect(mockSetItem.mock.calls[0]?.[1]).toEqual(
+    expect(mockSetItem.mock.calls[0]?.[1]).toStrictEqual(
       expect.objectContaining({
         conversations: [
           expect.objectContaining({

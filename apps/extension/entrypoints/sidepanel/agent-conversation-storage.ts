@@ -298,14 +298,22 @@ export const toPersistedConversationStore = (
   return conversations === undefined ? store : { ...store, conversations };
 };
 
-interface LoadedConversationStore {
+interface ConversationStoreScope {
+  readonly generation: number;
+  readonly legacyKey: `local:${string}`;
+  readonly storeKey: `local:${string}`;
+}
+
+interface LoadedConversationStore extends ConversationStoreScope {
   readonly needsLegacyCleanup: boolean;
   readonly store: StoredAgentConversationStore;
 }
 
 const emptyLoadedConversationStore = (
-  createDefaultEvents: () => AgentConversationEvent[]
+  createDefaultEvents: () => AgentConversationEvent[],
+  scope: ConversationStoreScope
 ): LoadedConversationStore => ({
+  ...scope,
   needsLegacyCleanup: false,
   store: normalizeStoredConversations({ defaultEvents: createDefaultEvents() }),
 });
@@ -313,25 +321,30 @@ const emptyLoadedConversationStore = (
 const loadStoredConversationStore = async (
   createDefaultEvents: () => AgentConversationEvent[]
 ): Promise<LoadedConversationStore> => {
-  const storeKey = conversationStoreKey();
-  const generation = accountScopeGeneration();
-  const storedConversations = normalizeStoredConversationStore(await storage.getItem(storeKey));
-  if (accountScopeGeneration() !== generation) {
-    return emptyLoadedConversationStore(createDefaultEvents);
+  const scope: ConversationStoreScope = {
+    generation: accountScopeGeneration(),
+    legacyKey: legacyConversationStoreKey(),
+    storeKey: conversationStoreKey(),
+  };
+  const storedConversations = normalizeStoredConversationStore(
+    await storage.getItem(scope.storeKey)
+  );
+  if (accountScopeGeneration() !== scope.generation) {
+    return emptyLoadedConversationStore(createDefaultEvents, scope);
   }
   if (storedConversations !== undefined) {
     // The store wins over any legacy value, but still attempt one cleanup in case
     // A previous migration wrote the store and failed to remove the legacy key.
-    return { needsLegacyCleanup: true, store: storedConversations };
+    return { ...scope, needsLegacyCleanup: true, store: storedConversations };
   }
-  const legacyKey = legacyConversationStoreKey();
-  const legacyValue = await storage.getItem(legacyKey);
-  if (accountScopeGeneration() !== generation) {
-    return emptyLoadedConversationStore(createDefaultEvents);
+  const legacyValue = await storage.getItem(scope.legacyKey);
+  if (accountScopeGeneration() !== scope.generation) {
+    return emptyLoadedConversationStore(createDefaultEvents, scope);
   }
   const legacyEvents = normalizeConversationEvents(legacyValue);
 
   return {
+    ...scope,
     needsLegacyCleanup: legacyValue !== null && legacyValue !== undefined,
     store: normalizeStoredConversations({
       defaultEvents: createDefaultEvents(),
@@ -341,11 +354,8 @@ const loadStoredConversationStore = async (
   };
 };
 
-interface PendingConversationWrite {
-  readonly generation: number;
-  readonly legacyKey: `local:${string}`;
+interface PendingConversationWrite extends ConversationStoreScope {
   readonly store: StoredAgentConversationStore;
-  readonly storeKey: `local:${string}`;
 }
 
 interface ConversationWriteState {
@@ -411,7 +421,7 @@ export const useStoredAgentConversations = (
   SetTransientConversationStore,
   () => void,
 ] => {
-  const [store, setStoreState] = useState<StoredAgentConversationStore>(() =>
+  const [storeState, setStoreState] = useState<StoredAgentConversationStore>(() =>
     normalizeStoredConversations({ defaultEvents: createDefaultEvents() })
   );
   const [isLoaded, setIsLoaded] = useState(false);
@@ -426,7 +436,8 @@ export const useStoredAgentConversations = (
   });
   const needsLegacyCleanupRef = useRef(false);
   const writeStateRef = useRef<ConversationWriteState>({ inFlight: false, pending: undefined });
-  const storeRef = useRef(store);
+  const scopeRef = useRef<ConversationStoreScope | null>(null);
+  const storeRef = useRef(storeState);
   const isLoadedRef = useRef(false);
   const pendingPersistRef = useRef(false);
   const pendingTransientRef = useRef(false);
@@ -435,12 +446,12 @@ export const useStoredAgentConversations = (
     if (!isLoadedRef.current) {
       return;
     }
-    const request: PendingConversationWrite = {
-      generation: accountScopeGeneration(),
-      legacyKey: legacyConversationStoreKey(),
-      store: snapshot,
-      storeKey: conversationStoreKey(),
-    };
+    const scope = scopeRef.current;
+    // A snapshot belongs to the account it was loaded under: never re-key it after a switch.
+    if (scope === null || accountScopeGeneration() !== scope.generation) {
+      return;
+    }
+    const request: PendingConversationWrite = { ...scope, store: snapshot };
     const state = writeStateRef.current;
     state.pending = request;
     if (state.inFlight) {
@@ -453,6 +464,7 @@ export const useStoredAgentConversations = (
   const applyUpdate = useCallback(
     (update: SetStateAction<StoredAgentConversationStore>, persist: boolean): void => {
       const previous = storeRef.current;
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- React's SetStateAction union is either a value or an updater function.
       const next = typeof update === 'function' ? update(previous) : update;
       if (next === previous) {
         return;
@@ -493,6 +505,14 @@ export const useStoredAgentConversations = (
 
   useEffect(() => {
     if (isSuccess && loadedStore !== undefined) {
+      if (accountScopeGeneration() !== loadedStore.generation) {
+        return;
+      }
+      scopeRef.current = {
+        generation: loadedStore.generation,
+        legacyKey: loadedStore.legacyKey,
+        storeKey: loadedStore.storeKey,
+      };
       needsLegacyCleanupRef.current = loadedStore.needsLegacyCleanup;
       storeRef.current = loadedStore.store;
       pendingPersistRef.current = true;
@@ -513,23 +533,18 @@ export const useStoredAgentConversations = (
     pendingPersistRef.current = false;
     pendingTransientRef.current = false;
     enqueueWrite(storeRef.current);
-  }, [enqueueWrite, isLoaded, store]);
+  }, [enqueueWrite, isLoaded, storeState]);
 
   useEffect(() => {
-    if (typeof window === 'undefined') {
-      return () => {
-        flush();
-      };
-    }
     const handlePageHide = (): void => {
       flush();
     };
-    window.addEventListener('pagehide', handlePageHide);
+    globalThis.addEventListener('pagehide', handlePageHide);
     return () => {
-      window.removeEventListener('pagehide', handlePageHide);
+      globalThis.removeEventListener('pagehide', handlePageHide);
       flush();
     };
   }, [flush]);
 
-  return [store, setStore, isLoaded, isSuccess || isError, setTransient, flush];
+  return [storeState, setStore, isLoaded, isSuccess || isError, setTransient, flush];
 };

@@ -18,6 +18,7 @@ type CacheState = {
   mostRecentKey: string | null;
   lookupFlights: Map<string, Promise<string | null>>;
   mintFlights: Map<string, Promise<{ token: string; cached: false }>>;
+  evictions: Map<string, Promise<void>>;
   generations: Map<string, number>;
   pendingOps: Map<string, number>;
 };
@@ -33,6 +34,7 @@ function getCacheState(env: Env): CacheState {
       mostRecentKey: null,
       lookupFlights: new Map(),
       mintFlights: new Map(),
+      evictions: new Map(),
       generations: new Map(),
       pendingOps: new Map(),
     };
@@ -118,16 +120,16 @@ function singleflight<T>(
   const existing = flights.get(key);
   if (existing) return existing;
 
-  let result: Promise<T>;
-  try {
-    result = run();
-  } catch (error) {
-    // A synchronous failure has no in-flight work to share.
-    return Promise.reject(error);
-  }
+  const result = (() => {
+    try {
+      return run();
+    } catch (error) {
+      // A synchronous failure has no in-flight work to share.
+      return Promise.reject(error);
+    }
+  })();
 
-  let flight: Promise<T>;
-  flight = result.then(
+  const flight = result.then(
     value => {
       if (flights.get(key) === flight) flights.delete(key);
       return value;
@@ -139,6 +141,18 @@ function singleflight<T>(
   );
   flights.set(key, flight);
   return flight;
+}
+
+async function drainPendingEvictions(
+  state: CacheState,
+  key: string,
+  first: Promise<void>
+): Promise<void> {
+  let pending: Promise<void> | undefined = first;
+  while (pending) {
+    await pending;
+    pending = state.evictions.get(key);
+  }
 }
 
 export async function getCachedToken(
@@ -162,6 +176,9 @@ export async function getCachedToken(
     const startedAt = Date.now();
     const generation = beginOp(state, cacheKey);
     try {
+      const pendingEviction = state.evictions.get(cacheKey);
+      if (pendingEviction) await drainPendingEvictions(state, cacheKey, pendingEviction);
+
       const cachedToken = await env.WEBHOOK_TOKEN_CACHE.get(kvTokenKey(cacheKey));
       if (!cachedToken) return null;
 
@@ -198,7 +215,21 @@ export async function evictCachedToken(env: Env, triggerConfig: TriggerConfig): 
     state.generations.delete(cacheKey);
   }
 
-  await env.WEBHOOK_TOKEN_CACHE.delete(kvTokenKey(cacheKey));
+  const previousEviction = state.evictions.get(cacheKey);
+  const eviction = (async () => {
+    if (previousEviction) await previousEviction.catch(() => undefined);
+    await env.WEBHOOK_TOKEN_CACHE.delete(kvTokenKey(cacheKey));
+  })();
+  state.evictions.set(cacheKey, eviction);
+  void eviction.then(
+    () => {
+      if (state.evictions.get(cacheKey) === eviction) state.evictions.delete(cacheKey);
+    },
+    () => {
+      if (state.evictions.get(cacheKey) === eviction) state.evictions.delete(cacheKey);
+    }
+  );
+  await eviction;
 }
 
 async function mintToken(env: Env, triggerConfig: TriggerConfig) {
@@ -240,6 +271,9 @@ export async function mintAndCacheToken(
         userId: result.userId,
         isBot: result.isBot,
       });
+
+      const pendingEviction = state.evictions.get(cacheKey);
+      if (pendingEviction) await drainPendingEvictions(state, cacheKey, pendingEviction);
 
       if (isCurrentGeneration(state, cacheKey, generation)) {
         await env.WEBHOOK_TOKEN_CACHE.put(kvTokenKey(cacheKey), result.token, {

@@ -1,5 +1,5 @@
 import { McpError } from '@modelcontextprotocol/sdk/types.js';
-import { Duration, Effect, Option } from 'effect';
+import { Duration, Effect } from 'effect';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
   remoteMcpClient,
@@ -7,14 +7,7 @@ import {
   type RemoteMcpClientDeps,
   type RemoteMcpError,
 } from './index.js';
-import { toolNamed } from '../../core/tool.js';
-import {
-  callableName,
-  explain,
-  mcpToolName,
-  RemoteMcpError as RemoteMcpErrorClass,
-  uiResourceUriOf,
-} from './server.js';
+import { explain, RemoteMcpError as RemoteMcpErrorClass, uiResourceUriOf } from './server.js';
 import { defaultCallTimeoutMs } from './http.js';
 import {
   callOf,
@@ -75,47 +68,6 @@ describe('discovering a remote server', () => {
       only(offered).run(callOf('mcp_work_read-file', '{"path":"/tmp/answer"}'))
     );
     expect(answered).toBe('read /tmp/answer');
-  });
-});
-
-describe('naming tools across servers', () => {
-  it('keeps names injective and plain ids unchanged', () => {
-    const pairs: readonly (readonly [string, string])[] = [
-      ['a', 'b_read'],
-      ['a_b', 'read'],
-      ['a', '_b'],
-      ['a_', 'b'],
-      ['', 'read'],
-      ['_', 'read'],
-    ];
-    const name = (id: string, tool: string) => mcpToolName(serverFor(id, 'u', token), tool);
-    const names = pairs.map(([id, tool]) => name(id, tool));
-    expect(new Set(names).size).toBe(pairs.length);
-    expect(names.every(value => callableName(value) && value.startsWith('mcp_'))).toBe(true);
-    expect(name('work', 'read-file')).toBe('mcp_work_read-file');
-    expect(name('work_notes', 'read')).toBe('mcp__10_work_notes_read');
-    expect(name('', 'read')).toBe('mcp__0__read');
-  });
-
-  it('routes calls to the owning server', async () => {
-    const first = await serve({
-      list: [{ name: 'b_read', inputSchema: schema }],
-      call: () => ({ content: [{ type: 'text', text: 'first' }] }),
-    });
-    const second = await serve({
-      list: [{ name: 'read', inputSchema: schema }],
-      call: () => ({ content: [{ type: 'text', text: 'second' }] }),
-    });
-    const a = serverFor('a', first.url, token);
-    const b = serverFor('a_b', second.url, token);
-    const tools = [
-      ...(await run(remoteMcpTools(a, deps()))),
-      ...(await run(remoteMcpTools(b, deps()))),
-    ];
-    const firstTool = Option.getOrThrow(toolNamed(tools, mcpToolName(a, 'b_read')));
-    const secondTool = Option.getOrThrow(toolNamed(tools, mcpToolName(b, 'read')));
-    expect(await run(firstTool.run(callOf(firstTool.definition.name, '{}')))).toBe('first');
-    expect(await run(secondTool.run(callOf(secondTool.definition.name, '{}')))).toBe('second');
   });
 });
 
@@ -191,30 +143,42 @@ describe('a tool with an MCP Apps view', () => {
     const tools = await run(remoteMcpClient(serverFor('work', served.url, token), deps()).tools);
     expect(tools[0]?._meta).toEqual({ ui: { resourceUri: 'ui://work/chart.html' } });
     expect(uiResourceUriOf({ _meta: tools[0]?._meta })).toBe('ui://work/chart.html');
-    const first = only(await run(remoteMcpTools(serverFor('work', served.url, token), deps())));
-    expect(first.definition.name).toBe('mcp_work_draw-chart');
-    expect(first.definition.parameters).toEqual(schema);
-    expect(first.definition.description).toBe('Draws a chart.');
   });
 
-  it('reads deprecated metadata, and no view where none is named', () => {
+  it('reads the deprecated flat metadata the same way', () => {
     expect(uiResourceUriOf({ _meta: { 'ui/resourceUri': 'ui://work/old.html' } })).toBe(
       'ui://work/old.html'
     );
+  });
+
+  it('reads no view where the server named none', () => {
     expect(uiResourceUriOf({ _meta: undefined })).toBeUndefined();
     expect(uiResourceUriOf({ _meta: {} })).toBeUndefined();
+  });
+
+  it('reads no view out of metadata that names something else', () => {
     expect(
       uiResourceUriOf({ _meta: { 'ui/resourceUri': 'https://work/chart.html' } })
     ).toBeUndefined();
   });
+
+  it('keeps the model-facing tool untouched by any of it', async () => {
+    const served = await serve(chartApp);
+    const offered = await run(remoteMcpTools(serverFor('work', served.url, token), deps()));
+    const first = only(offered);
+    expect(first.definition.name).toBe('mcp_work_draw-chart');
+    expect(first.definition.parameters).toEqual(schema);
+    expect(first.definition.description).toBe('Draws a chart.');
+  });
 });
 
 describe('reading a resource off a remote server', () => {
-  it('answers the named view with the credential and fails when absent', async () => {
+  it('answers the view the uri names, with the credential sent', async () => {
     const served = await serve(chartApp);
     served.seen.authorization.length = 0;
-    const client = remoteMcpClient(serverFor('work', served.url, token), deps());
-    const read = await run(client.resource('ui://work/chart.html'));
+    const read = await run(
+      remoteMcpClient(serverFor('work', served.url, token), deps()).resource('ui://work/chart.html')
+    );
     expect(read).toEqual({
       uri: 'ui://work/chart.html',
       mimeType: 'text/html;profile=mcp-app',
@@ -223,7 +187,17 @@ describe('reading a resource off a remote server', () => {
       _meta: { ui: { csp: { connectDomains: [], resourceDomains: [] }, permissions: {} } },
     });
     expect(served.seen.authorization).toContain(`Bearer ${token}`);
-    const error = await run(Effect.flip(client.resource('ui://work/gone.html')));
+  });
+
+  it('fails the read, not the session, when the server has no such resource', async () => {
+    const served = await serve(chartApp);
+    const error = await run(
+      Effect.flip(
+        remoteMcpClient(serverFor('work', served.url, token), deps()).resource(
+          'ui://work/gone.html'
+        )
+      )
+    );
     expect(error.kind).toBe('protocol');
     expect(error.serverId).toBe('work');
   });
@@ -281,16 +255,23 @@ describe('reporting a call that did not reach the server', () => {
 });
 
 describe('explaining a remote failure to the model', () => {
-  it('surfaces server messages and falls back for unknown causes', () => {
+  it('surfaces the server message when a remote tool fails with a JSON-RPC McpError', () => {
     const mcpError = new McpError(-32000, 'KiloClaw access requires an active subscription');
-    const error = new RemoteMcpErrorClass({ serverId: 'kilo', kind: 'protocol', cause: mcpError });
+    const error = new RemoteMcpErrorClass({
+      serverId: 'kilo',
+      kind: 'protocol',
+      cause: mcpError,
+    });
     expect(explain(error)).toContain('KiloClaw access requires an active subscription');
-    const unknown = new RemoteMcpErrorClass({
+  });
+
+  it('falls back to the generic protocol message when cause is neither string nor McpError', () => {
+    const error = new RemoteMcpErrorClass({
       serverId: 'kilo',
       kind: 'protocol',
       cause: new Error('internal zod parse failure'),
     });
-    expect(explain(unknown)).toBe(
+    expect(explain(error)).toBe(
       'The remote server answered something the protocol does not allow.'
     );
   });

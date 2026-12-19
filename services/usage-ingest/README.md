@@ -1258,17 +1258,27 @@ when the direct write fails, the web app posts the same bare record, with the sa
 `id` and `occurredAt`, to `/exa-usage`, and the ingress wraps it in the tagged envelope. The
 Exa writer is idempotent by the `id`/`occurredAt` pair, so a queued copy of a write that did
 commit returns `duplicate` and makes no second debit; a replay must keep both values. The
-`kilocode-app` producer publishes whenever its `USAGE_INGEST_URL` and
-`USAGE_INGEST_PUBLISH_SECRET` form a valid publisher configuration; it has no rollout selector.
+`kilocode-app` producer has no rollout selector. Its publisher configuration depends on the
+deployment environment:
+
+- In confirmed Vercel production (`VERCEL_ENV` and `VERCEL_TARGET_ENV` both `production`), the
+  web app publishes to the production usage-ingest Worker's `/exa-usage` endpoint with an STS
+  `web` service token, and only when `USAGE_INGEST_URL` is exactly that Worker's `/usage`
+  endpoint. It never reads or falls back to `USAGE_INGEST_PUBLISH_SECRET`.
+- Outside confirmed Vercel production, it publishes through `/exa-usage` when `USAGE_INGEST_URL`
+  maps to that sibling path and a readable `USAGE_INGEST_PUBLISH_SECRET` is present.
 
 The consumer that routes tagged Exa messages and its `/exa-usage` ingress, together with the
 web app's Exa writer taking the `non_llm` admission class for queue writes, must be deployed
 before any `kilocode-app` deployment whose publisher configuration is valid.
 
 Rollback: remove the web app's publisher configuration and redeploy, or revert the producer source
-change and redeploy. Failed direct writes then stop publishing, and the consumer drains what the
-queue already accepted. Never roll the consumer back to a version without Exa routing while Exa
-messages may still be in the source queue or in flight: they would fail every retry and reach the
+change and redeploy. In confirmed production, clear or change `USAGE_INGEST_URL` so it no longer
+matches the production usage-ingest `/usage` endpoint; outside confirmed production, also remove
+or unset the shared secret (or clear/change the URL). Failed direct writes then stop publishing,
+and the consumer drains what the queue already accepted. Never roll the consumer back to a version
+without Exa routing while Exa messages may still be in the source queue or in flight: they would
+fail every retry and reach the
 DLQ.
 
 The shared DLQ and the tagged DLQ need a replay owner whose replay handles LLM, Enkrypt and Exa
@@ -1318,8 +1328,10 @@ pnpm --filter cloudflare-usage-ingest exec wrangler deploy --dry-run
 
 The dry runs build and show bindings without creating queues or deploying a Worker.
 
-For local HTTP testing, put a synthetic `USAGE_INGEST_PUBLISH_SECRET` in this
-service's ignored `.dev.vars`, then run `pnpm --filter cloudflare-usage-ingest dev`.
+For local HTTP testing, set `STS_ENVIRONMENT=development` and a synthetic
+`USAGE_INGEST_PUBLISH_SECRET` in this service's ignored `.dev.vars`, then run
+`pnpm --filter cloudflare-usage-ingest dev`. Without `STS_ENVIRONMENT=development`, the
+committed production value selects strict STS mode and returns 401 for the shared secret.
 The queue is simulated locally and delivered to the shipped `queue()` handler in
 the same Worker. Runtime tests cover HTTP publishing, missing-configuration retries, and
 processing.

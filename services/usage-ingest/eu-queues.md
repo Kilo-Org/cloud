@@ -108,8 +108,10 @@ environment. It reads back detachment. Missing/already-detached obsolete queues
 are no-ops; foreign/unknown ownership, permissions or API errors stop deployment.
 No queue is deleted, purged or assigned a new jurisdiction; both queue pairs and
 messages remain intact. Wrangler then configures the selected consumer normally.
-Native resource auto-creation is disabled only for the selected EU usage-ingest
-deployment; other Workers retain their existing route.
+Native resource auto-creation is disabled (`--experimental-provision=false`) for the
+usage-ingest deployment whenever any declared producer queue name ends in `-eu`. That includes
+the selected EU deployment and the production rollback configuration that retains the dedicated
+tagged EU pair; other Workers retain their existing route.
 
 The helper exports its supported environments. Older selected source revisions
 without a helper, or with only the historical staging helper, keep normal global

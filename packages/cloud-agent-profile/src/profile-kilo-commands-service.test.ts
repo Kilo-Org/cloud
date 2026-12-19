@@ -34,14 +34,17 @@ function commandId(index: number): string {
 
 /**
  * Stand-in for the command store. Ownership reads resolve to one profile row;
- * the reorder read resolves to the rows this test says the profile owns, so a
- * requested id outside that set exercises the conflict path. Writes are only
- * recorded.
+ * the reorder write reports the requested ids this test says the profile owns,
+ * so a requested id outside that set exercises the conflict path. Writes and
+ * their predicates are recorded.
  */
 function createReorderServiceDb(options: { profileExists?: boolean; ownedIds?: string[] }) {
   const profileExists = options.profileExists ?? true;
   const ownedIds = options.ownedIds ?? [];
-  const state = { updateSets: [] as Array<Record<string, unknown>> };
+  const state = {
+    updateSets: [] as Array<Record<string, unknown>>,
+    conditions: [] as unknown[],
+  };
 
   const select = () => ({
     from: (table: unknown) => ({
@@ -56,10 +59,16 @@ function createReorderServiceDb(options: { profileExists?: boolean; ownedIds?: s
 
   const update = () => ({
     set: (values: Record<string, unknown>) => ({
-      where: () => {
+      where: (condition: unknown) => {
         state.updateSets.push(values);
+        state.conditions.push(condition);
+        const rendered = new PgDialect().sqlToQuery(condition as SQL);
+        const requested = new Set(
+          rendered.params.filter((param): param is string => typeof param === 'string')
+        );
         return {
-          returning: () => Promise.resolve(ownedIds.map(id => ({ id }))),
+          returning: () =>
+            Promise.resolve(ownedIds.filter(id => requested.has(id)).map(id => ({ id }))),
         };
       },
     }),
@@ -327,14 +336,24 @@ describe('kiloCommandReorderIdsSchema', () => {
   });
 });
 
+function assertReorderScopedCondition(condition: unknown, orderedIds: string[]) {
+  const rendered = new PgDialect().sqlToQuery(condition as SQL);
+  const sql = rendered.sql.toLowerCase();
+  expect(sql).toContain('"profile_id" =');
+  expect(sql).toContain('"id" in (');
+  expect(rendered.params).toEqual(expect.arrayContaining([PROFILE_ID, ...orderedIds]));
+}
+
 describe('reorderKiloCommands', () => {
   test('applies the whole order in a single set-based update', async () => {
     const ids = [commandId(1), commandId(2), commandId(3)];
     const { db, state } = createReorderServiceDb({ ownedIds: ids });
+    const orderedIds = [ids[2], ids[0], ids[1]];
 
-    await reorderKiloCommands(db, PROFILE_ID, [ids[2], ids[0], ids[1]], OWNER);
+    await reorderKiloCommands(db, PROFILE_ID, orderedIds, OWNER);
 
     expect(state.updateSets).toHaveLength(1);
+    assertReorderScopedCondition(state.conditions[0], orderedIds);
     const sortOrder = state.updateSets[0].sort_order;
     if (!(sortOrder instanceof SQL)) {
       throw new Error('sort_order must be a SQL expression');
@@ -373,14 +392,19 @@ describe('reorderKiloCommands', () => {
     expect(state.updateSets).toHaveLength(0);
   });
 
-  test('rejects an id the profile does not own and rolls back the update', async () => {
+  test('rejects an id the profile does not own after issuing the scoped update', async () => {
     const owned = [commandId(1), commandId(2)];
+    const orderedIds = [owned[0], commandId(9), owned[1]];
     const { db, state } = createReorderServiceDb({ ownedIds: owned });
 
-    await expect(
-      reorderKiloCommands(db, PROFILE_ID, [owned[0], commandId(9), owned[1]], OWNER)
-    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    await expect(reorderKiloCommands(db, PROFILE_ID, orderedIds, OWNER)).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
     expect(state.updateSets).toHaveLength(1);
+    assertReorderScopedCondition(state.conditions[0], orderedIds);
+    // The router test at apps/web/src/routers/agent-profiles-router.test.ts asserts
+    // the stored order is unchanged after this conflict, since the real transaction
+    // rolls the scoped update back.
   });
 });
 
@@ -497,9 +521,10 @@ describe('scoped command mutations', () => {
       allowChildSelect: true,
     });
 
-    await expect(
-      updateKiloCommand(db, PROFILE_ID, commandId(1), {}, OWNER)
-    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Command not found' });
+    await expect(updateKiloCommand(db, PROFILE_ID, commandId(1), {}, OWNER)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Command not found',
+    });
     expect(state.updateSets).toHaveLength(0);
   });
 });

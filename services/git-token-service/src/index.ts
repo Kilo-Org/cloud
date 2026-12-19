@@ -1574,12 +1574,14 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
                 owner,
                 repo,
                 expectedRepositoryNodeIds,
+                githubFetch,
               }) => {
                 try {
                   const repository = await new GitHubTaskResources(
                     token,
                     this.env,
-                    this.secretsCtx
+                    this.secretsCtx,
+                    githubFetch
                   ).repository(owner, repo);
                   return expectedRepositoryNodeIds.every(nodeId => nodeId === repository.node_id)
                     ? null
@@ -1591,6 +1593,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
                     : 'source_unavailable';
                 }
               },
+              installationFetch: installationId => this.egress.forInstallation(installationId),
               matchesIdentity: (identity, auth) => this.#matchesSessionIdentity(identity, auth),
               formatAuthorization: (url, token) => this.#formatUpstreamAuthorization(url, token),
             });

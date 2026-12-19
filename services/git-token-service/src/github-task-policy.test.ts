@@ -31,6 +31,63 @@ const graphql = (query: string, variables?: Record<string, unknown>) =>
 const read = { allowed: true, operation: 'read', checks: [] };
 const write = { allowed: true, operation: 'write', checks: [] };
 
+describe('numeric GitHub repository paths', () => {
+  const numeric = `https://api.github.com/repositories/${grant.repository.id}`;
+  it.each([numeric, `${numeric}/pulls`, `${numeric}/pulls?page=2&per_page=100`])(
+    'reads the granted repository by numeric ID: %s',
+    url => {
+      expect(authorize({ method: 'GET', url })).toEqual(read);
+    }
+  );
+  it.each([`${numeric}/tarball`, `${numeric}/zipball/main`, `${numeric}/tarball/v1.0.0`])(
+    'reads an archive of the granted repository by numeric ID: %s',
+    url => {
+      expect(authorize({ method: 'GET', url })).toEqual(read);
+    }
+  );
+  it.each([
+    'https://api.github.com/repositories/202/tarball',
+    'https://api.github.com/repositories/202/zipball/main',
+  ])('rejects an archive of another numeric repository ID: %s', url => {
+    expect(authorize({ method: 'GET', url })).toEqual({
+      allowed: false,
+      reason: 'repository_mismatch',
+    });
+  });
+  it('applies the repository write policy to the granted numeric ID', () => {
+    expect(authorize(json(`${numeric}/issues/42/comments`, { body: 'done' }))).toEqual(write);
+    expect(authorize(json(`${numeric}/hooks`, { name: 'web' }))).toEqual({
+      allowed: false,
+      reason: 'operation_not_allowed',
+    });
+  });
+  it.each([
+    'https://api.github.com/repositories/202/pulls',
+    'https://api.github.com/repositories/0/pulls',
+    'https://api.github.com/repositories/0101/pulls',
+    'https://api.github.com/repositories/abc/pulls',
+    'https://api.github.com/repositories/99999999999999999999/pulls',
+    'https://api.github.com/repositories/9007199254740993/pulls',
+  ])('rejects a numeric ID other than the granted repository: %s', url => {
+    expect(authorize({ method: 'GET', url })).toEqual({
+      allowed: false,
+      reason: 'repository_mismatch',
+    });
+    expect(authorize(json(url.replace(/pulls$/, 'issues'), { title: 'x' }))).toEqual({
+      allowed: false,
+      reason: 'repository_mismatch',
+    });
+  });
+  it.each([
+    `https://api.github.com/repositories/${grant.repository.id}/../202/pulls`,
+    `https://api.github.com/repositories/${grant.repository.id}/%2e%2e/202/pulls`,
+    'https://api.github.com/repositories/%31%30%31/pulls',
+    'https://api.github.com/repositories//pulls',
+  ])('rejects traversal and encoded IDs: %s', url => {
+    expect(authorize({ method: 'GET', url }).allowed).toBe(false);
+  });
+});
+
 describe('GitHub repository write boundary', () => {
   it('permits LFS pre-push lock verification without granting lock management', () => {
     expect(

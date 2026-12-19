@@ -7,6 +7,58 @@ import {
 
 const repository = { owner: 'acme', repo: 'repo', source: 'user' } as const;
 
+describe('legacy numeric GitHub repository paths', () => {
+  it.each([
+    ['GET', 'https://api.github.com/repositories/101', 101],
+    ['GET', 'https://api.github.com/repositories/101/pulls?page=2', 101],
+    ['PUT', 'https://api.github.com/repositories/101/pulls/42/merge', 101],
+    ['DELETE', 'https://api.github.com/repositories/101/labels/kind%2Fbug', 101],
+  ])('binds %s %s to repository ID %s for redemption', (method, url, repositoryId) => {
+    expect(validateLegacyGitHubRequest(method, url, repository)).toEqual({
+      failure: null,
+      credential: 'pinned',
+      repositoryId,
+    });
+    expect(validateLegacyGitHubRequest(method, url, { ...repository, repositoryId: 101 })).toEqual({
+      failure: null,
+      credential: 'pinned',
+      repositoryId,
+    });
+  });
+  it('rejects a numeric ID that differs from the sealed repository ID', () => {
+    expect(
+      validateLegacyGitHubRequest('GET', 'https://api.github.com/repositories/202/pulls', {
+        ...repository,
+        repositoryId: 101,
+      })
+    ).toEqual({ failure: 'repository_mismatch' });
+  });
+  it.each([
+    'https://api.github.com/repositories/101/../202/pulls',
+    'https://api.github.com/repositories/101/%2e%2e/202/pulls',
+  ])('resolves dot segments before binding the numeric ID: %s', url => {
+    expect(validateLegacyGitHubRequest('GET', url, { ...repository, repositoryId: 101 })).toEqual({
+      failure: 'repository_mismatch',
+    });
+  });
+  it.each([
+    ['GET', 'https://api.github.com/repositories/0/pulls', 'repository_mismatch'],
+    ['GET', 'https://api.github.com/repositories/0101/pulls', 'repository_mismatch'],
+    ['GET', 'https://api.github.com/repositories/abc/pulls', 'repository_mismatch'],
+    ['GET', 'https://api.github.com/repositories//pulls', 'repository_mismatch'],
+    [
+      'GET',
+      'https://api.github.com/repositories/99999999999999999999/pulls',
+      'repository_mismatch',
+    ],
+    ['GET', 'https://api.github.com/repositories/%31%30%31/pulls', 'repository_mismatch'],
+    ['GET', 'https://api.github.com/repositories/101%2fpulls', 'repository_mismatch'],
+    ['POST', 'https://api.github.com/repositories/101/hooks', 'invalid_upstream_request'],
+  ])('rejects %s %s', (method, url, failure) => {
+    expect(validateLegacyGitHubRequest(method, url, repository)).toEqual({ failure });
+  });
+});
+
 describe('frozen legacy GitHub request policy', () => {
   it.each([
     [

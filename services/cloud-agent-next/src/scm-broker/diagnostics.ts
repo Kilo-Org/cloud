@@ -55,7 +55,9 @@ export function classifyScmRoute(url: URL, target: ScmTarget): string {
   if (target === 'github-api') {
     if (url.pathname === '/graphql') return 'graphql';
     if (url.pathname === '/user') return 'user';
-    if (url.pathname.startsWith('/repos/')) return 'repository-api';
+    if (url.pathname.startsWith('/repos/') || url.pathname.startsWith('/repositories/')) {
+      return 'repository-api';
+    }
     return 'github-api-other';
   }
   if (target === 'github-git') {

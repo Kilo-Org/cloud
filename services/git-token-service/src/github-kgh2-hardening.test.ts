@@ -468,6 +468,41 @@ describe('kgh2 user-source scoping, GraphQL filtering, and repository-only insta
     }
   });
 
+  it('denies a numeric /repositories/<id> path for another repository before scoping a token', async () => {
+    const service = createService();
+    const issued = await service.issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId: OUTBOUND_CONTAINER_ID,
+      allowUserAuthorization: true,
+    });
+    if (!issued.success) throw new Error('Expected capability');
+
+    fetchMock.mockImplementation(async (input: string) => {
+      const url = new URL(input);
+      if (url.pathname === '/repos/acme/repo') {
+        return Response.json({
+          id: 101,
+          node_id: 'R_session_repo',
+          name: 'repo',
+          owner: { login: 'acme' },
+        });
+      }
+      throw new Error(`Unexpected synthetic fetch: ${url.toString()}`);
+    });
+
+    const result = await service.redeemGitHubSessionCapability({
+      capability: issued.capability,
+      outboundContainerId: OUTBOUND_CONTAINER_ID,
+      requestMethod: 'GET',
+      requestUrl: 'https://api.github.com/repositories/202/pulls',
+    });
+    expect(result).toEqual({ success: false, reason: 'repository_mismatch' });
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/token/scoped'))).toBe(
+      false
+    );
+  });
+
   it('(e) mints session installation tokens with repository-only narrowed permissions and no members:read', async () => {
     const service = createService();
     const issued = await service.issueGitHubSessionCapability({

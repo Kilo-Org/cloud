@@ -134,8 +134,8 @@ type FakeStorage = {
   list: (options?: { prefix?: string }) => Promise<Map<string, unknown>>;
 };
 
-function fakeStorage(): FakeStorage {
-  const entries = new Map<string, unknown>();
+function fakeStorage(initial: Record<string, unknown> = {}): FakeStorage {
+  const entries = new Map<string, unknown>(Object.entries(initial));
   return {
     get: async key => entries.get(key),
     put: async (key, value) => {
@@ -161,9 +161,9 @@ function createContainer(
     }),
   };
   return new BenchRunnerContainer(
-    { storage: options.storage ?? fakeStorage() } as unknown as DurableObjectState<
-      Record<string, never>
-    >,
+    {
+      storage: options.storage ?? fakeStorage({ 'bench-container-dirty': false }),
+    } as unknown as DurableObjectState<Record<string, never>>,
     { KILO_CLI_API_URL: 'https://api.test', BENCH_DB: db } as unknown as Env
   );
 }
@@ -505,6 +505,12 @@ function settledRunResponse(deliveryState: string | null = 'settled', status = 2
   );
 }
 
+function healthResponse(deliveryState: string | null = 'settled') {
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (deliveryState !== null) headers[RUN_DELIVERY_STATE_HEADER] = deliveryState;
+  return Response.json({ ok: true }, { headers });
+}
+
 function mockDestroy() {
   return vi.spyOn(Container.prototype, 'destroy').mockResolvedValue(undefined);
 }
@@ -544,7 +550,7 @@ it('recycles a dirty container before the next /run or /warmup across a Durable 
   const destroy = vi.spyOn(Container.prototype, 'destroy').mockImplementation(async () => {
     order.push('destroy');
   });
-  const storage = fakeStorage();
+  const storage = fakeStorage({ 'bench-container-dirty': false });
   const first = createContainer({ storage });
 
   await first.fetch(runRequest());
@@ -569,6 +575,10 @@ it.each(['/run', '/warmup'] as const)(
     const order: string[] = [];
     const forwarded: Request[] = [];
     vi.spyOn(Container.prototype, 'fetch').mockImplementation(async request => {
+      if (new URL(request.url).pathname === '/health') {
+        order.push('health');
+        return healthResponse('settled');
+      }
       order.push('forward');
       forwarded.push(request);
       return Response.json({ exitCode: 0 });
@@ -587,13 +597,151 @@ it.each(['/run', '/warmup'] as const)(
     );
 
     expect(response.status).toBe(200);
-    expect(order).toEqual(['destroy', 'forward']);
+    expect(order).toEqual(['health', 'destroy', 'forward']);
     expect(destroy).toHaveBeenCalledOnce();
     const token = forwarded[0].headers.get(CONTROL_TOKEN_HEADER);
     expect(token).toMatch(/^[0-9a-f]{64}$/);
     expect(container.envVars.BENCH_CONTROL_TOKEN).toBe(token);
   }
 );
+
+it.each(['/run', '/warmup'] as const)(
+  'destroys a stopped container before the first %s on a legacy slot with no dirty marker',
+  async path => {
+    const order: string[] = [];
+    vi.spyOn(Container.prototype, 'fetch').mockImplementation(async request => {
+      if (new URL(request.url).pathname === '/health') {
+        order.push('health');
+        return healthResponse('settled');
+      }
+      order.push('forward');
+      return Response.json({ exitCode: 0 });
+    });
+    const destroy = vi.spyOn(Container.prototype, 'destroy').mockImplementation(async () => {
+      order.push('destroy');
+    });
+    const storage = fakeStorage();
+    expect(await storage.get('bench-container-dirty')).toBeUndefined();
+    const container = createContainer({ storage });
+    vi.spyOn(container, 'getState').mockResolvedValue({ status: 'stopped', lastChange: 0 });
+
+    const response = await container.fetch(
+      new Request(`http://container${path}`, { method: 'POST' })
+    );
+
+    expect(response.status).toBe(200);
+    expect(order).toEqual(['destroy', 'forward']);
+    expect(destroy).toHaveBeenCalledOnce();
+    expect(await storage.get('bench-container-dirty')).toBe(path === '/run');
+  }
+);
+
+it('keeps a dirty container alive while its result delivery is still retrying', async () => {
+  const order: string[] = [];
+  const forwarded: Request[] = [];
+  let deliveryState = 'retrying';
+  vi.spyOn(Container.prototype, 'fetch').mockImplementation(async request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/health') {
+      order.push('health');
+      return healthResponse(deliveryState);
+    }
+    order.push('forward');
+    forwarded.push(request);
+    return path === '/run' ? settledRunResponse('retrying') : Response.json({ exitCode: 0 });
+  });
+  const destroy = vi.spyOn(Container.prototype, 'destroy').mockImplementation(async () => {
+    order.push('destroy');
+  });
+  const container = createContainer();
+  vi.spyOn(container, 'getState').mockResolvedValue({ status: 'healthy', lastChange: 0 });
+
+  await container.fetch(runRequest());
+  expect(destroy).not.toHaveBeenCalled();
+  order.length = 0;
+
+  const blocked = await container.fetch(runRequest());
+  expect(blocked.status).toBe(503);
+  expect(await blocked.text()).toContain('container not reached:');
+  expect(order).toEqual(['health']);
+  expect(destroy).not.toHaveBeenCalled();
+
+  deliveryState = 'settled';
+  order.length = 0;
+  const warmup = await container.fetch(new Request('http://container/warmup', { method: 'POST' }));
+  expect(warmup.status).toBe(200);
+  expect(order).toEqual(['health', 'destroy', 'forward']);
+  expect(destroy).toHaveBeenCalledOnce();
+  expect(forwarded.at(-1)?.url).toBe('http://container/warmup');
+});
+
+it.each(['/run', '/warmup'] as const)(
+  'does not recycle a dirty container while a cancel is in flight before %s',
+  async path => {
+    const forwarded: Request[] = [];
+    const releaseCancel = Promise.withResolvers<Response>();
+    const fetchMock = vi.spyOn(Container.prototype, 'fetch').mockImplementation(request => {
+      forwarded.push(request);
+      if (new URL(request.url).pathname === '/cancel') return releaseCancel.promise;
+      return Promise.resolve(Response.json({ exitCode: 0 }));
+    });
+    const destroy = mockDestroy();
+    const container = createContainer();
+    await (
+      container as unknown as { markContainerDirty: () => Promise<void> }
+    ).markContainerDirty();
+    vi.spyOn(container, 'getState').mockResolvedValue({ status: 'healthy', lastChange: 0 });
+
+    const cancel = container.fetch(cancelRequest());
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    const refused = await container.fetch(
+      new Request(`http://container${path}`, { method: 'POST' })
+    );
+
+    expect(refused.status).toBe(503);
+    expect(await refused.text()).toContain('container not reached:');
+    expect(destroy).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(forwarded[0].url).toBe('http://container/cancel');
+    releaseCancel.resolve(
+      Response.json(
+        { cancelled: false, state: 'not_running' },
+        { status: 200, headers: { [RUN_DELIVERY_STATE_HEADER]: 'retrying' } }
+      )
+    );
+    await cancel;
+  }
+);
+
+it('bounds the wait for a legacy image that does not report delivery state on /health', async () => {
+  const order: string[] = [];
+  vi.spyOn(Container.prototype, 'fetch').mockImplementation(async request => {
+    if (new URL(request.url).pathname === '/health') {
+      order.push('health');
+      return healthResponse(null);
+    }
+    order.push('forward');
+    return Response.json({ exitCode: 0 });
+  });
+  const destroy = vi.spyOn(Container.prototype, 'destroy').mockImplementation(async () => {
+    order.push('destroy');
+  });
+  const storage = fakeStorage();
+  const container = createContainer({ storage });
+  vi.spyOn(container, 'getState').mockResolvedValue({ status: 'running', lastChange: 0 });
+  const warmupRequest = () => new Request('http://container/warmup', { method: 'POST' });
+
+  const blocked = await container.fetch(warmupRequest());
+  expect(blocked.status).toBe(503);
+  expect(destroy).not.toHaveBeenCalled();
+
+  await storage.put('bench-delivery-unknown-until', Date.now() - 1);
+  const warmup = await container.fetch(warmupRequest());
+
+  expect(warmup.status).toBe(200);
+  expect(order).toEqual(['health', 'health', 'destroy', 'forward']);
+  expect(destroy).toHaveBeenCalledOnce();
+});
 
 it('buffers a settled response body before destroying the container that produced it', async () => {
   const encoder = new TextEncoder();
@@ -678,7 +826,7 @@ it('fails closed with a retryable 503 when a dirty container is needed during an
   const release = Promise.withResolvers<Response>();
   const fetchMock = vi
     .spyOn(Container.prototype, 'fetch')
-    .mockImplementationOnce(async () => settledRunResponse('retrying'))
+    .mockImplementationOnce(async () => settledRunResponse())
     .mockImplementationOnce(() => release.promise);
   mockDestroy();
   const container = createContainer();
@@ -832,7 +980,9 @@ it('destroys a settled dirty container once a gated refused admission exits the 
     }),
   };
   const container = new BenchRunnerContainer(
-    { storage: fakeStorage() } as unknown as DurableObjectState<Record<string, never>>,
+    {
+      storage: fakeStorage({ 'bench-container-dirty': false }),
+    } as unknown as DurableObjectState<Record<string, never>>,
     { KILO_CLI_API_URL: 'https://api.test', BENCH_DB: db } as unknown as Env
   );
   const generation = encodePaidGenerationHeader(probeExecution);

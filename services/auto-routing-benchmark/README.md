@@ -716,17 +716,21 @@ Use `--accuracy-noise-band <0..1>` when rebuilding or reranking a scoreboard wit
 nondefault ranking band. It applies to both route ranking and learned complexity
 variants; omitting it preserves the default `0.05` band.
 
-On the work VM, build and start the existing bench image (from the repository root):
+On the work VM, generate a control token, export it for both the container and the sweep
+process, then build and start the existing bench image (from the repository root):
 
 ```bash
+export BENCH_CONTROL_TOKEN="$(openssl rand -hex 32)"
 docker build -t kilo-bench-local services/auto-routing-benchmark/container
-docker run --rm -d --name kilo-bench-local -p 127.0.0.1:3000:3000 --add-host=host.docker.internal:host-gateway kilo-bench-local
+docker run --rm -d --name kilo-bench-local -p 127.0.0.1:3000:3000 --add-host=host.docker.internal:host-gateway -e BENCH_CONTROL_TOKEN kilo-bench-local
 ```
 
-Export `KILO_TOKEN` in the sweep process environment (never pass it as a command-line
-argument), plus `KILO_CLI_API_URL` or `--cli-api-url`. The CLI API URL must be a running,
-container-reachable Kilo gateway base URL with the CLI's model-discovery and chat
-endpoints, and the token must authenticate there and have model access/credit.
+The runner rejects `/run`, `/warmup` and `/cancel` without this token, and the sweep sends
+it from `BENCH_CONTROL_TOKEN`. Export `KILO_TOKEN` in the sweep process environment (never
+pass it as a command-line argument), plus `KILO_CLI_API_URL` or `--cli-api-url`. The CLI
+API URL must be a running, container-reachable Kilo gateway base URL with the CLI's
+model-discovery and chat endpoints, and the token must authenticate there and have model
+access/credit.
 For a gateway on the VM host, use `http://host.docker.internal:<gateway-port>` rather
 than `localhost`, and bind the gateway to an address reachable from Docker.
 The runner posts `/run` with the same model, prompt, variant, token, API URL,
@@ -734,7 +738,8 @@ optional `KILO_ORG_ID`, and timeout fields as the benchmark worker.
 The container maps that API URL to the CLI's `KILO_API_URL`; it cannot use an
 OpenRouter key alone in place of a Kilo gateway/token. No gateway or credentials
 are provisioned by the sweep. Keep the container port loopback-only because `/run`
-accepts credentials. Stop it after the sweep with `docker stop kilo-bench-local`.
+accepts credentials and the control token. Stop it after the sweep with
+`docker stop kilo-bench-local`.
 `--concurrency` controls direct requests independently of `--concurrency-agentic`.
 The existing container serializes CLI runs for sqlite safety: the default agentic
 concurrency is 1; higher values queue requests, not parallel CLI executions.

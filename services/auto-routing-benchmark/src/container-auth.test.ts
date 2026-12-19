@@ -426,12 +426,14 @@ it('retries a failed database initialization instead of caching its failure', as
   expect(mocks.spawn).toHaveBeenCalledTimes(2);
 });
 
-it.each(['mkdtemp', 'spawn'] as const)(
+it.each(['mkdtemp', 'chown', 'spawn'] as const)(
   'settles a warmup %s rejection and lets the next request retry',
   async failure => {
     await loadServer();
     if (failure === 'mkdtemp') {
       mocks.mkdtemp.mockRejectedValueOnce(new Error('initialization failed'));
+    } else if (failure === 'chown') {
+      mocks.chown.mockRejectedValueOnce(new Error('initialization failed'));
     } else {
       mocks.spawn.mockImplementationOnce(() => {
         throw new Error('initialization failed');
@@ -441,7 +443,7 @@ it.each(['mkdtemp', 'spawn'] as const)(
       status: 500,
       body: { error: 'initialization failed' },
     });
-    if (failure === 'spawn') {
+    if (failure !== 'mkdtemp') {
       expect(mocks.rm).toHaveBeenCalledWith('/tmp/benchmark-auth-test', {
         recursive: true,
         force: true,
@@ -455,12 +457,14 @@ it.each(['mkdtemp', 'spawn'] as const)(
   }
 );
 
-it.each(['mkdtemp', 'spawn'] as const)(
+it.each(['mkdtemp', 'chown', 'spawn'] as const)(
   'settles a case %s rejection and refuses a queued case once shutdown begins',
   async failure => {
     await loadServer();
     if (failure === 'mkdtemp') {
       mocks.mkdtemp.mockRejectedValueOnce(new Error('case startup failed'));
+    } else if (failure === 'chown') {
+      mocks.chown.mockRejectedValueOnce(new Error('case startup failed'));
     } else {
       mocks.spawn.mockImplementationOnce(() => {
         throw new Error('case startup failed');
@@ -833,6 +837,34 @@ it('marks a later run retrying while an earlier background delivery is still pen
   expect(mocks.exit).toHaveBeenCalledExactlyOnceWith(0);
 });
 
+it('reports pending result delivery on /health until the retry settles', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const fetch = vi
+    .fn()
+    .mockRejectedValueOnce(new TypeError('callback unavailable'))
+    .mockResolvedValue(new Response(null, { status: 204 }));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const pending = request('/run', { ...runBody, resultCallback });
+  await flushServer();
+  mocks.children[0].emit('close', 0);
+  await flushServer();
+  expect((await pending.done).status).toBe(200);
+  const retrying = request('/health', undefined, undefined, { method: 'GET', token: null });
+  expect(await retrying.done).toEqual({ status: 200, body: { ok: true } });
+  expect(retrying.res.headers['x-kilo-benchmark-delivery-state']).toBe('retrying');
+
+  await vi.advanceTimersByTimeAsync(1_000);
+  await flushServer();
+  expect(fetch).toHaveBeenCalledTimes(2);
+  const settled = request('/health', undefined, undefined, { method: 'GET', token: null });
+  expect(await settled.done).toEqual({ status: 200, body: { ok: true } });
+  expect(settled.res.headers['x-kilo-benchmark-delivery-state']).toBe('settled');
+  stopServer();
+  await flushServer();
+  expect(mocks.exit).toHaveBeenCalledExactlyOnceWith(0);
+});
+
 it('persists completed output before answering a connected caller', async () => {
   let acknowledge = () => {};
   const acknowledgement = new Promise<void>(resolve => {
@@ -1144,7 +1176,7 @@ it('stops callback retries on a stale execution without reporting exhaustion', a
   expect(mocks.spawn).toHaveBeenCalledOnce();
 });
 
-it.each(['mkdtemp', 'spawn'] as const)(
+it.each(['mkdtemp', 'chown', 'spawn'] as const)(
   'persists not_started proof for a %s failure before returning its error',
   async failure => {
     let acknowledge = () => {};
@@ -1158,6 +1190,8 @@ it.each(['mkdtemp', 'spawn'] as const)(
     vi.stubGlobal('fetch', fetch);
     if (failure === 'mkdtemp') {
       mocks.mkdtemp.mockRejectedValueOnce(new Error('case startup failed'));
+    } else if (failure === 'chown') {
+      mocks.chown.mockRejectedValueOnce(new Error('case startup failed'));
     } else {
       mocks.spawn.mockImplementationOnce(() => {
         throw new Error('case startup failed');
@@ -1177,7 +1211,7 @@ it.each(['mkdtemp', 'spawn'] as const)(
         event: 'benchmark_container_case_settled',
         ...caseContext,
         outcome: 'not_started',
-        category: failure === 'mkdtemp' ? 'workspace_error' : 'spawn_error',
+        category: failure === 'spawn' ? 'spawn_error' : 'workspace_error',
       })
     );
     expect(mocks.children).toHaveLength(0);

@@ -14,16 +14,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
   && rm -rf /var/lib/apt/lists/* \
   && npm install -g "@kilocode/cli@${KILO_CLI_VERSION}"
 WORKDIR /app
-COPY server.mjs ./
-# Keep the control-plane script readable only by root and give the unprivileged CLI user a
-# private home directory. server.mjs spawns every CLI subprocess under this uid/gid.
-RUN chown root:root /app/server.mjs \
-  && chmod 0600 /app/server.mjs \
+COPY server.mjs /opt/kilo-bench/server.mjs
+# Keep the control-plane script in a root-only directory and give the unprivileged CLI user
+# a private home directory plus a writable working directory. server.mjs spawns every CLI
+# subprocess under this uid/gid; ordinary cases keep PWD=/app so their results stay
+# comparable, while the shared workspace is writable for file-creating cases.
+RUN chown root:root /opt/kilo-bench /opt/kilo-bench/server.mjs \
+  && chmod 0700 /opt/kilo-bench \
+  && chmod 0600 /opt/kilo-bench/server.mjs \
   && mkdir -p /home/node \
-  && chown 1000:1000 /home/node \
+  && chown 1000:1000 /app /home/node \
   && chmod 0700 /home/node
 ENV BENCH_CLI_UID=1000 \
     BENCH_CLI_GID=1000 \
     BENCH_CLI_HOME=/home/node
 EXPOSE 3000
-CMD ["node", "server.mjs"]
+CMD ["node", "/opt/kilo-bench/server.mjs"]

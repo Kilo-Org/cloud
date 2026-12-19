@@ -108,6 +108,7 @@ export async function runOfflineSweep(
   const containerUrl = values['container-url'] ? new URL(values['container-url']) : null;
   const cliApiUrl = values['cli-api-url'] ?? env.KILO_CLI_API_URL;
   const kiloToken = env.KILO_TOKEN;
+  const controlToken = env.BENCH_CONTROL_TOKEN;
   if (cases.some(benchCase => benchCase.taskType === 'agentic_execution')) {
     if (!containerUrl || !cliApiUrl || !kiloToken) {
       throw new Error(
@@ -280,7 +281,10 @@ export async function runOfflineSweep(
             if (!containerUrl) throw new Error('Agentic cases require a container URL');
             const response = await fetch(new URL('/run', containerUrl), {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: {
+                'Content-Type': 'application/json',
+                ...(controlToken ? { 'x-benchmark-control-token': controlToken } : {}),
+              },
               body,
               signal: AbortSignal.timeout(195_000 * agenticConcurrency),
             });

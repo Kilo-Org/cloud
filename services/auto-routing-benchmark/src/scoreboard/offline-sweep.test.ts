@@ -218,3 +218,92 @@ it('preserves distinct variants from a pairs file and resumes their results inde
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+it('sends the configured control token on agentic container runs', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'offline-sweep-control-token-'));
+  try {
+    const pair = { model: 'fixture/model', variant: null };
+    const cases = selectSweepCases('efficient');
+    const target = cases.find(row => row.taskType === 'agentic_execution');
+    if (!target) throw new Error('Expected an agentic benchmark case');
+    const sweep: OfflineSweep = {
+      startedAt: '2026-01-01T00:00:00.000Z',
+      suite: 'efficient',
+      truncated: false,
+      costUsd: 0,
+      graderCostUsd: 0,
+      pairs: [
+        {
+          ...pair,
+          results: cases
+            .filter(row => row.id !== target.id)
+            .map(row => ({
+              caseId: row.id,
+              rep: 0,
+              routeKey: `${row.taskType}/${row.subtaskType}`,
+              split:
+                createHash('sha256').update(row.id).digest().readUInt8(0) % 2 === 0
+                  ? 'train'
+                  : 'heldOut',
+              score: 1,
+              costUsd: 0,
+              graderCostUsd: 0,
+              latencyMs: 1,
+              ttftMs: null,
+              error: null,
+            })),
+        },
+      ],
+      summaries: [],
+    };
+    await writeFile(join(directory, 'resume.json'), JSON.stringify(sweep));
+    await writeFile(join(directory, 'pairs.json'), JSON.stringify([pair]));
+    await writeFile(
+      join(directory, 'catalog.json'),
+      JSON.stringify({ data: [{ id: pair.model }] })
+    );
+    const requests: { url: string; headers: Headers }[] = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url =
+        input instanceof URL ? input : new URL(typeof input === 'string' ? input : input.url);
+      requests.push({ url: url.toString(), headers: new Headers(init?.headers) });
+      if (url.pathname !== '/run') throw new Error(`Unexpected request to ${url.href}`);
+      return Response.json({ exitCode: 0, durationMs: 1, stdoutLines: [] });
+    });
+    try {
+      await runOfflineSweep(
+        [
+          '--pairs',
+          join(directory, 'pairs.json'),
+          '--catalog',
+          join(directory, 'catalog.json'),
+          '--reps',
+          '1',
+          '--max-usd',
+          '1',
+          '--container-url',
+          'http://container.test',
+          '--cli-api-url',
+          'https://api.test',
+          '--resume',
+          join(directory, 'resume.json'),
+          '--out',
+          join(directory, 'out.json'),
+        ],
+        {
+          ...process.env,
+          OPENROUTER_API_KEY: 'fixture-key',
+          KILO_TOKEN: 'fixture-kilo-token',
+          BENCH_CONTROL_TOKEN: 'fixture-control-token',
+        }
+      );
+    } finally {
+      fetchSpy.mockRestore();
+    }
+    expect(requests).toHaveLength(1);
+    expect(requests[0].url).toBe('http://container.test/run');
+    expect(requests[0].headers.get('x-benchmark-control-token')).toBe('fixture-control-token');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

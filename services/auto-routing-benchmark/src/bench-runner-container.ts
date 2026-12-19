@@ -33,6 +33,9 @@ const INTERNAL_HOST = 'container';
 const CONTROL_TOKEN_HEADER = 'x-benchmark-control-token';
 const CONTROL_TOKEN_STORAGE_KEY = 'bench-control-token';
 const CONTAINER_DIRTY_STORAGE_KEY = 'bench-container-dirty';
+const DELIVERY_UNKNOWN_STORAGE_KEY = 'bench-delivery-unknown-until';
+// server.mjs retries a result post for up to ~5.5 minutes after answering early.
+const RESULT_DELIVERY_WINDOW_MS = 6 * 60_000;
 // Legacy alarm callback name kept for rolling-deploy alarms that still fire after this code
 // ships; the callback destroys the container instead of stopping it.
 const POST_RUN_IDLE_STOP_CALLBACK = 'postRunIdleStop';
@@ -152,7 +155,6 @@ export class BenchRunnerContainer extends Container<Env> {
   // controller survives while another isolate asks to cancel it.
   private readonly probeRuns = new Map<string, AbortController>();
   private activeContainerRequests = 0;
-  private activeRunRequests = 0;
   private pendingRecycle = false;
   private idleStopTransactions: Promise<void> = Promise.resolve();
 
@@ -204,7 +206,6 @@ export class BenchRunnerContainer extends Container<Env> {
     // observe an idle container while this request is still being accepted, including while
     // its admission check is still pending.
     this.activeContainerRequests += 1;
-    if (options.prepare?.isRun === true) this.activeRunRequests += 1;
     let response: Response | undefined;
     try {
       const refused = options.admission === undefined ? null : await options.admission();
@@ -221,7 +222,6 @@ export class BenchRunnerContainer extends Container<Env> {
       }
       return response;
     } finally {
-      if (options.prepare?.isRun === true) this.activeRunRequests -= 1;
       this.activeContainerRequests -= 1;
       if (
         response !== undefined &&
@@ -238,9 +238,10 @@ export class BenchRunnerContainer extends Container<Env> {
   }
 
   // A dirty pooled container must never serve another case. Recycle it (destroy + rotate
-  // the control token) before any new `/run` or `/warmup`; fail closed when another `/run`
-  // is still using it or when the destroy fails. `/run` marks the container dirty first so
-  // the marker survives a Durable Object restart between requests.
+  // the control token) before any new `/run` or `/warmup`; fail closed when another
+  // container-bound request is still using it, while a result delivery is still retrying,
+  // or when the destroy fails. `/run` marks the container dirty first so the marker survives
+  // a Durable Object restart between requests.
   private async prepareContainerForUse(isRun: boolean): Promise<Response | null> {
     let blocked: Response | null = null;
     try {
@@ -251,12 +252,19 @@ export class BenchRunnerContainer extends Container<Env> {
           await this.clearIdleStopSchedule();
           return;
         }
-        const anotherRunActive = isRun ? this.activeRunRequests > 1 : this.activeRunRequests > 0;
-        if (anotherRunActive) {
-          blocked = containerNotReached('container is busy with another run');
+        if (this.activeContainerRequests > 1) {
+          blocked = containerNotReached('container is busy with another request');
+          return;
+        }
+        if (await this.containerHasPendingDelivery()) {
+          blocked = containerNotReached('container is still delivering a result');
           return;
         }
         await this.clearIdleStopSchedule();
+        if (this.activeContainerRequests > 1) {
+          blocked = containerNotReached('container is busy with another request');
+          return;
+        }
         await this.recycleContainerUnlocked();
         if (isRun) await this.markContainerDirty();
       });
@@ -267,17 +275,44 @@ export class BenchRunnerContainer extends Container<Env> {
     return blocked;
   }
 
-  // A missing marker means this slot predates durable recycling and may still be running a
-  // container from the old image, without a control token. Recycle any live container before
-  // its first use; a stopped slot has no state to leak and is durably marked clean.
+  // A missing marker means this slot predates durable recycling and may still hold an old
+  // image or filesystem even when stopped. Destroy it before its first use regardless of the
+  // reported state so a stopped legacy container can never resume with old state.
   private async containerNeedsRecycle(): Promise<boolean> {
     const stored = await this.ctx.storage.get<boolean>(CONTAINER_DIRTY_STORAGE_KEY);
-    if (stored === true) return true;
-    if (stored === false) return false;
+    if (typeof stored === 'boolean') return stored;
+    return true;
+  }
+
+  // A running container may still be retrying a result callback after the `/run` response.
+  // Ask its health route before destroying it so the retry loop can persist the paid result.
+  private async containerHasPendingDelivery(): Promise<boolean> {
     const state = await this.getState();
-    if (state.status !== 'stopped' && state.status !== 'stopped_with_code') return true;
-    await this.ctx.storage.put(CONTAINER_DIRTY_STORAGE_KEY, false);
-    return false;
+    if (state.status !== 'running' && state.status !== 'healthy') return false;
+    try {
+      const response = await super.fetch(
+        new Request(`http://${INTERNAL_HOST}/health`, { method: 'GET' })
+      );
+      const deliveryState = response.headers.get(RUN_DELIVERY_STATE_HEADER);
+      await response.body?.cancel().catch(() => {});
+      if (response.status !== 200) return true;
+      if (deliveryState === RUN_DELIVERY_SETTLED) {
+        await this.ctx.storage.delete(DELIVERY_UNKNOWN_STORAGE_KEY);
+        return false;
+      }
+      if (deliveryState === 'retrying') return true;
+      // An older image does not report delivery state on /health; keep the container for
+      // one delivery window before recycling it.
+      const unknownUntil = await this.ctx.storage.get<number>(DELIVERY_UNKNOWN_STORAGE_KEY);
+      if (typeof unknownUntil === 'number') return unknownUntil > Date.now();
+      await this.ctx.storage.put(
+        DELIVERY_UNKNOWN_STORAGE_KEY,
+        Date.now() + RESULT_DELIVERY_WINDOW_MS
+      );
+      return true;
+    } catch {
+      return true;
+    }
   }
 
   private async isContainerDirty(): Promise<boolean> {
@@ -311,6 +346,7 @@ export class BenchRunnerContainer extends Container<Env> {
     await this.destroy();
     await this.ctx.storage.put(CONTROL_TOKEN_STORAGE_KEY, this.newControlToken());
     await this.ctx.storage.put(CONTAINER_DIRTY_STORAGE_KEY, false);
+    await this.ctx.storage.delete(DELIVERY_UNKNOWN_STORAGE_KEY);
     this.pendingRecycle = false;
   }
 
@@ -390,20 +426,12 @@ export class BenchRunnerContainer extends Container<Env> {
   }
 
   private async drainPendingRecycle(): Promise<void> {
-    if (
-      !this.pendingRecycle ||
-      this.activeContainerRequests !== 0 ||
-      this.activeRunRequests !== 0
-    ) {
+    if (!this.pendingRecycle || this.activeContainerRequests !== 0) {
       return;
     }
     try {
       await this.serializeIdleStopTransaction(async () => {
-        if (
-          !this.pendingRecycle ||
-          this.activeContainerRequests !== 0 ||
-          this.activeRunRequests !== 0
-        ) {
+        if (!this.pendingRecycle || this.activeContainerRequests !== 0) {
           return;
         }
         this.pendingRecycle = false;
@@ -534,6 +562,12 @@ export class BenchRunnerContainer extends Container<Env> {
     // Only clear a pending prompt shutdown once this cancel will actually reach the
     // container; the early returns above leave any armed idle stop untouched.
     await this.cancelScheduledIdleStop();
+    // Another request may have recycled the container while this cancel waited; never start
+    // a fresh container just to answer a cancel.
+    const current = await this.getState();
+    if (current.status !== 'running' && current.status !== 'healthy') {
+      return Response.json({ cancelled: false, state: 'not_running' });
+    }
     // The request is rebuilt without the caller's signal: a pause must stop the subprocess
     // even when the request that carries it ends. An instance with no running container has
     // no subprocess of any generation, and answering above keeps it asleep.

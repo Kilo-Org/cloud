@@ -912,8 +912,6 @@ async function withWorkspace(run) {
   let dir;
   try {
     dir = await mkdtemp(join(tmpdir(), 'kilo-bench-'));
-    // The CLI runs under an unprivileged uid/gid; give it ownership of its temp workspace.
-    await chown(dir, CLI_UID, CLI_GID);
   } catch (error) {
     throw new NotStartedError(
       error instanceof Error ? error.message : 'case workspace failed',
@@ -921,6 +919,15 @@ async function withWorkspace(run) {
     );
   }
   try {
+    try {
+      // The CLI runs under an unprivileged uid/gid; give it ownership of its temp workspace.
+      await chown(dir, CLI_UID, CLI_GID);
+    } catch (error) {
+      throw new NotStartedError(
+        error instanceof Error ? error.message : 'case workspace failed',
+        'workspace_error'
+      );
+    }
     return await run(dir);
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => {});
@@ -1200,7 +1207,11 @@ const server = createServer(
       }
 
       if (req.method === 'GET' && req.url === '/health') {
-        sendResponse(200, { ok: true });
+        sendResponse(
+          200,
+          { ok: true },
+          { [RUN_DELIVERY_STATE_HEADER]: pendingDeliveries > 0 ? 'retrying' : 'settled' }
+        );
         return;
       }
 

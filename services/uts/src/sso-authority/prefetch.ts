@@ -2,7 +2,7 @@ import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
 } from '@kilocode/uts-contracts';
-import { and, eq, gt, inArray, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { clientNetwork } from '../signin/rate-store';
 import type { UtsDb } from '../db/client';
@@ -633,25 +633,39 @@ export async function deviceFamilyBinding(
   };
 }
 
-/** The run a Discord stream reference or ticket names, for its grant's authority. */
-export async function discordRunIdOf(
+/**
+ * The account and organization a Discord stream reference or live ticket names, read in one
+ * joined lookup before its transaction. A consumed, superseded or expired ticket answers null
+ * here, so it never triggers an authority read or a transaction.
+ */
+export async function discordStreamBinding(
   db: UtsDb,
   input: { reference: string } | { ticketHash: Uint8Array; runId: string }
-): Promise<string | null> {
+): Promise<OrgBinding | null> {
   if ('reference' in input) {
     const [row] = await db
-      .select({ runId: discordRunStreams.runId })
+      .select({ accountId: workflowGrants.accountId, orgId: workflowGrants.orgId })
       .from(discordRunStreams)
+      .innerJoin(botRuntimeDelegations, eq(botRuntimeDelegations.id, discordRunStreams.runId))
+      .innerJoin(workflowGrants, eq(workflowGrants.id, botRuntimeDelegations.workGrantId))
       .where(eq(discordRunStreams.reference, input.reference));
-    return row?.runId ?? null;
+    return row ?? null;
   }
   const [row] = await db
-    .select({ runId: discordRunStreamTickets.runId })
+    .select({ accountId: workflowGrants.accountId, orgId: workflowGrants.orgId })
     .from(discordRunStreamTickets)
+    .innerJoin(botRuntimeDelegations, eq(botRuntimeDelegations.id, discordRunStreamTickets.runId))
+    .innerJoin(workflowGrants, eq(workflowGrants.id, botRuntimeDelegations.workGrantId))
     .where(
-      sql`${discordRunStreamTickets.ticketHash} = ${bytes(input.ticketHash)} and ${discordRunStreamTickets.runId} = ${input.runId}::uuid`
+      and(
+        eq(discordRunStreamTickets.ticketHash, bytes(input.ticketHash)),
+        sql`${discordRunStreamTickets.runId} = ${input.runId}::uuid`,
+        isNull(discordRunStreamTickets.consumedAt),
+        isNull(discordRunStreamTickets.supersededAt),
+        gt(discordRunStreamTickets.expiresAt, sql`clock_timestamp()`)
+      )
     );
-  return row?.runId ?? null;
+  return row ?? null;
 }
 
 /** The account and organization a bot-runtime run's work grant binds. */

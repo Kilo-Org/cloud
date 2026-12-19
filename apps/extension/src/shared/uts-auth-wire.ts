@@ -228,6 +228,15 @@ function post(
   });
 }
 
+function parseTokenClaims(encoded: string) {
+  try {
+    const payload: unknown = JSON.parse(new TextDecoder().decode(decodeBase64Url(encoded)));
+    return UtsClientAccessTokenClaimsSchema.safeParse(payload);
+  } catch {
+    throw new UtsAuthError('issuer');
+  }
+}
+
 // eslint-disable-next-line max-params -- the token, its scope and the organization it must name are separate inputs
 function claimsOf(
   target: UtsTarget,
@@ -240,8 +249,7 @@ function claimsOf(
   if (encoded === undefined) {
     throw new UtsAuthError('issuer');
   }
-  const payload: unknown = JSON.parse(new TextDecoder().decode(decodeBase64Url(encoded)));
-  const claims = UtsClientAccessTokenClaimsSchema.safeParse(payload);
+  const claims = parseTokenClaims(encoded);
   if (
     !claims.success ||
     claims.data.iss !== target.issuer ||

@@ -264,6 +264,10 @@ describe('briefing evidence screening', () => {
       'Plan: 2 of 3 steps done; agent_briefing_snapshots updated after commit 9f2c1a8.';
     expect(redactBriefingExcerpt(evidence)).toBe(evidence);
     expect(redactBriefingExcerpt('Turnkey: 4 files changed.')).toBe('Turnkey: 4 files changed.');
+    expect(redactBriefingExcerpt('Secretary: Alice')).toBe('Secretary: Alice');
+    expect(redactBriefingExcerpt('Secretive: 2 files changed.')).toBe(
+      'Secretive: 2 files changed.'
+    );
   });
 
   it('screens every pair of a joined assignment', () => {
@@ -361,6 +365,15 @@ describe('briefing evidence screening', () => {
       'redis' + 'passphrase',
       'passphrase',
       'pwd',
+      'password' + 'hash',
+      'secret' + 'value',
+      'token' + 'value',
+      'token' + 'hash',
+      'pass' + 'code',
+      'cookie' + 'value',
+      'authorization' + 'header',
+      'my' + 'token',
+      'MYSQL' + 'PASSWORD',
     ]) {
       const text = redactBriefingExcerpt(`${key}=${'hunter' + '2'}`);
       expect(text).not.toContain('hunter' + '2');
@@ -377,6 +390,10 @@ describe('briefing evidence screening', () => {
       'Overpass: closed.',
       'Bypassed: the cache layer.',
       'Compass: north.',
+      'Passthrough: none.',
+      'Turnkey: ready.',
+      'Monkey: banana.',
+      'Trespasses: none.',
     ]) {
       expect(redactBriefingExcerpt(evidence)).toBe(evidence);
     }

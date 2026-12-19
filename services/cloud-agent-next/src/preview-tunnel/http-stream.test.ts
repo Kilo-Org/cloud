@@ -80,9 +80,7 @@ describe('HttpTunnelStream', () => {
     expect((await reader.read()).value?.byteLength).toBe(PREVIEW_TUNNEL_DATA_MAX_BYTES);
     expect(sent.filter(frame => frame.type === 'credit')).toEqual([]);
     expect((await reader.read()).value?.byteLength).toBe(PREVIEW_TUNNEL_DATA_MAX_BYTES);
-    expect(sent).toEqual([
-      { type: 'credit', stream: 1, bytes: PREVIEW_TUNNEL_CREDIT_BATCH_BYTES },
-    ]);
+    expect(sent).toEqual([{ type: 'credit', stream: 1, bytes: PREVIEW_TUNNEL_CREDIT_BATCH_BYTES }]);
     expect(release).not.toHaveBeenCalled();
     stream.onFrame({ type: 'end', stream: 1 });
     expect((await reader.read()).done).toBe(true);

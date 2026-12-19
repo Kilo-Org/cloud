@@ -59,27 +59,6 @@ async function assertInstructionLimit(
   }
 }
 
-async function fetchInstruction(
-  db: WorkerDb,
-  instructionId: string,
-  profileId: string
-): Promise<AgentEnvironmentProfileInstruction> {
-  const [row] = await db
-    .select()
-    .from(agent_environment_profile_instructions)
-    .where(
-      and(
-        eq(agent_environment_profile_instructions.id, instructionId),
-        eq(agent_environment_profile_instructions.profile_id, profileId)
-      )
-    )
-    .limit(1);
-  if (!row) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Instruction not found' });
-  }
-  return row;
-}
-
 export async function listInstructionsForProfile(
   db: WorkerDb,
   profileId: string
@@ -149,18 +128,36 @@ export async function updateInstruction(
 ): Promise<void> {
   const parsed = instructionUpdateInputSchema.parse(input);
   await verifyProfileOwnership(db, profileId, owner);
-  await fetchInstruction(db, instructionId, profileId);
+
+  const instructionMatch = and(
+    eq(agent_environment_profile_instructions.id, instructionId),
+    eq(agent_environment_profile_instructions.profile_id, profileId)
+  );
 
   const updates: Partial<AgentEnvironmentProfileInstruction> = {};
   if (parsed.name !== undefined) updates.name = parsed.name;
   if (parsed.content !== undefined) updates.content = parsed.content;
 
-  if (Object.keys(updates).length === 0) return;
+  if (Object.keys(updates).length === 0) {
+    const [row] = await db
+      .select({ id: agent_environment_profile_instructions.id })
+      .from(agent_environment_profile_instructions)
+      .where(instructionMatch)
+      .limit(1);
+    if (!row) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Instruction not found' });
+    }
+    return;
+  }
 
-  await db
+  const [row] = await db
     .update(agent_environment_profile_instructions)
     .set(updates)
-    .where(eq(agent_environment_profile_instructions.id, instructionId));
+    .where(instructionMatch)
+    .returning({ id: agent_environment_profile_instructions.id });
+  if (!row) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Instruction not found' });
+  }
 }
 
 export async function deleteInstruction(
@@ -170,10 +167,18 @@ export async function deleteInstruction(
   owner: ProfileOwner
 ): Promise<void> {
   await verifyProfileOwnership(db, profileId, owner);
-  await fetchInstruction(db, instructionId, profileId);
-  await db
+  const [row] = await db
     .delete(agent_environment_profile_instructions)
-    .where(eq(agent_environment_profile_instructions.id, instructionId));
+    .where(
+      and(
+        eq(agent_environment_profile_instructions.id, instructionId),
+        eq(agent_environment_profile_instructions.profile_id, profileId)
+      )
+    )
+    .returning({ id: agent_environment_profile_instructions.id });
+  if (!row) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Instruction not found' });
+  }
 }
 
 export async function setInstructionEnabled(
@@ -184,11 +189,19 @@ export async function setInstructionEnabled(
   owner: ProfileOwner
 ): Promise<void> {
   await verifyProfileOwnership(db, profileId, owner);
-  await fetchInstruction(db, instructionId, profileId);
-  await db
+  const [row] = await db
     .update(agent_environment_profile_instructions)
     .set({ enabled })
-    .where(eq(agent_environment_profile_instructions.id, instructionId));
+    .where(
+      and(
+        eq(agent_environment_profile_instructions.id, instructionId),
+        eq(agent_environment_profile_instructions.profile_id, profileId)
+      )
+    )
+    .returning({ id: agent_environment_profile_instructions.id });
+  if (!row) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Instruction not found' });
+  }
 }
 
 export type InstructionForSession = {

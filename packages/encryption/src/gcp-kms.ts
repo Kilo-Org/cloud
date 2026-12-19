@@ -402,9 +402,7 @@ function federatedRefusal(
     );
   }
   if (code.endsWith('_denied') || code === 'gcp_identity_provider_invalid') {
-    return new GcpKmsAuthError(
-      `Cloud KMS ${operation} federated credential was refused (${code})`
-    );
+    return new GcpKmsAuthError(`Cloud KMS ${operation} federated credential was refused (${code})`);
   }
   return undefined;
 }

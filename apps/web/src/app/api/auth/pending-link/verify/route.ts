@@ -6,7 +6,6 @@ import { magic_link_tokens } from '@kilocode/db/schema';
 import {
   commitSignInCode,
   consumeSignInCode,
-  createMagicLinkToken,
   releaseSignInCode,
   reserveSignInCode,
   SIGN_IN_CODE_MAX_ATTEMPTS,
@@ -144,14 +143,12 @@ async function verifyPendingLinkCode(
     return NextResponse.json({ error: completed.reason }, { status: 403 });
   }
 
-  const magicLink = await createMagicLinkToken(user.google_user_email);
   await clearPendingLinkCookie();
   const callbackUrl =
     row.callback_path && isValidCallbackPath(row.callback_path)
       ? `/users/after-sign-in?callbackPath=${encodeURIComponent(row.callback_path)}`
       : '/users/after-sign-in';
   return NextResponse.json({
-    token: magicLink.plaintext_token,
     callbackUrl,
     provider: completed.provider,
   });

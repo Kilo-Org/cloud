@@ -111,33 +111,6 @@ async function signInAs(page: Page, email: string, callbackPath: string) {
   await page.waitForURL(url => url.pathname === callbackPath, { timeout: 60_000 });
 }
 
-async function signInWithSessionCookie(
-  page: Page,
-  baseURL: string | undefined,
-  sessionCookie: string,
-  callbackPath: string
-) {
-  if (!baseURL) throw new Error('Playwright baseURL is required');
-  const separator = sessionCookie.indexOf('=');
-  await page.context().addCookies([
-    {
-      name: sessionCookie.slice(0, separator),
-      value: sessionCookie.slice(separator + 1),
-      url: baseURL,
-    },
-  ]);
-  const createPolicy = button(page, 'Create policy');
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    await page.goto(callbackPath);
-    try {
-      await createPolicy.waitFor({ state: 'visible', timeout: 5_000 });
-      return;
-    } catch (error) {
-      if (attempt === 2) throw error;
-    }
-  }
-}
-
 async function closeDrawer(page: Page) {
   await activeDrawer(page).getByRole('button', { name: 'Close drawer' }).click();
   await expect(page.getByRole('dialog', { name: 'Drawer panel' })).toHaveCount(0);
@@ -549,12 +522,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       const unattachedLegacyName = 'Unattached schema v1 policy';
       await permissionFixture.seedLegacyAgentPolicy(attachedLegacyName, true);
       await permissionFixture.seedLegacyAgentPolicy(unattachedLegacyName);
-      await signInWithSessionCookie(
-        page,
-        baseURL,
-        await permissionFixture.browserSessionCookie(admin.id),
-        groupsPath(managed)
-      );
+      await signInAs(page, admin.email, groupsPath(managed));
 
       for (const name of [attachedLegacyName, unattachedLegacyName]) {
         const row = policyRow(page, name);
@@ -1174,15 +1142,10 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
   permissionPolicyTest(
     'guards tool limits and clears shell move errors after filter changes',
     { tag: '@permission-policy-write' },
-    async ({ baseURL, page, permissionFixture }) => {
+    async ({ page, permissionFixture }) => {
       permissionPolicyTest.setTimeout(120_000);
       const { admin, managed } = permissionFixture;
-      await signInWithSessionCookie(
-        page,
-        baseURL,
-        await permissionFixture.browserSessionCookie(admin.id),
-        groupsPath(managed)
-      );
+      await signInAs(page, admin.email, groupsPath(managed));
       const editor = await openPolicyCreator(page, 'agent_permissions');
       const json = await openPolicyJson(editor);
       const shellBlock = {
@@ -1371,15 +1334,10 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
   permissionPolicyTest(
     'pastes a Kilo configuration through the permissions import review',
     { tag: '@permission-policy-write' },
-    async ({ baseURL, page, permissionFixture }) => {
+    async ({ page, permissionFixture }) => {
       permissionPolicyTest.setTimeout(90_000);
       const { owner, managed } = permissionFixture;
-      await signInWithSessionCookie(
-        page,
-        baseURL,
-        await permissionFixture.browserSessionCookie(owner.id),
-        groupsPath(managed)
-      );
+      await signInAs(page, owner.email, groupsPath(managed));
       const editor = await openPolicyCreator(page, 'agent_permissions');
       const json = await openPolicyJson(editor);
       const original = await json.inputValue();

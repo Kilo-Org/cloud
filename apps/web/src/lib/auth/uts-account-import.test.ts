@@ -1,5 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import type { Account } from 'next-auth';
+
+type Account = {
+  type?: string;
+  provider: string;
+  providerAccountId: string;
+  id_token?: string | null;
+};
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
   kilocode_users,

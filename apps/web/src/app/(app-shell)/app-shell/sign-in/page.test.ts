@@ -14,9 +14,6 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session-config', () => ({
   hasNextAuthSessionCookie: () => mockHasNextAuthCookie(),
   hasUtsBrowserCookie: () => false,
 }));
-jest.mock('@/components/auth/SignInForm', () => ({
-  SignInForm: () => 'nextauth-form',
-}));
 jest.mock('@/components/auth/UtsSignInButton', () => ({
   UtsSignInButton: () => 'uts-entry',
 }));
@@ -55,26 +52,16 @@ const page = () =>
 test('a signed-in browser returns to the app, even with the reauth opt-in', async () => {
   state.mockResolvedValue({
     status: 'signed_in',
-    family: 'nextauth',
+    family: 'uts',
     expires: new Date(Date.now() + 60_000).toISOString(),
     isNewUser: false,
   });
   await expect(page()).rejects.toThrow('NEXT_REDIRECT:/app-shell');
 });
 
-test('with UTS_BROWSER_SESSIONS off renders only the NextAuth form', async () => {
-  process.env.UTS_BROWSER_SESSIONS = 'off';
-  const html = renderToStaticMarkup(await page());
-  expect(html).toContain('nextauth-form');
-  expect(html).not.toContain('uts-entry');
-  expect(mockRedirect).not.toHaveBeenCalled();
-});
-
-test('with UTS_BROWSER_SESSIONS on renders only the UTS entry', async () => {
-  process.env.UTS_BROWSER_SESSIONS = 'on';
+test('renders the UTS entry when signed out with a retired cookie', async () => {
   const html = renderToStaticMarkup(await page());
   expect(html).toContain('uts-entry');
-  expect(html).not.toContain('nextauth-form');
   expect(mockRedirect).not.toHaveBeenCalled();
 });
 

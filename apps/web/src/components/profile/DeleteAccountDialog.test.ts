@@ -33,10 +33,6 @@ jest.mock('next/link', () => ({
     React.createElement('a', { href }, children),
 }));
 
-jest.mock('next-auth/react', () => ({
-  signOut: (...args: unknown[]) => mockSignOut(...args),
-}));
-
 jest.mock('sonner', () => ({
   toast: {
     success: (...args: unknown[]) => mockToastSuccess(...args),
@@ -46,6 +42,10 @@ jest.mock('sonner', () => ({
 
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => mockTrpc,
+}));
+
+jest.mock('@/lib/auth/browser-sign-out', () => ({
+  useBrowserSignOut: () => mockSignOut,
 }));
 
 jest.mock('@tanstack/react-query', () => {

@@ -736,7 +736,7 @@ it.each([
   ['a remote primary', 'shared.example'],
   ['an unavailable primary target', null],
 ] as const)('disables the development handoff for %s', async (_description, host) => {
-  const env = { ...process.env, NODE_ENV: 'development' as const };
+  const env: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'development' };
   delete env.VERCEL;
   jest.replaceProperty(process, 'env', env);
   jest.mocked(primaryDatabaseHost).mockImplementation(() => {

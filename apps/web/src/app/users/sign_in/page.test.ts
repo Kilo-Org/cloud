@@ -14,16 +14,6 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: (...args: unknown[]) => mockGetUserFromAuth(...args),
 }));
 
-jest.mock('@/components/auth/SignInForm', () => ({
-  SignInForm: ({ title, error }: { title: string; error?: string }) =>
-    React.createElement(
-      'div',
-      null,
-      React.createElement('h1', null, title),
-      error === undefined ? null : React.createElement('p', null, `error:${error}`)
-    ),
-}));
-
 jest.mock('next/navigation', () => ({
   redirect: (path: string) => mockRedirect(path),
 }));
@@ -246,19 +236,6 @@ describe('SignInPage', () => {
     expect(html).not.toContain('>Try again<');
   });
 
-  it('keeps the NextAuth create form and its inline error on the rollback surface', async () => {
-    Object.assign(process.env, { UTS_BROWSER_SESSIONS: undefined });
-    const html = renderToStaticMarkup(
-      await SignInPage({
-        searchParams: Promise.resolve({ signup: 'true', error: 'DIFFERENT-OAUTH' }),
-      })
-    );
-    expect(html).toContain('<h1>Create your account</h1>');
-    expect(html).toContain('error:DIFFERENT-OAUTH');
-    expect(html).not.toContain('Your account is unchanged');
-    expect(mockRedirect).not.toHaveBeenCalled();
-  });
-
   it('warns on a local-only sign-out instead of redirecting straight to the start route', async () => {
     const html = renderToStaticMarkup(
       await SignInPage({
@@ -282,51 +259,5 @@ describe('SignInPage', () => {
       );
       expect(html).not.toContain('Signed out of this browser');
     }
-  });
-
-  it('shows the local-only notice above the rollback sign-in form', async () => {
-    Object.assign(process.env, { UTS_BROWSER_SESSIONS: undefined });
-    const html = renderToStaticMarkup(
-      await SignInPage({ searchParams: Promise.resolve({ signout_scope: 'local' }) })
-    );
-    expect(html).toContain(
-      'Signed out of this browser. Sign-out on other browsers was not confirmed.'
-    );
-    expect(html).toContain('<h1>Welcome.</h1>');
-  });
-
-  it('serves the NextAuth create form for ?signup=true where UTS browser sessions are off', async () => {
-    Object.assign(process.env, { UTS_BROWSER_SESSIONS: undefined });
-    const html = renderToStaticMarkup(
-      await SignInPage({
-        searchParams: Promise.resolve({ signup: 'true', callbackPath: '/profile' }),
-      })
-    );
-    expect(html).toContain('<h1>Create your account</h1>');
-    expect(html).not.toContain('/api/auth/uts/start');
-    expect(mockRedirect).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ['the switch is off', { UTS_BROWSER_SESSIONS: undefined }],
-    ['the switch has any other value', { UTS_BROWSER_SESSIONS: 'true' }],
-    [
-      'a preview deployment serves no UTS sign-in',
-      { VERCEL: '1', VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' },
-    ],
-  ])('serves the NextAuth sign-in form, never a UTS start, when %s', async (_case, env) => {
-    Object.assign(process.env, env);
-    for (const searchParams of [{}, { callbackPath: '/profile' }, { error: 'OAuthCallback' }]) {
-      const html = renderToStaticMarkup(
-        await SignInPage({ searchParams: Promise.resolve(searchParams) })
-      );
-      expect(html).toContain('<h1>Welcome.</h1>');
-      expect(html).not.toContain('/api/auth/uts/start');
-    }
-    const sso = renderToStaticMarkup(
-      await SignInPage({ searchParams: Promise.resolve({ sso: 'true' }) })
-    );
-    expect(sso).toContain('<h1>Enterprise SSO</h1>');
-    expect(mockRedirect).not.toHaveBeenCalled();
   });
 });

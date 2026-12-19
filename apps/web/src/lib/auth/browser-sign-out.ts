@@ -1,19 +1,14 @@
 'use client';
 
 import { createContext, useCallback, useContext, useRef } from 'react';
-import { signOut } from 'next-auth/react';
 import { toast } from 'sonner';
 import { z } from 'zod';
 import { LOCAL_SIGN_OUT_SCOPE, SIGN_OUT_SCOPE_PARAM } from '@/lib/auth/sign-out-scope';
 
-/**
- * The session family of this deployment's browser pages, as the root layout decides it from
- * `UTS_BROWSER_SESSIONS`: `nextauth`, NextAuth's own client as before; `uts`, the session the
- * server decides for either family, which never renews a NextAuth cookie.
- */
-export type BrowserSessionMode = 'nextauth' | 'uts' | 'unresolved';
+/** The browser session family (UTS is the sole browser session family). */
+export type BrowserSessionMode = 'uts';
 
-export const BrowserSessionModeContext = createContext<BrowserSessionMode>('nextauth');
+export const BrowserSessionModeContext = createContext<BrowserSessionMode>('uts');
 
 export function useBrowserSessionMode(): BrowserSessionMode {
   return useContext(BrowserSessionModeContext);
@@ -60,7 +55,6 @@ export type BrowserSignOutAttemptOptions = BrowserSignOutOptions & {
   onUnfinished?: () => void;
 };
 
-const REVOKE_PATH = '/api/auth/revoke-web-session';
 const END_PATH = '/api/auth/uts/end';
 
 /**
@@ -199,94 +193,9 @@ export function finishConfirmedSignOut(callbackUrl: string): void {
  * only that receipt; they never choose another account from the browser's newer cookies.
  */
 export async function signOutBrowser(
-  mode: BrowserSessionMode,
+  _mode: BrowserSessionMode,
   { callbackUrl, revokeAllBrowsers = false, expectedUserId }: BrowserSignOutOptions
 ): Promise<void> {
-  if (mode === 'unresolved') throw new SignOutUnfinishedError(null);
-  if (mode === 'nextauth') {
-    if (!revokeAllBrowsers && expectedUserId === undefined) {
-      await signOut({ callbackUrl });
-      return;
-    }
-    // A revocation that never answered is unfinished: the server session may still be live, so
-    // this browser keeps its cookies. A bound account may repeat the same request.
-    const response = await fetch(REVOKE_PATH, {
-      method: 'POST',
-      ...(expectedUserId === undefined
-        ? {}
-        : {
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(
-              revokeAllBrowsers ? { expectedUserId } : { expectedUserId, localOnly: true }
-            ),
-          }),
-    }).catch(() => {
-      throw new SignOutUnfinishedError(
-        null,
-        expectedUserId === undefined
-          ? undefined
-          : () =>
-              signOutBrowser('nextauth', {
-                callbackUrl,
-                revokeAllBrowsers,
-                expectedUserId,
-              })
-      );
-    });
-    // A scoped browser authority refuses the legacy route: keep every cookie so the UTS end can
-    // finish the sign-out this browser actually holds.
-    if (response.status === 409) {
-      if (await isSignOutAccountChanged(response)) throw new SignOutAccountChangedError();
-      throw new SignOutUnfinishedError(null);
-    }
-    // Only an affirmative revocation completes a global sign-out. Any other answer leaves the
-    // session live at the server, so the browser keeps its cookies and the control offers a retry
-    // instead of navigating away as if every browser had signed out.
-    if (!response.ok) {
-      throw new SignOutUnfinishedError(
-        retryAfterSeconds(response),
-        // A 503 retry repeats only an account this attempt was bound to. Without one, another tab
-        // may have signed in as someone else since, so a retry must be a fresh action rather than
-        // an automatic POST of whatever cookies now exist.
-        response.status === 503 && expectedUserId !== undefined
-          ? () =>
-              signOutBrowser('nextauth', {
-                callbackUrl,
-                revokeAllBrowsers,
-                expectedUserId,
-              })
-          : undefined
-      );
-    }
-    const body: unknown = await response.json().catch(() => null);
-    // Both answers confirm the server side is settled: `true` revoked live sessions, `false`
-    // proved this cookie names none (already ended elsewhere or expired). Either way this browser
-    // signs out; a 2xx that names neither leaves every cookie and offers no retry. Only the
-    // proven-local answer is marked, so a later page can tell it from a confirmed global sign-out.
-    const outcome = revocationOutcome(body);
-    if (outcome === null) throw new SignOutUnfinishedError(null);
-    const boundLocal = !revokeAllBrowsers && expectedUserId !== undefined;
-    // The route already confirmed this browser holds no live session for the bound account
-    // (either it expired this request's cookies or proved no live session existed on a bound
-    // local retry). A second NextAuth sign-out would be unbound and could clear a newer sign-in.
-    if (response.headers.get('x-kilo-session-cleared') === '1' && (outcome || boundLocal)) {
-      finishConfirmedSignOut(callbackUrl);
-      return;
-    }
-    if (boundLocal) throw new SignOutUnfinishedError(null);
-    // When a bound global revocation found no live session to revoke, preserve the account
-    // binding through the local-only path so another tab's newer sign-in is never cleared.
-    if (!outcome && expectedUserId !== undefined) {
-      await signOutBrowser('nextauth', {
-        callbackUrl: withLocalSignOutNotice(callbackUrl),
-        revokeAllBrowsers: false,
-        expectedUserId,
-      });
-      return;
-    }
-    await signOut({ callbackUrl: outcome ? callbackUrl : withLocalSignOutNotice(callbackUrl) });
-    return;
-  }
   const response = await postEnd({
     action: 'prepare',
     revokeAllBrowsers,

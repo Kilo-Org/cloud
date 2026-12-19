@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { browserSupportsWebAuthn, startAuthentication } from '@simplewebauthn/browser';
 import type { AuthenticationResponseJSON } from '@simplewebauthn/browser';
-import { signIn } from 'next-auth/react';
 import { z } from 'zod';
 
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
@@ -200,14 +199,7 @@ export async function runPasskeySignIn(
       }
       return { receipt };
     }
-    if (checkBrowserSession || typeof ticket !== 'string') {
-      // A 2xx without a ticket refused nothing about the credential, so a new
-      // attempt can still succeed.
-      throw new PasskeySignInError('expired');
-    }
-
-    await signIn('passkey', { ticket, callbackUrl });
-    return undefined;
+    throw new PasskeySignInError('expired');
   } catch (error) {
     if (error instanceof PasskeySignInError) {
       throw error;

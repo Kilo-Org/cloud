@@ -20,9 +20,9 @@ import { SESSION_CHECK_UNAVAILABLE_DIGEST } from '@kilocode/web-shared/lib/uts-b
 export function utsBrowserSessionEnvironment(
   runtime: Readonly<Record<string, string | undefined>> = process.env
 ): UtsEnvironment | null {
-  return runtime.UTS_BROWSER_SESSIONS === 'on'
-    ? utsBrowserSessionServingEnvironment(runtime)
-    : null;
+  const serving = utsBrowserSessionServingEnvironment(runtime);
+  if (serving === 'production') return 'production';
+  return runtime.UTS_BROWSER_SESSIONS === 'on' ? serving : null;
 }
 
 export function utsBrowserSessionServingEnvironment(

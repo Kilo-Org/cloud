@@ -21,12 +21,6 @@ const mockRedirect = jest.fn((url: string) => {
   throw new Error(`NEXT_REDIRECT:${url}`);
 });
 
-jest.mock('next-auth', () => ({
-  __esModule: true,
-  ...jest.requireActual('next-auth'),
-  getServerSession: (...args: unknown[]) => mockGetServerSession(...args),
-}));
-
 jest.mock('next/navigation', () => ({
   ...jest.requireActual('next/navigation'),
   redirect: (url: string) => mockRedirect(url),
@@ -36,6 +30,30 @@ jest.mock('next/navigation', () => ({
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/user/find-user-by-id');
   return { ...actual, findUserById: jest.fn(actual.findUserById) };
+});
+
+// Wrapped so the Vercel admin-network allowlist tests can keep local UTS browser sessions active while VERCEL=1.
+let overrideUtsServingEnv: 'development' | null | undefined;
+let overrideBrowserSessionSetup: unknown;
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session-config', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session-config');
+  return {
+    ...actual,
+    utsBrowserSessionServingEnvironment: (...args: unknown[]) =>
+      overrideUtsServingEnv !== undefined
+        ? overrideUtsServingEnv
+        : actual.utsBrowserSessionServingEnvironment(...args),
+  };
+});
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session');
+  return {
+    ...actual,
+    browserSessionSetup: (...args: unknown[]) =>
+      overrideBrowserSessionSetup !== undefined
+        ? overrideBrowserSessionSetup
+        : actual.browserSessionSetup(...args),
+  };
 });
 
 import { afterEach, beforeEach, describe, test, expect } from '@jest/globals';
@@ -73,7 +91,7 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { markOrganizationAsDeleted } from '@kilocode/web-shared/lib/organizations/organizations';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { scopedWebSessionCookie } from '@kilocode/web-shared/tests/helpers/scoped-web-session.helper';
-import { revokeWebSessionById } from '@kilocode/web-shared/lib/web-session-revocation';
+import * as browserSessionModule from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
 import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.server';
 
@@ -1421,7 +1439,7 @@ describe('browser sessions by deployment', () => {
     const result = await getUserFromAuth({ adminOnly: false });
 
     expect(result.user?.id).toBe(user.id);
-    expect(result.credential).toBe('session');
+    expect(result.credential).toBe('uts_session');
   });
 
   describe('apps/ai-gateway', () => {
@@ -1505,7 +1523,7 @@ describe('credential issuance authentication guards', () => {
   test('returns the verified browser authority expiry when requested', async () => {
     const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
     const webSessionId = crypto.randomUUID();
-    const expiresAt = new Date(Date.now() + 60_000);
+    const expiresAt = new Date(Math.floor(Date.now() / 1000) * 1000 + 60_000);
     await mockBrowserSession(user, { webSessionId, expiresAt });
 
     await expect(
@@ -1551,46 +1569,6 @@ describe('credential issuance authentication guards', () => {
     expect(result.authFailedResponse?.status).toBe(401);
   });
 
-  test('a locally revoked scoped session no longer resolves, another session still does', async () => {
-    const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
-    const revokedSessionId = crypto.randomUUID();
-    const liveSessionId = crypto.randomUUID();
-    await revokeWebSessionById(
-      user.id,
-      revokedSessionId,
-      new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
-    );
-
-    await mockBrowserSession(user, { webSessionId: revokedSessionId });
-    const replayed = await getUserFromSessionForCredentialIssuance();
-    expect(replayed.user).toBeNull();
-    expect(replayed.authFailedResponse?.status).toBe(401);
-
-    await mockBrowserSession(user, { webSessionId: liveSessionId });
-    const live = await getUserFromSessionForCredentialIssuance();
-    expect(live.user?.id).toBe(user.id);
-    expect(live.webSessionId).toBe(liveSessionId);
-  });
-
-  test('a locally revoked unscoped session no longer resolves, another session still does', async () => {
-    const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
-    const revokedSessionId = crypto.randomUUID();
-    const liveSessionId = crypto.randomUUID();
-    await revokeWebSessionById(
-      user.id,
-      revokedSessionId,
-      new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
-    );
-    await mockBrowserSession(user, { webSessionId: revokedSessionId });
-    const replayed = await getUserFromAuth({ adminOnly: false });
-    expect(replayed.user).toBeNull();
-    expect(replayed.authFailedResponse?.status).toBe(401);
-
-    await mockBrowserSession(user, { webSessionId: liveSessionId });
-    const live = await getUserFromAuth({ adminOnly: false });
-    expect(live.user?.id).toBe(user.id);
-  });
-
   test('does not authorize blocked users for credential issuance', async () => {
     const user = await insertTestUser({ blocked_reason: 'blocked for test' });
     await mockBrowserSession(user);
@@ -1613,78 +1591,6 @@ describe('credential issuance authentication guards', () => {
 
     expect(result.user).toBeNull();
     expect(result.authFailedResponse?.status).toBe(403);
-  });
-
-  test('reads a legacy session from supplied request headers without ambient request APIs', async () => {
-    const originalSetting = process.env.UTS_BROWSER_SESSIONS;
-    delete process.env.UTS_BROWSER_SESSIONS;
-    try {
-      const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
-      const requestHeaders = new Headers({
-        cookie: 'next-auth.session-token=test-session',
-        'x-pathname': '/profile',
-      });
-      mockHeaders.mockImplementation(async () => {
-        throw new Error('headers() must not be read when requestHeaders are supplied');
-      });
-      mockGetServerSession.mockResolvedValue({
-        kiloUserId: user.id,
-        webSessionPepper: 'current-web-session-pepper',
-      });
-
-      const result = await getUserFromSessionForCredentialIssuance({
-        DANGEROUS_allowBlockedUsers: true,
-        requestHeaders,
-      });
-
-      expect(result.user?.id).toBe(user.id);
-      expect(mockGetServerSession).toHaveBeenCalledTimes(1);
-      const call = mockGetServerSession.mock.calls[0] ?? [];
-      // NextAuth's one-argument overload reads ambient headers instead of the captured request.
-      expect(call).toHaveLength(3);
-      expect(call[0]).toMatchObject({
-        headers: { cookie: 'next-auth.session-token=test-session' },
-      });
-    } finally {
-      if (originalSetting === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-      else process.env.UTS_BROWSER_SESSIONS = originalSetting;
-    }
-  });
-
-  test('captures request headers once for a legacy session read without ambient request APIs', async () => {
-    const originalSetting = process.env.UTS_BROWSER_SESSIONS;
-    delete process.env.UTS_BROWSER_SESSIONS;
-    try {
-      const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
-      const requestHeaders = new Headers({
-        cookie: 'next-auth.session-token=test-session',
-        'x-pathname': '/profile',
-      });
-      mockHeaders.mockImplementation(async () => {
-        throw new Error('headers() must not be read after the initial capture');
-      });
-      mockHeaders.mockResolvedValueOnce(requestHeaders);
-      mockGetServerSession.mockResolvedValue({
-        kiloUserId: user.id,
-        webSessionPepper: 'current-web-session-pepper',
-      });
-
-      const result = await getUserFromSessionForCredentialIssuance({
-        DANGEROUS_allowBlockedUsers: true,
-      });
-
-      expect(result.user?.id).toBe(user.id);
-      expect(mockHeaders).toHaveBeenCalledTimes(1);
-      expect(mockGetServerSession).toHaveBeenCalledTimes(1);
-      const call = mockGetServerSession.mock.calls[0] ?? [];
-      expect(call).toHaveLength(3);
-      expect(call[0]).toMatchObject({
-        headers: { cookie: 'next-auth.session-token=test-session' },
-      });
-    } finally {
-      if (originalSetting === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-      else process.env.UTS_BROWSER_SESSIONS = originalSetting;
-    }
   });
 
   test('treats a retired NextAuth cookie from captured request headers without ambient request APIs', async () => {
@@ -2564,7 +2470,7 @@ describe('binary step-up enforcement (REST)', () => {
     const result = await getUserFromAuth({ adminOnly: true });
 
     expect(result.user).toMatchObject({ id: admin.id, is_admin: true });
-    expect(result.credential).toBe('session');
+    expect(result.credential).toBe('uts_session');
   });
 });
 
@@ -2573,6 +2479,19 @@ describe('admin network allowlist (REST)', () => {
   const originalNetworks = process.env.ADMIN_ALLOWED_NETWORKS;
 
   beforeEach(() => {
+    const devRuntime = new Proxy(process.env, {
+      get(target, prop) {
+        if (prop === 'VERCEL') return undefined;
+        if (prop === 'UTS_BROWSER_SESSIONS') return 'on';
+        return Reflect.get(target, prop);
+      },
+    });
+    overrideUtsServingEnv = 'development';
+    overrideBrowserSessionSetup = browserSessionModule.browserSessionSetup(
+      devRuntime,
+      undefined,
+      'existing'
+    );
     process.env.VERCEL = '1';
     process.env.ADMIN_ALLOWED_NETWORKS = '203.0.113.0/24';
     setAdminStepUpEnabled(false);
@@ -2580,6 +2499,8 @@ describe('admin network allowlist (REST)', () => {
   });
 
   afterEach(() => {
+    overrideUtsServingEnv = undefined;
+    overrideBrowserSessionSetup = undefined;
     const env: Record<string, string | undefined> = process.env;
     for (const [key, value] of [
       ['VERCEL', originalVercel],

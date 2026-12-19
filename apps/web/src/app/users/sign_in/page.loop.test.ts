@@ -1,5 +1,4 @@
 import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
 import SignInPage from './page';
 
 const mockRedirect = jest.fn((path: string) => {
@@ -12,9 +11,6 @@ jest.mock('next/navigation', () => ({ redirect: (path: string) => mockRedirect(p
 jest.mock('next/headers', () => ({ headers: () => mockHeaders() }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getBrowserSessionState: () => mockBrowserState(),
-}));
-jest.mock('@/components/auth/SignInForm', () => ({
-  SignInForm: ({ title }: { title: string }) => React.createElement('h1', null, title),
 }));
 jest.mock('@/components/auth/AuthPageLayout', () => ({
   AuthPageLayout: ({ children }: { children: React.ReactNode }) =>
@@ -88,13 +84,5 @@ describe('a bound but dead UTS handle stays on the UTS entry', () => {
     await expect(SignInPage({ searchParams: Promise.resolve({}) })).rejects.toThrow(
       'redirect:/users/after-sign-in'
     );
-  });
-
-  it('renders the NextAuth form where the deployment does not serve UTS', async () => {
-    Object.assign(process.env, { UTS_BROWSER_SESSIONS: undefined });
-    const html = renderToStaticMarkup(await SignInPage({ searchParams: Promise.resolve({}) }));
-    expect(html).toContain('<h1>Welcome.</h1>');
-    expect(mockBrowserState).not.toHaveBeenCalled();
-    expect(mockRedirect).not.toHaveBeenCalled();
   });
 });

@@ -1,5 +1,10 @@
 import 'server-only';
-import type { Account } from 'next-auth';
+type OAuthAccountLike = {
+  type?: string;
+  provider: string;
+  providerAccountId: string;
+  id_token?: string | null;
+};
 import { randomUUID } from 'node:crypto';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
@@ -110,10 +115,13 @@ type Receipt = {
   receiptOrder?: string;
   sourceEnvironment?: UtsEnvironment;
 };
-const oauthReceipts = new WeakMap<Account, { id: string; result: Promise<Receipt | undefined> }>();
+const oauthReceipts = new WeakMap<
+  OAuthAccountLike,
+  { id: string; result: Promise<Receipt | undefined> }
+>();
 
 /** Starts the primary receipt, but does not wait on it in the auth response path. */
-export function noteUtsAuthMethodReceipt(account: Account | null): string | undefined {
+export function noteUtsAuthMethodReceipt(account: OAuthAccountLike | null): string | undefined {
   const environment = utsBrowserSessionServingEnvironment();
   if (account?.type !== 'oauth' || !readProofEnabled() || environment === null) return;
   const provider = utsAuthMethodProofSchema.shape.provider.safeParse(account.provider).data;
@@ -176,17 +184,19 @@ export function noteUtsAuthMethodReceipt(account: Account | null): string | unde
   return id;
 }
 
-export function utsAuthMethodReceipt(account: Account): Promise<Receipt | undefined> | undefined {
+export function utsAuthMethodReceipt(
+  account: OAuthAccountLike
+): Promise<Receipt | undefined> | undefined {
   return oauthReceipts.get(account)?.result;
 }
 
-export function utsAuthReceiptHandoffId(account: Account): string | undefined {
+export function utsAuthReceiptHandoffId(account: OAuthAccountLike): string | undefined {
   return oauthReceipts.get(account)?.id;
 }
 
 export async function observeUtsAuthMethod(
   method: Method,
-  account: Account,
+  account: OAuthAccountLike,
   profile: unknown,
   githubEmails: () => Promise<unknown>,
   receipt: Receipt

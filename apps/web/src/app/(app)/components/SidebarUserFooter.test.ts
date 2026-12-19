@@ -20,9 +20,6 @@ jest.mock('@/lib/trpc/utils', () => ({
   useRawTRPCClient: () => ({ factory: { uiAccess: { query: mockFactoryQuery } } }),
 }));
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: mockPush }) }));
-jest.mock('next-auth/react', () => ({
-  signOut: (...args: unknown[]) => mockSignOut(...args),
-}));
 jest.mock('sonner', () => ({
   toast: { error: (...args: unknown[]) => mockToastError(...args) },
 }));
@@ -465,10 +462,15 @@ it('binds the footer sign-out to the rendered account so a newer sign-in is neve
     });
 
     // The retry names the account this footer rendered, so the replacement session stays intact.
-    expect(fetchSpy).toHaveBeenCalledWith('/api/auth/revoke-web-session', {
+    expect(fetchSpy).toHaveBeenCalledWith('/api/auth/uts/end', {
       method: 'POST',
+      cache: 'no-store',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ expectedUserId: user.id }),
+      body: JSON.stringify({
+        action: 'prepare',
+        revokeAllBrowsers: true,
+        expectedUserId: user.id,
+      }),
     });
     expect(mockSignOut).not.toHaveBeenCalled();
   } finally {

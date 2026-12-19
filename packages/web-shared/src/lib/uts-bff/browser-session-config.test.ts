@@ -16,8 +16,9 @@ describe('utsBrowserSessionEnvironment', () => {
     [{ UTS_BROWSER_SESSIONS: 'on' }, 'development'],
     [{ UTS_BROWSER_SESSIONS: 'on', VERCEL: '1' }, null],
     [{ UTS_BROWSER_SESSIONS: 'on', VERCEL: '1', VERCEL_ENV: 'production' }, null],
+    [{ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' }, 'production'],
     [
-      { UTS_BROWSER_SESSIONS: 'on', VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' },
+      { UTS_BROWSER_SESSIONS: 'off', VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' },
       'production',
     ],
     [{ UTS_BROWSER_SESSIONS: 'on', VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }, null],
@@ -33,30 +34,26 @@ describe('utsBrowserSessionEnvironment', () => {
       null,
     ],
     [{ UTS_BROWSER_SESSIONS: 'on', VERCEL_TARGET_ENV: 'staging' }, null],
-    [{ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' }, null],
   ])('%j serves %s', (runtime, expected) => {
     expect(utsBrowserSessionEnvironment(runtime)).toBe(expected);
   });
 });
 
-test('switch-off serving is limited to registered deployments without enabling issuance', () => {
-  const production = {
-    UTS_BROWSER_SESSIONS: 'off',
-    VERCEL_ENV: 'production',
-    VERCEL_TARGET_ENV: 'production',
-  };
-  expect(utsBrowserSessionEnvironment(production)).toBeNull();
-  expect(utsBrowserSessionServingEnvironment(production)).toBe('production');
+test('utsBrowserSessionServingEnvironment identifies registered deployments', () => {
   expect(
     utsBrowserSessionServingEnvironment({
-      UTS_BROWSER_SESSIONS: 'off',
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+    })
+  ).toBe('production');
+  expect(
+    utsBrowserSessionServingEnvironment({
       VERCEL_ENV: 'preview',
       VERCEL_TARGET_ENV: 'staging',
     })
   ).toBeNull();
   expect(
     utsBrowserSessionServingEnvironment({
-      UTS_BROWSER_SESSIONS: 'off',
       VERCEL_ENV: 'preview',
       VERCEL_TARGET_ENV: 'preview',
     })

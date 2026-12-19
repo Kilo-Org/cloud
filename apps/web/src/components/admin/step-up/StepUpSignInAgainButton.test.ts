@@ -1,24 +1,27 @@
-const mockNextAuthSignOut = jest.fn(async (_options: { callbackUrl: string }) => undefined);
-// The page's NextAuth session, read live through the real provider hooks: the rendered account a
-// real parent would expose, which a test can change between presses.
+// The page's UTS viewer, read live through the provider hook so a test can change it between presses.
 const mockViewer: {
   status: 'authenticated' | 'unauthenticated' | 'loading';
-  id: string | undefined;
   kiloUserId: string | undefined;
-} = { status: 'authenticated', id: undefined, kiloUserId: undefined };
+} = { status: 'authenticated', kiloUserId: undefined };
 
-jest.mock('next-auth/react', () => {
-  const { createContext } = jest.requireActual<typeof ReactModule>('react');
+jest.mock('@/components/auth/UtsSessionProvider', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@/components/auth/UtsSessionProvider'
+  );
+  const { useRef } = jest.requireActual<typeof ReactModule>('react');
   return {
-    signOut: (options: { callbackUrl: string }) => mockNextAuthSignOut(options),
-    SessionContext: createContext({
-      get status() {
-        return mockViewer.status;
-      },
-      get data() {
-        return { kiloUserId: mockViewer.kiloUserId, user: { id: mockViewer.id } };
-      },
-    }),
+    ...actual,
+    usePinnedViewerUserId: (expectedUserId: string | undefined) => {
+      const pinned = useRef<string | undefined>(undefined);
+      const candidate = expectedUserId ?? mockViewer.kiloUserId;
+      if (pinned.current === undefined && candidate !== undefined) {
+        pinned.current = candidate;
+      }
+      return {
+        pinnedUserId: pinned.current,
+        identityPending: expectedUserId === undefined && mockViewer.status === 'loading',
+      };
+    },
   };
 });
 jest.mock('next/navigation', () => ({ usePathname: () => '/admin/users' }));
@@ -122,7 +125,6 @@ const DOM_GLOBALS = [
   'IS_REACT_ACT_ENVIRONMENT',
 ] as const;
 
-const REVOKE = '/api/auth/revoke-web-session';
 const END = '/api/auth/uts/end';
 const END_RECEIPT = 'r'.repeat(43);
 const CALLBACK = '/users/sign_in?callbackPath=%2Fadmin%2Fusers';
@@ -149,9 +151,7 @@ describe('StepUpSignInAgainButton', () => {
     assign.mockClear();
     replaceState.mockClear();
     setItem.mockClear();
-    mockNextAuthSignOut.mockClear();
     mockViewer.status = 'authenticated';
-    mockViewer.id = undefined;
     mockViewer.kiloUserId = undefined;
   });
 
@@ -161,16 +161,13 @@ describe('StepUpSignInAgainButton', () => {
     options: {
       expectedUserId?: string;
       viewerId?: string;
-      viewerSubject?: string;
       viewerStatus?: 'authenticated' | 'unauthenticated' | 'loading';
-      revoked?: boolean;
       revokeAllBrowsers?: boolean;
       callbackPath?: string;
       interstitialUrl?: URL;
     } = {}
   ) {
     mockViewer.status = options.viewerStatus ?? 'authenticated';
-    mockViewer.id = options.viewerSubject;
     mockViewer.kiloUserId = options.viewerId;
     const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
     const globals = globalThis as unknown as Record<string, unknown>;
@@ -229,11 +226,6 @@ describe('StepUpSignInAgainButton', () => {
       }
       if (path === END && body?.action === 'commit') {
         return new Response(JSON.stringify({ status: 'ended' }), { status: 200 });
-      }
-      if (path === REVOKE) {
-        return new Response(JSON.stringify({ success: true, revoked: options.revoked ?? true }), {
-          status: 200,
-        });
       }
       return new Response('{}', { status: 200 });
     });
@@ -319,7 +311,6 @@ describe('StepUpSignInAgainButton', () => {
     expect(posted()).toEqual([END]);
     expect(assign).not.toHaveBeenCalled();
     expect(setItem).not.toHaveBeenCalled();
-    expect(mockNextAuthSignOut).not.toHaveBeenCalled();
     expect(button.disabled).toBe(false);
     expect(button.textContent).toBe('Sign out and sign in again');
 
@@ -328,7 +319,6 @@ describe('StepUpSignInAgainButton', () => {
     expect(posted()).toEqual([END, END, END]);
     expect(setItem).toHaveBeenCalledTimes(1);
     expect(assign).toHaveBeenCalledWith(CALLBACK);
-    expect(mockNextAuthSignOut).not.toHaveBeenCalled();
   });
 
   it('under UTS an end UTS did not confirm stays on the page and tells no peer tab', async () => {
@@ -341,63 +331,6 @@ describe('StepUpSignInAgainButton', () => {
     expect(button.disabled).toBe(false);
   });
 
-  it('under NextAuth an unconfirmed revocation keeps the session, and the control retries', async () => {
-    const button = await mount('nextauth', [503, 200], { revokeAllBrowsers: true });
-
-    await press(button);
-    expect(posted()).toEqual([REVOKE]);
-    expect(mockNextAuthSignOut).not.toHaveBeenCalled();
-    expect(assign).not.toHaveBeenCalled();
-    expect(setItem).not.toHaveBeenCalled();
-    expect(button.disabled).toBe(false);
-
-    // The same control retries the revocation, and only its confirmation signs out.
-    await press(button);
-    expect(posted()).toEqual([REVOKE, REVOKE]);
-    expect(mockNextAuthSignOut).toHaveBeenCalledWith({ callbackUrl: CALLBACK });
-  });
-
-  it('under NextAuth a 500 revocation also stays on the page', async () => {
-    const button = await mount('nextauth', [500], { revokeAllBrowsers: true });
-
-    await press(button);
-    expect(posted()).toEqual([REVOKE]);
-    expect(mockNextAuthSignOut).not.toHaveBeenCalled();
-    expect(button.disabled).toBe(false);
-  });
-
-  it('under NextAuth a revocation whose request never answers keeps the session and the control', async () => {
-    const button = await mount('nextauth', ['network', 200], { revokeAllBrowsers: true });
-
-    await press(button);
-    expect(posted()).toEqual([REVOKE]);
-    // The server session may still be live: neither this browser nor its cookies are discarded.
-    expect(mockNextAuthSignOut).not.toHaveBeenCalled();
-    expect(assign).not.toHaveBeenCalled();
-    expect(setItem).not.toHaveBeenCalled();
-    expect(button.disabled).toBe(false);
-
-    // Only the retry's settled revocation signs this browser out.
-    await press(button);
-    expect(posted()).toEqual([REVOKE, REVOKE]);
-    expect(mockNextAuthSignOut).toHaveBeenCalledWith({ callbackUrl: CALLBACK });
-  });
-
-  it('binds the revocation to the account the page rendered', async () => {
-    const button = await mount('nextauth', [200], {
-      expectedUserId: 'synthetic-account',
-      revokeAllBrowsers: true,
-    });
-
-    await press(button);
-    expect(posted()).toEqual([REVOKE]);
-    const [, init] = fetchSpy?.mock.calls[0] ?? [];
-    expect(init?.headers).toEqual({ 'content-type': 'application/json' });
-    expect(typeof init?.body).toBe('string');
-    expect(JSON.parse(String(init?.body))).toEqual({ expectedUserId: 'synthetic-account' });
-    expect(mockNextAuthSignOut).toHaveBeenCalledWith({ callbackUrl: CALLBACK });
-  });
-
   function sentBodies(): unknown[] {
     return (
       fetchSpy?.mock.calls.map(([, init]) =>
@@ -406,27 +339,12 @@ describe('StepUpSignInAgainButton', () => {
     );
   }
 
-  it('under NextAuth binds the revocation to the canonical Kilo account, not the OAuth subject', async () => {
-    const button = await mount('nextauth', [200], {
-      viewerSubject: 'oauth-provider-sub',
-      viewerId: 'kilo-canonical-id',
-      revokeAllBrowsers: true,
-    });
-
-    await press(button);
-    // In NextAuth `id` is the provider's `sub`, which names no Kilo account: the revocation must
-    // carry `kiloUserId`, the canonical account in both session families.
-    expect(sentBodies()).toEqual([{ expectedUserId: 'kilo-canonical-id' }]);
-    expect(mockNextAuthSignOut).toHaveBeenCalledWith({ callbackUrl: CALLBACK });
-  });
-
   it('stays closed while the viewer identity loads, so no unbound sign-out starts', async () => {
-    const button = await mount('nextauth', [200], { viewerStatus: 'loading' });
+    const button = await mount('uts', [200, 200], { viewerStatus: 'loading' });
 
     expect(button.disabled).toBe(true);
     await press(button);
     expect(posted()).toEqual([]);
-    expect(mockNextAuthSignOut).not.toHaveBeenCalled();
   });
 
   it('pins the rendered account so a newer sign-in is refused while the retry keeps the original', async () => {
@@ -446,49 +364,6 @@ describe('StepUpSignInAgainButton', () => {
     // The newer session is never ended, and this page never leaves for it.
     expect(assign).not.toHaveBeenCalled();
     expect(setItem).not.toHaveBeenCalled();
-    expect(mockNextAuthSignOut).not.toHaveBeenCalled();
-    expect(button.disabled).toBe(false);
-  });
-
-  it('under NextAuth a session_changed refusal leaves the replacement session intact', async () => {
-    const button = await mount('nextauth', [409], {
-      expectedUserId: 'user-a',
-      revokeAllBrowsers: true,
-    });
-
-    await press(button);
-    expect(sentBodies()).toEqual([{ expectedUserId: 'user-a' }]);
-    // The route revoked nothing: neither this browser's NextAuth session nor its location moves.
-    expect(mockNextAuthSignOut).not.toHaveBeenCalled();
-    expect(assign).not.toHaveBeenCalled();
-    expect(setItem).not.toHaveBeenCalled();
-    expect(button.disabled).toBe(false);
-  });
-
-  it('under NextAuth a proven local-only revocation marks the callback', async () => {
-    const button = await mount('nextauth', [200], { revoked: false, revokeAllBrowsers: true });
-
-    await press(button);
-    expect(mockNextAuthSignOut).toHaveBeenCalledWith({
-      callbackUrl: `${CALLBACK}&signout_scope=local`,
-    });
-  });
-
-  it('under NextAuth a bound global revocation with revoked:false stays bound on the local fallback', async () => {
-    const button = await mount('nextauth', [200, 409], {
-      revoked: false,
-      expectedUserId: 'user-a',
-      revokeAllBrowsers: true,
-    });
-
-    await press(button);
-    expect(sentBodies()).toEqual([
-      { expectedUserId: 'user-a' },
-      { expectedUserId: 'user-a', localOnly: true },
-    ]);
-    // A newer account signed in before the local fallback: raw NextAuth signOut must never run.
-    expect(mockNextAuthSignOut).not.toHaveBeenCalled();
-    expect(assign).not.toHaveBeenCalled();
     expect(button.disabled).toBe(false);
   });
 
@@ -526,14 +401,5 @@ describe('StepUpSignInAgainButton', () => {
       expectedUserId: 'user-a',
     });
     expect(assign).toHaveBeenCalledWith(CALLBACK);
-  });
-
-  it('by default under NextAuth signs out locally without any revocation request', async () => {
-    const button = await mount('nextauth', [200]);
-
-    await press(button);
-
-    expect(posted()).toEqual([]);
-    expect(mockNextAuthSignOut).toHaveBeenCalledWith({ callbackUrl: CALLBACK });
   });
 });

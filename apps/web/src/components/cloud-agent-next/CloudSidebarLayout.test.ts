@@ -396,7 +396,7 @@ async function mountLayout(
     organizationId?: string;
     children?: ReactNode;
   },
-  browserMode: BrowserSessionMode = 'nextauth'
+  browserMode: BrowserSessionMode = 'uts'
 ): Promise<MountedLayout> {
   const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
   const previous = {
@@ -724,7 +724,7 @@ describe('CloudSidebarLayout recentRepositories query input', () => {
 
 it.each([
   ['unauthenticated', 'uts', { status: 'unauthenticated', family: null }],
-  ['unresolved', 'unresolved', null],
+  ['unresolved', 'uts', null],
 ] as const)(
   'does not start an account-wide roster from an organization view (%s)',
   async (_name, mode, status) => {
@@ -755,42 +755,6 @@ it('queries the exact organization roster for confirmed UTS', async () => {
       expect.objectContaining({ enabled: true, input: { organizationId } })
     );
     expect(rosterRequests).not.toContainEqual(expect.objectContaining({ input: undefined }));
-  } finally {
-    mounted.cleanup();
-  }
-});
-
-it('queries and refreshes only the exact organization roster for confirmed legacy auth', async () => {
-  mockLegacyStatus = 'authenticated';
-  mockRelayEnabled = true;
-  mockOnSystemEvent.mockClear();
-  mockRosterRefetch.mockClear();
-  const mounted = await mountLayout({ currentUserId, organizationId });
-  try {
-    const rosterRequests = mockUseQueryCalls.filter(
-      call => call.__testKind === 'activeSessions.list'
-    );
-    expect(rosterRequests).toContainEqual(
-      expect.objectContaining({ enabled: true, input: { organizationId } })
-    );
-    expect(rosterRequests).not.toContainEqual(expect.objectContaining({ input: undefined }));
-    // The roster keeps the exact organization query; every relay event
-    // reconciles it with its own read, as at base.
-    if (mockOnSystemEvent.mock.calls.length === 0)
-      throw new Error('Legacy roster did not subscribe to relay events');
-    const rosterListener = mockOnSystemEvent.mock.calls[0][0];
-    await act(async () => {
-      rosterListener({ event: 'sessions.list', data: { sessions: [] } });
-    });
-    expect(mockRosterRefetch).toHaveBeenCalledWith({ cancelRefetch: false });
-    mockRosterRefetch.mockClear();
-    await act(async () => {
-      rosterListener({
-        event: 'sessions.heartbeat',
-        data: { connectionId: 'conn-1', sessions: [] },
-      });
-    });
-    expect(mockRosterRefetch).toHaveBeenCalledWith({ cancelRefetch: false });
   } finally {
     mounted.cleanup();
   }

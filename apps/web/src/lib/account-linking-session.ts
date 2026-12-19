@@ -93,7 +93,7 @@ export async function createAccountLinkingSession(params: {
       const auth = await getUserFromSessionForCredentialIssuance();
       if (auth.user?.id === existingUserId && auth.webSessionId === params.webSessionId) {
         unboundSession = {
-          family: auth.browserSessionFamily ?? 'nextauth',
+          family: auth.browserSessionFamily ?? 'uts',
           userId: existingUserId,
           webSessionId: params.webSessionId,
           webSessionPepper: auth.webSessionPepper ?? null,

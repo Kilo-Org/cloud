@@ -32,11 +32,6 @@ jest.mock('next/headers', () => ({
   headers: () => Promise.resolve(new Headers()),
   cookies: jest.fn(),
 }));
-jest.mock('next-auth', () => ({
-  __esModule: true,
-  ...jest.requireActual<Record<string, unknown>>('next-auth'),
-  getServerSession: () => Promise.resolve(null),
-}));
 jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
   ...jest.requireActual<Record<string, unknown>>(
     '@kilocode/web-shared/lib/user/kilo-api-uts-transport'

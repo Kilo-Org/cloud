@@ -5,7 +5,7 @@
  * device that skips the latter keeps receiving notifications for an account it
  * was just told it cannot use. The web logout route admits a blocked account
  * for the same session cleanup
- * (`apps/web/src/app/api/auth/revoke-web-session/route.ts`).
+ * (`apps/web/src/app/api/auth/uts/end/route.ts`).
  *
  * Each of the three only deletes rows where `user_id` is the caller's own
  * (`apps/web/src/routers/user-router.ts` `revokeCurrentDeviceSession` /

@@ -27,9 +27,5 @@
       "@kilocode/encryption": ["../encryption/src/index.ts"]
     }
   },
-  "include": [
-    "src/**/*",
-    "../web-shared/src/types/next-auth.d.ts",
-    "../web-shared/src/types/next-page.d.ts"
-  ]
+  "include": ["src/**/*", "../web-shared/src/types/next-page.d.ts"]
 }

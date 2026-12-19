@@ -16,11 +16,6 @@ const mockBalance = jest.fn();
 const mockDeviceSession = jest.fn();
 const mockSsoPolicy = jest.fn();
 jest.mock('next/headers', () => ({ headers: () => mockHeaders(), cookies: jest.fn() }));
-jest.mock('next-auth', () => ({
-  __esModule: true,
-  default: jest.fn(),
-  getServerSession: jest.fn(),
-}));
 jest.mock('@/lib/user', () => ({}));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
   findUserById: (...args: unknown[]) => mockFindUser(...args),

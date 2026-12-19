@@ -33,10 +33,7 @@ const discoveryError = (
   run(
     Effect.flip(remoteMcpSignIn(oauthServerFor(publicServer), { fetch: calls.fetch, authProvider }))
   );
-const frozenProvider = (
-  base: RemoteMcpOAuthProvider,
-  redirected: URL[]
-): RemoteMcpOAuthProvider =>
+const frozenProvider = (base: RemoteMcpOAuthProvider, redirected: URL[]): RemoteMcpOAuthProvider =>
   Object.freeze({
     redirectUrl: base.redirectUrl,
     clientMetadata: base.clientMetadata,

@@ -986,6 +986,66 @@ async function runGitApply(
   return runGitApplyStreaming(workspacePath, [patch], extraArgs, signal, env);
 }
 
+async function verifyPatchTouchesOnlyPaths(
+  workspacePath: string,
+  patch: string,
+  allowedPaths: ReadonlySet<string>,
+  signal?: AbortSignal,
+  env?: NodeJS.ProcessEnv
+): Promise<boolean> {
+  signal?.throwIfAborted();
+  const proc = Bun.spawn(['git', 'apply', '--numstat', '-z', '--allow-empty'], {
+    cwd: workspacePath,
+    stdin: 'pipe',
+    stdout: 'pipe',
+    stderr: 'pipe',
+    signal,
+    env,
+  });
+  const stdoutPromise = new Response(proc.stdout).text().catch(() => '');
+  const stderrPromise = new Response(proc.stderr).text().catch(() => '');
+  try {
+    await proc.stdin.write(patch);
+    await proc.stdin.flush();
+    await proc.stdin.end();
+  } catch {
+    try {
+      proc.kill();
+    } catch {
+      // already exited
+    }
+    try {
+      await proc.stdin.end();
+    } catch {
+      // stdin is already closed or the child was killed
+    }
+  }
+  const exitCode = await proc.exited;
+  const [stdout] = await Promise.all([stdoutPromise, stderrPromise.then(() => undefined)]);
+  signal?.throwIfAborted();
+
+  const tokens = stdout.split('\0');
+  if (tokens.length > 0 && tokens[tokens.length - 1] === '') tokens.pop();
+  const paths: string[] = [];
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index]!;
+    const match = /^(\d+|-)\t(\d+|-)\t(.*)$/.exec(token);
+    if (!match) return false;
+    const tokenPath = match[3]!;
+    if (tokenPath.length > 0) {
+      paths.push(tokenPath);
+    } else {
+      const oldPath = tokens[++index];
+      const newPath = tokens[++index];
+      if (oldPath === undefined || newPath === undefined) return false;
+      paths.push(oldPath, newPath);
+    }
+  }
+  if (exitCode !== 0) return false;
+  if (paths.length === 0) return true;
+  return paths.every(filePath => allowedPaths.has(filePath));
+}
+
 function describePatch(patch: string): string {
   const eofMarkers = patch.match(/^\\ No newline at end of file(?:\r?\n|$)/gm)?.length ?? 0;
   const absoluteHeaders =
@@ -1007,6 +1067,7 @@ function logPatchMetadata(file: string, phase: 'raw' | 'normalized', patch: stri
 }
 
 function resolveWorkspaceRelativePath(workspacePath: string, file: string): string | null {
+  if (/[\0\r\n]/.test(file)) return null;
   const resolvedWorkspace = path.resolve(workspacePath);
   const resolvedFile = path.resolve(resolvedWorkspace, file);
   const relativeFile = path.relative(resolvedWorkspace, resolvedFile);
@@ -1020,8 +1081,116 @@ function resolveWorkspaceRelativePath(workspacePath: string, file: string): stri
   ) {
     return null;
   }
+  if (normalizedFile.split('/').some(segment => segment.toLowerCase() === '.git')) {
+    return null;
+  }
 
   return normalizedFile;
+}
+
+type WorkspaceTargetCheck =
+  | { ok: true; root: string; filePath: string; missingDirectories: string[] }
+  | { ok: false };
+
+function isWithinWorkspaceRoot(root: string, candidate: string): boolean {
+  return candidate === root || candidate.startsWith(`${root}${path.sep}`);
+}
+
+function inspectWorkspaceTarget(workspacePath: string, relativeFile: string): WorkspaceTargetCheck {
+  let root: string;
+  try {
+    root = fs.realpathSync(path.resolve(workspacePath));
+  } catch {
+    return { ok: false };
+  }
+  const segments = relativeFile.split('/').filter(segment => segment.length > 0);
+  if (segments.length === 0) return { ok: false };
+
+  let current = root;
+  for (let index = 0; index < segments.length; index++) {
+    const segment = segments[index]!;
+    const isLeaf = index === segments.length - 1;
+    const next = path.join(current, segment);
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(next);
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return { ok: false };
+      let realAncestor: string;
+      try {
+        realAncestor = fs.realpathSync(current);
+      } catch {
+        return { ok: false };
+      }
+      if (!isWithinWorkspaceRoot(root, realAncestor)) return { ok: false };
+      const missingDirectories: string[] = [];
+      let dir = current;
+      for (let rest = index; rest < segments.length; rest++) {
+        dir = path.join(dir, segments[rest]!);
+        if (rest < segments.length - 1) missingDirectories.push(dir);
+      }
+      return { ok: true, root, filePath: dir, missingDirectories };
+    }
+    if (stat.isSymbolicLink()) return { ok: false };
+    if (!isLeaf && !stat.isDirectory()) return { ok: false };
+    current = next;
+  }
+
+  let realTarget: string;
+  try {
+    realTarget = fs.realpathSync(current);
+  } catch {
+    return { ok: false };
+  }
+  if (!isWithinWorkspaceRoot(root, realTarget)) return { ok: false };
+  return { ok: true, root, filePath: current, missingDirectories: [] };
+}
+
+function createWorkspaceDirectories(root: string, directories: string[]): boolean {
+  for (const directory of directories) {
+    try {
+      fs.mkdirSync(directory);
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') return false;
+      try {
+        const stat = fs.lstatSync(directory);
+        if (stat.isSymbolicLink() || !stat.isDirectory()) return false;
+      } catch {
+        return false;
+      }
+    }
+  }
+  if (directories.length > 0) {
+    const deepest = directories[directories.length - 1]!;
+    try {
+      if (!isWithinWorkspaceRoot(root, fs.realpathSync(deepest))) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function patchModesAreRegularFiles(patch: string): boolean {
+  for (const rawLine of patch.split('\n')) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    // `git apply` matches mode headers by prefix and parses the mode with
+    // strtoul(), which tolerates extra whitespace and trailing junk. Fail
+    // closed: any line that looks like a mode or index header must match the
+    // strict regular-file grammar, otherwise git could accept a symlink or
+    // gitlink mode that our permissive parser missed.
+    if (/^(?:new file mode|deleted file mode|old mode|new mode)(?:\s|$)/.test(line)) {
+      if (!/^(?:new file mode|deleted file mode|old mode|new mode) (?:100644|100755)$/.test(line)) {
+        return false;
+      }
+    }
+    if (line.startsWith('index ')) {
+      if (!/^index [0-9a-fA-F]+\.\.[0-9a-fA-F]+(?: (?:100644|100755))?$/.test(line)) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 type NormalizedPatch =
@@ -1037,14 +1206,50 @@ function normalizePatchForWorkspace(workspacePath: string, diff: SnapshotDiff): 
     return { ok: false, reason: 'outside_workspace' };
   }
 
+  const rawPatch = diff.patch;
+  if (
+    /^(?:rename|copy) (?:from|to|old|new) /m.test(rawPatch) ||
+    !patchModesAreRegularFiles(rawPatch) ||
+    (rawPatch.match(/^diff --git /gm)?.length ?? 0) > 1
+  ) {
+    log(`skipping invalid patch file=${diff.file}`);
+    return { ok: false, reason: 'outside_workspace' };
+  }
+
+  const hunkMatch = /^@@ /m.exec(rawPatch);
+  const headerEnd = hunkMatch?.index ?? rawPatch.length;
+  const headers = rawPatch.slice(0, headerEnd);
+  const body = rawPatch.slice(headerEnd);
+  const headerLines = headers.split('\n');
+  if (
+    headerLines.filter(line => /^--- /.test(line)).length > 1 ||
+    headerLines.filter(line => /^\+\+\+ /.test(line)).length > 1
+  ) {
+    log(`skipping multi-file patch file=${diff.file}`);
+    return { ok: false, reason: 'outside_workspace' };
+  }
+
   // Kilo's session.diff patches use absolute sandbox paths. Git treats those
-  // as patch pathnames, not filesystem paths, so rewrite every patch header to
-  // the workspace-relative file before applying it.
-  const normalizedPatch = diff.patch
-    .replace(/^diff --git [^\r\n]*$/m, `diff --git a/${relativeFile} b/${relativeFile}`)
-    .replace(/^Index: [^\r\n]*$/m, `Index: ${relativeFile}`)
-    .replace(/^--- [^\r\n]*$/m, `--- a/${relativeFile}`)
-    .replace(/^\+\+\+ [^\r\n]*$/m, `+++ b/${relativeFile}`);
+  // as patch pathnames, not filesystem paths, so rewrite only the leading file
+  // headers before the first hunk to the workspace-relative file.
+  const normalizedHeaders = headerLines
+    .map(line => {
+      const hasCr = line.endsWith('\r');
+      const content = hasCr ? line.slice(0, -1) : line;
+      let rewritten = content;
+      if (content.startsWith('diff --git ')) {
+        rewritten = `diff --git a/${relativeFile} b/${relativeFile}`;
+      } else if (content.startsWith('Index: ')) {
+        rewritten = `Index: ${relativeFile}`;
+      } else if (content.startsWith('--- ')) {
+        if (!/^--- \/dev\/null(?:\s|$)/.test(content)) rewritten = `--- a/${relativeFile}`;
+      } else if (content.startsWith('+++ ')) {
+        if (!/^\+\+\+ \/dev\/null(?:\s|$)/.test(content)) rewritten = `+++ b/${relativeFile}`;
+      }
+      return hasCr ? `${rewritten}\r` : rewritten;
+    })
+    .join('\n');
+  const normalizedPatch = `${normalizedHeaders}${body}`;
 
   return { ok: true, patch: normalizedPatch, relativeFile };
 }
@@ -1087,25 +1292,41 @@ async function applyPatchBatch(
   env?: NodeJS.ProcessEnv
 ): Promise<boolean> {
   if (diffs.length === 0) return false;
+  const normalizedPatches: string[] = [];
   for (const diff of diffs) {
     if (!diff.patch) return false;
-    if (!resolveWorkspaceRelativePath(workspacePath, diff.file)) {
+    const normalized = normalizePatchForWorkspace(workspacePath, diff);
+    if (!normalized.ok) {
       log(`skipping patch outside workspace file=${diff.file}`);
       return false;
     }
+    if (!inspectWorkspaceTarget(workspacePath, normalized.relativeFile).ok) {
+      log(`skipping patch outside workspace file=${diff.file}`);
+      return false;
+    }
+    const patch = normalized.patch.endsWith('\n') ? normalized.patch : `${normalized.patch}\n`;
+    if (
+      !(await verifyPatchTouchesOnlyPaths(
+        workspacePath,
+        patch,
+        new Set([normalized.relativeFile]),
+        signal,
+        env
+      ))
+    ) {
+      log(`skipping patch touching unexpected paths file=${diff.file}`);
+      return false;
+    }
+    normalizedPatches.push(patch);
   }
-  function* normalizedPatches(): Generator<string, void, void> {
-    for (const diff of diffs) {
+  function* patches(): Generator<string, void, void> {
+    for (const patch of normalizedPatches) {
       signal?.throwIfAborted();
-      const normalized = normalizePatchForWorkspace(workspacePath, diff);
-      if (!normalized.ok) {
-        throw new Error(`batch patch failed normalization after validation file=${diff.file}`);
-      }
-      yield normalized.patch.endsWith('\n') ? normalized.patch : `${normalized.patch}\n`;
+      yield patch;
     }
   }
   try {
-    const result = await runGitApplyStreaming(workspacePath, normalizedPatches(), [], signal, env);
+    const result = await runGitApplyStreaming(workspacePath, patches(), [], signal, env);
     if (result.exitCode === 0) return true;
     log(
       `git apply batch failed files=${diffs.length} exitCode=${result.exitCode}${result.stderr ? ` stderr=${result.stderr}` : ''}`
@@ -1122,7 +1343,9 @@ type PatchApplyOutcome = { applied: true } | { applied: false; reason: RestoreSk
 function applyDiffFallback(workspacePath: string, diff: SnapshotDiff): PatchApplyOutcome {
   const relativeFile = resolveWorkspaceRelativePath(workspacePath, diff.file);
   if (!relativeFile) return { applied: false, reason: 'outside_workspace' };
-  const filePath = path.resolve(workspacePath, relativeFile);
+  const target = inspectWorkspaceTarget(workspacePath, relativeFile);
+  if (!target.ok) return { applied: false, reason: 'outside_workspace' };
+  const filePath = target.filePath;
   if (diff.status === 'deleted') {
     try {
       fs.unlinkSync(filePath);
@@ -1134,11 +1357,28 @@ function applyDiffFallback(workspacePath: string, diff: SnapshotDiff): PatchAppl
     return { applied: true };
   }
   if (diff.after === undefined) return { applied: false, reason: 'missing_content' };
-  try {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    fs.writeFileSync(filePath, diff.after);
-  } catch {
+  if (!createWorkspaceDirectories(target.root, target.missingDirectories)) {
     return { applied: false, reason: 'write_failed' };
+  }
+  const flags =
+    fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW;
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(filePath, flags, 0o666);
+    fs.writeFileSync(fd, diff.after);
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException).code === 'ELOOP') {
+      return { applied: false, reason: 'outside_workspace' };
+    }
+    return { applied: false, reason: 'write_failed' };
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // best-effort close
+      }
+    }
   }
   return { applied: true };
 }
@@ -1151,7 +1391,23 @@ async function applyPatch(
 ): Promise<PatchApplyOutcome> {
   const normalized = normalizePatchForWorkspace(workspacePath, diff);
   if (!normalized.ok) return { applied: false, reason: normalized.reason };
+  if (!inspectWorkspaceTarget(workspacePath, normalized.relativeFile).ok) {
+    log(`skipping patch outside workspace file=${diff.file}`);
+    return { applied: false, reason: 'outside_workspace' };
+  }
   const patch = normalized.patch;
+  if (
+    !(await verifyPatchTouchesOnlyPaths(
+      workspacePath,
+      patch,
+      new Set([normalized.relativeFile]),
+      signal,
+      env
+    ))
+  ) {
+    log(`skipping patch touching unexpected paths file=${diff.file}`);
+    return { applied: false, reason: 'outside_workspace' };
+  }
   signal?.throwIfAborted();
   const threeWay = await runGitApply(workspacePath, patch, ['--3way'], signal, env);
   signal?.throwIfAborted();

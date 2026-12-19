@@ -1,5 +1,9 @@
 import { ByocAwsProviderError } from './aws-errors.js';
-import { decryptKeyedEnvelope } from '@kilocode/encryption';
+import {
+  decryptDualEnvelope,
+  decryptKeyedEnvelope,
+  GcpKmsTransientError,
+} from '@kilocode/encryption';
 import { AwsRequestError, readAwsResponse } from '@kilocode/worker-utils/aws-client';
 import {
   awsEc2ByocConfigurationSchema,
@@ -19,6 +23,7 @@ import { SecretUnavailableError, type SecretsExecutionContext } from '@kilocode/
 import { logger } from '../logger.js';
 import { STS_WEB_BYOC_CREDENTIALS_READ } from '@kilocode/sts-contracts';
 import { webInternalCredential } from '../web-internal-auth.js';
+import { cloudAgentKmsDecrypt } from '../kms-envelope.js';
 
 export { ByocAwsProviderError } from './aws-errors.js';
 export { assumeAwsKiloRole } from './aws-account-access.js';
@@ -118,35 +123,52 @@ export async function decryptAwsEc2ByocConfiguration(
   connection: AwsByocConnection,
   ctx?: SecretsExecutionContext
 ): Promise<AwsEc2ByocConfiguration> {
-  // A transient bundle outage stays retryable; a missing or invalid key is permanently not ready.
-  const privateKey = await readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', ctx).catch(
-    error => {
-      if (error instanceof SecretUnavailableError && error.retryable) throw error;
-      return undefined;
-    }
-  );
   if (
     connection.setupStatus !== 'ready' ||
-    !privateKey ||
     byocOwnerKey(connection) !== byocOwnerKey(source) ||
     connection.credentialId !== source.credentialId
   )
     throw new ByocAwsProviderError('byoc_aws_not_ready');
+  const purpose = awsEc2ConfigurationEnvelope(
+    source.organizationId !== undefined
+      ? { organizationId: source.organizationId }
+      : { userId: source.userId },
+    source.credentialId
+  );
+  let decoded: string;
   try {
-    const purpose = awsEc2ConfigurationEnvelope(
-      source.organizationId !== undefined
-        ? { organizationId: source.organizationId }
-        : { userId: source.userId },
-      source.credentialId
-    );
-    const decoded = decryptKeyedEnvelope(
-      JSON.stringify(connection.credentialsEncrypted),
-      purpose.scheme,
-      {
-        active: { keyId: AWS_BYOC_ENVELOPE_KEY_ID, privateKeyPem: privateKey },
+    // A KMS row opens under the same write-time purpose AAD and never needs the RSA key. A legacy
+    // row keeps the keyed RSA path; its key is read only here.
+    decoded = await decryptDualEnvelope(connection.credentialsEncrypted, {
+      aad: purpose.aad,
+      gcp: cloudAgentKmsDecrypt(env, 'byoc-credentials'),
+      legacy: async (value, aad) => {
+        // A transient bundle outage stays retryable; a missing or invalid key is not ready.
+        const privateKey = await readCloudAgentNextSecret(
+          env,
+          'AGENT_ENV_VARS_PRIVATE_KEY',
+          ctx
+        ).catch(error => {
+          if (error instanceof SecretUnavailableError && error.retryable) throw error;
+          return undefined;
+        });
+        if (!privateKey) throw new ByocAwsProviderError('byoc_aws_not_ready');
+        return decryptKeyedEnvelope(
+          JSON.stringify(value),
+          purpose.scheme,
+          { active: { keyId: AWS_BYOC_ENVELOPE_KEY_ID, privateKeyPem: privateKey } },
+          aad
+        );
       },
-      purpose.aad
-    );
+    });
+  } catch (error) {
+    if (error instanceof SecretUnavailableError && error.retryable) throw error;
+    if (error instanceof GcpKmsTransientError) {
+      throw new ByocAwsProviderError('byoc_aws_not_ready', { retryable: true });
+    }
+    throw new ByocAwsProviderError('byoc_aws_not_ready');
+  }
+  try {
     return awsEc2ByocConfigurationSchema.parse(JSON.parse(decoded));
   } catch {
     throw new ByocAwsProviderError('byoc_aws_not_ready');

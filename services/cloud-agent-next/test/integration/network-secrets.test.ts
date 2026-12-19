@@ -65,7 +65,7 @@ describe('network secrets in Workers', () => {
                     ? { ok: true, isCurrent: () => true }
                     : { ok: false, status: 403, code: 'invalid_identity' },
               },
-              fixture.privateKeyPem,
+              fixture.keys,
               [],
               input.url
             ),

@@ -1,67 +1,40 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { createGcpKmsEncrypter, type GcpFederatedBinding } from '@kilocode/encryption';
+import {
+  buildAgentEnvVarAad,
+  buildAgentProfileVarAad,
+  EncryptionConfigurationError,
+  EncryptionFormatError,
+  encryptWithPublicKey,
+  GcpKmsConfigurationError,
+  GcpKmsFormatError,
+  GcpKmsRejectedError,
+} from '@kilocode/encryption';
 import {
   CLOUD_AGENT_KMS_BYOC_KEY_NAME,
   CLOUD_AGENT_KMS_ENV_KEY_NAME,
+  cloudAgentEnvelopeKeys,
   createCloudAgentKmsDecrypter,
+  ENVELOPE_OPEN_CONCURRENCY,
+  forEachWithConcurrency,
+  mergeEnvVarsWithStoredSecrets,
+  openStoredEnvelope,
+  openStoredSecrets,
   type CloudAgentKmsKey,
 } from './kms-envelope.js';
+import { fakeKmsBinding } from '../test/helpers/fake-kms.js';
 
-function crc32c(bytes: Uint8Array): string {
-  let crc = 0xffffffff;
-  for (const byte of bytes) {
-    crc ^= byte;
-    for (let bit = 0; bit < 8; bit++) crc = crc & 1 ? (crc >>> 1) ^ 0x82f63b78 : crc >>> 1;
-  }
-  return String((crc ^ 0xffffffff) >>> 0);
-}
+const OWNER = { type: 'organization', id: '11111111-1111-4111-8111-111111111111' } as const;
+const OTHER_OWNER = { type: 'organization', id: '22222222-2222-4222-8222-222222222222' } as const;
 
-const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
-const unb64 = (value: string) => Uint8Array.from(Buffer.from(value, 'base64'));
+const rsa = generateKeyPairSync('rsa', {
+  modulusLength: 2048,
+  publicKeyEncoding: { type: 'spki', format: 'pem' },
+  privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+});
 
-type Call = { url: string; authorization: string | null };
-
-/** Fake Cloud KMS behind a federated binding: wraps a DEK under (key, AAD) in memory. */
-function fakeKmsBinding() {
-  const calls: Call[] = [];
-  const wrapped = new Map<string, { key: string; aad: string; dek: string }>();
-  const binding: GcpFederatedBinding = {
-    async fetch(input, init) {
-      const url = String(input instanceof Request ? input.url : input);
-      calls.push({ url, authorization: new Headers(init?.headers).get('authorization') });
-      const match = /^https:\/\/cloudkms\.googleapis\.com\/v1\/(.+):(encrypt|decrypt)$/.exec(url);
-      if (!match) return new Response('not found', { status: 404 });
-      const [, key, operation] = match;
-      const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as Record<
-        string,
-        string
-      >;
-      if (operation === 'encrypt') {
-        const ciphertext = b64(crypto.getRandomValues(new Uint8Array(48)));
-        wrapped.set(ciphertext, {
-          key,
-          aad: body.additionalAuthenticatedData,
-          dek: body.plaintext,
-        });
-        return Response.json({
-          name: `${key}/cryptoKeyVersions/1`,
-          ciphertext,
-          ciphertextCrc32c: crc32c(unb64(ciphertext)),
-          verifiedPlaintextCrc32c: true,
-          verifiedAdditionalAuthenticatedDataCrc32c: true,
-        });
-      }
-      const entry = wrapped.get(body.ciphertext);
-      if (!entry || entry.key !== key || entry.aad !== body.additionalAuthenticatedData) {
-        return Response.json(
-          { error: { code: 400, message: 'Decryption failed' } },
-          { status: 400 }
-        );
-      }
-      return Response.json({ plaintext: entry.dek, plaintextCrc32c: crc32c(unb64(entry.dek)) });
-    },
-  };
-  return { binding, calls };
+function noLegacyKey(): never {
+  throw new Error('the legacy RSA key must not be read for a KMS envelope');
 }
 
 describe('cloud-agent-next KMS envelope decrypter', () => {
@@ -74,23 +47,200 @@ describe('cloud-agent-next KMS envelope decrypter', () => {
     ['byoc-credentials', CLOUD_AGENT_KMS_BYOC_KEY_NAME],
     ['cloud-agent-env', CLOUD_AGENT_KMS_ENV_KEY_NAME],
   ])('decrypts a %s envelope with no bearer token', async (key, keyName) => {
-    const { binding, calls } = fakeKmsBinding();
+    const kms = fakeKmsBinding();
     const aad = `${key}:v1:session-1`;
-    // The writer (apps/web) holds the encrypt side; this Worker only decrypts.
-    const envelope = await createGcpKmsEncrypter({ keyName, federatedBinding: binding }).encrypt(
-      'secret-value',
-      aad
-    );
-    calls.length = 0;
+    const envelope = await kms.seal(key, 'secret-value', aad);
 
-    const plaintext = await createCloudAgentKmsDecrypter({ KMS_GCP: binding }, key)?.decrypt(
+    const plaintext = await createCloudAgentKmsDecrypter({ KMS_GCP: kms.binding }, key)?.decrypt(
       envelope,
       aad
     );
 
     expect(plaintext).toBe('secret-value');
-    expect(calls).toEqual([
+    expect(kms.calls).toEqual([
       { url: `https://cloudkms.googleapis.com/v1/${keyName}:decrypt`, authorization: null },
     ]);
+  });
+});
+
+describe('openStoredEnvelope', () => {
+  const aad = buildAgentEnvVarAad(OWNER, 'API_TOKEN');
+
+  it('opens a KMS envelope with its carried row AAD and never reads the RSA key', async () => {
+    const kms = fakeKmsBinding();
+    const envelope = await kms.seal('cloud-agent-env', 'kms-value', aad);
+
+    await expect(
+      openStoredEnvelope(
+        { ...envelope, aad },
+        cloudAgentEnvelopeKeys({ KMS_GCP: kms.binding }, 'cloud-agent-env', noLegacyKey)
+      )
+    ).resolves.toBe('kms-value');
+  });
+
+  it('opens a legacy RSA envelope with no AAD, exactly as before', async () => {
+    const legacy = encryptWithPublicKey('legacy-value', rsa.publicKey);
+
+    await expect(
+      openStoredEnvelope(
+        legacy,
+        cloudAgentEnvelopeKeys({}, 'cloud-agent-env', () => rsa.privateKey)
+      )
+    ).resolves.toBe('legacy-value');
+  });
+
+  it('refuses a KMS envelope carried under another row AAD', async () => {
+    const kms = fakeKmsBinding();
+    const envelope = await kms.seal('cloud-agent-env', 'kms-value', aad);
+
+    await expect(
+      openStoredEnvelope(
+        { ...envelope, aad: buildAgentEnvVarAad(OTHER_OWNER, 'API_TOKEN') },
+        cloudAgentEnvelopeKeys({ KMS_GCP: kms.binding }, 'cloud-agent-env', noLegacyKey)
+      )
+    ).rejects.toBeInstanceOf(GcpKmsRejectedError);
+    await expect(
+      openStoredEnvelope(
+        { ...envelope, aad: buildAgentProfileVarAad(OWNER.id, 'API_TOKEN') },
+        cloudAgentEnvelopeKeys({ KMS_GCP: kms.binding }, 'cloud-agent-env', noLegacyKey)
+      )
+    ).rejects.toBeInstanceOf(GcpKmsRejectedError);
+  });
+
+  it('refuses a KMS envelope sealed under another CryptoKey before calling Cloud KMS', async () => {
+    const kms = fakeKmsBinding();
+    const envelope = await kms.seal('byoc-credentials', 'kms-value', aad);
+
+    await expect(
+      openStoredEnvelope(
+        { ...envelope, aad },
+        cloudAgentEnvelopeKeys({ KMS_GCP: kms.binding }, 'cloud-agent-env', noLegacyKey)
+      )
+    ).rejects.toBeInstanceOf(GcpKmsFormatError);
+    expect(kms.calls).toEqual([]);
+  });
+
+  it.each([
+    ['a tampered IV', { iv: 'AAAA' }],
+    ['a missing AAD', { aad: undefined }],
+    ['an empty AAD', { aad: '' }],
+    ['a smuggled legacy field', { encryptedDEK: 'AAAA' }],
+  ])('refuses a KMS envelope with %s without falling back to RSA', async (_label, change) => {
+    const kms = fakeKmsBinding();
+    const envelope = await kms.seal('cloud-agent-env', 'kms-value', aad);
+
+    await expect(
+      openStoredEnvelope(
+        { ...envelope, aad, ...change },
+        cloudAgentEnvelopeKeys({ KMS_GCP: kms.binding }, 'cloud-agent-env', noLegacyKey)
+      )
+    ).rejects.toBeInstanceOf(GcpKmsFormatError);
+    expect(kms.calls).toEqual([]);
+  });
+
+  it('fails closed on a KMS envelope where the Worker has no KMS binding', async () => {
+    const kms = fakeKmsBinding();
+    const envelope = await kms.seal('cloud-agent-env', 'kms-value', aad);
+
+    await expect(
+      openStoredEnvelope(
+        { ...envelope, aad },
+        cloudAgentEnvelopeKeys({}, 'cloud-agent-env', () => rsa.privateKey)
+      )
+    ).rejects.toBeInstanceOf(GcpKmsConfigurationError);
+  });
+
+  it('refuses a legacy envelope without the RSA key and an unrecognized value', async () => {
+    const keys = cloudAgentEnvelopeKeys({}, 'cloud-agent-env', () => undefined);
+    await expect(
+      openStoredEnvelope(encryptWithPublicKey('legacy-value', rsa.publicKey), keys)
+    ).rejects.toBeInstanceOf(EncryptionConfigurationError);
+    await expect(openStoredEnvelope({ value: 'plain' }, keys)).rejects.toBeInstanceOf(
+      EncryptionFormatError
+    );
+  });
+});
+
+/** Lets every other runner reach its own await, without a wall-clock wait. */
+async function yieldTurns(): Promise<void> {
+  for (let turn = 0; turn < 3; turn++) await Promise.resolve();
+}
+
+describe('forEachWithConcurrency', () => {
+  it('keeps at most the bounded number of opens in flight and visits every item', async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const visited: number[] = [];
+    await forEachWithConcurrency(
+      Array.from({ length: 30 }, (_, index) => index),
+      async index => {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        await yieldTurns();
+        visited.push(index);
+        inFlight -= 1;
+      }
+    );
+    expect(peak).toBe(ENVELOPE_OPEN_CONCURRENCY);
+    expect(visited.sort((a, b) => a - b)).toEqual(Array.from({ length: 30 }, (_, index) => index));
+  });
+
+  it('stops starting new work after a failure and rejects with it', async () => {
+    const started: number[] = [];
+    await expect(
+      forEachWithConcurrency(
+        Array.from({ length: 30 }, (_, index) => index),
+        async index => {
+          started.push(index);
+          if (index === 0) throw new Error('first failed');
+          await yieldTurns();
+        }
+      )
+    ).rejects.toThrow('first failed');
+    expect(started.length).toBeLessThan(30);
+  });
+});
+
+describe('openStoredSecrets', () => {
+  it('opens a mixed record and reads the RSA key once, only for legacy values', async () => {
+    const kms = fakeKmsBinding();
+    const aad = buildAgentEnvVarAad(OWNER, 'KMS_TOKEN');
+    const envelope = await kms.seal('cloud-agent-env', 'kms-value', aad);
+    let reads = 0;
+    const keys = cloudAgentEnvelopeKeys({ KMS_GCP: kms.binding }, 'cloud-agent-env', () => {
+      reads += 1;
+      return rsa.privateKey;
+    });
+
+    await expect(
+      mergeEnvVarsWithStoredSecrets(
+        { PLAIN: 'plain', KMS_TOKEN: 'overridden' },
+        {
+          KMS_TOKEN: { ...envelope, aad },
+          LEGACY_ONE: encryptWithPublicKey('legacy-one', rsa.publicKey),
+          LEGACY_TWO: encryptWithPublicKey('legacy-two', rsa.publicKey),
+        },
+        keys
+      )
+    ).resolves.toEqual({
+      PLAIN: 'plain',
+      KMS_TOKEN: 'kms-value',
+      LEGACY_ONE: 'legacy-one',
+      LEGACY_TWO: 'legacy-two',
+    });
+    expect(reads).toBe(1);
+  });
+
+  it('opens a KMS-only record without the RSA key', async () => {
+    const kms = fakeKmsBinding();
+    const aad = buildAgentEnvVarAad(OWNER, 'KMS_TOKEN');
+    const envelope = await kms.seal('cloud-agent-env', 'kms-value', aad);
+
+    await expect(
+      openStoredSecrets(
+        { KMS_TOKEN: { ...envelope, aad } },
+        cloudAgentEnvelopeKeys({ KMS_GCP: kms.binding }, 'cloud-agent-env', noLegacyKey)
+      )
+    ).resolves.toEqual({ KMS_TOKEN: 'kms-value' });
   });
 });

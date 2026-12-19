@@ -1,6 +1,17 @@
-import { decryptKeyedEnvelope, decryptWithPrivateKey } from '@kilocode/encryption';
+import {
+  assertEncryptedEnvelope,
+  decryptDualEnvelope,
+  decryptKeyedEnvelope,
+  decryptWithPrivateKey,
+  GcpKmsAuthError,
+  GcpKmsConfigurationError,
+  GcpKmsTransientError,
+  type AnyEncryptedEnvelope,
+  type GcpKmsDecrypter,
+} from '@kilocode/encryption';
 import {
   awsEc2ConfigurationEnvelope,
+  awsEc2PutSecretAad,
   awsEc2SetupEnvelope,
   awsEc2SetupIntentSchema,
   type AwsEc2SetupIntent,
@@ -44,6 +55,7 @@ import { readAwsBootstrapConfiguration, readAwsKiloRoleArn } from './aws-account
 import { AwsSetupError, ByocAwsProviderError } from './aws-errors.js';
 import { createAwsNetworkSecretWriter } from './aws-network-secret-writer.js';
 import { enrolledByocOwner } from './owner.js';
+import { cloudAgentKmsDecrypt } from '../kms-envelope.js';
 
 function requireAwsSetupEnrollment(env: Env, owner: AwsSetupOwner): void {
   if (
@@ -367,25 +379,61 @@ export async function awsEc2SetupValidation<Credentials>(steps: {
   return { state: 'connected', ...(await steps.complete(stack, credentials)) };
 }
 
+/**
+ * Opens one `put_secret` value. A KMS value opens under the request's owner and previous
+ * parameter, so it cannot move to another owner or secret. A legacy value keeps the no-AAD RSA
+ * path Web seals it with today; its key is read only for that path.
+ */
+export async function openAwsEc2PutSecretValue(input: {
+  kms: Pick<GcpKmsDecrypter, 'decrypt'>;
+  legacyKey: () => Promise<string>;
+  owner: AwsSetupOwner;
+  previous: AwsNetworkSecretRef | undefined;
+  sealed: AnyEncryptedEnvelope;
+}): Promise<string> {
+  return networkSecretInputSchema.shape.value.parse(
+    await decryptDualEnvelope(input.sealed, {
+      aad: awsEc2PutSecretAad(input.owner, input.previous),
+      gcp: input.kms,
+      legacy: async sealed => {
+        assertEncryptedEnvelope(sealed);
+        return decryptWithPrivateKey(sealed, await input.legacyKey());
+      },
+    })
+  );
+}
+
 export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext) {
   const transport = createAwsSetupService(env, { ctx });
-  async function read(
-    envelope: unknown,
-    purpose: ReturnType<typeof awsEc2SetupEnvelope>
-  ): Promise<unknown> {
+  const kms = cloudAgentKmsDecrypt(env, 'byoc-credentials');
+  /** The legacy RSA key, read only for a legacy envelope. */
+  async function legacyKey(): Promise<string> {
     const key = await readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', ctx).catch(
       () => undefined
     );
     if (!key) throw new AwsSetupError('byoc_aws_setup_unavailable');
+    return key;
+  }
+  /**
+   * A persisted setup or configuration envelope: a KMS envelope opens under the purpose AAD it
+   * was written with, a legacy keyed envelope with the RSA key and the same AAD.
+   */
+  async function read(
+    envelope: unknown,
+    purpose: ReturnType<typeof awsEc2SetupEnvelope>
+  ): Promise<unknown> {
     return JSON.parse(
-      decryptKeyedEnvelope(
-        JSON.stringify(envelope),
-        purpose.scheme,
-        {
-          active: { keyId: purpose.keyId, privateKeyPem: key },
-        },
-        purpose.aad
-      )
+      await decryptDualEnvelope(envelope, {
+        aad: purpose.aad,
+        gcp: kms,
+        legacy: async (value, aad) =>
+          decryptKeyedEnvelope(
+            JSON.stringify(value),
+            purpose.scheme,
+            { active: { keyId: purpose.keyId, privateKeyPem: await legacyKey() } },
+            aad
+          ),
+      })
     );
   }
   async function draft(
@@ -702,16 +750,27 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
       envelope: unknown,
       roleArn: string,
       previous: AwsNetworkSecretRef | undefined,
-      sealed: Parameters<typeof decryptWithPrivateKey>[0]
+      sealed: AnyEncryptedEnvelope
     ): Promise<AwsNetworkSecretRef> {
-      const key = await readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', ctx).catch(
-        () => undefined
-      );
-      if (!key) throw new AwsSetupError('byoc_aws_setup_unavailable');
       let value: string;
       try {
-        value = networkSecretInputSchema.shape.value.parse(decryptWithPrivateKey(sealed, key));
-      } catch {
+        value = await openAwsEc2PutSecretValue({
+          kms,
+          legacyKey,
+          owner: binding.owner,
+          previous,
+          sealed,
+        });
+      } catch (error) {
+        if (error instanceof AwsSetupError) throw error;
+        // Cloud KMS outages, auth refusals, and missing bindings are ours, not the customer's AWS stack.
+        if (
+          error instanceof GcpKmsTransientError ||
+          error instanceof GcpKmsConfigurationError ||
+          error instanceof GcpKmsAuthError
+        ) {
+          throw new AwsSetupError('byoc_aws_setup_unavailable');
+        }
         throw new AwsSetupError('byoc_aws_secret_unavailable');
       }
       const signal = AbortSignal.timeout(30_000);

@@ -10,12 +10,17 @@ import {
   clearMcpPrivateKeyCache,
   materializeMcpServers,
   mcpConfigurationFailureReason,
+  openMcpServers,
   mcpValidationMessage,
   parseSessionAttachMcpServers,
   sessionAttachMcpValidationReason,
   type CliMcpServer,
 } from './mcp-config.js';
+import { buildAgentProfileMcpSecretAad } from '@kilocode/encryption';
 import { encryptWithPublicKey } from './utils/encryption.js';
+import { cloudAgentEnvelopeKeys, type EnvelopeKeys } from './kms-envelope.js';
+import type { MCPServerConfig } from './persistence/types.js';
+import { fakeKmsBinding } from '../test/helpers/fake-kms.js';
 
 vi.mock('node:crypto', async importOriginal => {
   const actual = await importOriginal<typeof NodeCrypto>();
@@ -73,9 +78,29 @@ function reasonFor(mcp: Record<string, unknown>): string {
   return parsed.reason;
 }
 
+function legacyKeys(privateKeyPem: string | undefined): EnvelopeKeys {
+  return cloudAgentEnvelopeKeys({}, 'cloud-agent-env', () => privateKeyPem);
+}
+
+async function materialize(
+  servers: Record<string, MCPServerConfig>,
+  privateKeyPem: string | undefined
+): Promise<Record<string, CliMcpServer>> {
+  return materializeMcpServers(await openMcpServers(servers, legacyKeys(privateKeyPem)));
+}
+
+async function failure(promise: Promise<unknown>): Promise<McpConfigurationError> {
+  const error = await promise.then(
+    () => undefined,
+    (rejection: unknown) => rejection
+  );
+  if (!(error instanceof McpConfigurationError)) throw new Error('expected an MCP failure');
+  return error;
+}
+
 describe('materializeMcpServers', () => {
-  it('decrypts encrypted headers and passes plain values through', () => {
-    const materialized = materializeMcpServers(
+  it('decrypts encrypted headers and passes plain values through', async () => {
+    const materialized = await materialize(
       {
         github: {
           type: 'remote',
@@ -97,10 +122,10 @@ describe('materializeMcpServers', () => {
     });
   });
 
-  it('never parses a key for plaintext-only or empty configurations', () => {
-    expect(materializeMcpServers({}, 'not-a-pem')).toEqual({});
+  it('never parses a key for plaintext-only or empty configurations', async () => {
+    expect(await materialize({}, 'not-a-pem')).toEqual({});
     expect(
-      materializeMcpServers(
+      await materialize(
         {
           local: {
             type: 'local',
@@ -128,17 +153,16 @@ describe('materializeMcpServers', () => {
       },
     });
     expect(
-      materializeMcpServers(
-        { local: { type: 'local', command: ['node'], environment: { PLAIN: 'value' } } },
-        undefined
-      )
+      materializeMcpServers({
+        local: { type: 'local', command: ['node'], environment: { PLAIN: 'value' } },
+      })
     ).toEqual({
       local: { type: 'local', command: ['node'], environment: { PLAIN: 'value' } },
     });
     expect(vi.mocked(createPrivateKey)).not.toHaveBeenCalled();
   });
 
-  it('parses the key once per call across servers and secrets and reuses it across calls', () => {
+  it('parses the key once across servers and secrets and reuses it across calls', async () => {
     const encrypted = encryptWithPublicKey('secret', publicKey);
     const servers = {
       github: {
@@ -164,18 +188,18 @@ describe('materializeMcpServers', () => {
         environment: { TOKEN: 'secret', PLAIN: 'value' },
       },
     };
-    expect(materializeMcpServers(servers, privateKey)).toEqual(expected);
+    expect(await materialize(servers, privateKey)).toEqual(expected);
     expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(1);
 
-    expect(materializeMcpServers(servers, privateKey)).toEqual(expected);
+    expect(await materialize(servers, privateKey)).toEqual(expected);
     expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(1);
 
     clearMcpPrivateKeyCache();
-    expect(materializeMcpServers(servers, privateKey)).toEqual(expected);
+    expect(await materialize(servers, privateKey)).toEqual(expected);
     expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(2);
   });
 
-  it('expires cached keys after the TTL', () => {
+  it('expires cached keys after the TTL', async () => {
     let now = 1_000_000;
     const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
     const servers = {
@@ -186,20 +210,20 @@ describe('materializeMcpServers', () => {
       },
     };
     try {
-      materializeMcpServers(servers, privateKey);
+      await materialize(servers, privateKey);
       expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(1);
       now += MCP_PRIVATE_KEY_CACHE_TTL_MS - 1;
-      materializeMcpServers(servers, privateKey);
+      await materialize(servers, privateKey);
       expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(1);
       now += 1;
-      materializeMcpServers(servers, privateKey);
+      await materialize(servers, privateKey);
       expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(2);
     } finally {
       nowSpy.mockRestore();
     }
   });
 
-  it('evicts the least recently used key when the cache is full', () => {
+  it('evicts the least recently used key when the cache is full', async () => {
     const entries = Array.from({ length: MCP_PRIVATE_KEY_CACHE_MAX + 1 }, (_, index) => {
       const pair = keyPair(1024);
       return {
@@ -213,22 +237,21 @@ describe('materializeMcpServers', () => {
         },
       };
     });
-    const run = (index: number) =>
-      materializeMcpServers(entries[index]!.servers, entries[index]!.privateKey);
+    const run = (index: number) => materialize(entries[index]!.servers, entries[index]!.privateKey);
 
-    for (let index = 0; index < MCP_PRIVATE_KEY_CACHE_MAX; index++) run(index);
+    for (let index = 0; index < MCP_PRIVATE_KEY_CACHE_MAX; index++) await run(index);
     expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(MCP_PRIVATE_KEY_CACHE_MAX);
-    run(0);
+    await run(0);
     expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(MCP_PRIVATE_KEY_CACHE_MAX);
-    run(MCP_PRIVATE_KEY_CACHE_MAX);
+    await run(MCP_PRIVATE_KEY_CACHE_MAX);
     expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(MCP_PRIVATE_KEY_CACHE_MAX + 1);
-    run(0);
+    await run(0);
     expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(MCP_PRIVATE_KEY_CACHE_MAX + 1);
-    run(1);
+    await run(1);
     expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(MCP_PRIVATE_KEY_CACHE_MAX + 2);
   });
 
-  it('does not cache malformed keys and keeps valid keys after failed decryptions', () => {
+  it('does not cache malformed keys and keeps valid keys after failed decryptions', async () => {
     const servers = {
       github: {
         type: 'remote' as const,
@@ -236,10 +259,10 @@ describe('materializeMcpServers', () => {
         headers: { Authorization: encryptWithPublicKey('secret', publicKey) },
       },
     };
-    expect(() => materializeMcpServers(servers, 'not-a-pem')).toThrow(McpConfigurationError);
+    await expect(materialize(servers, 'not-a-pem')).rejects.toThrow(McpConfigurationError);
     expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(1);
 
-    expect(() => materializeMcpServers(servers, wrongPrivateKey)).toThrow(McpConfigurationError);
+    await expect(materialize(servers, wrongPrivateKey)).rejects.toThrow(McpConfigurationError);
     expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(2);
 
     const invalidEnvelopeServers = {
@@ -256,12 +279,12 @@ describe('materializeMcpServers', () => {
         },
       },
     };
-    expect(() => materializeMcpServers(invalidEnvelopeServers, privateKey)).toThrow(
+    await expect(materialize(invalidEnvelopeServers, privateKey)).rejects.toThrow(
       McpConfigurationError
     );
     expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(3);
 
-    expect(materializeMcpServers(servers, privateKey)).toEqual({
+    expect(await materialize(servers, privateKey)).toEqual({
       github: {
         type: 'remote',
         url: 'https://mcp.example.com/github',
@@ -271,7 +294,7 @@ describe('materializeMcpServers', () => {
     expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(3);
   });
 
-  it('reports a static, name-free reason for each decryption failure', () => {
+  it('reports a static, name-free reason for each decryption failure', async () => {
     const servers = {
       github: {
         type: 'remote' as const,
@@ -279,42 +302,119 @@ describe('materializeMcpServers', () => {
         headers: { Authorization: encryptWithPublicKey('secret', publicKey) },
       },
     };
-    const noKey = (() => {
-      try {
-        materializeMcpServers(servers, undefined);
-      } catch (error) {
-        return error;
-      }
-    })();
-    expect(noKey).toBeInstanceOf(McpConfigurationError);
-    expect((noKey as McpConfigurationError).code).toBe('key_unavailable');
-    expect((noKey as McpConfigurationError).message).toBe(
+    const noKey = await failure(materialize(servers, undefined));
+    expect(noKey.code).toBe('key_unavailable');
+    expect(noKey.message).toBe(
       'MCP server "github" headers cannot be decrypted because the worker decryption key is unavailable'
     );
-    expect(mcpConfigurationFailureReason(noKey as McpConfigurationError)).not.toContain('github');
+    expect(mcpConfigurationFailureReason(noKey)).not.toContain('github');
 
-    const emptyKey = (() => {
-      try {
-        materializeMcpServers(servers, '');
-      } catch (error) {
-        return error;
-      }
-    })();
-    expect(emptyKey).toBeInstanceOf(McpConfigurationError);
-    expect((emptyKey as McpConfigurationError).code).toBe('key_unavailable');
+    const emptyKey = await failure(materialize(servers, ''));
+    expect(emptyKey.code).toBe('key_unavailable');
 
-    const wrongKey = (() => {
-      try {
-        materializeMcpServers(servers, wrongPrivateKey);
-      } catch (error) {
-        return error;
-      }
-    })();
-    expect(wrongKey).toBeInstanceOf(McpConfigurationError);
-    expect((wrongKey as McpConfigurationError).code).toBe('invalid_encrypted_value');
-    expect(mcpConfigurationFailureReason(wrongKey as McpConfigurationError)).not.toContain(
-      'github'
+    const wrongKey = await failure(materialize(servers, wrongPrivateKey));
+    expect(wrongKey.code).toBe('invalid_encrypted_value');
+    expect(mcpConfigurationFailureReason(wrongKey)).not.toContain('github');
+  });
+
+  it('refuses to shape an envelope that was never opened', () => {
+    expect(() =>
+      materializeMcpServers({
+        github: {
+          type: 'remote',
+          url: 'https://mcp.example.com/github',
+          headers: { Authorization: encryptWithPublicKey('secret', publicKey) },
+        },
+      })
+    ).toThrow(McpConfigurationError);
+  });
+});
+
+describe('KMS MCP leaves', () => {
+  const profileId = '11111111-1111-4111-8111-111111111111';
+  const serverId = '22222222-2222-4222-8222-222222222222';
+  const aad = buildAgentProfileMcpSecretAad(profileId, serverId, 'headers', 'Authorization');
+
+  function kmsKeys(binding: ReturnType<typeof fakeKmsBinding>['binding']): EnvelopeKeys {
+    return cloudAgentEnvelopeKeys({ KMS_GCP: binding }, 'cloud-agent-env', () => {
+      throw new Error('the legacy key must not be read for a KMS leaf');
+    });
+  }
+
+  it('opens a KMS leaf with its leaf AAD and no RSA key, beside a legacy leaf', async () => {
+    const kms = fakeKmsBinding();
+    const envelope = await kms.seal('cloud-agent-env', 'kms-header', aad);
+    const servers: Record<string, MCPServerConfig> = {
+      github: {
+        type: 'remote',
+        url: 'https://mcp.example.com/github',
+        headers: { Authorization: { ...envelope, aad }, 'X-Plain': 'plain' },
+      },
+    };
+
+    expect(materializeMcpServers(await openMcpServers(servers, kmsKeys(kms.binding)))).toEqual({
+      github: {
+        type: 'remote',
+        url: 'https://mcp.example.com/github',
+        headers: { Authorization: 'kms-header', 'X-Plain': 'plain' },
+      },
+    });
+    expect(vi.mocked(createPrivateKey)).not.toHaveBeenCalled();
+  });
+
+  it('refuses a KMS leaf carried under another leaf AAD', async () => {
+    const kms = fakeKmsBinding();
+    const envelope = await kms.seal('cloud-agent-env', 'kms-header', aad);
+    const moved = buildAgentProfileMcpSecretAad(profileId, serverId, 'headers', 'X-Other');
+    const error = await failure(
+      openMcpServers(
+        {
+          github: {
+            type: 'remote',
+            url: 'https://mcp.example.com/github',
+            headers: { 'X-Other': { ...envelope, aad: moved } },
+          },
+        },
+        kmsKeys(kms.binding)
+      )
     );
+    expect(error.code).toBe('invalid_encrypted_value');
+  });
+
+  it('refuses a tampered KMS leaf without falling back to RSA', async () => {
+    const kms = fakeKmsBinding();
+    const envelope = await kms.seal('cloud-agent-env', 'kms-header', aad);
+    const error = await failure(
+      openMcpServers(
+        {
+          github: {
+            type: 'remote',
+            url: 'https://mcp.example.com/github',
+            headers: { Authorization: { ...envelope, aad, iv: 'AAAA' } },
+          },
+        },
+        kmsKeys(kms.binding)
+      )
+    );
+    expect(error.code).toBe('invalid_encrypted_value');
+  });
+
+  it('reports a KMS leaf without the KMS binding as a missing key', async () => {
+    const kms = fakeKmsBinding();
+    const envelope = await kms.seal('cloud-agent-env', 'kms-header', aad);
+    const error = await failure(
+      openMcpServers(
+        {
+          github: {
+            type: 'remote',
+            url: 'https://mcp.example.com/github',
+            headers: { Authorization: { ...envelope, aad } },
+          },
+        },
+        legacyKeys(privateKey)
+      )
+    );
+    expect(error.code).toBe('key_unavailable');
   });
 });
 

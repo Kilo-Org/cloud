@@ -12,13 +12,57 @@ import {
   RuntimeSkillSchema,
   RuntimeSkillsSchema,
   SessionProfileBundleSchema,
+  StoredEncryptedSecretsSchema,
+  StoredMCPServerConfigSchema,
 } from './schemas.js';
 import {
   MAX_ENCRYPTED_DATA_LENGTH,
   MAX_ENCRYPTED_DEK_LENGTH,
   MAX_MCP_PLAINTEXT_BYTES,
+  mcpServersRecordSchema,
 } from '../shared/prepare-session-limits.js';
 import type { MCPServerConfig } from './types.js';
+
+describe('stored KMS secret envelopes', () => {
+  const kmsLeaf = (ciphertextLength: number) => ({
+    scheme: 'gcp-kms-aes-256-gcm' as const,
+    version: 1 as const,
+    kmsKeyVersionName:
+      'projects/kilocode/locations/europe-west3/keyRings/kilo-envelopes/cryptoKeys/cloud-agent-env/cryptoKeyVersions/1',
+    wrappedDek: Buffer.alloc(48, 1).toString('base64'),
+    iv: Buffer.alloc(12, 2).toString('base64'),
+    tag: Buffer.alloc(16, 3).toString('base64'),
+    ciphertext: 'A'.repeat(ciphertextLength),
+    aad: 'agent-profile-mcp:v1:profile:server:headers:Authorization',
+  });
+
+  it('caps the ciphertext of a stored KMS envelope like a legacy one', () => {
+    expect(
+      StoredEncryptedSecretsSchema.safeParse({ TOKEN: kmsLeaf(MAX_ENCRYPTED_DATA_LENGTH) }).success
+    ).toBe(true);
+    expect(
+      StoredEncryptedSecretsSchema.safeParse({ TOKEN: kmsLeaf(MAX_ENCRYPTED_DATA_LENGTH + 4) })
+        .success
+    ).toBe(false);
+  });
+
+  it('charges KMS leaves their plaintext toward the MCP budget', () => {
+    // 30,000 base64 characters decode to 22,500 plaintext bytes per leaf: three fit the
+    // 80 KiB budget, four do not.
+    const servers = (leaves: number) => ({
+      remote: {
+        type: 'remote' as const,
+        url: 'https://mcp.example.com/x',
+        headers: Object.fromEntries(
+          Array.from({ length: leaves }, (_, index) => [`X-Secret-${index}`, kmsLeaf(30_000)])
+        ),
+      },
+    });
+    const schema = mcpServersRecordSchema(StoredMCPServerConfigSchema);
+    expect(schema.safeParse(servers(3)).success).toBe(true);
+    expect(schema.safeParse(servers(4)).success).toBe(false);
+  });
+});
 
 describe('AttachmentsSchema', () => {
   it('accepts image and document UUID filenames up to the message limit', () => {

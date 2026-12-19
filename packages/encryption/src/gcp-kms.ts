@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { EncryptedEnvelope } from './encryption';
 import type { GcpAccessTokenSource, GcpFetch } from './gcp-kms-auth';
 import {
   GcpKmsAuthError,
@@ -866,6 +867,133 @@ export function classifyEnvelope(value: unknown): EnvelopeClassification {
   if (envelope?.scheme === GCP_KMS_ENVELOPE_SCHEME) return 'gcp-kms';
   if (isLegacyRsaEnvelope(envelope)) return 'legacy-rsa';
   return 'unknown';
+}
+
+/**
+ * The raw legacy RSA envelope `encryptWithPublicKey` writes. Field emptiness is left to
+ * `assertEncryptedEnvelope` at decryption, as the readers that parse stored rows always did.
+ */
+export const encryptedEnvelopeSchema = z.object({
+  encryptedData: z.string(),
+  encryptedDEK: z.string(),
+  algorithm: z.literal('rsa-aes-256-gcm'),
+  version: z.literal(1),
+});
+
+/** Either stored format of a migrating column: a legacy RSA envelope or a GCP KMS envelope. */
+export const anyEncryptedEnvelopeSchema = z.union([encryptedEnvelopeSchema, gcpKmsEnvelopeSchema]);
+
+export type AnyEncryptedEnvelope = EncryptedEnvelope | GcpKmsEnvelope;
+
+const BOUND_AAD_MAX_CHARS = 2_048;
+
+/**
+ * A KMS envelope carried with the row-identity AAD it was sealed under. A reader that loads the
+ * row derives the AAD from the row's immutable identity and attaches it here, so a later reader
+ * that no longer holds the row (a session snapshot, a grant) still opens it with the exact AAD.
+ */
+export const aadBoundGcpKmsEnvelopeSchema = gcpKmsEnvelopeSchema.extend({
+  aad: z.string().min(1).max(BOUND_AAD_MAX_CHARS),
+});
+
+export type AadBoundGcpKmsEnvelope = z.infer<typeof aadBoundGcpKmsEnvelopeSchema>;
+
+/**
+ * A secret as it travels after its row was read: a legacy RSA envelope, which legacy writers
+ * sealed with no AAD, or a KMS envelope bound to its row AAD.
+ */
+export const aadBoundEnvelopeSchema = z.union([
+  encryptedEnvelopeSchema,
+  aadBoundGcpKmsEnvelopeSchema,
+]);
+
+export type AadBoundEnvelope = EncryptedEnvelope | AadBoundGcpKmsEnvelope;
+
+/**
+ * Attaches the row AAD to a KMS envelope. A legacy RSA envelope is returned unchanged and its
+ * AAD is never derived, so an unusual legacy row cannot fail on an AAD it never had.
+ */
+export function bindEnvelopeAad(
+  envelope: AnyEncryptedEnvelope,
+  aad: () => string
+): AadBoundEnvelope {
+  return 'scheme' in envelope ? { ...envelope, aad: aad() } : envelope;
+}
+
+/**
+ * One AAD segment. Every segment must be non-empty. A segment that is not the one free segment
+ * of its AAD must not contain `:`, so the colon-joined string has exactly one parse.
+ */
+function aadSegment(name: string, value: string, mayContainColon = false): string {
+  if (value.length === 0) throw new GcpKmsFormatError(`AAD ${name} must not be empty`);
+  if (!mayContainColon && value.includes(':')) {
+    throw new GcpKmsFormatError(`AAD ${name} must not contain ':'`);
+  }
+  return value;
+}
+
+/** The immutable owner of a repository environment. */
+export type AgentEnvironmentAadOwner = { type: 'user' | 'organization'; id: string };
+
+/**
+ * Environment secrets bind the owner and key, not the environment id: a setup run copies
+ * ciphertext between a target and its draft (fork, publish, revert), and the encrypt-only web
+ * app cannot re-wrap it. The owner never changes across those copies, so a row still cannot
+ * move to another tenant.
+ *
+ * A personal user id can contain `:` (`oauth/google:123`), so the owner id is the free segment
+ * and the key, an environment-variable name, must not contain `:`. The type is a fixed literal,
+ * so the string has exactly one parse.
+ */
+function environmentSecretAad(
+  purpose: 'agent-env-var' | 'agent-network-secret',
+  owner: AgentEnvironmentAadOwner,
+  key: string
+): string {
+  if (owner.type !== 'user' && owner.type !== 'organization') {
+    throw new GcpKmsFormatError('AAD owner type must be user or organization');
+  }
+  return `${purpose}:v1:${owner.type}:${aadSegment('ownerId', owner.id, true)}:${aadSegment('key', key)}`;
+}
+
+/** `cloud_agent_environment_vars.value` of an env secret. */
+export function buildAgentEnvVarAad(owner: AgentEnvironmentAadOwner, key: string): string {
+  return environmentSecretAad('agent-env-var', owner, key);
+}
+
+/** `cloud_agent_environment_vars.value` of a `{ network: <envelope> }` row. */
+export function buildAgentNetworkSecretAad(owner: AgentEnvironmentAadOwner, key: string): string {
+  return environmentSecretAad('agent-network-secret', owner, key);
+}
+
+/** `agent_environment_profile_vars.value` of an env secret. */
+export function buildAgentProfileVarAad(profileId: string, key: string): string {
+  return `agent-profile-var:v1:${aadSegment('profileId', profileId)}:${aadSegment('key', key, true)}`;
+}
+
+/** `agent_environment_profile_vars.value` of a `{ network: <envelope> }` row. */
+export function buildAgentProfileNetworkSecretAad(profileId: string, key: string): string {
+  return `agent-profile-network-secret:v1:${aadSegment('profileId', profileId)}:${aadSegment('key', key, true)}`;
+}
+
+export type AgentProfileMcpSection = 'environment' | 'headers';
+
+/** One `environment` or `headers` leaf of `agent_environment_profile_mcp_servers.config`. */
+export function buildAgentProfileMcpSecretAad(
+  profileId: string,
+  serverId: string,
+  section: AgentProfileMcpSection,
+  leaf: string
+): string {
+  return `agent-profile-mcp:v1:${aadSegment('profileId', profileId)}:${aadSegment('serverId', serverId)}:${aadSegment('section', section)}:${aadSegment('leaf', leaf, true)}`;
+}
+
+/**
+ * The `put_secret` value Web seals for the Worker. The owner key of a personal account is
+ * `user:<id>` and may contain `:`, so the parameter name is the segment that must not.
+ */
+export function buildAwsEc2PutSecretAad(ownerKey: string, parameterName: string): string {
+  return `aws-ec2-put-secret:v1:${aadSegment('ownerKey', ownerKey, true)}:${aadSegment('parameterName', parameterName)}`;
 }
 
 export type DualEnvelopeDecryptOptions = {

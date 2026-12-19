@@ -1,9 +1,16 @@
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { encryptKeyedEnvelope, parseKeyedEnvelope } from '@kilocode/encryption';
+import {
+  encryptKeyedEnvelope,
+  encryptWithPublicKey,
+  GcpKmsFormatError,
+  GcpKmsRejectedError,
+  parseKeyedEnvelope,
+} from '@kilocode/encryption';
 import {
   awsEc2ConfigurationEnvelope,
+  awsEc2PutSecretAad,
   awsEc2SetupEnvelope,
   type AwsEc2SetupIntent,
 } from '@kilocode/worker-utils/aws-onboarding';
@@ -22,7 +29,10 @@ import {
   buildAwsEc2ChangeSetCommand,
   createAwsEc2SetupIntent,
   createAwsEc2SetupService,
+  openAwsEc2PutSecretValue,
 } from './aws-ec2-setup.js';
+import { cloudAgentKmsDecrypt } from '../kms-envelope.js';
+import { fakeKmsBinding } from '../../test/helpers/fake-kms.js';
 import { assertAwsEc2Stack } from './aws-ec2-stack.js';
 import { AwsSetupError, ByocAwsProviderError } from './aws-errors.js';
 import { ALL_ORGANIZATIONS } from './owner.js';
@@ -54,6 +64,109 @@ function poll(input: { assume?: () => Promise<string>; status?: string; read?: (
 const fail = (code: AwsSetupError['code']) => () => {
   throw new AwsSetupError(code);
 };
+
+describe('openAwsEc2PutSecretValue', () => {
+  const owner = { organizationId: '11111111-1111-4111-8111-111111111111' };
+  const previous = {
+    installation: '33333333-3333-4333-8333-333333333333',
+    parameter:
+      '/kilo/33333333-3333-4333-8333-333333333333/secrets/44444444-4444-4444-8444-444444444444',
+    version: 2,
+  };
+  const noLegacyKey = async (): Promise<string> => {
+    throw new Error('the legacy RSA key must not be read for a KMS value');
+  };
+
+  it.each([
+    ['a new secret', undefined],
+    ['an existing secret', previous],
+  ])('opens a KMS value for %s without the RSA key', async (_label, ref) => {
+    const kms = fakeKmsBinding();
+    const sealed = await kms.seal(
+      'byoc-credentials',
+      'network-value',
+      awsEc2PutSecretAad(owner, ref)
+    );
+    await expect(
+      openAwsEc2PutSecretValue({
+        kms: cloudAgentKmsDecrypt({ KMS_GCP: kms.binding }, 'byoc-credentials'),
+        legacyKey: noLegacyKey,
+        owner,
+        previous: ref,
+        sealed,
+      })
+    ).resolves.toBe('network-value');
+  });
+
+  it('opens a legacy value with the RSA key and no AAD', async () => {
+    const pair = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    await expect(
+      openAwsEc2PutSecretValue({
+        kms: cloudAgentKmsDecrypt({}, 'byoc-credentials'),
+        legacyKey: async () => pair.privateKey,
+        owner,
+        previous,
+        sealed: encryptWithPublicKey('network-value', pair.publicKey),
+      })
+    ).resolves.toBe('network-value');
+  });
+
+  it('refuses a KMS value sealed for another owner or secret', async () => {
+    const kms = fakeKmsBinding();
+    const decrypt = cloudAgentKmsDecrypt({ KMS_GCP: kms.binding }, 'byoc-credentials');
+    const forOtherOwner = await kms.seal(
+      'byoc-credentials',
+      'network-value',
+      awsEc2PutSecretAad({ organizationId: '22222222-2222-4222-8222-222222222222' }, previous)
+    );
+    const forNewSecret = await kms.seal(
+      'byoc-credentials',
+      'network-value',
+      awsEc2PutSecretAad(owner, undefined)
+    );
+    await expect(
+      openAwsEc2PutSecretValue({
+        kms: decrypt,
+        legacyKey: noLegacyKey,
+        owner,
+        previous,
+        sealed: forOtherOwner,
+      })
+    ).rejects.toBeInstanceOf(GcpKmsRejectedError);
+    await expect(
+      openAwsEc2PutSecretValue({
+        kms: decrypt,
+        legacyKey: noLegacyKey,
+        owner,
+        previous,
+        sealed: forNewSecret,
+      })
+    ).rejects.toBeInstanceOf(GcpKmsRejectedError);
+  });
+
+  it('refuses a tampered KMS value without trying the RSA key', async () => {
+    const kms = fakeKmsBinding();
+    const sealed = await kms.seal(
+      'byoc-credentials',
+      'network-value',
+      awsEc2PutSecretAad(owner, previous)
+    );
+    await expect(
+      openAwsEc2PutSecretValue({
+        kms: cloudAgentKmsDecrypt({ KMS_GCP: kms.binding }, 'byoc-credentials'),
+        legacyKey: noLegacyKey,
+        owner,
+        previous,
+        sealed: { ...sealed, iv: 'AAAA' },
+      })
+    ).rejects.toBeInstanceOf(GcpKmsFormatError);
+    expect(kms.calls).toEqual([]);
+  });
+});
 
 describe('awsEc2SetupValidation', () => {
   it('waits while the stack has not created the controller role', async () => {

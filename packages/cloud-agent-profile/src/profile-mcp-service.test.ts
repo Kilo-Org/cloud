@@ -9,6 +9,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import {
   MAX_PROFILE_MCP_SERVERS,
   createMcpServer,
+  getMcpServersForSession,
   updateMcpServer,
   mcpServerFullInputSchema,
   type McpServerInput,
@@ -132,6 +133,74 @@ function parseInput(input: unknown) {
 function mcpServerInput(name: string): McpServerInput {
   return { name, type: 'remote', config: { url: `https://mcp.example.com/${name}` } };
 }
+
+describe('getMcpServersForSession', () => {
+  const kmsEnvelope = {
+    scheme: 'gcp-kms-aes-256-gcm' as const,
+    version: 1 as const,
+    kmsKeyVersionName:
+      'projects/kilocode/locations/europe-west3/keyRings/kilo-envelopes/cryptoKeys/cloud-agent-env/cryptoKeyVersions/1',
+    wrappedDek: Buffer.alloc(48, 1).toString('base64'),
+    iv: Buffer.alloc(12, 2).toString('base64'),
+    tag: Buffer.alloc(16, 3).toString('base64'),
+    ciphertext: Buffer.from('sealed').toString('base64'),
+  };
+
+  test('binds each KMS header leaf to its profile, server, section and leaf AAD', async () => {
+    const legacy = storedEnvelope('token-1');
+    const { db } = createMcpServiceDb({
+      type: 'remote',
+      headers: { Authorization: kmsEnvelope, 'X-Legacy': legacy, 'X-Plain': 'plain' },
+    });
+
+    const [server] = await getMcpServersForSession(db, PROFILE_ID);
+
+    expect(server.headers).toEqual({
+      Authorization: {
+        ...kmsEnvelope,
+        aad: `agent-profile-mcp:v1:${PROFILE_ID}:${SERVER_ID}:headers:Authorization`,
+      },
+      'X-Legacy': legacy,
+      'X-Plain': 'plain',
+    });
+  });
+
+  test('binds a KMS environment leaf to the environment section', async () => {
+    const { db } = createMcpServiceDb({ type: 'local', environment: { API_KEY: kmsEnvelope } });
+
+    const [server] = await getMcpServersForSession(db, PROFILE_ID);
+
+    expect(server.environment).toEqual({
+      API_KEY: {
+        ...kmsEnvelope,
+        aad: `agent-profile-mcp:v1:${PROFILE_ID}:${SERVER_ID}:environment:API_KEY`,
+      },
+    });
+  });
+
+  test('drops a KMS leaf whose name cannot form an AAD and keeps the rest', async () => {
+    const legacy = storedEnvelope('token-1');
+    const { db } = createMcpServiceDb({
+      type: 'remote',
+      headers: { '': kmsEnvelope, 'X-Legacy': legacy, 'X-Plain': 'plain' },
+    });
+
+    const [server] = await getMcpServersForSession(db, PROFILE_ID);
+
+    expect(server.headers).toEqual({ 'X-Legacy': legacy, 'X-Plain': 'plain' });
+  });
+
+  test('drops a tampered KMS leaf instead of reading it another way', async () => {
+    const { db } = createMcpServiceDb({
+      type: 'remote',
+      headers: { Authorization: { ...kmsEnvelope, iv: 'AAAA' }, 'X-Plain': 'plain' },
+    });
+
+    const [server] = await getMcpServersForSession(db, PROFILE_ID);
+
+    expect(server.headers).toEqual({ 'X-Plain': 'plain' });
+  });
+});
 
 describe('updateMcpServer secret reuse', () => {
   test('rejects masked header values when the remote url changes', async () => {
@@ -446,7 +515,9 @@ describe('updateMcpServer secret reuse', () => {
       algorithm: 'rsa-aes-256-gcm',
       version: 1,
     });
-    expect(typeof header === 'object' && header.encryptedData.length).toBeGreaterThan(0);
+    expect(
+      typeof header === 'object' && 'encryptedData' in header && header.encryptedData.length
+    ).toBeGreaterThan(0);
   });
 });
 

@@ -6,7 +6,16 @@ import {
 import { and, eq, count } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
-import { encryptWithPublicKey, type EncryptedEnvelope } from '@kilocode/encryption';
+import {
+  anyEncryptedEnvelopeSchema,
+  bindEnvelopeAad,
+  buildAgentProfileMcpSecretAad,
+  encryptWithPublicKey,
+  type AadBoundEnvelope,
+  type AgentProfileMcpSection,
+  type AnyEncryptedEnvelope,
+  type EncryptedEnvelope,
+} from '@kilocode/encryption';
 import {
   MASKED_SECRET_VALUE,
   type McpServerConfigFragment,
@@ -19,14 +28,6 @@ import { withProfileTransaction } from './database';
 export const MAX_PROFILE_MCP_SERVERS = 20;
 export const MAX_MCP_SERVER_NAME_LENGTH = 100;
 export const MAX_MCP_ENV_OR_HEADERS = 50;
-
-/** Zod-validated encrypted envelope (matches the shape stored in the DB). */
-const encryptedEnvelopeSchema = z.object({
-  encryptedData: z.string(),
-  encryptedDEK: z.string(),
-  algorithm: z.literal('rsa-aes-256-gcm'),
-  version: z.literal(1),
-});
 
 /** User-supplied local MCP config: env values are plaintext strings, encrypted at-rest on write. */
 export const mcpLocalConfigInputSchema = z.object({
@@ -80,10 +81,16 @@ export type McpServerInput = z.infer<typeof mcpServerFullInputSchema>;
 
 /**
  * A single env/header value as stored in the DB jsonb. Encrypted envelopes
- * carry secrets; plain strings carry non-sensitive config (locale, paths,
- * public IDs, …) that doesn't need encryption.
+ * (legacy RSA or GCP KMS) carry secrets; plain strings carry non-sensitive
+ * config (locale, paths, public IDs, …) that doesn't need encryption.
  */
-export type StoredMcpSecretValue = string | EncryptedEnvelope;
+export type StoredMcpSecretValue = string | AnyEncryptedEnvelope;
+
+/**
+ * A single env/header value as a session carries it: a plain string, a legacy
+ * RSA envelope, or a KMS envelope bound to its leaf AAD.
+ */
+export type SessionMcpSecretValue = string | AadBoundEnvelope;
 
 /**
  * Shape persisted in the `agent_environment_profile_mcp_servers.config` jsonb.
@@ -451,26 +458,35 @@ export type McpServerForSession = {
   command?: string[];
   url?: string;
   /** Env values (local): plain strings or encrypted envelopes per key. */
-  environment?: Record<string, StoredMcpSecretValue>;
+  environment?: Record<string, SessionMcpSecretValue>;
   /** Header values (remote): plain strings or encrypted envelopes per key. */
-  headers?: Record<string, StoredMcpSecretValue>;
+  headers?: Record<string, SessionMcpSecretValue>;
 };
 
 /**
  * Parse a stored env/header record, accepting plain strings and encrypted
- * envelopes per key. Drops malformed entries (objects that match neither
- * shape) so a single bad value never poisons the whole record.
+ * envelopes per key. A KMS envelope is bound to its leaf AAD. Drops malformed
+ * entries (objects that match neither shape) so a single bad value never
+ * poisons the whole record; a dropped KMS value is never read another way.
  */
-function parseSecretValueRecord(raw: unknown): Record<string, StoredMcpSecretValue> | undefined {
+function parseSecretValueRecord(
+  raw: unknown,
+  leafAad: (leaf: string) => string
+): Record<string, SessionMcpSecretValue> | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
-  const out: Record<string, StoredMcpSecretValue> = {};
+  const out: Record<string, SessionMcpSecretValue> = {};
   for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
     if (typeof value === 'string') {
       out[key] = value;
       continue;
     }
-    const parsed = encryptedEnvelopeSchema.safeParse(value);
-    if (parsed.success) out[key] = parsed.data;
+    const parsed = anyEncryptedEnvelopeSchema.safeParse(value);
+    if (!parsed.success) continue;
+    try {
+      out[key] = bindEnvelopeAad(parsed.data, () => leafAad(key));
+    } catch {
+      // A KMS leaf with no valid AAD (an empty leaf name) cannot be opened, so it is dropped.
+    }
   }
   return Object.keys(out).length > 0 ? out : undefined;
 }
@@ -490,6 +506,8 @@ export async function getMcpServersForSession(
 
   return servers.map(server => {
     const config = server.config as StoredMcpConfig;
+    const leafAad = (section: AgentProfileMcpSection) => (leaf: string) =>
+      buildAgentProfileMcpSecretAad(profileId, server.id, section, leaf);
     if (server.type === 'local') {
       const c = config as StoredMcpLocalConfig;
       return {
@@ -498,7 +516,7 @@ export async function getMcpServersForSession(
         enabled: server.enabled,
         timeout: server.timeout ?? undefined,
         command: c.command,
-        environment: parseSecretValueRecord(c.environment),
+        environment: parseSecretValueRecord(c.environment, leafAad('environment')),
       };
     }
     const c = config as StoredMcpRemoteConfig;
@@ -508,7 +526,7 @@ export async function getMcpServersForSession(
       enabled: server.enabled,
       timeout: server.timeout ?? undefined,
       url: c.url,
-      headers: parseSecretValueRecord(c.headers),
+      headers: parseSecretValueRecord(c.headers, leafAad('headers')),
     };
   });
 }

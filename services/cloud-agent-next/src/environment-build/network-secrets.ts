@@ -1,6 +1,6 @@
 import { NETWORK_SECRET_LIMITS, type NetworkSecrets } from '@kilocode/worker-utils/network-secrets';
 import type { EnvironmentBuildInput as ProfileBuildInput } from '@kilocode/cloud-agent-profile';
-import { decryptWithPrivateKey } from '@kilocode/encryption';
+import { cloudAgentEnvelopeKeys, openStoredEnvelope } from '../kms-envelope.js';
 import {
   mintNetworkSecretGrants,
   networkSecretEnvironment,
@@ -157,7 +157,10 @@ type EnvelopeSecret = Extract<
 >;
 
 function envelopeCacheKey(secret: EnvelopeSecret): string {
-  return `${secret.key}\0${secret.envelope.encryptedData}\0${secret.envelope.encryptedDEK}`;
+  const { envelope } = secret;
+  return 'scheme' in envelope
+    ? `${secret.key}\0${envelope.wrappedDek}\0${envelope.ciphertext}\0${envelope.aad}`
+    : `${secret.key}\0${envelope.encryptedData}\0${envelope.encryptedDEK}`;
 }
 
 function readCachedSecret(
@@ -250,21 +253,28 @@ export async function resolveBuilderNetworkSecret(input: {
   const cached = readCachedSecret(cache, cacheKey, now);
   if (cached !== undefined) return resolvedNetworkSecret(secret, cached);
 
-  // A missing key stays optional until a matched envelope actually needs decryption.
-  const privateKey = await readCloudAgentNextSecret(
-    input.env,
-    'AGENT_ENV_VARS_PRIVATE_KEY',
-    input.ctx
-  ).catch(() => undefined);
+  const keys = cloudAgentEnvelopeKeys(input.env, 'cloud-agent-env', () =>
+    readCloudAgentNextSecret(input.env, 'AGENT_ENV_VARS_PRIVATE_KEY', input.ctx).catch(
+      () => undefined
+    )
+  );
+  const stillLive = (at: number) => {
+    const current = readLiveBuilderBuild({
+      store: input.store,
+      environmentId: input.environmentId,
+      now: at,
+    });
+    return current && current.signature === live.signature ? current : null;
+  };
+  // A missing legacy key stays optional until a matched legacy envelope needs it. The key read is
+  // awaited first, so the check below also covers the build changing during that read.
+  if (!('scheme' in secret.envelope)) await keys.legacyPrivateKey();
+  // A cancelled, stopped or replaced build makes no Cloud KMS call.
+  if (!stillLive((input.now ?? Date.now)())) return null;
+  const value = await openStoredEnvelope(secret.envelope, keys);
   const afterNow = (input.now ?? Date.now)();
-  const current = readLiveBuilderBuild({
-    store: input.store,
-    environmentId: input.environmentId,
-    now: afterNow,
-  });
-  if (!current || current.signature !== live.signature) return null;
-  if (!privateKey) throw new Error('Network secret encryption key unavailable');
-  const value = decryptWithPrivateKey(secret.envelope, privateKey);
+  const current = stillLive(afterNow);
+  if (!current) return null;
   const result = resolvedNetworkSecret(secret, value);
   const expiresAt = Math.min(current.build.deadline_at, afterNow + NETWORK_SECRET_CACHE_TTL_MS);
   if (expiresAt > afterNow) writeCachedSecret(cache, cacheKey, value, expiresAt);

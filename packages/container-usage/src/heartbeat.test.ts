@@ -186,6 +186,61 @@ describe('installBillingHeartbeat', () => {
     expect((await getBillingContext(storage))?.nextSeq).toBe(2);
   });
 
+  it('retries the recovery reschedule when a nested reschedule fails after cancelling the alarm', async () => {
+    const storage = memoryStorage();
+    await storedContext(storage);
+    const client = usageClient('stop');
+    vi.spyOn(client, 'recordStop').mockRejectedValueOnce(new Error('stop timed out'));
+    const scheduleError = new Error('schedule unavailable');
+    const schedule = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(scheduleError)
+      .mockResolvedValueOnce(undefined);
+    const controller = installBillingHeartbeat(
+      {
+        deleteSchedules: vi.fn(),
+        getState: vi.fn(async () => ({ status: 'running' as const, lastChange: Date.now() })),
+        schedule: schedule as Container['schedule'],
+      },
+      {
+        client,
+        storage,
+        enforceBudgetStop: vi.fn(async () => undefined),
+      }
+    );
+
+    await expect(controller.billingHeartbeatTick()).rejects.toBe(scheduleError);
+    expect(schedule).toHaveBeenCalledTimes(3);
+  });
+
+  it('reschedules after a failed tick when an earlier alarm had armed the heartbeat', async () => {
+    const storage = memoryStorage();
+    await storedContext(storage);
+    const schedule = vi.fn();
+    const warningError = new Error('warning failed');
+    const controller = installBillingHeartbeat(
+      {
+        deleteSchedules: vi.fn(),
+        getState: vi.fn(async () => ({ status: 'running' as const, lastChange: Date.now() })),
+        schedule: schedule as Container['schedule'],
+      },
+      {
+        client: usageClient('warn'),
+        storage,
+        enforceBudgetStop: vi.fn(async () => undefined),
+        onBudgetWarning: vi.fn(async () => {
+          throw warningError;
+        }),
+      }
+    );
+
+    await controller.scheduleHeartbeat();
+    expect(schedule).toHaveBeenCalledTimes(1);
+    await expect(controller.billingHeartbeatTick()).rejects.toBe(warningError);
+    expect(schedule).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['stop verdict', 'unreadable verdict'])(
     'defers stop delivery after a %s',
     async verdict => {

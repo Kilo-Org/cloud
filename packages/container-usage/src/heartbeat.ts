@@ -112,8 +112,16 @@ export function installBillingHeartbeat(
     return result;
   };
 
+  let alarmArmed = false;
+
   const cancelHeartbeat = () => {
+    alarmArmed = false;
     container.deleteSchedules(BILLING_HEARTBEAT_CALLBACK);
+  };
+
+  const armHeartbeat = async (generation: string) => {
+    await container.schedule(heartbeatSeconds, BILLING_HEARTBEAT_CALLBACK, generation);
+    alarmArmed = true;
   };
 
   const scheduleHeartbeat = async () => {
@@ -126,11 +134,7 @@ export function installBillingHeartbeat(
       ? context
       : { ...context, measurementStarted: true, usageMeasuredAtMs: Date.now() };
     cancelHeartbeat();
-    await container.schedule(
-      heartbeatSeconds,
-      BILLING_HEARTBEAT_CALLBACK,
-      startedContext.generation
-    );
+    await armHeartbeat(startedContext.generation);
     if (!context.measurementStarted) {
       const current = await getBillingContext(dependencies.storage);
       if (!current || !isSameBillingGeneration(current, context)) return;
@@ -146,7 +150,7 @@ export function installBillingHeartbeat(
     const current = await getBillingContext(dependencies.storage);
     if (!current || !isSameBillingGeneration(current, expected)) return false;
     cancelHeartbeat();
-    await container.schedule(heartbeatSeconds, BILLING_HEARTBEAT_CALLBACK, current.generation);
+    await armHeartbeat(current.generation);
     return true;
   };
 
@@ -358,6 +362,8 @@ export function installBillingHeartbeat(
     });
 
   const billingHeartbeatTickForGeneration = async (generation?: string) => {
+    // The one-shot alarm has fired; clear its armed state until this tick reschedules.
+    alarmArmed = false;
     const storedContext = await getBillingContext(dependencies.storage);
     if (!storedContext) {
       cancelHeartbeat();
@@ -462,10 +468,6 @@ export function installBillingHeartbeat(
       await recoverDeliveryFailure(context, error, { abandonAfterStoppedTimeout: false });
       return;
     }
-    let rescheduledDuringTick = false;
-    const rescheduleForTick = async () => {
-      if (await rescheduleIfCurrent(context)) rescheduledDuringTick = true;
-    };
     try {
       if (!ack) {
         // The meter durably recorded this segment, so the usage is already
@@ -477,11 +479,11 @@ export function installBillingHeartbeat(
           !isSameBillingGeneration(current, context) ||
           current.pendingHeartbeat?.seq !== pendingHeartbeat.seq
         ) {
-          await rescheduleForTick();
+          await rescheduleIfCurrent(context);
           return;
         }
         await updateBillingContext(dependencies.storage, contextAfterPendingHeartbeat(current));
-        await rescheduleForTick();
+        await rescheduleIfCurrent(context);
         await dependencies.enforceBudgetStop(
           { verdict: 'stop' },
           {
@@ -518,7 +520,7 @@ export function installBillingHeartbeat(
       });
 
       if (ack.budget.verdict === 'stop') {
-        await rescheduleForTick();
+        await rescheduleIfCurrent(context);
         await dependencies.enforceBudgetStop(ack.budget, {
           generation: context.generation,
           startEpochMs: context.startEpochMs,
@@ -536,9 +538,9 @@ export function installBillingHeartbeat(
       if (ack.budget.verdict === 'warn') {
         await dependencies.onBudgetWarning?.(ack.budget);
       }
-      await rescheduleForTick();
+      await rescheduleIfCurrent(context);
     } catch (error) {
-      if (!rescheduledDuringTick) await rescheduleIfCurrent(context);
+      if (!alarmArmed) await rescheduleIfCurrent(context);
       throw error;
     }
   };

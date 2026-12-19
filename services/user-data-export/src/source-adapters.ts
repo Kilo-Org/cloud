@@ -425,9 +425,8 @@ const cloudAgentCodeReviewQueries = compositePositionQueries({
  * an uncoalesced cursor would drop exactly the rows this exists to keep.
  *
  * `-` rather than `''` as the substitute. Both sort before any id, and the dbt export
- * normalises '' to NULL so neither collides with a real value — but `KeyCursorSchema`
- * requires non-empty strings, and an empty cursor value would be rejected on resume and
- * silently restart the source.
+ * normalises '' to NULL so neither collides with a real value; `-` keeps the cursor
+ * value non-empty and visibly a sentinel.
  *
  * `system_prompt_prefix_id` is table-qualified in the ORDER BY for the reason recorded on
  * `SCOPE_COLUMNS`: it is selected through a `::text` cast under its own name, and this is

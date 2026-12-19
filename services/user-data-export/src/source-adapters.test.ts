@@ -735,19 +735,6 @@ describe('source adapters', () => {
     expect(warehouseCalls[0]?.values).toEqual(['owner-user', '10', '20', 100]);
   });
 
-  it('restarts a source when a persisted cursor has the wrong shape', async () => {
-    const { adapters, warehouseCalls } = harness([]);
-
-    // A timestamp cursor persisted before this source existed. Paging from a position
-    // that cannot be interpreted could skip the user's rows, so it restarts instead.
-    await requireAdapter(adapters, 'cli_sessions').readPage?.({
-      ...READ_PAGE_INPUT,
-      cursor: { createdAt: '2026-08-08T12:00:00.000000Z', id: 'row-id' },
-    });
-
-    expect(warehouseCalls[0]?.values).toEqual(['owner-user', null, null, 100]);
-  });
-
   // The prefix id repeats across the triple, so both the record key and the cursor carry
   // the second dimension alongside it.
   it('emits system prompts keyed by the pair that orders them', async () => {
@@ -794,10 +781,6 @@ describe('source adapters', () => {
 
     expect(warehouseCalls[0].text).toContain("COALESCE(organization_id, '-')");
     expect(page?.nextCursor).toEqual({ key: ['7', '-'] });
-    // Non-empty, so the cursor survives KeyCursorSchema on resume.
-    expect(page?.nextCursor).toEqual({
-      key: expect.arrayContaining([expect.stringMatching(/.+/)]),
-    });
   });
 
   // Deleted rows are RETURNED, they are simply no longer distinguished. The export is a

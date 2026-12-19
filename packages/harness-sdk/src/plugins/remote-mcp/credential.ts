@@ -69,25 +69,49 @@ interface RemoteMcpOAuthOption {
   readonly authProvider?: OAuthClientProvider;
 }
 
+/** A proxy target whose members are configurable, inheriting everything else from the provider. */
+const delegateOf = (provider: OAuthClientProvider): OAuthClientProvider => {
+  const delegate: OAuthClientProvider = {
+    get redirectUrl() {
+      return provider.redirectUrl;
+    },
+    get clientMetadata() {
+      return provider.clientMetadata;
+    },
+    clientInformation: () => provider.clientInformation(),
+    tokens: () => provider.tokens(),
+    saveTokens: tokens => provider.saveTokens(tokens),
+    redirectToAuthorization: url => provider.redirectToAuthorization(url),
+    saveCodeVerifier: verifier => provider.saveCodeVerifier(verifier),
+    codeVerifier: () => provider.codeVerifier(),
+  };
+  Object.setPrototypeOf(delegate, provider);
+  return delegate;
+};
+
 /**
  * The provider the library sees: every method forwards to the caller's
  * provider, except `redirectToAuthorization`, which checks the authorization
  * URL against this operation's policy before the caller can open a browser.
+ *
+ * The proxy wraps a delegate that inherits from the caller's provider rather
+ * than the provider itself, so a frozen provider's non-configurable own
+ * properties never conflict with the wrapped members.
  */
 const guardedProvider = (
   provider: OAuthClientProvider,
   policy: RemoteMcpUrlPolicy
 ): OAuthClientProvider =>
-  new Proxy(provider, {
-    get(target, property): unknown {
+  new Proxy(delegateOf(provider), {
+    get(_delegate, property): unknown {
       if (property === 'redirectToAuthorization') {
         return async (url: URL): Promise<void> => {
           policy.validate(url);
-          await target.redirectToAuthorization(url);
+          await provider.redirectToAuthorization(url);
         };
       }
-      const value: unknown = Reflect.get(target, property, target);
-      return typeof value === 'function' ? value.bind(target) : value;
+      const value: unknown = Reflect.get(provider, property, provider);
+      return typeof value === 'function' ? value.bind(provider) : value;
     },
   });
 

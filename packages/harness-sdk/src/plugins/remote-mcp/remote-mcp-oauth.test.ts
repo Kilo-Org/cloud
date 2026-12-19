@@ -26,8 +26,6 @@ const unauthorized = (resourceMetadata: string): Response =>
     status: 401,
     headers: { 'www-authenticate': `Bearer resource_metadata="${resourceMetadata}"` },
   });
-const redirectResponse = (to: string): Response =>
-  new Response('', { status: 302, headers: { location: to } });
 const recordingFetch = (
   answer: (url: URL) => Response
 ): { fetch: RemoteMcpClientDeps['fetch']; seen: string[]; redirects: (string | undefined)[] } => {
@@ -164,7 +162,7 @@ describe('unsafe OAuth resource metadata', () => {
     expect(error.kind).toBe('protocol');
     expect(calls.seen.length).toBeGreaterThan(0);
     expect(calls.seen.every(seen => new URL(seen).origin === 'https://mcp.example.com')).toBe(true);
-    expect(calls.redirects.every(redirect => redirect === 'error')).toBe(true);
+    expect(calls.redirects.every(redirect => redirect === 'manual')).toBe(true);
     expect(explain(error)).not.toContain(new URL(target).hostname);
   });
 });
@@ -259,16 +257,6 @@ describe('unsafe OAuth token endpoints', () => {
     );
     expect(error.kind).toBe('protocol');
     expect(calls.seen).not.toContain(target);
-  });
-});
-describe('an HTTP redirect from a remote server', () => {
-  it('is refused', async () => {
-    const calls = recordingFetch(() =>
-      redirectResponse(`https://${metadataAddress}/latest/meta-data/`)
-    );
-    const error = await discoveryError(calls, memoryProvider());
-    expect(error.kind).toBe('protocol');
-    expect(calls.redirects).toEqual(['error']);
   });
 });
 describe('an OAuth token the server stopped accepting', () => {

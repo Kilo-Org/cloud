@@ -59,6 +59,11 @@ type RemoteMcpFetch = (url: string | URL, init?: RemoteMcpRequest) => Promise<Re
  * The whole object is passed to `bounded` rather than the method, because a
  * method taken off its receiver is unbound: the runtime would receive it with
  * no object behind it.
+ *
+ * The fetch must honor `redirect: 'manual'` and return the redirect response
+ * instead of following it. A fetch that cannot do so is still checked through
+ * `response.redirected` and its final `response.url`, but honoring the option
+ * is what keeps every redirect from reaching the target in the first place.
  */
 interface RemoteMcpFetchHost {
   fetch(url: string | URL, init?: RemoteMcpRequest): Promise<Response>;
@@ -134,16 +139,30 @@ const isRedirect = (response: Response): boolean =>
   response.status === 307 ||
   response.status === 308;
 
-/** Whether a runtime's fetch refused a redirect because of `redirect: 'error'`. */
-const isRedirectError = (error: unknown): boolean => {
-  if (!(error instanceof Error)) {
-    return false;
+/** Releases a reply this client will not read, so its stream does not linger. */
+const discard = async (response: Response): Promise<void> => {
+  try {
+    await response.body?.cancel();
+  } catch {
+    // The reply is already closed or gone; nothing is left to release.
   }
-  if (/redirect/iu.test(error.message)) {
-    return true;
+};
+
+/** Refuses a reply that redirects or ends on a URL outside the policy. */
+const checkReply = async (response: Response, policy: RemoteMcpUrlPolicy): Promise<void> => {
+  if (isRedirect(response) || response.redirected) {
+    await discard(response);
+    return policy.rejectRedirect();
   }
-  const nested = 'cause' in error ? error.cause : undefined;
-  return nested instanceof Error && /redirect/iu.test(nested.message);
+  if (response.url === '') {
+    return;
+  }
+  try {
+    policy.validate(response.url);
+  } catch (error) {
+    await discard(response);
+    throw error;
+  }
 };
 
 /**
@@ -157,8 +176,10 @@ const isRedirectError = (error: unknown): boolean => {
  * resolves: removing it earlier would leave the server sending into nothing.
  *
  * The URL is checked before the caller's `fetch` sees it, redirects are
- * refused outright, and a 3xx reply that a caller's own `fetch` returned anyway
- * is refused too, so a malicious server cannot pivot through a redirect.
+ * refused outright through `redirect: 'manual'`, and a reply that a caller's
+ * own `fetch` followed or returned as a 3xx is refused too, so a remote server
+ * cannot pivot through a redirect. The final `response.url`, when a runtime
+ * supplies one, is checked against the same policy.
  */
 const bounded =
   (host: RemoteMcpFetchHost, deadline: Deadline, policy: RemoteMcpUrlPolicy): RemoteMcpFetch =>
@@ -168,21 +189,12 @@ const bounded =
     if (upstream !== undefined && upstream !== null) {
       deadline.link(upstream);
     }
-    const response = await host
-      .fetch(url, {
-        ...init,
-        redirect: 'error',
-        signal: deadline.signal,
-      })
-      .catch((error: unknown): Response => {
-        if (isRedirectError(error)) {
-          return policy.rejectRedirect();
-        }
-        throw error;
-      });
-    if (isRedirect(response)) {
-      return policy.rejectRedirect();
-    }
+    const response = await host.fetch(url, {
+      ...init,
+      redirect: 'manual',
+      signal: deadline.signal,
+    });
+    await checkReply(response, policy);
     return response;
   };
 

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { guardedProvider } from './credential.js';
 import {
   remoteMcpSignIn,
+  type RemoteMcpClientDeps,
   type RemoteMcpOAuthClient,
   type RemoteMcpOAuthClientMetadata,
   type RemoteMcpOAuthProvider,
@@ -10,7 +11,45 @@ import {
 } from './index.js';
 import { run } from './remote-mcp-fixture.js';
 import { memoryProvider, oauthServerFor } from './remote-mcp-oauth-fixture.js';
-import { makeUrlPolicy } from './url.js';
+import { makeUrlPolicy, RemoteMcpUrlPolicyError } from './url.js';
+
+const metadataAddress = [169, 254, 169, 254].join('.');
+const publicServer = 'https://mcp.example.com/mcp';
+const recordingFetch = (
+  answer: (url: URL) => Response
+): { fetch: RemoteMcpClientDeps['fetch']; redirects: (string | undefined)[] } => {
+  const redirects: (string | undefined)[] = [];
+  const fetchFn: RemoteMcpClientDeps['fetch'] = async (input, init) => {
+    redirects.push(init?.redirect);
+    const url = new URL(typeof input === 'string' ? input : input.href);
+    return answer(url);
+  };
+  return { fetch: fetchFn, redirects };
+};
+const discoveryError = (
+  calls: ReturnType<typeof recordingFetch>,
+  authProvider: Parameters<typeof remoteMcpSignIn>[1]['authProvider']
+) =>
+  run(
+    Effect.flip(remoteMcpSignIn(oauthServerFor(publicServer), { fetch: calls.fetch, authProvider }))
+  );
+const frozenProvider = (
+  base: RemoteMcpOAuthProvider,
+  redirected: URL[]
+): RemoteMcpOAuthProvider =>
+  Object.freeze({
+    redirectUrl: base.redirectUrl,
+    clientMetadata: base.clientMetadata,
+    clientInformation: () => base.clientInformation(),
+    tokens: () => base.tokens(),
+    saveTokens: (tokens: RemoteMcpOAuthTokens) => base.saveTokens(tokens),
+    redirectToAuthorization: (url: URL) => {
+      redirected.push(url);
+    },
+    saveCodeVerifier: (verifier: string) => base.saveCodeVerifier(verifier),
+    codeVerifier: () => base.codeVerifier(),
+    state: () => 'frozen-state',
+  });
 
 class PrivateStateProvider implements RemoteMcpOAuthProvider {
   readonly #metadata: RemoteMcpOAuthClientMetadata = {
@@ -107,6 +146,88 @@ describe('the remote MCP URL policy', () => {
     expect(resolved?.href).toBe('https://mcp.example.com/mcp');
     expect('saveClientInformation' in guarded).toBeFalsy();
     expect('invalidateCredentials' in guarded).toBeFalsy();
+  });
+});
+
+describe('guarding a frozen provider', () => {
+  it('keeps its frozen members usable', async () => {
+    const redirected: URL[] = [];
+    const provider = frozenProvider(memoryProvider(), redirected);
+    const guarded = guardedProvider(provider, makeUrlPolicy('https://mcp.example.com/mcp'));
+    const tokens = { access_token: 'token-1', token_type: 'Bearer' };
+    await guarded.saveTokens(tokens);
+    expect(await guarded.tokens()).toEqual(tokens);
+    expect(guarded.state?.()).toBe('frozen-state');
+    expect(guarded.redirectUrl).toBe('kiloapp:///remote-mcp');
+  });
+
+  it('refuses an authorization URL outside the policy', async () => {
+    const redirected: URL[] = [];
+    const provider = frozenProvider(memoryProvider(), redirected);
+    const guarded = guardedProvider(provider, makeUrlPolicy('https://mcp.example.com/mcp'));
+    await guarded.redirectToAuthorization(new URL('https://auth.example.com/authorize'));
+    await expect(
+      Promise.resolve(guarded.redirectToAuthorization(new URL('http://example.test/authorize')))
+    ).rejects.toThrow();
+    expect(redirected.map(url => url.origin)).toEqual(['https://auth.example.com']);
+  });
+});
+
+describe('a redirect response from a remote server', () => {
+  it('is refused and its reply released', async () => {
+    let cancelled = false;
+    const calls = recordingFetch(
+      () =>
+        new Response(
+          new ReadableStream({
+            cancel: () => {
+              cancelled = true;
+            },
+          }),
+          { status: 302, headers: { location: `https://${metadataAddress}/latest/meta-data/` } }
+        )
+    );
+    const error = await discoveryError(calls, memoryProvider());
+    expect(error.kind).toBe('protocol');
+    expect(error.cause).toBeInstanceOf(RemoteMcpUrlPolicyError);
+    expect(calls.redirects).toEqual(['manual']);
+    expect(cancelled).toBe(true);
+  });
+
+  it('is refused when the fetch followed it anyway', async () => {
+    const calls = recordingFetch(() => {
+      const response = new Response('', { status: 200 });
+      Object.defineProperty(response, 'redirected', { value: true });
+      Object.defineProperty(response, 'url', { value: publicServer });
+      return response;
+    });
+    const error = await discoveryError(calls, memoryProvider());
+    expect(error.kind).toBe('protocol');
+    expect(error.cause).toBeInstanceOf(RemoteMcpUrlPolicyError);
+  });
+});
+
+describe('a reply whose final URL is outside the policy', () => {
+  it('is refused', async () => {
+    const calls = recordingFetch(() => {
+      const response = new Response('', { status: 200 });
+      Object.defineProperty(response, 'url', {
+        value: `https://${metadataAddress}/latest/meta-data/`,
+      });
+      return response;
+    });
+    const error = await discoveryError(calls, memoryProvider());
+    expect(error.kind).toBe('protocol');
+    expect(error.cause).toBeInstanceOf(RemoteMcpUrlPolicyError);
+  });
+
+  it('does not treat a generic network error as a redirect', async () => {
+    const calls = recordingFetch(() => {
+      throw new Error(`getaddrinfo ENOTFOUND ${['redirect', 'example', 'com'].join('.')}`);
+    });
+    const error = await discoveryError(calls, memoryProvider());
+    expect(error.kind).toBe('unreachable');
+    expect(calls.redirects.every(redirect => redirect === 'manual')).toBe(true);
   });
 });
 

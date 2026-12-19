@@ -155,28 +155,49 @@ async function queryModelCapabilities(
   return out;
 }
 
-// `ctx` is the invocation that triggered the load; it reaches the routing-table read.
-const cache = ttlCached<
-  { env: ModelCapabilitiesEnv; router: AutoRouter; ctx?: SecretsExecutionContext },
-  ModelCapabilitiesCacheValue
->(MODEL_CAPABILITIES_IN_MEMORY_TTL_MS, async ({ env, router, ctx }) => loadAll(env, router, ctx));
+type ModelCapabilitiesCacheEntry = {
+  raw: ModelCapabilitiesCacheValue;
+  map: ModelCapabilitiesMap;
+};
 
 // Tombstones are deliberately NOT merged: callers must see a tombstoned id
 // exactly as they see an unknown one (`caps === undefined`), which fails
 // required modalities closed and leaves context length unproven.
+function materializeRow(row: ModelCapabilitiesCacheRow): ModelCapabilities {
+  const inputModalities = foldModalities(row.inputModalities);
+  Object.freeze(inputModalities);
+  const capabilities: ModelCapabilities = {
+    inputModalities,
+    contextLength: row.contextLength,
+    isActive: row.isActive ?? null,
+  };
+  Object.freeze(capabilities);
+  return capabilities;
+}
+
 function mergeInto(
   target: Map<string, ModelCapabilities>,
   source: Readonly<ModelCapabilitiesCacheValue>
 ): void {
   for (const [modelId, row] of Object.entries(source)) {
     if (row.absent === true) continue;
-    target.set(modelId, {
-      inputModalities: foldModalities(row.inputModalities),
-      contextLength: row.contextLength,
-      isActive: row.isActive ?? null,
-    });
+    target.set(modelId, materializeRow(row));
   }
 }
+
+function materialize(raw: ModelCapabilitiesCacheValue): ModelCapabilitiesCacheEntry {
+  const map = new Map<string, ModelCapabilities>();
+  mergeInto(map, raw);
+  return { raw, map };
+}
+
+// `ctx` is the invocation that triggered the load; it reaches the routing-table read.
+const cache = ttlCached<
+  { env: ModelCapabilitiesEnv; router: AutoRouter; ctx?: SecretsExecutionContext },
+  ModelCapabilitiesCacheEntry
+>(MODEL_CAPABILITIES_IN_MEMORY_TTL_MS, async ({ env, router, ctx }) =>
+  materialize(await loadAll(env, router, ctx))
+);
 
 export function clearModelCapabilitiesCache(): void {
   cache.clear();
@@ -224,7 +245,7 @@ async function loadAll(
       }
     },
   });
-  return fromKv ?? {};
+  return fromKv ?? emptyUnion();
 }
 
 // Ceiling on union size. Pool ids come from user configuration, so without a
@@ -326,7 +347,7 @@ export async function getModelCapabilities(
   } = {}
 ): Promise<ModelCapabilitiesMap> {
   const router = options.router ?? DEFAULT_AUTO_ROUTER;
-  const load = async (): Promise<Map<string, ModelCapabilities>> => {
+  const load = async (): Promise<ModelCapabilitiesMap> => {
     // We derive the id set inside the module so the caller (decide.ts) does
     // not have to wait on the routing-table fetch before kicking off the
     // capability lookup. Keeping the fetch inside this closure means the
@@ -337,50 +358,73 @@ export async function getModelCapabilities(
     const { waitUntil } = options;
     const ctx = waitUntil ? { waitUntil } : undefined;
     const routingTable = await getRoutingTable(env, router, ctx);
-    const ids = new Set<string>();
+    let cached: ModelCapabilitiesCacheEntry | undefined;
+    let missing: Set<string> | undefined;
     if (routingTable) {
-      for (const route of Object.values(routingTable.routes)) {
+      for (const routeKey in routingTable.routes) {
+        if (!Object.hasOwn(routingTable.routes, routeKey)) continue;
+        const route = routingTable.routes[routeKey];
+        if (!route) continue;
         for (const candidate of route) {
-          ids.add(candidate.model);
+          if (!cached) {
+            cached = await cache.get({ env, router, ctx });
+          }
+          if (!Object.hasOwn(cached.raw, candidate.model)) {
+            (missing ??= new Set()).add(candidate.model);
+          }
         }
       }
     }
     if (options.additionalModelIds) {
       for (const id of options.additionalModelIds) {
-        ids.add(id);
+        if (!cached) {
+          cached = await cache.get({ env, router, ctx });
+        }
+        if (!Object.hasOwn(cached.raw, id)) {
+          (missing ??= new Set()).add(id);
+        }
       }
     }
-    const idList = Array.from(ids);
-    if (idList.length === 0) {
+    if (!cached) {
       return new Map();
     }
+    // Warm hits reuse the pre-materialized map directly. No candidate was
+    // missing, so nothing below allocates or re-folds cached rows.
+    if (!missing) {
+      return cached.map;
+    }
 
-    const result = new Map<string, ModelCapabilities>();
-    const all = await cache.get({ env, router, ctx });
-    mergeInto(result, all);
     // The cache stores the union of all ids ever resolved; fill the remainder
     // from the DB and write it back so the next request serves the id from
-    // KV. Resolve against the union keys rather than `result` so a tombstoned
+    // KV. Resolve against the union keys rather than the map so a tombstoned
     // id counts as resolved and does not re-query.
-    const missing = idList.filter(id => !Object.hasOwn(all, id));
-    if (missing.length > 0) {
-      const fromDb = await queryModelCapabilities(env, missing);
-      mergeInto(result, fromDb);
-      // Only publish when the routing table was available. Without it the id
-      // set is not the real one, and caching that union would hide the
-      // table's own ids for a full KV TTL.
-      if (routingTable) {
-        const merged: ModelCapabilitiesCacheValue = { ...all, ...withTombstones(missing, fromDb) };
-        // Hand the put to waitUntil so it survives the 500ms budget firing
-        // and stays off the request's critical path. Without a context
-        // (tests) it is awaited, because an unawaited put can be cancelled
-        // at request end.
-        const written = writeBack(env, merged);
-        if (options.waitUntil) {
-          options.waitUntil(written);
-        } else {
-          await written;
-        }
+    const missingIds = Array.from(missing);
+    const fromDb = await queryModelCapabilities(env, missingIds);
+    let result: ModelCapabilitiesMap = cached.map;
+    if (Object.keys(fromDb).length > 0) {
+      // Never mutate the cached map: shallow-copy it so existing rows keep
+      // their pre-materialized references, then fold only freshly fetched rows.
+      const next = new Map(cached.map);
+      mergeInto(next, fromDb);
+      result = next;
+    }
+    // Only publish when the routing table was available. Without it the id
+    // set is not the real one, and caching that union would hide the
+    // table's own ids for a full KV TTL.
+    if (routingTable) {
+      const merged: ModelCapabilitiesCacheValue = {
+        ...cached.raw,
+        ...withTombstones(missingIds, fromDb),
+      };
+      // Hand the put to waitUntil so it survives the 500ms budget firing
+      // and stays off the request's critical path. Without a context
+      // (tests) it is awaited, because an unawaited put can be cancelled
+      // at request end.
+      const written = writeBack(env, merged);
+      if (options.waitUntil) {
+        options.waitUntil(written);
+      } else {
+        await written;
       }
     }
     return result;

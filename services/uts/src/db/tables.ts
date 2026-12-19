@@ -391,6 +391,11 @@ export const accountImportReceipts = uts.table(
       foreignColumns: [signInMethods.provider, signInMethods.providerSubject],
       name: 'account_import_receipts_method_fkey',
     }).onDelete('cascade'),
+    index('account_import_receipts_provider_subject_idx').using(
+      'btree',
+      table.provider,
+      table.providerSubject
+    ),
   ]
 );
 

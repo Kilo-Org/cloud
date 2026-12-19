@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { createGitHubBotLinkState, rememberGitHubBotConsent } from '@/lib/bot/github-link-state';
+import { isSameOriginBotConsentPost } from '@/lib/bot/same-origin-consent';
 import { verifyGitHubLinkToken } from '@/lib/bot/github-link-token';
 import { getGitHubAppCredentials } from '@/lib/integrations/platforms/github/app-selector';
 import { getPlatformIntegrationById } from '@/lib/bot/platform-helpers';
@@ -115,7 +116,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  if (request.headers.get('origin') !== new URL(APP_URL).origin) {
+  if (!isSameOriginBotConsentPost(request)) {
     return new Response(null, { status: 403 });
   }
   return link(request);

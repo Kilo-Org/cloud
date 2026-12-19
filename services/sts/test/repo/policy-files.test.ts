@@ -794,6 +794,38 @@ describe('lazy policy index', () => {
         { lazy: true }
       )
     ).toThrow(/does not match the policy schema/);
+
+    // 6. maxPerRun above the ceiling falls back to full schema validation and fails closed
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          ...documents,
+          'over-per-run.yaml': {
+            ...o11yDoc,
+            workload: 'over-per-run',
+            dynamic: [{ grant: 'cloudflare-deploy', maxActive: 1, maxPerRun: 65 }],
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/does not match the policy schema/);
+
+    // 7. Malformed scriptTags falls back to full schema validation and fails closed
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          ...documents,
+          'bad-script-tags.yaml': {
+            ...o11yDoc,
+            workload: 'bad-script-tags',
+            dynamic: [
+              { grant: 'cloudflare-deploy', maxActive: 1, scriptTags: { worker: 'not-an-id' } },
+            ],
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/does not match the policy schema/);
   });
 });
 

@@ -16,6 +16,7 @@ import {
   SecretNameSchema,
   STS_ENVIRONMENTS,
   StsEnvironmentSchema,
+  VERCEL_ISSUER_PREFIX,
   WorkloadNameSchema,
   isDbOperatorLeaseTarget,
   type StsEnvironment,
@@ -30,7 +31,10 @@ import {
   CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID,
   type CloudflareDeployPins,
   DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING,
+  FLY_OIDC_ISSUER_PREFIX,
+  GCP_OIDC_ISSUER,
   GITHUB_APP_INSTALLATIONS,
+  GITHUB_OIDC_ISSUER,
   MINTING_FOLDER,
   MINTING_SECRET_NAMES,
 } from '../constants';
@@ -267,7 +271,7 @@ const VercelEnvironmentSchema = z.literal('production');
 
 export type VercelEnvironment = z.infer<typeof VercelEnvironmentSchema>;
 
-export { VERCEL_ISSUER_PREFIX } from '@kilocode/sts-contracts';
+export { VERCEL_ISSUER_PREFIX };
 
 /**
  * Vercel function tokens after the custom-audience exchange (https://vercel.com/docs/oidc/reference).
@@ -302,6 +306,46 @@ export const PolicyIdentitySchema = z.discriminatedUnion('kind', [
   VercelIdentitySchema,
   GcpIdentitySchema,
 ]);
+
+/**
+ * The one per-kind issuer mapping shared by parsed policy identities and raw (unvalidated)
+ * policy documents, so lazy issuer indexing and token verification cannot drift apart.
+ */
+function issuerForIdentityKind(kind: string, org: unknown, teamSlug: unknown): string | null {
+  if (kind === 'fly-oidc')
+    return typeof org === 'string' ? `${FLY_OIDC_ISSUER_PREFIX}${org}` : null;
+  if (kind === 'vercel-oidc') {
+    return typeof teamSlug === 'string' ? `${VERCEL_ISSUER_PREFIX}${teamSlug}` : null;
+  }
+  return kind === 'github-oidc' ? GITHUB_OIDC_ISSUER : kind === 'gcp-oidc' ? GCP_OIDC_ISSUER : null;
+}
+
+/** The issuer a parsed policy identity accepts tokens from; null for a worker binding. */
+export function issuerForPolicyIdentity(identity: PolicyIdentity): string | null {
+  return issuerForIdentityKind(
+    identity.kind,
+    identity.kind === 'fly-oidc' ? identity.org : undefined,
+    identity.kind === 'vercel-oidc' ? identity.teamSlug : undefined
+  );
+}
+
+/**
+ * The issuer a raw (unvalidated) policy document names, read from its identity fields only.
+ * Returns null for a worker binding or a document whose identity cannot name an issuer; the lazy
+ * `byIssuer` lookup then never selects it, and the eager paths still reject the file.
+ */
+export function rawIssuerForPolicyDocument(document: unknown): string | null {
+  if (typeof document !== 'object' || document === null || Array.isArray(document)) return null;
+  const identity: unknown = Reflect.get(document, 'identity');
+  if (typeof identity !== 'object' || identity === null || Array.isArray(identity)) return null;
+  const kind: unknown = Reflect.get(identity, 'kind');
+  if (typeof kind !== 'string') return null;
+  return issuerForIdentityKind(
+    kind,
+    Reflect.get(identity, 'org'),
+    Reflect.get(identity, 'teamSlug')
+  );
+}
 
 function hasDuplicates(values: readonly string[]): boolean {
   return new Set(values).size !== values.length;

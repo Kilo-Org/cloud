@@ -13,11 +13,13 @@ import { recordPendingLinkOutcome, setPendingLinkOffer } from '@/lib/auth/pendin
 import { i18n } from '@/i18n';
 import { persistLoginDrafts, restoreLoginDrafts } from '@/lib/login-draft';
 import LoginRoute from '@/app/(auth)/login';
+import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { LoginScreen } from './login-screen';
 import {
   errorMessage,
   resolveBottomChromePadding,
   resolveFieldActionReserve,
+  resolveShortLocaleCode,
 } from './login-screen-state';
 
 // ── Hoisted mocks for the mounted globe tests ──────────────────────────────
@@ -119,6 +121,28 @@ function findGlobe(root: TestRenderer.ReactTestInstance): TestRenderer.ReactTest
   return globe;
 }
 
+function findLanguagePillByValue(
+  root: TestRenderer.ReactTestInstance,
+  localeCode: string
+): TestRenderer.ReactTestInstance {
+  const pressables = root.findAll(
+    node => typeof node.type === 'string' && (node.type as string) === 'Pressable'
+  );
+  const globe = pressables.find(pressable => {
+    const value: unknown = pressable.props.accessibilityValue;
+    return (
+      typeof value === 'object' &&
+      value !== null &&
+      'text' in value &&
+      (value as { text?: unknown }).text === localeCode
+    );
+  });
+  if (!globe) {
+    throw new Error(`language pill for ${localeCode} not found`);
+  }
+  return globe;
+}
+
 function findByType(
   root: TestRenderer.ReactTestInstance,
   type: string
@@ -177,6 +201,26 @@ describe('login-screen error mapping', () => {
   });
 });
 
+describe('login-screen short locale code', () => {
+  it('derives the uppercase primary subtag from a BCP-47 language tag', () => {
+    expect(resolveShortLocaleCode('en-US')).toBe('EN');
+    expect(resolveShortLocaleCode('ja')).toBe('JA');
+    expect(resolveShortLocaleCode('ar')).toBe('AR');
+    expect(resolveShortLocaleCode('zh-Hans-CN')).toBe('ZH');
+  });
+
+  it('normalizes underscore tags and falls back to EN when empty', () => {
+    expect(resolveShortLocaleCode('pt_BR')).toBe('PT');
+    expect(resolveShortLocaleCode('  ')).toBe('EN');
+    expect(resolveShortLocaleCode('')).toBe('EN');
+  });
+
+  it('upper-cases with the en-US locale so Turkish i stays I', () => {
+    expect(resolveShortLocaleCode('tr')).toBe('TR');
+    expect(resolveShortLocaleCode('it')).toBe('IT');
+  });
+});
+
 describe('login-screen bottom chrome padding', () => {
   it('floors the reported inset at the platform bottom chrome', () => {
     // The reported inset is not a reliable floor for the chrome the platform
@@ -221,21 +265,64 @@ describe('login-screen language globe', () => {
     setLanguagePickerBridge.mockClear();
   });
 
-  it('renders the globe and names it Language', async () => {
+  it('renders a labeled Focus pill that names the active language', async () => {
     const renderer = await mountLoginScreen();
     const globe = findGlobe(renderer.root);
 
     expect(globe.props.accessibilityRole).toBe('button');
     expect(globe.props.accessibilityLabel).toBe('Language');
+    expect(globe.props.accessibilityValue).toEqual({ text: 'EN' });
     expect(globe.props.disabled).toBe(false);
     expect(globe.props.accessibilityState).toEqual({ disabled: false });
 
-    const icons = renderer.root.findAll(
+    const className = String(globe.props.className);
+    expect(className).toContain(TOUCH_TARGET_CLASS);
+    expect(className).toContain('rounded-full');
+    expect(className).toContain('border');
+    expect(className).toContain('border-border');
+    expect(className).toContain('bg-secondary');
+    expect(className).toContain('px-3');
+    expect(className).toContain('flex-row');
+    expect(className).toContain('items-center');
+    expect(className).toContain('justify-center');
+    expect(className).toContain('gap-1.5');
+
+    const icons = globe.findAll(
       node => typeof node.type === 'string' && (node.type as string) === 'Globe'
     );
     expect(icons).toHaveLength(1);
+    expect(icons[0]?.props.size).toBe(16);
+
+    const labels = globe.findAll(
+      node => typeof node.type === 'string' && (node.type as string) === 'Text'
+    );
+    expect(labels).toHaveLength(1);
+    expect(labels[0]?.props.variant).toBe('mono');
+    expect(labels[0]?.props.numberOfLines).toBe(1);
+    expect(labels[0]?.props.className).toContain('text-foreground');
+    expect(labels[0]?.props.children).toBe('EN');
 
     renderer.unmount();
+  });
+
+  it('updates the pill locale code when the active language changes', async () => {
+    await act(async () => {
+      await i18n.changeLanguage('ja');
+    });
+    try {
+      const renderer = await mountLoginScreen();
+      const globe = findLanguagePillByValue(renderer.root, 'JA');
+      expect(globe.props.accessibilityValue).toEqual({ text: 'JA' });
+      const label = globe.findAll(
+        node => typeof node.type === 'string' && (node.type as string) === 'Text'
+      )[0];
+      expect(label?.props.children).toBe('JA');
+      renderer.unmount();
+    } finally {
+      await act(async () => {
+        await i18n.changeLanguage('en');
+      });
+    }
   });
 
   it('reserves a header row above the scroll content for the globe', async () => {
@@ -257,9 +344,10 @@ describe('login-screen language globe', () => {
     // The row comes first and the scroller after it, so the scroll content
     // starts below the control instead of running under an absolute overlay.
     expect(screen.children.indexOf(headerRow)).toBeLessThan(scrollViewIndex);
-    // The row clears the status bar before the globe's own 48dp box.
+    // The row clears the status bar before the pill's own 44dp box.
     expect(headerRow.props.style).toMatchObject({ paddingTop: 24 + 8, paddingEnd: 16 });
     expect(globe.props.className).not.toMatch(/\bz-/);
+    expect(String(globe.props.className)).toContain(TOUCH_TARGET_CLASS);
     // The scroller keeps room under the focused field for whatever the form
     // renders below it, and can scroll that far because the keyboard spacer
     // participates in layout.
@@ -329,11 +417,16 @@ describe('login route language refresh', () => {
       await act(async () => {
         await Promise.resolve();
       });
-      const pressableLabels = renderer.root
-        .findAll(node => typeof node.type === 'string' && (node.type as string) === 'Pressable')
-        .map(node => node.props.accessibilityLabel);
+      const pressables = renderer.root.findAll(
+        node => typeof node.type === 'string' && (node.type as string) === 'Pressable'
+      );
+      const pressableLabels = pressables.map(node => node.props.accessibilityLabel);
       expect(pressableLabels).toContain(i18n.t('common.language'));
       expect(pressableLabels).not.toContain('Language');
+      const languagePill = pressables.find(
+        node => node.props.accessibilityLabel === i18n.t('common.language')
+      );
+      expect(languagePill?.props.accessibilityValue).toEqual({ text: 'JA' });
       // The remount keeps the address the person had typed, so a language
       // change does not blank the field it re-labels.
       const idleAuth = findByType(renderer.root, 'IdleAuth')[0];

@@ -56,6 +56,16 @@ export function resolveFieldActionReserve({
 }
 
 /**
+ * The uppercase primary BCP-47 subtag for the active language, shown inside the
+ * sign-in language pill (`en-US` → `EN`, `ja` → `JA`). Falls back to `EN` when
+ * the tag is empty so the control never renders without a label.
+ */
+export function resolveShortLocaleCode(language: string): string {
+  const primary = language.trim().split(/[-_]/)[0] ?? '';
+  return primary === '' ? 'EN' : primary.toLocaleUpperCase('en-US');
+}
+
+/**
  * The banner text for a terminal device-auth error, in the active language.
  * Denied and expired are translated here from the status so a language switch
  * re-renders them; keyed descriptors translate at render the same way.

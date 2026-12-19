@@ -1102,6 +1102,197 @@ describe('processManualAnalysisStart', () => {
       })
     );
   });
+
+  it('launches repository, owner-config, and secret lookups concurrently before manual launch', async () => {
+    const started: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const gated = async <T>(name: string, value: T): Promise<T> => {
+      started.push(name);
+      await gate;
+      return value;
+    };
+    const baseDb = fakeAdmissionDb({
+      admissionAnalysisStatus: null,
+      queueRowId: 'queue-row',
+      actorRow: { id: 'user-123', api_token_pepper: null },
+    });
+    let outerSelectCount = 0;
+    const db = {
+      ...baseDb,
+      select: () => {
+        outerSelectCount += 1;
+        if (outerSelectCount === 3) {
+          started.push('config');
+          return {
+            from: () => ({
+              where: () => ({
+                limit: () => gate.then(() => [{ config: { analysis_mode: 'auto' } }]),
+              }),
+            }),
+          };
+        }
+        return baseDb.select();
+      },
+    };
+    const env = {
+      GIT_TOKEN_SERVICE: {
+        getTokenForRepo: () => gated('repository', { success: true, token: 'github-token' }),
+      },
+      NEXTAUTH_SECRET: { get: () => gated('nextAuthSecret', 'next-auth-secret') },
+      CALLBACK_TOKEN_SECRET: { get: () => gated('callbackTokenSecret', 'callback-token-secret') },
+      ENVIRONMENT: 'development',
+    } as unknown as CloudflareEnv;
+    vi.mocked(startSecurityAnalysis).mockResolvedValue({ started: true, triageOnly: false });
+
+    const run = processManualAnalysisStart({
+      db: db as never,
+      isFinalAttempt: false,
+      env,
+      command,
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const launchedBeforeRelease = [...started].sort();
+    release();
+    await expect(run).resolves.toEqual({ status: 'started' });
+    expect(launchedBeforeRelease).toEqual([
+      'callbackTokenSecret',
+      'config',
+      'nextAuthSecret',
+      'repository',
+    ]);
+  });
+
+  it('launches repository, owner-config, and secret lookups concurrently on active restart', async () => {
+    const started: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const gated = async <T>(name: string, value: T): Promise<T> => {
+      started.push(name);
+      await gate;
+      return value;
+    };
+    const baseDb = fakeAdmissionDb({
+      admissionAnalysisStatus: null,
+      actorRow: { id: 'user-123', api_token_pepper: null },
+    });
+    let outerSelectCount = 0;
+    const db = {
+      ...baseDb,
+      select: () => {
+        outerSelectCount += 1;
+        if (outerSelectCount === 3) {
+          started.push('config');
+          return {
+            from: () => ({
+              where: () => ({
+                limit: () => gate.then(() => [{ config: { analysis_mode: 'auto' } }]),
+              }),
+            }),
+          };
+        }
+        return baseDb.select();
+      },
+    };
+    const env = {
+      GIT_TOKEN_SERVICE: {
+        getTokenForRepo: () => gated('repository', { success: true, token: 'github-token' }),
+      },
+      NEXTAUTH_SECRET: { get: () => gated('nextAuthSecret', 'next-auth-secret') },
+      CALLBACK_TOKEN_SECRET: { get: () => gated('callbackTokenSecret', 'callback-token-secret') },
+      ENVIRONMENT: 'development',
+    } as unknown as CloudflareEnv;
+    vi.mocked(prepareActiveAnalysisRestart).mockResolvedValue({
+      status: 'ready',
+      claimToken: 'manual-restart:claim',
+      oldCloudAgentSessionId: null,
+    });
+    vi.mocked(startSecurityAnalysis).mockResolvedValue({ started: true, triageOnly: false });
+
+    const run = processManualAnalysisStart({
+      db: db as never,
+      isFinalAttempt: false,
+      env,
+      command: { ...command, restartActive: true },
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const launchedBeforeRelease = [...started].sort();
+    release();
+    await expect(run).resolves.toEqual({
+      status: 'started',
+      resultCode: 'ANALYSIS_RESTART_STARTED',
+    });
+    expect(launchedBeforeRelease).toEqual([
+      'callbackTokenSecret',
+      'config',
+      'nextAuthSecret',
+      'repository',
+    ]);
+  });
+
+  it('settles a missing repository before concurrent config and secret failures', async () => {
+    const baseDb = fakeAdmissionDb({
+      admissionAnalysisStatus: null,
+      queueRowId: 'queue-row-token',
+      actorRow: { id: 'user-123', api_token_pepper: null },
+    });
+    let outerSelectCount = 0;
+    const db = {
+      ...baseDb,
+      select: () => {
+        outerSelectCount += 1;
+        if (outerSelectCount === 3) {
+          return {
+            from: () => ({
+              where: () => ({
+                limit: async () => {
+                  throw new Error('config unavailable');
+                },
+              }),
+            }),
+          };
+        }
+        return baseDb.select();
+      },
+    };
+    const env = {
+      GIT_TOKEN_SERVICE: {
+        getTokenForRepo: async () => ({ success: false, reason: 'token missing' }),
+      },
+      NEXTAUTH_SECRET: {
+        get: async () => {
+          throw new Error('nextauth unavailable');
+        },
+      },
+      CALLBACK_TOKEN_SECRET: {
+        get: async () => {
+          throw new Error('callback unavailable');
+        },
+      },
+      ENVIRONMENT: 'development',
+    } as unknown as CloudflareEnv;
+
+    await expect(
+      processManualAnalysisStart({
+        db: db as never,
+        isFinalAttempt: false,
+        env,
+        command,
+      })
+    ).resolves.toEqual({ status: 'token-missing' });
+    expect(transitionManualAnalysisQueueFromStart).toHaveBeenCalledWith(db, {
+      findingId: command.findingId,
+      claimToken: expect.any(String),
+      status: 'failed',
+      failureCode: 'GITHUB_TOKEN_UNAVAILABLE',
+      errorMessage: 'GitHub token unavailable',
+    });
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+  });
 });
 
 describe('consumeManualAnalysisBatch', () => {

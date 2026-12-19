@@ -1,13 +1,12 @@
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
-import { and, desc, eq, gt, inArray, isNotNull, lt, notInArray, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNotNull, lt, notInArray, sql } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import migrations from '../../drizzle/migrations';
 import {
   mcpAdminAuthenticators,
   mcpProtectedRequests,
-  oauthPendingAuthorizations,
   oauthRefreshTokenHistory,
 } from '../db/sqlite-schema';
 import type { RefreshReuseStore, RefreshTokenParts } from '../oauth/refresh-reuse';
@@ -17,9 +16,9 @@ import type { OtpSubmitOutcome, ProtectedRequestKind, ProtectedRequestsApi } fro
 
 /**
  * KiloMcpOAuthStore — the hand-rolled OAuth state the library does not own:
- * the short-lived pending-authorization rows that expire through the alarm,
- * the admin authenticators, and the OTP-gated protected requests (o2).
- * UTS owns authorization, so no consent handler reads these rows.
+ * refresh-token history that expires through the alarm, the admin
+ * authenticators, and the OTP-gated protected requests (o2).
+ * UTS owns authorization.
  *
  * Volume is auth traffic only, not MCP tool calls.
  *
@@ -34,24 +33,11 @@ import type { OtpSubmitOutcome, ProtectedRequestKind, ProtectedRequestsApi } fro
 const STORE_INSTANCE_NAME = 'kilo-mcp-oauth';
 
 /**
- * Early interval for a housekeeping run that still has work or hit an error.
- * When a run finds no row left, it clears the alarm; the next write arms it for
- * that row's expiry, so an idle store never wakes on a timer.
+ * Early interval for a housekeeping run that hit an error. When a run finds no
+ * row left, it clears the alarm; the next write arms it for that row's expiry,
+ * so an idle store never wakes on a timer.
  */
 const PURGE_RETRY_INTERVAL_MS = 5 * 60 * 1000;
-
-/**
- * Rows one housekeeping delete statement removes. The alarm drain reclaims
- * exactly one batch per statement, so a run stays bounded.
- */
-export const PENDING_PURGE_BATCH_SIZE = 90;
-
-/**
- * Batches one housekeeping run removes. A run stays short enough to leave the
- * single store Durable Object responsive to the rest of the OAuth traffic; an
- * expired set larger than this is finished by the early follow-up run.
- */
-export const PENDING_PURGE_BATCHES_PER_RUN = 10;
 
 /**
  * Newest refresh-token hashes kept per grant. The provider accepts the current
@@ -114,15 +100,8 @@ export class KiloMcpOAuthStore
     });
   }
 
-  /**
-   * Every expired-row delete housekeeping performs, in at most `maxBatches`
-   * batches for the pending records. Reports whether expired pending rows are
-   * left, so a caller can keep its run short and finish the rest later.
-   */
-  private async purgeExpiredWithProgress(
-    nowIso: string,
-    maxBatches: number
-  ): Promise<{ deleted: number; moreRemaining: boolean }> {
+  /** Delete every expired purgeable row; called by the alarm. */
+  private purgeExpired(nowIso: string): void {
     this.db
       .delete(oauthRefreshTokenHistory)
       .where(lt(oauthRefreshTokenHistory.expires_at, nowIso))
@@ -131,53 +110,6 @@ export class KiloMcpOAuthStore
     // retains it. Authenticator rows are long-lived and never purged: the
     // recorded single-use step must outlive the requests it guarded.
     this.db.delete(mcpProtectedRequests).where(lt(mcpProtectedRequests.expires_at, nowIso)).run();
-    return this.drainExpiredPending(nowIso, maxBatches);
-  }
-
-  /**
-   * Delete up to one batch of pending rows past `nowIso` and report how many
-   * were removed. The alarm drain is the only caller, so the reclaimed set and
-   * its `expires_at` index stay one implementation.
-   */
-  private deleteExpiredPendingBatch(nowIso: string): number {
-    const expiredIds = this.db
-      .select({ id: oauthPendingAuthorizations.id })
-      .from(oauthPendingAuthorizations)
-      .where(lt(oauthPendingAuthorizations.expires_at, nowIso))
-      .limit(PENDING_PURGE_BATCH_SIZE)
-      .all()
-      .map(row => row.id);
-    if (expiredIds.length === 0) return 0;
-    this.db
-      .delete(oauthPendingAuthorizations)
-      .where(
-        and(
-          lt(oauthPendingAuthorizations.expires_at, nowIso),
-          inArray(oauthPendingAuthorizations.id, expiredIds)
-        )
-      )
-      .run();
-    return expiredIds.length;
-  }
-
-  /** Delete expired pending-authorization rows in at most `maxBatches` batches. */
-  private async drainExpiredPending(
-    nowIso: string,
-    maxBatches: number
-  ): Promise<{ deleted: number; moreRemaining: boolean }> {
-    let deleted = 0;
-    for (let batch = 0; batch < maxBatches; batch += 1) {
-      const removed = this.deleteExpiredPendingBatch(nowIso);
-      deleted += removed;
-      if (removed < PENDING_PURGE_BATCH_SIZE) return { deleted, moreRemaining: false };
-    }
-    const next = this.db
-      .select({ id: oauthPendingAuthorizations.id })
-      .from(oauthPendingAuthorizations)
-      .where(lt(oauthPendingAuthorizations.expires_at, nowIso))
-      .limit(1)
-      .all();
-    return { deleted, moreRemaining: next.length > 0 };
   }
 
   async createProtectedRequest(input: {
@@ -557,27 +489,23 @@ export class KiloMcpOAuthStore
 
   /**
    * One alarm per DO: purge rows past their own expiry, then arm for the next
-   * one that will expire. A run that still has work (the batch cap was hit) or
-   * failed arms the early interval; a store with no rows left clears the alarm
-   * entirely, and the next write arms it again for that row's expiry.
+   * one that will expire. A run that failed arms the early interval; a store
+   * with no rows left clears the alarm entirely, and the next write arms it
+   * again for that row's expiry.
    */
   async alarm(): Promise<void> {
-    let moreRemaining: boolean;
+    let failed = false;
     try {
-      const progress = await this.purgeExpiredWithProgress(
-        new Date().toISOString(),
-        PENDING_PURGE_BATCHES_PER_RUN
-      );
-      moreRemaining = progress.moreRemaining;
+      this.purgeExpired(new Date().toISOString());
     } catch (error) {
       console.warn(
         `[kilo-mcp] oauth store housekeeping incomplete; next run scheduled shortly: ${
           error instanceof Error ? error.message : String(error)
         }`
       );
-      moreRemaining = true;
+      failed = true;
     }
-    if (moreRemaining) {
+    if (failed) {
       await this.ctx.storage.setAlarm(Date.now() + PURGE_RETRY_INTERVAL_MS);
       return;
     }
@@ -595,12 +523,6 @@ export class KiloMcpOAuthStore
   /** The earliest `expires_at` any purgeable table holds, or null when all are empty. */
   private earliestExpiryMs(): number | null {
     const candidates = [
-      this.db
-        .select({ at: oauthPendingAuthorizations.expires_at })
-        .from(oauthPendingAuthorizations)
-        .orderBy(oauthPendingAuthorizations.expires_at)
-        .limit(1)
-        .get()?.at,
       this.db
         .select({ at: oauthRefreshTokenHistory.expires_at })
         .from(oauthRefreshTokenHistory)

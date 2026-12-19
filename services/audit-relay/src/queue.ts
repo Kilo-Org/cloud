@@ -19,11 +19,11 @@ import {
 
 const DLQ_SUFFIX = '-dlq';
 /**
- * Messages one delivery decodes and writes at a time. Each is an independent bounded gzip and R2
- * PUT, so more only spends memory on decompression; the Queue consumer's own concurrency adds the
- * deliveries.
+ * Messages one delivery decodes and writes at a time. Matching the main queues' `max_batch_size`
+ * lets a full primary delivery finish in one processing wave, while dead-letter deliveries
+ * (`max_batch_size: 100`) stay bounded to this many concurrent decompressions.
  */
-const MESSAGE_CONCURRENCY = 8;
+export const MESSAGE_CONCURRENCY = 10;
 /**
  * A dead letter whose direct delivery failed is offered again this often. With the DLQ consumers'
  * `max_retries: 100` that is about 25 hours.

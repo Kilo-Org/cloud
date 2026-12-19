@@ -312,20 +312,24 @@ describe('claiming an inventory credential', () => {
     await insertInventoryRow({ ...sealedInventoryColumns('second-secret') });
     const fakeFetch = global.fetch;
     let candidateId: string | undefined;
-    global.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (candidateId === undefined && String(input).endsWith('/decrypt')) {
-        // A concurrent purchase claims the candidate while it is being decrypted.
-        candidateId = String((JSON.parse(String(init?.body)) as { key_id: string }).key_id);
-        await db
-          .update(coding_plan_key_inventory)
-          .set({ status: 'assigned' })
-          .where(eq(coding_plan_key_inventory.id, candidateId));
-      }
-      return fakeFetch(input, init);
-    };
-    kms.requests.length = 0;
+    try {
+      global.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (candidateId === undefined && String(input).endsWith('/decrypt')) {
+          // A concurrent purchase claims the candidate while it is being decrypted.
+          candidateId = String((JSON.parse(String(init?.body)) as { key_id: string }).key_id);
+          await db
+            .update(coding_plan_key_inventory)
+            .set({ status: 'assigned' })
+            .where(eq(coding_plan_key_inventory.id, candidateId));
+        }
+        return fakeFetch(input, init);
+      };
+      kms.requests.length = 0;
 
-    await subscribeToCodingPlan(user.id, BYTEPLUS_PLAN_ID, 'contended-subscribe');
+      await subscribeToCodingPlan(user.id, BYTEPLUS_PLAN_ID, 'contended-subscribe');
+    } finally {
+      global.fetch = fakeFetch;
+    }
 
     const decryptedIds = kms.requests
       .filter(request => request.path === '/decrypt')

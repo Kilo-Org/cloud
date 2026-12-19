@@ -101,26 +101,26 @@ async function removeWorkspaceSessionTabsBatch(
   kiloUserId: string,
   rows: readonly Pick<SessionDeleteRow, 'session_id' | 'cloud_agent_worktree_id'>[]
 ): Promise<void> {
-  const sessionIdsByWorktree = new Map<string, string[]>();
+  const sessionIdsByWorktree = new Map<string, Set<string>>();
   for (const row of rows) {
     if (row.cloud_agent_worktree_id == null) continue;
     const existing = sessionIdsByWorktree.get(row.cloud_agent_worktree_id);
     if (existing) {
-      if (!existing.includes(row.session_id)) existing.push(row.session_id);
+      existing.add(row.session_id);
     } else {
-      sessionIdsByWorktree.set(row.cloud_agent_worktree_id, [row.session_id]);
+      sessionIdsByWorktree.set(row.cloud_agent_worktree_id, new Set([row.session_id]));
     }
   }
   for (const worktreeId of [...sessionIdsByWorktree.keys()].sort()) {
     const sessionIds = sessionIdsByWorktree.get(worktreeId);
     if (!sessionIds) continue;
-    const removedIds = sql`${sql.param(sessionIds)}::text[]`;
+    const removedIds = sql`${sql.param([...sessionIds])}::text[]`;
     const remaining = (
       column:
         | typeof cloud_agent_worktrees.closed_session_ids
         | typeof cloud_agent_worktrees.tab_order
     ) =>
-      sql`CASE WHEN ${column} IS NULL THEN NULL ELSE ARRAY(SELECT elem FROM unnest(${column}) WITH ORDINALITY AS tabs(elem, ord) WHERE NOT (elem = ANY(${removedIds})) ORDER BY ord) END`;
+      sql`CASE WHEN ${column} && ${removedIds} THEN ARRAY(SELECT elem FROM unnest(${column}) WITH ORDINALITY AS tabs(elem, ord) WHERE NOT (elem = ANY(${removedIds})) ORDER BY ord) ELSE ${column} END`;
     await tx
       .update(cloud_agent_worktrees)
       .set({

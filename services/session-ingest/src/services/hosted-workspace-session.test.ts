@@ -262,6 +262,49 @@ describe('hosted workspace session delete batching', () => {
     ).toBe(true);
   });
 
+  it('preserves unaffected tab columns without rewriting them', async () => {
+    const { db, updates } = createDb({ deleteRows: true });
+
+    await deleteHostedWorkspaceSessionRows(db, {
+      kiloUserId: 'oauth/preserve-columns',
+      workspaceId,
+      sessionId: kiloSessionId,
+      cloudAgentSessionId,
+    });
+
+    const dialect = new PgDialect();
+    const update = tabUpdates(updates)[0]!;
+    for (const column of ['closed_session_ids', 'tab_order'] as const) {
+      const query = dialect.sqlToQuery(update.values[column] as SQL);
+      expect(query.sql).toContain(`CASE WHEN "cloud_agent_worktrees"."${column}" && `);
+      expect(query.sql).toContain(`ELSE "cloud_agent_worktrees"."${column}" END`);
+      expect(query.sql).not.toContain('IS NULL THEN NULL');
+    }
+  });
+
+  it('deduplicates repeated session ids in tab removal params', async () => {
+    const { db, updates } = createDb({
+      deleteRows: true,
+      rows: [sessionDeleteRow(), sessionDeleteRow()],
+    });
+
+    await deleteHostedWorkspaceSessionRows(db, {
+      kiloUserId: 'oauth/dedup',
+      workspaceId,
+      sessionId: kiloSessionId,
+      cloudAgentSessionId,
+    });
+
+    const dialect = new PgDialect();
+    const update = tabUpdates(updates)[0]!;
+    const updateWhere = dialect.sqlToQuery(update.condition as SQL);
+    expect(
+      updateWhere.params.some(
+        param => Array.isArray(param) && param.length === 1 && param[0] === kiloSessionId
+      )
+    ).toBe(true);
+  });
+
   it('groups tab updates per worktree in sorted order', async () => {
     const { db, updates, deletes } = createDb({
       deleteRows: true,
@@ -318,5 +361,68 @@ describe('hosted workspace session delete batching', () => {
 
     expect(tabUpdates(updates)).toHaveLength(0);
     expect(sessionDeletes(deletes)).toHaveLength(1);
+  });
+
+  it('batches one tab update and one delete for a multi-level subtree', async () => {
+    const grandchildSessionId = 'ses_44444444444444444444444444';
+    const { db, updates, deletes } = createDb({
+      deleteRows: true,
+      rows: [
+        sessionDeleteRow(),
+        sessionDeleteRow({ session_id: childSessionId, parent_session_id: kiloSessionId }),
+        sessionDeleteRow({
+          session_id: grandchildSessionId,
+          parent_session_id: childSessionId,
+        }),
+      ],
+      treeRows: [
+        { session_id: grandchildSessionId, depth: 2 },
+        { session_id: childSessionId, depth: 1 },
+        { session_id: kiloSessionId, depth: 0 },
+      ],
+    });
+
+    await expect(
+      deleteHostedWorkspaceSessionRows(db, {
+        kiloUserId: 'oauth/deep-batch',
+        workspaceId,
+        sessionId: kiloSessionId,
+        cloudAgentSessionId,
+      })
+    ).resolves.toMatchObject({
+      deleted: true,
+      deletedSessionIds: [grandchildSessionId, childSessionId, kiloSessionId],
+    });
+
+    const dialect = new PgDialect();
+    const tabs = tabUpdates(updates);
+    const sessionDeleteCalls = sessionDeletes(deletes);
+    expect(tabs).toHaveLength(1);
+    expect(sessionDeleteCalls).toHaveLength(1);
+
+    const updateWhere = dialect.sqlToQuery(tabs[0]!.condition as SQL);
+    expect(
+      updateWhere.params.some(
+        param =>
+          Array.isArray(param) &&
+          param.length === 3 &&
+          param.includes(kiloSessionId) &&
+          param.includes(childSessionId) &&
+          param.includes(grandchildSessionId)
+      )
+    ).toBe(true);
+
+    const deleteQuery = dialect.sqlToQuery(sessionDeleteCalls[0]!.condition as SQL);
+    expect(deleteQuery.params).toContain('oauth/deep-batch');
+    expect(
+      deleteQuery.params.some(
+        param =>
+          Array.isArray(param) &&
+          param.length === 3 &&
+          param.includes(kiloSessionId) &&
+          param.includes(childSessionId) &&
+          param.includes(grandchildSessionId)
+      )
+    ).toBe(true);
   });
 });

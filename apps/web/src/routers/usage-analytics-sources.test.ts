@@ -50,6 +50,13 @@ type TestUser = Awaited<ReturnType<typeof insertTestUser>>;
 
 const REAL_NOW = Date.now();
 const DAY_MS = 24 * 60 * 60 * 1000;
+const originalVercelEnv = process.env.VERCEL_ENV;
+const originalVercelTargetEnv = process.env.VERCEL_TARGET_ENV;
+
+function restoreEnv(name: string, value: string | undefined): void {
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+}
 
 const NOW = '2026-12-15T12:30:00.000Z';
 const BUILT_FROM = '2026-10-01T00:00:00.000Z';
@@ -1351,8 +1358,8 @@ describe('hours the rollups have not built yet', () => {
     });
 
     afterEach(() => {
-      delete process.env.VERCEL_ENV;
-      delete process.env.VERCEL_TARGET_ENV;
+      restoreEnv('VERCEL_ENV', originalVercelEnv);
+      restoreEnv('VERCEL_TARGET_ENV', originalVercelTargetEnv);
     });
 
     test('read at most 8 hours after the built ones live', async () => {

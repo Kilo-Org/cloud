@@ -93,6 +93,7 @@ const openPr = {
 };
 
 let fetchMock: jest.Mock;
+const originalFetch = globalThis.fetch;
 
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -161,6 +162,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  globalThis.fetch = originalFetch;
   jest.restoreAllMocks();
 });
 

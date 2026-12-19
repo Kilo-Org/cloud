@@ -12,7 +12,12 @@ jest.mock('@kilocode/web-shared/lib/internal-api-secret', () => ({
 }));
 
 const mockFetch = jest.fn();
+const originalFetch = global.fetch;
 global.fetch = mockFetch;
+
+afterAll(() => {
+  global.fetch = originalFetch;
+});
 
 const params = {
   url: 'https://security-auto-analysis.test/internal/manual-analysis-start',

@@ -36,7 +36,15 @@ const mintedToken = jest.mocked(stsServiceToken);
 const mintedWithin = jest.mocked(stsServiceTokenWithin);
 const fetchMock = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
 const nativeFetch = globalThis.fetch;
+const originalVercelEnv = process.env.VERCEL_ENV;
+const originalVercelTargetEnv = process.env.VERCEL_TARGET_ENV;
+const originalKiloStsWorkload = process.env.KILO_STS_WORKLOAD;
 const secretRead = jest.fn<Promise<string>, []>();
+
+function restoreEnv(name: string, value: string | undefined): void {
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+}
 
 /** A mint that never answers: only the caller's own deadline ends the wait for it. */
 function slowMint(): Promise<string> {
@@ -108,9 +116,9 @@ beforeEach(() => {
 afterEach(() => {
   globalThis.__kilocodeServerSecretRead = undefined;
   globalThis.fetch = nativeFetch;
-  delete process.env.KILO_STS_WORKLOAD;
-  delete process.env.VERCEL_ENV;
-  delete process.env.VERCEL_TARGET_ENV;
+  restoreEnv('KILO_STS_WORKLOAD', originalKiloStsWorkload);
+  restoreEnv('VERCEL_ENV', originalVercelEnv);
+  restoreEnv('VERCEL_TARGET_ENV', originalVercelTargetEnv);
   jest.restoreAllMocks();
 });
 

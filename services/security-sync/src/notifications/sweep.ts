@@ -34,8 +34,10 @@ import {
 } from '@kilocode/worker-utils/web-internal-credential';
 import {
   isOrganizationNotificationOwner,
-  resolveNotificationRecipientUserIds,
+  resolveNotificationRecipientUserIdsForOwners,
+  securityNotificationOwnerKey,
   type SecurityNotificationOwner,
+  type SecurityNotificationOwnerKey,
 } from './recipients';
 import { stsBrokerProof, secretsSource, type SecuritySyncSecretsEnv } from '../secrets';
 
@@ -62,7 +64,7 @@ export type SecurityNotificationSweepEnv = SecuritySyncSecretsEnv &
 /** The app credential the sweep read once for the tick, before claiming any row. */
 type DispatchCredential = Extract<WebInternalCredential, { kind: 'ready' }>;
 
-type OwnerKey = `org:${string}` | `user:${string}`;
+type OwnerKey = SecurityNotificationOwnerKey;
 
 type OwnerConfigState =
   | { state: 'enabled'; owner: SecurityNotificationOwner; policy: SecurityNotificationPolicy }
@@ -172,11 +174,7 @@ const EndpointResponseSchema = z.discriminatedUnion('outcome', [
 
 type EndpointResponse = z.infer<typeof EndpointResponseSchema>;
 
-function ownerKey(owner: SecurityNotificationOwner): OwnerKey {
-  return isOrganizationNotificationOwner(owner)
-    ? `org:${owner.organizationId}`
-    : `user:${owner.userId}`;
-}
+const ownerKey = securityNotificationOwnerKey;
 
 function rowOwner(row: {
   ownedByOrganizationId: string | null;
@@ -301,12 +299,10 @@ async function resolveRecipientsForEnabledOwners(
   db: WorkerDb,
   states: Map<OwnerKey, OwnerConfigState>
 ): Promise<Map<OwnerKey, Set<string>>> {
-  const recipients = new Map<OwnerKey, Set<string>>();
-  for (const [key, state] of states) {
-    if (state.state !== 'enabled') continue;
-    recipients.set(key, new Set(await resolveNotificationRecipientUserIds(db, state.owner)));
-  }
-  return recipients;
+  const enabledOwners = [...states.values()].flatMap(state =>
+    state.state === 'enabled' ? [state.owner] : []
+  );
+  return resolveNotificationRecipientUserIdsForOwners(db, enabledOwners);
 }
 
 function recipientIsAuthorized(
@@ -353,6 +349,29 @@ function notificationStillEligible(
   return eligibleKind === row.kind;
 }
 
+type NotificationEligibilityDecision =
+  | { outcome: 'eligible' }
+  | { outcome: 'skip' }
+  | { outcome: 'cancel'; reason: 'security_agent_disabled' | 'finding_ineligible' };
+
+function classifyNotificationEligibility(
+  row: NotificationFindingRow,
+  states: Map<OwnerKey, OwnerConfigState>,
+  recipients: Map<OwnerKey, Set<string>>,
+  now: Date
+): NotificationEligibilityDecision {
+  const owner = rowOwner(row);
+  if (!owner) return { outcome: 'cancel', reason: 'finding_ineligible' };
+  const state = states.get(ownerKey(owner));
+  if (!state || state.state === 'disabled') {
+    return { outcome: 'cancel', reason: 'security_agent_disabled' };
+  }
+  if (state.state === 'malformed') return { outcome: 'skip' };
+  return notificationStillEligible(row, state.policy, recipients, now)
+    ? { outcome: 'eligible' }
+    : { outcome: 'cancel', reason: 'finding_ineligible' };
+}
+
 async function recoverStuckClaims(db: WorkerDb): Promise<number> {
   const rows = await db
     .update(security_finding_notifications)
@@ -380,24 +399,15 @@ async function recoverStagedRows(
   await canonicalizeStagedOwnerRepos(db, rows, states);
 
   for (const row of rows) {
-    const owner = rowOwner(row);
-    if (!owner) continue;
-    const state = states.get(ownerKey(owner));
-    if (!state) {
-      cancelled += await cancelNotification(db, row.notificationId, 'security_agent_disabled');
+    const decision = classifyNotificationEligibility(row, states, recipients, now);
+    if (decision.outcome === 'skip') continue;
+    if (decision.outcome === 'cancel') {
+      cancelled += await cancelNotification(db, row.notificationId, decision.reason);
       continue;
     }
-    if (state.state === 'malformed') continue;
-    if (state.state === 'disabled') {
-      cancelled += await cancelNotification(db, row.notificationId, 'security_agent_disabled');
-      continue;
-    }
-    const nextStatus = notificationStillEligible(row, state.policy, recipients, now)
-      ? 'pending'
-      : 'cancelled';
     const updated = await db
       .update(security_finding_notifications)
-      .set({ status: nextStatus, updated_at: sql`now()` })
+      .set({ status: 'pending', updated_at: sql`now()` })
       .where(
         and(
           eq(security_finding_notifications.id, row.notificationId),
@@ -405,10 +415,7 @@ async function recoverStagedRows(
         )
       )
       .returning({ id: security_finding_notifications.id });
-    if (updated.length > 0) {
-      if (nextStatus === 'pending') stagedRecovered += 1;
-      else cancelled += 1;
-    }
+    stagedRecovered += updated.length;
   }
   return { stagedRecovered, cancelled };
 }
@@ -638,19 +645,9 @@ async function cancelIneligibleRows(
   const rows = await selectNotificationRows(db, ['pending'], INELIGIBLE_EVALUATION_LIMIT);
   let cancelled = 0;
   for (const row of rows) {
-    const owner = rowOwner(row);
-    if (!owner) {
-      cancelled += await cancelNotification(db, row.notificationId, 'finding_ineligible');
-      continue;
-    }
-    const state = states.get(ownerKey(owner));
-    if (!state || state.state === 'disabled') {
-      cancelled += await cancelNotification(db, row.notificationId, 'security_agent_disabled');
-      continue;
-    }
-    if (state.state === 'malformed') continue;
-    if (!notificationStillEligible(row, state.policy, recipients, now)) {
-      cancelled += await cancelNotification(db, row.notificationId, 'finding_ineligible');
+    const decision = classifyNotificationEligibility(row, states, recipients, now);
+    if (decision.outcome === 'cancel') {
+      cancelled += await cancelNotification(db, row.notificationId, decision.reason);
     }
   }
   return cancelled;
@@ -1031,19 +1028,10 @@ async function dispatchPendingRows(
 
   for (const row of pendingRows) {
     if (rowsToDispatch.length >= MAX_DISPATCH_PER_TICK) break;
-    const owner = rowOwner(row);
-    if (!owner) {
-      cancelled += await cancelNotification(db, row.notificationId, 'finding_ineligible');
-      continue;
-    }
-    const state = states.get(ownerKey(owner));
-    if (!state || state.state === 'disabled') {
-      cancelled += await cancelNotification(db, row.notificationId, 'security_agent_disabled');
-      continue;
-    }
-    if (state.state === 'malformed') continue;
-    if (!notificationStillEligible(row, state.policy, recipients, now)) {
-      cancelled += await cancelNotification(db, row.notificationId, 'finding_ineligible');
+    const decision = classifyNotificationEligibility(row, states, recipients, now);
+    if (decision.outcome === 'skip') continue;
+    if (decision.outcome === 'cancel') {
+      cancelled += await cancelNotification(db, row.notificationId, decision.reason);
       continue;
     }
     rowsToDispatch.push(row);

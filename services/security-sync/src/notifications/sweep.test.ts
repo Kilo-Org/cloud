@@ -4,6 +4,7 @@ import type { BundleBinding } from '@kilocode/secrets-client';
 import { getWorkerDb } from '@kilocode/db/client';
 import { ServiceTokenError, type MintBinding } from '@kilocode/service-token-client';
 import { STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH } from '@kilocode/sts-contracts';
+import { resolveNotificationRecipientUserIdsForOwners } from './recipients.js';
 import { dispatchNotification, runSecurityNotificationSweep } from './sweep.js';
 
 vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn() }));
@@ -146,6 +147,59 @@ function createStagedRecoveryDb(
 
   return { db, operations };
 }
+
+describe('resolveNotificationRecipientUserIdsForOwners', () => {
+  it('batches organization membership lookup across enabled organization owners', async () => {
+    const dialect = new PgDialect();
+    const queries: RenderedQuery[] = [];
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: async (condition: unknown) => {
+            queries.push(dialect.sqlToQuery(condition as never));
+            return [
+              { organizationId: 'org-1', userId: 'user-1' },
+              { organizationId: 'org-1', userId: 'user-1' },
+              { organizationId: 'org-2', userId: 'user-2' },
+            ];
+          },
+        }),
+      }),
+    };
+
+    const recipients = await resolveNotificationRecipientUserIdsForOwners(db as never, [
+      { organizationId: 'org-1' },
+      { organizationId: 'org-2' },
+      { organizationId: 'org-empty' },
+      { userId: 'user-3' },
+    ]);
+
+    expect(queries).toHaveLength(1);
+    expect(queries[0]!.sql).toContain('organization_memberships');
+    expect(queries[0]!.params).toEqual(expect.arrayContaining(['org-1', 'org-2', 'org-empty']));
+    expect([...(recipients.get('org:org-1') ?? [])]).toEqual(['user-1']);
+    expect([...(recipients.get('org:org-2') ?? [])]).toEqual(['user-2']);
+    expect([...(recipients.get('org:org-empty') ?? [])]).toEqual([]);
+    expect([...(recipients.get('user:user-3') ?? [])]).toEqual(['user-3']);
+  });
+
+  it('runs no membership query when only user owners are resolved', async () => {
+    let selectCount = 0;
+    const db = {
+      select: () => {
+        selectCount++;
+        return { from: () => ({ where: async () => [] }) };
+      },
+    };
+
+    const recipients = await resolveNotificationRecipientUserIdsForOwners(db as never, [
+      { userId: 'user-1' },
+    ]);
+
+    expect(selectCount).toBe(0);
+    expect([...(recipients.get('user:user-1') ?? [])]).toEqual(['user-1']);
+  });
+});
 
 describe('runSecurityNotificationSweep', () => {
   beforeEach(() => {
@@ -764,7 +818,11 @@ function createSlaMaterializationDb(options: {
       if (fields && 'userId' in fields) {
         return {
           from: () => ({
-            where: async () => (options.organizationRecipients ?? []).map(userId => ({ userId })),
+            where: async () =>
+              (options.organizationRecipients ?? []).map(userId => ({
+                organizationId: 'org-1',
+                userId,
+              })),
           }),
         };
       }

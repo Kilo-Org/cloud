@@ -302,11 +302,46 @@ describe('paid benchmark endpoint', () => {
 
     const polled = await progressBody(await post(progressRequest()));
     expect(polled.status).toBe('active');
-    expect(captured.some(sql => /FROM\s+paid_benchmark_quotes\b/i.test(sql))).toBe(false);
+    expect(
+      captured.some(sql => /SELECT\b[^;]*\bplan\b[^;]*FROM\s+paid_benchmark_quotes\b/i.test(sql))
+    ).toBe(false);
 
     captured.length = 0;
     await reconcilePaidBenchmarkRequests(paidBindings(db));
-    expect(captured.some(sql => /FROM\s+paid_benchmark_quotes\b/i.test(sql))).toBe(false);
+    expect(
+      captured.some(sql => /SELECT\b[^;]*\bplan\b[^;]*FROM\s+paid_benchmark_quotes\b/i.test(sql))
+    ).toBe(false);
+  });
+
+  it('reclaims expired unstarted quotes on a scheduled tick but keeps started quotes', async () => {
+    const now = Date.parse('2026-06-01T00:00:00.000Z');
+    const expired = new Date(now - 60_000).toISOString();
+    const insert = sqlite.prepare(
+      `INSERT INTO paid_benchmark_quotes
+        (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+          engine_identity, context, plan, estimate_microdollars, maximum_microdollars,
+          plan_cases, expires_at, started_request_id, created_at, updated_at)
+      VALUES (?, 'user', 'user-1', NULL, 'efficient', ?, 'pool-v1', ?, '{}', ?, 0, 0, 0, ?,
+        ?, ?, ?)`
+    );
+    insert.run('quote-expired', ROUTER_ID, ENGINE, '{}', expired, null, expired, expired);
+    insert.run(
+      'quote-started-expired',
+      ROUTER_ID,
+      ENGINE,
+      '{}',
+      expired,
+      'request-started',
+      expired,
+      expired
+    );
+
+    await reconcilePaidBenchmarkRequests(paidBindings(db), { now });
+
+    const remaining = sqlite
+      .prepare('SELECT id FROM paid_benchmark_quotes ORDER BY id')
+      .all() as Array<{ id: string }>;
+    expect(remaining.map(row => row.id)).toEqual(['quote-started-expired']);
   });
 
   it('is idempotent when the same click is retried', async () => {

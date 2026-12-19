@@ -54,6 +54,7 @@ import {
   closeTerminalIncompletePaidRequestStatements,
   completePaidBenchmarkRequestStatements,
   createPaidBenchmarkQuote,
+  deleteExpiredPaidBenchmarkQuotes,
   drainPaidDisplayBackfill,
   enqueuePaidCaseBatchStatements,
   enqueuePaidPoolPinsStatement,
@@ -1698,6 +1699,18 @@ export async function reconcilePaidBenchmarkRequests(
     console.error(
       JSON.stringify({
         event: 'benchmark_paid_display_backfill_drain_failed',
+        error: error instanceof Error ? error.message : String(error),
+      })
+    );
+  }
+  // Reclaim expired unstarted quotes left behind by inactive owners. Like the backfill drain,
+  // this is bounded maintenance: a fault must be logged and must not abort reconciliation.
+  try {
+    await deleteExpiredPaidBenchmarkQuotes(db, { before: now, limit: 500 });
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: 'benchmark_paid_quote_expiry_failed',
         error: error instanceof Error ? error.message : String(error),
       })
     );

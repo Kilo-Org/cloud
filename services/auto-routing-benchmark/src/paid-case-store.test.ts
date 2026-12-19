@@ -3155,6 +3155,94 @@ describe('request lifecycle', () => {
   });
 });
 
+describe('quote retention', () => {
+  let sqlite: DatabaseSync;
+  let db: D1Database;
+
+  beforeEach(() => {
+    sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    db = sqliteD1(sqlite);
+  });
+
+  async function quote(
+    id: string,
+    owner: PaidCreditOwner,
+    routerId: string,
+    now: number
+  ): Promise<void> {
+    await createPaidBenchmarkQuote(db, {
+      id,
+      owner,
+      router: 'efficient',
+      routerId,
+      poolVersion: 'v1',
+      engineIdentity: ENGINE,
+      context: '{}',
+      plan: '{}',
+      estimateMicrodollars: 100,
+      maximumMicrodollars: 100,
+      planCases: 1,
+      expiresAt: new Date(now + 600_000).toISOString(),
+      now,
+    });
+  }
+
+  function unstartedIds(owner: PaidCreditOwner): string[] {
+    return (
+      sqlite
+        .prepare(
+          `SELECT id FROM paid_benchmark_quotes
+          WHERE owner_type = ? AND owner_id = ? AND started_request_id IS NULL
+          ORDER BY id`
+        )
+        .all(owner.ownerType, owner.ownerId) as Array<{ id: string }>
+    ).map(row => row.id);
+  }
+
+  it('keeps at most three unstarted quotes per router and preserves the new quote on tie', async () => {
+    const now = Date.parse('2026-06-01T00:00:00.000Z');
+    // Descending ids with identical created_at: lexicographic ordering alone would drop the
+    // last-inserted (lexicographically smallest) quote.
+    for (const id of ['quote-5', 'quote-4', 'quote-3', 'quote-2', 'quote-1'])
+      await quote(id, alice, 'router-1', now);
+
+    const ids = unstartedIds(alice);
+    expect(ids).toHaveLength(3);
+    expect(ids).toContain('quote-1');
+  });
+
+  it('keeps at most ten unstarted quotes per owner across routers', async () => {
+    const now = Date.parse('2026-06-01T00:00:00.000Z');
+    for (let router = 1; router <= 4; router += 1)
+      for (const suffix of ['c', 'b', 'a'])
+        await quote(`r${router}-${suffix}`, alice, `router-${router}`, now);
+    for (const suffix of ['c', 'b', 'a']) await quote(`bob-${suffix}`, bob, 'router-bob', now);
+
+    const ids = unstartedIds(alice);
+    expect(ids).toHaveLength(10);
+    expect(ids).toContain('r4-a');
+    expect(unstartedIds(bob)).toEqual(['bob-a', 'bob-b', 'bob-c']);
+  });
+
+  it('never prunes a started quote and deletes expired unstarted quotes for the owner', async () => {
+    const now = Date.parse('2026-06-01T00:00:00.000Z');
+    await quote('quote-started', alice, 'router-1', now);
+    sqlite
+      .prepare(`UPDATE paid_benchmark_quotes SET started_request_id = 'request-1' WHERE id = ?`)
+      .run('quote-started');
+    await quote('quote-expired', alice, 'router-1', now - 1_000_000);
+    for (const id of ['quote-3', 'quote-2', 'quote-1']) await quote(id, alice, 'router-1', now);
+
+    const rows = sqlite
+      .prepare('SELECT id, started_request_id FROM paid_benchmark_quotes ORDER BY id')
+      .all() as Array<{ id: string; started_request_id: string | null }>;
+    expect(rows.map(row => row.id)).not.toContain('quote-expired');
+    expect(rows.filter(row => row.started_request_id !== null)).toHaveLength(1);
+    expect(rows.filter(row => row.started_request_id === null)).toHaveLength(3);
+  });
+});
+
 describe('progress', () => {
   let sqlite: DatabaseSync;
   let db: D1Database;

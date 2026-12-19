@@ -2846,6 +2846,11 @@ export function discardPendingOutputAndCloseOwnedGenerationStatements(
 // Quotes and requests
 // ---------------------------------------------------------------------------
 
+/** Unstarted quotes kept per saved pool router; older ones are pruned on each new quote. */
+export const MAX_UNSTARTED_QUOTES_PER_ROUTER = 3;
+/** Unstarted quotes kept per owner across all routers; older ones are pruned on each new quote. */
+export const MAX_UNSTARTED_QUOTES_PER_OWNER = 10;
+
 export async function createPaidBenchmarkQuote(
   db: D1Database,
   input: {
@@ -2866,34 +2871,97 @@ export async function createPaidBenchmarkQuote(
   }
 ): Promise<void> {
   const at = iso(input.now ?? Date.now());
-  await db
-    .prepare(
-      `INSERT INTO paid_benchmark_quotes (
+  const ownerType = input.owner.ownerType;
+  const ownerId = input.owner.ownerId;
+  // Expire old quotes, insert the new one, and trim superseded unstarted quotes in one D1
+  // batch (one transaction), so storage stays bounded even under repeated quote calls. The
+  // ranking always keeps the just-inserted quote first, even when created_at values tie.
+  const statements = [
+    db
+      .prepare(
+        `DELETE FROM paid_benchmark_quotes
+        WHERE id IN (
+          SELECT id FROM paid_benchmark_quotes
+          WHERE owner_type = ? AND owner_id = ? AND expires_at < ?
+            AND started_request_id IS NULL
+        )`
+      )
+      .bind(ownerType, ownerId, at),
+    db
+      .prepare(
+        `INSERT INTO paid_benchmark_quotes (
         id, owner_type, owner_id, organization_id, router, router_id, pool_version,
         engine_identity, context, plan, estimate_microdollars, maximum_microdollars,
         plan_cases, expires_at, created_at, updated_at
       )
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .bind(
-      input.id,
-      input.owner.ownerType,
-      input.owner.ownerId,
-      input.organizationId ?? null,
-      input.router,
-      input.routerId,
-      input.poolVersion,
-      input.engineIdentity,
-      input.context,
-      input.plan,
-      input.estimateMicrodollars,
-      input.maximumMicrodollars,
-      input.planCases,
-      input.expiresAt,
-      at,
-      at
-    )
-    .run();
+      )
+      .bind(
+        input.id,
+        ownerType,
+        ownerId,
+        input.organizationId ?? null,
+        input.router,
+        input.routerId,
+        input.poolVersion,
+        input.engineIdentity,
+        input.context,
+        input.plan,
+        input.estimateMicrodollars,
+        input.maximumMicrodollars,
+        input.planCases,
+        input.expiresAt,
+        at,
+        at
+      ),
+    db
+      .prepare(
+        `DELETE FROM paid_benchmark_quotes
+        WHERE owner_type = ? AND owner_id = ? AND router_id = ?
+          AND started_request_id IS NULL AND id != ?
+          AND id NOT IN (
+            SELECT id FROM paid_benchmark_quotes
+            WHERE owner_type = ? AND owner_id = ? AND router_id = ?
+              AND started_request_id IS NULL
+            ORDER BY (id = ?) DESC, created_at DESC, id DESC
+            LIMIT ?
+          )`
+      )
+      .bind(
+        ownerType,
+        ownerId,
+        input.routerId,
+        input.id,
+        ownerType,
+        ownerId,
+        input.routerId,
+        input.id,
+        MAX_UNSTARTED_QUOTES_PER_ROUTER
+      ),
+    db
+      .prepare(
+        `DELETE FROM paid_benchmark_quotes
+        WHERE owner_type = ? AND owner_id = ?
+          AND started_request_id IS NULL AND id != ?
+          AND id NOT IN (
+            SELECT id FROM paid_benchmark_quotes
+            WHERE owner_type = ? AND owner_id = ?
+              AND started_request_id IS NULL
+            ORDER BY (id = ?) DESC, created_at DESC, id DESC
+            LIMIT ?
+          )`
+      )
+      .bind(
+        ownerType,
+        ownerId,
+        input.id,
+        ownerType,
+        ownerId,
+        input.id,
+        MAX_UNSTARTED_QUOTES_PER_OWNER
+      ),
+  ];
+  await db.batch(statements);
 }
 
 export async function readPaidBenchmarkQuote(

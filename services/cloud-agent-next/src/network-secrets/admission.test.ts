@@ -168,7 +168,7 @@ describe('network secret admission', () => {
       )
     ).resolves.toEqual({ type: 'network-denied', key: 'SERVICE_TOKEN', reason: 'policy_denied' });
   });
-  it('reuses the cached key and DEK across admissions and reads the context once per grant check', async () => {
+  it('reuses the cached key and DEK across admissions with match and post-decrypt confirm checks', async () => {
     const fixture = await networkSecretFixture();
     const readContext = vi.fn(fixture.deps.readContext);
     const deps = { ...fixture.deps, readContext };
@@ -183,7 +183,7 @@ describe('network secret admission', () => {
         )
       ).resolves.toMatchObject({ type: 'network', key: 'SERVICE_TOKEN', value: fixture.value });
     }
-    expect(readContext).toHaveBeenCalledTimes(6);
+    expect(readContext).toHaveBeenCalledTimes(12);
     expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(1);
     expect(vi.mocked(privateDecrypt)).toHaveBeenCalledTimes(1);
   });

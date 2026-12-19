@@ -287,7 +287,7 @@ describe('paid benchmark plan', () => {
     const { db, sqlite } = openPaidDatabase();
     storeDraw(sqlite, {
       runId: 'run-old',
-      startedAt: '2026-01-01T00:00:00.000Z',
+      startedAt: '2026-01-03T00:00:00.000Z',
       model: 'vendor/alpha',
       variant: 'high',
       caseId: 'supp-agent-term-pwd-base',
@@ -334,7 +334,7 @@ describe('paid benchmark plan', () => {
     const { sqlite } = openPaidDatabase();
     storeDraw(sqlite, {
       runId: 'run-below-min',
-      startedAt: '2026-01-01T00:00:00.000Z',
+      startedAt: '2026-01-03T00:00:00.000Z',
       model: 'vendor/alpha',
       variant: 'high',
       caseId: 'supp-agent-term-pwd-base',
@@ -349,6 +349,24 @@ describe('paid benchmark plan', () => {
       variant: 'high',
       caseId: 'case-b',
       rep: 0,
+      costUsd: 0.01,
+    });
+    storeDraw(sqlite, {
+      runId: 'run-outside-case',
+      startedAt: '2026-01-03T00:00:00.000Z',
+      model: 'vendor/alpha',
+      variant: 'high',
+      caseId: 'outside-case',
+      rep: 0,
+      costUsd: 0.01,
+    });
+    storeDraw(sqlite, {
+      runId: 'run-outside-rep',
+      startedAt: '2026-01-03T00:00:00.000Z',
+      model: 'vendor/alpha',
+      variant: 'high',
+      caseId: 'case-a',
+      rep: 2,
       costUsd: 0.01,
     });
     storeDraw(sqlite, {

@@ -479,7 +479,7 @@ describe('admin request reads', () => {
     expect(request?.chargedMicrodollars).toBe(0);
   });
 
-  it('shared coverage CTE returns the same live pairs for single and listed filters', () => {
+  it('shared coverage CTE returns the same live pairs for single and listed filters', async () => {
     insertRequest();
     insertRequest({ id: 'request-b', ownerId: 'u2', routerId: 'router-2' });
     insertCase(REQUEST, 'case-live', 'running', { covered: 1 });
@@ -495,19 +495,22 @@ describe('admin request reads', () => {
       requestId: '',
     });
 
-    const pairs = (filter: string, ...params: string[]) =>
-      sqlite
-        .prepare(
-          `${paidCoveragePairsCteSql(filter)}
-          SELECT request_id, engine_identity, model, variant
-          FROM covered_pairs
-          ORDER BY request_id`
-        )
-        .all(...params);
-    expect(pairs('r.id = ?1', REQUEST)).toEqual([
+    const pairs = async (filter: string, ...params: string[]) =>
+      (
+        await db
+          .prepare(
+            `${paidCoveragePairsCteSql(filter)}
+            SELECT request_id, engine_identity, model, variant
+            FROM covered_pairs
+            ORDER BY request_id`
+          )
+          .bind(...params)
+          .all<{ request_id: string; engine_identity: string; model: string; variant: string }>()
+      ).results;
+    expect(await pairs('r.id = ?1', REQUEST)).toEqual([
       { request_id: REQUEST, engine_identity: ENGINE, model: 'openai/gpt-test', variant: '' },
     ]);
-    expect(pairs('r.id IN (?1, ?2)', REQUEST, 'request-b')).toEqual([
+    expect(await pairs('r.id IN (?1, ?2)', REQUEST, 'request-b')).toEqual([
       { request_id: REQUEST, engine_identity: ENGINE, model: 'openai/gpt-test', variant: '' },
       {
         request_id: 'request-b',

@@ -7,6 +7,8 @@ import migrations from './drizzle/migrations.js';
 import {
   abandonSandboxProcesses,
   acknowledgeSandboxProcessSignal,
+  classifySandboxProcessStart,
+  hasLiveSandboxProcesses,
   pendingSandboxProcessSignals,
   readSandboxProcess,
   reconcileSandboxProcesses,
@@ -409,6 +411,110 @@ describe('pending process signals', () => {
     const processes = new WorkspaceProcesses({} as never, db, {} as never);
 
     expect(processes.nextWorkspaceProcessSignalAt()).toBe(now + 10_000);
+  });
+});
+
+describe('sandbox process query projections and pruning', () => {
+  it('projects reconcile and pending-signal reads without selecting argv_json', async () => {
+    const { db, statements, addProcess } = await sqliteFixture();
+    addProcess({
+      pid: 'running-signal',
+      status: 'running',
+      allocationGeneration: 'alloc-1',
+      pendingSignal: 'TERM',
+      pendingSignalExpiresAt: 2_000,
+      pendingSignalRequestId: 'request-1',
+    });
+
+    statements.length = 0;
+    reconcileSandboxProcesses(
+      db,
+      [{ processId: 'running-signal', status: 'running' }],
+      1_000,
+      'alloc-1'
+    );
+
+    const reconcileSelect = statements.find(
+      statement => /^\s*select\b/i.test(statement.sql) && /sandbox_processes/i.test(statement.sql)
+    );
+    expect(reconcileSelect).toBeDefined();
+    expect(reconcileSelect!.sql).not.toMatch(/argv_json/i);
+    expect(reconcileSelect!.sql).toMatch(/allocation_generation/i);
+    expect(reconcileSelect!.sql).toMatch(/updated_at/i);
+
+    statements.length = 0;
+    const pending = pendingSandboxProcessSignals(db);
+    expect(pending).toEqual([
+      {
+        pid: 'running-signal',
+        status: 'running',
+        allocationGeneration: 'alloc-1',
+        pendingSignal: 'TERM',
+        pendingSignalExpiresAt: 2_000,
+        pendingSignalRequestId: 'request-1',
+      },
+    ]);
+    const pendingSelect = statements.find(
+      statement => /^\s*select\b/i.test(statement.sql) && /sandbox_processes/i.test(statement.sql)
+    );
+    expect(pendingSelect).toBeDefined();
+    expect(pendingSelect!.sql).not.toMatch(/argv_json/i);
+    expect(pendingSelect!.sql).toMatch(/pending_signal_request_id/i);
+  });
+
+  it('checks live processes with a LIMIT 1 pid-only query', async () => {
+    const { db, statements, addProcess } = await sqliteFixture();
+    for (let index = 0; index < 500; index++) {
+      addProcess({ pid: `exited-${index}`, status: 'exited' });
+    }
+    expect(hasLiveSandboxProcesses(db)).toBe(false);
+
+    addProcess({ pid: 'live-starting', status: 'starting' });
+    statements.length = 0;
+    expect(hasLiveSandboxProcesses(db)).toBe(true);
+    const query = statements.find(
+      statement => /^\s*select\b/i.test(statement.sql) && /sandbox_processes/i.test(statement.sql)
+    );
+    expect(query).toBeDefined();
+    expect(query!.sql).not.toMatch(/argv_json/i);
+    expect(query!.sql).toMatch(/limit/i);
+    expect(
+      /limit\s+1\b/i.test(query!.sql) || query!.params.some(param => param === 1)
+    ).toBe(true);
+  });
+
+  it('throttles terminal pruning during reconciliation but prunes on start classification', async () => {
+    const { db, addProcess } = await sqliteFixture();
+    const now = 10_000_000;
+    const retention = 24 * 60 * 60_000;
+    const expires = 5 * 60_000;
+
+    addProcess({ pid: 'expired-1', status: 'exited', endedAt: now - retention - 1 });
+    addProcess({ pid: 'expired-2', status: 'lost', endedAt: now - retention - 1 });
+    reconcileSandboxProcesses(db, [], now);
+    expect(readSandboxProcess(db, 'expired-1')).toBeNull();
+
+    // A second reconciliation inside the interval leaves terminal rows untouched.
+    addProcess({ pid: 'expired-3', status: 'exited', endedAt: now - retention - 1 });
+    addProcess({ pid: 'expired-4', status: 'lost', endedAt: now - retention - 1 });
+    reconcileSandboxProcesses(db, [], now + 1_000);
+    expect(readSandboxProcess(db, 'expired-3')).not.toBeNull();
+    expect(readSandboxProcess(db, 'expired-4')).not.toBeNull();
+
+    // Once the interval elapses, reconciliation prunes again.
+    reconcileSandboxProcesses(db, [], now + expires);
+    expect(readSandboxProcess(db, 'expired-3')).toBeNull();
+    expect(readSandboxProcess(db, 'expired-4')).toBeNull();
+
+    // Start classification always prunes, even within the throttle window.
+    addProcess({ pid: 'expired-5', status: 'exited', endedAt: now + 9_000 - retention - 1 });
+    classifySandboxProcessStart(db, {
+      pid: 'new-process',
+      idempotencyKey: null,
+      requestSha256: null,
+      startedAt: now + 9_000,
+    });
+    expect(readSandboxProcess(db, 'expired-5')).toBeNull();
   });
 });
 

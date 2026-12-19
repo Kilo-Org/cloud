@@ -64,7 +64,7 @@ import {
 } from './workspace-spec.js';
 import {
   acknowledgeSandboxProcessSignal,
-  liveSandboxProcesses,
+  hasLiveSandboxProcesses,
   markSandboxProcessRunning,
   readSandboxProcess,
   recordSandboxProcessExit,
@@ -527,7 +527,7 @@ async function acceptHeartbeat(
         source: 'heartbeat',
       });
   }
-  const processBusy = liveSandboxProcesses(db).length > 0;
+  const processBusy = hasLiveSandboxProcesses(db);
   await platform.dispatch({
     type: 'heartbeat',
     at,
@@ -1009,7 +1009,7 @@ export async function finishWrapperHello(
     connectionId,
     wrapperId: frame.wrapperId,
   });
-  if (requiresSandboxV1(db) && liveSandboxProcesses(db).length > 0)
+  if (requiresSandboxV1(db) && hasLiveSandboxProcesses(db))
     await touchActivity(platform, owners, Date.now());
   // Only after the connection is committed may the DO send frames that can
   // produce an immediate reply (a signal can exit the process).

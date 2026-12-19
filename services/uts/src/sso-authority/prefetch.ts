@@ -410,7 +410,11 @@ export async function sandboxSessionBinding(
 /** The account and organization a workflow grant binds. */
 export async function workflowGrantBinding(db: UtsDb, grantId: string): Promise<OrgBinding | null> {
   const [row] = await db
-    .select({ accountId: workflowGrants.accountId, orgId: workflowGrants.orgId })
+    .select({
+      accountId: workflowGrants.accountId,
+      orgId: workflowGrants.orgId,
+      ssoConnectionId: workflowGrants.ssoConnectionId,
+    })
     .from(workflowGrants)
     .where(eq(workflowGrants.id, grantId.toLowerCase()));
   return row ?? null;

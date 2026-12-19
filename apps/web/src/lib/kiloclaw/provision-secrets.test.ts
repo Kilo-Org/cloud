@@ -15,6 +15,7 @@ function sealed(slot: string, value: string): EncryptedEnvelope {
 const sealer: KiloClawSecretSealer = {
   channel: async (field, value) => sealed(`channel:${field}`, value),
   envVar: async (envVarName, value) => sealed(envVarName, value),
+  googleTarball: async value => sealed('google', value),
 };
 
 describe('encryptProvisionSecretsForWorker', () => {

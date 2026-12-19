@@ -42,8 +42,9 @@ docker run -it ghcr.io/kilo-org/google-setup \
 | Flag | Description |
 |---|---|
 | `--token=<jwt>` | Session JWT from kilo.ai (required for solo and member modes) |
-| `--instance-id=<uuid>` | Target a specific org instance |
-| `--worker-url=<url>` | Override the kiloclaw worker URL (default: `https://claw.kilosessions.ai`) |
+| `--instance-id=<uuid>` | Target a specific active KiloClaw instance |
+| `--app-url=<url>` | Override the Kilo web app used to verify your token and store credentials (default: `https://app.kilo.ai`; can also pass `-e KILO_APP_URL=<url>` to Docker) |
+| `--worker-url=<url>` | Override the KiloClaw worker URL used for the health check (default: `https://claw.kilosessions.ai`) |
 | `--gmail-push-worker-url=<url>` | Override the Gmail push worker URL |
 | `--client-id=<id>` | OAuth client ID (member mode) |
 | `--client-secret=<secret>` | OAuth client secret (member mode) |
@@ -52,15 +53,16 @@ docker run -it ghcr.io/kilo-org/google-setup \
 
 ## Local development
 
-For local development against a local worker:
+For local development against a local web app and worker:
 
 ```bash
 docker run -it --network host ghcr.io/kilo-org/google-setup \
   --token="YOUR_SESSION_JWT" \
+  --app-url=http://localhost:3000 \
   --worker-url=http://localhost:8795
 ```
 
-> **Note:** `--network host` is only needed when using `--worker-url` pointing to localhost.
+> **Note:** Use `--network host` when pointing `--app-url` or `--worker-url` to localhost.
 > The OAuth flow uses a manual code-paste flow, so no port mapping is required.
 
 ## Publishing

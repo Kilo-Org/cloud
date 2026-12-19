@@ -4149,6 +4149,7 @@ export const kiloclawRouter = createTRPCRouter({
     const workerFlag = isDev
       ? ` --worker-url=${process.env.KILOCLAW_API_URL ?? 'http://localhost:8795'}`
       : '';
+    const appFlag = isDev ? ' --app-url=http://localhost:3000' : '';
     const gmailPushFlag =
       isDev && process.env.GMAIL_PUSH_WORKER_URL
         ? ` --gmail-push-worker-url=${process.env.GMAIL_PUSH_WORKER_URL}`
@@ -4158,7 +4159,7 @@ export const kiloclawRouter = createTRPCRouter({
     const instanceFlag = iid ? ` --instance-id=${iid}` : '';
     const imageUrl = `ghcr.io/kilo-org/google-setup${imageTag}`;
     return {
-      command: `docker pull ${imageUrl} ; docker run -it --network host ${imageUrl} --token="${token}"${instanceFlag}${workerFlag}${gmailPushFlag}`,
+      command: `docker pull ${imageUrl} ; docker run -it --network host ${imageUrl} --token="${token}"${instanceFlag}${workerFlag}${appFlag}${gmailPushFlag}`,
     };
   }),
 

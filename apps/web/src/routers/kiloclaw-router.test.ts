@@ -1142,6 +1142,7 @@ describe('kiloclawRouter getGoogleSetupCommand', () => {
         'docker run -it --network host ghcr.io/kilo-org/google-setup:latest'
       );
       expect(result.command).toContain(`--instance-id=${instanceId}`);
+      expect(result.command).not.toContain('--app-url=');
     }
   );
 });

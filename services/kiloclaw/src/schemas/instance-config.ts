@@ -21,7 +21,6 @@ const MAX_ENVELOPE_CIPHERTEXT_CHARS = 65536;
 /** Legacy RSA-OAEP + AES-256-GCM envelope (`AGENT_ENV_VARS_PRIVATE_KEY`, no AAD). */
 export const LegacyRsaEnvelopeSchema = z.object({
   // AES-256-GCM ciphertext: 16-byte IV + ciphertext + 16-byte tag, base64-encoded.
-  // 64 KiB headroom for larger payloads like gog config tarballs.
   encryptedData: z.string().max(MAX_ENVELOPE_CIPHERTEXT_CHARS),
   // RSA-2048 OAEP ciphertext of the 32-byte DEK, base64-encoded (~344 chars).
   encryptedDEK: z.string().max(1024),
@@ -54,8 +53,20 @@ const envVarNameSchema = z
   .refine(s => !s.startsWith('KILOCLAW_'), 'Uses reserved prefix (KILOCLAW_*)')
   .refine(s => !RESERVED_ENV_VAR_NAMES.includes(s), 'Uses a reserved platform env var name');
 
+// Web accepts 1.5M Base64 characters of plaintext, which expands again when sealed.
+const MAX_GOOGLE_TARBALL_CIPHERTEXT_CHARS = 2_000_000;
+const GoogleTarballEnvelopeSchema = z.union([
+  LegacyRsaEnvelopeSchema.extend({
+    // The legacy encoding combines a 16-byte IV and 16-byte tag with the ciphertext.
+    encryptedData: z.string().max(MAX_GOOGLE_TARBALL_CIPHERTEXT_CHARS + 4 * Math.ceil(32 / 3)),
+  }),
+  gcpKmsEnvelopeSchema.extend({
+    ciphertext: gcpKmsEnvelopeSchema.shape.ciphertext.max(MAX_GOOGLE_TARBALL_CIPHERTEXT_CHARS),
+  }),
+]);
+
 export const GoogleCredentialsSchema = z.object({
-  gogConfigTarball: EncryptedEnvelopeSchema, // base64 tar.gz of ~/.config/gogcli/
+  gogConfigTarball: GoogleTarballEnvelopeSchema, // base64 tar.gz of ~/.config/gogcli/
   email: z.string().optional(), // for display ("Connected as user@...")
   gmailPushOidcEmail: z.string().optional(), // SA email for OIDC push validation
 });

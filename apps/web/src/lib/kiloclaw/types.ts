@@ -744,6 +744,7 @@ export type GoogleCredentialsInput = {
   googleCredentials: {
     gogConfigTarball: AnyEncryptedEnvelope;
     email?: string;
+    gmailPushOidcEmail?: string;
   };
 };
 

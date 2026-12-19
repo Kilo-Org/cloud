@@ -21,6 +21,10 @@ const args = process.argv.slice(2);
 const tokenArg = args.find(a => a.startsWith('--token='));
 const token = tokenArg?.substring(tokenArg.indexOf('=') + 1);
 
+const appUrlArg = args.find(a => a.startsWith('--app-url='));
+const appUrl =
+  appUrlArg?.slice('--app-url='.length) ?? process.env.KILO_APP_URL ?? 'https://app.kilo.ai';
+
 const workerUrlArg = args.find(a => a.startsWith('--worker-url='));
 const workerUrl = workerUrlArg
   ? workerUrlArg.substring(workerUrlArg.indexOf('=') + 1)
@@ -81,16 +85,20 @@ try {
   process.exit(1);
 }
 
-const authHeaders = {
-  authorization: `Bearer ${token}`,
-  'content-type': 'application/json',
-};
-
-/** Build a worker API URL, appending ?instanceId= when targeting an org instance. */
-function workerApiUrl(path) {
-  const base = `${workerUrl}${path}`;
-  return instanceId ? `${base}?instanceId=${encodeURIComponent(instanceId)}` : base;
+let googleCredentialsUrl;
+try {
+  googleCredentialsUrl = new URL('/api/kiloclaw/google-credentials', appUrl);
+  const { protocol, hostname, username, password } = googleCredentialsUrl;
+  const isLoopback = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
+  if ((protocol !== 'https:' && !(protocol === 'http:' && isLoopback)) || username || password) {
+    throw new Error('Invalid app origin');
+  }
+} catch {
+  console.error('Error: --app-url must use HTTPS. HTTP is only allowed for localhost.');
+  process.exit(1);
 }
+
+const authHeaders = { authorization: `Bearer ${token}` };
 
 if (instanceId) {
   console.log(`Targeting instance: ${instanceId}`);
@@ -103,35 +111,22 @@ if (!validateRes.ok) {
   process.exit(1);
 }
 
-const authCheckRes = await fetch(workerApiUrl('/api/admin/google-credentials'), {
-  headers: authHeaders,
-});
+const authCheckUrl = new URL(googleCredentialsUrl);
+if (instanceId) authCheckUrl.searchParams.set('instanceId', instanceId);
+const authCheckRes = await fetch(authCheckUrl, { headers: authHeaders, redirect: 'manual' });
 
 if (!authCheckRes.ok) {
-  if (authCheckRes.status === 401 || authCheckRes.status === 403) {
+  if (authCheckRes.status === 401) {
     console.error('Invalid or expired session token. Log in to kilo.ai and copy a fresh token.');
+  } else if (authCheckRes.status === 403 || authCheckRes.status === 404) {
+    console.error('You do not have access to an active KiloClaw instance for this command.');
   } else {
-    console.error(`Worker returned unexpected status ${authCheckRes.status} during auth check.`);
+    console.error(`Kilo returned unexpected status ${authCheckRes.status} during auth check.`);
   }
   process.exit(1);
 }
 
 console.log('Session token verified.\n');
-
-console.log('Fetching encryption public key...');
-
-const pubKeyRes = await fetch(workerApiUrl('/api/admin/public-key'), { headers: authHeaders });
-if (!pubKeyRes.ok) {
-  console.error('Failed to fetch public key from worker.');
-  process.exit(1);
-}
-
-const { publicKey: publicKeyPem } = await pubKeyRes.json();
-
-if (!publicKeyPem || !publicKeyPem.includes('BEGIN PUBLIC KEY')) {
-  console.error('Invalid public key received from worker.');
-  process.exit(1);
-}
 
 if (!process.stdin.isTTY) {
   console.error('Error: stdin is not a TTY. This script requires an interactive terminal.');
@@ -300,28 +295,6 @@ if (isMemberMode) {
 }
 
 import { mkdirSync, writeFileSync } from 'node:fs';
-
-// plaintext is base64-encoded binary data, but cipher.update('utf8') is fine
-// because base64 is a strict ASCII subset — no encoding ambiguity.
-function encryptEnvelope(plaintext, pemKey) {
-  const dek = crypto.randomBytes(32);
-  const iv = crypto.randomBytes(16);
-  const cipher = crypto.createCipheriv('aes-256-gcm', dek, iv);
-  let encrypted = cipher.update(plaintext, 'utf8');
-  encrypted = Buffer.concat([encrypted, cipher.final()]);
-  const tag = cipher.getAuthTag();
-  const encryptedData = Buffer.concat([iv, encrypted, tag]);
-  const encryptedDEK = crypto.publicEncrypt(
-    { key: pemKey, padding: crypto.constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha256' },
-    dek
-  );
-  return {
-    encryptedData: encryptedData.toString('base64'),
-    encryptedDEK: encryptedDEK.toString('base64'),
-    algorithm: 'rsa-aes-256-gcm',
-    version: 1,
-  };
-}
 
 const gogHome = '/tmp/gogcli-home';
 // GOG_KEYRING_PASSWORD is NOT a secret. The 99designs/keyring file backend
@@ -720,25 +693,28 @@ const tarballBase64 = tarballBuffer.toString('base64');
 
 console.log(`Config tarball size: ${tarballBuffer.length} bytes`);
 
-console.log('Encrypting config tarball...');
+console.log('Sending credentials to Kilo for encryption and storage...');
 
-const encryptedBundle = {
-  gogConfigTarball: encryptEnvelope(tarballBase64, publicKeyPem),
-  email: userEmail,
-  ...(pushSaEmail ? { gmailPushOidcEmail: pushSaEmail } : {}),
-};
-
-console.log('Sending credentials to your kiloclaw instance...');
-
-const postRes = await fetch(workerApiUrl('/api/admin/google-credentials'), {
+const postRes = await fetch(googleCredentialsUrl, {
   method: 'POST',
-  headers: authHeaders,
-  body: JSON.stringify({ googleCredentials: encryptedBundle }),
+  headers: { ...authHeaders, 'content-type': 'application/json' },
+  redirect: 'manual',
+  body: JSON.stringify({
+    gogConfigTarballBase64: tarballBase64,
+    email: userEmail,
+    ...(pushSaEmail ? { gmailPushOidcEmail: pushSaEmail } : {}),
+    ...(instanceId ? { instanceId } : {}),
+  }),
 });
 
 if (!postRes.ok) {
-  const body = await postRes.text();
-  console.error('Failed to store credentials:', body);
+  if (postRes.status === 401) {
+    console.error(
+      'Your session token expired or was revoked. Copy a fresh token and run setup again.'
+    );
+  } else {
+    console.error(`Failed to store credentials (HTTP ${postRes.status}).`);
+  }
   process.exit(1);
 }
 

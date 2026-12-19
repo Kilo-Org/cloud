@@ -14,6 +14,7 @@ import {
   acceptPaidAttemptUsageStatements,
   advanceStagedSlotsStatement,
   closeTerminalIncompletePaidRequestStatements,
+  deleteExpiredPaidBenchmarkQuotes,
   enqueuePaidCaseBatchStatements,
   failUnreconciledServingPairStatements,
   platformCoverageStatements,
@@ -530,6 +531,88 @@ describe('paid staging', () => {
       )
     ).toHaveLength(0);
   });
+
+  it('batches evidence and platform ownership reads across every pair in a slice', async () => {
+    const cases = ['case-a', 'case-b'];
+    const plan: PaidBenchmarkPlan = {
+      version: 1,
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      revision: ACTIVE_MEASUREMENT_REVISION,
+      repetitions: 1,
+      caseIds: cases,
+      pairs: ['vendor/alpha', 'vendor/beta', 'vendor/gamma'].map(model => ({
+        model,
+        variant: '',
+        serving: false,
+        missing: bitset(2, true),
+        covered: bitset(2, true),
+        cost: [1, 1],
+      })),
+      counts: { reused: 0, covered: 6, shared: 0, exclusive: 6 },
+      estimateMicrodollars: 6,
+      maximumMicrodollars: 6,
+      aliases: [],
+      projectId: 'bench-pool-project',
+    };
+    insertRequest('request-1', { status: 'preparing', planCases: 6 });
+    for (const model of ['vendor/alpha', 'vendor/beta', 'vendor/gamma'])
+      insertProfile({ model, status: 'pending', platformRequested: 1 });
+
+    const preparedStatements = new WeakMap<D1PreparedStatement, string>();
+    const preparedSql: string[] = [];
+    const batchSql: string[][] = [];
+    const base = sqliteD1(sqlite);
+    const db = new Proxy(base, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            preparedSql.push(sql);
+            const statement = target.prepare(sql);
+            preparedStatements.set(statement, sql);
+            const bind = statement.bind.bind(statement);
+            statement.bind = (...values) => {
+              const bound = bind(...values);
+              preparedStatements.set(bound, sql);
+              return bound;
+            };
+            return statement;
+          };
+        if (property === 'batch')
+          return async (statements: D1PreparedStatement[]) => {
+            batchSql.push(statements.map(statement => preparedStatements.get(statement) ?? ''));
+            return target.batch(statements);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+
+    const staged = await stagePaidBenchmarkRequest(
+      { BENCH_DB: db } as unknown as Parameters<typeof stagePaidBenchmarkRequest>[0],
+      { id: 'request-1', plan_cases: 6 } as PaidBenchmarkRequestRow,
+      plan,
+      { budgetSlots: 100, now: Date.parse(AT) }
+    );
+
+    expect(staged).toEqual({ status: 'staged', staged: 6, total: 6, complete: true });
+    const evidenceBatch = batchSql.find(
+      statements =>
+        statements.some(sql => sql.includes('PARTITION BY source.case_id')) &&
+        statements.some(sql => sql.includes('SELECT DISTINCT source.case_id'))
+    );
+    expect(evidenceBatch).toBeDefined();
+    expect(evidenceBatch!.filter(sql => sql.includes('PARTITION BY source.case_id'))).toHaveLength(
+      3
+    );
+    expect(
+      evidenceBatch!.filter(sql => sql.includes('SELECT DISTINCT source.case_id'))
+    ).toHaveLength(3);
+    expect(
+      evidenceBatch!.filter(sql => sql.includes('FROM benchmark_case_runs AS run'))
+    ).toHaveLength(3);
+    expect(preparedSql.filter(sql => sql.includes('FROM json_each(?) AS wanted'))).toHaveLength(1);
+  });
 });
 
 describe('paid case-run writes', () => {
@@ -608,6 +691,16 @@ describe('paid case-run writes', () => {
 });
 
 describe('new indexes serve their production queries', () => {
+  it('expired quote pruning uses the covering partial expiry index', async () => {
+    const captured: string[] = [];
+    const db = capturingD1(captured);
+    await deleteExpiredPaidBenchmarkQuotes(db, { before: Date.parse(AT) });
+    expect(captured).toHaveLength(1);
+    const detail = plan(captured[0] as string);
+    expect(detail).toContain('IX_paid_benchmark_quotes_unstarted_expires');
+    expect(detail).not.toMatch(/SCAN paid_benchmark_quotes/);
+  });
+
   it('receipt acceptance uses the assignment index', () => {
     const captured: string[] = [];
     const db = capturingD1(captured);

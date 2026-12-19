@@ -945,6 +945,9 @@ export const paidBenchmarkQuotes = sqliteTable(
   },
   table => [
     index('IX_paid_benchmark_quotes_owner').on(table.owner_type, table.owner_id, table.expires_at),
+    index('IX_paid_benchmark_quotes_unstarted_expires')
+      .on(table.expires_at, table.id)
+      .where(sql`${table.started_request_id} IS NULL`),
   ]
 );
 

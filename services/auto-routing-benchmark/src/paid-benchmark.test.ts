@@ -300,13 +300,15 @@ describe('paid benchmark endpoint', () => {
       },
     }) as D1Database;
 
+    const readsQuotePlan = (sql: string) =>
+      /SELECT[\s\S]*\bplan\b[\s\S]*FROM\s+paid_benchmark_quotes\b/i.test(sql);
     const polled = await progressBody(await post(progressRequest()));
     expect(polled.status).toBe('active');
-    expect(captured.some(sql => /FROM\s+paid_benchmark_quotes\b/i.test(sql))).toBe(false);
+    expect(captured.some(readsQuotePlan)).toBe(false);
 
     captured.length = 0;
     await reconcilePaidBenchmarkRequests(paidBindings(db));
-    expect(captured.some(sql => /FROM\s+paid_benchmark_quotes\b/i.test(sql))).toBe(false);
+    expect(captured.some(readsQuotePlan)).toBe(false);
   });
 
   it('is idempotent when the same click is retried', async () => {
@@ -4474,4 +4476,67 @@ describe('paid request staging liveness', () => {
       plan_cases: 3 * SLOTS,
     });
   });
+
+  it('prunes expired unstarted quotes and sizes plan reads without scanning plan blobs', async () => {
+    const plan = singlePairPlan();
+    const now = Date.now();
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const at = new Date(now).toISOString();
+    const insertQuote = (id: string, expiresAt: string, startedRequestId: string | null) =>
+      sqlite
+        .prepare(
+          `INSERT INTO paid_benchmark_quotes
+            (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+              engine_identity, context, plan, estimate_microdollars, maximum_microdollars,
+              plan_cases, expires_at, started_request_id, created_at, updated_at)
+          VALUES (?, 'user', 'user-1', NULL, 'efficient', ?, 'pool-v1', ?, '{}', ?, 0, 0, ?,
+            ?, ?, ?, ?)`
+        )
+        .run(
+          id,
+          crypto.randomUUID(),
+          ENGINE,
+          JSON.stringify(plan),
+          SLOTS,
+          expiresAt,
+          startedRequestId,
+          at,
+          at
+        );
+    const expiredUnstarted = 'quote-expired-unstarted';
+    const expiredStarted = 'quote-expired-started';
+    const unexpiredUnstarted = 'quote-unexpired-unstarted';
+    insertQuote(expiredUnstarted, new Date(now - DAY_MS).toISOString(), null);
+    insertQuote(expiredStarted, new Date(now - DAY_MS).toISOString(), 'request-started');
+    insertQuote(unexpiredUnstarted, new Date(now + DAY_MS).toISOString(), null);
+    const [requestId] = seedPreparingRequests(1);
+
+    const captured: string[] = [];
+    const instrumented = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            captured.push(sql);
+            return target.prepare(sql);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(instrumented), {
+      now,
+    });
+    expect(summary.closed).toEqual([]);
+    const remaining = sqlite
+      .prepare('SELECT id FROM paid_benchmark_quotes WHERE id IN (?, ?, ?) ORDER BY id')
+      .all(expiredUnstarted, expiredStarted, unexpiredUnstarted) as Array<{ id: string }>;
+    expect(remaining.map(row => row.id)).toEqual([expiredStarted, unexpiredUnstarted].sort());
+    // The preparing plan was read once and never sized with a length(plan) pre-pass.
+    expect(captured.some(sql => /length\s*\(\s*plan\s*\)/i.test(sql))).toBe(false);
+    expect(
+      captured.filter(sql => sql.includes('SELECT id, plan FROM paid_benchmark_quotes'))
+    ).toHaveLength(1);
+    expect(requestState(requestId!).staged_cases).toBeGreaterThan(0);
+  }, 120_000);
 });

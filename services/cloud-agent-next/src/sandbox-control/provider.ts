@@ -5,7 +5,6 @@ import { CLOUDFLARE_CONTAINERS_INSTANCES } from '@kilocode/worker-utils/sandbox-
 import { awsEc2InstanceTypeSchema } from '@kilocode/worker-utils/aws-ec2';
 import { CODE_REVIEW_CONTAINERS_INSTANCE } from '../sandbox-containers/instance-size.js';
 import { z } from 'zod';
-import { AgentSandboxUnavailableError } from '../agent-sandbox/protocol.js';
 import type { NativeRuntimeImage } from './startup-selection.js';
 import type { CredentialContainmentRequirements } from './credential-containment.js';
 import type { BillingContext } from '@kilocode/container-usage';
@@ -25,7 +24,7 @@ export type ProviderCreationCause =
   | 'invalid_configuration'
   | 'cleanup_required';
 
-export class ProviderCreationError extends AgentSandboxUnavailableError {
+export class ProviderCreationError extends Error {
   constructor(
     public readonly code: ProviderCreationCause,
     public readonly billingFailure?: CustomerBillingFailure
@@ -39,12 +38,7 @@ export class ProviderCreationError extends AgentSandboxUnavailableError {
             ? 'Sandbox launch status requires support repair'
             : code === 'stopping'
               ? 'Sandbox is stopping'
-              : 'Sandbox billing admission is temporarily unavailable',
-      code === 'insufficient_credits'
-        ? 'billing_blocked'
-        : code === 'invalid_configuration'
-          ? 'provider_not_configured'
-          : 'runtime_creation_failed'
+              : 'Sandbox billing admission is temporarily unavailable'
     );
     this.name = 'ProviderCreationError';
   }

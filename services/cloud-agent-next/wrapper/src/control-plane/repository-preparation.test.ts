@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import type { ControlPlaneSetupEvent } from '../../../src/shared/control-plane-protocol.js';
 import type { ExecResult } from '../utils.js';
 import { createRepositoryPreparation } from './repository-preparation.js';
 
@@ -119,5 +120,48 @@ describe('createRepositoryPreparation headCommit timeout subtype', () => {
 
     const commit = await repository.headCommit('/workspace/repo', {}, new AbortController().signal);
     expect(commit).toBe('abc123');
+  });
+});
+
+describe('createRepositoryPreparation setup command output logging', () => {
+  it('logs output once per command while streaming every output event', async () => {
+    const logs: string[] = [];
+    const events: ControlPlaneSetupEvent[] = [];
+    const repository = createRepositoryPreparation({
+      runGit: async () => result(0),
+      runSetup: async () => result(0),
+      sleep: async () => undefined,
+      mkdir: async () => undefined,
+      hasGit: async () => true,
+      log: message => logs.push(message),
+    });
+
+    await repository.runSetupCommands(
+      {
+        commands: ['first', 'second'],
+        kind: 'build',
+        directory: '/workspace/repo',
+        env: {},
+        redact: text => text,
+        signal: new AbortController().signal,
+        onEvent: event => events.push(event),
+        logContext: 'environmentId=env buildId=build',
+      },
+      async (_command, _directory, _env, onOutput) => {
+        onOutput?.('stdout', 'one\ntwo\n');
+        onOutput?.('stderr', 'three\n');
+        onOutput?.('stdout', `${'x'.repeat(5000)}\n`);
+        return result(0);
+      }
+    );
+
+    expect(logs.filter(line => line.includes('produced output'))).toEqual([
+      'control-plane build command 1 produced output',
+      'control-plane build command 2 produced output',
+    ]);
+    const outputEvents = events.filter(event => event.type === 'session.setup.output');
+    expect(outputEvents.map(event => event.properties.command)).toEqual([
+      1, 1, 1, 1, 1, 2, 2, 2, 2, 2,
+    ]);
   });
 });

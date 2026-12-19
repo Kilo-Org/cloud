@@ -449,7 +449,6 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
             });
       if (claim?.kind === 'replay') return replayResponse(claim);
       try {
-        await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
         const ready = await requireReady(c.env, auth, handle, c.req.raw);
         const started = await ready.control.startWorkspaceProcess({
           ...processInput(body, claim?.resourceId),
@@ -557,7 +556,6 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
         });
       }
       try {
-        await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
         const ready = await requireReady(c.env, auth, handle, c.req.raw);
         const input = {
           ...processInput(body, claim?.resourceId),
@@ -636,7 +634,6 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const auth = requireAuth(c);
       const query = parseQuery(fileQuerySchema, new URL(c.req.url));
       const handle = await requireSandbox(c.env, auth, id);
-      await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
       const ready = await requireReady(c.env, auth, handle, c.req.raw);
       const declared = Number(c.req.header('content-length') ?? '0');
       if (Number.isFinite(declared) && declared > FILE_BYTES) {
@@ -666,7 +663,6 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const auth = requireAuth(c);
       const query = parseQuery(fileReadQuerySchema, new URL(c.req.url));
       const handle = await requireSandbox(c.env, auth, id);
-      await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
       const ready = await requireReady(c.env, auth, handle, c.req.raw);
       const removed = await ready.control.removeWorkspacePath(query.path);
       if (!removed.ok) throw controlError(removed.error);

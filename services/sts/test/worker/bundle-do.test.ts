@@ -7,6 +7,7 @@ import { computeBundleEtag } from '../../src/bundle/etag';
 import {
   ServedEntrySchema,
   acceptFolderRead,
+  isSecretEligible,
   resolveWorkloadSecrets,
   type FolderCopy,
 } from '../../src/bundle/resolve';
@@ -1121,6 +1122,272 @@ ${sharedFolder ? 'sharedFolder: /workloads/kwf\n' : ''}`;
       stale: true,
       fetchedAt: touchedAt,
       etag: before.etag,
+    });
+  });
+});
+
+describe('secret eligibility consolidation', () => {
+  it('applies one predicate across local-only, alias, group, target, interpolation, and legacy rules', () => {
+    const own = { value: 'plain', source: 'own' as const };
+    expect(isSecretEligible({ ...own, value: 'prefix-${CANONICAL}' }, {})).toBe(false);
+    expect(isSecretEligible(own, { localOnly: true })).toBe(true);
+    expect(isSecretEligible({ ...own, source: 'shared' }, { localOnly: true })).toBe(false);
+    expect(
+      isSecretEligible(
+        { ...own, sharedTarget: 'CANONICAL' },
+        { localOnly: true, approvedAlias: 'CANONICAL' }
+      )
+    ).toBe(true);
+    expect(
+      isSecretEligible(
+        { ...own, sharedTarget: 'OTHER' },
+        { localOnly: true, approvedAlias: 'CANONICAL' }
+      )
+    ).toBe(false);
+    expect(isSecretEligible(own, { localOnly: true, approvedAlias: 'CANONICAL' })).toBe(false);
+    expect(isSecretEligible({ ...own, source: 'shared' }, { approvedAlias: 'CANONICAL' })).toBe(
+      false
+    );
+    expect(
+      isSecretEligible({ ...own, sharedTarget: 'CANONICAL' }, { approvedAlias: 'CANONICAL' })
+    ).toBe(true);
+    expect(
+      isSecretEligible(
+        { ...own, sharedTarget: 'CANONICAL', aliasTarget: 'OTHER' },
+        { approvedAlias: 'CANONICAL' }
+      )
+    ).toBe(false);
+    expect(
+      isSecretEligible(
+        { ...own, sharedTarget: 'OTHER', aliasTarget: 'CANONICAL' },
+        { approvedAlias: 'CANONICAL' }
+      )
+    ).toBe(false);
+    expect(
+      isSecretEligible(
+        { ...own, sharedTarget: 'CANONICAL', aliasTarget: 'CANONICAL' },
+        { approvedAlias: 'CANONICAL' }
+      )
+    ).toBe(true);
+    expect(isSecretEligible({ ...own, source: 'group' }, {})).toBe(false);
+    expect(isSecretEligible({ ...own, source: 'group' }, { groupAllowed: true })).toBe(true);
+    expect(
+      isSecretEligible(
+        { ...own, source: 'group', sharedTarget: 'CANONICAL' },
+        { groupAllowed: true }
+      )
+    ).toBe(false);
+    expect(
+      isSecretEligible(
+        { ...own, source: 'group', aliasTarget: 'CANONICAL' },
+        { groupAllowed: true }
+      )
+    ).toBe(false);
+    expect(isSecretEligible({ value: 'legacy' }, {})).toBe(true);
+    expect(isSecretEligible({ value: 'legacy' }, { localOnly: true })).toBe(false);
+    expect(isSecretEligible({ value: 'legacy' }, { approvedAlias: 'CANONICAL' })).toBe(false);
+  });
+
+  it('resolver applies the same eligibility rules as stored-bundle narrowing', () => {
+    const ownPath = '/workloads/o11y';
+    const own: FolderCopy = {
+      entries: [
+        { path: ownPath, name: 'LOCAL_PLAIN', id: '1', version: 1, value: 'local-plain' },
+        {
+          path: ownPath,
+          name: 'LOCAL_ALIAS_EXACT',
+          id: '2',
+          version: 1,
+          value: 'local-exact',
+          sharedTarget: 'CANONICAL',
+        },
+        { path: ownPath, name: 'LOCAL_ALIAS_PLAIN', id: '3', version: 1, value: 'local-plain' },
+        {
+          path: ownPath,
+          name: 'ALIAS_EXACT',
+          id: '4',
+          version: 1,
+          value: 'alias-exact',
+          sharedTarget: 'CANONICAL',
+        },
+        {
+          path: ownPath,
+          name: 'ALIAS_WRONG',
+          id: '5',
+          version: 1,
+          value: 'alias-wrong',
+          sharedTarget: 'OTHER',
+        },
+        { path: ownPath, name: 'INTERPOLATED', id: '6', version: 1, value: 'prefix-${OTHER}' },
+      ],
+      refused: [],
+    };
+    const shared: FolderCopy = {
+      entries: [
+        { path: '/shared', name: 'ALIAS_SHARED', id: '7', version: 1, value: 'alias-shared' },
+        { path: '/shared', name: 'PLAIN_SHARED', id: '8', version: 1, value: 'plain-shared' },
+        {
+          path: '/shared',
+          name: 'LOCAL_SHARED_ONLY',
+          id: '9',
+          version: 1,
+          value: 'local-shared',
+        },
+      ],
+      refused: [],
+    };
+    const aliases = {
+      LOCAL_ALIAS_EXACT: 'CANONICAL',
+      LOCAL_ALIAS_PLAIN: 'CANONICAL',
+      ALIAS_EXACT: 'CANONICAL',
+      ALIAS_WRONG: 'CANONICAL',
+      ALIAS_SHARED: 'CANONICAL',
+    };
+    const localOnly = [
+      'LOCAL_PLAIN',
+      'LOCAL_ALIAS_EXACT',
+      'LOCAL_ALIAS_PLAIN',
+      'LOCAL_SHARED_ONLY',
+    ];
+    const names = [
+      'LOCAL_PLAIN',
+      'LOCAL_ALIAS_EXACT',
+      'LOCAL_ALIAS_PLAIN',
+      'ALIAS_EXACT',
+      'ALIAS_WRONG',
+      'INTERPOLATED',
+      'ALIAS_SHARED',
+      'PLAIN_SHARED',
+      'LOCAL_SHARED_ONLY',
+    ];
+    const resolved = resolveWorkloadSecrets(ownPath, names, own, shared, aliases, localOnly);
+    expect(Object.keys(resolved.secrets).sort()).toEqual([
+      'ALIAS_EXACT',
+      'LOCAL_ALIAS_EXACT',
+      'LOCAL_PLAIN',
+      'PLAIN_SHARED',
+    ]);
+    expect(resolved.secrets.ALIAS_EXACT).toMatchObject({
+      source: 'own',
+      sharedTarget: 'CANONICAL',
+    });
+    expect(resolved.secrets.PLAIN_SHARED?.source).toBe('shared');
+    expect(resolved.missing).toEqual([
+      'LOCAL_ALIAS_PLAIN',
+      'ALIAS_WRONG',
+      'INTERPOLATED',
+      'ALIAS_SHARED',
+      'LOCAL_SHARED_ONLY',
+    ]);
+  });
+
+  it('stored-bundle narrowing rejects every ineligible candidate and keeps legacy entries', async () => {
+    const index = loadPolicies({
+      'o11y.yaml': `
+workload: o11y
+environments: [development]
+identity: { kind: worker-binding }
+secrets:
+  - LOCAL_PLAIN
+  - LOCAL_SHARED
+  - LOCAL_ALIAS_EXACT
+  - LOCAL_ALIAS_WRONG
+  - LOCAL_ALIAS_PLAIN
+  - ALIAS_OWN
+  - ALIAS_SHARED
+  - DUAL_BAD_SHARED
+  - DUAL_BAD_ALIAS
+  - DUAL_GOOD
+  - INTERPOLATED
+  - LEGACY
+localOnlySecrets:
+  - LOCAL_PLAIN
+  - LOCAL_SHARED
+  - LOCAL_ALIAS_EXACT
+  - LOCAL_ALIAS_WRONG
+  - LOCAL_ALIAS_PLAIN
+environmentGrants:
+  development:
+    aliases:
+      LOCAL_ALIAS_EXACT: CANONICAL
+      LOCAL_ALIAS_WRONG: CANONICAL
+      LOCAL_ALIAS_PLAIN: CANONICAL
+      ALIAS_OWN: CANONICAL
+      ALIAS_SHARED: CANONICAL
+      DUAL_BAD_SHARED: CANONICAL
+      DUAL_BAD_ALIAS: CANONICAL
+      DUAL_GOOD: CANONICAL
+`,
+    });
+    class EligibilityBundleDO extends BundleDO {
+      static override readonly policies = index;
+    }
+    const stub = getBundleStub(env, config, 'o11y');
+    await runInDurableObject(stub, async (_instance, state) => {
+      const object = new EligibilityBundleDO(state, env);
+      const bundle = await workloadBundle({}, { policyHash: '/workloads/o11y:older-digest' });
+      const fixture = { value: 'fixture', version: 1, id: 'fixture' };
+      bundle.secrets = {
+        LOCAL_PLAIN: { ...fixture, value: 'local-plain', source: 'own' },
+        LOCAL_SHARED: { ...fixture, value: 'local-shared', source: 'shared' },
+        LOCAL_ALIAS_EXACT: {
+          ...fixture,
+          value: 'local-alias-exact',
+          source: 'own',
+          sharedTarget: 'CANONICAL',
+        },
+        LOCAL_ALIAS_WRONG: {
+          ...fixture,
+          value: 'local-alias-wrong',
+          source: 'own',
+          sharedTarget: 'OTHER',
+        },
+        LOCAL_ALIAS_PLAIN: { ...fixture, value: 'local-alias-plain', source: 'own' },
+        ALIAS_OWN: { ...fixture, value: 'alias-own', source: 'own' },
+        ALIAS_SHARED: { ...fixture, value: 'alias-shared', source: 'shared' },
+        DUAL_BAD_SHARED: {
+          ...fixture,
+          value: 'dual-bad-shared',
+          source: 'own',
+          sharedTarget: 'OTHER',
+          aliasTarget: 'CANONICAL',
+        },
+        DUAL_BAD_ALIAS: {
+          ...fixture,
+          value: 'dual-bad-alias',
+          source: 'own',
+          sharedTarget: 'CANONICAL',
+          aliasTarget: 'OTHER',
+        },
+        DUAL_GOOD: {
+          ...fixture,
+          value: 'dual-good',
+          source: 'own',
+          sharedTarget: 'CANONICAL',
+          aliasTarget: 'CANONICAL',
+        },
+        INTERPOLATED: { ...fixture, value: 'prefix-${OTHER}', source: 'own' },
+        LEGACY: { ...fixture, value: 'legacy' },
+      };
+      expect(await putBundle(object, bundle)).toMatchObject({ status: 'stored' });
+      const served = await object.getBundle('o11y', 'development', {}, null, workerBindingDigest);
+      if (served.status !== 'ok') throw new Error(`expected ok, got ${served.status}`);
+      expect(Object.keys(served.secrets).sort()).toEqual([
+        'ALIAS_OWN',
+        'DUAL_GOOD',
+        'LEGACY',
+        'LOCAL_ALIAS_EXACT',
+        'LOCAL_PLAIN',
+      ]);
+      expect(served.missing).toEqual([
+        'LOCAL_SHARED',
+        'LOCAL_ALIAS_WRONG',
+        'LOCAL_ALIAS_PLAIN',
+        'ALIAS_SHARED',
+        'DUAL_BAD_SHARED',
+        'DUAL_BAD_ALIAS',
+        'INTERPOLATED',
+      ]);
     });
   });
 });

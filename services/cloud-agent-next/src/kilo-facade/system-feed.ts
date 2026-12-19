@@ -99,9 +99,8 @@ export function projectSystemFeedEvent(
     case 'connected': {
       // Both carry `cloudStatus`: a `cloud.status` event and the derived status
       // in the connect snapshot.
-      const cloudStatus = isRecord(data) ? data.cloudStatus : undefined;
       const projected = projectPublicCloudAgentExtensionEvent(
-        { stream_event_type: 'cloud.status', payload: JSON.stringify({ cloudStatus }) },
+        { stream_event_type: 'cloud.status', payload: data },
         kiloSessionId
       );
       if (projected === null || projected.type !== 'cloud.status') return null;

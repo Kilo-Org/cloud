@@ -195,7 +195,6 @@ const normalizeParsedConversationEvents = (
           break;
         }
         events.push({
-          ...(event.elementId === undefined ? {} : { elementId: event.elementId }),
           id: event.id,
           ...(event.memoryId === undefined ? {} : { memoryId: event.memoryId }),
           name: event.name,
@@ -206,7 +205,6 @@ const normalizeParsedConversationEvents = (
           ...(event.reasoningDetails === undefined
             ? {}
             : { reasoningDetails: event.reasoningDetails }),
-          ...(event.snapshotId === undefined ? {} : { snapshotId: event.snapshotId }),
           tabId: event.tabId,
           type: event.type,
         });

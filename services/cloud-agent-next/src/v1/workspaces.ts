@@ -1008,6 +1008,15 @@ export async function startSandbox(
   handle: SandboxHandle
 ): Promise<{ generation?: string; status: SandboxInfo['status'] }> {
   await assertWorkspaceEntitled(env, auth.principal, handle.runtime?.workspace ?? null);
+  return await wakeSandbox(env, auth, handle);
+}
+
+/** Wakes a stopped workspace for a caller that already verified its compute entitlement. */
+export async function wakeSandbox(
+  env: Env,
+  auth: V1Auth,
+  handle: SandboxHandle
+): Promise<{ generation?: string; status: SandboxInfo['status'] }> {
   if (handle.status === 'running' || handle.status === 'starting') return { status: handle.status };
   const workspace = handle.runtime?.workspace ?? null;
   const pinnedSpec = workspace?.spec ?? null;

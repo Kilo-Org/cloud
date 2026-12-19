@@ -25,6 +25,7 @@ import {
   type DeliveryTail,
 } from '../audit/log';
 import { computeBundleEtagWithKey, importEtagKey } from '../bundle/etag';
+import { isSecretEligible } from '../bundle/resolve';
 import {
   AUDIT_RETRY_AFTER_SECONDS,
   BUNDLE_OBJECT_DEADLINE_MS,
@@ -951,24 +952,19 @@ export class BundleDO extends DurableObject<Env> {
     }
     const secrets: BundleSecrets = {};
     const groupedPrefix = groupedBundlePolicyHashPrefix(policy);
+    const groupedAllowed = groupedPrefix !== null && row.policyHash.startsWith(groupedPrefix);
     const missing: string[] = [];
     for (const name of policy.secrets) {
       const secret = stored.secrets[name];
-      const required = secret?.aliasTarget ?? secret?.sharedTarget;
       const approved = policy.aliases?.[name];
       if (
         expired.has(name) ||
         secret === undefined ||
-        secret.value.includes('${') ||
-        (policy.localOnlySecrets?.includes(name) &&
-          (secret.source !== 'own' || secret.sharedTarget !== approved)) ||
-        (approved !== undefined && secret.source !== 'own') ||
-        (secret.source === 'group' &&
-          (groupedPrefix === null ||
-            !row.policyHash.startsWith(groupedPrefix) ||
-            secret.sharedTarget !== undefined ||
-            secret.aliasTarget !== undefined)) ||
-        (required !== undefined && approved !== required)
+        !isSecretEligible(secret, {
+          localOnly: policy.localOnlySecrets?.includes(name) === true,
+          approvedAlias: approved,
+          groupAllowed: groupedAllowed,
+        })
       ) {
         missing.push(name);
       } else {

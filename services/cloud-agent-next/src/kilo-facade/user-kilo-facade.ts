@@ -1662,6 +1662,9 @@ async function answerHostedNativeInteraction(params: {
       message: outcome.message,
     });
   }
+  if (outcome.outcome === 'not_found') {
+    return missingRootKiloSessionResponse();
+  }
   if (outcome.outcome === 'unavailable') {
     return facadeError(500, 'KILO_FACADE_UNAVAILABLE', 'Durable prompt admission is unavailable');
   }

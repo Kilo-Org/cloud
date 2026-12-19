@@ -16,6 +16,9 @@ export type RootRecoveryDiffs = {
 /** The report keeps this many skipped files, as the one-root restore does. */
 const MAX_SKIPPED_DIFFS = 100;
 
+/** Independent roots restored in parallel, matching the wrapper's per-root bound. */
+export const ROOT_RECOVERY_CONCURRENCY = 4;
+
 type RootRecovery = { root: RouteRoot; recovery: WorktreeRecovery };
 
 /**
@@ -55,12 +58,18 @@ function splitRecovery(
   };
 }
 
+type RootRestoreResult = { ok: true; diffs: RootRecoveryDiffs } | { ok: false; error: unknown };
+
 /**
  * Restores the saved changes of each root with that root's own repository-
- * relative paths and patches. `onRoot` reports each root as soon as it is
- * restored, so ingest restoration does not overwrite it with older diffs. A root
- * with nothing to restore counts as restored. Roots share one deadline, but an
- * individual failure does not stop the others before that deadline.
+ * relative paths and patches. A root with nothing to restore counts as
+ * restored. Dirty roots run concurrently up to ROOT_RECOVERY_CONCURRENCY;
+ * roots share one deadline, but an individual failure does not stop the
+ * others before that deadline. Once the concurrent restores settle, `onRoot`
+ * reports each root in `perRoot` order, so ingest restoration does not
+ * overwrite it with older diffs. Totals, skipped diffs, and the selected
+ * failure also follow `perRoot` order so a concurrent finish order never
+ * changes the report.
  */
 export async function restoreRootRecoveries(input: {
   cwd: string;
@@ -72,6 +81,7 @@ export async function restoreRootRecoveries(input: {
   onRoot: (directory: string, recovered: boolean) => void;
 }): Promise<RootRecoveryDiffs> {
   const { perRoot, unrouted } = splitRecovery(input.cwd, input.roots, input.recovery);
+  if (perRoot.length > 0) input.signal.throwIfAborted();
   const totals: RootRecoveryDiffs = {
     applied: 0,
     skipped: unrouted.length,
@@ -80,16 +90,44 @@ export async function restoreRootRecoveries(input: {
       .slice(0, MAX_SKIPPED_DIFFS)
       .map(file => ({ file: file.path, reason: 'outside_workspace' as const })),
   };
+  const tasks = perRoot.flatMap(({ root, recovery }, index) =>
+    recovery.files.length === 0 ? [] : [{ index, root, recovery }]
+  );
+  const results = new Array<RootRestoreResult | undefined>(perRoot.length);
+  let next = 0;
+  const worker = async () => {
+    while (!input.signal.aborted) {
+      const task = tasks[next++];
+      if (task === undefined) return;
+      try {
+        results[task.index] = {
+          ok: true,
+          diffs: await input.restore(task.root.directory, task.recovery, input.env, input.signal),
+        };
+      } catch (error) {
+        results[task.index] = { ok: false, error };
+      }
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(ROOT_RECOVERY_CONCURRENCY, tasks.length) }, () => worker())
+  );
   const failures: unknown[] = [];
-  for (const { root, recovery } of perRoot) {
-    input.signal.throwIfAborted();
-    let diffs: RootRecoveryDiffs;
-    try {
-      diffs = await input.restore(root.directory, recovery, input.env, input.signal);
-    } catch (error) {
-      failures.push(error);
+  for (let index = 0; index < perRoot.length; index++) {
+    const entry = perRoot[index];
+    if (entry === undefined) continue;
+    const { root, recovery } = entry;
+    if (recovery.files.length === 0) {
+      input.onRoot(root.directory, true);
       continue;
     }
+    const result = results[index];
+    if (result === undefined) break;
+    if (!result.ok) {
+      failures.push(result.error);
+      continue;
+    }
+    const diffs = result.diffs;
     totals.applied += diffs.applied;
     totals.skipped += diffs.skipped;
     totals.total += diffs.total;
@@ -103,6 +141,7 @@ export async function restoreRootRecoveries(input: {
     }
     input.onRoot(root.directory, diffs.applied > 0 || diffs.total === 0);
   }
+  if (input.signal.aborted) input.signal.throwIfAborted();
   if (failures.length > 0) throw failures[0];
   return totals;
 }

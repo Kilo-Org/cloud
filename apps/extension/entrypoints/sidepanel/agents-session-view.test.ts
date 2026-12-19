@@ -766,6 +766,7 @@ vi.mock('./use-gateway-models', () => ({
 vi.mock('./use-model-preferences', () => ({
   useModelPreferences: () => ({
     favorites: new Set<string>(),
+    lastSelected: null,
     refetch: () => resolved(),
     status: 'ready',
     toggleError: false,

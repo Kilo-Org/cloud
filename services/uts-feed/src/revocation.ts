@@ -19,8 +19,9 @@ import { callWithFeedRpcProof, timedRpcCall, type TimedRpcResult } from './rpc';
 
 /**
  * The feed Worker's side of the revocation feed (design 5.6, "Reading"): it reads a head from the
- * first feed object that answers in time and serves it from each data center's cache for 5
- * seconds; it reads a list by its hash and keeps it in that cache once the bytes match the hash.
+ * first feed object that answers in time and serves it from isolate-local L1 state for 5
+ * seconds; it reads a list by its hash and keeps it in isolate L1 and the data-center cache once
+ * the bytes match the hash.
  */
 
 /** A feed object gets this long to answer a list read before the next one is read. */
@@ -46,7 +47,7 @@ const HTTPS_READ_DEADLINE_MS = UTS_FEED_COUNT * FEED_OBJECT_TIMEOUT_MS + HTTPS_R
 /** A feed object that failed is skipped for this long, unless every object failed. */
 export const FEED_FAILED_OBJECT_MS = 30 * 1000;
 
-/** How long a data center's cache keeps the head. */
+/** How long the isolate's L1 cache keeps the head. */
 export const FEED_HEAD_CACHE_SECONDS = 5;
 
 /**
@@ -775,7 +776,7 @@ async function headFromObjects(
   return misconfigured === order.length ? { status: 'misconfigured' } : UNAVAILABLE;
 }
 
-/** One head fill: objects, then the isolate copy and the data-center cache under this deployment. */
+/** One head fill: objects, then the isolate-local L1 copy; heads are never zone-cached. */
 async function fillHead(
   reads: FeedReadsBinding,
   config: FeedConfig,
@@ -812,13 +813,12 @@ async function fillHead(
 }
 
 /**
- * The current head: the isolate's copy while inside its 5-second cache life, then the data
- * center's cached copy while it is servable, otherwise a read of the feed objects, cached for
- * 5 seconds. A cached entry's time and list hash are read from its payload, and its put time
- * from the header this deployment wrote with it. With `options.list === true` a cache miss
- * also asks the object for the list beside the head (one round trip for a cold bootstrap);
- * cache hits answer head-only, and the caller reads the list separately, exactly as a caller
- * against an older mint Worker does.
+ * The current head: the isolate-local L1 copy while inside its 5-second cache life, otherwise a
+ * read of the feed objects, then remembered in isolate L1 for 5 seconds. Heads are never read
+ * from or written to the data-center zone cache. With `options.list === true` a cache miss also
+ * asks the object for the list beside the head (one round trip for a cold bootstrap); cache
+ * hits answer head-only, and the caller reads the list separately, exactly as a caller against
+ * an older mint Worker does.
  */
 export async function serveHead(
   reads: FeedReadsBinding,

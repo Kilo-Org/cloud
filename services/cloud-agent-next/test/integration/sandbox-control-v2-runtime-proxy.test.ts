@@ -1502,7 +1502,6 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         instance['getStoredRuntimeToken'] = async (secret, destination, beforeRenew) =>
           renewStoredRuntimeAuthorization({
             beforeRenew,
-            audienceMode: () => 'per-destination',
             destination,
             metadata: await instance.getMetadata(),
             getAuthorization: () => instance.ctx.storage.get(RUNTIME_AUTHORIZATION_KEY),
@@ -1513,11 +1512,11 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
               await instance.ctx.storage.put('session_metadata', updated);
               Object.assign(instance, { metadata: updated });
             },
-            renew: (authorization, audienceMode) =>
+            renew: authorization =>
               renewRuntimeAuthorization({
                 authorization,
                 secret,
-                audienceMode,
+                audienceMode: 'per-destination',
                 connectionString: 'fake',
                 now: new Date(Date.now()),
                 adapters: {
@@ -1892,6 +1891,38 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     expect((await racing).status).toBe(401);
     expect(upstream).not.toHaveBeenCalled();
     expect(fence).toHaveBeenCalledOnce();
+  });
+
+  it('forwards request bodies for body-bearing methods and omits them for GET', async () => {
+    const { sharedHandle: handle, origin } = await prepareProxy();
+    const upstream = 'https://upstream.test';
+    const upstreamFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const request = input instanceof Request ? input : new Request(input);
+      return new Response(`${request.method}:${await request.text()}`);
+    });
+    const forward = (path: string, init: RequestInit) => {
+      const headers = new Headers(init.headers);
+      headers.set('authorization', `Bearer ${handle}`);
+      headers.set(RUNTIME_PROXY_ORIGIN_HEADER, origin);
+      return worker.fetch(
+        new Request(`${WORKER_URL}${path}`, { ...init, headers }),
+        { ...env, WORKER_URL, KILO_OPENROUTER_BASE: upstream } as Env,
+        createExecutionContext()
+      );
+    };
+
+    const post = await forward('/api/openrouter/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{"input":"forwarded"}',
+    });
+    expect(post.status).toBe(200);
+    expect(await post.text()).toBe('POST:{"input":"forwarded"}');
+
+    const get = await forward('/api/openrouter/models', { method: 'GET' });
+    expect(get.status).toBe(200);
+    expect(await get.text()).toBe('GET:');
+    expect(upstreamFetch).toHaveBeenCalledTimes(2);
   });
 
   it('serves a runtime proxy handle only through its own sandbox egress', async () => {

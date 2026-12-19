@@ -233,26 +233,6 @@ describe('answerWithAdmission continuation preflight', () => {
     expect(stub.admitAnswerContinuation).toHaveBeenCalledOnce();
   });
 
-  it('reads no metadata inside answerWithAdmission when valid metadata is prefetched', async () => {
-    const stub = makeStub({});
-
-    await expect(
-      answerWithAdmission({
-        env: makeEnv(),
-        userId: USER_ID,
-        authToken: delegatedToken,
-        cloudAgentSessionId: SESSION_ID,
-        prefetchedMetadata: metadata,
-        reply: { action: 'answer', questionId: 'q_1', answers: [['yes']] },
-        deps: { validatePromptBalance: vi.fn().mockResolvedValue({ success: true }) },
-      })
-    ).resolves.toEqual({ outcome: 'sent' });
-
-    expect(stub.getMetadata).not.toHaveBeenCalled();
-    expect(stub.getRuntimeAuthorizationStatus).toHaveBeenCalledTimes(1);
-    expect(assertKiloModelAvailable).toHaveBeenCalledTimes(1);
-  });
-
   it('overlaps workspace authority renewal with model preflight in Wave B', async () => {
     const renewalGate = deferred<void>();
     const modelGate = deferred<void>();
@@ -363,7 +343,7 @@ describe('answerWithAdmission continuation preflight', () => {
     expect(stub.admitAnswerContinuation).not.toHaveBeenCalled();
   });
 
-  it.each(['sent', 'retry', 'invalid', 'not_connected'] as const)(
+  it.each(['sent', 'retry', 'invalid', 'not_found', 'not_connected'] as const)(
     'returns a live %s answer without any continuation preflight',
     async answer => {
       const stub = makeStub({ answer });
@@ -388,7 +368,9 @@ describe('answerWithAdmission continuation preflight', () => {
               ? 'retryable'
               : answer === 'invalid'
                 ? 'invalid'
-                : 'not_pending',
+                : answer === 'not_found'
+                  ? 'not_found'
+                  : 'not_pending',
       });
 
       expect(beforeContinuation).not.toHaveBeenCalled();

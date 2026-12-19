@@ -1731,7 +1731,6 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     if (!result.ok) {
       expect(result.code).toBeNull();
       expect(result.step).toBe('download');
-      expect(result).not.toHaveProperty('emptySnapshot');
     }
     expect(fs.existsSync(capturePath)).toBe(false);
   });
@@ -1767,7 +1766,6 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
         expect(result.error).toContain('snapshot missing info.id');
         expect(result.code).toBeNull();
         expect(result.step).toBe('download');
-        expect(result).not.toHaveProperty('emptySnapshot');
       }
     });
   }

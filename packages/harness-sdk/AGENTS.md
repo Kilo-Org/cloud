@@ -1097,8 +1097,9 @@ a time would cost a request each and tell the model less every time.
 order is the whole of why `cancel` can be honest. Taking first and then finding
 the session busy would leave a message neither waiting nor asked: `queued` would
 not show it, and `cancel` would say it was too late while nothing had been sent.
-So `background.ts` runs the take and the round inside one `whileFree`, and
-`ask.ts` exposes `askHeld` for a caller that already holds the lock.
+So `background.ts` runs the take and the round inside one `whileFreeWaiting`,
+parking on the holder's release token, and `ask.ts` exposes `askHeld` for a
+caller that already holds the lock.
 
 `continued` carries `{ answering, event }` rather than a bare `ModelEvent`.
 Without the identifiers a caller with two messages in the line cannot tell which
@@ -1221,9 +1222,9 @@ result: the call it belongs to was already answered, and every shape refuses a
 second result for one call.
 
 A result that lands while a question is still streaming waits for it, because
-one session still does one thing at a time. The driver retries while the session
-is busy, for up to five minutes, and a session busy longer than that surfaces on
-`session.continued` rather than spinning forever.
+one session still does one thing at a time. The driver waits on the holder's
+release token, for up to five minutes, and a session busy longer than that
+surfaces on `session.continued` rather than waiting forever.
 
 ### Four parties decide how long the model waits
 

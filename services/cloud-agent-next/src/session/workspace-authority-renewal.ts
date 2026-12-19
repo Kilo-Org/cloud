@@ -11,7 +11,6 @@ import { logger } from '../logger.js';
 import type { Env } from '../types.js';
 import { logRuntimeAuthorizationDiagnostic } from './runtime-authorization-diagnostics.js';
 import { runtimeAuthorizationLifetime } from './runtime-authorization-lifetime.js';
-import { runtimeTokenAudienceMode } from './runtime-authorization-persistence.js';
 import type { WorkspaceAuthorityDescription } from '../control-plane/workspace/workspace-do.js';
 
 type WorkspaceStatusCacheEntry = {
@@ -263,7 +262,7 @@ async function performWorkspaceAuthorityRenewal(
       resourceId: workspaceSessionId,
       environment: resolveRuntimeEnvironment(env.ENVIRONMENT),
       ...runtimeAuthorizationLifetime(env),
-      audienceMode: runtimeTokenAudienceMode(),
+      audienceMode: 'per-destination',
       ...(status.organizationId === null ? {} : { organizationId: status.organizationId }),
       onAdmissionRejected: reason =>
         logRuntimeAuthorizationDiagnostic(workspaceSessionId, 'admission', reason),

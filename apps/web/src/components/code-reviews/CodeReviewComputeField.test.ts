@@ -95,6 +95,26 @@ describe('ReviewComputeSection', () => {
 
     expect(html).toContain('Compute');
     expect(html).toContain('Kilo default uses the dedicated review compute');
+    expect(html).toMatch(/<section[^>]*class="[^"]*rounded-lg[^"]*border[^"]*p-4[^"]*"/);
+    expect(html).not.toMatch(/<section[^>]*class="[^"]*border-t/);
+  });
+
+  it('uses a top divider when rendered in a flattened layout', () => {
+    const html = renderToStaticMarkup(
+      createElement(ReviewComputeSection, {
+        choices: reviewComputeChoices({
+          enabled: true,
+          options: [{ allocation: getSandboxAllocationRequest('aws-ec2-4g') }],
+        }),
+        savedAllocation: null,
+        value: null,
+        onChange,
+        variant: 'divider',
+      })
+    );
+
+    expect(html).toMatch(/<section[^>]*class="[^"]*border-t[^"]*border-border[^"]*pt-6[^"]*"/);
+    expect(html).not.toMatch(/<section[^>]*class="[^"]*rounded-lg/);
   });
 
   it('renders when only a saved allocation that left the offers remains', () => {

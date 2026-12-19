@@ -370,6 +370,13 @@ describe('ReviewConfigForm', () => {
     await flush();
   }
 
+  function expectResponsiveCardPadding() {
+    const padded = Array.from(container.querySelectorAll<HTMLElement>('div')).filter(
+      element => element.classList.contains('p-4') && element.classList.contains('sm:p-6')
+    );
+    expect(padded.length).toBeGreaterThanOrEqual(2);
+  }
+
   function buttonByText(text: string): HTMLButtonElement {
     const button = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
       element => element.textContent?.trim() === text
@@ -499,6 +506,7 @@ describe('ReviewConfigForm', () => {
     const status = container.querySelector('[role="status"]');
     expect(status?.textContent).toContain('Loading review configuration');
     expect(status?.getAttribute('aria-live')).toBe('polite');
+    expectResponsiveCardPadding();
   });
 
   it('renders a retryable error state when configuration fails to load', async () => {
@@ -514,6 +522,7 @@ describe('ReviewConfigForm', () => {
     const retry = buttonByText('Try again');
     expect(retry.className).toContain('min-h-11');
     expect(retry.className).toContain('sm:min-h-9');
+    expectResponsiveCardPadding();
 
     await act(async () => {
       retry.dispatchEvent(new Event('click', { bubbles: true }));
@@ -534,11 +543,104 @@ describe('ReviewConfigForm', () => {
 
     expect(container.textContent).toContain('Could not load Code Reviewer configuration');
     expect(container.textContent).toContain('You do not have access to these settings');
+    expectResponsiveCardPadding();
     expect(
       Array.from(container.querySelectorAll('button')).some(
         button => button.textContent?.trim() === 'Try again'
       )
     ).toBe(false);
+  });
+
+  it('renders one flat settings surface with aligned reading width and stacked switch rows', async () => {
+    queryStates.config = {
+      data: { ...organizationConfig, repositorySelectionMode: 'selected' },
+      isLoading: false,
+      error: null,
+    };
+    queryStates.repos = {
+      data: {
+        ...repositories,
+        repositories: [{ id: 1, name: 'repo', fullName: 'acme/repo', private: false }],
+      },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'github' });
+    expectResponsiveCardPadding();
+
+    const cardDescription = Array.from(container.querySelectorAll<HTMLElement>('div')).find(
+      element =>
+        element.textContent?.includes('Customize how Code Reviewer analyzes') &&
+        element.classList.contains('max-w-3xl')
+    );
+    expect(cardDescription).toBeDefined();
+
+    const scopeSection = container.querySelector<HTMLElement>(
+      'section[aria-labelledby="review-scope-heading"]'
+    );
+    expect(scopeSection).not.toBeNull();
+    expect(scopeSection?.classList.contains('border')).toBe(false);
+    expect(scopeSection?.classList.contains('rounded-lg')).toBe(false);
+    expect(scopeSection?.classList.contains('border-t')).toBe(true);
+    expect(scopeSection?.classList.contains('border-border')).toBe(true);
+    expect(scopeSection?.classList.contains('pt-6')).toBe(true);
+
+    const computeSection = container.querySelector<HTMLElement>(
+      'section[aria-labelledby="review-compute-heading"]'
+    );
+    expect(computeSection).not.toBeNull();
+    expect(computeSection?.classList.contains('border')).toBe(false);
+    expect(computeSection?.classList.contains('rounded-lg')).toBe(false);
+    expect(computeSection?.classList.contains('border-t')).toBe(true);
+    expect(computeSection?.classList.contains('border-border')).toBe(true);
+
+    for (const id of [
+      'enable-agent',
+      'use-review-md',
+      'skip-bot-prs',
+      'auto-resolve-fixed-threads',
+    ]) {
+      const control = container.querySelector<HTMLElement>(`#${id}`);
+      const row = control?.parentElement;
+      expect(control).not.toBeNull();
+      expect(row).not.toBeNull();
+      expect(row?.classList.contains('items-center')).toBe(true);
+      expect(row?.classList.contains('justify-between')).toBe(true);
+      expect(row?.classList.contains('gap-3')).toBe(true);
+      expect(row?.classList.contains('min-h-11')).toBe(true);
+      expect(row?.classList.contains('sm:min-h-9')).toBe(true);
+      expect(row?.classList.contains('border')).toBe(false);
+      expect(row?.classList.contains('rounded-lg')).toBe(false);
+
+      const label = container.querySelector<HTMLLabelElement>(`label[for="${id}"]`);
+      expect(label).not.toBeNull();
+      expect(row?.contains(label)).toBe(true);
+
+      const description = container.querySelector<HTMLElement>(`#${id}-description`);
+      expect(description?.tagName).toBe('P');
+      expect(row?.contains(description)).toBe(false);
+      expect(row?.parentElement?.contains(description)).toBe(true);
+      expect(row?.parentElement?.classList.contains('border')).toBe(false);
+      expect(row?.parentElement?.classList.contains('rounded-lg')).toBe(false);
+    }
+
+    let ancestor = container.querySelector<HTMLElement>('#enable-agent')?.parentElement;
+    let hasReadingColumn = false;
+    while (ancestor && ancestor !== container) {
+      if (ancestor.classList.contains('max-w-3xl')) hasReadingColumn = true;
+      ancestor = ancestor.parentElement;
+    }
+    expect(hasReadingColumn).toBe(true);
+
+    const repositoriesLabel = Array.from(container.querySelectorAll('label')).find(
+      label => label.textContent?.trim() === 'Repositories'
+    );
+    const repositoriesHeader = repositoriesLabel?.parentElement?.parentElement;
+    expect(repositoriesHeader).not.toBeNull();
+    expect(repositoriesHeader?.classList.contains('flex-col')).toBe(true);
+    expect(repositoriesHeader?.classList.contains('sm:flex-row')).toBe(true);
+    expect(repositoriesHeader?.classList.contains('gap-3')).toBe(true);
   });
 
   it('renders repository loading and retryable error states', async () => {
@@ -756,5 +858,11 @@ describe('ReviewConfigForm', () => {
     expect(copyUrlButton?.className).toContain('min-h-11');
     expect(copyUrlButton?.className).toContain('min-w-11');
     expect(copyUrlButton?.className).toContain('sm:min-h-9');
+    let manualWebhookRegion = copyUrlButton?.parentElement ?? null;
+    while (manualWebhookRegion && !manualWebhookRegion.classList.contains('bg-surface-inset')) {
+      manualWebhookRegion = manualWebhookRegion.parentElement;
+    }
+    expect(manualWebhookRegion).not.toBeNull();
+    expect(manualWebhookRegion?.classList.contains('border')).toBe(false);
   });
 });

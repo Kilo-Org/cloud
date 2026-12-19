@@ -296,22 +296,19 @@ describe('Kilo harness', () => {
     expect(f.ensured).toEqual([]);
   });
 
-  it('creates a session only for missing or empty native history', async () => {
-    for (const emptySnapshot of [false, true]) {
-      const f = fixture({
-        restore: async () => ({
-          ok: false,
-          code: emptySnapshot ? 200 : 404,
-          ...(emptySnapshot ? { emptySnapshot: true as const } : {}),
-          error: 'empty',
-          step: 'download',
-        }),
-      });
-      expect(
-        await f.harness.open({ sessionId, directory, env: {}, restoreFiles: true, onRestore() {} })
-      ).toBe(true);
-      expect(f.ensured).toEqual([sessionId]);
-    }
+  it('creates a session only for missing native history', async () => {
+    const f = fixture({
+      restore: async () => ({
+        ok: false,
+        code: 404,
+        error: 'snapshot not found (404)',
+        step: 'download',
+      }),
+    });
+    expect(
+      await f.harness.open({ sessionId, directory, env: {}, restoreFiles: true, onRestore() {} })
+    ).toBe(true);
+    expect(f.ensured).toEqual([sessionId]);
   });
 
   it('fails required history restoration rather than silently starting empty', async () => {

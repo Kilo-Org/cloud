@@ -14,6 +14,23 @@ export function buildOwnershipCondition(owner: ProfileOwner) {
 }
 
 /**
+ * Test whether a profile exists and is owned by the specified owner, selecting only its id.
+ */
+export async function profileExistsForOwner(
+  db: ProfileDatabase,
+  profileId: string,
+  owner: ProfileOwner
+): Promise<boolean> {
+  const [profile] = await db
+    .select({ id: agent_environment_profiles.id })
+    .from(agent_environment_profiles)
+    .where(and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)))
+    .limit(1);
+
+  return profile !== undefined;
+}
+
+/**
  * Verify that a profile exists and is owned by the specified owner.
  * @throws TRPCError with NOT_FOUND if profile doesn't exist or isn't owned by the owner
  */

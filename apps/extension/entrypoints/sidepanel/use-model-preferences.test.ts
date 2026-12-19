@@ -263,6 +263,32 @@ describe('useModelPreferences hook', () => {
     vi.unstubAllGlobals();
   });
 
+  it('exposes lastSelected from the shared preferences query', async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        jsonResponse({
+          result: {
+            data: {
+              favorites: ['model-a'],
+              lastSelected: { model: 'model-a', variant: 'high' },
+            },
+          },
+        })
+      )
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const wrapper = createWrapper(createClient(), createCredential());
+    const { result } = renderHook(
+      () => useModelPreferences({ auth: signedIn('grant-a'), organizationId: undefined }),
+      { wrapper }
+    );
+
+    await waitFor(() => {
+      expect(result.current.status).toBe('ready');
+    });
+    expect(result.current.lastSelected).toStrictEqual({ model: 'model-a', variant: 'high' });
+  });
+
   it('clears terminal query failures when the identity changes', async () => {
     let resolveSecondFetch: ((response: Response) => void) | undefined;
     const fetchMock = vi
@@ -741,5 +767,34 @@ describe('optimistic favorite toggle helper', () => {
 
     expect(result).toStrictEqual({ error: terminalError, ok: false });
     expect(queryClient.getQueryData(queryKey)).toStrictEqual({ favorites: [] });
+  });
+
+  it('preserves lastSelected through an optimistic toggle and its rollback', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const initial = {
+      favorites: ['a'],
+      lastSelected: { model: 'model-a', variant: 'high' },
+    };
+    queryClient.setQueryData(queryKey, initial);
+    let sawDuringMutate: unknown = null;
+
+    const result = await runOptimisticFavoriteToggle({
+      modelId: 'b',
+      mutate: () => {
+        sawDuringMutate = queryClient.getQueryData(queryKey);
+        return Promise.reject(retryableError);
+      },
+      queryClient,
+      queryKey: [...queryKey],
+    });
+
+    expect(sawDuringMutate).toStrictEqual({
+      favorites: ['a', 'b'],
+      lastSelected: { model: 'model-a', variant: 'high' },
+    });
+    expect(result).toStrictEqual({ error: retryableError, ok: false });
+    expect(queryClient.getQueryData(queryKey)).toStrictEqual(initial);
   });
 });

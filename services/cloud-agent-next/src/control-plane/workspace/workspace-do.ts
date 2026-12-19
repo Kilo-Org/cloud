@@ -55,10 +55,10 @@ import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { logRuntimeAuthorizationDiagnostic } from '../../session/runtime-authorization-diagnostics.js';
 import {
   issuedRuntimeTokens,
-  runtimeTokenAudienceMode,
   type DelegatedRuntimeTokens,
 } from '../../session/runtime-authorization-persistence.js';
 import { sessionIdFromDoName } from '../../session-identity.js';
+import { sameOrganizationId } from '../../shared/organization-id.js';
 import type { Env } from '../../types.js';
 import { callWorkspaceUtsGrant } from '../../workspace-uts-grants.js';
 
@@ -178,7 +178,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     renewRuntimeToken({
       ...input,
       destination: 'kilo-api',
-      audienceMode: runtimeTokenAudienceMode(),
+      audienceMode: 'per-destination',
     });
 
   /** Issues the workspace MCP credential, or nothing when the workspace cannot launch. */
@@ -447,16 +447,24 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
   }
 
   /** Delegates the workspace authority to a new chat in this workspace (a callback chat). */
-  async authorizeChat(input: { chatSessionId: string }): Promise<
+  async authorizeChat(input: {
+    chatSessionId: string;
+    expectedOrganizationId: string | null;
+  }): Promise<
     DelegatedRuntimeTokens & {
       seal: string;
-      worktreeId: string | null;
+      worktreeId: string;
       organizationId: string | null;
     }
   > {
     const chatSessionId = serverAllocatedSessionId(input.chatSessionId);
     const record = await this.record();
-    if (record === undefined || workspaceAuthorityUnavailableReason(record, Date.now())) {
+    if (
+      record === undefined ||
+      workspaceAuthorityUnavailableReason(record, Date.now()) ||
+      record.worktreeId === null ||
+      !sameOrganizationId(record.organizationId, input.expectedOrganizationId)
+    ) {
       throw denied();
     }
     const delegated = await this.delegate(record, chatSessionId);
@@ -769,7 +777,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
         authorization: delegated,
         secret,
         connectionString: this.env.HYPERDRIVE.connectionString,
-        audienceMode: runtimeTokenAudienceMode(),
+        audienceMode: 'per-destination',
         onBindingRejected: reason => this.diagnostic('binding_check', reason),
       }));
     } catch (error) {

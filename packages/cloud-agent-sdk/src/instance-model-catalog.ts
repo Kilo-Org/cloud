@@ -14,36 +14,22 @@
  * (`unsupported`) from a transient transport failure worth retrying
  * (`transport`).
  */
+import { runListCommand, RETRYABLE_RELAY_CODES } from './command-result';
 import { remoteModelCatalogV1Schema } from './schemas';
 import type { RemoteModelCatalogV1 } from './schemas';
-import {
-  CommandDeliveredError,
-  UserWebCommandError,
-  type UserWebConnection,
-} from './user-web-connection';
+import type { UserWebConnection } from './user-web-connection';
 
 export type { RemoteModelCatalogV1 } from './schemas';
+export { RETRYABLE_RELAY_CODES };
 
 /**
  * Delivered error strings that mean the CLI cannot serve `list_models` at all:
  * an old CLI rejects the unknown command, and a newer CLI rejects a malformed
  * request body. Both repeat identically on retry.
  */
-const UNSUPPORTED_DELIVERED_ERRORS = [
+const UNSUPPORTED_DELIVERED_ERRORS = new Set([
   'unknown command: list_models',
   'invalid list_models command',
-];
-
-/**
- * Relay codes whose failure is transient for this connection. Every other
- * structured relay error repeats identically on retry, so it must not be
- * retried.
- */
-export const RETRYABLE_RELAY_CODES = new Set([
-  'SESSION_OWNER_CHANGED',
-  'CATALOG_REQUEST_PENDING',
-  'COMMAND_EXPIRED',
-  'PENDING_COMMAND_LIMIT',
 ]);
 
 export type InstanceModelCatalogResult =
@@ -77,32 +63,19 @@ export async function listInstanceModels(
   connection: Pick<UserWebConnection, 'sendCommandToConnection'>,
   connectionId: string
 ): Promise<InstanceModelCatalogResult> {
-  let raw: unknown;
-  try {
-    raw = await connection.sendCommandToConnection({
-      command: 'list_models',
-      data: { protocolVersion: 1 },
-      expectedConnectionId: connectionId,
-    });
-  } catch (error) {
-    if (error instanceof CommandDeliveredError) {
-      return UNSUPPORTED_DELIVERED_ERRORS.includes(error.message)
-        ? { ok: false, reason: 'unsupported' }
-        : { ok: false, reason: 'transport', cause: error };
-    }
-    if (error instanceof UserWebCommandError) {
-      return RETRYABLE_RELAY_CODES.has(error.code)
-        ? { ok: false, reason: 'transport', cause: error }
-        : { ok: false, reason: 'unsupported' };
-    }
-    return { ok: false, reason: 'transport', cause: error };
-  }
-
-  try {
-    const parsed = remoteModelCatalogV1Schema.safeParse(raw);
-    if (!parsed.success) return { ok: false, reason: 'invalid' };
-    return { ok: true, catalog: parsed.data };
-  } catch (error) {
-    return { ok: false, reason: 'transport', cause: error };
-  }
+  const outcome = await runListCommand<RemoteModelCatalogV1>({
+    send: () =>
+      connection.sendCommandToConnection({
+        command: 'list_models',
+        data: { protocolVersion: 1 },
+        expectedConnectionId: connectionId,
+      }),
+    unsupportedDeliveredErrors: UNSUPPORTED_DELIVERED_ERRORS,
+    parse: raw => {
+      const parsed = remoteModelCatalogV1Schema.safeParse(raw);
+      return parsed.success ? { ok: true, value: parsed.data } : { ok: false };
+    },
+  });
+  if (!outcome.ok) return outcome;
+  return { ok: true, catalog: outcome.value };
 }

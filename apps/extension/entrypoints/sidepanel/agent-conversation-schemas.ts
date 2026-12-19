@@ -72,16 +72,13 @@ const toolCallEventSchema = z.union([
     webMcpOrigin: z.string(),
   }),
   z.object({
-    elementId: z.string().optional(),
     id: z.string(),
     memoryId: z.string().optional(),
     name: memoryToolNameSchema,
     providerToolCallId: z.string().optional(),
     query: z.string().optional(),
     reasoningDetails: z.array(z.unknown()).optional(),
-    snapshotId: z.string().optional(),
     tabId: z.number(),
-    textStart: z.number().optional(),
     type: z.literal('tool-call'),
   }),
   z.object({

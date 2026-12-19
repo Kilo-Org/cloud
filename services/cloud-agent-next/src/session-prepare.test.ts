@@ -101,10 +101,12 @@ vi.mock('./db/pg.js', () => {
   };
 });
 
-vi.mock('./telemetry/session-reports.js', () => ({
-  createCloudAgentSessionReport: vi.fn().mockResolvedValue(undefined),
-  recordCloudAgentSandboxIdentity: vi.fn().mockResolvedValue(undefined),
-  recordCloudAgentSessionFailure: vi.fn().mockResolvedValue(undefined),
+vi.mock('./telemetry/report-store.js', () => ({
+  createCloudAgentReportStore: () => ({
+    createSessionReport: vi.fn().mockResolvedValue(undefined),
+    recordSandboxIdentity: vi.fn().mockResolvedValue({ applied: true }),
+    recordSessionFailure: vi.fn().mockResolvedValue({ applied: true }),
+  }),
 }));
 
 vi.mock('./utils/kilo-session-id.js', () => ({

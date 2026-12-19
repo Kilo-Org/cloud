@@ -51,7 +51,11 @@ export {
 } from './profile-session-config';
 
 // Utilities
-export { buildOwnershipCondition, verifyProfileOwnership } from './profile-utils';
+export {
+  buildOwnershipCondition,
+  profileExistsForOwner,
+  verifyProfileOwnership,
+} from './profile-utils';
 
 // Profile CRUD + lookups
 export { MAX_OWNER_PROFILES } from './contracts/profiles';
@@ -360,6 +364,7 @@ export {
   updateEnvironment,
   deleteEnvironment,
   getEnvironment,
+  getEnvironmentAllocation,
   listEnvironments,
   listEnvironmentsForOwner,
   loadEnvironmentForSession,

@@ -39,6 +39,8 @@ export type SandboxFileError = {
 export type SandboxFileResult<T> = { ok: true; value: T } | { ok: false; error: SandboxFileError };
 
 export type SandboxFileTransferPorts = {
+  /** Admits one upload once before its synchronous chunk batch. */
+  admitWrite?(requestId: string): boolean;
   /** The connection that accepted this upload. */
   send(frame: ControlPlaneSandboxFileWriteChunkFrame): boolean;
   finishWrite?(requestId: string): void;
@@ -242,6 +244,12 @@ export class SandboxFileTransfers {
         TRANSFER_TIMEOUT_MS
       );
       if (!begin.ok) return { ok: false, error: wrapperFailure(begin) };
+      if (
+        content.byteLength > 0 &&
+        this.ports.admitWrite !== undefined &&
+        !this.ports.admitWrite(requestId)
+      )
+        return { ok: false, error: failure('not_ready', 'The sandbox disconnected', true) };
       let seq = 0;
       for (let offset = 0; offset < content.byteLength; offset += SANDBOX_FILE_CHUNK_BYTES) {
         const chunk = content.subarray(offset, offset + SANDBOX_FILE_CHUNK_BYTES);

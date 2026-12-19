@@ -214,7 +214,6 @@ export const terminalHandlers: Readonly<Record<TerminalRouteId, V1Handler>> = {
           });
     if (claim?.kind === 'replay') return replayResponse(claim);
     try {
-      await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
       const ready = await requireReady(c.env, auth, handle, c.req.raw);
       const terminalId = claim?.resourceId ?? crypto.randomUUID();
       const created = await ready.control.createWorkspaceTerminal({

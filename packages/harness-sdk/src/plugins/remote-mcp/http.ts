@@ -43,6 +43,7 @@ interface RemoteMcpRequest {
   readonly body?: unknown;
   readonly signal?: RemoteMcpAbort | null;
   readonly redirect?: string;
+  readonly credentials?: string;
 }
 
 declare const AbortController: new () => RemoteMcpAbortController;
@@ -211,6 +212,7 @@ const bounded =
       ...init,
       signal: deadline.signal,
       redirect: 'manual',
+      credentials: 'omit',
     });
     if (redirected(response, asked)) {
       discard(response);

@@ -13,11 +13,12 @@ import {
   browserSignInHint,
   resolveBottomChromePadding,
   resolveFieldActionReserve,
+  resolveShortLocaleCode,
 } from '@/components/login-screen-state';
 import { Image } from '@/components/ui/image';
 import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
-import { ICON_TARGET_BOX_CLASS } from '@/lib/a11y/tap-target';
+import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { cn } from '@/lib/utils';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useAuth } from '@/lib/auth/auth-context';
@@ -48,7 +49,7 @@ export function LoginScreen() {
   const colors = useThemeColors();
   const insets = useScreenInsets();
   const sideInsetStyle = useSideInsetStyle();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { height: windowHeight } = useWindowDimensions();
   const compactViewport = windowHeight <= 700;
   const fontScale = useLiveFontScale();
@@ -169,6 +170,7 @@ export function LoginScreen() {
 
   const bottomPadding = resolveBottomChromePadding({ bottomInset: insets.bottom });
   const globeDisabled = isLoading || authFormBusy;
+  const localeCode = resolveShortLocaleCode(i18n.resolvedLanguage ?? i18n.language);
   const headerRowStyle = {
     paddingTop: insets.top + (compactViewport ? 4 : 8),
     paddingEnd: 16,
@@ -190,13 +192,17 @@ export function LoginScreen() {
           disabled={globeDisabled}
           accessibilityRole="button"
           accessibilityLabel={t('common.language')}
+          accessibilityValue={{ text: localeCode }}
           accessibilityState={{ disabled: globeDisabled }}
           className={cn(
-            ICON_TARGET_BOX_CLASS,
-            'rounded-full active:opacity-70 disabled:opacity-50'
+            TOUCH_TARGET_CLASS,
+            'flex-row items-center justify-center gap-1.5 rounded-full border border-border bg-secondary px-3 active:opacity-70 disabled:opacity-50'
           )}
         >
-          <Globe size={22} color={colors.foreground} />
+          <Globe size={16} color={colors.foreground} />
+          <Text variant="mono" className="text-foreground" numberOfLines={1}>
+            {localeCode}
+          </Text>
         </Pressable>
       </View>
       <KeyboardAwareScrollView

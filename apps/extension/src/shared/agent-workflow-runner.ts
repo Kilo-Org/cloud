@@ -565,21 +565,6 @@ interface RunWorkflowOptions {
   workflow: AgentWorkflow;
 }
 
-/**
- * Conditionally include dryRunActions in a result object.
- * Only adds the field when dryRun is true.
- */
-const resultWithActions = (
-  base: WorkflowRunResult,
-  dryRun: boolean,
-  actions: { action: string; selector: string }[]
-): WorkflowRunResult => {
-  if (dryRun) {
-    return { ...base, dryRunActions: actions };
-  }
-  return base;
-};
-
 const isRunStopped = (signal: AbortSignal | undefined): boolean => signal?.aborted === true;
 
 /**
@@ -611,14 +596,14 @@ type NavigationValidationResult =
 const validateNavigationState = (
   workflow: Pick<AgentWorkflow, 'scopeOrigin' | 'pathPrefix'>,
   innerValue: Record<string, unknown>,
-  url: string
+  url: string,
+  navigateUrl: string
 ): NavigationValidationResult => {
-  // eslint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- Caller ensures this is a string via typeof check.
-  const navigateUrl = innerValue['navigate'] as string;
   const nextState = innerValue['state'];
 
   // Reject null, undefined, primitives, and arrays as navigation state.
-  if (!jsonRecordSchema.safeParse(nextState).success) {
+  const parsedState = jsonRecordSchema.safeParse(nextState);
+  if (!parsedState.success) {
     return {
       errorResult: {
         error:
@@ -630,8 +615,7 @@ const validateNavigationState = (
     };
   }
 
-  // eslint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- Preceding checks guarantee it is a non-null, non-array object.
-  const stateObject = nextState as Record<string, unknown>;
+  const stateObject = parsedState.data;
 
   // Serialize state and check length.
   let serializedState = '';
@@ -693,298 +677,239 @@ export const runWorkflow = async (
   options: RunWorkflowOptions
 ): Promise<WorkflowRunResult> => {
   const { workflow, tabId, input, dryRun = false, signal } = options;
+  const dryRunActions: { action: string; selector: string }[] = [];
 
-  // 1. Approval gate — also applies to dry runs.
-  if (!(await isWorkflowApproved(workflow))) {
-    return resultWithActions(
-      {
+  const result = await (async (): Promise<WorkflowRunResult> => {
+    // 1. Approval gate — also applies to dry runs.
+    if (!(await isWorkflowApproved(workflow))) {
+      return {
         error:
           'Workflow script is not approved. Save it again with save_workflow (same workflowId) so the user can approve this version on the card.',
         ok: false,
-      },
-      dryRun,
-      []
-    );
-  }
+      };
+    }
 
-  // 2a. Tolerant string coercion; the shape gate below catches what does not parse.
-  const coercedInput = coerceWorkflowRunInput(input);
-  // 2b. Input shape gate — before any navigation. Name the declared params: a weak model that sent a bare string loops on a generic message (measured), but corrects when told the exact object to send.
-  if (coercedInput !== undefined && !jsonRecordSchema.safeParse(coercedInput).success) {
-    const params = workflow.params ?? [];
-    const exampleParam = params.find(param => param.required === true) ?? params[0];
-    const example = exampleParam === undefined ? '{}' : `{"${exampleParam.name}": "<value>"}`;
-    const declared =
-      params.length > 0 ? params.map(param => param.name).join(', ') : 'none — omit input entirely';
-    return resultWithActions(
-      {
+    // 2a. Tolerant string coercion; the shape gate below catches what does not parse.
+    const coercedInput = coerceWorkflowRunInput(input);
+    // 2b. Input shape gate — before any navigation. Name the declared params: a weak model that sent a bare string loops on a generic message (measured), but corrects when told the exact object to send.
+    const parsedInput =
+      coercedInput === undefined ? undefined : jsonRecordSchema.safeParse(coercedInput);
+    if (parsedInput !== undefined && !parsedInput.success) {
+      const params = workflow.params ?? [];
+      const exampleParam = params.find(param => param.required === true) ?? params[0];
+      const example = exampleParam === undefined ? '{}' : `{"${exampleParam.name}": "<value>"}`;
+      const declared =
+        params.length > 0
+          ? params.map(param => param.name).join(', ')
+          : 'none — omit input entirely';
+      return {
         error: `run_workflow input must be a JSON object mapping declared param names to values, e.g. ${example}. Declared params: ${declared}.`,
         ok: false,
-      },
-      dryRun,
-      []
-    );
-  }
+      };
+    }
 
-  // eslint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- Preceding check guarantees a plain object or undefined.
-  const normalizedInput = (coercedInput ?? {}) as Record<string, unknown>;
+    const normalizedInput =
+      parsedInput !== undefined && parsedInput.success ? parsedInput.data : {};
 
-  /* Input is embedded in the injected page code on every page, so it carries
-     the same bound as navigation state. */
-  let serializedInput = '';
-  try {
-    serializedInput = JSON.stringify(normalizedInput);
-  } catch {
-    return resultWithActions(
-      { error: 'run_workflow input is not JSON-serializable.', ok: false },
-      dryRun,
-      []
-    );
-  }
-  if (serializedInput.length > MAX_WORKFLOW_STATE_LENGTH) {
-    return resultWithActions(
-      {
+    /* Input is embedded in the injected page code on every page, so it carries
+       the same bound as navigation state. */
+    let serializedInput = '';
+    try {
+      serializedInput = JSON.stringify(normalizedInput);
+    } catch {
+      return { error: 'run_workflow input is not JSON-serializable.', ok: false };
+    }
+    if (serializedInput.length > MAX_WORKFLOW_STATE_LENGTH) {
+      return {
         error: `run_workflow input exceeds the size limit (${String(MAX_WORKFLOW_STATE_LENGTH)} characters). Pass only the values the workflow declares as params.`,
         ok: false,
-      },
-      dryRun,
-      []
-    );
-  }
+      };
+    }
 
-  // 2c. Declared-params gate — actionable message listing every missing value.
-  const missingParams = findMissingRequiredParams(workflow, normalizedInput);
-  if (missingParams.length > 0) {
-    return resultWithActions(
-      { error: formatMissingParamsError(missingParams), ok: false },
-      dryRun,
-      []
-    );
-  }
+    // 2c. Declared-params gate — actionable message listing every missing value.
+    const missingParams = findMissingRequiredParams(workflow, normalizedInput);
+    if (missingParams.length > 0) {
+      return { error: formatMissingParamsError(missingParams), ok: false };
+    }
 
-  // 2. Optional startUrl navigation.
-  if (workflow.startUrl !== undefined && workflow.startUrl !== '') {
-    if (!matchesWorkflowScope(workflow, workflow.startUrl)) {
-      return resultWithActions(
-        {
+    // 2. Optional startUrl navigation.
+    if (workflow.startUrl !== undefined && workflow.startUrl !== '') {
+      if (!matchesWorkflowScope(workflow, workflow.startUrl)) {
+        return {
           error: `Workflow startUrl ${workflow.startUrl} is outside the workflow scope ${formatWorkflowScope(workflow)}. Update the workflow so startUrl matches the scope.`,
           ok: false,
-        },
-        dryRun,
-        []
-      );
-    }
-    try {
-      await deps.navigateTab(tabId, workflow.startUrl);
-    } catch (error) {
-      return resultWithActions(
-        {
+        };
+      }
+      try {
+        await deps.navigateTab(tabId, workflow.startUrl);
+      } catch (error) {
+        return {
           error: `Navigation to the startUrl failed: ${error instanceof Error ? error.message : String(error)}`,
           ok: false,
-        },
-        dryRun,
-        []
-      );
-    }
-    if (isRunStopped(signal)) {
-      return resultWithActions({ error: 'Run stopped.', ok: false }, dryRun, []);
-    }
-  }
-
-  // 3. Initialize before the loop. `state.input` mirrors `input` on the first
-  // Page for scripts written against the old contract.
-  let state: WorkflowScriptState = { input: normalizedInput };
-  let pagesVisited = 0;
-  let navigationRecoveries = 0;
-  const dryRunActions: { action: string; selector: string }[] = [];
-
-  // 4. Loop, at most MAX_WORKFLOW_PAGES_PER_RUN iterations.
-  for (let pageIndex = 0; pageIndex < MAX_WORKFLOW_PAGES_PER_RUN; pageIndex++) {
-    // A. Abort check.
-    if (isRunStopped(signal)) {
-      return resultWithActions({ error: 'Run stopped.', ok: false }, dryRun, dryRunActions);
+        };
+      }
+      if (isRunStopped(signal)) {
+        return { error: 'Run stopped.', ok: false };
+      }
     }
 
-    // B. Scope check on current tab URL.
-    let url = '';
-    try {
-      // eslint-disable-next-line no-await-in-loop -- Sequential workflow execution by design.
-      url = await deps.getTabUrl(tabId);
-    } catch (error) {
-      return resultWithActions(
-        {
+    // 3. Initialize before the loop. `state.input` mirrors `input` on the first
+    // Page for scripts written against the old contract.
+    let state: WorkflowScriptState = { input: normalizedInput };
+    let pagesVisited = 0;
+    let navigationRecoveries = 0;
+
+    // 4. Loop, at most MAX_WORKFLOW_PAGES_PER_RUN iterations.
+    for (let pageIndex = 0; pageIndex < MAX_WORKFLOW_PAGES_PER_RUN; pageIndex++) {
+      // A. Abort check.
+      if (isRunStopped(signal)) {
+        return { error: 'Run stopped.', ok: false };
+      }
+
+      // B. Scope check on current tab URL.
+      let url = '';
+      try {
+        // eslint-disable-next-line no-await-in-loop -- Sequential workflow execution by design.
+        url = await deps.getTabUrl(tabId);
+      } catch (error) {
+        return {
           error: `Could not read the tab URL: ${error instanceof Error ? error.message : String(error)}`,
           ok: false,
-        },
-        dryRun,
-        dryRunActions
-      );
-    }
-    if (isRunStopped(signal)) {
-      return resultWithActions({ error: 'Run stopped.', ok: false }, dryRun, dryRunActions);
-    }
-    if (!matchesWorkflowScope(workflow, url)) {
-      return resultWithActions(
-        {
+        };
+      }
+      if (isRunStopped(signal)) {
+        return { error: 'Run stopped.', ok: false };
+      }
+      if (!matchesWorkflowScope(workflow, url)) {
+        return {
           error: `Tab is at ${url}, but this workflow only runs on ${formatWorkflowScope(workflow)}. Navigate the tab there first, or save the workflow with a startUrl so runs navigate automatically.`,
           ok: false,
           pageUrl: url,
-        },
-        dryRun,
-        dryRunActions
-      );
-    }
-
-    // C. Build the injected code.
-    const code = buildWorkflowPageCode(workflow.script, state, dryRun, normalizedInput);
-
-    // D. Eval in the tab.
-    // eslint-disable-next-line no-await-in-loop — Sequential workflow execution by design.
-    const evalResult = await deps.evalInTab(tabId, code);
-    if (isRunStopped(signal)) {
-      return resultWithActions({ error: 'Run stopped.', ok: false }, dryRun, dryRunActions);
-    }
-    if (!evalResult.ok) {
-      // A real click can navigate the page mid-eval; the destroyed execution context IS the navigation the script wanted. Re-run the script on the landed page with the same state, exactly like the { navigate } path. Fixed 1.5 s settle and a 3-recovery cap; add a load-complete dep if flaky pages surface.
-      if (!dryRun && isNavigationDestroyedEval(evalResult.error) && navigationRecoveries < 3) {
-        navigationRecoveries += 1;
-        // eslint-disable-next-line no-await-in-loop, promise/avoid-new -- Sequential workflow execution by design; a plain settle delay has no promise-returning primitive to defer to.
-        await new Promise<void>(resolve => {
-          setTimeout(resolve, 1500);
-        });
-        // eslint-disable-next-line no-continue -- Mirrors the { navigate } path: same state, next page iteration.
-        continue;
+        };
       }
-      return resultWithActions(
-        { error: evalResult.error, ok: false, pageUrl: url },
-        dryRun,
-        dryRunActions
-      );
-    }
 
-    // E. Increment pagesVisited and parse layer-2 envelope.
-    pagesVisited++;
+      // C. Build the injected code.
+      const code = buildWorkflowPageCode(workflow.script, state, dryRun, normalizedInput);
 
-    const envelope = scriptEnvelopeSchema.safeParse(evalResult.value);
-    if (!envelope.success) {
-      return resultWithActions(
-        { error: invalidValueError(evalResult.value, dryRun), ok: false, pageUrl: url },
-        dryRun,
-        dryRunActions
-      );
-    }
+      // D. Eval in the tab.
+      // eslint-disable-next-line no-await-in-loop — Sequential workflow execution by design.
+      const evalResult = await deps.evalInTab(tabId, code);
+      if (isRunStopped(signal)) {
+        return { error: 'Run stopped.', ok: false };
+      }
+      if (!evalResult.ok) {
+        // A real click can navigate the page mid-eval; the destroyed execution context IS the navigation the script wanted. Re-run the script on the landed page with the same state, exactly like the { navigate } path. Fixed 1.5 s settle and a 3-recovery cap; add a load-complete dep if flaky pages surface.
+        if (!dryRun && isNavigationDestroyedEval(evalResult.error) && navigationRecoveries < 3) {
+          navigationRecoveries += 1;
+          // eslint-disable-next-line no-await-in-loop, promise/avoid-new -- Sequential workflow execution by design; a plain settle delay has no promise-returning primitive to defer to.
+          await new Promise<void>(resolve => {
+            setTimeout(resolve, 1500);
+          });
+          // eslint-disable-next-line no-continue -- Mirrors the { navigate } path: same state, next page iteration.
+          continue;
+        }
+        return { error: evalResult.error, ok: false, pageUrl: url };
+      }
 
-    // Accumulate dryRunActions.
-    const pageActions = envelope.data.dryRunActions;
-    dryRunActions.push(...pageActions);
+      // E. Increment pagesVisited and parse layer-2 envelope.
+      pagesVisited++;
 
-    /* A dry run cannot reach content its own skipped clicks would have produced.
-       Selectors up to the first recorded action are verified, so this reports
-       success with the recorded actions instead of failing a correct script. */
-    if (dryRun && envelope.data.dryRunUnverified === true) {
-      return resultWithActions(
-        {
+      const envelope = scriptEnvelopeSchema.safeParse(evalResult.value);
+      if (!envelope.success) {
+        return { error: invalidValueError(evalResult.value, dryRun), ok: false, pageUrl: url };
+      }
+
+      // Accumulate dryRunActions.
+      const pageActions = envelope.data.dryRunActions;
+      dryRunActions.push(...pageActions);
+
+      /* A dry run cannot reach content its own skipped clicks would have produced.
+         Selectors up to the first recorded action are verified, so this reports
+         success with the recorded actions instead of failing a correct script. */
+      if (dryRun && envelope.data.dryRunUnverified === true) {
+        return {
           ok: true,
           pagesVisited,
           result: {
             dryRun: true,
             note: `Selectors before the first recorded action are verified. The script then stopped: ${envelope.data.error ?? 'a later selector was unreachable.'} That is expected in a dry run, because recorded clicks and fills never change the page. Ask the user to start a real run to verify the rest.`,
           },
-        },
-        dryRun,
-        dryRunActions
-      );
-    }
+        };
+      }
 
-    // Script threw an error.
-    if (!envelope.data.ok) {
-      return resultWithActions(
-        { error: envelope.data.error ?? 'Unknown script error.', ok: false, pageUrl: url },
-        dryRun,
-        dryRunActions
-      );
-    }
+      // Script threw an error.
+      if (!envelope.data.ok) {
+        return {
+          error: envelope.data.error ?? 'Unknown script error.',
+          ok: false,
+          pageUrl: url,
+        };
+      }
 
-    if (!jsonRecordSchema.safeParse(envelope.data.value).success) {
-      /* Same reasoning as above: a dry-run script that falls through without a
-         return value usually read post-action content that never rendered. */
-      if (dryRun && dryRunActions.length > 0) {
-        return resultWithActions(
-          {
+      const parsedValue = jsonRecordSchema.safeParse(envelope.data.value);
+      if (!parsedValue.success) {
+        /* Same reasoning as above: a dry-run script that falls through without a
+           return value usually read post-action content that never rendered. */
+        if (dryRun && dryRunActions.length > 0) {
+          return {
             ok: true,
             pagesVisited,
             result: {
               dryRun: true,
               note: 'Selectors before the first recorded action are verified. The script returned no value, which is expected in a dry run when it reads content that recorded clicks and fills would have produced. Ask the user to start a real run to verify the rest.',
             },
-          },
-          dryRun,
-          dryRunActions
+          };
+        }
+
+        return { error: invalidValueError(envelope.data.value, dryRun), ok: false, pageUrl: url };
+      }
+
+      const innerValue = parsedValue.data;
+
+      // Success: { done: true, result: <unknown> }
+      if (innerValue['done'] === true) {
+        return { ok: true, pagesVisited, result: innerValue['result'] };
+      }
+
+      // Navigation: { navigate: string, state: object }
+      const navigateValue = stringSchema.safeParse(innerValue['navigate']);
+      if (navigateValue.success && navigateValue.data.length > 0) {
+        const validationResult = validateNavigationState(
+          workflow,
+          innerValue,
+          url,
+          navigateValue.data
         );
-      }
 
-      return resultWithActions(
-        { error: invalidValueError(envelope.data.value, dryRun), ok: false, pageUrl: url },
-        dryRun,
-        dryRunActions
-      );
-    }
+        if (validationResult.kind === 'error') {
+          return validationResult.errorResult;
+        }
 
-    // eslint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- Preceding jsonRecordSchema check guarantees a plain object.
-    const innerValue = envelope.data.value as Record<string, unknown>;
-
-    // Success: { done: true, result: <unknown> }
-    if (innerValue['done'] === true) {
-      return resultWithActions(
-        { ok: true, pagesVisited, result: innerValue['result'] },
-        dryRun,
-        dryRunActions
-      );
-    }
-
-    // Navigation: { navigate: string, state: object }
-    const navigateValue = stringSchema.safeParse(innerValue['navigate']);
-    if (navigateValue.success && navigateValue.data.length > 0) {
-      const validationResult = validateNavigationState(workflow, innerValue, url);
-
-      if (validationResult.kind === 'error') {
-        return resultWithActions(validationResult.errorResult, dryRun, dryRunActions);
-      }
-
-      state = validationResult.nextState;
-      try {
-        // eslint-disable-next-line no-await-in-loop -- Sequential workflow execution by design.
-        await deps.navigateTab(tabId, validationResult.navigateUrl);
-      } catch (error) {
-        return resultWithActions(
-          {
+        state = validationResult.nextState;
+        try {
+          // eslint-disable-next-line no-await-in-loop -- Sequential workflow execution by design.
+          await deps.navigateTab(tabId, validationResult.navigateUrl);
+        } catch (error) {
+          return {
             error: `Navigation to ${validationResult.navigateUrl} failed: ${error instanceof Error ? error.message : String(error)}`,
             ok: false,
             pageUrl: url,
-          },
-          dryRun,
-          dryRunActions
-        );
+          };
+        }
+        // eslint-disable-next-line no-continue -- Clearer than deep nesting for this state machine.
+        continue;
       }
-      // eslint-disable-next-line no-continue -- Clearer than deep nesting for this state machine.
-      continue;
+
+      // Anything else is invalid.
+      return { error: invalidValueError(innerValue, dryRun), ok: false, pageUrl: url };
     }
 
-    // Anything else is invalid.
-    return resultWithActions(
-      { error: invalidValueError(innerValue, dryRun), ok: false, pageUrl: url },
-      dryRun,
-      dryRunActions
-    );
-  }
-
-  // 5. Loop exhausted.
-  return resultWithActions(
-    {
+    // 5. Loop exhausted.
+    return {
       error: `Workflow exceeded the page limit (${String(MAX_WORKFLOW_PAGES_PER_RUN)} pages). The script returned { navigate } on every page. Branch on state so the results page returns { done: true, result } — e.g. first page returns { navigate: url, state: { searched: true } }, and when state.searched is true the script reads the results and finishes.`,
       ok: false,
-    },
-    dryRun,
-    dryRunActions
-  );
+    };
+  })();
+
+  return dryRun ? { ...result, dryRunActions } : result;
 };

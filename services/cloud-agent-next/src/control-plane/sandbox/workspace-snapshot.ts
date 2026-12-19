@@ -701,6 +701,16 @@ export async function captureIdleWorkspaceSnapshot(input: {
   sandboxId: string;
   provider: NonNullable<ProviderAdapter['workspaceSnapshots']>;
   signal?: AbortSignal;
+  /**
+   * Rechecked inside the queued fence before the attempt is recorded, so two
+   * overlapping idle calls cannot both claim the in-flight capture.
+   */
+  canCapture?: () => boolean;
+  /**
+   * Runs inside the queued fence only after the capture is admitted, returning
+   * the abort signal provider capture observes. Rejected captures never activate.
+   */
+  activate?: () => AbortSignal | Promise<AbortSignal>;
   idleMs: number | (() => number);
   read(): Promise<CaptureContext>;
   enqueue<T>(operation: () => Promise<T>): Promise<T>;
@@ -774,7 +784,7 @@ export async function captureIdleWorkspaceSnapshot(input: {
     };
   };
   const captureId = crypto.randomUUID();
-  const signal = input.signal ?? new AbortController().signal;
+  let signal = input.signal ?? new AbortController().signal;
   const fence = await input.enqueue(async () => {
     const current = await candidate();
     const reason = !current.ok
@@ -791,11 +801,20 @@ export async function captureIdleWorkspaceSnapshot(input: {
       });
       return null;
     }
+    if (input.canCapture !== undefined && !input.canCapture()) {
+      logCapture('skipped', {
+        allocationId: current.state.allocationId,
+        workspaceId: current.disk?.owner.workspaceId,
+        reason: 'capture_pending',
+      });
+      return null;
+    }
     writeWorkspaceSnapshotAllocation(input.db, {
       ...current.disk,
       captureId,
       attemptedIdleAt: workspaceSnapshotIdleAt(current.state, current.disk),
     });
+    if (input.activate !== undefined) signal = await input.activate();
     return current;
   });
   if (fence === null) return 'skipped';
@@ -1000,20 +1019,21 @@ export async function runIdleSnapshotCapture(
 ): Promise<void> {
   const provider = owners.provider.adapter().workspaceSnapshots;
   if (!provider?.capture || owners.snapshots.capturing() || owners.stop.inFlight()) return;
-  const signal = owners.snapshots.beginCapture();
+  let activated = false;
   try {
     await captureIdleWorkspaceSnapshot({
       db,
       sandboxId: platform.sandboxId,
       provider,
-      signal,
+      canCapture: () => !owners.snapshots.capturing() && !owners.stop.inFlight(),
+      activate: async () => {
+        activated = true;
+        const signal = owners.snapshots.beginCapture();
+        await platform.reschedule();
+        return signal;
+      },
       idleMs: () => owners.wakeup.snapshotIdleMs(),
-      enqueue: operation =>
-        platform.enqueue(async () => {
-          const result = await operation();
-          await platform.reschedule();
-          return result;
-        }),
+      enqueue: operation => platform.enqueue(operation),
       eligible: route => workspaceSnapshotRouteEligible(platform, db, owners, route),
       allowNoRoutes: requiresSandboxV1(db),
       stored: async () => {
@@ -1044,7 +1064,7 @@ export async function runIdleSnapshotCapture(
       error: error instanceof Error ? error.name : 'unknown',
     });
   } finally {
-    owners.snapshots.endCapture();
+    if (activated) owners.snapshots.endCapture();
     await platform.enqueue(async () => platform.reschedule());
   }
 }

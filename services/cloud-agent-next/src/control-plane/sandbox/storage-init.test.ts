@@ -11,7 +11,7 @@ import {
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 import type { Platform } from './platform.js';
 import type { StoredProviderPin } from './provider-adapters.js';
-import { listRoutes } from './routes.js';
+import { listRoutes, listRouteSessionIds } from './routes.js';
 import { initializeStorage, type StorageInitOwners } from './storage-init.js';
 import migrations from './drizzle/migrations.js';
 
@@ -401,6 +401,35 @@ describe('sandbox storage initialization', () => {
     expect(routeSelects).toHaveLength(1);
     expect(routeSelects[0].sql).not.toMatch(/\b(?:spec|environment|billing_failure)\b/i);
     expect(routeSelects[0].sql).toMatch(/\bcredential_source\b/i);
+  });
+});
+
+describe('listRouteSessionIds', () => {
+  it('selects only session ids across all route states without grant lookups or parsing', async () => {
+    const f = await fixture({
+      grants: [{ id: 'scope-a', grant: JSON.stringify(grant(true)) }],
+      routes: [
+        { sessionId: 'workspace_a', state: 'preparing', grant: 'scope-a', credentialSource: '{}' },
+        { sessionId: 'workspace_b', state: 'ready', grant: null, credentialSource: null },
+        { sessionId: 'workspace_c', state: 'failed', grant: 'missing', credentialSource: '{}' },
+      ],
+    });
+    const parseSpy = vi.spyOn(persistedSessionCredentialGrantSchema, 'safeParse');
+    onTestFinished(() => parseSpy.mockRestore());
+
+    const sessionIds = await listRouteSessionIds(f.db);
+
+    expect(sessionIds).toEqual(['workspace_a', 'workspace_b', 'workspace_c']);
+    const routeSelects = f.statements.filter(
+      ({ sql }) => /^\s*select\b/i.test(sql.trim()) && /\bfrom\s+"?routes"?/i.test(sql)
+    );
+    expect(routeSelects).toHaveLength(1);
+    expect(routeSelects[0].sql).toMatch(/\bsession_id\b/i);
+    expect(routeSelects[0].sql).not.toMatch(
+      /\b(?:spec|grant|credential_source|environment|state|attempt_id|attempt_deadline_at|reason|failure_subtype|billing_failure|updated_at)\b/i
+    );
+    expect(f.scopeGrantSelects()).toHaveLength(0);
+    expect(parseSpy).toHaveBeenCalledTimes(0);
   });
 });
 

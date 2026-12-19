@@ -1320,13 +1320,13 @@ export function ReviewConfigForm({
   if (isLoading) {
     return (
       <Card>
-        <CardHeader>
+        <CardHeader className="p-4 pb-2 sm:p-6 sm:pb-2">
           <CardTitle className="flex items-center gap-2">
             <Settings className="h-5 w-5" aria-hidden="true" />
             Review Configuration
           </CardTitle>
         </CardHeader>
-        <CardContent>
+        <CardContent className="p-4 pt-0 sm:p-6 sm:pt-0">
           <div role="status" aria-live="polite" className="space-y-4">
             <p className="text-muted-foreground flex items-center gap-2 text-sm">
               <Loader2
@@ -1350,13 +1350,13 @@ export function ReviewConfigForm({
     const retryable = isRetryableQueryError(configError);
     return (
       <Card>
-        <CardHeader>
+        <CardHeader className="p-4 pb-2 sm:p-6 sm:pb-2">
           <CardTitle className="flex items-center gap-2">
             <Settings className="h-5 w-5" aria-hidden="true" />
             Review Configuration
           </CardTitle>
         </CardHeader>
-        <CardContent>
+        <CardContent className="p-4 pt-0 sm:p-6 sm:pt-0">
           <Alert variant="destructive">
             <AlertCircle className="h-4 w-4" aria-hidden="true" />
             <AlertTitle className="line-clamp-none">
@@ -1403,17 +1403,17 @@ export function ReviewConfigForm({
 
   return (
     <Card>
-      <CardHeader className="mb-4">
+      <CardHeader className="p-4 pb-2 sm:p-6 sm:pb-2">
         <CardTitle className="flex items-center gap-2">
-          <Settings className="h-5 w-5" />
+          <Settings className="h-5 w-5" aria-hidden="true" />
           Review Configuration
         </CardTitle>
-        <CardDescription>
+        <CardDescription className="max-w-3xl">
           Customize how Code Reviewer analyzes your {prLabel} and the AI model
         </CardDescription>
       </CardHeader>
-      <CardContent>
-        <div className="space-y-8">
+      <CardContent className="p-4 pt-0 sm:p-6 sm:pt-0">
+        <div className="max-w-3xl space-y-8">
           <CodeReviewComputeNotice
             organizationId={organizationId}
             repositoryType={platform}
@@ -1449,32 +1449,29 @@ export function ReviewConfigForm({
           )}
 
           {/* Enable/Disable Toggle */}
-          <div className="flex min-h-11 items-start justify-between gap-3 rounded-lg border p-4 sm:min-h-9">
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <div className="space-y-2">
+            <div className="flex min-h-11 items-center justify-between gap-3 sm:min-h-9">
               <label
                 htmlFor="enable-agent"
                 className="flex min-h-11 min-w-0 cursor-pointer items-center text-base font-semibold sm:min-h-9"
               >
                 Enable AI Code Review
               </label>
-              <span
-                id="enable-agent-description"
-                className="text-muted-foreground text-sm font-normal"
-              >
-                Automatically review {prLabel} when they are opened or updated
-                {!isEnabled
-                  ? '. Code Reviewer is off; you can still update and save these settings before enabling it.'
-                  : ''}
-              </span>
+              <Switch
+                id="enable-agent"
+                checked={isEnabled}
+                onCheckedChange={handleToggle}
+                disabled={isMutationPending || !canManage}
+                aria-describedby="enable-agent-description"
+                className="shrink-0"
+              />
             </div>
-            <Switch
-              id="enable-agent"
-              checked={isEnabled}
-              onCheckedChange={handleToggle}
-              disabled={isMutationPending || !canManage}
-              aria-describedby="enable-agent-description"
-              className="mt-0.5 shrink-0"
-            />
+            <p id="enable-agent-description" className="text-muted-foreground text-sm font-normal">
+              Automatically review {prLabel} when they are opened or updated
+              {!isEnabled
+                ? '. Code Reviewer is off; you can still update and save these settings before enabling it.'
+                : ''}
+            </p>
           </div>
 
           {skippedRepositoriesOnEnable.length > 0 && (
@@ -1509,7 +1506,7 @@ export function ReviewConfigForm({
           )}
 
           {/* Configuration Fields */}
-          <div className="space-y-8">
+          <div className="space-y-6">
             {/* Organization compute choice. Personal settings never render it. */}
             {organizationId && (
               <CodeReviewComputeField
@@ -1519,13 +1516,14 @@ export function ReviewConfigForm({
                 value={sandboxAllocation}
                 onChange={setSandboxAllocation}
                 disabled={!canManage}
+                variant="divider"
               />
             )}
             {/* Review scope — which repositories get automatic reviews. Adding or removing
                 a per-repository override below never changes this list. */}
             <section
               aria-labelledby="review-scope-heading"
-              className="space-y-4 rounded-lg border p-4"
+              className="space-y-4 border-t border-border pt-6"
             >
               <div className="space-y-1">
                 <h3 id="review-scope-heading" className="text-base font-semibold">
@@ -1594,8 +1592,8 @@ export function ReviewConfigForm({
               )}
 
               <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <div>
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="min-w-0">
                     <Label>Repositories</Label>
                     <p className="text-muted-foreground text-sm">
                       {repositorySelectionMode === 'selected'
@@ -1719,7 +1717,7 @@ export function ReviewConfigForm({
 
               {/* GitLab Webhook Configuration */}
               {isGitLab && repositoriesData?.integrationInstalled && (
-                <div className="space-y-3 border-t pt-4">
+                <div className="space-y-4 border-t border-border pt-6">
                   <div className="flex items-center gap-2">
                     <Webhook className="text-muted-foreground h-4 w-4" />
                     <Label>Webhook Configuration</Label>
@@ -1833,7 +1831,7 @@ export function ReviewConfigForm({
                     </Button>
 
                     {showManualWebhookSetup && (
-                      <div className="mt-4 space-y-4 rounded-lg border p-4">
+                      <div className="bg-surface-inset mt-4 space-y-4 rounded-lg p-4">
                         <p className="text-muted-foreground text-sm">
                           If automatic webhook configuration fails or you prefer to configure
                           webhooks manually, use the following details:
@@ -1923,7 +1921,7 @@ export function ReviewConfigForm({
                         </div>
 
                         {/* Setup Instructions */}
-                        <div className="border-border bg-muted/50 rounded-md border p-3">
+                        <div className="bg-surface-background rounded-md p-3">
                           <p className="text-foreground text-sm">
                             <strong>Setup Instructions:</strong>
                           </p>
@@ -1943,7 +1941,7 @@ export function ReviewConfigForm({
             </section>
 
             {/* Global defaults — inherited by every repository without an override below. */}
-            <div className="space-y-1">
+            <div className="space-y-1 border-t border-border pt-6">
               <h3 className="text-base font-semibold">Global defaults</h3>
               <p className="text-muted-foreground text-sm">
                 Applied to every repository unless a repository overrides them below.
@@ -2012,7 +2010,7 @@ export function ReviewConfigForm({
             </div>
 
             {/* Review Style */}
-            <div className="space-y-3">
+            <div className="space-y-3 border-t border-border pt-6">
               <Label>Review Style</Label>
               <RadioGroup
                 value={reviewStyle}
@@ -2048,42 +2046,40 @@ export function ReviewConfigForm({
               </RadioGroup>
             </div>
 
-            <div className="flex min-h-11 items-start justify-between gap-3 rounded-lg border p-4 sm:min-h-9">
-              <div className="min-w-0 flex-1 space-y-1">
-                <div className="flex flex-col gap-0.5">
-                  <label
-                    htmlFor="use-review-md"
-                    className="flex min-h-11 min-w-0 cursor-pointer items-center text-base font-semibold sm:min-h-9"
-                  >
-                    Use REVIEW.md
-                  </label>
-                  <span
-                    id="use-review-md-description"
-                    className="text-muted-foreground text-sm font-normal"
-                  >
-                    Load REVIEW.md from the base branch when present and use it for
-                    repository-specific review guidance.
-                  </span>
-                </div>
-                <Link
-                  href={reviewMdGuideHref}
-                  className="text-link hover:text-link-hover inline-flex min-h-11 items-center rounded-sm text-sm transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none sm:min-h-9"
+            <div className="space-y-2 border-t border-border pt-6">
+              <div className="flex min-h-11 items-center justify-between gap-3 sm:min-h-9">
+                <label
+                  htmlFor="use-review-md"
+                  className="flex min-h-11 min-w-0 cursor-pointer items-center text-base font-semibold sm:min-h-9"
                 >
-                  Learn about REVIEW.md
-                </Link>
+                  Use REVIEW.md
+                </label>
+                <Switch
+                  id="use-review-md"
+                  checked={useReviewMd}
+                  onCheckedChange={setUseReviewMd}
+                  disabled={isMutationPending || !canManage}
+                  aria-describedby="use-review-md-description"
+                  className="shrink-0"
+                />
               </div>
-              <Switch
-                id="use-review-md"
-                checked={useReviewMd}
-                onCheckedChange={setUseReviewMd}
-                disabled={isMutationPending || !canManage}
-                aria-describedby="use-review-md-description"
-                className="mt-0.5 shrink-0"
-              />
+              <p
+                id="use-review-md-description"
+                className="text-muted-foreground text-sm font-normal"
+              >
+                Load REVIEW.md from the base branch when present and use it for repository-specific
+                review guidance.
+              </p>
+              <Link
+                href={reviewMdGuideHref}
+                className="text-link hover:text-link-hover inline-flex min-h-11 items-center rounded-sm text-sm transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none sm:min-h-9"
+              >
+                Learn about REVIEW.md
+              </Link>
             </div>
 
             {!isGitLab && (
-              <div className="space-y-2">
+              <div className="space-y-2 border-t border-border pt-6">
                 <Label htmlFor="review-guideline-sources">
                   Allowed guideline source repositories
                 </Label>
@@ -2120,30 +2116,30 @@ export function ReviewConfigForm({
             {/* GitHub only: bot detection relies on the GitHub-authoritative user.type, which
                 GitLab/Bitbucket webhooks do not provide, so the toggle is hidden there. */}
             {!isGitLab && (
-              <div className="flex min-h-11 items-start justify-between gap-3 rounded-lg border p-4 sm:min-h-9">
-                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <div className="space-y-2 border-t border-border pt-6">
+                <div className="flex min-h-11 items-center justify-between gap-3 sm:min-h-9">
                   <label
                     htmlFor="skip-bot-prs"
                     className="flex min-h-11 min-w-0 cursor-pointer items-center text-base font-semibold sm:min-h-9"
                   >
                     Skip pull requests from bots
                   </label>
-                  <span
-                    id="skip-bot-prs-description"
-                    className="text-muted-foreground text-sm font-normal"
-                  >
-                    Do not run automated reviews on {prLabel} opened by bot accounts (for example
-                    Dependabot or Renovate). Turn this off to review bot {prLabel} too.
-                  </span>
+                  <Switch
+                    id="skip-bot-prs"
+                    checked={skipBotPullRequests}
+                    onCheckedChange={setSkipBotPullRequests}
+                    disabled={isMutationPending || !canManage}
+                    aria-describedby="skip-bot-prs-description"
+                    className="shrink-0"
+                  />
                 </div>
-                <Switch
-                  id="skip-bot-prs"
-                  checked={skipBotPullRequests}
-                  onCheckedChange={setSkipBotPullRequests}
-                  disabled={isMutationPending || !canManage}
-                  aria-describedby="skip-bot-prs-description"
-                  className="mt-0.5 shrink-0"
-                />
+                <p
+                  id="skip-bot-prs-description"
+                  className="text-muted-foreground text-sm font-normal"
+                >
+                  Do not run automated reviews on {prLabel} opened by bot accounts (for example
+                  Dependabot or Renovate). Turn this off to review bot {prLabel} too.
+                </p>
               </div>
             )}
 
@@ -2151,42 +2147,42 @@ export function ReviewConfigForm({
                 the integration credential. Bitbucket workspace tokens carry no
                 immutable user identity, so it is not shown there. */}
             {supportsAutoResolveFixedThreads(platform) && (
-              <div className="flex min-h-11 items-start justify-between gap-3 rounded-lg border p-4 sm:min-h-9">
-                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <div className="space-y-2 border-t border-border pt-6">
+                <div className="flex min-h-11 items-center justify-between gap-3 sm:min-h-9">
                   <label
                     htmlFor="auto-resolve-fixed-threads"
                     className="flex min-h-11 min-w-0 cursor-pointer items-center text-base font-semibold sm:min-h-9"
                   >
                     Resolve fixed review threads
                   </label>
-                  <span
-                    id="auto-resolve-fixed-threads-description"
-                    className="text-muted-foreground text-sm font-normal"
-                  >
-                    When a later review confirms an earlier Kilo finding is fixed, resolve that
-                    review thread.{' '}
-                    {isGitLab
-                      ? 'Only automatic reviews resolve threads; a manual review leaves them open.'
-                      : 'This includes a manual review that publishes to the pull request.'}{' '}
-                    Threads with replies, threads from other authors, and findings without certain
-                    evidence stay open.
-                  </span>
+                  <Switch
+                    id="auto-resolve-fixed-threads"
+                    checked={autoResolveFixedThreads}
+                    onCheckedChange={setAutoResolveFixedThreads}
+                    disabled={isMutationPending || !canManage}
+                    aria-describedby="auto-resolve-fixed-threads-description"
+                    className="shrink-0"
+                  />
                 </div>
-                <Switch
-                  id="auto-resolve-fixed-threads"
-                  checked={autoResolveFixedThreads}
-                  onCheckedChange={setAutoResolveFixedThreads}
-                  disabled={isMutationPending || !canManage}
-                  aria-describedby="auto-resolve-fixed-threads-description"
-                  className="mt-0.5 shrink-0"
-                />
+                <p
+                  id="auto-resolve-fixed-threads-description"
+                  className="text-muted-foreground text-sm font-normal"
+                >
+                  When a later review confirms an earlier Kilo finding is fixed, resolve that review
+                  thread.{' '}
+                  {isGitLab
+                    ? 'Only automatic reviews resolve threads; a manual review leaves them open.'
+                    : 'This includes a manual review that publishes to the pull request.'}{' '}
+                  Threads with replies, threads from other authors, and findings without certain
+                  evidence stay open.
+                </p>
               </div>
             )}
 
             {/* Focus Areas (global) */}
-            <div className="space-y-3">
+            <div className="space-y-3 border-t border-border pt-6">
               <Label>Focus Areas</Label>
-              <p className="text-muted-foreground mb-3 text-sm">
+              <p className="text-muted-foreground text-sm">
                 Select specific areas for the agent to pay special attention to
               </p>
               <div className="space-y-3">
@@ -2221,7 +2217,7 @@ export function ReviewConfigForm({
 
             {/* Custom Instructions (global) — deprecated, only shown to configs that already use it */}
             {showCustomInstructions && (
-              <div className="space-y-3">
+              <div className="space-y-3 border-t border-border pt-6">
                 <Label htmlFor="custom-instructions">Custom Instructions (Optional)</Label>
                 <Textarea
                   id="custom-instructions"
@@ -2273,18 +2269,20 @@ export function ReviewConfigForm({
               </div>
             )}
 
-            <GlobalSkipBranchesEditor
-              excludedBaseBranches={excludedBaseBranches}
-              onExcludedBaseBranchesChange={setExcludedBaseBranches}
-              repositoryEntryCount={
-                repositoryExcludedBaseBranches.filter(entry => entry.branches.length > 0).length
-              }
-              disabled={isMutationPending || !canManage}
-            />
+            <div className="border-t border-border pt-6">
+              <GlobalSkipBranchesEditor
+                excludedBaseBranches={excludedBaseBranches}
+                onExcludedBaseBranchesChange={setExcludedBaseBranches}
+                repositoryEntryCount={
+                  repositoryExcludedBaseBranches.filter(entry => entry.branches.length > 0).length
+                }
+                disabled={isMutationPending || !canManage}
+              />
+            </div>
 
             {/* Shared council settings — one place for every council-enabled repository. */}
             {councilAvailableForOwner && councilCardEnabled && (
-              <div className="space-y-4 rounded-lg border p-4">
+              <div className="space-y-4 border-t border-border pt-6">
                 <div className="space-y-0.5">
                   <h3 className="text-base font-semibold">Council review settings</h3>
                   <p className="text-muted-foreground text-sm">
@@ -2367,7 +2365,7 @@ export function ReviewConfigForm({
             />
 
             {/* Save Button */}
-            <div className="flex justify-end pt-2">
+            <div className="flex justify-end border-t border-border pt-6">
               <Button
                 onClick={handleSave}
                 disabled={isMutationPending || !canManage}

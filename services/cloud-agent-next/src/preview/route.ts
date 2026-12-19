@@ -457,11 +457,23 @@ function fixed(status: number, message: string, retryAfter = false): Response {
   return new Response(message, { status, headers });
 }
 
+function entrySecurityHeaders(base?: HeadersInit): Headers {
+  const headers = new Headers(base);
+  headers.set('Referrer-Policy', 'no-referrer');
+  headers.set('Cache-Control', 'no-store');
+  return headers;
+}
+
+function withEntrySecurityHeaders(response: Response): Response {
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: entrySecurityHeaders(response.headers),
+  });
+}
+
 function entryResponse(status: number, message: string, retryAfter = false): Response {
-  const response = fixed(status, message, retryAfter);
-  response.headers.set('Referrer-Policy', 'no-referrer');
-  response.headers.set('Cache-Control', 'no-store');
-  return response;
+  return withEntrySecurityHeaders(fixed(status, message, retryAfter));
 }
 
 function accessErrorResponse(error: unknown): Response {
@@ -540,6 +552,17 @@ function isForbiddenAccessError(error: unknown): boolean {
 
 function isForbiddenPreviewError(error: unknown): boolean {
   return isForbiddenAccessError(error) || (error instanceof V1Failure && error.status === 403);
+}
+
+function previewLookupErrorResponse(
+  outcome: Exclude<ProxyLookupOutcome, { status: 'ok' }>
+): Response {
+  if (outcome.status === 'access_error') return accessErrorResponse(outcome.error);
+  if (isForbiddenAccessError(outcome.error)) return accessErrorResponse(outcome.error);
+  logger
+    .withFields({ error: errorMessage(outcome.error) })
+    .warn('Preview target resolution failed');
+  return fixed(503, PREVIEW_UNAVAILABLE_TEXT, true);
 }
 
 async function resolveClaimsTarget(
@@ -640,11 +663,9 @@ export async function handlePreviewOpen(
   entry.search = params.toString();
   return new Response(null, {
     status: 303,
-    headers: {
+    headers: entrySecurityHeaders({
       Location: entry.toString(),
-      'Referrer-Policy': 'no-referrer',
-      'Cache-Control': 'no-store',
-    },
+    }),
   });
 }
 
@@ -697,45 +718,20 @@ async function handleEntry(
     if (claims.credential !== undefined) {
       if (claims.worktreeId === undefined || claims.allocationGeneration === undefined)
         return entryResponse(401, 'Preview ticket is missing or invalid');
-      try {
-        if (
-          !(await revalidatePreviewCredential(
-            env,
-            {
-              userId: claims.userId,
-              orgId: claims.organizationId ?? null,
-            },
-            claims.credential,
-            ctx
-          ))
-        )
-          return entryResponse(401, 'Preview ticket is missing or invalid');
-      } catch (error) {
-        if (error instanceof V1Failure && error.status === 403)
-          return entryResponse(403, 'Preview access denied');
+      const outcome = await revalidatePreviewCredentialCoalesced(claims, env, deps, ctx);
+      if (outcome.status === 'denied')
+        return entryResponse(401, 'Preview ticket is missing or invalid');
+      if (outcome.status === 'forbidden') return entryResponse(403, 'Preview access denied');
+      if (outcome.status === 'unavailable')
         return entryResponse(503, PREVIEW_UNAVAILABLE_TEXT, true);
-      }
     }
     legacy = { secret: previewSessionSecret, nonce: ticket.nonce, expiresAtMs: ticket.expiresAtMs };
   }
-  try {
-    await validateClaimsAccess(claims, env, deps);
-  } catch (error) {
-    const projected = accessErrorResponse(error);
-    return entryResponse(projected.status, await projected.text());
+  const lookup = await resolveProxyAccessAndTarget(claims, env, deps, undefined, false);
+  if (lookup.status !== 'ok') {
+    return withEntrySecurityHeaders(previewLookupErrorResponse(lookup));
   }
-
-  let target: ResolvedPreviewTarget;
-  try {
-    target = await resolveClaimsTarget(claims, env, deps);
-  } catch (error) {
-    if (isForbiddenAccessError(error)) {
-      const projected = accessErrorResponse(error);
-      return entryResponse(projected.status, await projected.text());
-    }
-    logger.withFields({ error: errorMessage(error) }).warn('Preview target resolution failed');
-    return entryResponse(503, PREVIEW_UNAVAILABLE_TEXT, true);
-  }
+  const target = lookup.target;
   if (claims.allocationGeneration !== undefined && target.status === 'not_running') {
     return entryResponse(409, 'The sandbox is not running. Start it and open a new preview.');
   }
@@ -800,12 +796,10 @@ async function handleEntry(
   if (url.protocol === 'https:') cookie.push('Secure');
   return new Response(null, {
     status: 303,
-    headers: {
+    headers: entrySecurityHeaders({
       Location: previewReturnPath(url.searchParams.get('path')),
-      'Referrer-Policy': 'no-referrer',
-      'Cache-Control': 'no-store',
       'Set-Cookie': cookie.join('; '),
-    },
+    }),
   });
 }
 
@@ -896,11 +890,7 @@ function unavailableTargetResponse(
 function entryUnavailableTargetResponse(
   target: Exclude<ResolvedPreviewTarget, { status: 'ok' }>
 ): Response {
-  const response = unavailableTargetResponse(target);
-  const headers = new Headers(response.headers);
-  headers.set('Referrer-Policy', 'no-referrer');
-  headers.set('Cache-Control', 'no-store');
-  return new Response(response.body, { status: response.status, headers });
+  return withEntrySecurityHeaders(unavailableTargetResponse(target));
 }
 
 async function handleProxy(
@@ -1082,14 +1072,7 @@ async function handleProxy(
   let lookup = await lookupPromise;
   let target: ResolvedPreviewTarget;
   for (let attempt = 0; ; attempt += 1) {
-    if (lookup.status === 'access_error') return accessErrorResponse(lookup.error);
-    if (lookup.status === 'target_error') {
-      if (isForbiddenAccessError(lookup.error)) return accessErrorResponse(lookup.error);
-      logger
-        .withFields({ error: errorMessage(lookup.error) })
-        .warn('Preview target resolution failed');
-      return fixed(503, PREVIEW_UNAVAILABLE_TEXT, true);
-    }
+    if (lookup.status !== 'ok') return previewLookupErrorResponse(lookup);
     target = lookup.target;
     if (target.status !== 'ok') return unavailableTargetResponse(target);
     // A cookie minted for another allocation must not follow a replacement.

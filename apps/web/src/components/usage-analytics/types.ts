@@ -13,6 +13,16 @@ export type CostSource = 'cost' | 'market';
  */
 export type UsageView = 'overview' | 'feature-adoption' | 'ai-usage' | 'compute' | 'spend-alerts';
 
+export const VALID_PERIODS: readonly PeriodOption[] = ['today', 'yesterday', '7d', '30d', '1y'];
+
+export const VALID_USAGE_VIEWS: readonly UsageView[] = [
+  'overview',
+  'feature-adoption',
+  'ai-usage',
+  'compute',
+  'spend-alerts',
+];
+
 export type Dimension = 'feature' | 'model' | 'mode' | 'user' | 'provider' | 'project';
 
 export type MetricKey =

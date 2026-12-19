@@ -212,7 +212,7 @@ export function createControlPlaneWorktreeChanges(deps: ControlPlaneWorktreeChan
     async refresh(): Promise<RefreshWorktreeChangesOutput> {
       const result = await manager.refresh();
       const current = context();
-      if (current?.worktreeId && result.status !== 'refreshed') {
+      if (current?.worktreeId && result.status !== 'refreshed' && result.snapshot === null) {
         const saved = await shared(current, (peer, input) => peer.getWorktreeChanges(input));
         return { ...result, snapshot: saved.snapshot };
       }

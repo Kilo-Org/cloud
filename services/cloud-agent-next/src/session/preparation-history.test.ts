@@ -1,13 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
-  cloudStatusForPreparingEvent,
   finalizeOtherRunningAttemptsForMessage,
   finalizePreparationAttempt,
   getPreparationSnapshots,
   listPreparationAttempts,
   materializePreparationEvent,
   readPreparationAttempt,
-  reconcileStalePreparationAttempts,
 } from './preparation-history.js';
 import { readPreparationSteps } from './preparation-history.js';
 import {
@@ -17,8 +15,6 @@ import {
   seedRunningAttempt,
   storedEvent,
 } from './preparation-test-helpers.js';
-
-const MINUTE_MS = 60 * 1000;
 
 describe('workspace reset notice', () => {
   it('keeps the reset step and its copy after the attempt completes', () => {
@@ -370,153 +366,52 @@ describe('listPreparationAttempts', () => {
     expect(attempts[0]?.steps).toEqual([stepWithoutOutput]);
     expect(attempts[1]?.steps.map(step => step.status)).toEqual(['completed']);
   });
-});
 
-describe('reconcileStalePreparationAttempts', () => {
-  it('completes a stale running attempt and its running steps on a prepared session', () => {
-    const eventQueries = createMemoryEventQueries();
-    const { attemptId, lastEventAt } = seedRunningAttempt(eventQueries);
-
-    reconcileStalePreparationAttempts(eventQueries, {
-      now: lastEventAt + 16 * MINUTE_MS,
-      sessionPrepared: true,
-    });
-
-    const attempt = readAttempt(eventQueries, attemptId);
-    expect(attempt.status).toBe('completed');
-    expect(attempt.completedAt).toBe(lastEventAt);
-    expect(attempt.safeError).toBeUndefined();
-    const step = readStep(eventQueries, attemptId, 'phase:kilo_server');
-    expect(step.status).toBe('completed');
-    expect(step.completedAt).toBe(lastEventAt);
-  });
-
-  it('fails a stale running attempt when the session never became prepared', () => {
-    const eventQueries = createMemoryEventQueries();
-    const { attemptId, lastEventAt } = seedRunningAttempt(eventQueries);
-
-    reconcileStalePreparationAttempts(eventQueries, {
-      now: lastEventAt + 16 * MINUTE_MS,
-      sessionPrepared: false,
-    });
-
-    const attempt = readAttempt(eventQueries, attemptId);
-    expect(attempt.status).toBe('failed');
-    expect(attempt.safeError).toBe('Preparation did not complete');
-    expect(readStep(eventQueries, attemptId, 'phase:kilo_server').status).toBe('failed');
-  });
-
-  it('leaves a recently updated running attempt untouched', () => {
-    const eventQueries = createMemoryEventQueries();
-    const { attemptId, lastEventAt } = seedRunningAttempt(eventQueries);
-
-    reconcileStalePreparationAttempts(eventQueries, {
-      now: lastEventAt + 5 * MINUTE_MS,
-      sessionPrepared: true,
-    });
-
-    expect(readAttempt(eventQueries, attemptId).status).toBe('running');
-    expect(readStep(eventQueries, attemptId, 'phase:kilo_server').status).toBe('running');
-  });
-
-  it('leaves terminal attempts untouched', () => {
-    const eventQueries = createMemoryEventQueries();
-    const { attemptId, lastEventAt } = seedRunningAttempt(eventQueries);
-    materializePreparationEvent(eventQueries, storedEvent(lastEventAt + 1000), {
+  it('scans snapshots once and keeps each step with its owning attempt', () => {
+    const base = createMemoryEventQueries();
+    seedRunningAttempt(base, { attemptId: 'attempt-a', startedAt: 1000 });
+    seedRunningAttempt(base, { attemptId: 'attempt-b', startedAt: 2000 });
+    materializePreparationEvent(base, storedEvent(6000), {
       version: 2,
-      attemptId,
+      attemptId: 'attempt-a',
       triggerMessageId: 'msg-1',
       revision: 3,
-      timestamp: lastEventAt + 1000,
-      step: 'ready',
-      message: 'Preparation complete',
-      action: 'attempt_completed',
+      timestamp: 6000,
+      step: 'kilo_server',
+      message: 'Starting Kilo',
+      action: 'step_progress',
+      stepId: 'phase:kilo_server',
+      detail: 'a-detail',
     });
-    const before = readAttempt(eventQueries, attemptId);
-
-    reconcileStalePreparationAttempts(eventQueries, {
-      now: lastEventAt + 60 * MINUTE_MS,
-      sessionPrepared: true,
-    });
-
-    expect(readAttempt(eventQueries, attemptId)).toEqual(before);
-  });
-
-  it('bumps revisions above the stale snapshots so clients apply the repair', () => {
-    const eventQueries = createMemoryEventQueries();
-    const { attemptId, lastEventAt } = seedRunningAttempt(eventQueries);
-    const staleRevision = readAttempt(eventQueries, attemptId).revision;
-
-    reconcileStalePreparationAttempts(eventQueries, {
-      now: lastEventAt + 16 * MINUTE_MS,
-      sessionPrepared: true,
+    materializePreparationEvent(base, storedEvent(7000), {
+      version: 2,
+      attemptId: 'attempt-b',
+      triggerMessageId: 'msg-1',
+      revision: 3,
+      timestamp: 7000,
+      step: 'kilo_server',
+      message: 'Starting Kilo',
+      action: 'step_progress',
+      stepId: 'phase:kilo_server',
+      detail: 'b-detail',
     });
 
-    const attempt = readAttempt(eventQueries, attemptId);
-    expect(attempt.revision).toBeGreaterThan(staleRevision);
-    const step = readStep(eventQueries, attemptId, 'phase:kilo_server');
-    expect(step.revision).toBeGreaterThan(staleRevision);
-    expect(step.revision).toBeLessThanOrEqual(attempt.revision);
-    const snapshots = getPreparationSnapshots(eventQueries);
-    expect(snapshots).toHaveLength(2);
-  });
-});
+    let scans = 0;
+    const eventQueries = {
+      ...base,
+      findByEntityPrefix: (prefix: string) => {
+        scans++;
+        return base.findByEntityPrefix(prefix);
+      },
+    } as typeof base;
 
-describe('cloudStatusForPreparingEvent', () => {
-  const v2 = {
-    version: 2,
-    attemptId: 'attempt-1',
-    triggerMessageId: 'msg-1',
-    revision: 5,
-    timestamp: 1000,
-  };
+    const attempts = listPreparationAttempts(eventQueries);
 
-  it('never projects v2 events, including applied events with step and message data', () => {
-    expect(
-      cloudStatusForPreparingEvent(
-        { ...v2, step: 'cloning', message: 'Cloning…', action: 'step_progress' },
-        true
-      )
-    ).toBeNull();
-    expect(
-      cloudStatusForPreparingEvent(
-        { ...v2, step: 'ready', message: 'Preparation complete', action: 'attempt_completed' },
-        true
-      )
-    ).toBeNull();
-    expect(
-      cloudStatusForPreparingEvent(
-        { ...v2, step: 'failed', message: 'nope', action: 'attempt_failed', safeError: 'boom' },
-        true
-      )
-    ).toBeNull();
-    expect(
-      cloudStatusForPreparingEvent(
-        { ...v2, step: 'cloning', message: 'Cloning…', action: 'step_progress' },
-        false
-      )
-    ).toBeNull();
-    expect(
-      cloudStatusForPreparingEvent(
-        { ...v2, step: 'ready', message: 'Preparation complete', action: 'attempt_completed' },
-        false
-      )
-    ).toBeNull();
-  });
-
-  it('maps legacy v1 events by step', () => {
-    expect(cloudStatusForPreparingEvent({ step: 'cloning', message: 'Cloning…' }, false)).toEqual({
-      type: 'preparing',
-      step: 'cloning',
-      message: 'Cloning…',
-    });
-    expect(cloudStatusForPreparingEvent({ step: 'ready', message: 'Done' }, false)).toEqual({
-      type: 'ready',
-    });
-    expect(cloudStatusForPreparingEvent({ step: 'failed', message: 'nope' }, false)).toEqual({
-      type: 'error',
-      message: 'nope',
-    });
-    expect(cloudStatusForPreparingEvent('not-an-object', false)).toBeNull();
+    expect(scans).toBe(1);
+    expect(attempts.map(attempt => attempt.id)).toEqual(['attempt-a', 'attempt-b']);
+    expect(attempts.map(attempt => attempt.steps.map(step => step.latestDetail))).toEqual([
+      ['a-detail'],
+      ['b-detail'],
+    ]);
   });
 });

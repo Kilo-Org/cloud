@@ -1089,10 +1089,12 @@ describe('EC2 environment images', () => {
       findImage: vi.fn(async () => observed),
       deregisterImage: vi.fn(async () => {}),
     };
+    const get = vi.fn(async (id: string) => operations.get(id));
+    const client = vi.fn(async () => ec2);
     const controller = () =>
       createAwsEc2SnapshotCapture({
         storage: {
-          get: async id => operations.get(id),
+          get,
           update: async (id, update) => {
             operations.set(id, update(operations.get(id)));
           },
@@ -1100,10 +1102,10 @@ describe('EC2 environment images', () => {
             operations.delete(id);
           },
         },
-        client: async () => ec2,
+        client,
         now: () => 1000,
       });
-    return { controller, ec2, observed, operations };
+    return { controller, ec2, observed, operations, get, client };
   }
 
   it('recovers by capture tag after a lost response and publishes only an available, encrypted image', async () => {
@@ -1114,6 +1116,8 @@ describe('EC2 environment images', () => {
     expect(await f.controller().start(captureId, source)).toBe('accepted');
     expect(f.ec2.createImage).toHaveBeenCalledTimes(1);
     expect(f.ec2.findImage).toHaveBeenCalledWith(config, { captureId });
+    expect(f.get).not.toHaveBeenCalled();
+    expect(f.client).toHaveBeenCalledTimes(2);
     expect(await f.controller().poll(captureId)).toEqual({ status: 'in_progress' });
     f.observed.state = 'available';
     expect(await f.controller().poll(captureId)).toMatchObject({

@@ -33,13 +33,15 @@ export const getGatewayModelsQueryKey = ({
   readonly token: string;
 }): readonly string[] => ['side-panel', 'gateway-models', token, organizationId ?? 'personal'];
 
+export const MODEL_PREFERENCES_QUERY_ROOT = ['side-panel', 'model-preferences'] as const;
+
 export const getModelPreferencesQueryKey = ({
   organizationId,
   token,
 }: {
   readonly organizationId: string | undefined;
   readonly token: string;
-}): readonly string[] => ['side-panel', 'model-preferences', token, organizationId ?? 'personal'];
+}): readonly string[] => [...MODEL_PREFERENCES_QUERY_ROOT, token, organizationId ?? 'personal'];
 
 export const getOrganizationsQueryKey = (token: string): readonly string[] => [
   'side-panel',

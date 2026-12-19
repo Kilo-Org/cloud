@@ -160,6 +160,7 @@ describe('getPendingInteractions', () => {
 describe('answerQuestion', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    fetchSessionMetadataMock.mockResolvedValue({ identity: { sessionId: SESSION_ID } });
     requireCurrentSessionAccessMock.mockResolvedValue({
       kiloSessionId: 'kilo_root',
       organizationId: null,
@@ -167,7 +168,6 @@ describe('answerQuestion', () => {
   });
 
   it('fails one control-plane answer RPC without an application retry', async () => {
-    fetchSessionMetadataMock.mockResolvedValue({ identity: { sessionId: SESSION_ID } });
     const answer = vi.fn().mockRejectedValue(
       Object.assign(new Error('retryable answer failure'), {
         retryable: true,
@@ -192,17 +192,28 @@ describe('answerQuestion', () => {
       caller.answerQuestion({ sessionId: SESSION_ID, questionId: 'q_1', answers: [['yes']] })
     ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
 
-    expect(fetchSessionMetadataMock).toHaveBeenCalledWith(
-      expect.objectContaining({ SANDBOX_SESSION: sandboxSessions }),
-      'user_owner',
-      SESSION_ID
-    );
     expect(sandboxSessions.get).toHaveBeenCalledOnce();
     expect(answer).toHaveBeenCalledOnce();
   });
 
+  it('reports a missing session from the answer RPC without reading metadata first', async () => {
+    const harness = setup();
+    harness.stub.answer.mockResolvedValue('not_found');
+
+    await expect(
+      harness.caller.answerQuestion({
+        sessionId: SESSION_ID,
+        questionId: 'q_1',
+        answers: [['yes']],
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Session not found' });
+
+    expect(harness.stub.answer).toHaveBeenCalledOnce();
+    expect(fetchSessionMetadataMock).not.toHaveBeenCalled();
+    expect(harness.stub.admitAnswerContinuation).not.toHaveBeenCalled();
+  });
+
   it('reports a refused settled answer as the payer balance error', async () => {
-    fetchSessionMetadataMock.mockResolvedValue({ identity: { sessionId: SESSION_ID } });
     const answer = vi.fn().mockResolvedValue({
       result: 'continuation',
       intent: {
@@ -253,7 +264,6 @@ describe('answerQuestion', () => {
   });
 
   it('reads the payer scope once when a settled answer is admitted', async () => {
-    fetchSessionMetadataMock.mockResolvedValue({ identity: { sessionId: SESSION_ID } });
     const harness = setup();
     harness.stub.answer.mockResolvedValue({
       result: 'continuation',
@@ -291,7 +301,6 @@ describe('answerQuestion', () => {
   });
 
   it('uses the personal payer the access gate resolved without reading it again', async () => {
-    fetchSessionMetadataMock.mockResolvedValue({ identity: { sessionId: SESSION_ID } });
     const harness = setup();
     harness.stub.answer.mockResolvedValue({
       result: 'continuation',
@@ -328,7 +337,6 @@ describe('answerQuestion', () => {
   });
 
   it('reports a live reply the route could not take as a retryable conflict', async () => {
-    fetchSessionMetadataMock.mockResolvedValue({ identity: { sessionId: SESSION_ID } });
     const harness = setup();
     harness.stub.answer.mockResolvedValue('retry');
     const fetchMock = vi.fn<typeof fetch>();
@@ -353,7 +361,6 @@ describe('answerQuestion', () => {
   });
 
   it('reports a capacity refusal before reading the payer balance', async () => {
-    fetchSessionMetadataMock.mockResolvedValue({ identity: { sessionId: SESSION_ID } });
     const harness = setup();
     harness.stub.answer.mockResolvedValue({ result: 'queue-full' });
     const fetchMock = vi.fn<typeof fetch>();
@@ -376,7 +383,6 @@ describe('answerQuestion', () => {
   });
 
   it('reports a settled answer that carries no text as a bad request', async () => {
-    fetchSessionMetadataMock.mockResolvedValue({ identity: { sessionId: SESSION_ID } });
     const harness = setup();
     harness.stub.answer.mockResolvedValue('invalid');
 
@@ -395,7 +401,6 @@ describe('answerQuestion', () => {
   });
 
   it('reports a session the caller cannot reach as its own forbidden refusal', async () => {
-    fetchSessionMetadataMock.mockResolvedValue({ identity: { sessionId: SESSION_ID } });
     requireCurrentSessionAccessMock.mockReset();
     requireCurrentSessionAccessMock.mockRejectedValueOnce(
       new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' })
@@ -418,7 +423,6 @@ describe('answerQuestion', () => {
   });
 
   it('reports an unavailable session access gate as retryable', async () => {
-    fetchSessionMetadataMock.mockResolvedValue({ identity: { sessionId: SESSION_ID } });
     requireCurrentSessionAccessMock.mockReset();
     requireCurrentSessionAccessMock.mockRejectedValueOnce(
       new TRPCError({
@@ -444,7 +448,7 @@ describe('answerQuestion', () => {
     expect(harness.stub.answer).not.toHaveBeenCalled();
   });
 
-  it('rejects a legacy session before reading metadata or resolving its DO', async () => {
+  it('rejects a legacy session before resolving its DO', async () => {
     const harness = setup();
     requireCurrentSessionAccessMock.mockResolvedValue({
       kiloSessionId: 'kilo_root',
@@ -458,7 +462,6 @@ describe('answerQuestion', () => {
         answers: [['yes']],
       })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-    expect(fetchSessionMetadataMock).not.toHaveBeenCalled();
     expect(harness.sandboxSessions.get).not.toHaveBeenCalled();
   });
 });

@@ -109,6 +109,7 @@ describe('model picker stored-model display', () => {
   beforeEach(() => {
     mockUseModelPreferences.mockReturnValue({
       favorites: new Set<string>(),
+      lastSelected: null,
       refetch: vi.fn(),
       status: 'ready',
       toggleError: false,
@@ -218,6 +219,7 @@ describe('model picker pinned search bar', () => {
     });
     mockUseModelPreferences.mockReturnValue({
       favorites: new Set<string>(),
+      lastSelected: null,
       refetch: vi.fn(),
       status: 'ready',
       toggleError: false,
@@ -287,6 +289,7 @@ describe('model picker deferred preferences', () => {
     mockUseModelPreferences.mockClear();
     mockUseModelPreferences.mockReturnValue({
       favorites: new Set<string>(),
+      lastSelected: null,
       refetch: vi.fn(),
       status: 'ready',
       toggleError: false,
@@ -391,6 +394,7 @@ describe('model picker virtualization', () => {
     buildRowsSpy.mockClear();
     mockUseModelPreferences.mockReturnValue({
       favorites: new Set<string>(),
+      lastSelected: null,
       refetch: vi.fn(),
       status: 'ready',
       toggleError: false,
@@ -545,6 +549,7 @@ describe('model picker virtualization', () => {
 
     mockUseModelPreferences.mockReturnValue({
       favorites: new Set(['org/model-200']),
+      lastSelected: null,
       refetch: vi.fn(),
       status: 'ready',
       toggleError: false,
@@ -569,6 +574,7 @@ describe('model picker virtualization', () => {
     const nodesBefore = document.querySelectorAll('[data-index]').length;
     mockUseModelPreferences.mockReturnValue({
       favorites: new Set(['org/model-100']),
+      lastSelected: null,
       refetch: vi.fn(),
       status: 'ready',
       toggleError: false,
@@ -613,6 +619,7 @@ describe('model picker virtualization', () => {
 
     mockUseModelPreferences.mockReturnValue({
       favorites: new Set(['next/model-3']),
+      lastSelected: null,
       refetch: vi.fn(),
       status: 'ready',
       toggleError: false,
@@ -799,6 +806,7 @@ describe('model picker virtualization', () => {
 
     mockUseModelPreferences.mockReturnValue({
       favorites: new Set([targetModelId]),
+      lastSelected: null,
       refetch: vi.fn(),
       status: 'ready',
       toggleError: false,
@@ -1055,6 +1063,7 @@ describe('model picker virtualization', () => {
 
     mockUseModelPreferences.mockReturnValue({
       favorites: new Set([targetModelId]),
+      lastSelected: null,
       refetch: vi.fn(),
       status: 'ready',
       toggleError: false,
@@ -1075,6 +1084,7 @@ describe('model picker virtualization', () => {
   it('skips disabled star buttons when tabbing between rows', () => {
     mockUseModelPreferences.mockReturnValue({
       favorites: new Set<string>(),
+      lastSelected: null,
       refetch: vi.fn(),
       status: 'loading',
       toggleError: false,

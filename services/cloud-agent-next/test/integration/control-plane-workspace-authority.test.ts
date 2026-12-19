@@ -422,7 +422,10 @@ describe('workspace authority delegation', () => {
     );
     expect(rejectedChild?.message).toContain('server-allocated');
     const rejectedChat = await delegationOutcome(
-      workspace.authorizeChat({ chatSessionId: 'workspace_not-a-uuid' })
+      workspace.authorizeChat({
+        chatSessionId: 'workspace_not-a-uuid',
+        expectedOrganizationId: null,
+      })
     );
     expect(rejectedChat?.message).toContain('server-allocated');
 

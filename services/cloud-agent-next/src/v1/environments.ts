@@ -6,6 +6,7 @@ import {
   createEnvironment,
   deleteEnvironment,
   getEnvironment,
+  getEnvironmentAllocation,
   listEnvironmentsForOwner,
   networkSecretWrites,
   readEnvironmentReference,
@@ -15,7 +16,6 @@ import {
   type EnvironmentOwner,
   type EnvironmentReference,
   type EnvironmentRepositoryEntry,
-  type EnvironmentResponse,
   type EnvironmentUpdateInput,
 } from '@kilocode/cloud-agent-profile';
 import type { WorkerDb } from '@kilocode/db/client';
@@ -50,7 +50,6 @@ import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
 import {
   agentPublicKeyForWrite,
-  isTrpcNotFound,
   isUuid,
   mapConfigServiceFailure,
   uniqueViolation,
@@ -167,16 +166,15 @@ function gitLabCloneUrl(projectPath: string, instanceUrl: string): string {
 }
 
 async function repositoryEntry(
-  db: WorkerDb,
-  owner: EnvironmentOwner,
-  selection: RepositorySelection
+  selection: RepositorySelection,
+  ownerGitLabInstanceUrl: () => Promise<string>
 ): Promise<EnvironmentRepositoryEntry> {
   switch (selection.platform) {
     case 'github':
       return { platform: 'github', repoFullName: selection.fullName };
     case 'gitlab': {
       const cloneUrl = canonicalGitLabCloneUrl(
-        gitLabCloneUrl(selection.projectPath, await gitLabInstanceUrl(db, owner))
+        gitLabCloneUrl(selection.projectPath, await ownerGitLabInstanceUrl())
       );
       if (!cloneUrl) throw invalid('invalid_repository', 'Invalid GitLab project path');
       return {
@@ -200,13 +198,18 @@ async function repositoryEntries(
   owner: EnvironmentOwner,
   selections: readonly RepositorySelection[]
 ): Promise<EnvironmentRepositoryEntry[]> {
-  return await Promise.all(selections.map(selection => repositoryEntry(db, owner, selection)));
+  let instance: Promise<string> | undefined;
+  const ownerGitLabInstanceUrl = () => (instance ??= gitLabInstanceUrl(db, owner));
+  return await Promise.all(
+    selections.map(selection => repositoryEntry(selection, ownerGitLabInstanceUrl))
+  );
 }
 
-function environmentPlatforms(environment: EnvironmentResponse): RepositoryPlatform[] {
-  const repositories = 'repositories' in environment ? environment.repositories : undefined;
-  if (repositories !== undefined) return repositories.map(entry => entry.platform);
-  return environment.platform === undefined ? [] : [environment.platform];
+function referencePlatforms(reference: EnvironmentReference): RepositoryPlatform[] {
+  if (reference.repositories !== undefined) {
+    return reference.repositories.map(repository => repository.identity.platform);
+  }
+  return reference.repository === undefined ? [] : [reference.repository.platform];
 }
 
 /** An absent saved allocation defers the shared-sandbox check to the session. */
@@ -412,28 +415,24 @@ export const environmentHandlers = {
     if (claim.kind === 'replay') {
       if (claim.status !== 201 || claim.resourceId === null) return replayResponse(claim);
       // A create replay must not advertise a resource that was deleted in between.
-      const existing = await getEnvironment(
-        getPgDb(c.env),
-        claim.resourceId,
-        environmentOwner(auth)
-      ).catch(error => {
-        if (isTrpcNotFound(error)) return null;
-        throw error;
-      });
-      if (existing == null) throw notFound('No such environment');
+      const existing = await readEnvironmentReference(getPgDb(c.env), claim.resourceId);
+      if (existing === null || !sameOwner(existing.owner, environmentOwner(auth))) {
+        throw notFound('No such environment');
+      }
       return replayResponse(claim, `/v1/environments/${claim.resourceId}`);
     }
     try {
       const database = getPgDb(c.env);
       // A lost acknowledgement leaves the claimed id behind; the same request recovers it.
-      const existing = await getEnvironment(database, claim.resourceId, owner).catch(error => {
-        if (isTrpcNotFound(error)) return null;
-        throw error;
-      });
-      if (existing != null) {
-        const createdBody = { id: existing.id };
-        await claim.complete({ status: 201, body: createdBody, resourceId: existing.id });
-        return json(createdBody, 201, { location: `/v1/environments/${existing.id}` });
+      const existing = await readEnvironmentReference(database, claim.resourceId);
+      if (existing !== null && sameOwner(existing.owner, owner)) {
+        const createdBody = { id: existing.environmentId };
+        await claim.complete({
+          status: 201,
+          body: createdBody,
+          resourceId: existing.environmentId,
+        });
+        return json(createdBody, 201, { location: `/v1/environments/${existing.environmentId}` });
       }
       const selections = body.repositories ?? (body.repository ? [body.repository] : []);
       if (body.repositories !== undefined) {
@@ -511,7 +510,7 @@ export const environmentHandlers = {
   'PATCH /v1/environments/:id': async c => {
     const auth = requireAuth(c);
     const id = c.req.param('id') ?? '';
-    await requireEnvironmentAccess(c.env, auth, id, 'manage');
+    const reference = await requireEnvironmentAccess(c.env, auth, id, 'manage');
     const body = parseBody(
       updateEnvironmentBodySchema,
       await readJsonBody(c.req.raw, ENVIRONMENT_BODY_BYTES)
@@ -522,21 +521,21 @@ export const environmentHandlers = {
       body.repositories === undefined
         ? undefined
         : await repositoryEntries(database, owner, body.repositories);
-    const saved =
+    const savedAllocation =
       body.repositories === undefined && body.sandboxAllocation === undefined
         ? undefined
-        : await getEnvironment(database, id, owner).catch(mapConfigServiceFailure);
+        : await getEnvironmentAllocation(database, id, owner).catch(mapConfigServiceFailure);
     if (body.repositories !== undefined) {
       assertMultiRepositoryAllocation(
-        body.sandboxAllocation === undefined ? saved?.sandboxAllocation : body.sandboxAllocation
+        body.sandboxAllocation === undefined ? savedAllocation : body.sandboxAllocation
       );
     }
     if (body.sandboxAllocation) {
-      if (body.sandboxAllocation !== saved?.sandboxAllocation) {
+      if (body.sandboxAllocation !== savedAllocation) {
         const platforms =
-          repositories === undefined && saved !== undefined
-            ? environmentPlatforms(saved)
-            : (repositories ?? []).map(entry => entry.platform);
+          repositories === undefined
+            ? referencePlatforms(reference)
+            : repositories.map(entry => entry.platform);
         await assertEnvironmentAllocationOffered(c.env, auth, platforms, body.sandboxAllocation, c);
       }
     }

@@ -500,6 +500,7 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
       releaseCustomers?: string[];
       liveEgressAllocationId?: string;
       permissionsBoundaryArn?: string;
+      addressAssociationId?: string;
     } = {}
   ) {
     const { publicKey, privateKey } = generateKeyPairSync('rsa', {
@@ -520,6 +521,10 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
     const currentAmi = 'ami-0123456789abcdef0';
     const latestAmi = options.latestImageId ?? 'ami-fedcba98765432100';
     const liveEgressAllocationId = options.liveEgressAllocationId ?? 'eipalloc-0123456789abcdef0';
+    const addressAssociationId = options.addressAssociationId ?? 'eipassoc-0123456789abcdef0';
+    const addressAssociation = addressAssociationId
+      ? `<associationId>${addressAssociationId}</associationId>`
+      : '';
     const hostAmiParameter = options.hostAmiParameter ?? '';
     const proxyAmiId = options.proxyAmiId;
     const proxyAmiParameter = options.proxyAmiParameter ?? '';
@@ -643,7 +648,7 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
             );
           }
           return new Response(
-            `<DescribeAddressesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><addressesSet><item><allocationId>eipalloc-0123456789abcdef0</allocationId><publicIp>203.0.113.10</publicIp><associationId>eipassoc-0123456789abcdef0</associationId><instanceId>i-0123456789abcdef0</instanceId></item></addressesSet></DescribeAddressesResponse>`,
+            `<DescribeAddressesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><addressesSet><item><allocationId>eipalloc-0123456789abcdef0</allocationId><publicIp>203.0.113.10</publicIp>${addressAssociation}<instanceId>i-0123456789abcdef0</instanceId></item></addressesSet></DescribeAddressesResponse>`,
             { status: 200 }
           );
         }
@@ -716,6 +721,13 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
     await expect(
       createAwsEc2SetupService(f.env).updateInstructions(f.binding, f.envelope, f.roleArn)
     ).rejects.toMatchObject({ code: 'byoc_aws_egress_changed' });
+  });
+
+  it('rejects an unassociated egress address during update verification', async () => {
+    const f = sealedConnectedFixture(2, { addressAssociationId: '' });
+    await expect(
+      createAwsEc2SetupService(f.env).updateInstructions(f.binding, f.envelope, f.roleArn)
+    ).rejects.toMatchObject({ code: 'byoc_aws_stack_mismatch' });
   });
 
   it('emits a single-step Change Set command for a v2 mapping-based update', async () => {
@@ -955,6 +967,8 @@ describe('legacy v1 manifest compatibility', () => {
     const hostAmi = 'ami-0123456789abcdef0';
     const kiloRoleArn = 'arn:aws:iam::999999999999:role/kilo';
     const sha256 = 'a'.repeat(64);
+    const configure = vi.fn(async () => true);
+    let approvedImageReads = 0;
     const env = {
       BYOC_AWS_IDS: owner.userId,
       WORKER_URL: 'https://worker.example.com',
@@ -963,7 +977,6 @@ describe('legacy v1 manifest compatibility', () => {
         accessKeyId: 'TESTBOOTSTRAP00001',
         secretAccessKey: 'bootstrap-secret',
       }),
-      AWS_EC2_HOST_AMI_IDS: hostAmi,
       AWS_EC2_BYOC_RELEASE: JSON.stringify({
         format: 1,
         templateVersion: 1,
@@ -974,11 +987,19 @@ describe('legacy v1 manifest compatibility', () => {
       AGENT_ENV_VARS_PRIVATE_KEY: privateKey,
       AWS_STACK_PROXY: {
         getByName: vi.fn(() => ({
-          configure: vi.fn(async () => true),
+          configure,
           disconnect: vi.fn(async () => {}),
         })),
       },
     } as unknown as Env;
+    Object.defineProperty(env, 'AWS_EC2_HOST_AMI_IDS', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        approvedImageReads += 1;
+        return hostAmi;
+      },
+    });
 
     const intent = await createAwsEc2SetupIntent(
       env,
@@ -1046,12 +1067,16 @@ describe('legacy v1 manifest compatibility', () => {
       })
     );
 
+    approvedImageReads = 0;
     const result = await createAwsEc2SetupService(env).validate(
       { owner, credentialId, generation },
       envelope
     );
     expect(result.state).toBe('connected');
     if (result.state !== 'connected') throw new Error('expected a connected draft');
+    expect(approvedImageReads).toBe(1);
+    expect(configure).toHaveBeenCalledTimes(1);
+    expect(configure).toHaveBeenCalledWith({ region: 'us-east-1', accountId });
     expect(result.egressIp).toBe('203.0.113.10');
     expect(legacyDraftSchema.parse(result.configuration)).toEqual(result.configuration);
     expect(Object.keys(result.configuration).sort()).toEqual([

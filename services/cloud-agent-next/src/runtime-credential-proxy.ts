@@ -57,18 +57,6 @@ const runtimeProxyGrantBaseSchema = z
   })
   .strict();
 
-const legacyRuntimeProxyGrantV3Schema = runtimeProxyGrantBaseSchema.extend({
-  version: z.literal(3),
-  plane: z.literal('legacy'),
-  instanceGeneration: z.number().int().nonnegative(),
-});
-const legacyRuntimeProxyGrantV2Schema = runtimeProxyGrantBaseSchema.extend({
-  version: z.literal(2),
-  plane: z.literal('legacy'),
-  generation: z.number().int().nonnegative(),
-  wrapperRunId: z.string().min(1),
-  wrapperConnectionId: z.string().min(1),
-});
 const controlRuntimeProxyGrantV2Schema = runtimeProxyGrantBaseSchema.extend({
   version: z.literal(2),
   plane: z.literal('control'),
@@ -77,63 +65,30 @@ const controlRuntimeProxyGrantV2Schema = runtimeProxyGrantBaseSchema.extend({
   connectionOrdinal: z.number().int().nonnegative().optional(),
   wrapperInstanceId: z.string().min(1),
 });
-const legacyRuntimeProxyGrantV1Schema = runtimeProxyGrantBaseSchema
-  .extend({
-    version: z.literal(1),
-    generation: z.number().int().nonnegative(),
-    wrapperRunId: z.string().min(1),
-    wrapperConnectionId: z.string().min(1),
-  })
-  .transform(grant => ({ ...grant, plane: 'legacy' as const }));
 
-/** v1 persisted grants are accepted temporarily as legacy only; never control. */
-export const runtimeProxyGrantSchema = z.union([
-  legacyRuntimeProxyGrantV3Schema,
-  legacyRuntimeProxyGrantV2Schema,
-  controlRuntimeProxyGrantV2Schema,
-  legacyRuntimeProxyGrantV1Schema,
-]);
+/** Persisted grants always name the live control-plane allocation, provider, and wrapper. */
+export const runtimeProxyGrantSchema = controlRuntimeProxyGrantV2Schema;
 export type RuntimeProxyGrant = z.infer<typeof runtimeProxyGrantSchema>;
-export type RuntimeProxyFence =
-  | {
-      plane: 'legacy';
-      allocationId: string;
-      instanceGeneration: number;
-    }
-  | {
-      plane: 'control';
-      allocationId: string;
-      providerInstanceId: string;
-      connectionId: string;
-      connectionOrdinal?: number;
-      wrapperInstanceId: string;
-    };
-type RuntimeProxyGrantInput =
-  | Omit<z.infer<typeof legacyRuntimeProxyGrantV3Schema>, 'version' | 'grantId' | 'nonce'>
-  | Omit<z.infer<typeof controlRuntimeProxyGrantV2Schema>, 'version' | 'grantId' | 'nonce'>;
+export type RuntimeProxyFence = {
+  plane: 'control';
+  allocationId: string;
+  providerInstanceId: string;
+  connectionId: string;
+  connectionOrdinal?: number;
+  wrapperInstanceId: string;
+};
+type RuntimeProxyGrantInput = Omit<
+  z.infer<typeof controlRuntimeProxyGrantV2Schema>,
+  'version' | 'grantId' | 'nonce'
+>;
 
 export function createRuntimeProxyGrant(input: RuntimeProxyGrantInput): RuntimeProxyGrant {
   return runtimeProxyGrantSchema.parse({
-    version: input.plane === 'legacy' ? 3 : 2,
+    version: 2,
     grantId: crypto.randomUUID(),
     nonce: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url'),
     ...input,
   });
-}
-
-export function sameRuntimeProxyPhysicalBinding(
-  left: RuntimeProxyGrant | RuntimeProxyFence,
-  right: RuntimeProxyGrant | RuntimeProxyFence
-): boolean {
-  if (left.plane !== 'legacy' || right.plane !== 'legacy') return false;
-  if (left.allocationId !== right.allocationId) return false;
-  const leftGeneration = 'instanceGeneration' in left ? left.instanceGeneration : undefined;
-  const rightGeneration = 'instanceGeneration' in right ? right.instanceGeneration : undefined;
-  return (
-    leftGeneration === undefined ||
-    rightGeneration === undefined ||
-    leftGeneration === rightGeneration
-  );
 }
 
 export function sameRuntimeProxyControlBinding(
@@ -152,8 +107,7 @@ export function sameRuntimeProxyGrantFence(
   grant: RuntimeProxyGrant,
   fence: RuntimeProxyFence
 ): boolean {
-  if (fence.plane === 'legacy') return sameRuntimeProxyPhysicalBinding(grant, fence);
-  return grant.plane === 'control' && sameRuntimeProxyControlBinding(grant, fence);
+  return sameRuntimeProxyControlBinding(grant, fence);
 }
 
 export async function issueRuntimeCredentialProxyHandle(
@@ -556,12 +510,12 @@ export function runtimeProxyClaimsMatchFence(
   if (!('fence' in claims)) return true;
   if (claims.allocationId !== fence.allocationId) return false;
   const issued = claims.fence;
-  return issued.plane === 'legacy'
-    ? fence.plane === 'legacy' && issued.instanceGeneration === fence.instanceGeneration
-    : fence.plane === 'control' &&
-        issued.connectionId === fence.connectionId &&
-        issued.providerInstanceId === fence.providerInstanceId &&
-        issued.wrapperInstanceId === fence.wrapperInstanceId;
+  return (
+    issued.plane === 'control' &&
+    issued.connectionId === fence.connectionId &&
+    issued.providerInstanceId === fence.providerInstanceId &&
+    issued.wrapperInstanceId === fence.wrapperInstanceId
+  );
 }
 
 export function matchesRuntimeProxyGrantHandle(
@@ -606,57 +560,8 @@ export function matchesRuntimeProxyGrant(
     current.kiloSessionId === context.kiloSessionId &&
     current.userId === context.userId &&
     current.orgId === context.orgId &&
-    current.plane === context.fence.plane &&
-    (current.plane === 'legacy' && context.fence.plane === 'legacy'
-      ? sameRuntimeProxyPhysicalBinding(current, context.fence)
-      : current.plane === 'control' &&
-        context.fence.plane === 'control' &&
-        sameRuntimeProxyControlBinding(current, context.fence))
+    sameRuntimeProxyControlBinding(current, context.fence)
   );
-}
-
-export async function resolveRuntimeProxyCredential(input: {
-  claims: RuntimeProxyHandleClaims;
-  grant: unknown;
-  authorization: { id: string; state: string; delegationExpiresAt: string } | null;
-  context: {
-    sessionId: string;
-    kiloSessionId: string;
-    userId: string;
-    orgId?: string;
-    fence: RuntimeProxyFence;
-  };
-  now?: number;
-  token: string;
-  renew: () => Promise<string>;
-}): Promise<{ token: string; transportProofRequired: boolean } | null> {
-  const { claims } = input;
-  const now = input.now ?? Date.now();
-  const parsedGrant = runtimeProxyGrantSchema.safeParse(input.grant);
-  if (
-    !input.authorization ||
-    input.authorization.state !== 'active' ||
-    Date.parse(input.authorization.delegationExpiresAt) <= now ||
-    !parsedGrant.success ||
-    parsedGrant.data.leaseExpiresAt > Date.parse(input.authorization.delegationExpiresAt) ||
-    !matchesRuntimeProxyGrant(input.grant, claims, {
-      ...input.context,
-      authorizationId: input.authorization.id,
-      now,
-    })
-  ) {
-    return null;
-  }
-  const decoded = jwt.decode(input.token);
-  const exp =
-    typeof decoded === 'object' && decoded !== null && typeof decoded.exp === 'number'
-      ? decoded.exp * 1000
-      : 0;
-  const token = exp > now + 5 * 60_000 ? input.token : await input.renew();
-  return {
-    token,
-    transportProofRequired: true,
-  };
 }
 
 export function runtimeCredentialProxyBaseUrl(workerUrl: string): string | null {

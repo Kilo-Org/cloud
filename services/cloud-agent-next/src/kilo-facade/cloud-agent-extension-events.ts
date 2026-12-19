@@ -1,5 +1,3 @@
-import type { StoredEvent } from '../websocket/types.js';
-
 export type PublicCloudAgentStatusStep =
   | 'disk_check'
   | 'workspace_setup'
@@ -85,15 +83,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-function parsePayload(payload: string): Record<string, unknown> | undefined {
-  try {
-    const parsed: unknown = JSON.parse(payload);
-    return isRecord(parsed) ? parsed : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 function messageIdFromPayload(payload: Record<string, unknown>): string | undefined {
   return typeof payload.messageId === 'string' && payload.messageId.length > 0
     ? payload.messageId
@@ -126,11 +115,11 @@ function isCloudStatusStep(value: unknown): value is PublicCloudAgentStatusStep 
 }
 
 export function projectPublicCloudAgentExtensionEvent(
-  event: Pick<StoredEvent, 'stream_event_type' | 'payload'>,
+  event: { stream_event_type: string; payload: unknown },
   kiloSessionId: string
 ): PublicCloudAgentExtensionEvent | null {
-  const payload = parsePayload(event.payload);
-  if (!payload) return null;
+  const payload = event.payload;
+  if (!isRecord(payload)) return null;
 
   if (event.stream_event_type === 'cloud.status') {
     const cloudStatus = payload.cloudStatus;

@@ -370,6 +370,26 @@ describe('boundSlashCommandCatalog', () => {
     expect(result.overLimit).toBe(true);
   });
 
+  it('skips trailing skill rows while trimming bytes and preserves the original order', () => {
+    const sized = (name: string, source?: 'skill'): SlashCommandInfo => ({
+      name,
+      description: 'x'.repeat(300_000),
+      ...(source ? { source } : {}),
+      hints: [],
+    });
+    const first = sized('first');
+    const skill = sized('skill', 'skill');
+    const middle = sized('middle');
+    const trailingSkill = sized('skill-tail', 'skill');
+    const commands: SlashCommandInfo[] = [first, skill, middle, trailingSkill];
+
+    const result = boundSlashCommandCatalog(commands);
+
+    expect(result.commands).toEqual([skill, trailingSkill]);
+    expect(result.dropped).toBe(2);
+    expect(result.overLimit).toBe(true);
+  });
+
   it('serializes each candidate row at most once without re-serializing the full catalog', () => {
     const commands: SlashCommandInfo[] = Array.from({ length: 200 }, (_, index) => ({
       name: `cmd-${index}`,

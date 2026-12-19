@@ -131,6 +131,12 @@ describe('a /v1 interaction reply', () => {
       retryable: true,
     },
     {
+      outcome: { outcome: 'not_found' },
+      status: 404,
+      code: 'not_found',
+      retryable: false,
+    },
+    {
       outcome: { outcome: 'not_pending' },
       status: 400,
       code: 'interaction_not_accepted',

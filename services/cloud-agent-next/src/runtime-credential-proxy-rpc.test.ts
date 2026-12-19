@@ -25,9 +25,7 @@ import {
 } from './runtime-credential-proxy-rpc.js';
 import {
   invalidateUtsRuntimeHandleVerificationCache,
-  issueRuntimeCredentialProxyHandle,
   RUNTIME_PROXY_GRANT_KEY,
-  runtimeProxyGrantSchema,
   verifyRuntimeCredentialProxyHandle,
   type RuntimeProxyFence,
   type RuntimeProxyGrant,
@@ -87,12 +85,11 @@ function metadata(kiloSessionId = 'kilo_1'): SessionMetadata {
   };
 }
 
-function fence(instanceGeneration = 1): Fence {
-  return {
-    plane: 'legacy',
-    allocationId: 'allocation_1',
-    instanceGeneration,
-  };
+function fence(variant = 1): Fence {
+  return controlFence('connection_1', {
+    connectionOrdinal: 1,
+    wrapperInstanceId: `wrapper_${variant}`,
+  });
 }
 
 function controlFence(connectionId: string, overrides: Partial<ControlFence> = {}): ControlFence {
@@ -960,42 +957,6 @@ describe('persisted runtime credential proxy RPC', () => {
       wrapperInstanceId: 'wrapper_1',
       connectionId: 'connection_2',
     });
-  });
-
-  it('upgrades a persisted v2 grant with issuedAt to v3 and re-signs the same handle', async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
-    const store = storage();
-    const issuedAt = Date.now();
-    const legacyV2 = runtimeProxyGrantSchema.parse({
-      version: 2,
-      plane: 'legacy',
-      grantId: '33333333-3333-4333-8333-333333333333',
-      authorizationId,
-      sessionId: 'agent_1',
-      kiloSessionId: 'kilo_1',
-      userId: 'user_1',
-      orgId: 'org_1',
-      nonce: 'a'.repeat(43),
-      mode: 'contained',
-      allocationId: 'allocation_1',
-      generation: 1,
-      wrapperRunId: 'run_1',
-      wrapperConnectionId: 'connection_1',
-      issuedAt,
-      leaseExpiresAt: issuedAt + 60 * 60_000,
-      state: 'active',
-    });
-    await store.put(RUNTIME_PROXY_GRANT_KEY, legacyV2);
-    const first = await issueRuntimeCredentialProxyHandle(env, legacyV2, issuedAt);
-
-    const handle = await issue({ store, token: signedToken(Date.now() + 2 * 60 * 60_000) });
-
-    expect(handle).toBe(first);
-    const stored = await store.get<RuntimeProxyGrant>(RUNTIME_PROXY_GRANT_KEY);
-    expect(stored?.version).toBe(3);
-    expect(stored).toMatchObject({ allocationId: 'allocation_1', instanceGeneration: 1 });
-    vi.useRealTimers();
   });
 
   it('bounds its independent transport lease at one day even with a backing token beyond one hour', async () => {

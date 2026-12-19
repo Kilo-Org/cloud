@@ -1,30 +1,9 @@
 import { z } from 'zod';
-import { autoCommitRecordSchema } from '@kilocode/worker-utils/cloud-agent-commits';
-import { extractEntityId } from '../session/ingest-handlers/entity-id.js';
-import type { EventId } from '../types/ids.js';
-import type { StoredEvent } from '../websocket/types.js';
-import { slimPersistedKilocodeEvent } from '../shared/ingest-frame.js';
 import {
   projectSafeAssistantError,
   projectSafeSdkAssistantError,
   projectSafeSessionError,
 } from '../shared/assistant-failure.js';
-
-const PERSISTED_KILO_EVENT_NAMES: ReadonlySet<string> = new Set([
-  'message.removed',
-  'message.part.removed',
-  'session.created',
-  'session.updated',
-  'session.status',
-  'session.error',
-  'session.idle',
-  'session.turn.close',
-  'question.asked',
-  'question.replied',
-  'question.rejected',
-  'permission.asked',
-  'permission.replied',
-]);
 
 export const pendingInteractionsSchema = z.object({
   revision: z.number().int().nonnegative(),
@@ -72,32 +51,6 @@ export function applyPendingInteractionEvent(
     [collection]: asked ? [...remaining, payload.properties] : remaining,
   };
 }
-
-export type SandboxControlEventQueries = {
-  insertUnique(params: {
-    executionId: string;
-    sessionId: string;
-    streamEventType: string;
-    payload: string;
-    timestamp: number;
-    entityId: string;
-  }): EventId | null;
-  upsert(params: {
-    executionId: string;
-    sessionId: string;
-    streamEventType: string;
-    payload: string;
-    timestamp: number;
-    entityId: string;
-  }): EventId;
-  insert(params: {
-    executionId: string;
-    sessionId: string;
-    streamEventType: string;
-    payload: string;
-    timestamp: number;
-  }): EventId;
-};
 
 export type SandboxControlSessionEventInput = {
   type: string;
@@ -201,93 +154,4 @@ export function autocommitEntityId(messageId: string, repository: unknown): stri
   return typeof repository === 'string'
     ? `autocommit/${messageId}/${repository}`
     : `autocommit/${messageId}`;
-}
-
-export function persistSandboxControlSessionEvent(params: {
-  sessionId: string;
-  payload: SandboxControlSessionEventInput;
-  eventQueries: SandboxControlEventQueries;
-  broadcast: (event: StoredEvent) => void;
-}): { applied: true } {
-  const commit =
-    params.payload.type === 'autocommit_completed' && params.payload.properties.skipped !== true
-      ? autoCommitRecordSchema.safeParse(params.payload.properties)
-      : undefined;
-  if (commit?.success) {
-    const timestamp = Date.parse(commit.data.committedAt);
-    const payload = JSON.stringify({
-      type: params.payload.type,
-      event: params.payload.type,
-      properties: { ...params.payload.properties, ...commit.data },
-    });
-    const eventId = params.eventQueries.insertUnique({
-      executionId: '',
-      sessionId: params.sessionId,
-      streamEventType: 'kilocode',
-      payload,
-      timestamp,
-      entityId: `commit/${commit.data.commitHash}`,
-    });
-    if (eventId === null) return { applied: true };
-    params.broadcast({
-      id: eventId,
-      execution_id: '',
-      session_id: params.sessionId,
-      stream_event_type: 'kilocode',
-      payload,
-      timestamp,
-    });
-    return { applied: true };
-  }
-  const properties = publicEventProperties(params.payload);
-  const timestamp = params.payload.timestamp ? Date.parse(params.payload.timestamp) : Date.now();
-  const livePayload = JSON.stringify({
-    type: params.payload.type,
-    event: params.payload.type,
-    properties,
-  });
-  const entityId =
-    params.payload.type === 'autocommit_completed' &&
-    typeof params.payload.properties.messageId === 'string'
-      ? autocommitEntityId(
-          params.payload.properties.messageId,
-          params.payload.properties.repository
-        )
-      : extractEntityId(params.payload.type, { properties: params.payload.properties });
-  let eventId: EventId = 0;
-  if (entityId) {
-    const persistedPayload = JSON.stringify(
-      slimPersistedKilocodeEvent({
-        type: params.payload.type,
-        event: params.payload.type,
-        properties,
-      })
-    );
-    eventId = params.eventQueries.upsert({
-      executionId: '',
-      sessionId: params.sessionId,
-      streamEventType: 'kilocode',
-      payload: persistedPayload,
-      timestamp: Number.isFinite(timestamp) ? timestamp : Date.now(),
-      entityId,
-    });
-  } else if (PERSISTED_KILO_EVENT_NAMES.has(params.payload.type)) {
-    eventId = params.eventQueries.insert({
-      executionId: '',
-      sessionId: params.sessionId,
-      streamEventType: 'kilocode',
-      payload: livePayload,
-      timestamp: Number.isFinite(timestamp) ? timestamp : Date.now(),
-    });
-  }
-
-  params.broadcast({
-    id: eventId,
-    execution_id: '',
-    session_id: params.sessionId,
-    stream_event_type: 'kilocode',
-    payload: livePayload,
-    timestamp: Number.isFinite(timestamp) ? timestamp : Date.now(),
-  });
-  return { applied: true };
 }

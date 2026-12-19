@@ -23,7 +23,6 @@ import {
   issueRuntimeCredentialProxyHandle,
   matchesRuntimeProxyGrant,
   matchesRuntimeProxyGrantHandle,
-  resolveRuntimeProxyCredential,
   RUNTIME_PROXY_GRANT_KEY,
   runtimeProxyGrantSchema,
   runtimeProxyClaimsMatchFence,
@@ -171,7 +170,6 @@ export async function confirmRuntimeProxyAuthorizationDenial(input: {
   if (!parsed.success || latestMetadata?.workspace?.sandboxId !== sandboxId) return null;
   const grant = parsed.data;
   if (
-    grant.plane !== 'control' ||
     !sameRuntimeProxyControlBinding(grant, {
       allocationId,
       providerInstanceId: providerRef,
@@ -212,29 +210,6 @@ function context(metadata: SessionMetadata, fence: RuntimeProxyFence) {
     ...(metadata.identity.orgId ? { orgId: metadata.identity.orgId } : {}),
     fence,
   };
-}
-
-function upgradeLegacyGrantToV3(
-  grant: RuntimeProxyGrant,
-  instanceGeneration: number
-): RuntimeProxyGrant {
-  return runtimeProxyGrantSchema.parse({
-    version: 3,
-    plane: 'legacy',
-    grantId: grant.grantId,
-    authorizationId: grant.authorizationId,
-    sessionId: grant.sessionId,
-    kiloSessionId: grant.kiloSessionId,
-    userId: grant.userId,
-    ...(grant.orgId === undefined ? {} : { orgId: grant.orgId }),
-    nonce: grant.nonce,
-    mode: grant.mode,
-    allocationId: grant.allocationId,
-    issuedAt: grant.issuedAt,
-    leaseExpiresAt: grant.leaseExpiresAt,
-    state: 'active',
-    instanceGeneration,
-  });
 }
 
 /**
@@ -283,7 +258,7 @@ export async function issuePersistedRuntimeProxyGrant(input: {
   if (issuer === null) return null;
   const persistUtsHandle = async (grant: RuntimeProxyGrant, issuedAt: number) => {
     const { allocationId, ...fence } = current.fence;
-    if (fence.plane === 'control' && fence.connectionOrdinal === undefined) return null;
+    if (fence.connectionOrdinal === undefined) return null;
     const previousHandle = grant.utsHandle;
     // UTS replaces the stored credential hash as soon as it handles an issue carrying `previous`,
     // even if the response, validation or persistence later fails. Clear the old positive cache
@@ -345,9 +320,7 @@ export async function issuePersistedRuntimeProxyGrant(input: {
         !pending.success ||
         pending.data.grantId !== grant.grantId ||
         !sameRuntimeProxyGrantFence(pending.data, current.fence) ||
-        (pending.data.plane === 'control' &&
-          current.fence.plane === 'control' &&
-          pending.data.connectionId !== current.fence.connectionId)
+        pending.data.connectionId !== current.fence.connectionId
       )
         return null;
       await input.storage.put(RUNTIME_PROXY_GRANT_KEY, stored);
@@ -402,16 +375,10 @@ export async function issuePersistedRuntimeProxyGrant(input: {
     sameRuntimeProxyGrantFence(parsedExisting.data, current.fence)
   ) {
     const stored = parsedExisting.data;
-    const upgraded =
-      stored.plane === 'legacy' && current.fence.plane === 'legacy' && stored.version !== 3
-        ? upgradeLegacyGrantToV3(stored, current.fence.instanceGeneration)
-        : stored;
     const refreshed: RuntimeProxyGrant =
-      upgraded.plane === 'control' &&
-      current.fence.plane === 'control' &&
-      upgraded.connectionId !== current.fence.connectionId
-        ? { ...upgraded, connectionId: current.fence.connectionId }
-        : upgraded;
+      stored.connectionId !== current.fence.connectionId
+        ? { ...stored, connectionId: current.fence.connectionId }
+        : stored;
     if (issuer === 'uts') {
       if (refreshed !== stored) await input.storage.put(RUNTIME_PROXY_GRANT_KEY, refreshed);
       return persistUtsHandle(refreshed, existingIssuedAt);
@@ -567,12 +534,7 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
     const token = await input.inferenceToken(custody);
     if (!token) return reject('token', { metadata, fence });
     const latestFence = await readLiveFence();
-    if (
-      !latestFence ||
-      (fence.plane === 'control' &&
-        (latestFence.plane !== 'control' || latestFence.connectionId !== fence.connectionId))
-    )
-      return null;
+    if (!latestFence || latestFence.connectionId !== fence.connectionId) return null;
     return {
       token,
       organizationId: custody.orgId,
@@ -623,16 +585,21 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
   if (!current) return null;
   const { fence } = current;
   if (!backingToken) return reject('token', { metadata, fence });
-  const resolved = await resolveRuntimeProxyCredential({
-    claims,
-    grant,
-    authorization,
-    context: current,
-    token: backingToken,
-    now,
-    renew: mintsPerRequest ? async () => backingToken : async () => (await readToken()) ?? '',
-  });
-  if (!resolved?.token) return reject('resolve', { metadata, fence });
+  const delegationExpiresAt = Date.parse(authorization.delegationExpiresAt);
+  if (
+    authorization.state !== 'active' ||
+    delegationExpiresAt <= now ||
+    parsedGrant.data.leaseExpiresAt > delegationExpiresAt
+  ) {
+    return reject('resolve', { metadata, fence });
+  }
+  const token =
+    (tokenExpiry(backingToken) ?? 0) > now + 5 * 60_000
+      ? backingToken
+      : mintsPerRequest
+        ? backingToken
+        : ((await readToken()) ?? '');
+  if (!token) return reject('resolve', { metadata, fence });
 
   const latestFence =
     renewalStarted || mintsPerRequest || 'fence' in claims ? await input.fence() : fence;
@@ -672,7 +639,7 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
     return reject(stage, { metadata: latestMetadata, fence: latestFence });
   }
   return {
-    token: resolved.token,
+    token,
     ...(latest.orgId ? { organizationId: latest.orgId } : {}),
     runtimeAuthorization: {
       userId: latestAuthorization.userId,

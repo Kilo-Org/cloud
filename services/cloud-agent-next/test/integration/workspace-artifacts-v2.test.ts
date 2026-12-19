@@ -17,7 +17,11 @@ import {
   WORKSPACE_ARTIFACT_RESERVATION_TTL_MS,
   type WorkspaceArtifactIdentity,
 } from '../../src/shared/workspace-artifacts.js';
-import { createWorkspaceArtifactIndex } from '../../src/control-plane/sandbox/workspace-artifacts.js';
+import type { Platform } from '../../src/control-plane/sandbox/platform.js';
+import {
+  clearWorkspaceArtifactsForDeletion,
+  createWorkspaceArtifactIndex,
+} from '../../src/control-plane/sandbox/workspace-artifacts.js';
 import { waitFor } from './wait-for.js';
 import { alarmAt, sandboxDb } from './helpers/sandbox-control.js';
 
@@ -416,6 +420,42 @@ describe('workspace artifact index', () => {
     await waitFor(async () => expect(await artifactsBucket.head(reserved.objectKey)).toBeNull());
   });
 
+  it('schedules the orphan sweep only when clearing leaves queued orphans', async () => {
+    const sandboxId = `artifacts_${crypto.randomUUID()}`;
+    const stub = newSandbox(sandboxId);
+    await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      const artifacts = createWorkspaceArtifactIndex({
+        db,
+        storage: state.storage,
+        sandboxId,
+      });
+      const reschedule = vi.fn(async () => {});
+      const platform = {
+        sandboxId,
+        env: () => ({ WORKSPACE_ARTIFACTS_BUCKET: artifactsBucket }),
+        reschedule,
+      } as unknown as Platform;
+      await state.storage.deleteAlarm();
+
+      await clearWorkspaceArtifactsForDeletion(platform, state.storage, db, { artifacts });
+      expect(reschedule).not.toHaveBeenCalled();
+
+      db.insert(workspaceArtifacts)
+        .values({
+          relative_path: 'queued.txt',
+          object_key: `${sandboxId}/queued`,
+          content_hash: HASH_A,
+          size_bytes: 4,
+          content_type: 'text/plain',
+          updated_at: Date.now(),
+        })
+        .run();
+      await clearWorkspaceArtifactsForDeletion(platform, state.storage, db, { artifacts });
+      expect(reschedule).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('retires a chat route without clearing workspace artifacts when a sibling route remains', async () => {
     const sandboxId = `sbx-${crypto.randomUUID().replaceAll('-', '')}${'0'.repeat(16)}`;
     const stub = newSandbox(sandboxId);
@@ -663,6 +703,60 @@ describe('workspace artifact index', () => {
         sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
       })
     ).toEqual({ status: 'quota_exceeded' });
+  });
+
+  it('allows replacing a path with a smaller file when stored totals exceed the quota', async () => {
+    const sandboxId = `artifacts_${crypto.randomUUID()}`;
+    const stub = newSandbox(sandboxId);
+    const who = identity(sandboxId);
+    await setAllocation(stub, {
+      state: 'connected',
+      allocationId: 'allocation-1',
+      wrapperId: 'wrapper-1',
+    });
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      const now = Date.now();
+      // Ten max-size files fill the total quota; the extra byte pushes stored totals over it.
+      for (let index = 0; index < 10; index += 1) {
+        db.insert(workspaceArtifacts)
+          .values({
+            relative_path: index === 0 ? 'target.bin' : `bulk/${index}.bin`,
+            object_key: `${sandboxId}/seed-${index}`,
+            content_hash: `${index}`.padStart(64, '0'),
+            size_bytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+            content_type: 'application/octet-stream',
+            updated_at: now,
+          })
+          .run();
+      }
+      db.insert(workspaceArtifacts)
+        .values({
+          relative_path: 'bulk/overflow.bin',
+          object_key: `${sandboxId}/seed-overflow`,
+          content_hash: HASH_A,
+          size_bytes: 1,
+          content_type: 'application/octet-stream',
+          updated_at: now,
+        })
+        .run();
+    });
+
+    const reserved = await stub.reserveWorkspaceArtifactUpload(who, {
+      relativePath: 'target.bin',
+      sizeBytes: 10,
+    });
+    if (reserved.status !== 'ok') throw new Error('shrink reserve failed');
+    expect(
+      await stub.commitWorkspaceArtifact(who, {
+        relativePath: 'target.bin',
+        objectKey: reserved.objectKey,
+        contentHash: HASH_B,
+        sizeBytes: 10,
+        contentType: 'application/octet-stream',
+      })
+    ).toEqual({ status: 'committed', revision: 1 });
   });
 
   it('bounds pending reservations for uploads that never commit', async () => {

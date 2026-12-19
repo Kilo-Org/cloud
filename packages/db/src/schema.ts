@@ -8234,6 +8234,17 @@ export const cli_sessions_v2 = pgTable(
     index('IDX_cli_sessions_v2_user_created')
       .on(table.kilo_user_id, table.created_at)
       .concurrently(),
+    // Supports the live cloud-agent candidate query in active-sessions-list,
+    // which filters by owner and top-level cloud-agent sessions and orders
+    // newest-first. Scoping the partial index to these rows keeps CLI and
+    // subagent history out of the B-tree. Built concurrently —
+    // `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_user_cloud_agent_created')
+      .on(table.kilo_user_id, table.created_at.desc().nullsFirst())
+      .where(
+        sql`${table.parent_session_id} IS NULL AND ${table.cloud_agent_session_id} IS NOT NULL`
+      )
+      .concurrently(),
     index('IDX_cli_sessions_v2_user_worktree_updated')
       .on(table.kilo_user_id, table.cloud_agent_worktree_id, table.updated_at)
       .concurrently()

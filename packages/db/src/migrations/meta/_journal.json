@@ -3669,6 +3669,13 @@
       "when": 1797620000010,
       "tag": "0523_restrict_organization_local_session_sync_policy_roles",
       "breakpoints": true
+    },
+    {
+      "idx": 524,
+      "version": "7",
+      "when": 1797620000011,
+      "tag": "0524_cli_sessions_v2_user_cloud_agent_created_index",
+      "breakpoints": true
     }
   ]
 }

@@ -206,6 +206,7 @@ describe('environment secret pin partial indexes migration', () => {
       'IDX_cli_sessions_v2_user_activity',
       'IDX_cli_sessions_v2_briefing_activity',
       'IDX_cli_sessions_v2_user_created',
+      'IDX_cli_sessions_v2_user_cloud_agent_created',
       'IDX_cli_sessions_v2_user_worktree_updated',
       'IDX_cli_sessions_v2_workspace_activity',
       'IDX_cli_sessions_v2_workspace_active',

@@ -15,7 +15,7 @@ import {
   formatIsoHourString_UsaHourFormat,
   formatLargeNumber,
 } from '@/lib/utils';
-import { Download, SlidersHorizontal } from 'lucide-react';
+import { Download } from 'lucide-react';
 import type { Organization } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
@@ -37,7 +37,9 @@ import {
   resolvePersonalView,
   UsageAnalyticsSidebar,
   type PersonalView,
+  type UsageAnalyticsSidebarProps,
 } from './UsageAnalyticsSidebar';
+import { UsageAnalyticsMobileFilterBar, UsageAnalyticsToolbar } from './UsageAnalyticsToolbar';
 import {
   EMPTY_FILTERS,
   defaultGranularityForPeriod,
@@ -844,47 +846,46 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     });
   }, [tableData, tableGroupBy, granularity, period, costSource, labelForDimensionValue]);
 
-  const sidebar = (
-    <UsageAnalyticsSidebar
-      context={context}
-      organizationId={effectiveOrgId}
-      organizationIds={effectiveOrganizationIds}
-      dateRange={dateRange}
-      personalScope={effectivePersonalScope}
-      personalView={resolvedPersonalView}
-      onPersonalViewChange={(v: PersonalView) => setState({ personalView: v })}
-      organizations={organizations ?? []}
-      viewAs={effectiveViewAs}
-      orgScope={resolvedOrgScope}
-      onOrgScopeChange={(v: string) => setState({ orgScope: v })}
-      pageOrganizationId={organizationId}
-      pageOrganizationName={organizationName ?? null}
-      childOrganizations={childOrganizations}
-      isParentOrg={isParentOrg}
-      canViewAllOrgUsers={canViewAllOrgUsers}
-      isOrgWideView={isOrgWideView}
-      period={period}
-      onPeriodChange={handlePeriodChange}
-      showUsageControls={showDetailedUsage}
-      coverage={coverageState?.coverage}
-      granularity={granularity}
-      onGranularityChange={(v: Granularity) => setState({ granularity: v })}
-      granularityOptions={granularityOptions}
-      costSource={costSource}
-      onCostSourceChange={(v: CostSource) => setState({ costSource: v })}
-      chartMetric={chartMetric}
-      onChartMetricChange={(v: MetricKey) => setState({ chartMetric: v })}
-      metricOptions={METRIC_OPTIONS}
-      groupBy={groupBy}
-      onGroupByChange={(v: Dimension | 'none') => setState({ groupBy: v })}
-      filters={filters}
-      activeFilters={activeFilters}
-      onAddFilter={addFilter}
-      onRemoveFilter={removeFilter}
-      onClearAllFilters={clearAllFilters}
-      labelForDimensionValue={labelForDimensionValue}
-    />
-  );
+  const analyticsControlsProps: UsageAnalyticsSidebarProps = {
+    context,
+    organizationId: effectiveOrgId,
+    organizationIds: effectiveOrganizationIds,
+    dateRange,
+    personalScope: effectivePersonalScope,
+    personalView: resolvedPersonalView,
+    onPersonalViewChange: (v: PersonalView) => setState({ personalView: v }),
+    organizations: organizations ?? [],
+    viewAs: effectiveViewAs,
+    orgScope: resolvedOrgScope,
+    onOrgScopeChange: (v: string) => setState({ orgScope: v }),
+    pageOrganizationId: organizationId,
+    pageOrganizationName: organizationName ?? null,
+    childOrganizations,
+    isParentOrg,
+    canViewAllOrgUsers,
+    isOrgWideView,
+    period,
+    onPeriodChange: handlePeriodChange,
+    showUsageControls: showDetailedUsage,
+    coverage: coverageState?.coverage,
+    granularity,
+    onGranularityChange: (v: Granularity) => setState({ granularity: v }),
+    granularityOptions,
+    costSource,
+    onCostSourceChange: (v: CostSource) => setState({ costSource: v }),
+    chartMetric,
+    onChartMetricChange: (v: MetricKey) => setState({ chartMetric: v }),
+    metricOptions: METRIC_OPTIONS,
+    groupBy,
+    onGroupByChange: (v: Dimension | 'none') => setState({ groupBy: v }),
+    filters,
+    activeFilters,
+    onAddFilter: addFilter,
+    onRemoveFilter: removeFilter,
+    onClearAllFilters: clearAllFilters,
+    labelForDimensionValue,
+  };
+  const sidebar = <UsageAnalyticsSidebar {...analyticsControlsProps} />;
 
   const pageTitle = title ?? 'Usage Analytics';
 
@@ -894,7 +895,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   const showScopeIndicator = isOrgContext && !isSupport && isSelfOrgScope && showUsageControls;
 
   return (
-    <div className="flex h-[calc(100dvh-3.5rem)] w-full overflow-hidden">
+    <div className="flex w-full min-w-0 flex-col">
       {typeof pageTitle === 'string' && <SetPageTitle title={pageTitle} />}
 
       {showUsageControls && (
@@ -908,26 +909,19 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
         </Sheet>
       )}
 
-      {showUsageControls && <div className="hidden w-80 shrink-0 border-r lg:block">{sidebar}</div>}
-
-      <div className="flex h-full flex-1 flex-col overflow-hidden">
-        {showUsageControls && (
-          <div className="bg-background/90 flex items-center gap-3 border-b px-4 py-2 backdrop-blur lg:hidden">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setMobileSidebarOpen(true)}
-              className="gap-2"
-            >
-              <SlidersHorizontal className="h-4 w-4" />
-              Filters
-            </Button>
-          </div>
-        )}
-
-        <div className="flex-1 overflow-y-auto">
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="min-w-0">
           {props.notice}
-          <div className="m-auto flex w-full max-w-[1140px] flex-col gap-6 p-4 md:p-6">
+          <div className="m-auto flex w-full max-w-[1140px] min-w-0 flex-col gap-6 p-4 md:p-6">
+            {showUsageControls && (
+              <>
+                <UsageAnalyticsMobileFilterBar
+                  {...analyticsControlsProps}
+                  onOpenFilters={() => setMobileSidebarOpen(true)}
+                />
+                <UsageAnalyticsToolbar {...analyticsControlsProps} />
+              </>
+            )}
             <UsageViewNavigation
               value={activeView}
               tabs={tabs}
@@ -1100,6 +1094,24 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
                           />
                         </CardContent>
                       </Card>
+
+                      {!tableLoading &&
+                        (tableData?.rows.length ?? 0) === 0 &&
+                        activeFilters.length > 0 && (
+                          <div className="bg-card border-border flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 text-sm">
+                            <p className="text-muted-foreground">
+                              No usage matches the active filters.
+                            </p>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              className="pointer-coarse:min-h-11"
+                              onClick={clearAllFilters}
+                            >
+                              Clear filters
+                            </Button>
+                          </div>
+                        )}
 
                       <UsageTableBase
                         title="Detailed Breakdown"

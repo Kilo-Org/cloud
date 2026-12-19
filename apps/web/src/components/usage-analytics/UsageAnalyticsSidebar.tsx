@@ -74,7 +74,7 @@ export function resolvePersonalView(
 
 export type ViewAs = 'self' | 'org-wide';
 
-type UsageAnalyticsSidebarProps = {
+export type UsageAnalyticsSidebarProps = {
   context: 'personal' | 'organization';
   organizationId: string | null;
   /** Multi-org aggregate scope (parent + children) for value-suggestion queries. */
@@ -150,6 +150,36 @@ type UsageAnalyticsSidebarProps = {
   labelForDimensionValue: (dim: Dimension, value: string) => string;
 };
 
+export function personalViewLabelFor(
+  personalView: PersonalView,
+  organizations: readonly OrganizationSummary[]
+): string {
+  const resolved = resolvePersonalView(personalView, organizations);
+  if (resolved === PERSONAL_VIEW_PERSONAL_ONLY) return 'Personal';
+  if (resolved === PERSONAL_VIEW_ALL_USAGE) return 'All Usage';
+  return organizations.find(o => o.organizationId === resolved)?.organizationName ?? 'Organization';
+}
+
+export function orgScopeLabelFor({
+  orgScope,
+  pageOrganizationId,
+  pageOrganizationName,
+  childOrganizations,
+}: {
+  orgScope: string;
+  pageOrganizationId: string | null;
+  pageOrganizationName: string | null;
+  childOrganizations: readonly OrganizationSummary[];
+}): string {
+  const pageOrgLabel = pageOrganizationName ?? 'Organization';
+  if (orgScope === ORG_SCOPE_SELF) return 'My Usage';
+  if (orgScope === ORG_SCOPE_ALL_ORGS) return 'All Organizations';
+  if (orgScope === pageOrganizationId) return pageOrgLabel;
+  return (
+    childOrganizations.find(o => o.organizationId === orgScope)?.organizationName ?? 'Organization'
+  );
+}
+
 export function UsageAnalyticsSidebar({
   context,
   organizationId,
@@ -197,22 +227,13 @@ export function UsageAnalyticsSidebar({
   const pageOrgLabel = pageOrganizationName ?? 'Organization';
   const resolvedPersonalView = resolvePersonalView(personalView, organizations);
 
-  const personalViewLabel =
-    resolvedPersonalView === PERSONAL_VIEW_PERSONAL_ONLY
-      ? 'Personal'
-      : resolvedPersonalView === PERSONAL_VIEW_ALL_USAGE
-        ? 'All Usage'
-        : (organizations.find(o => o.organizationId === resolvedPersonalView)?.organizationName ??
-          'Organization');
-  const orgScopeLabel =
-    orgScope === ORG_SCOPE_SELF
-      ? 'My Usage'
-      : orgScope === ORG_SCOPE_ALL_ORGS
-        ? 'All Organizations'
-        : orgScope === pageOrganizationId
-          ? pageOrgLabel
-          : (childOrganizations.find(o => o.organizationId === orgScope)?.organizationName ??
-            'Organization');
+  const personalViewLabel = personalViewLabelFor(resolvedPersonalView, organizations);
+  const orgScopeLabel = orgScopeLabelFor({
+    orgScope,
+    pageOrganizationId,
+    pageOrganizationName,
+    childOrganizations,
+  });
   const groupByLabel = groupBy === 'none' ? 'Date' : DIMENSION_LABELS[groupBy];
 
   const groupByOptions: (Dimension | 'none')[] = useMemo(() => {
@@ -240,7 +261,7 @@ export function UsageAnalyticsSidebar({
         {showPersonalViewSelector && (
           <Section title="Scope">
             <Select value={resolvedPersonalView} onValueChange={onPersonalViewChange}>
-              <SelectTrigger className="w-full">
+              <SelectTrigger className="w-full pointer-coarse:min-h-11" aria-label="Scope">
                 <SelectValue>{personalViewLabel}</SelectValue>
               </SelectTrigger>
               <SelectContent>
@@ -259,7 +280,7 @@ export function UsageAnalyticsSidebar({
         {showOrgScopeSelector && pageOrganizationId && (
           <Section title="Scope">
             <Select value={orgScope} onValueChange={onOrgScopeChange}>
-              <SelectTrigger className="w-full">
+              <SelectTrigger className="w-full pointer-coarse:min-h-11" aria-label="Scope">
                 <SelectValue>{orgScopeLabel}</SelectValue>
               </SelectTrigger>
               <SelectContent>
@@ -280,7 +301,7 @@ export function UsageAnalyticsSidebar({
 
         <Section title="Period">
           <Select value={period} onValueChange={v => onPeriodChange(v as PeriodOption)}>
-            <SelectTrigger className="w-full">
+            <SelectTrigger className="w-full pointer-coarse:min-h-11" aria-label="Period">
               <SelectValue>{PERIOD_LABELS[period]}</SelectValue>
             </SelectTrigger>
             <SelectContent>
@@ -307,7 +328,7 @@ export function UsageAnalyticsSidebar({
                 value={granularity}
                 onValueChange={v => onGranularityChange(v as Granularity)}
               >
-                <SelectTrigger className="w-full">
+                <SelectTrigger className="w-full pointer-coarse:min-h-11" aria-label="Granularity">
                   <SelectValue>{GRANULARITY_LABELS[granularity]}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
@@ -320,9 +341,9 @@ export function UsageAnalyticsSidebar({
               </Select>
             </Section>
 
-            <Section title="Cost">
+            <Section title="Cost Basis">
               <Select value={costSource} onValueChange={v => onCostSourceChange(v as CostSource)}>
-                <SelectTrigger className="w-full">
+                <SelectTrigger className="w-full pointer-coarse:min-h-11" aria-label="Cost Basis">
                   <SelectValue>{COST_SOURCE_LABELS[costSource]}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
@@ -335,14 +356,17 @@ export function UsageAnalyticsSidebar({
               </Select>
             </Section>
 
-            <Section title="View">
+            <Section title="Trends">
               <div className="flex flex-col gap-2">
-                <LabeledRow label="Metric">
+                <LabeledRow label="Trend Metric">
                   <Select
                     value={chartMetric}
                     onValueChange={v => onChartMetricChange(v as MetricKey)}
                   >
-                    <SelectTrigger className="w-full">
+                    <SelectTrigger
+                      className="w-full pointer-coarse:min-h-11"
+                      aria-label="Trend Metric"
+                    >
                       <SelectValue>{metricLabelForCostSource(chartMetric, costSource)}</SelectValue>
                     </SelectTrigger>
                     <SelectContent>
@@ -354,12 +378,12 @@ export function UsageAnalyticsSidebar({
                     </SelectContent>
                   </Select>
                 </LabeledRow>
-                <LabeledRow label="Dimension">
+                <LabeledRow label="Group By">
                   <Select
                     value={groupBy}
                     onValueChange={v => onGroupByChange(v as Dimension | 'none')}
                   >
-                    <SelectTrigger className="w-full">
+                    <SelectTrigger className="w-full pointer-coarse:min-h-11" aria-label="Group By">
                       <SelectValue>{groupByLabel}</SelectValue>
                     </SelectTrigger>
                     <SelectContent>
@@ -381,7 +405,7 @@ export function UsageAnalyticsSidebar({
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="h-6 px-2 text-xs"
+                    className="h-6 px-2 text-xs pointer-coarse:min-h-11 pointer-coarse:px-3"
                     onClick={onClearAllFilters}
                   >
                     Clear all
@@ -428,9 +452,9 @@ export function UsageAnalyticsSidebar({
                         <Button
                           variant="ghost"
                           size="sm"
-                          className="h-6 w-6 shrink-0 p-0"
+                          className="h-6 w-6 shrink-0 p-0 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                           onClick={() => onRemoveFilter(f)}
-                          aria-label="Remove filter"
+                          aria-label={`Remove ${f.direction === 'exclude' ? 'excluded ' : ''}${DIMENSION_LABELS[f.dimension]} filter ${labelForDimensionValue(f.dimension, f.value)}`}
                         >
                           <X className="h-3 w-3" />
                         </Button>

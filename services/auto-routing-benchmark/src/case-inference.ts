@@ -60,7 +60,6 @@ import {
   admitPaidModelRequestStatements,
   readPaidCaseRun,
   paidModelRequestAdmission,
-  readPaidModelRequest,
   refusePaidModelRequestStatements,
   selectPaidModelRequestPayerStatements,
   type PaidCaseKey,
@@ -233,7 +232,16 @@ export type CaseInferencePayerResolver = (input: {
   api: BenchmarkInferenceApi;
   /** Minted once per model request; a rotation reuses it with a new assignment. */
   modelRequestId: string;
+  liveRun?: PaidCaseRunRow;
 }) => Promise<CaseInferencePayer | CaseInferencePayerRefusal | null>;
+
+type PayerSelectionIdentityRow = {
+  benchmark_user_id: string | null;
+  benchmark_org_id: string | null;
+  router: string | null;
+  repetitions: number | null;
+  veto_status: string | null;
+};
 
 export type CaseInferenceDeps = {
   /**
@@ -621,6 +629,7 @@ export async function handleCaseInference(
   const startTime = deps.now?.() ?? Date.now();
   const triedAssignments = new Set<string>();
   let envelopeBody: string | undefined;
+  let initialLiveRun: PaidCaseRunRow | undefined = live;
   // Labelled so the refusal branches below can distinguish "next payer" from "retry this
   // same signed attempt after booking its prior receipt".
   payerLoop: for (;;) {
@@ -632,7 +641,13 @@ export async function handleCaseInference(
         503
       );
     }
-    const selection = await deps.resolvePayer({ invocation, api: input.api, modelRequestId });
+    const selection = await deps.resolvePayer({
+      invocation,
+      api: input.api,
+      modelRequestId,
+      ...(initialLiveRun ? { liveRun: initialLiveRun } : {}),
+    });
+    initialLiveRun = undefined;
     const noPayer = (message: string) =>
       stopResponse('no_payer', failure('no_payer', message), 402);
     if (!selection) {
@@ -912,86 +927,23 @@ export type CaseInferenceBindings = {
 } & WebInternalAuthEnv &
   StsBrokerEnv;
 
-function selectedModelRequest(
-  results: D1Result<unknown>[] | undefined
-): PaidModelRequestRow | null {
-  if (!results) return null;
-  const last = results[results.length - 1];
-  const row = last?.results?.[0];
-  return row ? (row as unknown as PaidModelRequestRow) : null;
+function batchRow<T>(results: D1Result<unknown>[] | undefined, index: number): T | null {
+  const row = results?.[index]?.results?.[0];
+  return row ? (row as unknown as T) : null;
 }
 
-/**
- * Production payer resolution: one store selection per model request, signed as the
- * gateway's assignment envelope. Nothing here invents an identity — when the store cannot
- * select a funded candidate for this exact running generation the request is refused.
- */
-
-/** The saved-pool project frozen in the plan of exactly the request that pays this case. */
-async function readPoolProjectFor(db: D1Database, poolRequestId: string): Promise<string | null> {
-  const row = await db
-    .prepare(
-      `SELECT quote.plan FROM paid_benchmark_requests AS request
-      JOIN paid_benchmark_quotes AS quote ON quote.id = request.quote_id
-      WHERE request.id = ? LIMIT 1`
-    )
-    .bind(poolRequestId)
-    .first<{ plan: string }>();
-  if (!row) return null;
+function poolProjectFromPlan(plan: string | null | undefined): string | null {
+  if (typeof plan !== 'string') return null;
   try {
-    const parsed = PaidBenchmarkPlanSchema.safeParse(JSON.parse(row.plan));
+    const parsed = PaidBenchmarkPlanSchema.safeParse(JSON.parse(plan));
     return parsed.success ? parsed.data.projectId : null;
   } catch {
     return null;
   }
 }
 
-/**
- * The run snapshot's benchmark identity: the actor every case runs as and, for platform
- * coverage, the organization a platform call bills. Read from the exact run the case belongs
- * to, never from whichever config row happens to exist.
- */
-async function readRunBenchmarkIdentity(
-  db: D1Database,
-  runId: string
-): Promise<{
-  benchmarkUserId: string | null;
-  benchmarkOrgId: string | null;
-  router: string;
-  repetitions: number;
-} | null> {
-  const row = await db
-    .prepare(
-      `SELECT benchmark_user_id, benchmark_org_id, router, repetitions
-      FROM benchmark_runs WHERE id = ?`
-    )
-    .bind(runId)
-    .first<{
-      benchmark_user_id: string | null;
-      benchmark_org_id: string | null;
-      router: string;
-      repetitions: number;
-    }>();
-  return row
-    ? {
-        benchmarkUserId: row.benchmark_user_id,
-        benchmarkOrgId: row.benchmark_org_id,
-        router: row.router,
-        repetitions: row.repetitions,
-      }
-    : null;
-}
-
-/** The selected pool request's own actor: the member whose allowance funds a pool call. */
-async function readPoolRequestActorUserId(
-  db: D1Database,
-  poolRequestId: string
-): Promise<string | null> {
-  const row = await db
-    .prepare(`SELECT actor_user_id FROM paid_benchmark_requests WHERE id = ?`)
-    .bind(poolRequestId)
-    .first<{ actor_user_id: string | null }>();
-  const actor = row?.actor_user_id?.trim() ?? '';
+function poolActorUserId(actorUserId: string | null | undefined): string | null {
+  const actor = actorUserId?.trim() ?? '';
   return actor.length > 0 ? actor : null;
 }
 
@@ -1026,53 +978,121 @@ export async function createCaseInferenceDeps(
     splitCapabilitySecret !== undefined && splitCapabilitySecret.trim().length > 0
       ? [splitCapabilitySecret]
       : [];
-  const selectPayer: CaseInferencePayerResolver = async ({ invocation, api, modelRequestId }) => {
+  const selectPayer: CaseInferencePayerResolver = async ({
+    invocation,
+    api,
+    modelRequestId,
+    liveRun,
+  }) => {
     const key = caseKeyFromInvocation(invocation);
-    const run = await readPaidCaseRun(env.BENCH_DB, key);
-    if (!run || run.status !== 'running' || run.generation !== invocation.generation) return null;
+    if (liveRun) {
+      if (
+        liveRun.engine_identity !== key.engineIdentity ||
+        liveRun.model !== key.model ||
+        liveRun.variant !== key.variant ||
+        liveRun.rep !== key.rep ||
+        liveRun.case_id !== key.caseId ||
+        liveRun.status !== 'running' ||
+        liveRun.generation !== invocation.generation ||
+        !liveRun.executor_run_id
+      )
+        return null;
+    }
+    const identity = liveRun?.executor_run_id
+      ? await env.BENCH_DB.prepare(
+          `SELECT run.benchmark_user_id, run.benchmark_org_id, run.router, run.repetitions,
+              profile.status AS veto_status
+           FROM benchmark_runs AS run
+           LEFT JOIN benchmark_profiles AS profile
+             ON profile.router = run.router
+            AND profile.engine_identity = ? AND profile.model = ? AND profile.variant = ?
+            AND profile.repetitions = run.repetitions AND profile.status = 'unavailable'
+           WHERE run.id = ?
+           LIMIT 1`
+        )
+          .bind(key.engineIdentity, key.model, key.variant, liveRun.executor_run_id)
+          .first<PayerSelectionIdentityRow>()
+      : await env.BENCH_DB.prepare(
+          `SELECT run.benchmark_user_id, run.benchmark_org_id, run.router, run.repetitions,
+              profile.status AS veto_status
+           FROM benchmark_case_runs AS case_run
+           LEFT JOIN benchmark_runs AS run ON run.id = case_run.executor_run_id
+           LEFT JOIN benchmark_profiles AS profile
+             ON profile.router = run.router
+            AND profile.engine_identity = ? AND profile.model = ? AND profile.variant = ?
+            AND profile.repetitions = run.repetitions AND profile.status = 'unavailable'
+           WHERE case_run.engine_identity = ? AND case_run.model = ? AND case_run.variant = ?
+             AND case_run.rep = ? AND case_run.case_id = ?
+             AND case_run.status = 'running' AND case_run.generation = ?
+             AND case_run.executor_run_id IS NOT NULL
+           LIMIT 1`
+        )
+          .bind(
+            key.engineIdentity,
+            key.model,
+            key.variant,
+            key.engineIdentity,
+            key.model,
+            key.variant,
+            key.rep,
+            key.caseId,
+            invocation.generation
+          )
+          .first<PayerSelectionIdentityRow>();
+    if (
+      !identity ||
+      !identity.benchmark_user_id ||
+      identity.router === null ||
+      identity.repetitions === null
+    )
+      return null;
     // A pair the registry already diagnosed as terminally failed can never be admitted: no
     // selection, no detach of a solvent payer, no billing-failure count. Only this pair is
     // affected; other lanes of the same case continue.
-    if (!run.executor_run_id) return null;
+    if (identity.veto_status !== null) return refused('permanently_failed');
+    const benchmarkUserId = identity.benchmark_user_id;
+    const benchmarkOrgId = identity.benchmark_org_id;
 
     // Select first: only a `selecting` row may be signed, and selection is what copies the
     // winning pool request (or the platform latch) onto the row. Nothing is admitted here —
     // `/internal/case-admit` is the only consumer of an assignment.
-    const identity = await readRunBenchmarkIdentity(env.BENCH_DB, run.executor_run_id);
-    if (!identity || !identity.benchmarkUserId) return null;
-    // The veto is evaluated against this run's own router and repetition count, so a verdict
-    // from another measurement never blocks this one.
-    const veto = await permanentFailureReason(env.BENCH_DB, key, {
-      router: identity.router,
-      repetitions: identity.repetitions,
-    });
-    if (veto) return refused('permanently_failed');
     const assignmentId = crypto.randomUUID();
     const usageId = createUsageId();
-    const selected = await env.BENCH_DB.batch(
-      selectPaidModelRequestPayerStatements(env.BENCH_DB, {
-        key,
-        generation: invocation.generation,
-        modelRequestId,
-        assignmentId,
-        api,
-        executorUserId: identity.benchmarkUserId,
-        usageId,
-        platformOrganizationId: identity.benchmarkOrgId,
-      })
-    );
-    const row = selectedModelRequest(selected);
+    const selectionStatements = selectPaidModelRequestPayerStatements(env.BENCH_DB, {
+      key,
+      generation: invocation.generation,
+      modelRequestId,
+      assignmentId,
+      api,
+      executorUserId: benchmarkUserId,
+      usageId,
+      platformOrganizationId: benchmarkOrgId,
+    });
+    const selected = await env.BENCH_DB.batch([
+      ...selectionStatements,
+      env.BENCH_DB.prepare(
+        `SELECT pool.actor_user_id, quote.plan
+         FROM paid_model_requests AS model
+         LEFT JOIN paid_benchmark_requests AS pool ON pool.id = model.pool_request_id
+         LEFT JOIN paid_benchmark_quotes AS quote ON quote.id = pool.quote_id
+         WHERE model.id = ? LIMIT 1`
+      ).bind(modelRequestId),
+    ]);
+    const row = batchRow<PaidModelRequestRow>(selected, selectionStatements.length - 1);
     if (!row || row.state !== 'selecting') return null;
     if (row.assignment_id !== assignmentId || row.usage_id !== usageId) return null;
     if (row.api !== api) return null;
     // The executor is the run's benchmark identity and the actor is the paying member; they
     // are different accounts for an owner pool, so never compare one to the other.
-    if (row.executor_user_id !== null && row.executor_user_id !== identity.benchmarkUserId)
-      return null;
+    if (row.executor_user_id !== null && row.executor_user_id !== benchmarkUserId) return null;
 
     if (row.platform_covered === 1) {
-      const platformOrgId = row.platform_organization_id ?? identity.benchmarkOrgId;
+      const platformOrgId = row.platform_organization_id ?? benchmarkOrgId;
       if (!platformOrgId || row.pool_request_id !== null) return null;
+      // The guarded platform UPDATE is what stamps the project on a live selection.
+      // Requiring it proves the case was still running when this batch committed; a row
+      // carrying only the stale pre-body snapshot's latch must never be signed.
+      if (row.project_id !== BENCHMARK_PLATFORM_PROJECT_ID) return null;
       const platformAssignment: BenchmarkGatewayAssignment = {
         ...invocation,
         api,
@@ -1081,8 +1101,8 @@ export async function createCaseInferenceDeps(
         requestId: null,
         usageId,
         payer: null,
-        actorUserId: identity.benchmarkUserId,
-        executorUserId: identity.benchmarkUserId,
+        actorUserId: benchmarkUserId,
+        executorUserId: benchmarkUserId,
         platformOrganizationId: platformOrgId,
         projectId: BENCHMARK_PLATFORM_PROJECT_ID,
       };
@@ -1096,7 +1116,7 @@ export async function createCaseInferenceDeps(
         assignmentId,
         usageId,
         requestId: null,
-        executorUserId: identity.benchmarkUserId,
+        executorUserId: benchmarkUserId,
         projectId: BENCHMARK_PLATFORM_PROJECT_ID,
         platformOrganizationId: platformOrgId,
         headers: await assignmentHeaders(platformAssignment, legacySecret),
@@ -1105,9 +1125,13 @@ export async function createCaseInferenceDeps(
 
     if (!row.pool_request_id || !row.owner_type || !row.owner_id) return null;
     if (row.platform_organization_id !== null) return null;
+    const pool = batchRow<{ actor_user_id: string | null; plan: string | null }>(
+      selected,
+      selectionStatements.length
+    );
     // The project must be the one frozen for exactly the request that pays this call, and
     // the store must have stamped that same value on the row the receipt will match.
-    const poolProject = await readPoolProjectFor(env.BENCH_DB, row.pool_request_id);
+    const poolProject = poolProjectFromPlan(pool?.plan);
     if (poolProject === null) return null;
     // The row must already carry exactly this project: the receipt gate compares the stored
     // column, so signing a project the row does not hold would book nothing and could report
@@ -1117,7 +1141,7 @@ export async function createCaseInferenceDeps(
     // The store stamped this row with the selected request's own project and executor; the
     // actor is that request's `actor_user_id` — the member whose allowance funds the call,
     // which for an organization payer is the funding member, never the benchmark executor.
-    const actorUserId = await readPoolRequestActorUserId(env.BENCH_DB, row.pool_request_id);
+    const actorUserId = poolActorUserId(pool?.actor_user_id);
     if (actorUserId === null) return null;
     // A personal payer must be its own actor; the store/contracts enforce the same rule.
     if (row.owner_type === 'user' && actorUserId !== row.owner_id)
@@ -1131,7 +1155,7 @@ export async function createCaseInferenceDeps(
       usageId,
       payer: { type: row.owner_type, id: row.owner_id },
       actorUserId,
-      executorUserId: identity.benchmarkUserId,
+      executorUserId: benchmarkUserId,
       platformOrganizationId: null,
       projectId: poolProject,
     };
@@ -1142,7 +1166,7 @@ export async function createCaseInferenceDeps(
       assignmentId,
       usageId,
       requestId: row.pool_request_id,
-      executorUserId: identity.benchmarkUserId,
+      executorUserId: benchmarkUserId,
       projectId: poolProject,
       platformOrganizationId: null,
       headers: await assignmentHeaders(assignment, legacySecret),
@@ -1346,64 +1370,6 @@ function storedCaseKey(
   };
 }
 
-/** A superseded assignment may only name the payer in its own attempt trail. */
-async function previousPoolRequest(
-  db: D1Database,
-  assignment: BenchmarkGatewayAssignment
-): Promise<{ pool_request_id: string } | null> {
-  return db
-    .prepare(
-      `SELECT pool_request_id FROM paid_model_request_attempts
-       WHERE model_request_id = ? AND assignment_id = ?`
-    )
-    .bind(assignment.modelRequestId, assignment.assignmentId)
-    .first<{ pool_request_id: string }>();
-}
-
-/**
- * The authoritative actor/executor/project for an assignment, or null.
- *
- * - executor: the run's benchmark identity from the run snapshot (`benchmark_user_id`).
- * - actor: for a platform-covered call the platform benchmark identity; for a pool call the
- *   selected request's own `actor_user_id`, i.e. the human member whose allowance funds it
- *   (for an organization payer that is a member, never the benchmark bot).
- * - project: the frozen pool project of that request, or the platform project.
- *
- * Binding all three means an assignment cannot be replayed with a different actor while
- * keeping the payer and executor it was signed with.
- */
-async function authoritativeCaseIdentity(
-  db: D1Database,
-  runId: string,
-  poolRequestId: string | null
-): Promise<{
-  actorUserId: string;
-  executorUserId: string;
-  projectId: string;
-  platformOrgId: string | null;
-} | null> {
-  const runIdentity = await readRunBenchmarkIdentity(db, runId);
-  if (!runIdentity || !runIdentity.benchmarkUserId) return null;
-  if (poolRequestId === null) {
-    if (!runIdentity.benchmarkOrgId) return null;
-    return {
-      actorUserId: runIdentity.benchmarkUserId,
-      executorUserId: runIdentity.benchmarkUserId,
-      projectId: BENCHMARK_PLATFORM_PROJECT_ID,
-      platformOrgId: runIdentity.benchmarkOrgId,
-    };
-  }
-  const poolActor = await readPoolRequestActorUserId(db, poolRequestId);
-  const poolProject = await readPoolProjectFor(db, poolRequestId);
-  if (poolActor === null || poolProject === null) return null;
-  return {
-    actorUserId: poolActor,
-    executorUserId: runIdentity.benchmarkUserId,
-    projectId: poolProject,
-    platformOrgId: null,
-  };
-}
-
 /** Consumes the authenticated gateway's exact assignment before a provider call may start. */
 async function handleCaseAdmit(env: CaseInferenceBindings, body: unknown): Promise<Response> {
   const parsed = BenchmarkCaseAdmitRequestSchema.safeParse(body);
@@ -1412,11 +1378,44 @@ async function handleCaseAdmit(env: CaseInferenceBindings, body: unknown): Promi
   const assignment = parsed.data.assignment;
   const attemptSuperseded = () =>
     jsonResponse({ decision: 'refuse', reason: 'attempt_superseded', retryable: false }, 409);
-  const stored = await readPaidModelRequest(env.BENCH_DB, assignment.modelRequestId);
+  const caseKeyPredicate = `engine_identity = ? AND model = ? AND variant = ? AND rep = ? AND case_id = ?`;
+  const caseKeyBindings = [
+    assignment.engineIdentity,
+    assignment.model,
+    assignment.variant,
+    assignment.repetition,
+    assignment.caseId,
+  ] as const;
+  const initialStatements: D1PreparedStatement[] = [
+    env.BENCH_DB.prepare(`SELECT * FROM paid_model_requests WHERE id = ?`).bind(
+      assignment.modelRequestId
+    ),
+    env.BENCH_DB.prepare(`SELECT * FROM benchmark_case_runs WHERE ${caseKeyPredicate}`).bind(
+      ...caseKeyBindings
+    ),
+    env.BENCH_DB.prepare(
+      `SELECT benchmark_user_id, benchmark_org_id FROM benchmark_runs WHERE id = ?`
+    ).bind(assignment.runId),
+    env.BENCH_DB.prepare(
+      `SELECT pool_request_id FROM paid_model_request_attempts
+       WHERE model_request_id = ? AND assignment_id = ?`
+    ).bind(assignment.modelRequestId, assignment.assignmentId),
+  ];
+  if (assignment.requestId !== null)
+    initialStatements.push(
+      env.BENCH_DB.prepare(
+        `SELECT pool.actor_user_id, quote.plan
+         FROM paid_benchmark_requests AS pool
+         LEFT JOIN paid_benchmark_quotes AS quote ON quote.id = pool.quote_id
+         WHERE pool.id = ? LIMIT 1`
+      ).bind(assignment.requestId)
+    );
+  const initial = await env.BENCH_DB.batch(initialStatements);
+  const stored = batchRow<PaidModelRequestRow>(initial, 0);
   if (!stored) return attemptSuperseded();
   const key = storedCaseKey(stored, assignment);
   if (!key) return attemptSuperseded();
-  const run = await readPaidCaseRun(env.BENCH_DB, key);
+  const run = batchRow<PaidCaseRunRow>(initial, 1);
   if (
     !run ||
     run.status !== 'running' ||
@@ -1430,18 +1429,43 @@ async function handleCaseAdmit(env: CaseInferenceBindings, body: unknown): Promi
   // would let an attempt be re-signed with a different actor.
   let poolRequestId = stored.pool_request_id;
   if (stored.assignment_id !== assignment.assignmentId) {
-    const prior = await previousPoolRequest(env.BENCH_DB, assignment);
+    const prior = batchRow<{ pool_request_id: string }>(initial, 3);
     if (!prior) return attemptSuperseded();
     poolRequestId = prior.pool_request_id || null;
   }
   if (poolRequestId !== assignment.requestId) return attemptSuperseded();
-  const authoritative = await authoritativeCaseIdentity(
-    env.BENCH_DB,
-    run.executor_run_id,
-    poolRequestId
-  );
+  const runIdentity = batchRow<{
+    benchmark_user_id: string | null;
+    benchmark_org_id: string | null;
+  }>(initial, 2);
+  if (!runIdentity || !runIdentity.benchmark_user_id) return attemptSuperseded();
+  let authoritative: {
+    actorUserId: string;
+    executorUserId: string;
+    projectId: string;
+    platformOrgId: string | null;
+  };
+  if (poolRequestId === null) {
+    if (!runIdentity.benchmark_org_id) return attemptSuperseded();
+    authoritative = {
+      actorUserId: runIdentity.benchmark_user_id,
+      executorUserId: runIdentity.benchmark_user_id,
+      projectId: BENCHMARK_PLATFORM_PROJECT_ID,
+      platformOrgId: runIdentity.benchmark_org_id,
+    };
+  } else {
+    const pool = batchRow<{ actor_user_id: string | null; plan: string | null }>(initial, 4);
+    const poolActor = poolActorUserId(pool?.actor_user_id);
+    const poolProject = poolProjectFromPlan(pool?.plan);
+    if (poolActor === null || poolProject === null) return attemptSuperseded();
+    authoritative = {
+      actorUserId: poolActor,
+      executorUserId: runIdentity.benchmark_user_id,
+      projectId: poolProject,
+      platformOrgId: null,
+    };
+  }
   if (
-    !authoritative ||
     assignment.actorUserId !== authoritative.actorUserId ||
     assignment.executorUserId !== authoritative.executorUserId ||
     assignment.projectId !== authoritative.projectId ||
@@ -1493,9 +1517,24 @@ async function handleCaseAdmit(env: CaseInferenceBindings, body: unknown): Promi
   //   signed: the platform pays, so the user attempt must not run and the account must not be
   //   marked failed. The Worker reselects the same model request as a platform call.
   // - the selection was replaced by a newer assignment: the same, through a fresh selection.
-  const racedRow = await readPaidModelRequest(env.BENCH_DB, assignment.modelRequestId);
+  const racedResults = await env.BENCH_DB.batch([
+    env.BENCH_DB.prepare(`SELECT * FROM paid_model_requests WHERE id = ?`).bind(
+      assignment.modelRequestId
+    ),
+    env.BENCH_DB.prepare(`SELECT * FROM benchmark_case_runs WHERE ${caseKeyPredicate}`).bind(
+      ...caseKeyBindings
+    ),
+    env.BENCH_DB.prepare(
+      `SELECT 1 AS blocked FROM paid_model_requests AS outstanding
+       WHERE outstanding.state = 'admitted' AND outstanding.platform_covered = 0
+         AND outstanding.owner_type = ? AND outstanding.owner_id = ?
+         AND outstanding.id <> ?
+       LIMIT 1`
+    ).bind(stored.owner_type, stored.owner_id, assignment.modelRequestId),
+  ]);
+  const racedRow = batchRow<PaidModelRequestRow>(racedResults, 0);
   if (!racedRow || !storedCaseKey(racedRow, assignment)) return attemptSuperseded();
-  const racedRun = await readPaidCaseRun(env.BENCH_DB, key);
+  const racedRun = batchRow<PaidCaseRunRow>(racedResults, 1);
   if (
     !racedRun ||
     racedRun.status !== 'running' ||
@@ -1528,15 +1567,13 @@ async function handleCaseAdmit(env: CaseInferenceBindings, body: unknown): Promi
   //
   // Every other cause (detached pool, inactive request, no eligible candidate) stays the
   // generic retryable pre-provider answer, which carries no money verdict.
-  if (
+  const outstandingBlocked =
     stored.platform_covered === 0 &&
-    (await hasOutstandingPoolPermit(
-      env.BENCH_DB,
-      stored.owner_type,
-      stored.owner_id,
-      assignment.modelRequestId
-    ))
-  )
+    stored.owner_type !== null &&
+    stored.owner_id !== null &&
+    stored.owner_id !== '' &&
+    batchRow<{ blocked: number }>(racedResults, 2) !== null;
+  if (outstandingBlocked)
     return jsonResponse(
       { decision: 'refuse', reason: 'outstanding_receipt', retryable: true },
       409

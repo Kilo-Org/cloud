@@ -1481,7 +1481,7 @@ export function selectPaidModelRequestPayerStatements(
           pool_request_id = NULL, platform_covered = 0, platform_organization_id = NULL,
           api = ?, executor_user_id = ?, project_id = NULL, usage_id = ?, reason = NULL,
           updated_at = ?
-        WHERE id = ? AND state = 'refused'`
+        WHERE id = ? AND state = 'refused' AND ${runGuard}`
       )
       .bind(
         input.assignmentId,
@@ -1489,7 +1489,9 @@ export function selectPaidModelRequestPayerStatements(
         input.executorUserId,
         input.usageId,
         at,
-        input.modelRequestId
+        input.modelRequestId,
+        ...key,
+        input.generation
       ),
     db
       .prepare(
@@ -1499,10 +1501,11 @@ export function selectPaidModelRequestPayerStatements(
           api, executor_user_id, project_id, usage_id, platform_organization_id,
           created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 'selecting', ?, NULL, NULL,
+        SELECT ?, ?, ?, ?, ?, ?, ?, NULL, 'selecting', ?, NULL, NULL,
           COALESCE((SELECT platform_covered FROM benchmark_case_runs
             WHERE ${caseKeyPredicate()}), 0), NULL,
-          ?, ?, ?, ?, ?, ?, ?)
+          ?, ?, ?, ?, ?, ?, ?
+        WHERE ${runGuard}
         ON CONFLICT (id) DO NOTHING`
       )
       .bind(
@@ -1517,7 +1520,9 @@ export function selectPaidModelRequestPayerStatements(
         input.usageId,
         input.platformOrganizationId ?? null,
         at,
-        at
+        at,
+        ...key,
+        input.generation
       ),
     // Platform path: the latch is authoritative; keep the row selecting for the callback.
     db
@@ -1605,10 +1610,10 @@ export function selectPaidModelRequestPayerStatements(
           (SELECT COUNT(*) FROM paid_model_request_attempts AS prior
            WHERE prior.model_request_id = model.id), ?, ?
         FROM paid_model_requests AS model
-        WHERE model.id = ? AND model.state = 'selecting'
+        WHERE model.id = ? AND model.state = 'selecting' AND ${runGuard}
         ON CONFLICT DO NOTHING`
       )
-      .bind(input.assignmentId, at, at, input.modelRequestId),
+      .bind(input.assignmentId, at, at, input.modelRequestId, ...key, input.generation),
     // No eligible candidate: answer as refused, keeping the gateway assignment so the
     // caller can report "no funded payer" rather than sign a stale selection.
     db
@@ -1616,9 +1621,9 @@ export function selectPaidModelRequestPayerStatements(
         `UPDATE paid_model_requests
         SET state = 'refused', reason = 'no_funded_payer', updated_at = ?
         WHERE id = ? AND state = 'selecting' AND owner_type IS NULL
-          AND pool_request_id IS NULL AND platform_covered = 0`
+          AND pool_request_id IS NULL AND platform_covered = 0 AND ${runGuard}`
       )
-      .bind(at, input.modelRequestId),
+      .bind(at, input.modelRequestId, ...key, input.generation),
     db.prepare(`SELECT * FROM paid_model_requests WHERE id = ?`).bind(input.modelRequestId),
   ];
 }

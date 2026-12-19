@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -217,4 +218,36 @@ describe('MCP 2025-11-25 HTTP wire-schema conformance', () => {
       expect(parsedError.isError).toBe(true);
     });
   });
+
+  const runOfficial = process.env['KILO_MCP_RUN_OFFICIAL_CONFORMANCE'] === '1';
+  it.skipIf(!runOfficial)(
+    'passes official @modelcontextprotocol/conformance@0.2.0 (2025-11-25: server-initialize, ping, tools-list)',
+    async () => {
+      await withLoopbackServer(async mcpUrl => {
+        for (const scenario of ['server-initialize', 'ping', 'tools-list']) {
+          const code = await new Promise<number>((resolve, reject) => {
+            const child = spawn(
+              'npx',
+              [
+                '--yes',
+                '@modelcontextprotocol/conformance@0.2.0',
+                'server',
+                '--url',
+                mcpUrl,
+                '--spec-version',
+                '2025-11-25',
+                '--scenario',
+                scenario,
+              ],
+              { stdio: 'inherit' }
+            );
+            child.on('error', reject);
+            child.on('exit', exitCode => resolve(exitCode ?? 1));
+          });
+          expect(code, `conformance scenario ${scenario}`).toBe(0);
+        }
+      });
+    },
+    60_000
+  );
 });

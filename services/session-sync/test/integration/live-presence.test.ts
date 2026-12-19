@@ -1,5 +1,5 @@
 import { SELF, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { eq, isNotNull } from 'drizzle-orm';
+import { eq, inArray, isNotNull } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { SignJWT } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -1589,6 +1589,178 @@ describe('live instance commands', () => {
     await controller.closed;
     replacement.ws.send(JSON.stringify({ type: 'reply', commandID: command.commandID }));
     expect((await replacement.next('error')).body).toMatchObject({ code: 'command_not_found' });
+  });
+
+  it('bulk-expires command routes, resolves HTTP waiters, and leaves live routes intact', async () => {
+    const { principal, stub, runner, controller, instanceID } = await headlessHost();
+    const expiredSocketCommands = Array.from({ length: 32 }, () =>
+      instanceCommand(instanceID, 'expire_me')
+    );
+    for (const command of expiredSocketCommands) {
+      controller.ws.send(JSON.stringify(command));
+      await runner.next('expire_me');
+      await controller.next('command_status');
+    }
+    const httpCommand = instanceCommand(instanceID, 'expire_http');
+    const pending = commandResult(
+      stub.command({ ticket: await ticket(principal, 'controller'), command: httpCommand })
+    );
+    await runner.next('expire_http');
+    const liveCommand = instanceCommand(instanceID, 'keep_alive');
+    controller.ws.send(JSON.stringify(liveCommand));
+    await runner.next('keep_alive');
+    await controller.next('command_status');
+
+    await runInDurableObject(stub, async (instance: SessionPresenceDO, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      db.update(presenceCommandRoutes)
+        .set({ expires_at: Date.now() - 1 })
+        .where(
+          inArray(presenceCommandRoutes.command_id, [
+            ...expiredSocketCommands.map(command => command.commandID),
+            httpCommand.commandID,
+          ])
+        )
+        .run();
+      const exec = vi.spyOn(state.storage.sql, 'exec');
+      try {
+        await instance.alarm();
+        const routeQueries = exec.mock.calls
+          .map(([statement]) => String(statement))
+          .filter(statement => statement.includes('presence_command_routes'));
+        expect(routeQueries.length).toBeGreaterThan(0);
+        expect(routeQueries.length).toBeLessThanOrEqual(4);
+      } finally {
+        exec.mockRestore();
+      }
+      expect(db.select().from(presenceCommandRoutes).all()).toEqual([
+        expect.objectContaining({ command_id: liveCommand.commandID }),
+      ]);
+    });
+
+    const response = await pending;
+    expect(response.status).toBe(202);
+    expect(response.body).toEqual({
+      commandID: httpCommand.commandID,
+      instanceID,
+      status: 'unknown',
+    });
+    const unknowns: string[] = [];
+    for (let index = 0; index < expiredSocketCommands.length; index++) {
+      const frame = await controller.next('command_status');
+      expect(frame.body).toMatchObject({ instanceID, status: 'unknown' });
+      unknowns.push((frame.body as { commandID: string }).commandID);
+    }
+    expect(new Set(unknowns)).toEqual(
+      new Set(expiredSocketCommands.map(command => command.commandID))
+    );
+  });
+
+  it('bulk-deletes routes orphaned before DO wake with bounded SQL queries', async () => {
+    const { stub, runner, controller, instanceID } = await headlessHost();
+    const commands = Array.from({ length: 40 }, () => instanceCommand(instanceID, 'orphan_me'));
+    for (const command of commands) {
+      controller.ws.send(JSON.stringify(command));
+      await runner.next('orphan_me');
+      await controller.next('command_status');
+    }
+    await runInDurableObject(stub, async (_instance, state) => {
+      for (const ws of state.getWebSockets()) {
+        const saved = ws.deserializeAttachment() as { ticket: { role: string } };
+        if (saved.ticket.role === 'runner') ws.serializeAttachment({ corrupt: true });
+      }
+    });
+    const statements = await runInDurableObject(stub, async (_instance, state) => {
+      const exec = vi.spyOn(state.storage.sql, 'exec');
+      const initialize = vi.spyOn(state, 'blockConcurrencyWhile');
+      try {
+        new SessionPresenceDO(state, testEnv);
+        const initialization = initialize.mock.results.at(-1);
+        if (initialization?.type !== 'return')
+          throw new Error('Presence initialization was not captured');
+        await initialization.value;
+        return exec.mock.calls.map(([statement]) => String(statement));
+      } finally {
+        exec.mockRestore();
+        initialize.mockRestore();
+      }
+    });
+    const routeQueries = statements.filter(statement =>
+      statement.includes('presence_command_routes')
+    );
+    expect(routeQueries.length).toBeGreaterThan(0);
+    expect(routeQueries.length).toBeLessThanOrEqual(8);
+    await runInDurableObject(stub, async (_instance, state) => {
+      expect(
+        drizzle(state.storage, { logger: false }).select().from(presenceCommandRoutes).all()
+      ).toEqual([]);
+    });
+    const unknowns: string[] = [];
+    for (let index = 0; index < commands.length; index++) {
+      const frame = await controller.next('command_status');
+      expect(frame.body).toMatchObject({ instanceID, status: 'unknown' });
+      unknowns.push((frame.body as { commandID: string }).commandID);
+    }
+    expect(new Set(unknowns)).toEqual(new Set(commands.map(command => command.commandID)));
+  });
+
+  it('wakes an empty command-route table with a single probe query', async () => {
+    const { stub } = await headlessHost();
+    const statements = await runInDurableObject(stub, async (_instance, state) => {
+      const exec = vi.spyOn(state.storage.sql, 'exec');
+      const initialize = vi.spyOn(state, 'blockConcurrencyWhile');
+      try {
+        new SessionPresenceDO(state, testEnv);
+        const initialization = initialize.mock.results.at(-1);
+        if (initialization?.type !== 'return')
+          throw new Error('Presence initialization was not captured');
+        await initialization.value;
+        return exec.mock.calls.map(([statement]) => String(statement));
+      } finally {
+        exec.mockRestore();
+        initialize.mockRestore();
+      }
+    });
+    const routeQueries = statements.filter(statement =>
+      statement.includes('presence_command_routes')
+    );
+    expect(routeQueries).toHaveLength(1);
+  });
+
+  it('clears command routes on wake when no sockets are active', async () => {
+    const { stub, runner, controller, instanceID } = await headlessHost();
+    const command = instanceCommand(instanceID, 'orphan_me');
+    controller.ws.send(JSON.stringify(command));
+    await runner.next('orphan_me');
+    await controller.next('command_status');
+    await runInDurableObject(stub, async (_instance, state) => {
+      for (const ws of state.getWebSockets()) ws.serializeAttachment({ corrupt: true });
+    });
+    const statements = await runInDurableObject(stub, async (_instance, state) => {
+      const exec = vi.spyOn(state.storage.sql, 'exec');
+      const initialize = vi.spyOn(state, 'blockConcurrencyWhile');
+      try {
+        new SessionPresenceDO(state, testEnv);
+        const initialization = initialize.mock.results.at(-1);
+        if (initialization?.type !== 'return')
+          throw new Error('Presence initialization was not captured');
+        await initialization.value;
+        return exec.mock.calls.map(([statement]) => String(statement));
+      } finally {
+        exec.mockRestore();
+        initialize.mockRestore();
+      }
+    });
+    const routeQueries = statements.filter(statement =>
+      statement.includes('presence_command_routes')
+    );
+    expect(routeQueries.length).toBeGreaterThan(0);
+    expect(routeQueries.length).toBeLessThanOrEqual(2);
+    await runInDurableObject(stub, async (_instance, state) => {
+      expect(
+        drizzle(state.storage, { logger: false }).select().from(presenceCommandRoutes).all()
+      ).toEqual([]);
+    });
   });
 });
 

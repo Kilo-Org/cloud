@@ -313,62 +313,60 @@ const screenshotValueSchema = z.looseObject({
   text: z.string().optional(),
 });
 
-const getToolResultValue = (
-  event: ToolResultEvent,
-  toolCall: ToolCallEvent,
-  supportsImages: boolean
-) => {
-  if (toolCall.name !== 'kilo_browser_take_screenshot') {
-    return event.value;
-  }
+type ScreenshotValue = z.infer<typeof screenshotValueSchema>;
 
-  const screenshot = screenshotValueSchema.safeParse(event.value);
-
-  return screenshot.success
-    ? {
-        mediaType: screenshot.data.mediaType,
-        note: supportsImages
-          ? 'Screenshot attached as an image input.'
-          : 'Screenshot captured, but this model cannot receive image inputs.',
-        ...(screenshot.data.text === undefined ? {} : { text: screenshot.data.text }),
-      }
-    : event.value;
-};
-
-const toToolResultContent = (
-  event: ToolResultEvent,
-  toolCall: ToolCallEvent,
-  supportsImages: boolean
-): string =>
-  JSON.stringify(
-    event.ok
-      ? { ok: true, value: getToolResultValue(event, toolCall, supportsImages) }
-      : { error: event.error ?? 'The tool call failed.', ok: false }
-  );
-
-const toScreenshotMessage = (
+const getScreenshotValue = (
   event: ToolResultEvent,
   toolCall: ToolCallEvent
-): KiloGatewayChatMessage | undefined => {
+): ScreenshotValue | undefined => {
   if (!event.ok || toolCall.name !== 'kilo_browser_take_screenshot') {
     return undefined;
   }
 
   const screenshot = screenshotValueSchema.safeParse(event.value);
 
-  return screenshot.success
-    ? {
-        content: [
-          {
-            text: screenshot.data.text ?? 'Screenshot from kilo_browser_take_screenshot.',
-            type: 'text',
-          },
-          { image_url: { url: screenshot.data.dataUrl }, type: 'image_url' },
-        ],
-        role: 'user',
-      }
-    : undefined;
+  return screenshot.success ? screenshot.data : undefined;
 };
+
+const getToolResultValue = (
+  event: ToolResultEvent,
+  supportsImages: boolean,
+  screenshot: ScreenshotValue | undefined
+) => {
+  if (screenshot === undefined) {
+    return event.value;
+  }
+
+  return {
+    mediaType: screenshot.mediaType,
+    note: supportsImages
+      ? 'Screenshot attached as an image input.'
+      : 'Screenshot captured, but this model cannot receive image inputs.',
+    ...(screenshot.text === undefined ? {} : { text: screenshot.text }),
+  };
+};
+
+const toToolResultContent = (
+  event: ToolResultEvent,
+  supportsImages: boolean,
+  screenshot: ScreenshotValue | undefined
+): string =>
+  JSON.stringify(
+    event.ok
+      ? { ok: true, value: getToolResultValue(event, supportsImages, screenshot) }
+      : { error: event.error ?? 'The tool call failed.', ok: false }
+  );
+
+const toScreenshotMessage = (screenshot: ScreenshotValue): KiloGatewayChatMessage => ({
+  content: [
+    {
+      text: screenshot.text ?? 'Screenshot from kilo_browser_take_screenshot.',
+      type: 'text',
+    },
+    { image_url: { url: screenshot.dataUrl }, type: 'image_url' },
+  ],
+  role: 'user',
+});
 
 const appendToolResultMessages = ({
   event,
@@ -381,16 +379,16 @@ const appendToolResultMessages = ({
   readonly supportsImages: boolean;
   readonly toolCall: ToolCallEvent;
 }): void => {
+  const screenshot = getScreenshotValue(event, toolCall);
+
   messages.push({
-    content: toToolResultContent(event, toolCall, supportsImages),
+    content: toToolResultContent(event, supportsImages, screenshot),
     role: 'tool',
     tool_call_id: getProviderToolCallId(toolCall),
   });
 
-  const screenshotMessage = toScreenshotMessage(event, toolCall);
-
-  if (supportsImages && screenshotMessage !== undefined) {
-    messages.push(screenshotMessage);
+  if (supportsImages && screenshot !== undefined) {
+    messages.push(toScreenshotMessage(screenshot));
   }
 };
 
@@ -426,10 +424,6 @@ const getCompactionSummaryGatewayMessage = (
 });
 
 const getToolCallArguments = (toolCall: ToolCallEvent): string => {
-  if ('source' in toolCall) {
-    return JSON.stringify(toolCall.arguments);
-  }
-
   if ('arguments' in toolCall) {
     return JSON.stringify(toolCall.arguments);
   }

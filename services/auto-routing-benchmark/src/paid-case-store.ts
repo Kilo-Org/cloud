@@ -1819,25 +1819,6 @@ export function acceptPaidAttemptUsageStatements(
       ),
     db
       .prepare(
-        // O(1) idempotent delta: statement 0 changes exactly one row only when the receipt
-        // is newly inserted, so a replay or mismatched receipt never adds to the total.
-        // The amount is read by the receipt's primary key instead of rescanning the
-        // request's usage rows.
-        `UPDATE paid_benchmark_requests
-        SET charged_microdollars = charged_microdollars + (
-            SELECT usage.microdollars FROM paid_attempt_usage AS usage
-            WHERE usage.usage_id = ?
-          ),
-          updated_at = ?
-        WHERE id = (
-            SELECT NULLIF(usage.request_id, '') FROM paid_attempt_usage AS usage
-            WHERE usage.usage_id = ?
-          )
-          AND changes() = 1`
-      )
-      .bind(input.usageId, at, input.usageId),
-    db
-      .prepare(
         `UPDATE paid_model_requests SET state = 'completed', updated_at = ?
         WHERE id = (
             SELECT model_request_id FROM paid_attempt_usage WHERE usage_id = ?
@@ -2987,8 +2968,12 @@ export async function readPaidBenchmarkRequest(
   db: D1Database,
   requestId: string
 ): Promise<PaidBenchmarkRequestRow | null> {
+  // Spend comes from canonical receipts (`IX_paid_attempt_usage_request` bounds the seek).
   return db
-    .prepare(`SELECT * FROM paid_benchmark_requests WHERE id = ?`)
+    .prepare(
+      `SELECT request.id, request.owner_type, request.owner_id, request.organization_id, request.router, request.router_id, request.pool_version, request.engine_identity, request.status, request.quote_id, request.estimate_microdollars, request.maximum_microdollars,
+        COALESCE((SELECT SUM(usage.microdollars) FROM paid_attempt_usage AS usage WHERE usage.request_id = request.id AND usage.platform_covered = 0), 0) AS charged_microdollars, request.plan_cases, request.staged_cases, request.last_staged_at, request.pause_reason, request.actor_user_id, request.context, request.created_at, request.updated_at, request.activated_at, request.paused_at, request.completed_at, request.failure_reason, request.failure_retryable FROM paid_benchmark_requests AS request WHERE request.id = ?`
+    )
     .bind(requestId)
     .first<PaidBenchmarkRequestRow>();
 }
@@ -3818,6 +3803,15 @@ export function decodeProgressCursor(cursor: string): [string, string, string, n
   return [parsed[0], parsed[1], parsed[2], parsed[3] as number, parsed[4]];
 }
 
+/** Live `queued`/`running` case status comes from the canonical `benchmark_case_runs` row; terminal statuses stay authoritative. */
+export function liveRequestCaseStatusSql(alias: string): string {
+  const rc = `${alias}.`;
+  return `CASE WHEN ${rc}status NOT IN ('queued', 'running') THEN ${rc}status WHEN EXISTS (
+    SELECT 1 FROM benchmark_case_runs AS run WHERE run.engine_identity = ${rc}engine_identity AND run.model = ${rc}model AND run.variant = ${rc}variant
+      AND run.rep = ${rc}rep AND run.case_id = ${rc}case_id AND run.status = 'running'
+      AND (${rc}generation IS NULL OR run.generation = ${rc}generation)) THEN 'running' ELSE 'queued' END`;
+}
+
 /**
  * Shared recursive pair skip-scan over the requested rows' staged cases. Materializes only
  * `(request_id, engine_identity, model, variant)` pairs that have both a live staged row
@@ -4002,16 +3996,16 @@ export async function readPaidBenchmarkProgressSnapshot(
       .bind(input.requestId),
     db
       .prepare(
-        `SELECT status, COUNT(*) AS count FROM paid_benchmark_request_cases
-        WHERE request_id = ? GROUP BY status`
+        `SELECT ${liveRequestCaseStatusSql('rc')} AS status, COUNT(*) AS count FROM paid_benchmark_request_cases AS rc
+        WHERE rc.request_id = ? GROUP BY 1`
       )
       .bind(input.requestId),
     db
       .prepare(
-        `SELECT engine_identity, model, variant, rep, case_id, status, covered_by_kilo, reason
-        FROM paid_benchmark_request_cases
-        WHERE request_id = ? ${cursorPredicate}
-        ORDER BY engine_identity, model, variant, rep, case_id LIMIT ?`
+        `SELECT rc.engine_identity, rc.model, rc.variant, rc.rep, rc.case_id, ${liveRequestCaseStatusSql('rc')} AS status, rc.covered_by_kilo, rc.reason
+        FROM paid_benchmark_request_cases AS rc
+        WHERE rc.request_id = ? ${cursorPredicate}
+        ORDER BY rc.engine_identity, rc.model, rc.variant, rc.rep, rc.case_id LIMIT ?`
       )
       .bind(input.requestId, ...cursorBindings, limit + 1),
     // Billed and pending are scoped to THIS request only: `usage.request_id` for a pool
@@ -4096,7 +4090,7 @@ export async function readPaidBenchmarkProgressSnapshot(
     id: request.id,
     estimateMicrodollars: request.estimate_microdollars,
     maximumMicrodollars: request.maximum_microdollars,
-    chargedMicrodollars: request.charged_microdollars,
+    chargedMicrodollars: usageRows.reduce((sum, row) => sum + Number(row.billed_microdollars), 0),
     billedModelRequests: usageTotals.billed,
     kiloCoveredModelRequests: usageTotals.covered,
     kiloCoveredMicrodollars: usageTotals.coveredMicrodollars,

@@ -305,6 +305,22 @@ describe('admin request reads', () => {
     expect(request.payers).toHaveLength(4);
   });
 
+  it('reports live running status and counts from the canonical case run', async () => {
+    insertRequest();
+    insertCase(REQUEST, 'case-1', 'queued');
+    const listed = await listPaidBenchmarkAdminRequests(db, { router: 'efficient' });
+    expect(listed.requests[0].counts).toEqual({
+      queued: 0,
+      running: 1,
+      reused: 0,
+      done: 0,
+      failed: 0,
+      paused: 0,
+    });
+    const progress = await readPaidBenchmarkAdminProgress(db, { requestId: REQUEST });
+    expect(progress.cases.map(entry => entry.status)).toEqual(['running']);
+  });
+
   it('keeps pre-join owner charges when Kilo covers the rest of the case', async () => {
     // A request paused because a payer lost funds: the owner keeps every charge billed
     // before Kilo joined, and only the covered receipt is reported as Kilo's.

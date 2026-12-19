@@ -13,6 +13,7 @@ import { deliverPaidCaseCancellations } from './run';
 import {
   decodeProgressCursor,
   encodeProgressCursor,
+  liveRequestCaseStatusSql,
   paidCaseRunId,
   paidCoveragePairsCteSql,
   pausePaidBenchmarkRequestStatements,
@@ -35,12 +36,17 @@ const MAX_LIMIT = 100;
 
 const ADMIN_REQUEST_COLUMNS = `id, owner_type, owner_id, organization_id, router, router_id,
   status, created_at, activated_at, paused_at, completed_at, estimate_microdollars,
-  maximum_microdollars, charged_microdollars, pause_reason, actor_user_id, failure_reason,
-  failure_retryable`;
+  maximum_microdollars, pause_reason, actor_user_id, failure_reason, failure_retryable`;
 
 type AdminRequestRow = Omit<
   PaidBenchmarkRequestRow,
-  'quote_id' | 'pool_version' | 'engine_identity' | 'context' | 'updated_at' | 'last_staged_at'
+  | 'charged_microdollars'
+  | 'quote_id'
+  | 'pool_version'
+  | 'engine_identity'
+  | 'context'
+  | 'updated_at'
+  | 'last_staged_at'
 >;
 
 type AdminCaseCounts = PaidBenchmarkAdminRequest['counts'];
@@ -347,8 +353,8 @@ export async function listPaidBenchmarkAdminRequests(
   const [counts, user, cover, payers, detachRows] = await Promise.all([
     db
       .prepare(
-        `SELECT request_id, status, COUNT(*) AS count FROM paid_benchmark_request_cases
-        WHERE request_id IN (${placeholders}) GROUP BY request_id, status`
+        `SELECT rc.request_id AS request_id, ${liveRequestCaseStatusSql('rc')} AS status, COUNT(*) AS count
+        FROM paid_benchmark_request_cases AS rc WHERE rc.request_id IN (${placeholders}) GROUP BY 1, 2`
       )
       .bind(...requestIds)
       .all<{ request_id: string; status: string; count: number }>(),
@@ -486,16 +492,16 @@ export async function readPaidBenchmarkAdminProgress(
       .bind(input.requestId),
     db
       .prepare(
-        `SELECT status, COUNT(*) AS count FROM paid_benchmark_request_cases
-        WHERE request_id = ? GROUP BY status`
+        `SELECT ${liveRequestCaseStatusSql('rc')} AS status, COUNT(*) AS count FROM paid_benchmark_request_cases AS rc
+        WHERE rc.request_id = ? GROUP BY 1`
       )
       .bind(input.requestId),
     db
       .prepare(
-        `SELECT engine_identity, model, variant, rep, case_id, status, covered_by_kilo, reason
-        FROM paid_benchmark_request_cases
-        WHERE request_id = ? ${cursorPredicate}
-        ORDER BY engine_identity, model, variant, rep, case_id LIMIT ?`
+        `SELECT rc.engine_identity, rc.model, rc.variant, rc.rep, rc.case_id, ${liveRequestCaseStatusSql('rc')} AS status, rc.covered_by_kilo, rc.reason
+        FROM paid_benchmark_request_cases AS rc
+        WHERE rc.request_id = ? ${cursorPredicate}
+        ORDER BY rc.engine_identity, rc.model, rc.variant, rc.rep, rc.case_id LIMIT ?`
       )
       .bind(input.requestId, ...cursorBindings, limit + 1),
     db.prepare(perCaseUsageCoverageSql('r.id = ?1')).bind(input.requestId),

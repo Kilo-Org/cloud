@@ -42,6 +42,7 @@ import {
   PAID_CASE_BATCH_LIMIT,
   pausePaidBenchmarkRequestStatements,
   platformCoverageStatements,
+  readActiveRequestLiveness,
   readPaidBenchmarkProgress,
   readPaidBenchmarkRequest,
   readPaidCasePayers,
@@ -984,6 +985,47 @@ describe('usage receipts', () => {
     await seedRequest(db, 'request-a', alice);
     await enqueue(db, 'request-a');
     await claim(db, { runId: 'run-1', token: 'token-1' });
+  });
+
+  it('derives spend from canonical usage receipts even when the stored mirror drifts', async () => {
+    const run = await caseRun(db);
+    const paid = await payModelRequest(db, {
+      generation: run.generation,
+      modelRequestId: UUID_1,
+    });
+    await acceptUsage(db, {
+      assignmentId: paid.assignmentId,
+      usageId: USAGE_1,
+      owner: alice,
+      microdollars: 40,
+      generation: run.generation,
+    });
+    // A stale or hostile mirror value must not affect either the request or progress totals.
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_requests SET charged_microdollars = 999 WHERE id = 'request-a'`
+      )
+      .run();
+    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(40);
+    const progress = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
+    if (progress.status === 'empty') throw new Error('expected progress');
+    expect(progress.chargedMicrodollars).toBe(40);
+  });
+
+  it('derives live running case status from canonical case runs', async () => {
+    // The staging mirror stays `queued`, but the canonical run is already running.
+    expect(await caseRun(db)).toMatchObject({ status: 'running' });
+    expect(
+      sqlite
+        .prepare(`SELECT status FROM paid_benchmark_request_cases WHERE request_id = 'request-a'`)
+        .get()
+    ).toEqual({ status: 'queued' });
+    const progress = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
+    if (progress.status === 'empty') throw new Error('expected progress');
+    expect(progress.counts).toMatchObject({ queued: 0, running: 1 });
+    expect(progress.cases.map(entry => entry.status)).toEqual(['running']);
+    // The live count stays consistent with the liveness probe used for settlement.
+    expect((await readActiveRequestLiveness(db, 'request-a')).live).toBe(true);
   });
 
   it('records usage once per stored native usage id and totals it by delta', async () => {

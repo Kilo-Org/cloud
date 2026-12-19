@@ -34,7 +34,11 @@ import { isRetiredSandboxAllocation } from '../sandbox-selection.js';
 import type { V1Provider, V1ResolvedPlacement, V1Size } from './admission.js';
 import { PROVIDER_SIZES } from './admission.js';
 import { conflict, forbidden, invalid, unavailable } from './errors.js';
-import { GcpKmsIntegrityError, GcpKmsRejectedError } from '@kilocode/encryption';
+import {
+  aadBoundGcpKmsEnvelopeSchema,
+  GcpKmsIntegrityError,
+  GcpKmsRejectedError,
+} from '@kilocode/encryption';
 import type { Env } from '../types.js';
 import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 import { getWorktreeWorkspacePath } from '../workspace.js';
@@ -339,6 +343,11 @@ async function resolveProfile(
     throw error;
   }
   const encrypted = merged.encryptedSecrets ?? {};
+  for (const envelope of Object.values(encrypted)) {
+    if ('scheme' in envelope && !aadBoundGcpKmsEnvelopeSchema.safeParse(envelope).success) {
+      throw conflict('secrets_unreadable', 'The stored secrets cannot be read. Save them again.');
+    }
+  }
   let secrets: Record<string, string>;
   try {
     secrets = Object.keys(encrypted).length === 0 ? {} : await deps.decryptSecrets(encrypted);

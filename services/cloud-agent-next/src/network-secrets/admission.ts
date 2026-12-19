@@ -282,10 +282,9 @@ export function matchNetworkSecret<G extends NetworkSecretAuthority>(
 }
 
 /**
- * The Cloudflare container path: the Worker decrypts the envelope for one outbound request. A
- * legacy envelope opens in the admission queue with the cached RSA path. A KMS envelope opens
- * after the queue releases, then a second admission confirms the same live grant still holds the
- * same envelope before the value is released.
+ * The Cloudflare container path: the Worker decrypts the envelope for one outbound request. Both
+ * legacy RSA and KMS envelopes open after the admission queue releases, then a second admission
+ * confirms the same live grant still holds the same envelope before the value is released.
  */
 export async function admitNetworkSecretCredential<
   G extends NetworkSecretAuthority,

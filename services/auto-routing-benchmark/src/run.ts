@@ -982,12 +982,16 @@ export async function publishPlatformRoutingTable(
   // results is ineligible on the agentic routes only and keeps serving every other route
   // with the measurement it has. Before the probe revision is active nothing is filtered.
   const probesActive = router === 'efficient' && ACTIVE_MEASUREMENT_REVISION >= PROBE_REVISION;
-  const ineligible = probesActive
-    ? await pairsMissingProbeResults(env.BENCH_DB, {
-        entries: readyEntries,
-        revision: PROBE_REVISION,
-      })
-    : new Set<string>();
+  const [ineligible, summaries, perCaseResults] = await Promise.all([
+    probesActive
+      ? pairsMissingProbeResults(env.BENCH_DB, {
+          entries: readyEntries,
+          revision: PROBE_REVISION,
+        })
+      : Promise.resolve(new Set<string>()),
+    getSummariesForRuns(env.BENCH_DB, [...new Set(readyEntries.map(r => r.runId))]),
+    getRoutingCaseResultsForEntries(env.BENCH_DB, readyEntries),
+  ]);
   if (ineligible.size > 0) {
     console.log(
       JSON.stringify({
@@ -997,10 +1001,6 @@ export async function publishPlatformRoutingTable(
       })
     );
   }
-  const [summaries, perCaseResults] = await Promise.all([
-    getSummariesForRuns(env.BENCH_DB, [...new Set(readyEntries.map(r => r.runId))]),
-    getRoutingCaseResultsForEntries(env.BENCH_DB, readyEntries),
-  ]);
   const view = agenticEligibilityView({
     active: probesActive,
     ineligible,

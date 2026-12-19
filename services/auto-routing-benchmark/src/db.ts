@@ -2214,11 +2214,19 @@ export async function countProbeCaseResults(
   params: { pairs: readonly ProbeCasePair[]; caseIds: readonly string[]; revision: number }
 ): Promise<ProbeCaseCount[]> {
   if (params.pairs.length === 0 || params.caseIds.length === 0) return [];
+  const seen = new Set<string>();
+  const uniquePairs: ProbeCasePair[] = [];
+  for (const pair of params.pairs) {
+    const key = `${pair.runId}\u0000${pair.model}\u0000${pair.variant}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    uniquePairs.push(pair);
+  }
   const caseIds = JSON.stringify(params.caseIds);
   const counts = new Map<string, ProbeCaseCount>();
   const statements: D1PreparedStatement[] = [];
-  for (let offset = 0; offset < params.pairs.length; offset += PROBE_CASE_PAIR_BATCH_SIZE) {
-    const batch = params.pairs.slice(offset, offset + PROBE_CASE_PAIR_BATCH_SIZE);
+  for (let offset = 0; offset < uniquePairs.length; offset += PROBE_CASE_PAIR_BATCH_SIZE) {
+    const batch = uniquePairs.slice(offset, offset + PROBE_CASE_PAIR_BATCH_SIZE);
     statements.push(
       db
         .prepare(probeCaseCountStatement(batch.length))

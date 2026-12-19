@@ -436,16 +436,16 @@ async function optimizeRegistryThresholds(
   if (readyEntries.length === 0) return null;
   const policy = resolveEffectivePolicy(config);
   const probesActive = router === 'efficient' && ACTIVE_MEASUREMENT_REVISION >= PROBE_REVISION;
-  const ineligible = probesActive
-    ? await pairsMissingProbeResults(env.BENCH_DB, {
-        entries: readyEntries,
-        revision: PROBE_REVISION,
-      })
-    : new Set<string>();
-  const pairs = dropIneligibleAgenticResults(
-    await getRoutingCaseResultsForEntries(env.BENCH_DB, readyEntries),
-    ineligible
-  );
+  const [ineligible, results] = await Promise.all([
+    probesActive
+      ? pairsMissingProbeResults(env.BENCH_DB, {
+          entries: readyEntries,
+          revision: PROBE_REVISION,
+        })
+      : Promise.resolve(new Set<string>()),
+    getRoutingCaseResultsForEntries(env.BENCH_DB, readyEntries),
+  ]);
+  const pairs = dropIneligibleAgenticResults(results, ineligible);
   return optimizeThresholdPolicy({
     router,
     referencePolicy: {

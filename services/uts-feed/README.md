@@ -101,14 +101,35 @@ this Worker's deployed name as `props.caller`) and serves (`src/revocation.ts`):
 Transports (`@kilocode/uts-contracts`, the shapes of `@kilocode/verify`'s ports):
 
 - Workers bind the named entrypoint `FeedReader` (`jwks()`, `head()`, `list(hash)`,
-  `lists(hashes)`, `bootstrap()`) with their own deployed name as `props.caller`;
+  `lists(hashes)`, `widgetRevocations(sids, options?)`, `bootstrap()`) with their own
+  deployed name as `props.caller`;
   `services/uts/test/repo` fails any other caller
-  value. The production feed admits only `cloud-agent-next`, `event-service`, `git-token-service`,
-  `kilo-ai-attribution` (key set, head, list, lists and bootstrap only), `kilo-chat`, `kilo-mcp`,
-  `notifications`, `session-ingest`, `session-sync`, `sts` (key set, head, list, lists and
-  bootstrap only), and `user-data-export`. Local development accepts any well-formed caller name
-  except that `sts`, `sts-local`, and `kilo-ai-attribution` stay limited to the five verifier
-  methods. `feedReaderSources(binding)` adapts the answers to the verifier's ports.
+  value. The production feed admits `auto-routing`, `cloud-agent-next`, `event-service`,
+  `git-token-service`, `kilo-chat`, `latency-ingest`, `kilo-mcp`, `notifications`,
+  `session-ingest`, `session-sync`, and `user-data-export`, plus the verifier-only callers
+  `kilo-ai-attribution`, `sts`, and `internal-read-proxy`, which are limited to the five verifier
+  methods (`jwks`, `head`, `list`, `lists`, `bootstrap`). Outside production any well-formed caller
+  is admitted, except that `kilo-ai-attribution` and `sts` stay limited to those five methods in
+  every environment, `sts-local` and `internal-read-proxy-local` are limited to them outside
+  production/only in development respectively, and `internal-read-proxy` is production only.
+  Verifier-only callers never reach `widgetRevocations`.
+- **Widget-grant revocations** (`FeedReader.widgetRevocations(sids, options?, auth?)`):
+  - reads widget-grant status through the mint Worker's `WidgetGrantReads.status`, restricted
+    in production to `notifications`;
+  - requires an authenticated token with scope `uts-feed:widget-revocations.read` when
+    `auth` is presented;
+  - refuses malformed `sids`; and
+  - answers retryable `unavailable` when the `UTS_WIDGET_GRANTS` binding is absent or the read
+    fails (or exceeds the per-batch guard), normalizing the mint's plain `unavailable` to carry
+    `retryAfterSeconds`.
+- **Auth gate.** Every `FeedReader` method takes a trailing `auth` argument. Legacy
+  `ctx.props.caller` admission always runs first; an absent `auth` preserves the tokenless path.
+  A presented token must verify as an STS token for the method's required scope
+  (`uts-feed:revocation.read` for `jwks`, `head`, `list`, `lists`, and `bootstrap`;
+  `uts-feed:widget-revocations.read` for `widgetRevocations`) with a workload identical to
+  `ctx.props.caller`. Malformed or refused tokens answer `refused`, while a verifier 503 or
+  unconfigured STS issuer answers `unavailable` with `retryAfterSeconds`. Tokens are never
+  logged. `feedReaderSources(binding)` adapts the answers to the verifier's ports.
 - HTTPS (`httpsFeedSources(origin, fetcher)`): `GET /revocation/head` (`application/jwt`),
   `GET /revocation/list/<hash>`, `GET /revocation/lists?hashes=<hash>,<hash>` (NDJSON, one list
   JSON or `null` per hash in request order), `GET /revocation/bootstrap`

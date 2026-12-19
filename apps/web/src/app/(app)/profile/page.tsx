@@ -13,7 +13,13 @@ import {
   userOrRedirect,
 } from '@kilocode/web-shared/lib/user/server';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
-import { getOAuthDisplayNames } from '@/lib/user';
+import { getInitialAuthProvider, getOAuthDisplayNames } from '@/lib/user';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  openAiChatGptPersonalOwner,
+  readOpenAiChatGptConnectionRow,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
+import { ChatGptConnectBanner } from '@/components/chatgpt/ChatGptConnectBanner';
 import { getExtensionUrl } from '@/components/auth/getExtensionUrl';
 import { cookies } from 'next/headers';
 import CreditPurchaseOptions from '@/components/payment/CreditPurchaseOptions';
@@ -66,6 +72,18 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
   const oauthDisplayNames = await getOAuthDisplayNames(user.id);
   const githubOAuthDisplayName = oauthDisplayNames.get('github') ?? null;
 
+  let shouldOfferChatGptConnect = false;
+  if (!user.personal_account_disabled) {
+    const initialAuthProvider = await getInitialAuthProvider(user.id);
+    if (initialAuthProvider === 'openai') {
+      const existingConnectionRow = await readOpenAiChatGptConnectionRow(
+        db,
+        openAiChatGptPersonalOwner(user.id)
+      );
+      shouldOfferChatGptConnect = existingConnectionRow === null;
+    }
+  }
+
   const isDevelopment = process.env.NODE_ENV === 'development';
   const isKiloPassUiEnabled =
     isDevelopment || (await isFeatureFlagEnabled('kilo-pass-ui', user.id));
@@ -82,6 +100,7 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
   return (
     // NOTE: When making changes to this structure, make sure to also update the structure in the loading.tsx file
     <PageLayout title="Profile">
+      {shouldOfferChatGptConnect && <ChatGptConnectBanner />}
       <div className="flex w-full flex-col gap-4 lg:flex-row">
         <Card className="flex-1 rounded-xl shadow-sm">
           <CardContent className="p-6">

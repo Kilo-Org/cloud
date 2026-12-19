@@ -203,6 +203,7 @@ import {
   createOrUpdateUser,
   getAllUserProviders,
   getCrossAccountEmailConflicts,
+  getInitialAuthProvider,
   getUserAuthProviders,
   linkAccountToExistingUser,
   linkAuthProviderToUser,
@@ -11159,6 +11160,64 @@ describe('User', () => {
 
       expect(result.success).toBe(true);
       if (result.success) expect(result.user.signup_ip).toBe('203.0.113.44');
+    });
+  });
+
+  describe('getInitialAuthProvider', () => {
+    test('returns null when the user has no auth provider rows', async () => {
+      const user = await insertTestUser();
+
+      expect(await getInitialAuthProvider(user.id)).toBeNull();
+    });
+
+    test('returns the earliest auth provider by created_at', async () => {
+      const googleFirstUser = await insertTestUser();
+      await db.insert(user_auth_provider).values([
+        {
+          kilo_user_id: googleFirstUser.id,
+          provider: 'google',
+          provider_account_id: `google-initial-${googleFirstUser.id}`,
+          email: googleFirstUser.google_user_email,
+          avatar_url: '',
+          hosted_domain: null,
+          created_at: '2026-01-01T00:00:00.000Z',
+        },
+        {
+          kilo_user_id: googleFirstUser.id,
+          provider: 'openai',
+          provider_account_id: `openai-linked-${googleFirstUser.id}`,
+          email: googleFirstUser.google_user_email,
+          avatar_url: '',
+          hosted_domain: null,
+          created_at: '2026-01-02T00:00:00.000Z',
+        },
+      ]);
+
+      expect(await getInitialAuthProvider(googleFirstUser.id)).toBe('google');
+
+      const openAiFirstUser = await insertTestUser();
+      await db.insert(user_auth_provider).values([
+        {
+          kilo_user_id: openAiFirstUser.id,
+          provider: 'openai',
+          provider_account_id: `openai-initial-${openAiFirstUser.id}`,
+          email: openAiFirstUser.google_user_email,
+          avatar_url: '',
+          hosted_domain: null,
+          created_at: '2026-01-01T00:00:00.000Z',
+        },
+        {
+          kilo_user_id: openAiFirstUser.id,
+          provider: 'github',
+          provider_account_id: `github-linked-${openAiFirstUser.id}`,
+          email: openAiFirstUser.google_user_email,
+          avatar_url: '',
+          hosted_domain: null,
+          created_at: '2026-01-02T00:00:00.000Z',
+        },
+      ]);
+
+      expect(await getInitialAuthProvider(openAiFirstUser.id)).toBe('openai');
     });
   });
 });

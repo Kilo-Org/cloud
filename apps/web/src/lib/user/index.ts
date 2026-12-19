@@ -207,7 +207,7 @@ import {
   web_session_signout_attempts,
 } from '@kilocode/db/schema';
 import { lockAccountErasure } from '@/lib/user/account-erasure-lock';
-import { eq, and, inArray, isNotNull, isNull, sql, or, ne, notExists } from 'drizzle-orm';
+import { asc, eq, and, inArray, isNotNull, isNull, sql, or, ne, notExists } from 'drizzle-orm';
 import { allow_fake_login, IS_DEVELOPMENT } from '@kilocode/web-shared/lib/constants';
 import {
   hosted_domain_specials,
@@ -3211,6 +3211,16 @@ export async function getUserAuthProviders(kiloUserId: string): Promise<UserAuth
     .from(user_auth_provider)
     .where(eq(user_auth_provider.kilo_user_id, kiloUserId))
     .orderBy(user_auth_provider.created_at);
+}
+
+export async function getInitialAuthProvider(kiloUserId: string): Promise<AuthProviderId | null> {
+  const rows = await db
+    .select({ provider: user_auth_provider.provider })
+    .from(user_auth_provider)
+    .where(eq(user_auth_provider.kilo_user_id, kiloUserId))
+    .orderBy(asc(user_auth_provider.created_at), asc(user_auth_provider.provider))
+    .limit(1);
+  return rows[0]?.provider ?? null;
 }
 
 export async function getOAuthDisplayNames(userId: string): Promise<Map<AuthProviderId, string>> {

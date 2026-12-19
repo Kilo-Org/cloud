@@ -10,6 +10,10 @@ const mockAccountCredentialsCard = jest.fn(() => null);
 const mockSignedInDevicesCard = jest.fn(() => null);
 const mockGetCredentialCardReference = jest.fn();
 const mockGetSandboxCredentialAccess = jest.fn();
+const mockGetInitialAuthProvider = jest.fn();
+const mockReadOpenAiChatGptConnectionRow = jest.fn();
+const mockChatGptConnectBanner = jest.fn(() => null);
+const mockDb = {};
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -84,7 +88,21 @@ jest.mock('next/link', () => ({
     React.createElement('a', { href }, children),
 }));
 jest.mock('@/components/profile/DeleteAccountDialog', () => ({ DeleteAccountDialog: () => null }));
-jest.mock('@/lib/user', () => ({ getOAuthDisplayNames: jest.fn(() => new Map()) }));
+jest.mock('@/components/chatgpt/ChatGptConnectBanner', () => ({
+  ChatGptConnectBanner: mockChatGptConnectBanner,
+}));
+jest.mock('@/lib/user', () => ({
+  getOAuthDisplayNames: jest.fn(() => new Map()),
+  getInitialAuthProvider: (...args: unknown[]) => mockGetInitialAuthProvider(...args),
+}));
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  db: mockDb,
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store', () => ({
+  openAiChatGptPersonalOwner: (kiloUserId: string) => ({ kiloUserId, organizationId: null }),
+  readOpenAiChatGptConnectionRow: (...args: unknown[]) =>
+    mockReadOpenAiChatGptConnectionRow(...args),
+}));
 jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
   getUserOrganizationsWithSeats: jest.fn(() => []),
 }));
@@ -99,6 +117,8 @@ describe('ProfilePage', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockGetSandboxCredentialAccess.mockResolvedValue({ personal: false, organizations: [] });
+    mockGetInitialAuthProvider.mockResolvedValue(null);
+    mockReadOpenAiChatGptConnectionRow.mockResolvedValue(null);
     mockUserOrRedirect.mockImplementation(async (auth: { user: unknown }) => {
       if (auth.user === null) throw new Error('NEXT_REDIRECT');
       return auth.user;
@@ -291,5 +311,129 @@ describe('ProfilePage', () => {
     } finally {
       environment.restore();
     }
+  });
+
+  describe('ChatGPT subscription connect banner', () => {
+    it('renders above the top row for personal ChatGPT signups without a personal connection', async () => {
+      const user = { id: 'chatgpt-user', personal_account_disabled: false };
+      const auth = { user };
+      mockCredentialIssuance.mockResolvedValue(auth);
+      mockGetCredentialCardReference.mockResolvedValue(null);
+      mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
+      mockGetCustomerInfo.mockResolvedValue({ hasOrganizations: false, hasPaid: false, user });
+      mockGetInitialAuthProvider.mockResolvedValue('openai');
+      mockReadOpenAiChatGptConnectionRow.mockResolvedValue(null);
+      const { default: ProfilePage } = await import('./page');
+
+      const page = await ProfilePage({
+        params: Promise.resolve(undefined),
+        searchParams: Promise.resolve({}),
+      });
+      const topChildren = React.Children.toArray(
+        (page as React.ReactElement<{ children?: React.ReactNode }>).props.children
+      ).filter(React.isValidElement);
+
+      expect(mockGetInitialAuthProvider).toHaveBeenCalledWith('chatgpt-user');
+      expect(mockReadOpenAiChatGptConnectionRow).toHaveBeenCalledWith(mockDb, {
+        kiloUserId: 'chatgpt-user',
+        organizationId: null,
+      });
+      expect(topChildren[0]?.type).toBe(mockChatGptConnectBanner);
+      expect(topChildren[1]?.type).toBe('div');
+    });
+
+    it.each(['google', null] as const)(
+      'does not render or check connections when initial auth provider is %s',
+      async initialProvider => {
+        const user = { id: 'other-user', personal_account_disabled: false };
+        const auth = { user };
+        mockCredentialIssuance.mockResolvedValue(auth);
+        mockGetCredentialCardReference.mockResolvedValue(null);
+        mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
+        mockGetCustomerInfo.mockResolvedValue({ hasOrganizations: false, hasPaid: false, user });
+        mockGetInitialAuthProvider.mockResolvedValue(initialProvider);
+        const { default: ProfilePage } = await import('./page');
+
+        const page = await ProfilePage({
+          params: Promise.resolve(undefined),
+          searchParams: Promise.resolve({}),
+        });
+        const banners: unknown[] = [];
+        function collect(node: React.ReactNode) {
+          if (!React.isValidElement<{ children?: React.ReactNode }>(node)) return;
+          if (node.type === mockChatGptConnectBanner) banners.push(node);
+          React.Children.forEach(node.props.children, collect);
+        }
+        collect(page);
+
+        expect(mockGetInitialAuthProvider).toHaveBeenCalledWith('other-user');
+        expect(mockReadOpenAiChatGptConnectionRow).not.toHaveBeenCalled();
+        expect(banners).toEqual([]);
+      }
+    );
+
+    it('does not render when the user already has a personal ChatGPT connection row', async () => {
+      const user = { id: 'connected-user', personal_account_disabled: false };
+      const auth = { user };
+      mockCredentialIssuance.mockResolvedValue(auth);
+      mockGetCredentialCardReference.mockResolvedValue(null);
+      mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
+      mockGetCustomerInfo.mockResolvedValue({ hasOrganizations: false, hasPaid: false, user });
+      mockGetInitialAuthProvider.mockResolvedValue('openai');
+      mockReadOpenAiChatGptConnectionRow.mockResolvedValue({
+        kilo_user_id: 'connected-user',
+        organization_id: null,
+        is_shared_services: false,
+        is_enabled: false,
+        created_by: 'connected-user',
+        encrypted_connection_envelope: 'enc',
+      });
+      const { default: ProfilePage } = await import('./page');
+
+      const page = await ProfilePage({
+        params: Promise.resolve(undefined),
+        searchParams: Promise.resolve({}),
+      });
+      const banners: unknown[] = [];
+      function collect(node: React.ReactNode) {
+        if (!React.isValidElement<{ children?: React.ReactNode }>(node)) return;
+        if (node.type === mockChatGptConnectBanner) banners.push(node);
+        React.Children.forEach(node.props.children, collect);
+      }
+      collect(page);
+
+      expect(mockReadOpenAiChatGptConnectionRow).toHaveBeenCalledWith(mockDb, {
+        kiloUserId: 'connected-user',
+        organizationId: null,
+      });
+      expect(banners).toEqual([]);
+    });
+
+    it('does not render or run lookups when personal_account_disabled is true', async () => {
+      const user = { id: 'org-user', personal_account_disabled: true };
+      const auth = { user };
+      mockCredentialIssuance.mockResolvedValue(auth);
+      mockGetCredentialCardReference.mockResolvedValue(null);
+      mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
+      mockGetCustomerInfo.mockResolvedValue({ hasOrganizations: false, hasPaid: false, user });
+      mockGetInitialAuthProvider.mockResolvedValue('openai');
+      const { default: ProfilePage } = await import('./page');
+
+      const page = await ProfilePage({
+        params: Promise.resolve(undefined),
+        searchParams: Promise.resolve({}),
+      });
+      const banners: unknown[] = [];
+      function collect(node: React.ReactNode) {
+        if (!React.isValidElement<{ children?: React.ReactNode }>(node)) return;
+        if (node.type === mockChatGptConnectBanner) banners.push(node);
+        React.Children.forEach(node.props.children, collect);
+      }
+      collect(page);
+
+      expect(mockGetInitialAuthProvider).not.toHaveBeenCalled();
+      expect(mockReadOpenAiChatGptConnectionRow).not.toHaveBeenCalled();
+      expect(banners).toEqual([]);
+    });
   });
 });

@@ -456,9 +456,10 @@ app.post('/connect-ticket', async c => {
       // not read its credentials: the mint is unknown or a dependency is
       // temporarily unavailable, not a defect here, so all answer the retryable
       // 503 status with Retry-After and the client's reconnect-and-retry path
-      // owns them. A rejected mint and other authentication failures stay
-      // 500 — the Durable Object or gate did answer, and it answered with an
-      // error.
+      // owns them. The remaining failures stay 500: rejected mints and
+      // unclassified authentication exceptions (e.g. a legacy auth lookup
+      // error, an empty signing secret, or a permanently unavailable secret)
+      // are not retryable dependency outages.
       switch (result.outcome) {
         case 'timeout':
           reason = result.reason ?? 'deadline_exceeded';

@@ -40,6 +40,34 @@ describe('scheduleStreamSend', () => {
     expect(setTimeoutSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the waitUntil promise pending until the send settles', async () => {
+    let resolveSend!: () => void;
+    const pipeline = {
+      send: vi.fn(
+        () =>
+          new Promise<void>(resolve => {
+            resolveSend = resolve;
+          })
+      ),
+    };
+    const { promises, waitUntil } = collectWaitUntil();
+
+    scheduleStreamSend(pipeline, 'api_metrics', { id: 1 }, waitUntil);
+    let settled = false;
+    void promises[0].then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(pipeline.send).toHaveBeenCalledTimes(1);
+    expect(settled).toBe(false);
+
+    resolveSend();
+    await Promise.all(promises);
+    expect(settled).toBe(true);
+  });
+
   it('flushes immediately at MAX_BATCH_SIZE and sends the remainder on the microtask', async () => {
     const pipeline = makePipeline();
     const { promises, waitUntil } = collectWaitUntil();
@@ -74,13 +102,30 @@ describe('scheduleStreamSend', () => {
   });
 
   it('logs a rejected send once with a sanitized error class', async () => {
-    const pipeline = makePipeline();
-    pipeline.send.mockRejectedValueOnce(new Error('stream unavailable'));
+    let rejectSend!: (error: Error) => void;
+    const pipeline = {
+      send: vi.fn(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectSend = reject;
+          })
+      ),
+    };
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
     const { promises, waitUntil } = collectWaitUntil();
 
     scheduleStreamSend(pipeline, 'session_metrics', { id: 1 }, waitUntil);
+    let settled = false;
+    void promises[0].then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    rejectSend(new Error('stream unavailable'));
     await Promise.all(promises);
+    expect(settled).toBe(true);
 
     expect(errorLog).toHaveBeenCalledTimes(1);
     expect(JSON.parse(errorLog.mock.calls[0][0] as string)).toMatchObject({

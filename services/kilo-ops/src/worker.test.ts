@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Container } from '@cloudflare/containers';
+import { Container, type State } from '@cloudflare/containers';
 import {
   GRAFANA_PROXY_SECRET_HEADER,
   deriveGrafanaProxySecret,
@@ -44,7 +44,7 @@ afterEach(() => {
 });
 
 function setup(options: {
-  status?: 'healthy' | 'running' | 'stopped';
+  status?: State['status'] | 'starting' | 'unknown';
   storedFingerprint?: string;
   secretKey: string;
 }) {
@@ -65,7 +65,8 @@ function setup(options: {
     return new Response('ok');
   });
   vi.spyOn(Container.prototype, 'getState').mockResolvedValue({
-    status: options.status ?? 'healthy',
+    // Also allows exercising transitional states beyond the State['status'] union.
+    status: (options.status ?? 'healthy') as State['status'],
     lastChange: 0,
   });
   const stop = vi.spyOn(Container.prototype, 'stop').mockResolvedValue(undefined);
@@ -140,6 +141,64 @@ describe('GrafanaContainer start secret tracking', () => {
       await fingerprintGrafanaProxySecret('new-key')
     );
   });
+
+  it('updates the start key for a container that exited with a code without stopping it', async () => {
+    const { container, storage, stop } = setup({
+      status: 'stopped_with_code',
+      storedFingerprint: await fingerprintGrafanaProxySecret('previous-key'),
+      secretKey: 'current-key',
+    });
+
+    await container.fetch(new Request('http://container/api/search'));
+
+    expect(stop).not.toHaveBeenCalled();
+    expect(storage.get(GRAFANA_CONTAINER_SECRET_FINGERPRINT_KEY)).toBe(
+      await fingerprintGrafanaProxySecret('current-key')
+    );
+    expect(
+      (container as unknown as { envVars?: Record<string, string> }).envVars?.GF_SECURITY_SECRET_KEY
+    ).toBe('current-key');
+  });
+
+  it('updates the start key for a stopping container without signalling it again', async () => {
+    const { container, storage, stop } = setup({
+      status: 'stopping',
+      storedFingerprint: await fingerprintGrafanaProxySecret('previous-key'),
+      secretKey: 'current-key',
+    });
+
+    await container.fetch(new Request('http://container/api/search'));
+
+    expect(stop).not.toHaveBeenCalled();
+    expect(storage.get(GRAFANA_CONTAINER_SECRET_FINGERPRINT_KEY)).toBe(
+      await fingerprintGrafanaProxySecret('current-key')
+    );
+    expect(
+      (container as unknown as { envVars?: Record<string, string> }).envVars?.GF_SECURITY_SECRET_KEY
+    ).toBe('current-key');
+  });
+
+  it.each(['starting', 'unknown'] as const)(
+    'restarts a %s container whose stored start key differs',
+    async status => {
+      const { container, storage, stop } = setup({
+        status,
+        storedFingerprint: await fingerprintGrafanaProxySecret('previous-key'),
+        secretKey: 'current-key',
+      });
+
+      await container.fetch(new Request('http://container/api/search'));
+
+      expect(stop).toHaveBeenCalledOnce();
+      expect(storage.get(GRAFANA_CONTAINER_SECRET_FINGERPRINT_KEY)).toBe(
+        await fingerprintGrafanaProxySecret('current-key')
+      );
+      expect(
+        (container as unknown as { envVars?: Record<string, string> }).envVars
+          ?.GF_SECURITY_SECRET_KEY
+      ).toBe('current-key');
+    }
+  );
 
   it('restarts the container when the secret changes while the instance stays alive', async () => {
     const { container, storage, forwarded, stop } = setup({

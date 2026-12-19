@@ -73,7 +73,10 @@ export class GrafanaContainer extends Container<WorkerEnv> {
     const { proxySecret, fingerprint } = await this.deriveSecret(gfSecretKey.value);
     const state = await this.getState();
     const running = state.status === 'running' || state.status === 'healthy';
-    const active = running || state.status === 'starting' || state.status === 'unknown';
+    const active =
+      state.status !== 'stopped' &&
+      state.status !== 'stopped_with_code' &&
+      state.status !== 'stopping';
     const storedFingerprint = await this.readStoredFingerprint();
     const startSecretMatches = storedFingerprint === fingerprint;
 

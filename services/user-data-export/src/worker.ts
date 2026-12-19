@@ -299,6 +299,58 @@ function jsonLine(record: ExportRecord): string {
   return `${JSON.stringify(record)}\n`;
 }
 
+/**
+ * Target size, in UTF-16 code units, of a serialized JSONL chunk. Buffering up to
+ * this many characters before encoding keeps TextEncoder and stream writes
+ * proportional to the export size rather than the record count, while bounding peak
+ * buffered memory and keeping stream backpressure and deadline aborts responsive.
+ */
+export const EXPORT_CHUNK_CHARS = 65_536;
+
+export type ExportChunkWriter = { write(chunk: Uint8Array): Promise<unknown> };
+
+/**
+ * Serialize records as JSONL and write them to `writer` in bounded chunks, returning
+ * the exact number of UTF-8 bytes written.
+ *
+ * Output is byte-for-byte identical to encoding each `jsonLine(record)` on its own.
+ * Lines are flushed before adding a record that would push the buffer past
+ * `maxChunkChars`, and a single record larger than the bound is flushed on its own
+ * rather than splitting a line. Writer rejections propagate unchanged.
+ */
+export async function writeExportRecords(
+  records: Iterable<ExportRecord>,
+  writer: ExportChunkWriter,
+  options: { encoder?: TextEncoder; maxChunkChars?: number } = {}
+): Promise<number> {
+  const encoder = options.encoder ?? new TextEncoder();
+  const maxChunkChars = options.maxChunkChars ?? EXPORT_CHUNK_CHARS;
+  let buffered = '';
+  let bufferedChars = 0;
+  let writtenBytes = 0;
+  const flush = async () => {
+    if (bufferedChars === 0) return;
+    const bytes = encoder.encode(buffered);
+    await writer.write(bytes);
+    writtenBytes += bytes.byteLength;
+    buffered = '';
+    bufferedChars = 0;
+  };
+  for (const record of records) {
+    const line = jsonLine(record);
+    if (bufferedChars > 0 && bufferedChars + line.length > maxChunkChars) {
+      await flush();
+    }
+    buffered += line;
+    bufferedChars += line.length;
+    if (bufferedChars >= maxChunkChars) {
+      await flush();
+    }
+  }
+  await flush();
+  return writtenBytes;
+}
+
 function strictIsoTimestamp(value: string): string {
   return new Date(value).toISOString();
 }
@@ -640,12 +692,9 @@ export async function processGenerateMessage(
               if (error instanceof TerminalExportError) throw error;
               throw new SourceReadError(sourceName, error);
             }
-            let pageBytes = 0;
-            for (const record of result.records) {
-              const recordBytes = encoder.encode(jsonLine(record));
-              await activeWriter.write(recordBytes);
-              pageBytes += recordBytes.byteLength;
-            }
+            const pageBytes = await writeExportRecords(result.records, activeWriter, {
+              encoder,
+            });
             uncompressedSize += pageBytes;
             // Records, not database rows: an adapter can fan one row out to several
             // records, so this deliberately differs from db.response.returned_rows on the

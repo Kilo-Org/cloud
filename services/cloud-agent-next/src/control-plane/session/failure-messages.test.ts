@@ -44,6 +44,12 @@ describe('immediateFailureText', () => {
     );
   });
 
+  it('shows the connection-mismatch copy before a message settles', () => {
+    expect(immediateFailureText('github_integration_mismatch')).toBe(
+      'This session can no longer use its original GitHub connection. Check that the Kilo GitHub App can access this repository on GitHub, or start a new session if you reconnected GitHub.'
+    );
+  });
+
   it('keeps other reasons and free text unchanged until settlement', () => {
     expect(immediateFailureText('sandbox_create_failed')).toBe('sandbox_create_failed');
     expect(immediateFailureText('A specific failure')).toBe('A specific failure');
@@ -116,6 +122,15 @@ describe('messageFailureText', () => {
     );
     expect(storedDiagnosticText('github_repository_access_denied')).toBe(
       'The Kilo GitHub App cannot access this repository. Check the GitHub connection in Kilo, and check that the app can access this repository on GitHub. Then try again.'
+    );
+  });
+
+  it('names the GitHub connection mismatch and both recovery actions', () => {
+    expect(messageFailureText('github_integration_mismatch')).toBe(
+      'This session can no longer use its original GitHub connection. Check that the Kilo GitHub App can access this repository on GitHub, or start a new session if you reconnected GitHub.'
+    );
+    expect(storedDiagnosticText('github_integration_mismatch')).toBe(
+      'This session can no longer use its original GitHub connection. Check that the Kilo GitHub App can access this repository on GitHub, or start a new session if you reconnected GitHub.'
     );
   });
 

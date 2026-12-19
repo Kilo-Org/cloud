@@ -60,7 +60,8 @@ async function readWorkflowRuns(
 
 /**
  * Main publication runs titled for the SHA. A re-run keeps its original list position, so pages are
- * read until the list ends. Dispatches on other refs fail admission and never publish.
+ * read until the list ends, or until an active non-skipped attempt makes later runs irrelevant.
+ * Dispatches on other refs fail admission and never publish.
  */
 export async function readPublicationRuns(
   sourceSha: string,
@@ -84,6 +85,7 @@ export async function readPublicationRuns(
     );
     matches.push(...runs.filter(run => run.display_title === title && run.head_branch === 'main'));
     if (runs.length < RUNS_PAGE_SIZE) break;
+    if (matches.some(run => run.status !== 'completed' && run.conclusion !== 'skipped')) break;
   }
   return matches;
 }

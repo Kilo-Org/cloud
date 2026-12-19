@@ -167,6 +167,25 @@ function readBit(bytes: Uint8Array, bit: number): boolean {
   return (bytes[bit >> 3] & (1 << (bit & 7))) !== 0;
 }
 
+export type DecodedPlanPairBits = { missing: Uint8Array; covered: Uint8Array };
+
+/** Decode one pair's base64 missing/covered bitsets once for repeated slot checks. */
+export function decodePlanPairBits(
+  pair: Pick<PaidPlanPair, 'missing' | 'covered'>
+): DecodedPlanPairBits {
+  return { missing: decodeBitset(pair.missing), covered: decodeBitset(pair.covered) };
+}
+
+/** Whether a decoded pair bitset has the bit for one slot. */
+export function planBitsetHasSlot(
+  bytes: Uint8Array,
+  caseIndex: number,
+  repetitions: number,
+  rep: number
+): boolean {
+  return readBit(bytes, planSlotBit(caseIndex, repetitions, rep));
+}
+
 export function planSlotBit(caseIndex: number, repetitions: number, rep: number): number {
   return caseIndex * repetitions + rep;
 }

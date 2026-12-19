@@ -3122,6 +3122,47 @@ export async function readActiveRequestLiveness(
 }
 
 /**
+ * Batched {@link readActiveRequestLiveness}: one query returns each request's O(1) status
+ * existence probes, keyed by request id. Requests with no rows default to all-false.
+ */
+export async function readActiveRequestLivenessBatch(
+  db: D1Database,
+  requestIds: readonly string[]
+): Promise<Map<string, ActiveRequestLiveness>> {
+  const liveness = new Map<string, ActiveRequestLiveness>();
+  const ids = [...new Set(requestIds)];
+  if (ids.length === 0) return liveness;
+  const rows = await db
+    .prepare(
+      `SELECT
+        ids.value AS request_id,
+        EXISTS (SELECT 1 FROM paid_benchmark_request_cases AS cases
+          WHERE cases.request_id = ids.value AND cases.status IN ('queued', 'running')) AS live,
+        EXISTS (SELECT 1 FROM paid_benchmark_request_cases AS cases
+          WHERE cases.request_id = ids.value AND cases.status IN ('done', 'reused')) AS usable,
+        EXISTS (SELECT 1 FROM paid_benchmark_display_backfill AS backfill
+          WHERE backfill.request_id = ids.value) AS backfill_queued
+      FROM json_each(?) AS ids`
+    )
+    .bind(JSON.stringify(ids))
+    .all<{
+      request_id: string;
+      live: number | null;
+      usable: number | null;
+      backfill_queued: number | null;
+    }>();
+  for (const row of rows.results)
+    liveness.set(row.request_id, {
+      live: Number(row.live ?? 0) > 0,
+      usable: Number(row.usable ?? 0) > 0,
+      backfillQueued: Number(row.backfill_queued ?? 0) > 0,
+    });
+  for (const id of ids)
+    if (!liveness.has(id)) liveness.set(id, { live: false, usable: false, backfillQueued: false });
+  return liveness;
+}
+
+/**
  * Activate a request once its approved plan is fully staged. No hold and no outbox row:
  * per-model usage is billed just-in-time, so activation only makes its cases claimable.
  */

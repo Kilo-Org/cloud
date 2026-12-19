@@ -10,11 +10,14 @@ import {
   encodeAuditBatch,
 } from './audit';
 import {
+  BUNDLE_DENIED_REASONS,
   BundleEtagSchema,
   BundleResultSchema,
+  CALLER_DENIED_REASONS,
   STS_BUNDLE_HTTP_PATH,
   bundleResultHttpStatus,
 } from './bundle';
+import { CI_CALLER_DENIED_REASONS } from './ci-route';
 import { BotKeyRecordSchema, type BotKeyRecord } from './index';
 
 function auditEvent(filler: string): AuditEvent {
@@ -171,6 +174,15 @@ describe('bundle results', () => {
 
   it('keeps the HTTP path the route table serves', () => {
     expect(STS_BUNDLE_HTTP_PATH).toBe('/v1/bundle');
+  });
+
+  it('derives every caller denial reason list and schema from CALLER_DENIED_REASONS', () => {
+    expect(BUNDLE_DENIED_REASONS).toBe(CALLER_DENIED_REASONS);
+    expect(CI_CALLER_DENIED_REASONS).toBe(CALLER_DENIED_REASONS);
+    for (const reason of CALLER_DENIED_REASONS) {
+      expect(BundleResultSchema.safeParse({ status: 'denied', reason }).success).toBe(true);
+    }
+    expect(CALLER_DENIED_REASONS).toContain('environment_mismatch');
   });
 });
 

@@ -1,4 +1,8 @@
-import { type StsEnvironment, type WorkloadName } from '@kilocode/sts-contracts';
+import {
+  type CallerDeniedReason,
+  type StsEnvironment,
+  type WorkloadName,
+} from '@kilocode/sts-contracts';
 import { readBoundedBody, withTimeoutSignal } from '@kilocode/worker-utils';
 import {
   base64url,
@@ -129,7 +133,7 @@ const GoogleJwksSchema = z.object({
 });
 
 export type IdentityProvider = 'fly' | 'github' | 'vercel' | 'gcp';
-export type DeniedReason = 'identity_rejected' | 'unknown_workload' | 'environment_mismatch';
+export type DeniedReason = CallerDeniedReason;
 
 /**
  * Who a refused token came from, set only after its signature, issuer, audience and lifetime

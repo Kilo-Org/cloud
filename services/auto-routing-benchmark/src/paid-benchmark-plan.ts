@@ -460,24 +460,23 @@ export async function readPlatformRequestedPairs(
   }
 ): Promise<Set<string>> {
   if (input.pairs.length === 0) return new Set();
+  const pairs = input.pairs.map(pair => [pair.model, variantToStorage(pair.variant)]);
+  const rows = await db
+    .prepare(
+      `SELECT profile.model, profile.variant FROM json_each(?) AS wanted
+      JOIN benchmark_profiles AS profile
+        ON profile.router = ?
+        AND profile.model = wanted.value ->> 0
+        AND profile.variant = wanted.value ->> 1
+        AND profile.engine_identity = ?
+        AND profile.repetitions = ?
+      WHERE profile.platform_requested = 1`
+    )
+    .bind(JSON.stringify(pairs), input.router, input.engineIdentity, input.repetitions)
+    .all<{ model: string; variant: string }>();
   const found = new Set<string>();
-  for (const pair of input.pairs) {
-    const row = await db
-      .prepare(
-        `SELECT 1 AS present FROM benchmark_profiles
-        WHERE router = ? AND model = ? AND variant = ? AND engine_identity = ?
-          AND repetitions = ? AND platform_requested = 1
-        LIMIT 1`
-      )
-      .bind(
-        input.router,
-        pair.model,
-        variantToStorage(pair.variant),
-        input.engineIdentity,
-        input.repetitions
-      )
-      .first<{ present: number }>();
-    if (row) found.add(exactPairKey(pair.model, pair.variant));
+  for (const row of rows.results) {
+    found.add(exactPairKey(row.model, variantFromStorage(row.variant)));
   }
   return found;
 }
@@ -629,39 +628,60 @@ export type PaidPlanInput = {
   config?: BenchmarkConfig | null;
 };
 
+const TERMINAL_PAIR_DEFAULT_REASON =
+  'This model is permanently failed in the benchmark registry; an operator must re-admit it.';
+
 /**
- * Why this concrete pair cannot be benchmarked again, or null.
- *
- * The pair is `(router, model, variant, engine_identity)` — repetitions are deliberately not
- * part of eligibility, matching `classifyProfileAdmission` and the permit path, whose
- * re-admission clears `unavailable` at every repetition count of the current engine. A quote
- * at another repetition count of the same engine therefore agrees with the permit, and a
- * stale row from another engine or router cannot veto a pair that is usable now. The
- * predicate is indexed by the registry PK prefix (router, model, variant, engine).
+ * Terminal (`status = 'unavailable'`) failure reasons for every concrete pair requested, in
+ * one batched D1 query. The pair is `(router, model, variant, engine_identity)` — repetitions
+ * are deliberately not part of eligibility, matching `classifyProfileAdmission` and the permit
+ * path, whose re-admission clears `unavailable` at every repetition count of the current
+ * engine. A map entry with a null value still names a terminal pair; callers substitute
+ * {@link TERMINAL_PAIR_DEFAULT_REASON}.
+ */
+export async function readTerminalPairReasons(
+  db: D1Database,
+  input: { router: AutoRouter; engineIdentity: string; pairs: readonly BenchmarkPair[] }
+): Promise<Map<string, string | null>> {
+  const reasons = new Map<string, string | null>();
+  if (input.pairs.length === 0) return reasons;
+  const pairs = input.pairs.map(pair => [pair.model, variantToStorage(pair.variant)]);
+  const rows = await db
+    .prepare(
+      `SELECT profile.model, profile.variant, profile.failure_reason
+      FROM json_each(?) AS wanted
+      JOIN benchmark_profiles AS profile
+        ON profile.router = ?
+        AND profile.model = wanted.value ->> 0
+        AND profile.variant = wanted.value ->> 1
+        AND profile.engine_identity = ?
+      WHERE profile.status = 'unavailable'`
+    )
+    .bind(JSON.stringify(pairs), input.router, input.engineIdentity)
+    .all<{ model: string; variant: string; failure_reason: string | null }>();
+  for (const row of rows.results) {
+    const key = exactPairKey(row.model, variantFromStorage(row.variant));
+    if (!reasons.has(key)) reasons.set(key, row.failure_reason);
+  }
+  return reasons;
+}
+
+/**
+ * Why this concrete pair cannot be benchmarked again, or null. Kept for callers that need a
+ * single pair; the quote path batches the same predicate across all pairs.
  */
 export async function terminalPairReason(
   db: D1Database,
   input: { router: AutoRouter; engineIdentity: string; pair: BenchmarkPair }
 ): Promise<string | null> {
-  const row = await db
-    .prepare(
-      `SELECT failure_reason FROM benchmark_profiles
-      WHERE router = ? AND model = ? AND variant = ? AND engine_identity = ?
-        AND status = 'unavailable'
-      LIMIT 1`
-    )
-    .bind(
-      input.router,
-      input.pair.model,
-      variantToStorage(input.pair.variant),
-      input.engineIdentity
-    )
-    .first<{ failure_reason: string | null }>();
-  if (!row) return null;
-  return (
-    row.failure_reason ??
-    'This model is permanently failed in the benchmark registry; an operator must re-admit it.'
-  );
+  const reasons = await readTerminalPairReasons(db, {
+    router: input.router,
+    engineIdentity: input.engineIdentity,
+    pairs: [input.pair],
+  });
+  const key = exactPairKey(input.pair.model, variantFromStorage(input.pair.variant));
+  if (!reasons.has(key)) return null;
+  return reasons.get(key) ?? TERMINAL_PAIR_DEFAULT_REASON;
 }
 
 /**
@@ -752,26 +772,82 @@ export async function buildPaidBenchmarkPlan(
   // names no measuring run, so it is not counted as serving here either (the same readiness
   // custom table assembly and alias promotion read): such a pair must not back a zero-cost
   // pin move.
+  const [readyRows, terminalReasons] = await Promise.all([
+    listReadyCurrentProfilesForEntries(
+      db,
+      { router, engineIdentity: input.engineIdentity, repetitions },
+      resolved.pairs
+    ),
+    readTerminalPairReasons(db, {
+      router,
+      engineIdentity: input.engineIdentity,
+      pairs: resolved.pairs,
+    }),
+  ]);
   const readyPairs = new Set(
-    (
-      await listReadyCurrentProfilesForEntries(
-        db,
-        { router, engineIdentity: input.engineIdentity, repetitions },
-        resolved.pairs
-      )
-    )
+    readyRows
       .filter(row => row.run_id != null && row.run_id !== '')
       .map(row => exactPairKey(row.model, variantFromStorage(row.variant)))
   );
 
-  // Durable platform ownership, read once per plan: a pair the live platform queue requested
-  // at this engine/repetition count is Kilo-paid even before its case runs exist.
-  const platformPairs = await readPlatformRequestedPairs(db, {
-    router,
-    engineIdentity: input.engineIdentity,
-    repetitions,
-    pairs: resolved.pairs,
-  });
+  // A model the registry diagnosed terminally (catalog-absent or its proven failure budget)
+  // cannot ever be measured: refuse the quote with the reason instead of pricing work that
+  // could not be admitted. Existing results and charges are untouched; other pairs still
+  // serve and still quote.
+  for (const pair of resolved.pairs) {
+    const key = exactPairKey(pair.model, pair.variant);
+    if (terminalReasons.has(key))
+      return {
+        status: 'blocked',
+        reason: terminalReasons.get(key) ?? TERMINAL_PAIR_DEFAULT_REASON,
+        retryable: false,
+      };
+  }
+
+  const unreadyPairs = resolved.pairs.filter(
+    pair => !readyPairs.has(exactPairKey(pair.model, pair.variant))
+  );
+
+  // Durable platform ownership is read once per quote for the pairs that actually need
+  // pricing, and every non-ready pair's evidence reads run in the same wave rather than as a
+  // serial D1 waterfall per pair. Pairs that already serve need none of these reads.
+  type PairEvidence = [StoredDraw[], OpenCaseRun[], Array<{ case_id: string; rep: number }>];
+  let platformPairs = new Set<string>();
+  const evidenceByPair = new Map<string, PairEvidence>();
+  if (unreadyPairs.length > 0) {
+    const [platform, evidence] = await Promise.all([
+      readPlatformRequestedPairs(db, {
+        router,
+        engineIdentity: input.engineIdentity,
+        repetitions,
+        pairs: unreadyPairs,
+      }),
+      Promise.all(
+        unreadyPairs.map(async (pair): Promise<[string, PairEvidence]> => {
+          const [draws, runs, pendings] = await Promise.all([
+            readPairStoredDraws(db, {
+              router,
+              engineIdentity: input.engineIdentity,
+              repetitions,
+              pair,
+              minimumRevisions: minimums,
+            }),
+            readOpenCaseRuns(db, { engineIdentity: input.engineIdentity, pair }),
+            readPairPendingOutputs(db, {
+              router,
+              engineIdentity: input.engineIdentity,
+              repetitions,
+              pair,
+              minimumRevisions: minimums,
+            }),
+          ]);
+          return [exactPairKey(pair.model, pair.variant), [draws, runs, pendings]];
+        })
+      ),
+    ]);
+    platformPairs = platform;
+    for (const [key, pairEvidence] of evidence) evidenceByPair.set(key, pairEvidence);
+  }
 
   const counts: Record<PaidPlanCaseClass, number> = {
     reused: 0,
@@ -783,19 +859,11 @@ export async function buildPaidBenchmarkPlan(
   let maximumMicrodollars = 0;
   let servingPairs = 0;
   const planPairsOut: PaidPlanPair[] = [];
+  const caseIndexById = new Map(caseIds.map((caseId, index) => [caseId, index]));
 
   for (const pair of resolved.pairs) {
-    // A model the registry diagnosed terminally (catalog-absent or its proven failure budget)
-    // cannot ever be measured: refuse the quote with the reason instead of pricing work that
-    // could not be admitted. Existing results and charges are untouched; other pairs still
-    // serve and still quote.
-    const terminal = await terminalPairReason(db, {
-      router,
-      engineIdentity: input.engineIdentity,
-      pair,
-    });
-    if (terminal !== null) return { status: 'blocked', reason: terminal, retryable: false };
-    if (readyPairs.has(exactPairKey(pair.model, pair.variant))) {
+    const pairKey = exactPairKey(pair.model, pair.variant);
+    if (readyPairs.has(pairKey)) {
       // Already serving: every slot counts as reused, nothing is priced, nothing is staged.
       servingPairs += 1;
       counts.reused += caseIds.length * repetitions;
@@ -809,24 +877,9 @@ export async function buildPaidBenchmarkPlan(
       });
       continue;
     }
-    const [draws, runs, pendings] = await Promise.all([
-      readPairStoredDraws(db, {
-        router,
-        engineIdentity: input.engineIdentity,
-        repetitions,
-        pair,
-        minimumRevisions: minimums,
-      }),
-      readOpenCaseRuns(db, { engineIdentity: input.engineIdentity, pair }),
-      readPairPendingOutputs(db, {
-        router,
-        engineIdentity: input.engineIdentity,
-        repetitions,
-        pair,
-        minimumRevisions: minimums,
-      }),
-    ]);
-    const caseIndexById = new Map(caseIds.map((caseId, index) => [caseId, index]));
+    const pairEvidence = evidenceByPair.get(pairKey);
+    if (!pairEvidence) throw new Error('paid benchmark plan lost pair evidence');
+    const [draws, runs, pendings] = pairEvidence;
     const reused = new Set<number>();
     for (const draw of draws) {
       const caseIndex = caseIndexById.get(draw.case_id);
@@ -852,7 +905,7 @@ export async function buildPaidBenchmarkPlan(
     const pricing = prices.get(pair.model) ?? null;
     // Kilo owns this pair through the platform queue even before it materializes each case
     // run: those slots are covered, not charged, exactly as the runtime latch will make them.
-    const platformOwned = platformPairs.has(exactPairKey(pair.model, pair.variant));
+    const platformOwned = platformPairs.has(pairKey);
 
     // Classify every slot of this pair first, so a case that is entirely reused or covered
     // never needs a price: a fully reused quote must stay $0 even for an unpriced model.

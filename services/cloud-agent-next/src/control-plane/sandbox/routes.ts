@@ -285,6 +285,16 @@ export async function readRoute(db: RouteDatabase, sessionId: string): Promise<R
   return row === undefined ? null : routeFromRow(db, row);
 }
 
+export function hasRoute(db: RouteDatabase, sessionId: string): boolean {
+  return (
+    db
+      .select({ sessionId: routesTable.session_id })
+      .from(routesTable)
+      .where(eq(routesTable.session_id, sessionId))
+      .get() !== undefined
+  );
+}
+
 export async function listRoutes(db: RouteDatabase): Promise<RouteRecord[]> {
   const rows = await db.select().from(routesTable);
   const grants = readScopeGrantsByIds(

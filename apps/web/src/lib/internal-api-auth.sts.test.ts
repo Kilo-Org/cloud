@@ -1332,6 +1332,7 @@ describe('the /api/internal protected-resource metadata', () => {
         'web:work-grant-link.validate',
         'web:cloud-agent-automation.authorize',
         'web:uts-sign-in.create',
+        'web:uts-sign-in.link',
         'web:uts-sign-in.resolve',
         'web:uts-sso.resolve',
         'web:uts-orgs.list',

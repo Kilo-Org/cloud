@@ -104,9 +104,7 @@ describe('getReviewCoverageState', () => {
   it('uses singular copy for a single accessible repository', () => {
     const state = getReviewCoverageState({ ...base, accessibleRepositoryCount: 1 });
 
-    expect(state.repositoriesSummary).toBe(
-      'All 1 accessible repository is reviewed automatically.'
-    );
+    expect(state.repositoriesSummary).toBe('1 accessible repository is reviewed automatically.');
   });
 
   it('flags an empty all-repositories scope when enabled', () => {
@@ -138,9 +136,40 @@ describe('getReviewCoverageState', () => {
     expect(state.emptySelectionAlert).toEqual({
       title: 'No repositories selected',
       description:
-        'Automatic reviews will not run until you select at least one GitHub repository below.',
+        'Select at least one GitHub repository below to review repositories in the selected scope.',
     });
     expect(state.reviewsActive).toBe(false);
+  });
+
+  it('reports no accessible repositories for selected scope when none can be listed', () => {
+    const state = getReviewCoverageState({
+      ...base,
+      scopeMode: 'selected',
+      accessibleRepositoryCount: 0,
+      selectedRepositoryCount: 0,
+    });
+
+    expect(state.badgeLabel).toBe('No repositories');
+    expect(state.badgeVariant).toBe('warning');
+    expect(state.enablementDescription).toContain('No repositories are accessible');
+    expect(state.repositoriesSummary).toBe(
+      'No repositories are accessible to the GitHub integration, so nothing is reviewed yet.'
+    );
+    expect(state.emptySelectionAlert).toBeNull();
+    expect(state.reviewsActive).toBe(false);
+  });
+
+  it('requires accessible repositories for selected coverage even with a stored selection', () => {
+    const state = getReviewCoverageState({
+      ...base,
+      scopeMode: 'selected',
+      accessibleRepositoryCount: 0,
+      selectedRepositoryCount: 2,
+    });
+
+    expect(state.badgeLabel).toBe('No repositories');
+    expect(state.reviewsActive).toBe(false);
+    expect(state.repositoriesSummary).not.toContain('reviewed automatically');
   });
 
   it('reports active coverage for a non-empty selected scope', () => {
@@ -182,6 +211,47 @@ describe('getReviewCoverageState', () => {
     const off = getReviewCoverageState({ ...base, isEnabled: false, hasUnsavedScopeChanges: true });
     expect(off.enablementDescription).not.toContain('Save your pending repository scope changes');
     expect(off.repositoriesSummary).not.toContain('Save your unsaved scope changes');
+  });
+
+  it('keeps saved active coverage while an unsaved draft deselects every repository', () => {
+    const state = getReviewCoverageState({
+      ...base,
+      scopeMode: 'all',
+      accessibleRepositoryCount: 3,
+      draftScopeMode: 'selected',
+      draftSelectedRepositoryCount: 0,
+      hasUnsavedScopeChanges: true,
+    });
+
+    expect(state.badgeLabel).toBe('Active');
+    expect(state.reviewsActive).toBe(true);
+    expect(state.repositoriesSummary).toBe(
+      'All 3 accessible repositories are reviewed automatically. Save your unsaved scope changes to apply them.'
+    );
+    expect(state.enablementDescription).toContain(
+      'Save your pending repository scope changes to apply them.'
+    );
+    expect(state.emptySelectionAlert).not.toBeNull();
+  });
+
+  it('does not claim saved selected coverage for unsaved draft selections', () => {
+    const state = getReviewCoverageState({
+      ...base,
+      scopeMode: 'selected',
+      accessibleRepositoryCount: 3,
+      selectedRepositoryCount: 0,
+      draftScopeMode: 'selected',
+      draftSelectedRepositoryCount: 2,
+      hasUnsavedScopeChanges: true,
+    });
+
+    expect(state.badgeLabel).toBe('No repositories selected');
+    expect(state.reviewsActive).toBe(false);
+    expect(state.repositoriesSummary).toBe(
+      'No repositories are selected, so nothing is reviewed yet.'
+    );
+    expect(state.repositoriesSummary).not.toContain('2 selected repositories');
+    expect(state.emptySelectionAlert).toBeNull();
   });
 
   it('uses platform-provided merge request copy for GitLab', () => {

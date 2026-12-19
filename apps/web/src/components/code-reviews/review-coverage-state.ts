@@ -13,9 +13,15 @@ export type ReviewCoverageBadgeVariant = 'new' | 'secondary' | 'warning';
 export type ReviewCoverageInput = {
   connection: ReviewConnectionState;
   isEnabled: boolean;
+  /** Saved scope currently in effect. Draft scope edits apply only after saving. */
   scopeMode: ReviewScopeMode;
   accessibleRepositoryCount: number;
+  /** Saved selection currently in effect, limited to accessible repositories. */
   selectedRepositoryCount: number;
+  /** Draft scope shown in the picker. Defaults to the saved scope. */
+  draftScopeMode?: ReviewScopeMode;
+  /** Draft selection shown in the picker, limited to accessible repositories. */
+  draftSelectedRepositoryCount?: number;
   hasUnsavedScopeChanges: boolean;
   platformLabel: string;
   prLabel: string;
@@ -46,6 +52,8 @@ export function getReviewCoverageState(input: ReviewCoverageInput): ReviewCovera
     scopeMode,
     accessibleRepositoryCount,
     selectedRepositoryCount,
+    draftScopeMode = scopeMode,
+    draftSelectedRepositoryCount = selectedRepositoryCount,
     hasUnsavedScopeChanges,
     platformLabel,
     prLabel,
@@ -55,7 +63,7 @@ export function getReviewCoverageState(input: ReviewCoverageInput): ReviewCovera
   const hasAccessibleRepositories = accessibleRepositoryCount > 0;
   const hasSelectedRepositories = selectedRepositoryCount > 0;
   const hasConfiguredCoverage =
-    scopeMode === 'all' ? hasAccessibleRepositories : hasSelectedRepositories;
+    hasAccessibleRepositories && (scopeMode === 'all' || hasSelectedRepositories);
   const reviewsActive = connected && isEnabled && hasConfiguredCoverage;
 
   let badgeLabel: string;
@@ -69,7 +77,7 @@ export function getReviewCoverageState(input: ReviewCoverageInput): ReviewCovera
   } else if (connection === 'disconnected') {
     badgeLabel = 'Not connected';
     badgeVariant = 'warning';
-  } else if (scopeMode === 'all' && !hasAccessibleRepositories) {
+  } else if (!hasAccessibleRepositories) {
     badgeLabel = 'No repositories';
     badgeVariant = 'warning';
   } else if (scopeMode === 'selected' && !hasSelectedRepositories) {
@@ -90,7 +98,7 @@ export function getReviewCoverageState(input: ReviewCoverageInput): ReviewCovera
     enablementDescription = `Repository status could not be loaded, so review coverage cannot be confirmed until ${platformLabel} repositories can be checked.`;
   } else if (!connected) {
     enablementDescription = `${platformLabel} is not connected, so ${prLabel} are not reviewed automatically yet. Connect ${platformLabel} in Integrations, then choose a repository scope.`;
-  } else if (scopeMode === 'all' && !hasAccessibleRepositories) {
+  } else if (!hasAccessibleRepositories) {
     enablementDescription = `No repositories are accessible to the ${platformLabel} integration, so no ${prLabel} are reviewed yet. Grant repository access, then refresh the list.`;
   } else if (scopeMode === 'selected' && !hasSelectedRepositories) {
     enablementDescription = `No repositories are selected, so no ${prLabel} are reviewed yet. Choose at least one repository below.`;
@@ -129,13 +137,17 @@ export function getReviewCoverageState(input: ReviewCoverageInput): ReviewCovera
       scopeMode === 'all'
         ? `${platformLabel} is not connected, so no repositories are currently configured for automatic reviews.`
         : `${platformLabel} is not connected. Your saved repository selection is kept, but automatic reviews will not run until it is connected.`;
+  } else if (!hasAccessibleRepositories) {
+    repositoriesSummary = `No repositories are accessible to the ${platformLabel} integration, so nothing is reviewed yet.`;
   } else if (scopeMode === 'all') {
-    if (!hasAccessibleRepositories) {
-      repositoriesSummary = `No repositories are accessible to the ${platformLabel} integration, so nothing is reviewed yet.`;
-    } else if (!isEnabled) {
-      repositoriesSummary = `All ${accessibleRepositoryCount} accessible ${repositoryNoun(accessibleRepositoryCount)} ${pluralVerb(accessibleRepositoryCount)} configured for automatic reviews, but Code Reviewer is off. Enable it above to start reviewing.`;
+    const accessibleRepositories =
+      accessibleRepositoryCount === 1
+        ? '1 accessible repository'
+        : `All ${accessibleRepositoryCount} accessible repositories`;
+    if (!isEnabled) {
+      repositoriesSummary = `${accessibleRepositories} ${pluralVerb(accessibleRepositoryCount)} configured for automatic reviews, but Code Reviewer is off. Enable it above to start reviewing.`;
     } else {
-      repositoriesSummary = `All ${accessibleRepositoryCount} accessible ${repositoryNoun(accessibleRepositoryCount)} ${pluralVerb(accessibleRepositoryCount)} reviewed automatically.`;
+      repositoriesSummary = `${accessibleRepositories} ${pluralVerb(accessibleRepositoryCount)} reviewed automatically.`;
     }
   } else if (!hasSelectedRepositories) {
     repositoriesSummary = 'No repositories are selected, so nothing is reviewed yet.';
@@ -149,10 +161,13 @@ export function getReviewCoverageState(input: ReviewCoverageInput): ReviewCovera
   }
 
   const emptySelectionAlert =
-    connected && scopeMode === 'selected' && !hasSelectedRepositories
+    connected &&
+    hasAccessibleRepositories &&
+    draftScopeMode === 'selected' &&
+    draftSelectedRepositoryCount === 0
       ? {
           title: 'No repositories selected',
-          description: `Automatic reviews will not run until you select at least one ${platformLabel} repository below.`,
+          description: `Select at least one ${platformLabel} repository below to review repositories in the selected scope.`,
         }
       : null;
 

@@ -114,8 +114,8 @@ export type ReviewConfigFormProps = {
   canManage?: boolean;
   /**
    * Connection status already resolved by the parent status query. When the
-   * integration is known to be disconnected, coverage copy can be accurate
-   * immediately instead of waiting for the repository list request.
+   * integration is known to be disconnected, coverage copy stays accurate even
+   * while the repository list is loading or returns cached snapshot data.
    */
   integrationConnectionHint?: 'connected' | 'disconnected';
 };
@@ -196,6 +196,17 @@ function nonRetryableQueryErrorMessage(error: unknown, accessMessage: string): s
     );
   }
   return accessMessage;
+}
+
+function countAccessibleSelectedRepositories(
+  selectedRepositoryIds: readonly number[],
+  selectableRepositoryIds: ReadonlySet<number>
+): number {
+  const selected = new Set<number>();
+  for (const repositoryId of selectedRepositoryIds) {
+    if (selectableRepositoryIds.has(repositoryId)) selected.add(repositoryId);
+  }
+  return selected.size;
 }
 
 type WebhookSyncSummary = {
@@ -408,6 +419,10 @@ export function ReviewConfigForm({
         configData?.manuallyAddedRepositories ?? []
       ),
     [configData?.manuallyAddedRepositories, repositoriesData?.repositories]
+  );
+  const selectableRepositoryIdSet = useMemo(
+    () => new Set(selectableRepositories.map(repository => repository.id)),
+    [selectableRepositories]
   );
 
   // Repos the conversion dialog may offer. Fetched integration repos ONLY (no manually-added
@@ -982,18 +997,22 @@ export function ReviewConfigForm({
 
   const repositoryConnection: ReviewConnectionState = repositoriesError
     ? 'error'
-    : isLoadingRepositories
-      ? integrationConnectionHint === 'disconnected'
-        ? 'disconnected'
-        : 'loading'
-      : repositoriesData?.integrationInstalled
-        ? 'connected'
-        : 'disconnected';
+    : integrationConnectionHint === 'disconnected'
+      ? 'disconnected'
+      : isLoadingRepositories
+        ? 'loading'
+        : repositoriesData?.integrationInstalled
+          ? 'connected'
+          : 'disconnected';
   const savedRepositorySelectionMode = isGitLab
     ? 'selected'
     : (configData?.repositorySelectionMode ?? 'all');
-  const savedSelectedRepositoryIds = (configData?.selectedRepositoryIds ?? []).filter(
-    (repositoryId): repositoryId is number => typeof repositoryId === 'number'
+  const savedSelectedRepositoryIds = useMemo(
+    () =>
+      (configData?.selectedRepositoryIds ?? []).filter(
+        (repositoryId): repositoryId is number => typeof repositoryId === 'number'
+      ),
+    [configData?.selectedRepositoryIds]
   );
   const effectiveScopeMode = isGitLab ? 'selected' : repositorySelectionMode;
   const hasUnsavedScopeChanges =
@@ -1002,9 +1021,17 @@ export function ReviewConfigForm({
   const coverage = getReviewCoverageState({
     connection: repositoryConnection,
     isEnabled,
-    scopeMode: effectiveScopeMode,
-    accessibleRepositoryCount: repositoriesData?.repositories?.length ?? 0,
-    selectedRepositoryCount: selectedRepositoryIds.length,
+    scopeMode: savedRepositorySelectionMode,
+    accessibleRepositoryCount: selectableRepositories.length,
+    selectedRepositoryCount: countAccessibleSelectedRepositories(
+      savedSelectedRepositoryIds,
+      selectableRepositoryIdSet
+    ),
+    draftScopeMode: effectiveScopeMode,
+    draftSelectedRepositoryCount: countAccessibleSelectedRepositories(
+      selectedRepositoryIds,
+      selectableRepositoryIdSet
+    ),
     hasUnsavedScopeChanges,
     platformLabel,
     prLabel,
@@ -1162,9 +1189,6 @@ export function ReviewConfigForm({
     // Scope fields are authorization inputs on the server: they change work grants
     // and trigger GitLab webhook sync. Send only the fields this edit changed.
     const savedMode = configData?.repositorySelectionMode ?? 'all';
-    const savedSelectedRepositoryIds = (configData?.selectedRepositoryIds ?? []).filter(
-      (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-    );
     const modeChanged = !isGitLab && repositorySelectionMode !== savedMode;
     const selectionChanged = repositorySelectionChanged(
       selectedRepositoryIds,
@@ -1497,7 +1521,12 @@ export function ReviewConfigForm({
                 >
                   Enable AI Code Review
                 </label>
-                <Badge variant={coverage.badgeVariant}>
+                <Badge
+                  variant={coverage.badgeVariant}
+                  role="status"
+                  aria-live="polite"
+                  aria-atomic="true"
+                >
                   <span className="size-1.5 rounded-full bg-current" aria-hidden="true" />
                   {coverage.badgeLabel}
                 </Badge>

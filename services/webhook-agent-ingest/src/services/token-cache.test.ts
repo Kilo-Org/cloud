@@ -248,6 +248,47 @@ describe('webhook token cache', () => {
     expect(mockMintToken).toHaveBeenCalledTimes(1);
   });
 
+  it('does not cache stale KV data when a pending eviction delete rejects', async () => {
+    const binding = makeBinding();
+    binding.get.mockResolvedValue('stale-token');
+    binding.delete.mockRejectedValueOnce(new Error('delete failed'));
+    const env = makeEnv(binding);
+    const config = makeConfig();
+
+    const eviction = evictCachedToken(env, config).catch(() => undefined);
+    expect(await getCachedToken(env, config)).toBeNull();
+    expect(binding.get).not.toHaveBeenCalled();
+    await eviction;
+
+    expect(await mintAndCacheToken(env, config)).toEqual({ token: 'minted-1', cached: false });
+    expect(binding.put).toHaveBeenCalledWith('webhook-token:modern:user-1', 'minted-1', {
+      expirationTtl: 30 * 60,
+    });
+  });
+
+  it('returns a freshly minted token when a pending eviction delete rejects', async () => {
+    const binding = makeBinding();
+    const deleteGate = Promise.withResolvers<void>();
+    binding.delete.mockImplementationOnce(async () => {
+      await deleteGate.promise;
+      throw new Error('delete failed');
+    });
+    const env = makeEnv(binding);
+    const config = makeConfig();
+
+    const eviction = evictCachedToken(env, config).catch(() => undefined);
+    const minted = mintAndCacheToken(env, config);
+    deleteGate.resolve();
+
+    expect(await minted).toEqual({ token: 'minted-1', cached: false });
+    expect(binding.put).toHaveBeenCalledWith('webhook-token:modern:user-1', 'minted-1', {
+      expirationTtl: 30 * 60,
+    });
+    await eviction;
+    expect(await getOrMintToken(env, config)).toEqual({ token: 'minted-1', cached: true });
+    expect(mockMintToken).toHaveBeenCalledTimes(1);
+  });
+
   it('prevents pre-eviction in-flight mints from repopulating local cache or KV', async () => {
     const binding = makeBinding();
     const mint = Promise.withResolvers<{ token: string; userId: string; isBot: boolean }>();

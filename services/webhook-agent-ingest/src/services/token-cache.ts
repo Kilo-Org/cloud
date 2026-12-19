@@ -177,7 +177,19 @@ export async function getCachedToken(
     const generation = beginOp(state, cacheKey);
     try {
       const pendingEviction = state.evictions.get(cacheKey);
-      if (pendingEviction) await drainPendingEvictions(state, cacheKey, pendingEviction);
+      if (pendingEviction) {
+        try {
+          await drainPendingEvictions(state, cacheKey, pendingEviction);
+        } catch (error) {
+          // The eviction delete failed, so KV may still hold a stale value. Skip the
+          // read and let the caller mint a fresh token instead of caching stale data.
+          logger.warn('Pending token eviction failed before lookup', {
+            triggerId: triggerConfig.triggerId,
+            error,
+          });
+          return null;
+        }
+      }
 
       const cachedToken = await env.WEBHOOK_TOKEN_CACHE.get(kvTokenKey(cacheKey));
       if (!cachedToken) return null;
@@ -273,7 +285,18 @@ export async function mintAndCacheToken(
       });
 
       const pendingEviction = state.evictions.get(cacheKey);
-      if (pendingEviction) await drainPendingEvictions(state, cacheKey, pendingEviction);
+      if (pendingEviction) {
+        try {
+          await drainPendingEvictions(state, cacheKey, pendingEviction);
+        } catch (error) {
+          // A rejected eviction delete must not discard the freshly minted token.
+          // The subsequent put overwrites any stale KV value.
+          logger.warn('Pending token eviction failed before caching', {
+            triggerId: triggerConfig.triggerId,
+            error,
+          });
+        }
+      }
 
       if (isCurrentGeneration(state, cacheKey, generation)) {
         await env.WEBHOOK_TOKEN_CACHE.put(kvTokenKey(cacheKey), result.token, {

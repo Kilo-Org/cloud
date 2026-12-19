@@ -810,7 +810,7 @@ async function deleteOwnedLeafSession(
         .limit(1);
       if (child) return { kind: 'not_leaf' } as const;
 
-      await lockWorktreeManifests(
+      const lockedManifests = await lockWorktreeManifests(
         tx,
         leaf.cloud_agent_worktree_id == null ? [] : [leaf.cloud_agent_worktree_id]
       );
@@ -821,7 +821,7 @@ async function deleteOwnedLeafSession(
       if (leaf.cloud_agent_worktree_id != null) {
         await removeWorkspaceSessionTabs(tx, kiloUserId, leaf);
       }
-      await removeDeletedSessionsFromManifests(tx, [leaf]);
+      await removeDeletedSessionsFromManifests(tx, [leaf], lockedManifests);
       return { kind: 'deleted', kiloUserId, leaf } as const;
     });
 
@@ -1275,7 +1275,7 @@ api.delete('/session/:sessionId', async c => {
           .limit(1)
           .for('update');
       }
-      await lockWorktreeManifests(
+      const lockedManifests = await lockWorktreeManifests(
         tx,
         deletedRows.flatMap(row =>
           row.cloud_agent_worktree_id == null ? [] : [row.cloud_agent_worktree_id]
@@ -1291,7 +1291,7 @@ api.delete('/session/:sessionId', async c => {
             )
           );
       }
-      await removeDeletedSessionsFromManifests(tx, deletedRows);
+      await removeDeletedSessionsFromManifests(tx, deletedRows, lockedManifests);
       // A deleted session's public links stop resolving in the same transaction, so no share row
       // outlives the rows that authorized it.
       await revokeSessionShareGenerations(tx, {

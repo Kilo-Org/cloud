@@ -33,7 +33,7 @@ function manifestSelectBuilder(value: unknown[]) {
   return {
     from: vi.fn(() => ({
       where: vi.fn(() => ({
-        limit: vi.fn(() => ({ for: vi.fn(() => Promise.resolve(value)) })),
+        orderBy: vi.fn(() => ({ for: vi.fn(() => Promise.resolve(value)) })),
       })),
     })),
   };

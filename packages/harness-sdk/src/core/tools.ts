@@ -93,8 +93,11 @@ const working = (tool: Tool, call: ToolCall): Effect.Effect<ToolResult> =>
 const under = (wiring: Wiring, tool: Tool, asked: ToolCall): Effect.Effect<ToolResult> =>
   Effect.gen(function* () {
     const { wait: wanting, call } = wanted(asked);
-    const release = yield* Deferred.make<boolean>();
     const wait = Duration.fromInputUnsafe(waitFor(wiring, tool, wanting));
+    if (Duration.isZero(wait)) {
+      return yield* background(wiring, tool, call);
+    }
+    const release = yield* Deferred.make<boolean>();
     /* The call joins `running` before it starts, so a caller who sees it start
        can always send it away, whatever the fork's own scheduling. */
     const { fiber, ended } = yield* whileWaiting(
@@ -124,6 +127,34 @@ const lateText = (call: ToolCall, result: ToolResult): string =>
   `The ${call.name} call you made earlier (id ${call.id}) has ` +
   `${result.failed ? 'failed' : 'finished'}:\n\n${result.body}`;
 
+/** Puts what a backgrounded call eventually says in the line for the model. */
+const announce = (
+  wiring: Wiring,
+  call: ToolCall,
+  result: ToolResult
+): Effect.Effect<void> =>
+  enqueue(wiring.pending, {
+    kind: 'toolResult',
+    parts: [{ kind: 'text', body: lateText(call, result) }],
+  });
+
+/**
+ * Runs a call nobody waits for and hands the model on at once.
+ *
+ * The deadline is already zero, so there is nothing to track in `running`, no
+ * cancellation to offer, and no second fiber to watch the work: one fiber does
+ * the work and queues its late result, and the answer is still running now.
+ */
+const background = (wiring: Wiring, tool: Tool, call: ToolCall): Effect.Effect<ToolResult> =>
+  Effect.as(
+    Effect.forkIn(
+      Effect.flatMap(working(tool, call), result => announce(wiring, call, result)),
+      wiring.scope,
+      { startImmediately: true }
+    ),
+    stillRunning(call)
+  );
+
 /** Hands the model on, and puts what the call says in the line when it says it. */
 const later = (
   wiring: Wiring,
@@ -132,12 +163,7 @@ const later = (
 ): Effect.Effect<ToolResult> =>
   Effect.as(
     Effect.forkIn(
-      Effect.flatMap(Fiber.join(fiber), result =>
-        enqueue(wiring.pending, {
-          kind: 'toolResult',
-          parts: [{ kind: 'text', body: lateText(call, result) }],
-        })
-      ),
+      Effect.flatMap(Fiber.join(fiber), result => announce(wiring, call, result)),
       wiring.scope,
       { startImmediately: true }
     ),

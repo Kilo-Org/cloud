@@ -1,5 +1,6 @@
 import { Deferred, Duration, Effect, Fiber, Layer, Stream } from 'effect';
 import { expect, it } from 'vitest';
+import type { SessionHandle } from './handle.js';
 import type { ModelEvent } from './model.js';
 import { recordingStore, runWith } from './session-fixture.js';
 import { type Tool, ToolFailure, ToolRegistry } from './tool.js';
@@ -181,6 +182,42 @@ it('waits for the question in flight rather than asking over it', async () => {
      question, rather than running beside it and missing the cache. */
   expect(calls).toHaveLength(3);
   expect(askedWith(calls[2]?.prompt.messages.at(-1)?.parts ?? []).join('')).toContain('exit 0');
+});
+
+it('does not track a zero-wait call as one the model is waiting on', async () => {
+  let session: SessionHandle | undefined;
+  const seen: (readonly string[])[] = [];
+  const { calls } = await runWith({
+    options,
+    replies: [
+      { deltas: [], calls: [call], stop: 'tools' },
+      { deltas: ['I will wait'] },
+      { deltas: ['the build passed'] },
+    ],
+    tools: registry(
+      tool('slow', () =>
+        Effect.gen(function* () {
+          /* Zero wait is known before the work starts, so nothing is ever
+             waiting on this call and it must never appear in `running`. */
+          const running = yield* session!.running;
+          seen.push(running.map(one => one.id));
+          return 'exit 0';
+        })
+      )
+    ),
+    use: sessionHandle =>
+      Effect.gen(function* () {
+        session = sessionHandle;
+        const watching = yield* Effect.forkChild(
+          Stream.runDrain(Stream.take(sessionHandle.continued, 2))
+        );
+        yield* Stream.runDrain(sessionHandle.ask('start the build'));
+        yield* Fiber.await(watching);
+      }),
+  });
+
+  expect(seen).toEqual([[]]);
+  expect(calls).toHaveLength(3);
 });
 
 it('continues nothing on its own when nothing is waiting', async () => {

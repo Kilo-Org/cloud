@@ -135,27 +135,26 @@ const whileWaiting = <A>(
  * Waits for the call, unless the deadline passes or somebody sends it away.
  *
  * `None` means the model stops waiting: the answer is not here, and the call
- * carries on without it.
+ * carries on without it. Only called for a non-zero deadline; a zero wait is
+ * backgrounded before any tracking starts.
  */
 const waited = (
   fiber: Fiber.Fiber<ToolResult>,
   release: Deferred.Deferred<boolean>,
   wait: Duration.Duration
 ): Effect.Effect<Option.Option<Exit.Exit<ToolResult>>> =>
-  Duration.isZero(wait)
-    ? Effect.succeed(Option.none())
-    : Effect.map(
-        Effect.timeoutOption(
-          Effect.raceFirst(
-            Effect.map(Fiber.await(fiber), (exit): Option.Option<Exit.Exit<ToolResult>> =>
-              Option.some(exit)
-            ),
-            Effect.as(Deferred.await(release), Option.none<Exit.Exit<ToolResult>>())
-          ),
-          wait
+  Effect.map(
+    Effect.timeoutOption(
+      Effect.raceFirst(
+        Effect.map(Fiber.await(fiber), (exit): Option.Option<Exit.Exit<ToolResult>> =>
+          Option.some(exit)
         ),
-        Option.flatten
-      );
+        Effect.as(Deferred.await(release), Option.none<Exit.Exit<ToolResult>>())
+      ),
+      wait
+    ),
+    Option.flatten
+  );
 
 export type { RunningCall };
 export { backgroundNow, runningIn, waited, waitFor, wanted, whileWaiting };

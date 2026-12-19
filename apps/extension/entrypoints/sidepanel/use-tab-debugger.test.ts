@@ -283,36 +283,7 @@ describe('useTabDebugger hook', () => {
     unmount();
   });
 
-  it('refreshes activeTabId on activation without background IPC and preserves data identity', async () => {
-    vi.useFakeTimers();
-
-    const queryClient = createTestQueryClient();
-    const { result, unmount } = renderHook(() => useTabDebugger(), {
-      wrapper: createWrapper(queryClient),
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
-    });
-
-    expect(result.current.activeTabId).toBe(1);
-    fixture.sendMessage.mockClear();
-    fixture.query.mockClear();
-
-    const firstData = queryClient.getQueryData(['side-panel', 'tabs']);
-    fixture.query.mockResolvedValueOnce([{ id: 1 }]);
-    await act(async () => {
-      fixture.events.onActivated.emit(1);
-      await vi.advanceTimersByTimeAsync(100);
-    });
-
-    expect(queryClient.getQueryData(['side-panel', 'tabs'])).toBe(firstData);
-    expect(result.current.activeTabId).toBe(1);
-    expect(fixture.sendMessage).not.toHaveBeenCalled();
-    expect(fixture.query).toHaveBeenCalledTimes(1);
-    unmount();
-  });
-
-  it('updates activeTabId when activation switches tabs without background IPC', async () => {
+  it('refreshes tabs and activeTabId through the debounced query invalidation on activation', async () => {
     vi.useFakeTimers();
 
     const { result, unmount } = renderHook(() => useTabDebugger(), { wrapper: createWrapper() });
@@ -321,131 +292,30 @@ describe('useTabDebugger hook', () => {
     });
 
     expect(result.current.activeTabId).toBe(1);
+    expect(result.current.inspectableTabs).toStrictEqual(okResponse.tabs);
+
+    const freshTabs = [{ id: 2, title: 'Two', url: 'https://two.test' }];
+    fixture.sendMessage.mockResolvedValue({
+      ok: true,
+      tabs: freshTabs,
+      type: LIST_INSPECTABLE_TABS_MESSAGE,
+    });
+    fixture.query.mockResolvedValue([{ id: 2 }]);
     fixture.sendMessage.mockClear();
     fixture.query.mockClear();
 
-    const resolvers: ((value: readonly { readonly id?: number }[]) => void)[] = [];
-    // eslint-disable-next-line vitest/prefer-mock-return-shorthand -- deferred promise keeps pending lookups observable
-    fixture.query.mockImplementation(
-      () =>
-        // eslint-disable-next-line promise/avoid-new -- deferred promise keeps pending lookups observable
-        new Promise(resolve => {
-          resolvers.push(resolve);
-        })
-    );
     fixture.events.onActivated.emit(2);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(100);
     });
-    expect(resolvers).toHaveLength(1);
     await act(async () => {
-      resolvers[0]?.([{ id: 2 }]);
-      await vi.advanceTimersByTimeAsync(0);
+      await vi.runAllTimersAsync();
     });
 
+    expect(fixture.sendMessage).toHaveBeenCalledTimes(1);
+    expect(fixture.query).toHaveBeenCalledTimes(1);
     expect(result.current.activeTabId).toBe(2);
-    expect(fixture.sendMessage).not.toHaveBeenCalled();
-    expect(fixture.query).toHaveBeenCalledTimes(1);
-    unmount();
-  });
-
-  it('discards stale active tab lookups that resolve out of order', async () => {
-    vi.useFakeTimers();
-
-    const { result, unmount } = renderHook(() => useTabDebugger(), { wrapper: createWrapper() });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
-    });
-
-    fixture.sendMessage.mockClear();
-    fixture.query.mockClear();
-
-    const resolvers: ((value: readonly { readonly id?: number }[]) => void)[] = [];
-    // eslint-disable-next-line vitest/prefer-mock-return-shorthand -- deferred promise keeps pending lookups observable
-    fixture.query.mockImplementation(
-      () =>
-        // eslint-disable-next-line promise/avoid-new -- deferred promise keeps pending lookups observable
-        new Promise(resolve => {
-          resolvers.push(resolve);
-        })
-    );
-
-    fixture.events.onActivated.emit(2);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(100);
-    });
-    fixture.events.onActivated.emit(3);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(100);
-    });
-
-    expect(resolvers).toHaveLength(2);
-
-    await act(async () => {
-      resolvers[1]?.([{ id: 3 }]);
-      await vi.advanceTimersByTimeAsync(0);
-    });
-    expect(result.current.activeTabId).toBe(3);
-
-    await act(async () => {
-      resolvers[0]?.([{ id: 2 }]);
-      await vi.advanceTimersByTimeAsync(0);
-    });
-    expect(result.current.activeTabId).toBe(3);
-    unmount();
-  });
-
-  it('keeps a fresh activeTabId when a tab refetch is in flight during activation', async () => {
-    vi.useFakeTimers();
-
-    const { result, unmount } = renderHook(() => useTabDebugger(), { wrapper: createWrapper() });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
-    });
-
-    fixture.sendMessage.mockClear();
-    fixture.query.mockClear();
-
-    const resolvers: ((value: readonly { readonly id?: number }[]) => void)[] = [];
-    // eslint-disable-next-line vitest/prefer-mock-return-shorthand -- deferred promise keeps pending lookups observable
-    fixture.query.mockImplementation(
-      () =>
-        // eslint-disable-next-line promise/avoid-new -- deferred promise keeps pending lookups observable
-        new Promise(resolve => {
-          resolvers.push(resolve);
-        })
-    );
-
-    fixture.events.onCreated.emit(2);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(100);
-    });
-    expect(fixture.query).toHaveBeenCalledTimes(1);
-
-    fixture.events.onActivated.emit(3);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(100);
-    });
-    expect(fixture.query).toHaveBeenCalledTimes(2);
-
-    await act(async () => {
-      resolvers[1]?.([{ id: 3 }]);
-      await vi.advanceTimersByTimeAsync(0);
-    });
-    expect(result.current.activeTabId).toBe(3);
-
-    await act(async () => {
-      resolvers[0]?.([{ id: 2 }]);
-      await vi.advanceTimersByTimeAsync(0);
-    });
-
-    expect(fixture.query).toHaveBeenCalledTimes(3);
-    await act(async () => {
-      resolvers[2]?.([{ id: 3 }]);
-      await vi.advanceTimersByTimeAsync(0);
-    });
-
-    expect(result.current.activeTabId).toBe(3);
+    expect(result.current.inspectableTabs).toStrictEqual(freshTabs);
     unmount();
   });
 
@@ -555,7 +425,7 @@ describe('useTabDebugger hook', () => {
     unmount();
   });
 
-  it('hides cached tabs until the re-enable refetch resolves', async () => {
+  it('hides cached tabs until the re-enable refetch resolves even when data is unchanged and timers are frozen', async () => {
     vi.useFakeTimers();
 
     const { result, rerender, unmount } = renderHook(
@@ -602,18 +472,14 @@ describe('useTabDebugger hook', () => {
     expect(result.current.inspectableTabs).toStrictEqual([]);
     expect(result.current.isLoadingTabs).toBe(true);
 
-    const freshTabs = [{ id: 2, title: 'Fresh', url: 'https://fresh.test' }];
     await act(async () => {
-      messageResolvers[0]?.({
-        ok: true,
-        tabs: freshTabs,
-        type: LIST_INSPECTABLE_TABS_MESSAGE,
-      });
-      queryResolvers[0]?.([{ id: 2 }]);
+      messageResolvers[0]?.(okResponse);
+      queryResolvers[0]?.([{ id: 1 }]);
       await vi.advanceTimersByTimeAsync(0);
     });
 
-    expect(result.current.inspectableTabs).toStrictEqual(freshTabs);
+    expect(result.current.inspectableTabs).toStrictEqual(okResponse.tabs);
+    expect(result.current.activeTabId).toBe(1);
     expect(result.current.isLoadingTabs).toBe(false);
     unmount();
   });
@@ -835,6 +701,245 @@ describe('useTabDebugger hook', () => {
     expect(fixture.sendMessage).toHaveBeenCalledTimes(1);
     expect(result.current.inspectableTabs).toStrictEqual([]);
     expect(result.current.tabDebuggerError).toBe('still failing');
+    unmount();
+  });
+
+  it('does not retry a pre-unmount in-flight fetch after unmount', async () => {
+    vi.useFakeTimers();
+
+    const { unmount } = renderHook(() => useTabDebugger(), { wrapper: createWrapper() });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    fixture.sendMessage.mockClear();
+    fixture.query.mockClear();
+
+    const messageResolvers: ((value: unknown) => void)[] = [];
+    const queryResolvers: ((value: readonly { readonly id?: number }[]) => void)[] = [];
+    // eslint-disable-next-line vitest/prefer-mock-return-shorthand -- deferred promise keeps pending lookups observable
+    fixture.sendMessage.mockImplementation(
+      () =>
+        // eslint-disable-next-line promise/avoid-new -- deferred promise keeps pending lookups observable
+        new Promise(resolve => {
+          messageResolvers.push(resolve);
+        })
+    );
+    // eslint-disable-next-line vitest/prefer-mock-return-shorthand -- deferred promise keeps pending lookups observable
+    fixture.query.mockImplementation(
+      () =>
+        // eslint-disable-next-line promise/avoid-new -- deferred promise keeps pending lookups observable
+        new Promise(resolve => {
+          queryResolvers.push(resolve);
+        })
+    );
+
+    fixture.events.onCreated.emit(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(messageResolvers).toHaveLength(1);
+
+    unmount();
+
+    await act(async () => {
+      messageResolvers[0]?.(okResponse);
+      queryResolvers[0]?.([{ id: 1 }]);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(messageResolvers).toHaveLength(1);
+    expect(queryResolvers).toHaveLength(1);
+  });
+
+  it('refreshes when activation fires during an in-flight initial snapshot fetch', async () => {
+    vi.useFakeTimers();
+
+    const messageResolvers: ((value: unknown) => void)[] = [];
+    const queryResolvers: ((value: readonly { readonly id?: number }[]) => void)[] = [];
+    // eslint-disable-next-line vitest/prefer-mock-return-shorthand -- deferred promise keeps pending lookups observable
+    fixture.sendMessage.mockImplementation(
+      () =>
+        // eslint-disable-next-line promise/avoid-new -- deferred promise keeps pending lookups observable
+        new Promise(resolve => {
+          messageResolvers.push(resolve);
+        })
+    );
+    // eslint-disable-next-line vitest/prefer-mock-return-shorthand -- deferred promise keeps pending lookups observable
+    fixture.query.mockImplementation(
+      () =>
+        // eslint-disable-next-line promise/avoid-new -- deferred promise keeps pending lookups observable
+        new Promise(resolve => {
+          queryResolvers.push(resolve);
+        })
+    );
+
+    const { result, unmount } = renderHook(() => useTabDebugger(), { wrapper: createWrapper() });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(messageResolvers).toHaveLength(1);
+    expect(queryResolvers).toHaveLength(1);
+
+    fixture.events.onActivated.emit(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    expect(messageResolvers).toHaveLength(1);
+
+    const staleTabs = [{ id: 1, title: 'Stale', url: 'https://stale.test' }];
+    await act(async () => {
+      messageResolvers[0]?.({
+        ok: true,
+        tabs: staleTabs,
+        type: LIST_INSPECTABLE_TABS_MESSAGE,
+      });
+      queryResolvers[0]?.([{ id: 1 }]);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(messageResolvers).toHaveLength(2);
+    expect(queryResolvers).toHaveLength(2);
+    expect(result.current.inspectableTabs).toStrictEqual([]);
+    expect(result.current.isLoadingTabs).toBe(true);
+
+    const freshTabs = [{ id: 2, title: 'Fresh', url: 'https://fresh.test' }];
+    await act(async () => {
+      messageResolvers[1]?.({
+        ok: true,
+        tabs: freshTabs,
+        type: LIST_INSPECTABLE_TABS_MESSAGE,
+      });
+      queryResolvers[1]?.([{ id: 2 }]);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(result.current.inspectableTabs).toStrictEqual(freshTabs);
+    expect(result.current.activeTabId).toBe(2);
+    expect(result.current.isLoadingTabs).toBe(false);
+    unmount();
+  });
+
+  it('keeps the latest activation when an older in-flight snapshot resolves late', async () => {
+    vi.useFakeTimers();
+
+    const { result, unmount } = renderHook(() => useTabDebugger(), { wrapper: createWrapper() });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.activeTabId).toBe(1);
+
+    fixture.sendMessage.mockClear();
+    fixture.query.mockClear();
+
+    const messageResolvers: ((value: unknown) => void)[] = [];
+    const queryResolvers: ((value: readonly { readonly id?: number }[]) => void)[] = [];
+    // eslint-disable-next-line vitest/prefer-mock-return-shorthand -- deferred promise keeps pending lookups observable
+    fixture.sendMessage.mockImplementation(
+      () =>
+        // eslint-disable-next-line promise/avoid-new -- deferred promise keeps pending lookups observable
+        new Promise(resolve => {
+          messageResolvers.push(resolve);
+        })
+    );
+    // eslint-disable-next-line vitest/prefer-mock-return-shorthand -- deferred promise keeps pending lookups observable
+    fixture.query.mockImplementation(
+      () =>
+        // eslint-disable-next-line promise/avoid-new -- deferred promise keeps pending lookups observable
+        new Promise(resolve => {
+          queryResolvers.push(resolve);
+        })
+    );
+
+    fixture.events.onActivated.emit(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(messageResolvers).toHaveLength(1);
+
+    fixture.events.onActivated.emit(3);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(messageResolvers).toHaveLength(2);
+    expect(queryResolvers).toHaveLength(2);
+
+    const freshTabs = [{ id: 3, title: 'Three', url: 'https://three.test' }];
+    await act(async () => {
+      messageResolvers[1]?.({
+        ok: true,
+        tabs: freshTabs,
+        type: LIST_INSPECTABLE_TABS_MESSAGE,
+      });
+      queryResolvers[1]?.([{ id: 3 }]);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(result.current.activeTabId).toBe(3);
+    expect(result.current.inspectableTabs).toStrictEqual(freshTabs);
+
+    const staleTabs = [{ id: 2, title: 'Two', url: 'https://two.test' }];
+    await act(async () => {
+      messageResolvers[0]?.({
+        ok: true,
+        tabs: staleTabs,
+        type: LIST_INSPECTABLE_TABS_MESSAGE,
+      });
+      queryResolvers[0]?.([{ id: 2 }]);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(fixture.sendMessage).toHaveBeenCalledTimes(2);
+    expect(fixture.query).toHaveBeenCalledTimes(2);
+    expect(result.current.activeTabId).toBe(3);
+    expect(result.current.inspectableTabs).toStrictEqual(freshTabs);
+    unmount();
+  });
+
+  it('does not stay hidden when the tab query resets after a re-enable refresh', async () => {
+    vi.useFakeTimers();
+
+    const queryClient = createTestQueryClient();
+    const { result, rerender, unmount } = renderHook(
+      ({ enabled }: { enabled: boolean }) => useTabDebugger({ enabled }),
+      { initialProps: { enabled: true }, wrapper: createWrapper(queryClient) }
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    rerender({ enabled: false });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    rerender({ enabled: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.inspectableTabs).toStrictEqual(okResponse.tabs);
+
+    fixture.sendMessage.mockClear();
+    fixture.query.mockClear();
+
+    const freshTabs = [{ id: 3, title: 'Reset', url: 'https://reset.test' }];
+    fixture.sendMessage.mockResolvedValue({
+      ok: true,
+      tabs: freshTabs,
+      type: LIST_INSPECTABLE_TABS_MESSAGE,
+    });
+    fixture.query.mockResolvedValue([{ id: 3 }]);
+
+    await act(async () => {
+      await queryClient.resetQueries();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(fixture.sendMessage).toHaveBeenCalledTimes(1);
+    expect(result.current.inspectableTabs).toStrictEqual(freshTabs);
+    expect(result.current.activeTabId).toBe(3);
+    expect(result.current.isLoadingTabs).toBe(false);
     unmount();
   });
 });

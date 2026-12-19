@@ -3007,7 +3007,7 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
               '+++ new',
               '',
             ].join('\n'),
-            after: '++ new\n',
+            after: 'fallback content\n',
             status: 'modified',
           },
         ],
@@ -3022,6 +3022,135 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     expect(result.diffs.skipped).toBe(0);
     expect(fs.existsSync(deleteFile)).toBe(false);
     expect(fs.readFileSync(headerContentFile, 'utf8')).toBe('++ new\n');
+  });
+
+  it('restores from after-content when a patch has unparseable hunk data', async () => {
+    Bun.spawnSync(['git', 'init'], { cwd: workspace, stdout: 'pipe', stderr: 'pipe' });
+    const target = path.join(workspace, 'target.txt');
+    fs.writeFileSync(target, 'old\n');
+    mockFetchOk(
+      JSON.stringify({
+        info: snapshotInfo(),
+        sessionDiff: [
+          {
+            file: 'target.txt',
+            patch: [
+              'diff --git a/target.txt b/target.txt',
+              '--- a/target.txt',
+              '+++ b/target.txt',
+              '@@ -1,5 +1,5 @@',
+              '-old',
+              '+new',
+              '',
+            ].join('\n'),
+            after: 'restored after\n',
+            status: 'modified',
+          },
+        ],
+      })
+    );
+
+    const result = await restoreSession(SESSION_ID, workspace);
+
+    expect(result).toEqual({
+      ok: true,
+      downloaded: true,
+      imported: true,
+      diffs: { applied: 1, skipped: 0, total: 1 },
+    });
+    expect(fs.readFileSync(target, 'utf8')).toBe('restored after\n');
+  });
+
+  it('routes a mixed batch with an unparseable patch through per-file recovery', async () => {
+    Bun.spawnSync(['git', 'init'], { cwd: workspace, stdout: 'pipe', stderr: 'pipe' });
+    const a = path.join(workspace, 'a.txt');
+    const b = path.join(workspace, 'b.txt');
+    fs.writeFileSync(a, 'before\n');
+    fs.writeFileSync(b, 'before-b\n');
+    mockFetchOk(
+      JSON.stringify({
+        info: snapshotInfo(),
+        sessionDiff: [
+          {
+            file: 'a.txt',
+            patch: [
+              'diff --git a/a.txt b/a.txt',
+              '--- a/a.txt',
+              '+++ b/a.txt',
+              '@@ -1 +1 @@',
+              '-before',
+              '+after',
+              '',
+            ].join('\n'),
+            after: 'fallback a\n',
+            status: 'modified',
+          },
+          {
+            file: 'b.txt',
+            patch: 'not a git patch',
+            after: 'restored-b\n',
+            status: 'modified',
+          },
+        ],
+      })
+    );
+
+    const result = await restoreSession(SESSION_ID, workspace);
+
+    expect(result).toEqual({
+      ok: true,
+      downloaded: true,
+      imported: true,
+      diffs: { applied: 2, skipped: 0, total: 2 },
+    });
+    expect(fs.readFileSync(a, 'utf8')).toBe('after\n');
+    expect(fs.readFileSync(b, 'utf8')).toBe('restored-b\n');
+  });
+
+  it('continues restoring when a batch entry has malformed patch data', async () => {
+    Bun.spawnSync(['git', 'init'], { cwd: workspace, stdout: 'pipe', stderr: 'pipe' });
+    const a = path.join(workspace, 'a.txt');
+    fs.writeFileSync(a, 'before\n');
+    mockFetchOk(
+      JSON.stringify({
+        info: snapshotInfo(),
+        sessionDiff: [
+          {
+            file: 'a.txt',
+            patch: [
+              'diff --git a/a.txt b/a.txt',
+              '--- a/a.txt',
+              '+++ b/a.txt',
+              '@@ -1 +1 @@',
+              '-before',
+              '+after',
+              '',
+            ].join('\n'),
+            after: 'fallback a\n',
+            status: 'modified',
+          },
+          {
+            file: 'bad.txt',
+            patch: 123,
+            after: 'recovered\n',
+            status: 'modified',
+          },
+        ],
+      })
+    );
+
+    const result = await restoreSession(SESSION_ID, workspace);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.diffs.applied).toBe(1);
+    expect(result.diffs.skipped).toBe(1);
+    expect(result.diffs.total).toBe(2);
+    expect(result.diffs.skippedDiffs).toEqual([
+      { file: 'bad.txt', reason: 'patch_apply_failed' },
+    ]);
+    expect(fs.readFileSync(a, 'utf8')).toBe('after\n');
+    expect(fs.existsSync(path.join(workspace, 'bad.txt'))).toBe(false);
   });
 
   it('deduplicates diffs by file path with last-write-wins', async () => {
@@ -3855,12 +3984,12 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     });
     expect(fs.readFileSync(path.join(workspace, 'src/a.ts'), 'utf8')).toBe('after-a\n');
     expect(fs.readFileSync(path.join(workspace, 'src/b.ts'), 'utf8')).toBe('after-b\n');
-    const applyCalls = fs
-      .readFileSync(gitLog, 'utf8')
-      .trim()
-      .split('\n')
-      .filter(line => line.startsWith('apply ') && !line.startsWith('apply --numstat'));
+    const calls = fs.readFileSync(gitLog, 'utf8').trim().split('\n');
+    const applyCalls = calls.filter(
+      line => line.startsWith('apply ') && !line.startsWith('apply --numstat')
+    );
     expect(applyCalls).toEqual(['apply --whitespace=nowarn']);
+    expect(calls.filter(line => line.startsWith('apply --numstat'))).toHaveLength(1);
   });
 
   it('kills the batch git apply before sending EOF when streaming fails mid-patch', async () => {
@@ -3992,14 +4121,14 @@ exec ${JSON.stringify(realGit ?? 'git')} "$@"
       'after-batch-fallback\n'
     );
     expect(fs.readFileSync(path.join(workspace, 'src/broken.ts'), 'utf8')).toBe('restored-after\n');
-    const applyCalls = fs
-      .readFileSync(gitLog, 'utf8')
-      .trim()
-      .split('\n')
-      .filter(line => line.startsWith('apply ') && !line.startsWith('apply --numstat'));
+    const calls = fs.readFileSync(gitLog, 'utf8').trim().split('\n');
+    const applyCalls = calls.filter(
+      line => line.startsWith('apply ') && !line.startsWith('apply --numstat')
+    );
     expect(applyCalls.length).toBeGreaterThan(1);
     expect(applyCalls[0]).toBe('apply --whitespace=nowarn');
     expect(applyCalls.slice(1).some(line => line.includes('--3way'))).toBe(true);
+    expect(calls.filter(line => line.startsWith('apply --numstat'))).toHaveLength(1);
   });
 });
 

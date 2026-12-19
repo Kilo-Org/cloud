@@ -986,14 +986,51 @@ async function runGitApply(
   return runGitApplyStreaming(workspacePath, [patch], extraArgs, signal, env);
 }
 
-async function verifyPatchTouchesOnlyPaths(
+type PatchPathCheck =
+  | { ok: true }
+  | { ok: false; reason: 'outside_workspace' | 'unparseable' };
+
+type PatchVerificationEntry = { patch: string; relativeFile: string };
+
+function parseNumstatPaths(stdout: string): string[][] | null {
+  const tokens = stdout.split('\0');
+  if (tokens.length > 0 && tokens[tokens.length - 1] === '') tokens.pop();
+  const records: string[][] = [];
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    const match = /^(\d+|-)\t(\d+|-)\t(.*)$/.exec(token);
+    if (!match) return null;
+    const tokenPath = match[3];
+    if (tokenPath.length > 0) {
+      records.push([tokenPath]);
+    } else {
+      const oldPath = tokens[++index];
+      const newPath = tokens[++index];
+      if (oldPath === undefined || newPath === undefined) return null;
+      records.push([oldPath, newPath]);
+    }
+  }
+  return records;
+}
+
+// A corrupt patch has no numstat output, so the parser cannot tell whether a
+// later line is hunk content or another file header. Reject path-shaped header
+// lines in the body before considering the patch safe to fall back from.
+function patchBodyReferencesPathHeader(patch: string): boolean {
+  const hunk = /^@@ /m.exec(patch);
+  if (!hunk) return false;
+  return /^(?:---|\+\+\+) (?:\/dev\/null|\/|[ab]\/)/m.test(patch.slice(hunk.index));
+}
+
+async function verifyPatchesTouchOnlyPaths(
   workspacePath: string,
-  patch: string,
-  allowedPaths: ReadonlySet<string>,
+  entries: ReadonlyArray<PatchVerificationEntry>,
   signal?: AbortSignal,
   env?: NodeJS.ProcessEnv
-): Promise<boolean> {
+): Promise<PatchPathCheck> {
+  if (entries.length === 0) return { ok: true };
   signal?.throwIfAborted();
+  const allowedPaths = new Set(entries.map(entry => entry.relativeFile));
   const proc = Bun.spawn(['git', 'apply', '--numstat', '-z', '--allow-empty'], {
     cwd: workspacePath,
     stdin: 'pipe',
@@ -1002,13 +1039,24 @@ async function verifyPatchTouchesOnlyPaths(
     signal,
     env,
   });
-  const stdoutPromise = new Response(proc.stdout).text().catch(() => '');
-  const stderrPromise = new Response(proc.stderr).text().catch(() => '');
+  const stdoutPromise = new Response(proc.stdout)
+    .text()
+    .catch(() => null);
+  const stderrPromise = new Response(proc.stderr)
+    .text()
+    .catch(() => '');
+  let writeError: unknown;
   try {
-    await proc.stdin.write(patch);
-    await proc.stdin.flush();
+    for (const entry of entries) {
+      signal?.throwIfAborted();
+      const chunk = entry.patch.endsWith('\n') ? entry.patch : `${entry.patch}\n`;
+      await proc.stdin.write(chunk);
+      await proc.stdin.flush();
+    }
     await proc.stdin.end();
-  } catch {
+    signal?.throwIfAborted();
+  } catch (err) {
+    writeError = err;
     try {
       proc.kill();
     } catch {
@@ -1021,29 +1069,39 @@ async function verifyPatchTouchesOnlyPaths(
     }
   }
   const exitCode = await proc.exited;
-  const [stdout] = await Promise.all([stdoutPromise, stderrPromise.then(() => undefined)]);
+  const stdout = await stdoutPromise;
+  await stderrPromise;
   signal?.throwIfAborted();
+  if (stdout === null) return { ok: false, reason: 'outside_workspace' };
+  if (writeError !== undefined) return { ok: false, reason: 'outside_workspace' };
 
-  const tokens = stdout.split('\0');
-  if (tokens.length > 0 && tokens[tokens.length - 1] === '') tokens.pop();
-  const paths: string[] = [];
-  for (let index = 0; index < tokens.length; index++) {
-    const token = tokens[index]!;
-    const match = /^(\d+|-)\t(\d+|-)\t(.*)$/.exec(token);
-    if (!match) return false;
-    const tokenPath = match[3]!;
-    if (tokenPath.length > 0) {
-      paths.push(tokenPath);
-    } else {
-      const oldPath = tokens[++index];
-      const newPath = tokens[++index];
-      if (oldPath === undefined || newPath === undefined) return false;
-      paths.push(oldPath, newPath);
+  const records = parseNumstatPaths(stdout);
+  if (records === null) return { ok: false, reason: 'outside_workspace' };
+  if (records.some(record => record.some(filePath => !allowedPaths.has(filePath)))) {
+    return { ok: false, reason: 'outside_workspace' };
+  }
+  if (exitCode !== 0 || records.length === 0) {
+    if (entries.some(entry => patchBodyReferencesPathHeader(entry.patch))) {
+      return { ok: false, reason: 'outside_workspace' };
+    }
+    return { ok: false, reason: 'unparseable' };
+  }
+  if (records.length > entries.length) return { ok: false, reason: 'outside_workspace' };
+  for (let index = 0; index < records.length; index++) {
+    const record = records[index];
+    if (record.length !== 1 || record[0] !== entries[index].relativeFile) {
+      return { ok: false, reason: 'outside_workspace' };
     }
   }
-  if (exitCode !== 0) return false;
-  if (paths.length === 0) return true;
-  return paths.every(filePath => allowedPaths.has(filePath));
+  if (records.length < entries.length) {
+    for (let index = records.length; index < entries.length; index++) {
+      if (patchBodyReferencesPathHeader(entries[index].patch)) {
+        return { ok: false, reason: 'outside_workspace' };
+      }
+    }
+    return { ok: false, reason: 'unparseable' };
+  }
+  return { ok: true };
 }
 
 function describePatch(patch: string): string {
@@ -1067,7 +1125,7 @@ function logPatchMetadata(file: string, phase: 'raw' | 'normalized', patch: stri
 }
 
 function resolveWorkspaceRelativePath(workspacePath: string, file: string): string | null {
-  if (/[\0\r\n]/.test(file)) return null;
+  if (file.includes('\0') || file.includes('\r') || file.includes('\n')) return null;
   const resolvedWorkspace = path.resolve(workspacePath);
   const resolvedFile = path.resolve(resolvedWorkspace, file);
   const relativeFile = path.relative(resolvedWorkspace, resolvedFile);
@@ -1108,7 +1166,7 @@ function inspectWorkspaceTarget(workspacePath: string, relativeFile: string): Wo
 
   let current = root;
   for (let index = 0; index < segments.length; index++) {
-    const segment = segments[index]!;
+    const segment = segments[index];
     const isLeaf = index === segments.length - 1;
     const next = path.join(current, segment);
     let stat: fs.Stats;
@@ -1126,7 +1184,7 @@ function inspectWorkspaceTarget(workspacePath: string, relativeFile: string): Wo
       const missingDirectories: string[] = [];
       let dir = current;
       for (let rest = index; rest < segments.length; rest++) {
-        dir = path.join(dir, segments[rest]!);
+        dir = path.join(dir, segments[rest]);
         if (rest < segments.length - 1) missingDirectories.push(dir);
       }
       return { ok: true, root, filePath: dir, missingDirectories };
@@ -1161,7 +1219,7 @@ function createWorkspaceDirectories(root: string, directories: string[]): boolea
     }
   }
   if (directories.length > 0) {
-    const deepest = directories[directories.length - 1]!;
+    const deepest = directories[directories.length - 1];
     try {
       if (!isWithinWorkspaceRoot(root, fs.realpathSync(deepest))) return false;
     } catch {
@@ -1196,6 +1254,8 @@ function patchModesAreRegularFiles(patch: string): boolean {
 type NormalizedPatch =
   | { ok: true; patch: string; relativeFile: string }
   | { ok: false; reason: Extract<RestoreSkipReason, 'missing_content' | 'outside_workspace'> };
+
+type PatchPreflight = { patch: string; relativeFile: string; check: PatchPathCheck };
 
 function normalizePatchForWorkspace(workspacePath: string, diff: SnapshotDiff): NormalizedPatch {
   if (!diff.patch) return { ok: false, reason: 'missing_content' };
@@ -1289,53 +1349,71 @@ async function applyPatchBatch(
   workspacePath: string,
   diffs: SnapshotDiff[],
   signal?: AbortSignal,
-  env?: NodeJS.ProcessEnv
+  env?: NodeJS.ProcessEnv,
+  preflightCache?: Map<SnapshotDiff, PatchPreflight>
 ): Promise<boolean> {
   if (diffs.length === 0) return false;
-  const normalizedPatches: string[] = [];
-  for (const diff of diffs) {
-    if (!diff.patch) return false;
-    const normalized = normalizePatchForWorkspace(workspacePath, diff);
-    if (!normalized.ok) {
-      log(`skipping patch outside workspace file=${diff.file}`);
-      return false;
-    }
-    if (!inspectWorkspaceTarget(workspacePath, normalized.relativeFile).ok) {
-      log(`skipping patch outside workspace file=${diff.file}`);
-      return false;
-    }
-    const patch = normalized.patch.endsWith('\n') ? normalized.patch : `${normalized.patch}\n`;
-    if (
-      !(await verifyPatchTouchesOnlyPaths(
-        workspacePath,
-        patch,
-        new Set([normalized.relativeFile]),
-        signal,
-        env
-      ))
-    ) {
-      log(`skipping patch touching unexpected paths file=${diff.file}`);
-      return false;
-    }
-    normalizedPatches.push(patch);
-  }
-  function* patches(): Generator<string, void, void> {
-    for (const patch of normalizedPatches) {
-      signal?.throwIfAborted();
-      yield patch;
-    }
-  }
   try {
-    const result = await runGitApplyStreaming(workspacePath, patches(), [], signal, env);
-    if (result.exitCode === 0) return true;
-    log(
-      `git apply batch failed files=${diffs.length} exitCode=${result.exitCode}${result.stderr ? ` stderr=${result.stderr}` : ''}`
+    const entries: Array<{
+      diff: SnapshotDiff;
+      patch: string;
+      normalized: Extract<NormalizedPatch, { ok: true }>;
+    }> = [];
+    for (const diff of diffs) {
+      if (!diff.patch) return false;
+      const normalized = normalizePatchForWorkspace(workspacePath, diff);
+      if (!normalized.ok) {
+        log(`skipping patch outside workspace file=${diff.file}`);
+        return false;
+      }
+      if (!inspectWorkspaceTarget(workspacePath, normalized.relativeFile).ok) {
+        log(`skipping patch outside workspace file=${diff.file}`);
+        return false;
+      }
+      const patch = normalized.patch.endsWith('\n') ? normalized.patch : `${normalized.patch}\n`;
+      entries.push({ diff, patch, normalized });
+    }
+    const check = await verifyPatchesTouchOnlyPaths(
+      workspacePath,
+      entries.map(entry => ({ patch: entry.patch, relativeFile: entry.normalized.relativeFile })),
+      signal,
+      env
     );
+    if (!check.ok) {
+      log(`skipping patch touching unexpected paths files=${diffs.length}`);
+      return false;
+    }
+    if (preflightCache) {
+      for (const entry of entries) {
+        preflightCache.set(entry.diff, {
+          patch: entry.normalized.patch,
+          relativeFile: entry.normalized.relativeFile,
+          check: { ok: true },
+        });
+      }
+    }
+    function* patches(): Generator<string, void, void> {
+      for (const entry of entries) {
+        signal?.throwIfAborted();
+        yield entry.patch;
+      }
+    }
+    try {
+      const result = await runGitApplyStreaming(workspacePath, patches(), [], signal, env);
+      if (result.exitCode === 0) return true;
+      log(
+        `git apply batch failed files=${diffs.length} exitCode=${result.exitCode}${result.stderr ? ` stderr=${result.stderr}` : ''}`
+      );
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      log(`git apply batch failed files=${diffs.length}`);
+    }
+    return false;
   } catch (err) {
     if (signal?.aborted) throw err;
     log(`git apply batch failed files=${diffs.length}`);
+    return false;
   }
-  return false;
 }
 
 type PatchApplyOutcome = { applied: true } | { applied: false; reason: RestoreSkipReason };
@@ -1387,27 +1465,37 @@ async function applyPatch(
   workspacePath: string,
   diff: SnapshotDiff,
   signal?: AbortSignal,
-  env?: NodeJS.ProcessEnv
+  env?: NodeJS.ProcessEnv,
+  preflight?: PatchPreflight
 ): Promise<PatchApplyOutcome> {
-  const normalized = normalizePatchForWorkspace(workspacePath, diff);
-  if (!normalized.ok) return { applied: false, reason: normalized.reason };
-  if (!inspectWorkspaceTarget(workspacePath, normalized.relativeFile).ok) {
-    log(`skipping patch outside workspace file=${diff.file}`);
-    return { applied: false, reason: 'outside_workspace' };
-  }
-  const patch = normalized.patch;
-  if (
-    !(await verifyPatchTouchesOnlyPaths(
+  let normalized: Extract<NormalizedPatch, { ok: true }>;
+  let check: PatchPathCheck;
+  if (preflight) {
+    normalized = { ok: true, patch: preflight.patch, relativeFile: preflight.relativeFile };
+    check = preflight.check;
+  } else {
+    const pending = normalizePatchForWorkspace(workspacePath, diff);
+    if (!pending.ok) return { applied: false, reason: pending.reason };
+    if (!inspectWorkspaceTarget(workspacePath, pending.relativeFile).ok) {
+      log(`skipping patch outside workspace file=${diff.file}`);
+      return { applied: false, reason: 'outside_workspace' };
+    }
+    normalized = pending;
+    check = await verifyPatchesTouchOnlyPaths(
       workspacePath,
-      patch,
-      new Set([normalized.relativeFile]),
+      [{ patch: pending.patch, relativeFile: pending.relativeFile }],
       signal,
       env
-    ))
-  ) {
-    log(`skipping patch touching unexpected paths file=${diff.file}`);
-    return { applied: false, reason: 'outside_workspace' };
+    );
   }
+  if (!check.ok) {
+    if (check.reason === 'outside_workspace') {
+      log(`skipping patch touching unexpected paths file=${diff.file}`);
+      return { applied: false, reason: 'outside_workspace' };
+    }
+    log(`git apply could not parse patch file=${diff.file}`);
+  }
+  const patch = normalized.patch;
   signal?.throwIfAborted();
   const threeWay = await runGitApply(workspacePath, patch, ['--3way'], signal, env);
   signal?.throwIfAborted();
@@ -1958,6 +2046,7 @@ export async function restoreSession(
       }
     }
     const batchAppliedDiffs = new Set<SnapshotDiff>();
+    const batchPreflight = new Map<SnapshotDiff, PatchPreflight>();
     for (const group of batchGroups.values()) {
       if (group.length <= 1) continue;
       const first = group[0];
@@ -1968,7 +2057,8 @@ export async function restoreSession(
           first.workspace,
           group.map(item => item.diff),
           options.signal,
-          env
+          env,
+          batchPreflight
         )
       ) {
         for (const item of group) batchAppliedDiffs.add(item.diff);
@@ -1983,7 +2073,13 @@ export async function restoreSession(
           continue;
         }
         try {
-          const outcome = await applyPatch(workspace, diff, options.signal, env);
+          const outcome = await applyPatch(
+            workspace,
+            diff,
+            options.signal,
+            env,
+            batchPreflight.get(diff)
+          );
           if (outcome.applied) {
             applied++;
           } else {

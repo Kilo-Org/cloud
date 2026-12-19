@@ -1,7 +1,12 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { IdentityStore, UtsDb } from '../../src/db/client';
-import { listOidcPoliciesForOrg } from '../../src/oidc-exchange/store';
+import {
+  clearOidcPolicyTouchCache,
+  listOidcPoliciesForOrg,
+  revokeOidcTrustPolicy,
+  touchOidcPolicyLastUsed,
+} from '../../src/oidc-exchange/store';
 import {
   isValidOidcSubjectPattern,
   matchOidcExtraClaims,
@@ -736,6 +741,114 @@ describe('workload OIDC grant form (RFC 8693)', () => {
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ error: 'invalid_target' });
     expect(storeCalls).toBe(0);
+  });
+});
+
+describe('touchOidcPolicyLastUsed throttling', () => {
+  function fakeTouchStore(options: { updateRows?: () => unknown[]; activeRows?: () => unknown[] }) {
+    const calls = { updates: 0, selects: 0 };
+    const store = {
+      drizzle: async <Result>(work: (db: UtsDb) => PromiseLike<Result>) =>
+        work({
+          update: () => ({
+            set: () => ({
+              where: () => ({
+                returning: async () => {
+                  calls.updates++;
+                  return options.updateRows?.() ?? [{ id: 'pol-1' }];
+                },
+              }),
+            }),
+          }),
+          select: () => ({
+            from: () => ({
+              where: async () => {
+                calls.selects++;
+                return options.activeRows?.() ?? [{ id: 'pol-1' }];
+              },
+            }),
+          }),
+        } as unknown as UtsDb),
+    } as unknown as IdentityStore;
+    return { store, calls };
+  }
+
+  afterEach(() => clearOidcPolicyTouchCache());
+
+  it('uses the guarded SQL update with a one-hour cutoff when a touch is due', async () => {
+    const statements: string[] = [];
+    const db = drizzle.mock({
+      logger: {
+        logQuery: (sql: string) => statements.push(sql),
+      },
+    });
+    const store = {
+      drizzle: async <Result>(work: (db: UtsDb) => PromiseLike<Result>) => {
+        try {
+          return await work(db as unknown as UtsDb);
+        } catch {
+          return [] as unknown as Result;
+        }
+      },
+    } as unknown as IdentityStore;
+
+    await touchOidcPolicyLastUsed(store, 'pol-sql', { lastUsedAt: null });
+
+    const update = statements.find(statement => statement.startsWith('update '));
+    expect(update).toBeDefined();
+    expect(update).toContain('set "last_used_at" = now()');
+    expect(update).toContain('"last_used_at" is null or');
+    expect(update).toContain(`"last_used_at" < now() - interval '1 hour'`);
+  });
+
+  it('skips the UPDATE and checks active status when lastUsedAt is within the interval', async () => {
+    const { store, calls } = fakeTouchStore({ activeRows: () => [{ id: 'pol-recent' }] });
+
+    expect(
+      await touchOidcPolicyLastUsed(store, 'pol-recent', {
+        lastUsedAt: new Date().toISOString(),
+      })
+    ).toBe(true);
+    expect(await touchOidcPolicyLastUsed(store, 'pol-recent')).toBe(true);
+    expect(calls).toEqual({ updates: 0, selects: 2 });
+
+    clearOidcPolicyTouchCache();
+    expect(
+      await touchOidcPolicyLastUsed(store, 'pol-recent', {
+        lastUsedAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+      })
+    ).toBe(true);
+    expect(calls).toEqual({ updates: 1, selects: 2 });
+  });
+
+  it('falls back to a read-only active check when the guarded UPDATE matches no row', async () => {
+    clearOidcPolicyTouchCache();
+    const concurrent = fakeTouchStore({
+      updateRows: () => [],
+      activeRows: () => [{ id: 'pol-concurrent' }],
+    });
+    expect(await touchOidcPolicyLastUsed(concurrent.store, 'pol-concurrent')).toBe(true);
+    expect(concurrent.calls).toEqual({ updates: 1, selects: 1 });
+
+    const revoked = fakeTouchStore({ updateRows: () => [], activeRows: () => [] });
+    expect(await touchOidcPolicyLastUsed(revoked.store, 'pol-revoked')).toBe(false);
+    expect(revoked.calls).toEqual({ updates: 1, selects: 1 });
+  });
+
+  it('invalidates the in-isolate cache when the policy is revoked', async () => {
+    const { store, calls } = fakeTouchStore({ updateRows: () => [{ id: 'pol-revoked-local' }] });
+    const orgId = '11111111-1111-4111-8111-111111111111';
+
+    await touchOidcPolicyLastUsed(store, 'pol-revoked-local', {
+      lastUsedAt: new Date().toISOString(),
+    });
+    expect(calls.updates).toBe(0);
+
+    expect(await revokeOidcTrustPolicy(store, orgId, 'pol-revoked-local', 'user-1')).toBe(true);
+    expect(calls.updates).toBe(1);
+
+    await touchOidcPolicyLastUsed(store, 'pol-revoked-local');
+    expect(calls.updates).toBe(2);
   });
 });
 

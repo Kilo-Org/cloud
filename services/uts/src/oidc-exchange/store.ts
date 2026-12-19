@@ -239,6 +239,26 @@ export async function createOidcTrustPolicy(
   return toStoredPolicy(inserted);
 }
 
+/** How often display-only `last_used_at` metadata is written, matching other UTS credentials. */
+export const OIDC_POLICY_TOUCH_INTERVAL_MS = 60 * 60 * 1000;
+const OIDC_POLICY_TOUCH_CACHE_MAX = 4096;
+
+/** Bounded in-isolate record of when a policy's last_used_at was last confirmed touched. */
+const oidcPolicyTouchCache = new Map<string, number>();
+
+export function clearOidcPolicyTouchCache(): void {
+  oidcPolicyTouchCache.clear();
+}
+
+function recordOidcPolicyTouch(policyId: string, at: number): void {
+  oidcPolicyTouchCache.delete(policyId);
+  oidcPolicyTouchCache.set(policyId, at);
+  if (oidcPolicyTouchCache.size > OIDC_POLICY_TOUCH_CACHE_MAX) {
+    const oldest = oidcPolicyTouchCache.keys().next().value;
+    if (oldest !== undefined) oidcPolicyTouchCache.delete(oldest);
+  }
+}
+
 export async function revokeOidcTrustPolicy(
   store: IdentityStore,
   orgId: string,
@@ -262,19 +282,70 @@ export async function revokeOidcTrustPolicy(
       )
       .returning({ id: oidcTrustPolicies.id })
   );
+  if (updated.length > 0) {
+    oidcPolicyTouchCache.delete(policyId);
+  }
   return updated.length > 0;
 }
 
 export async function touchOidcPolicyLastUsed(
   store: IdentityStore,
-  policyId: string
+  policyId: string,
+  options: { lastUsedAt?: string | null } = {}
 ): Promise<boolean> {
+  const now = Date.now();
+  let knownTouch = oidcPolicyTouchCache.get(policyId);
+  if (knownTouch === undefined && options.lastUsedAt) {
+    const parsed = Date.parse(options.lastUsedAt);
+    if (Number.isFinite(parsed)) {
+      knownTouch = parsed;
+      if (now - parsed < OIDC_POLICY_TOUCH_INTERVAL_MS) {
+        recordOidcPolicyTouch(policyId, parsed);
+      }
+    }
+  }
+  if (knownTouch !== undefined && now - knownTouch < OIDC_POLICY_TOUCH_INTERVAL_MS) {
+    const active = await store.drizzle(db =>
+      db
+        .select({ id: oidcTrustPolicies.id })
+        .from(oidcTrustPolicies)
+        .where(and(eq(oidcTrustPolicies.id, policyId), eq(oidcTrustPolicies.status, 'active')))
+    );
+    if (active.length > 0) return true;
+    oidcPolicyTouchCache.delete(policyId);
+    return false;
+  }
+
   const updated = await store.drizzle(db =>
     db
       .update(oidcTrustPolicies)
-      .set({ lastUsedAt: new Date().toISOString() })
-      .where(and(eq(oidcTrustPolicies.id, policyId), eq(oidcTrustPolicies.status, 'active')))
+      .set({ lastUsedAt: sql`now()` })
+      .where(
+        and(
+          eq(oidcTrustPolicies.id, policyId),
+          eq(oidcTrustPolicies.status, 'active'),
+          sql`(${oidcTrustPolicies.lastUsedAt} is null or ${oidcTrustPolicies.lastUsedAt} < now() - interval '1 hour')`
+        )
+      )
       .returning({ id: oidcTrustPolicies.id })
   );
-  return updated.length > 0;
+  if (updated.length > 0) {
+    recordOidcPolicyTouch(policyId, now);
+    return true;
+  }
+
+  // Another isolate touched last_used_at concurrently, or the policy was revoked. Confirm the
+  // active status with a read-only lookup so concurrent exchanges still succeed.
+  const active = await store.drizzle(db =>
+    db
+      .select({ id: oidcTrustPolicies.id })
+      .from(oidcTrustPolicies)
+      .where(and(eq(oidcTrustPolicies.id, policyId), eq(oidcTrustPolicies.status, 'active')))
+  );
+  if (active.length > 0) {
+    recordOidcPolicyTouch(policyId, now);
+    return true;
+  }
+  oidcPolicyTouchCache.delete(policyId);
+  return false;
 }

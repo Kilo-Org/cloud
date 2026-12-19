@@ -314,7 +314,9 @@ export async function mintForTrustPolicies(params: {
     };
   }
 
-  const stillActive = await touchOidcPolicyLastUsed(store, matchedPolicy.id);
+  const stillActive = await touchOidcPolicyLastUsed(store, matchedPolicy.id, {
+    lastUsedAt: matchedPolicy.lastUsedAt,
+  });
   if (!stillActive) {
     return {
       ok: false,

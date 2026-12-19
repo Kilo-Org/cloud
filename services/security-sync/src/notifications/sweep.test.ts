@@ -1204,6 +1204,42 @@ describe('SLA notification materialization', () => {
     });
   });
 
+  it('does not let idle owners shrink an active owner materialization cap', async () => {
+    const ownerCount = 500;
+    const overflowCandidates = Array.from({ length: 251 }, (_, index) => ({
+      findingId: `finding-${index}`,
+      recipientUserId: 'user-0',
+      kind: 'sla_breach',
+      notificationId: null,
+      slaDueAt: '2026-01-01T00:00:00.000Z',
+    }));
+    const userIds = Array.from({ length: ownerCount }, (_, index) => `user-${index}`);
+    const { db, candidateQueries, insertBatches } = createSlaMaterializationDb({
+      states: userIds.map(userId => ({
+        ownedByOrganizationId: null,
+        ownedByUserId: userId,
+        isEnabled: true,
+        config: slaConfig(),
+      })),
+      userRecipients: userIds,
+      candidateRowsByQuery: [overflowCandidates],
+      insertResult: values => values.map((_, index) => ({ id: `inserted-${index}` })),
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    const result = await runSecurityNotificationSweep({
+      HYPERDRIVE: { connectionString: 'stub-connection' },
+    });
+
+    expect(candidateQueries[0]!.params).toContain(251);
+    expect(insertBatches).toHaveLength(1);
+    expect(insertBatches[0]).toHaveLength(250);
+    expect(result).toMatchObject({
+      materialized: 250,
+      materializationCapReached: true,
+    });
+  });
+
   it('partitions due pending selection by owner rank', async () => {
     const pendingRow = {
       notificationId: 'notification-1',

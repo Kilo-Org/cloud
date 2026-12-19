@@ -710,9 +710,7 @@ async function materializeSlaNotifications(
     const rotation = Math.floor(now.getTime() / (60 * 60 * 1000)) % eligibleOwners.length;
     const orderedOwners = [...eligibleOwners.slice(rotation), ...eligibleOwners.slice(0, rotation)];
 
-    for (let ownerIndex = 0; ownerIndex < orderedOwners.length; ownerIndex++) {
-      const orderedOwner = orderedOwners[ownerIndex];
-      if (!orderedOwner) break;
+    for (const orderedOwner of orderedOwners) {
       const { state, recipientIds } = orderedOwner;
       const remainingGlobal = MAX_SLA_MATERIALIZATION_PER_TICK - attempted;
       if (remainingGlobal <= 0) {
@@ -720,9 +718,7 @@ async function materializeSlaNotifications(
         break;
       }
 
-      const remainingOwners = orderedOwners.length - ownerIndex;
-      const fairShare = Math.max(1, Math.floor(remainingGlobal / remainingOwners));
-      const ownerCap = Math.min(MAX_SLA_MATERIALIZATION_PER_OWNER_PER_TICK, fairShare);
+      const ownerCap = Math.min(MAX_SLA_MATERIALIZATION_PER_OWNER_PER_TICK, remainingGlobal);
 
       const minimumSeverityRank =
         getSecurityNotificationSeverityRank(state.policy.sla_notification_min_severity) ?? -1;

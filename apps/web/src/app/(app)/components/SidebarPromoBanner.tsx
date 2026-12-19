@@ -14,7 +14,7 @@ export default function SidebarPromoBanner() {
             Maximize your AI output per dollar with Kilo Pass
           </p>
         </div>
-        <Button asChild size="sm" className="w-full">
+        <Button asChild size="sm" variant="secondary" className="w-full pointer-coarse:min-h-11">
           <Link href="/subscriptions" onClick={() => posthog?.capture('kilo_pass_banner_clicked')}>
             Get Kilo Pass
           </Link>

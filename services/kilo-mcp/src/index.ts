@@ -52,6 +52,7 @@ import {
 } from './uts/paths';
 import { resourceMetadataUrlOf } from './uts/reader';
 import { extractTraceContext, logTracedMcpOperation, type TraceContext } from './trace';
+import { discoveryRoute } from './discovery';
 import { isUtsBearer } from './uts/bearer';
 import { isGuardedRow } from './search';
 import { fetchUserIsAdmin } from './oauth/kilo-pairing';
@@ -154,13 +155,16 @@ const INTERNAL_ERROR = -32000;
 const UNAUTHORIZED = -32001;
 
 const PROTOCOL_VERSION = '2025-11-25';
-const SUPPORTED_PROTOCOL_VERSIONS: Readonly<Record<string, true>> = {
-  '2025-03-26': true,
-  '2025-06-18': true,
-  '2025-11-25': true,
-};
-const SUPPORTED_PROTOCOL_VERSION_LIST = Object.keys(SUPPORTED_PROTOCOL_VERSIONS).join(', ');
-const SERVER_INFO = {
+export const SUPPORTED_PROTOCOL_VERSIONS_ORDERED = [
+  '2025-11-25',
+  '2025-06-18',
+  '2025-03-26',
+] as const;
+const SUPPORTED_PROTOCOL_VERSIONS: Readonly<Record<string, true>> = Object.fromEntries(
+  SUPPORTED_PROTOCOL_VERSIONS_ORDERED.map(version => [version, true as const])
+);
+const SUPPORTED_PROTOCOL_VERSION_LIST = SUPPORTED_PROTOCOL_VERSIONS_ORDERED.join(', ');
+export const SERVER_INFO = {
   name: 'kilo-mcp',
   title: 'Kilo MCP',
   version: '1.0.0',
@@ -1310,7 +1314,6 @@ export function resolveUtsStepUpScope(
   }
   return null;
 }
-
 export function createMcpHandler(deps: McpHandlerDeps) {
   return async function handleMcp(request: Request, auth: ForwardedAuth): Promise<Response> {
     if (request.method === 'OPTIONS') {
@@ -1634,6 +1637,8 @@ export class KiloMcpOAuthStore extends OAuthStore {
 }
 
 async function serve(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  const discovery = await discoveryRoute(request, SERVER_INFO, SUPPORTED_PROTOCOL_VERSIONS_ORDERED);
+  if (discovery !== null) return discovery;
   // `wrangler types` reads each service binding as a plain `Fetcher`; the RPC
   // methods are the target entrypoints' (uts/runtime.ts McpUtsEnv), so narrow
   // the generated Env once at the worker boundary.

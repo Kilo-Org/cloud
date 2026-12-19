@@ -5,7 +5,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { WORKTREE_CHAT_SCOPE } from '@kilocode/worker-utils/worktree-runtime-grant';
-import { KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
+import {
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+} from '@kilocode/uts-contracts';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
 import {
@@ -2223,5 +2226,327 @@ describe('interactive session SSO context', () => {
       ssoOrganizationId: 'org_target',
       admittedOrganizationId: organization,
     });
+  });
+});
+
+describe('UTS concurrent auth lookups', () => {
+  const fixture = utsFixture;
+  const organization = '11111111-1111-4111-8111-111111111111';
+  const mint = async (overrides: Partial<FixtureClaims> = {}) =>
+    (await fixture).mint({
+      aud: 'cloud-agent-next',
+      scope: 'cloud-agent-next:sessions.read',
+      sub: 'current-app-user',
+      ...overrides,
+    });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(validateKiloToken).mockResolvedValue({ success: false, error: 'Invalid token' });
+    vi.mocked(findKiloUserPepper).mockResolvedValue({
+      pepper: 'worktree-pepper',
+      blocked: false,
+    });
+    admitsInteractiveOrganizationCredential.mockResolvedValue(true);
+    verifyServiceToken.mockResolvedValue({ ok: true });
+  });
+
+  async function request(
+    token: string,
+    {
+      path,
+      method = 'GET',
+      headers = {},
+    }: {
+      path: string;
+      method?: string;
+      headers?: Record<string, string>;
+    }
+  ) {
+    const app = new Hono<HonoContext>();
+    app.use('/trpc/*', authMiddleware);
+    app.all('/trpc/*', c => c.json({ ok: true }));
+    const pending: Promise<unknown>[] = [];
+    const response = await app.request(
+      path,
+      { method, headers: { authorization: `Bearer ${token}`, ...headers } },
+      {
+        NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
+        HYPERDRIVE: { connectionString: 'postgres://fixture' },
+        ENVIRONMENT: 'development',
+        UTS_FEED: (await fixture).feed,
+      } as Env,
+      {
+        waitUntil: promise => void pending.push(promise),
+        props: {},
+        passThroughOnException() {},
+      }
+    );
+    await Promise.allSettled(pending);
+    return response;
+  }
+
+  async function worktreeToken(overrides: Partial<FixtureClaims> = {}) {
+    const iat = Math.floor(Date.now() / 1000);
+    return mint({
+      aud: 'cloud-agent-next',
+      scope: WORKTREE_CHAT_SCOPE,
+      sub: 'worktree-owner',
+      client_id: 'kilo-web',
+      iat,
+      exp: iat + 240,
+      ...overrides,
+    });
+  }
+
+  async function mobileToken(overrides: Partial<FixtureClaims> = {}) {
+    return mint({
+      aud: 'kilo-api',
+      scope: KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+      sub: 'mobile-user',
+      client_id: 'kilo-mobile',
+      org: organization,
+      ...overrides,
+    });
+  }
+
+  it('overlaps user pepper and organization SSO lookups on the main UTS gate', async () => {
+    let pepperFinished = false;
+    let ssoStartedBeforePepperFinished = false;
+    vi.mocked(findKiloUserPepper).mockImplementation(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      pepperFinished = true;
+      return { pepper: null, blocked: false };
+    });
+    admitsInteractiveOrganizationCredential.mockImplementation(async () => {
+      ssoStartedBeforePepperFinished = !pepperFinished;
+      return true;
+    });
+    const token = await mint({
+      aud: 'cloud-agent-next',
+      scope: 'cloud-agent-next:sessions.read',
+      sub: 'current-app-user',
+      client_id: 'kilo-web',
+      org: organization,
+    });
+
+    const response = await request(token, {
+      path: '/trpc/getSession',
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+
+    expect(response.status).toBe(200);
+    expect(ssoStartedBeforePepperFinished).toBe(true);
+  });
+
+  it('overlaps user pepper and organization SSO lookups on the worktree-chat route', async () => {
+    let pepperFinished = false;
+    let ssoStartedBeforePepperFinished = false;
+    vi.mocked(findKiloUserPepper).mockImplementation(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      pepperFinished = true;
+      return { pepper: 'worktree-pepper', blocked: false };
+    });
+    admitsInteractiveOrganizationCredential.mockImplementation(async () => {
+      ssoStartedBeforePepperFinished = !pepperFinished;
+      return true;
+    });
+    const token = await worktreeToken({ org: organization });
+
+    const response = await request(token, {
+      path: '/trpc/createWorktreeChat',
+      method: 'POST',
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+
+    expect(response.status).toBe(200);
+    expect(ssoStartedBeforePepperFinished).toBe(true);
+  });
+
+  it('verifies the service token first, then overlaps account and SSO lookups on pending interactions', async () => {
+    let serviceFinished = false;
+    let accountStartedBeforeServiceFinished = false;
+    let ssoStartedBeforeServiceFinished = false;
+    let accountFinished = false;
+    let ssoStartedBeforeAccountFinished = false;
+    verifyServiceToken.mockImplementationOnce(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      serviceFinished = true;
+      return { ok: true };
+    });
+    vi.mocked(findKiloUserPepper).mockImplementation(async () => {
+      accountStartedBeforeServiceFinished = !serviceFinished;
+      await new Promise(resolve => setTimeout(resolve, 0));
+      accountFinished = true;
+      return { pepper: null, blocked: false };
+    });
+    admitsInteractiveOrganizationCredential.mockImplementation(async () => {
+      ssoStartedBeforeServiceFinished = !serviceFinished;
+      ssoStartedBeforeAccountFinished = !accountFinished;
+      return true;
+    });
+    const token = await mobileToken();
+
+    const response = await request(token, {
+      path: '/trpc/getPendingInteractions',
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+
+    expect(response.status).toBe(200);
+    expect(accountStartedBeforeServiceFinished).toBe(false);
+    expect(ssoStartedBeforeServiceFinished).toBe(false);
+    expect(ssoStartedBeforeAccountFinished).toBe(true);
+  });
+
+  it('returns a service-token refusal without starting account or SSO lookups', async () => {
+    verifyServiceToken.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      reason: 'denied',
+      response: new Response(null, { status: 403 }),
+    } as never);
+    const token = await mobileToken();
+
+    const response = await request(token, {
+      path: '/trpc/getPendingInteractions',
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+
+    expect(response.status).toBe(403);
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+  });
+
+  it('returns an account refusal without waiting for a slow SSO lookup', async () => {
+    vi.mocked(findKiloUserPepper).mockResolvedValue(undefined);
+    admitsInteractiveOrganizationCredential.mockImplementation(() => new Promise(() => undefined));
+    const token = await mobileToken();
+
+    const response = await request(token, {
+      path: '/trpc/getPendingInteractions',
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+
+    expect(response.status).toBe(401);
+  });
+
+  it('keeps user pepper refusal ahead of an SSO refusal on the main UTS gate', async () => {
+    vi.mocked(findKiloUserPepper).mockResolvedValue(undefined);
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const token = await mint({
+      aud: 'cloud-agent-next',
+      scope: 'cloud-agent-next:sessions.read',
+      sub: 'current-app-user',
+      client_id: 'kilo-web',
+      org: organization,
+    });
+
+    const response = await request(token, {
+      path: '/trpc/getSession',
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+
+    expect(response.status).toBe(401);
+  });
+
+  it('keeps a worktree pepper refusal ahead of an SSO error', async () => {
+    vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
+    admitsInteractiveOrganizationCredential.mockRejectedValue(new Error('policy read failed'));
+    const token = await worktreeToken({ org: organization });
+
+    const response = await request(token, {
+      path: '/trpc/createWorktreeChat',
+      method: 'POST',
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+
+    expect(response.status).toBe(401);
+  });
+
+  it('keeps a service-token refusal ahead of account and SSO failures on pending interactions', async () => {
+    verifyServiceToken.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      reason: 'denied',
+      response: new Response(null, { status: 403 }),
+    } as never);
+    vi.mocked(findKiloUserPepper).mockResolvedValue(undefined);
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const token = await mobileToken();
+
+    const response = await request(token, {
+      path: '/trpc/getPendingInteractions',
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+
+    expect(response.status).toBe(403);
+  });
+
+  it('keeps an account lookup error ahead of an SSO refusal on pending interactions', async () => {
+    vi.mocked(findKiloUserPepper).mockRejectedValue(new Error('account query failed'));
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const token = await mobileToken();
+
+    const response = await request(token, {
+      path: '/trpc/getPendingInteractions',
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+
+    expect(response.status).toBe(503);
+  });
+
+  it('does not consult SSO on a personal route', async () => {
+    const token = await mint({
+      aud: 'cloud-agent-next',
+      scope: 'cloud-agent-next:sessions.read',
+      sub: 'current-app-user',
+      client_id: 'kilo-web',
+    });
+
+    const response = await request(token, { path: '/trpc/getSession' });
+
+    expect(response.status).toBe(200);
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+  });
+
+  it('does not consult SSO for a delegated non-interactive organization grant', async () => {
+    const iat = Math.floor(Date.now() / 1000);
+    const token = await mint({
+      aud: 'kilo-api',
+      scope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+      sub: 'delegated-user',
+      client_id: 'https://mcp.example.com/server',
+      act: { sub: 'kilo-mcp' },
+      req: 'kilo-mcp',
+      org: organization,
+      iat,
+      exp: iat + 240,
+    });
+
+    const response = await request(token, {
+      path: '/trpc/getPendingInteractions',
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+
+    expect(response.status).toBe(200);
+    expect(verifyServiceToken).toHaveBeenCalled();
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+  });
+
+  it('does not consult SSO for header-selected listPreviewServices deferral', async () => {
+    const token = await mint({
+      aud: 'kilo-api',
+      scope: 'kilo-api:cloud-agent.sessions.read',
+      sub: 'extension-user',
+      client_id: 'kilo-extension',
+    });
+
+    const response = await request(token, {
+      path: '/trpc/listPreviewServices',
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+
+    expect(response.status).toBe(200);
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
   });
 });

@@ -349,6 +349,17 @@ function ssoRefusal(status: number, message: string, procedure: string | undefin
 }
 
 /**
+ * Starts an independent lookup now and returns its handle, while turning a synchronous throw into
+ * a rejection. The pending rejection is marked handled so an early refusal that stops awaiting the
+ * second lookup never surfaces an unhandled rejection.
+ */
+function beginLookup<T>(start: () => T | Promise<T>): () => Promise<T> {
+  const pending = (async () => start())();
+  void pending.catch(() => undefined);
+  return () => pending;
+}
+
+/**
  * The live organization SSO decision for an interactive user credential: 403 when the policy
  * refuses it, 503 when the policy cannot be read. Returns null when the credential is not an
  * interactive user token acting for an organization, or the policy admits it. A workload or
@@ -568,7 +579,18 @@ export const authMiddleware = createMiddleware<HonoContext>(
           );
         }
         const { userId, org } = decision.caller;
-        const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
+        // Both lookups start together, but the account answer is awaited first so a refused
+        // account returns without waiting for a slow SSO policy read.
+        const accountLookup = beginLookup(() =>
+          findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId)
+        );
+        const ssoLookup =
+          org !== null && isInteractiveUserUtsGrant(decision.claims)
+            ? beginLookup(() =>
+                organizationSsoRefusal(c, org, decision.claims, procedureName ?? undefined)
+              )
+            : null;
+        const account = await accountLookup();
         // A null pepper cannot seal the destination authority; refuse it before the handler so no
         // session or ownership row is written first.
         if (!account || account.blocked || account.pepper === null) {
@@ -580,12 +602,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
         }
         // A browser launch on an organization's session answers to that organization's live
         // SSO policy before any admission is sealed. A personal launch names no organization.
-        const ssoRefused = await organizationSsoRefusal(
-          c,
-          org,
-          decision.claims,
-          procedureName ?? undefined
-        );
+        const ssoRefused = ssoLookup === null ? null : await ssoLookup();
         if (ssoRefused !== null) return ssoRefused;
         const interactiveSso = interactiveSessionSso(decision.claims, org);
         // The verified account, its pepper and the proved organization travel only as this
@@ -641,6 +658,8 @@ export const authMiddleware = createMiddleware<HonoContext>(
               'getPendingInteractions'
             );
           }
+          // A refused service proof must stay cheap: no account or SSO lookup runs until the
+          // service token is admitted.
           const service = await verifyServiceToken(
             c.env,
             serviceAuthorization ?? null,
@@ -651,7 +670,17 @@ export const authMiddleware = createMiddleware<HonoContext>(
             return sessionReaderRefusal(service.response, 'getPendingInteractions');
           }
           const { userId } = decision.caller;
-          const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
+          // Both lookups start together, but the account answer is awaited first so a refused
+          // account returns without waiting for a slow SSO policy read.
+          const accountLookup = beginLookup(() =>
+            findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId)
+          );
+          const ssoLookup = isInteractiveUserUtsGrant(decision.claims)
+            ? beginLookup(() =>
+                organizationSsoRefusal(c, requestOrg, decision.claims, 'getPendingInteractions')
+              )
+            : null;
+          const account = await accountLookup();
           if (!account || account.blocked) {
             return buildTrpcErrorResponse(
               401,
@@ -661,12 +690,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
           }
           // An interactive mobile grant answers to the organization's live SSO policy; the
           // exchanged MCP delegation keeps its grant-based admission.
-          const ssoRefused = await organizationSsoRefusal(
-            c,
-            requestOrg,
-            decision.claims,
-            'getPendingInteractions'
-          );
+          const ssoRefused = ssoLookup === null ? null : await ssoLookup();
           if (ssoRefused !== null) return ssoRefused;
           c.set('userId', userId);
           c.set('utsSessionReaderUserId', userId);
@@ -860,16 +884,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
           return sessionReaderRefusal(decision.response, procedureName ?? undefined);
         }
         if (decision.kind === 'uts') {
-          // Keep the current app account check even while a block propagates to the UTS feed.
           const { userId, org } = decision.caller;
-          const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
-          if (!account || account.blocked) {
-            return buildTrpcErrorResponse(
-              401,
-              'Invalid or expired token',
-              procedureName ?? undefined
-            );
-          }
           // An interactive user token acting for an organization answers to that organization's
           // live SSO policy. Only the two forwarded `kilo-api` session operations select the
           // request's organization: every other route acts for the token's own organization, or
@@ -888,14 +903,34 @@ export const authMiddleware = createMiddleware<HonoContext>(
             procedureName === 'listPreviewServices' &&
             org === null &&
             requestOrg !== undefined;
-          const ssoRefused = deferListPreviewServicesSso
-            ? null
-            : await organizationSsoRefusal(
-                c,
-                ssoOrganizationId,
-                decision.claims,
-                procedureName ?? undefined
-              );
+          // Both lookups start together, but the account answer is awaited first so a refused
+          // account returns without waiting for a slow SSO policy read.
+          const accountLookup = beginLookup(() =>
+            findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId)
+          );
+          const ssoLookup =
+            ssoOrganizationId !== null &&
+            !deferListPreviewServicesSso &&
+            isInteractiveUserUtsGrant(decision.claims)
+              ? beginLookup(() =>
+                  organizationSsoRefusal(
+                    c,
+                    ssoOrganizationId,
+                    decision.claims,
+                    procedureName ?? undefined
+                  )
+                )
+              : null;
+          const account = await accountLookup();
+          // Keep the current app account check even while a block propagates to the UTS feed.
+          if (!account || account.blocked) {
+            return buildTrpcErrorResponse(
+              401,
+              'Invalid or expired token',
+              procedureName ?? undefined
+            );
+          }
+          const ssoRefused = ssoLookup === null ? null : await ssoLookup();
           if (ssoRefused !== null) return ssoRefused;
           if (offersRead) {
             if (org === null) {

@@ -1,10 +1,9 @@
-import { and, eq, gt, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
+import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { writeSessionAudit } from '../bff/session-audit';
 import type { UtsDb } from '../db/client';
 import { discordRunStreams as runs, discordRunStreamTickets as streamTickets } from '../db/schema';
 import { liveBotRuntimeLease, lockBotRuntime } from '../exchange/bot-runtime-authority';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
-import { lockSelectedOrgAuthority } from '../subjects/selected-sso';
 
 function liveTicket() {
   return and(
@@ -51,23 +50,32 @@ export async function registerDiscordStreamRun(
   )
     return null;
   const {
-    rows: [deadline],
-  } = await tx.execute<{ same: boolean }>(
-    sql`SELECT ${live.deadline}::timestamptz = to_timestamp(${input.deadline}::double precision) AS same`
-  );
-  if (!deadline.same) return null;
-  await lockSelectedOrgAuthority(tx, live.subject, authority);
-  const inserted = await tx
-    .insert(runs)
-    .values({
-      runId: input.runId,
-      kiloSessionId: input.kiloSessionId,
-      payerId: input.payerId,
-      payerOrg: input.payerOrganizationId,
-    })
-    .onConflictDoNothing({ target: runs.runId })
-    .returning({ runId: runs.runId });
-  if (inserted.length !== 0) {
+    rows: [stored],
+  } = await tx.execute<{ reference: string; inserted: boolean }>(sql`
+    WITH deadline_ok AS (
+      SELECT ${live.deadline}::timestamptz = to_timestamp(${input.deadline}::double precision) AS same
+    ), inserted AS (
+      INSERT INTO ${runs} (run_id, kilo_session_id, payer_id, payer_org)
+      SELECT ${input.runId}::uuid, ${input.kiloSessionId}, ${input.payerId}, ${input.payerOrganizationId}::uuid
+      FROM deadline_ok
+      WHERE deadline_ok.same
+      ON CONFLICT (run_id) DO NOTHING
+      RETURNING reference
+    )
+    SELECT inserted.reference AS reference, true AS inserted FROM inserted
+    UNION ALL
+    SELECT r.reference AS reference, false AS inserted
+    FROM ${runs} AS r
+    CROSS JOIN deadline_ok
+    WHERE deadline_ok.same
+      AND NOT EXISTS (SELECT 1 FROM inserted)
+      AND r.run_id = ${input.runId}::uuid
+      AND r.kilo_session_id = ${input.kiloSessionId}
+      AND r.payer_id = ${input.payerId}
+      AND r.payer_org IS NOT DISTINCT FROM ${input.payerOrganizationId}::uuid
+    LIMIT 1
+  `);
+  if (stored?.inserted) {
     await writeSessionAudit(tx, {
       environment,
       type: 'ai.kilo.uts.discord_stream.registered',
@@ -82,17 +90,6 @@ export async function registerDiscordStreamRun(
       },
     });
   }
-  const [stored] = await tx
-    .select({ reference: runs.reference })
-    .from(runs)
-    .where(
-      and(
-        eq(runs.runId, input.runId),
-        eq(runs.kiloSessionId, input.kiloSessionId),
-        eq(runs.payerId, input.payerId),
-        sql`${runs.payerOrg} IS NOT DISTINCT FROM ${input.payerOrganizationId}::uuid`
-      )
-    );
   return stored?.reference ?? null;
 }
 
@@ -118,7 +115,6 @@ export async function readDiscordStreamLink(
   if (!target) return null;
   const live = await liveRun(tx, environment, target.runId, authority);
   if (!live) return null;
-  await lockSelectedOrgAuthority(tx, live.subject, authority);
   return {
     grantId: live.grantId,
     subject: live.subject,
@@ -144,33 +140,48 @@ export async function issueDiscordStreamTicket(
   await lockBotRuntime(tx, environment, target.runId);
   const live = await liveRun(tx, environment, target.runId, authority);
   if (!live || live.grantId !== rootId.toLowerCase()) return false;
-  await lockSelectedOrgAuthority(tx, live.subject, authority);
-  const inserted =
-    await tx.execute(sql`INSERT INTO ${streamTickets} (ticket_hash, run_id, expires_at)
-    SELECT ${hash}::bytea, ${target.runId}::uuid, least(${live.deadline}::timestamptz, clock_timestamp() + interval '60 seconds')
-    FROM ${runs} WHERE ${runs.runId} = ${target.runId}::uuid AND ${runs.payerId} = ${live.subject}
-      AND ${runs.payerOrg} IS NOT DISTINCT FROM ${live.organizationId}::uuid`);
-  if (inserted.rowCount === 0) return false;
-  const olderTickets = and(
-    eq(streamTickets.runId, target.runId),
-    ne(streamTickets.ticketHash, hash)
-  );
-  await tx
-    .delete(streamTickets)
-    .where(
-      and(
-        olderTickets,
-        or(
-          isNotNull(streamTickets.consumedAt),
-          isNotNull(streamTickets.supersededAt),
-          lte(streamTickets.expiresAt, sql`clock_timestamp()`)
+  const {
+    rows: [result],
+  } = await tx.execute<{ issued: boolean; superseded: number }>(sql`
+    WITH timing AS (
+      SELECT clock_timestamp() AS at
+    ), issued AS (
+      INSERT INTO ${streamTickets} (ticket_hash, run_id, expires_at)
+      SELECT ${hash}::bytea, ${target.runId}::uuid, least(${live.deadline}::timestamptz, timing.at + interval '60 seconds')
+      FROM ${runs}
+      CROSS JOIN timing
+      WHERE run_id = ${target.runId}::uuid
+        AND payer_id = ${live.subject}
+        AND payer_org IS NOT DISTINCT FROM ${live.organizationId}::uuid
+      RETURNING ticket_hash
+    ), deleted AS (
+      DELETE FROM ${streamTickets} AS existing
+      USING timing
+      WHERE existing.run_id = ${target.runId}::uuid
+        AND existing.ticket_hash <> ${hash}::bytea
+        AND EXISTS (SELECT 1 FROM issued)
+        AND (
+          existing.consumed_at IS NOT NULL
+          OR existing.superseded_at IS NOT NULL
+          OR existing.expires_at <= timing.at
         )
-      )
-    );
-  const superseded = await tx
-    .update(streamTickets)
-    .set({ supersededAt: sql`now()` })
-    .where(and(olderTickets, liveTicket()));
+      RETURNING 1
+    ), superseded AS (
+      UPDATE ${streamTickets} AS existing
+      SET superseded_at = timing.at
+      FROM timing
+      WHERE existing.run_id = ${target.runId}::uuid
+        AND existing.ticket_hash <> ${hash}::bytea
+        AND EXISTS (SELECT 1 FROM issued)
+        AND existing.consumed_at IS NULL
+        AND existing.superseded_at IS NULL
+        AND existing.expires_at > timing.at
+      RETURNING 1
+    )
+    SELECT EXISTS (SELECT 1 FROM issued) AS issued,
+      (SELECT count(*)::int FROM superseded) AS superseded
+  `);
+  if (!result?.issued) return false;
   await writeSessionAudit(tx, {
     environment,
     type: 'ai.kilo.uts.ticket.issued',
@@ -183,7 +194,7 @@ export async function issueDiscordStreamTicket(
       runId: target.runId,
       grantId: live.grantId,
       org: live.organizationId,
-      superseded: superseded.rowCount ?? 0,
+      superseded: result.superseded ?? 0,
     },
   });
   return true;
@@ -200,23 +211,22 @@ export async function redeemDiscordStreamTicket(
   await lockBotRuntime(tx, environment, runId);
   const live = await liveRun(tx, environment, runId, authority);
   if (!live || live.grantId !== rootId.toLowerCase()) return null;
-  await lockSelectedOrgAuthority(tx, live.subject, authority);
-  const [stream] = await tx
-    .select({ kiloSessionId: runs.kiloSessionId })
-    .from(runs)
-    .where(
-      and(
-        eq(runs.runId, runId),
-        eq(runs.payerId, live.subject),
-        sql`${runs.payerOrg} IS NOT DISTINCT FROM ${live.organizationId}::uuid`
-      )
-    );
-  if (!stream) return null;
-  const [ticket] = await tx
-    .update(streamTickets)
-    .set({ consumedAt: sql`now()` })
-    .where(and(eq(streamTickets.ticketHash, hash), eq(streamTickets.runId, runId), liveTicket()))
-    .returning({ runId: streamTickets.runId });
+  const {
+    rows: [ticket],
+  } = await tx.execute<{ runId: string; kiloSessionId: string }>(sql`
+    UPDATE ${streamTickets} AS ticket
+    SET consumed_at = now()
+    FROM ${runs} AS stream
+    WHERE ticket.ticket_hash = ${hash}::bytea
+      AND ticket.run_id = ${runId}::uuid
+      AND ticket.consumed_at IS NULL
+      AND ticket.superseded_at IS NULL
+      AND ticket.expires_at > clock_timestamp()
+      AND stream.run_id = ${runId}::uuid
+      AND stream.payer_id = ${live.subject}
+      AND stream.payer_org IS NOT DISTINCT FROM ${live.organizationId}::uuid
+    RETURNING stream.run_id AS "runId", stream.kilo_session_id AS "kiloSessionId"
+  `);
   if (!ticket) return null;
   await writeSessionAudit(tx, {
     environment,
@@ -234,7 +244,7 @@ export async function redeemDiscordStreamTicket(
   });
   return {
     runId: ticket.runId,
-    kiloSessionId: stream.kiloSessionId,
+    kiloSessionId: ticket.kiloSessionId,
     subject: live.subject,
     organizationId: live.organizationId,
   };

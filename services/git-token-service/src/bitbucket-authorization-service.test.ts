@@ -737,7 +737,7 @@ describe('BitbucketAuthorizationService dual-read', () => {
     // The pre-wrap succeeds; only the unwrap of the stored refresh token is unavailable.
     const decryptOutage = {
       fetch: (input: RequestInfo | URL, init?: RequestInit) =>
-        String(input).endsWith(':decrypt')
+        (input instanceof Request ? input.url : String(input)).endsWith(':decrypt')
           ? Promise.resolve(new Response('{}', { status: 503, headers: { 'Retry-After': '0' } }))
           : kms.binding.fetch(input, init),
     };

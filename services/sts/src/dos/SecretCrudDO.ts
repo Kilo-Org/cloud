@@ -1,7 +1,12 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
+  ACTIVE_SECRET_CHANGE_REQUEST_STATUSES,
   APPROVAL_CHALLENGE_TTL_MS,
   MAX_ACTIVE_REQUESTS_PER_REQUESTER,
+  SecretChangeOperationSchema,
+  SecretChangeReasonCodeSchema,
+  SecretChangeRequestStatusSchema,
+  isActiveSecretChangeRequestStatus,
   type SecretChangeOperation,
   type SecretChangeReasonCode,
   type SecretChangeRequestView,
@@ -94,13 +99,13 @@ type StoredChangeRow = SecretChangeRow & { settlementAuthRequired: boolean };
 function fromStored(row: StoredRow): StoredChangeRow {
   return {
     id: row.id,
-    operation: row.operation as SecretChangeOperation,
+    operation: SecretChangeOperationSchema.parse(row.operation),
     folder: row.folder,
     key: row.key,
-    reasonCode: row.reason_code as SecretChangeReasonCode,
+    reasonCode: SecretChangeReasonCodeSchema.parse(row.reason_code),
     ticketRef: row.ticket_ref,
     requesterSub: row.requester_sub,
-    status: row.status as SecretChangeRow['status'],
+    status: SecretChangeRequestStatusSchema.parse(row.status),
     approver1Sub: row.approver1_sub,
     approver1At: row.approver1_at,
     approver2Sub: row.approver2_sub,
@@ -121,7 +126,7 @@ function fromStored(row: StoredRow): StoredChangeRow {
   };
 }
 
-const ACTIVE_STATUSES = `('pending_approvals', 'approved_awaiting_write', 'executing')`;
+const ACTIVE_STATUSES_SQL = `(${ACTIVE_SECRET_CHANGE_REQUEST_STATUSES.map(() => '?').join(', ')})`;
 const LEGACY_EXECUTED_READBACK_WINDOW_MS = 60_000;
 
 const WORKER_AUDIT_ACTIONS: Partial<Record<SecretCrudAuditAction, true>> = {
@@ -557,29 +562,31 @@ export class SecretCrudDO extends DurableObject<Env> {
       .exec<StoredRow>(
         `SELECT * FROM secret_change_requests
          WHERE folder = ? AND key = ?
-           AND status IN ${ACTIVE_STATUSES}`,
+           AND status IN ${ACTIVE_STATUSES_SQL}`,
         params.folder,
-        params.key
+        params.key,
+        ...ACTIVE_SECRET_CHANGE_REQUEST_STATUSES
       )
       .toArray()
       .map(fromStored)
       .filter(row => {
         const current = expireIfStale(row, params.now);
-        return current.status !== 'expired' && current.status !== 'failed';
+        return isActiveSecretChangeRequestStatus(current.status);
       });
     if (pending.length > 0) return { ok: false, reason: 'duplicate_pending_request' };
     const activeMine = this.ctx.storage.sql
       .exec<StoredRow>(
         `SELECT * FROM secret_change_requests
          WHERE requester_sub = ?
-           AND status IN ${ACTIVE_STATUSES}`,
-        params.requesterSub
+           AND status IN ${ACTIVE_STATUSES_SQL}`,
+        params.requesterSub,
+        ...ACTIVE_SECRET_CHANGE_REQUEST_STATUSES
       )
       .toArray()
       .map(fromStored)
       .filter(row => {
         const current = expireIfStale(row, params.now);
-        return current.status !== 'expired' && current.status !== 'failed';
+        return isActiveSecretChangeRequestStatus(current.status);
       });
     if (activeMine.length >= MAX_ACTIVE_REQUESTS_PER_REQUESTER) {
       return { ok: false, reason: 'requester_limit_reached' };
@@ -650,7 +657,10 @@ export class SecretCrudDO extends DurableObject<Env> {
     // bulk expiry can never drift from the canonical state machine. The persisted
     // transition AND its audit record both come from that one transition result.
     const expiring = this.ctx.storage.sql
-      .exec<StoredRow>(`SELECT * FROM secret_change_requests WHERE status IN ${ACTIVE_STATUSES}`)
+      .exec<StoredRow>(
+        `SELECT * FROM secret_change_requests WHERE status IN ${ACTIVE_STATUSES_SQL}`,
+        ...ACTIVE_SECRET_CHANGE_REQUEST_STATUSES
+      )
       .toArray()
       .map(fromStored)
       .map(row => expireIfStale(row, params.now))
@@ -682,14 +692,20 @@ export class SecretCrudDO extends DurableObject<Env> {
     const cursor = parseCursor(params.activeCursor);
     const activePage = read(
       cursor === null
-        ? `SELECT * FROM secret_change_requests WHERE status IN ${ACTIVE_STATUSES}
+        ? `SELECT * FROM secret_change_requests WHERE status IN ${ACTIVE_STATUSES_SQL}
            ORDER BY created_at DESC, id DESC LIMIT ?`
-        : `SELECT * FROM secret_change_requests WHERE status IN ${ACTIVE_STATUSES}
+        : `SELECT * FROM secret_change_requests WHERE status IN ${ACTIVE_STATUSES_SQL}
              AND (created_at < ? OR (created_at = ? AND id < ?))
            ORDER BY created_at DESC, id DESC LIMIT ?`,
       ...(cursor === null
-        ? [params.limit + 1]
-        : [cursor.createdAt, cursor.createdAt, cursor.id, params.limit + 1])
+        ? [...ACTIVE_SECRET_CHANGE_REQUEST_STATUSES, params.limit + 1]
+        : [
+            ...ACTIVE_SECRET_CHANGE_REQUEST_STATUSES,
+            cursor.createdAt,
+            cursor.createdAt,
+            cursor.id,
+            params.limit + 1,
+          ])
     );
     const activeHasMore = activePage.length > params.limit;
     const active = activeHasMore ? activePage.slice(0, params.limit) : activePage;
@@ -697,7 +713,8 @@ export class SecretCrudDO extends DurableObject<Env> {
     const history =
       params.activeCursor === undefined
         ? read(
-            `SELECT * FROM secret_change_requests WHERE status NOT IN ${ACTIVE_STATUSES} ORDER BY created_at DESC LIMIT ?`,
+            `SELECT * FROM secret_change_requests WHERE status NOT IN ${ACTIVE_STATUSES_SQL} ORDER BY created_at DESC LIMIT ?`,
+            ...ACTIVE_SECRET_CHANGE_REQUEST_STATUSES,
             params.limit
           )
         : [];

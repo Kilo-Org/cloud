@@ -130,18 +130,30 @@ export function isMintingFolder(folder: string): boolean {
   return folder === MINTING_FOLDER_PATH || folder.startsWith(`${MINTING_FOLDER_PATH}/`);
 }
 
-/** The production request lifecycle, one discriminated union in `SecretCrudDO`. */
-export const SECRET_CHANGE_REQUEST_STATUSES = [
+/** Statuses that still hold a per-key lock or requester quota; the rest are terminal. */
+export const ACTIVE_SECRET_CHANGE_REQUEST_STATUSES = [
   'pending_approvals',
   'approved_awaiting_write',
   'executing',
+] as const;
+export const TERMINAL_SECRET_CHANGE_REQUEST_STATUSES = [
   'executed',
   'expired',
   'rejected',
   'failed',
 ] as const;
+
+/** The production request lifecycle, one discriminated union in `SecretCrudDO`. */
+export const SECRET_CHANGE_REQUEST_STATUSES = [
+  ...ACTIVE_SECRET_CHANGE_REQUEST_STATUSES,
+  ...TERMINAL_SECRET_CHANGE_REQUEST_STATUSES,
+] as const;
 export const SecretChangeRequestStatusSchema = z.enum(SECRET_CHANGE_REQUEST_STATUSES);
 export type SecretChangeRequestStatus = z.infer<typeof SecretChangeRequestStatusSchema>;
+
+export function isActiveSecretChangeRequestStatus(status: SecretChangeRequestStatus): boolean {
+  return ACTIVE_SECRET_CHANGE_REQUEST_STATUSES.some(active => active === status);
+}
 
 /** One production change request as the BFF may see it: subjects and metadata, never a value. */
 export const SecretChangeRequestViewSchema = z.strictObject({

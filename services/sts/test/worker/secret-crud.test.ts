@@ -3156,6 +3156,37 @@ describe('secret-crud serve flow', () => {
     });
   });
 
+  it('refuses to hydrate a stored request with an unknown lifecycle status', async () => {
+    const stub = getSecretCrudStub(env, config);
+    const submitted = await stub.submit({
+      id: crypto.randomUUID(),
+      operation: 'delete',
+      folder: '/workloads/fly-app',
+      key: 'CORRUPT_STATUS_KEY',
+      reasonCode: 'decommission',
+      ticketRef: 'PR#14500',
+      requesterSub: 'requester-delete',
+      now: NOW,
+    });
+    if (!submitted.ok) throw new Error(`submit refused: ${submitted.reason}`);
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        'UPDATE secret_change_requests SET status = ? WHERE id = ?',
+        'not_a_lifecycle_status',
+        submitted.request.id
+      );
+    });
+    await runInDurableObject(stub, async instance => {
+      await expect(
+        instance.target({
+          requestId: submitted.request.id,
+          staffSub: 'requester-delete',
+          now: NOW,
+        })
+      ).rejects.toThrow();
+    });
+  });
+
   it('list bulk-expires legacy null-slot and extended-slot approvals before paging', async () => {
     const currentNow = NOW;
     const d = deps([

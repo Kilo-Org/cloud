@@ -173,36 +173,107 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+export const MAX_IMPORT_FIELD_CHANGES = 100;
+export const MAX_IMPORT_FIELD_PATH_LENGTH = 500;
+export const MAX_IMPORT_FIELD_DEPTH = 10;
+
 function valuesEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true;
-  if (isPlainObject(a) && isPlainObject(b)) {
-    const aKeys = Object.keys(a);
-    if (aKeys.length !== Object.keys(b).length) return false;
-    return aKeys.every(
-      key => Object.prototype.hasOwnProperty.call(b, key) && valuesEqual(a[key], b[key])
-    );
+  const seenPairs = new Map<object, WeakSet<object>>();
+  const stack: Array<[unknown, unknown]> = [[a, b]];
+
+  const markPair = (left: object, right: object): boolean => {
+    let rights = seenPairs.get(left);
+    if (!rights) {
+      rights = new WeakSet<object>();
+      seenPairs.set(left, rights);
+    }
+    if (rights.has(right)) return true;
+    rights.add(right);
+    return false;
+  };
+
+  while (stack.length > 0) {
+    const [left, right] = stack.pop()!;
+    if (left === right) continue;
+    if (Array.isArray(left) && Array.isArray(right)) {
+      if (left.length !== right.length) return false;
+      if (markPair(left, right)) continue;
+      for (let index = 0; index < left.length; index += 1) {
+        stack.push([left[index], right[index]]);
+      }
+      continue;
+    }
+    if (isPlainObject(left) && isPlainObject(right)) {
+      const leftKeys = Object.keys(left);
+      if (leftKeys.length !== Object.keys(right).length) return false;
+      if (markPair(left, right)) continue;
+      for (const key of leftKeys) {
+        if (!Object.prototype.hasOwnProperty.call(right, key)) return false;
+        stack.push([left[key], right[key]]);
+      }
+      continue;
+    }
+    return false;
   }
-  if (Array.isArray(a) && Array.isArray(b)) {
-    return a.length === b.length && a.every((value, index) => valuesEqual(value, b[index]));
-  }
-  return false;
+  return true;
 }
 
-function collectFieldChanges(
+export function collectFieldChanges(
   before: unknown,
   after: unknown,
   path: string,
   changes: ImportFieldChange[]
 ): void {
-  if (valuesEqual(before, after)) return;
-  if (isPlainObject(before) && isPlainObject(after)) {
-    const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
-    for (const key of keys) {
-      collectFieldChanges(before[key], after[key], path ? `${path}.${key}` : key, changes);
+  const addChange = (field: string, beforeValue: unknown, afterValue: unknown): void => {
+    if (changes.length >= MAX_IMPORT_FIELD_CHANGES) return;
+    if (changes.some(change => change.field === field)) return;
+    changes.push({ field, before: beforeValue ?? null, after: afterValue ?? null });
+  };
+
+  const walk = (left: unknown, right: unknown, field: string, depth: number): void => {
+    if (changes.length >= MAX_IMPORT_FIELD_CHANGES) return;
+    if (!isPlainObject(left) || !isPlainObject(right)) {
+      if (!valuesEqual(left, right)) addChange(field, left, right);
+      return;
     }
-    return;
-  }
-  changes.push({ field: path, before: before ?? null, after: after ?? null });
+    if (
+      depth >= MAX_IMPORT_FIELD_DEPTH ||
+      field.length >= MAX_IMPORT_FIELD_PATH_LENGTH ||
+      changes.length >= MAX_IMPORT_FIELD_CHANGES - 1
+    ) {
+      if (!valuesEqual(left, right)) addChange(field, left, right);
+      return;
+    }
+
+    const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+    const childFields: string[] = [];
+    let pathTooLong = false;
+    for (const key of keys) {
+      const childField = field ? `${field}.${key}` : key;
+      if (childField.length > MAX_IMPORT_FIELD_PATH_LENGTH) {
+        pathTooLong = true;
+        break;
+      }
+      childFields.push(childField);
+    }
+    if (pathTooLong) {
+      if (!valuesEqual(left, right)) addChange(field, left, right);
+      return;
+    }
+
+    const startCount = changes.length;
+    let index = 0;
+    for (const key of keys) {
+      walk(left[key], right[key], childFields[index], depth + 1);
+      index += 1;
+    }
+    if (changes.length === startCount && !valuesEqual(left, right)) {
+      addChange(field, left, right);
+    }
+  };
+
+  walk(before, after, path, 0);
 }
 
 function buildCategoryPreview<TCurrent, TImported, TCanonical>(

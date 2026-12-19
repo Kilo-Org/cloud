@@ -7,6 +7,28 @@ describe('agentCreateInputSchema slug', () => {
     expect(agentCreateInputSchema.safeParse({ slug, name: 'X', config: {} }).success).toBe(false);
   });
 
+  test('rejects config options and permissions that exceed the bounds', () => {
+    let deep: Record<string, unknown> = { leaf: true };
+    for (let index = 0; index < 50; index += 1) deep = { nested: deep };
+    expect(
+      agentCreateInputSchema.safeParse({
+        slug: 'reviewer',
+        name: 'Reviewer',
+        config: { options: deep },
+      }).success
+    ).toBe(false);
+
+    const manyTools: Record<string, string> = {};
+    for (let index = 0; index < 200; index += 1) manyTools[`tool${index}`] = 'allow';
+    expect(
+      agentCreateInputSchema.safeParse({
+        slug: 'reviewer',
+        name: 'Reviewer',
+        config: { permission: manyTools },
+      }).success
+    ).toBe(false);
+  });
+
   test('accepts a free slug and keeps the input values', () => {
     const parsed = agentCreateInputSchema.parse({
       slug: 'reviewer',

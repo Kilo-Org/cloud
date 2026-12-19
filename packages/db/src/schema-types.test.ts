@@ -16,6 +16,8 @@ import {
   CustomLlmDefinitionSchema,
   ModelPricingSchema,
   MAX_MODEL_PRICING_TIERS,
+  AgentConfigSchema,
+  PermissionConfigSchema,
   ENKRYPT_DETECTOR_IDS,
   ENKRYPT_GUARDRAIL_DECISIONS,
   ENKRYPT_GUARDRAIL_DIRECTIONS,
@@ -1553,6 +1555,53 @@ describe('ReasoningEffortSchema', () => {
     expect(ReasoningEffortSchema.options).toEqual(REASONING_EFFORTS);
     expect(ReasoningEffortSchema.safeParse('xhigh').success).toBe(true);
     expect(ReasoningEffortSchema.safeParse('ultra').success).toBe(false);
+  });
+});
+
+describe('AgentConfigSchema bounds', () => {
+  it('accepts normal CLI options and permission maps', () => {
+    const result = AgentConfigSchema.safeParse({
+      prompt: 'Review code',
+      options: { temperature: 0.2, nested: { flags: ['a', 'b'] } },
+      permission: {
+        bash: { 'git *': 'allow', 'rm *': 'deny' },
+        read: 'ask',
+        future_tool: 'deny',
+      },
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it('rejects deeply nested or oversized options', () => {
+    let deep: Record<string, unknown> = { leaf: true };
+    for (let index = 0; index < 50; index += 1) deep = { nested: deep };
+    expect(AgentConfigSchema.safeParse({ options: deep }).success).toBe(false);
+
+    const longKey: Record<string, unknown> = {};
+    longKey['k'.repeat(1000)] = 'x';
+    expect(AgentConfigSchema.safeParse({ options: longKey }).success).toBe(false);
+
+    const manyKeys: Record<string, unknown> = {};
+    for (let index = 0; index < 2000; index += 1) manyKeys[`k${index}`] = index;
+    expect(AgentConfigSchema.safeParse({ options: manyKeys }).success).toBe(false);
+  });
+
+  it('rejects oversized permission maps and pattern keys', () => {
+    expect(
+      PermissionConfigSchema.safeParse({ ['t'.repeat(1000)]: 'allow' }).success
+    ).toBe(false);
+
+    const tooManyTools: Record<string, string> = {};
+    for (let index = 0; index < 200; index += 1) tooManyTools[`tool${index}`] = 'allow';
+    expect(PermissionConfigSchema.safeParse(tooManyTools).success).toBe(false);
+
+    const tooManyPatterns: Record<string, string> = {};
+    for (let index = 0; index < 300; index += 1) tooManyPatterns[`pattern-${index}`] = 'allow';
+    expect(PermissionConfigSchema.safeParse({ bash: tooManyPatterns }).success).toBe(false);
+
+    expect(
+      PermissionConfigSchema.safeParse({ bash: { ['p'.repeat(1000)]: 'allow' } }).success
+    ).toBe(false);
   });
 });
 

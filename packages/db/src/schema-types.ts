@@ -2090,6 +2090,134 @@ export type EditGroupConfig = z.infer<typeof EditGroupConfigSchema>;
 // stored config is passed through to `KILO_CONFIG_CONTENT.agent.<slug>`
 // almost verbatim; no runtime migration is needed.
 
+type StructureBounds = {
+  maxDepth: number;
+  maxKeyLength: number;
+  maxKeys: number;
+  maxNodes: number;
+  maxSerializedSize: number;
+};
+
+/**
+ * Validate a JSON-like value against structural bounds without serializing it
+ * first, so hostile input cannot exhaust the stack or allocate a giant string.
+ * Shared references are allowed; cycles are rejected.
+ */
+function isWithinStructureBounds(value: unknown, bounds: StructureBounds): boolean {
+  let keyCount = 0;
+  let nodeCount = 0;
+  let serializedSize = 0;
+  const active = new Set<object>();
+  const stack: Array<{ value: unknown; depth: number; exit?: boolean }> = [{ value, depth: 0 }];
+
+  while (stack.length > 0) {
+    const entry = stack.pop()!;
+    if (entry.exit) {
+      active.delete(entry.value as object);
+      continue;
+    }
+    nodeCount += 1;
+    if (nodeCount > bounds.maxNodes) return false;
+    const current = entry.value;
+    if (current === null || current === undefined) {
+      serializedSize += 4;
+    } else if (typeof current === 'string') {
+      serializedSize += current.length + 2;
+    } else if (
+      typeof current === 'number' ||
+      typeof current === 'boolean' ||
+      typeof current === 'bigint'
+    ) {
+      serializedSize += 8;
+    } else if (typeof current === 'object') {
+      if (active.has(current)) return false;
+      if (entry.depth > bounds.maxDepth) return false;
+      if (Array.isArray(current)) {
+        if (current.length > bounds.maxKeys) return false;
+        serializedSize += 2 + current.length;
+        active.add(current);
+        stack.push({ value: current, depth: entry.depth, exit: true });
+        for (let index = current.length - 1; index >= 0; index -= 1) {
+          stack.push({ value: current[index], depth: entry.depth + 1 });
+        }
+      } else {
+        const keys = Object.keys(current);
+        keyCount += keys.length;
+        if (keyCount > bounds.maxKeys) return false;
+        serializedSize += 2 + keys.length;
+        active.add(current);
+        stack.push({ value: current, depth: entry.depth, exit: true });
+        for (let index = keys.length - 1; index >= 0; index -= 1) {
+          const key = keys[index];
+          if (key.length > bounds.maxKeyLength) return false;
+          serializedSize += key.length + 4;
+          stack.push({
+            value: (current as Record<string, unknown>)[key],
+            depth: entry.depth + 1,
+          });
+        }
+      }
+    } else {
+      return false;
+    }
+    if (serializedSize > bounds.maxSerializedSize) return false;
+  }
+  return true;
+}
+
+export const MAX_AGENT_OPTIONS_DEPTH = 8;
+export const MAX_AGENT_OPTIONS_KEY_LENGTH = 200;
+export const MAX_AGENT_OPTIONS_KEYS = 500;
+export const MAX_AGENT_OPTIONS_NODES = 2000;
+export const MAX_AGENT_OPTIONS_SERIALIZED_SIZE = 100_000;
+
+const AGENT_OPTIONS_BOUNDS: StructureBounds = {
+  maxDepth: MAX_AGENT_OPTIONS_DEPTH,
+  maxKeyLength: MAX_AGENT_OPTIONS_KEY_LENGTH,
+  maxKeys: MAX_AGENT_OPTIONS_KEYS,
+  maxNodes: MAX_AGENT_OPTIONS_NODES,
+  maxSerializedSize: MAX_AGENT_OPTIONS_SERIALIZED_SIZE,
+};
+
+export const MAX_PERMISSION_TOOL_KEYS = 100;
+export const MAX_PERMISSION_TOOL_KEY_LENGTH = 100;
+export const MAX_PERMISSION_PATTERN_KEYS_PER_TOOL = 200;
+export const MAX_PERMISSION_PATTERN_KEYS_TOTAL = 500;
+export const MAX_PERMISSION_PATTERN_KEY_LENGTH = 500;
+export const MAX_PERMISSION_SERIALIZED_SIZE = 100_000;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isPermissionMapWithinBounds(value: unknown): boolean {
+  if (!isPlainRecord(value)) return false;
+  const tools = Object.keys(value);
+  if (tools.length > MAX_PERMISSION_TOOL_KEYS) return false;
+
+  let totalPatterns = 0;
+  let serializedSize = 0;
+  for (const tool of tools) {
+    if (tool.length > MAX_PERMISSION_TOOL_KEY_LENGTH) return false;
+    serializedSize += tool.length + 4;
+    const rule = value[tool];
+    if (isPlainRecord(rule)) {
+      const patterns = Object.keys(rule);
+      if (patterns.length > MAX_PERMISSION_PATTERN_KEYS_PER_TOOL) return false;
+      totalPatterns += patterns.length;
+      if (totalPatterns > MAX_PERMISSION_PATTERN_KEYS_TOTAL) return false;
+      for (const pattern of patterns) {
+        if (pattern.length > MAX_PERMISSION_PATTERN_KEY_LENGTH) return false;
+        serializedSize += pattern.length + 10;
+      }
+    } else {
+      serializedSize += 10;
+    }
+    if (serializedSize > MAX_PERMISSION_SERIALIZED_SIZE) return false;
+  }
+  return true;
+}
+
 /** Permission action — `null` is the CLI's "delete" sentinel. */
 const PermissionActionSchema = z.enum(['allow', 'ask', 'deny']);
 const PermissionActionOrNullSchema = z.union([PermissionActionSchema, z.null()]);
@@ -2132,7 +2260,10 @@ export const PermissionConfigSchema = z.union([
       skill: PermissionRuleSchema.optional(),
       agent_manager: PermissionRuleSchema.optional(),
     })
-    .catchall(PermissionRuleSchema),
+    .catchall(PermissionRuleSchema)
+    .refine(isPermissionMapWithinBounds, {
+      message: 'Permission config exceeds size limits',
+    }),
 ]);
 
 export type PermissionAction = z.infer<typeof PermissionActionSchema>;
@@ -2167,7 +2298,12 @@ export const AgentConfigSchema = z
     color: AgentColorSchema.optional(),
     permission: PermissionConfigSchema.optional(),
     /** Freeform bag — CLI rolls unknown top-level keys into here. */
-    options: z.record(z.string(), z.unknown()).optional(),
+    options: z
+      .record(z.string(), z.unknown())
+      .refine(value => isWithinStructureBounds(value, AGENT_OPTIONS_BOUNDS), {
+        message: 'Agent options exceed size limits',
+      })
+      .optional(),
   })
   // Variant keys are model-specific (each model defines its own
   // `opencode.variants` map), so a `variant` without a `model` has no

@@ -103,6 +103,53 @@ it('clears cached UTS handle verifications when runtime delegation revocation re
   expect(verify).toHaveBeenCalledTimes(3);
 });
 
+it('forwards the Durable Object waitUntil when revoking a runtime delegation', async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const env = {
+    ENVIRONMENT: 'development',
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+  } as never;
+  const call: runtimeDelegation.RuntimeDelegationCall = {
+    environment: 'production',
+    callerToken: async () => ({ status: 'ok', token: 'sts-token' }),
+  };
+  const callSpy = vi.spyOn(runtimeDelegation, 'runtimeDelegationCall').mockReturnValue(call);
+  vi.spyOn(runtimeDelegation, 'revokeRuntimeDelegation').mockResolvedValue({ status: 'revoked' });
+  const waitUntil = vi.fn();
+  const stored = new Map<string, unknown>();
+  const custody = runtimeDelegation.runtimeDelegationCustodySchema.parse({
+    delegation_id: '33333333-3333-4333-8333-333333333333',
+    proxyAuthorizationId: '44444444-4444-4444-8444-444444444444',
+    deadlineSeconds: now + 600,
+    sessionId: 'agent_wait_until',
+    kiloSessionId: 'kilo_wait_until',
+    sandboxId: 'sandbox_wait_until',
+    userId: 'user_wait_until',
+  });
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    env,
+    ctx: {
+      waitUntil,
+      storage: {
+        get: async (key: string) => stored.get(key),
+        put: async (key: string, value: unknown) => {
+          stored.set(key, value);
+        },
+      },
+    },
+  }) as {
+    revokeUtsRuntimeDelegation(custody: runtimeDelegation.RuntimeDelegationCustody): Promise<void>;
+  };
+
+  await instance.revokeUtsRuntimeDelegation(custody);
+
+  expect(callSpy).toHaveBeenCalledWith(env, 'lifecycle', expect.any(Function));
+  const forwardWaitUntil = callSpy.mock.calls[0]?.[2];
+  const promise = Promise.resolve();
+  forwardWaitUntil?.(promise);
+  expect(waitUntil).toHaveBeenCalledWith(promise);
+});
+
 it.each([
   { prototype: SandboxSessionV2.prototype, tag: 'stream', maintenanceIn: 10_000 },
   { prototype: SandboxSessionV2.prototype, tag: 'terminal', maintenanceIn: null },

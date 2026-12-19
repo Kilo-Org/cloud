@@ -76,15 +76,16 @@ export function delegationMatchesMetadata(
 
 export function runtimeDelegationCall(
   env: RuntimeDelegationEnv,
-  action: 'exchange' | 'lifecycle'
+  action: 'exchange' | 'lifecycle',
+  waitUntil?: (promise: Promise<unknown>) => void
 ): RuntimeDelegationCall {
   const environment = UtsEnvironmentSchema.parse(env.ENVIRONMENT);
   return {
     environment,
     callerToken:
       action === 'exchange'
-        ? exchangeCallerToken(env.STS, undefined, stsBrokerProof(env))
-        : delegationCallerToken(env.STS, undefined, stsBrokerProof(env)),
+        ? exchangeCallerToken(env.STS, waitUntil, stsBrokerProof(env))
+        : delegationCallerToken(env.STS, waitUntil, stsBrokerProof(env)),
   };
 }
 

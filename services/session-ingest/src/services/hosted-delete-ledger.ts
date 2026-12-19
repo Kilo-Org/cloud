@@ -30,7 +30,9 @@ export function hostedDeleteOperationKey(sessionId: string): string {
   return `delete_hosted:${sessionId}`;
 }
 
-function readBindings(canonical: Record<string, unknown> | null): HostedDeleteBinding[] {
+export function readHostedBindings(
+  canonical: Record<string, unknown> | null
+): HostedDeleteBinding[] {
   const raw = canonical?.hostedBindings;
   if (!Array.isArray(raw)) return [];
   return raw.flatMap(value => {
@@ -122,7 +124,7 @@ export async function loadHostedDeleteRecord(
     )
     .limit(1);
   if (row === undefined) return undefined;
-  return { status: row.status, bindings: readBindings(row.canonical_result) };
+  return { status: row.status, bindings: readHostedBindings(row.canonical_result) };
 }
 
 async function settleHostedDelete(db: WorkerDb, identity: HostedDeleteIdentity): Promise<void> {

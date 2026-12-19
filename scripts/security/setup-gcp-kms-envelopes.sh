@@ -28,9 +28,6 @@ set +a
 #   WEB_SLACK_OAUTH_DECRYPT_EXCEPTION=1 (default) grants the web deployment the
 #     decrypter on slack-oauth only, for the Slack Web API client that still runs in
 #     Web; 0 forbids it. Web stays denied decrypt on every other key either way.
-#   CLOUD_AGENT_NEXT_V1_WRITES=1 grants cloud-agent-next the cloud-agent-env encrypter
-#     its v1 environment writes use (default 0 forbids it); byoc-credentials stays
-#     decrypt-only
 #   VERIFY_EFFECTIVE_IAM=0 skips the impersonated permission matrix
 #   IAM_PROPAGATION_TIMEOUT_SECONDS=60 bounds the post-grant convergence wait
 #   DRY_RUN=1 prints the plan and makes no gcloud/curl call.
@@ -64,7 +61,6 @@ CLOUD_AGENT_NEXT_SA_EMAIL="${CLOUD_AGENT_NEXT_SA_EMAIL:-}"
 KILOCLAW_SA_EMAIL="${KILOCLAW_SA_EMAIL:-kilo-kms-kiloclaw@${PROJECT}.iam.gserviceaccount.com}"
 GIT_TOKEN_SERVICE_REFRESH_WRITES="${GIT_TOKEN_SERVICE_REFRESH_WRITES:-1}"
 WEB_SLACK_OAUTH_DECRYPT_EXCEPTION="${WEB_SLACK_OAUTH_DECRYPT_EXCEPTION:-1}"
-CLOUD_AGENT_NEXT_V1_WRITES="${CLOUD_AGENT_NEXT_V1_WRITES:-0}"
 KILOCLAW_REWRAP_WRITES="${KILOCLAW_REWRAP_WRITES:-0}"
 CLOUD_AGENT_NEXT_V1_WRITES="${CLOUD_AGENT_NEXT_V1_WRITES:-1}"
 VERIFY_EFFECTIVE_IAM="${VERIFY_EFFECTIVE_IAM:-1}"
@@ -135,11 +131,6 @@ esac
 case "$WEB_SLACK_OAUTH_DECRYPT_EXCEPTION" in
   0 | 1) ;;
   *) fail "WEB_SLACK_OAUTH_DECRYPT_EXCEPTION must be 0 or 1" ;;
-esac
-
-case "$CLOUD_AGENT_NEXT_V1_WRITES" in
-  0 | 1) ;;
-  *) fail "CLOUD_AGENT_NEXT_V1_WRITES must be 0 or 1" ;;
 esac
 
 case "$KILOCLAW_REWRAP_WRITES" in

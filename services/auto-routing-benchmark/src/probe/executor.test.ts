@@ -895,15 +895,18 @@ const cancellableInference = {
   invocationHeader: BENCHMARK_CASE_HEADER,
 };
 
-function cancellableProbe(env: Env) {
+function cancellableProbe(
+  env: Env,
+  overrides: { model?: string; catalogModel?: CatalogModel } = {}
+) {
   return runCancellableProbeCase(env, {
     instanceName: 'run:model:0',
     execution: cancellableExecution,
     inference: cancellableInference,
-    model,
+    model: overrides.model ?? model,
     variant: 'high',
     benchCase: probeCase,
-    catalogModel: catalogModel(),
+    catalogModel: overrides.catalogModel ?? catalogModel(),
     kiloApiUrl: 'https://api.test',
     orgId: 'org-1',
     now: new Date('2026-11-20T09:00:00.000Z').getTime(),
@@ -932,6 +935,55 @@ describe('runCancellableProbeCase', () => {
     expect(forwarded.inference).toEqual(cancellableInference);
     expect(forwarded.timeoutMs).toBe(PROBE_TIMEOUT_MS);
     expect(JSON.parse(forwarded.body)).toMatchObject({ model });
+  });
+
+  it('forwards the template gateway endpoint to the runner for every endpoint family', async () => {
+    const cases = [
+      {
+        modelId: model,
+        catalog: catalogModel(),
+        reply: responsesCall(0.0012, 7),
+        endpoint: 'responses',
+      },
+      {
+        modelId: 'deepseek/deepseek-v4.1-flash-1017',
+        catalog: catalogModel({
+          id: 'deepseek/deepseek-v4.1-flash-1017',
+          opencode: { variants: { high: { reasoning: { effort: 'high' } } } },
+        }),
+        reply: chatToolCalls(0.0004),
+        endpoint: 'chat/completions',
+      },
+      {
+        modelId: 'anthropic/claude-haiku-5.5',
+        catalog: catalogModel({
+          id: 'anthropic/claude-haiku-5.5',
+          opencode: {
+            ai_sdk_provider: 'anthropic',
+            variants: { high: { reasoning: { effort: 'high' } } },
+          },
+        }),
+        reply: anthropicCall({ input_tokens: 4100, output_tokens: 1, cost: 0.0007 }),
+        endpoint: 'messages',
+      },
+    ];
+
+    for (const entry of cases) {
+      const sent: Request[] = [];
+      const env = probeEnv(async request => {
+        sent.push(request);
+        return new Response(entry.reply, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      });
+
+      await cancellableProbe(env, { model: entry.modelId, catalogModel: entry.catalog });
+
+      expect(sent).toHaveLength(1);
+      const forwarded = JSON.parse(await sent[0]!.clone().text());
+      expect(forwarded.endpoint).toBe(entry.endpoint);
+    }
   });
 
   it('builds no credential header for the runner transport, whichever header the template names', () => {

@@ -1219,6 +1219,42 @@ describe('Wave 2 AAD builders', () => {
     );
   });
 
+  test('binds uuid segments in lowercase, as PostgreSQL reads them back', () => {
+    const upperOrganization = { type: 'organization', id: 'AbCdEf01-1111-4111-8111-11111111ABCD' } as const;
+    const lowerOrganization = { type: 'organization', id: 'abcdef01-1111-4111-8111-11111111abcd' } as const;
+    const upperProfile = 'ABCDEF02-2222-4222-8222-22222222ABCD';
+    const upperServer = 'AbCdEf03-3333-4333-8333-33333333aBcD';
+
+    expect(buildAgentEnvVarAad(upperOrganization, 'API_TOKEN')).toBe(
+      buildAgentEnvVarAad(lowerOrganization, 'API_TOKEN')
+    );
+    expect(buildAgentNetworkSecretAad(upperOrganization, 'NPM_TOKEN')).toBe(
+      buildAgentNetworkSecretAad(lowerOrganization, 'NPM_TOKEN')
+    );
+    expect(buildAgentProfileVarAad(upperProfile, 'API_TOKEN')).toBe(
+      buildAgentProfileVarAad(upperProfile.toLowerCase(), 'API_TOKEN')
+    );
+    expect(buildAgentProfileNetworkSecretAad(upperProfile, 'NPM_TOKEN')).toBe(
+      buildAgentProfileNetworkSecretAad(upperProfile.toLowerCase(), 'NPM_TOKEN')
+    );
+    expect(buildAgentProfileMcpSecretAad(upperProfile, upperServer, 'headers', 'Authorization')).toBe(
+      `agent-profile-mcp:v1:${upperProfile.toLowerCase()}:${upperServer.toLowerCase()}:headers:Authorization`
+    );
+    // Keys and leaves are names, not ids: their case is kept.
+    expect(buildAgentProfileVarAad(upperProfile, 'api_token')).not.toBe(
+      buildAgentProfileVarAad(upperProfile, 'API_TOKEN')
+    );
+  });
+
+  test('keeps the case of a user id, which is case-sensitive text', () => {
+    expect(buildAgentEnvVarAad({ type: 'user', id: 'oauth/google:AbC' }, 'API_TOKEN')).toBe(
+      'agent-env-var:v1:user:oauth/google:AbC:API_TOKEN'
+    );
+    expect(buildAgentEnvVarAad({ type: 'user', id: 'User-ABC' }, 'API_TOKEN')).not.toBe(
+      buildAgentEnvVarAad({ type: 'user', id: 'user-abc' }, 'API_TOKEN')
+    );
+  });
+
   test('distinct row identities never share an AAD', () => {
     expect(buildAgentEnvVarAad(organization, 'A')).not.toBe(
       buildAgentProfileVarAad(environmentId, 'A')

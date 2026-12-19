@@ -932,6 +932,14 @@ function aadSegment(name: string, value: string, mayContainColon = false): strin
   return value;
 }
 
+/**
+ * A segment that names a PostgreSQL `uuid` column. Postgres reads a UUID back in lowercase while a
+ * writer may hold the caller's spelling, so both sides bind the lowercase form.
+ */
+function uuidAadSegment(name: string, value: string): string {
+  return aadSegment(name, value.toLowerCase());
+}
+
 /** The immutable owner of a repository environment. */
 export type AgentEnvironmentAadOwner = { type: 'user' | 'organization'; id: string };
 
@@ -943,7 +951,8 @@ export type AgentEnvironmentAadOwner = { type: 'user' | 'organization'; id: stri
  *
  * A personal user id can contain `:` (`oauth/google:123`), so the owner id is the free segment
  * and the key, an environment-variable name, must not contain `:`. The type is a fixed literal,
- * so the string has exactly one parse.
+ * so the string has exactly one parse. An organization id is a `uuid` and binds in lowercase; a
+ * user id is case-sensitive text and binds as is.
  */
 function environmentSecretAad(
   purpose: 'agent-env-var' | 'agent-network-secret',
@@ -953,7 +962,11 @@ function environmentSecretAad(
   if (owner.type !== 'user' && owner.type !== 'organization') {
     throw new GcpKmsFormatError('AAD owner type must be user or organization');
   }
-  return `${purpose}:v1:${owner.type}:${aadSegment('ownerId', owner.id, true)}:${aadSegment('key', key)}`;
+  const ownerId =
+    owner.type === 'organization'
+      ? uuidAadSegment('ownerId', owner.id)
+      : aadSegment('ownerId', owner.id, true);
+  return `${purpose}:v1:${owner.type}:${ownerId}:${aadSegment('key', key)}`;
 }
 
 /** `cloud_agent_environment_vars.value` of an env secret. */
@@ -968,12 +981,12 @@ export function buildAgentNetworkSecretAad(owner: AgentEnvironmentAadOwner, key:
 
 /** `agent_environment_profile_vars.value` of an env secret. */
 export function buildAgentProfileVarAad(profileId: string, key: string): string {
-  return `agent-profile-var:v1:${aadSegment('profileId', profileId)}:${aadSegment('key', key, true)}`;
+  return `agent-profile-var:v1:${uuidAadSegment('profileId', profileId)}:${aadSegment('key', key, true)}`;
 }
 
 /** `agent_environment_profile_vars.value` of a `{ network: <envelope> }` row. */
 export function buildAgentProfileNetworkSecretAad(profileId: string, key: string): string {
-  return `agent-profile-network-secret:v1:${aadSegment('profileId', profileId)}:${aadSegment('key', key, true)}`;
+  return `agent-profile-network-secret:v1:${uuidAadSegment('profileId', profileId)}:${aadSegment('key', key, true)}`;
 }
 
 export type AgentProfileMcpSection = 'environment' | 'headers';
@@ -985,7 +998,7 @@ export function buildAgentProfileMcpSecretAad(
   section: AgentProfileMcpSection,
   leaf: string
 ): string {
-  return `agent-profile-mcp:v1:${aadSegment('profileId', profileId)}:${aadSegment('serverId', serverId)}:${aadSegment('section', section)}:${aadSegment('leaf', leaf, true)}`;
+  return `agent-profile-mcp:v1:${uuidAadSegment('profileId', profileId)}:${uuidAadSegment('serverId', serverId)}:${aadSegment('section', section)}:${aadSegment('leaf', leaf, true)}`;
 }
 
 /**

@@ -92,7 +92,9 @@ export async function createProfileWithContent(
   const vars = input.vars ?? [];
   assertCreatableVars(vars);
   const stored = writableCommands(input.commands ?? []);
-  const profileId = input.id ?? randomUUID();
+  // The canonical lowercase form PostgreSQL reads back, so the id returned and compared matches
+  // the stored row.
+  const profileId = (input.id ?? randomUUID()).toLowerCase();
   const varRows = await mapWithKmsConcurrency(vars, async variable => ({
     profile_id: profileId,
     ...(await profileVarColumns(encryption, profileId, variable)),

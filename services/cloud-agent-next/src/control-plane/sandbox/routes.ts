@@ -294,6 +294,11 @@ export async function listRoutes(db: RouteDatabase): Promise<RouteRecord[]> {
   return rows.map(row => routeFromRow(db, row, grants));
 }
 
+export async function listRouteSessionIds(db: RouteDatabase): Promise<string[]> {
+  const rows = await db.select({ sessionId: routesTable.session_id }).from(routesTable);
+  return rows.map(row => row.sessionId);
+}
+
 export function writeRoute(db: Pick<RouteDatabase, 'insert'>, route: RouteRecord): void {
   const row = routeToRow(route);
   db.insert(routesTable)

@@ -1,4 +1,9 @@
 import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
+import {
+  ENKRYPT_DETECTOR_IDS as USAGE_CONTRACT_ENKRYPT_DETECTOR_IDS,
+  ENKRYPT_GUARDRAIL_DECISIONS as USAGE_CONTRACT_ENKRYPT_GUARDRAIL_DECISIONS,
+  ENKRYPT_GUARDRAIL_DIRECTIONS as USAGE_CONTRACT_ENKRYPT_GUARDRAIL_DIRECTIONS,
+} from '@kilocode/usage-contracts';
 import { describe, expect, it, test } from '@jest/globals';
 import { z } from 'zod';
 import {
@@ -11,6 +16,10 @@ import {
   CustomLlmDefinitionSchema,
   ModelPricingSchema,
   MAX_MODEL_PRICING_TIERS,
+  ENKRYPT_DETECTOR_IDS,
+  ENKRYPT_GUARDRAIL_DECISIONS,
+  ENKRYPT_GUARDRAIL_DIRECTIONS,
+  EnkryptInputDetectorsSchema,
   EnkryptInputGuardrailSettingsSchema,
   ModelsSchema,
   VercelModelsSchema,
@@ -1544,5 +1553,17 @@ describe('ReasoningEffortSchema', () => {
     expect(ReasoningEffortSchema.options).toEqual(REASONING_EFFORTS);
     expect(ReasoningEffortSchema.safeParse('xhigh').success).toBe(true);
     expect(ReasoningEffortSchema.safeParse('ultra').success).toBe(false);
+  });
+});
+
+describe('Enkrypt guardrail contracts', () => {
+  it('re-exports the canonical detector, decision, and direction constants by reference', () => {
+    expect(ENKRYPT_DETECTOR_IDS).toBe(USAGE_CONTRACT_ENKRYPT_DETECTOR_IDS);
+    expect(ENKRYPT_GUARDRAIL_DECISIONS).toBe(USAGE_CONTRACT_ENKRYPT_GUARDRAIL_DECISIONS);
+    expect(ENKRYPT_GUARDRAIL_DIRECTIONS).toBe(USAGE_CONTRACT_ENKRYPT_GUARDRAIL_DIRECTIONS);
+  });
+
+  it('keeps EnkryptInputDetectorsSchema keys aligned with the canonical detector ids', () => {
+    expect(Object.keys(EnkryptInputDetectorsSchema.shape)).toEqual([...ENKRYPT_DETECTOR_IDS]);
   });
 });

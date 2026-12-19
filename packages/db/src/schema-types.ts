@@ -11,7 +11,19 @@ import {
 import { RESERVED_AGENT_SLUGS } from '@kilocode/app-shared/agent-profile';
 import { AUDIT_REGION_TAGS } from '@kilocode/app-shared/organizations';
 import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
+import type { EnkryptDetectorId } from '@kilocode/usage-contracts';
 import * as z from 'zod';
+
+export { ENKRYPT_DETECTOR_IDS } from '@kilocode/usage-contracts';
+export {
+  ENKRYPT_GUARDRAIL_DECISIONS,
+  ENKRYPT_GUARDRAIL_DIRECTIONS,
+} from '@kilocode/usage-contracts';
+export type {
+  EnkryptDetectorId,
+  EnkryptGuardrailDecision,
+  EnkryptGuardrailDirection,
+} from '@kilocode/usage-contracts';
 
 export const watchPrPolicySchema = z
   .object({
@@ -1708,19 +1720,13 @@ export const EnkryptInputDetectorsSchema = z
 
 export type EnkryptInputDetectors = z.infer<typeof EnkryptInputDetectorsSchema>;
 
-export type EnkryptDetectorId = keyof EnkryptInputDetectors;
-
-export const ENKRYPT_DETECTOR_IDS = [
-  'injection_attack',
-  'pii',
-  'keyword_detector',
-  'topic_detector',
-  'policy_violation',
-  'toxicity',
-  'nsfw',
-  'bias',
-  'sponge_attack',
-] as const satisfies readonly EnkryptDetectorId[];
+type EnkryptInputDetectorKeysMatch = [keyof EnkryptInputDetectors] extends [EnkryptDetectorId]
+  ? [EnkryptDetectorId] extends [keyof EnkryptInputDetectors]
+    ? true
+    : never
+  : never;
+const _enkryptInputDetectorKeysMatch: EnkryptInputDetectorKeysMatch = true;
+void _enkryptInputDetectorKeysMatch;
 
 /**
  * The Enkrypt output detectors once stored in `settings.enkrypt.output_guardrail.detectors`.
@@ -3299,11 +3305,6 @@ export type EnkryptGuardrailApiKind =
   | 'messages'
   | 'responses'
   | 'generate_content';
-
-export type EnkryptGuardrailDecision = 'allowed' | 'blocked' | 'error';
-
-/** Which guardrail made an Enkrypt call: the request scan or the response scan. */
-export type EnkryptGuardrailDirection = 'input' | 'output';
 
 export const ENKRYPT_STALE_AFTER_MS = 26 * 60 * 60 * 1000;
 

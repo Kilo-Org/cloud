@@ -89,8 +89,8 @@ export function profileVarColumns(
  * between env and network. Env/network keys cannot collide, network secrets are
  * bounded by NETWORK_SECRET_LIMITS.MAX_SECRETS, and every write passes the
  * environment-key rules for new env keys. A profile holds at most
- * MAX_PROFILE_VARS variables; only an update to an existing env key skips the
- * profile cap and fresh env-key validation.
+ * MAX_PROFILE_VARS variables; an update to an existing key skips the profile
+ * cap, and only an update to an existing env key skips fresh env-key validation.
  */
 export async function setVar(
   db: WorkerDb,

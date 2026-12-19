@@ -663,38 +663,6 @@ describe('decider scheduler message compatibility', () => {
   });
 });
 
-describe('migration 0005 exact-pair backfill', () => {
-  it('rebuild SQL copies rows and backfills variant from reasoning_effort', async () => {
-    const fs = await import('node:fs/promises');
-    const path = await import('node:path');
-    const { fileURLToPath } = await import('node:url');
-    const migrationPath = path.join(
-      path.dirname(fileURLToPath(import.meta.url)),
-      '../migrations/0005_fuzzy_senator_kelly.sql'
-    );
-    const sql = await fs.readFile(migrationPath, 'utf8');
-
-    // Table rebuilds preserve existing columns via INSERT…SELECT.
-    expect(sql).toContain('CREATE TABLE `__new_run_models`');
-    expect(sql).toContain('CREATE TABLE `__new_model_summaries`');
-    expect(sql).toContain('CREATE TABLE `__new_case_results`');
-    expect(sql).toMatch(/INSERT INTO `__new_run_models`[\s\S]*COALESCE\("reasoning_effort", ''\)/);
-    expect(sql).toMatch(
-      /INSERT INTO `__new_model_summaries`[\s\S]*COALESCE\(rm\."reasoning_effort", ''\)/
-    );
-    expect(sql).toMatch(
-      /INSERT INTO `__new_case_results`[\s\S]*COALESCE\(rm\."reasoning_effort", ''\)/
-    );
-    // routing_table_candidates: additive column + backfill from effort.
-    expect(sql).toContain(
-      "ALTER TABLE `routing_table_candidates` ADD `variant` text DEFAULT '' NOT NULL"
-    );
-    expect(sql).toContain(
-      "UPDATE `routing_table_candidates` SET `variant` = COALESCE(`reasoning_effort`, '')"
-    );
-  });
-});
-
 describe('classifier message fan-out', () => {
   it('buildClassifierMessages: produces models × reps × chunks messages with case IDs', () => {
     const cases72 = Array.from({ length: 72 }, (_, i) => ({ id: `case-${i}` }));

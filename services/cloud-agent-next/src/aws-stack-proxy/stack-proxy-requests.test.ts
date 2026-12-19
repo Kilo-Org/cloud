@@ -319,6 +319,129 @@ describe('AWS stack proxy SCM request', () => {
     });
   });
 
+  it('clears method-override headers on an unmanaged grant-backed forward', async () => {
+    const env = {
+      SANDBOX_CONTROL: {
+        getByName: () => ({
+          admitAwsScm: async () => ({ ok: true, authority: { type: 'unmanaged' } }),
+        }),
+      },
+    } as unknown as Env;
+    const message = {
+      type: 'scm' as const,
+      id: crypto.randomUUID(),
+      sandboxId: 'sbx_test',
+      allocationId: '11111111-1111-4111-8111-111111111111',
+      method: 'GET',
+      url: 'https://github.com/o/r.git/info/refs',
+      headers: [['authorization', 'Bearer placeholder']] as ['authorization', string][],
+    };
+    expect(await answerStackProxyRequest(env, grant, message)).toEqual({
+      type: 'scm_result',
+      id: message.id,
+      result: {
+        kind: 'forward',
+        headers: [
+          ['authorization', 'Bearer placeholder'],
+          ['x-http-method-override', ''],
+          ['x-http-method', ''],
+          ['x-method-override', ''],
+        ],
+      },
+    });
+  });
+
+  it('clears method-override headers on a public SCM download forward', async () => {
+    const env = {
+      SANDBOX_CONTROL: {
+        getByName: () => ({
+          admitAwsScm: async () => ({
+            ok: true,
+            authority: { type: 'unmanaged', exception: 'public-scm-download' },
+          }),
+        }),
+      },
+    } as unknown as Env;
+    const message = {
+      type: 'scm' as const,
+      id: crypto.randomUUID(),
+      sandboxId: 'sbx_test',
+      allocationId: '11111111-1111-4111-8111-111111111111',
+      method: 'GET',
+      url: 'https://gitlab.com/gitlab-org/cli/-/releases/v1.124.0/downloads/glab.deb',
+      headers: [] as [],
+    };
+    expect(await answerStackProxyRequest(env, grant, message)).toEqual({
+      type: 'scm_result',
+      id: message.id,
+      result: {
+        kind: 'forward',
+        headers: [
+          ['cookie', ''],
+          ['job-token', ''],
+          ['deploy-token', ''],
+          ['x-gitlab-static-object-token', ''],
+          ['x-http-method-override', ''],
+          ['x-http-method', ''],
+          ['x-method-override', ''],
+        ],
+      },
+    });
+  });
+
+  it('clears method-override headers and drops non-empty override values on a managed forward', async () => {
+    gitTokenRpcAuthMock.mockClear();
+    redeemScmCapabilityHeadersMock.mockClear();
+    const env = {
+      SANDBOX_CONTROL: {
+        getByName: () => ({
+          admitAwsScm: async () => ({
+            ok: true,
+            authority: {
+              type: 'managed',
+              provider: 'github',
+              capability: 'repo:read',
+              outboundContainerId: 'container-1',
+            },
+          }),
+        }),
+      },
+      GIT_TOKEN_SERVICE: { fake: true },
+    } as unknown as Env;
+    redeemScmCapabilityHeadersMock.mockResolvedValueOnce({
+      headers: {
+        authorization: 'token real',
+        'x-http-method-override': 'DELETE',
+        'x-http-method': 'PATCH',
+        'x-method-override': 'PUT',
+        'x-custom': 'keep',
+      },
+    });
+    const message = {
+      type: 'scm' as const,
+      id: crypto.randomUUID(),
+      sandboxId: 'sbx_test',
+      allocationId: '11111111-1111-4111-8111-111111111111',
+      method: 'GET',
+      url: 'https://github.com/o/r.git/info/refs',
+      headers: [] as [],
+    };
+    expect(await answerStackProxyRequest(env, grant, message)).toEqual({
+      type: 'scm_result',
+      id: message.id,
+      result: {
+        kind: 'forward',
+        headers: [
+          ['authorization', 'token real'],
+          ['x-custom', 'keep'],
+          ['x-http-method-override', ''],
+          ['x-http-method', ''],
+          ['x-method-override', ''],
+        ],
+      },
+    });
+  });
+
   it('decodes multi-kilobyte managed SCM bodies directly without atob and releases base64', async () => {
     gitTokenRpcAuthMock.mockClear();
     redeemScmCapabilityHeadersMock.mockClear();

@@ -23,6 +23,14 @@ const publicDownloadHeaders: [string, string][] = [
   ['job-token', ''],
   ['deploy-token', ''],
   ['x-gitlab-static-object-token', ''],
+  ['x-http-method-override', ''],
+  ['x-http-method', ''],
+  ['x-method-override', ''],
+];
+const methodOverrideClearingHeaders: [string, string][] = [
+  ['x-http-method-override', ''],
+  ['x-http-method', ''],
+  ['x-method-override', ''],
 ];
 
 function buildContext(grant: BuildScmGrant, allowlist?: readonly string[]): AwsBuildEgressContext {
@@ -179,7 +187,7 @@ describe('AWS build egress admission for public SCM downloads', () => {
     expect(await answerStackProxyRequest(h.proxyEnv, h.proxyGrant, h.message)).toEqual({
       type: 'scm_result',
       id: h.message.id,
-      result: { kind: 'forward', headers: [] },
+      result: { kind: 'forward', headers: methodOverrideClearingHeaders },
     });
     expect(await h.admit(h.proof, request(url))).toEqual({
       ok: true,

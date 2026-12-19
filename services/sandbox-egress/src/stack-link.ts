@@ -8,6 +8,7 @@ import {
   AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES,
   AWS_STACK_PROXY_PROTOCOL_VERSION,
   AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS,
+  AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS,
   awsStackProxyInstallationIdSchema,
   awsStackProxyMessageSchema,
   awsStackProxyWorkerMessageSchema,
@@ -582,7 +583,11 @@ export function createStackLink(input: {
     }
     const headers = cleanEgressHeaders(request.headers);
     for (const name of AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS) headers.delete(name);
-    for (const [name, value] of result.headers) headers.set(name, value);
+    for (const [name, value] of result.headers) {
+      if (value === '') headers.delete(name);
+      else headers.set(name, value);
+    }
+    for (const name of AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS) headers.delete(name);
     const options: RequestInit & { duplex: 'half' } = {
       method: request.method,
       headers,

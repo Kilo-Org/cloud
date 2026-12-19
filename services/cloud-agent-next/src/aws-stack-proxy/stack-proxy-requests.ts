@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { validateGitCommitForSigning } from '@kilocode/encryption';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
+  AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS,
   awsStackProxyWorkerMessageSchema,
   type AwsStackProxyGrant,
   type AwsStackProxyMessage,
@@ -41,6 +42,25 @@ const PUBLIC_SCM_DOWNLOAD_HEADERS: [string, string][] = [
   ['deploy-token', ''],
   ['x-gitlab-static-object-token', ''],
 ];
+
+const METHOD_OVERRIDE_HEADER_NAMES = new Set<string>(AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS);
+const METHOD_OVERRIDE_CLEARING_HEADERS: [string, string][] =
+  AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS.map((name): [string, string] => [name, '']);
+
+/**
+ * Clears HTTP method-override headers on every forward decision. Admission and capability
+ * redemption see only the request's real method, so upstream hosts must not see an override.
+ */
+function withMethodOverrideClearing(
+  headers: readonly (readonly [string, string])[]
+): [string, string][] {
+  return [
+    ...headers
+      .filter(([name]) => !METHOD_OVERRIDE_HEADER_NAMES.has(name.toLowerCase()))
+      .map(([name, value]) => [name, value] as [string, string]),
+    ...METHOD_OVERRIDE_CLEARING_HEADERS,
+  ];
+}
 
 /** The grant's owner decides; the stack proxy DO only routes. Builds own their builder's grant. */
 function owner(env: Env, grant: AwsStackProxyGrant) {
@@ -140,10 +160,11 @@ async function decideScm(
   if (admission.authority.type === 'unmanaged')
     return {
       kind: 'forward',
-      headers:
+      headers: withMethodOverrideClearing(
         admission.authority.exception === 'public-scm-download'
           ? PUBLIC_SCM_DOWNLOAD_HEADERS
-          : message.headers,
+          : message.headers
+      ),
     };
   let body: { contentType: string; body: Uint8Array } | undefined;
   if (message.body !== undefined) {
@@ -167,8 +188,10 @@ async function decideScm(
   if (!redeemed) return { kind: 'deny', status: 502 };
   return {
     kind: 'forward',
-    headers: Object.entries(redeemed.headers).flatMap(([name, value]) =>
-      value === undefined ? [] : [[name.toLowerCase(), value] as [string, string]]
+    headers: withMethodOverrideClearing(
+      Object.entries(redeemed.headers).flatMap(([name, value]) =>
+        value === undefined ? [] : [[name.toLowerCase(), value] as [string, string]]
+      )
     ),
   };
 }

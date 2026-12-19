@@ -79,6 +79,12 @@ export function awsStackProxyGitSignUrl(): string {
 }
 /** Request headers that can carry a managed SCM credential alias. Only these go to the Worker. */
 export const AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS = ['authorization', 'private-token'] as const;
+/** Request headers that can override an SCM request's HTTP method. Forward decisions clear them. */
+export const AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS = [
+  'x-http-method-override',
+  'x-http-method',
+  'x-method-override',
+] as const;
 /**
  * The largest GitHub GraphQL body the link carries with an SCM decision. The token service's
  * `kgh2` policy inspects that body, so the cap matches the one the managed forwarding path uses.

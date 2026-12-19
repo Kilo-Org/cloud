@@ -16,8 +16,6 @@ import {
   STS_WEB_CODE_REVIEWS_HEALTH_READ,
   STS_WEB_DISPATCH_HEALTH_READ,
   STS_WEB_UPTIME_READ,
-  STS_WEB_PAGES_AUTH_EXCHANGE,
-  STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ,
   STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
   STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
   STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ,
@@ -791,10 +789,6 @@ export async function internalServiceResourceMetadata(): Promise<Response> {
     if (mode !== 'dual' && mode !== 'sts') continue;
     for (const grant of edge.grants) scopes.add(grant.scope);
   }
-  // The pages-auth routes live outside /api/internal but name this document as their challenge, so
-  // it advertises their scopes.
-  scopes.add(STS_WEB_PAGES_AUTH_EXCHANGE.scope);
-  scopes.add(STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ.scope);
   for (const scope of STANDALONE_INTERNAL_SCOPES) scopes.add(scope);
   const deployment = await webStsDeployment();
   if (deployment === null) return notFound;

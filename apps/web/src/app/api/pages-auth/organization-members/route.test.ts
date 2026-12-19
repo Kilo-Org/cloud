@@ -320,7 +320,7 @@ describe('POST /api/pages-auth/organization-members', () => {
             workload: 'pages-dev',
           }),
         ],
-        expect.stringContaining('/.well-known/oauth-protected-resource/api/internal')
+        expect.stringContaining('/.well-known/oauth-protected-resource/api/pages-auth')
       );
     });
 

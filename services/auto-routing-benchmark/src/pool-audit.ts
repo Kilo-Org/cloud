@@ -240,6 +240,13 @@ export function validateArenaSnapshot(
         `Arena snapshot board '${board}' has ${rows.length} rows, below minimum ${minArenaRows} (possible truncated scrape)`
       );
     }
+    const seenSlugs = new Set<string>();
+    for (const row of rows) {
+      if (seenSlugs.has(row.slug)) {
+        throw new Error(`Arena snapshot board '${board}' has duplicate slug: ${row.slug}`);
+      }
+      seenSlugs.add(row.slug);
+    }
   }
   const sha256 = computeArenaSnapshotHash(snapshot);
   if (snapshot.sha256 && snapshot.sha256 !== sha256) {
@@ -777,6 +784,23 @@ export function auditPlatformPools(params: {
     const topOverallElo = overallRows.reduce((m, c) => Math.max(m, c.arenaRow.eloScore), 0);
     const topCodingElo = codingRows.reduce((m, c) => Math.max(m, c.arenaRow.eloScore), 0);
 
+    const medianTimeForBoard = (rows: readonly EnrichedArena[]): number => {
+      const times = rows
+        .map(r => r.arenaRow.timePerTaskMin)
+        .filter((t): t is number => t !== null && t > 0)
+        .sort((a, b) => a - b);
+      if (times.length === 0) return 10;
+      return times[Math.floor(times.length / 2)] ?? 10;
+    };
+    const boardMedianTime = {
+      overall: medianTimeForBoard(overallRows),
+      coding: medianTimeForBoard(codingRows),
+    };
+
+    // Shift-invariant Elo relative score in (0, 1]: equals 1.0 at topElo and depends only on (topElo - elo).
+    const normalizedArenaElo = (eloScore: number, topElo: number): number =>
+      2 / (1 + 10 ** (Math.max(0, topElo - eloScore) / 400));
+
     // Map coding-board $/task by slug so expensive coding models cannot bypass the
     // budget cap by board-shopping on the shorter-task Overall board.
     const codingCostBySlug = new Map<string, number>();
@@ -810,6 +834,15 @@ export function auditPlatformPools(params: {
     ) => {
       const sourceTag: AdmissionSource = board === 'coding' ? 'arena-coding' : 'arena-overall';
       const existing = targetMap.get(item.kiloId);
+      const effectiveTimeMin = item.arenaRow.timePerTaskMin ?? boardMedianTime[board];
+      const prodWeightedCostUsd = computeProdWeightedCostUsd(item.pricing, profile);
+      const arenaProxy = computeRankValueProxy({
+        prodWeightedCostUsd,
+        ttftSec: 0,
+        timePerTaskMin: effectiveTimeMin,
+        aaScore: normalizedArenaElo(item.arenaRow.eloScore, topElo),
+        topScore: 1,
+      });
       const arenaInfo = {
         board,
         modelName: item.arenaRow.modelName,
@@ -823,50 +856,57 @@ export function auditPlatformPools(params: {
         for (const r of reasons) {
           if (!existing.reasons.includes(r)) existing.reasons.push(r);
         }
-        if (!existing.arenaBestRow || arenaInfo.eloScore > existing.arenaBestRow.eloScore) {
+        const existingNorm = existing.arenaBestRow
+          ? normalizedArenaElo(
+              existing.arenaBestRow.eloScore,
+              existing.arenaBestRow.board === 'coding' ? topCodingElo : topOverallElo
+            )
+          : -1;
+        const nextNorm = normalizedArenaElo(arenaInfo.eloScore, topElo);
+        if (!existing.arenaBestRow || nextNorm > existingNorm) {
           existing.arenaBestRow = arenaInfo;
+          // Only overwrite displayed cost/time/proxy for candidates admitted strictly by Arena
+          // (not AA-admitted candidates whose metrics reflect the AA row that admitted them).
           if (!existing.admittedBy.includes('aa')) {
+            existing.aaModelName = arenaInfo.modelName;
             existing.costPerTaskUsd = arenaInfo.costPerTaskUsd;
-            existing.timePerTaskMin = arenaInfo.timePerTaskMin ?? 0;
+            existing.timePerTaskMin = effectiveTimeMin;
+            existing.rankValueProxy = arenaProxy;
           }
         }
         return;
       }
+      // Candidate admitted solely by Arena: always emit the Arena row's cost/time/proxy so
+      // displayed metrics match the admission basis and pool caps (never contradicting them with
+      // an excluded higher-effort AA row).
       const aaMatch = bestAaByKiloId.get(item.kiloId);
-      const prodWeightedCostUsd = computeProdWeightedCostUsd(item.pricing, profile);
-      const report: PoolCandidateReport = aaMatch
-        ? {
-            ...toReport(aaMatch, profile, paretoOptimal, reasons),
-            admittedBy: [sourceTag],
-            arenaBestRow: arenaInfo,
-          }
-        : {
-            kiloId: item.kiloId,
-            resolvedTarget: item.resolvedTarget,
-            aaModelName: item.arenaRow.modelName,
-            aaScore: 0,
-            costPerTaskUsd: item.arenaRow.costPerTaskUsd,
-            ttftSec: 0,
-            timePerTaskMin: item.arenaRow.timePerTaskMin ?? 0,
-            prodWeightedCostUsd,
-            rankValueProxy: computeRankValueProxy({
-              prodWeightedCostUsd,
-              ttftSec: 0,
-              timePerTaskMin: item.arenaRow.timePerTaskMin ?? 0,
-              aaScore: item.arenaRow.eloScore,
-              topScore: topElo,
-            }),
-            variantCount: item.variantCount,
-            contextLength: item.catalogModel.context_length ?? null,
-            supportsImage: item.supportsImage,
-            supportsFile: item.supportsFile,
-            paretoOptimal,
-            admittedBy: [sourceTag],
-            arenaBestRow: arenaInfo,
-            reasons,
-          };
+      const report: PoolCandidateReport = {
+        kiloId: item.kiloId,
+        resolvedTarget: item.resolvedTarget,
+        aaModelName: item.arenaRow.modelName,
+        aaScore: aaMatch?.aaRow.aaScore ?? 0,
+        costPerTaskUsd: item.arenaRow.costPerTaskUsd,
+        ttftSec: aaMatch?.aaRow.ttftSec ?? 0,
+        timePerTaskMin: effectiveTimeMin,
+        prodWeightedCostUsd,
+        rankValueProxy: arenaProxy,
+        variantCount: item.variantCount,
+        contextLength:
+          item.catalogModel.context_length ?? aaMatch?.aaRow.contextWindowTokens ?? null,
+        supportsImage: item.supportsImage,
+        supportsFile: item.supportsFile,
+        paretoOptimal,
+        admittedBy: [sourceTag],
+        arenaBestRow: arenaInfo,
+        reasons,
+      };
       targetMap.set(item.kiloId, report);
     };
+
+    const effectiveArenaCost = (board: 'overall' | 'coding', row: ArenaRow): number =>
+      board === 'overall'
+        ? Math.max(row.costPerTaskUsd, codingCostBySlug.get(row.slug) ?? 0)
+        : row.costPerTaskUsd;
 
     for (const [board, rows, topElo] of [
       ['overall', overallRows, topOverallElo],
@@ -875,22 +915,17 @@ export function auditPlatformPools(params: {
       if (rows.length === 0 || topElo <= 0) continue;
 
       // Arena Efficient: Elo floor + Arena task-cost cap (coding cost respected when present) + epsilon-Pareto band
-      const arenaEffPool = rows.filter(c => {
-        const effectiveCost =
-          board === 'overall'
-            ? Math.max(c.arenaRow.costPerTaskUsd, codingCostBySlug.get(c.arenaRow.slug) ?? 0)
-            : c.arenaRow.costPerTaskUsd;
-        return (
+      const arenaEffPool = rows.filter(
+        c =>
           c.arenaRow.eloScore >= topElo - arenaEfficientMinEloGap &&
-          effectiveCost <= arenaEfficientMaxCostPerTaskUsd
-        );
-      });
+          effectiveArenaCost(board, c.arenaRow) <= arenaEfficientMaxCostPerTaskUsd
+      );
       for (const item of arenaEffPool) {
         const paretoTask = isWithinParetoBand(
           item,
           arenaEffPool,
           x => x.arenaRow.eloScore,
-          x => x.arenaRow.costPerTaskUsd,
+          x => effectiveArenaCost(board, x.arenaRow),
           efficientParetoEpsilon
         );
         const paretoProd = isWithinParetoBand(
@@ -908,25 +943,20 @@ export function auditPlatformPools(params: {
       }
 
       // Arena Frontier: Elo floor + explicit budget envelope (no board-shopping past coding cap) + flagship or strict Pareto
-      const arenaFroPool = rows.filter(c => {
-        const effectiveCost =
-          board === 'overall'
-            ? Math.max(c.arenaRow.costPerTaskUsd, codingCostBySlug.get(c.arenaRow.slug) ?? 0)
-            : c.arenaRow.costPerTaskUsd;
-        return (
+      const arenaFroPool = rows.filter(
+        c =>
           c.arenaRow.eloScore >= topElo - arenaFrontierMinEloGap &&
-          effectiveCost <= arenaFrontierMaxCostPerTaskUsd &&
+          effectiveArenaCost(board, c.arenaRow) <= arenaFrontierMaxCostPerTaskUsd &&
           (maxFrontierProdCostUsd === null ||
             computeProdWeightedCostUsd(c.pricing, froProfile) <= maxFrontierProdCostUsd)
-        );
-      });
+      );
       for (const item of arenaFroPool) {
         const isFlagship = item.arenaRow.eloScore >= topElo - arenaFrontierFlagshipEloGap;
         const paretoTask = isWithinParetoBand(
           item,
           arenaFroPool,
           x => x.arenaRow.eloScore,
-          x => x.arenaRow.costPerTaskUsd,
+          x => effectiveArenaCost(board, x.arenaRow),
           1.0
         );
         const paretoProd = isWithinParetoBand(
@@ -964,14 +994,30 @@ export function auditPlatformPools(params: {
     };
   }
 
+  const frontierQualityKey = (c: PoolCandidateReport): number => {
+    const aaNorm = topPaidAaScore > 0 && c.aaScore > 0 ? c.aaScore / topPaidAaScore : 0;
+    const arenaNorm =
+      c.arenaBestRow && arenaProvenance
+        ? 2 /
+          (1 +
+            10 **
+              (Math.max(
+                0,
+                (c.arenaBestRow.board === 'coding'
+                  ? arenaProvenance.topCodingElo
+                  : arenaProvenance.topOverallElo) - c.arenaBestRow.eloScore
+              ) /
+                400))
+        : 0;
+    return Math.max(aaNorm, arenaNorm);
+  };
+
   const finalEfficientSelected = [...effSelectedByModel.values()].sort(
     (a, b) => a.rankValueProxy - b.rankValueProxy || b.aaScore - a.aaScore
   );
   const finalFrontierSelected = [...froSelectedByModel.values()].sort(
     (a, b) =>
-      (b.arenaBestRow?.eloScore ?? 0) - (a.arenaBestRow?.eloScore ?? 0) ||
-      b.aaScore - a.aaScore ||
-      a.prodWeightedCostUsd - b.prodWeightedCostUsd
+      frontierQualityKey(b) - frontierQualityKey(a) || a.prodWeightedCostUsd - b.prodWeightedCostUsd
   );
 
   const effCoverage = checkCapabilityCoverage(finalEfficientSelected, topArenaMultimodalTargets);

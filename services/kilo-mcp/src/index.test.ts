@@ -5,6 +5,7 @@ import worker, {
   canUseProtectedActions,
   canUseSendFeedback,
   createMcpHandler,
+  resolveExternalToken,
   resolveUtsStepUpScope,
 } from './index';
 import { ANONYMOUS_DISTINCT_ID, createMcpAnalytics, type McpAnalytics } from './analytics';
@@ -1976,6 +1977,19 @@ describe('OAuthProvider transport (library auth)', () => {
       'phc_request_0',
       'phc_request_1',
     ]);
+  });
+
+  it('binds an externally validated session token to the request-origin resource', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ id: 'user-session' }))
+    );
+    const resolved = await resolveExternalToken({
+      token: 'kilo-session-token',
+      request: new Request('https://kilo-mcp.test/mcp', { method: 'POST' }),
+      env: { WEB_BASE_URL: 'https://app.kilo.ai' } as Env,
+    });
+    expect(resolved?.audience).toBe('https://kilo-mcp.test/mcp');
   });
 
   it('GET /mcp with no bearer returns the library RFC 9728 challenge', async () => {

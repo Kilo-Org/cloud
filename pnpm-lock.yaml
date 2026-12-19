@@ -13,8 +13,8 @@ catalogs:
       specifier: 1.11.3
       version: 1.11.3
     '@cloudflare/workers-oauth-provider':
-      specifier: 0.10.3
-      version: 0.10.3
+      specifier: 1.4.2
+      version: 1.4.2
     '@cloudflare/workers-types':
       specifier: 5.20261210.1
       version: 5.20261210.1
@@ -3475,7 +3475,7 @@ importers:
         version: 4.1.6
       '@cloudflare/workers-oauth-provider':
         specifier: 'catalog:'
-        version: 0.10.3
+        version: 1.4.2
       '@kilocode/service-token-client':
         specifier: workspace:*
         version: link:../../packages/service-token-client
@@ -5914,8 +5914,8 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@cloudflare/workers-oauth-provider@0.10.3':
-    resolution: {integrity: sha512-25ufMONJir9PllqVpK4GwOOoSFgpYm3+bM6NBedj7ufMCIfNf5jk4OI0LPuTJBaJgLl2lGCLqFqEPJXcSuPopQ==}
+  '@cloudflare/workers-oauth-provider@1.4.2':
+    resolution: {integrity: sha512-ftx1R3/q9QfFE0HkVB0IAKF1cYegd65UPPb1CKMwaTih4K3EJZVEaRxT1x63FEPcOoc0aec3xTKcwVXoCQcWCg==}
 
   '@cloudflare/workers-types@5.20261208.1':
     resolution: {integrity: sha512-ydbxtJZ76JPAYAOsziih9KRqm3V+e7/qdKwPu7hl3yaEbINqwM+QzdzT9Y1o5hhEgUEZANtF2BjCYrFJCZt38w==}
@@ -24283,7 +24283,7 @@ snapshots:
   '@cloudflare/workerd-windows-64@1.20261208.1':
     optional: true
 
-  '@cloudflare/workers-oauth-provider@0.10.3': {}
+  '@cloudflare/workers-oauth-provider@1.4.2': {}
 
   '@cloudflare/workers-types@5.20261208.1': {}
 

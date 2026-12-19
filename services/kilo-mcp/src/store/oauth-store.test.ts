@@ -336,6 +336,8 @@ describe('production token routing (real provider + DO SQLite)', () => {
       authorizeEndpoint: '/authorize',
       tokenEndpoint: '/token',
       scopesSupported: ['mcp'],
+      resourceMetadata: { resource: 'https://kilo-mcp.test/mcp' },
+      requiredScopes: ['mcp'],
     };
     const helpers = getOAuthApi(providerOptions, env);
     // DCR is not served: the Worker answers `/register` with 404 and UTS owns

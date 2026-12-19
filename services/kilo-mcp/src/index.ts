@@ -1951,7 +1951,8 @@ const defaultHandler: ExportedHandler<Env> = {
  *
  * On a verified identity the returned props are exactly the ones the API handler forwards to
  * apps/web. Anything else returns `null`, which the library turns into a generic `invalid_token`
- * challenge. No `audience` is supplied because `resourceMetadata.resource` is unset.
+ * challenge. The audience is the canonical `/mcp` resource for the request's origin, matching the
+ * resource the provider is configured with for that request.
  */
 export async function resolveExternalToken(
   input: ResolveExternalTokenInput<Env>
@@ -1979,37 +1980,59 @@ export async function resolveExternalToken(
       ...(organizationId ? { organizationId } : {}),
       ...(scope ? { cloudAgentAuthority: scope, adminEnabled: false, adminEligible: false } : {}),
     },
+    audience: resourceFromRequest(input.request),
   };
+}
+
+/**
+ * The canonical protected resource served by this worker for a request's origin. The
+ * provider is constructed per request from the origin, matching this worker's dynamic
+ * dev/prod issuer and the resource path clients already connect to (`/mcp`).
+ */
+function resourceFromRequest(request: Request): string {
+  return `${new URL(request.url).origin}/mcp`;
 }
 
 /**
  * The worker: `@cloudflare/workers-oauth-provider` owns the OAuth 2.1 protocol
  * endpoints (token, DCR, metadata) and the /mcp audience check; this module
- * supplies the /mcp JSON-RPC handler and the browser consent handler. Leaving
- * `resource`/`authorization_servers` unset makes the library derive the issuer
- * from the request origin, matching this worker's dynamic dev/prod issuer.
+ * supplies the /mcp JSON-RPC handler and the browser consent handler. The
+ * issuer is derived from the request origin, matching this worker's dynamic
+ * dev/prod issuer; the resource is the request origin's `/mcp` endpoint.
  */
-export const providerOptions: OAuthProviderOptions<Env> = {
-  apiRoute: '/mcp',
-  apiHandler,
-  defaultHandler,
-  authorizeEndpoint: '/authorize',
-  tokenEndpoint: '/token',
-  clientRegistrationEndpoint: '/register',
-  scopesSupported: [MCP_SCOPE],
-  accessTokenTTL: 3600,
-  // Session lifetime policy lives in ./oauth/session-lifetime: one month, with
-  // the DCR record outliving the grant so a lapsed session re-authorizes.
-  refreshTokenTTL: REFRESH_TOKEN_TTL_SECONDS,
-  clientRegistrationTTL: CLIENT_REGISTRATION_TTL_SECONDS,
-  resourceMetadata: {
-    resource_name: 'Kilo MCP',
-    scopes_supported: [MCP_SCOPE],
-    bearer_methods_supported: ['header'],
-  },
-  tokenExchangeCallback: options => tokenExchangeCallback(options),
-  resolveExternalToken,
-};
+function providerOptionsFor(resource: string): OAuthProviderOptions<Env> {
+  return {
+    apiRoute: '/mcp',
+    apiHandler,
+    defaultHandler,
+    authorizeEndpoint: '/authorize',
+    tokenEndpoint: '/token',
+    clientRegistrationEndpoint: '/register',
+    scopesSupported: [MCP_SCOPE],
+    accessTokenTTL: 3600,
+    // Session lifetime policy lives in ./oauth/session-lifetime: one month, with
+    // the DCR record outliving the grant so a lapsed session re-authorizes.
+    refreshTokenTTL: REFRESH_TOKEN_TTL_SECONDS,
+    clientRegistrationTTL: CLIENT_REGISTRATION_TTL_SECONDS,
+    resourceMetadata: {
+      resource,
+      resource_name: 'Kilo MCP',
+      bearer_methods_supported: ['header'],
+    },
+    requiredScopes: [MCP_SCOPE],
+    tokenExchangeCallback: options => tokenExchangeCallback(options),
+    resolveExternalToken,
+  };
+}
+
+/**
+ * The provider configuration for the production canonical resource. Request
+ * handling uses `providerOptionsFor(resourceFromRequest(request))`; this value
+ * serves non-request callers (the Durable Object's grant revocation).
+ */
+export const providerOptions: OAuthProviderOptions<Env> = providerOptionsFor(
+  'https://mcp.kiloapps.io/mcp'
+);
 
 function fetchWithProvider(
   request: Request,
@@ -2019,7 +2042,7 @@ function fetchWithProvider(
 ): Promise<Response> {
   const analytics = createMcpAnalytics({ env, ctx });
   const provider = new OAuthProvider<Env>({
-    ...providerOptions,
+    ...providerOptionsFor(resourceFromRequest(request)),
     onError: error => onError(error, { analytics, ...attribution }),
   });
   return provider.fetch(request, env, ctx);

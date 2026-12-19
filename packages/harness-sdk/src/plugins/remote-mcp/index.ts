@@ -46,7 +46,9 @@ import { permissiveJsonSchemaValidator } from './validator.js';
  * Remote MCP servers, over the transport the specification defines.
  *
  * A server is a value a caller writes down; the tools it offers are discovered
- * from it and offered to the model under `mcp_<server>_<tool>`. A failure is a
+ * from it and offered to the model under `mcp_<server>_<tool>`, or
+ * `mcp__<length>_<server>_<tool>` when the server id contains an underscore or
+ * is empty. A failure is a
  * `RemoteMcpError` the caller can tell apart by kind, and a failure during a
  * chat reaches the model as a failed tool result rather than ending it.
  *

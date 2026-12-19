@@ -1,5 +1,6 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import {
+  DB_MIGRATION_LEASE_TARGETS,
   DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS,
   DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS,
   DbMigrationLeaseResultSchema,
@@ -1417,6 +1418,47 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
     });
     expect(result).toEqual({ status: 'refused', reason: 'grant_not_allowed' });
     expect(fakePg.created).toHaveLength(0);
+  });
+
+  it('accepts every contract lease target and rejects unknown targets', () => {
+    const directTarget = {
+      mode: 'direct',
+      host: '127.0.0.1',
+      port: 5432,
+      database: 'postgres',
+      user: 'kilo_lease_issuer',
+      passwordSecret: 'DB_MIGRATION_ISSUER_APP_PASSWORD',
+      sslMode: 'disable',
+    } as const;
+    for (const target of DB_MIGRATION_LEASE_TARGETS) {
+      expect(() =>
+        readConfig({
+          ...env,
+          DB_MIGRATION_LEASE_TARGETS: JSON.stringify({ [target]: directTarget }),
+        })
+      ).not.toThrow();
+    }
+    const allTargets = Object.fromEntries(
+      DB_MIGRATION_LEASE_TARGETS.map(target => [target, directTarget])
+    );
+    expect(() =>
+      readConfig({
+        ...env,
+        DB_MIGRATION_LEASE_TARGETS: JSON.stringify(allTargets),
+      })
+    ).not.toThrow();
+    expect(() =>
+      readConfig({
+        ...env,
+        DB_MIGRATION_LEASE_TARGETS: '{}',
+      })
+    ).not.toThrow();
+    expect(() =>
+      readConfig({
+        ...env,
+        DB_MIGRATION_LEASE_TARGETS: JSON.stringify({ unknown: directTarget }),
+      })
+    ).toThrow(/DB_MIGRATION_LEASE_TARGETS is invalid/);
   });
 
   it('rejects sslMode other than verify-full for non-loopback hosts', () => {

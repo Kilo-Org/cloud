@@ -8,7 +8,6 @@ import {
   OPENAI_ISSUER,
   OPENAI_REDIRECT_URI,
   OPENAI_RESOURCE,
-  OPENAI_TOKEN_ENDPOINT,
   OPENAI_TOKEN_SHARING_SCOPE,
 } from '@kilocode/web-shared/lib/auth/openai/config';
 import { OPENAI_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
@@ -81,11 +80,11 @@ const remoteKeySets = new Map<string, JWTVerifyGetKey>();
 function assertSafeEndpointUrl(raw: string, expectedOrigin: string): string {
   const url = new URL(raw);
   const expected = new URL(expectedOrigin);
-  const isLocal = url.hostname === 'localhost' || url.hostname === '127.0.0.1';
-  if (!isLocal && url.protocol !== 'https:') {
+  const expectedIsLocal = expected.hostname === 'localhost' || expected.hostname === '127.0.0.1';
+  if (!expectedIsLocal && url.protocol !== 'https:') {
     throw new OpenAiConnectOAuthError('OAuthCallback', 'OpenAI endpoint must use HTTPS');
   }
-  if (!isLocal && url.origin !== expected.origin) {
+  if (url.origin !== expected.origin) {
     throw new OpenAiConnectOAuthError('OAuthCallback', 'OpenAI endpoint origin mismatch');
   }
   return url.toString();
@@ -194,11 +193,14 @@ export function readStandaloneOpenAiConnectCookie(
   return /^[A-Za-z0-9_-]{32,128}$/.test(value) ? value : null;
 }
 
-export function hasStandaloneOpenAiConnectCookie(
+export function isMatchingStandaloneOpenAiConnectCallback(
   cookieHeader: string | null,
+  queryState: string | null,
   secure: boolean
 ): boolean {
-  return cookieValues(cookieHeader, openAiConnectCookieName(secure)).length > 0;
+  if (queryState === null) return false;
+  const cookieState = readStandaloneOpenAiConnectCookie(cookieHeader, secure);
+  return cookieState !== null && constantTimeStringEqual(cookieState, queryState);
 }
 
 export function setStandaloneOpenAiConnectCookie(state: string, secure: boolean): string {
@@ -307,7 +309,7 @@ export async function exchangeOpenAiConnectCode(params: {
 
   let response: Response;
   try {
-    response = await fetch(OPENAI_TOKEN_ENDPOINT, {
+    response = await fetch(metadata.token_endpoint, {
       method: 'POST',
       headers: {
         Authorization: `Basic ${basic}`,

@@ -42,11 +42,11 @@ export async function startOpenAiChatGptConnect(
     throw new Error('Invalid ChatGPT connection start response');
   }
   const target = new URL(parsed.data.url);
-  if (
-    target.protocol !== 'https:' &&
-    target.hostname !== 'localhost' &&
-    target.hostname !== '127.0.0.1'
-  ) {
+  const currentHost = window.location.hostname;
+  const allowLoopback =
+    (currentHost === 'localhost' || currentHost === '127.0.0.1') &&
+    (target.hostname === 'localhost' || target.hostname === '127.0.0.1');
+  if (target.protocol !== 'https:' && !allowLoopback) {
     throw new Error('Unexpected ChatGPT authorization URL');
   }
   window.location.assign(target.toString());

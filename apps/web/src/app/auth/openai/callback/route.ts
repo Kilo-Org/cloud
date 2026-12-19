@@ -13,7 +13,7 @@ import { browserSessionResponse } from '@kilocode/web-shared/lib/uts-bff/browser
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import { withAfterSignInAttributionProof } from '@/lib/auth/after-sign-in-attribution-proof-response';
 import { handleStandaloneOpenAiConnectCallback } from '@/lib/auth/openai/connect-callback';
-import { hasStandaloneOpenAiConnectCookie } from '@/lib/auth/openai/connect-oauth';
+import { isMatchingStandaloneOpenAiConnectCallback } from '@/lib/auth/openai/connect-oauth';
 import { NextRequest, NextResponse } from 'next/server';
 
 /**
@@ -185,7 +185,13 @@ async function redirectCallbackFailureToByok(
 
 async function handler(request: NextRequest, _context: unknown) {
   const secure = NEXTAUTH_URL.startsWith('https://');
-  if (hasStandaloneOpenAiConnectCookie(request.headers.get('cookie'), secure)) {
+  if (
+    isMatchingStandaloneOpenAiConnectCallback(
+      request.headers.get('cookie'),
+      request.nextUrl.searchParams.get('state'),
+      secure
+    )
+  ) {
     return withAfterSignInAttributionProof(request, () =>
       handleStandaloneOpenAiConnectCallback(request, secure)
     );

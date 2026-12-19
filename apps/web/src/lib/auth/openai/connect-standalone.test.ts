@@ -84,7 +84,18 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 }));
 
 jest.mock('@/lib/user', () => ({
+  findUserIdByAuthProvider: jest.fn(async () => null),
   linkAccountToExistingUser: jest.fn(),
+}));
+
+const mockIsEmailBlacklisted = jest.fn(async () => false);
+jest.mock('@kilocode/web-shared/lib/blacklist-domains-config', () => ({
+  isEmailBlacklisted: (...args: unknown[]) => mockIsEmailBlacklisted(...args),
+}));
+
+const mockIsBlockedTLD = jest.fn(async () => false);
+jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
+  isBlockedTLD: (...args: unknown[]) => mockIsBlockedTLD(...args),
 }));
 
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
@@ -239,6 +250,9 @@ beforeEach(() => {
     return true;
   });
 
+  mockIsEmailBlacklisted.mockResolvedValue(false);
+  mockIsBlockedTLD.mockResolvedValue(false);
+  accounts.findUserIdByAuthProvider.mockResolvedValue(null);
   sessions.getUserFromSessionForCredentialIssuance.mockResolvedValue({
     user: USER,
     authFailedResponse: null,
@@ -472,15 +486,14 @@ describe('standalone OpenAI BYOK connect flow', () => {
     )!;
     const binder = extractBinderCookie(startRes);
 
-    // 1. Mismatched state cookie vs query
+    // 1. Mismatched state cookie vs query falls through to legacy handler without clearing binder
     const badState = await callbackRoute(
       new NextRequest(`${APP_ORIGIN}/auth/openai/callback?code=c&state=wrong-state-value`, {
         headers: { cookie: `${BINDING_COOKIE}; ${binder}` },
       }),
       {}
     );
-    expect(badState.status).toBe(302);
-    expect(badState.headers.get('location')).toBe(`${APP_ORIGIN}/byok?openai_error=OAuthCallback`);
+    expect(badState.headers.get('set-cookie') ?? '').not.toContain('__Host-kilo-openai-connect=;');
 
     // 2. Provider error returns to the organization BYOK page with the provider error code
     const declined = await callbackRoute(
@@ -523,5 +536,91 @@ describe('standalone OpenAI BYOK connect flow', () => {
     );
     expect(accounts.linkAccountToExistingUser).not.toHaveBeenCalled();
     expect(connections.saveOpenAiChatGptConnection).not.toHaveBeenCalled();
+  });
+
+  it('persists organization credential even on no-op relink when OpenAI identity is already linked', async () => {
+    await authorizeConnect({ organizationId: ORG_ID, chatGptScope: 'shared_services' });
+    accounts.linkAccountToExistingUser.mockResolvedValueOnce({ success: true, user: USER });
+
+    const startRes = await startRoute(
+      new NextRequest(`${APP_ORIGIN}/api/auth/openai/connect/start`, {
+        method: 'POST',
+        headers: { origin: APP_ORIGIN, host: 'app.kilo.ai', cookie: BINDING_COOKIE },
+      })
+    );
+    const state = new URL(((await startRes.json()) as { url: string }).url).searchParams.get(
+      'state'
+    )!;
+    const binder = extractBinderCookie(startRes);
+
+    const callbackRes = await callbackRoute(
+      new NextRequest(`${APP_ORIGIN}/auth/openai/callback?code=relink-code&state=${state}`, {
+        headers: { cookie: `${BINDING_COOKIE}; ${binder}` },
+      }),
+      {}
+    );
+
+    expect(callbackRes.status).toBe(302);
+    expect(callbackRes.headers.get('location')).toBe(`${APP_ORIGIN}/organizations/${ORG_ID}/byok`);
+    expect(connections.saveOpenAiChatGptConnection).toHaveBeenCalledWith(
+      { organizationId: ORG_ID, scope: 'shared_services' },
+      expect.objectContaining({ access_token: 'openai-access-token', subject: 'openai-sub-123' }),
+      USER.id,
+      expect.objectContaining({ assertAuthorized: expect.any(Function) })
+    );
+  });
+
+  it('refuses blacklisted email and blocked TLD before consuming the intent, and turns unexpected throws into a cleared-cookie redirect', async () => {
+    await authorizeConnect({ organizationId: ORG_ID });
+
+    const startRes = await startRoute(
+      new NextRequest(`${APP_ORIGIN}/api/auth/openai/connect/start`, {
+        method: 'POST',
+        headers: { origin: APP_ORIGIN, host: 'app.kilo.ai', cookie: BINDING_COOKIE },
+      })
+    );
+    const state = new URL(((await startRes.json()) as { url: string }).url).searchParams.get(
+      'state'
+    )!;
+    const binder = extractBinderCookie(startRes);
+
+    mockIsEmailBlacklisted.mockResolvedValueOnce(true);
+    const blacklistedRes = await callbackRoute(
+      new NextRequest(`${APP_ORIGIN}/auth/openai/callback?code=c&state=${state}`, {
+        headers: { cookie: `${BINDING_COOKIE}; ${binder}` },
+      }),
+      {}
+    );
+    expect(blacklistedRes.status).toBe(302);
+    expect(blacklistedRes.headers.get('location')).toBe(
+      `${APP_ORIGIN}/organizations/${ORG_ID}/byok?openai_error=BLOCKED`
+    );
+    expect(browser.consumeOpenAiConnectIntent).not.toHaveBeenCalled();
+
+    mockIsBlockedTLD.mockResolvedValueOnce(true);
+    const blockedTldRes = await callbackRoute(
+      new NextRequest(`${APP_ORIGIN}/auth/openai/callback?code=c&state=${state}`, {
+        headers: { cookie: `${BINDING_COOKIE}; ${binder}` },
+      }),
+      {}
+    );
+    expect(blockedTldRes.status).toBe(302);
+    expect(blockedTldRes.headers.get('location')).toBe(
+      `${APP_ORIGIN}/organizations/${ORG_ID}/byok?openai_error=BLOCKED`
+    );
+    expect(browser.consumeOpenAiConnectIntent).not.toHaveBeenCalled();
+
+    browser.consumeOpenAiConnectIntent.mockRejectedValueOnce(new Error('db transient error'));
+    const errorRes = await callbackRoute(
+      new NextRequest(`${APP_ORIGIN}/auth/openai/callback?code=c&state=${state}`, {
+        headers: { cookie: `${BINDING_COOKIE}; ${binder}` },
+      }),
+      {}
+    );
+    expect(errorRes.status).toBe(302);
+    expect(errorRes.headers.get('location')).toBe(
+      `${APP_ORIGIN}/organizations/${ORG_ID}/byok?openai_error=OAuthCallback`
+    );
+    expect(errorRes.headers.get('set-cookie')).toContain('__Host-kilo-openai-connect=;');
   });
 });

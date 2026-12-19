@@ -12,7 +12,9 @@ import {
   observeUtsAuthMethod,
   recordAcceptedUtsAccountImport,
 } from '@/lib/auth/uts-account-import';
-import { linkAccountToExistingUser } from '@/lib/user';
+import { findUserIdByAuthProvider, linkAccountToExistingUser } from '@/lib/user';
+import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
+import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
 import {
   createOpenAiChatGptConnectionSealingKey,
   OpenAiChatGptAuthorizationError,
@@ -106,6 +108,23 @@ export async function handleStandaloneOpenAiConnectCallback(
   request: NextRequest,
   secure: boolean
 ): Promise<Response> {
+  let returnPath = '/byok';
+  try {
+    return await handleStandaloneOpenAiConnectCallbackInner(request, secure, resolved => {
+      returnPath = resolved;
+    });
+  } catch {
+    warnInSentry('Scoped ChatGPT callback failed');
+    await auditConnectFailure(request, 'unexpected_error');
+    return redirectWithClearedCookie(request, returnPath, secure, DEFAULT_ERROR_CODE);
+  }
+}
+
+async function handleStandaloneOpenAiConnectCallbackInner(
+  request: NextRequest,
+  secure: boolean,
+  setReturnPath: (path: string) => void
+): Promise<Response> {
   const cookieHeader = request.headers.get('cookie');
   const cookieState = readStandaloneOpenAiConnectCookie(cookieHeader, secure);
   const queryState = request.nextUrl.searchParams.get('state');
@@ -141,6 +160,7 @@ export async function handleStandaloneOpenAiConnectCallback(
   }
 
   const { codeVerifier, nonce, returnPath, openAiLink } = parsedFacts.data;
+  setReturnPath(returnPath);
 
   const providerError = request.nextUrl.searchParams.get('error');
   if (providerError !== null) {
@@ -245,6 +265,32 @@ export async function handleStandaloneOpenAiConnectCallback(
     return redirectWithClearedCookie(request, returnPath, secure, DEFAULT_ERROR_CODE);
   }
 
+  const { grant, profile, rawClaims } = exchanged;
+  const accountInfo = buildOpenAiAccountInfo(profile);
+
+  if (await isEmailBlacklisted(accountInfo.google_user_email)) {
+    await auditConnectFailure(
+      request,
+      'BLOCKED',
+      session.existingUserId,
+      linkTarget.google_user_email
+    );
+    return redirectWithClearedCookie(request, returnPath, secure, 'BLOCKED');
+  }
+  const existingProviderOwnerId = await findUserIdByAuthProvider(
+    'openai',
+    accountInfo.provider_account_id
+  );
+  if (!existingProviderOwnerId && (await isBlockedTLD(accountInfo.google_user_email))) {
+    await auditConnectFailure(
+      request,
+      'BLOCKED',
+      session.existingUserId,
+      linkTarget.google_user_email
+    );
+    return redirectWithClearedCookie(request, returnPath, secure, 'BLOCKED');
+  }
+
   const claimed = await consumeOpenAiConnectIntent(
     correlationKey,
     authority,
@@ -268,9 +314,6 @@ export async function handleStandaloneOpenAiConnectCallback(
   }
 
   await clearAccountLinkingSession();
-
-  const { grant, profile, rawClaims } = exchanged;
-  const accountInfo = buildOpenAiAccountInfo(profile);
 
   const orgOwner: {
     userId: string;
@@ -376,13 +419,17 @@ export async function handleStandaloneOpenAiConnectCallback(
     } catch {
       warnInSentry('Scoped ChatGPT connection eligibility probe failed');
     }
-  } else if (!orgOwner && grant.access_token) {
+  } else if (grant.access_token) {
+    // Covers both personal connects and organization no-op relinks (when the user already had the
+    // same OpenAI identity linked, linkAuthProviderToUser returns early before txHooks run).
+    // persistOpenAiChatGptConnection re-runs locked assertOpenAiOrganizationConnectAuthorized.
+    const fallbackOwner = orgOwner ? orgOwner.owner : openAiChatGptPersonalOwner(result.user.id);
     try {
       await persistOpenAiChatGptConnection(
         result.user.id,
         grant,
         rawClaims,
-        openAiChatGptPersonalOwner(result.user.id),
+        fallbackOwner,
         accountInfo.provider_account_id
       );
     } catch (error) {

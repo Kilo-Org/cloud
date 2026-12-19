@@ -326,6 +326,13 @@ describe("Wrangler's config schema", () => {
     ],
     'secrets_store_secrets[]': keysOf(environment('secrets_store_secrets', 'items')),
     'hyperdrive[]': keysOf(environment('hyperdrive', 'items')),
+    'federated_credentials[]': [
+      'AwsFederatedCredential',
+      'GcpFederatedCredential',
+      'AnthropicFederatedCredential',
+      'OpenAiFederatedCredential',
+    ].flatMap(name => keysOf(definition(name))),
+    'oidc_tokens[]': keysOf(environment('oidc_tokens', 'items')),
   };
 
   it('has no key the check leaves unclassified, at any level the check models', () => {

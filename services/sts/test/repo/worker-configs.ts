@@ -408,6 +408,10 @@ const FederatedCredentialSchema = z.strictObject({
   target_url: z.string().optional(),
   audience: z.string().optional(),
   identity_provider_id: z.string().optional(),
+  federation_rule_id: z.string().optional(),
+  organization_id: z.string().optional(),
+  workspace_id: z.string().optional(),
+  service_account_id: z.string().optional(),
 });
 
 /** An OIDC token binding: the Worker mints ID tokens for its own identity. */
@@ -513,6 +517,8 @@ export const CLASSIFIED_KEYS: Readonly<Record<string, readonly string[]>> = {
   'exports.*': EXPORT_KEYS,
   'secrets_store_secrets[]': Object.keys(SecretsStoreSecretSchema.shape),
   'hyperdrive[]': Object.keys(HyperdriveBindingSchema.shape),
+  'federated_credentials[]': Object.keys(FederatedCredentialSchema.shape),
+  'oidc_tokens[]': Object.keys(OidcTokenSchema.shape),
 };
 
 export type WorkerConfig = { path: string; config: z.infer<typeof WorkerConfigSchema> };

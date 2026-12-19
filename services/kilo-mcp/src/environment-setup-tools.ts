@@ -9,7 +9,8 @@ import {
 } from '../../../packages/worker-utils/src/environment-setup-authority';
 import { SETUP_SCRIPT_LIMITS } from '../../../packages/worker-utils/src/setup-script';
 import { assertInputMatchesSchema, callCatalogEndpoint, MAX_RESULT_BYTES } from './call';
-import { JsonRpcFailure, type Catalog, type ForwardedAuth } from './types';
+import { JsonRpcFailure, UnknownToolFailure, type Catalog, type ForwardedAuth } from './types';
+import type { TraceContext } from './trace';
 
 const ENVIRONMENT_SETUP_MUTATION_RESULT_BYTES =
   MAX_RESULT_BYTES + 3 * SETUP_SCRIPT_LIMITS.MAX_LENGTH;
@@ -145,10 +146,11 @@ export async function runEnvironmentSetupTool(options: {
   catalog: Catalog;
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
+  trace?: TraceContext;
 }): Promise<{ text: string; truncated: boolean }> {
   const { name, args, auth, catalog } = options;
   const operation = environmentSetupOperationByName.get(name);
-  if (!operation) throw new JsonRpcFailure(-32602, 'Unknown environment setup tool.');
+  if (!operation) throw new UnknownToolFailure('Unknown environment setup tool.');
   const authority = auth.cloudAgentAuthority;
   if (
     !authority?.environmentSetup ||

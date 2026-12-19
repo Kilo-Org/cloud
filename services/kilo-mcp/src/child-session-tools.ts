@@ -14,7 +14,8 @@ import {
   fetchCatalogCall,
   MAX_RESULT_BYTES,
 } from './call';
-import { JsonRpcFailure, type Catalog, type ForwardedAuth } from './types';
+import { JsonRpcFailure, UnknownToolFailure, type Catalog, type ForwardedAuth } from './types';
+import type { TraceContext } from './trace';
 
 const childOperations = [
   {
@@ -546,12 +547,12 @@ export async function runChildSessionTool(options: {
   catalog: Catalog;
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
+  trace?: TraceContext;
 }): Promise<{ text: string; truncated: boolean }> {
   const { name, args, auth, catalog } = options;
   const authority = auth.cloudAgentAuthority;
   if (!authority || !CHILD_SESSION_TOOL_NAMES.includes(name)) {
-    throw new JsonRpcFailure(
-      -32602,
+    throw new UnknownToolFailure(
       `Unknown tool "${name}". Available tools: ${CHILD_SESSION_TOOL_NAMES.join(', ')}.`
     );
   }

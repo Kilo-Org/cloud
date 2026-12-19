@@ -29,6 +29,7 @@ import {
   type ProtectedRequestsApi,
 } from './types';
 import { isMcpDelegatedReadPath, MCP_ORG_PENDING_INTERACTIONS_PATH } from './uts/paths';
+import { traceHeaders, type TraceContext } from './trace';
 
 /** JSON-RPC error codes (see https://www.jsonrpc.org/specification). */
 const INVALID_PARAMS = -32602;
@@ -486,6 +487,7 @@ export async function forwardCatalogCall(options: {
   fetchImpl?: typeof fetch;
   maxResultBytes?: number;
   signal?: AbortSignal;
+  trace?: TraceContext;
 }): Promise<{ text: string; truncated: boolean }> {
   return serializeWithCap(await fetchCatalogCall(options), options.maxResultBytes);
 }
@@ -497,6 +499,7 @@ export async function fetchCatalogCall(options: {
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
+  trace?: TraceContext;
 }): Promise<unknown> {
   const { row, input, auth } = options;
   assertScopedCall(auth, row.path, input, row.kind);
@@ -514,6 +517,7 @@ async function fetchCatalogCallAfterAuthority(options: {
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
+  trace?: TraceContext;
 }): Promise<unknown> {
   const { row, input, auth, webBaseUrl } = options;
   if (auth.credential === 'uts') {
@@ -569,6 +573,7 @@ async function fetchCatalogCallAfterAuthority(options: {
             auth.catalogScope === KILO_MCP_CATALOG_INVOKE_SCOPE ? path : undefined
           )
         : auth.authorization,
+    ...traceHeaders(options.trace),
   };
   if (auth.organizationId) {
     headers[ORGANIZATION_ID_HEADER] = auth.organizationId;
@@ -698,6 +703,7 @@ export async function callCatalogEndpoint(options: {
   fetchImpl?: typeof fetch;
   maxResultBytes?: number;
   signal?: AbortSignal;
+  trace?: TraceContext;
 }): Promise<{ text: string; truncated: boolean }> {
   const { catalog, path, input, auth } = options;
   const row = catalogRowFor(catalog, path);
@@ -769,6 +775,7 @@ export async function callCatalogEndpoint(options: {
       webBaseUrl: options.webBaseUrl,
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.trace ? { trace: options.trace } : {}),
     }),
     options.maxResultBytes
   );
@@ -863,6 +870,7 @@ export async function executeProtectedCall(options: {
   auth: ForwardedAuth;
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
+  trace?: TraceContext;
 }): Promise<{ text: string; truncated: boolean }> {
   const { catalog, path, inputJson } = options;
   if (options.auth.cloudAgentAuthority !== undefined) {
@@ -902,5 +910,6 @@ export async function executeProtectedCall(options: {
     auth: options.auth,
     webBaseUrl: options.webBaseUrl,
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    ...(options.trace ? { trace: options.trace } : {}),
   });
 }

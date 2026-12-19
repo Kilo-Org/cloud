@@ -53,6 +53,7 @@ async function rpc(method: string, params: Record<string, unknown>, connection =
   const response = await handler(
     new Request('https://fixture.invalid/mcp', {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     }),
     connection
@@ -62,7 +63,7 @@ async function rpc(method: string, params: Record<string, unknown>, connection =
       tools: Array<{ name: string }>;
       instructions?: string;
       content: Array<{ text: string }>;
-      truncated?: true;
+      _meta?: Record<string, unknown>;
     };
     error?: { code: number };
   }>;
@@ -226,7 +227,7 @@ describe('environment setup tool execution', () => {
     const result = await rpc('tools/call', { name: 'get_environment_draft', arguments: {} });
     expect(result.error).toBeUndefined();
     expect(JSON.parse(result.result.content[0].text)).toEqual(draft);
-    expect(result.result.truncated).toBeUndefined();
+    expect(result.result._meta?.['ai.kilo/truncated']).toBeUndefined();
   });
   it('rejects supplied run ids rather than letting a caller choose another run', async () => {
     for (const runId of [

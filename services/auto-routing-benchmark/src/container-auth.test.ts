@@ -414,7 +414,7 @@ it('reaps surviving child-user processes and purges shared temp state after a ca
   expect(mocks.rm).not.toHaveBeenCalledWith('/tmp/root-dir', expect.anything());
 });
 
-it('retires the slot and never starts a queued CLI when a child-user process survives cleanup', async () => {
+it('retires the slot, drains after the completed case, and never starts a queued CLI when a child-user process survives cleanup', async () => {
   mocks.readdir.mockImplementation(async path => {
     if (path === '/proc') return ['1', '200'];
     return [];
@@ -438,13 +438,21 @@ it('retires the slot and never starts a queued CLI when a child-user process sur
   await flushServer();
   expect(mocks.spawn).toHaveBeenCalledOnce();
   expect(await first.done).toEqual({
-    status: 500,
-    body: { error: expect.stringContaining('child processes still alive') },
+    status: 200,
+    body: {
+      exitCode: 0,
+      durationMs: expect.any(Number),
+      stdoutLines: [],
+      stderrTail: '',
+      timedOut: false,
+    },
   });
   expect(await second.done).toEqual({
-    status: 500,
-    body: { error: expect.stringContaining('container slot retired') },
+    status: 503,
+    body: { error: 'container is stopping' },
   });
+  expect(mocks.close).toHaveBeenCalledOnce();
+  expect(mocks.exit).toHaveBeenCalledExactlyOnceWith(0);
   expect(mocks.spawn).toHaveBeenCalledOnce();
   expect(mocks.mkdtemp).toHaveBeenCalledOnce();
 });
@@ -461,15 +469,58 @@ it('retires the slot and refuses a queued case when case workspace removal fails
   await flushServer();
   mocks.children[0].emit('close', 0);
   expect(await first.done).toEqual({
-    status: 500,
-    body: { error: expect.stringContaining('permission denied') },
+    status: 200,
+    body: {
+      exitCode: 0,
+      durationMs: expect.any(Number),
+      stdoutLines: [],
+      stderrTail: '',
+      timedOut: false,
+    },
   });
   expect(await second.done).toEqual({
-    status: 500,
-    body: { error: expect.stringContaining('container slot retired') },
+    status: 503,
+    body: { error: 'container is stopping' },
   });
+  expect(mocks.close).toHaveBeenCalledOnce();
+  expect(mocks.exit).toHaveBeenCalledExactlyOnceWith(0);
   expect(mocks.spawn).toHaveBeenCalledOnce();
   expect(mocks.mkdtemp).toHaveBeenCalledOnce();
+});
+
+it('delivers a completed paid result and drains when post-case cleanup fails', async () => {
+  const fetch = vi.fn(async () => new Response(null, { status: 204 }));
+  vi.stubGlobal('fetch', fetch);
+  mocks.rm.mockImplementation(async path => {
+    if (path === '/tmp/benchmark-auth-test') {
+      throw Object.assign(new Error('permission denied'), { code: 'EPERM' });
+    }
+  });
+  await loadServer();
+  const pending = request('/run', { ...runBody, resultCallback });
+  await flushServer();
+  mocks.children[0].emit('close', 0);
+  expect(await pending.done).toMatchObject({
+    status: 200,
+    body: { exitCode: 0, timedOut: false },
+  });
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(JSON.parse(fetch.mock.calls[0][1].body as string)).toEqual({
+    execution: resultCallback.execution,
+    outcome: {
+      kind: 'completed',
+      response: {
+        exitCode: 0,
+        durationMs: expect.any(Number),
+        stdoutLines: [],
+        stderrTail: '',
+        timedOut: false,
+      },
+    },
+  });
+  await flushServer();
+  expect(mocks.close).toHaveBeenCalledOnce();
+  expect(mocks.exit).toHaveBeenCalledExactlyOnceWith(0);
 });
 
 it('treats an already-absent workspace as cleaned and still runs the queued case', async () => {

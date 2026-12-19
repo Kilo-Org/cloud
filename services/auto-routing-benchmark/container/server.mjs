@@ -532,6 +532,16 @@ function exitWhenIdle() {
   }
 }
 
+// Stop accepting new work and exit once every in-flight response and result delivery has
+// settled. The container runtime starts a fresh instance for the next request, so a
+// retired slot is never reused.
+function beginShutdown() {
+  if (stopRequested) return;
+  stopRequested = true;
+  server.close();
+  exitWhenIdle();
+}
+
 function serializeCli(run) {
   activeCliJobs += 1;
   const next = runChain.then(run).finally(() => {
@@ -637,27 +647,41 @@ function cancelCase(execution) {
 // case can never swap the capability out from under the running one.
 function runCaseSerialized(params, job, proxy, debug = null) {
   return serializeCli(async () => {
-    if (stopRequested) throw new NotStartedError('container is stopping', 'shutdown');
+    if (stopRequested && slotRetired === null) {
+      throw new NotStartedError('container is stopping', 'shutdown');
+    }
     if (job?.cancelled) throw new NotStartedError('case cancelled', 'cancelled');
     assertSlotUsable();
+    let result;
+    let runError = null;
     try {
       if (debug !== null) {
         const listener = await startDebugProxy(debug);
         try {
-          return await runCase({ ...params, debugProxyOrigin: listener.origin }, job);
+          result = await runCase({ ...params, debugProxyOrigin: listener.origin }, job);
         } finally {
           await listener.close();
         }
+      } else if (proxy === null) {
+        result = await runCase(params, job);
+      } else {
+        await ensureProxy();
+        caseProxy = proxy;
+        result = await runCase(params, job);
       }
-      if (proxy === null) return await runCase(params, job);
-      await ensureProxy();
-      caseProxy = proxy;
-      return await runCase(params, job);
-    } finally {
-      // Drop the inference capability before reaping any surviving child processes.
-      if (caseProxy === proxy) caseProxy = null;
-      await resetCaseState();
+    } catch (error) {
+      runError = error;
     }
+    // Drop the inference capability before reaping any surviving child processes.
+    if (caseProxy === proxy) caseProxy = null;
+    try {
+      await resetCaseState();
+    } catch {
+      // resetCaseState already retired the slot and started draining this container. A
+      // cleanup failure must never replace the case result that already completed.
+    }
+    if (runError !== null) throw runError;
+    return result;
   });
 }
 
@@ -1152,6 +1176,7 @@ async function resetCaseState() {
       .map(error => (error instanceof Error ? error.message : String(error)))
       .join('; ');
     slotRetired = detail;
+    beginShutdown();
     throw new Error(`container cleanup failed: ${detail}`);
   }
 }
@@ -1673,8 +1698,5 @@ server.listen(PORT, () => {
 
 // Node is PID 1, so SIGTERM needs an explicit handler.
 process.on('SIGTERM', () => {
-  if (stopRequested) return;
-  stopRequested = true;
-  server.close();
-  exitWhenIdle();
+  beginShutdown();
 });

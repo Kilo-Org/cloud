@@ -235,9 +235,11 @@ export const createRuntimeBrowserBridge = ({
       .listSessions()
       .find(session => session.sessionHandle === sessionHandle && !session.ended);
 
-  const assertLive = (sessionHandle: string): void => {
-    if (liveSession(sessionHandle) !== undefined) {
-      return;
+  const assertLive = (sessionHandle: string) => {
+    const session = liveSession(sessionHandle);
+
+    if (session !== undefined) {
+      return session;
     }
 
     // A session the bridge never ended and the runtime does not hold was lost; the CLI may open a new one.
@@ -247,13 +249,15 @@ export const createRuntimeBrowserBridge = ({
   };
 
   /** The tab one call runs on: the active tab when the session owns it, else the newest group tab. */
-  const targetTab = async (sessionHandle: string): Promise<number | undefined> => {
-    const session = liveSession(sessionHandle);
-    const tabs = session?.tabs ?? [];
-
+  const targetTab = async (tabs: readonly number[]): Promise<number | undefined> => {
     // A session with no tab reads nothing: its first tab is one it opens for itself, never the user's.
     if (tabs.length === 0) {
       return undefined;
+    }
+
+    // One tab is the target regardless of which browser tab is active.
+    if (tabs.length === 1) {
+      return tabs[0];
     }
 
     const active = activeTabId === undefined ? undefined : await activeTabId();
@@ -527,7 +531,7 @@ export const createRuntimeBrowserBridge = ({
       const input = { controllerId, sessionHandle: parsed.data.sessionHandle };
 
       await runtime().restoreSessions();
-      assertLive(input.sessionHandle);
+      const session = assertLive(input.sessionHandle);
 
       // Nothing can run it here: answered before the gate, so the CLI never asks for a grant it could not use.
       if (parsed.data.name === 'browser_run_code_unsafe') {
@@ -537,7 +541,7 @@ export const createRuntimeBrowserBridge = ({
         );
       }
 
-      const existing = await targetTab(input.sessionHandle);
+      const existing = await targetTab(session.tabs);
 
       // An agent gets its own tab rather than taking the user's; only the two tools that can start one do.
       if (existing === undefined) {

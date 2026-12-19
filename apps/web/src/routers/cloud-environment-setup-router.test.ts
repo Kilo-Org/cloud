@@ -71,13 +71,14 @@ const mockGetEgressAudit =
     ) => Promise<{ records: { hostname: string; decision: string }[]; nextCursor: number | null }>
   >();
 const mockGetEnvironment = jest.fn<typeof CloudAgentProfile.getEnvironment>();
-const mockToEnvironmentRepositoryEntries = jest.fn<
-  (
-    repositories: Parameters<typeof EnvironmentRepositoryInput.toEnvironmentRepositoryEntries>[0],
-    userId: string,
-    organizationId: string | undefined
-  ) => ReturnType<typeof EnvironmentRepositoryInput.toEnvironmentRepositoryEntries>
->();
+const mockToEnvironmentRepositoryEntries =
+  jest.fn<
+    (
+      repositories: Parameters<typeof EnvironmentRepositoryInput.toEnvironmentRepositoryEntries>[0],
+      userId: string,
+      organizationId: string | undefined
+    ) => ReturnType<typeof EnvironmentRepositoryInput.toEnvironmentRepositoryEntries>
+  >();
 const mockResolveGitHubPrepareParams = jest.fn<
   (input: { githubRepo: string; userId: string; organizationId?: string }) => Promise<{
     githubRepo: string;

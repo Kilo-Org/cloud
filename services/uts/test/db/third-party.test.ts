@@ -1031,13 +1031,79 @@ it('reads a consent view in one statement with the live organization default and
     exactConsentedOrganizations: true,
   });
   expect(view.organizations).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({ id: org, lastConsented: expect.any(Boolean) }),
-    ])
+    expect.arrayContaining([expect.objectContaining({ id: org, lastConsented: true })])
   );
   expect(view.hasFreshGateStepUp).toBe(false);
   expect(view.hasPasskey).toBe(false);
   expect(view.exactConsentedOrganizations).toEqual(new Set([null, org]));
+});
+
+it('reads a fresh gate step-up and passkey, then skips the checks it short-circuits', async () => {
+  const accountId = await insertAccount(owner);
+  const sessionTokenHash = await browserSession(accountId);
+  const clientId = await client();
+  const org = randomUUID();
+  authorityFixture.member(accountId, org, 'member');
+  expect(
+    await thirdParty.grantConsent({
+      environment,
+      sessionTokenHash,
+      clientId,
+      orgId: org,
+      scopes: [SCOPE],
+    })
+  ).toMatchObject({ outcome: 'granted' });
+  const { rows } = await owner.query<{ id: string }>(
+    'SELECT id FROM uts.browser_sessions WHERE token_hash = $1',
+    [sessionTokenHash]
+  );
+  const browserSessionId = rows[0]?.id;
+  if (browserSessionId === undefined) throw new Error('expected the browser session');
+  const passkey = await owner.query<{ id: string }>(
+    `INSERT INTO uts.passkey_credentials (account_id, credential_id, public_key, backup_eligible,
+       backed_up, rp_id, name, user_handle, gate_pass_id)
+     VALUES ($1, $2, $3, false, false, 'app.kilo.ai', 'laptop', $4, $5)
+     RETURNING id`,
+    [
+      accountId,
+      randomBytes(32),
+      randomBytes(32),
+      randomBytes(32),
+      await insertGatePass(owner, accountId, 'passkey_add'),
+    ]
+  );
+  const passkeyId = passkey.rows[0]?.id;
+  if (passkeyId === undefined) throw new Error('expected the passkey');
+  const read = () =>
+    thirdParty.readConsentView({
+      accountId,
+      clientId,
+      browserSessionId,
+      rpId: 'app.kilo.ai',
+      scopes: [SCOPE],
+      organizations: true,
+      freshGateStepUp: true,
+      passkey: true,
+      exactConsentedOrganizations: true,
+    });
+
+  const beforeStepUp = await read();
+  expect(beforeStepUp.organizations).toEqual(
+    expect.arrayContaining([expect.objectContaining({ id: org, lastConsented: true })])
+  );
+  expect(beforeStepUp.hasFreshGateStepUp).toBe(false);
+  expect(beforeStepUp.hasPasskey).toBe(true);
+  expect(beforeStepUp.exactConsentedOrganizations).toEqual(new Set([org]));
+
+  await owner.query(
+    `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id, expires_at)
+     VALUES ($1, $2, 'gate', $3, now() + interval '10 minutes')`,
+    [accountId, browserSessionId, passkeyId]
+  );
+  const afterStepUp = await read();
+  expect(afterStepUp.hasFreshGateStepUp).toBe(true);
+  expect(afterStepUp.hasPasskey).toBeUndefined();
+  expect(afterStepUp.exactConsentedOrganizations).toBeUndefined();
 });
 
 it('issues no refresh token when grant_types omits refresh_token, and refuses refresh after the metadata drops it', async () => {

@@ -131,11 +131,13 @@ function fakeStore(implementation: Partial<ThirdPartyStore> = {}) {
         return {
           organizations,
           hasFreshGateStepUp,
-          hasPasskey: false,
-          exactConsentedOrganizations: new Set<string | null>(),
+          hasPasskey: undefined,
+          exactConsentedOrganizations: undefined,
         };
       }
-      const hasPasskey = input.passkey ? await store.hasPasskey(input.accountId, input.rpId) : true;
+      const hasPasskey = input.passkey
+        ? await store.hasPasskey(input.accountId, input.rpId)
+        : undefined;
       const exactConsentedOrganizations = input.exactConsentedOrganizations
         ? await store.exactConsentedOrganizations(
             input.accountId,
@@ -143,7 +145,7 @@ function fakeStore(implementation: Partial<ThirdPartyStore> = {}) {
             input.scopes,
             input.resources
           )
-        : new Set<string | null>();
+        : undefined;
       return { organizations, hasFreshGateStepUp, hasPasskey, exactConsentedOrganizations };
     },
     grantConsent: recorded('grantConsent', calls, implementation.grantConsent),

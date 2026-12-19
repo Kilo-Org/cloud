@@ -180,8 +180,16 @@ export type ReadConsentViewInput = {
 export type ConsentViewRead = {
   organizations: readonly ConsentOrganization[];
   hasFreshGateStepUp: boolean;
-  hasPasskey: boolean;
-  exactConsentedOrganizations: ReadonlySet<string | null>;
+  /**
+   * Whether the account has a passkey for the relying party. Undefined when the check was not
+   * requested, or when a fresh gate step-up short-circuited the step-up checks.
+   */
+  hasPasskey: boolean | undefined;
+  /**
+   * The organizations whose active consent the picker can reuse. Undefined when the check was not
+   * requested, or when a fresh gate step-up short-circuited the step-up checks.
+   */
+  exactConsentedOrganizations: ReadonlySet<string | null> | undefined;
 };
 
 export type ThirdPartyStore = {
@@ -611,7 +619,7 @@ export function identityStoreThirdParty(
         fields.push(sql`(SELECT fresh FROM gate) AS has_fresh_gate_step_up`);
       }
       if (input.passkey) {
-        fields.push(sql`CASE WHEN (SELECT fresh FROM gate) THEN false ELSE EXISTS (
+        fields.push(sql`CASE WHEN (SELECT fresh FROM gate) THEN NULL ELSE EXISTS (
           SELECT 1
           FROM ${passkeyCredentials}
           WHERE ${passkeyCredentials.accountId} = ${input.accountId}
@@ -635,22 +643,23 @@ export function identityStoreThirdParty(
         return {
           organizations: [],
           hasFreshGateStepUp: false,
-          hasPasskey: true,
-          exactConsentedOrganizations: new Set<string | null>(),
+          hasPasskey: undefined,
+          exactConsentedOrganizations: undefined,
         };
       }
       const query = store.drizzle(db =>
         db.execute<{
           last_organization?: string | null;
           has_fresh_gate_step_up?: boolean;
-          has_passkey?: boolean;
+          has_passkey?: boolean | null;
           exact_consented_organizations?: (string | null)[] | null;
         }>(sql`WITH gate AS (SELECT ${gateFresh} AS fresh) SELECT ${sql.join(fields, sql`, `)}`)
       );
-      const listed: Promise<UtsOrgsListResponse | null> = input.organizations
-        ? (async () => directory!({ appUserId: input.accountId }))()
-        : Promise.resolve(null);
-      const [queryResult, listedResult] = await Promise.allSettled([query, listed] as const);
+      const listed: Promise<UtsOrgsListResponse | null> =
+        input.organizations && directory !== null
+          ? (async () => directory({ appUserId: input.accountId }))()
+          : Promise.resolve(null);
+      const [queryResult, listedResult] = await Promise.allSettled([query, listed]);
       let organizations: readonly UtsOrgsListItem[] = [];
       if (listedResult.status === 'rejected') throw unavailable();
       if (listedResult.value !== null) {
@@ -663,12 +672,11 @@ export function identityStoreThirdParty(
       return {
         organizations: consentOrganizationsOf(organizations, row.last_organization ?? null),
         hasFreshGateStepUp: row.has_fresh_gate_step_up ?? false,
-        hasPasskey: input.passkey ? (row.has_passkey ?? false) : true,
-        exactConsentedOrganizations: new Set(
-          (row.exact_consented_organizations ?? []).map(orgId =>
-            orgId === null ? null : String(orgId)
-          )
-        ),
+        hasPasskey: row.has_passkey ?? undefined,
+        exactConsentedOrganizations:
+          row.exact_consented_organizations == null
+            ? undefined
+            : new Set(row.exact_consented_organizations),
       };
     },
     hasFreshGateStepUp: (accountId, browserSessionId) =>

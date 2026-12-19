@@ -17,7 +17,7 @@ const ORG_ID = '11111111-1111-4111-8111-111111111111';
 type ViewRow = {
   last_organization?: string | null;
   has_fresh_gate_step_up?: boolean;
-  has_passkey?: boolean;
+  has_passkey?: boolean | null;
   exact_consented_organizations?: (string | null)[] | null;
 };
 
@@ -156,6 +156,28 @@ describe('consent view pre-read', () => {
     expect(queries[0]).toContain('jsonb_agg');
   });
 
+  it('returns undefined for the step-up checks a fresh gate step-up short-circuits', async () => {
+    const orgs = vi.fn<OrgsDirectory>(async () => orgsList());
+    const fake = fakeStore({
+      rows: {
+        last_organization: ORG_ID,
+        has_fresh_gate_step_up: true,
+        has_passkey: null,
+        exact_consented_organizations: null,
+      },
+    });
+    const thirdParty = identityStoreThirdParty(fake.store, orgs, null);
+
+    const view = await thirdParty.readConsentView(input());
+
+    expect(view).toEqual({
+      organizations: [{ id: ORG_ID, name: 'Acme', lastConsented: true }],
+      hasFreshGateStepUp: true,
+      hasPasskey: undefined,
+      exactConsentedOrganizations: undefined,
+    });
+  });
+
   it('evaluates only the requested subqueries in the single statement', async () => {
     const queries: string[] = [];
     const orgs = vi.fn<OrgsDirectory>();
@@ -175,7 +197,7 @@ describe('consent view pre-read', () => {
       organizations: [],
       hasFreshGateStepUp: false,
       hasPasskey: true,
-      exactConsentedOrganizations: new Set(),
+      exactConsentedOrganizations: undefined,
     });
     expect(orgs).not.toHaveBeenCalled();
     expect(fake.drizzleCalls()).toBe(1);
@@ -204,8 +226,8 @@ describe('consent view pre-read', () => {
     expect(view).toEqual({
       organizations: [],
       hasFreshGateStepUp: false,
-      hasPasskey: true,
-      exactConsentedOrganizations: new Set(),
+      hasPasskey: undefined,
+      exactConsentedOrganizations: undefined,
     });
     expect(orgs).not.toHaveBeenCalled();
     expect(fake.drizzleCalls()).toBe(0);

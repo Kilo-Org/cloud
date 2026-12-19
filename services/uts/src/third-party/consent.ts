@@ -241,7 +241,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             sessionNeedsStepUp =
               !denyOnly && stale && (state === 'gate' || !viewRead.hasFreshGateStepUp);
             if (sessionNeedsStepUp) {
-              hasPasskey = viewRead.hasPasskey;
+              hasPasskey = viewRead.hasPasskey ?? true;
               consentedOrgs =
                 picker === undefined ? undefined : viewRead.exactConsentedOrganizations;
             }

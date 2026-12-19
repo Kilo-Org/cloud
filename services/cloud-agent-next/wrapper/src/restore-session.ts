@@ -42,7 +42,6 @@ export type RestoreResult =
       step: 'download' | 'import' | 'diffs';
       subtype?: WorkspaceFailureSubtype;
       detail?: string;
-      emptySnapshot?: true;
     };
 
 type SnapshotDiff = {
@@ -74,7 +73,6 @@ const MAX_SESSION_EXPORT_BYTES = 1024 * 1024 * 1024;
 // skipped diffs must not blow the session-ready ingest frame budget. `skipped`
 // stays the true count; only the named record is capped.
 const MAX_RECORDED_SKIPPED_DIFFS = 100;
-const EMPTY_SESSION_INGEST_EXPORT = '{"info":{},"messages":[],"sessionDiff":[]}';
 const MAX_EMPTY_SNAPSHOT_BYTES = 1_024;
 const JQ_SANITIZE_TOKEN_COUNTS_FILTER =
   'walk(if type == "object" and ((.tokens? | type) == "object") then .tokens |= walk(if type == "number" and . < 0 then 0 else . end) else . end)';
@@ -1163,20 +1161,12 @@ export async function restoreSession(
           return fail('snapshot not found (404)', 404, 'download');
         }
         if (snapshotInfoValidation.validation === 'missing') {
-          const result = fail(
+          log('snapshot missing info.id — likely an error response');
+          return fail(
             `snapshot missing info.id (${bytesWritten} bytes); session-ingest may have returned an error body`,
             null,
             'download'
           );
-          if (
-            bytesWritten === EMPTY_SESSION_INGEST_EXPORT.length &&
-            (await Bun.file(tmpPath).text()) === EMPTY_SESSION_INGEST_EXPORT
-          ) {
-            log('snapshot contains no session metadata or history');
-            return { ...result, emptySnapshot: true };
-          }
-          log('snapshot missing info.id — likely an error response');
-          return result;
         }
         // Every outcome above returned already, so this is a well-formed export
         // of one session. Its identity must be the session that asked for it:

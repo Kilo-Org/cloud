@@ -236,6 +236,7 @@ import {
   recordSettledIncompleteLanesStatement,
   releaseDispatchLease,
   releaseInitializationLease,
+  renewDispatchLease,
   resolveSchedulerConfig,
   scheduleRunChunks,
   schedulerBackoffSeconds,
@@ -243,6 +244,7 @@ import {
   SCHEDULER_UNRECORDED_FAILED_CHUNK_FOR_RUN_SQL,
   SCHEDULER_UNSETTLED_SQL,
   startChunk,
+  SCHEDULER_DISPATCH_LEASE_MS,
   SCHEDULER_MAX_CATALOG_DEFERRALS,
   SCHEDULER_MAX_THROTTLE_DEFERRALS,
   type SchedulerClaim,
@@ -1908,10 +1910,25 @@ export async function dispatchScheduler(env: Env, ctx?: SecretsExecutionContext)
   // query: the pass that holds the lock has already read this wake's completions.
   if (!(await acquireDispatchLease(env.BENCH_DB, dispatchToken, Date.now()))) return;
   let leaseHeld = true;
+  let leaseUntil = Date.now() + SCHEDULER_DISPATCH_LEASE_MS;
   const release = async () => {
     if (!leaseHeld) return;
     leaseHeld = false;
     await releaseDispatchLease(env.BENCH_DB, dispatchToken);
+  };
+  // Recovery and settlement can outlast one dispatch lease. Extend it while this pass
+  // still owns the lock (at most once per half-lease) so a second dispatcher never
+  // starts the same work, and claim only while the lease is still ours.
+  const keepLease = async (): Promise<boolean> => {
+    if (!leaseHeld) return false;
+    const now = Date.now();
+    if (leaseUntil - now > SCHEDULER_DISPATCH_LEASE_MS / 2) return true;
+    if (!(await renewDispatchLease(env.BENCH_DB, dispatchToken, now))) {
+      leaseHeld = false;
+      return false;
+    }
+    leaseUntil = now + SCHEDULER_DISPATCH_LEASE_MS;
+    return true;
   };
   try {
     // The cutover comes first and fail-closed: a worker that cannot read the marker must not
@@ -1925,6 +1942,7 @@ export async function dispatchScheduler(env: Env, ctx?: SecretsExecutionContext)
       );
       return;
     }
+    if (!(await keepLease())) return;
     // Fence work that predates the cutover before any claim reads it, and fail closed: if the
     // retirement write did not commit, the legacy runs are still `running` and the claim pass
     // below would measure them. Nothing is claimed until a later pass retires them.
@@ -1936,10 +1954,12 @@ export async function dispatchScheduler(env: Env, ctx?: SecretsExecutionContext)
       );
       return;
     }
+    if (!(await keepLease())) return;
     const { config } = resolveSchedulerConfig(
       env.BENCHMARK_SCHEDULER_CONFIG,
       (await getSchedulerOverrides(env.BENCH_DB)).overrides
     );
+    if (!(await keepLease())) return;
     // Deliver cancellation intents whose payer set is already gone, then re-read the chunk
     // fence that recovery may have changed. A failure here must not stop dispatch: the
     // intents are durable and the next pass retries them.
@@ -1948,8 +1968,10 @@ export async function dispatchScheduler(env: Env, ctx?: SecretsExecutionContext)
         JSON.stringify({ event: 'benchmark_paid_cancellation_pass_failed', ...formatError(error) })
       );
     });
+    if (!(await keepLease())) return;
     const failed = await recoverChunks(env.BENCH_DB, Date.now());
     for (const claim of failed) {
+      if (!(await keepLease())) return;
       await recordLaneFailure(env.BENCH_DB, {
         runId: claim.run_id,
         model: claim.model,
@@ -1970,12 +1992,15 @@ export async function dispatchScheduler(env: Env, ctx?: SecretsExecutionContext)
       }
       await settleScheduledRun(env, claim.run_id, ctx);
     }
+    if (!(await keepLease())) return;
     for (const runId of await listSettledSchedulerRuns(
       env.BENCH_DB,
       REGISTRY_QUEUES * MAX_RUNNING_RUNS_PER_QUEUE
     )) {
+      if (!(await keepLease())) return;
       await settleScheduledRun(env, runId, ctx);
     }
+    if (!(await keepLease())) return;
     const first = await dispatchClaims(env, config, { token: dispatchToken, leaseHeld: true });
     let claimed = first.count;
     let activeSlots = first.activeSlots;

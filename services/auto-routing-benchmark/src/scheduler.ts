@@ -739,6 +739,27 @@ export function releaseDispatchLease(db: D1Database, token: string): Promise<voi
 }
 
 /**
+ * Extends the dispatch lease while this token still owns it. A pass whose recovery and
+ * settlement work outlived its original lease renews immediately before claiming, so a
+ * second dispatcher cannot take the lock and run the same work concurrently.
+ */
+export async function renewDispatchLease(
+  db: D1Database,
+  token: string,
+  now: number
+): Promise<boolean> {
+  const renewed = await db
+    .prepare(`
+    UPDATE scheduler_dispatch_lock SET lease_until = ?3
+    WHERE id = ?1 AND token = ?2
+    RETURNING token
+  `)
+    .bind(DISPATCH_LEASE_ID, token, now + SCHEDULER_DISPATCH_LEASE_MS)
+    .first<{ token: string }>();
+  return renewed !== null;
+}
+
+/**
  * True while a dispatcher pass or a container deploy holds the dispatch lock row. The
  * deploy takes it before it applies migrations and holds it through the rollout, so an
  * activation that must not be visible to the previous image waits for this to be false:
@@ -757,7 +778,9 @@ export async function dispatchLockHeld(db: D1Database, now: number): Promise<boo
  * it reads live occupancy, so slot and model caps are applied to a
  * stable snapshot. A dispatcher that finds the lease held returns no claims
  * immediately: the holding pass has already read that wake's completions, and the
- * per-minute cron retries if the lease expired without a release.
+ * per-minute cron retries if the lease expired without a release. A caller that
+ * already holds the dispatch lease renews it here before claiming, so a long pass
+ * cannot claim under an expired or stolen lease.
  */
 export async function claimScheduledChunks(
   db: D1Database,
@@ -766,7 +789,9 @@ export async function claimScheduledChunks(
   token: string,
   options: { leaseHeld?: boolean; state?: { activeSlots: number } } = {}
 ): Promise<SchedulerClaim[]> {
-  if (!options.leaseHeld && !(await acquireDispatchLease(db, token, now))) {
+  if (options.leaseHeld) {
+    if (!(await renewDispatchLease(db, token, now))) return [];
+  } else if (!(await acquireDispatchLease(db, token, now))) {
     return [];
   }
   // One round claims at most one chunk per lane. A model's own concurrency cap
@@ -829,7 +854,7 @@ export async function claimScheduledChunks(
           for (const [position, result] of results.entries()) {
             // Only rows this statement actually transitioned count: a chunk at its attempt cap
             // matches nothing, so it never blocks the rest of the pass from being claimed.
-            const { head, slot } = batch[position]!;
+            const { head, slot } = batch[position];
             for (const row of result.results) {
               claimed += 1;
               claims.push(row);
@@ -846,14 +871,6 @@ export async function claimScheduledChunks(
     if (!options.leaseHeld) await releaseDispatchLease(db, token);
   }
   return claims;
-}
-
-function batches<T>(items: readonly T[], size: number): T[][] {
-  const out: T[][] = [];
-  for (let index = 0; index < items.length; index += size) {
-    out.push(items.slice(index, index + size));
-  }
-  return out;
 }
 
 /**
@@ -1140,27 +1157,52 @@ export const SCHEDULER_EXHAUSTED_PENDING_CHUNKS_SQL = `
  * Failed chunks of running runs whose lane death is not recorded yet. Starts from the
  * running runs and walks distinct failed lanes with a loose index scan, so steady-state
  * recorded lanes cost one index seek each instead of a scan of every failed chunk. The
- * recorded-lane filter runs on the lane key in the outer WHERE before joining chunks.
+ * recursive step continues by explicit column seeks in lane order, matching
+ * SCHEDULER_LANE_HEADS_SQL, rather than a row-value predicate that SQLite can leave as
+ * a post-filter over an equality seek. The recorded-lane filter runs on the lane key in
+ * the outer WHERE before joining chunks.
  * Exported, like the prune statements below, for the query-plan test.
  */
 export const SCHEDULER_UNRECORDED_FAILED_CHUNKS_SQL = `
-  WITH RECURSIVE lane(next_lane) AS (
+  WITH RECURSIVE
+  running_run(run_id) AS MATERIALIZED (
+    SELECT id FROM benchmark_runs WHERE status = 'running'
+  ),
+  lane(next_lane) AS (
     SELECT json_array(c.run_id, c.model, c.variant, c.rep) FROM (
       SELECT c.run_id, c.model, c.variant, c.rep
       FROM scheduler_chunks AS c
       WHERE c.status = 'failed'
-        AND c.run_id IN (SELECT id FROM benchmark_runs WHERE status = 'running')
+        AND c.run_id IN (SELECT run_id FROM running_run)
       ORDER BY c.run_id, c.model, c.variant, c.rep LIMIT 1
     ) AS c
     UNION ALL
     SELECT (SELECT json_array(c.run_id, c.model, c.variant, c.rep)
       FROM scheduler_chunks AS c
-      WHERE c.status = 'failed'
-        AND c.run_id IN (SELECT id FROM benchmark_runs WHERE status = 'running')
-        AND (c.run_id, c.model, c.variant, c.rep) >
-          (json_extract(lane.next_lane, '$[0]'), json_extract(lane.next_lane, '$[1]'),
-           json_extract(lane.next_lane, '$[2]'), json_extract(lane.next_lane, '$[3]'))
-      ORDER BY c.run_id, c.model, c.variant, c.rep LIMIT 1)
+      WHERE c.rowid = COALESCE(
+        (SELECT c3.rowid FROM scheduler_chunks AS c3
+          WHERE c3.status = 'failed' AND c3.run_id = json_extract(lane.next_lane, '$[0]')
+            AND c3.model = json_extract(lane.next_lane, '$[1]')
+            AND c3.variant = json_extract(lane.next_lane, '$[2]')
+            AND c3.rep > json_extract(lane.next_lane, '$[3]')
+          ORDER BY c3.rep LIMIT 1),
+        (SELECT c2.rowid FROM scheduler_chunks AS c2
+          WHERE c2.status = 'failed' AND c2.run_id = json_extract(lane.next_lane, '$[0]')
+            AND c2.model = json_extract(lane.next_lane, '$[1]')
+            AND c2.variant > json_extract(lane.next_lane, '$[2]')
+          ORDER BY c2.variant, c2.rep LIMIT 1),
+        (SELECT c1.rowid FROM scheduler_chunks AS c1
+          WHERE c1.status = 'failed' AND c1.run_id = json_extract(lane.next_lane, '$[0]')
+            AND c1.model > json_extract(lane.next_lane, '$[1]')
+          ORDER BY c1.model, c1.variant, c1.rep LIMIT 1),
+        (SELECT c0.rowid FROM scheduler_chunks AS c0
+          WHERE c0.status = 'failed'
+            AND c0.run_id = (
+              SELECT MIN(r.run_id) FROM running_run AS r
+              WHERE r.run_id > json_extract(lane.next_lane, '$[0]')
+                AND EXISTS (SELECT 1 FROM scheduler_chunks AS f
+                  WHERE f.status = 'failed' AND f.run_id = r.run_id))
+          ORDER BY c0.model, c0.variant, c0.rep LIMIT 1)))
     FROM lane WHERE lane.next_lane IS NOT NULL
   ),
   unrecorded_lane(next_lane) AS MATERIALIZED (

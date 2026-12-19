@@ -46,15 +46,31 @@ async function fixture(credential: 'exchanged grant' | 'direct UTS') {
     [organizationA, 'allow'],
     [organizationB, 'allow'],
   ]);
+  const queries: string[] = [];
 
   // Real UTS signature, feed and account admission; only the SQL result rows are synthetic.
   getWorkerDb.mockReset().mockReturnValue(
     drizzle(async (sql, params) => {
+      queries.push(sql);
       const org = params.find((p): p is string => typeof p === 'string' && policies.has(p));
       if (sql.includes('from "kilocode_users"')) {
         const policy = org && policies.get(org);
+        const readPolicy = sql.includes('organization_local_session_sync_policy');
+        const ssoColumns = sql.includes('worker_sso_policy_parent_organizations')
+          ? [org ?? null, null, [], null, null, null, [], null, null, null]
+          : [];
         return {
-          rows: [[null, null, null, false, true, policy === 'unavailable' ? null : policy]],
+          rows: [
+            [
+              null,
+              null,
+              null,
+              false,
+              true,
+              ...(readPolicy ? [policy === 'unavailable' ? null : policy] : []),
+              ...ssoColumns,
+            ],
+          ],
         };
       }
       if (org && sql.includes('from "organization_local_session_sync_policy"')) {
@@ -95,6 +111,7 @@ async function fixture(credential: 'exchanged grant' | 'direct UTS') {
     personal: await api(),
     refreshA: () => api(organizationA),
     setPolicy: (value: Policy) => policies.set(organizationA, value),
+    queries,
   };
 }
 
@@ -221,6 +238,16 @@ describe.each(['exchanged grant', 'direct UTS'] as const)(
     );
   }
 );
+
+it('reads direct organization UTS auth rows in one query', async () => {
+  const f = await fixture('direct UTS');
+  f.queries.length = 0;
+  const response = await f.a.state(newSessionID());
+  expect(response.status).toBe(404);
+  expect(f.queries).toHaveLength(1);
+  expect(f.queries[0]).toContain('from "kilocode_users"');
+  expect(f.queries[0]).toContain('worker_sso_policy_parent_organizations');
+});
 
 it('admits a pre-rollout organization grant that omits the policy claim without hitting Postgres', async () => {
   getWorkerDb.mockReset();

@@ -26,7 +26,11 @@ import {
 
 type OrganizationSsoDb = Pick<WorkerDb, 'select'>;
 
-const parentOrganizations = alias(organizations, 'worker_sso_policy_parent_organizations');
+/** Parent-organization alias shared by the standalone and consolidated SSO row reads. */
+export const organizationSsoParentOrganizations = alias(
+  organizations,
+  'worker_sso_policy_parent_organizations'
+);
 
 /**
  * The live organization claims for each of the given normalized domains, as the shared policy
@@ -59,6 +63,25 @@ function organizationDomains(organizationId: SQLWrapper) {
   >`COALESCE((SELECT array_agg(${organization_sso_domains.domain} ORDER BY ${organization_sso_domains.domain}) FROM ${organization_sso_domains} WHERE ${organization_sso_domains.organization_id} = ${organizationId}), '{}'::text[])`;
 }
 
+/** The target and parent organization SSO row columns for a select or left join. */
+export function organizationSsoRowColumns(
+  organization: typeof organizations = organizations,
+  parentOrganization: typeof organizationSsoParentOrganizations = organizationSsoParentOrganizations
+) {
+  return {
+    id: organization.id,
+    deletedAt: organization.deleted_at,
+    domains: organizationDomains(organization.id),
+    parentOrganizationId: organization.parent_organization_id,
+    parentId: parentOrganization.id,
+    parentDeletedAt: parentOrganization.deleted_at,
+    parentDomains: organizationDomains(parentOrganization.id),
+    parentParentOrganizationId: parentOrganization.parent_organization_id,
+    workosOrganizationId: organization.external_org_id,
+    parentWorkosOrganizationId: parentOrganization.external_org_id,
+  };
+}
+
 /**
  * The rows the shared policy decision reads for one organization: the organization and its
  * parent. The parent is read without a `deleted_at` filter: the decision itself reports a
@@ -69,20 +92,12 @@ async function loadOrganizationSsoRows(
   organizationId: string
 ): Promise<OrganizationSsoRow[]> {
   return db
-    .select({
-      id: organizations.id,
-      deletedAt: organizations.deleted_at,
-      domains: organizationDomains(organizations.id),
-      parentOrganizationId: organizations.parent_organization_id,
-      parentId: parentOrganizations.id,
-      parentDeletedAt: parentOrganizations.deleted_at,
-      parentDomains: organizationDomains(parentOrganizations.id),
-      parentParentOrganizationId: parentOrganizations.parent_organization_id,
-      workosOrganizationId: organizations.external_org_id,
-      parentWorkosOrganizationId: parentOrganizations.external_org_id,
-    })
+    .select(organizationSsoRowColumns())
     .from(organizations)
-    .leftJoin(parentOrganizations, eq(organizations.parent_organization_id, parentOrganizations.id))
+    .leftJoin(
+      organizationSsoParentOrganizations,
+      eq(organizations.parent_organization_id, organizationSsoParentOrganizations.id)
+    )
     .where(eq(organizations.id, organizationId));
 }
 
@@ -151,6 +166,28 @@ export async function findEffectiveOrganizationSsoStatus(
  * organization, so a session signed for one payer never stands as another's proof. A credential
  * minted before that provenance was recorded omits it and keeps the `amr`-only admission.
  */
+export async function admitsInteractiveOrganizationCredentialFromRows(
+  db: OrganizationSsoDb,
+  organizationRows: readonly OrganizationSsoRow[],
+  params: {
+    organizationId: string;
+    amr: readonly string[] | undefined;
+    tokenOrganizationId?: string | null;
+    ssoOrganizationId?: string;
+  }
+): Promise<boolean> {
+  const canonicalOrganizationId = params.organizationId.toLowerCase();
+  const policy = await effectivePolicyForRows(db, organizationRows, canonicalOrganizationId);
+  return admitsSsoPolicy(
+    policy,
+    interactiveSsoProof({
+      amr: params.amr,
+      tokenOrganizationId: params.tokenOrganizationId,
+      workosOrganizationId: params.ssoOrganizationId,
+    })
+  );
+}
+
 export async function admitsInteractiveOrganizationCredential(
   db: OrganizationSsoDb,
   params: {
@@ -161,18 +198,10 @@ export async function admitsInteractiveOrganizationCredential(
   }
 ): Promise<boolean> {
   const canonicalOrganizationId = params.organizationId.toLowerCase();
-  const policy = await effectivePolicyForRows(
+  return admitsInteractiveOrganizationCredentialFromRows(
     db,
     await loadOrganizationSsoRows(db, canonicalOrganizationId),
-    canonicalOrganizationId
-  );
-  return admitsSsoPolicy(
-    policy,
-    interactiveSsoProof({
-      amr: params.amr,
-      tokenOrganizationId: params.tokenOrganizationId,
-      workosOrganizationId: params.ssoOrganizationId,
-    })
+    params
   );
 }
 

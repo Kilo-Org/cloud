@@ -1,5 +1,5 @@
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
-import { device_sessions, kilocode_users } from '@kilocode/db/schema';
+import { device_sessions, kilocode_users, organizations } from '@kilocode/db/schema';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { developmentScopeEntry } from '@kilocode/uts-contracts';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
@@ -20,7 +20,11 @@ import {
   verifyKiloTokenForPolicy,
 } from '@kilocode/worker-utils/kilo-token-policy';
 import { organizationAccessQuery } from '@kilocode/worker-utils/organization-membership';
-import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
+import {
+  admitsInteractiveOrganizationCredentialFromRows,
+  organizationSsoParentOrganizations,
+  organizationSsoRowColumns,
+} from '@kilocode/worker-utils/organization-sso';
 import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
 import { and, eq, exists, isNull, sql } from 'drizzle-orm';
 import { decodeJwt, jwtVerify, SignJWT } from 'jose';
@@ -372,43 +376,59 @@ async function checkAccount(
       ? undefined
       : z.uuid().safeParse(credential.deviceSessionID);
   const readPolicy = readLocalSyncPolicy && organizationID !== undefined;
-  const [user] = await db
-    .select({
-      pepper: kilocode_users.api_token_pepper,
-      blockedReason: kilocode_users.blocked_reason,
-      blockedAt: kilocode_users.blocked_at,
-      deviceSessionActive: deviceSessionID?.success
-        ? exists(
-            db
-              .select({ id: device_sessions.id })
-              .from(device_sessions)
-              .where(
-                and(
-                  eq(device_sessions.id, deviceSessionID.data),
-                  eq(device_sessions.kilo_user_id, credential.userID),
-                  isNull(device_sessions.revoked_at)
-                )
+  const interactiveOrganizationSso =
+    credential.kind === 'uts' && credential.interactive ? organizationID : undefined;
+  const accountSelection = {
+    pepper: kilocode_users.api_token_pepper,
+    blockedReason: kilocode_users.blocked_reason,
+    blockedAt: kilocode_users.blocked_at,
+    deviceSessionActive: deviceSessionID?.success
+      ? exists(
+          db
+            .select({ id: device_sessions.id })
+            .from(device_sessions)
+            .where(
+              and(
+                eq(device_sessions.id, deviceSessionID.data),
+                eq(device_sessions.kilo_user_id, credential.userID),
+                isNull(device_sessions.revoked_at)
               )
-          ).mapWith(Boolean)
-        : sql<boolean>`false`,
-      organizationAccess:
-        organizationID === undefined
-          ? sql<boolean>`true`
-          : exists(
-              organizationAccessQuery(db, {
-                kiloUserId: credential.userID,
-                organizationId: organizationID,
-              })
-            ).mapWith(Boolean),
-      ...(readPolicy && {
-        localSessionSyncPolicy: sql<
-          string | null
-        >`(${localSessionSyncPolicyQuery(db, organizationID)})`,
-      }),
-    })
-    .from(kilocode_users)
-    .where(eq(kilocode_users.id, credential.userID))
-    .limit(1);
+            )
+        ).mapWith(Boolean)
+      : sql<boolean>`false`,
+    organizationAccess:
+      organizationID === undefined
+        ? sql<boolean>`true`
+        : exists(
+            organizationAccessQuery(db, {
+              kiloUserId: credential.userID,
+              organizationId: organizationID,
+            })
+          ).mapWith(Boolean),
+    ...(readPolicy && {
+      localSessionSyncPolicy: sql<
+        string | null
+      >`(${localSessionSyncPolicyQuery(db, organizationID)})`,
+    }),
+  };
+  const rows =
+    interactiveOrganizationSso !== undefined
+      ? await db
+          .select({ ...accountSelection, ...organizationSsoRowColumns() })
+          .from(kilocode_users)
+          .leftJoin(organizations, eq(organizations.id, interactiveOrganizationSso.toLowerCase()))
+          .leftJoin(
+            organizationSsoParentOrganizations,
+            eq(organizations.parent_organization_id, organizationSsoParentOrganizations.id)
+          )
+          .where(eq(kilocode_users.id, credential.userID))
+          .limit(1)
+      : await db
+          .select(accountSelection)
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, credential.userID))
+          .limit(1);
+  const [user] = rows;
   if (!user || (credential.kind === 'legacy' && user.pepper !== credential.pepper)) {
     return { denied: invalidCredential() };
   }
@@ -432,24 +452,53 @@ async function checkAccount(
   }
 
   // An interactive user token acting for an organization answers to that organization's live SSO
-  // policy. A workload or delegated token keeps its grant-based admission.
-  if (
-    credential.kind === 'uts' &&
-    organizationID !== undefined &&
-    credential.interactive &&
-    !(await admitsInteractiveOrganizationCredential(db, {
-      organizationId: organizationID,
-      amr: credential.amr,
-      ...(credential.tokenOrganizationId !== undefined && {
-        tokenOrganizationId: credential.tokenOrganizationId,
-      }),
-      ...(credential.ssoOrganizationId !== undefined && {
-        ssoOrganizationId: credential.ssoOrganizationId,
-      }),
-    }))
-  ) {
-    if (denial !== undefined) denial.code = 'sso_required';
-    return { denied: failure(403, 'sso_required', 'Single sign-on is required') };
+  // policy. A workload or delegated token keeps its grant-based admission. The policy rows were
+  // left-joined onto the account read above; only live domain authorities need another query.
+  if (interactiveOrganizationSso !== undefined && credential.kind === 'uts') {
+    const sso = user as unknown as {
+      id?: string | null;
+      deletedAt?: string | null;
+      domains?: string[];
+      parentOrganizationId?: string | null;
+      parentId?: string | null;
+      parentDeletedAt?: string | null;
+      parentDomains?: string[];
+      parentParentOrganizationId?: string | null;
+      workosOrganizationId?: string | null;
+      parentWorkosOrganizationId?: string | null;
+    };
+    const organizationRows =
+      sso.id === undefined || sso.id === null
+        ? []
+        : [
+            {
+              id: sso.id,
+              deletedAt: sso.deletedAt ?? null,
+              domains: sso.domains ?? [],
+              parentOrganizationId: sso.parentOrganizationId ?? null,
+              parentId: sso.parentId ?? null,
+              parentDeletedAt: sso.parentDeletedAt ?? null,
+              parentDomains: sso.parentDomains ?? [],
+              parentParentOrganizationId: sso.parentParentOrganizationId ?? null,
+              workosOrganizationId: sso.workosOrganizationId ?? null,
+              parentWorkosOrganizationId: sso.parentWorkosOrganizationId ?? null,
+            },
+          ];
+    if (
+      !(await admitsInteractiveOrganizationCredentialFromRows(db, organizationRows, {
+        organizationId: interactiveOrganizationSso,
+        amr: credential.amr,
+        ...(credential.tokenOrganizationId !== undefined && {
+          tokenOrganizationId: credential.tokenOrganizationId,
+        }),
+        ...(credential.ssoOrganizationId !== undefined && {
+          ssoOrganizationId: credential.ssoOrganizationId,
+        }),
+      }))
+    ) {
+      if (denial !== undefined) denial.code = 'sso_required';
+      return { denied: failure(403, 'sso_required', 'Single sign-on is required') };
+    }
   }
   return readPolicy
     ? { localSessionSync: normalizeLocalSessionSyncPolicy(user.localSessionSyncPolicy) }

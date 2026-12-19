@@ -401,6 +401,21 @@ describe('InvoicesPage', () => {
     );
   });
 
+  it('renders a retryable alert when the Stripe secret cannot be read transiently', async () => {
+    mockGetStripeInvoices.mockRejectedValue(
+      Object.assign(new Error('Secret temporarily unavailable'), {
+        name: 'SecretUnavailableError',
+      })
+    );
+
+    const markup = renderToStaticMarkup(await InvoicesPage());
+
+    expect(markup).toContain('role="alert"');
+    expect(markup).toContain('Unable to load invoices');
+    expect(markup).toContain('Try again');
+    expect(markup).not.toContain('Billing profile unavailable');
+  });
+
   it('renders a guided empty state when the Stripe customer no longer exists', async () => {
     mockRetrieveCustomer.mockRejectedValue(
       Object.assign(new Error('No such customer: cus_123'), {

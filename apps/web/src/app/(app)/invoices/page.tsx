@@ -1,5 +1,6 @@
 import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import { isSecretUnavailableError } from '@kilocode/web-shared/lib/server-secret';
 import { InvoicesErrorState, InvoicesPageClient } from './InvoicesPageClient';
 import { captureException } from '@sentry/nextjs';
 import { getStripeInvoices } from '@/lib/stripe';
@@ -50,6 +51,9 @@ async function getInvoicesForUser(user: {
 }
 
 function isRetryableInvoicesError(error: unknown): boolean {
+  if (isSecretUnavailableError(error)) {
+    return true;
+  }
   if (error && typeof error === 'object' && 'type' in error) {
     const type = (error as { type?: unknown }).type;
     if (typeof type === 'string') {

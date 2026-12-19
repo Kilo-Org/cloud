@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { STS_KILOCLAW_PLATFORM_GMAIL_OIDC_READ } from '@kilocode/sts-contracts';
+import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { z } from 'zod';
 import type { HonoContext } from '../types';
 import { verifyOidcToken } from '../auth/oidc';
@@ -45,10 +46,12 @@ function requestContext(c: {
 
 // Return 200 to Pub/Sub — a non-2xx would cause redelivery, but we handle
 // retries ourselves via the CF Queue consumer with custom exponential backoff.
-// Returning 200 on auth failures, bad payloads, etc. just means "stop retrying".
+// Returning 200 on auth failures, invalid bodies, etc. just means "stop retrying".
 // The one exception is a credential failure, below: a denied or unavailable credential can be
 // fixed by a policy rollout or deployment fix, so answer 503 and let Pub/Sub's bounded retry
 // redeliver instead of dropping the push.
+const MAX_PUBSUB_BODY_BYTES = 65_536;
+
 pushRoute.post('/user/:userId', async c => {
   const parsedUserId = UserIdSchema.safeParse(c.req.param('userId'));
   if (!parsedUserId.success) {
@@ -56,6 +59,15 @@ pushRoute.post('/user/:userId', async c => {
     return c.json({ ok: true }, 200);
   }
   const userId = parsedUserId.data;
+
+  // Validate Google OIDC token (issuer, per-user audience) before any platform credential or
+  // lookup so unauthenticated requests cannot trigger STS, Postgres, or Durable Object work.
+  const perUserAudience = `${c.env.OIDC_AUDIENCE_BASE}/push/user/${encodeURIComponent(userId)}`;
+  const oidcResult = await verifyOidcToken(c.req.header('authorization'), perUserAudience);
+  if (!oidcResult.valid) {
+    console.warn(`[gmail-push] OIDC validation failed for user ${userId}: ${oidcResult.error}`);
+    return c.json({ ok: true }, 200);
+  }
 
   // Look up the expected OIDC service account email for this user.
   // This prevents cross-project forgery: an attacker with their own GCP project
@@ -77,19 +89,20 @@ pushRoute.post('/user/:userId', async c => {
     }
     throw error;
   }
-  const emailPromise = c.env.KILOCLAW.fetch(
+  const emailRes = await c.env.KILOCLAW.fetch(
     new Request(
       `https://kiloclaw/api/platform/gmail-oidc-email?userId=${encodeURIComponent(userId)}`,
       { headers: { [credential.header]: credential.value } }
     )
   );
-  const emailLookup = emailPromise.then(async emailRes => {
-    if (!emailRes.ok) {
-      console.error(`[gmail-push] OIDC email lookup failed for user ${userId}: ${emailRes.status}`);
-      return null;
-    }
-
-    const { gmailPushOidcEmail }: { gmailPushOidcEmail: string | null } = await emailRes.json();
+  let gmailPushOidcEmail: string | null;
+  if (!emailRes.ok) {
+    console.error(`[gmail-push] OIDC email lookup failed for user ${userId}: ${emailRes.status}`);
+    gmailPushOidcEmail = null;
+  } else {
+    ({ gmailPushOidcEmail } = (await emailRes.json()) as {
+      gmailPushOidcEmail: string | null;
+    });
     if (!gmailPushOidcEmail) {
       // User has disconnected Gmail — acknowledge so Pub/Sub stops retrying.
       // The watch will expire on its own; no point building a retry backlog.
@@ -97,22 +110,9 @@ pushRoute.post('/user/:userId', async c => {
         `[gmail-push] No OIDC email configured for user ${userId}, acking stale delivery`
       );
     }
-    return gmailPushOidcEmail;
-  });
-  // Validate Google OIDC token (issuer, per-user audience) concurrently with the
-  // independent platform lookup of the expected service-account email.
-  const perUserAudience = `${c.env.OIDC_AUDIENCE_BASE}/push/user/${encodeURIComponent(userId)}`;
-  const [gmailPushOidcEmail, oidcResult] = await Promise.all([
-    emailLookup,
-    verifyOidcToken(c.req.header('authorization'), perUserAudience),
-  ]);
-
-  if (!gmailPushOidcEmail) {
-    return c.json({ ok: true }, 200);
   }
 
-  if (!oidcResult.valid) {
-    console.warn(`[gmail-push] OIDC validation failed for user ${userId}: ${oidcResult.error}`);
+  if (!gmailPushOidcEmail) {
     return c.json({ ok: true }, 200);
   }
 
@@ -123,10 +123,22 @@ pushRoute.post('/user/:userId', async c => {
     return c.json({ ok: true }, 200);
   }
 
-  const pubSubBody = await c.req.text();
-  if (pubSubBody.length > 65_536) {
-    console.warn(`[gmail-push] Oversized payload for user ${userId}: ${pubSubBody.length} bytes`);
+  const declaredLength = Number(c.req.header('content-length') ?? '');
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_PUBSUB_BODY_BYTES) {
+    console.warn(`[gmail-push] Oversized message for user ${userId}: ${declaredLength} bytes`);
     return c.json({ ok: true }, 200);
+  }
+
+  let pubSubBody = '';
+  if (c.req.raw.body) {
+    const bounded = await readBoundedStream(c.req.raw.body, MAX_PUBSUB_BODY_BYTES);
+    if (!bounded.ok) {
+      console.warn(
+        `[gmail-push] Oversized message for user ${userId}: over ${MAX_PUBSUB_BODY_BYTES} bytes`
+      );
+      return c.json({ ok: true }, 200);
+    }
+    pubSubBody = new TextDecoder().decode(bounded.bytes);
   }
 
   // Extract Pub/Sub messageId for idempotency; fall back to a random UUID

@@ -49,6 +49,18 @@ function createApp(
   return { app, mockQueue };
 }
 
+function streamedRequest(
+  stream: ReadableStream<Uint8Array>,
+  headers: Record<string, string> = {}
+): Request {
+  return new Request(`https://example.test/push/user/${TEST_USER}`, {
+    method: 'POST',
+    headers: { authorization: 'Bearer valid-token', ...headers },
+    body: stream,
+    duplex: 'half',
+  } as RequestInit & { duplex: 'half' });
+}
+
 describe('POST /push/user/:userId', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -129,9 +141,10 @@ describe('POST /push/user/:userId', () => {
     expect(mockQueue.send).toHaveBeenCalledWith(expect.objectContaining({ userId }));
   });
 
-  it('acks request without authorization header', async () => {
+  it('acks request without authorization header without platform lookup or enqueue', async () => {
     mockValidateOidc.mockResolvedValue({ valid: false, error: 'Missing authorization header' });
-    const { app } = createApp();
+    const kiloFetch = vi.fn();
+    const { app, mockQueue } = createApp(kiloFetch);
 
     const res = await app.request(`/push/user/${TEST_USER}`, {
       method: 'POST',
@@ -139,11 +152,14 @@ describe('POST /push/user/:userId', () => {
     });
 
     expect(res.status).toBe(200);
+    expect(kiloFetch).not.toHaveBeenCalled();
+    expect(mockQueue.send).not.toHaveBeenCalled();
   });
 
-  it('acks invalid OIDC token', async () => {
+  it('acks invalid OIDC token without platform lookup or enqueue', async () => {
     mockValidateOidc.mockResolvedValue({ valid: false, error: 'bad token' });
-    const { app } = createApp();
+    const kiloFetch = vi.fn();
+    const { app, mockQueue } = createApp(kiloFetch);
 
     const res = await app.request(`/push/user/${TEST_USER}`, {
       method: 'POST',
@@ -152,6 +168,8 @@ describe('POST /push/user/:userId', () => {
     });
 
     expect(res.status).toBe(200);
+    expect(kiloFetch).not.toHaveBeenCalled();
+    expect(mockQueue.send).not.toHaveBeenCalled();
   });
 
   it('passes authorization and per-user audience to OIDC verifier', async () => {
@@ -170,54 +188,36 @@ describe('POST /push/user/:userId', () => {
     );
   });
 
-  it('verifies the OIDC token concurrently with the platform email lookup', async () => {
-    let resolveVerifyStarted!: () => void;
-    const verifyStarted = new Promise<void>(resolve => {
-      resolveVerifyStarted = resolve;
+  it('verifies the OIDC token before the platform email lookup', async () => {
+    let resolveVerify!: (result: { valid: true; email: string }) => void;
+    const verifyPromise = new Promise<{ valid: true; email: string }>(resolve => {
+      resolveVerify = resolve;
     });
-    mockValidateOidc.mockImplementation(async () => {
-      resolveVerifyStarted();
-      return { valid: true, email: TEST_SA_EMAIL };
-    });
-
-    let resolveFetch!: (response: Response) => void;
-    const kiloFetch = () =>
-      new Promise<Response>(resolve => {
-        resolveFetch = resolve;
-      });
+    mockValidateOidc.mockReturnValue(verifyPromise);
+    const kiloFetch = vi.fn(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ gmailPushOidcEmail: TEST_SA_EMAIL }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      )
+    );
     const { app, mockQueue } = createApp(kiloFetch);
 
     const requestPromise = app.request(`/push/user/${TEST_USER}`, {
       method: 'POST',
       headers: { authorization: 'Bearer valid-token' },
-      body: JSON.stringify({ message: { data: 'dGVzdA==', messageId: 'concurrent' } }),
+      body: JSON.stringify({ message: { data: 'dGVzdA==', messageId: 'ordered' } }),
     });
 
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timedOut = new Promise<never>((_, reject) => {
-      timer = setTimeout(
-        () =>
-          reject(
-            new Error('OIDC verification did not start while the platform lookup was pending')
-          ),
-        500
-      );
-    });
+    await vi.waitFor(() => expect(mockValidateOidc).toHaveBeenCalledOnce());
+    expect(kiloFetch).not.toHaveBeenCalled();
 
-    try {
-      await Promise.race([verifyStarted, timedOut]);
-    } finally {
-      if (timer) clearTimeout(timer);
-      resolveFetch?.(
-        new Response(JSON.stringify({ gmailPushOidcEmail: TEST_SA_EMAIL }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        })
-      );
-    }
-
+    resolveVerify({ valid: true, email: TEST_SA_EMAIL });
     const res = await requestPromise;
+
     expect(res.status).toBe(200);
+    expect(kiloFetch).toHaveBeenCalledOnce();
     expect(mockQueue.send).toHaveBeenCalledOnce();
   });
 
@@ -262,6 +262,7 @@ describe('POST /push/user/:userId', () => {
   });
 
   it('acks stale delivery when no OIDC email is stored (null)', async () => {
+    mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
     const kiloFetch = () =>
       Promise.resolve(
         new Response(JSON.stringify({ gmailPushOidcEmail: null }), {
@@ -283,6 +284,7 @@ describe('POST /push/user/:userId', () => {
   });
 
   it('acks when OIDC email lookup fails', async () => {
+    mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
     const kiloFetch = () => Promise.resolve(new Response('Internal error', { status: 500 }));
     const { app, mockQueue } = createApp(kiloFetch);
 
@@ -297,7 +299,7 @@ describe('POST /push/user/:userId', () => {
     expect(mockValidateOidc).toHaveBeenCalledOnce();
   });
 
-  it('acks oversized payload without enqueuing', async () => {
+  it('acks oversized body without enqueuing', async () => {
     mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
     const { app, mockQueue } = createApp();
 
@@ -308,6 +310,76 @@ describe('POST /push/user/:userId', () => {
     });
 
     expect(res.status).toBe(200);
+    expect(mockQueue.send).not.toHaveBeenCalled();
+  });
+
+  it('enqueues an authenticated body at the exact 65_536-byte boundary', async () => {
+    mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
+    const { app, mockQueue } = createApp();
+    const json = JSON.stringify({ message: { data: 'dGVzdA==', messageId: '123' } });
+    const pubSubBody = json + ' '.repeat(65_536 - json.length);
+
+    const res = await app.request(`/push/user/${TEST_USER}`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer valid-token' },
+      body: pubSubBody,
+    });
+
+    expect(res.status).toBe(200);
+    expect(mockQueue.send).toHaveBeenCalledExactlyOnceWith({
+      userId: TEST_USER,
+      pubSubBody,
+      messageId: '123',
+    });
+  });
+
+  it('acks a declared oversized body without reading the stream', async () => {
+    mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
+    const pull = vi.fn((controller: ReadableStreamDefaultController<Uint8Array>) => {
+      controller.enqueue(new Uint8Array([1]));
+      controller.close();
+    });
+    const { app, mockQueue } = createApp();
+
+    const stream = new ReadableStream<Uint8Array>({ pull }, { highWaterMark: 0 });
+    const res = await app.fetch(
+      streamedRequest(stream, {
+        'content-length': String(65_536 + 1),
+      })
+    );
+
+    expect(res.status).toBe(200);
+    expect(pull).not.toHaveBeenCalled();
+    expect(mockQueue.send).not.toHaveBeenCalled();
+  });
+
+  it('cancels an oversized streamed body without reading trailing chunks', async () => {
+    mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
+    const pulled: number[] = [];
+    let cancelled = false;
+    const chunks = [new Uint8Array(40_000), new Uint8Array(40_000), new Uint8Array([0x78])];
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          const index = pulled.length;
+          pulled.push(index);
+          const chunk = chunks[index];
+          if (chunk) controller.enqueue(chunk);
+          else controller.close();
+        },
+        cancel() {
+          cancelled = true;
+        },
+      },
+      { highWaterMark: 0 }
+    );
+    const { app, mockQueue } = createApp();
+
+    const res = await app.fetch(streamedRequest(stream));
+
+    expect(res.status).toBe(200);
+    await vi.waitFor(() => expect(cancelled).toBe(true));
+    expect(pulled).toEqual([0, 1]);
     expect(mockQueue.send).not.toHaveBeenCalled();
   });
 });
@@ -425,16 +497,12 @@ describe('POST /push/user/:userId in production', () => {
     ['an invalid OIDC token', 'Bearer bad-token', { valid: false, error: 'bad token' } as const],
     ['no authorization header', undefined, { valid: false, error: 'Missing header' } as const],
   ])(
-    'acks without enqueuing for %s after the STS bearer lookup',
+    'acks without minting, lookup, or enqueuing for %s',
     async (_case, authorization, oidcResult) => {
       vi.spyOn(console, 'log').mockImplementation(() => undefined);
       vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       mockValidateOidc.mockResolvedValue(oidcResult);
-      const kiloFetch = vi.fn((_req: Request) =>
-        Promise.resolve(
-          new Response(JSON.stringify({ gmailPushOidcEmail: TEST_SA_EMAIL }), { status: 200 })
-        )
-      );
+      const kiloFetch = vi.fn();
       const sts = stsEnv();
       const { app, mockQueue } = createApp(kiloFetch, sts.env);
       const ctx = executionContext();
@@ -450,18 +518,17 @@ describe('POST /push/user/:userId in production', () => {
         ctx
       );
 
-      expect(kiloFetch.mock.calls[0][0].headers.get('authorization')).toBe(
-        'Bearer minted-kiloclaw:platform.gmail-oidc.read'
-      );
-      expect(kiloFetch.mock.calls[0][0].headers.get('x-internal-api-key')).toBeNull();
       expect(mockValidateOidc).toHaveBeenCalledExactlyOnceWith(
         authorization,
         `https://example.test/push/user/${TEST_USER}`
       );
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ ok: true });
-      expect(mockQueue.send).not.toHaveBeenCalled();
+      expect(sts.mintTokens).not.toHaveBeenCalled();
+      expect(sts.getBundle).not.toHaveBeenCalled();
       expect(sts.legacyGet).not.toHaveBeenCalled();
+      expect(kiloFetch).not.toHaveBeenCalled();
+      expect(mockQueue.send).not.toHaveBeenCalled();
     }
   );
 
@@ -473,6 +540,7 @@ describe('POST /push/user/:userId in production', () => {
     async (answer, reason) => {
       vi.spyOn(console, 'log').mockImplementation(() => undefined);
       const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
       const kiloFetch = vi.fn();
       const sts = stsEnv(answer);
       const { app, mockQueue } = createApp(kiloFetch, sts.env);
@@ -492,7 +560,7 @@ describe('POST /push/user/:userId in production', () => {
       expect(sts.getBundle).not.toHaveBeenCalled();
       expect(sts.legacyGet).not.toHaveBeenCalled();
       expect(kiloFetch).not.toHaveBeenCalled();
-      expect(mockValidateOidc).not.toHaveBeenCalled();
+      expect(mockValidateOidc).toHaveBeenCalledOnce();
       expect(mockQueue.send).not.toHaveBeenCalled();
     }
   );
@@ -500,6 +568,7 @@ describe('POST /push/user/:userId in production', () => {
   it('acknowledges a 403 lookup like every other lookup failure', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
     const kiloFetch = vi.fn((_req: Request) =>
       Promise.resolve(new Response(JSON.stringify({ error: 'Forbidden' }), { status: 403 }))
     );
@@ -531,6 +600,7 @@ describe('POST /push/user/:userId in production', () => {
     async status => {
       vi.spyOn(console, 'log').mockImplementation(() => undefined);
       vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
       const sts = stsEnv();
       const { app, mockQueue } = createApp(
         () => Promise.resolve(new Response('failed', { status })),
@@ -554,6 +624,7 @@ describe('POST /push/user/:userId in production', () => {
 
   it('still acknowledges a 403 lookup in local development', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
     const { app, mockQueue } = createApp(
       () => Promise.resolve(new Response('Forbidden', { status: 403 })),
       { WORKER_ENV: 'development' }
@@ -574,6 +645,7 @@ describe('POST /push/user/:userId in production', () => {
     'fails the push before any lookup or read under WORKER_ENV %j',
     async environment => {
       vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
       const kiloFetch = vi.fn();
       const sts = stsEnv();
       const { app, mockQueue } = createApp(kiloFetch, { ...sts.env, WORKER_ENV: environment });
@@ -590,7 +662,7 @@ describe('POST /push/user/:userId in production', () => {
       expect(sts.getBundle).not.toHaveBeenCalled();
       expect(sts.legacyGet).not.toHaveBeenCalled();
       expect(kiloFetch).not.toHaveBeenCalled();
-      expect(mockValidateOidc).not.toHaveBeenCalled();
+      expect(mockValidateOidc).toHaveBeenCalledOnce();
       expect(mockQueue.send).not.toHaveBeenCalled();
     }
   );

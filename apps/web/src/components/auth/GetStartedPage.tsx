@@ -5,7 +5,6 @@ import { SignInForm } from '@/components/auth/SignInForm';
 import { SsoAccountMismatchNotice } from '@/components/auth/SsoAccountMismatchNotice';
 import { Button } from '@/components/ui/button';
 import { allow_fake_login, FIRST_TOPUP_BONUS_AMOUNT } from '@kilocode/web-shared/lib/constants';
-import { CLAUDE_SIGN_IN_CLIENT_ID } from '@kilocode/web-shared/lib/auth/claude/config';
 import type { SsoAccountMismatch } from '@/lib/auth/sso-account-mismatch';
 
 type GetStartedPageProps = {
@@ -20,6 +19,7 @@ type GetStartedPageProps = {
    * sign-in. Without it the page keeps the NextAuth create form of the fallback surface.
    */
   utsSignUpPath?: string;
+  claudeSignInConfigured?: boolean;
 };
 
 const DEFAULT_SIGN_UP_TEXT =
@@ -36,6 +36,7 @@ export function GetStartedPage({
   signUpText = DEFAULT_SIGN_UP_TEXT,
   accountMismatch,
   utsSignUpPath,
+  claudeSignInConfigured = false,
 }: GetStartedPageProps) {
   const searchParamsWithCallback = { ...searchParams, callbackPath };
 
@@ -51,7 +52,7 @@ export function GetStartedPage({
             title={title}
             accountMismatch={accountMismatch}
             subtitle={signUpText}
-            claudeSignInConfigured={Boolean(CLAUDE_SIGN_IN_CLIENT_ID)}
+            claudeSignInConfigured={claudeSignInConfigured}
           />
         </div>
       </AuthPageLayout>

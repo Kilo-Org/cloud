@@ -3,6 +3,7 @@ import catalogJson from '../catalog.json';
 import type { CloudAgentAuthority } from '../../../packages/worker-utils/src/cloud-agent-authority';
 import * as cloudAgentAuthorityModule from '../../../packages/worker-utils/src/cloud-agent-authority';
 import { SETUP_SCRIPT_LIMITS } from '../../../packages/worker-utils/src/setup-script';
+import { callCatalogEndpoint } from './call';
 import { childSessionTools, runChildSessionTool } from './child-session-tools';
 import {
   clearEnvironmentSetupToolSchemaCache,
@@ -212,19 +213,23 @@ describe('environment setup tool execution', () => {
 
   it('rejects unauthorized Cloud Agent authorities on environment setup catalog paths', async () => {
     const { environmentSetup: _claim, ...normalAuthority } = authority;
-    const result = await rpc(
-      'tools/call',
-      {
-        name: 'call',
-        arguments: {
+    const resolver = vi.spyOn(cloudAgentAuthorityModule, 'cloudAgentAuthorityInputSchema');
+    try {
+      await expect(
+        callCatalogEndpoint({
+          catalog,
           path: 'cloudEnvironments.setupRuns.agent.getDraft',
           input: { runId: authority.environmentSetup?.runId },
-        },
-      },
-      { ...auth, cloudAgentAuthority: normalAuthority }
-    );
-    expect(result.error).toMatchObject({ code: -32602 });
-    expect(fetchImpl).not.toHaveBeenCalled();
+          auth: { ...auth, cloudAgentAuthority: normalAuthority },
+          webBaseUrl: 'https://fixture.invalid',
+          fetchImpl,
+        })
+      ).rejects.toMatchObject({ code: -32602 });
+      expect(resolver).not.toHaveBeenCalled();
+      expect(fetchImpl).not.toHaveBeenCalled();
+    } finally {
+      resolver.mockRestore();
+    }
   });
 
   it('rebuilds an operation schema after invalidation and after the cache TTL', async () => {

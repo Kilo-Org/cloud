@@ -3683,6 +3683,13 @@
       "when": 1797620000012,
       "tag": "0525_restrict_usage_view_and_session_budget_roles",
       "breakpoints": true
+    },
+    {
+      "idx": 526,
+      "version": "7",
+      "when": 1797620000013,
+      "tag": "0526_claude_billing_connections_owner_indexes",
+      "breakpoints": true
     }
   ]
 }

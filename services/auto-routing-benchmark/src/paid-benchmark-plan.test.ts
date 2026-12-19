@@ -10,6 +10,9 @@ import { sqliteD1 } from '../test/sqlite-d1';
 import type { MeasuredCase } from './measurement-revision';
 import {
   buildPaidBenchmarkPlan,
+  paidPendingOutputsSql,
+  paidReuseDrawsSql,
+  paidSlotEligibilitySql,
   planSlotAt,
   planSlotCount,
   planSlotIsCovered,
@@ -325,6 +328,71 @@ describe('paid benchmark plan', () => {
     if (outcome.status !== 'ready') return;
     expect(outcome.plan.counts.reused).toBe(0);
     expect(outcome.plan.counts.exclusive).toBe(6);
+  });
+
+  it('shares one slot eligibility predicate across reuse and pending-output reads', () => {
+    const { sqlite } = openPaidDatabase();
+    storeDraw(sqlite, {
+      runId: 'run-below-min',
+      startedAt: '2026-01-01T00:00:00.000Z',
+      model: 'vendor/alpha',
+      variant: 'high',
+      caseId: 'supp-agent-term-pwd-base',
+      rep: 0,
+      costUsd: 0.01,
+      promptRevision: 2,
+    });
+    storeDraw(sqlite, {
+      runId: 'run-invalidated',
+      startedAt: '2026-01-01T00:00:00.000Z',
+      model: 'vendor/alpha',
+      variant: 'high',
+      caseId: 'case-b',
+      rep: 0,
+      costUsd: 0.01,
+    });
+    storeDraw(sqlite, {
+      runId: 'run-eligible',
+      startedAt: '2026-01-03T00:00:00.000Z',
+      model: 'vendor/alpha',
+      variant: 'high',
+      caseId: 'case-a',
+      rep: 1,
+      costUsd: 0.02,
+    });
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, invalidated_at,
+            requested_at, updated_at)
+        VALUES ('efficient', 'vendor/alpha', 'high', ?, 3, 'running',
+          '2026-01-02T00:00:00.000Z', '2026-01-01T00:00:00.000Z',
+          '2026-01-01T00:00:00.000Z')`
+      )
+      .run(ENGINE);
+    const predicate = paidSlotEligibilitySql({ caseIds: true, reps: true });
+    expect(predicate.match(/\?/g) ?? []).toHaveLength(8);
+    const rows = sqlite
+      .prepare(
+        `SELECT source.case_id, source.rep
+        FROM case_results AS source
+        CROSS JOIN benchmark_runs AS run
+        WHERE run.id = source.run_id${predicate}
+        ORDER BY source.run_id`
+      )
+      .all(
+        'efficient',
+        ENGINE,
+        3,
+        'vendor/alpha',
+        'high',
+        JSON.stringify(['supp-agent-term-pwd-base', 'case-b', 'case-a']),
+        JSON.stringify([0, 1]),
+        JSON.stringify({ 'supp-agent-term-pwd-base': 3 })
+      );
+    expect(rows).toEqual([{ case_id: 'case-a', rep: 1 }]);
+    expect(paidReuseDrawsSql({ caseIds: true, reps: true })).toContain(predicate);
+    expect(paidPendingOutputsSql({ caseIds: true, reps: true })).toContain(predicate);
   });
 
   it('classifies sticky platform coverage and existing payers without charging the user', async () => {

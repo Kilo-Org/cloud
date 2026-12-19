@@ -696,6 +696,32 @@ it('queues HTTP and socket commands together, delivers in order, dedupes, and re
   });
 });
 
+it('supports controller socket commands without re-reading the inserted row or formatting HTTP', async () => {
+  const fixture = await setup();
+  const controller = await fixture.connect('controller');
+  const statements = await recordStatements(fixture.stub);
+  const before = statements().length;
+  controller.ws.send(JSON.stringify(fixture.command('direct', { prompt: 'direct' })));
+  expect((await controller.next('command_status')).body).toEqual({
+    commandID: 'direct',
+    status: 'queued',
+  });
+  const commandLookups = statements()
+    .slice(before)
+    .filter(
+      statement =>
+        /^\s*select\b/i.test(statement) &&
+        /\bfrom\s+[`"]?relay_commands\b/i.test(statement) &&
+        /\bcommand_id\b/i.test(statement)
+    );
+  expect(commandLookups).toHaveLength(1);
+  controller.ws.send(JSON.stringify({ channel: 'commands', type: 'send_message', body: null }));
+  expect((await controller.next('error')).body).toEqual({
+    code: 'invalid_request',
+    message: 'Invalid command frame',
+  });
+});
+
 it('redelivers unacknowledged queueable commands when the runner reconnects', async () => {
   const fixture = await setup();
   const token = await fixture.ticket('controller');

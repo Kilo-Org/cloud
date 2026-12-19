@@ -294,25 +294,26 @@ it.each(['hot copy', 'dead letter'])(
   }
 );
 
-it('reports hole custody only when the archive scan is complete', async () => {
+it('derives hole custody completeness from scan state and ignores legacy scan_complete', async () => {
   const stream = uniqueStream('custody-holes');
   const stub = getVerifierDOStub(env, stream);
   // No state at all: never a proven zero.
   await expect(stub.holeCustody()).resolves.toMatchObject({ complete: false });
+  const incomplete: HoleScanState = {
+    legacyFloor: 0,
+    highSeq: 9,
+    holes: [
+      { fromSeq: 2, toSeq: 2, firstSeenAtMs: 1 },
+      { fromSeq: 5, toSeq: 6, firstSeenAtMs: 2 },
+    ],
+    // A forward cursor left by a truncated scan: not complete.
+    forwardCursor: 'cursor-1',
+    next: 'forward',
+  };
   await runInDurableObject(stub, async (_instance, state) => {
-    const holes: HoleScanState = {
-      legacyFloor: 0,
-      highSeq: 9,
-      holes: [
-        { fromSeq: 2, toSeq: 2, firstSeenAtMs: 1 },
-        { fromSeq: 5, toSeq: 6, firstSeenAtMs: 2 },
-      ],
-      // A forward cursor left by a truncated scan: not complete.
-      forwardCursor: 'cursor-1',
-      next: 'forward',
-    };
-    await state.storage.put('sequence_holes', holes);
-    await state.storage.put('scan_complete', false);
+    await state.storage.put('sequence_holes', incomplete);
+    // A stale flag from an older build must not override the derived state.
+    await state.storage.put('scan_complete', true);
   });
   await expect(stub.holeCustody()).resolves.toMatchObject({
     complete: false,
@@ -320,13 +321,19 @@ it('reports hole custody only when the archive scan is complete', async () => {
     highSeq: 9,
   });
   await runInDurableObject(stub, async (_instance, state) => {
-    await state.storage.put('scan_complete', true);
+    const complete: HoleScanState = { ...incomplete };
+    delete complete.forwardCursor;
+    await state.storage.put('sequence_holes', complete);
+    await state.storage.put('scan_complete', false);
   });
   await expect(stub.holeCustody()).resolves.toMatchObject({
     complete: true,
     unresolvedHoles: 2,
     highSeq: 9,
   });
+  // A legacy-floor checkpoint ahead of the scan state also leaves the scan unproven.
+  await runInDurableObject(stub, (_instance, state) => state.storage.put('legacy_floor', 10));
+  await expect(stub.holeCustody()).resolves.toMatchObject({ complete: false });
 });
 
 it('check returns the same hole custody summary as holeCustody after truncated and complete sweeps', async () => {

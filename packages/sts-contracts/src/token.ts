@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { StsEnvironmentSchema, WorkloadNameSchema, type StsEnvironment } from './bundle';
+import {
+  RetryAfterSchema,
+  StsEnvironmentSchema,
+  WorkloadNameSchema,
+  type StsEnvironment,
+} from './bundle';
 
 /**
  * Access-token contracts shared by the STS minter, the service-token client and the verification
@@ -277,7 +282,7 @@ const OkMintSchema = z
 /** Retryable: STS could not answer; retry after `retryAfterSeconds`. */
 const UnavailableMintSchema = z.strictObject({
   status: z.literal('unavailable'),
-  retryAfterSeconds: z.number().int().positive().max(3600),
+  retryAfterSeconds: RetryAfterSchema,
 });
 
 /** The caller's workload identity did not verify. */

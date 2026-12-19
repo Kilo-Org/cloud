@@ -15,7 +15,14 @@ import {
   STS_BUNDLE_HTTP_PATH,
   bundleResultHttpStatus,
 } from './bundle';
-import { BotKeyRecordSchema, type BotKeyRecord } from './index';
+import {
+  ACTIVE_SECRET_CHANGE_REQUEST_STATUSES,
+  BotKeyRecordSchema,
+  SECRET_CHANGE_REQUEST_STATUSES,
+  TERMINAL_SECRET_CHANGE_REQUEST_STATUSES,
+  isActiveSecretChangeRequestStatus,
+  type BotKeyRecord,
+} from './index';
 
 function auditEvent(filler: string): AuditEvent {
   return {
@@ -204,6 +211,32 @@ describe('org bot-key lookup record', () => {
 
   it('rejects unknown properties', () => {
     expect(BotKeyRecordSchema.safeParse({ ...record, extra: true }).success).toBe(false);
+  });
+});
+
+describe('secret change request status lifecycle', () => {
+  it('partitions the lifecycle into active and terminal statuses without drift', () => {
+    expect(ACTIVE_SECRET_CHANGE_REQUEST_STATUSES).toEqual([
+      'pending_approvals',
+      'approved_awaiting_write',
+      'executing',
+    ]);
+    expect(TERMINAL_SECRET_CHANGE_REQUEST_STATUSES).toEqual([
+      'executed',
+      'expired',
+      'rejected',
+      'failed',
+    ]);
+    expect(SECRET_CHANGE_REQUEST_STATUSES).toEqual([
+      ...ACTIVE_SECRET_CHANGE_REQUEST_STATUSES,
+      ...TERMINAL_SECRET_CHANGE_REQUEST_STATUSES,
+    ]);
+    for (const status of ACTIVE_SECRET_CHANGE_REQUEST_STATUSES) {
+      expect(isActiveSecretChangeRequestStatus(status)).toBe(true);
+    }
+    for (const status of TERMINAL_SECRET_CHANGE_REQUEST_STATUSES) {
+      expect(isActiveSecretChangeRequestStatus(status)).toBe(false);
+    }
   });
 });
 

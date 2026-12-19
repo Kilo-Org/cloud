@@ -17,6 +17,61 @@ import type { ScopeGrantView } from './scope-view.js';
  */
 export const ACCEPTED_HANDLES_MAX = 4;
 const ACCEPTED_HANDLES_KEY = 'runtime_proxy_accepted_handles';
+export const ACCEPTED_HANDLES_CACHE_MAX_ENTRIES = 64;
+export const ACCEPTED_HANDLES_CACHE_TTL_MS = 60_000;
+
+type AcceptedHandleStore = Record<string, AcceptedRuntimeProxyHandle[]>;
+type AcceptedHandleCacheEntry = { data: AcceptedHandleStore; expiresAt: number };
+
+const acceptedHandleCache = new WeakMap<object, AcceptedHandleCacheEntry>();
+const acceptedHandleVersions = new WeakMap<object, number>();
+const acceptedHandleCacheOrder: WeakRef<object>[] = [];
+
+function acceptedHandleCacheKey(storage: object): object {
+  return (storage as unknown as { kv?: object }).kv ?? storage;
+}
+
+function acceptedHandleCacheVersion(key: object): number {
+  return acceptedHandleVersions.get(key) ?? 0;
+}
+
+function touchAcceptedHandleCacheOrder(key: object): void {
+  for (let index = acceptedHandleCacheOrder.length - 1; index >= 0; index -= 1) {
+    const target = acceptedHandleCacheOrder[index].deref();
+    if (target === undefined || target === key) acceptedHandleCacheOrder.splice(index, 1);
+  }
+  acceptedHandleCacheOrder.push(new WeakRef(key));
+  while (acceptedHandleCacheOrder.length > ACCEPTED_HANDLES_CACHE_MAX_ENTRIES) {
+    const evicted = acceptedHandleCacheOrder.shift()?.deref();
+    if (evicted !== undefined) acceptedHandleCache.delete(evicted);
+  }
+}
+
+function readCachedAcceptedHandles(key: object): AcceptedHandleStore | undefined {
+  const entry = acceptedHandleCache.get(key);
+  if (entry === undefined) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    acceptedHandleCache.delete(key);
+    return undefined;
+  }
+  touchAcceptedHandleCacheOrder(key);
+  return entry.data;
+}
+
+function writeCachedAcceptedHandles(key: object, data: AcceptedHandleStore): void {
+  acceptedHandleCache.set(key, {
+    data,
+    expiresAt: Date.now() + ACCEPTED_HANDLES_CACHE_TTL_MS,
+  });
+  touchAcceptedHandleCacheOrder(key);
+}
+
+/** Drops cached accepted handles for a DO storage and defends against stale in-flight reads. */
+export function invalidateAcceptedHandlesCache(storage: object): void {
+  const key = acceptedHandleCacheKey(storage);
+  acceptedHandleCache.delete(key);
+  acceptedHandleVersions.set(key, acceptedHandleCacheVersion(key) + 1);
+}
 
 /** The physical control binding a handle was accepted under. */
 export type AcceptedHandleFence = {
@@ -142,10 +197,16 @@ export function constantTimeEqual(left: string, right: string): boolean {
 async function readStore(
   storage: AcceptedHandleStorage
 ): Promise<Record<string, AcceptedRuntimeProxyHandle[]>> {
+  const key = acceptedHandleCacheKey(storage);
+  const cached = readCachedAcceptedHandles(key);
+  if (cached !== undefined) return cached;
+  const version = acceptedHandleCacheVersion(key);
   const raw = await storage.get<unknown>(ACCEPTED_HANDLES_KEY);
-  if (raw === undefined) return {};
-  const parsed = storeSchema.safeParse(raw);
-  return parsed.success ? parsed.data : {};
+  const parsed = raw === undefined ? undefined : storeSchema.safeParse(raw);
+  if (raw !== undefined && !parsed?.success) return {};
+  const data: AcceptedHandleStore = parsed?.success ? parsed.data : {};
+  if (acceptedHandleCacheVersion(key) === version) writeCachedAcceptedHandles(key, data);
+  return data;
 }
 
 /**
@@ -261,16 +322,21 @@ export function addAcceptedHandleSync(
     current[existingIndex] = entry;
     data[scopeGrantId] = current;
     store.put(ACCEPTED_HANDLES_KEY, data);
+    invalidateAcceptedHandlesCache(store);
     return 'present';
   }
   if (current.length >= ACCEPTED_HANDLES_MAX) {
-    data[scopeGrantId] = current;
-    store.put(ACCEPTED_HANDLES_KEY, data);
+    if (current.length !== previous.length) {
+      data[scopeGrantId] = current;
+      store.put(ACCEPTED_HANDLES_KEY, data);
+      invalidateAcceptedHandlesCache(store);
+    }
     return 'full';
   }
   current.push(entry);
   data[scopeGrantId] = current;
   store.put(ACCEPTED_HANDLES_KEY, data);
+  invalidateAcceptedHandlesCache(store);
   return 'added';
 }
 
@@ -338,6 +404,7 @@ export function retireAcceptedHandlesSync(
 ): void {
   if (scopeGrantId === undefined) {
     store.delete(ACCEPTED_HANDLES_KEY);
+    invalidateAcceptedHandlesCache(store);
     return;
   }
   const raw = store.get<unknown>(ACCEPTED_HANDLES_KEY);
@@ -345,6 +412,7 @@ export function retireAcceptedHandlesSync(
   const parsed = storeSchema.safeParse(raw);
   if (!parsed.success) {
     store.delete(ACCEPTED_HANDLES_KEY);
+    invalidateAcceptedHandlesCache(store);
     return;
   }
   const current = parsed.data;
@@ -352,4 +420,5 @@ export function retireAcceptedHandlesSync(
   delete current[scopeGrantId];
   if (Object.keys(current).length === 0) store.delete(ACCEPTED_HANDLES_KEY);
   else store.put(ACCEPTED_HANDLES_KEY, current);
+  invalidateAcceptedHandlesCache(store);
 }

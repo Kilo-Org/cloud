@@ -435,7 +435,7 @@ export async function runSlackKmsBackfillBatch(
 // Worker targets (forwarded)
 // ---------------------------------------------------------------------------------------------
 
-type WorkerTarget = Exclude<Imp19KmsBackfillArgs['target'], 'slack'>;
+type WorkerTarget = Exclude<SingleTarget, 'slack'>;
 
 type WorkerEndpoint = {
   label: string;

@@ -649,15 +649,15 @@ describe('worker targets', () => {
     const slackStep = await run(
       { mode: 'dry-run', cursor: null, args: { target: 'all', action: 'verify' } },
       {
-        scanBatch: async () => [],
-        updateRow: async () => true,
-        readKeyset: async () => {
+        loadBatch: async () => [],
+        writeMigration: async () => true,
+        loadRsaPrivateKeys: async () => {
           throw new Error('unexpected');
         },
-        encrypter: () => {
+        createEncrypter: () => {
           throw new Error('unexpected');
         },
-        decrypter: () => {
+        createDecrypter: () => {
           throw new Error('unexpected');
         },
       }

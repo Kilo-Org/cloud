@@ -228,8 +228,10 @@ describe('workspace artifact index', () => {
       })
     ).toEqual({ status: 'unchanged', revision: 1 });
     expect((await rows(stub)).orphans).toEqual([]);
-    const reservationKeys = await runInDurableObject(stub, (_instance, state) =>
-      [...state.storage.kv.list({ prefix: 'workspace_artifact_reservation:' })].length
+    const reservationKeys = await runInDurableObject(
+      stub,
+      (_instance, state) =>
+        [...state.storage.kv.list({ prefix: 'workspace_artifact_reservation:' })].length
     );
     expect(reservationKeys).toBe(0);
 

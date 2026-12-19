@@ -17,13 +17,13 @@ import {
   type SecurityFindingAuditOwner,
 } from '@kilocode/worker-utils/security-finding-audit';
 import { and, eq, isNull } from 'drizzle-orm';
-import { getSecurityAgentConfigForOwner, type SecurityFindingRecord } from './db/queries.js';
+import { getSecurityAgentConfigForOwner, type SecurityFindingScalarRecord } from './db/queries.js';
 import { gitHubEgressFetchForOrganization } from './github-egress';
 import { gitTokenReadAuth } from './git-token-rpc-auth';
 import { logger } from './logger.js';
 import type { QueueOwner, SecurityFindingAnalysis } from './types.js';
 
-function findingOwner(finding: SecurityFindingRecord): QueueOwner | null {
+function findingOwner(finding: SecurityFindingScalarRecord): QueueOwner | null {
   if (finding.owned_by_organization_id) {
     return { type: 'org', id: finding.owned_by_organization_id };
   }
@@ -63,7 +63,7 @@ function meetsAutoDismissConfidenceThreshold(
 async function writeBackDependabotDismissal(params: {
   db: WorkerDb;
   env: CloudflareEnv;
-  finding: SecurityFindingRecord;
+  finding: SecurityFindingScalarRecord;
   comment: string;
   ctx: ExecutionContext | undefined;
 }): Promise<void> {
@@ -170,7 +170,7 @@ async function writeBackDependabotDismissal(params: {
 async function runDependabotDismissalWriteback(params: {
   db: WorkerDb;
   env: CloudflareEnv;
-  finding: SecurityFindingRecord;
+  finding: SecurityFindingScalarRecord;
   comment: string;
   ctx: ExecutionContext | undefined;
 }): Promise<void> {
@@ -265,7 +265,7 @@ export async function maybeAutoDismissCompletedAnalysis(params: {
   db: WorkerDb;
   env: CloudflareEnv;
   findingId: string;
-  finding: SecurityFindingRecord;
+  finding: SecurityFindingScalarRecord;
   analysis: SecurityFindingAnalysis;
   /** Keeps an STS token renewal for the writeback alive after the invocation ends. */
   ctx?: ExecutionContext;

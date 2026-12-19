@@ -16,7 +16,7 @@ import {
   resolveAutoAnalysisActor,
   updateQueueFromPending,
   type ClaimedQueueRow,
-  type SecurityFindingRecord,
+  type SecurityFindingScalarRecord,
 } from './db/queries.js';
 import { transitionAnalysisStartLifecycle } from './analysis-start-lifecycle.js';
 import { serializeWorkerDb } from './db/serialized-worker-db.js';
@@ -362,7 +362,7 @@ async function processOwnerMessage(params: {
   // this message's retry before rethrowing. The serialized wrapper queues database operations on
   // the single-connection pool; only the non-database secret reads overlap the batched finding read.
   let servingSecrets: [string, string | undefined];
-  let findingsById: Map<string, SecurityFindingRecord>;
+  let findingsById: Map<string, SecurityFindingScalarRecord>;
   try {
     const [secrets, findings] = await Promise.all([
       Promise.all([
@@ -484,7 +484,7 @@ async function processOwnerMessage(params: {
 
   const launchRow = async (
     row: ClaimedQueueRow,
-    finding: SecurityFindingRecord,
+    finding: SecurityFindingScalarRecord,
     providerRepositoryId: string,
     launchOwner: QueueOwner
   ): Promise<void> => {

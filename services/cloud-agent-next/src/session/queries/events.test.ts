@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { prefixUpperBound } from './events.js';
+import { createEventQueries, prefixUpperBound } from './events.js';
 
 /**
  * `findByEntityPrefix` matches entity_id prefixes with a half-open range
@@ -43,5 +43,35 @@ describe('prefixUpperBound', () => {
   it('carries when the final code units are U+FFFF', () => {
     // 'A￿' -> increment carries past the max unit to 'B'.
     expect(prefixUpperBound('A￿')).toBe('B');
+  });
+});
+
+describe('createEventQueries', () => {
+  it('exposes only the shared read helpers, leaving persistence and filtering to session queries', () => {
+    const queries = createEventQueries({} as never, {} as never);
+    for (const shadowed of [
+      'insert',
+      'upsert',
+      'insertUnique',
+      'findByFilters',
+      'findByEntityId',
+      'findByEntityPrefix',
+      'iterateByFilters',
+      'getLatestEventId',
+      'deleteOlderThan',
+      'countByExecutionId',
+    ]) {
+      expect(queries, shadowed).not.toHaveProperty(shadowed);
+    }
+    for (const shared of [
+      'findLatestAttemptSnapshotForMessage',
+      'getAssistantAnswerForUserMessage',
+      'getAssistantAnswerMessageIdForUserMessage',
+      'getAssistantAnswerByMessageId',
+      'getRecentAssistantAnswersForUserMessage',
+      'getTurnAssistantAnswersForUserMessage',
+    ]) {
+      expect(queries, shared).toHaveProperty(shared);
+    }
   });
 });

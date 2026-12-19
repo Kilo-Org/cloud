@@ -36,7 +36,11 @@ export function fakeKmsBinding() {
         const ciphertext = Buffer.from(crypto.getRandomValues(new Uint8Array(48))).toString(
           'base64'
         );
-        wrapped.set(ciphertext, { key, aad: body.additionalAuthenticatedData, dek: body.plaintext });
+        wrapped.set(ciphertext, {
+          key,
+          aad: body.additionalAuthenticatedData,
+          dek: body.plaintext,
+        });
         return Response.json({
           name: `${key}/cryptoKeyVersions/1`,
           ciphertext,

@@ -242,7 +242,14 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
       const matches = (column: string, value: string | null) => {
         if (sql.includes(`"${column}" is null`)) return value === null;
         const predicate = sql.match(new RegExp(`"${column}" = \\$(\\d+)`));
-        return predicate === null || params[Number(predicate[1]) - 1] === value;
+        if (predicate !== null) {
+          return params[Number(predicate[1]) - 1] === value;
+        }
+        const list = sql.match(new RegExp(`"${column}" in \\(([^)]+)\\)`));
+        if (list === null) return true;
+        return [...list[1].matchAll(/\$(\d+)/g)].some(
+          match => params[Number(match[1]) - 1] === value
+        );
       };
       if (sql.startsWith('delete from "user_activity_tokens"')) {
         for (const [key, row] of activityRows) {

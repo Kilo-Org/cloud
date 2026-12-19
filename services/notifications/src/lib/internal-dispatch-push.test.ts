@@ -947,10 +947,7 @@ describe('dispatchInternalPushCore', () => {
 
   it('empty recipient list returns empty perRecipient without reading preferences', async () => {
     const { deps, calls } = fakeDeps();
-    const result = await dispatchInternalPushCore(
-      lowBalance({ recipientUserIds: [] }),
-      deps
-    );
+    const result = await dispatchInternalPushCore(lowBalance({ recipientUserIds: [] }), deps);
 
     expect(result.perRecipient).toEqual([]);
     expect(calls.preferenceBatches).toHaveLength(0);

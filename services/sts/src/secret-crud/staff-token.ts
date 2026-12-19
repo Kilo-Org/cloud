@@ -3,6 +3,7 @@ import {
   LOCAL_STS_ISSUER,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
+  STS_UTS_FEED_REVOCATION_READ,
 } from '@kilocode/sts-contracts';
 import {
   SECRET_CRUD_APPROVAL_ACTIONS,
@@ -26,8 +27,11 @@ import {
   utsVerifierScopeRegistry,
   type FeedReaderBinding,
 } from '@kilocode/uts-contracts';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { z } from 'zod';
+import { serveWorkerMint } from '../broker';
 import type { Env, StsConfig } from '../env';
+import { defaultMintAuthority, type MintAuthority } from '../tokens/mint';
 
 /**
  * Verification of the staff member's own UTS access token (`X-Uts-Staff-Authorization`).
@@ -183,6 +187,57 @@ export async function verifyStaffTokenWith(
   );
 }
 
+/** The workload STS mints its own `FeedReader` token as (`policy/sts.yaml`). */
+const STS_WORKLOAD = 'sts';
+/** A cached feed token is renewed this long before its `exp`. */
+const FEED_TOKEN_RENEW_BEFORE_SECONDS = 30;
+
+/**
+ * STS's own `FeedReader` token, minted in-process under its `sts` policy (no network hop back
+ * into itself) and held until 30 seconds before `exp`; concurrent renewals share one mint. A
+ * refused or unavailable mint throws, so the feed read fails closed as unavailable.
+ */
+const activeFeedWaitUntil = new AsyncLocalStorage<WaitUntil>();
+
+export function stsFeedAuth(
+  env: Env,
+  config: StsConfig,
+  authority: MintAuthority = defaultMintAuthority
+): (signal: AbortSignal) => Promise<string> {
+  let cached: { token: string; expiresAt: number } | null = null;
+  let pending: Promise<string> | null = null;
+  const mint = async (): Promise<string> => {
+    const waitUntil =
+      activeFeedWaitUntil.getStore() ?? (promise => void promise.catch(() => undefined));
+    const result = await serveWorkerMint(
+      env,
+      config,
+      STS_WORKLOAD,
+      { tokens: [STS_UTS_FEED_REVOCATION_READ] },
+      waitUntil,
+      authority
+    );
+    const issued = result.status === 'ok' ? result.tokens[0] : undefined;
+    if (issued?.status !== 'issued') {
+      const detail = issued?.status === 'denied' ? issued.reason : result.status;
+      throw new Error(`sts: feed token mint failed (${detail})`);
+    }
+    cached = { token: issued.token, expiresAt: issued.expiresAt };
+    return issued.token;
+  };
+  return async signal => {
+    signal.throwIfAborted();
+    const now = Math.floor(Date.now() / 1000);
+    if (cached !== null && cached.expiresAt - FEED_TOKEN_RENEW_BEFORE_SECONDS > now) {
+      return cached.token;
+    }
+    pending ??= mint().finally(() => {
+      pending = null;
+    });
+    return await pending;
+  };
+}
+
 /** The two staff scopes of the `sts` audience, the only ones this surface admits. */
 const STAFF_SCOPES: readonly string[] = [STS_SECRET_CRUD.scope, STS_SECRET_CRUD_APPROVE.scope];
 
@@ -215,7 +270,12 @@ export async function verifyUtsStaffToken(
   }
   let verifier = byKey.get(key);
   if (verifier === undefined) {
-    const sources = feedReaderSources(feed);
+    // Production reads the feed with STS's own token; a non-production or local STS reads it
+    // tokenless, as every non-production worker does (`stsFeedAuthFromEnv`).
+    const sources = feedReaderSources(
+      feed,
+      !local && environment === 'production' ? stsFeedAuth(env, config) : undefined
+    );
     verifier = verifierFor({
       environment,
       issuer,
@@ -227,7 +287,9 @@ export async function verifyUtsStaffToken(
     });
     byKey.set(key, verifier);
   }
-  return verifyWith(verifier, token, presented, waitUntil);
+  return waitUntil
+    ? activeFeedWaitUntil.run(waitUntil, () => verifyWith(verifier, token, presented, waitUntil))
+    : verifyWith(verifier, token, presented, waitUntil);
 }
 
 /**

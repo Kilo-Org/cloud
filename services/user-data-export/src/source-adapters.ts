@@ -2300,6 +2300,155 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
 }
 
 /**
+ * The only predicates that scope a query to a single subject. `kilo_user_id = $1`
+ * matches rows one user owns; `organization_id = $1` matches rows one organization
+ * owns; `id = $1` and `user_id = $1` match the user's own profile row on the primary
+ * and in the warehouse respectively, which name the same column differently.
+ *
+ * All four take the subject id as their sole bind parameter, and none can match SQL
+ * NULL. That bounds each query to one subject. It does not make the subjects disjoint,
+ * and is not meant to: work done in an organization's workspace belongs to both that
+ * organization and the person who did it. What the predicates do guarantee is the one
+ * direction that matters, that an organization export can never reach a member's
+ * personal workspace, since those rows carry no organization. See `SCOPE_COLUMNS`.
+ *
+ * A closed set rather than a free string: a source scoped some other way cannot
+ * declare its own predicate and pass the guard below on a technicality. Widening
+ * this list is the deliberate, reviewable act that adding such a source requires.
+ */
+export const SCOPE_PREDICATES = [
+  'kilo_user_id = $1',
+  'organization_id = $1',
+  'id = $1',
+  'user_id = $1',
+] as const;
+export type ScopePredicate = (typeof SCOPE_PREDICATES)[number];
+
+export type SourceQueryDefinition = {
+  readonly query: string;
+  readonly scope: ScopePredicate;
+};
+
+/**
+ * Every owned-row warehouse source paired with its single-subject scoping predicate.
+ * The closed `ScopePredicate` type rejects a predicate outside `SCOPE_PREDICATES`.
+ *
+ * Each source appears twice, once per subject, and the two must not agree: a query
+ * named `*OrgQuery` scoped on `kilo_user_id` would export the wrong rows to the wrong
+ * requester, which is the failure these definitions are here to make visible.
+ */
+const warehouseSourceDefinitions = {
+  projectUserQuery: { query: projectQueries.user, scope: 'kilo_user_id = $1' },
+  projectOrgQuery: { query: projectQueries.organization, scope: 'organization_id = $1' },
+  messageUserQuery: { query: messageQueries.user, scope: 'kilo_user_id = $1' },
+  messageOrgQuery: { query: messageQueries.organization, scope: 'organization_id = $1' },
+  cliSessionUserQuery: { query: cliSessionQueries.user, scope: 'kilo_user_id = $1' },
+  cliSessionOrgQuery: { query: cliSessionQueries.organization, scope: 'organization_id = $1' },
+  cloudAgentCodeReviewUserQuery: {
+    query: cloudAgentCodeReviewQueries.user,
+    scope: 'kilo_user_id = $1',
+  },
+  cloudAgentCodeReviewOrgQuery: {
+    query: cloudAgentCodeReviewQueries.organization,
+    scope: 'organization_id = $1',
+  },
+  systemPromptUserQuery: { query: systemPromptQueries.user, scope: 'kilo_user_id = $1' },
+  systemPromptOrgQuery: { query: systemPromptQueries.organization, scope: 'organization_id = $1' },
+  userPromptUserQuery: { query: userPromptQueries.user, scope: 'kilo_user_id = $1' },
+  userPromptOrgQuery: { query: userPromptQueries.organization, scope: 'organization_id = $1' },
+  codeIndexingUserQuery: { query: codeIndexingQueries.user, scope: 'kilo_user_id = $1' },
+  codeIndexingOrgQuery: { query: codeIndexingQueries.organization, scope: 'organization_id = $1' },
+  codeIndexingSearchUserQuery: {
+    query: codeIndexingSearchQueries.user,
+    scope: 'kilo_user_id = $1',
+  },
+  codeIndexingSearchOrgQuery: {
+    query: codeIndexingSearchQueries.organization,
+    scope: 'organization_id = $1',
+  },
+  deploymentEventUserQuery: { query: deploymentEventQueries.user, scope: 'kilo_user_id = $1' },
+  deploymentEventOrgQuery: {
+    query: deploymentEventQueries.organization,
+    scope: 'organization_id = $1',
+  },
+  // No org counterpart, deliberately. See `enrichmentQuery` and `USER_ONLY_SOURCES`.
+  enrichmentUserQuery: { query: enrichmentQuery, scope: 'kilo_user_id = $1' },
+  // No org counterpart either. See `audienceQuery` and `USER_ONLY_SOURCES`.
+  audienceUserQuery: { query: audienceQuery, scope: 'kilo_user_id = $1' },
+  usageEnrichedUserQuery: { query: usageEnrichedQueries.user, scope: 'kilo_user_id = $1' },
+  usageEnrichedOrgQuery: {
+    query: usageEnrichedQueries.organization,
+    scope: 'organization_id = $1',
+  },
+  // No org counterpart: Orb has no notion of a Kilo organization.
+  orbCustomerUserQuery: { query: orbCustomerQuery, scope: 'kilo_user_id = $1' },
+  microdollarJournalUserQuery: {
+    query: microdollarJournalQueries.user,
+    scope: 'kilo_user_id = $1',
+  },
+  microdollarJournalOrgQuery: {
+    query: microdollarJournalQueries.organization,
+    scope: 'organization_id = $1',
+  },
+  securityFindingUserQuery: { query: securityFindingQueries.user, scope: 'kilo_user_id = $1' },
+  securityFindingOrgQuery: {
+    query: securityFindingQueries.organization,
+    scope: 'organization_id = $1',
+  },
+  sourceEmbeddingUserQuery: { query: sourceEmbeddingQueries.user, scope: 'kilo_user_id = $1' },
+  sourceEmbeddingOrgQuery: {
+    query: sourceEmbeddingQueries.organization,
+    scope: 'organization_id = $1',
+  },
+  platformIntegrationUserQuery: {
+    query: platformIntegrationQueries.user,
+    scope: 'kilo_user_id = $1',
+  },
+  platformIntegrationOrgQuery: {
+    query: platformIntegrationQueries.organization,
+    scope: 'organization_id = $1',
+  },
+  externalUsageDailyUserQuery: {
+    query: externalUsageDailyQueries.user,
+    scope: 'kilo_user_id = $1',
+  },
+  externalUsageDailyOrgQuery: {
+    query: externalUsageDailyQueries.organization,
+    scope: 'organization_id = $1',
+  },
+  microdollarUsageHourlyUserQuery: {
+    query: microdollarUsageHourlyQueries.user,
+    scope: 'kilo_user_id = $1',
+  },
+  microdollarUsageHourlyOrgQuery: {
+    query: microdollarUsageHourlyQueries.organization,
+    scope: 'organization_id = $1',
+  },
+  usageDailyUserQuery: { query: usageDailyQueries.user, scope: 'kilo_user_id = $1' },
+  usageDailyOrgQuery: { query: usageDailyQueries.organization, scope: 'organization_id = $1' },
+  // No org counterpart, deliberately. See `userAuthProviderQuery` and `USER_ONLY_SOURCES`.
+  userAuthProviderUserQuery: { query: userAuthProviderQuery, scope: 'kilo_user_id = $1' },
+} as const satisfies Record<string, SourceQueryDefinition>;
+
+/**
+ * Every source query paired with its single-subject scoping predicate, including the
+ * profile row that is not an owned-row warehouse query.
+ */
+export const sourceQueryDefinitions = {
+  ...warehouseSourceDefinitions,
+  warehouseProfileQuery: { query: warehouseProfileQuery, scope: 'user_id = $1' },
+} as const satisfies Record<string, SourceQueryDefinition>;
+
+function pickDefinitionField<
+  Definitions extends Record<string, SourceQueryDefinition>,
+  Field extends keyof SourceQueryDefinition,
+>(definitions: Definitions, field: Field): Record<keyof Definitions, SourceQueryDefinition[Field]> {
+  return Object.fromEntries(
+    Object.entries(definitions).map(([name, definition]) => [name, definition[field]])
+  ) as Record<keyof Definitions, SourceQueryDefinition[Field]>;
+}
+
+/**
  * Owned-row warehouse queries, both subject variants of each.
  *
  * The user variant filters on `kilo_user_id = $1` and returns everything that person
@@ -2319,52 +2468,14 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
  * `userQuery` is scoped differently (`id = $1`, the user's own row rather than a row it
  * owns) and is not part of this map.
  */
-export const warehouseQueries = {
-  projectUserQuery: projectQueries.user,
-  projectOrgQuery: projectQueries.organization,
-  messageUserQuery: messageQueries.user,
-  messageOrgQuery: messageQueries.organization,
-  cliSessionUserQuery: cliSessionQueries.user,
-  cliSessionOrgQuery: cliSessionQueries.organization,
-  cloudAgentCodeReviewUserQuery: cloudAgentCodeReviewQueries.user,
-  cloudAgentCodeReviewOrgQuery: cloudAgentCodeReviewQueries.organization,
-  systemPromptUserQuery: systemPromptQueries.user,
-  systemPromptOrgQuery: systemPromptQueries.organization,
-  userPromptUserQuery: userPromptQueries.user,
-  userPromptOrgQuery: userPromptQueries.organization,
-  codeIndexingUserQuery: codeIndexingQueries.user,
-  codeIndexingOrgQuery: codeIndexingQueries.organization,
-  codeIndexingSearchUserQuery: codeIndexingSearchQueries.user,
-  codeIndexingSearchOrgQuery: codeIndexingSearchQueries.organization,
-  deploymentEventUserQuery: deploymentEventQueries.user,
-  deploymentEventOrgQuery: deploymentEventQueries.organization,
-  // No org counterpart, deliberately. See `enrichmentQuery` and `USER_ONLY_SOURCES`.
-  enrichmentUserQuery: enrichmentQuery,
-  // No org counterpart either. See `audienceQuery` and `USER_ONLY_SOURCES`.
-  audienceUserQuery: audienceQuery,
-  usageEnrichedUserQuery: usageEnrichedQueries.user,
-  usageEnrichedOrgQuery: usageEnrichedQueries.organization,
-  // No org counterpart: Orb has no notion of a Kilo organization.
-  orbCustomerUserQuery: orbCustomerQuery,
-  microdollarJournalUserQuery: microdollarJournalQueries.user,
-  microdollarJournalOrgQuery: microdollarJournalQueries.organization,
-  securityFindingUserQuery: securityFindingQueries.user,
-  securityFindingOrgQuery: securityFindingQueries.organization,
-  sourceEmbeddingUserQuery: sourceEmbeddingQueries.user,
-  sourceEmbeddingOrgQuery: sourceEmbeddingQueries.organization,
-  platformIntegrationUserQuery: platformIntegrationQueries.user,
-  platformIntegrationOrgQuery: platformIntegrationQueries.organization,
-  externalUsageDailyUserQuery: externalUsageDailyQueries.user,
-  externalUsageDailyOrgQuery: externalUsageDailyQueries.organization,
-  microdollarUsageHourlyUserQuery: microdollarUsageHourlyQueries.user,
-  microdollarUsageHourlyOrgQuery: microdollarUsageHourlyQueries.organization,
-  usageDailyUserQuery: usageDailyQueries.user,
-  usageDailyOrgQuery: usageDailyQueries.organization,
-  // No org counterpart, deliberately. See `userAuthProviderQuery` and `USER_ONLY_SOURCES`.
-  userAuthProviderUserQuery: userAuthProviderQuery,
-};
+export const warehouseQueries = pickDefinitionField(warehouseSourceDefinitions, 'query');
 
-export const sourceQueries = { ...warehouseQueries, warehouseProfileQuery };
+export const sourceQueries = pickDefinitionField(sourceQueryDefinitions, 'query');
+
+/**
+ * The single-subject scoping predicate each query in `sourceQueries` must contain.
+ */
+export const sourceQueryScopes = pickDefinitionField(sourceQueryDefinitions, 'scope');
 
 /**
  * Which of the tables an export wants are actually readable by it.
@@ -2562,81 +2673,3 @@ export async function findPresentWarehouseTables(
       .map(requirement => requirement.table)
   );
 }
-
-/**
- * The only predicates that scope a query to a single subject. `kilo_user_id = $1`
- * matches rows one user owns; `organization_id = $1` matches rows one organization
- * owns; `id = $1` and `user_id = $1` match the user's own profile row on the primary
- * and in the warehouse respectively, which name the same column differently.
- *
- * All four take the subject id as their sole bind parameter, and none can match SQL
- * NULL. That bounds each query to one subject. It does not make the subjects disjoint,
- * and is not meant to: work done in an organization's workspace belongs to both that
- * organization and the person who did it. What the predicates do guarantee is the one
- * direction that matters, that an organization export can never reach a member's
- * personal workspace, since those rows carry no organization. See `SCOPE_COLUMNS`.
- *
- * A closed set rather than a free string: a source scoped some other way cannot
- * declare its own predicate and pass the guard below on a technicality. Widening
- * this list is the deliberate, reviewable act that adding such a source requires.
- */
-export const SCOPE_PREDICATES = [
-  'kilo_user_id = $1',
-  'organization_id = $1',
-  'id = $1',
-  'user_id = $1',
-] as const;
-export type ScopePredicate = (typeof SCOPE_PREDICATES)[number];
-
-/**
- * The single-subject scoping predicate each query in `sourceQueries` must contain,
- * declared beside the queries themselves rather than left to be inferred from
- * which named export a query happens to live in. A query added to `sourceQueries`
- * without an entry here fails the coverage test below, so a new source can't ship
- * unscoped simply by landing outside `warehouseQueries`.
- *
- * Each source appears twice, once per subject, and the two must not agree: a query
- * named `*OrgQuery` scoped on `kilo_user_id` would export the wrong rows to the wrong
- * requester, which is the failure this table is here to make visible.
- */
-export const sourceQueryScopes: Record<keyof typeof sourceQueries, ScopePredicate> = {
-  projectUserQuery: 'kilo_user_id = $1',
-  projectOrgQuery: 'organization_id = $1',
-  messageUserQuery: 'kilo_user_id = $1',
-  messageOrgQuery: 'organization_id = $1',
-  cliSessionUserQuery: 'kilo_user_id = $1',
-  cliSessionOrgQuery: 'organization_id = $1',
-  cloudAgentCodeReviewUserQuery: 'kilo_user_id = $1',
-  cloudAgentCodeReviewOrgQuery: 'organization_id = $1',
-  systemPromptUserQuery: 'kilo_user_id = $1',
-  systemPromptOrgQuery: 'organization_id = $1',
-  userPromptUserQuery: 'kilo_user_id = $1',
-  userPromptOrgQuery: 'organization_id = $1',
-  codeIndexingUserQuery: 'kilo_user_id = $1',
-  codeIndexingOrgQuery: 'organization_id = $1',
-  codeIndexingSearchUserQuery: 'kilo_user_id = $1',
-  codeIndexingSearchOrgQuery: 'organization_id = $1',
-  deploymentEventUserQuery: 'kilo_user_id = $1',
-  deploymentEventOrgQuery: 'organization_id = $1',
-  enrichmentUserQuery: 'kilo_user_id = $1',
-  audienceUserQuery: 'kilo_user_id = $1',
-  usageEnrichedUserQuery: 'kilo_user_id = $1',
-  usageEnrichedOrgQuery: 'organization_id = $1',
-  orbCustomerUserQuery: 'kilo_user_id = $1',
-  microdollarJournalUserQuery: 'kilo_user_id = $1',
-  microdollarJournalOrgQuery: 'organization_id = $1',
-  securityFindingUserQuery: 'kilo_user_id = $1',
-  securityFindingOrgQuery: 'organization_id = $1',
-  sourceEmbeddingUserQuery: 'kilo_user_id = $1',
-  sourceEmbeddingOrgQuery: 'organization_id = $1',
-  platformIntegrationUserQuery: 'kilo_user_id = $1',
-  platformIntegrationOrgQuery: 'organization_id = $1',
-  externalUsageDailyUserQuery: 'kilo_user_id = $1',
-  externalUsageDailyOrgQuery: 'organization_id = $1',
-  microdollarUsageHourlyUserQuery: 'kilo_user_id = $1',
-  microdollarUsageHourlyOrgQuery: 'organization_id = $1',
-  usageDailyUserQuery: 'kilo_user_id = $1',
-  usageDailyOrgQuery: 'organization_id = $1',
-  userAuthProviderUserQuery: 'kilo_user_id = $1',
-  warehouseProfileQuery: 'user_id = $1',
-};

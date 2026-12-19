@@ -1,4 +1,3 @@
-import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import {
   UsageRecordRequestSchema,
   toUsageRecordWireBody,
@@ -16,6 +15,7 @@ import {
 } from './publish-auth';
 import { handlePublishEnkryptUsage } from './publish-enkrypt-usage';
 import { handlePublishExaUsage } from './publish-exa-usage';
+import { errorName, errorResponse, readBoundedJsonBody } from './publish-body';
 import { schemaRejectionDetails } from './rejection-diagnostics';
 import { RESOURCE_METADATA_PATH } from './sts';
 
@@ -76,37 +76,6 @@ function exceedsUtf8ByteLimit(text: string, limit: number): boolean {
   return false;
 }
 
-function errorResponse(error: string, status: number): Response {
-  return Response.json({ error }, { status });
-}
-
-async function readUsageBody(request: Request) {
-  if (!request.body) {
-    logSafely('warn', () => ({ event: 'usage_ingest_rejected', category: 'missing_body' }));
-    return { error: errorResponse('Invalid JSON', 400) };
-  }
-
-  // Track the current stage so the catch can classify failures without logging error text.
-  let category = 'body_read_failure';
-  try {
-    const result = await readBoundedStream(
-      request.body as ReadableStream<Uint8Array>,
-      MAX_USAGE_BYTES
-    );
-    if (!result.ok) {
-      return { error: errorResponse('Usage payload too large', 413) };
-    }
-    category = 'invalid_utf8';
-    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(result.bytes);
-    category = 'malformed_json';
-    const value: unknown = JSON.parse(text);
-    return { value, byteLength: result.bytes.byteLength };
-  } catch {
-    logSafely('warn', () => ({ event: 'usage_ingest_rejected', category }));
-    return { error: errorResponse('Invalid JSON', 400) };
-  }
-}
-
 async function handlePublishUsage(
   request: Request,
   env: Env,
@@ -116,8 +85,10 @@ async function handlePublishUsage(
   const auth = await authorizePublish(request, env, '/usage', ctx);
   if (auth instanceof Response) return auth;
 
-  const body = await readUsageBody(request);
-  if (body.error) return body.error;
+  const body = await readBoundedJsonBody(request, MAX_USAGE_BYTES, category =>
+    logSafely('warn', () => ({ event: 'usage_ingest_rejected', category }))
+  );
+  if (!body.ok) return body.response;
   const result = UsageRecordRequestSchema.safeParse(body.value);
   if (!result.success) {
     logSafely('warn', () => ({
@@ -239,10 +210,6 @@ async function finishSend(send: StartedSend, usageId: string): Promise<Response>
 type SendOutcome = 'accepted' | 'unavailable' | 'not_configured' | 'unregistered';
 type SendResult = { outcome: SendOutcome; durationMs?: number; errorName?: string };
 type Winner = 'main' | 'hedge' | 'none';
-
-function errorName(error: unknown): string {
-  return error instanceof Error ? error.name : typeof error;
-}
 
 function unavailable(startedAt: number, error: unknown): SendResult {
   return {

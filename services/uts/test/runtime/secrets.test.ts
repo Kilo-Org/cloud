@@ -117,6 +117,22 @@ describe('readUtsSecrets', () => {
     expect(readLine).not.toContain(DEVICE_KEY);
   });
 
+  it('never reads the retired Play Integrity service account key from the STS bundle', async () => {
+    const sts = stsBinding(
+      okBundle({ ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY: 'retired-key-fixture' })
+    );
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const read = await readUtsSecrets(sourcesEnv(sts.binding), PRODUCTION, lifetime());
+    expect(read).toMatchObject({ status: 'read' });
+    if (read.status !== 'read') return;
+    expect(read.values).not.toHaveProperty('ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY');
+    const readLine = log.mock.calls
+      .map(([line]) => String(line))
+      .find(line => line.includes('uts.secrets.read'));
+    expect(readLine).toBeDefined();
+    expect(readLine).not.toContain('ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY');
+  });
+
   it('answers unavailable when STS has no bundle for a cold isolate', async () => {
     vi.useFakeTimers();
     const sts = stsBinding(UNAVAILABLE);
@@ -193,6 +209,20 @@ describe('the local bundle of a development run', () => {
     expect(await readUtsSecrets(local, config, lifetime())).toEqual({
       status: 'read',
       values: { SIGNIN_GITHUB_CLIENT_SECRET: 'local-github-fixture' },
+    });
+  });
+
+  it('carries the development-only Play Integrity stand-in key in UTS_LOCAL_SECRETS', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const { STS: _sts, ...local } = {
+      ...sourcesEnv(stsBinding(UNAVAILABLE).binding),
+      UTS_LOCAL_SECRETS: JSON.stringify({
+        ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY: 'stand-in-key-fixture',
+      }),
+    };
+    expect(await readUtsSecrets(local, config, lifetime())).toEqual({
+      status: 'read',
+      values: { ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY: 'stand-in-key-fixture' },
     });
   });
 

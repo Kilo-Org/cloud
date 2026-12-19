@@ -28,8 +28,8 @@ function entryKey(sessionID: string, hash: string): string {
 /**
  * Attachment bodies retained across snapshot reads, keyed by session and content hash. The
  * budget counts the retained UTF-16 body text over every session of one client plus the keys of
- * each entry, so an empty body still costs its keys. The oldest entries go first (insertion
- * order), and a session's entries leave together when it closes.
+ * each entry, so an empty body still costs its keys. The least recently read entries are evicted
+ * first, and a session's entries leave together when it closes.
  */
 export class NativeSnapshotBlobCache {
   private readonly entries = new Map<string, Entry>();

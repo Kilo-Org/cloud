@@ -9,7 +9,13 @@ import {
 } from '../../../packages/worker-utils/src/environment-setup-authority';
 import { SETUP_SCRIPT_LIMITS } from '../../../packages/worker-utils/src/setup-script';
 import { assertInputMatchesSchema, callCatalogEndpoint, MAX_RESULT_BYTES } from './call';
-import { JsonRpcFailure, UnknownToolFailure, type Catalog, type ForwardedAuth } from './types';
+import {
+  JsonRpcFailure,
+  ProtocolAuthorityFailure,
+  UnknownToolFailure,
+  type Catalog,
+  type ForwardedAuth,
+} from './types';
 import type { TraceContext } from './trace';
 
 const ENVIRONMENT_SETUP_MUTATION_RESULT_BYTES =
@@ -152,13 +158,15 @@ export async function runEnvironmentSetupTool(options: {
   const operation = environmentSetupOperationByName.get(name);
   if (!operation) throw new UnknownToolFailure('Unknown environment setup tool.');
   const authority = auth.cloudAgentAuthority;
+  if (!authority?.environmentSetup) {
+    throw new UnknownToolFailure(`Unknown tool "${name}".`);
+  }
   if (
-    !authority?.environmentSetup ||
     authority.ownerId !== auth.kiloUserId ||
     authority.organizationId !== (auth.organizationId ?? null) ||
     authority.expiresAt <= Math.floor(Date.now() / 1000)
   ) {
-    throw new JsonRpcFailure(-32602, 'Environment setup authority required.');
+    throw new ProtocolAuthorityFailure('Environment setup authority required.');
   }
   const inputSchema = setupToolInputSchema(authority, operation.procedure);
   const path = environmentSetupProcedure(operation.procedure);

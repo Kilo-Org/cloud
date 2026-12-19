@@ -1,6 +1,5 @@
 import type { AgentMemory, PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
 import { MAX_MEMORY_COUNT, MAX_MEMORY_NOTE_LENGTH } from '@/src/shared/agent-memories';
-import { AgentMemoryStoreFullError } from '@/src/shared/agent-memories-storage';
 
 export const MEMORY_DELETE_PREVIEW_LENGTH = 40;
 export const MEMORY_DRAFT_PREVIEW_LINE_COUNT = 3;
@@ -11,8 +10,6 @@ export type SaveCardView =
   | { kind: 'full' }
   | { kind: 'saveError'; message: string }
   | { kind: 'draft' };
-
-export type SaveErrorClassification = 'full' | 'retryable';
 
 const collapseWhitespace = (value: string): string => value.trim().replaceAll(/\s+/g, ' ');
 
@@ -87,16 +84,6 @@ export const deriveNoteCharacterCount = (note: string) => ({
   count: note.length,
   max: MAX_MEMORY_NOTE_LENGTH,
 });
-
-export const classifySaveError = (error: unknown): SaveErrorClassification => {
-  if (error instanceof AgentMemoryStoreFullError) {
-    return 'full';
-  }
-  if (error instanceof Error && error.name === 'AgentMemoryStoreFullError') {
-    return 'full';
-  }
-  return 'retryable';
-};
 
 export const deriveSaveCardState = ({
   isLoaded,

@@ -164,6 +164,20 @@ describe('MCP 2026-07-28 dual-era stateless protocol', () => {
       HEADER_MISMATCH_ERROR_CODE
     );
 
+    // Unexpected Mcp-Param-Path when arguments is omitted entirely -> 400 HeaderMismatch (-32020)
+    const missingArgsParam = await handler(
+      modernRequest(
+        'tools/call',
+        { name: 'call' },
+        { 'Mcp-Name': 'call', 'Mcp-Param-Path': 'organizations.list' }
+      ),
+      AUTH
+    );
+    expect(missingArgsParam.status).toBe(400);
+    expect(((await missingArgsParam.json()) as { error: { code: number } }).error.code).toBe(
+      HEADER_MISMATCH_ERROR_CODE
+    );
+
     // Exact match -> 200 OK with resultType: "complete"
     const ok = await handler(
       modernRequest(
@@ -232,6 +246,36 @@ describe('MCP 2026-07-28 dual-era stateless protocol', () => {
     const modernPing = await handler(modernRequest('ping'), AUTH);
     expect(modernPing.status).toBe(404);
     expect(((await modernPing.json()) as { error: { code: number } }).error.code).toBe(-32601);
+
+    // 2026-07-28 notifications (no id) return 202 Accepted with empty body, never a JSON-RPC error
+    const modernNotification = await handler(
+      new Request('https://mcp.kiloapps.io/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'MCP-Protocol-Version': MODERN_PROTOCOL_VERSION,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: {} }),
+      }),
+      AUTH
+    );
+    expect(modernNotification.status).toBe(202);
+    expect(await modernNotification.text()).toBe('');
+
+    // Explicit legacy protocol header on server/discover does not treat request as 2026-07-28
+    const legacyDiscover = await handler(
+      new Request('https://mcp.kiloapps.io/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'MCP-Protocol-Version': '2025-11-25',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 77, method: 'server/discover' }),
+      }),
+      AUTH
+    );
+    expect(legacyDiscover.status).toBe(200);
+    expect(((await legacyDiscover.json()) as { error: { code: number } }).error.code).toBe(-32601);
 
     // Missing _meta or required _meta fields on 2026-07-28 return HTTP 400 + -32602 (SEP-2575)
     const missingMeta = await handler(

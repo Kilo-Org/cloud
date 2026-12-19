@@ -1023,10 +1023,6 @@ export function failUnreconciledServingPairStatements(
     now?: number;
   }
 ): D1PreparedStatement[] {
-  const nowMs = input.now ?? Date.now();
-  const at = iso(nowMs);
-  const closeId = `close:${input.requestId}`;
-  const reason = SERVING_RECONCILE_INCOMPLETE_REASON;
   const pairJson = pairPlan(input.pairs);
   // Still unproven: an attempted pair still has a live display row and no serving profile.
   // Each probe is a covering pair-index seek plus one profile primary-key probe.
@@ -1048,106 +1044,13 @@ export function failUnreconciledServingPairStatements(
         AND serving.status = 'ready' AND serving.run_id IS NOT NULL AND serving.run_id <> ''
     )
   )`;
-  // Every other statement only fires for the close this function wrote.
-  const closedHere = `EXISTS (
-    SELECT 1 FROM paid_benchmark_requests AS closed
-    WHERE closed.id = ? AND closed.status = 'failed' AND closed.failure_reason = ?
-  )`;
-  return [
-    db
-      .prepare(
-        `UPDATE paid_benchmark_requests
-        SET status = 'failed', failure_reason = ?, failure_retryable = 1, updated_at = ?
-        WHERE id = ? AND status IN ('preparing', 'active') AND ${unproven}`
-      )
-      .bind(
-        reason,
-        at,
-        input.requestId,
-        pairJson,
-        input.requestId,
-        input.router,
-        input.engineIdentity,
-        input.repetitions
-      ),
-    db
-      .prepare(
-        `UPDATE benchmark_case_payers SET status = 'detached', reason = ?, updated_at = ?
-        WHERE request_id = ? AND status = 'eligible' AND ${closedHere}`
-      )
-      .bind(reason, at, input.requestId, input.requestId, reason),
-    db
-      .prepare(
-        `UPDATE benchmark_case_runs
-        SET status = 'cancelled', failure_reason = ?, settled_at = ?, settlement_id = ?,
-          updated_at = ?
-        WHERE status IN ('queued', 'running') AND platform_covered = 0
-          AND EXISTS (
-            SELECT 1 FROM paid_benchmark_request_cases AS mine
-            WHERE mine.engine_identity = benchmark_case_runs.engine_identity
-              AND mine.model = benchmark_case_runs.model
-              AND mine.variant = benchmark_case_runs.variant
-              AND mine.rep = benchmark_case_runs.rep
-              AND mine.case_id = benchmark_case_runs.case_id
-              AND mine.request_id = ?
-          )
-          -- Another live payer or an eligible other payer keeps the generation.
-          AND NOT EXISTS (
-            SELECT 1 FROM paid_benchmark_request_cases AS other
-            JOIN paid_benchmark_requests AS other_request ON other_request.id = other.request_id
-            WHERE other.engine_identity = benchmark_case_runs.engine_identity
-              AND other.model = benchmark_case_runs.model
-              AND other.variant = benchmark_case_runs.variant
-              AND other.rep = benchmark_case_runs.rep
-              AND other.case_id = benchmark_case_runs.case_id
-              AND other.status IN ('queued', 'running')
-              AND other_request.status = 'active' AND other.request_id <> ?
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM benchmark_case_payers AS payer
-            WHERE payer.engine_identity = benchmark_case_runs.engine_identity
-              AND payer.model = benchmark_case_runs.model
-              AND payer.variant = benchmark_case_runs.variant
-              AND payer.rep = benchmark_case_runs.rep
-              AND payer.case_id = benchmark_case_runs.case_id
-              AND payer.generation = benchmark_case_runs.generation
-              AND payer.status = 'eligible' AND payer.request_id <> ?
-          )
-          AND ${closedHere}`
-      )
-      .bind(
-        reason,
-        at,
-        closeId,
-        at,
-        input.requestId,
-        input.requestId,
-        input.requestId,
-        input.requestId,
-        reason
-      ),
-    db
-      .prepare(
-        `INSERT INTO paid_benchmark_cancellations (
-          engine_identity, model, variant, rep, case_id, generation, executor_run_id,
-          executor_token, status, attempts, available_at, created_at, updated_at
-        )
-        SELECT engine_identity, model, variant, rep, case_id, generation, executor_run_id,
-          executor_token, 'pending', 0, ?, ?, ?
-        FROM benchmark_case_runs
-        WHERE status = 'cancelled' AND settlement_id = ?
-          AND executor_run_id IS NOT NULL AND executor_token IS NOT NULL
-          AND ${closedHere}
-        ON CONFLICT DO NOTHING`
-      )
-      .bind(nowMs, nowMs, nowMs, closeId, input.requestId, reason),
-    db
-      .prepare(
-        `UPDATE paid_benchmark_request_cases SET status = 'failed', reason = ?, updated_at = ?
-        WHERE request_id = ? AND status IN ('queued', 'running') AND ${closedHere}`
-      )
-      .bind(reason, at, input.requestId, input.requestId, reason),
-  ];
+  return guardedPaidRequestFailStatements(db, {
+    requestId: input.requestId,
+    reason: SERVING_RECONCILE_INCOMPLETE_REASON,
+    guardSql: unproven,
+    guardParams: [pairJson, input.requestId, input.router, input.engineIdentity, input.repetitions],
+    now: input.now,
+  });
 }
 
 /**
@@ -3910,12 +3813,12 @@ export function decodeProgressCursor(cursor: string): [string, string, string, n
 }
 
 /**
- * Per-case usage for one request, merging this request's own user receipts and Kilo's
- * cover of the cases it shares. Covered receipts carry no paying pool request, so shared
- * coverage is found by case key through a materialized pair skip-scan gated to this
- * request's genuinely non-reused pairs; unrelated covered receipts are never scanned.
+ * Shared recursive pair skip-scan over the requested rows' staged cases. Materializes only
+ * `(request_id, engine_identity, model, variant)` pairs that have both a live staged row
+ * and at least one covered receipt, so unrelated historical receipts are never scanned.
+ * Both the request progress reader and the admin coverage query use this exact CTE.
  */
-export function perCaseUsageCoverageSql(requestFilterSql: string): string {
+export function paidCoveragePairsCteSql(requestFilterSql: string): string {
   return `WITH RECURSIVE req_pairs(request_id, engine_identity, model, variant) AS (
     SELECT r.id, first_rc.engine_identity, first_rc.model, first_rc.variant
     FROM paid_benchmark_requests AS r
@@ -3964,7 +3867,17 @@ export function perCaseUsageCoverageSql(requestFilterSql: string): string {
         AND u0.model = p.model
         AND u0.variant = p.variant
     )
-  )
+  )`;
+}
+
+/**
+ * Per-case usage for one request, merging this request's own user receipts and Kilo's
+ * cover of the cases it shares. Covered receipts carry no paying pool request, so shared
+ * coverage is found by case key through a materialized pair skip-scan gated to this
+ * request's genuinely non-reused pairs; unrelated covered receipts are never scanned.
+ */
+export function perCaseUsageCoverageSql(requestFilterSql: string): string {
+  return `${paidCoveragePairsCteSql(requestFilterSql)}
   SELECT usage.engine_identity, usage.model, usage.variant, usage.rep,
     usage.case_id, COUNT(*) AS billed,
     COALESCE(SUM(usage.microdollars), 0) AS billed_microdollars,

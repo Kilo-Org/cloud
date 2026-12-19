@@ -324,14 +324,14 @@ describe('POST /api/internal/glanceable-agents-snapshot', () => {
   it.each([
     { blocked_at: new Date(0).toISOString(), blocked_reason: null },
     { blocked_at: null, blocked_reason: 'test block' },
-  ])('returns a generic 500 and warns once for a blocked account (%j)', async account => {
+  ])('returns a generic 403 and warns once for a blocked account (%j)', async account => {
     const refusalId = crypto.randomUUID();
     mockFetch.mockResolvedValue(ingestResponse(401, refusalId));
     mockAccountLookup.mockResolvedValue(account);
 
     const response = await POST(request());
 
-    expect(response.status).toBe(500);
+    expect(response.status).toBe(403);
     expect(await response.text()).toBe('');
     expect([...response.headers]).toEqual([]);
     expect(mockAccountLookup).toHaveBeenCalledTimes(1);
@@ -348,7 +348,7 @@ describe('POST /api/internal/glanceable-agents-snapshot', () => {
         upstreamStatus: 401,
         refusalId,
         classification: 'account_blocked',
-        status: 500,
+        status: 403,
       })
     );
     expect(console.error).not.toHaveBeenCalled();

@@ -13,6 +13,7 @@ import type {
 } from '@kilocode/cloud-agent-profile';
 import { normalizeRepoFullName } from '@kilocode/cloud-agent-profile';
 import type { SandboxBillingInput } from '../container-usage-context.js';
+import type { SandboxId } from '../types.js';
 import type { FreshBillingAdmission, LiveBuildAdmission } from '../v1/admission.js';
 import type { ProviderBillingAdmission } from '../sandbox-control/provider.js';
 import { getContainerCapacityFailureReason } from '../container-concurrency.js';
@@ -150,11 +151,11 @@ export type CoordinatorDeps = {
   billingInput(input: {
     owner: EnvironmentReference['owner'];
     actorUserId: string;
-    sandboxId: string;
+    sandboxId: SandboxId;
     buildId: string;
   }): SandboxBillingInput;
   /** The builder container DO name of this environment (`builderSandboxId`). */
-  builderSandboxId: string;
+  builderSandboxId: SandboxId;
   /** Null when snapshot builds can run for this owner; otherwise why not. */
   unsupportedReason(owner: EnvironmentReference['owner']): string | null;
   log(message: string, fields: Record<string, string | number | boolean | null | undefined>): void;

@@ -366,6 +366,35 @@ export function caseCostMicrodollars(input: {
 
 // --- reuse and admission reads -------------------------------------------------------
 
+type PaidSlotFilters = { caseIds?: boolean; reps?: boolean };
+
+/**
+ * Shared slot eligibility predicate for one concrete pair. Placeholders bind in order:
+ * router, engine identity, repetitions, model, variant, optional case list, optional
+ * repetition list, then the minimum-revision map. Both reuse and pending-output reads use
+ * this exact predicate so their guards cannot drift.
+ */
+export function paidSlotEligibilitySql(filters: PaidSlotFilters = {}): string {
+  const caseFilter = filters.caseIds
+    ? ` AND source.case_id IN (SELECT value FROM json_each(?))`
+    : '';
+  const repFilter = filters.reps ? ` AND source.rep IN (SELECT value FROM json_each(?))` : '';
+  return `
+      AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
+      AND run.router = ? AND run.engine_identity = ?
+      AND source.rep < ?
+      AND source.model = ? AND source.variant = ?${caseFilter}${repFilter}
+      AND NOT EXISTS (
+        SELECT 1 FROM benchmark_profiles AS profile
+        WHERE profile.router = run.router AND profile.engine_identity = run.engine_identity
+          AND profile.repetitions = run.repetitions AND profile.model = source.model
+          AND profile.variant = source.variant AND profile.invalidated_at IS NOT NULL
+          AND run.started_at < profile.invalidated_at
+      )
+      AND NOT EXISTS (SELECT 1 FROM json_each(?) AS minimum
+        WHERE minimum.key = source.case_id AND source.prompt_revision < minimum.value)`;
+}
+
 /**
  * Valid stored draws for one concrete pair at this engine identity, restricted to the
  * repetitions the plan measures, the case minimum revisions and the profile invalidation
@@ -378,11 +407,7 @@ export function caseCostMicrodollars(input: {
  * both filters (router, engine identity, repetitions, model, variant, the case list, the
  * repetition list and the minimum-revision map), six with no filter, seven with exactly one.
  */
-export function paidReuseDrawsSql(filters: { caseIds?: boolean; reps?: boolean } = {}): string {
-  const caseFilter = filters.caseIds
-    ? ` AND source.case_id IN (SELECT value FROM json_each(?))`
-    : '';
-  const repFilter = filters.reps ? ` AND source.rep IN (SELECT value FROM json_each(?))` : '';
+export function paidReuseDrawsSql(filters: PaidSlotFilters = {}): string {
   return `
   WITH ranked AS (
     SELECT source.case_id, source.rep, source.cost_usd,
@@ -393,21 +418,8 @@ export function paidReuseDrawsSql(filters: { caseIds?: boolean; reps?: boolean }
     -- Seek compatible slots by the slot index, then probe the run by primary key.
     FROM case_results AS source
     CROSS JOIN benchmark_runs AS run
-    WHERE run.id = source.run_id
-      AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
-      AND run.router = ? AND run.engine_identity = ?
-      AND source.rep < ?
-      AND source.model = ? AND source.variant = ?${caseFilter}${repFilter}
+    WHERE run.id = source.run_id${paidSlotEligibilitySql(filters)}
       AND source.error IS NULL AND source.timed_out = 0 AND source.exit_code = 0
-      AND NOT EXISTS (
-        SELECT 1 FROM benchmark_profiles AS profile
-        WHERE profile.router = run.router AND profile.engine_identity = run.engine_identity
-          AND profile.repetitions = run.repetitions AND profile.model = source.model
-          AND profile.variant = source.variant AND profile.invalidated_at IS NOT NULL
-          AND run.started_at < profile.invalidated_at
-      )
-      AND NOT EXISTS (SELECT 1 FROM json_each(?) AS minimum
-        WHERE minimum.key = source.case_id AND source.prompt_revision < minimum.value)
   )
   SELECT case_id, rep, cost_usd FROM ranked WHERE reuse_rank = 1`;
 }
@@ -421,35 +433,18 @@ export function paidReuseDrawsSql(filters: { caseIds?: boolean; reps?: boolean }
  * false charge; this query mirrors that eligibility exactly (same run/engine/invalidation and
  * minimum-revision guards, valid exit code, no output already graded for that slot).
  */
-export function paidPendingOutputsSql(filters: { caseIds?: boolean; reps?: boolean } = {}): string {
-  const caseFilter = filters.caseIds
-    ? ` AND source.case_id IN (SELECT value FROM json_each(?))`
-    : '';
-  const repFilter = filters.reps ? ` AND source.rep IN (SELECT value FROM json_each(?))` : '';
+export function paidPendingOutputsSql(filters: PaidSlotFilters = {}): string {
   return `
   SELECT DISTINCT source.case_id, source.rep
   FROM pending_decider_outputs AS source
   CROSS JOIN benchmark_runs AS run
-  WHERE run.id = source.run_id
-    AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
-    AND run.router = ? AND run.engine_identity = ?
-    AND source.rep < ?
-    AND source.model = ? AND source.variant = ?${caseFilter}${repFilter}
-    AND NOT EXISTS (
-      SELECT 1 FROM benchmark_profiles AS profile
-      WHERE profile.router = run.router AND profile.engine_identity = run.engine_identity
-        AND profile.repetitions = run.repetitions AND profile.model = source.model
-        AND profile.variant = source.variant AND profile.invalidated_at IS NOT NULL
-        AND run.started_at < profile.invalidated_at
-    )
+  WHERE run.id = source.run_id${paidSlotEligibilitySql(filters)}
     AND CASE WHEN json_valid(source.payload) THEN
       json_type(source.payload, '$.result.exitCode') = 'integer'
       AND json_extract(source.payload, '$.result.exitCode') = 0
       AND json_type(source.payload, '$.result.timedOut') = 'false'
       AND json_extract(source.payload, '$.result.unavailableModelId') IS NULL
     ELSE 0 END
-    AND NOT EXISTS (SELECT 1 FROM json_each(?) AS minimum
-      WHERE minimum.key = source.case_id AND source.prompt_revision < minimum.value)
     AND NOT EXISTS (
       SELECT 1 FROM case_results AS graded
       WHERE graded.run_id = source.run_id AND graded.model = source.model
@@ -502,33 +497,45 @@ export async function readPlatformRequestedPairs(
 
 export type StoredDraw = { case_id: string; rep: number; cost_usd: number | null };
 
-export async function readPairStoredDraws(
-  db: D1Database,
-  input: {
-    router: AutoRouter;
-    engineIdentity: string;
-    repetitions: number;
-    pair: BenchmarkPair;
-    minimumRevisions: Record<string, number>;
-    /** Restrict to a staging slice; a maximal plan must not rescan the pair per batch. */
-    caseIds?: readonly string[];
-    reps?: readonly number[];
-  }
-): Promise<StoredDraw[]> {
+type PaidPairSlotInput = {
+  router: AutoRouter;
+  engineIdentity: string;
+  repetitions: number;
+  pair: BenchmarkPair;
+  minimumRevisions: Record<string, number>;
+  caseIds?: readonly string[];
+  reps?: readonly number[];
+};
+
+function paidSlotFilters(input: PaidPairSlotInput): PaidSlotFilters {
+  return {
+    caseIds: (input.caseIds?.length ?? 0) > 0,
+    reps: (input.reps?.length ?? 0) > 0,
+  };
+}
+
+function paidSlotBindings(input: PaidPairSlotInput): Array<string | number> {
   const caseIds = input.caseIds ?? [];
   const reps = input.reps ?? [];
+  return [
+    input.router,
+    input.engineIdentity,
+    input.repetitions,
+    input.pair.model,
+    variantToStorage(input.pair.variant),
+    ...(caseIds.length > 0 ? [JSON.stringify(caseIds)] : []),
+    ...(reps.length > 0 ? [JSON.stringify(reps)] : []),
+    JSON.stringify(input.minimumRevisions),
+  ];
+}
+
+export async function readPairStoredDraws(
+  db: D1Database,
+  input: PaidPairSlotInput
+): Promise<StoredDraw[]> {
   const rows = await db
-    .prepare(paidReuseDrawsSql({ caseIds: caseIds.length > 0, reps: reps.length > 0 }))
-    .bind(
-      input.router,
-      input.engineIdentity,
-      input.repetitions,
-      input.pair.model,
-      variantToStorage(input.pair.variant),
-      ...(caseIds.length > 0 ? [JSON.stringify(caseIds)] : []),
-      ...(reps.length > 0 ? [JSON.stringify(reps)] : []),
-      JSON.stringify(input.minimumRevisions)
-    )
+    .prepare(paidReuseDrawsSql(paidSlotFilters(input)))
+    .bind(...paidSlotBindings(input))
     .all<StoredDraw>();
   return rows.results;
 }
@@ -548,30 +555,11 @@ export type OpenCaseRun = {
 /** Slots whose only live evidence is a recoverable pending output (free, not a new job). */
 export async function readPairPendingOutputs(
   db: D1Database,
-  input: {
-    router: AutoRouter;
-    engineIdentity: string;
-    repetitions: number;
-    pair: BenchmarkPair;
-    minimumRevisions: Record<string, number>;
-    caseIds?: readonly string[];
-    reps?: readonly number[];
-  }
+  input: PaidPairSlotInput
 ): Promise<Array<{ case_id: string; rep: number }>> {
-  const caseIds = input.caseIds ?? [];
-  const reps = input.reps ?? [];
   const rows = await db
-    .prepare(paidPendingOutputsSql({ caseIds: caseIds.length > 0, reps: reps.length > 0 }))
-    .bind(
-      input.router,
-      input.engineIdentity,
-      input.repetitions,
-      input.pair.model,
-      variantToStorage(input.pair.variant),
-      ...(caseIds.length > 0 ? [JSON.stringify(caseIds)] : []),
-      ...(reps.length > 0 ? [JSON.stringify(reps)] : []),
-      JSON.stringify(input.minimumRevisions)
-    )
+    .prepare(paidPendingOutputsSql(paidSlotFilters(input)))
+    .bind(...paidSlotBindings(input))
     .all<{ case_id: string; rep: number }>();
   return rows.results;
 }

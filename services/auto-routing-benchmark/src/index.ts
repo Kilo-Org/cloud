@@ -54,6 +54,7 @@ async function runDailyPlatformSync(
   router: AutoRouter,
   production: ProductionAutoMetrics | null,
   errors: unknown[],
+  sweep: StepResult<string[]>,
   ctx?: ExecutionContext
 ): Promise<void> {
   const step = async <T>(name: string, run: () => Promise<T>): Promise<StepResult<T>> => {
@@ -75,7 +76,7 @@ async function runDailyPlatformSync(
     }
   };
 
-  const sweep = await step('sweep', () => sweepStaleRuns(env, ctx));
+  if (!sweep.ok) errors.push(new Error(`${router} sweep: ${sweep.error}`));
   const aliases = await step('subscriptions', () =>
     dailyReconcileSubscriptions(env, router, { ctx })
   );
@@ -325,21 +326,22 @@ export default {
       );
     }
     const isDaily = controller.cron === PLATFORM_SYNC_CRON;
-    let staleRunIds: string[] = [];
-    if (!isDaily) {
-      try {
-        staleRunIds = await sweepStaleRuns(env, ctx);
-      } catch (error) {
-        errors.push(error);
-        console.error(
-          JSON.stringify({
-            event: 'benchmark_scheduled_sweep_failed',
-            cron: controller.cron,
-            error: error instanceof Error ? error.message : String(error),
-          })
-        );
-      }
+    let sweep: StepResult<string[]>;
+    try {
+      sweep = { ok: true, value: await sweepStaleRuns(env, ctx) };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      sweep = { ok: false, error: message };
+      console.error(
+        JSON.stringify({
+          event: 'benchmark_scheduled_sweep_failed',
+          cron: controller.cron,
+          error: message,
+        })
+      );
+      if (!isDaily) errors.push(error);
     }
+    const staleRunIds = sweep.ok ? sweep.value : [];
     for (const router of AUTO_ROUTERS) {
       try {
         if (!isDaily) {
@@ -371,7 +373,7 @@ export default {
             })
           );
         } else {
-          await runDailyPlatformSync(controller.cron, env, router, production, errors, ctx);
+          await runDailyPlatformSync(controller.cron, env, router, production, errors, sweep, ctx);
         }
       } catch (error) {
         errors.push(error);

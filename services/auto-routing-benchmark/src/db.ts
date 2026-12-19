@@ -189,6 +189,49 @@ export function mapRunRow(row: RunRow): BenchmarkRun {
   };
 }
 
+export type ConfigPolicyRow = Pick<
+  typeof benchmarkConfig.$inferSelect,
+  | 'router'
+  | 'accuracy_noise_band'
+  | 'min_accuracy'
+  | 'production_token_profile'
+  | 'switch_horizon_turns'
+  | 'policy_overrides'
+  | 'policy_computed'
+>;
+
+/**
+ * Policy-only config projection for callers that need policy settings and a
+ * saved-config availability check, but not the model catalog itself. The
+ * EXISTS checks are bounded primary-key lookups on (router, model).
+ */
+export async function getConfigPolicyRow(
+  db: D1Database,
+  router: AutoRouter = 'efficient'
+): Promise<ConfigPolicyRow | null> {
+  const orm = drizzle(db);
+  const [row] = await orm
+    .select({
+      router: benchmarkConfig.router,
+      accuracy_noise_band: benchmarkConfig.accuracy_noise_band,
+      min_accuracy: benchmarkConfig.min_accuracy,
+      production_token_profile: benchmarkConfig.production_token_profile,
+      switch_horizon_turns: benchmarkConfig.switch_horizon_turns,
+      policy_overrides: benchmarkConfig.policy_overrides,
+      policy_computed: benchmarkConfig.policy_computed,
+    })
+    .from(benchmarkConfig)
+    .where(
+      and(
+        eq(benchmarkConfig.router, router),
+        sql`EXISTS (SELECT 1 FROM config_classifier_models AS c WHERE c.router = ${router})`,
+        sql`EXISTS (SELECT 1 FROM config_decider_models AS d WHERE d.router = ${router})`
+      )
+    )
+    .limit(1);
+  return row ?? null;
+}
+
 export async function getConfigRows(
   db: D1Database,
   router: AutoRouter = 'efficient'

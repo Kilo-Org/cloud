@@ -42,7 +42,9 @@ export const RETIRED_AUTH_STORAGE_KEY: LocalStorageKey = 'local:kiloAuth';
 
 /*
  * Set when the entry found the retired credential. Its unkeyed stores belong to that unknown
- * account, so the first UTS admission clears them instead of handing them to the next subject.
+ * account: on first UTS admission, stores whose owner matches the admitted subject are migrated to
+ * that account's keys, and other unowned stores are moved under QUARANTINED_STORAGE_PREFIX, never
+ * deleted, so they are not handed to the next subject.
  */
 export const LEGACY_ACCOUNT_FENCE_KEY: LocalStorageKey = 'local:kiloLegacyAccountFence';
 

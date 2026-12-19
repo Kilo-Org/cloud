@@ -1,5 +1,7 @@
 import type { AuditEvent } from '@kilocode/sts-contracts';
+import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { z } from 'zod';
+import type { OidcTokenBinding } from '../env';
 import { errorName } from './error-name';
 import { timedFetch } from './timed-fetch';
 
@@ -327,37 +329,17 @@ async function readBoundedBody(response: Response, limit: number): Promise<Uint8
     throw new InfisicalAuditFetchError('size');
   }
   if (response.body === null) return new Uint8Array();
-  // The platform types the body as `ReadableStream<unknown>`; the reader yields
-  // `unknown` and each chunk is checked before use.
-  const stream: ReadableStream<unknown> = response.body;
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!(value instanceof Uint8Array)) {
-        await reader.cancel();
-        throw new InfisicalAuditFetchError('body');
-      }
-      total += value.byteLength;
-      if (total > limit) {
-        await reader.cancel();
-        throw new InfisicalAuditFetchError('size');
-      }
-      chunks.push(value);
+    const result = await readBoundedStream(response.body, limit);
+    if (!result.ok) throw new InfisicalAuditFetchError('size');
+    return result.bytes;
+  } catch (error) {
+    if (error instanceof InfisicalAuditFetchError) throw error;
+    if (error instanceof TypeError && error.message === 'Expected a byte stream') {
+      throw new InfisicalAuditFetchError('body');
     }
-  } finally {
-    reader.releaseLock();
+    throw error;
   }
-  const joined = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    joined.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return joined;
 }
 
 /**
@@ -729,5 +711,70 @@ export function parseInfisicalJsonl(text: string): SanitizedInfisicalAuditLog[] 
 /** An error class name only; a URL or body could carry tenant data. */
 export function infisicalExportErrorDetail(error: unknown): string {
   if (error instanceof InfisicalAuditFetchError) return `${error.name}:${error.stage}`;
+  if (error instanceof InfisicalAuditAuthError) return error.detail;
   return errorName(error);
+}
+
+export const INFISICAL_JWT_AUTH_LOGIN_PATH = '/api/v1/auth/jwt-auth/login';
+const INFISICAL_JWT_AUTH_MAX_RESPONSE_BYTES = 64 * 1024;
+const JwtAuthLoginResponseSchema = z.object({ accessToken: z.string().min(1) });
+
+/** `detail` is a fixed code; it never carries a JWT, an access token, or a response body. */
+export class InfisicalAuditAuthError extends Error {
+  readonly detail: string;
+  constructor(detail: string) {
+    super(`Infisical OIDC login failed: ${detail}`);
+    this.name = 'InfisicalAuditAuthError';
+    this.detail = detail;
+  }
+}
+
+/** Exchanges the Worker's OIDC token for a short-lived Infisical access token (JWT Auth). */
+export async function exchangeInfisicalOidcToken(
+  baseUrl: string,
+  identityId: string,
+  oidc: OidcTokenBinding,
+  http: typeof fetch
+): Promise<string> {
+  let jwt: string;
+  try {
+    jwt = await oidc.getToken();
+  } catch {
+    throw new InfisicalAuditAuthError('oidc_get_token_failed');
+  }
+  if (jwt.trim() === '') throw new InfisicalAuditAuthError('oidc_token_empty');
+
+  const url = `${baseUrl.replace(/\/+$/, '')}${INFISICAL_JWT_AUTH_LOGIN_PATH}`;
+  try {
+    return await timedFetch(
+      http,
+      url,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ identityId, jwt }),
+      },
+      INFISICAL_AUDIT_TIMEOUT_MS,
+      'Infisical OIDC login',
+      async response => {
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => undefined);
+          throw new InfisicalAuditAuthError(`oidc_login_http_${response.status}`);
+        }
+        let payload: unknown;
+        try {
+          const bytes = await readBoundedBody(response, INFISICAL_JWT_AUTH_MAX_RESPONSE_BYTES);
+          payload = JSON.parse(new TextDecoder().decode(bytes));
+        } catch {
+          throw new InfisicalAuditAuthError('oidc_login_invalid_response');
+        }
+        const parsed = JwtAuthLoginResponseSchema.safeParse(payload);
+        if (!parsed.success) throw new InfisicalAuditAuthError('oidc_login_invalid_response');
+        return parsed.data.accessToken;
+      }
+    );
+  } catch (error) {
+    if (error instanceof InfisicalAuditAuthError) throw error;
+    throw new InfisicalAuditAuthError('oidc_login_fetch_failed');
+  }
 }

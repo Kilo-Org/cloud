@@ -932,6 +932,13 @@
       "when": 1797628800000,
       "tag": "0132_network_email_start_attestations_day_window_idx",
       "breakpoints": true
+    },
+    {
+      "idx": 133,
+      "version": "7",
+      "when": 1797629200000,
+      "tag": "0133_gate_passes_open_session_action_idx",
+      "breakpoints": true
     }
   ]
 }

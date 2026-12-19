@@ -1,11 +1,14 @@
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
+import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { resolveSecurityAgentModels } from '../types.js';
 import {
   claimRowsForOwner,
+  getSecurityFindingsByIds,
   parseSecurityConfig,
   reconcileStaleAnalysisQueueRows,
+  updateQueueFromPending,
 } from './queries.js';
 
 const dialect = new PgDialect();
@@ -16,6 +19,7 @@ function createClaimDb(responses: Array<{ rows: unknown[] }>) {
   });
   const tx = { execute };
   const db = {
+    execute,
     transaction: vi.fn(async (callback: (transaction: typeof tx) => Promise<unknown>) =>
       callback(tx)
     ),
@@ -303,6 +307,84 @@ describe('claimRowsForOwner', () => {
     expect(result.rows).toEqual([]);
     expect(result.isAgentEnabled).toBe(true);
     expect(result.config.auto_analysis_enabled).toBe(true);
+  });
+});
+
+describe('updateQueueFromPending', () => {
+  it('guards releases from clearing the unconfirmed registration marker', async () => {
+    const { db, execute } = createClaimDb([{ rows: [{ attempt_count: 0 }] }]);
+
+    const result = await updateQueueFromPending(db, {
+      rowId: 'queue-row-1',
+      claimToken: 'claim-token',
+      status: 'queued',
+      failureCode: null,
+      errorMessage: null,
+      incrementAttempt: false,
+      nextRetryAt: null,
+      preserveUnconfirmedRegistrationMarker: true,
+    });
+
+    expect(result).toEqual({ updated: true, attemptCount: 0 });
+    expect(execute).toHaveBeenCalledTimes(1);
+    const query = render(execute, 0);
+    expect(query.sql).toContain('failure_code IS DISTINCT FROM');
+    expect(query.sql).toContain("failure_code IS DISTINCT FROM 'START_CALL_AMBIGUOUS'");
+    expect(query.sql).toContain('last_error_redacted IS DISTINCT FROM');
+    expect(query.params).toContain(true);
+    expect(query.params).toContain(UNCONFIRMED_SESSION_REGISTRATION_MESSAGE);
+  });
+
+  it('does not guard ordinary queue transitions', async () => {
+    const { db, execute } = createClaimDb([{ rows: [{ attempt_count: 1 }] }]);
+
+    await updateQueueFromPending(db, {
+      rowId: 'queue-row-1',
+      claimToken: 'claim-token',
+      status: 'failed',
+      failureCode: 'INVALID_CONFIG',
+      errorMessage: 'invalid configuration',
+      incrementAttempt: true,
+      nextRetryAt: null,
+    });
+
+    const query = render(execute, 0);
+    expect(query.sql).toContain('failure_code IS DISTINCT FROM');
+    expect(query.params).toContain(false);
+  });
+});
+
+describe('getSecurityFindingsByIds', () => {
+  function createFindingDb(rows: unknown[]) {
+    const where = vi.fn(async (_condition: SQL) => rows);
+    const from = vi.fn(() => ({ where }));
+    const select = vi.fn(() => ({ from }));
+    return { db: { select } as never, select, where };
+  }
+
+  it('returns an empty map without querying for empty input', async () => {
+    const { db, select } = createFindingDb([]);
+
+    const result = await getSecurityFindingsByIds(db, []);
+
+    expect(result.size).toBe(0);
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it('deduplicates ids and loads findings in a single query', async () => {
+    const rows = [{ id: 'finding-1' }, { id: 'finding-2' }];
+    const { db, select, where } = createFindingDb(rows);
+
+    const result = await getSecurityFindingsByIds(db, ['finding-1', 'finding-2', 'finding-1']);
+
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(where).toHaveBeenCalledTimes(1);
+    const query = dialect.sqlToQuery(where.mock.calls[0]![0]);
+    expect(query.sql).toContain('"security_findings"."id" in');
+    expect(query.params).toEqual(['finding-1', 'finding-2']);
+    expect(result.size).toBe(2);
+    expect(result.get('finding-1')).toBe(rows[0]);
+    expect(result.get('finding-2')).toBe(rows[1]);
   });
 });
 

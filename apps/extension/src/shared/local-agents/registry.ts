@@ -1,8 +1,8 @@
 /* eslint-disable max-lines, typescript-eslint/consistent-type-definitions -- One storage record holds the controllers, the refused controllers and the stopped handles, and every write must keep all three; AGENTS.md prefers type over interface. */
 import { z } from 'zod';
+import { createSerialAsyncChain } from '../serial-async-chain';
 import type { LocalAgentTransport } from './envelope';
 import { LocalAgentRpcError, LOCAL_AGENT_ERROR_CODES } from './jsonrpc';
-import { createSerialTaskQueue } from './storage';
 import type { LocalAgentStorageArea } from './storage';
 
 /*
@@ -208,7 +208,7 @@ export const createLocalAgentControllerRegistry = ({
   now: () => number;
   storage: LocalAgentStorageArea;
 }): LocalAgentControllerRegistry => {
-  const runExclusive = createSerialTaskQueue();
+  const runExclusive = createSerialAsyncChain();
   let cache: RegistrySnapshot | null = null;
   let generation = 0;
   let pendingLoad: { generation: number; promise: Promise<RegistrySnapshot> } | null = null;
@@ -283,7 +283,7 @@ export const createLocalAgentControllerRegistry = ({
       | { next?: LocalAgentRegistryState; result: Value }
       | Promise<{ next?: LocalAgentRegistryState; result: Value }>
   ): Promise<Value> => {
-    const result = runExclusive(async (): Promise<Value> => {
+    const result = runExclusive.enqueue(async (): Promise<Value> => {
       const startGeneration = generation;
       const snapshot = await getSnapshot();
       const { next, result: value } = await task(snapshot);

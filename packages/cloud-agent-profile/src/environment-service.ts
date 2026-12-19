@@ -734,9 +734,12 @@ async function updateEnvironmentInternal(
         ? undefined
         : planRepositoriesUpdate(environment, input.repositories);
 
-    // Build inputs change when the submitted commands or plaintext variables
-    // differ from the stored ones, or when any secret is replaced or removed. A
-    // submitted secret value is never compared: the stored value is encrypted.
+    // Build inputs change when a repository update alters the plan, when the
+    // submitted commands, plaintext variables, or required hosts differ from
+    // the stored ones, when an environment secret is added, replaced, or
+    // removed, or when a network secret is upserted or a stored network-secret
+    // row is deleted. Submitted secret values are never compared: the stored
+    // values are encrypted.
     let buildInputsChanged =
       repositoriesUpdate?.changed === true ||
       (commands !== undefined && !sameStrings(commands, environment.commands));

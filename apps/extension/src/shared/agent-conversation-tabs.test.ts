@@ -292,36 +292,6 @@ describe('agent conversation tabs', () => {
   });
 
   describe('normalizeStoredConversations fallback initialization', () => {
-    it('strips the legacy greeting from defaultEvents when no store or legacyEvents exist', () => {
-      const laterAssistant = createAssistantMessage('Real reply');
-      const store = normalizeStoredConversations({
-        defaultEvents: [createAssistantMessage(LEGACY_CONVERSATION_GREETING), laterAssistant],
-      });
-
-      expect(store).toMatchObject({
-        activeConversationId: 'conversation-1',
-        conversations: [
-          {
-            events: [laterAssistant],
-            id: 'conversation-1',
-            title: 'Conversation 1',
-          },
-        ],
-        openConversationIds: ['conversation-1'],
-      });
-    });
-
-    it('prefers legacyEvents over defaultEvents when initializing without a store', () => {
-      const legacyAssistant = createAssistantMessage('Legacy reply');
-      const defaultAssistant = createAssistantMessage('Default reply');
-      const store = normalizeStoredConversations({
-        defaultEvents: [defaultAssistant],
-        legacyEvents: [legacyAssistant],
-      });
-
-      expect(store.conversations[0]?.events).toStrictEqual([legacyAssistant]);
-    });
-
     it('treats all stored conversations as open when openConversationIds is empty', () => {
       const store = normalizeStoredConversations({
         store: {

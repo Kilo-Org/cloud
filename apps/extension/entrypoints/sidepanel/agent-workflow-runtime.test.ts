@@ -451,48 +451,35 @@ describe('workflow navigateTab', () => {
 
   it('ignores onUpdated events where tab URL does not match target', async () => {
     resetMocks();
-    mocks.tabsGet.mockResolvedValueOnce({
-      id: 7,
-      status: 'loading',
-      url: 'https://other.example/',
-    });
-
     mocks.tabsUpdate.mockResolvedValueOnce({ id: 7 });
-
-    // Post-update re-read: tab is still loading, not at the target URL.
-    mocks.tabsGet.mockResolvedValueOnce({
-      id: 7,
-      status: 'loading',
-      url: 'https://other.example/',
-    });
-
-    // First onUpdated event: listener tabs.get returns an intermediate non-matching URL.
-    // Second onUpdated event: listener tabs.get returns the matching URL.
     mocks.tabsGet
-      .mockResolvedValueOnce({
-        id: 7,
-        status: 'complete',
-        url: 'https://other.example/intermediate',
-      })
-      .mockResolvedValueOnce({
-        id: 7,
-        status: 'complete',
-        url: 'https://example.com/dest',
-      });
+      .mockResolvedValueOnce({ id: 7, status: 'loading', url: 'https://other.example/' })
+      .mockResolvedValueOnce({ id: 7, status: 'loading', url: 'https://other.example/' })
+      .mockResolvedValueOnce({ id: 7, status: 'complete', url: 'https://other.example/' })
+      .mockResolvedValueOnce({ id: 7, status: 'complete', url: 'https://example.com/dest' });
 
     const navPromise = navigateTab(7, 'https://example.com/dest');
 
+    // Wait for the post-update re-read so updateApplied is true before firing events.
     await vi.waitFor(() => {
-      expect(mocks.addListener).toHaveBeenCalledTimes(1);
+      expect(mocks.tabsGet).toHaveBeenCalledTimes(2);
     });
 
-    // First complete — intermediate URL, must be ignored.
+    // First complete lands on the pre-navigation URL and must be ignored.
     mocks._fireOnUpdated(7, { status: 'complete' });
+    await vi.waitFor(() => {
+      expect(mocks.tabsGet).toHaveBeenCalledTimes(3);
+    });
+    const { promise: pending, resolve: markPending } = Promise.withResolvers<'pending'>();
+    setTimeout(markPending, 0, 'pending');
+    await expect(Promise.race([navPromise, pending])).resolves.toBe('pending');
+    expect(mocks._onUpdatedListeners).toHaveLength(1);
+    expect(mocks.removeListener).not.toHaveBeenCalled();
 
-    // Second complete — matching URL, must resolve.
+    // Second complete lands on the target URL and must resolve.
     mocks._fireOnUpdated(7, { status: 'complete' });
-
     await expect(navPromise).resolves.toBeUndefined();
+    expect(mocks.removeListener).toHaveBeenCalledTimes(1);
   });
 
   it('matches URLs ignoring hash only', async () => {

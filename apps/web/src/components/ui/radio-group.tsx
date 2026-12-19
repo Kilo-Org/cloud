@@ -66,7 +66,8 @@ export function RadioGroupItem({
       disabled={isDisabled}
       onClick={() => !isDisabled && onValueChange?.(value)}
       className={cn(
-        'border-primary text-primary ring-offset-background focus-visible:ring-ring relative flex aspect-square h-4 w-4 items-center justify-center rounded-full border focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50',
+        'ring-offset-background focus-visible:ring-ring relative flex aspect-square h-4 w-4 items-center justify-center rounded-full border transition-colors motion-reduce:transition-none focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50',
+        isSelected ? 'border-primary text-primary' : 'border-border-strong',
         className
       )}
     >

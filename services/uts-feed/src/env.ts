@@ -42,8 +42,9 @@ export type Env = {
    * of the key-set URL. It must equal `STS_ISSUERS[environment]`; bare loopback `http:` origins are
    * accepted only outside production (production rejects them), for the local end-to-end runs.
    * An unconfigured issuer answers HTTPS routes with 503 `Retry-After: 60`, and a presented
-   * `FeedReader` auth token with retryable `unavailable` carrying `retryAfterSeconds`, while
-   * tokenless legacy RPC calls are unaffected.
+   * `FeedReader` auth token with retryable `unavailable` carrying `retryAfterSeconds` (in
+   * production every `FeedReader` call requires a token; outside production tokenless local RPC
+   * calls stay admitted on `ctx.props.caller`).
    */
   STS_URL?: string;
   HTTPS_FEED_LIMITER?: RateLimit;

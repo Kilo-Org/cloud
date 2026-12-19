@@ -214,7 +214,8 @@ describe('scheduled router queues', () => {
     vi.mocked(publishPlatformRoutingTable).mockResolvedValue(null);
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await worker.scheduled({ cron: '0 5 * * *' } as ScheduledController, env, executionCtx);
-    expect(sweepStaleRuns).toHaveBeenCalledTimes(2);
+    expect(sweepStaleRuns).toHaveBeenCalledTimes(1);
+    expect(sweepStaleRuns).toHaveBeenCalledWith(env, executionCtx);
     expect(dailyReconcileSubscriptions).toHaveBeenCalledTimes(2);
     for (const router of ['efficient', 'frontier'] as const) {
       expect(syncPlatformRegistry).toHaveBeenCalledWith(env, fetch, router, executionCtx);

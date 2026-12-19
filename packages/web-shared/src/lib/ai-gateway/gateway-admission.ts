@@ -142,9 +142,23 @@ export async function gatewayAccountRateLimitRejection(
   } catch {
     return temporarilyUnavailableResponse();
   }
-  if (!(await isGatewayAccountRateLimited(request, accountKey))) return null;
+  const rateLimited = await gatewayAccountRateLimitExceeded(request, accountKey);
+  if (rateLimited === null) return temporarilyUnavailableResponse();
+  if (!rateLimited) return null;
   console.warn(`Gateway account rate limit exceeded, user: ${accountKey}`);
   return gatewayAccountRateLimitResponse();
+}
+
+async function gatewayAccountRateLimitExceeded(
+  request: Pick<Request, 'headers' | 'url'>,
+  accountKey: string
+): Promise<boolean | null> {
+  try {
+    return await isGatewayAccountRateLimited(request, accountKey);
+  } catch {
+    console.warn('Gateway account rate limit check failed');
+    return null;
+  }
 }
 
 /**
@@ -158,7 +172,9 @@ export async function gatewayValidatedBotRateLimitRejection(
   gatewayBearer?: GatewayBearer
 ): Promise<NextResponse | null> {
   if (gatewayBearer?.kind !== 'uts-bot' && gatewayBearer?.kind !== 'uts-bot-runtime') return null;
-  if (!(await isGatewayAccountRateLimited(request, gatewayBearer.subject))) return null;
+  const rateLimited = await gatewayAccountRateLimitExceeded(request, gatewayBearer.subject);
+  if (rateLimited === null) return temporarilyUnavailableResponse();
+  if (!rateLimited) return null;
   console.warn(`Gateway account rate limit exceeded, user: ${gatewayBearer.subject}`);
   return gatewayAccountRateLimitResponse();
 }
@@ -203,7 +219,15 @@ export async function freeModelRateLimitRejection(params: {
   // every free model it measures, and the anti-abuse limit would otherwise
   // throttle the measurement itself. A benchmark user override is not exempt.
   const isExempt = subject.kind === 'account' && subject.kiloUserId === DEFAULT_BENCHMARK_USER_ID;
-  if (isExempt || !(await isFreeModelRateLimited(params.request, subject))) return null;
+  if (isExempt) return null;
+  let rateLimited: boolean;
+  try {
+    rateLimited = await isFreeModelRateLimited(params.request, subject);
+  } catch {
+    console.warn('Free model rate limit check failed');
+    return temporarilyUnavailableResponse();
+  }
+  if (!rateLimited) return null;
   console.warn(
     `Model rate limit exceeded, ${freeModelRateLimitKey(subject)}, model: ${params.model}, feature: ${params.feature ?? 'none'}`
   );

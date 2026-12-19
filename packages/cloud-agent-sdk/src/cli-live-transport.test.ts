@@ -167,8 +167,6 @@ function createConnection(): FakeUserWebConnection {
   const release = jest.fn();
   return {
     retain: jest.fn(() => jest.fn()),
-    connect: jest.fn(),
-    disconnect: jest.fn(),
     destroy: jest.fn(),
     subscribeToCliSession: jest.fn(() => release),
     sendCommand: jest.fn(() => Promise.resolve({ ok: true })),
@@ -1067,7 +1065,7 @@ describe('CliLiveTransport unified user web connection', () => {
     transport.destroy();
     transport.destroy();
 
-    expect(userWebConnection.connect).not.toHaveBeenCalled();
+    expect(userWebConnection.retain).not.toHaveBeenCalled();
     expect(userWebConnection.subscribeToCliSession).toHaveBeenCalledWith(KILO_SESSION_ID);
     expect(userWebConnection.release).toHaveBeenCalledTimes(1);
     expect(userWebConnection.destroy).not.toHaveBeenCalled();

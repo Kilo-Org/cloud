@@ -11,7 +11,7 @@ import {
   type AwsEc2ByocConfiguration,
 } from '@kilocode/worker-utils/aws-ec2';
 import type { AwsStack } from '@kilocode/worker-utils/aws-cloudformation';
-import { ByocAwsProviderError } from './aws-errors.js';
+import { ByocAwsProviderError, isTransientAwsRequestError } from './aws-errors.js';
 
 /**
  * An updated stack advertises the sandbox size tiers its launch role allows.
@@ -131,12 +131,7 @@ const TIER_READ_BACKOFF_MS = 250;
 
 function isTransientReadError(error: unknown): boolean {
   if (error instanceof AwsRequestError)
-    return (
-      error.status === 0 ||
-      error.status === 429 ||
-      error.status >= 500 ||
-      /throttl/i.test(error.code)
-    );
+    return isTransientAwsRequestError(error) || /throttl/i.test(error.code);
   const name = error instanceof Error ? error.name : '';
   return name === 'AbortError' || name === 'TimeoutError';
 }

@@ -5,14 +5,6 @@ import { basename, dirname, join } from 'path';
 import {
   MAX_WORKTREE_CHANGES_BYTES,
   MAX_WORKTREE_CHANGES_FILES,
-  sessionGitSummaryPayloadSchema,
-  sessionGitSummaryResultSchema,
-  worktreeChangesFileSchema,
-  type SessionGitSummaryPayload,
-  type SessionGitSummaryResult,
-  type WorktreeChangesFile,
-} from '../../../src/shared/sandbox-control-protocol.js';
-import {
   MAX_WORKTREE_CONTENT_BYTES,
   MAX_WORKTREE_CONTENT_LINES,
   MAX_WORKTREE_FILE_BYTES,
@@ -20,10 +12,16 @@ import {
   MAX_WORKTREE_SNAPSHOT_BYTES,
   WORKTREE_FILE_SCHEMA_VERSION,
   sessionGitSnapshotResultSchema,
+  sessionGitSummaryPayloadSchema,
+  sessionGitSummaryResultSchema,
+  worktreeChangesFileSchema,
   worktreeFileIdentity,
   worktreeRecoverySchema,
   type SessionGitSnapshotPayload,
   type SessionGitSnapshotResult,
+  type SessionGitSummaryPayload,
+  type SessionGitSummaryResult,
+  type WorktreeChangesFile,
   type WorktreeFileRecord,
   type WorktreeRecovery,
 } from '../../../src/shared/worktree-changes-wire.js';

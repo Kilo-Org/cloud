@@ -4,7 +4,6 @@ import { z } from 'zod';
 import { FEED_REFRESH_AFTER_MS, MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
 import { extractBearerToken } from '@kilocode/worker-utils';
-import { getWorkerDb } from '@kilocode/db/client';
 import {
   admitsInteractiveOrganizationCredential,
   readInteractiveOrganizationAccess,
@@ -20,6 +19,10 @@ import type { HostedTenant } from '../hosted-tenant.js';
 import { logger } from '../logger.js';
 import { requestContext } from '../request-context.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
+import {
+  interactiveOrganizationSsoDb,
+  interactiveOrganizationSsoProof,
+} from '../interactive-session-sso.js';
 
 const CLI_CLIENT = 'kilo-cli';
 const procedures: Readonly<Record<string, 'read' | 'write' | 'delete'>> = {
@@ -263,34 +266,18 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
     const interactive = isInteractiveUserUtsGrant(decision.claims);
     // An interactive user token acting for an organization answers to that organization's live
     // SSO policy. The hosted CLI's personal operations carry no organization and are unaffected.
+    const ssoProof = interactiveOrganizationSsoProof(decision.claims);
     const ssoOptions =
-      org !== null && interactive
-        ? {
-            organizationId: org,
-            amr: decision.claims.amr,
-            ...(decision.claims.org !== undefined && {
-              tokenOrganizationId: decision.claims.org,
-            }),
-            ...(decision.claims.sso_org !== undefined && {
-              ssoOrganizationId: decision.claims.sso_org,
-            }),
-          }
-        : undefined;
+      org !== null && interactive ? { organizationId: org, ...ssoProof } : undefined;
     const organizationAdmitted = async (): Promise<boolean> => {
       if (org === null) return true;
-      const db = getWorkerDb(connectionString, { statement_timeout: 2_000 });
+      const db = interactiveOrganizationSsoDb(connectionString);
       if (interactive) {
         return (
           (await readInteractiveOrganizationAccess(db, {
             kiloUserId: userId,
             organizationId: org,
-            amr: decision.claims.amr,
-            ...(decision.claims.org !== undefined && {
-              tokenOrganizationId: decision.claims.org,
-            }),
-            ...(decision.claims.sso_org !== undefined && {
-              ssoOrganizationId: decision.claims.sso_org,
-            }),
+            ...ssoProof,
           })) === 'admitted'
         );
       }
@@ -306,7 +293,7 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
             ? undefined
             : async () =>
                 await admitsInteractiveOrganizationCredential(
-                  getWorkerDb(connectionString, { statement_timeout: 2_000 }),
+                  interactiveOrganizationSsoDb(connectionString),
                   ssoOptions
                 );
     // The lookups are independent: overlap their round trips. Each starts through an async

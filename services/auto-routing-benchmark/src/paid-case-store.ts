@@ -3910,12 +3910,12 @@ export function decodeProgressCursor(cursor: string): [string, string, string, n
 }
 
 /**
- * Per-case usage for one request, merging this request's own user receipts and Kilo's
- * cover of the cases it shares. Covered receipts carry no paying pool request, so shared
- * coverage is found by case key through a materialized pair skip-scan gated to this
- * request's genuinely non-reused pairs; unrelated covered receipts are never scanned.
+ * Shared recursive pair skip-scan over the requested rows' staged cases. Materializes only
+ * `(request_id, engine_identity, model, variant)` pairs that have both a live staged row
+ * and at least one covered receipt, so unrelated historical receipts are never scanned.
+ * Both the request progress reader and the admin coverage query use this exact CTE.
  */
-export function perCaseUsageCoverageSql(requestFilterSql: string): string {
+export function paidCoveragePairsCteSql(requestFilterSql: string): string {
   return `WITH RECURSIVE req_pairs(request_id, engine_identity, model, variant) AS (
     SELECT r.id, first_rc.engine_identity, first_rc.model, first_rc.variant
     FROM paid_benchmark_requests AS r
@@ -3964,7 +3964,17 @@ export function perCaseUsageCoverageSql(requestFilterSql: string): string {
         AND u0.model = p.model
         AND u0.variant = p.variant
     )
-  )
+  )`;
+}
+
+/**
+ * Per-case usage for one request, merging this request's own user receipts and Kilo's
+ * cover of the cases it shares. Covered receipts carry no paying pool request, so shared
+ * coverage is found by case key through a materialized pair skip-scan gated to this
+ * request's genuinely non-reused pairs; unrelated covered receipts are never scanned.
+ */
+export function perCaseUsageCoverageSql(requestFilterSql: string): string {
+  return `${paidCoveragePairsCteSql(requestFilterSql)}
   SELECT usage.engine_identity, usage.model, usage.variant, usage.rep,
     usage.case_id, COUNT(*) AS billed,
     COALESCE(SUM(usage.microdollars), 0) AS billed_microdollars,

@@ -14,6 +14,7 @@ import {
   decodeProgressCursor,
   encodeProgressCursor,
   paidCaseRunId,
+  paidCoveragePairsCteSql,
   pausePaidBenchmarkRequestStatements,
   perCaseUsageCoverageSql,
   readPaidBenchmarkRequest,
@@ -227,55 +228,7 @@ WHERE u.platform_covered = 0`;
  * spend is reported apart and never credits `charged_microdollars`.
  */
 function platformCoverageSql(requestFilterSql: string): string {
-  return `WITH RECURSIVE req_pairs(request_id, engine_identity, model, variant) AS (
-  SELECT r.id, first_rc.engine_identity, first_rc.model, first_rc.variant
-  FROM paid_benchmark_requests r
-  JOIN paid_benchmark_request_cases first_rc ON first_rc.rowid = (
-    SELECT rc0.rowid FROM paid_benchmark_request_cases rc0
-    WHERE rc0.request_id = r.id
-    ORDER BY rc0.engine_identity, rc0.model, rc0.variant
-    LIMIT 1
-  )
-  WHERE ${requestFilterSql}
-  UNION ALL
-  SELECT next_rc.request_id, next_rc.engine_identity, next_rc.model, next_rc.variant
-  FROM req_pairs p
-  JOIN paid_benchmark_request_cases next_rc ON next_rc.rowid = COALESCE(
-    (SELECT rc2.rowid FROM paid_benchmark_request_cases rc2
-     WHERE rc2.request_id = p.request_id
-       AND rc2.engine_identity = p.engine_identity
-       AND rc2.model = p.model
-       AND rc2.variant > p.variant
-     ORDER BY rc2.variant LIMIT 1),
-    (SELECT rc2.rowid FROM paid_benchmark_request_cases rc2
-     WHERE rc2.request_id = p.request_id
-       AND rc2.engine_identity = p.engine_identity
-       AND rc2.model > p.model
-     ORDER BY rc2.model, rc2.variant LIMIT 1),
-    (SELECT rc2.rowid FROM paid_benchmark_request_cases rc2
-     WHERE rc2.request_id = p.request_id
-       AND rc2.engine_identity > p.engine_identity
-     ORDER BY rc2.engine_identity, rc2.model, rc2.variant LIMIT 1)
-  )
-),
-covered_pairs(request_id, engine_identity, model, variant) AS MATERIALIZED (
-  SELECT p.request_id, p.engine_identity, p.model, p.variant
-  FROM req_pairs p
-  WHERE EXISTS (
-    SELECT 1 FROM paid_benchmark_request_cases live
-    WHERE live.request_id = p.request_id
-      AND live.model = p.model
-      AND live.variant = p.variant
-      AND live.status IN ('queued', 'running', 'done', 'failed', 'paused')
-  )
-  AND EXISTS (
-    SELECT 1 FROM paid_attempt_usage u0
-    WHERE u0.platform_covered = 1
-      AND u0.engine_identity = p.engine_identity
-      AND u0.model = p.model
-      AND u0.variant = p.variant
-  )
-)
+  return `${paidCoveragePairsCteSql(requestFilterSql)}
 SELECT rc.request_id AS request_id,
   COUNT(u.model_request_id) AS kilo_covered_requests,
   COALESCE(SUM(u.microdollars), 0) AS kilo_covered_spend

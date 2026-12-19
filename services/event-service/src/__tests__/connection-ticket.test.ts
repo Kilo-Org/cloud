@@ -497,6 +497,115 @@ describe('event-service WebSocket connection tickets', () => {
     });
   });
 
+  it('issues mint storage writes in the same turn so the runtime coalesces them', async () => {
+    const stub = ticketNamespace().get(ticketNamespace().newUniqueId());
+    await runInDurableObject(stub, async (instance, state) => {
+      const order: string[] = [];
+      const putPending = Promise.withResolvers<void>();
+      const put = vi.spyOn(state.storage, 'put').mockImplementation(async () => {
+        order.push('put');
+        await putPending.promise;
+      });
+      const setAlarm = vi.spyOn(state.storage, 'setAlarm').mockImplementation(async () => {
+        order.push('setAlarm');
+      });
+      try {
+        const minting = instance.mint({
+          userId: 'user-ticket-mint-coalesce',
+          secret: crypto.randomUUID(),
+          expiresAt: Date.now() + 30_000,
+        });
+        await Promise.resolve();
+        expect(order).toEqual(['put', 'setAlarm']);
+        putPending.resolve();
+        await minting;
+      } finally {
+        putPending.resolve();
+        put.mockRestore();
+        setAlarm.mockRestore();
+      }
+    });
+  });
+
+  it('consumes a ticket with one read and coalesced cleanup, without a transaction', async () => {
+    const stub = ticketNamespace().get(ticketNamespace().newUniqueId());
+    const secret = crypto.randomUUID();
+    await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.put('ticket', {
+        userId: 'user-ticket-consume-writes',
+        secret,
+        expiresAt: Date.now() + 30_000,
+      });
+      const order: string[] = [];
+      const alarmStarted = Promise.withResolvers<void>();
+      const alarmPending = Promise.withResolvers<void>();
+      const transaction = vi.spyOn(state.storage, 'transaction');
+      const del = vi.spyOn(state.storage, 'delete');
+      const deleteAlarm = vi.spyOn(state.storage, 'deleteAlarm').mockImplementation(async () => {
+        order.push('deleteAlarm');
+        alarmStarted.resolve();
+        await alarmPending.promise;
+      });
+      const deleteAll = vi.spyOn(state.storage, 'deleteAll').mockImplementation(async () => {
+        order.push('deleteAll');
+      });
+      try {
+        const consuming = instance.consume(secret);
+        await alarmStarted.promise;
+        expect(order).toEqual(['deleteAlarm', 'deleteAll']);
+        alarmPending.resolve();
+        await expect(consuming).resolves.toEqual({ userId: 'user-ticket-consume-writes' });
+        expect(transaction).not.toHaveBeenCalled();
+        expect(del).not.toHaveBeenCalled();
+      } finally {
+        alarmPending.resolve();
+        transaction.mockRestore();
+        del.mockRestore();
+        deleteAlarm.mockRestore();
+        deleteAll.mockRestore();
+      }
+    });
+  });
+
+  it('clears expired ticket storage on alarm without a redundant deleteAlarm', async () => {
+    const stub = ticketNamespace().get(ticketNamespace().newUniqueId());
+    await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.put('ticket', {
+        userId: 'user-ticket-alarm-writes',
+        secret: crypto.randomUUID(),
+        expiresAt: Date.now() - 1,
+      });
+      const deleteAlarm = vi.spyOn(state.storage, 'deleteAlarm');
+      const deleteAll = vi.spyOn(state.storage, 'deleteAll');
+      try {
+        await instance.alarm();
+        expect(deleteAll).toHaveBeenCalledTimes(1);
+        expect(deleteAlarm).not.toHaveBeenCalled();
+      } finally {
+        deleteAlarm.mockRestore();
+        deleteAll.mockRestore();
+      }
+    });
+  });
+
+  it('returns a ticket payload to at most one concurrent consumer', async () => {
+    const { stub, secret } = await storeTicket({
+      userId: 'user-ticket-concurrent-consume',
+      expiresAt: Date.now() + 30_000,
+    });
+
+    const results = await Promise.all([stub.consume(secret), stub.consume(secret)]);
+
+    expect(results).toContainEqual({ userId: 'user-ticket-concurrent-consume' });
+    expect(results.filter(result => result === null)).toHaveLength(1);
+    await expect(ticketStorage(stub)).resolves.toEqual({
+      ticket: undefined,
+      sentinel: undefined,
+      alarm: null,
+      keys: [],
+    });
+  });
+
   it('keeps the mint budget strictly below the client control-plane deadline', () => {
     expect(TICKET_MINT_BUDGET_MS).toBeGreaterThan(0);
     expect(TICKET_MINT_BUDGET_MS).toBeLessThan(CONTROL_PLANE_DEADLINE_MS);

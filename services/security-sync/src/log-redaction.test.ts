@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { errorClass, redactedRepoRef } from './log-redaction.js';
+import { errorClass, GitHubApiError, redactedRepoRef } from './log-redaction.js';
 
 describe('security sync log redaction', () => {
   it('derives a stable opaque reference that never contains the repository name', () => {
@@ -24,5 +24,16 @@ describe('security sync log redaction', () => {
 
     const invalid = Object.assign(new Error('wrapped'), { cause: { code: 'nope' } });
     expect(errorClass(invalid)).toEqual({ error_class: 'Error' });
+  });
+
+  it('emits only the HTTP status and allowlisted operation for a GitHub API error', () => {
+    expect(errorClass(new GitHubApiError(403, 'fetch_dependabot_alerts', 42))).toEqual({
+      error_class: 'GitHubApiError',
+      httpStatus: 403,
+      operation: 'fetch_dependabot_alerts',
+    });
+    expect(errorClass(new GitHubApiError(999, 'fetch_dependabot_alerts', 42))).toEqual({
+      error_class: 'GitHubApiError',
+    });
   });
 });

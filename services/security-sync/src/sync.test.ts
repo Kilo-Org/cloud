@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SecurityAuditLogAction } from '@kilocode/db/schema-types';
 import { gitHubEgressFetchForOrganization } from './github-egress.js';
 import { gitTokenServiceWithAuth } from './git-token-rpc-auth.js';
-import { redactedRepoRef } from './log-redaction.js';
+import { GitHubApiError, redactedRepoRef } from './log-redaction.js';
 import {
   fetchAllDependabotAlerts,
   isFindingEligibleForAutoAnalysis,
@@ -294,6 +294,59 @@ describe('Worker GitHub auth-invalid sync', () => {
     await expect(fetchAllDependabotAlerts('github-token', 23)).resolves.toEqual({
       status: 'auth_invalid',
     });
+  });
+
+  const permanentRefusals: Array<
+    [label: string, status: number, body: string, expected: Record<string, unknown>]
+  > = [
+    ['404 Not Found', 404, 'Not Found', { status: 'repo_not_found' }],
+    ['451 legal block', 451, 'Unavailable For Legal Reasons', { status: 'access_blocked' }],
+    [
+      '403 repository access blocked',
+      403,
+      JSON.stringify({ message: 'Repository access blocked' }),
+      { status: 'access_blocked' },
+    ],
+    [
+      '422 Dependabot alerts are disabled',
+      422,
+      JSON.stringify({ message: 'Dependabot alerts are disabled for this repository.' }),
+      { status: 'alerts_disabled', httpStatus: 422, reason: 'dependabot_alerts_disabled' },
+    ],
+  ];
+  it.each(permanentRefusals)(
+    'classifies permanent GitHub %s without throwing',
+    async (_label, status, body, expected) => {
+      stubFetch(new Response(body, { status }));
+
+      await expect(fetchAllDependabotAlerts('github-token', 23)).resolves.toEqual(expected);
+    }
+  );
+
+  it('throws a typed GitHub API error carrying status and operation only', async () => {
+    stubFetch(new Response('Service unavailable. token=ghp_secret_token', { status: 502 }));
+
+    const error = await fetchAllDependabotAlerts('github-token', 23).then(
+      () => null,
+      (thrown: unknown) => thrown
+    );
+
+    expect(error).toBeInstanceOf(GitHubApiError);
+    if (!(error instanceof GitHubApiError)) throw new Error('expected GitHubApiError');
+    expect(error).toMatchObject({
+      name: 'GitHubApiError',
+      message: 'GitHub API error 502 for repository 23',
+      status: 502,
+      operation: 'fetch_dependabot_alerts',
+    });
+    const serialized = JSON.stringify({
+      name: error.name,
+      message: error.message,
+      status: error.status,
+      operation: error.operation,
+    });
+    expect(serialized).not.toContain('Service unavailable');
+    expect(serialized).not.toContain('ghp_secret_token');
   });
 
   it('reads the alerts through the egress fetch when the caller passes one', async () => {
@@ -983,8 +1036,43 @@ describe('Worker GitHub auth-invalid sync', () => {
       thrown = error;
     }
 
-    expect(thrown).toEqual(new Error('GitHub API error 500 for repository 1'));
+    expect(thrown).toBeInstanceOf(GitHubApiError);
+    expect(thrown).toMatchObject({
+      message: 'GitHub API error 500 for repository 1',
+      status: 500,
+      operation: 'fetch_dependabot_alerts',
+    });
     expect(thrown).not.toHaveProperty('message', expect.stringContaining('Service unavailable'));
+  });
+
+  it('logs the sanitized GitHub HTTP status on a sync failure', async () => {
+    const { db } = createFakeDb();
+    const gitTokenService = createGitTokenService();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    stubFetch(new Response('Service unavailable. token=ghp_secret_token', { status: 502 }));
+
+    await expect(
+      syncOwner({
+        db: db as never,
+        gitTokenService,
+        owner: { userId: 'user-1' },
+        runId: 'run-1',
+      })
+    ).rejects.toMatchObject({ status: 502, operation: 'fetch_dependabot_alerts' });
+
+    const log = errors.mock.calls.find(
+      ([message]) => typeof message === 'string' && message.startsWith('Failed to sync repo')
+    );
+    expect(log?.[1]).toMatchObject({
+      error_class: 'GitHubApiError',
+      httpStatus: 502,
+      operation: 'fetch_dependabot_alerts',
+    });
+    const emitted = JSON.stringify(errors.mock.calls);
+    expect(emitted).not.toContain('Service unavailable');
+    expect(emitted).not.toContain('ghp_secret_token');
+    expect(emitted).not.toContain('acme/widgets');
+    expect(emitted).toContain(redactedRepoRef('acme/widgets'));
   });
 
   it('records a v1 finding-created audit event when importing a new alert', async () => {

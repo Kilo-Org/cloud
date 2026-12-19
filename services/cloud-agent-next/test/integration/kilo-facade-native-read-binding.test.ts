@@ -12,7 +12,7 @@ import type {
   ControlPlanePromptPayload,
 } from '../../src/shared/control-plane-protocol.js';
 import { FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } from './helpers/fake-credentials.js';
-import { createFakeProvider } from './helpers/fake-provider.js';
+import { createFakeProvider, type FakeProvider } from './helpers/fake-provider.js';
 import type { FakeWrapper } from './helpers/fake-wrapper.js';
 import { connectAndHello, installSandbox, startWrapperPump } from './helpers/sandbox-fixture.js';
 import {

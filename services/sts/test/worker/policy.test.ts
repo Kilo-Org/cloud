@@ -2030,7 +2030,6 @@ secrets: [APP_TWO_SECRET]
     const auditRelay = policyIndex.get('production', 'audit-relay');
     expect([...(auditRelay?.secrets ?? [])].sort()).toEqual([
       'AUDIT_RELAY_AXIOM_TOKEN',
-      'INFISICAL_EU_AUDIT_READ_TOKEN',
       'O11Y_SLACK_WEBHOOK_PAGE',
     ]);
     expect(policyIndex.get('development', 'o11y')).toBeNull();

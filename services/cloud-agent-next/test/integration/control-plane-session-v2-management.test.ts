@@ -12,6 +12,13 @@ import type { CallbackJob } from '../../src/callbacks/types.js';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
+import {
+  recordSessionIngestRuntimeParent,
+  type HeldRuntimeTokenContainer,
+  SESSION_INGEST_RUNTIME_PARENT_KEY,
+  SessionIngestRuntimeDeniedError,
+  sessionIngestRuntimeToken,
+} from '../../src/session-ingest-runtime-token.js';
 import { controlPlaneMessages } from '../../src/control-plane/session/sqlite-schema.js';
 import { events } from '../../src/control-plane/session/sqlite-schema.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
@@ -1185,6 +1192,60 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     // A second delete is a no-op and does not release again.
     await stub.deleteSession();
     expect(releaseCalls).toEqual([sessionId]);
+  });
+
+  it('clears cached session-ingest parent state and the held runtime token on delete', async () => {
+    const sessionId = newSessionId();
+    const sandboxId = await generateSandboxId(sessionId);
+    const stub = sessions.getByName(sessionId);
+    await installPeer(stub, new FakeSandboxPeer());
+    await stub.createSessionWithInitialAdmission({
+      metadata: metadata({ sessionId, kiloSessionId: kiloSessionId(), sandboxId }),
+      message: promptPayload(messageId()),
+      sandboxSelection: { provider: 'cloudflare-containers' },
+    });
+    const parent = {
+      parentId: '0f1e2d3c-4b5a-4968-8776-655443322110',
+      rootSessionId: 'ses_0123456789abcdefghijklmnop',
+      orgId: null,
+    };
+    const heldFor = (instance: SandboxSessionV2): HeldRuntimeTokenContainer =>
+      (instance as unknown as { sessionIngestRuntimeHeld: HeldRuntimeTokenContainer })
+        .sessionIngestRuntimeHeld;
+    await runInDurableObject(stub, async (instance, state) => {
+      await recordSessionIngestRuntimeParent(state.storage, parent);
+      const held = heldFor(instance);
+      // Populate the in-memory parent cache without minting a token.
+      await expect(
+        sessionIngestRuntimeToken({
+          env: instance.env,
+          storage: state.storage,
+          held,
+          beforeMint: async () => false,
+        })
+      ).rejects.toBeInstanceOf(SessionIngestRuntimeDeniedError);
+      held.current = {
+        parentId: parent.parentId,
+        token: 'held-token',
+        renewAt: Number.MAX_SAFE_INTEGER,
+      };
+    });
+
+    await stub.deleteSession();
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const held = heldFor(instance);
+      expect(await state.storage.get(SESSION_INGEST_RUNTIME_PARENT_KEY)).toBeUndefined();
+      expect(held.current).toBeNull();
+      await expect(
+        sessionIngestRuntimeToken({
+          env: instance.env,
+          storage: state.storage,
+          held,
+          beforeMint: async () => false,
+        })
+      ).resolves.toBeUndefined();
+    });
   });
 
   it('returns the worktree runtime location and rejects a foreign worktree', async () => {

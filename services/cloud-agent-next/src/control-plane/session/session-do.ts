@@ -232,7 +232,8 @@ import {
   renewStoredRuntimeAuthorization,
 } from '../../session/runtime-authorization-persistence.js';
 import {
-  type HeldRuntimeToken,
+  clearSessionIngestRuntimeState,
+  type HeldRuntimeTokenContainer,
   SessionIngestRuntimeDeniedError,
   sessionIngestRuntimeToken,
 } from '../../session-ingest-runtime-token.js';
@@ -1248,7 +1249,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private branchMirrorChain: Promise<void> = Promise.resolve();
   private readonly historyHydrations = new Map<string, Promise<void>>();
   /** The runtime Session Ingest token minted last (session-ingest-runtime-token.ts). */
-  private readonly sessionIngestRuntimeHeld: { current: HeldRuntimeToken } = { current: null };
+  private readonly sessionIngestRuntimeHeld: HeldRuntimeTokenContainer = { current: null };
   /** Report obligations for terminal messages (plan B5); repair is best effort. */
   private readonly reportOutbox: ReportOutbox;
   private readonly listStatusOutbox: ReturnType<typeof createSessionListStatusOutbox>;
@@ -7447,6 +7448,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   private clearSessionInMemoryState(): void {
+    clearSessionIngestRuntimeState(this.ctx.storage, this.sessionIngestRuntimeHeld);
     this.chatEventWaiters.wake('deleted');
     this.botRuntime.invalidate();
     this.reportOutbox.invalidate();

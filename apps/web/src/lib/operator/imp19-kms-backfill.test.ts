@@ -176,7 +176,10 @@ function openKms(kms: FakeGcpKms, ciphertext: string, aad: string): Promise<stri
 
 beforeEach(() => {
   resetSlackCredentialKeysetCacheForTests();
-  jest.replaceProperty(process, 'env', { ...process.env, SLACK_CREDENTIAL_KEYSET_JSON: testKeyset });
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    SLACK_CREDENTIAL_KEYSET_JSON: testKeyset,
+  });
 });
 
 afterEach(() => {
@@ -384,10 +387,7 @@ describe('slack verify', () => {
       const decryptCallsBefore = kms.calls.filter(call => call.url.endsWith(':decrypt')).length;
       const deps = slackDeps(store, kms);
 
-      const result = await runImp19KmsBackfillBatch(
-        context({ action: 'verify' }, mode),
-        deps
-      );
+      const result = await runImp19KmsBackfillBatch(context({ action: 'verify' }, mode), deps);
 
       expect(result.counts).toEqual({
         scanned: 6,
@@ -534,7 +534,11 @@ describe('worker targets', () => {
       args: { target: 'scm', action: 'backfill' },
     }).catch((caught: unknown) => caught);
 
-    expect(error).toMatchObject({ name: 'OperatorBatchError', code: 'worker_http_503', status: 502 });
+    expect(error).toMatchObject({
+      name: 'OperatorBatchError',
+      code: 'worker_http_503',
+      status: 502,
+    });
     expect(JSON.stringify(error)).not.toContain('xoxb-leak');
     expect(String(error)).not.toContain('xoxb-leak');
   });

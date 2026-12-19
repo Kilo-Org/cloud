@@ -186,11 +186,7 @@ afterAll(async () => {
 });
 
 async function batch(table: KmsBackfillTable, action: 'backfill' | 'verify') {
-  return runKmsBackfill(
-    env,
-    { action, mode: 'apply', table, cursor: `${table}:${AFTER}` },
-    store
-  );
+  return runKmsBackfill(env, { action, mode: 'apply', table, cursor: `${table}:${AFTER}` }, store);
 }
 
 it('re-seals every table through compare-and-set writes that keep updated_at', async () => {

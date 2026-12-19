@@ -79,7 +79,8 @@ const ORG_OWNER = { type: 'organization', id: ORG } as const;
 const USER_OWNER = { type: 'user', id: USER } as const;
 const AWS_REF = {
   installation: '66666666-6666-4666-8666-666666666666',
-  parameter: '/kilo/66666666-6666-4666-8666-666666666666/secrets/77777777-7777-4777-8777-777777777777',
+  parameter:
+    '/kilo/66666666-6666-4666-8666-666666666666/secrets/77777777-7777-4777-8777-777777777777',
   version: 1,
 };
 
@@ -506,9 +507,7 @@ describe('KMS backfill apply', () => {
       counts: { scanned: 4, legacy_rsa: 3, already_kms: 1, migrated: 2 },
     });
     expect(encrypts()).toHaveLength(2);
-    expect(encrypts().every(call => call.url.includes('/cryptoKeys/byoc-credentials:'))).toBe(
-      true
-    );
+    expect(encrypts().every(call => call.url.includes('/cryptoKeys/byoc-credentials:'))).toBe(true);
     const ready = stored(store.byoc_connections, rowId(1));
     expect(classifyEnvelope(ready.credentialsEncrypted)).toBe('gcp-kms');
     await expect(
@@ -543,13 +542,9 @@ describe('KMS backfill apply', () => {
     const store = memoryStore({
       envVars: [
         envVar(1, 'API_TOKEN', JSON.stringify(legacy('env-secret')), 'env'),
-        envVar(
-          2,
-          'NPM_TOKEN',
-          JSON.stringify({ network: legacy('network-secret') }),
-          'network',
-          { userId: USER }
-        ),
+        envVar(2, 'NPM_TOKEN', JSON.stringify({ network: legacy('network-secret') }), 'network', {
+          userId: USER,
+        }),
         envVar(3, 'SSM_TOKEN', aws, 'network'),
         // An env key may not contain `:`, so this legacy row has no valid AAD and stays as it is.
         envVar(4, 'BAD:KEY', unsealable, 'env'),
@@ -701,9 +696,7 @@ describe('KMS backfill apply', () => {
         buildAgentProfileMcpSecretAad(PROFILE, rowId(2), 'headers', 'Authorization')
       )
     ).resolves.toBe('Bearer mcp');
-    expect(stored(store.agent_environment_profile_mcp_servers, rowId(3)).config).toEqual(
-      plainOnly
-    );
+    expect(stored(store.agent_environment_profile_mcp_servers, rowId(3)).config).toEqual(plainOnly);
   });
 
   it("re-seals a setup run's revert copy under the run owner and keeps the rest of its data", async () => {
@@ -740,7 +733,9 @@ describe('KMS backfill apply', () => {
       setupRun(1, ORG, [plain, resealed('API_TOKEN'), resealed('NPM_TOKEN'), ssm]).data
     );
     const vars = z
-      .object({ previous_configuration: z.object({ vars: z.array(z.object({ value: z.string() })) }) })
+      .object({
+        previous_configuration: z.object({ vars: z.array(z.object({ value: z.string() })) }),
+      })
       .parse(data).previous_configuration.vars;
     await expect(
       openKms(
@@ -758,9 +753,7 @@ describe('KMS backfill apply', () => {
         buildAgentNetworkSecretAad(ORG_OWNER, 'NPM_TOKEN')
       )
     ).resolves.toBe('run-network');
-    expect(stored(store.cloud_agent_environment_setup_runs, rowId(2)).data).toEqual(
-      runData(null)
-    );
+    expect(stored(store.cloud_agent_environment_setup_runs, rowId(2)).data).toEqual(runData(null));
   });
 
   it('counts a compare-and-set miss as conflicted and keeps the live writer value', async () => {
@@ -860,7 +853,10 @@ describe('KMS backfill apply', () => {
     const store = legacyStore();
     await expect(
       runKmsBackfill(kmsOnly, { action: 'backfill', mode: 'apply', table }, store)
-    ).rejects.toMatchObject({ name: 'KmsBackfillUnavailableError', code: 'legacy_key_unavailable' });
+    ).rejects.toMatchObject({
+      name: 'KmsBackfillUnavailableError',
+      code: 'legacy_key_unavailable',
+    });
     expect(totalWrites(store)).toBe(0);
     expect(kms.calls).toEqual([]);
 

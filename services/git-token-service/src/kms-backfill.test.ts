@@ -40,9 +40,7 @@ import {
   type GitLabCredentialOwner,
   type GitLabOAuthSecretKind,
 } from '@kilocode/worker-utils/gitlab-credential';
-import {
-  INTERNAL_SERVICE_AUTHORIZATION_HEADER,
-} from '@kilocode/worker-utils/internal-auth-observation';
+import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { eq, inArray } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -735,9 +733,7 @@ describe('kms-backfill backfill', () => {
 
     expect(totals).toEqual({ scanned: 2, legacy_rsa: 5, migrated: 4, skipped: 1 });
     expect(storedValue(memory, id(3), 'refresh_token_encrypted')).toBe(wrongOwner);
-    expect(classifyEnvelope(storedValue(memory, id(3), 'access_token_encrypted'))).toBe(
-      'gcp-kms'
-    );
+    expect(classifyEnvelope(storedValue(memory, id(3), 'access_token_encrypted'))).toBe('gcp-kms');
   });
 });
 

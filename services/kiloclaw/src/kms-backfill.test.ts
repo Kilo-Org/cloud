@@ -377,9 +377,9 @@ describe('KiloClawInstance.backfillOrVerifyKmsSecrets', () => {
       KMS_GCP: binding,
       AGENT_ENV_VARS_PRIVATE_KEY: rsaPrivateKey,
     });
-    await expect(
-      decryptSecrets(KI_SANDBOX, state.encryptedSecrets ?? {}, reader)
-    ).resolves.toEqual({ CUSTOM_API_KEY: 'rotated-by-user', KEPT_KEY: 'kept' });
+    await expect(decryptSecrets(KI_SANDBOX, state.encryptedSecrets ?? {}, reader)).resolves.toEqual(
+      { CUSTOM_API_KEY: 'rotated-by-user', KEPT_KEY: 'kept' }
+    );
     // The concurrent legacy write is still legacy, and verify reports it.
     await expect(instance.backfillOrVerifyKmsSecrets(VERIFY)).resolves.toEqual({
       counts: { scanned: 3, already_kms: 2, legacy_rsa: 1, verify_ok: 2, verify_failed: 1 },

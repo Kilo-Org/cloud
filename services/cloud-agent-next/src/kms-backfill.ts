@@ -361,7 +361,13 @@ function setupRunPlan(row: SetupRunRow): RowPlan<unknown> {
     });
     return stored.leaf === null
       ? []
-      : [{ index, leaf: stored.leaf, encode: (envelope: GcpKmsEnvelope) => stored.encode(envelope) }];
+      : [
+          {
+            index,
+            leaf: stored.leaf,
+            encode: (envelope: GcpKmsEnvelope) => stored.encode(envelope),
+          },
+        ];
   });
   return {
     leaves: secrets.map(secret => secret.leaf),

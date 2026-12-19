@@ -24,7 +24,10 @@ import {
   STS_GIT_TOKEN_SERVICE_KMS_BACKFILL,
   STS_KILOCLAW_KMS_BACKFILL,
 } from '@kilocode/sts-contracts';
-import { GIT_TOKEN_SERVICE_API_URL, KILOCLAW_API_URL } from '@kilocode/web-shared/lib/config.server';
+import {
+  GIT_TOKEN_SERVICE_API_URL,
+  KILOCLAW_API_URL,
+} from '@kilocode/web-shared/lib/config.server';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -184,7 +187,10 @@ const defaultSlackDeps: SlackKmsBackfillDeps = {
         and(
           eq(slack_oauth_credentials.id, migration.id),
           eq(slack_oauth_credentials.credential_version, migration.credentialVersion),
-          eq(slack_oauth_credentials.access_token_encrypted, migration.previousAccessTokenEncrypted),
+          eq(
+            slack_oauth_credentials.access_token_encrypted,
+            migration.previousAccessTokenEncrypted
+          ),
           sql`${slack_oauth_credentials.refresh_token_encrypted} IS NOT DISTINCT FROM ${migration.previousRefreshTokenEncrypted}`
         )
       )

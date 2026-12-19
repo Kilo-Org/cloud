@@ -290,7 +290,9 @@ async function ensureDailyPart(
         'daily_part_digest_mismatch',
         budget
       );
-      await postAxiom(env, recorded.key, recorded.digest, logs, cursor, http, budget);
+      if (logs.length > 0) {
+        await postAxiom(env, recorded.key, recorded.digest, logs, cursor, http, budget);
+      }
       recorded.posted = true;
       await registry.writeInfisicalAuditCursor(cursor);
     }
@@ -313,13 +315,15 @@ async function ensureDailyPart(
       const digest = await digestOfJsonl(jsonl);
       const key = dailyPartKey(day, label, digest);
       await putJsonl(env, key, jsonl, budget);
+      const empty = fetched.logs.length === 0;
       progress.hours[label] = {
         key,
         digest,
         events: fetched.logs.length,
-        posted: fetched.logs.length === 0,
+        posted: empty,
       };
       await registry.writeInfisicalAuditCursor(cursor);
+      if (empty) return;
       await postAxiom(env, key, digest, fetched.logs, cursor, http, budget);
       progress.hours[label].posted = true;
       await registry.writeInfisicalAuditCursor(cursor);
@@ -652,8 +656,9 @@ async function fetchSlicedHour(
             budget
           );
           if (
+            logs.length > 0 &&
             (await postAxiom(env, recorded.key, recorded.digest, logs, cursor, http, budget)) ===
-            'ok'
+              'ok'
           )
             axiom = 'ok';
           recorded.posted = true;
@@ -706,6 +711,7 @@ async function fetchSlicedHour(
     bytes += fetched.bytes;
     progress.slices[label] = entry;
     await checkpoint(true);
+    if (entry.posted) continue;
     try {
       if (
         (await postAxiom(env, entry.key, entry.digest, fetched.logs, cursor, http, budget)) === 'ok'
@@ -1002,15 +1008,10 @@ export async function runInfisicalAuditExport(
         'hourly_pending_digest_mismatch',
         hourlyBudget
       );
-      const axiom = await postAxiom(
-        env,
-        pending.key,
-        pending.digest,
-        logs,
-        cursor,
-        http,
-        hourlyBudget
-      );
+      const axiom =
+        logs.length === 0
+          ? 'skipped'
+          : await postAxiom(env, pending.key, pending.digest, logs, cursor, http, hourlyBudget);
       logHour(pendingStart, {
         events: logs.length,
         bytes: 0,

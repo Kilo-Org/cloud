@@ -1660,4 +1660,45 @@ describe('runInfisicalAuditExport', () => {
     expect(cursor.dailyThrough).toBeNull();
     expect(cursor.dailyScannedThrough).toBe('2026-12-09T00:00:00.000Z');
   });
+
+  it('checkpoints empty hourly and daily windows once without a delivery call', async () => {
+    await resetCursor();
+    const registry = getRegistryDOStub(env);
+    const hour = '2026-12-17T00:00:00.000Z';
+    const cursor = await registry.readInfisicalAuditCursor();
+    cursor.hourlyAnchor = hour;
+    cursor.hourlyProgress = { hourStart: hour, slices: {}, gaps: [] };
+    cursor.dailyAnchor = '2026-12-16T00:00:00.000Z';
+    await registry.writeInfisicalAuditCursor(cursor);
+
+    const checkpoints: string[] = [];
+    const stub = new Proxy(registry, {
+      get(target, key, receiver) {
+        if (key === 'writeInfisicalAuditCursor') {
+          return async (next: InfisicalAuditCursor) => {
+            checkpoints.push(JSON.stringify(next));
+            await target.writeInfisicalAuditCursor(next);
+          };
+        }
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const registryBinding = new Proxy(env.AUDIT_REGISTRY, {
+      get(target, key, receiver) {
+        return key === 'getByName' ? () => stub : Reflect.get(target, key, receiver);
+      },
+    });
+    const mock = sink([]);
+    const result = await runInfisicalAuditExport(
+      { ...testEnv(TOKEN), AUDIT_REGISTRY: registryBinding },
+      new Date('2026-12-17T01:10:00.000Z'),
+      mock.impl
+    );
+    expect(result).toMatchObject({ status: 'ok', hours: 1, days: 1 });
+    expect(mock.requests.filter(url => url.startsWith(AXIOM_URL))).toEqual([]);
+    expect(checkpoints.length).toBeGreaterThan(0);
+    for (let index = 1; index < checkpoints.length; index++) {
+      expect(checkpoints[index]).not.toBe(checkpoints[index - 1]);
+    }
+  });
 });

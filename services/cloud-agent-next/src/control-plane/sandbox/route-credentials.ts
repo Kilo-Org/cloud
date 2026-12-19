@@ -34,13 +34,10 @@ import {
 } from '../../runtime-credential-proxy.js';
 import {
   ACCEPTED_HANDLES_MAX,
-  addAcceptedHandleSync,
   constantTimeEqual,
   digestRuntimeProxyHandle,
-  hasAcceptedScopeHandle,
-  listAcceptedHandlesForScope,
-  listAcceptedHandlesForScopeIncludingExpired,
-  lookupAcceptedHandle,
+  loadAcceptedHandles,
+  type AcceptedHandleView,
 } from './accepted-handles.js';
 import { markLastSentHandle, readLastSentHandleDigest } from './scope-handle-delivery.js';
 import {
@@ -460,11 +457,8 @@ async function issueRouteGrant(
     if (incumbents.length > 0) {
       const fence = runtimeProxyFenceFor(platform, owners, await owners.allocation.read());
       if (fence !== null) {
-        const accepted = await listAcceptedHandlesForScopeIncludingExpired(
-          storage,
-          scopeGrantId(grant),
-          fence
-        );
+        const handles = await loadAcceptedHandles(storage);
+        const accepted = handles.listForScopeIncludingExpired(scopeGrantId(grant), fence);
         if (accepted.length === 0) {
           diagnostic?.record({
             grantPhase: 'compatibility',
@@ -808,18 +802,21 @@ async function maintainAdoptedScopeHandle(
   owners: CredentialOwners,
   grant: SessionCredentialGrant,
   state: AllocationState,
-  forceRotation = false
+  forceRotation = false,
+  view?: AcceptedHandleView
 ): Promise<{ grant: SessionCredentialGrant; adopted: boolean }> {
   const proxy = grant.kilo.runtimeProxy;
   if (proxy === undefined || proxy.members.length === 0) return { grant, adopted: false };
   const fence = runtimeProxyFenceFor(platform, owners, state);
-  if (fence === null || !(await isAdoptedScopeAtFence(storage, db, grant, fence))) {
+  if (fence === null) return { grant, adopted: false };
+  const handles = view ?? (await loadAcceptedHandles(storage));
+  if (!(await isAdoptedScopeAtFence(storage, db, grant, fence, handles))) {
     return { grant, adopted: false };
   }
   const now = Date.now();
   const scopeKey = scopeGrantId(grant);
-  const canonical = await selectCanonicalForScope(platform, storage, grant, fence, null);
-  const entries = await listAcceptedHandlesForScope(storage, scopeKey, fence, now);
+  const canonical = await selectCanonicalForScope(platform, storage, grant, fence, null, handles);
+  const entries = handles.listForScope(scopeKey, fence, now);
 
   if (canonical !== null && proxy.members.some(member => member.handle !== canonical.handle)) {
     // Only converge onto a canonical a current member can still serve; a
@@ -952,7 +949,7 @@ async function maintainAdoptedScopeHandle(
   };
   let committed = true;
   storage.transactionSync(() => {
-    const added = addAcceptedHandleSync(storage.kv, scopeKey, entry, now, exactConnection);
+    const added = handles.addSync(storage.kv, scopeKey, entry, now, exactConnection);
     if (added !== 'added' && added !== 'present') {
       committed = false;
       return;
@@ -1048,15 +1045,17 @@ async function ensureRouteCredentialsCurrent(
   cred: CredentialState,
   owners: CredentialOwners,
   sessionId: string,
-  state: AllocationState
+  state: AllocationState,
+  view?: AcceptedHandleView
 ): Promise<void> {
   const route = await readRoute(db, sessionId);
   let grant = route?.grant ?? null;
   if (route === null || grant === null) return;
   const fence = runtimeProxyFenceFor(platform, owners, state);
-  if (!(await isAdoptedScopeAtFence(storage, db, grant, fence))) return;
+  const handles = view ?? (await loadAcceptedHandles(storage));
+  if (!(await isAdoptedScopeAtFence(storage, db, grant, fence, handles))) return;
   if (platform.env().RUNTIME_HANDLE_ISSUER === 'uts' && fence !== null) {
-    const entries = await listAcceptedHandlesForScope(storage, scopeGrantId(grant), fence);
+    const entries = handles.listForScope(scopeGrantId(grant), fence);
     if (!entries.some(entry => entry.fence.connectionId === fence.connectionId)) {
       const maintained = await maintainAdoptedScopeHandle(
         platform,
@@ -1066,7 +1065,8 @@ async function ensureRouteCredentialsCurrent(
         owners,
         grant,
         state,
-        true
+        true,
+        handles
       );
       if (maintained.grant === grant) return;
       grant = maintained.grant;
@@ -1124,7 +1124,8 @@ async function isAdoptedScopeAtFence(
   storage: DurableObjectStorage,
   db: RouteDatabase,
   grant: SessionCredentialGrant,
-  fence: ControlRuntimeCredentialProxyFence | null
+  fence: ControlRuntimeCredentialProxyFence | null,
+  view?: AcceptedHandleView
 ): Promise<boolean> {
   if (
     fence === null ||
@@ -1132,7 +1133,8 @@ async function isAdoptedScopeAtFence(
     readWorkspaceSpec(db)?.spec.factoryGrantId !== undefined
   )
     return false;
-  const marker = await hasAcceptedScopeHandle(storage, scopeGrantId(grant), fence);
+  const handles = view ?? (await loadAcceptedHandles(storage));
+  const marker = handles.hasForScope(scopeGrantId(grant), fence);
   return isAdoptableWorktreeScope({ grant, acceptedMarker: marker });
 }
 
@@ -1385,7 +1387,8 @@ async function refreshReadyRuntimeHandles(
     const shared = await platform.enqueue(async () => {
       const current = await owners.allocation.read();
       if (current.kind !== 'connected' || current.connectionId !== fence.connectionId) return true;
-      if (!(await isAdoptedScopeAtFence(storage, db, grant, fence))) return false;
+      const handles = await loadAcceptedHandles(storage);
+      if (!(await isAdoptedScopeAtFence(storage, db, grant, fence, handles))) return false;
       await ensureRouteCredentialsCurrent(
         platform,
         storage,
@@ -1393,7 +1396,8 @@ async function refreshReadyRuntimeHandles(
         cred,
         owners,
         route.sessionId,
-        current
+        current,
+        handles
       ).catch(() => undefined);
       return true;
     });
@@ -1784,9 +1788,10 @@ function claimAdoptedScopeHandle(
     const now = Date.now();
     if (grant.expiresAt <= now) return { kind: 'fail' };
 
-    const entries = await listAcceptedHandlesForScope(storage, scopeKey, fence, now);
+    const handles = await loadAcceptedHandles(storage);
+    const entries = handles.listForScope(scopeKey, fence, now);
     const acceptedDigests = new Set(entries.map(entry => entry.handleDigest));
-    const marker = await hasAcceptedScopeHandle(storage, scopeKey, fence);
+    const marker = handles.hasForScope(scopeKey, fence);
     if (
       readRuntimeContract(storage.kv, fence.allocationId) !== 'worktree' ||
       !isAdoptableWorktreeScope({ grant, acceptedMarker: marker })
@@ -1806,7 +1811,8 @@ function claimAdoptedScopeHandle(
       storage,
       grant,
       fence,
-      input.sessionId
+      input.sessionId,
+      handles
     );
     const choice = decideCanonicalHandle({
       canonical: canonical === null ? null : { handle: canonical.handle, exp: canonical.exp },
@@ -1891,7 +1897,7 @@ function claimAdoptedScopeHandle(
       return adoptCandidate ? { kind: 'remint' } : { kind: 'fail' };
     }
     if (!adoptCandidate) {
-      const match = await lookupAcceptedHandle(storage, finalHandle, fence, now);
+      const match = await handles.lookup(finalHandle, fence, now);
       if (match === undefined || match.scopeGrantId !== scopeKey) return { kind: 'fail' };
     }
     const entry =
@@ -1908,7 +1914,7 @@ function claimAdoptedScopeHandle(
     let committed = true;
     storage.transactionSync(() => {
       if (entry !== null) {
-        const added = addAcceptedHandleSync(storage.kv, scopeKey, entry, now, 'fence' in claims);
+        const added = handles.addSync(storage.kv, scopeKey, entry, now, 'fence' in claims);
         if (added !== 'added' && added !== 'present') {
           committed = false;
           return;
@@ -1940,11 +1946,13 @@ async function selectCanonicalForScope(
   storage: DurableObjectStorage,
   grant: SessionCredentialGrant,
   fence: ControlRuntimeCredentialProxyFence,
-  requestorSessionId: string | null
+  requestorSessionId: string | null,
+  view?: AcceptedHandleView
 ): Promise<CanonicalHandleState | null> {
   const members = grant.kilo.runtimeProxy?.members ?? [];
   if (members.length === 0) return null;
-  const entries = await listAcceptedHandlesForScope(storage, scopeGrantId(grant), fence);
+  const handles = view ?? (await loadAcceptedHandles(storage));
+  const entries = handles.listForScope(scopeGrantId(grant), fence);
   if (entries.length === 0) return null;
   const handlesByDigest = new Map<string, string>();
   for (const member of members) {

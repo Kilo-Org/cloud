@@ -29,7 +29,7 @@ import {
   WRAPPER_REQUEST_TIMED_OUT,
   WRAPPER_WRITE_FAILED,
 } from './wrapper-control-errors.js';
-import { requiresSandboxV1, workspaceMutable } from './workspace-spec.js';
+import { readWorkspaceSpecState } from './workspace-spec.js';
 import type { WrapperLink } from './wrapper-link.js';
 
 /** Upper bound on concurrently outstanding wrapper control requests. */
@@ -248,15 +248,16 @@ export async function beginControlRequest(
   if (socket === null) {
     return { error: controlRequestFailure('not_ready', WRAPPER_NOT_CONNECTED, true) };
   }
-  if (
-    (frame.type === 'worktree.git' || frame.type.startsWith('terminal.')) &&
-    requiresSandboxV1(db)
-  ) {
-    if (!workspaceMutable(db) || owners.stop.inFlight())
-      return {
-        error: controlRequestFailure('not_ready', 'The workspace is not available', true),
-      };
-    owners.snapshots.fence('workspace_mutation');
+  if (frame.type === 'worktree.git' || frame.type.startsWith('terminal.')) {
+    const workspace = readWorkspaceSpecState(db);
+    if (workspace?.contract === 'sandbox_v1') {
+      if (workspace.desiredState === 'deleted' || owners.stop.inFlight())
+        return {
+          error: controlRequestFailure('not_ready', 'The workspace is not available', true),
+        };
+      // `requestTerminal` already fences the snapshot with its reason and sessionId.
+      if (frame.type === 'worktree.git') owners.snapshots.fence('workspace_mutation');
+    }
   }
   const refusal = validateDispatch?.(state, socket);
   if (refusal !== undefined)

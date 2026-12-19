@@ -179,6 +179,37 @@ const entrySchema = z
 
 const storeSchema = z.record(z.string().min(1), z.array(entrySchema));
 
+/**
+ * A loaded view of the accepted-handle store for one serialized turn. The
+ * store is read and schema-validated once when the view is loaded; every read
+ * and the synchronous accepted-entry write reuse that snapshot so a turn does
+ * not re-read or re-validate the same KV key.
+ */
+export type AcceptedHandleView = {
+  listForScope(
+    scopeGrantId: string,
+    fence: AcceptedHandleFence,
+    now?: number
+  ): AcceptedRuntimeProxyHandle[];
+  listForScopeIncludingExpired(
+    scopeGrantId: string,
+    fence: AcceptedHandleFence
+  ): AcceptedRuntimeProxyHandle[];
+  hasForScope(scopeGrantId: string, fence: AcceptedHandleFence): boolean;
+  lookup(
+    handleString: string,
+    fence: AcceptedHandleFence,
+    now?: number
+  ): Promise<AcceptedHandleMatch | undefined>;
+  addSync(
+    store: SyncAcceptedHandleStorage,
+    scopeGrantId: string,
+    entry: AcceptedRuntimeProxyHandle,
+    now?: number,
+    exactConnection?: boolean
+  ): 'added' | 'present' | 'full';
+};
+
 export async function digestRuntimeProxyHandle(handle: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(handle));
   return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
@@ -207,6 +238,51 @@ async function readStore(
   const data: AcceptedHandleStore = parsed?.success ? parsed.data : {};
   if (acceptedHandleCacheVersion(key) === version) writeCachedAcceptedHandles(key, data);
   return data;
+}
+
+/** Reads and validates the accepted-handle store once for reuse within a turn. */
+export async function loadAcceptedHandles(
+  storage: AcceptedHandleStorage
+): Promise<AcceptedHandleView> {
+  let snapshot = await readStore(storage);
+  return {
+    listForScope: (scopeGrantId, fence, now = Date.now()) =>
+      (snapshot[scopeGrantId] ?? []).filter(
+        entry => entry.exp > now && sameRuntimeProxyControlBinding(entry.fence, fence)
+      ),
+    listForScopeIncludingExpired: (scopeGrantId, fence) =>
+      (snapshot[scopeGrantId] ?? []).filter(entry =>
+        sameRuntimeProxyControlBinding(entry.fence, fence)
+      ),
+    hasForScope: (scopeGrantId, fence) =>
+      (snapshot[scopeGrantId] ?? []).some(entry =>
+        sameRuntimeProxyControlBinding(entry.fence, fence)
+      ),
+    lookup: async (handleString, fence, now = Date.now()) => {
+      const digest = await digestRuntimeProxyHandle(handleString);
+      for (const [scopeGrantId, entries] of Object.entries(snapshot)) {
+        for (const entry of entries) {
+          if (entry.exp <= now) continue;
+          if (!sameRuntimeProxyControlBinding(entry.fence, fence)) continue;
+          if (constantTimeEqual(entry.handleDigest, digest)) return { scopeGrantId, entry };
+        }
+      }
+      return undefined;
+    },
+    addSync: (store, scopeGrantId, entry, now = Date.now(), exactConnection = false) => {
+      const next: AcceptedHandleStore = { ...snapshot };
+      const result = addAcceptedHandleData(
+        next,
+        store,
+        scopeGrantId,
+        entry,
+        now,
+        exactConnection
+      );
+      snapshot = next;
+      return result;
+    },
+  };
 }
 
 /**
@@ -240,9 +316,7 @@ export async function hasAcceptedScopeHandle(
   scopeGrantId: string,
   fence: AcceptedHandleFence
 ): Promise<boolean> {
-  return (
-    (await listAcceptedHandlesForScopeIncludingExpired(storage, scopeGrantId, fence)).length > 0
-  );
+  return (await loadAcceptedHandles(storage)).hasForScope(scopeGrantId, fence);
 }
 
 /**
@@ -256,10 +330,7 @@ export async function listAcceptedHandlesForScope(
   fence: AcceptedHandleFence,
   now = Date.now()
 ): Promise<AcceptedRuntimeProxyHandle[]> {
-  const store = await readStore(storage);
-  return (store[scopeGrantId] ?? []).filter(
-    entry => entry.exp > now && sameRuntimeProxyControlBinding(entry.fence, fence)
-  );
+  return (await loadAcceptedHandles(storage)).listForScope(scopeGrantId, fence, now);
 }
 
 /**
@@ -274,10 +345,7 @@ export async function listAcceptedHandlesForScopeIncludingExpired(
   scopeGrantId: string,
   fence: AcceptedHandleFence
 ): Promise<AcceptedRuntimeProxyHandle[]> {
-  const store = await readStore(storage);
-  return (store[scopeGrantId] ?? []).filter(entry =>
-    sameRuntimeProxyControlBinding(entry.fence, fence)
-  );
+  return (await loadAcceptedHandles(storage)).listForScopeIncludingExpired(scopeGrantId, fence);
 }
 
 /**
@@ -301,6 +369,17 @@ export function addAcceptedHandleSync(
   const raw = store.get<unknown>(ACCEPTED_HANDLES_KEY);
   const parsed = raw === undefined ? undefined : storeSchema.safeParse(raw);
   const data: Record<string, AcceptedRuntimeProxyHandle[]> = parsed?.success ? parsed.data : {};
+  return addAcceptedHandleData(data, store, scopeGrantId, entry, now, exactConnection);
+}
+
+function addAcceptedHandleData(
+  data: Record<string, AcceptedRuntimeProxyHandle[]>,
+  store: SyncAcceptedHandleStorage,
+  scopeGrantId: string,
+  entry: AcceptedRuntimeProxyHandle,
+  now: number,
+  exactConnection: boolean
+): 'added' | 'present' | 'full' {
   const previous = data[scopeGrantId] ?? [];
   const current = pruneForAdd(
     exactConnection
@@ -353,16 +432,7 @@ export async function lookupAcceptedHandle(
   fence: AcceptedHandleFence,
   now = Date.now()
 ): Promise<AcceptedHandleMatch | undefined> {
-  const digest = await digestRuntimeProxyHandle(handleString);
-  const store = await readStore(storage);
-  for (const [scopeGrantId, entries] of Object.entries(store)) {
-    for (const entry of entries) {
-      if (entry.exp <= now) continue;
-      if (!sameRuntimeProxyControlBinding(entry.fence, fence)) continue;
-      if (constantTimeEqual(entry.handleDigest, digest)) return { scopeGrantId, entry };
-    }
-  }
-  return undefined;
+  return (await loadAcceptedHandles(storage)).lookup(handleString, fence, now);
 }
 
 /**

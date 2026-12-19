@@ -15,6 +15,7 @@ function getOutputHeaders(response: Response) {
   }
   // Vercel modifies encoding/compression, which breaks streamed responses.
   outputHeaders.set('Content-Encoding', 'identity');
+  outputHeaders.set('Cache-Control', 'no-cache, no-transform');
 
   return outputHeaders;
 }

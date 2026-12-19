@@ -54,6 +54,7 @@ import type { AgentSandboxProvider } from '../../../src/shared/sandbox-provider.
 import {
   createKiloServerCredential,
   kiloClientConfig,
+  omitKiloServerAuthEnv,
   prepareKiloServerSpawnEnv,
   type KiloServer,
 } from '../kilo-server-auth.js';
@@ -1398,7 +1399,7 @@ export function createKiloRuntime(options: KiloRuntimeOptions): KiloRuntime {
   return {
     directory: options.directory,
     get env() {
-      return options.env;
+      return omitKiloServerAuthEnv(options.env);
     },
     get client() {
       if (!client) throw new Error('Kilo runtime has not started');

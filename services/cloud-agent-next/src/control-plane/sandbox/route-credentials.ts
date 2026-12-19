@@ -1831,13 +1831,7 @@ function claimAdoptedScopeHandle(
         (platform.env().RUNTIME_HANDLE_ISSUER === 'uts' &&
           input.mintFence.connectionId !== fence.connectionId));
     if (staleFence) candidate = null;
-    const canonical = await selectCanonicalForScope(
-      platform,
-      store,
-      grant,
-      fence,
-      input.sessionId
-    );
+    const canonical = await selectCanonicalForScope(platform, store, grant, fence, input.sessionId);
     const choice = decideCanonicalHandle({
       canonical: canonical === null ? null : { handle: canonical.handle, exp: canonical.exp },
       canonicalUsable: canonical?.usable ?? false,

@@ -217,7 +217,7 @@ export async function getMcpTaskResult(
   const rawResult = await runChildSessionTool({
     ...options,
     name: 'get_session',
-    args: { sessionId: taskId },
+    args: { cloudAgentSessionId: taskId },
   });
   let status: McpTaskStatus = 'working';
   try {

@@ -364,6 +364,28 @@ describe('remote MCP server connection', () => {
     expect(mocks.close).toHaveBeenCalledTimes(1);
   });
 
+  it('preserves the connected outcome when closing the client rejects', async () => {
+    mocks.connect.mockResolvedValueOnce();
+    mocks.listTools.mockResolvedValueOnce({ tools: [] });
+    mocks.close.mockRejectedValueOnce(new Error('close failed'));
+
+    const result = await connectRemoteMcpServer({ fetch: noopFetch, server: baseServer() });
+
+    expect(result.status).toBe('connected');
+  });
+
+  it('preserves the unavailable outcome when closing the client throws synchronously', async () => {
+    mocks.connect.mockRejectedValueOnce(new Error('boom'));
+    mocks.close.mockImplementationOnce(() => {
+      throw new Error('close failed');
+    });
+
+    const result = await connectRemoteMcpServer({ fetch: noopFetch, server: baseServer() });
+
+    expect(result.status).toBe('unavailable');
+    expect(result.lastError).toContain('boom');
+  });
+
   it('passes an abort signal to connect', async () => {
     mocks.connect.mockResolvedValueOnce();
     mocks.listTools.mockResolvedValueOnce({ tools: [] });

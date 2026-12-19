@@ -862,7 +862,7 @@ export const connectRemoteMcpServer = async ({
       status: needsAuth ? 'needs_auth' : 'unavailable',
     };
   } finally {
-    await client.close();
+    await closeClientSafely(client);
   }
 };
 

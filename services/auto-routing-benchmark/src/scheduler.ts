@@ -741,7 +741,9 @@ export function releaseDispatchLease(db: D1Database, token: string): Promise<voi
 /**
  * Extends the dispatch lease while this token still owns it. A pass whose recovery and
  * settlement work outlived its original lease renews immediately before claiming, so a
- * second dispatcher cannot take the lock and run the same work concurrently.
+ * second dispatcher cannot take the lock and run the same work concurrently. Renewal is
+ * refused while a deploy's intent row is unexpired, so a long pass yields row 1 at its
+ * lease expiry instead of delaying the deploy beyond its lock wait.
  */
 export async function renewDispatchLease(
   db: D1Database,
@@ -752,9 +754,17 @@ export async function renewDispatchLease(
     .prepare(`
     UPDATE scheduler_dispatch_lock SET lease_until = ?3
     WHERE id = ?1 AND token = ?2
+      AND NOT EXISTS (
+        SELECT 1 FROM scheduler_dispatch_lock WHERE id = ?4 AND lease_until > ?5)
     RETURNING token
   `)
-    .bind(DISPATCH_LEASE_ID, token, now + SCHEDULER_DISPATCH_LEASE_MS)
+    .bind(
+      DISPATCH_LEASE_ID,
+      token,
+      now + SCHEDULER_DISPATCH_LEASE_MS,
+      DEPLOY_INTENT_ID,
+      now
+    )
     .first<{ token: string }>();
   return renewed !== null;
 }

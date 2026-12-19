@@ -7,6 +7,7 @@ import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { ensureBenchmarkCutover, markStaleRunsFailed, restartPaidCaseRunStatement } from './db';
 import {
   acquireInitializationLease,
+  renewDispatchLease,
   beginPaidCase,
   claimScheduledChunks,
   clearUnbilledCase,
@@ -510,6 +511,23 @@ describe('scheduler (production migrations and real SQLite)', () => {
     ).toEqual({ token: null, lease_until: 0 });
     expect(await acquireInitializationLease(db, 'init-during-intent', NOW)).toBe(true);
     expect(await claimScheduledChunks(db, config, NOW + 1_000, 'after-intent')).toHaveLength(2);
+  });
+
+  it('refuses to renew a dispatch lease while a deploy intent is fresh and renews after it expires', async () => {
+    sqlite
+      .prepare('UPDATE scheduler_dispatch_lock SET token = ?, lease_until = ? WHERE id = 1')
+      .run('long-pass', NOW - 1);
+    sqlite
+      .prepare('INSERT INTO scheduler_dispatch_lock (id, token, lease_until) VALUES (3, ?, ?)')
+      .run('deploy-intent-fixture', NOW + 1_000);
+    expect(await renewDispatchLease(db, 'long-pass', NOW)).toBe(false);
+    expect(
+      sqlite.prepare('SELECT token, lease_until FROM scheduler_dispatch_lock WHERE id = 1').get()
+    ).toEqual({ token: 'long-pass', lease_until: NOW - 1 });
+    expect(await renewDispatchLease(db, 'long-pass', NOW + 1_000)).toBe(true);
+    expect(
+      sqlite.prepare('SELECT token, lease_until FROM scheduler_dispatch_lock WHERE id = 1').get()
+    ).toEqual({ token: 'long-pass', lease_until: NOW + 1_000 + SCHEDULER_DISPATCH_LEASE_MS });
   });
 
   it('claims from a 100k-chunk backlog in one bounded pass', async () => {

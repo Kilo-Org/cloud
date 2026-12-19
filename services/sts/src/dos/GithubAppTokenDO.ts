@@ -37,6 +37,7 @@ import {
   GithubAppTokens,
   type GithubAppTokenFailureCause,
 } from '../github/app-tokens';
+import { selectGithubAppTokenGrant } from '../github-app-tokens/grants';
 import { InfisicalClient } from '../infisical/client';
 import { MintingSecretCache } from '../infisical/minting-secret-cache';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
@@ -343,20 +344,14 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     ) {
       return UNAVAILABLE;
     }
-    const asked = input.repositories;
-    // The one compiled grant that holds every asked repository and permission at its level.
-    const grant = candidates.find(candidate => {
-      const allowedPermissions: Readonly<Record<string, 'read' | 'write' | undefined>> =
-        candidate.permissions;
-      return (
-        asked.every(repository => candidate.repositories.includes(repository)) &&
-        Object.entries(input.permissions).every(([name, level]) => {
-          const allowed = allowedPermissions[name];
-          return allowed !== undefined && (level !== 'write' || allowed === 'write');
-        })
-      );
+    // The compiled grant that holds every asked repository and permission at its level, with
+    // repositories canonicalized to the grant's spelling. Never unions across entries.
+    const matched = selectGithubAppTokenGrant(candidates, {
+      repositories: input.repositories,
+      permissions: input.permissions,
     });
-    if (grant === undefined) return { status: 'denied', reason: 'request_exceeds_grant' };
+    if (matched === null) return { status: 'denied', reason: 'request_exceeds_grant' };
+    const { grant, repositories: asked, permissions } = matched;
     const installationConfig: GithubAppInstallationConfig =
       GITHUB_APP_INSTALLATIONS[grant.installation];
     // The loader refuses a grant outside the installation's owner; this holds even for one that
@@ -385,20 +380,20 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       caller.workload === KILOCODE_RELEASE_COMMITTER_WORKLOAD &&
       grant.installation === 'kilo-release-committer';
     if (grant.installation === 'kilo-release-committer') {
-      const invalidRepo = [grant.repositories, input.repositories].some(repos =>
+      const invalidRepo = [grant.repositories, asked].some(repos =>
         repos.some(repo => repo !== KILOCODE_RELEASE_COMMITTER_REPOSITORY)
       );
-      const invalidPerm = [grant.permissions, input.permissions].some(permissions =>
-        Object.keys(permissions).some(name => name !== 'contents')
+      const invalidPerm = [grant.permissions, permissions].some(grantPermissions =>
+        Object.keys(grantPermissions).some(name => name !== 'contents')
       );
       if (!isKilocodeReleaseCommitterGrant || invalidRepo || invalidPerm) {
         return { status: 'denied', reason: 'request_exceeds_grant' };
       }
     }
     if (grant.installation === 'kilo-env-sync') {
-      const invalidRepoCount = grant.repositories.length !== 1 || input.repositories.length !== 1;
-      const invalidPerm = [grant.permissions, input.permissions].some(permissions =>
-        Object.keys(permissions).some(name => name !== 'actions_variables')
+      const invalidRepoCount = grant.repositories.length !== 1 || asked.length !== 1;
+      const invalidPerm = [grant.permissions, permissions].some(grantPermissions =>
+        Object.keys(grantPermissions).some(name => name !== 'actions_variables')
       );
       if (caller.identity !== 'github' || invalidRepoCount || invalidPerm) {
         return { status: 'denied', reason: 'request_exceeds_grant' };
@@ -409,17 +404,17 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         return { status: 'denied', reason: 'request_exceeds_grant' };
       }
     } else if (isKwfPublisherGrant) {
-      const exceedsPublisherCap = [grant.permissions, input.permissions].some(permissions =>
-        Object.entries(permissions).some(([name, level]) => {
+      const exceedsPublisherCap = [grant.permissions, permissions].some(grantPermissions =>
+        Object.entries(grantPermissions).some(([name, level]) => {
           const cap = KWF_PUBLISHER_PERMISSION_CAPS[name];
           return cap === undefined || (level === 'write' && cap !== 'write');
         })
       );
       const workflowsWriteDisallowedRepo =
-        [grant.permissions, input.permissions].some(
-          permissions => permissions.workflows === 'write'
+        [grant.permissions, permissions].some(
+          grantPermissions => grantPermissions.workflows === 'write'
         ) &&
-        [grant.repositories, input.repositories].some(repos =>
+        [grant.repositories, asked].some(repos =>
           repos.some(repo => !KWF_PUBLISHER_WORKFLOWS_WRITE_REPOS.includes(repo))
         );
       // The raised ceiling holds only for the exact pinned identity, as for the readonly fleet.
@@ -435,8 +430,8 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       }
     } else {
       // Each list on its own: a narrower request must not hide a write the grant carries.
-      const holdsWrite = [grant.permissions, input.permissions].some(permissions =>
-        Object.values(permissions).some(level => level !== 'read')
+      const holdsWrite = [grant.permissions, permissions].some(grantPermissions =>
+        Object.values(grantPermissions).some(level => level !== 'read')
       );
       const isKwfReadonlyFleetGrant =
         caller.identity === 'gcp' &&
@@ -467,7 +462,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         runAttempt: caller.run?.runAttempt ?? null,
         installation: grant.installation,
         repositories: JSON.stringify(asked),
-        permissions: JSON.stringify(input.permissions),
+        permissions: JSON.stringify(permissions),
         state: 'pending',
         createdAt: callStartedAt,
         expiresAt: deadline,
@@ -481,7 +476,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         grant,
         installationConfig,
         asked,
-        input.permissions,
+        permissions,
         deadline,
         currentPolicyIdentityDigest
       );
@@ -1096,21 +1091,11 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         const grants = policy === null ? [] : githubAppTokenGrants(policy);
         const covered =
           identityMatches &&
-          grants.some(
-            grant =>
-              grant.installation === entry.installation &&
-              entry.repositories.every(repository =>
-                grant.repositories.some(listed => listed.toLowerCase() === repository.toLowerCase())
-              ) &&
-              Object.entries(entry.permissions).every(([name, level]) => {
-                // GitHub adds `metadata: read` to every installation token, grant or not.
-                if (name === 'metadata' && level === 'read') return true;
-                const allowedByName: Readonly<Record<string, 'read' | 'write' | undefined>> =
-                  grant.permissions;
-                const allowed = allowedByName[name];
-                return allowed !== undefined && (level === 'read' || allowed === 'write');
-              })
-          );
+          selectGithubAppTokenGrant(
+            grants.filter(grant => grant.installation === entry.installation),
+            { repositories: entry.repositories, permissions: entry.permissions },
+            true
+          ) !== null;
         if (covered) continue;
         let revoked = false;
         try {

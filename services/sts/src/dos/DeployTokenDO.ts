@@ -357,8 +357,9 @@ const WINDOW_CHECK_CUSTOM_DOMAINS_KEY = 'window_check_custom_domains';
 /**
  * Legacy KV sidecar keys: rows minted before the SQLite columns existed read these when their
  * column is NULL, and mint still dual-writes them so a rollback to the previous DO version keeps
- * revoking narrowed grants and checking per-script routes instead of failing open. Prune/release
- * deletes them with the row.
+ * revoking narrowed grants and checking per-script routes instead of failing open. The grant
+ * fingerprint sidecar holds the legacy resource-key order hash the previous version recomputes.
+ * Prune/release deletes them with the row.
  */
 const SLOT_ROUTES_BY_SCRIPT_PREFIX = 'slot_routes_by_script:';
 const SLOT_GRANT_FINGERPRINT_PREFIX = 'slot_grant_fingerprint:';
@@ -732,9 +733,26 @@ export class DeployTokenDO extends DurableObject<Env> {
           ? { [script]: tuples[script] }
           : {};
     })();
-    const grantFingerprint = await sha256Base64Url(
-      deployGrantFingerprintSource(grant, accountId, pins, selectedTags, script)
+    const fingerprintSource = deployGrantFingerprintSource(
+      grant,
+      accountId,
+      pins,
+      selectedTags,
+      script
     );
+    const grantFingerprint = await sha256Base64Url(fingerprintSource);
+    const legacyFingerprintSource = deployGrantFingerprintSource(
+      grant,
+      accountId,
+      pins,
+      selectedTags,
+      script,
+      { legacyResourceKeyOrder: true }
+    );
+    const legacyGrantFingerprint =
+      legacyFingerprintSource === fingerprintSource
+        ? grantFingerprint
+        : await sha256Base64Url(legacyFingerprintSource);
     let lastResult: DeployTokenMintResult = UNAVAILABLE;
     for (let attempt = 0; attempt <= DEPLOY_TOKEN_CREATE_MAX_RETRIES; attempt += 1) {
       const attemptStartedAt = Date.now();
@@ -779,6 +797,9 @@ export class DeployTokenDO extends DurableObject<Env> {
         .get();
       // Dual-write the legacy KV sidecars while rollback to the previous DO version is possible:
       // that version reads only these, so a row minted here would otherwise fail open on it.
+      // The previous version recomputes the legacy resource-key order fingerprint with no
+      // canonical fallback, so the sidecar carries that hash while the SQLite column keeps the
+      // canonical one.
       const routesByScriptKey = `${SLOT_ROUTES_BY_SCRIPT_PREFIX}${slot}`;
       if (routesByScript === null) {
         // A slot left over from an earlier row never lends that row's tuples to this one.
@@ -786,7 +807,7 @@ export class DeployTokenDO extends DurableObject<Env> {
       } else {
         this.ctx.storage.kv.put(routesByScriptKey, routesByScript);
       }
-      this.ctx.storage.kv.put(`${SLOT_GRANT_FINGERPRINT_PREFIX}${slot}`, grantFingerprint);
+      this.ctx.storage.kv.put(`${SLOT_GRANT_FINGERPRINT_PREFIX}${slot}`, legacyGrantFingerprint);
       this.ctx.storage.kv.put(
         `${SLOT_POLICY_IDENTITY_DIGEST_PREFIX}${slot}`,
         computedPolicyIdentityDigest

@@ -2754,8 +2754,18 @@ describe('reaper', () => {
       );
       expect(legacyFingerprint).not.toBe(canonicalFingerprint);
       await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) => {
+        const row = state.storage.sql
+          .exec<{ slot: number; grant_fingerprint: string | null }>(
+            `SELECT slot, grant_fingerprint FROM deploy_token WHERE token_id = '${minted.tokenId}'`
+          )
+          .one();
+        // The SQLite column keeps the canonical hash, while the legacy KV sidecar carries the
+        // legacy-order hash a rolled-back DO version recomputes.
+        expect(row.grant_fingerprint).toBe(canonicalFingerprint);
+        expect(state.storage.kv.get(`slot_grant_fingerprint:${row.slot}`)).toBe(legacyFingerprint);
+        // A row written while rolled back has a NULL column and only the KV sidecar.
         state.storage.sql.exec(
-          `UPDATE deploy_token SET grant_fingerprint = '${legacyFingerprint}' WHERE token_id = '${minted.tokenId}'`
+          `UPDATE deploy_token SET grant_fingerprint = NULL WHERE token_id = '${minted.tokenId}'`
         );
       });
       await runDurableObjectAlarm(getDeployTokenStub(env, config));

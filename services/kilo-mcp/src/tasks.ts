@@ -134,6 +134,10 @@ function extractMessageIdFromPage(
       typeof entry['info'] === 'object' && entry['info'] !== null
         ? (entry['info'] as Record<string, unknown>)
         : undefined;
+    // SessionDO.getMessageResult only indexes submitted user prompts, never
+    // assistant reply IDs — skip non-user entries.
+    const role = entry['role'] ?? info?.['role'];
+    if (role !== 'user') continue;
     for (const candidate of [entry['messageId'], entry['id'], info?.['id'], info?.['messageId']]) {
       if (typeof candidate === 'string' && MESSAGE_ID_REGEX.test(candidate)) {
         return candidate;
@@ -329,6 +333,7 @@ async function resolveTaskSnapshot(
   // a msg_* ID for getMessageResult or distinguish a finished run from an
   // unstarted pre-dispatch session.
   let hasRunHistory = false;
+  let recoveredFromPage = false;
   if (messageId === undefined && session && (session.execution ?? null) === null) {
     try {
       const rawPage = await fetchChildProcedure(options, 'getSessionMessagesPage', {
@@ -338,7 +343,11 @@ async function resolveTaskSnapshot(
       const parsedPage = GetSessionMessagesPageOutputSchema.safeParse(rawPage);
       const pageMessages = parsedPage.success ? (parsedPage.data.messages ?? []) : [];
       hasRunHistory = pageMessages.length > 0;
-      messageId = extractMessageIdFromPage(pageMessages);
+      const recovered = extractMessageIdFromPage(pageMessages);
+      if (recovered !== undefined) {
+        messageId = recovered;
+        recoveredFromPage = true;
+      }
     } catch (error) {
       if (isNotFoundError(error)) {
         hasRunHistory = false;
@@ -350,6 +359,7 @@ async function resolveTaskSnapshot(
 
   if (messageId !== undefined) {
     let rawMsg: unknown;
+    let recoveredNotFound = false;
     try {
       rawMsg = await fetchChildProcedure(options, 'getMessageResult', {
         cloudAgentSessionId: taskId,
@@ -357,22 +367,29 @@ async function resolveTaskSnapshot(
       });
     } catch (error) {
       if (isNotFoundError(error)) {
-        throw new JsonRpcFailure(-32602, `Task not found: "${taskId}".`, {
-          trpcCode: 'NOT_FOUND',
-          httpStatus: 404,
-        });
+        if (recoveredFromPage && session) {
+          recoveredNotFound = true;
+        } else {
+          throw new JsonRpcFailure(-32602, `Task not found: "${taskId}".`, {
+            trpcCode: 'NOT_FOUND',
+            httpStatus: 404,
+          });
+        }
+      } else {
+        throw error;
       }
-      throw error;
     }
-    const parsedMsg = GetMessageResultOutputSchema.safeParse(rawMsg);
-    if (!parsedMsg.success) {
-      throw new JsonRpcFailure(-32000, 'Unexpected response shape from getMessageResult.');
+    if (!recoveredNotFound) {
+      const parsedMsg = GetMessageResultOutputSchema.safeParse(rawMsg);
+      if (!parsedMsg.success) {
+        throw new JsonRpcFailure(-32000, 'Unexpected response shape from getMessageResult.');
+      }
+      return {
+        task: messageResultToTask(taskId, parsedMsg.data, session?.title),
+        ...(session ? { session } : {}),
+        messageResult: parsedMsg.data,
+      };
     }
-    return {
-      task: messageResultToTask(taskId, parsedMsg.data, session?.title),
-      ...(session ? { session } : {}),
-      messageResult: parsedMsg.data,
-    };
   }
 
   if (!session) {

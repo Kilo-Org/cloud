@@ -620,7 +620,12 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
             result: {
               data: {
                 kind: 'success',
-                messages: [{ info: { id: MSG_ID_1, role: 'user' } }],
+                // Trailing assistant reply carries a msg_* ID that SessionDO.getMessageResult
+                // does NOT index — recovery must skip it and choose the user prompt ID instead.
+                messages: [
+                  { info: { id: MSG_ID_1, role: 'user' } },
+                  { info: { id: MSG_ID_2, role: 'assistant' } },
+                ],
                 nextCursor: null,
               },
             },
@@ -629,6 +634,17 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
         );
       }
       if (url.pathname === '/api/trpc/cloudAgentNext.getMessageResult') {
+        const inputParam = JSON.parse(url.searchParams.get('input') ?? '{}') as {
+          messageId?: string;
+        };
+        if (inputParam.messageId !== MSG_ID_1) {
+          return new Response(
+            JSON.stringify({
+              error: { message: 'Message not found', data: { code: 'NOT_FOUND', httpStatus: 404 } },
+            }),
+            { status: 404, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
         return new Response(
           JSON.stringify({
             result: {
@@ -702,5 +718,58 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
     );
     expect(settledFallback.status).toBe('completed');
     expect(settledFallback.pollInterval).toBeUndefined();
+
+    // Case C: recovered user msg_* ID returns NOT_FOUND from getMessageResult -> falls back to completed instead of -32602
+    const recoveredNotFoundFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: {
+                sessionId: CHILD_ID_1,
+                title: 'Sibling chat unindexed message',
+                execution: null,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSessionMessagesPage') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: {
+                kind: 'success',
+                messages: [{ info: { id: MSG_ID_1, role: 'user' } }],
+                nextCursor: null,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          error: { message: 'Message not found', data: { code: 'NOT_FOUND', httpStatus: 404 } },
+        }),
+        { status: 404, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as unknown as typeof fetch;
+
+    const recoveredFallback = await getMcpTask(
+      {
+        auth: CHILD_AUTH,
+        catalog: CATALOG,
+        webBaseUrl: 'https://app.kilo.ai',
+        fetchImpl: recoveredNotFoundFetch,
+      },
+      CHILD_ID_1
+    );
+    expect(recoveredFallback.status).toBe('completed');
+    expect(recoveredFallback.pollInterval).toBeUndefined();
   });
 });

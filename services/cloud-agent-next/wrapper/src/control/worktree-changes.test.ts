@@ -414,6 +414,114 @@ describe('scoped worktree capture', () => {
     ]);
   });
 
+  it('reuses a single-scope display patch for recovery when HEAD differs from the merge base', async () => {
+    await commit('committed\n');
+    let patchCalls = 0;
+    const injectedGit: typeof runGit = async (args, options) => {
+      if (args.includes('--patch')) patchCalls += 1;
+      return runGit(args, options);
+    };
+
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
+    expect(snapshot.summary.files.map(file => [file.path, file.scope])).toEqual([
+      ['same.txt', 'against-base-branch'],
+    ]);
+    expect(snapshot.recovery?.files).toEqual([
+      {
+        path: 'same.txt',
+        status: 'modified',
+        patch: expect.stringContaining('-base\n+committed\n'),
+      },
+    ]);
+    expect(patchCalls).toBe(1);
+  });
+
+  it('recomputes net recovery when a path appears in both display scopes', async () => {
+    await commit('committed\n');
+    await writeFile(join(directory, 'same.txt'), 'working\n');
+
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
+    expect(snapshot.recovery?.files).toEqual([
+      {
+        path: 'same.txt',
+        status: 'modified',
+        patch: expect.stringContaining('-base\n+working\n'),
+      },
+    ]);
+  });
+
+  it('falls back to net recovery instead of reusing a truncated single-scope display patch', async () => {
+    await commit('committed\n');
+    await writeFile(join(directory, 'same.txt'), 'working\n');
+    const injectedGit: typeof runGit = async (args, options) => {
+      if (args.includes('--raw') && args.includes('--numstat') && !args.includes('--patch')) {
+        const refs = args.slice(args.indexOf('-z') + 1, args.indexOf('--'));
+        if (refs.length === 2) {
+          const paths = Array.from(
+            { length: 80 },
+            (_, index) => `committed-${index}-${'x'.repeat(3900)}`
+          );
+          const stdout =
+            paths
+              .map(path => `:100644 100644 ${'0'.repeat(40)} ${'0'.repeat(40)} M\0${path}\0`)
+              .join('') + paths.map(path => `1\t1\t${path}\0`).join('');
+          return { stdout, stderr: '', exitCode: 0, stdoutBytes: Buffer.from(stdout) };
+        }
+      }
+      return runGit(args, options);
+    };
+
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
+    expect(snapshot.summary.truncated).toBe(true);
+    expect(
+      snapshot.summary.files.some(file => file.path === 'same.txt' && file.scope === 'uncommitted')
+    ).toBe(true);
+    expect(
+      snapshot.summary.files.some(
+        file => file.path === 'same.txt' && file.scope === 'against-base-branch'
+      )
+    ).toBe(false);
+    expect(snapshot.recovery?.files).toEqual([
+      {
+        path: 'same.txt',
+        status: 'modified',
+        patch: expect.stringContaining('-base\n+working\n'),
+      },
+    ]);
+  });
+
+  it('checks generated attributes only for files in the truncated summary and recovery payload', async () => {
+    await commit('committed\n');
+    const fakePaths = Array.from(
+      { length: 80 },
+      (_, index) => `combined-${index}-${'x'.repeat(3900)}`
+    );
+    const checkedPaths: string[] = [];
+    const mergeBase = git('rev-parse', 'refs/remotes/origin/main');
+    const injectedGit: typeof runGit = async (args, options) => {
+      if (args.includes('check-attr')) {
+        const separator = args.indexOf('--');
+        if (separator >= 0) checkedPaths.push(...args.slice(separator + 1));
+      }
+      if (args.includes('--raw') && args.includes('--numstat') && !args.includes('--patch')) {
+        const refs = args.slice(args.indexOf('-z') + 1, args.indexOf('--'));
+        if (refs.length === 1 && refs[0] === mergeBase) {
+          const stdout =
+            fakePaths
+              .map(path => `:100644 100644 ${'0'.repeat(40)} ${'0'.repeat(40)} M\0${path}\0`)
+              .join('') + fakePaths.map(path => `1\t1\t${path}\0`).join('');
+          return { stdout, stderr: '', exitCode: 0, stdoutBytes: Buffer.from(stdout) };
+        }
+      }
+      return runGit(args, options);
+    };
+
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
+    expect(snapshot.recovery?.files.length).toBeLessThan(fakePaths.length);
+    expect(checkedPaths).toContain(fakePaths[0]);
+    expect(checkedPaths).not.toContain(fakePaths[fakePaths.length - 1]);
+  });
+
   it('does not reuse display records whose diff failed inconsistently', async () => {
     await writeFile(join(directory, 'same.txt'), 'working\n');
     let hashCalls = 0;
@@ -483,12 +591,14 @@ describe('scoped worktree capture', () => {
     const startedAt = Date.now();
     let exhaustNextClockRead = false;
     let displayPatchCalls = 0;
+    let checkAttrCalls = 0;
     const clock = spyOn(Date, 'now').mockImplementation(() => {
       if (!exhaustNextClockRead) return startedAt;
       exhaustNextClockRead = false;
       return startedAt + 19_000;
     });
     const injectedGit: typeof runGit = async (args, options) => {
+      if (args.includes('check-attr')) checkAttrCalls += 1;
       const result = await runGit(args, options);
       if (args.includes('--patch') && args.includes('--diff-filter=AMD')) {
         displayPatchCalls += 1;
@@ -499,6 +609,7 @@ describe('scoped worktree capture', () => {
     try {
       const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
       expect(displayPatchCalls).toBe(2);
+      expect(checkAttrCalls).toBe(1);
       expect(snapshot.files[0]?.diff).toEqual({
         status: 'omitted',
         reason: 'budget_exhausted',

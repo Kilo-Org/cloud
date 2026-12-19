@@ -163,6 +163,7 @@ type ModelCapabilitiesCacheEntry = {
   raw: ModelCapabilitiesCacheValue;
   map: ModelCapabilitiesMap;
   verifiedTables: Set<RoutingTable>;
+  writtenAt: number;
 };
 
 // A routing table is an immutable snapshot, so its deduplicated candidate ids
@@ -239,10 +240,13 @@ function mergeInto(
   }
 }
 
-function materialize(raw: ModelCapabilitiesCacheValue): ModelCapabilitiesCacheEntry {
+function materialize(
+  raw: ModelCapabilitiesCacheValue,
+  writtenAt: number
+): ModelCapabilitiesCacheEntry {
   const map = new Map<string, ModelCapabilities>();
   mergeInto(map, raw);
-  return { raw, map, verifiedTables: new Set() };
+  return { raw, map, verifiedTables: new Set(), writtenAt };
 }
 
 // `ctx` is the invocation that triggered the load; the already-resolved routing
@@ -257,9 +261,10 @@ const cache = ttlCached<
     routingTable: RoutingTable | null;
   },
   ModelCapabilitiesCacheEntry
->(MODEL_CAPABILITIES_IN_MEMORY_TTL_MS, async ({ env, ctx, routingTable }) =>
-  materialize(await loadAll(env, ctx, routingTable))
-);
+>(MODEL_CAPABILITIES_IN_MEMORY_TTL_MS, async ({ env, ctx, routingTable }) => {
+  const { raw, writtenAt } = await loadAll(env, ctx, routingTable);
+  return materialize(raw, writtenAt);
+});
 
 export function clearModelCapabilitiesCache(): void {
   cache.clear();
@@ -273,7 +278,7 @@ async function loadAll(
   env: ModelCapabilitiesEnv,
   ctx: SecretsExecutionContext | undefined,
   routingTable: RoutingTable | null
-): Promise<ModelCapabilitiesCacheValue> {
+): Promise<{ raw: ModelCapabilitiesCacheValue; writtenAt: number }> {
   const modelIds = routingTable ? getRoutingTableModelIds(routingTable) : undefined;
   const fromKv = await kvReadThrough<ModelCapabilitiesCacheValue>({
     kv: env.AUTO_ROUTING_CONFIG,
@@ -310,7 +315,9 @@ async function loadAll(
       }
     },
   });
-  return fromKv ?? emptyUnion();
+  return fromKv
+    ? { raw: fromKv.value, writtenAt: fromKv.writtenAt }
+    : { raw: emptyUnion(), writtenAt: Date.now() };
 }
 
 // Ceiling on union size. Pool ids come from user configuration, so without a
@@ -332,18 +339,14 @@ const KV_MINIMUM_TTL_SECONDS = 60;
 // and stale rows and tombstones would then never be rebuilt.
 async function writeBack(
   env: ModelCapabilitiesEnv,
-  merged: ModelCapabilitiesCacheValue
+  merged: ModelCapabilitiesCacheValue,
+  writtenAt: number
 ): Promise<void> {
   if (Object.keys(merged).length > MODEL_CAPABILITIES_MAX_ENTRIES) {
     console.warn(JSON.stringify({ event: 'auto_routing_capabilities_union_too_large' }));
     return;
   }
   try {
-    const { metadata } =
-      await env.AUTO_ROUTING_CONFIG.getWithMetadata<KvReadThroughMetadata>(
-        MODEL_CAPABILITIES_KV_KEY
-      );
-    const writtenAt = typeof metadata?.writtenAt === 'number' ? metadata.writtenAt : Date.now();
     const remainingSeconds = Math.floor(
       (writtenAt + MODEL_CAPABILITIES_KV_TTL_SECONDS * 1_000 - Date.now()) / 1_000
     );
@@ -479,7 +482,7 @@ export async function getModelCapabilities(
       // and stays off the request's critical path. Without a context
       // (tests) it is awaited, because an unawaited put can be cancelled
       // at request end.
-      const written = writeBack(env, merged);
+      const written = writeBack(env, merged, cached.writtenAt);
       if (options.waitUntil) {
         options.waitUntil(written);
       } else {

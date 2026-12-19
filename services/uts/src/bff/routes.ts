@@ -60,14 +60,18 @@ import {
 import type { HandleInput } from './store';
 
 /**
- * The browser-session API of the web BFF (design 5.3, 5.5): `read`, `token`, `end` and `end-all`
- * under `/account/browser-sessions/`, and `/account/devices/{list,revoke}`. Each is a form POST with the
- * `kilo-web` client assertion for its exact URL and the session handle, and runs one SQL statement,
- * which also records the assertion's `jti`. A handle is counted against its per-isolate allowance
- * before the statement (src/bff/limits.ts). The revoking calls answer 200 only once a feed object
- * that vouches for its list took the entries, else 503 with `Retry-After`; a repeat returns the
- * entries still in the feed, so the retry publishes them. An org-bound `token` needs a live
- * direct membership or an effective membership vouched for by the authenticated BFF.
+ * The browser-session API of the web BFF (design 5.3, 5.5): `read`, `token`, `tickets`,
+ * `method-add`, `end` and `end-all` under `/account/browser-sessions/`, plus
+ * `/account/devices/{list,revoke}`. Each is a form POST with the `kilo-web` client assertion for
+ * the issuer and the session handle, and runs inside a bounded identity-store transaction. The
+ * session snapshot statement records the assertion's `jti` for snapshot-based calls; revoking
+ * calls record it with a separate insert. A handle is counted
+ * against its per-isolate allowance before the store transaction (src/bff/limits.ts). The revoking
+ * calls answer 200 only once a feed object that vouches for its list took the entries, else 503
+ * with `Retry-After`; a repeat returns the entries still in the feed, so the retry publishes them.
+ * An org-bound `token` needs a live membership whose effective role permits the scope and, where
+ * the organization requires SSO, a stored session SSO proof matching the organization's live
+ * authority.
  */
 
 const BROWSER_SESSION_PATHS = [

@@ -374,7 +374,7 @@ type PaidSlotFilters = { caseIds?: boolean; reps?: boolean };
  * repetition list, then the minimum-revision map. Both reuse and pending-output reads use
  * this exact predicate so their guards cannot drift.
  */
-export function paidSlotEligibilitySql(filters: PaidSlotFilters = {}): string {
+function paidSlotEligibilitySqlWith(filters: PaidSlotFilters, pairMatch: string): string {
   const caseFilter = filters.caseIds
     ? ` AND source.case_id IN (SELECT value FROM json_each(?))`
     : '';
@@ -383,7 +383,7 @@ export function paidSlotEligibilitySql(filters: PaidSlotFilters = {}): string {
       AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
       AND run.router = ? AND run.engine_identity = ?
       AND source.rep < ?
-      AND source.model = ? AND source.variant = ?${caseFilter}${repFilter}
+      ${pairMatch}${caseFilter}${repFilter}
       AND NOT EXISTS (
         SELECT 1 FROM benchmark_profiles AS profile
         WHERE profile.router = run.router AND profile.engine_identity = run.engine_identity
@@ -393,6 +393,10 @@ export function paidSlotEligibilitySql(filters: PaidSlotFilters = {}): string {
       )
       AND NOT EXISTS (SELECT 1 FROM json_each(?) AS minimum
         WHERE minimum.key = source.case_id AND source.prompt_revision < minimum.value)`;
+}
+
+export function paidSlotEligibilitySql(filters: PaidSlotFilters = {}): string {
+  return paidSlotEligibilitySqlWith(filters, 'AND source.model = ? AND source.variant = ?');
 }
 
 /**
@@ -478,13 +482,13 @@ export async function readPlatformRequestedPairs(
   const rows = await db
     .prepare(
       `SELECT profile.model, profile.variant FROM json_each(?) AS wanted
-      JOIN benchmark_profiles AS profile
-        ON profile.router = ?
+      CROSS JOIN benchmark_profiles AS profile
+      WHERE profile.router = ?
         AND profile.model = wanted.value ->> 0
         AND profile.variant = wanted.value ->> 1
         AND profile.engine_identity = ?
         AND profile.repetitions = ?
-      WHERE profile.platform_requested = 1`
+        AND profile.platform_requested = 1`
     )
     .bind(JSON.stringify(pairs), input.router, input.engineIdentity, input.repetitions)
     .all<{ model: string; variant: string }>();
@@ -564,6 +568,214 @@ export async function readPairPendingOutputs(
   return rows.results;
 }
 
+type PaidPairsSlotInput = {
+  router: AutoRouter;
+  engineIdentity: string;
+  repetitions: number;
+  pairs: readonly BenchmarkPair[];
+  minimumRevisions: Record<string, number>;
+  caseIds?: readonly string[];
+  reps?: readonly number[];
+};
+
+function paidPairsFilterJson(pairs: readonly BenchmarkPair[]): string {
+  return JSON.stringify(pairs.map(pair => [pair.model, variantToStorage(pair.variant)]));
+}
+
+function paidPairsSlotFilters(input: {
+  caseIds?: readonly string[];
+  reps?: readonly number[];
+}): PaidSlotFilters {
+  return {
+    caseIds: (input.caseIds?.length ?? 0) > 0,
+    reps: (input.reps?.length ?? 0) > 0,
+  };
+}
+
+function paidPairsSlotBindings(input: {
+  router: AutoRouter;
+  engineIdentity: string;
+  repetitions: number;
+  minimumRevisions: Record<string, number>;
+  caseIds?: readonly string[];
+  reps?: readonly number[];
+}): Array<string | number> {
+  const caseIds = input.caseIds ?? [];
+  const reps = input.reps ?? [];
+  return [
+    input.router,
+    input.engineIdentity,
+    input.repetitions,
+    ...(caseIds.length > 0 ? [JSON.stringify(caseIds)] : []),
+    ...(reps.length > 0 ? [JSON.stringify(reps)] : []),
+    JSON.stringify(input.minimumRevisions),
+  ];
+}
+
+/** Stored draws for several concrete pairs in one index-backed query. */
+export async function readPairsStoredDraws(
+  db: D1Database,
+  input: PaidPairsSlotInput
+): Promise<Map<string, StoredDraw[]>> {
+  const byPair = new Map<string, StoredDraw[]>();
+  if (input.pairs.length === 0) return byPair;
+  const predicate = paidSlotEligibilitySqlWith(
+    paidPairsSlotFilters(input),
+    'AND source.model = wanted.model AND source.variant = wanted.variant'
+  );
+  const rows = await db
+    .prepare(
+      `WITH wanted AS (
+        SELECT value ->> 0 AS model, value ->> 1 AS variant FROM json_each(?)
+      ), ranked AS (
+        SELECT source.model, source.variant, source.case_id, source.rep, source.cost_usd,
+          ROW_NUMBER() OVER (
+            PARTITION BY source.case_id, source.rep, source.model, source.variant
+            ORDER BY run.started_at DESC, run.id DESC
+          ) AS reuse_rank
+        FROM wanted
+        CROSS JOIN case_results AS source
+        CROSS JOIN benchmark_runs AS run
+        WHERE run.id = source.run_id${predicate}
+          AND source.error IS NULL AND source.timed_out = 0 AND source.exit_code = 0
+      )
+      SELECT model, variant, case_id, rep, cost_usd FROM ranked WHERE reuse_rank = 1`
+    )
+    .bind(paidPairsFilterJson(input.pairs), ...paidPairsSlotBindings(input))
+    .all<{
+      model: string;
+      variant: string;
+      case_id: string;
+      rep: number;
+      cost_usd: number | null;
+    }>();
+  for (const row of rows.results) {
+    const key = exactPairKey(row.model, variantFromStorage(row.variant));
+    const list = byPair.get(key) ?? [];
+    list.push({ case_id: row.case_id, rep: row.rep, cost_usd: row.cost_usd });
+    byPair.set(key, list);
+  }
+  return byPair;
+}
+
+/** Recoverable pending outputs for several concrete pairs in one index-backed query. */
+export async function readPairsPendingOutputs(
+  db: D1Database,
+  input: PaidPairsSlotInput
+): Promise<Map<string, Array<{ case_id: string; rep: number }>>> {
+  const byPair = new Map<string, Array<{ case_id: string; rep: number }>>();
+  if (input.pairs.length === 0) return byPair;
+  const predicate = paidSlotEligibilitySqlWith(
+    paidPairsSlotFilters(input),
+    'AND source.model = wanted.model AND source.variant = wanted.variant'
+  );
+  const rows = await db
+    .prepare(
+      `WITH wanted AS (
+        SELECT value ->> 0 AS model, value ->> 1 AS variant FROM json_each(?)
+      )
+      SELECT DISTINCT source.case_id, source.rep, source.model, source.variant
+      FROM wanted
+      CROSS JOIN pending_decider_outputs AS source
+      CROSS JOIN benchmark_runs AS run
+      WHERE run.id = source.run_id${predicate}
+        AND CASE WHEN json_valid(source.payload) THEN
+          json_type(source.payload, '$.result.exitCode') = 'integer'
+          AND json_extract(source.payload, '$.result.exitCode') = 0
+          AND json_type(source.payload, '$.result.timedOut') = 'false'
+          AND json_extract(source.payload, '$.result.unavailableModelId') IS NULL
+        ELSE 0 END
+        AND NOT EXISTS (
+          SELECT 1 FROM case_results AS graded
+          WHERE graded.run_id = source.run_id AND graded.model = source.model
+            AND graded.variant = source.variant AND graded.case_id = source.case_id
+            AND graded.rep = source.rep
+        )`
+    )
+    .bind(paidPairsFilterJson(input.pairs), ...paidPairsSlotBindings(input))
+    .all<{ model: string; variant: string; case_id: string; rep: number }>();
+  for (const row of rows.results) {
+    const key = exactPairKey(row.model, variantFromStorage(row.variant));
+    const list = byPair.get(key) ?? [];
+    list.push({ case_id: row.case_id, rep: row.rep });
+    byPair.set(key, list);
+  }
+  return byPair;
+}
+
+function openCaseRunPayersColumn(includePayers: boolean | undefined): string {
+  return includePayers === false
+    ? `0 AS payers`
+    : `(SELECT COUNT(DISTINCT payer.owner_type || ':' || payer.owner_id)
+        FROM benchmark_case_payers AS payer
+        WHERE payer.engine_identity = run.engine_identity AND payer.model = run.model
+          AND payer.variant = run.variant AND payer.rep = run.rep
+          AND payer.case_id = run.case_id
+          AND payer.status IN ('eligible', 'accepted')) AS payers`;
+}
+
+/** Open (or usable) case runs for several concrete pairs in one index-backed query. */
+export async function readPairsOpenCaseRuns(
+  db: D1Database,
+  input: {
+    engineIdentity: string;
+    pairs: readonly BenchmarkPair[];
+    caseIds?: readonly string[];
+    reps?: readonly number[];
+    includePayers?: boolean;
+  }
+): Promise<Map<string, OpenCaseRun[]>> {
+  const byPair = new Map<string, OpenCaseRun[]>();
+  if (input.pairs.length === 0) return byPair;
+  const caseIds = input.caseIds ?? [];
+  const reps = input.reps ?? [];
+  const caseFilter =
+    caseIds.length > 0 ? ` AND run.case_id IN (SELECT value FROM json_each(?))` : '';
+  const repFilter = reps.length > 0 ? ` AND run.rep IN (SELECT value FROM json_each(?))` : '';
+  const rows = await db
+    .prepare(
+      `WITH wanted AS (
+        SELECT value ->> 0 AS model, value ->> 1 AS variant FROM json_each(?)
+      )
+      SELECT run.model, run.variant, run.case_id, run.rep, run.status,
+        run.platform_covered, run.result_usable, ${openCaseRunPayersColumn(input.includePayers)}
+      FROM wanted
+      CROSS JOIN benchmark_case_runs AS run
+      WHERE run.engine_identity = ? AND run.model = wanted.model AND run.variant = wanted.variant
+        ${caseFilter}${repFilter}`
+    )
+    .bind(
+      paidPairsFilterJson(input.pairs),
+      input.engineIdentity,
+      ...(caseIds.length > 0 ? [JSON.stringify(caseIds)] : []),
+      ...(reps.length > 0 ? [JSON.stringify(reps)] : [])
+    )
+    .all<{
+      model: string;
+      variant: string;
+      case_id: string;
+      rep: number;
+      status: OpenCaseRun['status'];
+      platform_covered: number;
+      result_usable: number;
+      payers: number;
+    }>();
+  for (const row of rows.results) {
+    const key = exactPairKey(row.model, variantFromStorage(row.variant));
+    const list = byPair.get(key) ?? [];
+    list.push({
+      case_id: row.case_id,
+      rep: row.rep,
+      status: row.status,
+      platform_covered: row.platform_covered,
+      result_usable: row.result_usable,
+      payers: row.payers,
+    });
+    byPair.set(key, list);
+  }
+  return byPair;
+}
+
 export async function readOpenCaseRuns(
   db: D1Database,
   input: {
@@ -585,15 +797,7 @@ export async function readOpenCaseRuns(
   const caseFilter =
     caseIds.length > 0 ? ` AND run.case_id IN (SELECT value FROM json_each(?))` : '';
   const repFilter = reps.length > 0 ? ` AND run.rep IN (SELECT value FROM json_each(?))` : '';
-  const payersColumn =
-    input.includePayers === false
-      ? `0 AS payers`
-      : `(SELECT COUNT(DISTINCT payer.owner_type || ':' || payer.owner_id)
-          FROM benchmark_case_payers AS payer
-          WHERE payer.engine_identity = run.engine_identity AND payer.model = run.model
-            AND payer.variant = run.variant AND payer.rep = run.rep
-            AND payer.case_id = run.case_id
-            AND payer.status IN ('eligible', 'accepted')) AS payers`;
+  const payersColumn = openCaseRunPayersColumn(input.includePayers);
   const rows = await db
     .prepare(
       `SELECT run.case_id, run.rep, run.status, run.platform_covered, run.result_usable,

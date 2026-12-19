@@ -306,7 +306,74 @@ describe('paid benchmark endpoint', () => {
 
     captured.length = 0;
     await reconcilePaidBenchmarkRequests(paidBindings(db));
-    expect(captured.some(sql => /FROM\s+paid_benchmark_quotes\b/i.test(sql))).toBe(false);
+    // Reconciliation still prunes expired quotes, but never reads their frozen plan JSON.
+    expect(
+      captured.some(
+        sql =>
+          /paid_benchmark_quotes/i.test(sql) &&
+          (/\bplan\b/i.test(sql) || /length\s*\(/i.test(sql))
+      )
+    ).toBe(false);
+  });
+
+  it('prunes expired unstarted quotes during reconciliation without touching live or started rows', async () => {
+    const now = Date.parse('2026-12-01T00:00:00.000Z');
+    const at = new Date(now).toISOString();
+    const expiredAt = new Date(now - 60_000).toISOString();
+    const futureAt = new Date(now + 60_000).toISOString();
+    const insertQuote = (id: string, expiresAt: string, startedRequestId: string | null): void => {
+      sqlite
+        .prepare(
+          `INSERT INTO paid_benchmark_quotes
+            (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+              engine_identity, context, plan, estimate_microdollars, maximum_microdollars,
+              plan_cases, expires_at, started_request_id, created_at, updated_at)
+          VALUES (?, 'user', 'user-1', NULL, 'efficient', ?, 'pool-v1', ?, '{}',
+            '{"stored":"plan"}', 0, 0, 1, ?, ?, ?, ?)`
+        )
+        .run(id, crypto.randomUUID(), ENGINE, expiresAt, startedRequestId, at, at);
+    };
+    insertQuote('quote-expired-unstarted', expiredAt, null);
+    insertQuote('quote-expired-started', expiredAt, 'request-started');
+    insertQuote('quote-unexpired-unstarted', futureAt, null);
+
+    await reconcilePaidBenchmarkRequests(paidBindings(db), { now });
+
+    const remaining = (
+      sqlite.prepare('SELECT id FROM paid_benchmark_quotes ORDER BY id').all() as {
+        id: string;
+      }[]
+    ).map(row => row.id);
+    expect(remaining).toEqual(['quote-expired-started', 'quote-unexpired-unstarted']);
+  });
+
+  it('sizes preparing plan reads without a length(plan) pre-read query', async () => {
+    const quoted = await quote();
+    if (quoted.status !== 'ready') throw new Error('quote not ready');
+    const started = await startResult(await post(startRequest(quoted.id)));
+    if (started.status !== 'started' || started.request.status !== 'preparing')
+      throw new Error(`expected a preparing request, got ${started.status}`);
+
+    const captured: string[] = [];
+    const base = db;
+    db = new Proxy(base, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            captured.push(sql);
+            return target.prepare(sql);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+
+    await reconcilePaidBenchmarkRequests(paidBindings(db));
+
+    expect(captured.some(sql => /length\s*\(\s*plan\s*\)/i.test(sql))).toBe(false);
+    expect(
+      captured.some(sql => /SELECT id, plan FROM paid_benchmark_quotes/i.test(sql))
+    ).toBe(true);
   });
 
   it('is idempotent when the same click is retried', async () => {
@@ -3527,6 +3594,36 @@ describe('paid request staging liveness', () => {
       expect(atobSpy.mock.calls.length).toBe(2);
     } finally {
       vi.stubGlobal('atob', originalAtob);
+    }
+  });
+
+  it('batches cross-pair staging evidence reads into one query per source', async () => {
+    await startFor(['vendor/alpha', 'vendor/cheap', 'vendor/third', 'vendor/fourth']);
+    const captured: string[] = [];
+    const base = db;
+    db = new Proxy(base, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            captured.push(sql);
+            return target.prepare(sql);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    try {
+      await reconcilePaidBenchmarkRequests(paidBindings(db));
+    } finally {
+      db = base;
+    }
+    const drawReads = captured.filter(sql => sql.includes('PARTITION BY source.case_id'));
+    const pendingReads = captured.filter(sql => sql.includes('SELECT DISTINCT source.case_id'));
+    expect(drawReads).toHaveLength(1);
+    expect(pendingReads).toHaveLength(1);
+    for (const sql of [...drawReads, ...pendingReads]) {
+      expect(sql).toContain('json_each(?)');
+      expect(sql).not.toContain('source.model = ?');
     }
   });
 

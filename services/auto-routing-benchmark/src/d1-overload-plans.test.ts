@@ -14,6 +14,7 @@ import {
   acceptPaidAttemptUsageStatements,
   advanceStagedSlotsStatement,
   closeTerminalIncompletePaidRequestStatements,
+  deleteExpiredPaidBenchmarkQuotes,
   enqueuePaidCaseBatchStatements,
   failUnreconciledServingPairStatements,
   platformCoverageStatements,
@@ -48,7 +49,13 @@ import {
   listPaidBenchmarkAdminRequests,
   readPaidBenchmarkAdminRequest,
 } from './paid-benchmark-admin';
-import type { PaidBenchmarkPlan } from './paid-benchmark-plan';
+import {
+  readPairsOpenCaseRuns,
+  readPairsPendingOutputs,
+  readPairsStoredDraws,
+  readPlatformRequestedPairs,
+  type PaidBenchmarkPlan,
+} from './paid-benchmark-plan';
 import { checkPaidCaseAdmission } from './cli-runner';
 
 const AT = '2026-12-01T00:00:00.000Z';
@@ -1820,5 +1827,97 @@ describe('paid benchmark admin query plans', () => {
     );
     expect(detail).not.toContain('IX_paid_benchmark_request_cases_status');
     expect(detail).not.toContain('TEMP B-TREE FOR count(DISTINCT)');
+  });
+});
+
+describe('paid benchmark quote pruning and batched staging reads', () => {
+  it('seeks expired unstarted quotes through the partial covering index', async () => {
+    const captured: string[] = [];
+    await deleteExpiredPaidBenchmarkQuotes(capturingD1(captured), { before: Date.parse(AT) });
+    const detail = plan(captured[0] as string);
+    expect(detail).toContain(
+      'SEARCH paid_benchmark_quotes USING INDEX IX_paid_benchmark_quotes_unstarted_expires ' +
+        '(expires_at<?)'
+    );
+    expect(detail).not.toMatch(/^SCAN paid_benchmark_quotes\b/m);
+  });
+
+  it('seeks batched stored draws and pending outputs by each pair through the slot indexes', async () => {
+    const pairs = [
+      { model: 'vendor/alpha', variant: null },
+      { model: 'vendor/beta', variant: 'high' },
+    ];
+    const captured: string[] = [];
+    const db = capturingD1(captured);
+    await readPairsStoredDraws(db, {
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 3,
+      pairs,
+      minimumRevisions: { 'case-a': 3 },
+      caseIds: ['case-a'],
+      reps: [0],
+    });
+    const drawSql = captured[0] as string;
+    expect((drawSql.match(/\?/g) ?? []).length).toBeLessThanOrEqual(7);
+    const drawDetail = plan(drawSql);
+    expect(drawDetail).toContain(
+      'SEARCH source USING INDEX IX_case_results_slot ' +
+        '(model=? AND variant=? AND rep=? AND case_id=?)'
+    );
+    expect(drawDetail).not.toMatch(/^SCAN source\b/m);
+
+    captured.length = 0;
+    await readPairsPendingOutputs(db, {
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 3,
+      pairs,
+      minimumRevisions: { 'case-a': 3 },
+      caseIds: ['case-a'],
+      reps: [0],
+    });
+    const pendingSql = captured[0] as string;
+    expect((pendingSql.match(/\?/g) ?? []).length).toBeLessThanOrEqual(7);
+    const pendingDetail = plan(pendingSql);
+    expect(pendingDetail).toContain(
+      'SEARCH source USING INDEX IX_pending_decider_outputs_slot ' +
+        '(model=? AND variant=? AND rep=? AND case_id=?)'
+    );
+    expect(pendingDetail).not.toMatch(/^SCAN source\b/m);
+  });
+
+  it('seeks batched open case runs and platform ownership by pair through the profile keys', async () => {
+    const pairs = [
+      { model: 'vendor/alpha', variant: null },
+      { model: 'vendor/beta', variant: 'high' },
+    ];
+    const captured: string[] = [];
+    const db = capturingD1(captured);
+    await readPairsOpenCaseRuns(db, {
+      engineIdentity: ENGINE,
+      pairs,
+      caseIds: ['case-a'],
+      reps: [0],
+      includePayers: false,
+    });
+    const runSql = captured[0] as string;
+    expect((runSql.match(/\?/g) ?? []).length).toBeLessThanOrEqual(4);
+    expect(plan(runSql)).toContain(
+      'SEARCH run USING INDEX sqlite_autoindex_benchmark_case_runs_1 ' +
+        '(engine_identity=? AND model=? AND variant=? AND rep=? AND case_id=?)'
+    );
+
+    captured.length = 0;
+    await readPlatformRequestedPairs(db, {
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 3,
+      pairs,
+    });
+    expect(plan(captured[0] as string)).toContain(
+      'SEARCH profile USING INDEX sqlite_autoindex_benchmark_profiles_1 ' +
+        '(router=? AND model=? AND variant=? AND engine_identity=? AND repetitions=?)'
+    );
   });
 });

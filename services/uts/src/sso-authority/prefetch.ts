@@ -503,16 +503,21 @@ export async function runtimeDelegationBinding(db: UtsDb, id: string): Promise<O
   return row ?? null;
 }
 
+/** A chain entry's grant id, read from the already-joined work source row. */
+export type WorkSourceChainEntry = OrgBinding & { grantId: string };
+
 /**
  * The grants one work source check walks: the grant itself and, when it derives from another, that
  * parent. Both authorities are read before the transaction opens; a deeper chain refuses rather
  * than reading an authority no pre-read covered.
  */
-export async function workSourceChain(db: UtsDb, grantId: string): Promise<OrgBinding[]> {
+export async function workSourceChain(db: UtsDb, grantId: string): Promise<WorkSourceChainEntry[]> {
   const [row] = await db
     .select({
+      grantId: workflowGrants.id,
       accountId: workflowGrants.accountId,
       orgId: workflowGrants.orgId,
+      parentGrantId: workSources.parentGrantId,
       parentAccountId: parentGrant.accountId,
       parentOrgId: parentGrant.orgId,
     })
@@ -521,10 +526,17 @@ export async function workSourceChain(db: UtsDb, grantId: string): Promise<OrgBi
     .leftJoin(parentGrant, eq(parentGrant.id, workSources.parentGrantId))
     .where(eq(workflowGrants.id, grantId.toLowerCase()));
   if (row === undefined) return [];
-  const self: OrgBinding = { accountId: row.accountId, orgId: row.orgId };
-  return row.parentAccountId === null
+  const self: WorkSourceChainEntry = {
+    grantId: row.grantId,
+    accountId: row.accountId,
+    orgId: row.orgId,
+  };
+  return row.parentAccountId === null || row.parentGrantId === null
     ? [self]
-    : [self, { accountId: row.parentAccountId, orgId: row.parentOrgId }];
+    : [
+        self,
+        { grantId: row.parentGrantId, accountId: row.parentAccountId, orgId: row.parentOrgId },
+      ];
 }
 
 /** The primary address of an account, read before the transaction that settles its mailbox. */

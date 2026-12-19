@@ -1963,6 +1963,151 @@ it('cancels an upstream stream when the debug downstream disconnects under backp
   await running.done;
 });
 
+it('aborts an in-flight case inference and revokes the generation when the downstream disconnects', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const started = Promise.withResolvers<AbortSignal | null | undefined>();
+  const fetch = vi.fn<typeof globalThis.fetch>((_target, init) => {
+    started.resolve(init?.signal);
+    return new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+    });
+  });
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', { ...runBody, inferenceProxy: caseInferenceProxy });
+  await flushServer();
+
+  const downstream = beginProxyRequest('POST', '/api/gateway/v1/responses', '{}');
+  const signal = await started.promise;
+  expect(signal).toBeDefined();
+  expect(signal?.aborted).toBe(false);
+  downstream.res.destroy();
+  await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+  await vi.waitFor(() =>
+    expect(warn.mock.calls.some(([line]) => String(line).includes('ambiguous_transport'))).toBe(
+      true
+    )
+  );
+  expect(await proxyRequest('POST', '/api/gateway/v1/responses', '{}')).toEqual({
+    status: 503,
+    body: JSON.stringify({ error: 'benchmark case grant revoked' }),
+  });
+  expect(fetch).toHaveBeenCalledOnce();
+  mocks.children[0].emit('close', 0);
+  await running.done;
+});
+
+it('aborts a case request upload without contacting upstream when the downstream disconnects', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const fetch = vi.fn(async () => new Response('{}', { status: 200 }));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', { ...runBody, inferenceProxy: caseInferenceProxy });
+  await flushServer();
+
+  const upload = new PassThrough();
+  const pending = beginProxyRequest('POST', '/api/gateway/v1/responses', upload);
+  pending.res.destroy();
+  await vi.waitFor(() => expect(upload.destroyed).toBe(true));
+  expect(fetch).not.toHaveBeenCalled();
+  expect(
+    warn.mock.calls.some(([line]) => String(line).includes('benchmark_case_proxy_revoked'))
+  ).toBe(false);
+  expect(await proxyRequest('POST', '/api/gateway/v1/responses', '{}')).toEqual({
+    status: 200,
+    body: '{}',
+  });
+  expect(fetch).toHaveBeenCalledOnce();
+  mocks.children[0].emit('close', 0);
+  await running.done;
+});
+
+it('cancels a case upstream stream when the downstream disconnects under backpressure', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const cancel = vi.fn();
+  const started = Promise.withResolvers<AbortSignal | null | undefined>();
+  const fetch = vi.fn<typeof globalThis.fetch>(async (_target, init) => {
+    started.resolve(init?.signal);
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(Buffer.alloc(64 * 1024));
+        },
+        cancel,
+      })
+    );
+  });
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', { ...runBody, inferenceProxy: caseInferenceProxy });
+  await flushServer();
+
+  const downstream = beginProxyRequest('POST', '/api/gateway/v1/responses', '{}');
+  const signal = await started.promise;
+  downstream.res.cork();
+  await vi.waitFor(() => expect(downstream.res.writableNeedDrain).toBe(true));
+  downstream.res.destroy();
+  await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+  expect(signal?.aborted).toBe(true);
+  await vi.waitFor(() =>
+    expect(warn.mock.calls.some(([line]) => String(line).includes('ambiguous_stream'))).toBe(true)
+  );
+  expect(await proxyRequest('POST', '/api/gateway/v1/responses', '{}')).toEqual({
+    status: 503,
+    body: JSON.stringify({ error: 'benchmark case grant revoked' }),
+  });
+  expect(fetch).toHaveBeenCalledOnce();
+  mocks.children[0].emit('close', 0);
+  await running.done;
+});
+
+it('revokes and cancels the response body when downstream closes as fetch resolves', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const cancel = vi.fn();
+  const pending = Promise.withResolvers<Response>();
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => pending.promise);
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', { ...runBody, inferenceProxy: caseInferenceProxy });
+  await flushServer();
+
+  const downstream = beginProxyRequest('POST', '/api/gateway/v1/responses', '{}');
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  const closed = new Promise<void>(resolve => downstream.res.once('close', () => resolve()));
+  downstream.res.destroy();
+  await closed;
+  pending.resolve(
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(Buffer.from('{}'));
+        },
+        cancel,
+      }),
+      {
+        status: 409,
+        headers: {
+          'x-kilo-benchmark-admission': 'refused',
+          'x-kilo-benchmark-stop': 'paused',
+        },
+      }
+    )
+  );
+  await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+  expect(warn.mock.calls.some(([line]) => String(line).includes('ambiguous_stream'))).toBe(true);
+  expect(warn.mock.calls.some(([line]) => String(line).includes('benchmark_case_stopped'))).toBe(
+    true
+  );
+  expect(await proxyRequest('POST', '/api/gateway/v1/responses', '{}')).toEqual({
+    status: 503,
+    body: JSON.stringify({ error: 'benchmark case grant revoked' }),
+  });
+  expect(fetch).toHaveBeenCalledOnce();
+  mocks.children[0].emit('close', 0);
+  const result = await running.done;
+  expect(result.body).toMatchObject({ stop: { reason: 'paused', status: 409 } });
+});
+
 it('refuses a malformed or combined split credential without starting a CLI', async () => {
   await loadServer();
   const malformed = await request('/run', { ...runBody, kiloApiToken: '' }).done;
@@ -1992,23 +2137,9 @@ it('strips a CLI-supplied model request id and mints one per outbound call', asy
   const running = request('/run', { ...runBody, inferenceProxy: caseInferenceProxy });
   await flushServer();
 
-  const cliSupplied = Object.assign(Readable.from([Buffer.from('{}')]), {
-    method: 'POST',
-    url: '/api/gateway/v1/responses',
-    headers: { 'x-kilo-benchmark-model-request-id': '11111111-1111-4111-8111-111111111111' },
-  });
-  const first = Promise.withResolvers<{ status: number; body: string }>();
-  // The proxy's own responder cannot set request headers, so drive its handler directly.
-  mocks.proxyHandler?.(cliSupplied, {
-    headersSent: false,
-    writeHead: () => {},
-    write: () => true,
-    end: () => first.resolve({ status: 200, body: '' }),
-    destroy: () => {},
-    once: () => {},
-    emit: () => {},
-  });
-  await first.promise;
+  await beginProxyRequest('POST', '/api/gateway/v1/responses', '{}', {
+    'x-kilo-benchmark-model-request-id': '11111111-1111-4111-8111-111111111111',
+  }).done;
   await flushServer();
 
   expect(ids[0]).not.toBe('11111111-1111-4111-8111-111111111111');

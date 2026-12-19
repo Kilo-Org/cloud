@@ -176,6 +176,15 @@ function trustedStop(response) {
   return CASE_STOP_REASONS.has(reason) ? { reason, status: response.status } : null;
 }
 
+function recordTrustedStop(proxy, response) {
+  const stop = trustedStop(response);
+  if (stop === null) return;
+  proxy.stop = stop;
+  console.warn(
+    JSON.stringify({ event: 'benchmark_case_stopped', reason: stop.reason, url: proxy.url })
+  );
+}
+
 async function proxyRequest(req, res, proxy) {
   // Match the raw origin-form path before URL parsing can normalize it, so a spelling the
   // CLI did not send cannot borrow a catalog credential. A fragment is not part of an
@@ -231,91 +240,119 @@ async function proxyRequest(req, res, proxy) {
     sendJson(res, 503, { error: 'benchmark case grant revoked' });
     return;
   }
-  const chunks = [];
-  let received = 0;
-  for await (const chunk of req) {
-    received += chunk.length;
-    if (received > PROXY_BODY_CAP_BYTES) {
-      sendJson(res, 413, { error: 'request body too large' });
+  // A downstream disconnect must abort the request body read, the upstream fetch and any
+  // streamed response instead of leaving a proxy coroutine or upstream stream behind.
+  const disconnected = new AbortController();
+  const abort = () => {
+    if (!res.writableFinished) disconnected.abort();
+  };
+  if (res.destroyed || res.closed) disconnected.abort();
+  res.once('close', abort);
+  const signal = disconnected.signal;
+  try {
+    const chunks = [];
+    let received = 0;
+    addAbortSignal(signal, req);
+    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+      received += chunk.length;
+      if (received > PROXY_BODY_CAP_BYTES) {
+        sendJson(res, 413, { error: 'request body too large' });
+        req.resume();
+        return;
+      }
+      chunks.push(chunk);
+    }
+    signal.throwIfAborted();
+    const body = Buffer.concat(chunks);
+    const upstream = api !== undefined ? proxy : proxy.catalog;
+    if (!upstream) {
+      sendJson(res, 503, { error: 'no benchmark upstream for this route' });
       return;
     }
-    chunks.push(chunk);
-  }
-  const body = Buffer.concat(chunks);
-  const upstream = api !== undefined ? proxy : proxy.catalog;
-  if (!upstream) {
-    sendJson(res, 503, { error: 'no benchmark upstream for this route' });
-    return;
-  }
-  const target =
-    api !== undefined
-      ? new URL(proxyTargetPath(requestUrl, api), proxy.url)
-      : new URL(`${rawPathname}${requestUrl.search}`, upstream.url);
-  // One id per outbound model request, minted here and sent once: a CLI-supplied value is
-  // stripped above, and the Worker requires a UUID for its one-time admission. Each route
-  // class sends exactly its own credential: the capability for inference, the organization
-  // bearer only for the organization catalog route, and the gateway bearer for the rest.
-  const extra =
-    api !== undefined
-      ? {
-          authorization: proxy.authorization,
-          [proxy.invocationHeader]: proxy.invocation,
-          [MODEL_REQUEST_ID_HEADER]: crypto.randomUUID(),
-        }
-      : organizationCatalogRead
-        ? { authorization: upstream.organizationAuthorization }
-        : { authorization: upstream.authorization };
-  let response;
-  try {
-    response = await fetch(target, {
-      method: req.method,
-      headers: proxyHeaders(req, extra),
-      body: req.method === 'GET' || req.method === 'HEAD' ? undefined : body,
-      // A redirect could carry the bot credential or the capability to another host.
-      redirect: 'manual',
-    });
-  } catch {
-    if (api !== undefined) revokeCaseProxy(proxy, 'ambiguous_transport');
-    sendJson(res, 502, { error: 'benchmark upstream unreachable' });
-    return;
-  }
-  if ((gatewayCatalogRead || organizationCatalogRead) && !response.ok) {
-    // A failed catalog read is what a setup call reports as an unloadable catalog; keep the
-    // route class and status only, never the request target, headers or body.
-    console.warn(
-      JSON.stringify({
-        event: 'benchmark_case_proxy_catalog_error',
-        route: organizationCatalogRead ? 'organization_catalog' : 'gateway_catalog',
-        status: response.status,
-      })
-    );
-  }
-  res.writeHead(response.status, forwardResponseHeaders(response));
-  // A Worker refusal may carry the trusted stop; an admitted upstream reply never does (and
-  // is exempt even if the header appears), so provider text cannot pause a case.
-  const stop = api !== undefined ? trustedStop(response) : null;
-  if (stop !== null) {
-    proxy.stop = stop;
-    console.warn(
-      JSON.stringify({ event: 'benchmark_case_stopped', reason: stop.reason, url: proxy.url })
-    );
-  }
-  if (response.body === null) {
-    res.end();
-    return;
-  }
-  // Streaming, not buffering: the CLI parses an SSE reply as it arrives. A stream that
-  // breaks after the headers may already be billed, so it revokes the generation too.
-  try {
-    for await (const chunk of response.body) {
-      if (!res.write(chunk)) await new Promise(resolve => res.once('drain', resolve));
+    const target =
+      api !== undefined
+        ? new URL(proxyTargetPath(requestUrl, api), proxy.url)
+        : new URL(`${rawPathname}${requestUrl.search}`, upstream.url);
+    // One id per outbound model request, minted here and sent once: a CLI-supplied value is
+    // stripped above, and the Worker requires a UUID for its one-time admission. Each route
+    // class sends exactly its own credential: the capability for inference, the organization
+    // bearer only for the organization catalog route, and the gateway bearer for the rest.
+    const extra =
+      api !== undefined
+        ? {
+            authorization: proxy.authorization,
+            [proxy.invocationHeader]: proxy.invocation,
+            [MODEL_REQUEST_ID_HEADER]: crypto.randomUUID(),
+          }
+        : organizationCatalogRead
+          ? { authorization: upstream.organizationAuthorization }
+          : { authorization: upstream.authorization };
+    let response;
+    try {
+      response = await fetch(target, {
+        method: req.method,
+        headers: proxyHeaders(req, extra),
+        body: req.method === 'GET' || req.method === 'HEAD' ? undefined : body,
+        // A redirect could carry the bot credential or the capability to another host.
+        redirect: 'manual',
+        signal,
+      });
+    } catch {
+      if (api !== undefined) revokeCaseProxy(proxy, 'ambiguous_transport');
+      if (signal.aborted || res.headersSent || res.destroyed) res.destroy();
+      else sendJson(res, 502, { error: 'benchmark upstream unreachable' });
+      return;
     }
-  } catch {
-    if (api !== undefined) revokeCaseProxy(proxy, 'ambiguous_stream');
+    if (signal.aborted) {
+      // The upstream already answered, so the call may already be billed. Record a trusted
+      // stop, revoke the case for inference, cancel the unused body and destroy the dead
+      // downstream rather than throwing past this cleanup.
+      if (api !== undefined) {
+        recordTrustedStop(proxy, response);
+        revokeCaseProxy(proxy, 'ambiguous_stream');
+      }
+      try {
+        await response.body?.cancel();
+      } catch {
+        // The upstream body may already be closed or errored.
+      }
+      res.destroy();
+      return;
+    }
+    if ((gatewayCatalogRead || organizationCatalogRead) && !response.ok) {
+      // A failed catalog read is what a setup call reports as an unloadable catalog; keep the
+      // route class and status only, never the request target, headers or body.
+      console.warn(
+        JSON.stringify({
+          event: 'benchmark_case_proxy_catalog_error',
+          route: organizationCatalogRead ? 'organization_catalog' : 'gateway_catalog',
+          status: response.status,
+        })
+      );
+    }
+    res.writeHead(response.status, forwardResponseHeaders(response));
+    // A Worker refusal may carry the trusted stop; an admitted upstream reply never does (and
+    // is exempt even if the header appears), so provider text cannot pause a case.
+    if (api !== undefined) recordTrustedStop(proxy, response);
+    if (response.body === null) {
+      res.end();
+      return;
+    }
+    // Streaming, not buffering: the CLI parses an SSE reply as it arrives. A stream that
+    // breaks after the headers may already be billed, so it revokes the generation too.
+    try {
+      await pipeline(Readable.fromWeb(response.body), res, { signal });
+    } catch {
+      if (api !== undefined) revokeCaseProxy(proxy, 'ambiguous_stream');
+      res.destroy();
+      return;
+    }
+  } catch (error) {
+    if (!signal.aborted) throw error;
     res.destroy();
-    return;
+  } finally {
+    res.off('close', abort);
   }
-  res.end();
 }
 
 function proxyOrigin() {

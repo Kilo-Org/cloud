@@ -358,6 +358,15 @@ export const schedulerChunks = sqliteTable(
     index('IX_scheduler_chunks_live_pair')
       .on(table.model, table.variant, table.run_id, table.status)
       .where(sql`${table.status} IN ('queued', 'active')`),
+    // Covers the initializer's per-lane aggregation: filters by run, groups by lane, and
+    // reads only narrow index entries instead of wide chunk rows.
+    index('IX_scheduler_chunks_run_lane').on(
+      table.run_id,
+      table.model,
+      table.variant,
+      table.rep,
+      table.chunk
+    ),
   ]
 );
 

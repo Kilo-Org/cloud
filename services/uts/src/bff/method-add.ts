@@ -1,8 +1,8 @@
 import { KILO_WEB_CLIENT_ID } from '@kilocode/uts-contracts';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { UtsDb } from '../db/client';
-import { gatePasses } from '../db/schema';
+import { accounts, gatePasses } from '../db/schema';
 import type { OrgAuthority } from '../sso-authority/ports';
 import { writeSignInAudit } from '../signin/store-effects';
 import { webSessionStateWithAssertion } from './session-queries';
@@ -32,11 +32,23 @@ export async function openWebMethodAdd(
   if (state?.sessionLive && !state.accountActive && state.accountHeld) {
     return { outcome: 'temporarily_unavailable' };
   }
-  if (!proofAccepted) return { outcome: 'assertion_replay' };
+  // Check session liveness before assertion replay: `webSessionStateWithAssertion` only spends
+  // the client-assertion proof when the session is live and active, so checking replay first would
+  // misclassify ended, revoked, or unknown handles as `assertion_replay` (`invalid_client`).
   if (state === undefined || !state.sessionLive || !state.accountActive || !connectionLive) {
     return { outcome: 'invalid_session' };
   }
+  if (!proofAccepted) return { outcome: 'assertion_replay' };
   const live = state.session;
+  // Only Web-managed (`imported_at IS NOT NULL`) accounts use kilo-web's emailed-code gate;
+  // UTS-native accounts must pass UTS's own issuer Tier A gate (recent strongest-method sign-in).
+  const [account] = await tx
+    .select({ importedAt: accounts.importedAt })
+    .from(accounts)
+    .where(eq(accounts.id, live.accountId));
+  if (account?.importedAt == null) {
+    return { outcome: 'invalid_session' };
+  }
   const g = gatePasses;
   const {
     rows: [row],

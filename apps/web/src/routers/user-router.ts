@@ -1396,15 +1396,10 @@ export const userRouter = createTRPCRouter({
             ctx.browserSessionFamily === 'uts' &&
             !input.organizationId &&
             input.openAiIntent !== 'connect';
-          const utsProvider = utsLink
+          const parsedUtsProvider = utsLink
             ? UtsOAuthProviderSchema.safeParse(utsProviderIdForWebProvider(input.provider))
             : null;
-          if (utsProvider !== null && !utsProvider.success) {
-            throw new TRPCError({
-              code: 'BAD_REQUEST',
-              message: 'This sign-in method cannot be added to an account.',
-            });
-          }
+          const utsProvider = parsedUtsProvider?.success ? parsedUtsProvider.data : null;
 
           const refusal = await spendSignInMethodChangeCode(binding, input.code, input.challengeId);
           if (refusal) throw refusal;
@@ -1412,7 +1407,7 @@ export const userRouter = createTRPCRouter({
           if (utsProvider !== null) {
             const started = await startUtsBrowserMethodAdd({
               session: ctx.utsBrowserSession,
-              provider: utsProvider.data,
+              provider: utsProvider,
               returnPath: input.callbackPath ?? UTS_BROWSER_METHOD_ADD_DEFAULT_RETURN_PATH,
             });
             if (started.kind === 'invalid_session') {

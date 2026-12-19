@@ -837,6 +837,7 @@ export async function beginFlow(
   provider: FlowProvider,
   params: {
     returnTo: string;
+    webReturnPath?: string | null;
     intent: string | null;
     gatePass: string | null;
     /**
@@ -885,13 +886,14 @@ export async function beginFlow(
     if (appOrigin === null || !linkProvider.success) {
       return messagePage('Sign in to Kilo', 'Unknown sign-in request.', 400, null);
     }
+    const fallbackReturnPath = params.webReturnPath ?? UTS_BROWSER_METHOD_ADD_DEFAULT_RETURN_PATH;
     const key = methods.emailHashKey;
     if (key === undefined) {
       return unavailablePage(
         methods.settings.emailHashKey.status === 'unavailable',
         null,
         null,
-        appLinkUrl(appOrigin, UTS_BROWSER_METHOD_ADD_DEFAULT_RETURN_PATH, {})
+        appLinkUrl(appOrigin, fallbackReturnPath, {})
       );
     }
     const handoff = await openLinkHandoff(key, sealedHandoff, linkProvider.data, Date.now());
@@ -904,7 +906,21 @@ export async function beginFlow(
         methods.clientGeoHashKey
       );
       return webLinkRedirect(
-        { appOrigin, returnPath: UTS_BROWSER_METHOD_ADD_DEFAULT_RETURN_PATH },
+        { appOrigin, returnPath: fallbackReturnPath },
+        { error: WEB_LINK_FAILED }
+      );
+    }
+    const sessionValue = sessionCookieValue(request);
+    if (sessionValue === null) {
+      await logSignInOutcome(
+        request,
+        'flow_start',
+        provider,
+        'no_session',
+        methods.clientGeoHashKey
+      );
+      return webLinkRedirect(
+        { appOrigin, returnPath: handoff.returnPath },
         { error: WEB_LINK_FAILED }
       );
     }
@@ -916,6 +932,7 @@ export async function beginFlow(
       sessionId: handoff.sessionId,
       accountId: handoff.accountId,
       gatePassId: handoff.gatePassId,
+      sessionTokenHash: await sha256(sessionValue),
     };
   } else if (params.intent === 'link') {
     const sessionValue = sessionCookieValue(request);

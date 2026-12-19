@@ -14,6 +14,7 @@ import type {
   StartFlowInput,
   StartFlowResult,
 } from '../../src/signin/providers/store';
+import { SESSION_COOKIE } from '../../src/signin/session';
 import { sha256 } from '../../src/token/credentials';
 import { signInInput } from '../secrets-support';
 import { config } from './test-env';
@@ -30,6 +31,7 @@ const APP_ORIGIN = appOriginOf(config.environment) ?? '';
 const SESSION_ID = crypto.randomUUID();
 const GATE_PASS_ID = crypto.randomUUID();
 const ACCOUNT_ID = 'web-account-1';
+const ISSUER_SESSION_TOKEN = 'U'.repeat(43);
 
 const settings = readSignInConfig(
   signInInput({
@@ -120,15 +122,21 @@ async function handoff(
   return sealed;
 }
 
-function start(sealed: string): Request {
+function start(
+  sealed: string,
+  options: { cookie?: string | null; returnTo?: string } = {}
+): Request {
   const url = new URL('/signin/oauth/google/start', ISSUER);
   url.searchParams.set('intent', 'link');
   url.searchParams.set('handoff', sealed);
+  if (options.returnTo !== undefined) url.searchParams.set('return_to', options.returnTo);
+  const cookie = options.cookie === undefined ? ISSUER_SESSION_TOKEN : options.cookie;
   return new Request(url, {
     headers: {
       'Sec-Fetch-Mode': 'navigate',
       'Sec-Fetch-Dest': 'document',
       'CF-Connecting-IP': `203.0.113.${Math.floor(Math.random() * 200) + 1}`,
+      ...(cookie === null ? {} : { Cookie: `${SESSION_COOKIE}=${cookie}` }),
     },
   });
 }
@@ -157,9 +165,35 @@ describe('the link start of a sealed method-add handoff', () => {
         sessionId: SESSION_ID,
         accountId: ACCOUNT_ID,
         gatePassId: GATE_PASS_ID,
+        sessionTokenHash: await sha256(ISSUER_SESSION_TOKEN),
       },
       returnTo: appLinkReturnTo('/app-shell/connected-accounts'),
     });
+  });
+
+  it('refuses a handoff opened without the browser issuer session cookie (link CSRF defense)', async () => {
+    const { methods, startFlow } = methodsWith({});
+    const response = await handleProviderRequest(
+      start(await handoff({ returnPath: '/app-shell/connected-accounts' }), { cookie: null }),
+      '/signin/oauth/google/start',
+      methods
+    );
+    expect(response?.status).toBe(303);
+    expect(response?.headers.get('Location')).toBe(failedRedirect('/app-shell/connected-accounts'));
+    expect(response?.headers.get('Set-Cookie')).toBeNull();
+    expect(startFlow).not.toHaveBeenCalled();
+  });
+
+  it('preserves validated return_to page when handoff verification fails', async () => {
+    const { methods, startFlow } = methodsWith({});
+    const response = await handleProviderRequest(
+      start('not-a-handoff', { returnTo: '/app-shell/connected-accounts' }),
+      '/signin/oauth/google/start',
+      methods
+    );
+    expect(response?.status).toBe(303);
+    expect(response?.headers.get('Location')).toBe(failedRedirect('/app-shell/connected-accounts'));
+    expect(startFlow).not.toHaveBeenCalled();
   });
 
   it.each([

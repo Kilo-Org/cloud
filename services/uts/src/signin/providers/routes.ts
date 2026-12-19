@@ -1,6 +1,7 @@
 import {
   UTS_LINK_HANDOFF_PARAM,
   UtsOAuthProviderSchema,
+  utsAppReturnPath,
   utsProviderCallbackPath,
 } from '@kilocode/uts-contracts';
 import { jsonResponse } from '../../responses';
@@ -82,6 +83,8 @@ export async function handleProviderRequest(
       provider.data,
       {
         returnTo: returnPathOf(params.get('return_to')),
+        webReturnPath:
+          params.get('return_to') === null ? null : utsAppReturnPath(params.get('return_to') ?? ''),
         intent: params.get('intent'),
         gatePass: params.get('gate_pass'),
         handoff: params.get(UTS_LINK_HANDOFF_PARAM),

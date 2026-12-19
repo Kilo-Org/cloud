@@ -655,9 +655,20 @@ it('reads a renewal session without advancing its activity', async () => {
 describe('a kilo-web link through a sealed handoff', () => {
   const RETURN_TO = '/.web-link/connected-accounts';
 
-  async function webLink(accountId: string, sessionId: string, gatePassId: string) {
+  async function webLink(
+    accountId: string,
+    sessionId: string,
+    gatePassId: string,
+    sessionToken: string
+  ) {
     return await startFlow('github', {
-      intent: { kind: 'web_link', sessionId, accountId, gatePassId },
+      intent: {
+        kind: 'web_link',
+        sessionId,
+        accountId,
+        gatePassId,
+        sessionTokenHash: sha256(sessionToken),
+      },
       returnTo: RETURN_TO,
     });
   }
@@ -685,8 +696,10 @@ describe('a kilo-web link through a sealed handoff', () => {
     const accountId = await importedAccount();
     const session = await browserSession(accountId);
     const gatePassId = await insertGatePass(owner, accountId, 'method_add', session.id);
-    expect((await webLink(accountId, session.id, gatePassId)).result.outcome).toBe('started');
-    expect((await webLink(accountId, session.id, gatePassId)).result).toEqual({
+    expect((await webLink(accountId, session.id, gatePassId, session.token)).result.outcome).toBe(
+      'started'
+    );
+    expect((await webLink(accountId, session.id, gatePassId, session.token)).result).toEqual({
       outcome: 'gate_required',
     });
     const flows = await owner.query(
@@ -698,19 +711,24 @@ describe('a kilo-web link through a sealed handoff', () => {
     ]);
   });
 
-  it('refuses a start for another account’s session, an ended session or a spent pass', async () => {
+  it('refuses a start for another browser session (link CSRF), another account, an ended session or a spent pass', async () => {
     const accountId = await importedAccount();
     const session = await browserSession(accountId);
     const gatePassId = await insertGatePass(owner, accountId, 'method_add', session.id);
     const other = await importedAccount();
-    expect((await webLink(other, session.id, gatePassId)).result).toEqual({
+    const victimSession = await browserSession(other);
+    // Victim opening attacker's leaked handoff URL with victim's own issuer cookie must be refused.
+    expect((await webLink(accountId, session.id, gatePassId, victimSession.token)).result).toEqual({
+      outcome: 'no_session',
+    });
+    expect((await webLink(other, session.id, gatePassId, session.token)).result).toEqual({
       outcome: 'no_session',
     });
     await owner.query(
       `UPDATE uts.gate_passes SET status = 'consumed', consumed_at = now() WHERE id = $1`,
       [gatePassId]
     );
-    expect((await webLink(accountId, session.id, gatePassId)).result).toEqual({
+    expect((await webLink(accountId, session.id, gatePassId, session.token)).result).toEqual({
       outcome: 'gate_required',
     });
     const ended = await browserSession(accountId);
@@ -720,7 +738,7 @@ describe('a kilo-web link through a sealed handoff', () => {
          revoke_reason = 'sign_out' WHERE id = $1`,
       [ended.id]
     );
-    expect((await webLink(accountId, ended.id, endedPass)).result).toEqual({
+    expect((await webLink(accountId, ended.id, endedPass, ended.token)).result).toEqual({
       outcome: 'no_session',
     });
   });
@@ -729,7 +747,7 @@ describe('a kilo-web link through a sealed handoff', () => {
     const accountId = await importedAccount();
     const session = await browserSession(accountId);
     const gatePassId = await insertGatePass(owner, accountId, 'method_add', session.id);
-    const { flow } = await webLink(accountId, session.id, gatePassId);
+    const { flow } = await webLink(accountId, session.id, gatePassId, session.token);
     expect(await claim(flow)).toEqual({ outcome: 'claimed', accountId, returnTo: RETURN_TO });
     expect(await statusOf('gate_passes', 'id', gatePassId)).toEqual([{ status: 'consumed' }]);
     expect(await statusOf('sign_in_flows', 'gate_pass_id', gatePassId)).toEqual([
@@ -747,7 +765,7 @@ describe('a kilo-web link through a sealed handoff', () => {
     const accountId = await importedAccount();
     const session = await browserSession(accountId);
     const gatePassId = await insertGatePass(owner, accountId, 'method_add', session.id);
-    const { flow } = await webLink(accountId, session.id, gatePassId);
+    const { flow } = await webLink(accountId, session.id, gatePassId, session.token);
     await owner.query('UPDATE uts.accounts SET revoked_before = clock_timestamp() WHERE id = $1', [
       accountId,
     ]);
@@ -759,7 +777,7 @@ describe('a kilo-web link through a sealed handoff', () => {
     const accountId = await insertAccount(owner);
     const session = await browserSession(accountId);
     const gatePassId = await insertGatePass(owner, accountId, 'method_add', session.id);
-    const { flow } = await webLink(accountId, session.id, gatePassId);
+    const { flow } = await webLink(accountId, session.id, gatePassId, session.token);
     expect(await claim(flow)).toEqual({ outcome: 'local' });
     expect((await complete(flow, {})).result).toEqual({ outcome: 'linked', returnTo: RETURN_TO });
     expect(await statusOf('gate_passes', 'id', gatePassId)).toEqual([{ status: 'consumed' }]);

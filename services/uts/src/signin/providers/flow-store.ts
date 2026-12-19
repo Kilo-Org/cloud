@@ -233,6 +233,16 @@ export async function startFlow(
     if (input.provider === 'workos') return { outcome: 'gate_required' };
     const { accountId } = input.intent;
     if (!(await lockAccount(tx, accountId))) return { outcome: 'no_session' };
+    // Require the starting browser's own issuer session cookie to name the exact live session and
+    // account inside the sealed handoff, preventing forced account-linking (OAuth link CSRF).
+    const cookieSession = await liveBrowserSession(tx, input.intent.sessionTokenHash);
+    if (
+      !cookieSession ||
+      cookieSession.id !== input.intent.sessionId ||
+      cookieSession.accountId !== accountId
+    ) {
+      return { outcome: 'no_session' };
+    }
     const live = await liveLinkSession(tx, input.intent.sessionId, accountId);
     if (!live) return { outcome: 'no_session' };
     // The handoff's pass, still open and locked through the insert. A handoff starts one flow

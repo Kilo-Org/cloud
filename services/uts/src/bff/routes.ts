@@ -422,6 +422,7 @@ async function startMethodAdd(
   const start = new URL(utsProviderStartPath(provider.data), deps.config.endpoints.issuer);
   start.searchParams.set('intent', 'link');
   start.searchParams.set(UTS_LINK_HANDOFF_PARAM, handoff.sealed);
+  start.searchParams.set('return_to', returnPath);
   const expiresAtMs = Math.min(handoff.expiresAtMs, result.expiresAt.getTime());
   return jsonResponse(
     {

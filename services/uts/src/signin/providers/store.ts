@@ -53,11 +53,18 @@ export type FlowIntent =
   /** Adds the method to the session's account; consumes the session's tier A pass. */
   | { kind: 'link'; sessionTokenHash: Uint8Array; gatePassId: string }
   /**
-   * The same link, started by `kilo-web` through a sealed `method-add` handoff: the session, its
-   * account and the open pass come from the verified handoff, never from an issuer cookie. Stored
-   * as a `link` flow whose return path names the app page (`appLinkReturnTo`).
+   * The same link, started by `kilo-web` through a sealed `method-add` handoff: the start binds
+   * the handoff's session, account and open pass to the browser's own `SameSite=Lax` issuer
+   * session cookie (`sessionTokenHash`) so a leaked handoff URL cannot be opened in another
+   * browser. Stored as a `link` flow whose return path names the app page (`appLinkReturnTo`).
    */
-  | { kind: 'web_link'; sessionId: string; accountId: string; gatePassId: string };
+  | {
+      kind: 'web_link';
+      sessionId: string;
+      accountId: string;
+      gatePassId: string;
+      sessionTokenHash: Uint8Array;
+    };
 
 type CliOrgSsoSource = CliOrgSsoBinding & { sessionTokenHash: Uint8Array };
 

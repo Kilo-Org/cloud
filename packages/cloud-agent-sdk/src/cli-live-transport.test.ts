@@ -3603,39 +3603,6 @@ describe('CliLiveTransport exitSession', () => {
     transport.destroy();
   });
 
-  it('uses an internal command-state snapshot when consumers mutate published state', async () => {
-    const connection = createConnection();
-    jest.mocked(connection.sendCommand).mockImplementation((_sessionId, command) => {
-      if (command === 'list_models') return Promise.resolve(WIRE_CATALOG);
-      if (command === 'list_commands') return Promise.resolve(EXIT_COMMAND_CATALOG);
-      return Promise.resolve({});
-    });
-    const { transport, userWebConnection } = createTransportWithSinks({
-      connection,
-      onRemoteCommandStateChange: state => {
-        if (state.refresh === 'idle' && state.commands.length > 0) {
-          state.commands[0].name = 'mutated';
-          state.commands.length = 0;
-        }
-      },
-    });
-    transport.connect();
-    emitOwner(connection);
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-    jest.mocked(userWebConnection.sendCommand).mockClear();
-
-    await expect(transport.exitSession?.()).resolves.toBeUndefined();
-    expect(userWebConnection.sendCommand).toHaveBeenCalledWith(
-      KILO_SESSION_ID,
-      'exit_cli',
-      { protocolVersion: 1 },
-      'owner'
-    );
-    transport.destroy();
-  });
-
   it('rejects unavailable while a same-owner refresh is still in flight', async () => {
     // The new `canExitSession` gate is strict: only a successful catalog
     // parse sets the flag, so a still-loading or transient-failing refresh

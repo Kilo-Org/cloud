@@ -7,7 +7,6 @@ import {
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
   UTS_JWKS_OLDEST_AGE_HEADER,
   UTS_JWKS_OLDEST_READ_AT_HEADER,
-  UTS_SIGNER_COUNT,
   UTS_TOKEN_KID_PREFIX,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
@@ -31,7 +30,7 @@ export {
   UTS_JWKS_OLDEST_READ_AT_HEADER,
   UTS_SIGNER_COUNT,
   UTS_TOKEN_KID_PREFIX,
-};
+} from '@kilocode/sts-contracts';
 
 /**
  * A key set lives 5 minutes (design 7): the UTS key set's `max-age=300`. STS answers its key set
@@ -71,18 +70,24 @@ export const JWKS_MAX_RETRY_MS = 60_000;
  */
 export const JWKS_JITTER = 0.2;
 /** The UTS response header with the age of the set's oldest keys; `Age` carries the newest. */
-export const KEY_SET_OLDEST_AGE_HEADER = UTS_JWKS_OLDEST_AGE_HEADER.toLowerCase();
+export const KEY_SET_OLDEST_AGE_HEADER = UTS_JWKS_OLDEST_AGE_HEADER.toLowerCase() as Lowercase<
+  typeof UTS_JWKS_OLDEST_AGE_HEADER
+>;
 /**
  * The UTS response header with when the set's oldest keys were read, in epoch seconds. Absolute,
  * so HTTP cache residence cannot make the oldest keys younger; optional while older feed
  * responses without it are still in flight.
  */
-export const KEY_SET_OLDEST_READ_AT_HEADER = UTS_JWKS_OLDEST_READ_AT_HEADER.toLowerCase();
+export const KEY_SET_OLDEST_READ_AT_HEADER =
+  UTS_JWKS_OLDEST_READ_AT_HEADER.toLowerCase() as Lowercase<typeof UTS_JWKS_OLDEST_READ_AT_HEADER>;
 /**
  * The UTS response header naming the signers whose keys the set does not carry from its read,
  * comma separated. A `kid` of one is unavailable (503), never unknown (401).
  */
-export const KEY_SET_INCOMPLETE_SIGNERS_HEADER = UTS_JWKS_INCOMPLETE_SIGNERS_HEADER.toLowerCase();
+export const KEY_SET_INCOMPLETE_SIGNERS_HEADER =
+  UTS_JWKS_INCOMPLETE_SIGNERS_HEADER.toLowerCase() as Lowercase<
+    typeof UTS_JWKS_INCOMPLETE_SIGNERS_HEADER
+  >;
 
 /**
  * An HTTP key-set body past this many decoded bytes is refused before JSON parsing, and a key

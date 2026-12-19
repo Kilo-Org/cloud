@@ -1,10 +1,7 @@
 import {
-  FEED_HEAD_TYPE,
   FEED_INLINE_LIST_MAX_BYTES,
   FEED_SHARD_COUNT,
   parseIncompleteSignersHeader,
-} from '@kilocode/sts-contracts';
-import {
   STS_UTS_FEED_REVOCATION_READ,
   STS_UTS_FEED_WIDGET_READ,
 } from '@kilocode/sts-contracts/service-names';
@@ -13,7 +10,11 @@ import { type UtsEnvironment } from './environment';
 import { UtsSignerIndexSchema } from './jwks';
 import { readCapped } from './read-capped';
 
-export { FEED_HEAD_TYPE, FEED_INLINE_LIST_MAX_BYTES, FEED_SHARD_COUNT };
+export {
+  FEED_HEAD_TYPE,
+  FEED_INLINE_LIST_MAX_BYTES,
+  FEED_SHARD_COUNT,
+} from '@kilocode/sts-contracts/service-names';
 
 /**
  * The UTS revocation feed (design 5.6, 7): a signed head and the list it covers, served by the

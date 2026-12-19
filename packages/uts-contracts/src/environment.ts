@@ -4,7 +4,7 @@ export {
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
   UTS_JWKS_OLDEST_AGE_HEADER,
   UTS_JWKS_OLDEST_READ_AT_HEADER,
-} from '@kilocode/sts-contracts';
+} from '@kilocode/sts-contracts/service-names';
 
 export const UtsEnvironmentSchema = z.enum(['production', 'development']);
 export type UtsEnvironment = z.infer<typeof UtsEnvironmentSchema>;

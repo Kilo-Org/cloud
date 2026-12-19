@@ -4,10 +4,15 @@ import {
   UTS_SIGNER_COUNT,
   UTS_TOKEN_KID_PATTERN,
   UTS_TOKEN_KID_PREFIX,
-} from '@kilocode/sts-contracts';
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 
-export { signerOfTokenKid, UTS_FEED_KID_PREFIX, UTS_SIGNER_COUNT, UTS_TOKEN_KID_PREFIX };
+export {
+  signerOfTokenKid,
+  UTS_FEED_KID_PREFIX,
+  UTS_SIGNER_COUNT,
+  UTS_TOKEN_KID_PREFIX,
+} from '@kilocode/sts-contracts/service-names';
 
 /** A base64url value of 32 bytes without padding: an Ed25519 public key or a SHA-256 digest. */
 const Base64Url32Schema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);

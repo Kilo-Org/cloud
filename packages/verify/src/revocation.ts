@@ -22,7 +22,11 @@ import {
 import { decodeJws, hasJwsExtension, verifyEd25519, type DecodedJws } from './jws';
 import { withTimeoutSignal } from './timeout';
 
-export { FEED_HEAD_TYPE, FEED_INLINE_LIST_MAX_BYTES, FEED_SHARD_COUNT };
+export {
+  FEED_HEAD_TYPE,
+  FEED_INLINE_LIST_MAX_BYTES,
+  FEED_SHARD_COUNT,
+} from '@kilocode/sts-contracts';
 
 /** A request starts a background feed refresh this long after the last successful fetch. */
 export const FEED_REFRESH_AFTER_MS = 10_000;

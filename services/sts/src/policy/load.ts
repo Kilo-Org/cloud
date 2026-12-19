@@ -11,6 +11,7 @@ import {
   type CloudflareDeployPins,
 } from '../constants';
 import { sha256Base64Url } from '../crypto/hash';
+import { normalizeDeployGrantCoverage } from '../deploy-tokens/grant-coverage';
 import {
   DB_MIGRATION_LEASE_GRANT,
   GITHUB_APP_TOKEN_GRANT,
@@ -74,37 +75,25 @@ function dynamicKey(entry: DynamicGrant): string {
   }
   // The full canonical grant: an id swap, a renamed group, a scope or zone change and the review
   // lists all change what the policy grants or checks, so each moves the hash.
-  const groups = [...entry.permissionGroups]
-    .sort((a, b) => a.id.localeCompare(b.id))
-    .map(group => `${group.id}:${group.scope}:${group.name}`)
+  const coverage = normalizeDeployGrantCoverage(entry);
+  const groups = coverage.permissionGroups
+    .map(([id, scope, name]) => `${id}:${scope}:${name}`)
     .join('+');
-  const zones = [...entry.zones].sort().join('+');
+  const zones = coverage.zones.join('+');
   const perRun = entry.maxPerRun === undefined ? '' : `:run${entry.maxPerRun}`;
-  const scripts = JSON.stringify([...entry.intendedScripts].sort());
-  const routes = JSON.stringify([...entry.intendedRoutes].sort());
+  const scripts = JSON.stringify(coverage.intendedScripts);
+  const routes = JSON.stringify(coverage.intendedRoutes);
   const tags =
-    entry.scriptTags === undefined
-      ? ''
-      : `:tags:${JSON.stringify(
-          Object.entries(entry.scriptTags).sort(([left], [right]) => left.localeCompare(right))
-        )}`;
-  const allScripts = entry.allowAllScripts === true ? ':allScripts' : '';
+    coverage.scriptTags === undefined ? '' : `:tags:${JSON.stringify(coverage.scriptTags)}`;
+  const allScripts = coverage.allowAllScripts ? ':allScripts' : '';
   const routesByScript =
-    entry.intendedRoutesByScript === undefined
+    coverage.intendedRoutesByScript === undefined
       ? ''
-      : `:routesByScript:${JSON.stringify(
-          Object.entries(entry.intendedRoutesByScript)
-            .sort(([left], [right]) => left.localeCompare(right))
-            .map(([script, patterns]) => [script, [...patterns].sort()])
-        )}`;
+      : `:routesByScript:${JSON.stringify(coverage.intendedRoutesByScript)}`;
   const groupsByScript =
-    entry.permissionGroupsByScript === undefined
+    coverage.permissionGroupsByScript === undefined
       ? ''
-      : `:groupsByScript:${JSON.stringify(
-          Object.entries(entry.permissionGroupsByScript)
-            .sort(([left], [right]) => left.localeCompare(right))
-            .map(([script, groupIds]) => [script, [...groupIds].sort()])
-        )}`;
+      : `:groupsByScript:${JSON.stringify(coverage.permissionGroupsByScript)}`;
   return `${entry.grant}:${entry.permissionSet}:${entry.ttlSeconds}:${entry.maxActive}:${entry.maxPerHour}:${groups}:${zones}:${scripts}:${routes}${perRun}${tags}${allScripts}${routesByScript}${groupsByScript}`;
 }
 

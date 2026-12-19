@@ -1,4 +1,4 @@
-import type { SecurityFindingRecord } from './db/queries.js';
+import type { SecurityFindingScalarRecord } from './db/queries.js';
 import type { SecurityFindingAnalysis } from './types.js';
 
 const POSTHOG_CAPTURE_URL = 'https://us.i.posthog.com/i/v0/e/';
@@ -9,7 +9,7 @@ type SecurityAnalysisCompletedAnalyticsEnv = Pick<CloudflareEnv, 'NEXT_PUBLIC_PO
 export async function trackSecurityAnalysisCompleted(params: {
   env: SecurityAnalysisCompletedAnalyticsEnv;
   findingId: string;
-  finding: SecurityFindingRecord;
+  finding: SecurityFindingScalarRecord;
   analysis: SecurityFindingAnalysis;
 }): Promise<void> {
   const posthogKey = params.env.NEXT_PUBLIC_POSTHOG_KEY;

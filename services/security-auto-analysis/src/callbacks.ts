@@ -10,8 +10,10 @@ import {
   getActiveAnalysisAttemptToken,
   getAnalysisActorById,
   getSecurityFindingById,
-  type SecurityFindingRecord,
+  type SecurityFindingAnalysisRecord,
+  type SecurityFindingScalarRecord,
 } from './db/queries.js';
+import { securityFindingAnalysisSelection } from './db/finding-selection.js';
 import { transitionAnalysisCallbackLifecycle } from './analysis-start-lifecycle.js';
 import { verifyAnalysisCallbackAttempt } from './callback-attempt.js';
 import { logger, sanitizedExceptionName } from './logger.js';
@@ -62,7 +64,7 @@ export const SecurityAnalysisCallbackMessageSchema = z.object({
 export type SecurityAnalysisCallbackMessage = z.infer<typeof SecurityAnalysisCallbackMessageSchema>;
 
 type CallbackFindingState = Pick<
-  NonNullable<Awaited<ReturnType<typeof getSecurityFindingById>>>,
+  SecurityFindingScalarRecord,
   'session_id' | 'cli_session_id' | 'ignored_reason' | 'analysis_status'
 >;
 
@@ -383,26 +385,26 @@ export function classifyAnalysisCallbackError(
 }
 
 type ExtractSandboxAnalysis = (params: {
-  finding: NonNullable<Awaited<ReturnType<typeof getSecurityFindingById>>>;
+  finding: SecurityFindingAnalysisRecord;
   rawMarkdown: string;
 }) => Promise<SecurityFindingSandboxAnalysis>;
 
 type MaybeAutoDismissAnalysis = (params: {
   findingId: string;
   analysis: SecurityFindingAnalysis;
-  finding: NonNullable<Awaited<ReturnType<typeof getSecurityFindingById>>>;
+  finding: SecurityFindingScalarRecord;
 }) => Promise<void>;
 
 type TrackCompletedAnalysis = (params: {
   findingId: string;
   analysis: SecurityFindingAnalysis;
-  finding: NonNullable<Awaited<ReturnType<typeof getSecurityFindingById>>>;
+  finding: SecurityFindingScalarRecord;
 }) => Promise<void>;
 
 type MaybeAutoRemediateAnalysis = (params: {
   findingId: string;
   analysis: SecurityFindingAnalysis;
-  finding: NonNullable<Awaited<ReturnType<typeof getSecurityFindingById>>>;
+  finding: SecurityFindingScalarRecord;
 }) => Promise<void>;
 
 const COMPLETED_CALLBACK_MAX_ATTEMPTS = 3;
@@ -489,7 +491,7 @@ export async function resolveCompletedCallbackMarkdown(params: {
 }
 
 export type PreloadedAnalysisCallbackState = {
-  finding: SecurityFindingRecord;
+  finding: SecurityFindingScalarRecord | SecurityFindingAnalysisRecord;
   activeAttemptToken: string | null;
 };
 
@@ -507,15 +509,16 @@ export async function finalizeCompletedAnalysisCallback(params: {
   fetchLatestAssistantText?: (params: {
     kiloSessionId: string;
     claim: string;
-    analysis: SecurityFindingRecord['analysis'];
+    analysis: SecurityFindingAnalysisRecord['analysis'];
   }) => Promise<AnalysisResultRead>;
   sleep?: (ms: number) => Promise<void>;
 }): Promise<{
   status: CompletedCallbackStatus;
 }> {
-  const finding = params.preloaded
-    ? params.preloaded.finding
-    : await getSecurityFindingById(params.db, params.findingId);
+  const finding =
+    params.preloaded && 'analysis' in params.preloaded.finding
+      ? params.preloaded.finding
+      : await getSecurityFindingById(params.db, params.findingId, securityFindingAnalysisSelection);
   if (!finding) return { status: 'missing' };
   const activeAttemptToken = params.preloaded
     ? params.preloaded.activeAttemptToken
@@ -1026,7 +1029,8 @@ export async function consumeAnalysisCallbackBatch(
           ? await verifyAnalysisCallbackAttempt(
               env,
               parsed.data.findingId,
-              parsed.data.attemptToken
+              parsed.data.attemptToken,
+              { includeAnalysis: parsed.data.payload.status === 'completed' }
             )
           : { status: 'inactive' as const };
         if (verified.status !== 'running') {

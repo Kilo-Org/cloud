@@ -65,7 +65,12 @@ import {
   type ActorUser,
   type AuthoritativeActorUser,
   type SecurityFindingRecord,
+  type SecurityFindingScalarRecord,
 } from './db/queries.js';
+import {
+  securityFindingScalarSelection,
+  securityFindingSelection,
+} from './db/finding-selection.js';
 import { InsufficientCreditsError } from './launch.js';
 import {
   readUnconfirmedSessionRegistration,
@@ -305,14 +310,14 @@ function getRepositorySelectionMode(config: SecurityAgentConfig): 'all' | 'selec
   return Reflect.get(config, 'repository_selection_mode') === 'all' ? 'all' : 'selected';
 }
 
-function ownerFromFinding(finding: SecurityFindingRecord): QueueOwner | null {
+function ownerFromFinding(finding: SecurityFindingScalarRecord): QueueOwner | null {
   if (finding.owned_by_organization_id)
     return { type: 'org', id: finding.owned_by_organization_id };
   if (finding.owned_by_user_id) return { type: 'user', id: finding.owned_by_user_id };
   return null;
 }
 
-function findingMatchesOwner(finding: SecurityFindingRecord, owner: QueueOwner): boolean {
+function findingMatchesOwner(finding: SecurityFindingScalarRecord, owner: QueueOwner): boolean {
   return owner.type === 'org'
     ? finding.owned_by_organization_id === owner.id
     : finding.owned_by_user_id === owner.id;
@@ -325,7 +330,7 @@ function ownerValues(owner: QueueOwner) {
   };
 }
 
-function toFindingAuditOwner(finding: SecurityFindingRecord): SecurityFindingAuditOwner {
+function toFindingAuditOwner(finding: SecurityFindingScalarRecord): SecurityFindingAuditOwner {
   if (finding.owned_by_organization_id) {
     return { type: 'organization', organizationId: finding.owned_by_organization_id };
   }
@@ -335,20 +340,22 @@ function toFindingAuditOwner(finding: SecurityFindingRecord): SecurityFindingAud
   throw new Error('Security remediation finding has no audit owner');
 }
 
-function findingAuditOwnerKey(finding: SecurityFindingRecord): string {
+function findingAuditOwnerKey(finding: SecurityFindingScalarRecord): string {
   if (finding.owned_by_organization_id) return `organization:${finding.owned_by_organization_id}`;
   if (finding.owned_by_user_id) return `user:${finding.owned_by_user_id}`;
   throw new Error('Security remediation finding has no audit owner');
 }
 
-function toFindingAuditRecord(finding: SecurityFindingRecord): SecurityFindingAuditEventFinding {
+function toFindingAuditRecord(
+  finding: SecurityFindingScalarRecord
+): SecurityFindingAuditEventFinding {
   return finding;
 }
 
 async function writeRemediationFindingAuditEvent(
   db: SecurityFindingAuditWriterDb,
   params: {
-    finding: SecurityFindingRecord;
+    finding: SecurityFindingScalarRecord;
     attempt: Pick<
       SecurityRemediationAttempt,
       | 'id'
@@ -516,7 +523,7 @@ function sanitizeBranchSegment(value: string): string {
 }
 
 export function buildRemediationBranchName(params: {
-  finding: SecurityFindingRecord;
+  finding: SecurityFindingScalarRecord;
   attemptNumber: number;
 }): string {
   const packageSegment = sanitizeBranchSegment(params.finding.package_name) || 'package';
@@ -639,44 +646,7 @@ async function markAttemptQueueAdmissionFailed(db: WorkerDb, attemptId: string):
       .returning();
     if (!attempt) return;
     const [finding] = await tx
-      .select({
-        id: security_findings.id,
-        platform_integration_id: security_findings.platform_integration_id,
-        repo_full_name: security_findings.repo_full_name,
-        provider_repository_id: security_findings.provider_repository_id,
-        source: security_findings.source,
-        source_id: security_findings.source_id,
-        created_at: security_findings.created_at,
-        status: security_findings.status,
-        severity: security_findings.severity,
-        package_name: security_findings.package_name,
-        package_ecosystem: security_findings.package_ecosystem,
-        dependency_scope: security_findings.dependency_scope,
-        cve_id: security_findings.cve_id,
-        ghsa_id: security_findings.ghsa_id,
-        cwe_ids: security_findings.cwe_ids,
-        cvss_score: security_findings.cvss_score,
-        dependabot_html_url: security_findings.dependabot_html_url,
-        title: security_findings.title,
-        description: security_findings.description,
-        vulnerable_version_range: security_findings.vulnerable_version_range,
-        patched_version: security_findings.patched_version,
-        manifest_path: security_findings.manifest_path,
-        first_detected_at: security_findings.first_detected_at,
-        fixed_at: security_findings.fixed_at,
-        sla_due_at: security_findings.sla_due_at,
-        raw_data: security_findings.raw_data,
-        last_synced_at: security_findings.last_synced_at,
-        analysis_status: security_findings.analysis_status,
-        analysis: security_findings.analysis,
-        analysis_started_at: security_findings.analysis_started_at,
-        analysis_completed_at: security_findings.analysis_completed_at,
-        session_id: security_findings.session_id,
-        cli_session_id: security_findings.cli_session_id,
-        ignored_reason: security_findings.ignored_reason,
-        owned_by_organization_id: security_findings.owned_by_organization_id,
-        owned_by_user_id: security_findings.owned_by_user_id,
-      })
+      .select(securityFindingScalarSelection)
       .from(security_findings)
       .where(eq(security_findings.id, attempt.finding_id))
       .limit(1);
@@ -710,7 +680,7 @@ async function markAttemptQueueAdmissionFailed(db: WorkerDb, attemptId: string):
 
 async function recordRemediationAudit(params: {
   db: WorkerDb;
-  finding: SecurityFindingRecord;
+  finding: SecurityFindingScalarRecord;
   remediationId: string;
   attemptId: string;
   action: SecurityAuditLogAction.RemediationStarted | SecurityAuditLogAction.RemediationRetried;
@@ -760,7 +730,11 @@ export async function admitRemediationAttempt(params: {
   allowManualRetry?: boolean;
   runtimeConfig?: RuntimeConfig;
 }): Promise<AdmissionResult> {
-  const finding = await getSecurityFindingById(params.db, params.findingId);
+  const finding = await getSecurityFindingById(
+    params.db,
+    params.findingId,
+    securityFindingSelection
+  );
   if (!finding) {
     return rejectRemediationAdmission({
       findingId: params.findingId,
@@ -1009,7 +983,7 @@ function nextRetryAt(attemptCount: number): string {
 async function transitionAttemptLaunchFailure(params: {
   db: WorkerDb;
   attempt: SecurityRemediationAttempt;
-  finding?: SecurityFindingRecord;
+  finding?: SecurityFindingScalarRecord;
   failureCode: string;
   errorMessage: string;
   retryable: boolean;
@@ -1083,7 +1057,7 @@ async function transitionAttemptLaunchFailure(params: {
 async function blockAttempt(params: {
   db: WorkerDb;
   attempt: SecurityRemediationAttempt;
-  finding?: SecurityFindingRecord;
+  finding?: SecurityFindingScalarRecord;
   reason: string;
   summary: string;
 }): Promise<boolean> {
@@ -1194,7 +1168,7 @@ export async function recoverStaleRemediationLaunchAttempts(
         attempt.failure_code === REMEDIATION_REGISTRATION_UNCONFIRMED_CODE;
       const terminal =
         registrationUnconfirmed || attempt.launch_attempt_count >= REMEDIATION_LAUNCH_MAX_ATTEMPTS;
-      let finding: SecurityFindingRecord | null = null;
+      let finding: SecurityFindingScalarRecord | null = null;
       if (terminal) {
         finding = await getSecurityFindingById(db, attempt.finding_id);
       }
@@ -1238,7 +1212,7 @@ export async function recoverStaleRemediationLaunchAttempts(
 
 async function samePackageOpenPrExists(params: {
   db: WorkerDb;
-  finding: SecurityFindingRecord;
+  finding: SecurityFindingScalarRecord;
   attemptId: string;
 }): Promise<boolean> {
   const rows = await params.db
@@ -1319,7 +1293,7 @@ async function interruptCloudAgentSession(params: {
 
 async function finalizeAttemptCancellation(params: {
   db: WorkerDb;
-  finding: SecurityFindingRecord;
+  finding: SecurityFindingScalarRecord;
   attempt: SecurityRemediationAttempt;
   summary: string;
   expectedAttempt: ExpectedAttemptFence;
@@ -1586,7 +1560,7 @@ export async function processRemediationAttempt(params: {
   let actor: ActorUser | null = null;
 
   try {
-    finding = await getSecurityFindingById(db, attempt.finding_id);
+    finding = await getSecurityFindingById(db, attempt.finding_id, securityFindingSelection);
     owner =
       attempt.owned_by_organization_id !== null
         ? ({ type: 'org', id: attempt.owned_by_organization_id } as const)
@@ -2002,7 +1976,7 @@ function attemptOutcomeCondition(id: string, fence: AttemptWriteFence) {
 
 async function finalizeAttemptOutcome(params: {
   db: WorkerDb;
-  finding: SecurityFindingRecord;
+  finding: SecurityFindingScalarRecord;
   attempt: SecurityRemediationAttempt;
   result: StructuredRemediationResult;
   finalAssistantMessage: string | undefined;
@@ -2100,7 +2074,7 @@ async function finalizeAttemptOutcome(params: {
 
 async function finalizeAttemptAsFailed(params: {
   db: WorkerDb;
-  finding: SecurityFindingRecord;
+  finding: SecurityFindingScalarRecord;
   attempt: SecurityRemediationAttempt;
   failureCode: string;
   message: string;
@@ -2160,7 +2134,7 @@ const SECURITY_REMEDIATION_LEDGER_LEASE_SECONDS = 120;
  */
 async function resolveRemediationLedgerUserId(
   db: WorkerDb,
-  finding: SecurityFindingRecord
+  finding: SecurityFindingScalarRecord
 ): Promise<string | null> {
   if (finding.owned_by_user_id) return finding.owned_by_user_id;
   if (!finding.owned_by_organization_id) return null;
@@ -2201,7 +2175,7 @@ async function resolveRemediationLedgerDistinctId(db: WorkerDb, userId: string):
   return user?.email ?? userId;
 }
 
-function remediationLedgerResourceKey(finding: SecurityFindingRecord): string {
+function remediationLedgerResourceKey(finding: SecurityFindingScalarRecord): string {
   const scope = finding.owned_by_organization_id
     ? `org:${finding.owned_by_organization_id}`
     : `user:${finding.owned_by_user_id}`;
@@ -2216,7 +2190,7 @@ function remediationLedgerResourceKey(finding: SecurityFindingRecord): string {
  */
 export async function admitSecurityRemediationLedgerRow(params: {
   db: WorkerDb;
-  finding: SecurityFindingRecord;
+  finding: SecurityFindingScalarRecord;
   attemptId: string;
   remediationId: string;
   attemptNumber: number;
@@ -2284,7 +2258,7 @@ function remediationTerminalOutcome(status: string): TerminalOperationStatus | n
  */
 export async function settleSecurityRemediationLedgerRow(params: {
   db: WorkerDb;
-  finding: SecurityFindingRecord | null;
+  finding: SecurityFindingScalarRecord | null;
   attempt: Pick<
     SecurityRemediationAttempt,
     'id' | 'queued_at' | 'owned_by_user_id' | 'owned_by_organization_id'
@@ -2354,7 +2328,7 @@ export async function settleSecurityRemediationLedgerRow(params: {
  */
 async function settleAdmittedLedgerRowBestEffort(params: {
   db: WorkerDb;
-  finding: SecurityFindingRecord;
+  finding: SecurityFindingScalarRecord;
   attemptId: string;
   terminalStatus: string;
 }): Promise<void> {
@@ -2423,7 +2397,7 @@ export function remediationTerminalLifecycleEvent(status: string): SecurityLifec
 
 async function resolveSecurityLifecycleRecipientUserIds(
   db: WorkerDb,
-  finding: SecurityFindingRecord
+  finding: SecurityFindingScalarRecord
 ): Promise<string[]> {
   if (finding.owned_by_user_id) return [finding.owned_by_user_id];
   if (!finding.owned_by_organization_id) return [];

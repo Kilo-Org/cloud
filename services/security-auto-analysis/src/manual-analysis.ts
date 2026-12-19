@@ -27,7 +27,7 @@ import {
   settlePreparedActiveRestartClaim,
   transitionManualAnalysisQueueFromStart,
   tryAcquireAnalysisStartLease,
-  type SecurityFindingRecord,
+  type SecurityFindingScalarRecord,
 } from './db/queries.js';
 import { transitionAnalysisStartLifecycle } from './analysis-start-lifecycle.js';
 import { GitHubEgressRouteError } from './github-egress.js';
@@ -120,7 +120,7 @@ function commandOwner(command: ManualAnalysisStartCommand): QueueOwner {
 }
 
 function findingMatchesOwner(
-  finding: Pick<SecurityFindingRecord, 'owned_by_organization_id' | 'owned_by_user_id'>,
+  finding: Pick<SecurityFindingScalarRecord, 'owned_by_organization_id' | 'owned_by_user_id'>,
   owner: QueueOwner
 ): boolean {
   return owner.type === 'org'
@@ -137,7 +137,7 @@ type ManualAnalysisRepository = { token: string; githubRepo: string };
 async function resolveManualAnalysisRepository(
   env: CloudflareEnv,
   db: WorkerDb,
-  finding: SecurityFindingRecord,
+  finding: SecurityFindingScalarRecord,
   actorUserId: string,
   owner: QueueOwner,
   ctx: ExecutionContext | undefined
@@ -191,7 +191,7 @@ async function resolveManualAnalysisRepository(
 async function loadManualAnalysisPrerequisites(params: {
   env: CloudflareEnv;
   db: WorkerDb;
-  finding: SecurityFindingRecord;
+  finding: SecurityFindingScalarRecord;
   actorUserId: string;
   owner: QueueOwner;
   ctx?: ExecutionContext;

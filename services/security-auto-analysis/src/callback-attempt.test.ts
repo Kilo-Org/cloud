@@ -92,6 +92,26 @@ describe('verifyAnalysisCallbackAttempt', () => {
     expectOneLiveRead(db);
   });
 
+  it('omits wide columns when verifying a non-completed callback', async () => {
+    const db = database([{ queueStatus: 'running', claimToken: PROOF, finding }]);
+    await verifyAnalysisCallbackAttempt(env, ID, PROOF);
+    const keys = Object.keys(db.selections[0]!.finding as Record<string, unknown>);
+    expect(keys).not.toContain('analysis');
+    expect(keys).not.toContain('raw_data');
+    expect(keys).not.toContain('description');
+    expect(keys).toContain('analysis_status');
+  });
+
+  it('selects analysis but not raw_data or description when verifying a completed callback', async () => {
+    const db = database([{ queueStatus: 'running', claimToken: PROOF, finding }]);
+    await verifyAnalysisCallbackAttempt(env, ID, PROOF, { includeAnalysis: true });
+    const keys = Object.keys(db.selections[0]!.finding as Record<string, unknown>);
+    expect(keys).toContain('analysis');
+    expect(keys).not.toContain('raw_data');
+    expect(keys).not.toContain('description');
+    expect(keys).toContain('analysis_status');
+  });
+
   it('does not expose finding or claim token for a non-running attempt', async () => {
     const db = database([{ queueStatus: 'pending', claimToken: PROOF, finding }]);
     await expect(verifyAnalysisCallbackAttempt(env, ID, PROOF)).resolves.toEqual({

@@ -14,6 +14,7 @@ import {
   tryAcquireAnalysisStartLease,
   type SecurityFindingRecord,
 } from './db/queries.js';
+import { securityFindingSelection } from './db/finding-selection.js';
 import {
   transitionAnalysisStartLifecycle,
   type AnalysisStartLifecycleClaim,
@@ -203,7 +204,11 @@ export async function startSecurityAnalysis(
 ): Promise<StartSecurityAnalysisResult> {
   const correlationId = randomUUID();
 
-  const finding = await getSecurityFindingById(params.db, params.findingId);
+  const finding = await getSecurityFindingById(
+    params.db,
+    params.findingId,
+    securityFindingSelection
+  );
   if (!finding) {
     return { started: false, error: `Finding not found: ${params.findingId}` };
   }

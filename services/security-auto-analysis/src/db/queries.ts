@@ -6,12 +6,17 @@ import {
   agent_configs,
   kilocode_users,
   organization_memberships,
+  type SecurityFinding,
 } from '@kilocode/db/schema';
 import { and, asc, eq, inArray, isNull, lte, not, like, or, sql } from 'drizzle-orm';
 import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { z } from 'zod';
 import type { QueueOwner, SecurityAgentConfig, SecurityFindingAnalysis } from '../types.js';
-import { securityFindingSelection } from './finding-selection.js';
+import {
+  securityFindingAnalysisSelection,
+  securityFindingScalarSelection,
+  securityFindingSelection,
+} from './finding-selection.js';
 import {
   AUTO_ANALYSIS_OWNER_CAP,
   DEFAULT_SECURITY_AGENT_CONFIG,
@@ -397,7 +402,7 @@ export async function markScheduledAnalysisRegistrationUnconfirmed(
 
 export async function ensureManualAnalysisQueueRow(
   db: WorkerDb,
-  params: { finding: SecurityFindingRecord; claimToken: string; jobId: string }
+  params: { finding: SecurityFindingScalarRecord; claimToken: string; jobId: string }
 ): Promise<boolean> {
   const severityRank =
     params.finding.severity === 'critical'
@@ -758,33 +763,75 @@ export async function markOwnerCreditFailure(db: WorkerDb, owner: QueueOwner): P
     .where(ownerWhereOwnerState(owner));
 }
 
-export async function getSecurityFindingById(db: WorkerDb, findingId: string) {
+export type SecurityFindingScalarRecord = Pick<
+  SecurityFinding,
+  keyof typeof securityFindingScalarSelection
+>;
+export type SecurityFindingAnalysisRecord = Pick<
+  SecurityFinding,
+  keyof typeof securityFindingAnalysisSelection
+>;
+export type SecurityFindingRecord = Pick<SecurityFinding, keyof typeof securityFindingSelection>;
+
+type SecurityFindingSelection =
+  | typeof securityFindingScalarSelection
+  | typeof securityFindingAnalysisSelection
+  | typeof securityFindingSelection;
+
+export async function getSecurityFindingById(
+  db: WorkerDb,
+  findingId: string
+): Promise<SecurityFindingScalarRecord | null>;
+export async function getSecurityFindingById(
+  db: WorkerDb,
+  findingId: string,
+  selection: typeof securityFindingSelection
+): Promise<SecurityFindingRecord | null>;
+export async function getSecurityFindingById(
+  db: WorkerDb,
+  findingId: string,
+  selection: typeof securityFindingAnalysisSelection
+): Promise<SecurityFindingAnalysisRecord | null>;
+export async function getSecurityFindingById(
+  db: WorkerDb,
+  findingId: string,
+  selection: typeof securityFindingScalarSelection
+): Promise<SecurityFindingScalarRecord | null>;
+export async function getSecurityFindingById(
+  db: WorkerDb,
+  findingId: string,
+  selection: SecurityFindingSelection = securityFindingScalarSelection
+): Promise<
+  SecurityFindingScalarRecord | SecurityFindingAnalysisRecord | SecurityFindingRecord | null
+> {
   const rows = await db
-    .select(securityFindingSelection)
+    .select(selection as typeof securityFindingScalarSelection)
     .from(security_findings)
     .where(eq(security_findings.id, findingId))
     .limit(1);
 
-  return rows[0] ?? null;
+  return (rows[0] ?? null) as
+    | SecurityFindingScalarRecord
+    | SecurityFindingAnalysisRecord
+    | SecurityFindingRecord
+    | null;
 }
-
-export type SecurityFindingRecord = NonNullable<Awaited<ReturnType<typeof getSecurityFindingById>>>;
 
 export async function getSecurityFindingsByIds(
   db: WorkerDb,
   findingIds: readonly string[]
-): Promise<Map<string, SecurityFindingRecord>> {
+): Promise<Map<string, SecurityFindingScalarRecord>> {
   const uniqueIds = [...new Set(findingIds)];
-  const findings = new Map<string, SecurityFindingRecord>();
+  const findings = new Map<string, SecurityFindingScalarRecord>();
   if (uniqueIds.length === 0) return findings;
 
   const rows = await db
-    .select(securityFindingSelection)
+    .select(securityFindingScalarSelection)
     .from(security_findings)
     .where(inArray(security_findings.id, uniqueIds));
 
   for (const row of rows) {
-    findings.set(row.id, row);
+    findings.set(row.id, row as SecurityFindingScalarRecord);
   }
   return findings;
 }

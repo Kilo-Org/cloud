@@ -4,7 +4,13 @@ import { describe, expect, it, vi } from 'vitest';
 import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { resolveSecurityAgentModels } from '../types.js';
 import {
+  securityFindingAnalysisSelection,
+  securityFindingScalarSelection,
+  securityFindingSelection,
+} from './finding-selection.js';
+import {
   claimRowsForOwner,
+  getSecurityFindingById,
   getSecurityFindingsByIds,
   parseSecurityConfig,
   reconcileStaleAnalysisQueueRows,
@@ -358,7 +364,7 @@ describe('getSecurityFindingsByIds', () => {
   function createFindingDb(rows: unknown[]) {
     const where = vi.fn(async (_condition: SQL) => rows);
     const from = vi.fn(() => ({ where }));
-    const select = vi.fn(() => ({ from }));
+    const select = vi.fn((_selection: Record<string, unknown>) => ({ from }));
     return { db: { select } as never, select, where };
   }
 
@@ -385,6 +391,76 @@ describe('getSecurityFindingsByIds', () => {
     expect(result.size).toBe(2);
     expect(result.get('finding-1')).toBe(rows[0]);
     expect(result.get('finding-2')).toBe(rows[1]);
+  });
+
+  it('projects only scalar columns for batch queue processing', async () => {
+    const { db, select } = createFindingDb([]);
+
+    await getSecurityFindingsByIds(db, ['finding-1']);
+
+    const keys = Object.keys(select.mock.calls[0]![0]);
+    expect(keys).not.toContain('raw_data');
+    expect(keys).not.toContain('analysis');
+    expect(keys).not.toContain('description');
+    expect(keys).toContain('analysis_status');
+    expect(keys).toContain('platform_integration_id');
+    expect(keys).toContain('owned_by_organization_id');
+    expect(keys).toContain('owned_by_user_id');
+  });
+});
+
+describe('getSecurityFindingById', () => {
+  function createFindingDb(rows: unknown[]) {
+    const limit = vi.fn(async () => rows);
+    const where = vi.fn(() => ({ limit }));
+    const from = vi.fn(() => ({ where }));
+    const select = vi.fn((_selection: Record<string, unknown>) => ({ from }));
+    return { db: { select } as never, select, where, limit };
+  }
+
+  it('returns null when no finding matches', async () => {
+    const { db } = createFindingDb([]);
+
+    await expect(getSecurityFindingById(db, 'missing-finding')).resolves.toBeNull();
+  });
+
+  it('defaults to the scalar projection without wide JSONB columns', async () => {
+    const row = { id: 'finding-1', analysis_status: 'pending' };
+    const { db, select } = createFindingDb([row]);
+
+    const result = await getSecurityFindingById(db, 'finding-1');
+
+    expect(result).toBe(row);
+    const keys = Object.keys(select.mock.calls[0]![0]);
+    expect(keys).not.toContain('raw_data');
+    expect(keys).not.toContain('analysis');
+    expect(keys).not.toContain('description');
+    expect(keys).toContain('analysis_status');
+    expect(keys).toContain('owned_by_organization_id');
+  });
+
+  it('supports the analysis projection without raw_data or description', async () => {
+    const { db, select } = createFindingDb([{ id: 'finding-1' }]);
+
+    await getSecurityFindingById(db, 'finding-1', securityFindingAnalysisSelection);
+
+    const keys = Object.keys(select.mock.calls[0]![0]);
+    expect(keys).toContain('analysis');
+    expect(keys).not.toContain('raw_data');
+    expect(keys).not.toContain('description');
+  });
+
+  it('supports the full projection when wide columns are required', async () => {
+    const { db, select } = createFindingDb([{ id: 'finding-1' }]);
+
+    await getSecurityFindingById(db, 'finding-1', securityFindingSelection);
+
+    const keys = Object.keys(select.mock.calls[0]![0]);
+    expect(keys).toContain('analysis');
+    expect(keys).toContain('raw_data');
+    expect(keys).toContain('description');
+    expect(Object.keys(securityFindingScalarSelection)).not.toContain('raw_data');
+    expect(Object.keys(securityFindingAnalysisSelection)).not.toContain('raw_data');
   });
 });
 

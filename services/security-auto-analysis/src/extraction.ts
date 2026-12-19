@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { SecurityFindingRecord } from './db/queries.js';
+import type { SecurityFindingScalarRecord } from './db/queries.js';
 import { logger } from './logger.js';
 import type { SecurityFindingSandboxAnalysis } from './types.js';
 
@@ -42,7 +42,7 @@ const ExtractionResponseSchema = z.object({
   ),
 });
 
-function buildExtractionPrompt(finding: SecurityFindingRecord, rawMarkdown: string): string {
+function buildExtractionPrompt(finding: SecurityFindingScalarRecord, rawMarkdown: string): string {
   return `## Original Vulnerability Details
 
 **Package**: ${finding.package_name} (${finding.package_ecosystem})
@@ -107,7 +107,7 @@ function parseExtractionResult(
 }
 
 export async function extractSandboxAnalysis(params: {
-  finding: SecurityFindingRecord;
+  finding: SecurityFindingScalarRecord;
   rawMarkdown: string;
   authToken: string;
   model: string;

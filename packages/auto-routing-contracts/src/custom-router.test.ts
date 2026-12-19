@@ -28,6 +28,7 @@ import {
   MAX_CUSTOM_ROUTER_ENTRY_KEY_LENGTH,
   MAX_CUSTOM_ROUTER_MODEL_ID_LENGTH,
   MAX_CUSTOM_ROUTER_PROVIDER_ID_LENGTH,
+  MAX_DECIDE_METADATA_LENGTH,
   MeasuredAsModelIdSchema,
   RegisterClientEntryRequestSchema,
   UpdateCustomRouterRequestSchema,
@@ -436,6 +437,24 @@ describe('public decide API', () => {
       CustomRouterDecideRequestSchema.safeParse({ ...request, model: 'kilo-auto/efficient' })
         .success
     ).toBe(false);
+  });
+
+  it('bounds decide metadata fields at the gateway header limit', () => {
+    const request = {
+      model: 'kilo-auto/custom/org/my-router',
+      messages: [{ role: 'user', content: 'hi' }],
+      sessionId: null,
+      clientEntries: [],
+    };
+    const atLimit = 'x'.repeat(MAX_DECIDE_METADATA_LENGTH);
+    for (const field of ['sessionId', 'machineId', 'clientRequestId', 'mode'] as const) {
+      expect(
+        CustomRouterDecideRequestSchema.safeParse({ ...request, [field]: atLimit }).success
+      ).toBe(true);
+      expect(
+        CustomRouterDecideRequestSchema.safeParse({ ...request, [field]: `${atLimit}x` }).success
+      ).toBe(false);
+    }
   });
 
   it('rejects a response whose model does not name its entry', () => {

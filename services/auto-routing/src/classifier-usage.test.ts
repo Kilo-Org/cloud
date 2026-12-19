@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MirrorPayloadSchema, type MirrorPayload } from '@kilocode/auto-routing-contracts';
+import {
+  MAX_DECIDE_METADATA_LENGTH,
+  MirrorPayloadSchema,
+  type MirrorPayload,
+} from '@kilocode/auto-routing-contracts';
 import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { toUsageRecordWireBody, UsageRecordRequestSchema } from '@kilocode/usage-contracts';
 import {
@@ -208,6 +212,29 @@ describe('classifier usage identity', () => {
       machine_id: 'machine1',
       http_user_agent: 'client1',
     });
+  });
+
+  it('bounds oversized caller metadata after stripping NUL bytes', async () => {
+    const oversized = 'x'.repeat(MAX_DECIDE_METADATA_LENGTH + 100);
+    const usage = await buildClassifierUsage(
+      {
+        ...payload,
+        sessionId: `s\u0000${'s'.repeat(MAX_DECIDE_METADATA_LENGTH + 100)}`,
+        machineId: `m${oversized}`,
+        mode: `c${oversized}`,
+        userAgent: `u${oversized}`,
+      },
+      identity,
+      costUsd,
+      createdAt
+    );
+    const bounded = (prefix: string) =>
+      `${prefix}${oversized}`.slice(0, MAX_DECIDE_METADATA_LENGTH);
+    expect(usage.metadata.session_id).toBe('s'.repeat(MAX_DECIDE_METADATA_LENGTH));
+    expect(usage.metadata.machine_id).toBe(bounded('m'));
+    expect(usage.metadata.mode).toBe(bounded('c'));
+    expect(usage.metadata.http_user_agent).toBe(bounded('u'));
+    expect(UsageRecordRequestSchema.safeParse(usage).success).toBe(true);
   });
 
   it('copies the gateway product and the parent session onto the classifier row', async () => {

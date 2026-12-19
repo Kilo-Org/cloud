@@ -9,6 +9,7 @@ import {
   CUSTOM_ROUTER_TABLE_PATH,
   CUSTOM_ROUTER_TABLE_VERSION_PATH,
   CustomRouterDecideResponseSchema,
+  MAX_DECIDE_METADATA_LENGTH,
   verifyAutoDecision,
   type AutoRoutingMode,
   type CustomRouterDefinition,
@@ -724,6 +725,16 @@ describe('public custom router decide', () => {
       }),
     });
     expect((await verifyAutoDecision(decisionId, 'other-secret', Date.now())).ok).toBe(false);
+  });
+
+  it('rejects oversized decide metadata before classifier inference', async () => {
+    const oversized = 'x'.repeat(MAX_DECIDE_METADATA_LENGTH + 1);
+    for (const field of ['sessionId', 'machineId', 'clientRequestId', 'mode'] as const) {
+      const res = await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody({ [field]: oversized }));
+      expect(res.status).toBe(400);
+      expect(await errorCode(res)).toBe('invalid_request');
+    }
+    expect(classifyNormalizedInput).not.toHaveBeenCalled();
   });
 
   it('keeps routing provenance out of the public response and the raw token, fresh or cached', async () => {

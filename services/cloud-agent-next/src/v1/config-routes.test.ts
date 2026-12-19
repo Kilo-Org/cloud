@@ -17,6 +17,7 @@ const getPgDb = vi.fn<() => typeof db>();
 
 const profile = {
   getEnvironment: vi.fn(),
+  getEnvironmentAllocation: vi.fn(),
   listEnvironmentsForOwner: vi.fn(),
   createEnvironment: vi.fn(),
   updateEnvironment: vi.fn(),
@@ -207,6 +208,7 @@ beforeEach(() => {
   db.transaction.mockImplementation(async (write: (tx: unknown) => Promise<unknown>) => write({}));
   access.mockResolvedValue('manage');
   profile.getEnvironment.mockResolvedValue(undefined);
+  profile.getEnvironmentAllocation.mockResolvedValue(null);
   profile.getProfile.mockResolvedValue(undefined);
   profile.verifyProfileOwnership.mockResolvedValue(undefined);
   claimIdempotency.mockResolvedValue({
@@ -242,6 +244,7 @@ describe('POST /v1/environments', () => {
   });
 
   it('creates the environment and answers 201 with its location', async () => {
+    profile.readEnvironmentReference.mockResolvedValue(null);
     profile.createEnvironment.mockResolvedValue({ id: environmentResponse.id });
     const response = await create(
       context(
@@ -269,7 +272,53 @@ describe('POST /v1/environments', () => {
     });
   });
 
+  it('resolves the GitLab instance URL once for multiple GitLab repositories', async () => {
+    profile.readEnvironmentReference.mockResolvedValue(null);
+    profile.createEnvironment.mockResolvedValue({ id: environmentResponse.id });
+    db.select.mockReturnValue({
+      from: () => ({
+        where: () => ({
+          limit: async () => [{ metadata: { gitlab_instance_url: 'https://gitlab.example' } }],
+        }),
+      }),
+    });
+    const response = await create(
+      context(
+        'https://x.test/v1/environments',
+        {},
+        personal,
+        {
+          name: 'prod',
+          repositories: [
+            { platform: 'gitlab', projectPath: 'group/one' },
+            { platform: 'gitlab', projectPath: 'group/two' },
+          ],
+        },
+        {},
+        { 'idempotency-key': 'k1' }
+      )
+    );
+    expect(response.status).toBe(201);
+    expect(db.select).toHaveBeenCalledTimes(1);
+    const [, , input] = profile.createEnvironment.mock.calls[0] ?? [];
+    expect(input).toMatchObject({
+      repositories: [
+        {
+          platform: 'gitlab',
+          repoFullName: 'group/one',
+          gitlabCloneUrl: 'https://gitlab.example/group/one.git',
+        },
+        {
+          platform: 'gitlab',
+          repoFullName: 'group/two',
+          gitlabCloneUrl: 'https://gitlab.example/group/two.git',
+        },
+      ],
+    });
+  });
+
   it('answers a duplicate repository with 409, not an internal error', async () => {
+    profile.readEnvironmentReference.mockResolvedValue(null);
     const duplicate = Object.assign(new Error('duplicate key'), { code: '23505' });
     profile.createEnvironment.mockRejectedValue(duplicate);
     const error = await failure(
@@ -335,7 +384,7 @@ describe('environment reads and writes', () => {
   });
 
   it('refuses a changed allocation the owner is not offered', async () => {
-    profile.getEnvironment.mockResolvedValue({ ...environmentResponse, sandboxAllocation: null });
+    profile.getEnvironmentAllocation.mockResolvedValue(null);
     capabilities.mockResolvedValue({ enabled: true, options: [] });
     const error = await failure(
       environmentHandlers['PATCH /v1/environments/:id'](
@@ -349,6 +398,17 @@ describe('environment reads and writes', () => {
     );
     expect(error.status).toBe(400);
     expect(error.code).toBe('allocation_not_offered');
+    expect(profile.getEnvironment).not.toHaveBeenCalled();
+    expect(profile.getEnvironmentAllocation).toHaveBeenCalledWith(
+      db,
+      environmentResponse.id,
+      { type: 'user', id: 'user-1' }
+    );
+    expect(capabilities).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ repositoryType: 'github' })
+    );
     expect(profile.updateEnvironment).not.toHaveBeenCalled();
   });
 
@@ -675,7 +735,12 @@ describe('/v1/profiles', () => {
 
 describe('idempotent configuration creates', () => {
   it('replays a created environment with its Location', async () => {
-    profile.getEnvironment.mockResolvedValue(environmentResponse);
+    profile.readEnvironmentReference.mockResolvedValue({
+      environmentId: environmentResponse.id,
+      owner: { type: 'user', id: 'user-1' },
+      configurationRevision: 2,
+      repository: { platform: 'github', repoFullName: 'o/r' },
+    });
     claimIdempotency.mockResolvedValue({
       kind: 'replay',
       status: 201,
@@ -696,6 +761,8 @@ describe('idempotent configuration creates', () => {
     );
     expect(response.status).toBe(201);
     expect(response.headers.get('location')).toBe(`/v1/environments/${environmentResponse.id}`);
+    expect(profile.getEnvironment).not.toHaveBeenCalled();
+    expect(profile.readEnvironmentReference).toHaveBeenCalledWith(db, environmentResponse.id);
     expect(profile.createEnvironment).not.toHaveBeenCalled();
   });
 
@@ -706,7 +773,12 @@ describe('idempotent configuration creates', () => {
       complete: vi.fn().mockResolvedValue(undefined),
       fail: vi.fn(),
     });
-    profile.getEnvironment.mockResolvedValue(environmentResponse);
+    profile.readEnvironmentReference.mockResolvedValue({
+      environmentId: environmentResponse.id,
+      owner: { type: 'user', id: 'user-1' },
+      configurationRevision: 2,
+      repository: { platform: 'github', repoFullName: 'o/r' },
+    });
     const response = await environmentHandlers['POST /v1/environments'](
       context(
         'https://x.test/v1/environments',
@@ -721,6 +793,8 @@ describe('idempotent configuration creates', () => {
     );
     expect(response.status).toBe(201);
     expect(response.headers.get('location')).toBe(`/v1/environments/${environmentResponse.id}`);
+    expect(profile.getEnvironment).not.toHaveBeenCalled();
+    expect(profile.readEnvironmentReference).toHaveBeenCalledWith(db, environmentResponse.id);
     expect(profile.createEnvironment).not.toHaveBeenCalled();
   });
 
@@ -758,7 +832,7 @@ describe('idempotent configuration creates', () => {
       body: { id: environmentResponse.id },
       resourceId: environmentResponse.id,
     });
-    profile.getEnvironment.mockResolvedValue(undefined);
+    profile.readEnvironmentReference.mockResolvedValue(null);
     const error = await failure(
       environmentHandlers['POST /v1/environments'](
         context(

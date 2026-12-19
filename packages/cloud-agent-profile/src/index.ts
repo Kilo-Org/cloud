@@ -360,6 +360,7 @@ export {
   updateEnvironment,
   deleteEnvironment,
   getEnvironment,
+  getEnvironmentAllocation,
   listEnvironments,
   listEnvironmentsForOwner,
   loadEnvironmentForSession,

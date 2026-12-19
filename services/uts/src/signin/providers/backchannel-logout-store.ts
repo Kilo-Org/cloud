@@ -16,7 +16,7 @@ import {
 } from '../../db/schema';
 import type { Env, UtsConfig } from '../../env';
 import { identityStoreBinding } from '../../grants/binding';
-import { endGrant, revokeThirdPartyFamilies } from '../../grants/end';
+import { revokeFirstPartyGrants, revokeThirdPartyFamilies } from '../../grants/end';
 import { FeedEntriesSchema } from '../../revocation/entries';
 import { feedPublisher } from '../../revocation/publish';
 import { feedEntriesOfTransaction, verifiedFeedEntries } from '../../revocation/store';
@@ -136,17 +136,18 @@ export async function applyBackchannelLogout(
         .where(browserPredicate)
         .returning({ id: browserSessions.id, accountId: browserSessions.accountId });
       browserSessionCount = revokedBrowsers.length;
-      const liveGrants = await tx
-        .select({ id: refreshGrants.id, accountId: refreshGrants.accountId })
-        .from(refreshGrants)
-        .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
-        .where(and(eq(refreshGrants.status, 'active'), devicePredicate));
-      for (const grant of liveGrants) {
-        if ((await endGrant(tx, 'first_party', grant.id, 'session_ended', 'credential')) !== null) {
-          deviceGrantCount++;
-          affectedAccounts.add(grant.accountId);
-        }
-      }
+      const revokedGrants = await revokeFirstPartyGrants(
+        tx,
+        inArray(
+          refreshGrants.deviceSessionId,
+          tx.select({ id: deviceSessions.id }).from(deviceSessions).where(devicePredicate)
+        ),
+        'session_ended',
+        'credential'
+      );
+      const revokedGrantRows = [...revokedGrants.direct, ...revokedGrants.cascaded];
+      deviceGrantCount += revokedGrants.direct.length;
+      for (const grant of revokedGrantRows) affectedAccounts.add(grant.accountId);
       const revokedDevices = await tx
         .update(deviceSessions)
         .set({ status: 'revoked', revokedAt: now, revokeReason: 'session_ended' })
@@ -170,7 +171,7 @@ export async function applyBackchannelLogout(
             provider: 'openai',
             scope: 'session',
             browserSessions: revokedBrowsers.filter(row => row.accountId === accountId).length,
-            deviceGrants: liveGrants.filter(row => row.accountId === accountId).length,
+            deviceGrants: revokedGrantRows.filter(row => row.accountId === accountId).length,
           },
         });
       }

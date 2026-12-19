@@ -1,4 +1,4 @@
-import { and, eq, ne, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
@@ -19,7 +19,7 @@ import {
   unconfirmedMailboxReceipts,
   workflowGrants,
 } from '../db/schema';
-import { type FeedMode, endGrant } from '../grants/end';
+import { type FeedMode, revokeFirstPartyGrants, revokeThirdPartyFamilies } from '../grants/end';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { grantFeedExpiry, type FeedEntry } from '../revocation/entries';
 import { lockSsoDomain, lockSubject } from './authority-locks';
@@ -75,29 +75,36 @@ async function revokeMailboxAccess(
     .where(and(eq(b.accountId, subject), eq(b.status, 'active'), sql`${b.amr} && ${emailAmr}`));
   const g = refreshGrants;
   const d = deviceSessions;
-  const grants = await tx
-    .select({ id: g.id })
-    .from(g)
-    .innerJoin(d, eq(d.id, g.deviceSessionId))
-    .where(and(eq(g.accountId, subject), eq(g.status, 'active'), sql`${d.amr} && ${emailAmr}`))
-    .orderBy(sql`${g.parentGrantId} NULLS FIRST`, g.id);
-  let endedEmailDeviceGrants = 0;
-  for (const { id } of grants)
-    if ((await endGrant(tx, 'first_party', id, 'scim_mailbox_move', feedMode)) !== null)
-      endedEmailDeviceGrants++;
+  const endedEmailDeviceGrants = (
+    await revokeFirstPartyGrants(
+      tx,
+      and(
+        eq(g.accountId, subject),
+        inArray(
+          g.deviceSessionId,
+          tx
+            .select({ id: d.id })
+            .from(d)
+            .where(sql`${d.amr} && ${emailAmr}`)
+        )
+      ),
+      'scim_mailbox_move',
+      feedMode
+    )
+  ).direct.length;
   await tx
     .update(d)
     .set(revoked)
     .where(and(eq(d.accountId, subject), eq(d.status, 'active'), sql`${d.amr} && ${emailAmr}`));
   const f = thirdPartyGrantFamilies;
-  const families = await tx
-    .select({ id: f.id })
-    .from(f)
-    .where(and(eq(f.accountId, subject), eq(f.status, 'active'), sql`${f.amr} && ${emailAmr}`));
-  let endedEmailThirdPartyFamilies = 0;
-  for (const { id } of families)
-    if ((await endGrant(tx, 'third_party', id, 'scim_mailbox_move', feedMode)) !== null)
-      endedEmailThirdPartyFamilies++;
+  const endedEmailThirdPartyFamilies = (
+    await revokeThirdPartyFamilies(
+      tx,
+      and(eq(f.accountId, subject), sql`${f.amr} && ${emailAmr}`),
+      'scim_mailbox_move',
+      feedMode
+    )
+  ).length;
   const dc = deviceCodes;
   const codes = await tx
     .update(dc)
@@ -221,22 +228,20 @@ async function revokeNonSsoMailboxAccess(
     );
   const g = refreshGrants;
   const d = deviceSessions;
-  const grants = await tx
-    .select({ id: g.id })
-    .from(g)
-    .innerJoin(d, eq(d.id, g.deviceSessionId))
-    .where(
+  const endedGrants = (
+    await revokeFirstPartyGrants(
+      tx,
       and(
         eq(g.accountId, subject),
-        eq(g.status, 'active'),
-        notRequiredSso(d.amr, d.ssoOrganizationId)
-      )
+        inArray(
+          g.deviceSessionId,
+          tx.select({ id: d.id }).from(d).where(notRequiredSso(d.amr, d.ssoOrganizationId))
+        )
+      ),
+      'scim_mailbox_move',
+      feedMode
     )
-    .orderBy(sql`${g.parentGrantId} NULLS FIRST`, g.id);
-  let endedGrants = 0;
-  for (const { id } of grants)
-    if ((await endGrant(tx, 'first_party', id, 'scim_mailbox_move', feedMode)) !== null)
-      endedGrants++;
+  ).direct.length;
   await tx
     .update(d)
     .set(revoked)
@@ -248,20 +253,14 @@ async function revokeNonSsoMailboxAccess(
       )
     );
   const f = thirdPartyGrantFamilies;
-  const families = await tx
-    .select({ id: f.id })
-    .from(f)
-    .where(
-      and(
-        eq(f.accountId, subject),
-        eq(f.status, 'active'),
-        notRequiredSso(f.amr, f.ssoOrganizationId)
-      )
-    );
-  let endedFamilies = 0;
-  for (const { id } of families)
-    if ((await endGrant(tx, 'third_party', id, 'scim_mailbox_move', feedMode)) !== null)
-      endedFamilies++;
+  const endedFamilies = (
+    await revokeThirdPartyFamilies(
+      tx,
+      and(eq(f.accountId, subject), notRequiredSso(f.amr, f.ssoOrganizationId)),
+      'scim_mailbox_move',
+      feedMode
+    )
+  ).length;
   // Pending non-SSO authorization and device codes carry no requiring-org proof either: the
   // email-amr sweep above only reaches codes the old mailbox itself proved.
   const dc = deviceCodes;

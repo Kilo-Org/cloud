@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { utsScopeEntry } from '@kilocode/uts-contracts';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
-import { auditClientId, writeAuditEvent } from '../audit/write';
+import { auditClientId, writeAuditEvent, writeAuditEvents } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
   accounts,
@@ -22,7 +22,7 @@ import {
   worktreeRuntimeGrantRevocations,
   workspaceSidebarGrants,
 } from '../db/schema';
-import { endGrant, revokeThirdPartyFamilies } from '../grants/end';
+import { revokeFirstPartyGrants, revokeThirdPartyFamilies } from '../grants/end';
 import { grantFeedExpiry, type FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { revokeWorkflowGrant } from '../workflow-grants/store';
@@ -141,30 +141,67 @@ export async function syncMembershipRemoval(
 
     const g = refreshGrants;
     const f = thirdPartyGrantFamilies;
-    const grants = [
-      ...(
-        await tx
-          .select({ id: g.id, clientId: g.clientId })
-          .from(g)
-          .where(and(eq(g.accountId, subject), eq(g.orgId, orgId), eq(g.status, 'active')))
-      ).map(row => ({ ...row, kind: 'first_party' as const })),
-      ...(
-        await tx
-          .select({ id: f.id, clientId: f.clientId })
-          .from(f)
-          .where(and(eq(f.accountId, subject), eq(f.orgId, orgId), eq(f.status, 'active')))
-      ).map(row => ({ ...row, kind: 'third_party' as const })),
-    ];
-    for (const { id, clientId, kind } of grants) {
-      // A widget grant ends with its parent, which already audited it.
-      if ((await endGrant(tx, kind, id, reason)) === null) continue;
-      await systemAudit('ai.kilo.uts.grant.revoked', {
-        grantId: id,
-        clientId: await auditClientId(clientId),
-        clientKind: kind,
-      });
-      counts.revokedGrants++;
-    }
+    const firstParty = await revokeFirstPartyGrants(
+      tx,
+      and(eq(g.accountId, subject), eq(g.orgId, orgId)),
+      reason
+    );
+    const familyRows = await tx
+      .select({ id: f.id, clientId: f.clientId })
+      .from(f)
+      .where(and(eq(f.accountId, subject), eq(f.orgId, orgId), eq(f.status, 'active')));
+    const endedFamilies =
+      familyRows.length === 0
+        ? []
+        : await revokeThirdPartyFamilies(
+            tx,
+            and(
+              eq(f.accountId, subject),
+              eq(f.orgId, orgId),
+              inArray(
+                f.id,
+                familyRows.map(row => row.id)
+              )
+            ),
+            reason
+          );
+    const familyClientIds = new Map(familyRows.map(row => [row.id, row.clientId]));
+    const grantAudits = await Promise.all([
+      ...firstParty.direct.map(async row => ({
+        environment,
+        accountId: subject,
+        type: 'ai.kilo.uts.grant.revoked',
+        classUid: 3002,
+        activityId: 2,
+        outcome: 'success',
+        actor: { kind: 'system' as const, id: 'uts' },
+        attributes: {
+          grantId: row.id,
+          clientId: await auditClientId(row.clientId),
+          clientKind: 'first_party',
+          reason,
+          org: orgId,
+        },
+      })),
+      ...endedFamilies.map(async row => ({
+        environment,
+        accountId: subject,
+        type: 'ai.kilo.uts.grant.revoked',
+        classUid: 3002,
+        activityId: 2,
+        outcome: 'success',
+        actor: { kind: 'system' as const, id: 'uts' },
+        attributes: {
+          grantId: row.id,
+          clientId: await auditClientId(familyClientIds.get(row.id) ?? ''),
+          clientKind: 'third_party',
+          reason,
+          org: orgId,
+        },
+      })),
+    ]);
+    if (grantAudits.length > 0) await writeAuditEvents(tx, grantAudits);
+    counts.revokedGrants = firstParty.direct.length + endedFamilies.length;
 
     // Org-bound consents end with the membership: a later re-add must consent again
     // instead of silently reusing the pre-removal consent. Their grant families end

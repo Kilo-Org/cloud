@@ -302,7 +302,7 @@ async function post(
   return response;
 }
 
-export async function authorizeBotSession(input: {
+async function authorizeWebSession(input: {
   env: Env;
   ctx?: SecretsExecutionContext;
   binding: BotGrantBinding;
@@ -312,35 +312,6 @@ export async function authorizeBotSession(input: {
   repository?: AutomationRepository;
 }): Promise<void> {
   const { env } = input;
-  if ('requestId' in input.binding) {
-    const binding = env.WEBHOOK_RUNTIME_ADMISSION;
-    if (!binding) throw botDependencyUnavailable();
-    let admissionAuth: string | undefined;
-    if (env.STS !== undefined) {
-      const read = await readStsToken(
-        env.STS,
-        STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION,
-        input.ctx,
-        { brokerProof: stsBrokerProof(env) }
-      );
-      if (read.kind !== 'token') throw botDependencyUnavailable();
-      admissionAuth = read.token;
-    }
-    const allowed = await binding
-      .authorizeDispatch(
-        {
-          source: input.binding,
-          cloudAgentSessionId: BOT_SESSION_ID.parse(input.sessionId),
-          phase: input.phase,
-          ...(input.repository === undefined ? {} : { repository: input.repository }),
-        },
-        admissionAuth
-      )
-      .catch(() => {
-        throw botDependencyUnavailable();
-      });
-    if (!allowed) throw botGrantDenied();
-  }
   const automation = 'scope' in input.binding;
   const url = new URL(
     automation
@@ -373,6 +344,57 @@ export async function authorizeBotSession(input: {
   }
   if (response.status === 403) throw botGrantDenied();
   throw botDependencyUnavailable();
+}
+
+export async function authorizeBotSession(input: {
+  env: Env;
+  ctx?: SecretsExecutionContext;
+  binding: BotGrantBinding;
+  sessionId: string;
+  phase: 'credit' | 'prepare' | 'initiate' | 'continue' | 'health';
+  modelId?: string;
+  repository?: AutomationRepository;
+}): Promise<void> {
+  const { env } = input;
+  if (!('requestId' in input.binding)) {
+    await authorizeWebSession(input);
+    return;
+  }
+  const binding = env.WEBHOOK_RUNTIME_ADMISSION;
+  if (!binding) throw botDependencyUnavailable();
+  const source = input.binding;
+  let admissionAuth: string | undefined;
+  if (env.STS !== undefined) {
+    const read = await readStsToken(
+      env.STS,
+      STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION,
+      input.ctx,
+      { brokerProof: stsBrokerProof(env) }
+    );
+    if (read.kind !== 'token') throw botDependencyUnavailable();
+    admissionAuth = read.token;
+  }
+  const [webhook, web] = await Promise.allSettled([
+    (async () => {
+      const allowed = await binding
+        .authorizeDispatch(
+          {
+            source,
+            cloudAgentSessionId: BOT_SESSION_ID.parse(input.sessionId),
+            phase: input.phase,
+            ...(input.repository === undefined ? {} : { repository: input.repository }),
+          },
+          admissionAuth
+        )
+        .catch(() => {
+          throw botDependencyUnavailable();
+        });
+      if (!allowed) throw botGrantDenied();
+    })(),
+    authorizeWebSession(input),
+  ]);
+  if (webhook.status === 'rejected') throw webhook.reason;
+  if (web.status === 'rejected') throw web.reason;
 }
 
 const runtimeResponseSchema = TokenExchangeResponseSchema.extend({

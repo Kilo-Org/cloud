@@ -7,6 +7,9 @@ import {
 } from '../../src/db/schema';
 import type { OrgsDirectory, SsoAuthority } from '../../src/sso-authority/ports';
 import type { ServiceTokenVerifier } from '../../src/subjects/service-tokens';
+import type * as PgModule from 'pg';
+import type * as DrizzleNodePostgresModule from 'drizzle-orm/node-postgres';
+import type { DISCORD_RUN_STREAM_PATHS } from '@kilocode/uts-contracts';
 
 const ORG_ID = '11111111-1111-4111-8111-111111111111';
 const RUN_ID = '22222222-2222-4222-8222-222222222222';
@@ -34,7 +37,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('pg', async importOriginal => {
-  const actual = await importOriginal<typeof import('pg')>();
+  const actual = await importOriginal<typeof PgModule>();
   class FakeClient {
     connected = false;
     constructor() {
@@ -124,7 +127,7 @@ function fakeDb() {
 }
 
 vi.mock('drizzle-orm/node-postgres', async importOriginal => {
-  const actual = await importOriginal<typeof import('drizzle-orm/node-postgres')>();
+  const actual = await importOriginal<typeof DrizzleNodePostgresModule>();
   return {
     ...actual,
     drizzle: () => fakeDb(),
@@ -148,10 +151,7 @@ const LINK = {
   organizationId: ORG_ID,
 };
 
-function request(
-  path: keyof typeof import('@kilocode/uts-contracts').DISCORD_RUN_STREAM_PATHS,
-  body: unknown
-) {
+function request(path: keyof typeof DISCORD_RUN_STREAM_PATHS, body: unknown) {
   return new Request(`https://uts.example${path}`, {
     method: 'POST',
     headers: { Authorization: 'Bearer test', 'content-type': 'application/json' },

@@ -36,6 +36,39 @@ export type WorkosAnswer =
 export type UnmirroredWorkos = ReadonlyMap<string, WorkosAnswer>;
 
 /**
+ * The account's primary email and the WorkOS connections its methods name, read in one
+ * pre-transaction LEFT JOIN statement. A missing account is `{ email: null, connections: [] }`,
+ * and an account without WorkOS connections keeps its email with an empty connection list.
+ */
+export async function accountEmailAndUnmirroredWorkosOf(
+  db: UtsDb,
+  subject: string
+): Promise<{ email: string | null; connections: string[] }> {
+  const rows = await db
+    .select({
+      email: accounts.primaryEmail,
+      connectionId: signInMethods.workosConnectionId,
+    })
+    .from(accounts)
+    .leftJoin(
+      signInMethods,
+      and(
+        eq(signInMethods.accountId, accounts.id),
+        eq(signInMethods.provider, 'workos'),
+        isNotNull(signInMethods.workosConnectionId)
+      )
+    )
+    .where(eq(accounts.id, subject));
+  if (rows.length === 0) return { email: null, connections: [] };
+  return {
+    email: rows[0]?.email ?? null,
+    connections: [
+      ...new Set(rows.flatMap(row => (row.connectionId === null ? [] : [row.connectionId]))),
+    ],
+  };
+}
+
+/**
  * The WorkOS connections the account's methods name, read before any transaction. UTS holds no
  * connection mirror, so every one of them is asked about live: `remainingMethods` never calls Web
  * itself, and a caller hands its answers in, so no lock is ever held across a network read.

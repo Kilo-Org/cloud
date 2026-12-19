@@ -766,14 +766,11 @@ export async function rejectInteraction(
         : { action: 'reject', questionId: id },
     beforeContinuation: async () => {
       assertSandboxV1Enabled(env, auth.principal);
-      const [account, sandbox] = await Promise.allSettled([
-        assertAccountHealthy(env, auth.principal.userId),
-        requireSandbox(env, auth, chat.worktreeId),
-      ]);
-      // An unhealthy account keeps its serial precedence over a missing sandbox.
-      if (account.status === 'rejected') throw account.reason;
-      if (sandbox.status === 'rejected') throw sandbox.reason;
-      await assertWorkspaceEntitled(env, auth.principal, sandbox.value.runtime?.workspace ?? null);
+      // The account-health gate stays ahead of the sandbox lookup so an
+      // unhealthy account never triggers Sandbox DO activity.
+      await assertAccountHealthy(env, auth.principal.userId);
+      const handle = await requireSandbox(env, auth, chat.worktreeId);
+      await assertWorkspaceEntitled(env, auth.principal, handle.runtime?.workspace ?? null);
     },
     ...(executionCtx === undefined ? {} : { executionCtx }),
   });

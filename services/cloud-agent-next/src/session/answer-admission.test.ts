@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
+import type * as RuntimeAuthorizationModule from '@kilocode/worker-utils/runtime-authorization';
 import type { BalanceOnlyResult } from '../balance-validation.js';
 import type { Env } from '../types.js';
 import type { CloudAgentSessionState } from '../persistence/types.js';
@@ -16,6 +17,23 @@ const invalidateWorkspaceAuthorityStatus = vi.hoisted(() => vi.fn());
 vi.mock('./workspace-authority-renewal.js', () => ({
   renewWorkspaceAuthorityForUserSend,
   invalidateWorkspaceAuthorityStatus,
+}));
+
+const createRuntimeAuthorizationMock = vi.hoisted(() =>
+  vi.fn(async () => ({
+    authorization: { id: 'authorization-2' },
+    tokens: {
+      'kilo-api': 'runtime-token',
+      'kilo-gateway': 'gateway-runtime-token',
+      'session-ingest': 'ingest-runtime-token',
+    },
+  }))
+);
+const sealRuntimeAuthorizationMock = vi.hoisted(() => vi.fn(async () => 'runtime-seal'));
+vi.mock('@kilocode/worker-utils/runtime-authorization', async importOriginal => ({
+  ...(await importOriginal<typeof RuntimeAuthorizationModule>()),
+  createRuntimeAuthorization: createRuntimeAuthorizationMock,
+  sealRuntimeAuthorization: sealRuntimeAuthorizationMock,
 }));
 
 const SESSION_ID = 'workspace_12345678-1234-1234-1234-123456789abc';
@@ -84,6 +102,7 @@ function makeStub(overrides: {
   getMetadata?: ReturnType<typeof vi.fn>;
   getRuntimeAuthorizationStatus?: ReturnType<typeof vi.fn>;
   admitAnswerContinuation?: ReturnType<typeof vi.fn>;
+  recoverExpiredRuntimeAuthorization?: ReturnType<typeof vi.fn>;
 }) {
   const stub = {
     answer: vi.fn().mockResolvedValue(overrides.answer ?? continuationReply),
@@ -91,7 +110,9 @@ function makeStub(overrides: {
     getRuntimeAuthorizationStatus:
       overrides.getRuntimeAuthorizationStatus ?? vi.fn().mockResolvedValue({ state: 'active' }),
     admitAnswerContinuation: overrides.admitAnswerContinuation ?? vi.fn().mockResolvedValue('sent'),
-    recoverExpiredRuntimeAuthorization: vi.fn(),
+    recoverExpiredRuntimeAuthorization:
+      overrides.recoverExpiredRuntimeAuthorization ??
+      vi.fn().mockResolvedValue({ status: 'recovered' }),
     getRuntimeToken: vi.fn(),
   };
   getSandboxSessionStub.mockReturnValue(stub);
@@ -173,6 +194,42 @@ describe('answerWithAdmission continuation preflight', () => {
     expect(stub.getMetadata).toHaveBeenCalledTimes(1);
     expect(stub.getRuntimeAuthorizationStatus).toHaveBeenCalledTimes(1);
     expect(assertKiloModelAvailable).toHaveBeenCalledTimes(1);
+    expect(stub.admitAnswerContinuation).toHaveBeenCalledOnce();
+  });
+
+  it('recovers an expired runtime authorization from the single metadata read', async () => {
+    const stub = makeStub({
+      getRuntimeAuthorizationStatus: vi.fn().mockResolvedValue({
+        state: 'expired',
+        id: 'authorization-1',
+      }),
+    });
+
+    await expect(
+      answerWithAdmission({
+        env: makeEnv(),
+        userId: USER_ID,
+        authToken: delegatedToken,
+        cloudAgentSessionId: SESSION_ID,
+        reply: { action: 'answer', questionId: 'q_1', answers: [['yes']] },
+        deps: { validatePromptBalance: vi.fn().mockResolvedValue({ success: true }) },
+      })
+    ).resolves.toEqual({ outcome: 'sent' });
+
+    expect(stub.getMetadata).toHaveBeenCalledTimes(1);
+    expect(stub.getRuntimeAuthorizationStatus).toHaveBeenCalledTimes(1);
+    expect(createRuntimeAuthorizationMock).toHaveBeenCalledTimes(1);
+    expect(stub.recoverExpiredRuntimeAuthorization).toHaveBeenCalledWith({
+      ownerId: USER_ID,
+      expectedOldId: 'authorization-1',
+      runtimeAuthorizationSeal: 'runtime-seal',
+      runtimeToken: 'runtime-token',
+      runtimeTokens: {
+        'kilo-api': 'runtime-token',
+        'kilo-gateway': 'gateway-runtime-token',
+        'session-ingest': 'ingest-runtime-token',
+      },
+    });
     expect(stub.admitAnswerContinuation).toHaveBeenCalledOnce();
   });
 

@@ -29,6 +29,7 @@ import {
 import type { ControlPlanePromptPayload } from '../shared/control-plane-protocol.js';
 import { preflightExistingPromptModel, preflightSessionRuntime } from './model-preflight.js';
 import { sendSessionDO } from './session-send-rpc.js';
+import { readSessionDO } from './session-read-rpc.js';
 import {
   createRuntimeAuthorization,
   RuntimeAuthorizationRevokedError,
@@ -186,11 +187,15 @@ export async function inspectRuntimeAuthorizationStatus(
   }
   const cloudAgentScoped = scoped && 'cloudAgentAuthority' in claims;
   const sessionId = cloudAgentSessionId as SessionId;
-  const state = await getSandboxSessionStub(
+  const budget = ctx.replayBudget ?? createDOReplayBudget();
+  const state = await readSessionDO(
     ctx.env,
     ctx.userId,
-    sessionId
-  ).getRuntimeAuthorizationStatus();
+    sessionId,
+    'getRuntimeAuthorizationStatus',
+    async stub => stub.getRuntimeAuthorizationStatus(),
+    budget
+  );
   // `legacy` is a credential-compatibility status for a stored authorization,
   // not the retired `agent_*` session plane.
   if (state.state === 'legacy' || state.state === 'active') {

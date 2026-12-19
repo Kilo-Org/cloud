@@ -8,6 +8,7 @@ import type { SessionId } from '../types/ids.js';
 import type { CustomerBillingFailure, SessionMessageAdmissionResult } from '../execution/types.js';
 import { QUEUED_MESSAGE_LIMIT } from '../control-plane/session/messages.js';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
+import { SESSION_READ_UNAVAILABLE_MESSAGES } from '@kilocode/app-shared/cloud-agent-error';
 
 vi.mock('./model-preflight.js', () => ({
   preflightExistingPromptModel: vi.fn(),
@@ -234,6 +235,63 @@ describe('preflightAndQueuePromptMessage', () => {
     });
     expect(sent).toHaveLength(2);
     expect(sent[1]).toBe(sent[0]);
+  });
+
+  it('recovers a confirmed reset of the runtime-authorization status read through the replay budget', async () => {
+    const reset = new Error('Durable Object reset because its code was updated.');
+    const currentAuthToken = jwt.sign({ tokenPurpose: 'cloud-agent' }, 'test-secret');
+    const getRuntimeAuthorizationStatus = vi
+      .fn()
+      .mockRejectedValueOnce(reset)
+      .mockResolvedValueOnce({ state: 'active' });
+    const send = makeSend({ type: 'ok' });
+    const env = makeEnv({ getRuntimeAuthorizationStatus, send }) as Env;
+    let replays = 0;
+    const replayBudget = {
+      async replay<T>(operation: () => Promise<T>) {
+        replays += 1;
+        return { outcome: 'recovered' as const, addedWaitMs: 1, value: await operation() };
+      },
+    };
+
+    await expect(
+      preflightAndQueuePromptMessage(
+        promptInput,
+        { env, userId: 'user_abc', authToken: currentAuthToken, replayBudget },
+        'send'
+      )
+    ).resolves.toMatchObject({ delivery: 'queued' });
+
+    expect(replays).toBe(1);
+    expect(getRuntimeAuthorizationStatus).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('answers a retryable 503 when the runtime-authorization status replay fails', async () => {
+    const reset = new Error('Durable Object reset because its code was updated.');
+    const currentAuthToken = jwt.sign({ tokenPurpose: 'cloud-agent' }, 'test-secret');
+    const getRuntimeAuthorizationStatus = vi.fn().mockRejectedValue(reset);
+    const send = makeSend({ type: 'ok' });
+    const env = makeEnv({ getRuntimeAuthorizationStatus, send }) as Env;
+    const replayBudget = {
+      async replay<T>(_operation: () => Promise<T>) {
+        return { outcome: 'failed' as const, addedWaitMs: 1, cause: reset };
+      },
+    };
+
+    await expect(
+      preflightAndQueuePromptMessage(
+        promptInput,
+        { env, userId: 'user_abc', authToken: currentAuthToken, replayBudget },
+        'send'
+      )
+    ).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: SESSION_READ_UNAVAILABLE_MESSAGES.getRuntimeAuthorizationStatus,
+    });
+
+    expect(getRuntimeAuthorizationStatus).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('forwards the composed canonical message payload to the Durable Object', async () => {

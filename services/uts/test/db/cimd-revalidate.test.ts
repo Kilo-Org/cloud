@@ -69,6 +69,20 @@ describe('client metadata revalidation', () => {
     });
   });
 
+  it('clears the ETag when the 304 private directive names etag', async () => {
+    const clientId = await stored();
+    expect(await thirdParty.extendClient(clientId, 900, '"v1"', true)).toMatchObject({
+      status: 'active',
+      etag: null,
+      fresh: true,
+    });
+    expect(await thirdParty.readClient(clientId)).toMatchObject({
+      status: 'active',
+      etag: null,
+      fresh: true,
+    });
+  });
+
   it('keeps the document generation across a 304, so a fetch from it still replaces the row', async () => {
     const clientId = await stored();
     const previous = await thirdParty.readClient(clientId);

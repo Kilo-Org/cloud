@@ -7,6 +7,7 @@ import {
   type MetadataFetchOutcome,
   type MetadataFetcher,
   CLIENT_ID_MISMATCH_REASON,
+  CLIENT_METADATA_NOT_CACHEABLE_REASON,
   clientIdUrlProblem,
   fetchClientMetadata,
   THIRD_PARTY_CLIENT_ID_MAX_LENGTH,
@@ -75,6 +76,10 @@ const PUBLIC_CLIENT_REFUSAL_DESCRIPTIONS = new Map<string, string>([
     'client_id metadata document client_id does not match the document URL',
   ],
   ['unexpected 304', 'client_id metadata document returned 304 without a cached copy'],
+  [
+    CLIENT_METADATA_NOT_CACHEABLE_REASON,
+    'client_id metadata document may not be stored by a shared cache',
+  ],
 ]);
 
 const REFUSED_CLIENT_HTTP_STATUS = /^status ([124]\d\d)$/;
@@ -214,7 +219,7 @@ async function refresh(
         );
       }
       const extended = await deps.store(store =>
-        store.extendClient(clientId, fetched.cacheSeconds, cached.etag)
+        store.extendClient(clientId, fetched.cacheSeconds, cached.etag, fetched.omitEtag)
       );
       deps.failures.delete(clientId);
       // The row the conditional extension read is authoritative: a client blocked or a document

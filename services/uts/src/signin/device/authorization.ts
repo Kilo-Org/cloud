@@ -40,6 +40,13 @@ export type DeviceDeps = SignInDeps & {
   userCodeSecret: string;
   scopes: ScopeRegistry;
   thirdParty: { clients: ThirdPartyClients; store: ThirdPartyAccess };
+  /**
+   * Runs a GET/POST /device page in the request's identity-store reuse scope so sequential
+   * statements share one pg.Client. Absent for standalone callers.
+   */
+  withStoreScope?: <Result>(work: () => Promise<Result>) => Promise<Result>;
+  /** Ends the request's held identity-store connection before an external HTTP or DO RPC call. */
+  releaseStore?: () => void;
 };
 
 export async function resolveDeviceClient(

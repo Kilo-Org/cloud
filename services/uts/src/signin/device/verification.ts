@@ -111,6 +111,7 @@ async function ssoAvailableFor(
     return false;
   }
   try {
+    deps.releaseStore?.();
     return await ssoStartAvailable(ssoDomain(device.accountEmail));
   } catch {
     return false;
@@ -196,6 +197,7 @@ async function startOrganizationSso(
             normalized,
           })
         : newContinuation(normalized);
+    deps.releaseStore?.();
     const start = await beginConnectionFlow(
       request,
       deps.methods,
@@ -264,8 +266,14 @@ async function approvalBinding(
 
 /** GET /device shows the code entry page; POST /device, from that page, looks the code up. */
 export async function handleDevicePage(request: Request, deps: DeviceDeps): Promise<Response> {
-  if (request.method === 'GET') return await showEntryPage(request, deps);
-  if (request.method === 'POST') return await lookUpCode(request, deps);
+  if (request.method === 'GET') {
+    const show = () => showEntryPage(request, deps);
+    return await (deps.withStoreScope === undefined ? show() : deps.withStoreScope(show));
+  }
+  if (request.method === 'POST') {
+    const lookUp = () => lookUpCode(request, deps);
+    return await (deps.withStoreScope === undefined ? lookUp() : deps.withStoreScope(lookUp));
+  }
   return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET, POST' });
 }
 
@@ -328,6 +336,7 @@ async function startStaleSso(
   failureReturnTo: string | null,
   returnTo: string = UTS_DEVICE_VERIFICATION_PATH
 ): Promise<Response> {
+  deps.releaseStore?.();
   return await startSso(
     request,
     deps.methods,

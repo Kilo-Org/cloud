@@ -125,6 +125,8 @@ export type ThirdPartyClientsDeps = {
   budget: ClientMetadataFetchBudget;
   /** Writes the feed entries of the families a client id mismatch revoked. */
   publish: FeedPublish;
+  /** Ends a held identity-store connection before outbound HTTP or feed publishing. */
+  releaseStore?: () => void;
 };
 
 function remember(
@@ -197,6 +199,7 @@ async function refresh(
   // The version the fetch started from: the save replaces only that row, so an answer that
   // commits after another fetch's newer document never overwrites it.
   const expectedFetchedAt = cached?.status === 'active' ? cached.fetchedAt : null;
+  deps.releaseStore?.();
   const fetched: MetadataFetchOutcome = await fetchClientMetadata(clientId, etag, deps.fetcher);
   switch (fetched.kind) {
     case 'not_modified': {
@@ -246,6 +249,7 @@ async function refresh(
         console.warn(
           JSON.stringify({ event: 'uts.client_metadata.mismatch_revoked', entries: entries.length })
         );
+        deps.releaseStore?.();
         await deps.publish(entries);
       }
       return remember(

@@ -3,7 +3,13 @@ import type { UtsEnvironment, UtsOAuthProvider } from '@kilocode/uts-contracts';
 import type { RecoveryTransfer } from '../email/recovery';
 import { and, eq } from 'drizzle-orm';
 import { accounts, browserSessions, signInFlows, signInMethods } from '../../db/schema';
-import { type IdentityStore, type WaitUntil, withIdentityStore } from '../../db/client';
+import {
+  type IdentityStore,
+  type IdentityStoreRun,
+  type IdentityStoreSession,
+  type WaitUntil,
+  withIdentityStore,
+} from '../../db/client';
 import type { CliOrgSsoBinding } from '../cli-org-continuation';
 import {
   completeEmailLink,
@@ -508,12 +514,14 @@ export function providerSignInAccess(
   connectionString: string,
   context: WaitUntil,
   sso: SsoAuthority | null,
-  ports: ProviderSignInPorts = {}
+  ports: ProviderSignInPorts = {},
+  session?: IdentityStoreSession
 ): ProviderSignInAccess {
-  return work =>
-    withIdentityStore(connectionString, context, store =>
-      work(identityStoreProviderSignIn(store, sso, ports))
-    );
+  const run: IdentityStoreRun =
+    session === undefined
+      ? work => withIdentityStore(connectionString, context, work)
+      : session.access;
+  return work => run(store => work(identityStoreProviderSignIn(store, sso, ports)));
 }
 
 /**

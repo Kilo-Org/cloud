@@ -284,24 +284,30 @@ export function oauthService(
     );
   const orgs = memoizeOrgsDirectory(freshOrgs);
   const ports: AuthorityPorts = { orgs, sso };
-  const thirdParty = thirdPartyAccess(binding.connectionString, ctx, freshOrgs, sso);
+  const thirdParty = thirdPartyAccess(binding.connectionString, ctx, freshOrgs, sso, session);
   const signInOptions = {
     freshSso: liveSso,
     freshOrgs,
     personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe',
   };
   const signInStore = signInAccess(binding.connectionString, ctx, sso, signInOptions, session);
-  const methodStore = providerSignInAccess(binding.connectionString, ctx, sso, {
-    freshSso: liveSso,
-    orgs: freshOrgs,
-    ...(options.orgsDirectory === undefined
-      ? {
-          signInOrgAdmission: stsSignInOrgAdmission(env.STS, config, ctx, () =>
-            brokerProofFromEnv(env, 'uts', config.environment)
-          ),
-        }
-      : {}),
-  });
+  const methodStore = providerSignInAccess(
+    binding.connectionString,
+    ctx,
+    sso,
+    {
+      freshSso: liveSso,
+      orgs: freshOrgs,
+      ...(options.orgsDirectory === undefined
+        ? {
+            signInOrgAdmission: stsSignInOrgAdmission(env.STS, config, ctx, () =>
+              brokerProofFromEnv(env, 'uts', config.environment)
+            ),
+          }
+        : {}),
+    },
+    session
+  );
 
   const signupJa4 = signupJa4Access(binding.connectionString, ctx);
   const handoff = options.authorizationHandoff;
@@ -393,6 +399,8 @@ export function oauthService(
                 userCodeSecret: secret.secret,
                 scopes,
                 thirdParty: { clients: service.deps.clients, store: thirdParty },
+                withStoreScope: work => session.scope(work),
+                releaseStore: () => session.release(),
               },
             }
           : { status: secret.status },
@@ -457,6 +465,7 @@ export function oauthService(
         budget: metadataBudget,
         fetchRetryAfter: address => anonymousWriteRetryAfter(address, 'client_metadata_fetch'),
         publish,
+        releaseStore: () => session.release(),
       }),
       thirdParty,
       exchange:

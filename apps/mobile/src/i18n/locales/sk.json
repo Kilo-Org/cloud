@@ -258,7 +258,8 @@
     "codeSent": "Kód odoslaný",
     "pleaseEnterEmail": "Zadajte svoju e-mailovú adresu.",
     "signInCodeField": "Prihlasovací kód",
-    "or": "alebo"
+    "or": "alebo",
+    "subtitle": "Prihláste sa a pokračujte do Kilo."
   },
   "pendingLink": {
     "description": "E-mail {{email}} už používa iný účet. Ak chcete pridať {{provider}}, prihláste sa jedným z jeho spôsobov prihlásenia.",

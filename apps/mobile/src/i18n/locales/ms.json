@@ -255,7 +255,8 @@
     "codeSent": "Kod dihantar",
     "pleaseEnterEmail": "Sila masukkan alamat e-mel anda.",
     "signInCodeField": "Kod log masuk",
-    "or": "atau"
+    "or": "atau",
+    "subtitle": "Log masuk untuk meneruskan ke Kilo."
   },
   "pendingLink": {
     "description": "Sebuah akaun sudah menggunakan {{email}}. Log masuk dengan salah satu kaedahnya untuk menambah {{provider}}.",

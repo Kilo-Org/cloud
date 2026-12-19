@@ -258,7 +258,8 @@
     "codeSent": "Kód odeslán",
     "pleaseEnterEmail": "Zadejte prosím svou e-mailovou adresu.",
     "signInCodeField": "Přihlašovací kód",
-    "or": "nebo"
+    "or": "nebo",
+    "subtitle": "Přihlaste se a pokračujte do Kilo."
   },
   "pendingLink": {
     "description": "Účet s e-mailem {{email}} už existuje. Pro přidání {{provider}} se přihlaste některou z jeho metod.",

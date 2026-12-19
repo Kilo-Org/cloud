@@ -256,7 +256,8 @@
     "codeSent": "Koodiin ergame",
     "pleaseEnterEmail": "Teessoo imeelii kee galchi.",
     "signInCodeField": "Koodii seensaa",
-    "or": "ykn"
+    "or": "ykn",
+    "subtitle": "Gara Kilo itti fufuuf seeni."
   },
   "pendingLink": {
     "description": "Herregni tokko duraanuu {{email}} fayyadama. {{provider}} dabaluuf mala seensaa isaa keessaa tokkoon seeni.",

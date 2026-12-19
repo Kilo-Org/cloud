@@ -260,7 +260,8 @@
     "codeSent": "Cod wedi'i anfon",
     "pleaseEnterEmail": "Nodwch eich cyfeiriad e-bost.",
     "signInCodeField": "Cod mewngofnodi",
-    "or": "neu"
+    "or": "neu",
+    "subtitle": "Mewngofnodi i barhau i Kilo."
   },
   "pendingLink": {
     "description": "Mae cyfrif eisoes yn defnyddio {{email}}. Mewngofnodwch gydag un o'i ddulliau i ychwanegu {{provider}}.",

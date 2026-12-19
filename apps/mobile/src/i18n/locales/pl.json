@@ -258,7 +258,8 @@
     "codeSent": "Kod wysłany",
     "signInCodeField": "Kod logowania",
     "pleaseEnterEmail": "Wpisz swój adres e-mail.",
-    "or": "lub"
+    "or": "lub",
+    "subtitle": "Zaloguj się, aby kontynuować korzystanie z Kilo."
   },
   "pendingLink": {
     "description": "Konto z adresem {{email}} już istnieje. Zaloguj się jedną z jego metod, aby dodać {{provider}}.",

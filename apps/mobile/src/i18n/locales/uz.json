@@ -256,7 +256,8 @@
     "codeSent": "Kod yuborildi",
     "pleaseEnterEmail": "Iltimos, elektron pochta manzilingizni kiriting.",
     "signInCodeField": "Kirish kodi",
-    "or": "yoki"
+    "or": "yoki",
+    "subtitle": "Kilo ilovasida davom etish uchun kiring."
   },
   "pendingLink": {
     "description": "{{email}} allaqachon bir hisob tomonidan ishlatilmoqda. {{provider}} qo'shish uchun uning usullaridan biri bilan kiring.",

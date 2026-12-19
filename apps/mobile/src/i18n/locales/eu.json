@@ -256,7 +256,8 @@
     "codeSent": "Kodea bidalita",
     "pleaseEnterEmail": "Sartu zure helbide elektronikoa.",
     "signInCodeField": "Saioa hasteko kodea",
-    "or": "edo"
+    "or": "edo",
+    "subtitle": "Hasi saioa Kilora jarraitzeko."
   },
   "pendingLink": {
     "description": "Kontu batek {{email}} erabiltzen du dagoeneko. {{provider}} gehitzeko, hasi saioa kontu horren metodoetako batekin.",

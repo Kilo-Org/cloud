@@ -257,7 +257,8 @@
     "codeSent": "Code envoyé",
     "signInCodeField": "Code de connexion",
     "pleaseEnterEmail": "Saisissez votre adresse e-mail.",
-    "or": "ou"
+    "or": "ou",
+    "subtitle": "Connectez-vous pour continuer vers Kilo."
   },
   "pendingLink": {
     "description": "Un compte utilise déjà {{email}}. Connectez-vous avec l'une de ses méthodes pour ajouter {{provider}}.",

@@ -256,7 +256,8 @@
     "codeSent": "Kode gestuur",
     "pleaseEnterEmail": "Voer asseblief jou e-posadres in.",
     "signInCodeField": "Aanmeldkode",
-    "or": "of"
+    "or": "of",
+    "subtitle": "Meld aan om voort te gaan na Kilo."
   },
   "pendingLink": {
     "description": "'n Rekening gebruik reeds {{email}}. Meld aan met een van sy metodes om {{provider}} by te voeg.",

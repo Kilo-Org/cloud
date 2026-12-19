@@ -16,8 +16,11 @@ import LoginRoute from '@/app/(auth)/login';
 import { LoginScreen } from './login-screen';
 import {
   errorMessage,
+  isCompactViewportHeight,
   resolveBottomChromePadding,
   resolveFieldActionReserve,
+  resolveLanguageEndonym,
+  resolveLoginHeaderPaddingTop,
 } from './login-screen-state';
 
 // ── Hoisted mocks for the mounted globe tests ──────────────────────────────
@@ -42,6 +45,19 @@ const authState = vi.hoisted(() => ({
 // Per-test safe-area insets: the header row reserves the top inset, so the
 // mounted test drives it to a non-zero status bar instead of the zero default.
 const safeInsets = vi.hoisted(() => ({ top: 0, bottom: 0, left: 0, right: 0 }));
+// Per-test viewport dimensions: compact-height tests drive this to 640 while
+// the default tall viewport keeps the base spacing contract.
+const windowDims = vi.hoisted(() => ({ width: 400, height: 800, fontScale: 1 }));
+
+beforeEach(() => {
+  windowDims.width = 400;
+  windowDims.height = 800;
+  windowDims.fontScale = 1;
+  safeInsets.top = 0;
+  safeInsets.bottom = 0;
+  safeInsets.left = 0;
+  safeInsets.right = 0;
+});
 
 vi.mock('expo-router', () => ({
   useRouter: () => ({ push }),
@@ -59,7 +75,7 @@ vi.mock('react-native', () => ({
   Platform: { OS: 'ios' },
   Pressable: 'Pressable',
   View: 'View',
-  useWindowDimensions: () => ({ width: 400, height: 800, fontScale: 1 }),
+  useWindowDimensions: () => windowDims,
 }));
 vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => safeInsets,
@@ -671,5 +687,67 @@ describe('login-screen sign-in layout hierarchy', () => {
     expect(scroller?.props.contentContainerClassName).not.toMatch(/\bjustify-/);
 
     renderer.unmount();
+  });
+});
+
+describe('login-screen visual upgrade contract', () => {
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    authState.token = undefined;
+    authState.isLoading = false;
+    vi.mocked(restoreLoginDrafts).mockResolvedValue({ email: '', ssoRecovery: null });
+  });
+
+  it('renders a labeled locale pill with the active endonym and a 48dp shared target', async () => {
+    const renderer = await mountLoginScreen();
+    const globe = findGlobe(renderer.root);
+
+    expect(globe.props.className).toContain('min-h-[48px]');
+    expect(globe.props.className).toContain('min-w-[48px]');
+    expect(globe.props.className).toContain('rounded-full');
+    expect(globe.props.className).toContain('border-border');
+    expect(globe.props.className).toContain('bg-secondary');
+
+    const textChildren = findByType(renderer.root, 'Text').map(node => node.props.children);
+    expect(textChildren).toContain('English');
+    expect(textChildren).toContain('Sign in to continue to Kilo.');
+    expect(
+      renderer.root.findAll(
+        node => typeof node.type === 'string' && (node.type as string) === 'Globe'
+      )
+    ).toHaveLength(1);
+
+    renderer.unmount();
+  });
+
+  it('tightens header, hero, and body spacing on a compact viewport', async () => {
+    windowDims.height = 640;
+    safeInsets.top = 24;
+    const renderer = await mountLoginScreen();
+    const globe = findGlobe(renderer.root);
+    const headerRow = globe.parent;
+    if (!headerRow) {
+      throw new Error('language globe parent not found');
+    }
+
+    expect(headerRow.props.style).toMatchObject({ paddingTop: 24 + 4, paddingEnd: 16 });
+
+    const scroller = findByType(renderer.root, 'KeyboardAwareScrollView')[0];
+    expect(scroller?.props.contentContainerClassName).toBe(
+      'flex-grow items-center gap-3 px-4 pt-1 pb-4'
+    );
+    expect(scroller?.props.contentContainerClassName).not.toContain('gap-6');
+
+    renderer.unmount();
+  });
+
+  it('classifies compact heights and falls back to the English endonym', () => {
+    expect(isCompactViewportHeight(640)).toBe(true);
+    expect(isCompactViewportHeight(700)).toBe(true);
+    expect(isCompactViewportHeight(800)).toBe(false);
+    expect(resolveLoginHeaderPaddingTop({ topInset: 24, viewportHeight: 640 })).toBe(28);
+    expect(resolveLoginHeaderPaddingTop({ topInset: 24, viewportHeight: 800 })).toBe(32);
+    expect(resolveLanguageEndonym('ja')).toBe('日本語');
+    expect(resolveLanguageEndonym('unknown-locale')).toBe('English');
   });
 });

@@ -256,7 +256,8 @@
     "codeSent": "Kodi u dërgua",
     "pleaseEnterEmail": "Shkruaj adresën tënde të emailit.",
     "signInCodeField": "Kodi i hyrjes",
-    "or": "ose"
+    "or": "ose",
+    "subtitle": "Hyr për të vazhduar në Kilo."
   },
   "pendingLink": {
     "description": "Një llogari e përdor tashmë {{email}}. Hyr me një nga metodat e saj për të shtuar {{provider}}.",

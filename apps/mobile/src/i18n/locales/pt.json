@@ -258,7 +258,8 @@
     "codeSent": "Código enviado",
     "pleaseEnterEmail": "Introduz o teu endereço de e-mail.",
     "signInCodeField": "Código de início de sessão",
-    "or": "ou"
+    "or": "ou",
+    "subtitle": "Inicia sessão para continuares no Kilo."
   },
   "pendingLink": {
     "description": "Já existe uma conta que utiliza {{email}}. Inicia sessão com um dos métodos dessa conta para adicionar {{provider}}.",

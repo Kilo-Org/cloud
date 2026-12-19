@@ -13,12 +13,11 @@ import {
 } from '../db/schema';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
-  authorityAnswerFenced,
   authorityForBoundRow,
+  membershipAuthorityFenced,
   orgAuthorityIsMember,
   orgAuthorityRole,
   selectedOrgAuthorityIsCurrent,
-  subjectAuthorityHeld,
 } from '../subjects/selected-sso';
 
 const grants = alias(workflowGrants, 'grant_row');
@@ -43,7 +42,8 @@ export async function botRuntimeSource(
   environment: string,
   grantId: string,
   launchScope: string,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  issuedAt?: string
 ) {
   const binding = Object.entries(BOT_LAUNCH_PURPOSES).find(([scope]) => scope === launchScope);
   if (binding === undefined) return null;
@@ -53,11 +53,10 @@ export async function botRuntimeSource(
     eq(grants.requestingWorkload, 'web'),
     eq(grants.status, 'active')
   );
-  const [candidate] = await tx
-    .select({ organizationId: grants.orgId })
-    .from(grants)
-    .where(identity);
-  if (candidate === undefined) return null;
+  const cutoff =
+    issuedAt === undefined
+      ? sql`${grants.createdAt}`
+      : sql`least(${grants.createdAt}, ${issuedAt}::timestamptz)`;
   const [source] = await tx
     .select({
       subject: grants.accountId,
@@ -80,7 +79,7 @@ export async function botRuntimeSource(
         isNull(workSources.parentGrantId),
         sql`${launchScope} = any(${grants.allowedScopes})`,
         eq(accounts.status, 'active'),
-        or(isNull(accounts.revokedBefore), sql`${accounts.revokedBefore} < ${grants.createdAt}`),
+        or(isNull(accounts.revokedBefore), sql`${accounts.revokedBefore} < ${cutoff}`),
         notExists(
           tx
             .select()
@@ -89,7 +88,7 @@ export async function botRuntimeSource(
               and(
                 eq(revocations.kind, 'subject'),
                 eq(revocations.subjectId, accounts.id),
-                sql`${revocations.revokedBefore} >= ${grants.createdAt}`
+                sql`${revocations.revokedBefore} >= ${cutoff}`
               )
             )
         )
@@ -100,13 +99,13 @@ export async function botRuntimeSource(
   authorityForBoundRow(source.organizationId, authority);
   // This read feeds minting (lease registration and live-lease token issue), so take the shared
   // subject lock and refuse a prepared hold before the version check: the grant-row `FOR SHARE`
-  // alone does not block a writer that only inserts a hold or a subject operation.
-  if (await subjectAuthorityHeld(tx, source.subject)) return null;
-  if (
-    source.organizationId !== null &&
-    (await authorityAnswerFenced(tx, source.subject, authority))
-  )
-    return null;
+  // alone does not block a writer that only inserts a hold or a subject operation. Both table
+  // probes run in one statement on the fresh snapshot after the lock.
+  const authorityVersion =
+    source.organizationId === null || authority === null || authority.kind === 'unavailable'
+      ? undefined
+      : authority.authorityVersion;
+  if (await membershipAuthorityFenced(tx, source.subject, authorityVersion)) return null;
   if (
     source.organizationId !== null &&
     (!orgAuthorityIsMember(authority) ||
@@ -162,32 +161,14 @@ export async function liveBotRuntimeLease(
     )
     .for('share');
   if (lease === undefined) return null;
-  const source = await botRuntimeSource(tx, environment, lease.grantId, lease.scope, authority);
+  const source = await botRuntimeSource(
+    tx,
+    environment,
+    lease.grantId,
+    lease.scope,
+    authority,
+    lease.issuedAt
+  );
   if (source === null) return null;
-  const [live] = await tx
-    .select({ id: accounts.id })
-    .from(accounts)
-    .where(
-      and(
-        eq(accounts.id, source.subject),
-        or(
-          isNull(accounts.revokedBefore),
-          sql`${accounts.revokedBefore} < ${lease.issuedAt}::timestamptz`
-        ),
-        notExists(
-          tx
-            .select()
-            .from(revocations)
-            .where(
-              and(
-                eq(revocations.kind, 'subject'),
-                eq(revocations.subjectId, accounts.id),
-                sql`${revocations.revokedBefore} >= ${lease.issuedAt}::timestamptz`
-              )
-            )
-        )
-      )
-    );
-  if (live === undefined) return null;
   return { ...source, grantId: lease.grantId, deadline: lease.deadline, pepperGeneration };
 }

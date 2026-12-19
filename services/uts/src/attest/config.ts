@@ -19,10 +19,11 @@ import {
  * where every value is set and valid. Anything less refuses the client: in production whatever is
  * set, and in development as soon as one var is set. The vars are the switch: development with
  * none of them set serves the client without attestation, for the local tests (decision Q67),
- * whatever the secret holds. Production prefers the `PLAY_INTEGRITY_GCP` Cloudflare
- * `federated_credentials` binding without requiring an STS bundle; without that binding (dev/test
- * stand-ins or fallback), a var set with no usable STS bundle makes the config `unavailable` (the
- * client is sent to sign in, and its code exchange answers 503 until the bundle comes back).
+ * whatever the secret holds. Production authenticates only through the `PLAY_INTEGRITY_GCP`
+ * Cloudflare `federated_credentials` binding and needs no STS bundle; without that binding it is
+ * misconfigured and never reads a static key. Development without that binding reads the local
+ * stand-in key, and a var set with no usable bundle makes the config `unavailable` (the client is
+ * sent to sign in, and its code exchange answers 503 until the bundle comes back).
  *
  * Vars (plain): `ATTEST_APPLE_TEAM_ID`, `ATTEST_APPLE_BUNDLE_ID`,
  * `ATTEST_PLAY_INTEGRITY_PACKAGE_NAME`, `ATTEST_PLAY_INTEGRITY_CERT_DIGESTS` (comma-separated
@@ -31,9 +32,11 @@ import {
  * key, base64) and `ATTEST_E2E_ALLOWED_ACCOUNT_IDS` (comma-separated UUIDs). Both must be set and
  * valid together, or neither; either var alone enables attestation and is reported as
  * misconfigured until its partner is set.
- * Binding (production): `PLAY_INTEGRITY_GCP` Cloudflare GCP Workload Identity Federation binding.
- * Secret (non-federated fallback / local stand-in): `ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY`
- * (the service account's JSON key file), from the UTS STS bundle (src/secrets.ts).
+ * Binding (production, required): `PLAY_INTEGRITY_GCP` Cloudflare GCP Workload Identity Federation
+ * binding.
+ * Development-only secret: `ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY` (a stand-in service
+ * account's JSON key file), from the local bundle `UTS_LOCAL_SECRETS` (src/secrets.ts); no STS
+ * policy grants it and production never reads it.
  * Development only: `ATTEST_DEV_ENDPOINTS`, a stand-in App Attest root and Play Integrity origin
  * (refused whenever `PLAY_INTEGRITY_GCP` is bound).
  */
@@ -48,6 +51,7 @@ const DEV_ENDPOINTS_VAR = 'ATTEST_DEV_ENDPOINTS';
 const E2E_PUBLIC_KEY_VAR = 'ATTEST_E2E_ED25519_PUBLIC_KEY';
 const E2E_ALLOWED_ACCOUNTS_VAR = 'ATTEST_E2E_ALLOWED_ACCOUNT_IDS';
 const KEY_SECRET = 'ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY';
+const FEDERATED_BINDING = 'PLAY_INTEGRITY_GCP';
 
 export type AttestVarName =
   | (typeof REQUIRED_VAR_NAMES)[number]
@@ -58,8 +62,8 @@ export type AttestEnv = Partial<Record<AttestVarName, string>> & {
   /** Production Cloudflare GCP Workload Identity Federation binding for Play Integrity. */
   PLAY_INTEGRITY_GCP?: PlayIntegrityFederatedBinding;
 };
-/** A value a misconfigured attestation names: a var or the secret. */
-export type AttestProblem = AttestVarName | typeof KEY_SECRET;
+/** A value a misconfigured attestation names: a var, the development secret or the binding. */
+export type AttestProblem = AttestVarName | typeof KEY_SECRET | typeof FEDERATED_BINDING;
 
 /** Every attestation var, the development stand-in and E2E verifier included. */
 export const ATTEST_VAR_NAMES: readonly AttestVarName[] = [
@@ -218,12 +222,12 @@ export function readAttestationConfig(
     present(E2E_ALLOWED_ACCOUNTS_VAR);
   const federatedBinding =
     typeof env.PLAY_INTEGRITY_GCP?.fetch === 'function' ? env.PLAY_INTEGRITY_GCP : null;
-  // The key as the read holds it; null when STS gave no usable bundle.
-  const rawKey = secrets.status === 'read' ? (secrets.values[KEY_SECRET] ?? '').trim() : null;
   // The vars are the switch: with none of them set attestation is off, whatever the secret holds,
   // so a bundle that delivers the key cannot make an environment without attestation refuse.
   if (!varSet) return { status: 'off' };
-  if (federatedBinding === null && rawKey === null) return { status: 'unavailable' };
+  // Only development without the binding reads the stand-in key; production never does.
+  const readsKey = federatedBinding === null && environment === 'development';
+  if (readsKey && secrets.status !== 'read') return { status: 'unavailable' };
 
   const problems: AttestProblem[] = [];
   const check = <Output>(name: AttestVarName, schema: z.ZodType<Output, string>) => {
@@ -236,8 +240,12 @@ export function readAttestationConfig(
   let playAuth: PlayIntegrityAuth | undefined;
   if (federatedBinding !== null) {
     playAuth = { kind: 'federated', binding: federatedBinding };
+  } else if (!readsKey || secrets.status !== 'read') {
+    problems.push(FEDERATED_BINDING);
   } else {
-    const parsedKey = ServiceAccountKeyJsonSchema.safeParse(rawKey);
+    const parsedKey = ServiceAccountKeyJsonSchema.safeParse(
+      (secrets.values[KEY_SECRET] ?? '').trim()
+    );
     if (!parsedKey.success) problems.push(KEY_SECRET);
     else playAuth = { kind: 'service_account_key', key: parsedKey.data };
   }

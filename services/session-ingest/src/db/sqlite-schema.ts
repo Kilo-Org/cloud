@@ -16,7 +16,18 @@ export const ingestItems = sqliteTable(
      */
     cost_usd: real('cost_usd'),
   },
-  table => [index('ingest_items_ingested_at_id_idx').on(table.ingested_at, table.id)]
+  table => [
+    index('ingest_items_ingested_at_id_idx').on(table.ingested_at, table.id),
+    // Message history pages and older-row checks filter on item_type while paging by id.
+    index('ingest_items_item_type_id_item_id_idx').on(table.item_type, table.id, table.item_id),
+    // Recent-message reads and ingest-ordered message export filter on item_type and order by
+    // ingest time, id.
+    index('ingest_items_item_type_ingested_at_id_idx').on(
+      table.item_type,
+      table.ingested_at,
+      table.id
+    ),
+  ]
 );
 
 export const ingestMeta = sqliteTable('ingest_meta', {

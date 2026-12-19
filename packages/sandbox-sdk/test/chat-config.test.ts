@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { sandboxScopes } from '../src/index.js';
+import { environmentBuildAcceptedSchema } from '../src/environment-build-status.js';
 import {
   chat,
   chatPath,
@@ -419,6 +420,19 @@ void test('message wake and replay uses the same key and the use scope to check 
     calls
       .slice(1)
       .every(call => call.headers.get('authorization') === `Bearer ${sandboxScopes.use}`)
+  );
+});
+
+void test('environment build status schemas reject unexpected fields', () => {
+  const accepted = {
+    status: 'accepted',
+    buildId: '00000000-0000-4000-8000-0000000000b1',
+    created: true,
+  };
+  assert.deepEqual(environmentBuildAcceptedSchema.parse(accepted), accepted);
+  assert.equal(
+    environmentBuildAcceptedSchema.safeParse({ ...accepted, unexpected: true }).success,
+    false
   );
 });
 

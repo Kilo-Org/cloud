@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
+import { z } from 'zod';
+import { environmentBuildAcceptedSchema } from '../../../../packages/sandbox-sdk/src/environment-build-status.js';
 import { registerV1Routes } from './routes.js';
 import { invalidateV1OpenApiCache, v1OpenApiDocument, v1OpenApiJson } from './openapi.js';
 import type { HonoContext } from '../hono-context.js';
@@ -59,6 +61,18 @@ describe('the cached /v1 OpenAPI document', () => {
     const accepted = responseSchema(document, '/v1/sandboxes/{id}', 'delete', '202');
     expect(accepted).toBeDefined();
     expect(responseSchema(document, '/v1/sandboxes/{id}/start', 'post', '202')).toBe(accepted);
+  });
+
+  it('publishes the canonical strict accepted schema in the /v1 OpenAPI document', () => {
+    const document = v1OpenApiDocument() as unknown as OpenApiDocument;
+    const schema = responseSchema(document, '/v1/environments/{id}/builds', 'post', '202');
+    expect(schema).toEqual(
+      z.toJSONSchema(environmentBuildAcceptedSchema, {
+        io: 'input',
+        unrepresentable: 'any',
+      })
+    );
+    expect(schema).toMatchObject({ additionalProperties: false });
   });
 
   it('freezes the cached document so callers cannot mutate shared state', () => {

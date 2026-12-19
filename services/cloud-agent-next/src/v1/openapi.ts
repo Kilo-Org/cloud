@@ -63,6 +63,7 @@ import {
   updateProfileBodySchema,
 } from './config-schemas.js';
 import {
+  environmentBuildAcceptedSchema,
   environmentBuildCancelResultSchema,
   environmentBuildLogsSchema,
   environmentBuildStatusSchema,
@@ -406,15 +407,7 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
     summary:
       'Build the environment snapshot at an expected configuration revision. Requires a ready BYOC connection or paid managed compute, the $1 balance minimum, and an Idempotency-Key. A conflict answers 409 build_in_progress, build_revision_changed or build_cleanup_pending',
     input: requestEnvironmentBuildBodySchema,
-    success: {
-      status: 202,
-      schema: z.strictObject({
-        status: z.literal('accepted'),
-        buildId: z.uuid(),
-        created: z.boolean(),
-      }),
-      locationHeader: true,
-    },
+    success: { status: 202, schema: environmentBuildAcceptedSchema, locationHeader: true },
     idempotent: true,
     idempotencyRequired: true,
   },

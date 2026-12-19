@@ -6,6 +6,11 @@ import {
   jwtVerify,
   SignJWT,
 } from 'jose';
+import {
+  BotKeyRecordSchema,
+  UTS_SCOPE_PATTERN,
+  UTS_SERVICE_NAME_PATTERN,
+} from '@kilocode/sts-contracts/service-names';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import {
   UTS_ENDPOINTS,
@@ -50,10 +55,16 @@ import {
 import { InternalBotAccountInputSchema } from './bot-token';
 import {
   PatSummarySchema,
+  UtsBotKeyLookupResultSchema,
+  UtsBotKeyRecordSchema,
   UtsPatLookupResultSchema,
   UtsPatRecordSchema,
   utsPatRecordScopes,
 } from './account';
+import {
+  UTS_SCOPE_PATTERN as UTS_SCOPE_PATTERN_FROM_TOKEN,
+  UTS_SERVICE_NAME_PATTERN as UTS_SERVICE_NAME_PATTERN_FROM_TOKEN,
+} from './token';
 import {
   AccountCheckAnswerSchema,
   AccountCheckRequestSchema,
@@ -2743,5 +2754,33 @@ describe('client vs server UTS access-token claim schemas', () => {
     expect(PatSummarySchema.safeParse({ ...summary, sso_org: null }).success).toBe(true);
     const { sso_org: _omitted, ...legacySummary } = summary;
     expect(PatSummarySchema.safeParse(legacySummary).success).toBe(true);
+  });
+});
+
+describe('the canonical org bot-key lookup record', () => {
+  it('aliases the sts-contracts schema by reference', () => {
+    expect(UtsBotKeyRecordSchema).toBe(BotKeyRecordSchema);
+  });
+
+  it('reuses the sts-contracts audience and scope patterns', () => {
+    expect(UTS_SERVICE_NAME_PATTERN_FROM_TOKEN).toBe(UTS_SERVICE_NAME_PATTERN);
+    expect(UTS_SCOPE_PATTERN_FROM_TOKEN).toBe(UTS_SCOPE_PATTERN);
+  });
+
+  it('validates lookup results with the canonical record shape', () => {
+    const record = {
+      botKeyId: '22222222-2222-4222-8222-222222222222',
+      org: '11111111-1111-4111-8111-111111111111',
+      audience: 'kilo-gateway',
+      scope: 'kilo-gateway:inference',
+      validUntil: 1_800_000_000,
+    };
+    expect(UtsBotKeyLookupResultSchema.safeParse({ status: 'found', record }).success).toBe(true);
+    expect(
+      UtsBotKeyLookupResultSchema.safeParse({
+        status: 'found',
+        record: { ...record, audience: 'Invalid Audience' },
+      }).success
+    ).toBe(false);
   });
 });

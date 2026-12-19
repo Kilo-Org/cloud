@@ -204,6 +204,12 @@ const nextConfig = {
         headers: [{ key: 'Cross-Origin-Resource-Policy', value: 'cross-origin' }],
       },
       {
+        // WebAuthn related origins are fetched cross-origin without credentials;
+        // override the global `/(.*)` `same-origin` CORP header.
+        source: '/.well-known/webauthn',
+        headers: [{ key: 'Cross-Origin-Resource-Policy', value: 'cross-origin' }],
+      },
+      {
         source: '/s/:path*',
         headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }],
       },

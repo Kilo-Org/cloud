@@ -16,6 +16,7 @@ import {
   advanceStagedSlotsStatement,
   closeTerminalIncompletePaidRequestStatements,
   completePaidBenchmarkRequestStatements,
+  deleteExpiredPaidBenchmarkQuotes,
   enqueuePaidCaseBatchStatements,
   failUnavailablePaidRequestStatements,
   failUnreconciledServingPairStatements,
@@ -469,6 +470,99 @@ describe('paid staging', () => {
     expect(staged).toEqual({ status: 'staged', staged: 174, total: 174, complete: true });
     expect(captured.filter(sql => sql.includes('PARTITION BY source.case_id'))).toHaveLength(1);
     expect(captured.filter(sql => sql.includes('SELECT DISTINCT source.case_id'))).toHaveLength(1);
+  });
+
+  it('prunes expired unstarted quotes through the covering unstarted-expiration index', async () => {
+    const captured: string[] = [];
+    const db = capturingD1(captured);
+    await deleteExpiredPaidBenchmarkQuotes(db, { before: Date.parse(AT) });
+    const detail = plan(captured[0] as string);
+    expect(detail).toMatch(
+      /SEARCH paid_benchmark_quotes USING (?:COVERING )?INDEX IX_paid_benchmark_quotes_unstarted_expires_at \(expires_at<\?\)/
+    );
+    expect(detail).not.toMatch(/^SCAN paid_benchmark_quotes\b/m);
+    const index = sqlite
+      .prepare(
+        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'IX_paid_benchmark_quotes_unstarted_expires_at'"
+      )
+      .get() as { sql: string } | undefined;
+    expect(index?.sql).toContain('started_request_id');
+    expect(index?.sql).toContain('IS NULL');
+  });
+
+  it('batches per-pair evidence reads across pairs in one staging slice', async () => {
+    let roundTrips = 0;
+    const db = sqliteD1(sqlite, () => {
+      roundTrips += 1;
+    });
+    insertRequest('request-1', { status: 'preparing', planCases: 3 });
+    const plan: PaidBenchmarkPlan = {
+      version: 1,
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      revision: ACTIVE_MEASUREMENT_REVISION,
+      repetitions: 1,
+      caseIds: ['case-a'],
+      pairs: ['vendor/alpha', 'vendor/beta', 'vendor/gamma'].map(model => ({
+        model,
+        variant: '',
+        serving: false,
+        missing: bitset(1, true),
+        covered: bitset(1, false),
+        cost: [1],
+      })),
+      counts: { reused: 0, covered: 0, shared: 0, exclusive: 3 },
+      estimateMicrodollars: 3,
+      maximumMicrodollars: 3,
+      aliases: [],
+      projectId: 'bench-pool-project',
+    };
+    const staged = await stagePaidBenchmarkRequest(
+      { BENCH_DB: db } as unknown as Parameters<typeof stagePaidBenchmarkRequest>[0],
+      { id: 'request-1', plan_cases: 3 } as PaidBenchmarkRequestRow,
+      plan,
+      { budgetSlots: 3, now: Date.parse(AT) }
+    );
+    expect(staged).toEqual({ status: 'staged', staged: 3, total: 3, complete: true });
+    // One cursor read, one batched evidence read, and one write batch — never O(pairs).
+    expect(roundTrips).toBeLessThanOrEqual(3);
+  });
+
+  it('batches uncached platform-ownership checks into one read per slice', async () => {
+    const captured: string[] = [];
+    const db = capturingD1(captured);
+    insertRequest('request-1', { status: 'preparing', planCases: 3 });
+    for (const model of ['vendor/alpha', 'vendor/beta', 'vendor/gamma'])
+      insertProfile({ model, status: 'pending', platformRequested: 1 });
+    const plan: PaidBenchmarkPlan = {
+      version: 1,
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      revision: ACTIVE_MEASUREMENT_REVISION,
+      repetitions: 1,
+      caseIds: ['case-a'],
+      pairs: ['vendor/alpha', 'vendor/beta', 'vendor/gamma'].map(model => ({
+        model,
+        variant: '',
+        serving: false,
+        missing: bitset(1, true),
+        covered: bitset(1, true),
+        cost: [1],
+      })),
+      counts: { reused: 0, covered: 3, shared: 0, exclusive: 3 },
+      estimateMicrodollars: 3,
+      maximumMicrodollars: 3,
+      aliases: [],
+      projectId: 'bench-pool-project',
+    };
+    const staged = await stagePaidBenchmarkRequest(
+      { BENCH_DB: db } as unknown as Parameters<typeof stagePaidBenchmarkRequest>[0],
+      { id: 'request-1', plan_cases: 3 } as PaidBenchmarkRequestRow,
+      plan,
+      { budgetSlots: 3, now: Date.parse(AT) }
+    );
+    expect(staged).toEqual({ status: 'staged', staged: 3, total: 3, complete: true });
+    expect(captured.filter(sql => sql.includes('profile.platform_requested = 1'))).toHaveLength(1);
   });
 
   it('drops cached pair evidence when concurrent staging jumps the cursor', async () => {

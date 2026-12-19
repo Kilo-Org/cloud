@@ -497,7 +497,7 @@ export async function readPlatformRequestedPairs(
 
 export type StoredDraw = { case_id: string; rep: number; cost_usd: number | null };
 
-type PaidPairSlotInput = {
+export type PaidPairSlotInput = {
   router: AutoRouter;
   engineIdentity: string;
   repetitions: number;
@@ -529,14 +529,18 @@ function paidSlotBindings(input: PaidPairSlotInput): Array<string | number> {
   ];
 }
 
+export function paidStoredDrawsStatement(
+  db: D1Database,
+  input: PaidPairSlotInput
+): D1PreparedStatement {
+  return db.prepare(paidReuseDrawsSql(paidSlotFilters(input))).bind(...paidSlotBindings(input));
+}
+
 export async function readPairStoredDraws(
   db: D1Database,
   input: PaidPairSlotInput
 ): Promise<StoredDraw[]> {
-  const rows = await db
-    .prepare(paidReuseDrawsSql(paidSlotFilters(input)))
-    .bind(...paidSlotBindings(input))
-    .all<StoredDraw>();
+  const rows = await paidStoredDrawsStatement(db, input).all<StoredDraw>();
   return rows.results;
 }
 
@@ -553,33 +557,39 @@ export type OpenCaseRun = {
 /** Live (or usable) case runs for one concrete pair, with their current payer count. */
 
 /** Slots whose only live evidence is a recoverable pending output (free, not a new job). */
+export function paidPendingOutputsStatement(
+  db: D1Database,
+  input: PaidPairSlotInput
+): D1PreparedStatement {
+  return db.prepare(paidPendingOutputsSql(paidSlotFilters(input))).bind(...paidSlotBindings(input));
+}
+
 export async function readPairPendingOutputs(
   db: D1Database,
   input: PaidPairSlotInput
 ): Promise<Array<{ case_id: string; rep: number }>> {
-  const rows = await db
-    .prepare(paidPendingOutputsSql(paidSlotFilters(input)))
-    .bind(...paidSlotBindings(input))
-    .all<{ case_id: string; rep: number }>();
+  const rows = await paidPendingOutputsStatement(db, input).all<{ case_id: string; rep: number }>();
   return rows.results;
 }
 
-export async function readOpenCaseRuns(
+export type OpenCaseRunsInput = {
+  engineIdentity: string;
+  pair: BenchmarkPair;
+  /** Restrict to a staging slice; a maximal plan must not rescan the pair per batch. */
+  caseIds?: readonly string[];
+  reps?: readonly number[];
+  /**
+   * Whether callers need the distinct payer count. Staging only reads status and
+   * platform coverage, so skipping the correlated payer subquery avoids one extra
+   * probe per open case run.
+   */
+  includePayers?: boolean;
+};
+
+export function openCaseRunsStatement(
   db: D1Database,
-  input: {
-    engineIdentity: string;
-    pair: BenchmarkPair;
-    /** Restrict to a staging slice; a maximal plan must not rescan the pair per batch. */
-    caseIds?: readonly string[];
-    reps?: readonly number[];
-    /**
-     * Whether callers need the distinct payer count. Staging only reads status and
-     * platform coverage, so skipping the correlated payer subquery avoids one extra
-     * probe per open case run.
-     */
-    includePayers?: boolean;
-  }
-): Promise<OpenCaseRun[]> {
+  input: OpenCaseRunsInput
+): D1PreparedStatement {
   const caseIds = input.caseIds ?? [];
   const reps = input.reps ?? [];
   const caseFilter =
@@ -594,7 +604,7 @@ export async function readOpenCaseRuns(
             AND payer.variant = run.variant AND payer.rep = run.rep
             AND payer.case_id = run.case_id
             AND payer.status IN ('eligible', 'accepted')) AS payers`;
-  const rows = await db
+  return db
     .prepare(
       `SELECT run.case_id, run.rep, run.status, run.platform_covered, run.result_usable,
         ${payersColumn}
@@ -607,8 +617,14 @@ export async function readOpenCaseRuns(
       variantToStorage(input.pair.variant),
       ...(caseIds.length > 0 ? [JSON.stringify(caseIds)] : []),
       ...(reps.length > 0 ? [JSON.stringify(reps)] : [])
-    )
-    .all<OpenCaseRun>();
+    );
+}
+
+export async function readOpenCaseRuns(
+  db: D1Database,
+  input: OpenCaseRunsInput
+): Promise<OpenCaseRun[]> {
+  const rows = await openCaseRunsStatement(db, input).all<OpenCaseRun>();
   return rows.results;
 }
 

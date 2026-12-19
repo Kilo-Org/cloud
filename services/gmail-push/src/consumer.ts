@@ -71,11 +71,7 @@ async function lookupPlatformStatus(
   userId: string,
   ctx?: ExecutionContext
 ): Promise<Response> {
-  const credential = await kiloclawPlatformCredential(
-    env,
-    STS_KILOCLAW_PLATFORM_STATUS_READ,
-    ctx
-  );
+  const credential = await kiloclawPlatformCredential(env, STS_KILOCLAW_PLATFORM_STATUS_READ, ctx);
   return env.KILOCLAW.fetch(
     new Request(`https://kiloclaw/api/platform/status?userId=${encodeURIComponent(userId)}`, {
       headers: { [credential.header]: credential.value },

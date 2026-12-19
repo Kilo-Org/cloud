@@ -85,8 +85,7 @@ type TicketMintResult =
   | { outcome: TicketMintFailure; stage: TicketMintStage; reason?: TicketMintReason };
 
 const DO_OVERLOADED_PREFIX = 'Durable Object is overloaded.';
-const DO_ACCOUNT_OVERLOAD_PREFIX =
-  'Your account is generating too much load on Durable Objects.';
+const DO_ACCOUNT_OVERLOAD_PREFIX = 'Your account is generating too much load on Durable Objects.';
 const DO_INTERNAL_ERROR_PREFIX = 'internal error; reference = ';
 const DO_CONNECTION_LOST_MESSAGE = 'Network connection lost.';
 const DO_RESET_PREFIXES = [
@@ -319,10 +318,7 @@ type ConnectionTicketConsume =
   | { kind: 'invalid' }
   | { kind: 'unavailable'; reason: DurableObjectFailureReason };
 
-async function consumeConnectionTicket(
-  env: Env,
-  ticket: string
-): Promise<ConnectionTicketConsume> {
+async function consumeConnectionTicket(env: Env, ticket: string): Promise<ConnectionTicketConsume> {
   const [objectId, secret, ...rest] = ticket.split('.');
   if (!objectId || !secret || rest.length > 0) return { kind: 'invalid' };
   let stub: DurableObjectStub<ConnectionTicketDO>;

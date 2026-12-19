@@ -89,9 +89,8 @@ function makeTx(options: TxOptions = {}) {
         return builder;
       },
       getSQL() {
-        return sql.raw(
-          `select 1 from ${table === undefined ? 'unknown' : getTableName(table as never)}`
-        );
+        const tableName = table === undefined ? 'unknown' : getTableName(table as never);
+        return sql`select 1 from ${sql.raw(tableName)} where ${condition ?? sql`true`}`;
       },
       then<Result>(
         onFulfilled?: (value: Record<string, unknown>[]) => Result,
@@ -155,6 +154,13 @@ function sourceSelect(selectLogs: SelectRecord[]) {
   return record!;
 }
 
+function expectFoldedCutoff(record: SelectRecord) {
+  expect(record.sql.match(/least\(/g)).toHaveLength(2);
+  expect(record.params).toContain(ISSUED_AT);
+  expect(record.sql).toMatch(/"accounts"\."revoked_before" < least\(/);
+  expect(record.sql).toMatch(/"revocations"\."revoked_before" >= least\(/);
+}
+
 describe('botRuntimeSource query shape and authority fencing', () => {
   it('drops the unused workflow_grants pre-select and locks the joined grant query FOR SHARE', async () => {
     const grantId = randomUUID();
@@ -180,9 +186,7 @@ describe('botRuntimeSource query shape and authority fencing', () => {
     ).resolves.toMatchObject({ subject: 'account-1' });
 
     const joined = sourceSelect(selectLogs);
-    expect(joined.sql.match(/least\(/g)).toHaveLength(1);
-    expect(joined.params).toContain(ISSUED_AT);
-    expect(joined.sql).toContain('revoked_before');
+    expectFoldedCutoff(joined);
     expect(joined.sql).toContain('revocations');
   });
 
@@ -251,7 +255,6 @@ describe('liveBotRuntimeLease query shape', () => {
     expect(selectLogs).toHaveLength(3);
     const joined = sourceSelect(selectLogs);
     expect(selectLogs.at(-1)).toBe(joined);
-    expect(joined.sql.match(/least\(/g)).toHaveLength(1);
-    expect(joined.params).toContain(ISSUED_AT);
+    expectFoldedCutoff(joined);
   });
 });

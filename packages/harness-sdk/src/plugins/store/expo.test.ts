@@ -6,7 +6,7 @@ import { expoDriver, type ExpoDatabase } from './expo.js';
 import type { SqlDriver } from './driver.js';
 import { layerSqliteStore } from './sqlite.js';
 import { probeTable, standIn } from './expo-fixture.js';
-import { textOf } from '../../core/turn.js';
+import { textOf, type TurnPart } from '../../core/turn.js';
 
 const session = { id: 'ses_1', system: 'sys', model: 'claude-opus-5', effort: 'high' } as const;
 
@@ -87,6 +87,30 @@ const oneTurn = (id: string, body: string, prompted: number) => ({
   ],
   prompted,
 });
+const turnOf = (id: string, parts: readonly TurnPart[]) => ({
+  id,
+  sessionId: session.id,
+  role: 'user' as const,
+  parts,
+});
+const textPart = (id: string, body: string): TurnPart => ({ id, kind: 'text', body });
+const variedPartSets: readonly (readonly TurnPart[])[] = [
+  [
+    { id: 'prt_4', kind: 'reasoning', body: 'plain' },
+    { id: 'prt_5', kind: 'reasoning', body: 'signed', signature: 'sig' },
+    { id: 'prt_6', kind: 'image', body: 'ZW5j', media: 'image/png' },
+  ],
+  [
+    { id: 'prt_7', kind: 'toolCall', body: '{}', callId: 'call_1', name: 'tool' },
+    { id: 'prt_8', kind: 'toolResult', body: 'ok', callId: 'call_1', failed: false },
+    { id: 'prt_9', kind: 'summary', body: 'sum' },
+  ],
+  [
+    { id: 'prt_10', kind: 'redacted', body: 'enc' },
+    { id: 'prt_11', kind: 'toolResult', body: 'bad', callId: 'call_2', failed: true },
+    { id: 'prt_12', kind: 'text', body: 'tail' },
+  ],
+];
 
 it('carries a session and its turns through the Expo shape', async () => {
   const { database } = standIn();
@@ -102,6 +126,46 @@ it('carries a session and its turns through the Expo shape', async () => {
 
   expect(read.options).toMatchObject({ _tag: 'Some', value: { ...session, prompted: 41 } });
   expect(read.turns.map(textOf)).toEqual(['hello', 'hi']);
+});
+
+it('reuses prepared writes across part kinds and exchange sizes', async () => {
+  const { database, prepared } = standIn();
+
+  const counts = await use(database, store =>
+    Effect.gen(function* () {
+      yield* store.create(session);
+      yield* store.append({
+        sessionId: session.id,
+        turns: [turnOf('trn_1', [textPart('prt_1', 'one')])],
+        prompted: 0,
+      });
+      yield* store.append({
+        sessionId: session.id,
+        turns: [
+          turnOf('trn_2', [textPart('prt_2', 'two')]),
+          turnOf('trn_3', [textPart('prt_3', 'three')]),
+        ],
+        prompted: 0,
+      });
+      const turnsBefore = prepared('insert into "turns"');
+      const partsBefore = prepared('insert into "parts"');
+      for (const [index, parts] of variedPartSets.entries()) {
+        const turns = parts.map((part, at) => turnOf(`trn_${String(index)}_${String(at)}`, [part]));
+        yield* store.append({ sessionId: session.id, turns, prompted: index + 1 });
+      }
+      return {
+        turnsBefore,
+        partsBefore,
+        turnsAfter: prepared('insert into "turns"'),
+        partsAfter: prepared('insert into "parts"'),
+      };
+    })
+  );
+
+  expect(counts.turnsBefore).toBeGreaterThan(0);
+  expect(counts.partsBefore).toBeGreaterThan(0);
+  expect(counts.turnsAfter).toBe(counts.turnsBefore);
+  expect(counts.partsAfter).toBe(counts.partsBefore);
 });
 
 it('prepares each SQL text once and runs it again for the next load', async () => {

@@ -448,16 +448,19 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
   async function configureDraftProxy(intent: AwsEc2SetupIntent) {
     await configureProxy(intent.installation, 'us-east-1', intent.accountId);
   }
-  /** Checks the stack, pins/verifies its static egress EIP, and authorizes its proxy DO. */
-  async function verify(
-    config: AwsEc2ByocConfiguration,
-    stack: AwsStack,
-    credentials: AwsCredentials,
-    approvedImages: string,
-    proxyConfigured: boolean
-  ): Promise<{ configuration: AwsEc2ByocConfiguration; verification: AwsVerification }> {
-    // The connection check is a compatibility exchange: the deployed web app parses exactly these
-    // two fields. The update panel's live stack status comes from updateInstructions instead.
+  /** Resolves the stack, verifies its pinned static egress EIP, and returns the live pins. */
+  async function verifyStackAndEgress(input: {
+    config: AwsEc2ByocConfiguration;
+    stack: AwsStack;
+    credentials: AwsCredentials;
+    signal: AbortSignal;
+    resolve(client: ReturnType<typeof createAwsEc2Client>): Promise<AwsEc2ByocConfiguration>;
+  }): Promise<{
+    resolved: AwsEc2ByocConfiguration;
+    allocationId: string;
+    address: AwsEc2Address;
+  }> {
+    const { config, stack, credentials, signal } = input;
     const client = createAwsEc2Client({ credentials, region: config.region });
     // The stack assertion maps a pinned allocation drift to a generic stack mismatch. Compare the
     // pin first so the customer gets the actionable egress message.
@@ -471,18 +474,13 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
     )
       throw new AwsSetupError('byoc_aws_egress_changed');
     let resolved: AwsEc2ByocConfiguration;
+    let allocationId: string;
     let address: AwsEc2Address | undefined;
-    let allocationId: string | undefined;
     try {
-      ({ config: resolved } = await validateAwsEc2Stack({
-        config,
-        approvedImages,
-        read: async () => stack,
-        validateTemplate: (live, signal) => client.validateLaunchTemplate(live, signal),
-      }));
+      resolved = await input.resolve(client);
       if (!liveAllocation.success) throw new AwsSetupError('byoc_aws_stack_mismatch');
       allocationId = liveAllocation.data;
-      address = await client.describeAddressDetails(allocationId);
+      address = await client.describeAddressDetails(allocationId, signal);
     } catch (error) {
       throw awsEc2StackVerificationFailure(error);
     }
@@ -494,6 +492,35 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
       (stack.outputs.ProxyInstanceId && address.instanceId !== stack.outputs.ProxyInstanceId)
     )
       throw new AwsSetupError('byoc_aws_stack_mismatch');
+    return { resolved, allocationId, address };
+  }
+  /** Checks the stack, pins/verifies its static egress EIP, and authorizes its proxy DO. */
+  async function verify(
+    config: AwsEc2ByocConfiguration,
+    stack: AwsStack,
+    credentials: AwsCredentials,
+    approvedImages: string,
+    proxyConfigured: boolean,
+    signal: AbortSignal
+  ): Promise<{ configuration: AwsEc2ByocConfiguration; verification: AwsVerification }> {
+    // The connection check is a compatibility exchange: the deployed web app parses exactly these
+    // two fields. The update panel's live stack status comes from updateInstructions instead.
+    const { resolved, allocationId, address } = await verifyStackAndEgress({
+      config,
+      stack,
+      credentials,
+      signal,
+      resolve: async client =>
+        (
+          await validateAwsEc2Stack({
+            config,
+            approvedImages,
+            read: async () => stack,
+            validateTemplate: (live, validateSignal) =>
+              client.validateLaunchTemplate(live, validateSignal),
+          })
+        ).config,
+    });
     if (!proxyConfigured) {
       await configureProxy(resolved.installation, resolved.region, resolved.roleArn.split(':')[4]);
     }
@@ -541,7 +568,8 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
               stack,
               credentials,
               approvedImages,
-              true
+              true,
+              signal
             );
             return {
               configuration: awsEc2DraftConfiguration(configuration),
@@ -576,7 +604,14 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
       const { config, credentials } = await controller(binding, envelope, roleArn, signal);
       const stack = await transport.stack(credentials, config.stackId, signal);
       const approvedImages = await awsEc2ApprovedImages(env, ctx);
-      const { verification } = await verify(config, stack, credentials, approvedImages, false);
+      const { verification } = await verify(
+        config,
+        stack,
+        credentials,
+        approvedImages,
+        false,
+        signal
+      );
       return verification;
     },
     async updateInstructions(
@@ -594,29 +629,17 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
         transport.publishedTemplate(latest.template, signal),
         readProxyStatus(config.installation),
       ]);
-      let resolved: AwsEc2ByocConfiguration;
-      // Compare the pinned allocation before the stack assertion: that assertion maps the same
-      // drift to a generic stack mismatch, hiding the actionable egress message.
-      const liveAllocation = awsEc2EgressAllocationIdSchema.safeParse(
-        stack.outputs.EgressAllocationId
-      );
-      if (
-        config.egressAllocationId &&
-        liveAllocation.success &&
-        config.egressAllocationId !== liveAllocation.data
-      )
-        throw new AwsSetupError('byoc_aws_egress_changed');
-      try {
-        resolved = assertAwsEc2Stack(stack, config);
-      } catch (error) {
-        throw awsEc2StackVerificationFailure(error);
-      }
-      if (!liveAllocation.success) throw new AwsSetupError('byoc_aws_stack_mismatch');
-      const client = createAwsEc2Client({ credentials, region: resolved.region });
-      const address = await client.describeAddressDetails(liveAllocation.data, signal);
-      if (!address) throw new AwsSetupError('byoc_aws_stack_mismatch');
-      if (config.egressIp && config.egressIp !== address.publicIp)
-        throw new AwsSetupError('byoc_aws_egress_changed');
+      const {
+        resolved,
+        allocationId: liveAllocationId,
+        address,
+      } = await verifyStackAndEgress({
+        config,
+        stack,
+        credentials,
+        signal,
+        resolve: async () => assertAwsEc2Stack(stack, config),
+      });
       const tierSupport = awsEc2TierSupport(stack);
       const currentProxyAmiId = awsEc2ImageIdSchema.safeParse(stack.outputs.ProxyAmiId).data;
       const updateAvailable = awsEc2UpdateAvailable({
@@ -652,7 +675,7 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
         ...(currentProxyAmiId ? { currentProxyAmiId } : {}),
         ...(latest.proxyImageId ? { latestProxyAmiId: latest.proxyImageId } : {}),
         tierSupport,
-        egressAllocationId: liveAllocation.data,
+        egressAllocationId: liveAllocationId,
         egressIp: address.publicIp,
         proxy,
         templateUrl,

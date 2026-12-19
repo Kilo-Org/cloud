@@ -110,7 +110,7 @@ export function toNativePublicEvent(
     const projected = projectPublicCloudAgentExtensionEvent(
       {
         stream_event_type: event.streamEventType,
-        payload: JSON.stringify(event.data) ?? 'null',
+        payload: event.data,
       },
       kiloSessionId
     );

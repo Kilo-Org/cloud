@@ -1,5 +1,5 @@
 import { createPrivateKey, createPublicKey } from 'node:crypto';
-import { decryptKeyedEnvelope, encryptKeyedEnvelope } from '@kilocode/encryption';
+import { classifyEnvelope, decryptKeyedEnvelope, encryptKeyedEnvelope } from '@kilocode/encryption';
 import { getWorkerDb } from '@kilocode/db/client';
 import {
   kilocode_users,
@@ -13,6 +13,7 @@ import {
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { and, eq, exists, isNull, sql } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability.js';
+import { decryptGitTokenKmsEnvelope } from './kms-envelope.js';
 import { readGitTokenServiceSecret } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
@@ -81,7 +82,7 @@ type WorkerDb = ReturnType<typeof getWorkerDb>;
 type WorkerTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
 type BitbucketAuthorizationEnv = Pick<
   CloudflareEnv,
-  'HYPERDRIVE' | 'STS' | 'BITBUCKET_CLIENT_ID'
+  'HYPERDRIVE' | 'STS' | 'BITBUCKET_CLIENT_ID' | 'KMS_GCP'
 > & {
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID?: string;
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY?: string;
@@ -100,6 +101,11 @@ const BITBUCKET_OAUTH_TOKEN_TIMEOUT_MS = 10_000;
 type BitbucketRefreshOutcome =
   | { status: 'available'; authorization: ActiveAuthorization }
   | Exclude<BitbucketAuthorizationResult, { status: 'available' }>;
+
+type DecryptedCredential =
+  | { status: 'available'; token: string }
+  | { status: 'unreadable' }
+  | { status: 'temporarily_unavailable' };
 
 type BitbucketRefreshInputs = {
   clientId: string;
@@ -269,8 +275,12 @@ export class BitbucketAuthorizationService {
       authorization = refreshed.authorization;
     }
 
-    const token = await this.decryptCredential(authorization, 'access');
-    if (!token) return { status: 'reconnect_required' };
+    const decrypted = await this.decryptCredential(authorization, 'access');
+    if (decrypted.status === 'temporarily_unavailable') return decrypted;
+    if (decrypted.status === 'unreadable' || !decrypted.token) {
+      return { status: 'reconnect_required' };
+    }
+    const token = decrypted.token;
     await db
       .update(platform_oauth_credentials)
       .set({ last_used_at: new Date().toISOString() })
@@ -403,10 +413,15 @@ export class BitbucketAuthorizationService {
     }
 
     const clientId = this.env.BITBUCKET_CLIENT_ID;
-    const [clientSecret, refreshToken] = await Promise.all([
+    const [clientSecret, decryptedRefresh] = await Promise.all([
       readGitTokenServiceSecret(this.env, 'BITBUCKET_CLIENT_SECRET', this.ctx),
       this.decryptCredential(current.authorization, 'refresh'),
     ]);
+    if (decryptedRefresh.status === 'temporarily_unavailable') {
+      await releaseRefreshLease(tx, { ...lease, attemptId });
+      return decryptedRefresh;
+    }
+    const refreshToken = decryptedRefresh.status === 'available' ? decryptedRefresh.token : null;
     if (!clientId || !clientSecret || !refreshToken) {
       await releaseRefreshLease(tx, { ...lease, attemptId });
       return {
@@ -568,10 +583,27 @@ export class BitbucketAuthorizationService {
     };
   }
 
+  /**
+   * `unreadable` asks for a reconnect. A KMS row never loads the RSA key, and a
+   * Cloud KMS outage or refused identity is `temporarily_unavailable`, never a
+   * reconnect verdict.
+   */
   private async decryptCredential(
     authorization: ActiveAuthorization,
     kind: 'access' | 'refresh'
-  ): Promise<string | null> {
+  ): Promise<DecryptedCredential> {
+    const encrypted =
+      kind === 'access'
+        ? authorization.credential.access_token_encrypted
+        : authorization.credential.refresh_token_encrypted;
+    const aad = credentialAad(authorization.credential, authorization.owner, kind);
+    if (classifyEnvelope(encrypted) === 'gcp-kms') {
+      const result = await decryptGitTokenKmsEnvelope(this.env, encrypted, aad);
+      if (result.status === 'available') return { status: 'available', token: result.plaintext };
+      if (result.status === 'unreadable') return { status: 'unreadable' };
+      return { status: 'temporarily_unavailable' };
+    }
+
     try {
       const keyId = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID;
       const encodedPrivateKey = await readGitTokenServiceSecret(
@@ -579,20 +611,21 @@ export class BitbucketAuthorizationService {
         'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY',
         this.ctx
       );
-      if (!keyId || !encodedPrivateKey) return null;
+      if (!keyId || !encodedPrivateKey) return { status: 'unreadable' };
       const privateKeyPem = Buffer.from(encodedPrivateKey, 'base64').toString('utf8');
       const privateKey = createPrivateKey(privateKeyPem);
-      if (privateKey.asymmetricKeyType !== 'rsa') return null;
-      return decryptKeyedEnvelope(
-        kind === 'access'
-          ? authorization.credential.access_token_encrypted
-          : authorization.credential.refresh_token_encrypted,
-        TOKEN_SCHEME,
-        { active: { keyId, privateKeyPem } },
-        credentialAad(authorization.credential, authorization.owner, kind)
-      );
+      if (privateKey.asymmetricKeyType !== 'rsa') return { status: 'unreadable' };
+      return {
+        status: 'available',
+        token: decryptKeyedEnvelope(
+          encrypted,
+          TOKEN_SCHEME,
+          { active: { keyId, privateKeyPem } },
+          aad
+        ),
+      };
     } catch {
-      return null;
+      return { status: 'unreadable' };
     }
   }
 

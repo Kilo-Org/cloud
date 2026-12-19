@@ -7,7 +7,7 @@ import {
   platform_integrations,
 } from '@kilocode/db/schema';
 import { fenceInstallationWorkGrants } from '@kilocode/db/unattended-work-grants';
-import { decryptKeyedEnvelope, parseKeyedEnvelope } from '@kilocode/encryption';
+import { classifyEnvelope, decryptKeyedEnvelope, parseKeyedEnvelope } from '@kilocode/encryption';
 import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE,
@@ -24,6 +24,7 @@ import {
 import { and, eq, exists, isNull, lt, or, sql } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability.js';
 import { normalizeBitbucketUuid } from './bitbucket-url.js';
+import { decryptGitTokenKmsEnvelope } from './kms-envelope.js';
 import { readGitTokenServiceSecret, type StsBrokerEnv } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
@@ -103,7 +104,7 @@ export type BitbucketWorkspaceAccessTokenAuthorizationResult =
   | { status: 'reconnect_required' }
   | { status: 'temporarily_unavailable' };
 
-type AuthorizationEnv = Pick<CloudflareEnv, 'HYPERDRIVE' | 'STS'> &
+type AuthorizationEnv = Pick<CloudflareEnv, 'HYPERDRIVE' | 'STS' | 'KMS_GCP'> &
   StsBrokerEnv & {
     BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID?: string;
     BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY?: string;
@@ -423,6 +424,15 @@ class DrizzleBitbucketWorkspaceAccessTokenAuthorizationStore implements Bitbucke
   }
 }
 
+function acceptedWorkspaceToken(
+  token: string
+): { status: 'available'; token: string } | { status: 'unreadable' } {
+  if (!hasBitbucketAccessTokenFamilyPrefix(token) || !hasVisibleAsciiOnly(token)) {
+    return { status: 'unreadable' };
+  }
+  return { status: 'available', token };
+}
+
 function temporarilyUnavailable(reason: string): { status: 'temporarily_unavailable' } {
   console.warn('[bitbucket-workspace-token] Authorization unavailable', { reason });
   return { status: 'temporarily_unavailable' };
@@ -575,6 +585,23 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
     | { status: 'temporarily_unavailable' }
     | { status: 'unreadable' }
   > {
+    const aad = buildBitbucketWorkspaceAccessTokenAad({
+      organizationId: candidate.organizationId,
+      integrationId: candidate.integrationId,
+      credentialId: candidate.credentialId,
+      credentialVersion: candidate.credentialVersion,
+    });
+    if (classifyEnvelope(candidate.tokenEncrypted) === 'gcp-kms') {
+      // `unreadable` invalidates the row, so only a failed authentication of
+      // the envelope or AAD reaches it; a KMS outage or refused identity never does.
+      const result = await decryptGitTokenKmsEnvelope(this.env, candidate.tokenEncrypted, aad);
+      if (result.status === 'configuration_error' || result.status === 'temporarily_unavailable') {
+        return temporarilyUnavailable(`kms_${result.status}`);
+      }
+      if (result.status === 'unreadable') return result;
+      return acceptedWorkspaceToken(result.plaintext);
+    }
+
     const keyId = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID;
     const encodedPublicKey = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY;
     let encodedPrivateKey: string;
@@ -629,20 +656,12 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
         candidate.tokenEncrypted,
         BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME,
         { active: { keyId, privateKeyPem } },
-        buildBitbucketWorkspaceAccessTokenAad({
-          organizationId: candidate.organizationId,
-          integrationId: candidate.integrationId,
-          credentialId: candidate.credentialId,
-          credentialVersion: candidate.credentialVersion,
-        })
+        aad
       );
     } catch {
       return { status: 'unreadable' };
     }
-    if (!hasBitbucketAccessTokenFamilyPrefix(token) || !hasVisibleAsciiOnly(token)) {
-      return { status: 'unreadable' };
-    }
-    return { status: 'available', token };
+    return acceptedWorkspaceToken(token);
   }
 
   private async invalidateWithStore(

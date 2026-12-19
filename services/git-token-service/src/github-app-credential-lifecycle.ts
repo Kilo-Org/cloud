@@ -1,4 +1,5 @@
 import {
+  classifyEnvelope,
   decryptKeyedEnvelope,
   encryptKeyedEnvelope,
   EncryptionConfigurationError,
@@ -11,6 +12,7 @@ import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { KmsSigningEnv } from './github-commit-signing-kms.js';
+import { decryptGitTokenKmsEnvelope } from './kms-envelope.js';
 import { readGitTokenServiceSecret } from './secrets';
 import { isPersonalCommitSigningEnabledForUser } from './github-personal-commit-signing.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -119,6 +121,16 @@ export class GitHubAppCredentialLifecycle {
     authorization: AuthorizationRow,
     kind: CredentialKind
   ): Promise<string> {
+    const encrypted =
+      kind === 'access'
+        ? authorization.access_token_encrypted
+        : kind === 'refresh'
+          ? authorization.refresh_token_encrypted
+          : authorization.signing_key_encrypted;
+    if (encrypted !== null && classifyEnvelope(encrypted) === 'gcp-kms') {
+      return this.decryptKmsCredential(encrypted, authorization, kind);
+    }
+
     let keys: Parameters<typeof decryptKeyedEnvelope>[2];
     try {
       keys = await this.getDecryptionKeys();
@@ -127,12 +139,6 @@ export class GitHubAppCredentialLifecycle {
     }
 
     try {
-      const encrypted =
-        kind === 'access'
-          ? authorization.access_token_encrypted
-          : kind === 'refresh'
-            ? authorization.refresh_token_encrypted
-            : authorization.signing_key_encrypted;
       if (encrypted === null) throw new CredentialSelectionError('credential_unreadable');
       return decryptKeyedEnvelope(
         encrypted,
@@ -143,6 +149,33 @@ export class GitHubAppCredentialLifecycle {
       );
     } catch {
       throw new CredentialSelectionError('credential_unreadable');
+    }
+  }
+
+  /**
+   * A KMS row never loads the RSA keys. A transient Cloud KMS failure is not a
+   * credential verdict, so it surfaces as `temporarily_unavailable` instead of
+   * falling back to the managed installation token or revoking the grant.
+   */
+  private async decryptKmsCredential(
+    encrypted: string,
+    authorization: AuthorizationRow,
+    kind: CredentialKind
+  ): Promise<string> {
+    const result = await decryptGitTokenKmsEnvelope(
+      this.env,
+      encrypted,
+      this.getCredentialAad(authorization, kind)
+    );
+    switch (result.status) {
+      case 'available':
+        return result.plaintext;
+      case 'configuration_error':
+        throw new CredentialSelectionError('credential_configuration_error');
+      case 'temporarily_unavailable':
+        throw new Error('temporarily_unavailable');
+      case 'unreadable':
+        throw new CredentialSelectionError('credential_unreadable');
     }
   }
 

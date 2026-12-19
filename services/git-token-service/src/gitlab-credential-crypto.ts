@@ -1,20 +1,25 @@
 import { createHash, createPrivateKey, createPublicKey } from 'node:crypto';
 import {
+  classifyEnvelope,
   decryptKeyedEnvelope,
   encryptKeyedEnvelope,
   parseKeyedEnvelope,
+  type GcpFederatedBinding,
 } from '@kilocode/encryption';
 import type {
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
   GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME,
   GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME,
 } from '@kilocode/worker-utils/gitlab-credential';
+import { decryptGitTokenKmsEnvelope } from './kms-envelope.js';
 import { readGitTokenServiceSecret, type GitTokenServiceSecretsEnv } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
 export type GitLabCredentialCryptoEnv = GitTokenServiceSecretsEnv & {
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID?: string;
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY?: string;
+  /** Production-only `federated_credentials` binding for `scm-oauth`; absent in dev. */
+  KMS_GCP?: GcpFederatedBinding;
 };
 
 type GitLabCredentialEnvelopeScheme =
@@ -80,6 +85,13 @@ export class GitLabCredentialCrypto {
     scheme: GitLabCredentialEnvelopeScheme;
     aad: string;
   }): Promise<GitLabCredentialDecryptionResult> {
+    if (classifyEnvelope(input.ciphertext) === 'gcp-kms') {
+      const result = await decryptGitTokenKmsEnvelope(this.env, input.ciphertext, input.aad);
+      if (result.status === 'available') return { status: 'available', token: result.plaintext };
+      if (result.status === 'unreadable') return { status: 'unreadable' };
+      return { status: 'temporarily_unavailable' };
+    }
+
     const key = await this.loadActiveKey();
     if (key.status !== 'available') return key;
 
@@ -105,6 +117,13 @@ export class GitLabCredentialCrypto {
     scheme: GitLabCredentialEnvelopeScheme;
     aad: string;
   }): Promise<GitLabCredentialAuditDecryptionResult> {
+    if (classifyEnvelope(input.ciphertext) === 'gcp-kms') {
+      const result = await decryptGitTokenKmsEnvelope(this.env, input.ciphertext, input.aad);
+      if (result.status === 'available') return { status: 'available', token: result.plaintext };
+      if (result.status === 'unreadable') return { status: 'decrypt_failed' };
+      return { status: 'configuration_error' };
+    }
+
     const key = await this.loadActiveKey();
     if (key.status !== 'available') return { status: 'configuration_error' };
 

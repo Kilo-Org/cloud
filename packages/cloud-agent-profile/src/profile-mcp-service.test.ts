@@ -588,9 +588,11 @@ describe('MCP secrets sealed with Cloud KMS', () => {
   });
 
   test('a create on a profile the caller does not hold makes no Cloud KMS call', async () => {
-    const { db, state } = createLimitTestDb(0, [], [
-      { id: TEST_PROFILE_ID, ownerType: 'user', ownerId: 'someone-else', isDefault: false },
-    ]);
+    const { db, state } = createLimitTestDb(
+      0,
+      [],
+      [{ id: TEST_PROFILE_ID, ownerType: 'user', ownerId: 'someone-else', isDefault: false }]
+    );
     let seals = 0;
     const sealer = {
       seal() {

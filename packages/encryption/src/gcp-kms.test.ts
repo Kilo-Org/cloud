@@ -1220,8 +1220,14 @@ describe('Wave 2 AAD builders', () => {
   });
 
   test('binds uuid segments in lowercase, as PostgreSQL reads them back', () => {
-    const upperOrganization = { type: 'organization', id: 'AbCdEf01-1111-4111-8111-11111111ABCD' } as const;
-    const lowerOrganization = { type: 'organization', id: 'abcdef01-1111-4111-8111-11111111abcd' } as const;
+    const upperOrganization = {
+      type: 'organization',
+      id: 'AbCdEf01-1111-4111-8111-11111111ABCD',
+    } as const;
+    const lowerOrganization = {
+      type: 'organization',
+      id: 'abcdef01-1111-4111-8111-11111111abcd',
+    } as const;
     const upperProfile = 'ABCDEF02-2222-4222-8222-22222222ABCD';
     const upperServer = 'AbCdEf03-3333-4333-8333-33333333aBcD';
 
@@ -1237,7 +1243,9 @@ describe('Wave 2 AAD builders', () => {
     expect(buildAgentProfileNetworkSecretAad(upperProfile, 'NPM_TOKEN')).toBe(
       buildAgentProfileNetworkSecretAad(upperProfile.toLowerCase(), 'NPM_TOKEN')
     );
-    expect(buildAgentProfileMcpSecretAad(upperProfile, upperServer, 'headers', 'Authorization')).toBe(
+    expect(
+      buildAgentProfileMcpSecretAad(upperProfile, upperServer, 'headers', 'Authorization')
+    ).toBe(
       `agent-profile-mcp:v1:${upperProfile.toLowerCase()}:${upperServer.toLowerCase()}:headers:Authorization`
     );
     // Keys and leaves are names, not ids: their case is kept.

@@ -1,7 +1,8 @@
+import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import type { OpenCodeSettings } from '@kilocode/db/schema-types';
 
 const VARIANT_ORDERS = [
-  ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+  REASONING_EFFORTS,
   ['instant', 'thinking'],
   ['instant', 'low', 'medium', 'high'],
 ] as const;

@@ -847,4 +847,38 @@ describe('getModelCapabilities', () => {
     expect(second.get('a/chat')).not.toBe(first.get('a/chat'));
     expect(second.get('a/chat')?.contextLength).toBe(8192);
   });
+
+  it('hands capability cache-miss writes to waitUntil and resolves before the put settles', async () => {
+    let resolvePut!: () => void;
+    const putPromise = new Promise<void>(resolve => {
+      resolvePut = resolve;
+    });
+    const put = vi.fn(() => putPromise);
+    const env = makeEnv(null);
+    env.AUTO_ROUTING_CONFIG.put = put as unknown as KVNamespace['put'];
+    const until: Promise<unknown>[] = [];
+
+    let settled = false;
+    const pending = getModelCapabilities(env, {
+      waitUntil: promise => until.push(promise),
+    });
+    void pending.then(() => {
+      settled = true;
+    });
+
+    for (let i = 0; i < 100; i++) await Promise.resolve();
+    expect(settled).toBe(true);
+    expect(until).toHaveLength(1);
+    expect(put).toHaveBeenCalledWith(
+      'model_capabilities_v2',
+      expect.any(String),
+      expect.objectContaining({
+        expirationTtl: 3600,
+        metadata: { writtenAt: expect.any(Number) },
+      })
+    );
+
+    resolvePut();
+    await until[0];
+  });
 });

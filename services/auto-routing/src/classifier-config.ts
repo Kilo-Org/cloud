@@ -75,6 +75,7 @@ const classifierModelCache = ttlCached(
         key: CLASSIFIER_WINNER_KV_KEY,
         ttlSeconds: 3600,
         fetchOrigin: () => fetchClassifierWinnerFromOrigin(env, ctx),
+        waitUntil: ctx ? promise => ctx.waitUntil(promise) : undefined,
         parse: parseClassifierWinner,
       }).catch((error: unknown) => {
         // A benchmark-origin failure must not reject the whole load: that would

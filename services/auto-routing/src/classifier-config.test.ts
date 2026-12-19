@@ -222,6 +222,59 @@ describe('classifier config', () => {
     expect(info.override).toBe('openai/gpt-4o');
     expect(info.model).toBe('openai/gpt-4o');
   });
+
+  it('hands winner cache-miss writes to ctx.waitUntil and resolves before the put settles', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolvePut!: () => void;
+      const putPromise = new Promise<void>(resolve => {
+        resolvePut = resolve;
+      });
+      const put = vi.fn(() => putPromise);
+      const { env } = makeEnv({ winnerKvValue: null, originWinner: EXAMPLE_WINNER });
+      env.AUTO_ROUTING_CONFIG.put = put as unknown as KVNamespace['put'];
+      const until: Promise<unknown>[] = [];
+      const ctx = {
+        waitUntil(promise: Promise<unknown>) {
+          until.push(promise);
+        },
+      } as unknown as Parameters<typeof getClassifierModelInfo>[1];
+
+      let settled = false;
+      let info: Awaited<ReturnType<typeof getClassifierModelInfo>> | undefined;
+      const pending = getClassifierModelInfo(env, ctx);
+      void pending.then(value => {
+        info = value;
+        settled = true;
+      });
+
+      // Advance deterministically so the origin fetch reaches and clears its
+      // STS client batch window without relying on wall-clock timing.
+      for (let i = 0; i < 10 && !settled; i++) {
+        await vi.advanceTimersByTimeAsync(50);
+      }
+      expect(settled).toBe(true);
+      expect(info?.benchmarkWinner).toBe(EXAMPLE_WINNER.model);
+      expect(put).toHaveBeenCalledWith(CLASSIFIER_WINNER_KV_KEY, expect.any(String), {
+        expirationTtl: 3600,
+        metadata: { writtenAt: expect.any(Number) },
+      });
+      const writePromise = until.at(-1);
+      expect(writePromise).toBeDefined();
+      let writeCompleted = false;
+      void writePromise?.then(() => {
+        writeCompleted = true;
+      });
+      await Promise.resolve();
+      expect(writeCompleted).toBe(false);
+
+      resolvePut();
+      await writePromise;
+      expect(writeCompleted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('shadow routing table config', () => {

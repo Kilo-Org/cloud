@@ -13,8 +13,17 @@ export async function kvReadThrough<T>(options: {
   fetchOrigin: () => Promise<T | null>;
   parse: (raw: string) => T | null;
   serialize?: (value: T) => string;
+  waitUntil?: (promise: Promise<unknown>) => void;
 }): Promise<T | null> {
-  const { kv, key, ttlSeconds, fetchOrigin, parse, serialize = JSON.stringify } = options;
+  const {
+    kv,
+    key,
+    ttlSeconds,
+    fetchOrigin,
+    parse,
+    serialize = JSON.stringify,
+    waitUntil,
+  } = options;
 
   const raw = await kv.get(key);
   if (raw !== null) {
@@ -31,13 +40,15 @@ export async function kvReadThrough<T>(options: {
     return null;
   }
 
-  // Awaited: an unawaited promise without waitUntil may be cancelled when the
-  // request ends, silently dropping the cache write. A put failure must not
-  // discard the value we already fetched, so it only warns.
+  // Without waitUntil the put must be awaited: an unawaited promise may be
+  // cancelled when the request ends, silently dropping the cache write. With
+  // waitUntil it is handed off so the KV write stays off the request critical
+  // path. A put failure must not discard the value we already fetched, so the
+  // catch is attached before the promise escapes to waitUntil.
   // `writtenAt` stamps when this value was first built, so a caller that
   // rewrites the key in place can hold the original expiry instead of
   // restarting the TTL.
-  await kv
+  const write = kv
     .put(key, serialize(value), {
       expirationTtl: ttlSeconds,
       metadata: { writtenAt: Date.now() } satisfies KvReadThroughMetadata,
@@ -47,5 +58,10 @@ export async function kvReadThrough<T>(options: {
         JSON.stringify({ event: 'kv_read_through_put_failed', key, error: String(error) })
       )
     );
+  if (waitUntil) {
+    waitUntil(write);
+  } else {
+    await write;
+  }
   return value;
 }

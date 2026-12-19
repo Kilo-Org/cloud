@@ -91,7 +91,9 @@ const argumentsOf = (
  * a host drawing the call needs and the model does not.
  *
  * `serverToolName` is the server's own name, which the view calls the tool by;
- * the model sees `mcp_<server>_<tool>` instead. `uiResourceUri` is the MCP Apps
+ * the model sees `mcp_<server>_<tool>` instead, or
+ * `mcp__<length>_<server>_<tool>` when the server id contains an underscore or
+ * is empty. `uiResourceUri` is the MCP Apps
  * view the server attached, when it attached one — a tool without one keeps
  * today's rendering on every surface. Both ride on the tool object rather than
  * in `definition`, because a definition is part of the cached prefix and these

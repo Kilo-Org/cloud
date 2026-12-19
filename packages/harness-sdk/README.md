@@ -680,7 +680,10 @@ client transport and every request and response schema, so nothing here
 hand-rolls JSON-RPC over SSE. The plugin is
 `@kilocode/harness-sdk/plugins/remote-mcp`, and `remoteMcpTools(server, deps)`
 turns one server into tools a session can offer, each named
-`mcp_<server>_<tool>` so a transcript says which server answered.
+`mcp_<server>_<tool>` so a transcript says which server answered. A server id
+that contains an underscore (or is empty) uses a length-prefixed form instead,
+`mcp__<length>_<server>_<tool>`, so the server and tool boundary stays
+unambiguous.
 
 The one thing a runtime must supply is its `fetch`, passed in and never read off
 a global. Every request is bounded by a deadline built from `AbortController`

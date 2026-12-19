@@ -173,13 +173,18 @@ describe('processDeadLetter — scheduler claims', () => {
     const next = { ...claim, id: 'next-chunk', token: 'fresh-token', model: 'other/model' };
     vi.mocked(claimScheduledChunks).mockResolvedValueOnce([next]).mockResolvedValue([]);
     await processDeadLetter(env, deadLetterMessage());
-    expect(queueSend).toHaveBeenCalledWith({
-      runId,
-      kind: 'decider',
-      model: 'other/model',
-      claimId: 'next-chunk',
-      claimToken: 'fresh-token',
-    });
+    expect(queueSendBatch).toHaveBeenCalledWith([
+      {
+        body: {
+          runId,
+          kind: 'decider',
+          model: 'other/model',
+          claimId: 'next-chunk',
+          claimToken: 'fresh-token',
+        },
+      },
+    ]);
+    expect(queueSend).not.toHaveBeenCalled();
     expectNoDirectLaneDeath();
   });
 

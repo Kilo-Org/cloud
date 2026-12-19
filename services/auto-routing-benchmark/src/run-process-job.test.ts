@@ -225,6 +225,7 @@ import {
   processJob,
   acceptContainerCaseResult,
   computeEngineIdentity,
+  invalidateBenchmarkCutoverCache,
   publishPlatformRoutingTable,
   PAID_OUTPUT_WAIT_MS,
 } from './run';
@@ -490,16 +491,14 @@ function deciderMessage() {
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  invalidateBenchmarkCutoverCache();
   // The cutover predates the fixture run, so its claims are post-cutover work.
   vi.mocked(readBenchmarkCutover).mockResolvedValue('2026-01-01T00:00:00.000Z');
-  // `processScheduledChunk` re-checks the cutover AND that this run was admitted by the paid
-  // flow (a NULL marker is an older image's run and is fenced). The fixture run is admitted.
+  // `processScheduledChunk` fences on the admission marker already loaded by
+  // `getRunWithModels`; a NULL or empty marker is an older image's run and is retired.
   schedulerFirst.mockImplementation(async (sql?: string) => {
     if (typeof sql === 'string' && sql.includes('RETURNING token'))
       return { token: 'dispatch-lease' };
-    if (typeof sql === 'string' && sql.includes('admission_marker')) {
-      return { admission_marker: 'paid' };
-    }
     return null;
   });
   schedulerAll.mockResolvedValue({ results: [] });
@@ -514,6 +513,7 @@ beforeEach(async () => {
   }));
   queueSend.mockResolvedValue(undefined);
   vi.mocked(startChunk).mockResolvedValue(true);
+  vi.mocked(finishChunk).mockResolvedValue(undefined);
   vi.mocked(restartPaidCase).mockResolvedValue(true);
   vi.mocked(getPaidCaseStartedAt).mockResolvedValue(null);
   vi.mocked(getPaidCasePromptRevision).mockResolvedValue(2);
@@ -2047,15 +2047,108 @@ describe('processJob — scheduler-owned execution', () => {
     const next = { ...mockClaim(), id: 'next-chunk', token: 'next-token', model: 'other/model' };
     vi.mocked(claimScheduledChunks).mockResolvedValueOnce([next]).mockResolvedValue([]);
     await processJob(env, deciderMessage());
-    expect(queueSend).toHaveBeenCalledWith({
-      runId,
-      kind: 'decider',
-      model: 'other/model',
-      claimId: 'next-chunk',
-      claimToken: 'next-token',
-    });
-    expect(queueSendBatch).not.toHaveBeenCalled();
+    expect(queueSendBatch).toHaveBeenCalledWith([
+      {
+        body: {
+          runId,
+          kind: 'decider',
+          model: 'other/model',
+          claimId: 'next-chunk',
+          claimToken: 'next-token',
+        },
+      },
+    ]);
+    expect(queueSend).not.toHaveBeenCalled();
   });
+
+  it('refills slots without running full scheduler maintenance or re-reading the admission marker', async () => {
+    const next = { ...mockClaim(), id: 'next-chunk', token: 'next-token', model: 'other/model' };
+    vi.mocked(claimScheduledChunks).mockResolvedValueOnce([next]).mockResolvedValue([]);
+
+    await processJob(env, deciderMessage());
+
+    expect(recoverChunks).not.toHaveBeenCalled();
+    expect(claimScheduledChunks).toHaveBeenCalled();
+    expect(
+      schedulerFirst.mock.calls.some(
+        ([sql]) =>
+          typeof sql === 'string' && sql.includes('SELECT admission_marker FROM benchmark_runs')
+      )
+    ).toBe(false);
+    expect(queueSendBatch).toHaveBeenCalledWith([
+      {
+        body: {
+          runId,
+          kind: 'decider',
+          model: 'other/model',
+          claimId: 'next-chunk',
+          claimToken: 'next-token',
+        },
+      },
+    ]);
+  });
+
+  it('caches a non-null cutover across chunk deliveries until invalidated', async () => {
+    const snapshot = await getRunWithModels(env.BENCH_DB, runId);
+    if (!snapshot) throw new Error('Run snapshot missing');
+    vi.mocked(getRunWithModels).mockResolvedValue({
+      ...snapshot,
+      run: { ...snapshot.run, admission_marker: null },
+    });
+
+    await processJob(env, deciderMessage());
+    await processJob(env, deciderMessage());
+    expect(readBenchmarkCutover).toHaveBeenCalledTimes(1);
+
+    invalidateBenchmarkCutoverCache(env.BENCH_DB);
+    await processJob(env, deciderMessage());
+    expect(readBenchmarkCutover).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache a missing cutover row and stays fail-closed', async () => {
+    vi.mocked(readBenchmarkCutover).mockResolvedValue(null);
+
+    await processJob(env, deciderMessage());
+    await processJob(env, deciderMessage());
+
+    expect(readBenchmarkCutover).toHaveBeenCalledTimes(2);
+    expect(markRunFailed).toHaveBeenCalledWith(
+      env.BENCH_DB,
+      runId,
+      'Retired: run was not admitted by the paid benchmark flow.'
+    );
+    expect(runDeciderCaseViaCli).not.toHaveBeenCalled();
+  });
+
+  it.each([null, ''])(
+    'fences an admission marker of %j without a container or provider call',
+    async marker => {
+      const snapshot = await getRunWithModels(env.BENCH_DB, runId);
+      if (!snapshot) throw new Error('Run snapshot missing');
+      vi.mocked(getRunWithModels).mockResolvedValue({
+        ...snapshot,
+        run: { ...snapshot.run, admission_marker: marker },
+      });
+
+      await processJob(env, deciderMessage());
+
+      expect(markRunFailed).toHaveBeenCalledWith(
+        env.BENCH_DB,
+        runId,
+        'Retired: run was not admitted by the paid benchmark flow.'
+      );
+      expect(finishChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1');
+      expect(runDeciderCaseViaCli).not.toHaveBeenCalled();
+      expect(warmUpCliContainer).not.toHaveBeenCalled();
+      expect(queueSendBatch).not.toHaveBeenCalled();
+      expect(
+        schedulerFirst.mock.calls.some(
+          ([sql]) =>
+            typeof sql === 'string' && sql.includes('SELECT admission_marker FROM benchmark_runs')
+        )
+      ).toBe(false);
+    }
+  );
 
   it('only dispatches on scheduler wakeups', async () => {
     await processJob(env, { runId, kind: 'decider', model, schedulerWake: true });
@@ -2070,28 +2163,59 @@ describe('processJob — scheduler-owned execution', () => {
       mockClaim({ id: `chunk-${suffix}`, token: `token-${suffix}`, model: `batch/${suffix}` })
     );
     vi.mocked(claimScheduledChunks).mockResolvedValue(claims);
-    queueSend
+    queueSendBatch.mockReset().mockRejectedValueOnce(new Error('queue unavailable'));
+    await expect(
+      processJob(env, { runId, kind: 'decider', model, schedulerWake: true })
+    ).rejects.toThrow('queue unavailable');
+    expect(queueSendBatch).toHaveBeenCalledTimes(1);
+    expect(queueSend).not.toHaveBeenCalled();
+    expect(deferChunk).not.toHaveBeenCalled();
+    expect(deferNoModelCallChunk).toHaveBeenCalledTimes(3);
+    for (const suffix of ['a', 'b', 'c']) {
+      expect(deferNoModelCallChunk).toHaveBeenCalledWith(
+        env.BENCH_DB,
+        `chunk-${suffix}`,
+        `token-${suffix}`,
+        expect.any(Number)
+      );
+    }
+  });
+
+  it('slices batch dispatch and releases only claims from the failing slice onward', async () => {
+    const claims = Array.from({ length: 101 }, (_, index) =>
+      mockClaim({
+        id: `chunk-${index}`,
+        token: `token-${index}`,
+        model: `batch/${index}`,
+      })
+    );
+    vi.mocked(claimScheduledChunks).mockResolvedValue(claims);
+    queueSendBatch
+      .mockReset()
       .mockResolvedValueOnce(undefined)
       .mockRejectedValueOnce(new Error('queue unavailable'));
     await expect(
       processJob(env, { runId, kind: 'decider', model, schedulerWake: true })
     ).rejects.toThrow('queue unavailable');
-    expect(queueSend).toHaveBeenCalledTimes(2);
-    // Unsent claims never reached a worker: they are released without spending an attempt.
-    expect(deferChunk).not.toHaveBeenCalled();
-    expect(deferNoModelCallChunk).toHaveBeenCalledTimes(2);
+
+    expect(queueSendBatch).toHaveBeenCalledTimes(2);
+    expect(queueSendBatch.mock.calls[0]?.[0]).toHaveLength(100);
+    expect(queueSendBatch.mock.calls[1]?.[0]).toHaveLength(1);
+    expect(deferNoModelCallChunk).toHaveBeenCalledTimes(1);
     expect(deferNoModelCallChunk).toHaveBeenCalledWith(
       env.BENCH_DB,
-      'chunk-b',
-      'token-b',
+      'chunk-100',
+      'token-100',
       expect.any(Number)
     );
-    expect(deferNoModelCallChunk).toHaveBeenCalledWith(
-      env.BENCH_DB,
-      'chunk-c',
-      'token-c',
-      expect.any(Number)
-    );
+    for (let index = 0; index < 100; index += 1) {
+      expect(deferNoModelCallChunk).not.toHaveBeenCalledWith(
+        env.BENCH_DB,
+        `chunk-${index}`,
+        `token-${index}`,
+        expect.any(Number)
+      );
+    }
   });
 });
 

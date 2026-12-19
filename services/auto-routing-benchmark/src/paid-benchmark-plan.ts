@@ -371,8 +371,9 @@ export function paidReuseDrawsSql(filters: { caseIds?: boolean; reps?: boolean }
         PARTITION BY source.case_id, source.rep
         ORDER BY run.started_at DESC, run.id DESC
       ) AS reuse_rank
-    FROM benchmark_runs AS run
-    CROSS JOIN case_results AS source
+    -- Seek compatible slots by the slot index, then probe the run by primary key.
+    FROM case_results AS source
+    CROSS JOIN benchmark_runs AS run
     WHERE run.id = source.run_id
       AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
       AND run.router = ? AND run.engine_identity = ?
@@ -407,8 +408,9 @@ export function paidPendingOutputsSql(filters: { caseIds?: boolean; reps?: boole
     : '';
   const repFilter = filters.reps ? ` AND source.rep IN (SELECT value FROM json_each(?))` : '';
   return `
-  SELECT DISTINCT source.case_id, source.rep FROM benchmark_runs AS run
-  CROSS JOIN pending_decider_outputs AS source
+  SELECT DISTINCT source.case_id, source.rep
+  FROM pending_decider_outputs AS source
+  CROSS JOIN benchmark_runs AS run
   WHERE run.id = source.run_id
     AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
     AND run.router = ? AND run.engine_identity = ?
@@ -564,6 +566,12 @@ export async function readOpenCaseRuns(
     /** Restrict to a staging slice; a maximal plan must not rescan the pair per batch. */
     caseIds?: readonly string[];
     reps?: readonly number[];
+    /**
+     * Whether callers need the distinct payer count. Staging only reads status and
+     * platform coverage, so skipping the correlated payer subquery avoids one extra
+     * probe per open case run.
+     */
+    includePayers?: boolean;
   }
 ): Promise<OpenCaseRun[]> {
   const caseIds = input.caseIds ?? [];
@@ -571,15 +579,19 @@ export async function readOpenCaseRuns(
   const caseFilter =
     caseIds.length > 0 ? ` AND run.case_id IN (SELECT value FROM json_each(?))` : '';
   const repFilter = reps.length > 0 ? ` AND run.rep IN (SELECT value FROM json_each(?))` : '';
-  const rows = await db
-    .prepare(
-      `SELECT run.case_id, run.rep, run.status, run.platform_covered, run.result_usable,
-        (SELECT COUNT(DISTINCT payer.owner_type || ':' || payer.owner_id)
+  const payersColumn =
+    input.includePayers === false
+      ? `0 AS payers`
+      : `(SELECT COUNT(DISTINCT payer.owner_type || ':' || payer.owner_id)
           FROM benchmark_case_payers AS payer
           WHERE payer.engine_identity = run.engine_identity AND payer.model = run.model
             AND payer.variant = run.variant AND payer.rep = run.rep
             AND payer.case_id = run.case_id
-            AND payer.status IN ('eligible', 'accepted')) AS payers
+            AND payer.status IN ('eligible', 'accepted')) AS payers`;
+  const rows = await db
+    .prepare(
+      `SELECT run.case_id, run.rep, run.status, run.platform_covered, run.result_usable,
+        ${payersColumn}
       FROM benchmark_case_runs AS run
       WHERE run.engine_identity = ? AND run.model = ? AND run.variant = ?${caseFilter}${repFilter}`
     )

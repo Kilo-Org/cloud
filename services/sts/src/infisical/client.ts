@@ -663,7 +663,7 @@ export class InfisicalClient {
             }
             for (const name of children) {
               const child = folder === '/' ? `/${name}` : `${folder}/${name}`;
-              if (child === MINTING_FOLDER || child.startsWith(`${MINTING_FOLDER}/`)) continue;
+              if (isMintingFolder(child)) continue;
               if (seen.has(child)) continue;
               if (child.split('/').filter(Boolean).length > CRUD_MAX_FOLDER_DEPTH) {
                 return { status: 'unreachable' as const, detail: 'manager folder tree too deep' };
@@ -894,7 +894,7 @@ export class InfisicalClient {
       let hidden = 0;
       for (const secret of parsed.data.secrets) {
         const path = (secret.secretPath ?? folder).replace(/(.)\/+$/, '$1');
-        if (path === MINTING_FOLDER || path.startsWith(`${MINTING_FOLDER}/`)) continue;
+        if (isMintingFolder(path)) continue;
         if (secret.type !== 'shared') continue;
         if (secret.secretValueHidden === true) {
           hidden += 1;
@@ -1062,8 +1062,7 @@ export class InfisicalClient {
         throw new ManagerUnreachableError('manager recursive read omitted secret path', null);
       }
       const path = (secret.secretPath ?? folder).replace(/(.)\/+$/, '$1');
-      const minting = path === MINTING_FOLDER || path.startsWith(`${MINTING_FOLDER}/`);
-      if (folder !== MINTING_FOLDER && minting) continue;
+      if (folder !== MINTING_FOLDER && isMintingFolder(path)) continue;
       if (secret.type !== 'shared') continue;
       if (secret.secretValueHidden) {
         hidden += 1;

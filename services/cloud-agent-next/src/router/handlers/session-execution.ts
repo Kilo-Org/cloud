@@ -39,6 +39,7 @@ import { preflightPreparedInitialPromptModel } from '../../session/model-preflig
 import { createDOReplayBudget } from '../../utils/do-replay-budget.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
+import { sameOrganizationId } from '../../shared/organization-id.js';
 import {
   authorizeBotSession,
   botDependencyUnavailable,
@@ -71,7 +72,7 @@ export async function authorizeBotExecution(
   if (!runtime.live && !('requestId' in grant.binding && grant.launch?.sessionId !== sessionId))
     throw botGrantDenied();
   const metadata = parseFetchedSessionMetadata(ctx.userId, sessionId, runtime.metadata);
-  if (!metadata || (metadata.identity.orgId ?? null) !== grant.binding.organizationId)
+  if (!metadata || !sameOrganizationId(metadata.identity.orgId, grant.binding.organizationId))
     throw botGrantDenied();
   const modelId =
     command || phase === 'health'

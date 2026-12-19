@@ -20,13 +20,20 @@ async function caught(promise: Promise<unknown>): Promise<unknown> {
   return promise.catch((error: unknown) => error);
 }
 
-type Call = { method: string; url: string; body?: unknown };
+type Call = { method: string; url: string; body?: unknown; signal?: AbortSignal };
 
-function jsonResponse(value: unknown, status = 200): Response {
-  return new Response(JSON.stringify(value), {
-    status,
-    headers: { 'content-type': 'application/json' },
-  });
+function jsonResponse(value: unknown, status = 200, link?: string): Response {
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (link !== undefined) headers.link = link;
+  return new Response(JSON.stringify(value), { status, headers });
+}
+
+function commentsPageUrl(page: number): string {
+  return `https://api.github.com/repos/acme/widgets/issues/42/comments?per_page=100&page=${page}`;
+}
+
+function commentLinks(...entries: Array<[page: number, rel: string]>): string {
+  return entries.map(([page, rel]) => `<${commentsPageUrl(page)}>; rel="${rel}"`).join(', ');
 }
 
 function makePublisher(handler: (call: Call) => Response | Promise<Response>): {
@@ -44,6 +51,7 @@ function makePublisher(handler: (call: Call) => Response | Promise<Response>): {
         method: init?.method ?? 'GET',
         url: input,
         ...(typeof init?.body === 'string' ? { body: JSON.parse(init.body) } : {}),
+        ...(init?.signal ? { signal: init.signal } : {}),
       };
       calls.push(call);
       return handler(call);
@@ -457,9 +465,11 @@ describe('createGitHubReviewPublisher', () => {
           ]);
         }
         if (page > 2) return jsonResponse([]);
-        return jsonResponse([
-          { id: 20, body: 'unrelated', user: { id: 7 }, updated_at: '2026-01-01' },
-        ]);
+        return jsonResponse(
+          [{ id: 20, body: 'unrelated', user: { id: 7 }, updated_at: '2026-01-01' }],
+          200,
+          commentLinks([2, 'next'])
+        );
       }
       if (call.method === 'PATCH' && call.url.endsWith('/issues/comments/21')) {
         return jsonResponse({
@@ -542,6 +552,472 @@ describe('createGitHubReviewPublisher', () => {
     );
     const error = await caught(publish('Hello', new AbortController().signal));
     expect(error).toMatchObject({ code: 'rate_limited' });
+  });
+
+  test('single short page without Link header stops after one list request', async () => {
+    let listRequests = 0;
+    const { publish } = makePublisher(call => {
+      if (call.method === 'GET' && call.url.includes('/issues/42/comments?')) {
+        listRequests += 1;
+        const page = Number(/[?&]page=(\d+)/.exec(call.url)?.[1] ?? '1');
+        if (page > 1) return jsonResponse([]);
+        return jsonResponse([{ id: 30, body: 'other', user: { id: 7 } }]);
+      }
+      if (call.method === 'POST') {
+        return jsonResponse({
+          id: 50,
+          body: (call.body as { body: string }).body,
+          user: { id: 9001 },
+        });
+      }
+      if (call.method === 'GET' && call.url.endsWith('/issues/comments/50')) {
+        return jsonResponse({
+          id: 50,
+          body: '<!-- kilo-review -->\n\nHello',
+          user: { id: 9001 },
+        });
+      }
+      return jsonResponse({}, 500);
+    });
+    const result = await publish('Hello', new AbortController().signal);
+    expect(result).toMatchObject({ commentId: 50 });
+    expect(listRequests).toBe(1);
+  });
+
+  test('full page with a Link header without rel=next stops without scanning or scan_limit', async () => {
+    let listRequests = 0;
+    const { publish } = makePublisher(call => {
+      if (call.method === 'GET' && call.url.includes('/issues/42/comments?')) {
+        listRequests += 1;
+        return jsonResponse(
+          Array.from({ length: 100 }, (_, index) => ({
+            id: index + 1,
+            body: 'other',
+            user: { id: 7 },
+          })),
+          200,
+          commentLinks([1, 'first'])
+        );
+      }
+      if (call.method === 'POST') {
+        return jsonResponse({
+          id: 51,
+          body: (call.body as { body: string }).body,
+          user: { id: 9001 },
+        });
+      }
+      if (call.method === 'GET' && call.url.endsWith('/issues/comments/51')) {
+        return jsonResponse({
+          id: 51,
+          body: '<!-- kilo-review -->\n\nHello',
+          user: { id: 9001 },
+        });
+      }
+      return jsonResponse({}, 500);
+    });
+    const result = await publish('Hello', new AbortController().signal);
+    expect(result).toMatchObject({ commentId: 51 });
+    expect(listRequests).toBe(1);
+  });
+
+  test('final Linked page at the scan cap does not report scan_limit', async () => {
+    let listRequests = 0;
+    const { publish } = makePublisher(call => {
+      if (call.method === 'GET' && call.url.includes('/issues/42/comments?')) {
+        listRequests += 1;
+        const page = Number(/[?&]page=(\d+)/.exec(call.url)?.[1] ?? '1');
+        const link =
+          page < 5 ? commentLinks([page + 1, 'next'], [5, 'last']) : commentLinks([1, 'first']);
+        return jsonResponse(
+          Array.from({ length: 100 }, (_, index) => ({
+            id: page * 100 + index,
+            body: 'other',
+            user: { id: 7 },
+          })),
+          200,
+          link
+        );
+      }
+      if (call.method === 'POST') {
+        return jsonResponse({
+          id: 52,
+          body: (call.body as { body: string }).body,
+          user: { id: 9001 },
+        });
+      }
+      if (call.method === 'GET' && call.url.endsWith('/issues/comments/52')) {
+        return jsonResponse({
+          id: 52,
+          body: '<!-- kilo-review -->\n\nHello',
+          user: { id: 9001 },
+        });
+      }
+      return jsonResponse({}, 500);
+    });
+    const result = await publish('Hello', new AbortController().signal);
+    expect(result).toMatchObject({ commentId: 52 });
+    expect(listRequests).toBe(5);
+  });
+
+  test('Linked page with rel=next at the scan cap reports scan_limit', async () => {
+    const { publish } = makePublisher(call => {
+      if (call.method === 'GET' && call.url.includes('/issues/42/comments?')) {
+        const page = Number(/[?&]page=(\d+)/.exec(call.url)?.[1] ?? '1');
+        const link =
+          page < 5 ? commentLinks([page + 1, 'next'], [5, 'last']) : commentLinks([6, 'next']);
+        return jsonResponse(
+          Array.from({ length: 100 }, (_, index) => ({
+            id: page * 100 + index,
+            body: 'other',
+            user: { id: 7 },
+          })),
+          200,
+          link
+        );
+      }
+      return jsonResponse({}, 500);
+    });
+    const error = await caught(publish('Hello', new AbortController().signal));
+    expect(error).toMatchObject({ code: 'scan_limit' });
+  });
+
+  test('fetches Linked pages concurrently and keeps ascending page order', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const { publish, calls } = makePublisher(async call => {
+      if (call.method === 'GET' && call.url.includes('/issues/42/comments?')) {
+        const page = Number(/[?&]page=(\d+)/.exec(call.url)?.[1] ?? '1');
+        if (page === 1) {
+          const link = `<${commentsPageUrl(2)}>; REL="Next", <${commentsPageUrl(3)}>; rel="last"`;
+          return jsonResponse([{ id: 1, body: 'other', user: { id: 7 } }], 200, link);
+        }
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise(resolve => setTimeout(resolve, 5));
+        inFlight -= 1;
+        return jsonResponse([
+          {
+            id: page,
+            body: '<!-- kilo-review -->\nold',
+            user: { id: 9001 },
+            updated_at: '2026-01-01',
+          },
+        ]);
+      }
+      if (call.method === 'PATCH' && /\/issues\/comments\/\d+$/.test(call.url)) {
+        return jsonResponse({
+          id: Number(call.url.split('/').pop()),
+          body: (call.body as { body: string }).body,
+          user: { id: 9001 },
+        });
+      }
+      if (call.method === 'GET' && /\/issues\/comments\/\d+$/.test(call.url)) {
+        const id = Number(call.url.split('/').pop());
+        return jsonResponse({
+          id,
+          body: '<!-- kilo-review -->\n\nNew',
+          user: { id: 9001 },
+        });
+      }
+      return jsonResponse({}, 500);
+    });
+    const result = await publish('New', new AbortController().signal);
+    const listUrls = calls
+      .filter(call => call.method === 'GET' && call.url.includes('/issues/42/comments?'))
+      .map(call => call.url);
+    expect(result.commentId).toBe(2);
+    expect(maxInFlight).toBeGreaterThanOrEqual(2);
+    expect(listUrls).toHaveLength(3);
+  });
+
+  test('continues sequentially when the final Linked page advertises another page', async () => {
+    const { publish, calls } = makePublisher(call => {
+      if (call.method === 'GET' && call.url.includes('/issues/42/comments?')) {
+        const page = Number(/[?&]page=(\d+)/.exec(call.url)?.[1] ?? '1');
+        if (page === 1) {
+          return jsonResponse(
+            [{ id: 1, body: 'other', user: { id: 7 } }],
+            200,
+            commentLinks([2, 'next'], [2, 'last'])
+          );
+        }
+        if (page === 2) {
+          return jsonResponse(
+            [{ id: 2, body: 'other', user: { id: 7 } }],
+            200,
+            commentLinks([3, 'next'])
+          );
+        }
+        return jsonResponse([
+          {
+            id: 3,
+            body: '<!-- kilo-review -->\nold',
+            user: { id: 9001 },
+            updated_at: '2026-01-01',
+          },
+        ]);
+      }
+      if (call.method === 'PATCH' && call.url.endsWith('/issues/comments/3')) {
+        return jsonResponse({
+          id: 3,
+          body: (call.body as { body: string }).body,
+          user: { id: 9001 },
+        });
+      }
+      if (call.method === 'GET' && call.url.endsWith('/issues/comments/3')) {
+        return jsonResponse({
+          id: 3,
+          body: '<!-- kilo-review -->\n\nNew',
+          user: { id: 9001 },
+        });
+      }
+      return jsonResponse({}, 500);
+    });
+    const result = await publish('New', new AbortController().signal);
+    expect(result.commentId).toBe(3);
+    expect(
+      calls.filter(call => call.method === 'GET' && call.url.includes('/issues/42/comments?'))
+    ).toHaveLength(3);
+  });
+
+  test('falls back to page length for malformed Link headers and ignores per_page', async () => {
+    let listRequests = 0;
+    const { publish } = makePublisher(call => {
+      if (call.method === 'GET' && call.url.includes('/issues/42/comments?')) {
+        listRequests += 1;
+        const page = Number(/[?&]page=(\d+)/.exec(call.url)?.[1] ?? '1');
+        if (page > 1) return jsonResponse([]);
+        const link =
+          '<https://api.github.com/repos/acme/widgets/issues/42/comments?per_page=2>; rel="next"';
+        return jsonResponse(
+          Array.from({ length: 100 }, (_, index) => ({
+            id: index + 1,
+            body: 'other',
+            user: { id: 7 },
+          })),
+          200,
+          link
+        );
+      }
+      if (call.method === 'POST') {
+        return jsonResponse({
+          id: 53,
+          body: (call.body as { body: string }).body,
+          user: { id: 9001 },
+        });
+      }
+      if (call.method === 'GET' && call.url.endsWith('/issues/comments/53')) {
+        return jsonResponse({
+          id: 53,
+          body: '<!-- kilo-review -->\n\nHello',
+          user: { id: 9001 },
+        });
+      }
+      return jsonResponse({}, 500);
+    });
+    const result = await publish('Hello', new AbortController().signal);
+    expect(result).toMatchObject({ commentId: 53 });
+    expect(listRequests).toBe(2);
+  });
+
+  test('ignores non-rel next tokens in Link headers', async () => {
+    let listRequests = 0;
+    const { publish } = makePublisher(call => {
+      if (call.method === 'GET' && call.url.includes('/issues/42/comments?')) {
+        listRequests += 1;
+        const page = Number(/[?&]page=(\d+)/.exec(call.url)?.[1] ?? '1');
+        if (page > 1) return jsonResponse([]);
+        return jsonResponse(
+          Array.from({ length: 100 }, (_, index) => ({
+            id: index + 1,
+            body: 'other',
+            user: { id: 7 },
+          })),
+          200,
+          `<${commentsPageUrl(2)}>; title="next"`
+        );
+      }
+      if (call.method === 'POST') {
+        return jsonResponse({
+          id: 54,
+          body: (call.body as { body: string }).body,
+          user: { id: 9001 },
+        });
+      }
+      if (call.method === 'GET' && call.url.endsWith('/issues/comments/54')) {
+        return jsonResponse({
+          id: 54,
+          body: '<!-- kilo-review -->\n\nHello',
+          user: { id: 9001 },
+        });
+      }
+      return jsonResponse({}, 500);
+    });
+    const result = await publish('Hello', new AbortController().signal);
+    expect(result).toMatchObject({ commentId: 54 });
+    expect(listRequests).toBe(2);
+  });
+
+  test('ignores a self-referential rel=next Link on the first page', async () => {
+    let listRequests = 0;
+    const { publish } = makePublisher(call => {
+      if (call.method === 'GET' && call.url.includes('/issues/42/comments?')) {
+        listRequests += 1;
+        if (listRequests === 1) {
+          return jsonResponse(
+            [{ id: 60, body: 'other', user: { id: 7 } }],
+            200,
+            commentLinks([1, 'next'])
+          );
+        }
+        return jsonResponse([]);
+      }
+      if (call.method === 'POST') {
+        return jsonResponse({
+          id: 61,
+          body: (call.body as { body: string }).body,
+          user: { id: 9001 },
+        });
+      }
+      if (call.method === 'GET' && call.url.endsWith('/issues/comments/61')) {
+        return jsonResponse({
+          id: 61,
+          body: '<!-- kilo-review -->\n\nHello',
+          user: { id: 9001 },
+        });
+      }
+      return jsonResponse({}, 500);
+    });
+    const result = await publish('Hello', new AbortController().signal);
+    expect(result).toMatchObject({ commentId: 61 });
+    expect(listRequests).toBe(1);
+  });
+
+  test('stops when the final page of a concurrent batch advertises itself', async () => {
+    let listRequests = 0;
+    let pageTwoRequests = 0;
+    const { publish } = makePublisher(call => {
+      if (call.method === 'GET' && call.url.includes('/issues/42/comments?')) {
+        listRequests += 1;
+        const page = Number(/[?&]page=(\d+)/.exec(call.url)?.[1] ?? '1');
+        if (page === 1) {
+          return jsonResponse(
+            [{ id: 62, body: 'other', user: { id: 7 } }],
+            200,
+            commentLinks([2, 'next'], [2, 'last'])
+          );
+        }
+        pageTwoRequests += 1;
+        if (pageTwoRequests === 1) {
+          return jsonResponse(
+            [{ id: 63, body: 'other', user: { id: 7 } }],
+            200,
+            commentLinks([2, 'next'])
+          );
+        }
+        return jsonResponse([]);
+      }
+      if (call.method === 'POST') {
+        return jsonResponse({
+          id: 64,
+          body: (call.body as { body: string }).body,
+          user: { id: 9001 },
+        });
+      }
+      if (call.method === 'GET' && call.url.endsWith('/issues/comments/64')) {
+        return jsonResponse({
+          id: 64,
+          body: '<!-- kilo-review -->\n\nHello',
+          user: { id: 9001 },
+        });
+      }
+      return jsonResponse({}, 500);
+    });
+    const result = await publish('Hello', new AbortController().signal);
+    expect(result).toMatchObject({ commentId: 64 });
+    expect(listRequests).toBe(2);
+  });
+
+  test('stops when a sequential Linked page advertises itself', async () => {
+    let listRequests = 0;
+    let pageThreeRequests = 0;
+    const { publish } = makePublisher(call => {
+      if (call.method === 'GET' && call.url.includes('/issues/42/comments?')) {
+        listRequests += 1;
+        const page = Number(/[?&]page=(\d+)/.exec(call.url)?.[1] ?? '1');
+        if (page === 1) {
+          return jsonResponse(
+            [{ id: 65, body: 'other', user: { id: 7 } }],
+            200,
+            commentLinks([2, 'next'])
+          );
+        }
+        if (page === 2) {
+          return jsonResponse(
+            [{ id: 66, body: 'other', user: { id: 7 } }],
+            200,
+            commentLinks([3, 'next'])
+          );
+        }
+        pageThreeRequests += 1;
+        if (pageThreeRequests === 1) {
+          return jsonResponse(
+            [{ id: 67, body: 'other', user: { id: 7 } }],
+            200,
+            commentLinks([3, 'next'])
+          );
+        }
+        return jsonResponse([]);
+      }
+      if (call.method === 'POST') {
+        return jsonResponse({
+          id: 68,
+          body: (call.body as { body: string }).body,
+          user: { id: 9001 },
+        });
+      }
+      if (call.method === 'GET' && call.url.endsWith('/issues/comments/68')) {
+        return jsonResponse({
+          id: 68,
+          body: '<!-- kilo-review -->\n\nHello',
+          user: { id: 9001 },
+        });
+      }
+      return jsonResponse({}, 500);
+    });
+    const result = await publish('Hello', new AbortController().signal);
+    expect(result).toMatchObject({ commentId: 68 });
+    expect(listRequests).toBe(3);
+  });
+
+  test('aborts sibling Linked page fetches when one page fails', async () => {
+    let siblingAborted = false;
+    const { publish } = makePublisher(call => {
+      if (call.method === 'GET' && call.url.includes('/issues/42/comments?')) {
+        const page = Number(/[?&]page=(\d+)/.exec(call.url)?.[1] ?? '1');
+        if (page === 1) {
+          return jsonResponse([], 200, commentLinks([2, 'next'], [3, 'last']));
+        }
+        if (page === 2) return jsonResponse({}, 500);
+        return new Promise<Response>((_, reject) => {
+          const signal = call.signal;
+          if (!signal) {
+            reject(new Error('missing signal'));
+            return;
+          }
+          const onAbort = () => {
+            siblingAborted = true;
+            reject(new Error('aborted'));
+          };
+          if (signal.aborted) onAbort();
+          else signal.addEventListener('abort', onAbort, { once: true });
+        });
+      }
+      return jsonResponse({}, 500);
+    });
+    const error = await caught(publish('Hello', new AbortController().signal));
+    expect(error).toMatchObject({ code: 'unverified' });
+    expect(siblingAborted).toBe(true);
   });
 
   test('refuses a non-loopback API base override', async () => {

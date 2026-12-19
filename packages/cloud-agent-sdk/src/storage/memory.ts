@@ -21,6 +21,7 @@ import {
   messageIdsKey,
   publishPartsChanged,
   readPartsSnapshot,
+  structurallyEqual,
   upsertPartDroppingStaleSyntheticParts,
 } from './helpers';
 
@@ -148,6 +149,7 @@ function createMemoryStorage(): SessionStorage {
   const storage: SessionStorage = {
     upsertMessage(info) {
       const existing = messages.get(info.id);
+      if (existing && structurallyEqual(existing, info)) return;
       messages.set(info.id, info);
       if (existing) {
         notifyMessage(info.id);
@@ -212,6 +214,10 @@ function createMemoryStorage(): SessionStorage {
     getPart(messageId, partId) {
       const part = parts.get(messageId)?.find(item => item.id === partId);
       return part ? createReadonlyPartView(part) : undefined;
+    },
+
+    hasPart(messageId, partId) {
+      return parts.get(messageId)?.some(item => item.id === partId) ?? false;
     },
 
     getPartIds(messageId) {

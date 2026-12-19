@@ -7,10 +7,10 @@ import {
   readStep,
   storedEvent,
 } from './preparation-test-helpers.js';
-import type { EventQueries } from './queries/index.js';
+import type { SessionEventQueries } from '../control-plane/session/event-queries.js';
 import type { StoredEvent } from '../websocket/types.js';
 
-function createRecorder(eventQueries: EventQueries, broadcasts: StoredEvent[]) {
+function createRecorder(eventQueries: SessionEventQueries, broadcasts: StoredEvent[]) {
   let tick = 1000;
   return createPreparationProgressRecorder({
     attemptId: 'attempt-1',

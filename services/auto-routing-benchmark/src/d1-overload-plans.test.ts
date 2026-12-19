@@ -12,6 +12,7 @@ import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import type { HonoEnv } from './hono-env';
 import {
   acceptPaidAttemptUsageStatements,
+  advanceStagedSlotsStatement,
   closeTerminalIncompletePaidRequestStatements,
   enqueuePaidCaseBatchStatements,
   failUnreconciledServingPairStatements,
@@ -227,7 +228,7 @@ function insertRequest(
         quote_id, estimate_microdollars, maximum_microdollars, charged_microdollars,
         plan_cases, staged_cases, actor_user_id, context, created_at, updated_at, activated_at
       ) VALUES (?, 'user', 'user-1', 'efficient', ?, 'pool-v1', ?, ?, 'quote-1', 0, 0, 0,
-        ?, 0, 'user-1', '{}', ?, ?, ?)`
+        ?, ?, 'user-1', '{}', ?, ?, ?)`
     )
     .run(
       id,
@@ -235,6 +236,7 @@ function insertRequest(
       ENGINE,
       options.status,
       options.planCases,
+      options.status === 'active' ? options.planCases : 0,
       AT,
       AT,
       options.status === 'active' ? AT : null
@@ -380,6 +382,102 @@ describe('paid staging', () => {
     };
   }
 
+  function wideSinglePairPlan(cases: number): PaidBenchmarkPlan {
+    const caseIds = Array.from({ length: cases }, (_, index) => `case-${index}`);
+    return {
+      version: 1,
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      revision: ACTIVE_MEASUREMENT_REVISION,
+      repetitions: 1,
+      caseIds,
+      pairs: [
+        {
+          model: 'vendor/serving',
+          variant: '',
+          serving: false,
+          missing: bitset(cases, true),
+          covered: bitset(cases, false),
+          cost: Array.from({ length: cases }, () => 1),
+        },
+      ],
+      counts: { reused: 0, covered: 0, shared: 0, exclusive: cases },
+      estimateMicrodollars: cases,
+      maximumMicrodollars: cases,
+      aliases: [],
+      projectId: 'bench-pool-project',
+    };
+  }
+
+  it('advances one staging slice with primary-key seeks and no request-row scan', () => {
+    const captured: string[] = [];
+    const db = capturingD1(captured);
+    advanceStagedSlotsStatement(db, {
+      requestId: 'request-1',
+      cases: [key('vendor/alpha', 'case-a')],
+      start: 0,
+      now: Date.parse(AT),
+    });
+    const detail = plan(captured[0] as string);
+    expect(detail).toMatch(
+      /SEARCH rc USING (?:PRIMARY KEY|(?:COVERING )?INDEX sqlite_autoindex_paid_benchmark_request_cases_1) \(request_id=\? AND engine_identity=\? AND model=\? AND variant=\? AND rep=\? AND case_id=\?\)/
+    );
+    expect(detail).not.toMatch(/^SCAN (?:rc|paid_benchmark_request_cases)\b/m);
+  });
+
+  it('caches per-pair evidence across slices of one staging pass', async () => {
+    const captured: string[] = [];
+    const db = capturingD1(captured);
+    insertRequest('request-1', { status: 'preparing', planCases: 174 });
+    const staged = await stagePaidBenchmarkRequest(
+      { BENCH_DB: db } as unknown as Parameters<typeof stagePaidBenchmarkRequest>[0],
+      { id: 'request-1', plan_cases: 174, staged_cases: 0 } as PaidBenchmarkRequestRow,
+      wideSinglePairPlan(174),
+      { budgetSlots: 174, now: Date.parse(AT) }
+    );
+    expect(staged).toEqual({ status: 'staged', staged: 174, total: 174, complete: true });
+    expect(captured.filter(sql => sql.includes('PARTITION BY source.case_id'))).toHaveLength(1);
+    expect(captured.filter(sql => sql.includes('SELECT DISTINCT source.case_id'))).toHaveLength(1);
+  });
+
+  it('drops cached pair evidence when concurrent staging jumps the cursor', async () => {
+    const captured: string[] = [];
+    const base = sqliteD1(sqlite);
+    let jumped = false;
+    const db = new Proxy(base, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            captured.push(sql);
+            return target.prepare(sql);
+          };
+        if (property === 'batch')
+          return async (statements: D1PreparedStatement[]) => {
+            if (!jumped) {
+              jumped = true;
+              sqlite
+                .prepare(
+                  "UPDATE paid_benchmark_requests SET staged_cases = 250 WHERE id = 'request-1'"
+                )
+                .run();
+            }
+            return target.batch(statements);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    insertRequest('request-1', { status: 'preparing', planCases: 300 });
+    const staged = await stagePaidBenchmarkRequest(
+      { BENCH_DB: db } as unknown as Parameters<typeof stagePaidBenchmarkRequest>[0],
+      { id: 'request-1', plan_cases: 300, staged_cases: 0 } as PaidBenchmarkRequestRow,
+      wideSinglePairPlan(300),
+      { budgetSlots: 200, now: Date.parse(AT) }
+    );
+    expect(staged).toEqual({ status: 'staged', staged: 300, total: 300, complete: true });
+    // The cursor jump invalidated the first window's cached draws, so a fresh read ran.
+    expect(captured.filter(sql => sql.includes('PARTITION BY source.case_id'))).toHaveLength(2);
+  });
   it('writes one reused batch and one recount per slice and returns the exact count', async () => {
     const captured: string[] = [];
     const db = capturingD1(captured);
@@ -415,11 +513,12 @@ describe('paid staging', () => {
     expect(state.staged_cases).toBe(4);
     expect(state.last_staged_at).not.toBeNull();
 
-    // Reused slots travel as one INSERT … SELECT; the recount runs once for the slice.
+    // Reused slots travel as one INSERT … SELECT; one bounded advance runs for the slice.
     expect(
       captured.filter(sql => sql.includes('INSERT INTO paid_benchmark_request_cases'))
     ).toHaveLength(2);
-    expect(captured.filter(sql => sql.includes('WITH counts AS'))).toHaveLength(1);
+    expect(captured.filter(sql => sql.includes('WITH staged AS'))).toHaveLength(1);
+    expect(captured.filter(sql => sql.includes('WITH counts AS'))).toHaveLength(0);
     expect(
       captured.filter(sql =>
         sql.includes('SELECT status, COUNT(*) AS count FROM paid_benchmark_request_cases')
@@ -543,6 +642,20 @@ describe('new indexes serve their production queries', () => {
     const pending = captured.find(sql => sql.includes('owner_pending'));
     expect(pending).toBeDefined();
     expect(plan(pending as string)).toContain('IX_paid_model_requests_admitted_pool');
+  });
+
+  it('progress covered receipts gate on materialized request pairs by index', async () => {
+    const captured: string[] = [];
+    const db = capturingD1(captured);
+    insertRequest('request-1', { status: 'active', planCases: 1 });
+    insertRequestCase('request-1', { model: 'vendor/alpha', caseId: 'case-a', status: 'queued' });
+    await readPaidBenchmarkProgress(db, { requestId: 'request-1' });
+    const covered = captured.find(sql => sql.includes('WITH RECURSIVE req_pairs'));
+    expect(covered).toBeDefined();
+    const detail = plan(covered as string);
+    expect(detail).toContain('MATERIALIZE covered_pairs');
+    expect(detail).toContain('IX_paid_benchmark_request_cases_pair');
+    expect(detail).not.toMatch(/^SCAN (?:rc|live|paid_benchmark_request_cases)\b/m);
   });
 
   it('pair probes use the pair index and stay empty for an empty list', async () => {
@@ -1233,6 +1346,42 @@ describe('terminal-incomplete paid close', () => {
       projectId: 'bench-pool-project',
     };
   }
+
+  it('leaves an active request with no planned slots untouched when settling', async () => {
+    insertRequest('request-1', { status: 'active', planCases: 0 });
+    const db = sqliteD1(sqlite);
+    const request = sqlite
+      .prepare("SELECT * FROM paid_benchmark_requests WHERE id = 'request-1'")
+      .get() as unknown as PaidBenchmarkRequestRow;
+
+    const settled = await finishPaidBenchmarkRequest(
+      { BENCH_DB: db } as unknown as Parameters<typeof finishPaidBenchmarkRequest>[0],
+      request,
+      null
+    );
+
+    expect(settled?.status).toBe('active');
+  });
+
+  it('keeps an active request with no planned slots active when polling progress', async () => {
+    insertRequest('request-1', { status: 'active', planCases: 0 });
+    const db = sqliteD1(sqlite);
+    const request = sqlite
+      .prepare("SELECT * FROM paid_benchmark_requests WHERE id = 'request-1'")
+      .get() as unknown as PaidBenchmarkRequestRow;
+
+    const progress = await progressFor(
+      { BENCH_DB: db } as unknown as Parameters<typeof progressFor>[0],
+      request,
+      null,
+      {}
+    );
+
+    expect(progress).toMatchObject({ status: 'active' });
+    expect(
+      sqlite.prepare("SELECT status FROM paid_benchmark_requests WHERE id = 'request-1'").get()
+    ).toEqual({ status: 'active' });
+  });
 
   it('hands progress the committed counts after a terminal-incomplete close', async () => {
     const runId = paidRunIdForRequest('efficient', 'request-1');

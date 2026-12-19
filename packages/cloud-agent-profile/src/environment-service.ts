@@ -389,21 +389,31 @@ async function countsFor(
   return { plainVarCount, secretCount };
 }
 
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
+export type LockedEnvironmentCreateInput = DistributiveOmit<
+  EnvironmentCreateInput,
+  'networkSecrets'
+>;
+
 /**
  * Create a repository environment. The caller supplies the transaction so an
- * organization row can be locked through the whole write.
+ * organization row can be locked through the whole write. Network secrets are
+ * passed separately so the locked caller cannot trigger SSM I/O from the input.
  */
-export async function createEnvironment(
+async function createEnvironmentInternal(
   tx: EnvironmentTransaction,
   publicKeyBase64: string,
-  input: EnvironmentCreateInput,
-  writes?: NetworkSecretWrites
+  input: LockedEnvironmentCreateInput,
+  networkSecretsInput: EnvironmentCreateInput['networkSecrets'],
+  writes: NetworkSecretWrites | undefined,
+  ownerAlreadyLocked: boolean
 ): Promise<{ id: string }> {
   const name = validateEnvironmentName(input.name);
   const repositoryColumns = repositoryColumnsOfCreate(input);
   const plainVars = validateEnvironmentPlainVars(input.plainVars);
   const secrets = validateEnvironmentSecrets(input.secrets);
-  const networkSecrets = input.networkSecrets ?? [];
+  const networkSecrets = networkSecretsInput ?? [];
   const networkStore = networkSecretAllocationStore(networkSecrets.length, input.sandboxAllocation);
   validateNetworkSecretChanges(networkSecrets);
   assertNetworkSecretKeySpace(
@@ -426,7 +436,7 @@ export async function createEnvironment(
     )
   );
 
-  if (input.owner.type === 'organization') {
+  if (input.owner.type === 'organization' && !ownerAlreadyLocked) {
     await lockActiveOrganization(tx, input.owner.id);
   }
 
@@ -473,6 +483,31 @@ export async function createEnvironment(
   return { id: environment.id };
 }
 
+export async function createEnvironment(
+  tx: EnvironmentTransaction,
+  publicKeyBase64: string,
+  input: EnvironmentCreateInput,
+  writes?: NetworkSecretWrites
+): Promise<{ id: string }> {
+  return createEnvironmentInternal(tx, publicKeyBase64, input, input.networkSecrets, writes, false);
+}
+
+/**
+ * Package-private create for callers that already hold the organization
+ * FOR SHARE lock. Not re-exported from the package root so external callers
+ * cannot skip organization locking. Network secret writes are omitted so no
+ * external SSM I/O runs while the locks are held.
+ */
+export async function createEnvironmentWithLockedOwner(
+  tx: EnvironmentTransaction,
+  publicKeyBase64: string,
+  input: LockedEnvironmentCreateInput
+): Promise<{ id: string }> {
+  // Pass no network secrets, so a caller bypassing the type cannot trigger
+  // SSM I/O while the surrounding locks are held.
+  return createEnvironmentInternal(tx, publicKeyBase64, input, undefined, undefined, true);
+}
+
 type StoredUpdateVarRow = {
   key: string;
   plainValue: string | null;
@@ -517,11 +552,12 @@ function sameNullableStrings(
  * Update an environment. Plain vars and commands are replaced when supplied;
  * secrets are an explicit change list and absent keys are retained.
  */
-export async function updateEnvironment(
+async function updateEnvironmentInternal(
   tx: EnvironmentTransaction,
   publicKeyBase64: string,
   input: EnvironmentUpdateInput,
-  writes?: NetworkSecretWrites
+  writes: NetworkSecretWrites | undefined,
+  lockedEnvironment: CloudAgentEnvironment | undefined
 ): Promise<{ configurationRevision: number }> {
   const name = input.name === undefined ? undefined : validateEnvironmentName(input.name);
   const plainVars =
@@ -678,7 +714,15 @@ export async function updateEnvironment(
   let state: ReturnType<typeof deriveUpdateState>;
   let networkRows: Awaited<ReturnType<typeof networkSecretRow>>[] = [];
 
-  if (hasNetworkUpserts) {
+  if (lockedEnvironment !== undefined) {
+    environment = lockedEnvironment;
+    assertEnvironmentPolicy(environment);
+    const storedVars =
+      changesVariables || input.sandboxAllocation !== undefined
+        ? await readUpdateVariables(tx, input.environmentId)
+        : [];
+    state = deriveUpdateState(environment, storedVars);
+  } else if (hasNetworkUpserts) {
     // Read the configuration without a row lock, compute the SSM writes, and
     // run them before acquiring the canonical locks. A concurrent change is
     // rejected after locking, so the caller's `writes.settle` cleans up any
@@ -886,6 +930,41 @@ export async function updateEnvironment(
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' });
   }
   return { configurationRevision: updated.configurationRevision };
+}
+
+export async function updateEnvironment(
+  tx: EnvironmentTransaction,
+  publicKeyBase64: string,
+  input: EnvironmentUpdateInput,
+  writes?: NetworkSecretWrites
+): Promise<{ configurationRevision: number }> {
+  return updateEnvironmentInternal(tx, publicKeyBase64, input, writes, undefined);
+}
+
+export type LockedEnvironmentUpdateInput = Omit<
+  EnvironmentUpdateInput,
+  'environmentId' | 'networkSecrets'
+>;
+
+/**
+ * Package-private update for callers that already hold the organization
+ * FOR SHARE lock and the environment FOR UPDATE lock. The environment id is
+ * derived from the locked row, and network secret writes are omitted so no
+ * external SSM I/O runs while the locks are held.
+ */
+export async function updateLockedEnvironment(
+  tx: EnvironmentTransaction,
+  publicKeyBase64: string,
+  input: LockedEnvironmentUpdateInput,
+  lockedEnvironment: CloudAgentEnvironment
+): Promise<{ configurationRevision: number }> {
+  return updateEnvironmentInternal(
+    tx,
+    publicKeyBase64,
+    { ...input, environmentId: lockedEnvironment.id },
+    undefined,
+    lockedEnvironment
+  );
 }
 
 export async function deleteEnvironment(

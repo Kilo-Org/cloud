@@ -101,6 +101,22 @@ describe('hosted workspace profiles', () => {
     expect(mocks.hasOrganizationAccess).not.toHaveBeenCalled();
   });
 
+  it('admits a bound organization in another case', async () => {
+    await expect(
+      caller(organizationId).listHostedWorkspaceProfiles({
+        kilocodeOrganizationId: organizationId.toUpperCase(),
+      })
+    ).resolves.toMatchObject({ personalProfiles: [] });
+    expect(mocks.hasOrganizationAccess).toHaveBeenCalledWith(expect.anything(), {
+      kiloUserId: userId,
+      organizationId,
+    });
+    expect(mocks.listProfileMetadata).toHaveBeenCalledWith(expect.anything(), {
+      type: 'organization',
+      id: organizationId,
+    });
+  });
+
   it('hides personal profiles from an organization-bound legacy token', async () => {
     const result = await caller(organizationId).listHostedWorkspaceProfiles({
       kilocodeOrganizationId: organizationId,

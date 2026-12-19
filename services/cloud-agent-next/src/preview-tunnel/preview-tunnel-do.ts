@@ -39,12 +39,14 @@ import {
 import type { Env } from '../types.js';
 import {
   checkUtsSocketRevocation,
-  nextUtsSocketAlarm,
+  nextUtsLivenessAlarm,
   revalidateUtsSocket,
   utsSocketAuthorizationExpired,
   utsSocketRecheckDue,
   utsSocketUncheckedGap,
   type UtsSocketLivenessState,
+  type UtsSocketRecord,
+  type UtsSocketRevocationOutcome,
 } from '../uts-socket-revocation.js';
 import {
   BROWSER_TAG,
@@ -53,7 +55,6 @@ import {
   browserStreamId,
   offeredProtocols,
   readBrowserAttachment,
-  readBrowserExpiry,
   readTunnelSeq,
   streamTag,
   writeTunnelSeq,
@@ -156,6 +157,13 @@ function sendQuietly(socket: WebSocket, data: string | Uint8Array): void {
   }
 }
 
+function nextBrowserDeadline(expiresAtMs: number | undefined, uts: UtsSocketLivenessState): number {
+  let at = expiresAtMs ?? Infinity;
+  const utsAlarm = nextUtsLivenessAlarm(uts);
+  if (utsAlarm !== null) at = Math.min(at, utsAlarm);
+  return at;
+}
+
 /**
  * The preview tunnel of one allocation, named `<sandboxId>:<allocationId>`.
  * The wrapper connects one binary WebSocket after the Worker admits it; each
@@ -177,6 +185,10 @@ export class PreviewTunnel extends DurableObject<Env> {
   private readonly releasedBrowsers = new WeakSet<WebSocket>();
   private readonly browserMeta = new WeakMap<WebSocket, BrowserSocketEntry>();
   private readonly browsersByStream = new Map<number, WebSocket>();
+  private readonly utsChecks = new Map<string, Promise<UtsSocketRevocationOutcome>>();
+  private armedAlarmAtMs: number | null = null;
+  private alarmEpoch = 0;
+  private alarmArmQueue: Promise<void> = Promise.resolve();
   private readonly demand = new TunnelDemand<TunnelState>({
     request: () => this.requestTunnel(),
     waitMs: () => this.limits.connectWaitMs,
@@ -217,27 +229,110 @@ export class PreviewTunnel extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
-    await Promise.all(
-      this.ctx.getWebSockets(BROWSER_TAG).map(socket => this.browserMayRelay(socket))
-    );
+    this.alarmEpoch += 1;
+    this.armedAlarmAtMs = null;
+    const now = Date.now();
+    const browsers: WebSocket[] = [];
+    let utsDue = false;
+    for (const socket of [...this.browsersByStream.values()]) {
+      const entry = this.browserMeta.get(socket);
+      if (entry === undefined) continue;
+      if (socket.readyState !== WebSocket.OPEN || this.releasedBrowsers.has(socket)) continue;
+      if (entry.expiresAtMs !== undefined && entry.expiresAtMs <= now) {
+        this.onSocketClosed(socket, 1008, 'Preview session expired');
+        continue;
+      }
+      const uts = entry.uts;
+      if (
+        uts.utsSid !== undefined &&
+        (utsSocketAuthorizationExpired(uts, now) ||
+          utsSocketUncheckedGap(uts, now) ||
+          utsSocketRecheckDue(uts, now))
+      )
+        utsDue = true;
+      browsers.push(socket);
+    }
+    // Staggered UTS sockets coalesce onto one revocation recheck when any is due,
+    // while a stale tick with nothing due leaves healthy sockets untouched.
+    await Promise.all(browsers.map(socket => this.browserMayRelay(socket, utsDue)));
     await this.armBrowserAlarm();
   }
 
-  private async armBrowserAlarm(): Promise<void> {
-    const browsers = this.ctx.getWebSockets(BROWSER_TAG);
-    let next = nextUtsSocketAlarm(browsers) ?? Infinity;
-    for (const socket of browsers) {
+  private nextBrowserAlarm(): number {
+    let next = Infinity;
+    for (const socket of this.browsersByStream.values()) {
       if (socket.readyState !== WebSocket.OPEN || this.releasedBrowsers.has(socket)) continue;
-      const expiry = this.browserMeta.get(socket)?.expiresAtMs ?? readBrowserExpiry(socket);
-      next = Math.min(next, expiry ?? Infinity);
+      const entry = this.browserMeta.get(socket);
+      if (entry === undefined) continue;
+      next = Math.min(next, nextBrowserDeadline(entry.expiresAtMs, entry.uts));
     }
-    if (Number.isFinite(next)) {
-      const existing = await this.ctx.storage.getAlarm();
-      if (existing === null || next < existing) await this.ctx.storage.setAlarm(next);
-    }
+    return next;
   }
 
-  private async browserMayRelay(socket: WebSocket): Promise<boolean> {
+  private armBrowserAlarm(candidateAt?: number): Promise<void> {
+    const epoch = this.alarmEpoch;
+    const run = this.alarmArmQueue.then(() => this.armBrowserAlarmNow(epoch, candidateAt));
+    this.alarmArmQueue = run.catch(() => {});
+    return run;
+  }
+
+  private async armBrowserAlarmNow(epoch: number, candidateAt?: number): Promise<void> {
+    if (epoch !== this.alarmEpoch) return;
+    let next: number;
+    if (candidateAt === undefined) {
+      next = this.nextBrowserAlarm();
+    } else {
+      if (this.armedAlarmAtMs !== null && this.armedAlarmAtMs <= candidateAt) return;
+      next = candidateAt;
+    }
+    if (!Number.isFinite(next)) return;
+    if (this.armedAlarmAtMs !== null && this.armedAlarmAtMs <= next) return;
+    const existing = await this.ctx.storage.getAlarm();
+    if (epoch !== this.alarmEpoch) return;
+    if (existing !== null && existing <= next) {
+      this.armedAlarmAtMs = existing;
+      return;
+    }
+    await this.ctx.storage.setAlarm(next);
+    if (epoch === this.alarmEpoch) this.armedAlarmAtMs = next;
+  }
+
+  private checkUtsRecord(record: UtsSocketRecord): Promise<UtsSocketRevocationOutcome> {
+    const key = `${record.sub}\0${record.sid}\0${record.issuedAt}\0${record.kid ?? ''}`;
+    const existing = this.utsChecks.get(key);
+    if (existing !== undefined) return existing;
+    const pending = checkUtsSocketRevocation(
+      this.env,
+      promise => this.ctx.waitUntil(promise),
+      record
+    ).then(
+      outcome => {
+        this.utsChecks.delete(key);
+        return outcome;
+      },
+      error => {
+        this.utsChecks.delete(key);
+        throw error;
+      }
+    );
+    this.utsChecks.set(key, pending);
+    return pending;
+  }
+
+  private persistBrowserUtsPatch(
+    socket: WebSocket,
+    entry: BrowserSocketEntry,
+    patch: Pick<UtsSocketLivenessState, 'utsRevocationCheckedAt'>
+  ): void {
+    entry.uts = { ...entry.uts, ...patch };
+    socket.serializeAttachment({
+      tunnelSeq: entry.tunnelSeq,
+      expiresAtMs: entry.expiresAtMs,
+      ...entry.uts,
+    });
+  }
+
+  private async browserMayRelay(socket: WebSocket, forceUtsRecheck = false): Promise<boolean> {
     if (socket.readyState !== WebSocket.OPEN || this.releasedBrowsers.has(socket)) return false;
     const entry = this.browserMeta.get(socket);
     if (entry === undefined) return false;
@@ -249,6 +344,7 @@ export class PreviewTunnel extends DurableObject<Env> {
     const uts = entry.uts;
     if (uts.utsSid === undefined) return true;
     if (
+      !forceUtsRecheck &&
       !utsSocketAuthorizationExpired(uts, now) &&
       !utsSocketUncheckedGap(uts, now) &&
       !utsSocketRecheckDue(uts, now)
@@ -257,13 +353,13 @@ export class PreviewTunnel extends DurableObject<Env> {
     const live = await revalidateUtsSocket(
       socket,
       uts,
-      record => checkUtsSocketRevocation(this.env, promise => this.ctx.waitUntil(promise), record),
-      (code, reason) => this.onSocketClosed(socket, code, reason)
+      record => this.checkUtsRecord(record),
+      (code, reason) => this.onSocketClosed(socket, code, reason),
+      {
+        force: forceUtsRecheck,
+        persist: patch => this.persistBrowserUtsPatch(socket, entry, patch),
+      }
     );
-    if (live) {
-      const refreshed = readBrowserAttachment(socket);
-      if (refreshed !== null) entry.uts = refreshed.uts;
-    }
     return live;
   }
 
@@ -445,6 +541,7 @@ export class PreviewTunnel extends DurableObject<Env> {
     if (!(await this.webSocketSlots.acquire())) return previewTunnelFailureResponse('busy');
     let release: (() => void) | null = () => this.webSocketSlots.release();
     let closeAcceptedBrowser: ((code?: number, reason?: string) => void) | undefined;
+    let candidateAlarmAt: number | undefined;
     try {
       const opened = await this.openStream(
         tunnel => {
@@ -460,6 +557,7 @@ export class PreviewTunnel extends DurableObject<Env> {
                 this.onSocketClosed(socket, code, reason);
               const attachment = writeTunnelSeq(socket, tunnel.seq, expiresAtMs, parent);
               this.rememberBrowser(socket, id, attachment);
+              candidateAlarmAt = nextBrowserDeadline(attachment.expiresAtMs, attachment.uts);
               const headers = new Headers();
               if (protocol !== '') headers.set('Sec-WebSocket-Protocol', protocol);
               return new Response(null, { status: 101, webSocket: pair[0], headers });
@@ -483,7 +581,8 @@ export class PreviewTunnel extends DurableObject<Env> {
           return new Response('Preview session expired', { status: 401 });
         }
         try {
-          await this.armBrowserAlarm();
+          if (candidateAlarmAt === undefined) await this.armBrowserAlarm();
+          else if (Number.isFinite(candidateAlarmAt)) await this.armBrowserAlarm(candidateAlarmAt);
         } catch (error) {
           closeAcceptedBrowser?.();
           logger

@@ -106,7 +106,9 @@ export async function GET(request: NextRequest): Promise<Response> {
       const scopeMatches = (row: BrowserContinuation) =>
         row.facts === null && row.user_id === reauthSubject;
       const consumed = await consumeBrowserContinuation(state, authority, 'uts_start', 'issue', {
-        onClaim: row => (scopeMatches(row) ? operation : null),
+        operation,
+        facts: null,
+        userId: reauthSubject,
       });
       if (consumed === undefined) {
         const pending = await readBrowserContinuation(state, 'uts_start');

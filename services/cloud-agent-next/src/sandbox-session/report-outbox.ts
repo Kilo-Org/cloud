@@ -9,6 +9,12 @@ export const REPORT_ANCHOR_KEY = 'report_anchor';
 export const REPORT_ENQUEUE_MAX_ATTEMPTS = 5;
 export const REPORT_ENQUEUE_RETRY_MS = 30_000;
 export const REPORT_OUTBOX_MAX_ENTRIES = 50;
+export const REPORT_OUTBOX_INDEX_MAX_ENTRIES = REPORT_OUTBOX_MAX_ENTRIES;
+export const REPORT_OUTBOX_INDEX_TTL_MS = 5_000;
+
+type IndexedReportMeta =
+  | { valid: true; obligationId: string; attempts: number; dueAt: number }
+  | { valid: false };
 
 type ReportQueue = Pick<Queue<CloudAgentQueueReport>, 'send'>;
 type ReportStorage = Pick<DurableObjectStorage, 'kv'>;
@@ -38,20 +44,21 @@ export type ReportOutbox = {
   pendingCount(): number;
   nextDueAt(): number | undefined;
   repair(now?: number): Promise<void>;
+  invalidate(): void;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-export function parsePendingRunReport(value: unknown): PendingRunReport | undefined {
+function readPendingReportEnvelope(
+  value: unknown
+): Extract<IndexedReportMeta, { valid: true }> | undefined {
   if (!isRecord(value)) return undefined;
-  const parsed = CloudAgentQueueReportSchema.safeParse(value.report);
   const obligationId = value.obligationId;
   const attempts = value.attempts;
   const dueAt = value.dueAt;
   if (
-    !parsed.success ||
     typeof obligationId !== 'string' ||
     obligationId.length === 0 ||
     typeof attempts !== 'number' ||
@@ -63,7 +70,31 @@ export function parsePendingRunReport(value: unknown): PendingRunReport | undefi
   ) {
     return undefined;
   }
-  return { report: parsed.data, obligationId, attempts, dueAt };
+  return { valid: true, obligationId, attempts, dueAt };
+}
+
+function indexedMeta(parsed: PendingRunReport | undefined): IndexedReportMeta {
+  if (!parsed) return { valid: false };
+  return {
+    valid: true,
+    obligationId: parsed.obligationId,
+    attempts: parsed.attempts,
+    dueAt: parsed.dueAt,
+  };
+}
+
+export function parsePendingRunReport(value: unknown): PendingRunReport | undefined {
+  if (!isRecord(value)) return undefined;
+  const envelope = readPendingReportEnvelope(value);
+  if (!envelope) return undefined;
+  const parsed = CloudAgentQueueReportSchema.safeParse(value.report);
+  if (!parsed.success) return undefined;
+  return {
+    report: parsed.data,
+    obligationId: envelope.obligationId,
+    attempts: envelope.attempts,
+    dueAt: envelope.dueAt,
+  };
 }
 
 export function reportOutboxKey(messageId: string): string {
@@ -97,14 +128,72 @@ export function createReportOutbox(dependencies: ReportOutboxDependencies): Repo
   const { storage, getQueue } = dependencies;
   const createObligationId = dependencies.createObligationId ?? (() => crypto.randomUUID());
   let repairInFlight: Promise<void> | undefined;
+  let generation = 0;
+  let metadataIndex:
+    | { entries: Map<string, IndexedReportMeta>; builtAt: number; generation: number }
+    | undefined;
 
-  function pendingEntries(): Array<[string, PendingRunReport | undefined]> {
-    return Array.from(storage.kv.list<unknown>({ prefix: REPORT_OUTBOX_PREFIX })).map(
-      ([key, value]) => [key, parsePendingRunReport(value)]
-    );
+  function currentIndex(): Map<string, IndexedReportMeta> | undefined {
+    const now = Date.now();
+    if (metadataIndex) {
+      if (
+        metadataIndex.generation === generation &&
+        now >= metadataIndex.builtAt &&
+        now - metadataIndex.builtAt <= REPORT_OUTBOX_INDEX_TTL_MS
+      ) {
+        return metadataIndex.entries;
+      }
+      metadataIndex = undefined;
+    }
+    const rawEntries = Array.from(storage.kv.list<unknown>({ prefix: REPORT_OUTBOX_PREFIX }));
+    if (rawEntries.length > REPORT_OUTBOX_INDEX_MAX_ENTRIES) return undefined;
+    const entries = new Map<string, IndexedReportMeta>();
+    for (const [key, value] of rawEntries) {
+      entries.set(key, indexedMeta(parsePendingRunReport(value)));
+    }
+    metadataIndex = { entries, builtAt: now, generation };
+    return entries;
+  }
+
+  function indexEntriesFor(expectedGeneration: number): Map<string, IndexedReportMeta> | undefined {
+    if (expectedGeneration !== generation) return undefined;
+    if (!metadataIndex || metadataIndex.generation !== expectedGeneration) return undefined;
+    return metadataIndex.entries;
+  }
+
+  function setIndexedMeta(
+    key: string,
+    meta: IndexedReportMeta,
+    expectedGeneration = generation
+  ): void {
+    indexEntriesFor(expectedGeneration)?.set(key, meta);
+  }
+
+  function removeIndexedMeta(key: string): void {
+    metadataIndex?.entries.delete(key);
   }
 
   function enforceEntryCap(targetKey: string): void {
+    const index = currentIndex();
+    if (index) {
+      if (index.size < REPORT_OUTBOX_MAX_ENTRIES) return;
+      if (index.has(targetKey)) return;
+      let evictedKey: string | undefined;
+      let greatestDueAt = Number.NEGATIVE_INFINITY;
+      for (const [key, meta] of index) {
+        if (key === targetKey) continue;
+        const dueAt = meta.valid ? meta.dueAt : Number.MAX_SAFE_INTEGER;
+        if (evictedKey === undefined || dueAt > greatestDueAt) {
+          evictedKey = key;
+          greatestDueAt = dueAt;
+        }
+      }
+      if (evictedKey === undefined) return;
+      logger.withFields({ key: evictedKey }).warn('Cloud Agent report outbox entry evicted');
+      storage.kv.delete(evictedKey);
+      index.delete(evictedKey);
+      return;
+    }
     const entries = Array.from(storage.kv.list<unknown>({ prefix: REPORT_OUTBOX_PREFIX }));
     if (entries.length < REPORT_OUTBOX_MAX_ENTRIES) return;
     if (entries.some(([key]) => key === targetKey)) return;
@@ -122,28 +211,44 @@ export function createReportOutbox(dependencies: ReportOutboxDependencies): Repo
   function record(report: CloudAgentQueueReport): void {
     const key = reportOutboxKey(report.run.messageId);
     enforceEntryCap(key);
+    const obligationId = createObligationId();
+    const dueAt = Date.now();
     storage.kv.put<PendingRunReport>(key, {
       report: structuredClone(report),
-      obligationId: createObligationId(),
+      obligationId,
       attempts: 0,
-      dueAt: Date.now(),
+      dueAt,
     });
+    setIndexedMeta(key, { valid: true, obligationId, attempts: 0, dueAt });
   }
 
   function pendingCount(): number {
-    return pendingEntries().length;
+    const index = currentIndex();
+    if (index) return index.size;
+    return Array.from(storage.kv.list<unknown>({ prefix: REPORT_OUTBOX_PREFIX })).length;
+  }
+
+  function nextDueFrom(metas: Iterable<IndexedReportMeta>): number | undefined {
+    const now = Date.now();
+    let next: number | undefined;
+    for (const meta of metas) {
+      if (!meta.valid || meta.attempts >= REPORT_ENQUEUE_MAX_ATTEMPTS) {
+        next = Math.min(next ?? now, now);
+        continue;
+      }
+      next = Math.min(next ?? meta.dueAt, meta.dueAt);
+    }
+    return next;
   }
 
   function nextDueAt(): number | undefined {
-    let next: number | undefined;
-    for (const [, pending] of pendingEntries()) {
-      if (!pending || pending.attempts >= REPORT_ENQUEUE_MAX_ATTEMPTS) {
-        next = Math.min(next ?? Date.now(), Date.now());
-        continue;
-      }
-      next = Math.min(next ?? pending.dueAt, pending.dueAt);
-    }
-    return next;
+    const index = currentIndex();
+    if (index) return nextDueFrom(index.values());
+    return nextDueFrom(
+      Array.from(storage.kv.list<unknown>({ prefix: REPORT_OUTBOX_PREFIX }), ([, value]) =>
+        indexedMeta(parsePendingRunReport(value))
+      )
+    );
   }
 
   function logFailure(
@@ -164,57 +269,73 @@ export function createReportOutbox(dependencies: ReportOutboxDependencies): Repo
       );
   }
 
-  /**
-   * Reserves the next attempt only when the stored obligation identity still
-   * matches the one being processed, so a newer snapshot recorded meanwhile —
-   * even one that re-created the key after eviction — is never overwritten.
-   */
-  function reserveIfUnchanged(
+  function reserveAttempt(
     key: string,
     parsed: PendingRunReport,
     attempts: number,
-    now: number
+    now: number,
+    expectedGeneration: number
   ): boolean {
-    const current = parsePendingRunReport(storage.kv.get<unknown>(key));
-    if (current?.obligationId !== parsed.obligationId) return false;
-    storage.kv.put<PendingRunReport>(key, {
-      ...parsed,
-      attempts,
-      dueAt: now + REPORT_ENQUEUE_RETRY_MS,
-    });
+    if (expectedGeneration !== generation) return false;
+    const dueAt = now + REPORT_ENQUEUE_RETRY_MS;
+    storage.kv.put<PendingRunReport>(key, { ...parsed, attempts, dueAt });
+    setIndexedMeta(
+      key,
+      { valid: true, obligationId: parsed.obligationId, attempts, dueAt },
+      expectedGeneration
+    );
     return true;
   }
 
   /**
    * Deletes only when the stored obligation identity still matches what was
-   * processed. Passing `undefined` deletes only an entry that is still
-   * invalid/absent.
+   * processed, so a newer snapshot recorded during `queue.send` is preserved.
    */
-  function deleteIfUnchanged(key: string, expected: PendingRunReport | undefined): boolean {
-    const current = parsePendingRunReport(storage.kv.get<unknown>(key));
-    if (current === undefined) {
-      if (expected !== undefined) return false;
+  function deleteIfUnchanged(key: string, expected: PendingRunReport): boolean {
+    const current = storage.kv.get<unknown>(key);
+    const envelope = readPendingReportEnvelope(current);
+    if (envelope !== undefined && envelope.obligationId === expected.obligationId) {
       storage.kv.delete(key);
-      return true;
-    }
-    if (expected !== undefined && current.obligationId === expected.obligationId) {
-      storage.kv.delete(key);
+      removeIndexedMeta(key);
       return true;
     }
     return false;
   }
 
   async function runRepair(now: number): Promise<void> {
-    const keys = Array.from(
-      storage.kv.list<unknown>({ prefix: REPORT_OUTBOX_PREFIX }),
-      ([key]) => key
-    );
+    const repairGeneration = generation;
+    const initialIndex = currentIndex();
+    if (initialIndex && initialIndex.size === 0) return;
+    const keys = initialIndex
+      ? Array.from(initialIndex.keys())
+      : Array.from(storage.kv.list<unknown>({ prefix: REPORT_OUTBOX_PREFIX }), ([key]) => key);
+    if (keys.length === 0) return;
     for (const key of keys) {
+      if (repairGeneration !== generation) return;
       // Re-read each iteration: a previous entry's `await send` can span a
-      // `record` that replaces this key with a newer obligation.
-      const parsed = parsePendingRunReport(storage.kv.get<unknown>(key));
+      // `record` that replaces this key with a newer obligation, and a rebuilt
+      // index can hold newer metadata for the key. Point lookups also observe
+      // direct storage mutations to existing entries.
+      const raw = storage.kv.get<unknown>(key);
+      const envelope = readPendingReportEnvelope(raw);
+      const index = indexEntriesFor(repairGeneration);
+      const cachedMeta = index?.get(key);
+      const mustParse =
+        index === undefined ||
+        envelope === undefined ||
+        (cachedMeta !== undefined && !cachedMeta.valid) ||
+        envelope.attempts >= REPORT_ENQUEUE_MAX_ATTEMPTS ||
+        envelope.dueAt <= now;
+      if (!mustParse) {
+        if (envelope) setIndexedMeta(key, envelope, repairGeneration);
+        continue;
+      }
+      const parsed = parsePendingRunReport(raw);
+      if (index) setIndexedMeta(key, indexedMeta(parsed), repairGeneration);
       if (parsed === undefined) {
-        if (deleteIfUnchanged(key, undefined)) {
+        storage.kv.delete(key);
+        removeIndexedMeta(key);
+        if (raw !== undefined) {
           logger
             .withFields({ keyPrefix: REPORT_OUTBOX_PREFIX })
             .error('Invalid report outbox entry');
@@ -230,7 +351,7 @@ export function createReportOutbox(dependencies: ReportOutboxDependencies): Repo
 
       const attempts = parsed.attempts + 1;
       const abandoned = attempts >= REPORT_ENQUEUE_MAX_ATTEMPTS;
-      if (!reserveIfUnchanged(key, parsed, attempts, now)) continue;
+      if (!reserveAttempt(key, parsed, attempts, now, repairGeneration)) return;
 
       const queue = getQueue();
       if (!queue) {
@@ -258,10 +379,16 @@ export function createReportOutbox(dependencies: ReportOutboxDependencies): Repo
     return pending;
   }
 
+  function invalidate(): void {
+    generation++;
+    metadataIndex = undefined;
+  }
+
   return {
     record,
     pendingCount,
     nextDueAt,
     repair,
+    invalidate,
   };
 }

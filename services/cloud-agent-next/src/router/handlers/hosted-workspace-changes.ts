@@ -184,22 +184,24 @@ function buildComparisons(
   }
   const groups = snapshot.repositories.map(repository => ({
     repository,
+    identity: repositoryIdentity(repository),
+    prefix: repository.path === '' ? '' : `${repository.path}/`,
     files: [] as SnapshotFile[],
   }));
+  const matchers = groups
+    .slice()
+    .sort((a, b) => b.repository.path.length - a.repository.path.length);
   for (const file of snapshot.files) {
-    const owner = snapshot.repositories
-      .filter(repository => repository.path === '' || file.path.startsWith(`${repository.path}/`))
-      .sort((a, b) => b.path.length - a.path.length)[0];
-    const group = groups.find(candidate => candidate.repository === owner);
-    if (owner === undefined || group === undefined) return null;
+    const group = matchers.find(candidate => file.path.startsWith(candidate.prefix));
+    if (group === undefined) return null;
     group.files.push(file);
   }
-  return groups.map(({ repository, files }) => ({
-    repository: repositoryIdentity(repository),
+  return groups.map(({ repository, identity, files }) => ({
+    repository: identity,
     comparison: repository.comparison,
     truncated: snapshot.truncated || repository.truncated,
     files: files.map(file =>
-      projectFile(file, byIdentity.get(worktreeFileIdentity(file)), repositoryIdentity(repository))
+      projectFile(file, byIdentity.get(worktreeFileIdentity(file)), identity)
     ),
   }));
 }

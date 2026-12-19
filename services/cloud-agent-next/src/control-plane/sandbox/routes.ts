@@ -537,13 +537,17 @@ export async function failCurrentAttempt(
 }
 
 /**
- * The route reason for a GitHub denial. The three installation-lookup denials
- * name one account fix, so they share the repository-access reason; the
+ * The route reason for a GitHub denial. `integration_mismatch` fires when the
+ * session's pinned GitHub connection is no longer valid for the repository (for
+ * example after reinstalling the app or removing the repository from the
+ * installation), so it gets its own reason with guidance for both cases; the
+ * other installation-lookup denials share the repository-access reason, and
  * capability denials keep their own reasons.
  */
 function githubDenialFailureReason(
   reason: GitHubCapabilityDenialReason
 ): ControlPlaneFailureReason {
+  if (reason === 'integration_mismatch') return 'github_integration_mismatch';
   return isGitHubRepositoryAccessDenialReason(reason) ? 'github_repository_access_denied' : reason;
 }
 
@@ -589,18 +593,21 @@ export function grantIssueFailure(
     return { reason: 'credential_upgrade_required', stage: 'credential_upgrade_required' };
   }
   if (error instanceof EnvironmentMemberCredentialError) {
-    // A member's bounded capability denial keeps the member stage and its own
-    // reason. A lookup denial names a repository of the environment rather than
-    // the route's repository, so it keeps the existing repository-access reason.
+    // A member's bounded capability denial or integration mismatch keeps the
+    // member stage and its own reason. Other lookup denials name a repository
+    // of the environment rather than the route's repository, so they keep the
+    // existing repository-access reason.
     const deniedReason =
       error.cause instanceof ScmCapabilityIssueError
         ? error.cause.githubCapabilityDenialReason
         : undefined;
     return {
       reason:
-        deniedReason === undefined || isGitHubRepositoryAccessDenialReason(deniedReason)
-          ? 'repository_access_failed'
-          : deniedReason,
+        deniedReason === 'integration_mismatch'
+          ? 'github_integration_mismatch'
+          : deniedReason === undefined || isGitHubRepositoryAccessDenialReason(deniedReason)
+            ? 'repository_access_failed'
+            : deniedReason,
       stage: memberCredentialFailureStage(error),
     };
   }

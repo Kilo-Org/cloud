@@ -240,6 +240,14 @@ export type NativeEventProjection = {
   changed: NativeSnapshotMessage[] | undefined;
 };
 
+export type NativeEventProjectionOptions = {
+  /**
+   * Mutate a caller-owned `messages` array in place after validation instead of copying it.
+   * Defaults to false, preserving immutable projection.
+   */
+  mutable?: boolean;
+};
+
 /**
  * Project one native frame, reporting the entries a common frame touched so a caller pays for
  * the delta instead of the transcript.
@@ -247,7 +255,8 @@ export type NativeEventProjection = {
 export function projectNativeEvent(
   messages: NativeSnapshotMessage[],
   frame: NativeEvent,
-  session?: NativeSnapshotSession
+  session?: NativeSnapshotSession,
+  options?: NativeEventProjectionOptions
 ): NativeEventProjection {
   if (!nativeDataSchemas.has(frame.type)) return { messages, changed: [] };
   const event = readNativeEvent(frame);
@@ -510,8 +519,7 @@ export function projectNativeEvent(
       changed: undefined,
     };
   }
-  const changed: NativeSnapshotMessage[] = [];
-  let replaced: NativeSnapshotMessage[] | undefined;
+  const mutable = options?.mutable === true;
   const update = (item: NativeSnapshotMessage): NativeSnapshotMessage => {
     if (item.message.id !== messageID || item.message.type !== 'assistant') return item;
     const message = item.message;
@@ -722,16 +730,20 @@ export function projectNativeEvent(
     if (frame.type === 'session.message.content.updated') delete updated.partOrdinals;
     return updated;
   };
-  for (let index = 0; index < messages.length; index++) {
+  for (let index = messages.length - 1; index >= 0; index--) {
     const item = messages[index];
-    if (!item) continue;
+    if (!item || item.message.id !== messageID || item.message.type !== 'assistant') continue;
     const updated = update(item);
-    if (updated === item) continue;
-    replaced ??= messages.slice();
+    if (updated === item) return { messages, changed: [] };
+    if (mutable) {
+      messages[index] = updated;
+      return { messages, changed: [updated] };
+    }
+    const replaced = messages.slice();
     replaced[index] = updated;
-    changed.push(updated);
+    return { messages: replaced, changed: [updated] };
   }
-  return { messages: replaced ?? messages, changed };
+  return { messages, changed: [] };
 }
 
 /** Native public events use the runtime's message-updater semantics, not Cloud cursors. */

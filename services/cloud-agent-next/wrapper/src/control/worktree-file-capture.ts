@@ -54,12 +54,8 @@ async function assertCanonicalParents(
   const deepest = existing[existing.length - 1].path;
   const resolved = await realpath(deepest);
   if (resolved !== deepest) throw new WorktreeFileCaptureError(reason);
-  if (existing.every(parent => isCanonicalAncestor(parent.path, deepest))) return;
-  for (const parent of existing) {
-    if (parent.path === deepest) continue;
-    if ((await realpath(parent.path)) !== parent.path) {
-      throw new WorktreeFileCaptureError(reason);
-    }
+  if (!existing.every(parent => isCanonicalAncestor(parent.path, deepest))) {
+    throw new WorktreeFileCaptureError(reason);
   }
 }
 

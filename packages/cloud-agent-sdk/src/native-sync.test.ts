@@ -889,6 +889,87 @@ test('recovery runs beside live events and reapplies frames newer than its snaps
   connection.close();
 });
 
+test('recovery replay copies snapshot messages once and preserves frozen snapshots', async () => {
+  snapshot.mockResolvedValueOnce(incomplete(5));
+  const { client } = fixture();
+  let state: NativeSessionState | undefined;
+  const connection = client.connectSession('ses_a', value => {
+    state = value;
+  });
+  await flush();
+  const socket = connectedSocket();
+  socket.frame('hello', hello(true), 3);
+  await flush();
+  const delta = (seq: number, syncPosition: number, text: string) =>
+    socket.frame(
+      'session.text.delta',
+      { syncPosition, data: { data: { assistantMessageID: 'msg_m', ordinal: 0, delta: text } } },
+      seq,
+      'events'
+    );
+  delta(4, 5, 'start');
+  await flush();
+  const guard = Array.from({ length: 39 }, (_, index) => ({
+    message: {
+      id: `msg_guard_${index}`,
+      type: 'user' as const,
+      text: 'unrelated',
+      time: { created: index },
+    },
+    seq: index,
+  }));
+  const transcriptMessages = Object.freeze([
+    ...guard,
+    {
+      message: {
+        id: 'msg_m',
+        type: 'assistant' as const,
+        time: { created: 1 },
+        content: [{ type: 'text' as const, text: 'done' }],
+      },
+      seq: 40,
+      incomplete: true,
+    },
+  ]);
+  let release: (value: NativeSnapshot) => void = () => {};
+  snapshot.mockReturnValueOnce(
+    new Promise<NativeSnapshot>(resolve => {
+      release = resolve;
+    })
+  );
+  await jest.advanceTimersByTimeAsync(250);
+  for (let index = 0; index < 5; index++)
+    delta(5 + index, 7 + index, index === 0 ? ' more' : ` ${index}`);
+  await flush();
+  const originalSlice = Array.prototype.slice;
+  let copies = 0;
+  const sliceSpy = jest.spyOn(Array.prototype, 'slice').mockImplementation(function (
+    this: unknown[],
+    ...args: unknown[]
+  ) {
+    if (this.length === transcriptMessages.length && args.length === 0) copies++;
+    return Reflect.apply(originalSlice, this, args);
+  });
+  try {
+    release({
+      position: 6,
+      revision: 2,
+      session: sessionMetadata,
+      entities: [],
+      messages: transcriptMessages as unknown as NativeSnapshot['messages'],
+    });
+    await flush();
+  } finally {
+    sliceSpy.mockRestore();
+  }
+  expect(copies).toBeLessThanOrEqual(1);
+  expect(transcriptMessages).toHaveLength(40);
+  expect(state?.messages.at(-1)?.message.content).toEqual([
+    { type: 'text', text: 'done more 1 2 3 4' },
+  ]);
+  connection.close();
+});
+
 test('a transient recovery read keeps the remaining attempts', async () => {
   snapshot
     .mockResolvedValueOnce(incomplete(5))

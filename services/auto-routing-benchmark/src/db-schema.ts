@@ -241,6 +241,11 @@ export const caseResults = sqliteTable(
   // (count/fetch by run); no separate run_id index is needed.
   table => [
     primaryKey({ columns: [table.run_id, table.model, table.variant, table.case_id, table.rep] }),
+    // Slot-keyed reuse/adoption: seek compatible draws for one exact pair directly
+    // instead of scanning historical runs. Partial so tiny/errored rows stay out.
+    index('IX_case_results_slot')
+      .on(table.model, table.variant, table.rep, table.case_id, table.run_id)
+      .where(sql`${table.error} IS NULL AND ${table.timed_out} = 0 AND ${table.exit_code} = 0`),
   ]
 );
 
@@ -261,6 +266,14 @@ export const pendingDeciderOutputs = sqliteTable(
   },
   table => [
     primaryKey({ columns: [table.run_id, table.model, table.variant, table.case_id, table.rep] }),
+    // Slot-keyed pending-output reuse/adoption, the twin of IX_case_results_slot.
+    index('IX_pending_decider_outputs_slot').on(
+      table.model,
+      table.variant,
+      table.rep,
+      table.case_id,
+      table.run_id
+    ),
   ]
 );
 
@@ -968,6 +981,11 @@ export const paidBenchmarkRequestCases = sqliteTable(
     index('IX_paid_benchmark_request_cases_case')
       .on(table.engine_identity, table.model, table.variant, table.rep, table.case_id)
       .where(sql`${table.status} IN ('queued', 'running')`),
+    // Late-usable promotion: find the exact failed display rows for a canonical slot
+    // without scanning a whole request.
+    index('IX_paid_benchmark_request_cases_failed_case')
+      .on(table.engine_identity, table.model, table.variant, table.rep, table.case_id)
+      .where(sql`${table.status} = 'failed'`),
     // Pair-scoped reconciliation: request, pair, then the status/reason columns the
     // EXISTS/NOT EXISTS pair probes read. Covering, so each probe stops at one row.
     index('IX_paid_benchmark_request_cases_pair').on(
@@ -979,6 +997,15 @@ export const paidBenchmarkRequestCases = sqliteTable(
     ),
   ]
 );
+
+/**
+ * One-time queue of requests whose historical display rows may predate incremental terminal
+ * propagation. Migration 0046 stages the request ids; the scheduled reconcile drains a
+ * bounded page per tick with each request's own display sync batch.
+ */
+export const paidBenchmarkDisplayBackfill = sqliteTable('paid_benchmark_display_backfill', {
+  request_id: text('request_id').primaryKey(),
+});
 
 /**
  * The cross-run case-key claim fence: one row per (engine identity, model, variant,

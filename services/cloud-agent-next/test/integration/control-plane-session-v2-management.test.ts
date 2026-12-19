@@ -1266,14 +1266,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
           stream_event_type: 'kilocode',
           payload: created(firstChild, ownKilo, '/workspace/app'),
           timestamp: 1,
-        },
-        // A repeat update of the same child must not duplicate the lineage.
-        {
-          execution_id: '',
-          session_id: sessionId,
-          stream_event_type: 'kilocode',
-          payload: created(firstChild, ownKilo, '/workspace/app'),
-          timestamp: 2,
+          entity_id: `session/${firstChild}`,
         },
         // A child in another directory is not part of this worktree.
         {
@@ -1282,6 +1275,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
           stream_event_type: 'kilocode',
           payload: created(secondChild, ownKilo, '/workspace/other'),
           timestamp: 3,
+          entity_id: `session/${secondChild}`,
         },
         // The session's own Kilo session is excluded.
         {
@@ -1290,8 +1284,27 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
           stream_event_type: 'kilocode',
           payload: created(ownKilo, firstChild, '/workspace/app'),
           timestamp: 4,
+          entity_id: `session/${ownKilo}`,
         },
       ]);
+      // A repeat update of the same child must not duplicate the lineage.
+      await db
+        .insert(events)
+        .values({
+          execution_id: '',
+          session_id: sessionId,
+          stream_event_type: 'kilocode',
+          payload: created(firstChild, ownKilo, '/workspace/app'),
+          timestamp: 2,
+          entity_id: `session/${firstChild}`,
+        })
+        .onConflictDoUpdate({
+          target: events.entity_id,
+          set: {
+            payload: created(firstChild, ownKilo, '/workspace/app'),
+            timestamp: 2,
+          },
+        });
     });
 
     const begin = await stub.beginWorktreeDeletion({

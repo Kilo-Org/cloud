@@ -55,6 +55,7 @@ import { protectedProcedure } from '../auth.js';
 import { Limits, modelIdSchema, RepositoryInputSchema, type RepositoryInput } from '../schemas.js';
 import { verifyWorkspaceIdentity, workspaceIdForSession } from './hosted-workspace-mutations.js';
 import { assertOrganizationMembership } from './organization-membership.js';
+import { sameOrganizationId } from '../../shared/organization-id.js';
 import { preflightSessionCreation, resolveContinuationMode } from './session-creation-preflight.js';
 import { createContinuedWorkspaceSibling, loadWorkspaceSource } from './session-worktree.js';
 import { repositoryInputToSessionRepository } from './session-start.js';
@@ -286,7 +287,7 @@ async function loadContinuationSources(
     }
     if (organizationId === undefined) {
       organizationId = row.organizationId;
-    } else if (organizationId !== row.organizationId) {
+    } else if (!sameOrganizationId(organizationId, row.organizationId)) {
       throw continuationError('organization_mismatch', false);
     }
     sources.push({

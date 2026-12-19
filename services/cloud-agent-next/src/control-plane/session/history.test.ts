@@ -13,7 +13,7 @@ const sessionId = 'workspace_history_test';
 const kiloSessionId = 'ses_202401010000aaaaaaaaaaaaaa';
 const rootKiloSessionId = 'ses_202401010001bbbbbbbbbbbbbb';
 
-type RecordedQuery = { query: string; params: SQLInputValue[] };
+type RecordedQuery = { query: string; params: SQLInputValue[]; yielded: number };
 
 async function fixture() {
   const sqlite = new DatabaseSync(':memory:');
@@ -22,14 +22,34 @@ async function fixture() {
   const storage = {
     sql: {
       exec(query: string, ...params: SQLInputValue[]) {
-        recorded.push({ query, params });
+        const entry: RecordedQuery = { query, params, yielded: 0 };
+        recorded.push(entry);
         const statement = sqlite.prepare(query);
         const columns = statement.columns();
-        const rows = statement.all(...params);
+        let rows: ReturnType<typeof statement.all> | undefined;
+        const allRows = () => {
+          if (rows === undefined) {
+            rows = statement.all(...params);
+            entry.yielded += rows.length;
+          }
+          return rows;
+        };
+        if (columns.length === 0) allRows();
         return {
-          toArray: () => rows,
-          raw: () => ({ toArray: () => rows.map(row => columns.map(column => row[column.name])) }),
-          [Symbol.iterator]: () => rows[Symbol.iterator](),
+          toArray: () => allRows(),
+          raw: () => ({
+            toArray: () => allRows().map(row => columns.map(column => row[column.name])),
+          }),
+          *[Symbol.iterator]() {
+            if (rows !== undefined) {
+              yield* rows;
+              return;
+            }
+            for (const row of statement.iterate(...params)) {
+              entry.yielded += 1;
+              yield row;
+            }
+          },
         };
       },
     },
@@ -84,8 +104,9 @@ async function fixture() {
     partId: string;
     created: number;
     mutationCursor: number;
+    part?: Record<string, unknown>;
   }) => {
-    const { messageId, partId, created, mutationCursor } = input;
+    const { messageId, partId, created, mutationCursor, part } = input;
     db.insert(events)
       .values({
         execution_id: '',
@@ -95,7 +116,7 @@ async function fixture() {
           type: 'message.part.updated',
           event: 'message.part.updated',
           properties: {
-            part: {
+            part: part ?? {
               id: partId,
               sessionID: kiloSessionId,
               messageID: messageId,
@@ -160,7 +181,11 @@ async function fixture() {
       })
       .run();
   };
-  const readPage = (input: { limit?: number; cursor?: string }) => {
+  const readPage = (input: {
+    limit?: number;
+    cursor?: string;
+    toolDisplay?: 'full' | 'preview';
+  }) => {
     recorded.length = 0;
     const page = readSessionMessagesPage({
       db,
@@ -196,9 +221,20 @@ function assertIndexedPlans(recorded: RecordedQuery[], sqlite: DatabaseSync) {
       .all(...params)
       .map(row => String((row as { detail: unknown }).detail));
     expect(details.join('\n')).not.toMatch(/CORRELATED SCALAR SUBQUERY/i);
-    expect(details.join('\n')).not.toMatch(/\bSCAN\s+events\b/i);
+    expect(details.join('\n')).not.toMatch(/\bSCAN\s+(?:events|e)\b/i);
     expect(details.join('\n')).not.toMatch(/idx_events_type/i);
   }
+  const metadata = recorded.find(
+    ({ query }) => /^\s*select\b/i.test(query) && query.includes('json_each(')
+  );
+  expect(metadata).toBeDefined();
+  const metadataPlan = sqlite
+    .prepare(`EXPLAIN QUERY PLAN ${metadata!.query}`)
+    .all(...metadata!.params)
+    .map(row => String((row as { detail: unknown }).detail))
+    .join('\n');
+  expect(metadataPlan).toContain('SEARCH e USING INDEX events_entity_id_unique');
+  expect(metadataPlan).not.toMatch(/TEMP B-TREE/i);
   const removal = recorded.find(
     ({ query }) => query.includes("'message.part.removed'") && query.includes('json_valid')
   );
@@ -328,4 +364,322 @@ it('ignores malformed payloads, entity tombstones, and other-session removals', 
 
   const page = readPage({ limit: 10 });
   expect(page.messages.map(item => item.info.id)).toEqual(['msg_keep']);
+});
+
+it('batches part metadata, info, and payload reads across messages', async () => {
+  const { insertMessage, insertPart, readPage, recorded, sqlite } = await fixture();
+  for (let message = 0; message < 5; message++) {
+    insertMessage({
+      id: `msg_batch_${message}`,
+      created: message + 1,
+      mutationCursor: message + 1,
+    });
+    for (let part = 0; part < 16; part++) {
+      insertPart({
+        messageId: `msg_batch_${message}`,
+        partId: `prt_${part}`,
+        created: message + 2,
+        mutationCursor: message + 2,
+      });
+    }
+  }
+
+  const page = readPage({ limit: 50 });
+  expect(page.messages.map(item => item.info.id)).toEqual(
+    Array.from({ length: 5 }, (_, index) => `msg_batch_${index}`)
+  );
+  expect(page.messages.map(item => item.parts.length)).toEqual([16, 16, 16, 16, 16]);
+  expect(page.omittedItemCount).toBe(0);
+  assertIndexedPlans(recorded, sqlite);
+
+  const selects = recorded.filter(({ query }) => /^\s*select\b/i.test(query));
+  const metadataQueries = selects.filter(({ query }) => query.includes('json_each('));
+  const infoQueries = selects.filter(
+    ({ query }) =>
+      query.includes(`json_extract("payload", '$.properties.info')`) && !query.includes('length(')
+  );
+  const partPayloadQueries = selects.filter(
+    ({ query }) =>
+      query.includes(`json_extract("payload", '$.properties.part')`) && !query.includes('length(')
+  );
+  expect(metadataQueries).toHaveLength(1);
+  expect(metadataQueries[0]!.query).toContain('jsonb(');
+  expect(metadataQueries[0]!.query).toContain('LIMIT -1');
+  expect(infoQueries).toHaveLength(1);
+  expect(partPayloadQueries).toHaveLength(2);
+  for (const { params } of partPayloadQueries) expect(params.length).toBeLessThanOrEqual(64);
+});
+
+it('reads 130 part payloads in three bounded primary-key batches', async () => {
+  const { insertMessage, insertPart, readPage, recorded } = await fixture();
+  insertMessage({ id: 'msg_many', created: 1, mutationCursor: 1 });
+  for (let index = 0; index < 130; index++) {
+    insertPart({
+      messageId: 'msg_many',
+      partId: `prt_${String(index).padStart(3, '0')}`,
+      created: 2,
+      mutationCursor: 2,
+    });
+  }
+
+  const page = readPage({ limit: 10 });
+  expect(page.messages[0]!.parts.map(item => item.id)).toEqual(
+    Array.from({ length: 130 }, (_, index) => `prt_${String(index).padStart(3, '0')}`)
+  );
+  const partPayloadQueries = recorded.filter(
+    ({ query }) =>
+      /^\s*select\b/i.test(query) &&
+      query.includes(`json_extract("payload", '$.properties.part')`) &&
+      !query.includes('length(')
+  );
+  expect(partPayloadQueries).toHaveLength(3);
+  for (const { params } of partPayloadQueries) expect(params.length).toBeLessThanOrEqual(64);
+});
+
+it('re-prefetches later parts when skipped parts free room', async () => {
+  const { insertMessage, insertPart, readPage } = await fixture();
+  insertMessage({ id: 'msg_skip', created: 1, mutationCursor: 1 });
+  const large = 'x'.repeat(1_500_000);
+  for (const partId of ['prt_a', 'prt_b']) {
+    insertPart({
+      messageId: 'msg_skip',
+      partId,
+      created: 2,
+      mutationCursor: 2,
+      part: { id: partId, sessionID: kiloSessionId, messageID: 'msg_skip', text: large },
+    });
+  }
+  insertPart({
+    messageId: 'msg_skip',
+    partId: 'prt_c',
+    created: 2,
+    mutationCursor: 2,
+    part: {
+      id: 'prt_c',
+      sessionID: kiloSessionId,
+      messageID: 'msg_skip',
+      type: 'text',
+      text: large,
+    },
+  });
+
+  const page = readPage({ limit: 10 });
+  expect(page.messages).toHaveLength(1);
+  expect(page.messages[0]!.parts.map(item => item.id)).toEqual(['prt_c']);
+  expect(page.omittedItemCount).toBe(2);
+});
+
+it('isolates parts across prefix-overlapping message ids', async () => {
+  const { insertMessage, insertPart, readPage, recorded, sqlite } = await fixture();
+  insertMessage({ id: 'msg_overlap', created: 1, mutationCursor: 1 });
+  insertMessage({ id: 'msg_overlap/nested', created: 2, mutationCursor: 2 });
+  insertPart({ messageId: 'msg_overlap', partId: 'prt_own', created: 3, mutationCursor: 3 });
+  insertPart({
+    messageId: 'msg_overlap/nested',
+    partId: 'prt_nested',
+    created: 4,
+    mutationCursor: 4,
+  });
+
+  const page = readPage({ limit: 10 });
+  expect(page.messages.map(item => item.info.id)).toEqual(['msg_overlap', 'msg_overlap/nested']);
+  expect(page.messages[0]!.parts.map(item => item.id)).toEqual(['prt_own']);
+  expect(page.messages[1]!.parts.map(item => item.id)).toEqual(['prt_nested']);
+  assertIndexedPlans(recorded, sqlite);
+});
+
+it('fits a large completed tool preview from its JSON text size estimate', async () => {
+  const { insertMessage, insertPart, readPage } = await fixture();
+  insertMessage({ id: 'msg_tool', created: 1, mutationCursor: 1 });
+  insertPart({
+    messageId: 'msg_tool',
+    partId: 'prt_tool',
+    created: 2,
+    mutationCursor: 7,
+    part: {
+      id: 'prt_tool',
+      sessionID: kiloSessionId,
+      messageID: 'msg_tool',
+      type: 'tool',
+      callID: 'call_tool',
+      tool: 'write',
+      state: {
+        status: 'completed',
+        input: { filePath: '/repo/a.ts' },
+        output: 'x'.repeat(10_000),
+        metadata: {},
+      },
+    },
+  });
+
+  const page = readPage({ limit: 10, toolDisplay: 'preview' });
+  expect(page.messages).toHaveLength(1);
+  const part = page.messages[0]!.parts[0] as unknown as {
+    state: { output: string };
+    cloudDetail?: { revision: number };
+  };
+  expect(part.state.output).toHaveLength(1024);
+  expect(part.cloudDetail?.revision).toBe(7);
+  expect(page.omittedItemCount).toBe(0);
+});
+
+it('measures stored part bytes in JSON text for the preview soft budget', async () => {
+  const { insertMessage, insertPart, readPage, recorded, sqlite } = await fixture();
+  insertMessage({ id: 'msg_newest', created: 10, mutationCursor: 10 });
+  insertPart({
+    messageId: 'msg_newest',
+    partId: 'prt_newest',
+    created: 11,
+    mutationCursor: 11,
+    part: {
+      id: 'prt_newest',
+      sessionID: kiloSessionId,
+      messageID: 'msg_newest',
+      type: 'text',
+      text: 'ok',
+    },
+  });
+  insertMessage({ id: 'msg_escaped', created: 1, mutationCursor: 1 });
+  insertPart({
+    messageId: 'msg_escaped',
+    partId: 'prt_escaped',
+    created: 2,
+    mutationCursor: 2,
+    part: {
+      id: 'prt_escaped',
+      sessionID: kiloSessionId,
+      messageID: 'msg_escaped',
+      type: 'text',
+      text: '\0'.repeat(180_000),
+    },
+  });
+
+  const page = readPage({ limit: 10, toolDisplay: 'preview' });
+  expect(page.messages.map(item => item.info.id)).toEqual(['msg_newest']);
+  expect(page.nextCursor).not.toBeNull();
+  assertIndexedPlans(recorded, sqlite);
+});
+
+it('keeps preview tool estimates non-negative for escaped outputs', async () => {
+  const { insertMessage, insertPart, readPage } = await fixture();
+  insertMessage({ id: 'msg_newest', created: 10, mutationCursor: 10 });
+  insertPart({
+    messageId: 'msg_newest',
+    partId: 'prt_newest',
+    created: 11,
+    mutationCursor: 11,
+  });
+  insertMessage({ id: 'msg_tools', created: 1, mutationCursor: 1 });
+  for (let index = 0; index < 50; index++) {
+    const partId = `prt_tool_${String(index).padStart(2, '0')}`;
+    insertPart({
+      messageId: 'msg_tools',
+      partId,
+      created: 2,
+      mutationCursor: 2,
+      part: {
+        id: partId,
+        sessionID: kiloSessionId,
+        messageID: 'msg_tools',
+        type: 'tool',
+        callID: `call_${index}`,
+        tool: 'write',
+        state: {
+          status: 'completed',
+          input: { filePath: '/repo/a.ts' },
+          output: '\0'.repeat(5000),
+          metadata: {},
+        },
+      },
+    });
+  }
+
+  const page = readPage({ limit: 10, toolDisplay: 'preview' });
+  expect(page.messages.map(item => item.info.id)).toEqual(['msg_newest']);
+  expect(page.nextCursor).not.toBeNull();
+});
+
+it('bounds streamed part metadata to the remaining preview budget', async () => {
+  const { insertMessage, insertPart, readPage, recorded } = await fixture();
+  insertMessage({ id: 'msg_first', created: 100, mutationCursor: 100 });
+  insertPart({
+    messageId: 'msg_first',
+    partId: 'prt_first',
+    created: 101,
+    mutationCursor: 101,
+  });
+  insertMessage({ id: 'msg_big', created: 90, mutationCursor: 90 });
+  insertPart({
+    messageId: 'msg_big',
+    partId: 'prt_big',
+    created: 91,
+    mutationCursor: 91,
+    part: {
+      id: 'prt_big',
+      sessionID: kiloSessionId,
+      messageID: 'msg_big',
+      type: 'text',
+      text: '\0'.repeat(180_000),
+    },
+  });
+  for (let message = 0; message < 10; message++) {
+    const messageId = `msg_later_${message}`;
+    insertMessage({ id: messageId, created: 80 - message, mutationCursor: 80 - message });
+    for (let part = 0; part < 5; part++) {
+      insertPart({
+        messageId,
+        partId: `prt_${part}`,
+        created: 81,
+        mutationCursor: 81,
+      });
+    }
+  }
+
+  const page = readPage({ limit: 50, toolDisplay: 'preview' });
+  expect(page.messages.map(item => item.info.id)).toEqual(['msg_first']);
+  expect(page.nextCursor).not.toBeNull();
+  const metadata = recorded.find(
+    ({ query }) => /^\s*select\b/i.test(query) && query.includes('json_each(')
+  );
+  expect(metadata).toBeDefined();
+  expect(metadata!.yielded).toBeGreaterThan(0);
+  expect(metadata!.yielded).toBeLessThanOrEqual(4);
+});
+
+it('stops scanning rejected candidate parts past the preview budget', async () => {
+  const { insertMessage, insertPart, readPage, recorded } = await fixture();
+  insertMessage({ id: 'msg_first', created: 100, mutationCursor: 100 });
+  insertPart({
+    messageId: 'msg_first',
+    partId: 'prt_first',
+    created: 101,
+    mutationCursor: 101,
+  });
+  insertMessage({ id: 'msg_big', created: 90, mutationCursor: 90 });
+  for (let part = 0; part < 12; part++) {
+    const partId = `prt_big_${String(part).padStart(2, '0')}`;
+    insertPart({
+      messageId: 'msg_big',
+      partId,
+      created: 91,
+      mutationCursor: 91,
+      part: {
+        id: partId,
+        sessionID: kiloSessionId,
+        messageID: 'msg_big',
+        type: 'text',
+        text: 'x'.repeat(400_000),
+      },
+    });
+  }
+
+  const page = readPage({ limit: 50, toolDisplay: 'preview' });
+  expect(page.messages.map(item => item.info.id)).toEqual(['msg_first']);
+  expect(page.nextCursor).not.toBeNull();
+  const metadata = recorded.find(
+    ({ query }) => /^\s*select\b/i.test(query) && query.includes('json_each(')
+  );
+  expect(metadata).toBeDefined();
+  expect(metadata!.yielded).toBeGreaterThan(1);
+  expect(metadata!.yielded).toBeLessThan(12);
 });

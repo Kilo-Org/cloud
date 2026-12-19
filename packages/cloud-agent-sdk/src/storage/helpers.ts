@@ -11,6 +11,38 @@ function messageIdKey(value: string): string {
 const partIdKey = (part: Part): string => part.id;
 
 /**
+ * Deep structural equality for the plain JSON-like data stored in messages and
+ * parts. Identity is checked first so unchanged references are O(1); distinct
+ * equal values are compared key by key so an identical update can be skipped.
+ */
+function structurallyEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) {
+    return false;
+  }
+  if (a instanceof Date || b instanceof Date) {
+    return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!structurallyEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const aRecord = a as Record<string, unknown>;
+  const bRecord = b as Record<string, unknown>;
+  const aKeys = Object.keys(aRecord);
+  const bKeys = Object.keys(bRecord);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    if (!Object.prototype.hasOwnProperty.call(bRecord, key)) return false;
+    if (!structurallyEqual(aRecord[key], bRecord[key])) return false;
+  }
+  return true;
+}
+
+/**
  * Insert `item` before the first element whose sort key is not less than the
  * item's key, so equal keys keep their arriving order. Returns a new array and
  * leaves `arr` untouched.
@@ -363,6 +395,19 @@ function upsertPartDroppingStaleSyntheticParts(
       isPreviewOfStoredTool(existing, part)
     )
       return arr;
+    if (
+      existing !== undefined &&
+      structurallyEqual(existing, part) &&
+      !(shouldDropSynthetic && arr.some(dropsSynthetic))
+    ) {
+      rememberPartUpdateTime(
+        evidence,
+        messageId,
+        part.id,
+        eventTime ?? partSettledAt(part) ?? storedEventTime
+      );
+      return arr;
+    }
     // The rejection paths above drop the incoming part, so they must not pay
     // for an allocation or a payload read. Accepted parts are immutable and
     // stored as is; build the next array in a single allocation.
@@ -450,6 +495,73 @@ function createReadonlyPartView(part: Part): ReadonlyPart {
       return true;
     },
   });
+}
+
+/**
+ * Read-only view whose `text` is materialized on first read, so a presence or
+ * metadata check on a part with buffered deltas does not concatenate them.
+ */
+function createLazyTextPartView(part: Part, readText: () => string): ReadonlyPart {
+  let materialized = false;
+  let text = '';
+  let materialize: (() => string) | null = readText;
+  const resolveText = (): string => {
+    if (!materialized) {
+      text = materialize ? materialize() : '';
+      materialize = null;
+      materialized = true;
+    }
+    return text;
+  };
+  const textDescriptor = Object.getOwnPropertyDescriptor(part, 'text');
+  // Proxy `get` / `getOwnPropertyDescriptor` traps cannot report a different
+  // value for a non-configurable target property (e.g. a frozen `Part`), so
+  // shadow onto a shallow copy only when needed.
+  const targetPart = textDescriptor && !textDescriptor.configurable ? { ...part } : part;
+  return new Proxy(targetPart, {
+    get(target, prop, receiver) {
+      if (prop === 'text') return resolveText();
+      return Reflect.get(target, prop, receiver);
+    },
+    getOwnPropertyDescriptor(target, prop) {
+      const descriptor = Reflect.getOwnPropertyDescriptor(target, prop);
+      if (prop === 'text' && descriptor && 'value' in descriptor) {
+        return { ...descriptor, value: resolveText() };
+      }
+      return descriptor;
+    },
+    set() {
+      return true;
+    },
+    deleteProperty() {
+      return true;
+    },
+    defineProperty() {
+      return true;
+    },
+  });
+}
+
+/**
+ * Merge pending part ids into an ascending stored id list without draining the
+ * pending deltas. Returns a fresh array; ids already stored keep their order.
+ */
+function mergePendingPartIds(
+  storedIds: readonly string[],
+  pendingIds: ReadonlyMap<string, unknown>
+): string[] {
+  const merged = [...storedIds];
+  if (pendingIds.size === 0) return merged;
+  const stored = new Set(storedIds);
+  const additions: string[] = [];
+  for (const partId of pendingIds.keys()) {
+    if (stored.has(partId)) continue;
+    stored.add(partId);
+    additions.push(partId);
+  }
+  if (additions.length === 0) return merged;
+  additions.sort(compareStringIds);
+  return mergeSortedIds(merged, additions);
 }
 
 /**
@@ -646,14 +758,17 @@ export {
   appendPartTextChunks,
   applyTextDeltas,
   clonePart,
+  createLazyTextPartView,
   createPartViewCache,
   createReadonlyPartView,
   createSeedTextPart,
+  mergePendingPartIds,
   createSubscriberRegistry,
   forgetPartUpdateTime,
   applyMessageIdBatch,
   insertSortedBy,
   isSupportedDeltaField,
+  structurallyEqual,
   messageIdsKey,
   messageKey,
   messageIdKey,

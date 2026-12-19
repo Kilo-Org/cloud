@@ -53,7 +53,7 @@ function listedFile(path: string, revision: number) {
 function snapshot(
   revision: number,
   capturedAt = '2026-08-26T12:00:00.000Z',
-  files = [listedFile('src/example.ts', revision)]
+  files: WorktreeChangesSnapshot['files'] = [listedFile('src/example.ts', revision)]
 ): WorktreeChangesSnapshot {
   return {
     schemaVersion: WORKTREE_CHANGES_SCHEMA_VERSION,
@@ -82,6 +82,8 @@ function savedInput(snapshotValue: WorktreeChangesSnapshot, files: WorktreeFileR
 function fakeStorage(seed: Record<string, unknown> = {}) {
   const values = new Map(Object.entries(seed));
   const reads: string[] = [];
+  const lists: string[] = [];
+  const transactions = { count: 0 };
   const storage = {
     kv: {
       get: (key: string) => {
@@ -92,14 +94,21 @@ function fakeStorage(seed: Record<string, unknown> = {}) {
         values.set(key, value);
       },
       delete: (key: string) => values.delete(key),
-      list: ({ prefix }: { prefix?: string } = {}) =>
-        [...values].filter(([key]) => prefix === undefined || key.startsWith(prefix)),
+      list: ({ prefix }: { prefix?: string } = {}) => {
+        lists.push(prefix ?? '');
+        return [...values].filter(([key]) => prefix === undefined || key.startsWith(prefix));
+      },
     },
-    transactionSync: <T>(callback: () => T) => callback(),
+    transactionSync: <T>(callback: () => T) => {
+      transactions.count++;
+      return callback();
+    },
   };
   return {
     values,
     reads,
+    lists,
+    transactions,
     readCount: (key: string) => reads.filter(read => read === key).length,
     storage: storage as unknown as DurableObjectStorage,
   };
@@ -142,6 +151,161 @@ const steadyStateCalls: [
 ];
 
 describe('shared worktree changes', () => {
+  it('reads only the saved snapshot key for getSavedSnapshot', () => {
+    const f = fixture({
+      seed: {
+        [CHANGES_KEY]: snapshot(3),
+        [SOURCE_KEY]: 'live',
+        [DELETION_KEY]: { worktreeId: WORKTREE_ID },
+      },
+    });
+
+    expect(f.changes.getSavedSnapshot(WORKTREE_ID)).toEqual(snapshot(3));
+    expect(f.reads).toEqual([CHANGES_KEY]);
+    expect(f.lists).toEqual([]);
+    expect(f.values.get(CHANGES_KEY)).toEqual(snapshot(3));
+  });
+
+  it('reads only the snapshot and targeted file record for getSavedFile', () => {
+    const listed = listedFile('src/example.ts', 3);
+    const fileKey = `${PREFIX}${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(listed)}`;
+    const f = fixture({
+      seed: {
+        [CHANGES_KEY]: snapshot(3),
+        [fileKey]: record('src/example.ts', 3),
+        [SOURCE_KEY]: 'live',
+        [DELETION_KEY]: { worktreeId: WORKTREE_ID },
+      },
+    });
+
+    expect(
+      f.changes.getSavedFile(WORKTREE_ID, { path: 'src/example.ts', expectedRevision: 3 })
+    ).toMatchObject({ status: 'available', file: { path: 'src/example.ts', revision: 3 } });
+    expect(f.reads).toEqual([CHANGES_KEY, fileKey]);
+    expect(f.lists).toEqual([]);
+    expect(f.transactions.count).toBe(1);
+  });
+
+  it('returns null for getSavedSnapshot when no capture or an invalid snapshot is stored', () => {
+    const missing = fixture();
+    expect(missing.changes.getSavedSnapshot(WORKTREE_ID)).toBeNull();
+    expect(() => missing.changes.getSavedSnapshot('')).toThrow(
+      'Shared worktree changes require a worktree'
+    );
+    const invalid = fixture({ seed: { [CHANGES_KEY]: { invalid: true } } });
+    expect(invalid.changes.getSavedSnapshot(WORKTREE_ID)).toBeNull();
+  });
+
+  it('rejects an invalid getSavedFile query', () => {
+    const f = fixture();
+    expect(() =>
+      f.changes.getSavedFile(WORKTREE_ID, { path: 'src/example.ts', expectedRevision: 0 })
+    ).toThrow('Invalid worktree file query');
+    expect(() =>
+      f.changes.getSavedFile(WORKTREE_ID, { path: '../escape', expectedRevision: 1 })
+    ).toThrow('Invalid worktree file query');
+    expect(() =>
+      f.changes.getSavedFile('', { path: 'src/example.ts', expectedRevision: 1 })
+    ).toThrow('Shared worktree changes require a worktree');
+  });
+
+  it('returns not_captured for getSavedFile when the saved snapshot is missing or invalid', () => {
+    const query = { path: 'src/example.ts', expectedRevision: 3 };
+    const missing = fixture();
+    expect(missing.changes.getSavedFile(WORKTREE_ID, query)).toEqual({ status: 'not_captured' });
+    const invalid = fixture({ seed: { [CHANGES_KEY]: { invalid: true } } });
+    expect(invalid.changes.getSavedFile(WORKTREE_ID, query)).toEqual({ status: 'not_captured' });
+  });
+
+  it('returns no_longer_listed for a file outside the saved capture', () => {
+    const f = fixture({ seed: { [CHANGES_KEY]: snapshot(3) } });
+
+    expect(
+      f.changes.getSavedFile(WORKTREE_ID, { path: 'src/other.ts', expectedRevision: 3 })
+    ).toEqual({ status: 'no_longer_listed', currentRevision: 3 });
+    expect(
+      f.changes.getSavedFile(WORKTREE_ID, {
+        path: 'src/example.ts',
+        scope: 'against-base-branch',
+        expectedRevision: 3,
+      })
+    ).toEqual({ status: 'no_longer_listed', currentRevision: 3 });
+  });
+
+  it('returns stale with the listed revision when the expected revision differs', () => {
+    const f = fixture({ seed: { [CHANGES_KEY]: snapshot(3) } });
+
+    expect(
+      f.changes.getSavedFile(WORKTREE_ID, { path: 'src/example.ts', expectedRevision: 2 })
+    ).toEqual({ status: 'stale', currentRevision: 3 });
+  });
+
+  it('returns not_captured when the stored file record is missing or invalid', () => {
+    const listed = listedFile('src/example.ts', 3);
+    const fileKey = `${PREFIX}${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(listed)}`;
+    const query = { path: 'src/example.ts', expectedRevision: 3 };
+
+    const missing = fixture({ seed: { [CHANGES_KEY]: snapshot(3) } });
+    expect(missing.changes.getSavedFile(WORKTREE_ID, query)).toEqual({ status: 'not_captured' });
+
+    const invalid = fixture({
+      seed: { [CHANGES_KEY]: snapshot(3), [fileKey]: { invalid: true } },
+    });
+    expect(invalid.changes.getSavedFile(WORKTREE_ID, query)).toEqual({ status: 'not_captured' });
+  });
+
+  it.each([
+    ['revision', record('src/example.ts', 2)],
+    ['path', { ...record('src/example.ts', 3), path: 'src/other.ts' }],
+    ['scope', { ...record('src/example.ts', 3), scope: 'uncommitted' }],
+    [
+      'content source',
+      {
+        ...record('src/example.ts', 3),
+        content: { status: 'available' as const, source: 'deleted-original' as const, text: 'old' },
+      },
+    ],
+  ] as const)(
+    'returns not_captured when the stored record mismatches the listing on %s',
+    (_field, stored) => {
+      const listed = listedFile('src/example.ts', 3);
+      const fileKey = `${PREFIX}${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(listed)}`;
+      const f = fixture({
+        seed: { [CHANGES_KEY]: snapshot(3), [fileKey]: stored },
+      });
+
+      expect(
+        f.changes.getSavedFile(WORKTREE_ID, { path: 'src/example.ts', expectedRevision: 3 })
+      ).toEqual({ status: 'not_captured' });
+    }
+  );
+
+  it('requires deleted-original content for a listed deletion', () => {
+    const listed = { ...listedFile('src/example.ts', 3), status: 'deleted' as const };
+    const fileKey = `${PREFIX}${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(listed)}`;
+    const query = { path: 'src/example.ts', expectedRevision: 3 };
+    const deletedOriginal = {
+      ...record('src/example.ts', 3),
+      content: { status: 'available' as const, source: 'deleted-original' as const, text: 'old' },
+    };
+
+    const accepted = fixture({
+      seed: { [CHANGES_KEY]: snapshot(3, undefined, [listed]), [fileKey]: deletedOriginal },
+    });
+    expect(accepted.changes.getSavedFile(WORKTREE_ID, query)).toMatchObject({
+      status: 'available',
+      file: { content: { source: 'deleted-original' } },
+    });
+
+    const rejected = fixture({
+      seed: {
+        [CHANGES_KEY]: snapshot(3, undefined, [listed]),
+        [fileKey]: record('src/example.ts', 3),
+      },
+    });
+    expect(rejected.changes.getSavedFile(WORKTREE_ID, query)).toEqual({ status: 'not_captured' });
+  });
+
   it.each(steadyStateCalls)(
     'does not read deletion or migration state on steady-state %s',
     (_name, call) => {

@@ -21,6 +21,7 @@ import {
 import { backendUrlForSandbox } from './kilo/kilo-targets.js';
 import { controlPlaneCloudAgentMcpUrlSchema } from './shared/control-plane-protocol.js';
 import { environmentReferenceSchema } from './environment-build/reference.js';
+import { canonicalOrganizationIdSchema } from './shared/organization-id.js';
 import { SessionProfileBundleSchema } from './persistence/schemas.js';
 import {
   isLegacySharedSandboxWorkspace,
@@ -415,7 +416,7 @@ const workerPreparationMetadataSchema = z
     createdOnPlatform: z.enum(['cloud-agent', 'cloud-agent-web']).optional(),
     githubAccessPurpose: z.enum(['agent', 'workflow']).optional(),
     clientProvenance: z.enum(['browser', 'mobile']).optional(),
-    kilocodeOrganizationId: z.string().optional(),
+    kilocodeOrganizationId: canonicalOrganizationIdSchema.optional(),
     githubIntegrationId: z.uuid().optional(),
     // These fields are resolved by the web app, not accepted by the scoped MCP tool.
     stackOnWorktreeId: z.never().optional(),

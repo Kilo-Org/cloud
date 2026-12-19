@@ -5,11 +5,7 @@ import {
   type NativeSnapshotMessage,
   type NativeSnapshotSession,
 } from './native-sync-snapshot';
-import {
-  applyNativeEvent,
-  applyNativeSessionEvent,
-  projectNativeEvent,
-} from './native-conversation-reducer';
+import { applyNativeSessionEvent, projectNativeEvent } from './native-conversation-reducer';
 import { messageIDFromEventID } from './message-id';
 import {
   clearNativeConversationProjectionCache,
@@ -1345,6 +1341,8 @@ export class NativeSyncClient {
           let messages = next.messages;
           let session = next.session;
           let assetURLs = next.assetURLs;
+          let ownedMessages = false;
+          let messagesByID = indexNativeMessages(messages);
           const requiredReplay = new Set(current.requirements.keys());
           if (!stale) {
             for (const [seq, requirement] of current.requirements)
@@ -1365,13 +1363,19 @@ export class NativeSyncClient {
               !(ephemeral && requiredReplay.has(item.frame.seq))
             )
               continue;
-            const previous = messages;
-            messages = applyNativeEvent(messages, item.frame, session);
-            assetURLs = nativeAssetURLsAfterMessages(
-              indexNativeMessages(previous),
-              messages,
-              assetURLs
-            );
+            const previousMessages = messages;
+            const projection = ownedMessages
+              ? projectNativeEvent(messages, item.frame, session, { mutable: true })
+              : projectNativeEvent(messages, item.frame, session);
+            messages = projection.messages;
+            if (messages !== previousMessages) ownedMessages = true;
+            if (projection.changed !== undefined) {
+              assetURLs = nativeAssetURLsAfterMessages(messagesByID, projection.changed, assetURLs);
+              for (const entry of projection.changed) messagesByID.set(entry.message.id, entry);
+            } else {
+              assetURLs = nativeAssetURLsAfterMessages(messagesByID, messages, assetURLs);
+              messagesByID = indexNativeMessages(messages);
+            }
             session = applyNativeSessionEvent(session, item.frame);
           }
           if (!stale) {

@@ -15,21 +15,26 @@ import type { PartsSnapshot } from './helpers';
 import {
   applyMessageIdBatch,
   appendPartTextChunks,
+  createLazyTextPartView,
   createPartViewCache,
   createReadonlyPartView,
+  createSeedTextPart,
   createSubscriberRegistry,
   insertSortedBy,
   isSupportedDeltaField,
+  mergePendingPartIds,
   messageIdKey,
   messageIdsKey,
   publishPartsChanged,
   readPartsSnapshot,
+  structurallyEqual,
   upsertPartDroppingStaleSyntheticParts,
 } from './helpers';
 
 type JotaiStore = ReturnType<typeof createStore>;
 
 type JotaiSessionStorage = SessionStorage & {
+  hasPart(messageId: string, partId: string): boolean;
   batch<T>(fn: () => T): T;
   atoms: {
     messageIds: Atom<string[]>;
@@ -315,6 +320,7 @@ function createJotaiStorage(
     upsertMessage(info) {
       flushPendingDeltas();
       const existing = messagesMap.get(info.id);
+      if (existing && structurallyEqual(existing, info)) return;
       messagesMap.set(info.id, info);
       markMessagesRevision();
       if (existing) {
@@ -390,18 +396,35 @@ function createJotaiStorage(
     },
 
     getPart(messageId, partId) {
-      // Same direct-reader contract as `getParts` above, but for one part: a
-      // keyed read costs an array scan with no per-part clones and no snapshot
-      // rebuild, so a per-event caller does not pay for the message it did not
-      // ask about.
-      applyPendingTextDeltas(messageId);
+      // Read without draining `pendingTextDeltas`: draining here would force a
+      // full text re-concatenation and array copy per interleaved presence
+      // check, defeating delta coalescing. The buffered chunks for this part
+      // are materialized lazily if the returned view's text is read.
+      const chunks = pendingTextDeltas.get(messageId)?.get(partId);
       const part = partsMap.get(messageId)?.find(item => item.id === partId);
-      return part ? createReadonlyPartView(part) : undefined;
+      if (!part) {
+        if (!chunks) return undefined;
+        const count = chunks.length;
+        const seed = createSeedTextPart(messageId, partId, '');
+        return createLazyTextPartView(seed, () => chunks.slice(0, count).join(''));
+      }
+      if (!chunks || !('text' in part) || typeof part.text !== 'string') {
+        return createReadonlyPartView(part);
+      }
+      const count = chunks.length;
+      const baseText = part.text;
+      return createLazyTextPartView(part, () => baseText + chunks.slice(0, count).join(''));
+    },
+
+    hasPart(messageId, partId) {
+      if (pendingTextDeltas.get(messageId)?.has(partId)) return true;
+      return partsMap.get(messageId)?.some(item => item.id === partId) ?? false;
     },
 
     getPartIds(messageId) {
-      applyPendingTextDeltas(messageId);
-      return (partsMap.get(messageId) ?? []).map(p => p.id);
+      const storedIds = (partsMap.get(messageId) ?? []).map(p => p.id);
+      const pending = pendingTextDeltas.get(messageId);
+      return pending ? mergePendingPartIds(storedIds, pending) : storedIds;
     },
 
     subscribe: subscribers.subscribe,

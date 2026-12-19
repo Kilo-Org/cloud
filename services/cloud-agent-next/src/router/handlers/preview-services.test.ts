@@ -133,6 +133,7 @@ function setup(
     workspace?: CloudAgentWorkspaceSummary | null;
     metadata?: SessionMetadata | null;
     previewTarget?: PreviewTargetResult;
+    legacyTokenOrganizationId?: string;
   } = {}
 ) {
   const contextUserId = options.user ?? userId;
@@ -165,6 +166,9 @@ function setup(
   const context = {
     userId: contextUserId,
     authToken: 'test-token',
+    ...(options.legacyTokenOrganizationId === undefined
+      ? {}
+      : { legacyTokenOrganizationId: options.legacyTokenOrganizationId }),
     request: new Request('https://worker.test/trpc'),
     env: {
       HYPERDRIVE: { connectionString: 'postgresql://test' },
@@ -274,6 +278,25 @@ describe('listPreviewServices', () => {
       expect(previewServices).toHaveBeenCalledWith({
         ownerId: userId,
         organizationId: null,
+        scopeId: worktreeId,
+      });
+    });
+
+    it('admits an organization scope in another case for a bound token', async () => {
+      const { caller, previewServices } = setup({
+        organizationId: orgId,
+        legacyTokenOrganizationId: orgId,
+      });
+
+      await expect(
+        caller.listPreviewServices({ worktreeId, organizationId: orgId.toUpperCase() })
+      ).resolves.toEqual({
+        services: [{ port: 3001, name: 'Next.js' }],
+        status: 'running',
+      });
+      expect(previewServices).toHaveBeenCalledWith({
+        ownerId: userId,
+        organizationId: orgId,
         scopeId: worktreeId,
       });
     });

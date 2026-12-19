@@ -7,6 +7,7 @@ import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
 import type * as WorkspacePullRequest from './session/workspace-pull-request.js';
+import { assertHostedTenant } from './hosted-tenant.js';
 import type { HonoContext } from './hono-context.js';
 import type { Env } from './types.js';
 
@@ -279,6 +280,15 @@ describe('hosted CLI tenant', () => {
       kiloUserId: userId,
       kiloSessionId: rootB,
     });
+  });
+
+  it('compares organization ids case-insensitively and still rejects personal scope', () => {
+    const tenant = { organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' };
+    expect(() => assertHostedTenant(tenant, tenant.organizationId.toUpperCase())).not.toThrow();
+    expect(() => assertHostedTenant(tenant, null)).toThrow();
+    expect(() => assertHostedTenant(tenant, 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb')).toThrow();
+    expect(() => assertHostedTenant({ organizationId: null }, null)).not.toThrow();
+    expect(() => assertHostedTenant({ organizationId: null }, tenant.organizationId)).toThrow();
   });
 
   it('shows an organization-bound token only organization profiles', async () => {

@@ -48,7 +48,7 @@ function jsonStringUtf8ByteLength(value: string): number {
   return byteLength;
 }
 
-function serializedJsonByteLength(value: unknown, arrayEntry = false): number | undefined {
+export function serializedJsonByteLength(value: unknown, arrayEntry = false): number | undefined {
   if (value === null) return 4;
 
   switch (typeof value) {

@@ -4,9 +4,10 @@ import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
-import { markStaleRunsFailed, restartPaidCaseRunStatement } from './db';
+import { ensureBenchmarkCutover, markStaleRunsFailed, restartPaidCaseRunStatement } from './db';
 import {
   acquireInitializationLease,
+  renewDispatchLease,
   beginPaidCase,
   claimScheduledChunks,
   clearUnbilledCase,
@@ -460,6 +461,36 @@ describe('scheduler (production migrations and real SQLite)', () => {
     ).toEqual({ token: null, lease_until: 0 });
   });
 
+  it('renews a held dispatch lease before claiming and refuses a stolen one', async () => {
+    insertRun(sqlite, 'held-lease');
+    await scheduleRunChunks(db, {
+      runId: 'held-lease',
+      entries: [{ model: 'held/model', variant: '' }],
+      repetitions: 1,
+      caseIds: ['case-1', 'case-2'],
+      chunkSize: 1,
+    });
+    const config = schedulerConfig('{"slots":1}');
+    sqlite
+      .prepare('UPDATE scheduler_dispatch_lock SET token = ?, lease_until = ? WHERE id = 1')
+      .run('own-pass', NOW - 1);
+    const [claim] = await claimScheduledChunks(db, config, NOW, 'own-pass', { leaseHeld: true });
+    expect(claim?.token).toBe('own-pass');
+    expect(
+      sqlite.prepare('SELECT token, lease_until FROM scheduler_dispatch_lock WHERE id = 1').get()
+    ).toEqual({ token: 'own-pass', lease_until: NOW + SCHEDULER_DISPATCH_LEASE_MS });
+
+    sqlite
+      .prepare('UPDATE scheduler_dispatch_lock SET token = ?, lease_until = ? WHERE id = 1')
+      .run('other-pass', NOW + SCHEDULER_DISPATCH_LEASE_MS);
+    expect(await claimScheduledChunks(db, config, NOW, 'own-pass', { leaseHeld: true })).toEqual(
+      []
+    );
+    expect(
+      sqlite.prepare('SELECT token, lease_until FROM scheduler_dispatch_lock WHERE id = 1').get()
+    ).toEqual({ token: 'other-pass', lease_until: NOW + SCHEDULER_DISPATCH_LEASE_MS });
+  });
+
   it('takes no dispatch lease while a deploy intent is fresh and resumes once it expires', async () => {
     insertRun(sqlite, 'intent');
     await scheduleRunChunks(db, {
@@ -480,6 +511,23 @@ describe('scheduler (production migrations and real SQLite)', () => {
     ).toEqual({ token: null, lease_until: 0 });
     expect(await acquireInitializationLease(db, 'init-during-intent', NOW)).toBe(true);
     expect(await claimScheduledChunks(db, config, NOW + 1_000, 'after-intent')).toHaveLength(2);
+  });
+
+  it('refuses to renew a dispatch lease while a deploy intent is fresh and renews after it expires', async () => {
+    sqlite
+      .prepare('UPDATE scheduler_dispatch_lock SET token = ?, lease_until = ? WHERE id = 1')
+      .run('long-pass', NOW - 1);
+    sqlite
+      .prepare('INSERT INTO scheduler_dispatch_lock (id, token, lease_until) VALUES (3, ?, ?)')
+      .run('deploy-intent-fixture', NOW + 1_000);
+    expect(await renewDispatchLease(db, 'long-pass', NOW)).toBe(false);
+    expect(
+      sqlite.prepare('SELECT token, lease_until FROM scheduler_dispatch_lock WHERE id = 1').get()
+    ).toEqual({ token: 'long-pass', lease_until: NOW - 1 });
+    expect(await renewDispatchLease(db, 'long-pass', NOW + 1_000)).toBe(true);
+    expect(
+      sqlite.prepare('SELECT token, lease_until FROM scheduler_dispatch_lock WHERE id = 1').get()
+    ).toEqual({ token: 'long-pass', lease_until: NOW + 1_000 + SCHEDULER_DISPATCH_LEASE_MS });
   });
 
   it('claims from a 100k-chunk backlog in one bounded pass', async () => {
@@ -1110,6 +1158,116 @@ describe('scheduler (production migrations and real SQLite)', () => {
     // The expired window admits the next sweep.
     await recoverChunks(db, NOW + SCHEDULER_EXHAUSTED_PENDING_SWEEP_MS + 1);
     expect(storedChunk(sqlite, 'legacy-2').status).toBe('failed');
+  });
+
+  it('prunes retention state and expired cooldowns only when the maintenance window is due', async () => {
+    // Open the maintenance window on an empty database.
+    await recoverChunks(db, NOW);
+    insertRun(sqlite, 'old-terminal');
+    sqlite
+      .prepare(
+        "UPDATE benchmark_runs SET status = 'completed', completed_at = ? WHERE id = 'old-terminal'"
+      )
+      .run(new Date(NOW - 2 * 86400_000).toISOString());
+    sqlite
+      .prepare(`
+      INSERT INTO scheduler_chunks (id, run_id, model, variant, providers, rep, chunk, case_ids, status)
+      VALUES ('old-chunk', 'old-terminal', 'old/model', '', '[]', 0, 0, '["case"]', 'completed')`)
+      .run();
+    sqlite.prepare('INSERT INTO scheduler_runs (run_id) VALUES (?)').run('old-terminal');
+    sqlite
+      .prepare(`
+      INSERT INTO scheduler_executions (run_id, model, variant, rep, case_id, token, started_at)
+      VALUES ('old-terminal', 'old/model', '', 0, 'case', 'token', ?)`)
+      .run(NOW);
+    sqlite
+      .prepare("INSERT INTO scheduler_cooldowns (scope, key, until) VALUES ('model', 'expired', ?)")
+      .run(NOW - 1);
+
+    // Inside the window, retention and expired-cooldown cleanup are skipped entirely.
+    await recoverChunks(db, NOW + SCHEDULER_EXHAUSTED_PENDING_SWEEP_MS / 2);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM scheduler_chunks').get()?.n).toBe(1);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM scheduler_runs').get()?.n).toBe(1);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM scheduler_executions').get()?.n).toBe(1);
+    expect(
+      sqlite
+        .prepare(
+          "SELECT COUNT(*) AS n FROM scheduler_cooldowns WHERE scope = 'model' AND key = 'expired'"
+        )
+        .get()?.n
+    ).toBe(1);
+
+    await recoverChunks(db, NOW + SCHEDULER_EXHAUSTED_PENDING_SWEEP_MS + 1);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM scheduler_chunks').get()?.n).toBe(0);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM scheduler_runs').get()?.n).toBe(0);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM scheduler_executions').get()?.n).toBe(0);
+    expect(
+      sqlite
+        .prepare(
+          "SELECT COUNT(*) AS n FROM scheduler_cooldowns WHERE scope = 'model' AND key = 'expired'"
+        )
+        .get()?.n
+    ).toBe(0);
+  });
+
+  it('reads the existing benchmark cutover without issuing a write', async () => {
+    const recorded: string[] = [];
+    const wrapped = recordingD1(db, recorded);
+    expect(await ensureBenchmarkCutover(wrapped, new Date(NOW).toISOString())).toBe(
+      '1970-01-01T00:00:00.000Z'
+    );
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatch(/SELECT cutover_at FROM benchmark_cutover/);
+  });
+
+  it('claims multiple rounds without rescanning occupancy or cooldowns', async () => {
+    insertRun(sqlite, 'claim-scan');
+    await scheduleRunChunks(db, {
+      runId: 'claim-scan',
+      entries: [{ model: 'scan/model', variant: '' }],
+      repetitions: 1,
+      caseIds: ['case-1', 'case-2', 'case-3', 'case-4'],
+      chunkSize: 1,
+    });
+    const recorded: string[] = [];
+    const claims = await claimScheduledChunks(
+      recordingD1(db, recorded),
+      schedulerConfig('{"slots":2}'),
+      NOW,
+      'claim-scan'
+    );
+    expect(claims).toHaveLength(2);
+    expect(recorded.filter(sql => sql === SCHEDULER_LIVE_SQL)).toHaveLength(1);
+    expect(
+      recorded.filter(sql =>
+        sql.includes("FROM scheduler_cooldowns WHERE scope IN ('model', 'catalog')")
+      )
+    ).toHaveLength(1);
+    expect(recorded.filter(sql => sql === SCHEDULER_LANE_HEADS_SQL)).toHaveLength(2);
+  });
+
+  it('exits the claim loop once the free slots are filled', async () => {
+    insertRun(sqlite, 'claim-full');
+    await scheduleRunChunks(db, {
+      runId: 'claim-full',
+      entries: [{ model: 'full/model', variant: '' }],
+      repetitions: 1,
+      caseIds: ['case-1', 'case-2', 'case-3', 'case-4'],
+      chunkSize: 1,
+    });
+    const recorded: string[] = [];
+    const state = { activeSlots: 0 };
+    const claims = await claimScheduledChunks(
+      recordingD1(db, recorded),
+      schedulerConfig('{"slots":1}'),
+      NOW,
+      'claim-full',
+      { state }
+    );
+    expect(claims).toHaveLength(1);
+    expect(state.activeSlots).toBe(1);
+    expect(recorded.filter(sql => sql === SCHEDULER_LIVE_SQL)).toHaveLength(1);
+    expect(recorded.filter(sql => sql === SCHEDULER_LANE_HEADS_SQL)).toHaveLength(1);
   });
 
   it("refunds a refused retry's attempt and ledger start against a real database", async () => {
@@ -2348,12 +2506,96 @@ describe('scheduler (production migrations and real SQLite)', () => {
     ]);
   });
 
+  it('finds every failed chunk of an unrecorded failed lane only for running runs', () => {
+    insertRun(sqlite, 'running-run');
+    insertRun(sqlite, 'done-run');
+    sqlite.prepare("UPDATE benchmark_runs SET status = 'completed' WHERE id = 'done-run'").run();
+    const insertChunk = sqlite.prepare(`
+      INSERT INTO scheduler_chunks (id, run_id, model, variant, providers, rep, chunk, case_ids, status)
+      VALUES (?, ?, ?, ?, '[]', 0, ?, '["case"]', 'failed')`);
+    insertChunk.run('a-1', 'running-run', 'lane/a', '', 0);
+    insertChunk.run('a-2', 'running-run', 'lane/a', '', 1);
+    insertChunk.run('b-1', 'running-run', 'lane/b', '', 0);
+    insertChunk.run('c-1', 'done-run', 'lane/c', '', 0);
+    sqlite
+      .prepare(`INSERT INTO run_lane_failures (run_id, model, variant, rep, chunk, shard, failed_at)
+        VALUES ('running-run', 'lane/b', '', 0, 0, 0, ?)`)
+      .run(new Date(NOW).toISOString());
+
+    const rows = sqlite.prepare(SCHEDULER_UNRECORDED_FAILED_CHUNKS_SQL).all() as Array<{
+      id: string;
+    }>;
+    expect(rows.map(row => row.id).sort()).toEqual(['a-1', 'a-2']);
+  });
+
+  it('walks unrecorded failed lanes across variants, models and running runs', () => {
+    insertRun(sqlite, 'run-a');
+    insertRun(sqlite, 'run-b');
+    insertRun(sqlite, 'run-done');
+    sqlite.prepare("UPDATE benchmark_runs SET status = 'completed' WHERE id = 'run-done'").run();
+    const insertChunk = sqlite.prepare(`
+      INSERT INTO scheduler_chunks (id, run_id, model, variant, providers, rep, chunk, case_ids, status)
+      VALUES (?, ?, ?, ?, '[]', ?, ?, '["case"]', 'failed')`);
+    insertChunk.run('a-m1-r0-c0', 'run-a', 'm/1', '', 0, 0);
+    insertChunk.run('a-m1-r0-c1', 'run-a', 'm/1', '', 0, 1);
+    insertChunk.run('a-m1-r1-c0', 'run-a', 'm/1', '', 1, 0);
+    insertChunk.run('a-m1-high-r0', 'run-a', 'm/1', 'high', 0, 0);
+    insertChunk.run('a-m2-r0', 'run-a', 'm/2', '', 0, 0);
+    insertChunk.run('b-m1-r0', 'run-b', 'm/1', '', 0, 0);
+    insertChunk.run('done-m1-r0', 'run-done', 'm/1', '', 0, 0);
+    sqlite
+      .prepare(`INSERT INTO run_lane_failures (run_id, model, variant, rep, chunk, shard, failed_at)
+        VALUES ('run-a', 'm/2', '', 0, 0, 0, ?)`)
+      .run(new Date(NOW).toISOString());
+
+    const rows = sqlite.prepare(SCHEDULER_UNRECORDED_FAILED_CHUNKS_SQL).all() as Array<{
+      id: string;
+    }>;
+    expect(rows.map(row => row.id).sort()).toEqual([
+      'a-m1-high-r0',
+      'a-m1-r0-c0',
+      'a-m1-r0-c1',
+      'a-m1-r1-c0',
+      'b-m1-r0',
+    ]);
+  });
+
+  it('filters recorded failed lanes before joining their chunks', () => {
+    const plan = explainPlan(sqlite, SCHEDULER_UNRECORDED_FAILED_CHUNKS_SQL);
+    expect(plan).toContain('MATERIALIZE unrecorded_lane');
+    // The lane walk must not probe run_lane_failures inside the recursive step; it filters
+    // the materialized lane list once per lane, before joining chunks.
+    const recursiveStep = plan.indexOf('RECURSIVE STEP');
+    const failureProbe = plan.indexOf('SEARCH failure USING');
+    const chunkJoin = plan.indexOf('SEARCH chunk USING');
+    expect(recursiveStep).toBeGreaterThan(-1);
+    expect(failureProbe).toBeGreaterThan(recursiveStep);
+    expect(chunkJoin).toBeGreaterThan(failureProbe);
+  });
+
   it('reads recovery and prune state from running runs, markers and chunk owners', () => {
     const failedPlan = explainPlan(sqlite, SCHEDULER_UNRECORDED_FAILED_CHUNKS_SQL);
     expect(failedPlan).toContain(
-      'SEARCH chunk USING INDEX IX_scheduler_chunks_lane (status=? AND run_id=?)'
+      'SEARCH c USING COVERING INDEX IX_scheduler_chunks_lane (status=? AND run_id=?)'
     );
-    expect(failedPlan).toContain('SCAN run USING INDEX IX_benchmark_runs_running');
+    expect(failedPlan).toContain(
+      'SEARCH chunk USING INDEX IX_scheduler_chunks_lane (status=? AND run_id=? AND model=? AND variant=? AND rep=?)'
+    );
+    expect(failedPlan).not.toContain('SCAN scheduler_chunks');
+    const recursivePlan = failedPlan.slice(failedPlan.indexOf('RECURSIVE STEP'));
+    expect(recursivePlan).toContain(
+      'SEARCH c3 USING COVERING INDEX IX_scheduler_chunks_lane (status=? AND run_id=? AND model=? AND variant=? AND rep>?)'
+    );
+    expect(recursivePlan).toContain(
+      'SEARCH c2 USING COVERING INDEX IX_scheduler_chunks_lane (status=? AND run_id=? AND model=? AND variant>?)'
+    );
+    expect(recursivePlan).toContain(
+      'SEARCH c1 USING COVERING INDEX IX_scheduler_chunks_lane (status=? AND run_id=? AND model>?)'
+    );
+    expect(recursivePlan).toContain(
+      'SEARCH c0 USING COVERING INDEX IX_scheduler_chunks_lane (status=? AND run_id=?)'
+    );
+    expect(failedPlan).toContain('SCAN benchmark_runs USING INDEX IX_benchmark_runs_running');
     for (const sql of [SCHEDULER_PRUNE_EXECUTIONS_SQL, SCHEDULER_PRUNE_MARKERS_SQL]) {
       const plan = explainPlan(sqlite, sql);
       expect(plan).toContain('SCAN marker');

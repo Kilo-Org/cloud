@@ -2713,7 +2713,8 @@ it('dispatches every claim of one scheduler pass and stops when a pass claims no
     env.BENCH_DB,
     expect.objectContaining({ slots: 2 }),
     expect.any(Number),
-    expect.any(String)
+    expect.any(String),
+    expect.any(Object)
   );
   expect(queueSend).toHaveBeenCalledTimes(3);
   expect(queueSend).toHaveBeenCalledWith({

@@ -1237,6 +1237,8 @@ export async function ensureBenchmarkCutover(
   db: D1Database,
   nowIso: string = new Date().toISOString()
 ): Promise<string> {
+  const existing = await readBenchmarkCutover(db);
+  if (existing !== null) return existing;
   await db
     .prepare(
       'INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, ?) ON CONFLICT (id) DO NOTHING'

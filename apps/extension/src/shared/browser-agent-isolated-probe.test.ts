@@ -795,34 +795,22 @@ describe('isolated sensitive classification', () => {
 
   it('probes a targeted selector once for frame resolution and classification', async () => {
     const probeKinds: string[] = [];
+    const delegate = fakeProbe({
+      0: {
+        frame: {
+          origin: 'https://shop.example.com',
+          parentFrameId: null,
+          url: 'https://shop.example.com/',
+        },
+        target: {
+          probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false },
+        },
+      },
+    });
     const probe: IsolatedAgentProbe = (request, frameIds) => {
       probeKinds.push(request.kind);
 
-      if (request.kind === 'frame') {
-        return Promise.resolve([
-          {
-            frameId: 0,
-            result: JSON.stringify({
-              origin: 'https://shop.example.com',
-              parentFrameId: null,
-              url: 'https://shop.example.com/',
-            }),
-          },
-        ]);
-      }
-
-      if (request.kind === 'target') {
-        return Promise.resolve([
-          {
-            frameId: frameIds?.[0] ?? 0,
-            result: JSON.stringify({
-              probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false },
-            }),
-          },
-        ]);
-      }
-
-      return Promise.resolve([]);
+      return delegate(request, frameIds);
     };
 
     await expect(

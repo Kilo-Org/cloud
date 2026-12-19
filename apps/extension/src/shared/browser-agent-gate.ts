@@ -222,6 +222,7 @@ interface PreflightMemo {
 }
 
 /** Reads a selector target's combined probe answer once, memoized by target text for one preflight. */
+// eslint-disable-next-line max-params -- session, target text, selector, frame id, and the call-scoped memo stay explicit
 const isolatedTargetProbeOf = (
   session: GateSession,
   target: string,
@@ -229,9 +230,10 @@ const isolatedTargetProbeOf = (
   frameId: number | undefined,
   memo?: PreflightMemo
 ): Promise<IsolatedTargetProbeAnswer | undefined> => {
-  const isolatedProbe = session.isolatedProbe;
+  const { isolatedProbe } = session;
 
   if (isolatedProbe === undefined) {
+    // eslint-disable-next-line unicorn/no-useless-undefined -- no probe is the memoized undefined answer
     return Promise.resolve(undefined);
   }
 

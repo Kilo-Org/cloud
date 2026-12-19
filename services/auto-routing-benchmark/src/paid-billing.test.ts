@@ -219,7 +219,7 @@ function seedRunningProfile(model: string, runId: string, variant = ''): void {
  * Seed an outbox row. `kind` is the schema's closed union (`'pins'`), so a retired monetary
  * kind has to be written as raw text by the migration-rehearsal fixture, not here.
  */
-function seedOutbox(id: string): void {
+function seedOutbox(id: string, requestId = REQUEST_ID): void {
   sqlite
     .prepare(
       `INSERT INTO paid_benchmark_billing_outbox
@@ -227,7 +227,29 @@ function seedOutbox(id: string): void {
           attempts, available_at, created_at, updated_at)
       VALUES (?, 'pins', ?, 'user', 'user-1', 0, 'pending', 0, 0, 0, 0)`
     )
-    .run(id, REQUEST_ID);
+    .run(id, requestId);
+}
+
+/** Add another completed request sharing the seeded quote, plus its usable case row. */
+function seedExtraCompletedRequest(requestId: string): void {
+  sqlite
+    .prepare(
+      `INSERT INTO paid_benchmark_requests
+        (id, owner_type, owner_id, router, router_id, pool_version, engine_identity, status,
+          quote_id, estimate_microdollars, maximum_microdollars, plan_cases, staged_cases,
+          actor_user_id, context, created_at, updated_at, activated_at, completed_at)
+      VALUES (?, 'user', 'user-1', 'efficient', ?, 'pool-v1', 'engine-test', 'completed', ?,
+        20000, 20000, 3, 3, 'user-1', '{}', ?, ?, ?, ?)`
+    )
+    .run(requestId, ROUTER_ID, QUOTE_ID, AT, AT, ACTIVATED_AT, COMPLETED_AT);
+  sqlite
+    .prepare(
+      `INSERT INTO paid_benchmark_request_cases
+        (request_id, engine_identity, model, variant, rep, case_id, status, covered_by_kilo,
+          charged_microdollars, reason, updated_at)
+      VALUES (?, 'engine-test', 'vendor/alpha', '', 0, 'case-a', 'done', 0, 20000, NULL, ?)`
+    )
+    .run(requestId, AT);
 }
 
 function outboxStatus(id: string): string | undefined {
@@ -235,6 +257,19 @@ function outboxStatus(id: string): string | undefined {
     .prepare('SELECT status FROM paid_benchmark_billing_outbox WHERE id = ?')
     .get(id) as { status: string } | undefined;
   return row?.status;
+}
+
+/**
+ * Polls until `predicate` holds, bounded so a serialized drain fails instead of hanging.
+ * A cold shared credential bundle can make a concurrent worker wake on its next poll before
+ * reaching the delivery stub, so one event-loop turn is not enough, and CI contention can
+ * stretch that further.
+ */
+async function waitUntil(predicate: () => boolean, timeoutMs = 3_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate() && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
 }
 
 beforeEach(() => {
@@ -339,6 +374,282 @@ describe('paid billing outbox', () => {
     expect(outboxStatus(`pins:${REQUEST_ID}`)).toBe('pending');
     await drainPaidBillingOutbox(env(), { limit: 5, now: 120_000 });
     expect(outboxStatus(`pins:${REQUEST_ID}`)).toBe('delivered');
+  });
+
+  it('drains independent requests concurrently without waiting on a stalled delivery', async () => {
+    const OTHER_REQUEST_ID = '44444444-4444-4444-8444-444444444444';
+    seedRequest('completed');
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_request_cases
+          (request_id, engine_identity, model, variant, rep, case_id, status, covered_by_kilo,
+            charged_microdollars, reason, updated_at)
+        VALUES (?, 'engine-test', 'vendor/alpha', '', 0, 'case-a', 'done', 0, 0, NULL, ?)`
+      )
+      .run(REQUEST_ID, AT);
+    seedExtraCompletedRequest(OTHER_REQUEST_ID);
+    seedReadyProfile('vendor/alpha', 'run-ready');
+    seedOutbox(`pins:${REQUEST_ID}`, REQUEST_ID);
+    seedOutbox(`pins:${OTHER_REQUEST_ID}`, OTHER_REQUEST_ID);
+
+    let releaseStalled!: () => void;
+    const stalledGate = new Promise<void>(resolve => {
+      releaseStalled = resolve;
+    });
+    let markStalled!: () => void;
+    const stalledStarted = new Promise<void>(resolve => {
+      markStalled = resolve;
+    });
+    const startedIds: string[] = [];
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const parsed = CustomRouterPoolPinsRequestSchema.parse(
+        typeof init?.body === 'string' ? JSON.parse(init.body) : null
+      );
+      startedIds.push(parsed.requestId);
+      if (parsed.requestId === REQUEST_ID) {
+        markStalled();
+        await stalledGate;
+      }
+      return json({
+        routerId: parsed.routerId,
+        poolUnchanged: true,
+        applied: parsed.aliases.map(alias => ({
+          model: alias.model,
+          target: alias.target,
+          pinnedAt: AT,
+        })),
+        skipped: [],
+      });
+    }) as typeof fetch;
+
+    const draining = drainPaidBillingOutbox(env(), { limit: 10, fetchImpl, now: 0 });
+    await stalledStarted;
+    // Wait for the independent request to finish while the first delivery stays parked.
+    await waitUntil(
+      () =>
+        startedIds.includes(OTHER_REQUEST_ID) &&
+        outboxStatus(`pins:${OTHER_REQUEST_ID}`) === 'delivered'
+    );
+    const otherStarted = startedIds.includes(OTHER_REQUEST_ID);
+    const otherDelivered = outboxStatus(`pins:${OTHER_REQUEST_ID}`) === 'delivered';
+    releaseStalled();
+    const summary = await draining;
+
+    expect(otherStarted).toBe(true);
+    expect(otherDelivered).toBe(true);
+    expect(summary).toEqual({ delivered: 2, retried: 0, abandoned: 0, pinned: 2 });
+    expect(outboxStatus(`pins:${REQUEST_ID}`)).toBe('delivered');
+  });
+
+  it('caps concurrent deliveries and isolates a failing request', async () => {
+    seedRequest('completed');
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_request_cases
+          (request_id, engine_identity, model, variant, rep, case_id, status, covered_by_kilo,
+            charged_microdollars, reason, updated_at)
+        VALUES (?, 'engine-test', 'vendor/alpha', '', 0, 'case-a', 'done', 0, 0, NULL, ?)`
+      )
+      .run(REQUEST_ID, AT);
+    const requestIds = [
+      REQUEST_ID,
+      ...Array.from(
+        { length: 6 },
+        (_, index) => `66666666-6666-4666-8666-${String(index + 1).padStart(12, '0')}`
+      ),
+    ];
+    for (const requestId of requestIds.slice(1)) seedExtraCompletedRequest(requestId);
+    seedReadyProfile('vendor/alpha', 'run-ready');
+    for (const requestId of requestIds) seedOutbox(`pins:${requestId}`, requestId);
+    const failingRequestId = requestIds[1]!;
+
+    let releaseGate!: () => void;
+    const gate = new Promise<void>(resolve => {
+      releaseGate = resolve;
+    });
+    let released = false;
+    let notifyStarted!: () => void;
+    const startedSignal = new Promise<void>(resolve => {
+      notifyStarted = resolve;
+    });
+    let startedOnce = false;
+    let startedBeforeRelease = 0;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const parsed = CustomRouterPoolPinsRequestSchema.parse(
+        typeof init?.body === 'string' ? JSON.parse(init.body) : null
+      );
+      if (!released) startedBeforeRelease += 1;
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      if (!startedOnce) {
+        startedOnce = true;
+        notifyStarted();
+      }
+      await gate;
+      inFlight -= 1;
+      if (parsed.requestId === failingRequestId) throw new Error('delivery down');
+      return json({
+        routerId: parsed.routerId,
+        poolUnchanged: true,
+        applied: parsed.aliases.map(alias => ({
+          model: alias.model,
+          target: alias.target,
+          pinnedAt: AT,
+        })),
+        skipped: [],
+      });
+    }) as typeof fetch;
+
+    const draining = drainPaidBillingOutbox(env(), { limit: 25, fetchImpl, now: 0 });
+    await startedSignal;
+    await waitUntil(() => startedBeforeRelease >= 5 && inFlight === startedBeforeRelease);
+    // Give any worker wrongly exceeding the cap time to cross its pre-fetch awaits before
+    // capturing the count and opening the gate.
+    await new Promise(resolve => setTimeout(resolve, 25));
+    const startedWhileHeld = startedBeforeRelease;
+    const maxWhileHeld = maxInFlight;
+    released = true;
+    releaseGate();
+    const summary = await draining;
+
+    expect(startedWhileHeld).toBe(5);
+    expect(maxWhileHeld).toBe(5);
+    expect(maxInFlight).toBeLessThanOrEqual(5);
+    expect(summary).toEqual({ delivered: 6, retried: 1, abandoned: 0, pinned: 6 });
+    expect(outboxStatus(`pins:${failingRequestId}`)).toBe('pending');
+    for (const requestId of requestIds) {
+      if (requestId !== failingRequestId)
+        expect(outboxStatus(`pins:${requestId}`)).toBe('delivered');
+    }
+  });
+
+  it('propagates a D1 failure only after in-flight work settles and stops claiming new rows', async () => {
+    const requestIds = [
+      REQUEST_ID,
+      ...Array.from(
+        { length: 6 },
+        (_, index) => `77777777-7777-4777-8777-${String(index + 1).padStart(12, '0')}`
+      ),
+    ];
+    seedRequest('completed');
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_request_cases
+          (request_id, engine_identity, model, variant, rep, case_id, status, covered_by_kilo,
+            charged_microdollars, reason, updated_at)
+        VALUES (?, 'engine-test', 'vendor/alpha', '', 0, 'case-a', 'done', 0, 0, NULL, ?)`
+      )
+      .run(REQUEST_ID, AT);
+    for (const requestId of requestIds.slice(1)) seedExtraCompletedRequest(requestId);
+    seedReadyProfile('vendor/alpha', 'run-ready');
+    // The first claimed row fails on its D1 read; the next four occupy every other worker.
+    const failingRequestId = requestIds[0]!;
+    for (const requestId of requestIds) seedOutbox(`pins:${requestId}`, requestId);
+
+    const readSql = 'SELECT * FROM paid_benchmark_requests WHERE id = ?';
+    let notifyError!: () => void;
+    const errorObserved = new Promise<void>(resolve => {
+      notifyError = resolve;
+    });
+    const d1Error = new Error('D1 unavailable');
+    const failingDb = new Proxy(db, {
+      get(target, property) {
+        if (property !== 'prepare') return Reflect.get(target, property, target);
+        return (sqlText: string) => {
+          const statement = target.prepare(sqlText);
+          if (sqlText !== readSql) return statement;
+          return new Proxy(statement, {
+            get(stmt, stmtProperty) {
+              if (stmtProperty !== 'bind') return Reflect.get(stmt, stmtProperty, stmt);
+              return (...values: unknown[]) => {
+                const bound = stmt.bind(...(values as never[]));
+                if (values[0] !== failingRequestId) return bound;
+                return new Proxy(bound, {
+                  get(boundStmt, boundProperty) {
+                    if (boundProperty !== 'first')
+                      return Reflect.get(boundStmt, boundProperty, boundStmt);
+                    return async () => {
+                      notifyError();
+                      throw d1Error;
+                    };
+                  },
+                });
+              };
+            },
+          });
+        };
+      },
+    }) as D1Database;
+
+    let releaseGate!: () => void;
+    const gate = new Promise<void>(resolve => {
+      releaseGate = resolve;
+    });
+    const fetchCalls: string[] = [];
+    let inFlight = 0;
+    let notifyAllStarted!: () => void;
+    const allStarted = new Promise<void>(resolve => {
+      notifyAllStarted = resolve;
+    });
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const parsed = CustomRouterPoolPinsRequestSchema.parse(
+        typeof init?.body === 'string' ? JSON.parse(init.body) : null
+      );
+      fetchCalls.push(parsed.requestId);
+      inFlight += 1;
+      if (fetchCalls.length === 4) notifyAllStarted();
+      await gate;
+      inFlight -= 1;
+      return json({
+        routerId: parsed.routerId,
+        poolUnchanged: true,
+        applied: parsed.aliases.map(alias => ({
+          model: alias.model,
+          target: alias.target,
+          pinnedAt: AT,
+        })),
+        skipped: [],
+      });
+    }) as typeof fetch;
+
+    const draining = drainPaidBillingOutbox(
+      { ...env(), BENCH_DB: failingDb },
+      { limit: 25, fetchImpl, now: 0 }
+    );
+    const outcome = draining.then(
+      () => ({ ok: true as const }),
+      (error: unknown) => ({ ok: false as const, error })
+    );
+    let settled = false;
+    void outcome.then(() => {
+      settled = true;
+    });
+
+    await Promise.all([allStarted, errorObserved]);
+    await new Promise(resolve => setTimeout(resolve, 25));
+    const settledBeforeRelease = settled;
+    releaseGate();
+    const result = await outcome;
+    await waitUntil(() => inFlight === 0);
+
+    expect(settledBeforeRelease).toBe(false);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toBe(d1Error);
+    // Only the four groups already in flight on the other workers reached delivery. The two
+    // remaining queued groups were not claimed after the failure.
+    expect(fetchCalls).toHaveLength(4);
+    expect(fetchCalls).not.toContain(failingRequestId);
+    expect(fetchCalls).not.toContain(requestIds[5]);
+    expect(fetchCalls).not.toContain(requestIds[6]);
+    expect(inFlight).toBe(0);
+    expect(outboxStatus(`pins:${failingRequestId}`)).toBe('pending');
+    expect(outboxStatus(`pins:${requestIds[5]}`)).toBe('pending');
+    expect(outboxStatus(`pins:${requestIds[6]}`)).toBe('pending');
+    for (const requestId of requestIds.slice(1, 5)) {
+      expect(outboxStatus(`pins:${requestId}`)).toBe('delivered');
+    }
   });
 
   describe('pool pins credential', () => {

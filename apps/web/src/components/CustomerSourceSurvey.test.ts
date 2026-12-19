@@ -20,6 +20,11 @@ describe('shouldShowCustomerSourceSurvey', () => {
     ).toBe(false);
   });
 
+  it('does not cover the credits purchase surface', () => {
+    expect(shouldShowCustomerSourceSurvey(null, '/credits')).toBe(false);
+    expect(shouldShowCustomerSourceSurvey(null, '/credits/')).toBe(false);
+  });
+
   it('shows on routes adjacent to product setup flows', () => {
     expect(
       shouldShowCustomerSourceSurvey(

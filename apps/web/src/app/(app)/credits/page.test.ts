@@ -53,16 +53,24 @@ jest.mock('@/components/PageLayout', () => ({
 
 jest.mock('@/components/payment/CreditPurchaseOptions', () => ({
   __esModule: true,
-  default: () => createElement('div', null, 'Buy Credits'),
+  default: ({ showExpiryNotice }: { showExpiryNotice?: boolean }) =>
+    createElement('div', { 'data-show-expiry-notice': String(showExpiryNotice) }, 'Buy credits'),
 }));
 
 jest.mock('@/components/payment/AutoTopUpToggle', () => ({
-  AutoTopUpToggle: () => createElement('div', null, 'Automatic Top Up'),
+  AutoTopUpToggle: ({ showExpiryNotice }: { showExpiryNotice?: boolean }) =>
+    createElement(
+      'div',
+      { 'data-show-expiry-notice': String(showExpiryNotice) },
+      'Automatic top-up'
+    ),
 }));
 
 jest.mock('sonner', () => ({ toast: { error: () => {} } }));
 
-const { default: CreditsPage } = require('./page') as { default: () => ReactElement };
+const { default: CreditsPageClient } = require('./CreditsPageClient') as {
+  default: () => ReactElement;
+};
 
 const deductions = [
   {
@@ -90,7 +98,16 @@ const deductions = [
   },
 ];
 
-function renderPage(policy: { creditExpiryPolicy: 'one_year' | 'never' } | undefined): string {
+type PageOverrides = {
+  creditBlocks?: Partial<QueryResult>;
+  purchaseHistory?: Partial<QueryResult>;
+  policy?: Partial<QueryResult>;
+};
+
+function renderPage(
+  policy: { creditExpiryPolicy: 'one_year' | 'never' } | undefined,
+  overrides: PageOverrides = {}
+): string {
   queryResults = {
     creditBlocks: {
       data: {
@@ -104,6 +121,7 @@ function renderPage(policy: { creditExpiryPolicy: 'one_year' | 'never' } | undef
       isError: false,
       error: undefined,
       refetch: () => {},
+      ...overrides.creditBlocks,
     },
     purchaseHistory: {
       data: { entries: [], previousCursor: null, nextCursor: null },
@@ -111,6 +129,7 @@ function renderPage(policy: { creditExpiryPolicy: 'one_year' | 'never' } | undef
       isError: false,
       error: undefined,
       refetch: () => {},
+      ...overrides.purchaseHistory,
     },
     confirmation: {
       data: undefined,
@@ -125,10 +144,11 @@ function renderPage(policy: { creditExpiryPolicy: 'one_year' | 'never' } | undef
       isError: false,
       error: undefined,
       refetch: () => {},
+      ...overrides.policy,
     },
   };
 
-  return renderToStaticMarkup(createElement(CreditsPage));
+  return renderToStaticMarkup(createElement(CreditsPageClient));
 }
 
 describe('CreditsPage', () => {
@@ -177,5 +197,101 @@ describe('CreditsPage', () => {
 
     expect(html).toContain('Loading terms...');
     expect(html).not.toContain('Do not expire');
+  });
+
+  it('renders the empty state with deduped terms and sentence-case headings', () => {
+    const html = renderPage(
+      { creditExpiryPolicy: 'one_year' },
+      {
+        creditBlocks: {
+          data: {
+            creditBlocks: [],
+            deductions: [],
+            totalBalance_mUsd: 0,
+            isFirstPurchase: false,
+            autoTopUpEnabled: false,
+          },
+        },
+      }
+    );
+
+    expect(html).toContain('$0.00');
+    expect(html).toContain('No credit purchases yet.');
+    expect(html).toContain('No credit deductions or adjustments yet.');
+    expect(html).toContain('Your credit balance');
+    expect(html).toContain('Automatic top-up');
+    expect(html).toContain('Purchase date');
+    expect(html).toContain('Credits added');
+    expect(html).not.toContain('Purchase Date');
+    expect(html).not.toContain('Credits Added');
+    expect(html).not.toContain('Automatic Top Up');
+    // The purchase surface delegates expiry disclosure to the balance card.
+    expect(html.match(/data-show-expiry-notice="false"/g)).toHaveLength(2);
+    expect(html.split('Expire one year after purchase')).toHaveLength(2);
+  });
+
+  it('renders loading skeletons for the page before data arrives', () => {
+    const html = renderPage(undefined, {
+      creditBlocks: { data: undefined, isLoading: true },
+      purchaseHistory: { data: undefined, isLoading: true },
+    });
+
+    expect(html).toContain('data-slot="skeleton"');
+    expect(html).not.toContain('Try again');
+    expect(html).not.toContain('No credit purchases yet.');
+  });
+
+  it('renders populated purchase history with monospace tabular amounts', () => {
+    const html = renderPage(
+      { creditExpiryPolicy: 'one_year' },
+      {
+        purchaseHistory: {
+          data: {
+            entries: [
+              {
+                id: 'purchase-1',
+                date: '2026-09-01T00:00:00Z',
+                kind: 'credit_purchase',
+                amount_mUsd: 25_000_000,
+                expiryDate: null,
+                creditSource: 'stripe',
+              },
+            ],
+            previousCursor: null,
+            nextCursor: null,
+          },
+        },
+      }
+    );
+
+    expect(html).toContain('Credit purchase');
+    expect(html).toContain('$25.00');
+    expect(html).toContain('View invoice');
+    expect(html).toContain('font-mono tabular-nums');
+    expect(html).not.toContain('No credit purchases yet.');
+  });
+
+  it('renders a retryable error state with an alert and retry action', () => {
+    const html = renderPage(undefined, {
+      creditBlocks: { data: undefined, error: new Error('Credits are unavailable') },
+    });
+
+    expect(html).toContain('role="alert"');
+    expect(html).toContain('Try again');
+  });
+
+  it('renders a non-retryable unauthorized state without a retry action', () => {
+    // The page checks instanceof TRPCClientError and error.data.code.
+    const { TRPCClientError } = require('@trpc/client') as {
+      TRPCClientError: new (message: string) => Error;
+    };
+    const unauthorized = new TRPCClientError('Unauthorized');
+    Object.defineProperty(unauthorized, 'data', { value: { code: 'UNAUTHORIZED' } });
+    const html = renderPage(undefined, {
+      creditBlocks: { data: undefined, error: unauthorized },
+    });
+
+    expect(html).toContain('Redirecting to sign in...');
+    expect(html).not.toContain('Try again');
   });
 });

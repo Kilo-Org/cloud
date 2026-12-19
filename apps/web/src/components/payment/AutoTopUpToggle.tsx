@@ -33,7 +33,7 @@ import { formatCents, formatPaymentMethodDescription } from '@/lib/utils';
 import { CreditExpiryNotice, usePaidCreditPolicyReady } from './CreditExpiryNotice';
 import { AutoTopUpLoadFailure } from './AutoTopUpLoadFailure';
 
-export function AutoTopUpToggle() {
+export function AutoTopUpToggle({ showExpiryNotice = true }: { showExpiryNotice?: boolean } = {}) {
   const policyReady = usePaidCreditPolicyReady();
   const [configureModalOpen, setConfigureModalOpen] = useState(false);
   const trpc = useTRPC();
@@ -69,7 +69,7 @@ export function AutoTopUpToggle() {
           return;
         }
 
-        toast.success(`Automatic top up ${result.enabled ? 'enabled' : 'disabled'}`);
+        toast.success(`Automatic top-up ${result.enabled ? 'enabled' : 'disabled'}`);
         void queryClient.invalidateQueries({
           queryKey: trpc.user.getAutoTopUpPaymentMethod.queryKey(),
         });
@@ -95,7 +95,7 @@ export function AutoTopUpToggle() {
   const updateAmountMutation = useMutation(
     trpc.user.updateAutoTopUpAmount.mutationOptions({
       onSuccess: () => {
-        toast.success('Automatic top up amount updated');
+        toast.success('Automatic top-up amount updated');
         void queryClient.invalidateQueries({
           queryKey: trpc.user.getAutoTopUpPaymentMethod.queryKey(),
         });
@@ -168,17 +168,21 @@ export function AutoTopUpToggle() {
 
         <Dialog open={configureModalOpen} onOpenChange={handleOpenChange}>
           <DialogTrigger asChild>
-            <Button variant="outline" data-ph-action="open-autotopup-config">
+            <Button
+              variant="outline"
+              className="min-h-control-touch"
+              data-ph-action="open-autotopup-config"
+            >
               Configure automatic top-up
             </Button>
           </DialogTrigger>
           <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
             <DialogHeader className="text-left">
-              <DialogTitle>Configure Automatic Top Up</DialogTitle>
+              <DialogTitle>Configure automatic top-up</DialogTitle>
               <DialogDescription asChild>
                 <div className="space-y-3 pt-2">
                   <p>
-                    Automatic top up keeps your account funded so you can use Kilo Code without
+                    Automatic top-up keeps your account funded so you can use Kilo Code without
                     interruption.
                   </p>
                   <p>
@@ -197,18 +201,18 @@ export function AutoTopUpToggle() {
                       method. Viewing your balance or credit expiration does not trigger a payment.
                     </li>
                     <li>
-                      If a payment ever fails, we'll email you and pause auto top ups to prevent
-                      repeat charges; you can resume automatic top ups at any time.
+                      If a payment ever fails, we'll email you and pause automatic top-ups to
+                      prevent repeat charges; you can resume automatic top-ups at any time.
                     </li>
-                    <li>You can disable automatic top up at any time.</li>
+                    <li>You can disable automatic top-up at any time.</li>
                   </ul>
                 </div>
               </DialogDescription>
             </DialogHeader>
-            <CreditExpiryNotice />
+            {showExpiryNotice && <CreditExpiryNotice />}
 
             <div className="flex items-center gap-3 py-2">
-              <Label htmlFor="topup-amount">Top up amount:</Label>
+              <Label htmlFor="topup-amount">Top up amount</Label>
               <Select
                 value={String(selectedAmount)}
                 onValueChange={value =>
@@ -236,24 +240,26 @@ export function AutoTopUpToggle() {
                     <span className="text-muted-foreground text-sm">
                       Your existing payment method (
                       {formatPaymentMethodDescription(paymentMethodInfo)}) will be used for
-                      automatic top ups when your balance falls below $
+                      automatic top-ups when your balance falls below $
                       {AUTO_TOP_UP_THRESHOLD_DOLLARS}.
                     </span>
                     <Button
+                      className="min-h-control-touch"
                       onClick={handleEnableAutoTopUp}
                       disabled={isPending || !canEnableAutoTopUp}
                       data-ph-action="enable-autotopup"
                     >
-                      Enable automatic top up
+                      Enable automatic top-up
                     </Button>
                   </div>
                   <div className="border-border flex flex-1 flex-col justify-between gap-2 border-t pt-4 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-4">
                     <h4 className="font-medium">Remove payment method</h4>
                     <span className="text-muted-foreground text-sm">
-                      Removes your saved payment method for automatic top ups.
+                      Removes your saved payment method for automatic top-ups.
                     </span>
                     <Button
                       variant="outline"
+                      className="min-h-control-touch"
                       onClick={() => {
                         setConfigureModalOpen(false);
                         removePaymentMethodMutation.mutate();
@@ -271,15 +277,20 @@ export function AutoTopUpToggle() {
                     balance falls below ${AUTO_TOP_UP_THRESHOLD_DOLLARS}.
                   </span>
                   <Button
+                    className="min-h-control-touch"
                     onClick={handleEnableAutoTopUp}
                     disabled={isPending || !canEnableAutoTopUp}
                     data-ph-action="enable-autotopup"
                   >
-                    Enable automatic top up
+                    Enable automatic top-up
                   </Button>
                 </div>
               )}
-              <Button variant="outline" onClick={() => setConfigureModalOpen(false)}>
+              <Button
+                variant="outline"
+                className="min-h-control-touch"
+                onClick={() => setConfigureModalOpen(false)}
+              >
                 Cancel
               </Button>
             </DialogFooter>
@@ -320,25 +331,26 @@ export function AutoTopUpToggle() {
         <span>when your balance drops below ${AUTO_TOP_UP_THRESHOLD_DOLLARS}.</span>
       </div>
       <p className="text-muted-foreground text-sm">
-        You can disable automatic top ups at any time. If a payment fails, automatic top up will be
+        You can disable automatic top-ups at any time. If a payment fails, automatic top-up will be
         disabled to prevent repeated charges. Viewing your balance or credit expiration does not
         trigger a payment.
         {paymentMethodInfo && paymentMethodInfo.type && (
-          <> Top ups use your {formatPaymentMethodDescription(paymentMethodInfo)}.</>
+          <> Top-ups use your {formatPaymentMethodDescription(paymentMethodInfo)}.</>
         )}
       </p>
-      <CreditExpiryNotice />
+      {showExpiryNotice && <CreditExpiryNotice />}
       {paymentMethodInfo && paymentMethodInfo.type && (
         <div className="text-muted-foreground flex items-center gap-3 text-sm">
           <Button
             variant="outline"
             size="sm"
+            className="min-h-control-touch sm:min-h-0"
             onClick={handleChangePaymentMethod}
             disabled={isPending}
           >
             Change payment method
           </Button>
-          Triggers an immediate top up to verify the new payment method.
+          Triggers an immediate top-up to verify the new payment method.
         </div>
       )}
     </div>

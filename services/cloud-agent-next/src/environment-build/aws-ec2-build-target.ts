@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import { awsEc2ImageIdSchema } from '@kilocode/worker-utils/aws-ec2';
 import type { EnvironmentReference } from '@kilocode/cloud-agent-profile';
 import { awsEc2FilesystemBase } from '../byoc/aws-ec2-provider.js';
@@ -8,7 +7,7 @@ import {
   fetchAwsByocConnection,
   resolveAwsEc2ByocConfiguration,
 } from '../byoc/aws-credential-resolver.js';
-import { ByocAwsProviderError } from '../byoc/aws-errors.js';
+import { ByocAwsProviderError, isTransientAwsRequestError } from '../byoc/aws-errors.js';
 import { createAwsEc2RuntimeAccess } from '../byoc/aws-ec2-runtime.js';
 import { byocOwnerKey, enrolledByocOwner, type ByocOwner } from '../byoc/owner.js';
 import type { Env } from '../types.js';
@@ -173,11 +172,7 @@ export async function resolveAwsEc2EnvironmentBuildTarget(
     invalidateAwsEc2BuildTargetRuntimeCache(cacheTarget ?? { owner });
     if (error instanceof ByocAwsProviderError) return unavailable;
     // A transient live-stack read refuses this build; the next attempt can succeed.
-    if (
-      error instanceof AwsRequestError &&
-      (error.status === 0 || error.status === 429 || error.status >= 500)
-    )
-      return unavailable;
+    if (isTransientAwsRequestError(error)) return unavailable;
     throw error;
   }
 }

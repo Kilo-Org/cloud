@@ -5,18 +5,21 @@ import { decodeJwt } from 'jose';
 
 import { getCachedSecret } from './cached-secret';
 import { findActiveDeviceSession, deviceSessionIdSchema } from './device-session-auth';
-import { verifyKiloToken } from './kilo-token';
+import { verifyKiloToken, type KiloTokenPayload } from './kilo-token';
 import {
   isKiloTokenPepperCurrent,
   isKiloUserCredentialPepperCurrent,
   type KiloTokenPepperClaims,
 } from './kilo-token-pepper';
 import { verifyKiloTokenForResource, type KiloResourceAudiencePolicy } from './kilo-token-policy';
+import type { CloudAgentAuthority } from './cloud-agent-authority';
 
 export type KiloBearerAuthResult = {
   userId: string;
   botId?: string;
   deviceSessionId?: string;
+  organizationId?: string;
+  cloudAgentAuthority?: CloudAgentAuthority;
 };
 
 export type KiloSecretBinding = {
@@ -81,17 +84,20 @@ type KiloBearerVerificationParams = {
   getActiveDeviceSession?: GetActiveDeviceSession;
   allowBlocked?: boolean;
   onRefusal?: (reason: KiloBearerRefusal) => void;
+  /** Runs after token/audience/env/device-claim checks and before any account lookup. */
+  allowVerifiedPayload?: (payload: KiloTokenPayload) => boolean;
 } & KiloBearerAudienceOptions;
 
 export type KiloBearerRefusal =
   | 'missing_token'
   | 'token_verification_failed'
   | 'environment_mismatch'
+  | 'device_session_claim_invalid'
+  | 'payload_refused'
   | 'account_not_found'
   | 'account_blocked'
   | 'pepper_mismatch'
-  | 'device_session_revoked'
-  | 'device_session_claim_invalid';
+  | 'device_session_revoked';
 
 type PepperRule = (
   claims: KiloTokenPepperClaims,
@@ -176,6 +182,13 @@ async function verifyKiloBearer(
     return null;
   }
 
+  // Callers may refuse a verified payload (for example, a disallowed authority
+  // claim) before spending any account or device-session lookup.
+  if (params.allowVerifiedPayload && !params.allowVerifiedPayload(payload)) {
+    params.onRefusal?.('payload_refused');
+    return null;
+  }
+
   // The pepper and device-session reads are independent, so they share one
   // round-trip window instead of stacking on the caller's budget.
   const getActiveDeviceSession = params.getActiveDeviceSession ?? findActiveDeviceSession;
@@ -221,6 +234,12 @@ async function verifyKiloBearer(
   }
   if (payload.deviceSessionId !== undefined) {
     authResult.deviceSessionId = payload.deviceSessionId;
+  }
+  if (payload.organizationId !== undefined) {
+    authResult.organizationId = payload.organizationId;
+  }
+  if (payload.cloudAgentAuthority !== undefined) {
+    authResult.cloudAgentAuthority = payload.cloudAgentAuthority;
   }
   return authResult;
 }

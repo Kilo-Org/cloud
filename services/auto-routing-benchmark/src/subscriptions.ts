@@ -118,15 +118,18 @@ export function resolveSubscriptionSnapshot(
     }
   });
 }
+type StoredSnapshot = z.infer<typeof StoredSnapshotSchema>;
+
 async function replaceSnapshot(
   db: D1Database,
   router: AutoRouter,
   owner: SubscriptionOwner,
   previous: SnapshotRow | null,
-  snapshot: SubscriptionSnapshot
+  snapshot: SubscriptionSnapshot,
+  previousStored?: StoredSnapshot
 ): Promise<string | null> {
   const old = previous
-    ? StoredSnapshotSchema.parse(JSON.parse(previous.snapshot))
+    ? (previousStored ?? StoredSnapshotSchema.parse(JSON.parse(previous.snapshot)))
     : { entries: [], previousEntries: [] };
   const membershipChanged =
     JSON.stringify(old.entries.map(entry => entry.model)) !==
@@ -227,7 +230,14 @@ export async function syncSubscriptionSnapshot(
       options.daily,
       options.retryUnresolved
     );
-    const revision = await replaceSnapshot(env.BENCH_DB, config.router, owner, previous, snapshot);
+    const revision = await replaceSnapshot(
+      env.BENCH_DB,
+      config.router,
+      owner,
+      previous,
+      snapshot,
+      previous ? stored : undefined
+    );
     if (!revision) continue;
     if (options.admit !== false)
       await admitSubscriptionPairs(env.BENCH_DB, config, owner, snapshotPairs(snapshot), revision);
@@ -337,6 +347,7 @@ type DailyAliasSyncRow = z.infer<typeof DailyAliasSyncRowSchema>;
 const DAILY_ALIAS_ATTEMPT_LIMIT = 30;
 const DAILY_OWNER_PAGE_SIZE = 100;
 const DAILY_OWNER_PAGES_PER_TICK = 2;
+const DAILY_OWNER_CONCURRENCY = 10;
 /** 100 pages is 10,000 owners a day: above every current pool, so a normal day finishes. */
 const DAILY_OWNER_PAGE_LIMIT = 100;
 
@@ -499,22 +510,25 @@ async function reconcileOwner(
   config: BenchmarkConfig,
   router: AutoRouter,
   owner: SubscriptionOwner,
-  catalog: z.infer<typeof BenchmarkModelCatalogSchema>
+  catalog: z.infer<typeof BenchmarkModelCatalogSchema>,
+  prefetched?: SnapshotRow
 ): Promise<void> {
   let reconciled = false;
   for (let attempt = 0; attempt < 4; attempt++) {
-    const current = await readRow(env.BENCH_DB, router, owner);
+    const current =
+      attempt === 0 && prefetched ? prefetched : await readRow(env.BENCH_DB, router, owner);
     if (!current) {
       reconciled = true;
       break;
     }
-    const previous = StoredSnapshotSchema.parse(JSON.parse(current.snapshot)).entries;
+    const stored = StoredSnapshotSchema.parse(JSON.parse(current.snapshot));
+    const previous = stored.entries;
     if (!previous.length) {
       reconciled = true;
       break;
     }
     const snapshot = resolveSubscriptionSnapshot(previous, previous, catalog, true);
-    const revision = await replaceSnapshot(env.BENCH_DB, router, owner, current, snapshot);
+    const revision = await replaceSnapshot(env.BENCH_DB, router, owner, current, snapshot, stored);
     if (!revision) continue;
     await admitSubscriptionPairs(env.BENCH_DB, config, owner, snapshotPairs(snapshot), revision);
     reconciled = true;
@@ -538,7 +552,7 @@ type OwnerPage = {
   done: boolean;
 };
 
-/** One keyset page of owner subscriptions, reconciled one owner at a time. */
+/** One keyset page of owner subscriptions, reconciled with bounded concurrency. */
 async function reconcileOwnerPage(
   env: Env,
   config: BenchmarkConfig,
@@ -560,24 +574,31 @@ async function reconcileOwnerPage(
     )
     .all<SnapshotRow>();
   let reconciled = 0;
-  for (const row of rows.results) {
-    const owner = { ownerType: row.owner_type, ownerId: row.owner_id };
-    try {
-      await reconcileOwner(env, config, router, owner, catalog);
-      reconciled += 1;
-    } catch (error) {
-      console.warn(
-        JSON.stringify({
-          event: 'benchmark_subscription_daily_failed',
-          category:
-            error instanceof z.ZodError || error instanceof SyntaxError
-              ? 'invalid_snapshot'
-              : 'owner_sync',
-          router,
-        })
-      );
+  let nextIndex = 0;
+  const worker = async () => {
+    while (nextIndex < rows.results.length) {
+      const row = rows.results[nextIndex++];
+      const owner = { ownerType: row.owner_type, ownerId: row.owner_id };
+      try {
+        await reconcileOwner(env, config, router, owner, catalog, row);
+        reconciled += 1;
+      } catch (error) {
+        console.warn(
+          JSON.stringify({
+            event: 'benchmark_subscription_daily_failed',
+            category:
+              error instanceof z.ZodError || error instanceof SyntaxError
+                ? 'invalid_snapshot'
+                : 'owner_sync',
+            router,
+          })
+        );
+      }
     }
-  }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(DAILY_OWNER_CONCURRENCY, rows.results.length) }, worker)
+  );
   const last = rows.results.at(-1);
   return {
     reconciled,
@@ -783,7 +804,8 @@ export async function servingSubscriptionSnapshot(
 ): Promise<SubscriptionSnapshot> {
   const row = await readRow(db, config.router, owner);
   if (!row) return [];
-  const snapshot = StoredSnapshotSchema.parse(JSON.parse(row.snapshot)).entries;
+  const stored = StoredSnapshotSchema.parse(JSON.parse(row.snapshot));
+  const snapshot = stored.entries;
   const candidates = snapshotPairs(snapshot);
   const ready = await listReadyCurrentProfilesForEntries(
     db,
@@ -832,7 +854,7 @@ export async function servingSubscriptionSnapshot(
       );
     return { ...entry, servingPairs: uniquePairs([...readyPairs, ...kept]) };
   });
-  if (!(await replaceSnapshot(db, config.router, owner, row, promoted)))
+  if (!(await replaceSnapshot(db, config.router, owner, row, promoted, stored)))
     throw new Error('Benchmark subscriptions changed during table assembly.');
   return promoted;
 }

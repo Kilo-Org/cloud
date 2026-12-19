@@ -46,6 +46,11 @@ let afterOwnerSnapshotWrite: (() => Promise<void>) | undefined;
 let beforeOwnerSnapshotWrite: (() => Promise<void>) | undefined;
 let afterOwnerRowRead: (() => Promise<void>) | undefined;
 let failOwnerReads: Set<string>;
+let ownerRowReads: string[];
+let maxConcurrentSnapshotUpdates: number;
+let snapshotUpdatesInFlight: number;
+let snapshotUpdateDelay = false;
+let batchLock: Promise<void>;
 let writes: { sql: string; changes: number }[];
 function d1(db: DatabaseSync): D1Database {
   return {
@@ -54,6 +59,13 @@ function d1(db: DatabaseSync): D1Database {
         async first() {
           if (params.some(param => failOwnerReads.has(String(param))))
             throw new Error('D1 owner read failed');
+          if (
+            sql.includes('snapshot FROM benchmark_subscriptions') &&
+            sql.includes('WHERE router = ? AND owner_type = ? AND owner_id = ?') &&
+            params[1] !== 'platform'
+          ) {
+            ownerRowReads.push(String(params[2]));
+          }
           const row = db.prepare(sql).get(...(params as never[])) ?? null;
           if (
             sql.includes('snapshot FROM benchmark_subscriptions') &&
@@ -76,6 +88,21 @@ function d1(db: DatabaseSync): D1Database {
           return { results };
         },
         async run() {
+          if (
+            sql.startsWith('UPDATE benchmark_subscriptions') &&
+            params.some(param => failOwnerReads.has(String(param)))
+          ) {
+            throw new Error('D1 owner write failed');
+          }
+          if (sql.startsWith('UPDATE benchmark_subscriptions') && snapshotUpdateDelay) {
+            snapshotUpdatesInFlight += 1;
+            maxConcurrentSnapshotUpdates = Math.max(
+              maxConcurrentSnapshotUpdates,
+              snapshotUpdatesInFlight
+            );
+            await new Promise(resolve => setTimeout(resolve, 5));
+            snapshotUpdatesInFlight -= 1;
+          }
           if (
             sql.startsWith('UPDATE benchmark_subscriptions') &&
             params.includes(owner.ownerId) &&
@@ -105,6 +132,12 @@ function d1(db: DatabaseSync): D1Database {
       return bound([]);
     },
     async batch(statements: D1PreparedStatement[]) {
+      const previous = batchLock;
+      let release!: () => void;
+      batchLock = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      await previous;
       db.exec('BEGIN');
       try {
         const results = [];
@@ -114,6 +147,8 @@ function d1(db: DatabaseSync): D1Database {
       } catch (error) {
         db.exec('ROLLBACK');
         throw error;
+      } finally {
+        release();
       }
     },
   } as unknown as D1Database;
@@ -130,6 +165,11 @@ beforeEach(() => {
   beforeOwnerSnapshotWrite = undefined;
   afterOwnerRowRead = undefined;
   failOwnerReads = new Set();
+  ownerRowReads = [];
+  maxConcurrentSnapshotUpdates = 0;
+  snapshotUpdatesInFlight = 0;
+  snapshotUpdateDelay = false;
+  batchLock = Promise.resolve();
   writes = [];
   sqlite = new DatabaseSync(':memory:');
   sqlite.exec(`
@@ -729,6 +769,56 @@ describe('saved daily benchmark subscriptions', () => {
       ).toEqual({ count: 0 });
     }
   );
+
+  it('reuses prefetched owner rows during uncontended daily reconciliation', async () => {
+    await initialReady();
+    for (let index = 0; index < 5; index++)
+      await syncSubscriptionSnapshot(
+        env,
+        config,
+        { ownerType: 'user', ownerId: `prefetched-${index}` },
+        pool
+      );
+    ownerRowReads = [];
+    vi.mocked(fetchExecutableBenchmarkModelCatalog).mockResolvedValue(catalog('vendor/N'));
+    const result = await dailyReconcileSubscriptions(env, 'efficient');
+    expect(result.owners.status).toBe('ok');
+    expect(ownerRowReads).toEqual([]);
+    for (let index = 0; index < 5; index++)
+      expect(
+        snapshotPairs(
+          await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', {
+            ownerType: 'user',
+            ownerId: `prefetched-${index}`,
+          })
+        )
+      ).toEqual([{ model: 'vendor/N', variant: null }]);
+  });
+
+  it('reconciles owners in a page with bounded concurrency', async () => {
+    for (let index = 0; index < 25; index++)
+      await syncSubscriptionSnapshot(
+        env,
+        config,
+        { ownerType: 'user', ownerId: `parallel-${String(index).padStart(2, '0')}` },
+        pool
+      );
+    vi.mocked(fetchExecutableBenchmarkModelCatalog).mockResolvedValue(catalog('vendor/N'));
+    snapshotUpdateDelay = true;
+    const result = await dailyReconcileSubscriptions(env, 'efficient');
+    expect(result.owners.status).toBe('ok');
+    expect(maxConcurrentSnapshotUpdates).toBeGreaterThan(1);
+    expect(maxConcurrentSnapshotUpdates).toBeLessThanOrEqual(10);
+    for (let index = 0; index < 25; index++)
+      expect(
+        snapshotPairs(
+          await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', {
+            ownerType: 'user',
+            ownerId: `parallel-${String(index).padStart(2, '0')}`,
+          })
+        )
+      ).toEqual([{ model: 'vendor/N', variant: null }]);
+  });
 
   it('does not resurrect an owner removed after daily enumeration', async () => {
     await initialReady();

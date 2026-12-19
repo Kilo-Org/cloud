@@ -523,6 +523,15 @@ export const benchmarkProfiles = sqliteTable(
     primaryKey({
       columns: [table.router, table.model, table.variant, table.engine_identity, table.repetitions],
     }),
+    index('IX_benchmark_profiles_current_status').on(
+      table.router,
+      table.engine_identity,
+      table.repetitions,
+      table.status,
+      table.requested_at,
+      table.model,
+      table.variant
+    ),
   ]
 );
 

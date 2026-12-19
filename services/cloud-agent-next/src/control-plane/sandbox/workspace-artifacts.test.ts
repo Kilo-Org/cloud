@@ -14,9 +14,11 @@ async function sqliteFixture() {
   onTestFinished(() => sqlite.close());
   const kv = new Map<string, unknown>();
   const counters = { transactions: 0 };
+  const statements: Array<{ sql: string; params: SQLInputValue[] }> = [];
   const storage = {
     sql: {
       exec(query: string, ...params: SQLInputValue[]) {
+        statements.push({ sql: query, params });
         const statement = sqlite.prepare(query);
         const columns = statement.columns();
         const rows = statement.all(...params);
@@ -52,6 +54,7 @@ async function sqliteFixture() {
   const db = drizzle(storage);
   await migrate(db, migrations);
   counters.transactions = 0;
+  statements.length = 0;
   const index = createWorkspaceArtifactIndex({
     db,
     storage,
@@ -68,7 +71,7 @@ async function sqliteFixture() {
       .run(input.path, `${SANDBOX_ID}/stored`, input.hash, input.size);
     kv.set('workspace_artifacts_revision', 1);
   };
-  return { index, kv, counters, insertArtifact };
+  return { index, kv, counters, sqlite, statements, insertArtifact };
 }
 
 describe('workspace artifact index reserve short-circuit', () => {
@@ -114,5 +117,45 @@ describe('workspace artifact index reserve short-circuit', () => {
       contentHash: HASH_B,
     });
     expect(reserved.status).toBe('ok');
+  });
+});
+
+describe('workspace artifact orphan queries', () => {
+  it('reads and claims orphans through the queued_at covering index without a temp sort', async () => {
+    const { index, sqlite, statements } = await sqliteFixture();
+    sqlite
+      .prepare('INSERT INTO workspace_artifact_orphans (object_key, queued_at) VALUES (?, ?)')
+      .run(`${SANDBOX_ID}/orphan`, 1);
+
+    const plans: string[] = [];
+    const recordPlan = (run: () => void) => {
+      statements.length = 0;
+      run();
+      const query = statements.find(
+        statement =>
+          /^\s*select\b/i.test(statement.sql) && /workspace_artifact_orphans/i.test(statement.sql)
+      );
+      expect(query).toBeDefined();
+      const plan = sqlite
+        .prepare(`EXPLAIN QUERY PLAN ${query!.sql}`)
+        .all(...(query!.params as SQLInputValue[]));
+      for (const row of plan) {
+        const detail = (row as { detail?: unknown }).detail;
+        plans.push(typeof detail === 'string' ? detail : '');
+      }
+    };
+
+    recordPlan(() => expect(index.earliestOrphanAt()).toBe(1));
+    recordPlan(() =>
+      expect(index.claimOrphans(100, 60 * 60 * 1_000)).toEqual([`${SANDBOX_ID}/orphan`])
+    );
+
+    expect(
+      plans.every(detail => detail.includes('workspace_artifact_orphans_queued_at_object_key_idx'))
+    ).toBe(true);
+    expect(plans.some(detail => detail.includes('TEMP B-TREE'))).toBe(false);
+    expect(
+      plans.some(detail => /^SCAN workspace_artifact_orphans(?! USING COVERING)/i.test(detail))
+    ).toBe(false);
   });
 });

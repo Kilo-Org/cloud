@@ -1710,7 +1710,7 @@ describe('runInfisicalAuditExport with Workers OIDC', () => {
 
   function oidcEnv(
     getToken: () => Promise<string>,
-    identityId: string | undefined = IDENTITY_ID,
+    identityId: string | undefined,
     secrets: Record<string, string> = {}
   ): Env {
     return {
@@ -1723,7 +1723,7 @@ describe('runInfisicalAuditExport with Workers OIDC', () => {
   /** Answers the JWT Auth login with `login`, audit-log pages from `logs`, and Axiom. */
   function oidcSink(login: () => Response, logs: unknown[] = []) {
     const inner = sink(logs);
-    const logins: { body: unknown; redirect: RequestRedirect | undefined }[] = [];
+    const logins: { body: unknown; redirect: RequestInit['redirect'] }[] = [];
     const auditAuth = new Set<string>();
     const impl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = input instanceof Request ? input.url : String(input);

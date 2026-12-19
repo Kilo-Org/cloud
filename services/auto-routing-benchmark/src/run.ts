@@ -4114,6 +4114,8 @@ async function processDeciderJob(
         kiloToken: gatewayToken,
         kiloApiUrl: env.KILO_CLI_API_URL,
         orgId: benchmarkOrgId,
+        runId: message.runId,
+        variant: storedVariant,
       }).catch(error => {
         if (isRetryableContainerAvailabilityError(error)) throw error;
       });

@@ -6,12 +6,15 @@ import { BENCHMARK_CASE_HEADER } from './case-inference-capability';
 import {
   BENCHMARK_CASE_STOP_HEADER,
   CONTAINER_NOT_REACHED_PREFIX,
+  CONTAINER_SCOPE_HEADER,
   DECIDER_CLI_TIMEOUT_MS,
   PAID_GENERATION_HEADER,
   PROBE_BODY_MAX_BYTES,
   PROBE_GATEWAY_ENDPOINTS,
   PROBE_RUNNER_HEADER,
   checkPaidCaseAdmission,
+  containerScopeKey,
+  decodeContainerScopeHeader,
   decodePaidGenerationHeader,
   isContainerNotReachedBody,
   paidGenerationKey,
@@ -39,6 +42,16 @@ const RUN_DELIVERY_SETTLED = 'settled';
 // The idle-stop generation lives in durable storage so a Durable Object eviction during the
 // grace window cannot reset it to a colliding value and silently skip the prompt shutdown.
 const IDLE_STOP_TOKEN_STORAGE_KEY = 'post-run-idle-stop-token';
+const CONTROL_TOKEN_HEADER = 'x-kilo-benchmark-control-token';
+const CONTROL_TOKEN_STORAGE_KEY = 'container-control-token';
+const CONTAINER_SCOPE_STORAGE_KEY = 'container-isolation-scope';
+const UNSCOPED_CONTAINER_SCOPE = 'unscoped';
+
+function randomControlToken(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+}
 
 const PaidGenerationSchema = z.object({
   runId: z.string().min(1),
@@ -141,22 +154,23 @@ export class BenchRunnerContainer extends Container<Env> {
   // The CLI resolves every gateway endpoint from KILO_API_URL. Production
   // points at the real gateway; local dev overrides it via .dev.vars so the
   // benchmark runs against the local apps/web instance.
-  envVars = { KILO_CLI_API_URL: this.env.KILO_CLI_API_URL };
+  envVars: Record<string, string> = { KILO_CLI_API_URL: this.env.KILO_CLI_API_URL };
   // Direct probe calls run in this object, not in the container, so the generation's abort
   // controller survives while another isolate asks to cancel it.
   private readonly probeRuns = new Map<string, AbortController>();
   private activeContainerRequests = 0;
   private idleStopTransactions: Promise<void> = Promise.resolve();
+  private scopeTransactions: Promise<void> = Promise.resolve();
+  private controlToken: string | null = null;
 
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
-    if (request.method === 'POST' && url.pathname === '/admin/destroy') {
-      await this.cancelScheduledIdleStop();
-      await this.destroy();
-      return new Response('destroyed');
-    }
     if (url.host !== INTERNAL_HOST) {
       return new Response('not found', { status: 404 });
+    }
+    if (request.method === 'POST' && url.pathname === '/admin/destroy') {
+      await this.cancelScheduledIdleStop();
+      return this.destroyContainerForAdmin();
     }
     if (request.method === 'POST' && url.pathname === '/probe') {
       // Handled here, before any container call: a probe must never start a CLI container.
@@ -171,16 +185,23 @@ export class BenchRunnerContainer extends Container<Env> {
     if (request.method === 'POST' && url.pathname === '/run') {
       return this.trackContainerRequest(() => this.forwardToContainer(request), {
         admission: () => this.refusedRun(request),
+        prepare: () => this.prepareScopeForRun(request),
         idleStopRequest: request,
       });
     }
-    return this.trackContainerRequest(() => this.forwardToContainer(request));
+    if (request.method === 'POST' && url.pathname === '/warmup') {
+      return this.trackContainerRequest(() => this.forwardToContainer(request), {
+        prepare: () => this.prepareScopeForWarmup(request),
+      });
+    }
+    return new Response('not found', { status: 404 });
   }
 
   private async trackContainerRequest(
     run: () => Promise<Response>,
     options: {
       admission?: () => Promise<Response | null>;
+      prepare?: () => Promise<Response | null>;
       idleStopRequest?: Request;
       clearIdleStopBeforeRun?: boolean;
     } = {}
@@ -193,6 +214,8 @@ export class BenchRunnerContainer extends Container<Env> {
     try {
       const refused = options.admission === undefined ? null : await options.admission();
       if (refused !== null) return refused;
+      const blocked = options.prepare === undefined ? null : await options.prepare();
+      if (blocked !== null) return blocked;
       // Any forwarded container work cancels a pending prompt shutdown so back-to-back chunks
       // and empty-output retries keep a warm container. This runs only once work is certain to
       // be forwarded: a refused `/run` and an early `/cancel` return must not clear a pending
@@ -208,8 +231,123 @@ export class BenchRunnerContainer extends Container<Env> {
     return response;
   }
 
+  private runIsolationScope(request: Request): string {
+    const generation = decodePaidGenerationHeader(request.headers.get(PAID_GENERATION_HEADER));
+    if (generation === null) return UNSCOPED_CONTAINER_SCOPE;
+    return containerScopeKey({
+      runId: generation.runId,
+      model: generation.model,
+      variant: generation.variant,
+    });
+  }
+
+  private prepareScopeForRun(request: Request): Promise<Response | null> {
+    return this.prepareContainerScope(this.runIsolationScope(request));
+  }
+
+  private prepareScopeForWarmup(request: Request): Promise<Response | null> {
+    const header = request.headers.get(CONTAINER_SCOPE_HEADER);
+    const scope = header === null ? UNSCOPED_CONTAINER_SCOPE : decodeContainerScopeHeader(header);
+    if (scope === null) {
+      return Promise.resolve(
+        Response.json({ error: 'invalid container isolation scope' }, { status: 400 })
+      );
+    }
+    return this.prepareContainerScope(scope);
+  }
+
+  private prepareContainerScope(scope: string): Promise<Response | null> {
+    return this.serializeScopeTransaction(async () => {
+      try {
+        const stored = await this.ctx.storage.get<string>(CONTAINER_SCOPE_STORAGE_KEY);
+        if (stored === scope) return null;
+        if (typeof stored === 'string' && stored.length > 0) {
+          if (this.activeContainerRequests > 1) {
+            return Response.json(
+              { error: 'container busy with another isolation scope' },
+              { status: 503 }
+            );
+          }
+          await this.destroy();
+          await this.rotateControlToken();
+        }
+        await this.ctx.storage.put(CONTAINER_SCOPE_STORAGE_KEY, scope);
+        return null;
+      } catch {
+        return Response.json({ error: 'container isolation recycle failed' }, { status: 503 });
+      }
+    });
+  }
+
+  private serializeScopeTransaction<T>(run: () => Promise<T>): Promise<T> {
+    const next = this.scopeTransactions.then(run, run);
+    this.scopeTransactions = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
+  }
+
+  // Token loading shares the scope transaction queue with rotation and clearing so a stale
+  // read can never overwrite a newly rotated or cleared token.
+  private ensureControlToken(): Promise<string> {
+    return this.serializeScopeTransaction(() => this.loadOrCreateControlToken());
+  }
+
+  private async loadOrCreateControlToken(): Promise<string> {
+    if (this.controlToken !== null) return this.controlToken;
+    const stored = await this.ctx.storage.get<string>(CONTROL_TOKEN_STORAGE_KEY);
+    let token = typeof stored === 'string' && stored.length > 0 ? stored : null;
+    if (token === null) {
+      token = randomControlToken();
+      await this.ctx.storage.put(CONTROL_TOKEN_STORAGE_KEY, token);
+    }
+    this.setControlToken(token);
+    return token;
+  }
+
+  private async rotateControlToken(): Promise<void> {
+    const token = randomControlToken();
+    await this.ctx.storage.put(CONTROL_TOKEN_STORAGE_KEY, token);
+    this.setControlToken(token);
+  }
+
+  private setControlToken(token: string): void {
+    this.controlToken = token;
+    this.envVars = { ...this.envVars, KILO_BENCHMARK_CONTROL_TOKEN: token };
+  }
+
+  private destroyContainerForAdmin(): Promise<Response> {
+    return this.serializeScopeTransaction(async () => {
+      if (this.activeContainerRequests > 0) {
+        return Response.json({ error: 'container busy with an active request' }, { status: 503 });
+      }
+      await this.destroy();
+      await this.clearPersistedContainerStateLocked();
+      return new Response('destroyed');
+    });
+  }
+
+  // Must run inside a scope transaction so a concurrent request cannot recreate state while
+  // the clear is in progress.
+  private async clearPersistedContainerStateLocked(): Promise<void> {
+    this.controlToken = null;
+    this.envVars = { KILO_CLI_API_URL: this.env.KILO_CLI_API_URL };
+    await Promise.all([
+      this.ctx.storage.delete(CONTROL_TOKEN_STORAGE_KEY),
+      this.ctx.storage.delete(CONTAINER_SCOPE_STORAGE_KEY),
+    ]);
+  }
+
+  private async fetchContainer(request: Request): Promise<Response> {
+    const token = await this.ensureControlToken();
+    const headers = new Headers(request.headers);
+    headers.set(CONTROL_TOKEN_HEADER, token);
+    return super.fetch(withCallerCancellation(request, headers));
+  }
+
   private async forwardToContainer(request: Request): Promise<Response> {
-    const response = await super.fetch(withCallerCancellation(request));
+    const response = await this.fetchContainer(request);
     if (response.status !== 500) return response;
     const body = await response.text();
     // A request that never reached the server cannot have started a paid call, so it
@@ -301,13 +439,17 @@ export class BenchRunnerContainer extends Container<Env> {
     if (typeof token !== 'number') return;
     if (this.activeContainerRequests > 0) return;
     try {
-      if (token !== (await this.currentIdleStopToken())) return;
-      const state = await this.getState();
-      if (token !== (await this.currentIdleStopToken()) || this.activeContainerRequests > 0) {
-        return;
-      }
-      if (state.status !== 'running' && state.status !== 'healthy') return;
-      await this.stop();
+      await this.serializeScopeTransaction(async () => {
+        if (this.activeContainerRequests > 0) return;
+        if (token !== (await this.currentIdleStopToken())) return;
+        const state = await this.getState();
+        if (token !== (await this.currentIdleStopToken()) || this.activeContainerRequests > 0) {
+          return;
+        }
+        if (state.status !== 'running' && state.status !== 'healthy') return;
+        await this.stop();
+        await this.clearPersistedContainerStateLocked();
+      });
     } catch {
       // A failed prompt shutdown leaves the normal `sleepAfter` fallback in place.
     }
@@ -369,7 +511,7 @@ export class BenchRunnerContainer extends Container<Env> {
     // The request is rebuilt without the caller's signal: a pause must stop the subprocess
     // even when the request that carries it ends. An instance with no running container has
     // no subprocess of any generation, and answering above keeps it asleep.
-    return super.fetch(
+    return this.fetchContainer(
       new Request(`http://${INTERNAL_HOST}/cancel`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },

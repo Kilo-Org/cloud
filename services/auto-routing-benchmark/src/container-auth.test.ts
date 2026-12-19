@@ -139,15 +139,22 @@ type ContainerResponse = {
   };
 };
 
+const CONTROL_TOKEN_HEADER = 'x-kilo-benchmark-control-token';
+const CONTROL_TOKEN = 'test-control-token';
+
 function request(
   url: string,
   body?: unknown,
   stream?: Readable,
-  { autoFinish = true }: { autoFinish?: boolean } = {}
+  {
+    autoFinish = true,
+    method = 'POST',
+    headers = { [CONTROL_TOKEN_HEADER]: CONTROL_TOKEN },
+  }: { autoFinish?: boolean; method?: string; headers?: Record<string, string> } = {}
 ) {
   const req = Object.assign(
     stream ?? Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]),
-    { method: 'POST', url }
+    { method, url, headers }
   );
   let status = 0;
   const res = Object.assign(new EventEmitter(), {
@@ -232,6 +239,7 @@ function expectNoKeyWindow(body: unknown) {
 
 beforeEach(() => {
   vi.resetModules();
+  vi.stubEnv('KILO_BENCHMARK_CONTROL_TOKEN', CONTROL_TOKEN);
   mocks.handler = undefined;
   mocks.proxyHandler = undefined;
   mocks.proxyPort = 40999;
@@ -276,6 +284,53 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it('/health answers without the control-plane token', async () => {
+  await loadServer();
+  const response = await request('/health', undefined, undefined, {
+    method: 'GET',
+    headers: {},
+    autoFinish: false,
+  }).done;
+  expect(response).toEqual({ status: 200, body: { ok: true } });
+});
+
+it('rejects non-health requests without a matching control-plane token before running', async () => {
+  await loadServer();
+  const missing = await request('/run', runBody, undefined, { headers: {} }).done;
+  expect(missing).toEqual({ status: 401, body: { error: 'unauthorized' } });
+  const wrongLength = await request('/run', runBody, undefined, {
+    headers: { [CONTROL_TOKEN_HEADER]: 'short' },
+  }).done;
+  expect(wrongLength).toEqual({ status: 401, body: { error: 'unauthorized' } });
+  const wrong = await request('/run', runBody, undefined, {
+    headers: { [CONTROL_TOKEN_HEADER]: 'x'.repeat(CONTROL_TOKEN.length) },
+  }).done;
+  expect(wrong).toEqual({ status: 401, body: { error: 'unauthorized' } });
+  expect(mocks.spawn).not.toHaveBeenCalled();
+});
+
+it('fails closed with 503 when the control-plane token is unconfigured', async () => {
+  vi.stubEnv('KILO_BENCHMARK_CONTROL_TOKEN', '');
+  await loadServer();
+  const response = await request('/run', runBody).done;
+  expect(response).toEqual({ status: 503, body: { error: 'control plane unconfigured' } });
+  expect(mocks.spawn).not.toHaveBeenCalled();
+});
+
+it('removes the control-plane token from process.env and never gives it to the child', async () => {
+  vi.stubEnv('KILO_BENCHMARK_CONTROL_TOKEN', 'control-secret');
+  await loadServer();
+  expect(process.env.KILO_BENCHMARK_CONTROL_TOKEN).toBeUndefined();
+  const pending = request('/run', runBody, undefined, {
+    headers: { [CONTROL_TOKEN_HEADER]: 'control-secret' },
+  });
+  await flushServer();
+  expect(mocks.spawn).toHaveBeenCalledOnce();
+  expect(mocks.spawn.mock.calls[0][2].env.KILO_BENCHMARK_CONTROL_TOKEN).toBeUndefined();
+  mocks.children[0].emit('close', 0);
+  expect((await pending.done).status).toBe(200);
 });
 
 it('/run sends the prompt on stdin and disables automatic ingest while preserving authentication', async () => {
@@ -360,6 +415,8 @@ it('reaps surviving child-user processes and purges shared temp state after a ca
     if (path === '/tmp') return ['leftover', 'root-dir', 'link'];
     if (path === '/tmp/root-dir') return ['nested'];
     if (path === '/dev/shm') return ['shared-leftover'];
+    if (path === '/run/lock') return ['lock-leftover'];
+    if (path === '/dev/mqueue') return ['queue-leftover'];
     return [];
   });
   mocks.readFile.mockImplementation(async path => {
@@ -381,7 +438,9 @@ it('reaps surviving child-user processes and purges shared temp state after a ca
     if (
       path === '/tmp/leftover' ||
       path === '/tmp/root-dir/nested' ||
-      path === '/dev/shm/shared-leftover'
+      path === '/dev/shm/shared-leftover' ||
+      path === '/run/lock/lock-leftover' ||
+      path === '/dev/mqueue/queue-leftover'
     ) {
       return { uid: 10001 };
     }
@@ -410,6 +469,14 @@ it('reaps surviving child-user processes and purges shared temp state after a ca
   });
   expect(mocks.rm).toHaveBeenCalledWith('/tmp/link', { recursive: true, force: true });
   expect(mocks.rm).toHaveBeenCalledWith('/dev/shm/shared-leftover', {
+    recursive: true,
+    force: true,
+  });
+  expect(mocks.rm).toHaveBeenCalledWith('/run/lock/lock-leftover', {
+    recursive: true,
+    force: true,
+  });
+  expect(mocks.rm).toHaveBeenCalledWith('/dev/mqueue/queue-leftover', {
     recursive: true,
     force: true,
   });

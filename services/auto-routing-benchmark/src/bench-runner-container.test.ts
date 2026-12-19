@@ -2,6 +2,10 @@ import { Container } from '@cloudflare/containers';
 import { afterEach, expect, it, vi } from 'vitest';
 import { BenchRunnerContainer } from './bench-runner-container';
 import {
+  CONTAINER_SCOPE_HEADER,
+  containerScopeKey,
+  decodeContainerScopeHeader,
+  encodeContainerScopeHeader,
   encodePaidGenerationHeader,
   isRetryableContainerAvailabilityError,
   runDeciderCaseViaCli,
@@ -19,12 +23,7 @@ it('relays the caller cancellation of a case through a signal of its own', async
     forwarded.push(request);
     return Response.json({ exitCode: 0 });
   });
-  const container = new BenchRunnerContainer(
-    {} as DurableObjectState<Record<string, never>>,
-    {
-      KILO_CLI_API_URL: 'https://api.test',
-    } as Env
-  );
+  const container = createContainer();
   const caller = new AbortController();
   const incoming = new Request('http://container/run', {
     method: 'POST',
@@ -49,10 +48,7 @@ it('relays the caller cancellation of a case through a signal of its own', async
 
 async function runCaseAgainstLibraryResponse(body: string): Promise<unknown> {
   vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(new Response(body, { status: 500 }));
-  const container = new BenchRunnerContainer(
-    {} as DurableObjectState<Record<string, never>>,
-    { KILO_CLI_API_URL: 'https://api.test' } as Env
-  );
+  const container = createContainer();
   const env = {
     BENCH_RUNNER: {
       idFromName: (name: string) => name,
@@ -110,10 +106,7 @@ it('passes a decoded 500 through without the upstream encoding and length header
       },
     })
   );
-  const container = new BenchRunnerContainer(
-    {} as DurableObjectState<Record<string, never>>,
-    { KILO_CLI_API_URL: 'https://api.test' } as Env
-  );
+  const container = createContainer();
 
   const response = await container.fetch(
     new Request('http://container/run', { method: 'POST', body: '{}' })
@@ -708,7 +701,6 @@ function gatedStorage() {
 }
 
 it('counts a new container request before awaiting idle-stop cancellation', async () => {
-  const gated = gatedStorage();
   vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(settledRunResponse());
   const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
   const getStateGate = Promise.withResolvers<{ status: 'healthy'; lastChange: number }>();
@@ -716,7 +708,7 @@ it('counts a new container request before awaiting idle-stop cancellation', asyn
     .spyOn(Container.prototype, 'getState')
     .mockReturnValueOnce(getStateGate.promise);
   const stop = vi.spyOn(Container.prototype, 'stop').mockResolvedValue(undefined);
-  const container = createContainer({ storage: gated.storage });
+  const container = createContainer();
 
   await container.fetch(runRequest());
   const token = schedule.mock.calls[0][2];
@@ -724,15 +716,11 @@ it('counts a new container request before awaiting idle-stop cancellation', asyn
   const stopping = container.postRunIdleStop(token);
   await vi.waitFor(() => expect(getState).toHaveBeenCalledOnce());
 
-  gated.blockPuts();
   const next = container.fetch(new Request('http://container/warmup', { method: 'POST' }));
-  await gated.waitForPut();
-
   getStateGate.resolve({ status: 'healthy', lastChange: 0 });
   await stopping;
   expect(stop).not.toHaveBeenCalled();
 
-  gated.releasePuts();
   await next;
 });
 
@@ -882,6 +870,335 @@ it('keeps the full idle fallback when a forwarded cancel reports retrying delive
   expect(containerFetch).toHaveBeenCalledTimes(2);
   expect(deleteSchedules).toHaveBeenCalledWith(IDLE_STOP_CALLBACK);
   expect(schedule).not.toHaveBeenCalled();
+});
+
+const CONTROL_TOKEN_HEADER = 'x-kilo-benchmark-control-token';
+
+function paidRunRequest(overrides: Record<string, unknown> = {}) {
+  const generation = encodePaidGenerationHeader({ ...probeExecution, ...overrides });
+  if (generation === null) throw new Error('generation header was not encoded');
+  return new Request('http://container/run', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-benchmark-paid-generation': generation,
+    },
+    body: '{}',
+  });
+}
+
+function warmupRequest(headers: Record<string, string> = {}) {
+  return new Request('http://container/warmup', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body: '{}',
+  });
+}
+
+it('persists a random control-plane token and overwrites any inbound token when forwarding', async () => {
+  const storage = fakeStorage();
+  const forwarded: Request[] = [];
+  vi.spyOn(Container.prototype, 'fetch').mockImplementation(async request => {
+    forwarded.push(request);
+    return settledRunResponse();
+  });
+  const container = createContainer({ storage });
+
+  const response = await container.fetch(
+    new Request('http://container/run', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', [CONTROL_TOKEN_HEADER]: 'inbound-token' },
+      body: '{}',
+    })
+  );
+
+  expect(response.status).toBe(200);
+  const token = container.envVars.KILO_BENCHMARK_CONTROL_TOKEN;
+  expect(token).toMatch(/^[0-9a-f]{64}$/);
+  expect(forwarded[0].headers.get(CONTROL_TOKEN_HEADER)).toBe(token);
+  expect(forwarded[0].headers.get(CONTROL_TOKEN_HEADER)).not.toBe('inbound-token');
+
+  const afterRestart = createContainer({ storage });
+  await afterRestart.fetch(warmupRequest());
+  expect(forwarded[1].headers.get(CONTROL_TOKEN_HEADER)).toBe(token);
+});
+
+it('recycles the container and rotates its control token when the isolation scope changes', async () => {
+  const forwarded: Request[] = [];
+  vi.spyOn(Container.prototype, 'fetch').mockImplementation(async request => {
+    forwarded.push(request);
+    return settledRunResponse();
+  });
+  const destroy = vi.spyOn(Container.prototype, 'destroy').mockResolvedValue(undefined);
+  const container = createContainer();
+
+  await container.fetch(paidRunRequest());
+  expect(destroy).not.toHaveBeenCalled();
+  const firstToken = container.envVars.KILO_BENCHMARK_CONTROL_TOKEN;
+  expect(forwarded.at(-1)?.headers.get(CONTROL_TOKEN_HEADER)).toBe(firstToken);
+
+  await container.fetch(paidRunRequest());
+  expect(destroy).not.toHaveBeenCalled();
+  expect(container.envVars.KILO_BENCHMARK_CONTROL_TOKEN).toBe(firstToken);
+
+  await container.fetch(paidRunRequest({ runId: 'run-2' }));
+  expect(destroy).toHaveBeenCalledOnce();
+  const secondToken = container.envVars.KILO_BENCHMARK_CONTROL_TOKEN;
+  expect(secondToken).not.toBe(firstToken);
+  expect(forwarded.at(-1)?.headers.get(CONTROL_TOKEN_HEADER)).toBe(secondToken);
+
+  await container.fetch(paidRunRequest({ runId: 'run-2', model: 'vendor/other' }));
+  expect(destroy).toHaveBeenCalledTimes(2);
+  const thirdToken = container.envVars.KILO_BENCHMARK_CONTROL_TOKEN;
+  expect(thirdToken).not.toBe(secondToken);
+
+  await container.fetch(paidRunRequest({ runId: 'run-2', model: 'vendor/other', variant: 'low' }));
+  expect(destroy).toHaveBeenCalledTimes(3);
+  expect(container.envVars.KILO_BENCHMARK_CONTROL_TOKEN).not.toBe(thirdToken);
+});
+
+it('recycles on warmup scope transitions and rejects a malformed scope header', async () => {
+  const forwarded = vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(settledRunResponse());
+  const destroy = vi.spyOn(Container.prototype, 'destroy').mockResolvedValue(undefined);
+  const container = createContainer();
+  const scopeA = encodeContainerScopeHeader({
+    runId: 'run-1',
+    model: 'vendor/model',
+    variant: '',
+  });
+  const scopeB = encodeContainerScopeHeader({
+    runId: 'run-2',
+    model: 'vendor/model',
+    variant: '',
+  });
+  if (scopeA === null || scopeB === null) throw new Error('scope header was not encoded');
+  expect(decodeContainerScopeHeader(scopeA)).toBe(
+    containerScopeKey({ runId: 'run-1', model: 'vendor/model', variant: '' })
+  );
+
+  await container.fetch(warmupRequest({ [CONTAINER_SCOPE_HEADER]: scopeA }));
+  const firstToken = container.envVars.KILO_BENCHMARK_CONTROL_TOKEN;
+  await container.fetch(warmupRequest({ [CONTAINER_SCOPE_HEADER]: scopeA }));
+  expect(destroy).not.toHaveBeenCalled();
+  expect(container.envVars.KILO_BENCHMARK_CONTROL_TOKEN).toBe(firstToken);
+
+  const malformed = await container.fetch(
+    warmupRequest({ [CONTAINER_SCOPE_HEADER]: 'not-a-scope' })
+  );
+  expect(malformed.status).toBe(400);
+  expect(forwarded).toHaveBeenCalledTimes(2);
+  expect(destroy).not.toHaveBeenCalled();
+
+  await container.fetch(warmupRequest({ [CONTAINER_SCOPE_HEADER]: scopeB }));
+  expect(destroy).toHaveBeenCalledOnce();
+  expect(container.envVars.KILO_BENCHMARK_CONTROL_TOKEN).not.toBe(firstToken);
+  expect(forwarded).toHaveBeenCalledTimes(3);
+});
+
+it('fails closed when a cross-scope recycle cannot destroy the container', async () => {
+  const forwarded = vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(settledRunResponse());
+  vi.spyOn(Container.prototype, 'destroy').mockRejectedValue(new Error('destroy failed'));
+  const container = createContainer();
+
+  await container.fetch(paidRunRequest());
+  const token = container.envVars.KILO_BENCHMARK_CONTROL_TOKEN;
+  const refused = await container.fetch(paidRunRequest({ runId: 'run-2' }));
+
+  expect(refused.status).toBe(503);
+  expect(forwarded).toHaveBeenCalledOnce();
+  expect(container.envVars.KILO_BENCHMARK_CONTROL_TOKEN).toBe(token);
+});
+
+it('refuses a cross-scope request while another container request is in flight', async () => {
+  const deferred = Promise.withResolvers<Response>();
+  const forwarded = vi
+    .spyOn(Container.prototype, 'fetch')
+    .mockResolvedValueOnce(settledRunResponse())
+    .mockImplementationOnce(() => deferred.promise);
+  const destroy = vi.spyOn(Container.prototype, 'destroy').mockResolvedValue(undefined);
+  const container = createContainer();
+
+  await container.fetch(paidRunRequest());
+  const inFlight = container.fetch(paidRunRequest());
+  await vi.waitFor(() => expect(forwarded).toHaveBeenCalledTimes(2));
+
+  const refused = await container.fetch(paidRunRequest({ runId: 'run-2' }));
+
+  expect(refused.status).toBe(503);
+  expect(destroy).not.toHaveBeenCalled();
+  expect(forwarded).toHaveBeenCalledTimes(2);
+  deferred.resolve(settledRunResponse());
+  await inFlight;
+});
+
+it('checks the internal host, rejects unknown paths, and clears state on admin destroy', async () => {
+  const forwarded = vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(settledRunResponse());
+  const destroy = vi.spyOn(Container.prototype, 'destroy').mockResolvedValue(undefined);
+  const container = createContainer();
+
+  const foreign = await container.fetch(
+    new Request('https://example.com/admin/destroy', { method: 'POST' })
+  );
+  expect(foreign.status).toBe(404);
+  expect(destroy).not.toHaveBeenCalled();
+
+  const unknown = await container.fetch(
+    new Request('http://container/unknown', { method: 'POST', body: '{}' })
+  );
+  expect(unknown.status).toBe(404);
+  expect(forwarded).not.toHaveBeenCalled();
+
+  await container.fetch(paidRunRequest());
+  const firstToken = container.envVars.KILO_BENCHMARK_CONTROL_TOKEN;
+  const destroyed = await container.fetch(
+    new Request('http://container/admin/destroy', { method: 'POST' })
+  );
+  expect(destroyed.status).toBe(200);
+  expect(destroy).toHaveBeenCalledOnce();
+  expect(container.envVars.KILO_BENCHMARK_CONTROL_TOKEN).toBeUndefined();
+
+  await container.fetch(paidRunRequest());
+  expect(destroy).toHaveBeenCalledOnce();
+  expect(container.envVars.KILO_BENCHMARK_CONTROL_TOKEN).not.toBe(firstToken);
+});
+
+it('clears the scope and token after postRunIdleStop stops the container', async () => {
+  vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(settledRunResponse());
+  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
+  vi.spyOn(Container.prototype, 'getState').mockResolvedValue({ status: 'healthy', lastChange: 0 });
+  vi.spyOn(Container.prototype, 'stop').mockResolvedValue(undefined);
+  const container = createContainer();
+
+  await container.fetch(runRequest());
+  const firstToken = container.envVars.KILO_BENCHMARK_CONTROL_TOKEN;
+  const scheduledToken = schedule.mock.calls.at(-1)?.[2];
+  await container.postRunIdleStop(scheduledToken);
+  expect(container.envVars.KILO_BENCHMARK_CONTROL_TOKEN).toBeUndefined();
+
+  await container.fetch(runRequest());
+  expect(container.envVars.KILO_BENCHMARK_CONTROL_TOKEN).not.toBe(firstToken);
+});
+
+it('keeps state created by a request that starts while the idle stop is stopping', async () => {
+  const forwarded: Request[] = [];
+  vi.spyOn(Container.prototype, 'fetch').mockImplementation(async request => {
+    forwarded.push(request);
+    return settledRunResponse();
+  });
+  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
+  vi.spyOn(Container.prototype, 'getState').mockResolvedValue({
+    status: 'healthy',
+    lastChange: 0,
+  });
+  const stopGate = Promise.withResolvers<void>();
+  const stop = vi.spyOn(Container.prototype, 'stop').mockImplementation(() => stopGate.promise);
+  const container = createContainer();
+
+  await container.fetch(runRequest());
+  const firstToken = container.envVars.KILO_BENCHMARK_CONTROL_TOKEN;
+  const scheduledToken = schedule.mock.calls.at(-1)?.[2];
+
+  const stopping = container.postRunIdleStop(scheduledToken);
+  await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+
+  const next = container.fetch(runRequest());
+  await new Promise<void>(resolve => setTimeout(resolve, 0));
+  stopGate.resolve();
+  await Promise.all([stopping, next]);
+
+  const token = container.envVars.KILO_BENCHMARK_CONTROL_TOKEN;
+  expect(token).toBeDefined();
+  expect(token).not.toBe(firstToken);
+  expect(forwarded.at(-1)?.headers.get(CONTROL_TOKEN_HEADER)).toBe(token);
+});
+
+it('keeps state created by a request that starts while the admin destroy is running', async () => {
+  const forwarded: Request[] = [];
+  vi.spyOn(Container.prototype, 'fetch').mockImplementation(async request => {
+    forwarded.push(request);
+    return settledRunResponse();
+  });
+  const destroyGate = Promise.withResolvers<void>();
+  const destroy = vi
+    .spyOn(Container.prototype, 'destroy')
+    .mockImplementation(() => destroyGate.promise);
+  const container = createContainer();
+
+  await container.fetch(paidRunRequest());
+  const firstToken = container.envVars.KILO_BENCHMARK_CONTROL_TOKEN;
+  const destroying = container.fetch(
+    new Request('http://container/admin/destroy', { method: 'POST' })
+  );
+  await vi.waitFor(() => expect(destroy).toHaveBeenCalledOnce());
+
+  const scope = encodeContainerScopeHeader({
+    runId: 'run-1',
+    model: 'vendor/model',
+    variant: 'high',
+  });
+  if (scope === null) throw new Error('scope header was not encoded');
+  const next = container.fetch(warmupRequest({ [CONTAINER_SCOPE_HEADER]: scope }));
+  await new Promise<void>(resolve => setTimeout(resolve, 0));
+  destroyGate.resolve();
+  const [destroyed] = await Promise.all([destroying, next]);
+
+  expect(destroyed.status).toBe(200);
+  const token = container.envVars.KILO_BENCHMARK_CONTROL_TOKEN;
+  expect(token).toBeDefined();
+  expect(token).not.toBe(firstToken);
+  expect(forwarded.at(-1)?.headers.get(CONTROL_TOKEN_HEADER)).toBe(token);
+});
+
+it('creates a fresh control token when a request loads its token after an in-flight clear', async () => {
+  const base = fakeStorage();
+  vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(settledRunResponse());
+  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
+  vi.spyOn(Container.prototype, 'getState').mockResolvedValue({
+    status: 'healthy',
+    lastChange: 0,
+  });
+  const stopGate = Promise.withResolvers<void>();
+  const stop = vi.spyOn(Container.prototype, 'stop').mockImplementation(() => stopGate.promise);
+  const beforeRestart = createContainer({ storage: base });
+
+  await beforeRestart.fetch(runRequest());
+  const oldToken = beforeRestart.envVars.KILO_BENCHMARK_CONTROL_TOKEN;
+  const scheduledToken = schedule.mock.calls.at(-1)?.[2];
+
+  const tokenGetStarted = Promise.withResolvers<void>();
+  const tokenGetGate = Promise.withResolvers<void>();
+  let blockTokenGet = true;
+  const storage: FakeStorage = {
+    get: async key => {
+      const value = await base.get(key);
+      if (key === 'container-control-token' && blockTokenGet) {
+        blockTokenGet = false;
+        tokenGetStarted.resolve();
+        await tokenGetGate.promise;
+      }
+      return value;
+    },
+    put: base.put,
+    delete: base.delete,
+    list: base.list,
+  };
+  const container = createContainer({ storage });
+
+  const stopping = container.postRunIdleStop(scheduledToken);
+  await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+
+  const next = container.fetch(runRequest());
+  await new Promise<void>(resolve => setTimeout(resolve, 0));
+  stopGate.resolve();
+  await stopping;
+  await tokenGetStarted.promise;
+  tokenGetGate.resolve();
+  await next;
+
+  const token = container.envVars.KILO_BENCHMARK_CONTROL_TOKEN;
+  expect(token).toBeDefined();
+  expect(token).not.toBe(oldToken);
+  expect(await base.get('container-control-token')).toBe(token);
 });
 
 it('counts a paid /run before awaiting admission so an idle callback cannot stop the container', async () => {

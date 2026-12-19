@@ -3,14 +3,18 @@ import {
   BENCHMARK_CASE_STOP_REASONS,
   BenchmarkCaseCancelledError,
   BenchmarkCaseNotStartedError,
+  CONTAINER_SCOPE_HEADER,
   DECIDER_CLI_TIMEOUT_MS,
   PAID_GENERATION_HEADER,
   cancelDeciderCase,
   caseInferenceProxyProblem,
   catalogLoadFailureDetail,
   checkPaidCaseAdmission,
+  containerScopeKey,
+  decodeContainerScopeHeader,
   decodePaidGenerationHeader,
   destroyDeciderCliContainer,
+  encodeContainerScopeHeader,
   encodePaidGenerationHeader,
   fetchProbeThroughRunner,
   isCatalogLoadFailureResult,
@@ -627,6 +631,36 @@ describe('exact CLI model unavailability', () => {
 });
 
 describe('warmUpCliContainer', () => {
+  it('passes the run isolation scope to the container warmup request', async () => {
+    const fetch = vi.fn(async (_request: Request) =>
+      Response.json({ exitCode: 0, durationMs: 10 })
+    );
+    const { env } = createEnv(fetch);
+
+    await warmUpCliContainer(env, {
+      instanceName: 'benchmark-slot:0',
+      model: 'vendor/model',
+      kiloToken: 'kilo-user-token',
+      kiloApiUrl: 'https://api.example.com',
+      orgId: 'org-123',
+      runId: 'run-123',
+      variant: 'high',
+    });
+
+    const request = fetch.mock.calls[0]?.[0];
+    if (!request) throw new Error('no container request');
+    const expected = encodeContainerScopeHeader({
+      runId: 'run-123',
+      model: 'vendor/model',
+      variant: 'high',
+    });
+    expect(expected).not.toBeNull();
+    expect(request.headers.get(CONTAINER_SCOPE_HEADER)).toBe(expected);
+    expect(decodeContainerScopeHeader(request.headers.get(CONTAINER_SCOPE_HEADER))).toBe(
+      containerScopeKey({ runId: 'run-123', model: 'vendor/model', variant: 'high' })
+    );
+  });
+
   it('passes orgId through to the container warmup request when provided', async () => {
     const fetch = vi.fn(async (_request: Request) =>
       Response.json({ exitCode: 0, durationMs: 10 })

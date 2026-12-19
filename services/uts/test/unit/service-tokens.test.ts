@@ -39,7 +39,13 @@ describe('service-token refusal logging', () => {
       expect(response).toBeInstanceOf(Response);
       expect((response as Response).status).toBe(status);
       expect(refusals(warn)).toEqual([
-        { event: 'uts.service_token.refused', reason: check.status, status, scope: SCOPE, workload },
+        {
+          event: 'uts.service_token.refused',
+          reason: check.status,
+          status,
+          scope: SCOPE,
+          workload,
+        },
       ]);
       const logged = warn.mock.calls.flat().map(String).join('\n');
       expect(logged).not.toContain(TOKEN);

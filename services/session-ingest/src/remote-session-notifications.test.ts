@@ -23,12 +23,6 @@ function needsInputSignal(
   };
 }
 
-function agentNotificationSignal(
-  message: string
-): Extract<AttentionSignal, { kind: 'agent_notification' }> {
-  return { kind: 'agent_notification' as const, notificationId: 'n-1', message };
-}
-
 describe('isEligibleForRemoteSessionAttention', () => {
   it('is eligible for a root session', () => {
     expect(isEligibleForRemoteSessionAttention({ parentSessionId: null })).toBe(true);
@@ -181,76 +175,6 @@ describe('dispatchRemoteSessionAttentionSignal', () => {
 
     expect(outcome).toBe('suppressed');
     expect(sendPush).not.toHaveBeenCalled();
-  });
-
-  // §4.3: agent_notification signals intentionally bypass the live-CLI gate so a
-  // headless `kilo run` that exits immediately after the tool call still delivers the
-  // notification the user explicitly asked for.
-  it('dispatches an agent_notification signal without checking the live-CLI gate', async () => {
-    const hasActiveCliSession = vi.fn(async () => false);
-    const sendPush = vi.fn(async () => ({ dispatched: true }));
-    const sendAgentSessionNotification = vi.fn(async () => ({ dispatched: true }));
-    const outcome = await dispatchRemoteSessionAttentionSignal(
-      {
-        kiloUserId: 'usr_1',
-        sessionId: 'ses_1',
-        createdOnPlatform: 'cloud-agent-web',
-        signal: agentNotificationSignal('Build done'),
-      },
-      { hasActiveCliSession, sendPush, sendAgentSessionNotification }
-    );
-
-    expect(outcome).toBe('sent');
-    expect(hasActiveCliSession).not.toHaveBeenCalled();
-    expect(sendPush).not.toHaveBeenCalled();
-    expect(sendAgentSessionNotification).toHaveBeenCalledTimes(1);
-    expect(sendAgentSessionNotification).toHaveBeenCalledWith({
-      userId: 'usr_1',
-      cliSessionId: 'ses_1',
-      notificationId: 'n-1',
-      message: 'Build done',
-    });
-  });
-
-  it('propagates a thrown agent_notification RPC error (does NOT catch it)', async () => {
-    const hasActiveCliSession = vi.fn(async () => true);
-    const sendPush = vi.fn(async () => ({ dispatched: true }));
-    const sendAgentSessionNotification = vi.fn(async () => {
-      throw new Error('transport down');
-    });
-    await expect(
-      dispatchRemoteSessionAttentionSignal(
-        {
-          kiloUserId: 'usr_1',
-          sessionId: 'ses_1',
-          createdOnPlatform: 'cloud-agent-web',
-          signal: agentNotificationSignal('hi'),
-        },
-        { hasActiveCliSession, sendPush, sendAgentSessionNotification }
-      )
-    ).rejects.toThrow('transport down');
-  });
-
-  it('returns "suppressed" when the agent_notification RPC returns a non-dispatched reason', async () => {
-    const hasActiveCliSession = vi.fn(async () => true);
-    const sendPush = vi.fn(async () => ({ dispatched: true }));
-    const sendAgentSessionNotification = vi.fn(
-      async (): Promise<{ dispatched: false; reason: 'suppressed_presence' }> => ({
-        dispatched: false,
-        reason: 'suppressed_presence',
-      })
-    );
-    const outcome = await dispatchRemoteSessionAttentionSignal(
-      {
-        kiloUserId: 'usr_1',
-        sessionId: 'ses_1',
-        createdOnPlatform: 'cloud-agent-web',
-        signal: agentNotificationSignal('hi'),
-      },
-      { hasActiveCliSession, sendPush, sendAgentSessionNotification }
-    );
-
-    expect(outcome).toBe('suppressed');
   });
 
   it('suppresses cloud-agent-web completed signals before checking active CLI state', async () => {

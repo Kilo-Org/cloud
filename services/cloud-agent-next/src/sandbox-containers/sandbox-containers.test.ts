@@ -3725,6 +3725,19 @@ describe('SandboxContainers environment builder', () => {
     }
   );
 
+  it.each(
+    [null, '*', ['*.example.com'], ['127.0.0.1']].map(egressAllowlist => ({ egressAllowlist }))
+  )(
+    'rejects an invalid builder egress allowlist %j before any physical call',
+    async ({ egressAllowlist }) => {
+      const { instance, container } = setup();
+      const outbound = attachOutbound(instance);
+      await expect(launchBuilder(instance, REF_A, { egressAllowlist } as never)).rejects.toThrow();
+      expect(container.calls).toEqual([]);
+      expect(outbound).not.toHaveBeenCalled();
+    }
+  );
+
   it('does not fall back to app when runtime-free is unavailable', async () => {
     const { instance, container } = setup();
     delete container.images['runtime-free'];

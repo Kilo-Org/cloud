@@ -66,6 +66,8 @@ export type BuilderLaunch = {
   networkSecretHosts?: string[];
   /** Present only for allowlist-mode builds; an empty list still restricts egress. */
   egressAllowlist?: string[];
+  /** Clone URLs of every repository the build checks out; their hosts are allowed in allowlist mode. */
+  repositoryUrls?: string[];
   /** Delivered to the running builder by exec or write, never as image environment. */
   runner: EnvironmentBuildRunner;
   deadlineAt: number;
@@ -196,6 +198,7 @@ export function createBuilderProvider(deps: {
                     env: deps.env,
                     allowlist: launch.egressAllowlist,
                     networkSecretHosts: launch.networkSecretHosts,
+                    repositoryUrls: launch.repositoryUrls,
                   });
             await stub().launchBuilder({
               allocationRef: ref,

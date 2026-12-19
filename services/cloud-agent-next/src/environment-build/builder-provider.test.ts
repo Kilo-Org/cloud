@@ -120,6 +120,25 @@ describe('environment builder startup selection', () => {
     expect(forwarded).toEqual([...new Set(forwarded ?? [])].sort());
   });
 
+  it('includes every build repository host in the compiled allowlist', async () => {
+    const { provider, launchBuilder } = harness();
+    await provider.bind(allocation).launch(
+      {
+        runner,
+        deadlineAt: 100,
+        egressAllowlist: [],
+        repositoryUrls: [
+          'https://gitlab.one.example/team/one.git',
+          'https://gitlab.two.example/team/two.git',
+        ],
+      },
+      lifecycle
+    );
+    expect(launchBuilder.mock.calls[0]?.[0]?.egressAllowlist).toEqual(
+      expect.arrayContaining(['gitlab.one.example', 'gitlab.two.example'])
+    );
+  });
+
   it('omits the egress allowlist for an unrestricted build', async () => {
     const { provider, launchBuilder } = harness();
     await provider.bind(allocation).launch({ runner, deadlineAt: 100 }, lifecycle);

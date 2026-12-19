@@ -134,6 +134,50 @@ describe('awsBuildEgressContext', () => {
   it('never claims that build egress is audited', () => {
     expect(awsBuildEgressContext(env, withGrant, true).audit).toBe(false);
   });
+
+  it('includes every build repository host in the compiled allowlist', () => {
+    const repoInput: BuildInputRecord = {
+      reference: {
+        environmentId: input.reference.environmentId,
+        owner: input.reference.owner,
+        configurationRevision: input.reference.configurationRevision,
+        repositories: [
+          {
+            identity: { platform: 'gitlab', cloneUrl: 'https://gitlab.one.example/team/one.git' },
+            repoFullName: 'team/one',
+            leaf: 'one',
+          },
+          {
+            identity: { platform: 'gitlab', cloneUrl: 'https://gitlab.two.example/team/two.git' },
+            repoFullName: 'team/two',
+            leaf: 'two',
+          },
+        ],
+      },
+      commands: input.commands,
+      plainVars: input.plainVars,
+      target: input.target,
+      egressPolicy: {
+        egressMode: 'allowlist',
+        egressAllowlist: ['registry.example.com'],
+      },
+    };
+    const row = { ...buildRow('preparing'), input: JSON.stringify(repoInput) };
+    const context = contextsFor(row).pinned(buildId);
+    const result = awsBuildEgressContext(
+      { WORKER_URL: 'https://worker.test' } as Env,
+      context,
+      true
+    );
+    expect(result.allowlist).toEqual(
+      expect.arrayContaining([
+        'gitlab.one.example',
+        'gitlab.two.example',
+        'registry.example.com',
+        'worker.test',
+      ])
+    );
+  });
 });
 
 describe('createAwsBuildContexts', () => {

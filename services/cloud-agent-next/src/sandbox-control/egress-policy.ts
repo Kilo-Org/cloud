@@ -38,9 +38,17 @@ type AllowlistContext = {
     R2_ENDPOINT?: string;
   };
   repositoryUrl?: string;
+  repositoryUrls?: readonly string[];
   networkSecretHosts?: readonly string[];
   cloudAgentMcp?: boolean;
 };
+
+function repositoryTargets(input: AllowlistContext): string[] {
+  return [
+    ...(input.repositoryUrl === undefined ? [] : [input.repositoryUrl]),
+    ...(input.repositoryUrls ?? []),
+  ];
+}
 
 function cloudAgentMcpUrl(env: AllowlistContext['env']): string {
   const url = resolveCloudAgentMcpUrl(env.CLOUD_AGENT_MCP_URL_OVERRIDE);
@@ -98,7 +106,7 @@ export function buildNativeEgressAllowlist(
       facade,
       CLOUD_AGENT_SESSION_SYNC_ORIGIN,
       ...(input.providerRoutingTargets ?? []),
-      ...(input.repositoryUrl === undefined ? [] : [input.repositoryUrl]),
+      ...repositoryTargets(input),
     ]
   );
 }
@@ -137,7 +145,7 @@ export function matchesActiveEgressPolicy(
         input.env.WORKER_URL,
         CLOUD_AGENT_SESSION_SYNC_ORIGIN,
         ...Object.values(targets.targets),
-        ...(input.repositoryUrl === undefined ? [] : [input.repositoryUrl]),
+        ...repositoryTargets(input),
       ]
     );
     return JSON.stringify(previous) === JSON.stringify(stored);

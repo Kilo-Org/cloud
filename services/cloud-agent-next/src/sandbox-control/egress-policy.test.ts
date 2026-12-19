@@ -83,6 +83,26 @@ describe('buildNativeEgressAllowlist', () => {
       expect(policy).not.toContain(host);
   });
 
+  it('includes every repository URL host', () => {
+    const policy = buildNativeEgressAllowlist({
+      allowlist: ['example.com'],
+      env,
+      repositoryUrl: 'https://git.company.com/team/repo.git',
+      repositoryUrls: [
+        'https://gitlab.one.example/team/one.git',
+        'https://gitlab.two.example/team/two.git',
+      ],
+    });
+    expect(policy).toEqual(
+      expect.arrayContaining([
+        'example.com',
+        'git.company.com',
+        'gitlab.one.example',
+        'gitlab.two.example',
+      ])
+    );
+  });
+
   it('allows the MCP and R2 hosts only for MCP-enabled workspaces', () => {
     const config = {
       allowlist: [],
@@ -129,9 +149,13 @@ describe('buildNativeEgressAllowlist', () => {
     { env: { WORKER_URL: 'http://agent.example.com' } },
     { env: { WORKER_URL: 'https://agent.example.com:8443' } },
     { env: { WORKER_URL: 'https://127.0.0.1' } },
-    { env, repositoryUrl: 'ssh://git@git.company.com/repo.git' },
+    { env, repositoryUrl: 'ssh://git.company.com/repo.git' },
     { env, repositoryUrl: 'https://git.company.com:8443/repo.git' },
     { env, repositoryUrl: 'https://127.0.0.1/repo.git' },
+    {
+      env,
+      repositoryUrls: ['https://git.company.com/repo.git', 'ssh://git.company.com/repo.git'],
+    },
   ])('fails closed for unsupported required destinations: %j', input => {
     expect(() => buildNativeEgressAllowlist({ allowlist: [], ...input })).toThrow(
       'Sandbox configuration is invalid or unsupported'

@@ -5,6 +5,7 @@ import { buildStartupFailureDetail } from './build-startup-failure.js';
 import { environmentBuildActorAllowed } from './access.js';
 import { buildInputMembers, buildInputRecordOf } from './build-input.js';
 import { createBuilderLifecycleState } from './builder-state.js';
+import { memberCloneUrl } from '../session/environment-launch.js';
 import type {
   EnvironmentBuildInput as ProfileBuildInput,
   EnvironmentReference,
@@ -1241,9 +1242,12 @@ export class EnvironmentBuildCoordinator {
       buildId: build.id,
       allocationId: allocation.allocationId,
     });
-    const egressAllowlist =
+    const allowlistPolicy =
       input.egressPolicy?.egressMode === 'allowlist'
-        ? (input.egressPolicy.egressAllowlist ?? [])
+        ? {
+            egressAllowlist: input.egressPolicy.egressAllowlist ?? [],
+            repositoryUrls: buildInputMembers(input).map(memberCloneUrl),
+          }
         : undefined;
     try {
       await provider.launch(
@@ -1252,7 +1256,7 @@ export class EnvironmentBuildCoordinator {
           networkSecretHosts: readBuildNetworkSecretGrants(build).flatMap(
             secret => secret.allowedHosts
           ),
-          ...(egressAllowlist === undefined ? {} : { egressAllowlist }),
+          ...(allowlistPolicy ?? {}),
           deadlineAt: build.deadline_at,
         },
         state

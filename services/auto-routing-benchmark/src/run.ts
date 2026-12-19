@@ -273,6 +273,7 @@ import { agenticEligibilityView, pairsMissingProbeResults } from './probe/eligib
 import { pauseUnfundedPaidRequests } from './paid-benchmark';
 import { PaidBenchmarkPlanSchema } from './paid-benchmark-plan';
 import { readAutoRoutingBenchmarkSecret } from './secrets';
+import { SummaryGroup } from './summary-stats';
 
 /** One exact Pool entry identity used throughout a decider/classifier run. */
 export type RunModelEntry = {
@@ -6028,69 +6029,45 @@ export async function finalizeRunIfComplete(
 export function summarize(rows: CaseResultRow[], kind: BenchmarkKind): BenchmarkModelSummary[] {
   // Group by (model, variant, routeKey). Classifier rows use '*' because
   // classification has no decider taxonomy route. variant '' → null on emit.
-  const groups = new Map<string, CaseResultRow[]>();
+  const groups = new Map<string, { stats: SummaryGroup; rows: CaseResultRow[] }>();
   for (const row of rows) {
     const routeKey = kind === 'classifier' ? '*' : (row.route_key ?? '*');
-    const storedVariant = row.variant ?? '';
-    const key = `${row.model}\0${storedVariant}\0${routeKey}`;
-    const existing = groups.get(key);
-    if (existing) {
-      existing.push(row);
-    } else {
-      groups.set(key, [row]);
+    const key = `${row.model}\0${row.variant ?? ''}\0${routeKey}`;
+    let entry = groups.get(key);
+    if (!entry) {
+      entry = { stats: new SummaryGroup(), rows: [] };
+      groups.set(key, entry);
     }
+    entry.rows.push(row);
+    const { score, cost_usd, latency_ms, error, timed_out } = row;
+    entry.stats.add(score, cost_usd, latency_ms, error !== null, Boolean(timed_out));
   }
-
-  return [...groups.entries()].map(([key, group]) => {
+  return [...groups.entries()].map(([key, { stats, rows: group }]) => {
     const [model, storedVariant, routeKey] = key.split('\0');
-    const latencies = group.map(r => r.latency_ms).toSorted((a, b) => a - b);
-    const costs = group.filter(r => r.cost_usd !== null);
     // Only classifier rows carry route_hit; decider groups stay null.
     const routeGraded = group.filter(r => r.route_hit !== null);
-    const p95LatencyMs =
-      latencies.length > 0
-        ? (latencies[Math.min(latencies.length - 1, Math.ceil(0.95 * latencies.length) - 1)] ??
-          null)
-        : null;
-    const averageTokens = (
+    const avg = (
       field: 'input_tokens' | 'cached_input_tokens' | 'output_tokens' | 'reasoning_tokens'
-    ): number | null => {
+    ) => {
       let total = 0;
       let count = 0;
       for (const row of group) {
-        const value = row[field];
-        if (value !== null) {
-          total += value;
+        if (row[field] !== null) {
+          total += row[field];
           count++;
         }
       }
       return count > 0 ? total / count : null;
     };
-    return {
-      model,
-      variant: variantFromStorage(storedVariant),
-      routeKey: routeKey as BenchmarkModelSummary['routeKey'],
-      accuracy: Number((group.reduce((a, r) => a + r.score, 0) / group.length).toFixed(4)),
-      avgCostUsd: costs.length
-        ? Number((costs.reduce((a, r) => a + (r.cost_usd ?? 0), 0) / costs.length).toFixed(8))
-        : null,
-      avgInputTokens: averageTokens('input_tokens'),
-      avgCachedInputTokens: averageTokens('cached_input_tokens'),
-      avgOutputTokens: averageTokens('output_tokens'),
-      avgReasoningTokens: averageTokens('reasoning_tokens'),
-      avgLatencyMs: Math.round(group.reduce((a, r) => a + r.latency_ms, 0) / group.length),
-      p50LatencyMs: latencies[Math.floor(latencies.length / 2)] ?? null,
-      p95LatencyMs,
-      cases: group.length,
-      // `avgCostUsd` above divides by exactly this many rows. The console needs
-      // it to report a route's total without charging its unpriced cases.
-      costedCases: costs.length,
-      errors: group.filter(r => r.error !== null).length,
-      timeouts: group.filter(r => r.timed_out).length,
+    return stats.summarize(model, variantFromStorage(storedVariant), routeKey, {
+      avgInputTokens: avg('input_tokens'),
+      avgCachedInputTokens: avg('cached_input_tokens'),
+      avgOutputTokens: avg('output_tokens'),
+      avgReasoningTokens: avg('reasoning_tokens'),
       routeAccuracy: routeGraded.length
         ? Number((routeGraded.filter(r => r.route_hit).length / routeGraded.length).toFixed(4))
         : null,
-    };
+    });
   });
 }
 

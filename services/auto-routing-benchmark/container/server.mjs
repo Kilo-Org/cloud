@@ -8,6 +8,7 @@
 
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
+import { timingSafeEqual } from 'node:crypto';
 import { chmod, chown, lstat, mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,7 +24,40 @@ const STDERR_CAP_BYTES = 4 * 1024; // 4KB tail
 const BENCH_UID = 10001;
 const BENCH_GID = 10001;
 // Shared writable directories where an untrusted child could leave state between cases.
-const SHARED_TEMP_DIRS = ['/tmp', '/var/tmp', '/dev/shm'];
+const SHARED_TEMP_DIRS = ['/tmp', '/var/tmp', '/dev/shm', '/run/lock', '/dev/mqueue'];
+const CONTROL_TOKEN_HEADER = 'x-kilo-benchmark-control-token';
+const CONTROL_TOKEN_ENV = 'KILO_BENCHMARK_CONTROL_TOKEN';
+// A per-boot token authenticates the worker's control-plane requests. It is read once and
+// removed from process.env so neither the inherited environment nor a spawned child can
+// observe it; every non-health route fails closed until it matches in constant time.
+const CONTROL_TOKEN = (() => {
+  const value = process.env[CONTROL_TOKEN_ENV];
+  delete process.env[CONTROL_TOKEN_ENV];
+  return typeof value === 'string' && value.length > 0 ? value : null;
+})();
+
+function headerValue(headers, name) {
+  if (!headers) return undefined;
+  if (typeof headers.get === 'function') return headers.get(name);
+  const direct = headers[name];
+  if (direct !== undefined) return direct;
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === name) return headers[key];
+  }
+  return undefined;
+}
+
+function authenticateControlRequest(req) {
+  if (CONTROL_TOKEN === null) return { status: 503, error: 'control plane unconfigured' };
+  const supplied = headerValue(req.headers, CONTROL_TOKEN_HEADER);
+  if (typeof supplied !== 'string') return { status: 401, error: 'unauthorized' };
+  const actual = Buffer.from(supplied);
+  const expected = Buffer.from(CONTROL_TOKEN);
+  if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) {
+    return { status: 401, error: 'unauthorized' };
+  }
+  return null;
+}
 // The child gets a minimal allowlisted environment instead of inheriting PID 1's secrets.
 const CHILD_ENV_ALLOWLIST = [
   'PATH',
@@ -1435,6 +1469,14 @@ const server = createServer(
       }
     };
     void (async () => {
+      const isHealth = req.method === 'GET' && req.url === '/health';
+      if (!isHealth) {
+        const authFailure = authenticateControlRequest(req);
+        if (authFailure !== null) {
+          sendResponse(authFailure.status, { error: authFailure.error });
+          return;
+        }
+      }
       // Cancellation outlives shutdown: a paused payer must still stop a case that is
       // already running while the container is draining.
       if (req.method === 'POST' && req.url === '/cancel') {
@@ -1480,7 +1522,7 @@ const server = createServer(
         sendResponse(503, { error: 'container is stopping' });
         return;
       }
-      if (req.method === 'GET' && req.url === '/health') {
+      if (isHealth) {
         sendResponse(200, { ok: true });
         return;
       }

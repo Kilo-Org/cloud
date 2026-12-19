@@ -8,6 +8,126 @@ import { runOfflineSweep } from './offline-sweep';
 import { OfflineSweepSchema, type OfflineSweep } from './schema';
 import { selectSweepCases, summarizeSweep } from './sweep';
 
+it('requires a control token before starting agentic container cases', async () => {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    OPENROUTER_API_KEY: 'fixture-key',
+    KILO_TOKEN: 'fixture-token',
+    KILO_CLI_API_URL: 'https://api.example.test',
+  };
+  delete env.KILO_BENCHMARK_CONTROL_TOKEN;
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
+
+  try {
+    await expect(
+      runOfflineSweep(
+        [
+          '--pairs',
+          'pairs.json',
+          '--catalog',
+          'catalog.json',
+          '--container-url',
+          'https://container.example.test',
+          '--max-usd',
+          '0',
+          '--out',
+          'sweep.json',
+        ],
+        env
+      )
+    ).rejects.toThrow('KILO_BENCHMARK_CONTROL_TOKEN');
+    expect(fetchSpy).not.toHaveBeenCalled();
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
+
+it('sends the configured control token on agentic container runs', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'sweep-container-token-'));
+  try {
+    const pair = { model: 'fixture/model', variant: null };
+    const cases = selectSweepCases();
+    const completed = cases.filter(row => row.taskType !== 'agentic_execution');
+    const sweep: OfflineSweep = {
+      startedAt: '2026-01-01T00:00:00.000Z',
+      suite: 'efficient',
+      truncated: false,
+      costUsd: 0,
+      graderCostUsd: 0,
+      pairs: [
+        {
+          ...pair,
+          results: completed.map(row => ({
+            caseId: row.id,
+            rep: 0,
+            routeKey: `${row.taskType}/${row.subtaskType}`,
+            split:
+              createHash('sha256').update(row.id).digest().readUInt8(0) % 2 === 0
+                ? 'train'
+                : 'heldOut',
+            score: 1,
+            costUsd: 0,
+            graderCostUsd: 0,
+            latencyMs: 1,
+            ttftMs: null,
+            error: null,
+          })),
+        },
+      ],
+      summaries: [],
+    };
+    await writeFile(join(directory, 'resume.json'), JSON.stringify(sweep));
+    await writeFile(join(directory, 'pairs.json'), JSON.stringify([pair]));
+    await writeFile(
+      join(directory, 'catalog.json'),
+      JSON.stringify({ data: [{ id: pair.model }] })
+    );
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(Response.json({ exitCode: 0, durationMs: 1, stdoutLines: [] }));
+    try {
+      await runOfflineSweep(
+        [
+          '--pairs',
+          join(directory, 'pairs.json'),
+          '--catalog',
+          join(directory, 'catalog.json'),
+          '--container-url',
+          'https://container.example.test',
+          '--reps',
+          '1',
+          '--max-usd',
+          '100',
+          '--resume',
+          join(directory, 'resume.json'),
+          '--out',
+          join(directory, 'out.json'),
+        ],
+        {
+          ...process.env,
+          OPENROUTER_API_KEY: 'fixture-key',
+          KILO_TOKEN: 'fixture-token',
+          KILO_CLI_API_URL: 'https://api.example.test',
+          KILO_BENCHMARK_CONTROL_TOKEN: 'fixture-control-token',
+        }
+      );
+      expect(fetchSpy).toHaveBeenCalledOnce();
+      const [url, init] = fetchSpy.mock.calls[0];
+      if (!(url instanceof URL)) throw new Error('expected a URL request target');
+      expect(url.href).toBe('https://container.example.test/run');
+      expect(init?.method).toBe('POST');
+      expect(init?.headers).toMatchObject({
+        'Content-Type': 'application/json',
+        'x-kilo-benchmark-control-token': 'fixture-control-token',
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 it.each([1, 2])(
   'retains the unknown-cost stop when resuming with %i repetitions',
   async repetitions => {

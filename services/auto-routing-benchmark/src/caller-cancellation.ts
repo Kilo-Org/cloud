@@ -5,7 +5,7 @@
  * is passed explicitly), so the abort is relayed through a new controller. Needs the
  * `enable_request_signal` compatibility flag for the original signal to fire.
  */
-export function withCallerCancellation(request: Request): Request {
+export function withCallerCancellation(request: Request, headers?: Headers): Request {
   const callerGone = new AbortController();
   if (request.signal.aborted) {
     callerGone.abort(request.signal.reason);
@@ -14,5 +14,8 @@ export function withCallerCancellation(request: Request): Request {
       once: true,
     });
   }
-  return new Request(request, { signal: callerGone.signal });
+  return new Request(request, {
+    signal: callerGone.signal,
+    ...(headers === undefined ? {} : { headers }),
+  });
 }

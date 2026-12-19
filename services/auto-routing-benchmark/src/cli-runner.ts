@@ -408,12 +408,23 @@ export async function runDeciderCaseViaCli(
 
   const startedAt = Date.now();
   const generation = encodePaidGenerationHeader(params.resultCallback?.execution);
+  // A paid run derives its isolation scope from the generation; an ad-hoc run without one
+  // gets a fresh per-run scope, matching the debug endpoint.
+  const scope =
+    generation === null
+      ? encodeContainerScopeHeader({
+          runId: `run:${crypto.randomUUID()}`,
+          model,
+          variant: variant ?? '',
+        })
+      : null;
   const response = await stub.fetch(
     new Request('http://container/run', {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
         ...(generation === null ? {} : { [PAID_GENERATION_HEADER]: generation }),
+        ...(scope === null ? {} : { [CONTAINER_SCOPE_HEADER]: scope }),
       },
       body: JSON.stringify(containerRunBody({ ...params, variant })),
     })
@@ -540,10 +551,18 @@ export async function debugRunCli(
   parsed: ReturnType<typeof parseKiloRunEvents>;
 }> {
   const stub = env.BENCH_RUNNER.get(env.BENCH_RUNNER.idFromName(`debug:${params.model}`));
+  const scope = encodeContainerScopeHeader({
+    runId: `debug:${crypto.randomUUID()}`,
+    model: params.model,
+    variant: '',
+  });
   const response = await stub.fetch(
     new Request('http://container/run', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: {
+        'content-type': 'application/json',
+        ...(scope === null ? {} : { [CONTAINER_SCOPE_HEADER]: scope }),
+      },
       body: JSON.stringify({
         model: params.model,
         prompt: params.prompt,
@@ -586,13 +605,26 @@ export async function warmUpCliContainer(
     kiloToken: string;
     kiloApiUrl: string;
     orgId?: string | null;
+    runId?: string;
+    variant?: string | null;
   }
 ): Promise<void> {
   const stub = env.BENCH_RUNNER.get(env.BENCH_RUNNER.idFromName(params.instanceName));
+  const scope =
+    params.runId === undefined
+      ? null
+      : encodeContainerScopeHeader({
+          runId: params.runId,
+          model: params.model,
+          variant: params.variant ?? '',
+        });
   const response = await stub.fetch(
     new Request('http://container/warmup', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: {
+        'content-type': 'application/json',
+        ...(scope === null ? {} : { [CONTAINER_SCOPE_HEADER]: scope }),
+      },
       body: JSON.stringify({
         model: params.model,
         kiloToken: params.kiloToken,
@@ -703,6 +735,63 @@ export async function cancelDeciderCase(
  * canonical admission fence (claim token, start, and the canonical generation when sent).
  */
 export const PAID_GENERATION_HEADER = 'x-benchmark-paid-generation';
+
+/**
+ * Header that carries the runner slot's isolation scope to the container warmup endpoint,
+ * and a per-run scope for an ad-hoc debug `/run`. Paid `/run` calls derive the same slot
+ * scope from the paid generation, so a warmup and its paid cases reuse one warm container
+ * while every other scope recycles it.
+ */
+export const CONTAINER_SCOPE_HEADER = 'x-benchmark-container-scope';
+
+export type ContainerIsolationScope = {
+  runId: string;
+  model: string;
+  variant: string;
+};
+
+/** Canonical key for one container isolation scope. */
+export function containerScopeKey(scope: ContainerIsolationScope): string {
+  return JSON.stringify([scope.runId, scope.model, scope.variant]);
+}
+
+function validContainerIsolationScope(value: unknown): value is ContainerIsolationScope {
+  if (typeof value !== 'object' || value === null) return false;
+  const scope = value as Record<string, unknown>;
+  return (
+    typeof scope.runId === 'string' &&
+    scope.runId.length > 0 &&
+    typeof scope.model === 'string' &&
+    scope.model.length > 0 &&
+    typeof scope.variant === 'string'
+  );
+}
+
+/** Encodes a scope for the runner request header; malformed scopes return null. */
+export function encodeContainerScopeHeader(scope: ContainerIsolationScope): string | null {
+  return validContainerIsolationScope(scope) ? base64UrlEncode(containerScopeKey(scope)) : null;
+}
+
+/** Decodes the warmup scope header to its canonical key, or null when absent/malformed. */
+export function decodeContainerScopeHeader(value: string | null): string | null {
+  if (value === null) return null;
+  const text = base64UrlDecode(value);
+  if (text === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (!Array.isArray(parsed) || parsed.length !== 3) return null;
+    const runId: unknown = parsed[0];
+    const model: unknown = parsed[1];
+    const variant: unknown = parsed[2];
+    if (typeof runId !== 'string' || typeof model !== 'string' || typeof variant !== 'string') {
+      return null;
+    }
+    const scope = { runId, model, variant };
+    return validContainerIsolationScope(scope) ? containerScopeKey(scope) : null;
+  } catch {
+    return null;
+  }
+}
 
 const PaidCaseGenerationSchema = z.object({
   runId: z.string().min(1),

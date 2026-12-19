@@ -718,14 +718,18 @@ variants; omitting it preserves the default `0.05` band.
 On the work VM, build and start the existing bench image (from the repository root):
 
 ```bash
+export KILO_BENCHMARK_CONTROL_TOKEN="$(openssl rand -hex 32)"
 docker build -t kilo-bench-local services/auto-routing-benchmark/container
-docker run --rm -d --name kilo-bench-local -p 127.0.0.1:3000:3000 --add-host=host.docker.internal:host-gateway kilo-bench-local
+docker run --rm -d --name kilo-bench-local -p 127.0.0.1:3000:3000 -e KILO_BENCHMARK_CONTROL_TOKEN --add-host=host.docker.internal:host-gateway kilo-bench-local
 ```
 
 Export `KILO_TOKEN` in the sweep process environment (never pass it as a command-line
-argument), plus `KILO_CLI_API_URL` or `--cli-api-url`. The CLI API URL must be a running,
-container-reachable Kilo gateway base URL with the CLI's model-discovery and chat
-endpoints, and the token must authenticate there and have model access/credit.
+argument), plus `KILO_CLI_API_URL` or `--cli-api-url`, and export the same
+`KILO_BENCHMARK_CONTROL_TOKEN` for both the container and the sweep process. Every
+container route except `/health` rejects requests without that token, and the sweep sends
+it on `/run`. The CLI API URL must be a running, container-reachable Kilo gateway base
+URL with the CLI's model-discovery and chat endpoints, and the token must authenticate
+there and have model access/credit.
 For a gateway on the VM host, use `http://host.docker.internal:<gateway-port>` rather
 than `localhost`, and bind the gateway to an address reachable from Docker.
 The runner posts `/run` with the same model, prompt, variant, token, API URL,

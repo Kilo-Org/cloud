@@ -879,6 +879,30 @@ describe('custom router tables and statuses (real SQLite)', () => {
     ).toEqual({ n: 0 });
   });
 
+  it('maps saved policy knobs into the readiness fingerprint', async () => {
+    platformProfile({ engine: ENGINE, status: 'ready', runId: 'run-gw', accuracy: 0.8 });
+
+    const strict: BenchmarkConfig = { ...CONFIG, minAccuracy: 0.95 };
+    const lenient: BenchmarkConfig = { ...CONFIG, minAccuracy: 0.7 };
+    const strictVersion = await computeCustomRouterReadinessVersion(
+      db,
+      strict,
+      withGateway,
+      source
+    );
+    const lenientVersion = await computeCustomRouterReadinessVersion(
+      db,
+      lenient,
+      withGateway,
+      source
+    );
+
+    expect(strictVersion).not.toBe(lenientVersion);
+    expect(await computeCustomRouterReadinessVersion(db, strict, withGateway, source)).toBe(
+      strictVersion
+    );
+  });
+
   it('keeps the readiness fingerprint stable while adding a non-ready profile', async () => {
     platformProfile({ engine: ENGINE, status: 'ready', runId: 'run-gw', accuracy: 0.95 });
     const before = await computeCustomRouterReadinessVersion(db, CONFIG, withGateway, source);

@@ -32,7 +32,11 @@ import {
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { SignJWT, base64url, decodeJwt, exportJWK, generateKeyPair, type JWK } from 'jose';
 import { SecretsBroker } from '../../src/broker';
-import { FolderCopySchema } from '../../src/bundle/resolve';
+import {
+  FolderCopySchema,
+  ReferenceRowSchema,
+  RefusedReferenceSchema,
+} from '../../src/bundle/resolve';
 import { SecretCrudDO, type CrudDoResult } from '../../src/dos/SecretCrudDO';
 import { getBundleStub, getSecretCrudStub } from '../../src/dos/stubs';
 import type { CrudEntry, ManagerEntry } from '../../src/infisical/client';
@@ -522,6 +526,12 @@ environmentGrants:
         refused: [],
       }).success
     ).toBe(false);
+    const refused = { path: '/workloads', name: 'REF', version: 1 };
+    expect(RefusedReferenceSchema.safeParse(refused).success).toBe(true);
+    expect(RefusedReferenceSchema.safeParse({ ...refused, extra: true }).success).toBe(false);
+    const row = { ...refused, target: null };
+    expect(ReferenceRowSchema.safeParse(row).success).toBe(true);
+    expect(ReferenceRowSchema.safeParse({ ...row, updatedAt: 'x' }).success).toBe(false);
   });
 });
 

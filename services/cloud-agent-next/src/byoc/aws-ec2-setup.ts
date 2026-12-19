@@ -3,6 +3,7 @@ import {
   decryptDualEnvelope,
   decryptKeyedEnvelope,
   decryptWithPrivateKey,
+  GcpKmsTransientError,
   type AnyEncryptedEnvelope,
   type GcpKmsDecrypter,
 } from '@kilocode/encryption';
@@ -760,6 +761,10 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
         });
       } catch (error) {
         if (error instanceof AwsSetupError) throw error;
+        // A Cloud KMS outage is ours, not the stack's: ask the user to try again later.
+        if (error instanceof GcpKmsTransientError) {
+          throw new AwsSetupError('byoc_aws_setup_unavailable');
+        }
         throw new AwsSetupError('byoc_aws_secret_unavailable');
       }
       const signal = AbortSignal.timeout(30_000);

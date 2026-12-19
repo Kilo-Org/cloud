@@ -37,6 +37,7 @@ type NetworkSecretDenial = Extract<NetworkSecretResolution, { type: 'network-den
 export const NETWORK_SECRET_DECRYPT_KEY_CACHE_MAX = 8;
 export const NETWORK_SECRET_DECRYPT_DEK_CACHE_MAX = 64;
 export const NETWORK_SECRET_DECRYPT_CACHE_TTL_MS = 5 * 60 * 1000;
+export const NETWORK_SECRET_KMS_VALUE_CACHE_MAX = 128;
 
 type CacheEntry<T> = { value: T; expiresAt: number };
 type CachedKey = CacheEntry<KeyObject>;
@@ -44,6 +45,12 @@ type CachedDek = CacheEntry<Buffer>;
 
 const privateKeyCache = new Map<string, CachedKey>();
 const dekCache = new Map<string, CachedDek>();
+/**
+ * Opened KMS values, keyed by a digest of every envelope field and the AAD, so another row,
+ * AAD or key version always misses. Expiry is checked on read against the caller's clock: a
+ * Worker has no `unref()` timer to wipe an entry.
+ */
+const kmsValueCache = new Map<string, CacheEntry<string>>();
 
 function sweepExpired<T>(
   cache: Map<string, CacheEntry<T>>,
@@ -105,6 +112,66 @@ export function clearNetworkSecretDecryptCache(): void {
   for (const entry of dekCache.values()) zeroDek(entry);
   dekCache.clear();
   privateKeyCache.clear();
+  kmsValueCache.clear();
+}
+
+type KmsGrantEnvelope = Extract<NetworkSecretGrantEnvelope, { scheme: string }>;
+type NetworkSecretGrantEnvelope = Extract<NetworkSecretGrant, { envelope: unknown }>['envelope'];
+
+function kmsValueCacheKey(envelope: KmsGrantEnvelope): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        envelope.kmsKeyVersionName,
+        envelope.wrappedDek,
+        envelope.iv,
+        envelope.tag,
+        envelope.ciphertext,
+        envelope.aad,
+      ])
+    )
+    .digest('hex');
+}
+
+/**
+ * Opens one network secret envelope. A legacy envelope uses the cached RSA key and DEK. A KMS
+ * envelope opens through Cloud KMS with its row AAD, and the opened value is kept for the cache
+ * TTL so repeated outbound requests make one KMS call. Run it outside a serial queue: a KMS call
+ * is a network round trip.
+ */
+export async function openNetworkSecretEnvelope(
+  envelope: NetworkSecretGrantEnvelope,
+  keys: EnvelopeKeys,
+  now: number
+): Promise<string> {
+  if (!('scheme' in envelope)) {
+    return openStoredEnvelope(envelope, keys, (legacy, privateKey) =>
+      decryptEnvelopeWithCache(legacy, privateKey, now)
+    );
+  }
+  const cacheKey = kmsValueCacheKey(envelope);
+  const cached = takeCacheEntry(kmsValueCache, cacheKey, now);
+  if (cached) return cached.value;
+  const value = await openStoredEnvelope(envelope, keys);
+  storeCacheEntry(
+    kmsValueCache,
+    cacheKey,
+    value,
+    now,
+    now + NETWORK_SECRET_DECRYPT_CACHE_TTL_MS,
+    NETWORK_SECRET_KMS_VALUE_CACHE_MAX
+  );
+  return value;
+}
+
+function resolvedFrom(secret: NetworkSecretGrant, value: string): NetworkSecretResolution {
+  return resolvedNetworkSecretSchema.parse({
+    type: 'network',
+    key: secret.key,
+    allowedHosts: secret.allowedHosts,
+    locations: secret.locations,
+    value,
+  });
 }
 
 function decryptEnvelopeWithCache(
@@ -208,7 +275,9 @@ export function matchNetworkSecret<G extends NetworkSecretAuthority>(
 
 /**
  * The Cloudflare container path: the Worker decrypts the envelope for one outbound request. A
- * legacy envelope uses the cached RSA path; a KMS envelope opens through Cloud KMS with its row AAD.
+ * legacy envelope opens in the admission queue with the cached RSA path. A KMS envelope opens
+ * after the queue releases, then a second admission confirms the same live grant still holds the
+ * same envelope before the value is released.
  */
 export async function admitNetworkSecretCredential<
   G extends NetworkSecretAuthority,
@@ -222,32 +291,53 @@ export async function admitNetworkSecretCredential<
 ): Promise<NetworkSecretResolution | null> {
   const alias = parseControlPlaneCredential(credential);
   if (alias?.purpose !== 'secret') return null;
-  const result = await withCredentialAdmission(
+  const now = deps.now ?? Date.now;
+  const matchLive = async (
+    context: C,
+    currentGrants: () => Promise<G[] | null>
+  ): Promise<{ secret: NetworkSecretGrant } | NetworkSecretDenial | null> => {
+    if (context.provider !== 'cloudflare-containers' || alias.sandboxId !== context.sandboxId)
+      return null;
+    const match = matchNetworkSecret(
+      (await currentGrants()) ?? [],
+      credential,
+      excludedUrls,
+      targetUrl
+    );
+    if (match === null || 'type' in match) return match;
+    return 'envelope' in match.secret ? { secret: match.secret } : null;
+  };
+  const first = await withCredentialAdmission(
     deps,
-    async (context, currentGrants): Promise<NetworkSecretResolution | null> => {
-      if (context.provider !== 'cloudflare-containers' || alias.sandboxId !== context.sandboxId)
-        return null;
-      const match = matchNetworkSecret(
-        (await currentGrants()) ?? [],
-        credential,
-        excludedUrls,
-        targetUrl
-      );
+    async (
+      context,
+      currentGrants
+    ): Promise<NetworkSecretResolution | { pending: NetworkSecretGrant } | null> => {
+      const match = await matchLive(context, currentGrants);
       if (match === null || 'type' in match) return match;
       const { secret } = match;
       if (!('envelope' in secret)) return null;
-      const now = (deps.now ?? Date.now)();
-      const value = await openStoredEnvelope(secret.envelope, keys, (envelope, privateKey) =>
-        decryptEnvelopeWithCache(envelope, privateKey, now)
-      );
-      return resolvedNetworkSecretSchema.parse({
-        type: 'network',
-        key: secret.key,
-        allowedHosts: secret.allowedHosts,
-        locations: secret.locations,
-        value,
-      });
+      if ('scheme' in secret.envelope) return { pending: secret };
+      return resolvedFrom(secret, await openNetworkSecretEnvelope(secret.envelope, keys, now()));
     }
   );
-  return result && 'type' in result ? result : null;
+  if (first === null || !('pending' in first)) return first && 'type' in first ? first : null;
+
+  const pending = first.pending;
+  if (!('envelope' in pending)) return null;
+  const value = await openNetworkSecretEnvelope(pending.envelope, keys, now());
+  // The grant may have expired, been revoked or been replaced while Cloud KMS answered.
+  const confirmed = await withCredentialAdmission(
+    deps,
+    async (context, currentGrants): Promise<NetworkSecretResolution | null> => {
+      const match = await matchLive(context, currentGrants);
+      if (match === null || 'type' in match) return match;
+      return 'envelope' in match.secret &&
+        match.secret.key === pending.key &&
+        JSON.stringify(match.secret.envelope) === JSON.stringify(pending.envelope)
+        ? resolvedFrom(match.secret, value)
+        : null;
+    }
+  );
+  return confirmed && 'type' in confirmed ? confirmed : null;
 }

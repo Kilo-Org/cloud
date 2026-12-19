@@ -54,6 +54,7 @@ import {
   type CliMcpServer,
 } from '../../mcp-config.js';
 import type { EnvelopeKeys } from '../../kms-envelope.js';
+import { GcpKmsTransientError } from '@kilocode/encryption';
 import {
   attachmentSpecFromRouteSpec,
   workspaceConfigFromSpec,
@@ -129,11 +130,15 @@ import { matchesActiveEgressPolicy } from '../../sandbox-control/egress-policy.j
 import { type StoredProviderPin } from './provider-adapters.js';
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 
-/** Separates an old wrapper from a decrypt/parse failure; both fail the attempt. */
+/**
+ * Separates an old wrapper, a Cloud KMS outage and a decrypt/parse failure; each fails the
+ * attempt. A KMS outage can succeed on the session's next attempt, so it keeps its own stage.
+ */
 type PrepareFrameMaterializationStage =
   | 'wrapper_redaction_unsupported'
   | 'wrapper_skills_sh_unsupported'
   | 'wrapper_auto_git_unsupported'
+  | 'secret_decryption_unavailable'
   | 'frame_materialization_failed';
 
 /**
@@ -1373,6 +1378,12 @@ async function materializePrepareFrame(
     };
   } catch (error) {
     if (error instanceof PrepareFrameMaterializationError) throw error;
+    if (error instanceof GcpKmsTransientError) {
+      throw new PrepareFrameMaterializationError(
+        'secret_decryption_unavailable',
+        errorClassName(error)
+      );
+    }
     // Preserve the sanitized, bounded MCP reason for diagnosis.
     if (error instanceof McpAttachValidationError) {
       logger

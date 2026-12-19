@@ -64,11 +64,7 @@ import { logRuntimeProxyReceipt } from '../../runtime-credential-proxy-receipt.j
 
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { readCloudAgentNextSecret } from '../../secrets.js';
-import {
-  cloudAgentEnvelopeKeys,
-  openStoredEnvelope,
-  type EnvelopeKeys,
-} from '../../kms-envelope.js';
+import { cloudAgentEnvelopeKeys, type EnvelopeKeys } from '../../kms-envelope.js';
 import { type WorkspaceMcpBinding } from '../../cloud-agent-authority.js';
 
 import { getWorkspaceStub } from '../workspace/workspace-stub.js';
@@ -100,6 +96,7 @@ import {
 } from '../../network-secrets/contract.js';
 import {
   matchNetworkSecret,
+  openNetworkSecretEnvelope,
   type NetworkSecretAuthority,
 } from '../../network-secrets/admission.js';
 import { parseControlPlaneCredential } from '../../shared/control-plane-credential.js';
@@ -1762,13 +1759,47 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   /**
    * Resolves a placeholder held by the workspace grant when no session grant
-   * does. Runs in the serial queue so expiry and deletion cannot interleave.
+   * does. The match runs in the serial queue so expiry and deletion cannot
+   * interleave. The value opens outside the queue, because a KMS envelope is a
+   * network round trip; the queue then confirms the same grant still holds it.
    */
   private async resolveWorkspaceNetworkSecret(input: {
     credential: string;
     outboundContainerId: string;
     url: string;
   }): Promise<NetworkSecretResolution | null> {
+    const matched = await this.matchWorkspaceNetworkSecret(input);
+    if (matched === null || 'type' in matched) return matched;
+    const { secret, grants, workspaceId } = matched;
+    if (!('envelope' in secret)) return null;
+    const value = await openNetworkSecretEnvelope(secret.envelope, this.envelopeKeys(), Date.now());
+    return this.enqueue(async () => {
+      // The grant may have expired or been replaced while the value was opened.
+      const latest = this.workspaceNetworkSecretAuthority();
+      if (latest === null || latest.workspaceId !== workspaceId) return null;
+      if (JSON.stringify(latest.grants) !== grants) return null;
+      const allocation = await this.owners.allocation.read();
+      if (allocation.kind === 'stopped' || allocation.kind === 'stopping') return null;
+      if (this.owners.credentials.outboundContainerId() !== input.outboundContainerId) return null;
+      return resolvedNetworkSecretSchema.parse({
+        type: 'network',
+        key: secret.key,
+        allowedHosts: secret.allowedHosts,
+        locations: secret.locations,
+        value,
+      });
+    });
+  }
+
+  private async matchWorkspaceNetworkSecret(input: {
+    credential: string;
+    outboundContainerId: string;
+    url: string;
+  }): Promise<
+    | NetworkSecretResolution
+    | { secret: NetworkSecretGrant; grants: string; workspaceId: string }
+    | null
+  > {
     return this.enqueue(async () => {
       const alias = parseControlPlaneCredential(input.credential);
       if (
@@ -1800,20 +1831,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
       );
       if (match === null) return null;
       if ('type' in match) return match;
-      const { secret } = match;
-      if (!('envelope' in secret)) return null;
-      const value = await openStoredEnvelope(secret.envelope, this.envelopeKeys());
-      // The grant may have expired or been replaced while the value was opened.
-      const latest = this.workspaceNetworkSecretAuthority();
-      if (latest === null || latest.workspaceId !== authority.workspaceId) return null;
-      if (JSON.stringify(latest.grants) !== JSON.stringify(authority.grants)) return null;
-      return resolvedNetworkSecretSchema.parse({
-        type: 'network',
-        key: secret.key,
-        allowedHosts: secret.allowedHosts,
-        locations: secret.locations,
-        value,
-      });
+      if (!('envelope' in match.secret)) return null;
+      return {
+        secret: match.secret,
+        grants: JSON.stringify(authority.grants),
+        workspaceId: authority.workspaceId,
+      };
     });
   }
 

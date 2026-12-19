@@ -34,6 +34,11 @@ import { isRetiredSandboxAllocation } from '../sandbox-selection.js';
 import type { V1Provider, V1ResolvedPlacement, V1Size } from './admission.js';
 import { PROVIDER_SIZES } from './admission.js';
 import { conflict, forbidden, invalid, unavailable } from './errors.js';
+import {
+  GcpKmsFormatError,
+  GcpKmsIntegrityError,
+  GcpKmsRejectedError,
+} from '@kilocode/encryption';
 import type { Env } from '../types.js';
 import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 import { getWorktreeWorkspacePath } from '../workspace.js';
@@ -341,7 +346,18 @@ async function resolveProfile(
   let secrets: Record<string, string>;
   try {
     secrets = Object.keys(encrypted).length === 0 ? {} : await deps.decryptSecrets(encrypted);
-  } catch {
+  } catch (error) {
+    // A rejected, tampered or malformed KMS envelope does not open on a retry.
+    if (
+      error instanceof GcpKmsRejectedError ||
+      error instanceof GcpKmsIntegrityError ||
+      error instanceof GcpKmsFormatError
+    ) {
+      throw conflict(
+        'environment_secrets_unreadable',
+        'The environment secrets cannot be read. Save them again.'
+      );
+    }
     throw unavailable(
       'environment_secrets_unavailable',
       'The environment secrets are unavailable',

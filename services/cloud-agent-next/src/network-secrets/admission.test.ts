@@ -366,6 +366,50 @@ describe('network secret admission', () => {
       expect(vi.mocked(privateDecrypt)).not.toHaveBeenCalled();
     });
 
+    it('makes one KMS call for repeated admissions until the entry expires', async () => {
+      const { fixture, kms, keys } = await kmsFixture(aad);
+      let now = fixture.deps.now?.() ?? Date.now();
+      const deps = { ...fixture.deps, now: () => now };
+      for (let index = 0; index < 3; index++) {
+        await expect(
+          admitNetworkSecretCredential(fixture.alias, deps, keys, [], TARGET)
+        ).resolves.toMatchObject({ type: 'network', value: fixture.value });
+      }
+      expect(kms.calls).toHaveLength(1);
+
+      now += NETWORK_SECRET_DECRYPT_CACHE_TTL_MS;
+      await admitNetworkSecretCredential(fixture.alias, deps, keys, [], TARGET);
+      expect(kms.calls).toHaveLength(2);
+    });
+
+    it('misses the cache for the same ciphertext under another AAD', async () => {
+      const { fixture, secret, kms, keys } = await kmsFixture(aad);
+      await admitNetworkSecretCredential(fixture.alias, fixture.deps, keys, [], TARGET);
+      expect(kms.calls).toHaveLength(1);
+      if (!('envelope' in secret)) throw new Error('Missing envelope fixture');
+      secret.envelope = {
+        ...secret.envelope,
+        aad: buildAgentNetworkSecretAad(owner, 'OTHER_TOKEN'),
+      };
+      await expect(
+        admitNetworkSecretCredential(fixture.alias, fixture.deps, keys, [], TARGET)
+      ).rejects.toBeInstanceOf(GcpKmsRejectedError);
+      expect(kms.calls).toHaveLength(2);
+    });
+
+    it('refuses the value when the grant expires while Cloud KMS answers', async () => {
+      const { fixture, kms, keys } = await kmsFixture(aad);
+      const fetch = kms.binding.fetch;
+      kms.binding.fetch = async (input, init) => {
+        fixture.grant.expiresAt = 0;
+        return fetch.call(kms.binding, input, init);
+      };
+      await expect(
+        admitNetworkSecretCredential(fixture.alias, fixture.deps, keys, [], TARGET)
+      ).resolves.toBeNull();
+      expect(kms.calls).toHaveLength(1);
+    });
+
     it('refuses a KMS grant carried under another row AAD', async () => {
       const { fixture, keys } = await kmsFixture(
         buildAgentNetworkSecretAad(

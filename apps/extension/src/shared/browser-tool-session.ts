@@ -1432,18 +1432,6 @@ const browserToolSnapshotResultSchema = z.object({
   refs: z.array(z.object({ ref: z.string(), selector: z.string() })),
   url: z.string().optional(),
 });
-const browserToolWebMcpDiscoverySchema = z.object({
-  documentId: z.string(),
-  tools: z.array(
-    z.object({
-      description: z.string(),
-      inputSchema: z.unknown(),
-      name: z.string(),
-      origin: z.string(),
-      title: z.string(),
-    })
-  ),
-});
 const networkBodySchema = z.object({
   base64Encoded: z.boolean().optional(),
   body: z.string(),
@@ -3397,15 +3385,12 @@ export const createBrowserToolSession = ({
         return undefined;
       }
 
-      const parsed = browserToolWebMcpDiscoverySchema.safeParse(discovery.value);
+      webMcpDiscovery = {
+        documentId: discovery.value.documentId,
+        tools: discovery.value.tools,
+      };
 
-      if (!parsed.success) {
-        return undefined;
-      }
-
-      webMcpDiscovery = parsed.data;
-
-      return parsed.data.tools;
+      return discovery.value.tools;
     } catch {
       return undefined;
     }

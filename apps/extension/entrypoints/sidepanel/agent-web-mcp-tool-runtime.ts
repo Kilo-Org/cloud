@@ -5,6 +5,7 @@ import {
   WEB_MCP_DISCOVER_MESSAGE,
   WEB_MCP_EXECUTE_MESSAGE,
   isTabDebuggerResponse,
+  webMcpDiscoveryResultSchema,
 } from '@/src/shared/tab-debugger';
 import type { EvalTabResult, WebMcpDiscoveryResult } from '@/src/shared/tab-debugger';
 import { capRemoteMcpToolResult } from '@/src/shared/remote-mcp-tools';
@@ -15,7 +16,6 @@ import { capRemoteMcpToolResult } from '@/src/shared/remote-mcp-tools';
  * non-JSON string and null pass through verbatim.
  */
 const stringSchema = z.string();
-const jsonRecordSchema = z.record(z.string(), z.unknown());
 
 const parseWebMcpResult = (value: unknown) => {
   const asString = stringSchema.safeParse(value);
@@ -30,15 +30,6 @@ const parseWebMcpResult = (value: unknown) => {
     return asString.data;
   }
 };
-
-const isRecordObject = (value: unknown): value is Record<string, unknown> =>
-  jsonRecordSchema.safeParse(value).success;
-
-const isWebMcpDiscoveryResult = (value: unknown): value is WebMcpDiscoveryResult =>
-  isRecordObject(value) &&
-  stringSchema.safeParse(value['documentId']).success &&
-  (value['tabOrigin'] === undefined || stringSchema.safeParse(value['tabOrigin']).success) &&
-  Array.isArray(value['tools']);
 
 /*
  * Discover the WebMCP tools registered by the selected tab's page through the
@@ -72,9 +63,9 @@ export const discoverWebMcpTools = async (
       return undefined;
     }
 
-    const { value } = response.result;
+    const parsed = webMcpDiscoveryResultSchema.safeParse(response.result.value);
 
-    return isWebMcpDiscoveryResult(value) ? value : undefined;
+    return parsed.success ? parsed.data : undefined;
   } catch {
     return undefined;
   }

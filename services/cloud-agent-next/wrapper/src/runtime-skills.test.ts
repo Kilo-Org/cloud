@@ -352,8 +352,10 @@ describe('skills.sh container installation', () => {
     const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1_000);
     await fs.utimes(expired, twoHoursAgo, twoHoursAgo);
     const originalRm = fs.rm.bind(fs);
+    let failedCleanup: string | undefined;
     const rmSpy = spyOn(fs, 'rm').mockImplementation(async (target, options) => {
       if (path.basename(String(target)).startsWith('profile-skills-')) {
+        failedCleanup = String(target);
         throw new Error('temp cleanup failed');
       }
       return originalRm(target, options);
@@ -370,9 +372,13 @@ describe('skills.sh container installation', () => {
         })
       );
       expect(error).toMatchObject({ message: 'temp cleanup failed' });
+      expect(failedCleanup).toBeDefined();
       expect(existsSync(expired)).toBe(false);
     } finally {
       rmSpy.mockRestore();
+      if (failedCleanup !== undefined) {
+        await originalRm(failedCleanup, { recursive: true, force: true }).catch(() => undefined);
+      }
       await fs.rm(home, { recursive: true, force: true });
     }
   });
@@ -419,6 +425,7 @@ describe('skills.sh container installation', () => {
       });
       expect(skillsFd).toBeDefined();
       expect(closed.has(skillsFd ?? -1)).toBe(true);
+      expect(failedCleanup).toBeDefined();
     } finally {
       rmSpy.mockRestore();
       openatSpy.mockRestore();

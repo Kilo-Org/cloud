@@ -90,12 +90,7 @@ const RETRYABLE_REASONS: ReadonlySet<SnapshotOutcome['reason']> = new Set([
 
 function logOutcome(outcome: SnapshotOutcome): void {
   const line = JSON.stringify({ event: 'glanceable_agents_snapshot_outcome', ...outcome });
-  if (
-    outcome.status >= 500 &&
-    !RETRYABLE_REASONS.has(outcome.reason) &&
-    !('classification' in outcome && outcome.classification === 'account_blocked')
-  )
-    console.error(line);
+  if (outcome.status >= 500 && !RETRYABLE_REASONS.has(outcome.reason)) console.error(line);
   else if (outcome.status >= 400) console.warn(line);
   else console.info(line);
 }
@@ -195,8 +190,10 @@ export async function POST(req: NextRequest) {
       ) {
         const blockStatus = await readSnapshotAccountBlockStatus(userId);
         if (blockStatus === 'blocked') {
-          logOutcome({ ...failure, classification: 'account_blocked', status: 500 });
-          return new Response(null, { status: 500 });
+          // The worker reads a 403 without a credential challenge as a terminal
+          // lost scope and ends its session cards instead of retrying the read.
+          logOutcome({ ...failure, classification: 'account_blocked', status: 403 });
+          return new Response(null, { status: 403 });
         }
         if (blockStatus === 'account_block_lookup_failed') {
           logOutcome({ ...failure, failureCode: blockStatus, status: 500 });

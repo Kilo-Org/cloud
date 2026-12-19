@@ -10,7 +10,7 @@ import {
   revocations,
   workflowGrants,
 } from '../db/schema';
-import { type FeedMode, endGrant } from '../grants/end';
+import { type FeedMode, revokeFirstPartyGrants } from '../grants/end';
 import { StoredFeedEntrySchema } from '../revocation/entries';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
 
@@ -191,24 +191,16 @@ export async function revokeWebDevice(
     return { outcome: 'assertion_replay' };
   if (!state?.sessionLive || !state.accountActive) return { outcome: 'invalid_session' };
   const caller = state.session;
-  const grants = await tx
-    .select({ id: refreshGrants.id })
-    .from(refreshGrants)
-    .where(
-      and(
-        eq(refreshGrants.accountId, caller.accountId),
-        or(
-          eq(refreshGrants.id, sid),
-          eq(refreshGrants.deviceSessionId, sid),
-          eq(refreshGrants.parentGrantId, sid)
-        )
-      )
+  const grantsMatch = and(
+    eq(refreshGrants.accountId, caller.accountId),
+    or(
+      eq(refreshGrants.id, sid),
+      eq(refreshGrants.deviceSessionId, sid),
+      eq(refreshGrants.parentGrantId, sid)
     )
-    .orderBy(refreshGrants.id);
-  const ended: string[] = [];
-  for (const { id } of grants) {
-    if ((await endGrant(tx, 'first_party', id, 'user_revoke')) !== null) ended.push(id);
-  }
+  ) as SQL;
+  const revoked = await revokeFirstPartyGrants(tx, grantsMatch, 'user_revoke');
+  const ended = revoked.filter(row => row.root).map(row => row.id);
   if (ended.length > 0)
     await writeSessionAudit(tx, {
       environment,
@@ -257,7 +249,12 @@ export async function revokeWebDevice(
           ...(await liveFeedEntries(
             tx,
             'grant',
-            grants.map(row => row.id)
+            await tx
+              .select({ id: refreshGrants.id })
+              .from(refreshGrants)
+              .where(grantsMatch)
+              .orderBy(refreshGrants.id)
+              .then(rows => rows.map(row => row.id))
           )),
           ...(namedWorkflow ? await liveFeedEntries(tx, 'workflow_grant', namedWorkflow.id) : []),
         ];
@@ -390,21 +387,16 @@ async function endSubjectSessionGrants(
   browser: boolean,
   feedMode: FeedMode
 ) {
-  const rows = await tx
-    .select({ id: refreshGrants.id })
-    .from(refreshGrants)
-    .where(
-      and(
-        eq(refreshGrants.accountId, subject),
-        eq(refreshGrants.status, 'active'),
-        browser
-          ? eq(refreshGrants.clientId, KILO_WEB_CLIENT_ID)
-          : ne(refreshGrants.clientId, KILO_WEB_CLIENT_ID)
-      )
-    );
-  let ended = 0;
-  for (const { id } of rows) {
-    if ((await endGrant(tx, 'first_party', id, reason, feedMode)) !== null) ended++;
-  }
-  return ended;
+  const revoked = await revokeFirstPartyGrants(
+    tx,
+    and(
+      eq(refreshGrants.accountId, subject),
+      browser
+        ? eq(refreshGrants.clientId, KILO_WEB_CLIENT_ID)
+        : ne(refreshGrants.clientId, KILO_WEB_CLIENT_ID)
+    ) as SQL,
+    reason,
+    feedMode
+  );
+  return revoked.filter(row => row.root).length;
 }

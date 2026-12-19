@@ -822,10 +822,10 @@ export type OpenAiChatGptRefusal = {
 };
 
 /**
- * Records OpenAI's refusal of the connected account. Only the credential that served the
- * refused request is marked: a reconnect or token refresh since then sealed a new one, which
- * can hold a different, eligible account and must not be erased by a stale refusal. A
- * missing row is a no-op.
+ * Records OpenAI's refusal of the connected account, or its revocation of the stored access
+ * token, under the given message. Only the credential that served the refused request is
+ * marked: a reconnect or token refresh since then sealed a new one, which can hold a different,
+ * eligible account and must not be erased by a stale refusal. A missing row is a no-op.
  *
  * OpenAI says the refused account fails every later request, so the refusal must take
  * effect even while the KMS service is unavailable. When the payload cannot be decrypted or

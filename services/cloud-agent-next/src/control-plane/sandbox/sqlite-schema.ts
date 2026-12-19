@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { ALLOCATION_KINDS } from './allocation.js';
 
@@ -92,10 +93,19 @@ export const workspaceArtifacts = sqliteTable('workspace_artifacts', {
   updated_at: integer('updated_at').notNull(),
 });
 
-export const workspaceArtifactOrphans = sqliteTable('workspace_artifact_orphans', {
-  object_key: text('object_key').primaryKey(),
-  queued_at: integer('queued_at').notNull(),
-});
+export const workspaceArtifactOrphans = sqliteTable(
+  'workspace_artifact_orphans',
+  {
+    object_key: text('object_key').primaryKey(),
+    queued_at: integer('queued_at').notNull(),
+  },
+  table => [
+    index('workspace_artifact_orphans_queued_at_object_key_idx').on(
+      table.queued_at,
+      table.object_key
+    ),
+  ]
+);
 
 /**
  * The workspace the sandbox serves, independent of any chat route. A workspace
@@ -181,5 +191,11 @@ export const sandboxProcesses = sqliteTable(
   table => [
     index('sandbox_processes_idempotency_key_idx').on(table.idempotency_key),
     index('sandbox_processes_status_ended_at_idx').on(table.status, table.ended_at),
+    index('sandbox_processes_pending_signal_idx')
+      .on(table.status, table.pending_signal)
+      .where(sql`${table.pending_signal} IS NOT NULL`),
+    index('sandbox_processes_pending_signal_request_id_idx')
+      .on(table.pending_signal_request_id)
+      .where(sql`${table.pending_signal_request_id} IS NOT NULL`),
   ]
 );

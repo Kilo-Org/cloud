@@ -107,7 +107,6 @@ import { hydrateStoredDrafts, persistDraft } from './agent-draft-storage';
 
 const fetchFromWindow = (input: string, init?: RequestInit): Promise<Response> =>
   fetch(input, init);
-const emptyDefaultConversationEvents = (): AgentConversationEvent[] => [];
 
 /*
  * One identity per side-panel page. `sessionStorage` survives a panel reload
@@ -388,7 +387,7 @@ export const AgentChatPanel = ({
     isConversationStoreSettled,
     setTransientConversationStore,
     flushConversationStore,
-  ] = useStoredAgentConversations(emptyDefaultConversationEvents);
+  ] = useStoredAgentConversations();
   const { memories } = useAgentMemories();
   const { workflows } = useAgentWorkflows();
   const runningConversationIds = useAtomValue(runningConversationIdsAtom);
@@ -1414,15 +1413,11 @@ export const AgentChatPanel = ({
     captureEvent(CONVERSATION_CREATED_EVENT);
 
     setConversationStore(currentStore => {
-      const nextStore = createNextStoredConversation(
-        currentStore,
-        emptyDefaultConversationEvents(),
-        {
-          mode,
-          model,
-          thinkingEffort,
-        }
-      );
+      const nextStore = createNextStoredConversation(currentStore, {
+        mode,
+        model,
+        thinkingEffort,
+      });
       conversationStoreRef.current = nextStore;
       return nextStore;
     });
@@ -1508,11 +1503,7 @@ export const AgentChatPanel = ({
       );
       const wasEmpty =
         closedConversation !== undefined && isStoredConversationEmpty(closedConversation);
-      const nextStore = closeStoredConversationTab(
-        currentStore,
-        conversationId,
-        emptyDefaultConversationEvents()
-      );
+      const nextStore = closeStoredConversationTab(currentStore, conversationId);
       conversationStoreRef.current = nextStore;
       setConversationStore(nextStore);
 
@@ -1555,9 +1546,7 @@ export const AgentChatPanel = ({
       abortConversationRun(conversationId);
       // The conversation is gone for good, so its browser caller's refs go too; the tab and other conversations keep working.
       void disposeBrowserCaller({ conversationId, kind: 'panel', panelId });
-      setConversationStore(currentStore =>
-        deleteStoredConversation(currentStore, conversationId, emptyDefaultConversationEvents())
-      );
+      setConversationStore(currentStore => deleteStoredConversation(currentStore, conversationId));
       // Free per-conversation atoms and draft; a deleted conversation can never be reopened.
       evictConversationAtoms(conversationId);
       persistDraft(conversationId, '');

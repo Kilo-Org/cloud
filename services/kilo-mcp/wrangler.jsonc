@@ -5,6 +5,7 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-06-03",
   "compatibility_flags": ["nodejs_compat"],
+  "rules": [{ "type": "Text", "globs": ["**/*.md"], "fallthrough": true }],
   // Production is reached only through its custom domain, so the OAuth issuer
   // is always https://mcp.kiloapps.io (the issuer is derived by the
   // @cloudflare/workers-oauth-provider from the request URL). The workers.dev

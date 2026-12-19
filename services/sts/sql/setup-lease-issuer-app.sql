@@ -1078,7 +1078,11 @@ BEGIN
       RETURN 'kept';
     END IF;
     IF tracked.target IN ('app-readonly', 'app-dml') THEN
-      IF pg_catalog.pg_has_role('kilo_lease_issuer', username, 'MEMBER') THEN
+      IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_auth_members
+        WHERE roleid = tracked.role
+          AND member = 'kilo_lease_issuer'::regrole
+      ) THEN
         EXECUTE pg_catalog.format('REVOKE %I FROM kilo_lease_issuer', username);
       END IF;
       IF pg_ver >= 160000 THEN
@@ -1117,8 +1121,20 @@ BEGIN
       END IF;
     ELSE
       granted_role := tracked.migration_role::text;
-      EXECUTE pg_catalog.format('REVOKE %I FROM %I', granted_role, username);
-      EXECUTE pg_catalog.format('REVOKE %I FROM kilo_lease_issuer', username);
+      IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_auth_members
+        WHERE roleid = tracked.migration_role
+          AND member = tracked.role
+      ) THEN
+        EXECUTE pg_catalog.format('REVOKE %I FROM %I', granted_role, username);
+      END IF;
+      IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_auth_members
+        WHERE roleid = tracked.role
+          AND member = 'kilo_lease_issuer'::regrole
+      ) THEN
+        EXECUTE pg_catalog.format('REVOKE %I FROM kilo_lease_issuer', username);
+      END IF;
       IF pg_ver >= 160000 THEN
         EXECUTE pg_catalog.format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE', username);
       ELSE

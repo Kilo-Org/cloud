@@ -14,6 +14,8 @@ import {
   type RemoteMcpAppTransport,
 } from './app.js';
 import {
+  clearRemoteMcpSessions,
+  invalidateRemoteMcpSessions,
   remoteMcpClient,
   type RemoteMcpCallResult,
   type RemoteMcpClient,
@@ -84,7 +86,9 @@ export type {
 };
 export {
   callableName,
+  clearRemoteMcpSessions,
   explain,
+  invalidateRemoteMcpSessions,
   mcpToolName,
   permissiveJsonSchemaValidator,
   RemoteMcpError,

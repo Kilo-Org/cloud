@@ -1,0 +1,1 @@
+CREATE INDEX CONCURRENTLY "sign_in_flows_workos_connection_consumed_idx" ON "uts"."sign_in_flows" USING btree ("workos_connection_id","consumed_at") WHERE ((provider = 'workos'::uts.sign_in_provider) AND (intent = 'sign_in'::uts.sign_in_intent) AND (status = 'consumed'::uts.code_status));

@@ -332,6 +332,7 @@ export async function updateQueueFromPending(
     errorMessage: string | null;
     incrementAttempt: boolean;
     nextRetryAt: string | null;
+    preserveUnconfirmedRegistrationMarker?: boolean;
   }
 ): Promise<{ updated: boolean; attemptCount: number | null }> {
   const rows = await db.execute<{ attempt_count: number }>(sql`
@@ -361,6 +362,11 @@ export async function updateQueueFromPending(
     WHERE id = ${params.rowId}::uuid
       AND queue_status = 'pending'
       AND claim_token = ${params.claimToken}
+      AND (
+        NOT ${params.preserveUnconfirmedRegistrationMarker ?? false}
+        OR failure_code IS DISTINCT FROM 'START_CALL_AMBIGUOUS'
+        OR last_error_redacted IS DISTINCT FROM ${UNCONFIRMED_SESSION_REGISTRATION_MESSAGE}
+      )
     RETURNING attempt_count
   `);
 
@@ -763,6 +769,25 @@ export async function getSecurityFindingById(db: WorkerDb, findingId: string) {
 }
 
 export type SecurityFindingRecord = NonNullable<Awaited<ReturnType<typeof getSecurityFindingById>>>;
+
+export async function getSecurityFindingsByIds(
+  db: WorkerDb,
+  findingIds: readonly string[]
+): Promise<Map<string, SecurityFindingRecord>> {
+  const uniqueIds = [...new Set(findingIds)];
+  const findings = new Map<string, SecurityFindingRecord>();
+  if (uniqueIds.length === 0) return findings;
+
+  const rows = await db
+    .select(securityFindingSelection)
+    .from(security_findings)
+    .where(inArray(security_findings.id, uniqueIds));
+
+  for (const row of rows) {
+    findings.set(row.id, row);
+  }
+  return findings;
+}
 
 export async function getActiveAnalysisAttemptToken(
   db: WorkerDb,

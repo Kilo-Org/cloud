@@ -10,7 +10,6 @@ import {
   taxonomyRouteKey,
   toCustomRouterEntryRef,
   type AutoRouter,
-  type BenchmarkConfig,
   type ClientEvalCaseResponse,
   type ClientEvalPair,
   type ClientEvalPlanItem,
@@ -21,6 +20,7 @@ import {
   type InternalClientEvalCaseRequest,
   type InternalClientEvalPlanRequest,
   type InternalClientEvalResultRequest,
+  type PolicySettingSource,
 } from '@kilocode/auto-routing-contracts';
 import {
   UsageRecordRequestSchema,
@@ -47,7 +47,7 @@ import {
   releaseClientCaseGrading,
   saveClientCaseResult,
 } from './client-profiles';
-import { getBenchmarkConfig } from './config';
+import { getBenchmarkConfigPolicy } from './config';
 import {
   newestReadyMeasurement,
   resolveCustomRouterEntries,
@@ -101,7 +101,7 @@ function findCase(router: AutoRouter, caseId: string) {
 /** Every (entry, variant, case, rep) the owner's CLI has not uploaded under the current engine. */
 export async function planClientEval(
   db: D1Database,
-  config: BenchmarkConfig,
+  config: PolicySettingSource,
   request: InternalClientEvalPlanRequest,
   source: CatalogSource
 ): Promise<ClientEvalPlanResponse> {
@@ -188,7 +188,7 @@ const STORED_OUTPUT_MAX_LENGTH = 200_000;
  */
 export async function gradeClientEvalResult(
   db: D1Database,
-  config: BenchmarkConfig,
+  config: PolicySettingSource,
   request: InternalClientEvalResultRequest,
   deps: ClientEvalDeps
 ): Promise<ClientEvalResultResponse> {
@@ -398,8 +398,8 @@ function graderUsageNotRecorded(): ClientEvalError {
   return new ClientEvalError('internal_error', 'Grader usage was not recorded; retry the upload.');
 }
 
-async function requireConfig(db: D1Database, router: AutoRouter): Promise<BenchmarkConfig> {
-  const config = await getBenchmarkConfig(db, router);
+async function requireConfig(db: D1Database, router: AutoRouter): Promise<PolicySettingSource> {
+  const config = await getBenchmarkConfigPolicy(db, router);
   if (!config) {
     throw new ClientEvalError(
       'custom_router_unavailable',

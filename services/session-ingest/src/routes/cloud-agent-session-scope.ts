@@ -569,7 +569,7 @@ async function handleV1Ingest(c: Context<ApiContext>, assertion: CloudAgentSessi
     executionContext: getOptionalExecutionContext(c),
   });
 
-  return c.json(result.body, result.status);
+  return c.json(result.body, result.status, result.headers);
 }
 
 async function handleV2Ingest(c: Context<ApiContext>, assertion: CloudAgentSessionScopeV2) {
@@ -601,7 +601,7 @@ async function handleV2Ingest(c: Context<ApiContext>, assertion: CloudAgentSessi
     executionContext: getOptionalExecutionContext(c),
   });
 
-  return c.json(result.body, result.status);
+  return c.json(result.body, result.status, result.headers);
 }
 
 cloudAgentSessionScopeApi.post('/session', zodJsonValidator(createScopedSessionSchema), async c => {

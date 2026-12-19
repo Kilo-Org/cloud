@@ -129,7 +129,10 @@ export function findLatestContextUsage(
 
     if (message.parts?.some(isCompactionPart)) {
       // The `/compact` request's own marker. It supersedes everything older
-      // only while that compaction is still in flight.
+      // for both in-flight and completed compactions; it is disregarded only
+      // when the matching compaction failed, either because a newer failed
+      // summary was seen while walking newest-first or because this message
+      // itself carries the failed summary.
       // Native v2 keeps the marker and summary outcome in the same message.
       if (failedCompaction || isFailedCompactionSummary(message.info)) {
         failedCompaction = false;

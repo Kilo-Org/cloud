@@ -37,6 +37,17 @@
     },
   },
   "logpush": true,
+  // Keyless GCP Cloud KMS access: Cloudflare exchanges the Worker's OIDC token through the
+  // `cloudflare-workers/kilo-federated` Workload Identity Provider. Decrypt-only IAM.
+  "federated_credentials": [
+    {
+      "binding": "KMS_GCP",
+      "provider": "gcp",
+      "workload_identity_provider": "projects/1000529458754/locations/global/workloadIdentityPools/cloudflare-workers/providers/kilo-federated",
+      "service_account": "kilo-kms-cloud-agent-next@kilocode.iam.gserviceaccount.com",
+      "scopes": ["https://www.googleapis.com/auth/cloudkms"],
+    },
+  ],
   "triggers": {
     "crons": ["17 2 * * *", "*/5 * * * *"],
   },

@@ -75,8 +75,7 @@
       "kind": "worker-binding"
     },
     "secrets": [
-      "AUDIT_RELAY_AXIOM_TOKEN",
-      "INFISICAL_EU_AUDIT_READ_TOKEN"
+      "AUDIT_RELAY_AXIOM_TOKEN"
     ],
     "environmentGrants": {
       "production": {
@@ -3451,6 +3450,19 @@
       "uts:tickets.redeem"
     ]
   },
+  "sts.yaml": {
+    "workload": "sts",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "worker-binding"
+    },
+    "secrets": [],
+    "scopes": [
+      "uts-feed:revocation.read"
+    ]
+  },
   "usage-ingest.yaml": {
     "workload": "usage-ingest",
     "environments": [
@@ -3512,7 +3524,6 @@
       "SIGNIN_WORKOS_API_KEY",
       "UTS_MAILGUN_SENDING_KEY",
       "UTS_TURNSTILE_SECRET_KEY",
-      "ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY",
       "CLIENT_GEO_HASH_KEY",
       "UTS_DO_RPC_HMAC_KEY",
       "UTS_DO_RPC_HMAC_KEY_PREVIOUS"
@@ -3722,18 +3733,19 @@
           "GITHUB_APP_CLIENT_SECRET",
           "GITHUB_APP_PRIVATE_KEY",
           "GITHUB_APP_WEBHOOK_SECRET",
+          "GITHUB_APP_WEBHOOK_SECRET_PREVIOUS",
           "GITHUB_CLIENT_SECRET",
           "GITHUB_COMMIT_SIGNING_KMS_KEY_ADMIN_CREDENTIALS",
           "GITHUB_COMMIT_SIGNING_KMS_KEY_ADMIN_ROLE_ARN",
           "GITHUB_LITE_APP_CLIENT_SECRET",
           "GITHUB_LITE_APP_PRIVATE_KEY",
           "GITHUB_LITE_APP_WEBHOOK_SECRET",
+          "GITHUB_LITE_APP_WEBHOOK_SECRET_PREVIOUS",
           "GITLAB_CLIENT_SECRET",
           "GITLAB_PROJECT_WEBHOOK_SIGNING_KEY",
           "GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY",
           "GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY",
           "GOOGLE_CLIENT_SECRET",
-          "GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET",
           "GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY",
           "IMPACT_ACCOUNT_SID",
           "IMPACT_ADVOCATE_ACCOUNT_SID",

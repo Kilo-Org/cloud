@@ -1,6 +1,6 @@
 import { CallToolResultSchema, type ContentBlock } from '@modelcontextprotocol/sdk/types.js';
 import { Effect } from 'effect';
-import { withServer, type Connection } from './connection.js';
+import { clearSessions, invalidateSessions, withServer, type Connection } from './connection.js';
 import { type RemoteMcpClientDeps } from './deps.js';
 import { failed } from './failure.js';
 import { defaultCallTimeoutMs, defaultTimeoutMs } from './http.js';
@@ -157,4 +157,9 @@ export type {
   RemoteMcpResource,
   RemoteMcpTool,
 };
-export { defaultCallTimeoutMs, remoteMcpClient };
+export {
+  clearSessions as clearRemoteMcpSessions,
+  defaultCallTimeoutMs,
+  invalidateSessions as invalidateRemoteMcpSessions,
+  remoteMcpClient,
+};

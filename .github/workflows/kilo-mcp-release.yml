@@ -84,7 +84,7 @@ jobs:
             exit 0
           fi
           CHANGES=$(git diff --name-only "$PREVIOUS" HEAD -- \
-            services/kilo-mcp/ packages/service-token-client/ packages/sts-contracts/ \
+            services/kilo-mcp/ .kilo/skills/kilo-mcp/SKILL.md packages/service-token-client/ packages/sts-contracts/ \
             packages/uts-contracts/ packages/verify/ packages/session-ingest-contracts/ \
             packages/worker-utils/ \
             .github/workflows/kilo-mcp-release.yml .nvmrc package.json pnpm-lock.yaml \

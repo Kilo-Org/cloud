@@ -939,6 +939,20 @@
       "when": 1797629200000,
       "tag": "0133_gate_passes_open_session_action_idx",
       "breakpoints": true
+    },
+    {
+      "idx": 134,
+      "version": "7",
+      "when": 1797629600000,
+      "tag": "0134_personal_access_tokens_account_expires_active_idx",
+      "breakpoints": true
+    },
+    {
+      "idx": 135,
+      "version": "7",
+      "when": 1797630000000,
+      "tag": "0135_sign_in_flows_workos_connection_consumed_idx",
+      "breakpoints": true
     }
   ]
 }

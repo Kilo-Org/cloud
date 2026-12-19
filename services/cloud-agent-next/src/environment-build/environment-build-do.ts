@@ -23,7 +23,7 @@ import { readCloudAgentNextSecret } from '../secrets.js';
 import { getPgDb } from '../db/pg.js';
 import { logger } from '../logger.js';
 import { mergeEnvVarsWithSecrets, type EncryptedSecrets } from '../utils/encryption.js';
-import type { Env } from '../types.js';
+import type { Env, SandboxId } from '../types.js';
 import type {
   EnvironmentBuildEvents,
   EnvironmentBuildEventsReply,
@@ -157,7 +157,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
     if (current === null || at < current) await this.ctx.storage.setAlarm(at);
   }
 
-  private createDeps(sandboxId: string, nativeScm: NativeBuildScm): CoordinatorDeps {
+  private createDeps(sandboxId: SandboxId, nativeScm: NativeBuildScm): CoordinatorDeps {
     const env = this.env;
     const storage = this.ctx.storage;
     const signingSecret = async (): Promise<string> => {
@@ -262,7 +262,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
       }),
       billingInput: ({ owner, actorUserId, sandboxId: billingSandboxId, buildId }) => {
         return {
-          sandboxId: billingSandboxId as never,
+          sandboxId: billingSandboxId,
           sandboxKind: 'isolated',
           subject: billingSubject(owner),
           actor: { type: 'user', id: actorUserId },

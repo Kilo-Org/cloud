@@ -387,8 +387,10 @@ export const cloudSessionMessagesPageSchema = cloudSessionMessagesPageWireSchema
         // The per-message guard keeps a projection failure from failing the whole page.
         const display = projectKilo2Message(native.source.session, parsed.data, item.parentID);
         if (!display) {
-          // A compaction still in progress is shown once it completes; any
-          // other message the projection cannot show is an omitted item.
+          // Compactions project a stable marker for every status (pending, running,
+          // completed, failed), and shell lifecycle records intentionally have no
+          // display part, so neither counts as omitted; every other unprojectable
+          // message does.
           if (parsed.data.type !== 'compaction' && parsed.data.type !== 'shell') omittedItemCount++;
           continue;
         }

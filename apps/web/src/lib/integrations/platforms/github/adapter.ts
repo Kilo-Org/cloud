@@ -10,6 +10,7 @@ import { MAX_INLINE_COMMENT_BODY_CHARS } from '@/lib/code-reviews/core/constants
 import {
   type GitHubAppType,
   getGitHubAppCredentials,
+  getGitHubAppPreviousWebhookSecret,
   getGitHubAppWebhookSecret,
 } from './app-selector';
 import { isGitHubOwnerName, isGitHubRepositoryName } from './repository-coordinates';
@@ -113,6 +114,9 @@ export async function fetchGitHubInstallationRequests(
  * `unconfigured` means the app's webhook secret is absent, so no delivery can be
  * authenticated on this deployment: an HMAC computed with an empty key is not a
  * credential, and accepting it would let any caller forge a delivery.
+ *
+ * During a secret rotation, a delivery signed with the optional previous secret is
+ * also `valid`; the previous secret never makes an unconfigured app acceptable.
  */
 export type GitHubWebhookSignatureStatus = 'valid' | 'invalid' | 'unconfigured';
 
@@ -126,16 +130,20 @@ export async function verifyGitHubWebhookSignature(
     return 'unconfigured';
   }
 
-  const hmac = crypto.createHmac('sha256', webhookSecret);
-  const digest = 'sha256=' + hmac.update(payload).digest('hex');
+  if (signatureMatches(payload, signature, webhookSecret)) return 'valid';
 
-  try {
-    return crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(digest))
-      ? 'valid'
-      : 'invalid';
-  } catch {
-    return 'invalid';
-  }
+  const previousSecret = await getGitHubAppPreviousWebhookSecret(appType);
+  return previousSecret && signatureMatches(payload, signature, previousSecret)
+    ? 'valid'
+    : 'invalid';
+}
+
+function signatureMatches(payload: string, signature: string, secret: string): boolean {
+  const expected = Buffer.from(
+    'sha256=' + crypto.createHmac('sha256', secret).update(payload).digest('hex')
+  );
+  const actual = Buffer.from(signature);
+  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
 }
 
 export async function generateGitHubInstallationToken(

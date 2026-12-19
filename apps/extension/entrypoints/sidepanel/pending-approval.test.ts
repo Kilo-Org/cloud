@@ -471,22 +471,15 @@ describe(requestApproval, () => {
   });
 
   it('settle is first-wins: abort then click returns aborted', async () => {
-    const storage = createStorage();
-    const draft = memoryDraft();
     const controller = new AbortController();
-
-    const promise = requestApproval(storage, 'memory', draft, controller.signal);
-
-    // Abort first.
-    controller.abort();
-
+    const promise = requestApproval(createStorage(), 'memory', memoryDraft(), controller.signal);
     const atomStore = getDefaultStore();
-    const entry = atomStore.get(pendingApprovalAtom);
-    // After abort, the entry may already be cleared or still being cleared.
+    const entry = await vi.waitUntil(() => atomStore.get(pendingApprovalAtom));
+    expect(entry).toBeDefined();
+    controller.abort();
     entry?.settle({ autoApproved: false, savedId: 'late', status: 'approved' });
-
-    const outcome = await promise;
-    expect(outcome.status).toBe('aborted');
+    await expect(promise).resolves.toStrictEqual({ status: 'aborted' });
+    expect(atomStore.get(pendingApprovalAtom)).toBeUndefined();
   });
 
   it('abort clears and settles aborted', async () => {
@@ -499,6 +492,36 @@ describe(requestApproval, () => {
 
     const outcome = await promise;
     expect(outcome).toStrictEqual({ status: 'aborted' });
+  });
+
+  it('abort swallows draft cleanup rejection and still settles aborted', async () => {
+    const storage = createStorage({ failRemoveItem: true });
+    const draft = memoryDraft();
+    const controller = new AbortController();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      const promise = requestApproval(storage, 'memory', draft, controller.signal);
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+      controller.abort();
+
+      const outcome = await promise;
+      expect(outcome).toStrictEqual({ status: 'aborted' });
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+      expect(unhandled).toStrictEqual([]);
+      expect(getDefaultStore().get(pendingApprovalAtom)).toBeUndefined();
+      expect(getDefaultStore().get(pendingLockAtom)).toBe(false);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 
   it('single-flight rejects second concurrent request', async () => {

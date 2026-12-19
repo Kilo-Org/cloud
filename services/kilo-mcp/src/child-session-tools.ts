@@ -14,7 +14,14 @@ import {
   fetchCatalogCall,
   MAX_RESULT_BYTES,
 } from './call';
-import { JsonRpcFailure, type Catalog, type ForwardedAuth } from './types';
+import {
+  JsonRpcFailure,
+  ProtocolAuthorityFailure,
+  UnknownToolFailure,
+  type Catalog,
+  type ForwardedAuth,
+} from './types';
+import type { TraceContext } from './trace';
 
 const childOperations = [
   {
@@ -521,6 +528,43 @@ export async function workspaceFolderToolsVisible(options: {
   }
 }
 
+const MODEL_CATALOG_CACHE_MAX_ENTRIES = 64;
+const MODEL_CATALOG_CACHE_TTL_MS = 60 * 1000;
+
+type ModelCatalogEntry = z.infer<typeof modelSchema>;
+
+type CachedModelCatalog = {
+  models: ModelCatalogEntry[];
+  expiresAt: number;
+};
+
+const modelCatalogCache = new Map<string, CachedModelCatalog>();
+
+function modelCatalogCacheKey(options: { auth: ForwardedAuth; webBaseUrl: string }): string | null {
+  const authority = options.auth.cloudAgentAuthority;
+  if (!authority) return null;
+  return JSON.stringify([
+    options.webBaseUrl,
+    options.auth.kiloUserId,
+    options.auth.organizationId ?? null,
+    authority.ownerId,
+    authority.organizationId,
+    authority.authorizationId,
+  ]);
+}
+
+export function invalidateModelCatalogCache(options: {
+  auth: ForwardedAuth;
+  webBaseUrl: string;
+}): void {
+  const key = modelCatalogCacheKey(options);
+  if (key !== null) modelCatalogCache.delete(key);
+}
+
+export function clearModelCatalogCache(): void {
+  modelCatalogCache.clear();
+}
+
 const repositoryListProcedures = {
   github: 'listGitHubRepositories',
   gitlab: 'listGitLabRepositories',
@@ -546,12 +590,12 @@ export async function runChildSessionTool(options: {
   catalog: Catalog;
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
+  trace?: TraceContext;
 }): Promise<{ text: string; truncated: boolean }> {
   const { name, args, auth, catalog } = options;
   const authority = auth.cloudAgentAuthority;
   if (!authority || !CHILD_SESSION_TOOL_NAMES.includes(name)) {
-    throw new JsonRpcFailure(
-      -32602,
+    throw new UnknownToolFailure(
       `Unknown tool "${name}". Available tools: ${CHILD_SESSION_TOOL_NAMES.join(', ')}.`
     );
   }
@@ -560,7 +604,7 @@ export async function runChildSessionTool(options: {
     authority.organizationId !== (auth.organizationId ?? null) ||
     authority.expiresAt <= Math.floor(Date.now() / 1000)
   ) {
-    throw new JsonRpcFailure(-32602, 'Cloud Agent authority does not permit this request');
+    throw new ProtocolAuthorityFailure('Cloud Agent authority does not permit this request');
   }
   if (name === 'generate_message_id') {
     if (!generateMessageIdArgs.safeParse(args).success) {
@@ -601,14 +645,46 @@ export async function runChildSessionTool(options: {
     if (!row || row.kind !== 'query' || row.admin || row.debug) {
       throw new JsonRpcFailure(-32000, 'Model discovery is unavailable in the Kilo catalog.');
     }
-    const data = await fetchCatalogCall({ ...options, row, input: undefined });
-    const parsedModels = z.array(modelSchema).safeParse(data);
-    if (!parsedModels.success)
-      throw new JsonRpcFailure(-32000, 'The Kilo API returned an invalid model catalog.');
+    const cacheKey = modelCatalogCacheKey(options);
+    const now = Date.now();
+    let catalogModels: ModelCatalogEntry[] | undefined;
+    if (cacheKey !== null) {
+      const cached = modelCatalogCache.get(cacheKey);
+      if (cached) {
+        if (cached.expiresAt > now) {
+          modelCatalogCache.delete(cacheKey);
+          modelCatalogCache.set(cacheKey, cached);
+          catalogModels = cached.models.slice();
+        } else {
+          modelCatalogCache.delete(cacheKey);
+        }
+      }
+    }
+    if (!catalogModels) {
+      const data = await fetchCatalogCall({ ...options, row, input: undefined });
+      const parsedModels = z.array(modelSchema).safeParse(data);
+      if (!parsedModels.success)
+        throw new JsonRpcFailure(-32000, 'The Kilo API returned an invalid model catalog.');
+      catalogModels = parsedModels.data;
+      if (cacheKey !== null) {
+        const expiresAt = Math.min(now + MODEL_CATALOG_CACHE_TTL_MS, authority.expiresAt * 1000);
+        if (expiresAt > now) {
+          if (
+            !modelCatalogCache.has(cacheKey) &&
+            modelCatalogCache.size >= MODEL_CATALOG_CACHE_MAX_ENTRIES
+          ) {
+            const oldestKey = modelCatalogCache.keys().next().value;
+            if (oldestKey !== undefined) modelCatalogCache.delete(oldestKey);
+          }
+          modelCatalogCache.delete(cacheKey);
+          modelCatalogCache.set(cacheKey, { models: catalogModels, expiresAt });
+        }
+      }
+    }
     const normalize = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '');
     const query = parsedArgs.data.query?.trim().toLowerCase() ?? '';
     const tokens = query.split(/\s+/).map(normalize).filter(Boolean);
-    const rank = (model: z.infer<typeof modelSchema>) =>
+    const rank = (model: ModelCatalogEntry) =>
       model.id.toLowerCase() === query
         ? 0
         : model.name.toLowerCase() === query
@@ -616,7 +692,7 @@ export async function runChildSessionTool(options: {
           : normalize(model.id) === normalize(query)
             ? 2
             : 3;
-    const matches = parsedModels.data
+    const matches = catalogModels
       .filter(model =>
         tokens.every(token => normalize(`${model.id} ${model.name}`).includes(token))
       )

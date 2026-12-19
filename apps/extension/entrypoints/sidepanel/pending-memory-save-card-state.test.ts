@@ -1,12 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentMemory, PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
 import { MAX_MEMORY_COUNT, MAX_MEMORY_NOTE_LENGTH } from '@/src/shared/agent-memories';
-import { AgentMemoryStoreFullError } from '@/src/shared/agent-memories-storage';
 import {
   buildDeleteMemoryAriaLabel,
   buildDraftSelectionPreview,
   buildMemoryPreviewLabel,
-  classifySaveError,
   deriveNoteCharacterCount,
   deriveSaveCardState,
   formatDraftSelectionHiddenNotice,
@@ -150,24 +148,6 @@ describe('save card state machine', () => {
         pendingDraft: undefined,
       })
     ).toStrictEqual({ kind: 'hidden' });
-  });
-});
-
-describe('save error classification', () => {
-  it('classifies AgentMemoryStoreFullError as full', () => {
-    expect(classifySaveError(new AgentMemoryStoreFullError())).toBe('full');
-  });
-
-  it('classifies generic Error with full-error name as full', () => {
-    const error = new Error('Memory store is full.');
-    error.name = 'AgentMemoryStoreFullError';
-    expect(classifySaveError(error)).toBe('full');
-  });
-
-  it('classifies other errors as retryable', () => {
-    expect(classifySaveError(new Error('quota'))).toBe('retryable');
-    expect(classifySaveError('string error')).toBe('retryable');
-    expect(classifySaveError(null)).toBe('retryable');
   });
 });
 

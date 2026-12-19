@@ -16,7 +16,7 @@ import { env, reset, runInDurableObject, SELF } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ContainerUsageRpcMethods } from '@kilocode/container-usage';
+
 import { createCloudAgentTransport } from '../../../../packages/cloud-agent-sdk/src/cloud-agent-transport.js';
 import type { ServiceEvent } from '../../../../packages/cloud-agent-sdk/src/normalizer.js';
 import type {
@@ -57,6 +57,7 @@ import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { waitFor } from './wait-for.js';
 import { installFakeProvider } from './helpers/sandbox-seams.js';
+import { createRecordingMeter, type RecordingMeter } from './helpers/recording-meter.js';
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
@@ -88,27 +89,6 @@ vi.mock(import('../../src/session-access.js'), async importOriginal => {
         : actual.requireCurrentSessionAccess(request),
   };
 });
-
-type RecordingMeter = ContainerUsageRpcMethods & {
-  recordStartInputs: unknown[];
-};
-
-function createRecordingMeter(): RecordingMeter {
-  const meter: RecordingMeter = {
-    recordStartInputs: [],
-    async recordStart(input) {
-      meter.recordStartInputs.push(input);
-      return { success: true, ack: { accepted: true } } as never;
-    },
-    async recordHeartbeat() {
-      return { verdict: 'continue' } as never;
-    },
-    async recordStop() {
-      return { accepted: true } as never;
-    },
-  };
-  return meter;
-}
 
 function metadata(input: { sessionId: string; kiloSessionId: string; sandboxId: string }) {
   return parseSessionMetadata({

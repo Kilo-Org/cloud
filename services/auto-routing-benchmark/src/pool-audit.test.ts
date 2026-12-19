@@ -133,9 +133,11 @@ describe('pool-audit', () => {
       'concise/cached-mid',
     ]);
     // Efficient admits concise cached model (> $1/M prompt) and ultra/cheap, prunes dominated/cheap
+    // and excludes unbounded top-right Pareto flagships ($32.63/task)
     expect(r1.efficient.selected.map(c => c.kiloId)).toContain('concise/cached-mid');
     expect(r1.efficient.selected.map(c => c.kiloId)).toContain('ultra/cheap');
     expect(r1.efficient.selected.map(c => c.kiloId)).not.toContain('dominated/cheap');
+    expect(r1.efficient.selected.map(c => c.kiloId)).not.toContain('expensive/flagship');
 
     // Excluded gates
     expect(r1.excluded).toEqual(

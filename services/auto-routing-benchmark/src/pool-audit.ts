@@ -129,6 +129,8 @@ export type PoolAuditOptions = {
   frontierFlagshipRatio?: number;
   /** Epsilon multiplier for efficient Pareto band (default 1.25). */
   efficientParetoEpsilon?: number;
+  /** Max AA cost per task USD for efficient pool to prevent unbounded top-right Pareto flagships (default 5.0). */
+  efficientMaxCostPerTaskUsd?: number;
   /** Explicit max AA cost per task USD for frontier budget envelope (default 15.0). */
   frontierMaxCostPerTaskUsd?: number;
   /** Max multiplier over live frontier reference request cost (default 3.0). */
@@ -377,6 +379,7 @@ export function auditPlatformPools(params: {
   const frontierMinScoreRatio = opts.frontierMinScoreRatio ?? 0.72;
   const frontierFlagshipRatio = opts.frontierFlagshipRatio ?? 0.88;
   const efficientParetoEpsilon = opts.efficientParetoEpsilon ?? 1.25;
+  const efficientMaxCostPerTaskUsd = opts.efficientMaxCostPerTaskUsd ?? 5.0;
   const frontierMaxCostPerTaskUsd = opts.frontierMaxCostPerTaskUsd ?? 15.0;
   const frontierBudgetMultiplier = opts.frontierBudgetMultiplier ?? 3.0;
 
@@ -479,9 +482,11 @@ export function auditPlatformPools(params: {
     };
   };
 
-  // Efficient pool: frontier-relative floor + epsilon-Pareto band (no arbitrary $1/$3.50 box)
+  // Efficient pool: frontier-relative floor + task-cost cap + epsilon-Pareto band
   const effFloor = topPaidAaScore * efficientMinScoreRatio;
-  const effPoolCandidates = eligible.filter(c => c.aaRow.aaScore >= effFloor);
+  const effPoolCandidates = eligible.filter(
+    c => c.aaRow.aaScore >= effFloor && c.aaRow.costPerTaskUsd <= efficientMaxCostPerTaskUsd
+  );
   const effSelectedByModel = new Map<string, PoolCandidateReport>();
   for (const item of effPoolCandidates) {
     const paretoProd = isWithinParetoBand(

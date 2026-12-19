@@ -1,4 +1,5 @@
 import packageJson from '../package.json';
+import * as sdkIndex from './index';
 import { isDefaultSessionTitle } from './index';
 
 // Every value re-exported from the package entry point must be backed by a
@@ -11,5 +12,9 @@ describe('index runtime re-exports', () => {
     expect(typeof isDefaultSessionTitle).toBe('function');
     expect(packageJson.dependencies).toHaveProperty('@kilocode/session-ingest-contracts');
     expect(packageJson.devDependencies).not.toHaveProperty('@kilocode/session-ingest-contracts');
+  });
+
+  it('does not export the removed standalone chat event reducer', () => {
+    expect(sdkIndex).not.toHaveProperty('reduce');
   });
 });

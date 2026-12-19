@@ -70,15 +70,4 @@ type SessionStorage = {
 /** Channel of a granular storage subscription. */
 type SessionSubscriptionKey = 'messageIds' | `message:${string}` | `parts:${string}`;
 
-/**
- * Storage mutation — the output of the reducer.
- * Applied to storage to update state.
- */
-type StorageMutation =
-  | { type: 'upsert_message'; info: MessageInfo }
-  | { type: 'upsert_part'; messageId: string; part: Part; eventTime?: number | undefined }
-  | { type: 'apply_delta'; messageId: string; partId: string; field: string; delta: string }
-  | { type: 'delete_part'; messageId: string; partId: string }
-  | { type: 'delete_message'; messageId: string };
-
-export type { SessionStorage, SessionSubscriptionKey, StorageMutation };
+export type { SessionStorage, SessionSubscriptionKey };

@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { is } from 'drizzle-orm';
-import { IndexedColumn, PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
+import { IndexedColumn, getTableConfig } from 'drizzle-orm/pg-core';
 import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
 import {

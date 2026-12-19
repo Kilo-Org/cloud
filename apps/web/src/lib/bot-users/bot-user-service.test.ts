@@ -438,20 +438,33 @@ describe('ensureBotUserForOrg', () => {
 
   it('does not report the bot as ready when the membership insert fails', async () => {
     const org = await newOrganization();
+    const botId = generateBotUserId(org.id, 'code-review');
     const admin = new Client({ connectionString: computeDatabaseUrl() });
+    // PostgreSQL triggers are table-wide. Scope the injected failure to this
+    // test's bot so parallel test files can still insert memberships against
+    // the shared database.
+    const suffix = randomUUID().replaceAll('-', '');
+    const triggerName = `tmp_fail_membership_${suffix}`;
+    const functionName = `tmp_fail_membership_${suffix}`;
+    const botIdLiteral = `'${botId.replaceAll("'", "''")}'`;
+    const orgIdLiteral = `'${org.id.replaceAll("'", "''")}'`;
     let failure: unknown;
     try {
       await admin.connect();
       await admin.query(
-        `CREATE OR REPLACE FUNCTION tmp_fail_membership_insert() RETURNS trigger
+        `CREATE OR REPLACE FUNCTION ${functionName}() RETURNS trigger
          LANGUAGE plpgsql AS $$
          BEGIN
-           RAISE EXCEPTION 'injected membership insert failure';
+           IF NEW.kilo_user_id = ${botIdLiteral}
+             AND NEW.organization_id = ${orgIdLiteral}::uuid THEN
+             RAISE EXCEPTION 'injected membership insert failure';
+           END IF;
+           RETURN NEW;
          END $$`
       );
       await admin.query(
-        `CREATE TRIGGER tmp_fail_membership_insert BEFORE INSERT ON organization_memberships
-         FOR EACH ROW EXECUTE FUNCTION tmp_fail_membership_insert()`
+        `CREATE TRIGGER ${triggerName} BEFORE INSERT ON organization_memberships
+         FOR EACH ROW EXECUTE FUNCTION ${functionName}()`
       );
 
       try {
@@ -461,11 +474,9 @@ describe('ensureBotUserForOrg', () => {
       }
     } finally {
       await admin
-        .query('DROP TRIGGER IF EXISTS tmp_fail_membership_insert ON organization_memberships')
+        .query(`DROP TRIGGER IF EXISTS ${triggerName} ON organization_memberships`)
         .catch(() => undefined);
-      await admin
-        .query('DROP FUNCTION IF EXISTS tmp_fail_membership_insert()')
-        .catch(() => undefined);
+      await admin.query(`DROP FUNCTION IF EXISTS ${functionName}()`).catch(() => undefined);
       await admin.end().catch(() => undefined);
     }
 

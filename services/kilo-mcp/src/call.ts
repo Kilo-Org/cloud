@@ -15,6 +15,7 @@ import { isGuardedRow } from './search';
 import {
   cloudAgentAuthorityInputSchema,
   cloudAgentAuthorityProcedureKind,
+  cloudAgentAuthorityProcedures,
   validateCloudAgentAuthorityRequest,
 } from '../../../packages/worker-utils/src/cloud-agent-authority';
 import {
@@ -641,17 +642,28 @@ export async function callCatalogEndpoint(options: {
   // and it carries the organization constraint. Building it refuses a procedure
   // outside the grant, and that refusal is the canned authority answer: the
   // builder's own error never reaches the caller.
+  const environmentSetupPath = path.startsWith(ENVIRONMENT_SETUP_PROCEDURE_PREFIX);
   let scopedSchema: Record<string, unknown> | undefined;
+  // Environment setup calls validate against the catalog row, whose schema
+  // requires runId, and assertScopedCall pins that runId to the authority claim.
+  // Checking the grant directly avoids rebuilding the discarded scoped schema
+  // on every call while still refusing authorities without the grant.
   if (auth.cloudAgentAuthority !== undefined) {
-    try {
-      scopedSchema = cloudAgentAuthorityInputSchema(auth.cloudAgentAuthority, path);
-    } catch {
-      throw new JsonRpcFailure(INVALID_PARAMS, AUTHORITY_REFUSAL);
+    if (environmentSetupPath && row !== undefined) {
+      if (!cloudAgentAuthorityProcedures(auth.cloudAgentAuthority).includes(path)) {
+        throw new JsonRpcFailure(INVALID_PARAMS, AUTHORITY_REFUSAL);
+      }
+    } else {
+      try {
+        scopedSchema = cloudAgentAuthorityInputSchema(auth.cloudAgentAuthority, path);
+      } catch {
+        throw new JsonRpcFailure(INVALID_PARAMS, AUTHORITY_REFUSAL);
+      }
     }
   }
 
   let inputSchema: Record<string, unknown>;
-  if (scopedSchema !== undefined && !path.startsWith(ENVIRONMENT_SETUP_PROCEDURE_PREFIX)) {
+  if (scopedSchema !== undefined && !environmentSetupPath) {
     inputSchema = scopedSchema;
   } else {
     if (!row) {

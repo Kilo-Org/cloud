@@ -1,5 +1,6 @@
 import {
   cloudAgentAuthorityInputSchema,
+  cloudAgentAuthorityProcedures,
   type CloudAgentAuthority,
 } from '../../../packages/worker-utils/src/cloud-agent-authority';
 import { z } from 'zod';
@@ -66,16 +67,73 @@ export const ENVIRONMENT_SETUP_TOOL_NAMES = new Set<string>(
   environmentSetupOperations.map(operation => operation.name)
 );
 
+type EnvironmentSetupOperation = (typeof environmentSetupOperations)[number];
+
+const environmentSetupOperationByName: ReadonlyMap<string, EnvironmentSetupOperation> = new Map(
+  environmentSetupOperations.map(operation => [operation.name, operation])
+);
+
+const updateDraftInputSchema = environmentSetupAgentOperations.updateDraft.schema.omit({
+  runId: true,
+  requiredHosts: true,
+});
+
+const ENVIRONMENT_SETUP_TOOL_SCHEMA_CACHE_MAX_ENTRIES = 32;
+const ENVIRONMENT_SETUP_TOOL_SCHEMA_CACHE_TTL_MS = 5 * 60 * 1000;
+
+type CachedEnvironmentSetupToolSchema = {
+  inputSchema: Record<string, unknown>;
+  expiresAt: number;
+};
+
+const environmentSetupToolSchemaCache = new Map<string, CachedEnvironmentSetupToolSchema>();
+
+export function clearEnvironmentSetupToolSchemaCache(): void {
+  environmentSetupToolSchemaCache.clear();
+}
+
+function assertEnvironmentSetupProcedureGranted(
+  authority: CloudAgentAuthority,
+  procedure: EnvironmentSetupOperation['procedure']
+): void {
+  if (!cloudAgentAuthorityProcedures(authority).includes(environmentSetupProcedure(procedure))) {
+    throw new Error('Cloud Agent authority does not permit this procedure');
+  }
+}
+
 function setupToolInputSchema(
   authority: CloudAgentAuthority,
-  procedure: (typeof environmentSetupOperations)[number]['procedure']
+  procedure: EnvironmentSetupOperation['procedure']
 ) {
-  const schema = cloudAgentAuthorityInputSchema(authority, environmentSetupProcedure(procedure));
-  if (procedure !== 'updateDraft') return schema;
-  return z.toJSONSchema(
-    environmentSetupAgentOperations.updateDraft.schema.omit({ runId: true, requiredHosts: true }),
-    { io: 'input' }
-  );
+  if (procedure === 'updateDraft') {
+    return z.toJSONSchema(updateDraftInputSchema, { io: 'input' });
+  }
+  return cloudAgentAuthorityInputSchema(authority, environmentSetupProcedure(procedure));
+}
+
+function cachedSetupToolInputSchema(
+  authority: CloudAgentAuthority,
+  procedure: EnvironmentSetupOperation['procedure']
+): Record<string, unknown> {
+  assertEnvironmentSetupProcedureGranted(authority, procedure);
+  // Environment setup schemas strip runId and never embed authority or
+  // organization fields, so the grant check above is the only authority
+  // constraint and the procedure alone keys the cached schema.
+  const key = procedure;
+  const now = Date.now();
+  const cached = environmentSetupToolSchemaCache.get(key);
+  if (cached && cached.expiresAt > now) return cached.inputSchema;
+  if (cached) environmentSetupToolSchemaCache.delete(key);
+  const inputSchema = setupToolInputSchema(authority, procedure);
+  if (environmentSetupToolSchemaCache.size >= ENVIRONMENT_SETUP_TOOL_SCHEMA_CACHE_MAX_ENTRIES) {
+    const oldestKey = environmentSetupToolSchemaCache.keys().next().value;
+    if (oldestKey !== undefined) environmentSetupToolSchemaCache.delete(oldestKey);
+  }
+  environmentSetupToolSchemaCache.set(key, {
+    inputSchema,
+    expiresAt: now + ENVIRONMENT_SETUP_TOOL_SCHEMA_CACHE_TTL_MS,
+  });
+  return inputSchema;
 }
 
 export function environmentSetupTools(authority: CloudAgentAuthority) {
@@ -83,7 +141,7 @@ export function environmentSetupTools(authority: CloudAgentAuthority) {
   return environmentSetupOperations.map(operation => ({
     name: operation.name,
     description: operation.description,
-    inputSchema: setupToolInputSchema(authority, operation.procedure),
+    inputSchema: cachedSetupToolInputSchema(authority, operation.procedure),
     annotations: {
       readOnlyHint: operation.procedure === 'getDraft',
       destructiveHint: false,
@@ -102,7 +160,7 @@ export async function runEnvironmentSetupTool(options: {
   fetchImpl?: typeof fetch;
 }): Promise<{ text: string; truncated: boolean }> {
   const { name, args, auth, catalog } = options;
-  const operation = environmentSetupOperations.find(operation => operation.name === name);
+  const operation = environmentSetupOperationByName.get(name);
   if (!operation) throw new JsonRpcFailure(-32602, 'Unknown environment setup tool.');
   const authority = auth.cloudAgentAuthority;
   if (
@@ -113,8 +171,6 @@ export async function runEnvironmentSetupTool(options: {
   ) {
     throw new JsonRpcFailure(-32602, 'Environment setup authority required.');
   }
-  const tool = environmentSetupTools(authority).find(tool => tool.name === name);
-  if (!tool) throw new JsonRpcFailure(-32602, 'Unknown environment setup tool.');
   const path = environmentSetupProcedure(operation.procedure);
   const row = catalog[path];
   if (!row)
@@ -122,7 +178,11 @@ export async function runEnvironmentSetupTool(options: {
       -32000,
       'Environment setup operation is unavailable in the Kilo catalog.'
     );
-  assertInputMatchesSchema({ ...row, inputSchema: tool.inputSchema }, name, args);
+  assertInputMatchesSchema(
+    { ...row, inputSchema: cachedSetupToolInputSchema(authority, operation.procedure) },
+    name,
+    args
+  );
   return callCatalogEndpoint({
     ...options,
     path,

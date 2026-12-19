@@ -1,9 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import catalogJson from '../catalog.json';
 import type { CloudAgentAuthority } from '../../../packages/worker-utils/src/cloud-agent-authority';
+import * as cloudAgentAuthorityModule from '../../../packages/worker-utils/src/cloud-agent-authority';
 import { SETUP_SCRIPT_LIMITS } from '../../../packages/worker-utils/src/setup-script';
 import { childSessionTools, runChildSessionTool } from './child-session-tools';
-import { environmentSetupTools, runEnvironmentSetupTool } from './environment-setup-tools';
+import {
+  clearEnvironmentSetupToolSchemaCache,
+  environmentSetupTools,
+  runEnvironmentSetupTool,
+} from './environment-setup-tools';
 import { createMcpHandler } from './index';
 import type { Catalog, ForwardedAuth } from './types';
 
@@ -59,6 +64,7 @@ async function rpc(method: string, params: Record<string, unknown>, connection =
 }
 
 beforeEach(() => {
+  clearEnvironmentSetupToolSchemaCache();
   fetchImpl.mockReset().mockImplementation(async input => {
     const url = new URL(input instanceof Request ? input.url : input.toString());
     return Response.json({
@@ -157,6 +163,93 @@ describe('environment setup tool discovery', () => {
 });
 
 describe('environment setup tool execution', () => {
+  it('resolves only the invoked operation schema and reuses cached schema objects', async () => {
+    const resolver = vi.spyOn(cloudAgentAuthorityModule, 'cloudAgentAuthorityInputSchema');
+    try {
+      await run('get_environment_draft');
+      expect(resolver).toHaveBeenCalledTimes(1);
+      const first = environmentSetupTools(authority).find(
+        tool => tool.name === 'get_environment_draft'
+      )?.inputSchema;
+      const callsAfterListing = resolver.mock.calls.length;
+      await run('get_environment_draft');
+      expect(resolver).toHaveBeenCalledTimes(callsAfterListing);
+      const second = environmentSetupTools(authority).find(
+        tool => tool.name === 'get_environment_draft'
+      )?.inputSchema;
+      expect(second).toBe(first);
+    } finally {
+      resolver.mockRestore();
+    }
+  });
+
+  it('builds the updateDraft schema directly without a discarded authority schema', async () => {
+    const resolver = vi.spyOn(cloudAgentAuthorityModule, 'cloudAgentAuthorityInputSchema');
+    try {
+      await run('update_environment_draft', { expectedRevision: 1, script: 'true' });
+      expect(resolver).not.toHaveBeenCalled();
+    } finally {
+      resolver.mockRestore();
+    }
+  });
+
+  it('shares authority-independent schemas across personal and organization authorities', () => {
+    const personal = environmentSetupTools(authority).find(
+      tool => tool.name === 'update_environment_draft'
+    )?.inputSchema;
+    const organization = environmentSetupTools({
+      ...authority,
+      organizationId: 'organization-1',
+      environmentSetup: {
+        runId: '66666666-6666-4666-8666-666666666666',
+        environmentId: '77777777-7777-4777-8777-777777777777',
+      },
+    }).find(tool => tool.name === 'update_environment_draft')?.inputSchema;
+    expect(personal).toBeDefined();
+    expect(JSON.stringify(personal)).not.toContain('organizationId');
+    expect(organization).toBe(personal);
+  });
+
+  it('rejects unauthorized Cloud Agent authorities on environment setup catalog paths', async () => {
+    const { environmentSetup: _claim, ...normalAuthority } = authority;
+    const result = await rpc(
+      'tools/call',
+      {
+        name: 'call',
+        arguments: {
+          path: 'cloudEnvironments.setupRuns.agent.getDraft',
+          input: { runId: authority.environmentSetup?.runId },
+        },
+      },
+      { ...auth, cloudAgentAuthority: normalAuthority }
+    );
+    expect(result.error).toMatchObject({ code: -32602 });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('rebuilds an operation schema after invalidation and after the cache TTL', async () => {
+    const start = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    const resolver = vi.spyOn(cloudAgentAuthorityModule, 'cloudAgentAuthorityInputSchema');
+    try {
+      await run('get_environment_draft');
+      await run('get_environment_draft');
+      expect(resolver).toHaveBeenCalledTimes(1);
+
+      clearEnvironmentSetupToolSchemaCache();
+      await run('get_environment_draft');
+      expect(resolver).toHaveBeenCalledTimes(2);
+
+      vi.advanceTimersByTime(5 * 60 * 1000 + 1);
+      await run('get_environment_draft');
+      expect(resolver).toHaveBeenCalledTimes(3);
+    } finally {
+      resolver.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('does not execute host requests or host edits', async () => {
     await expect(
       run('request_network_hosts', { hosts: [{ host: 'registry.npmjs.org', reason: 'install' }] })

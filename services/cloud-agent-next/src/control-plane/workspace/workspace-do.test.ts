@@ -892,6 +892,40 @@ describe('workspace delegation and child registry', () => {
     );
   });
 
+  it('rejects a callback chat with a mismatched expected organization before renewing', async () => {
+    const { workspace } = fixture();
+    renew.mockClear();
+    await expect(
+      workspace.authorizeChat({
+        chatSessionId: siblingSessionId,
+        expectedOrganizationId: 'another-org',
+      })
+    ).rejects.toThrow('Cloud Agent parent authority denied');
+    expect(renew).not.toHaveBeenCalled();
+    await expect(
+      workspace.authorizeChat({
+        chatSessionId: siblingSessionId,
+        expectedOrganizationId: null,
+        requireWorktree: true,
+      })
+    ).resolves.toMatchObject({ worktreeId, organizationId: null });
+    expect(renew).toHaveBeenCalled();
+  });
+
+  it('rejects a callback chat requiring a worktree when the workspace has none', async () => {
+    const { workspace, seed } = fixture();
+    if (seed.current === null) throw new Error('Expected workspace authority seed');
+    delete seed.current.metadata.workspace;
+    renew.mockClear();
+    await expect(
+      workspace.authorizeChat({ chatSessionId: siblingSessionId, requireWorktree: true })
+    ).rejects.toThrow('Cloud Agent parent authority denied');
+    expect(renew).not.toHaveBeenCalled();
+    await expect(
+      workspace.authorizeChat({ chatSessionId: siblingSessionId })
+    ).resolves.toMatchObject({ worktreeId: null, organizationId: null });
+  });
+
   it('records, pages and forgets direct children idempotently', async () => {
     const { workspace } = fixture();
     const ids = [

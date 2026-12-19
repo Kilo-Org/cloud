@@ -11,7 +11,7 @@ import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
 import { createWorkspaceCallbackSession } from '../router/handlers/session-worktree.js';
 import type { Env } from '../types.js';
 import { classifyCallbackError, type DeliveryResult } from './delivery.js';
-import { callbackResultInfo, resolveCallbackWorkspace } from './parent-session.js';
+import { callbackResultInfo, resolveCallbackChildLineage } from './parent-session.js';
 import type { CallbackQueueJob, ExecutionCallbackPayload } from './types.js';
 
 /** Deterministic creation conflicts cannot recover through redelivery. */
@@ -77,29 +77,27 @@ export async function deliverParentWorkspaceCallback(
   }
 
   try {
-    const workspace = await resolveCallbackWorkspace(
-      env,
-      source.userId,
-      job.payload.cloudAgentSessionId
-    );
-    const workspaceId = cloudAgentWorktreeIdSchema.safeParse(workspace.worktreeId).data;
-    if (workspaceId === undefined) {
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'Parent workspace callback denied' });
-    }
-
-    const { operationKey, siblingSessionId } = await callbackWorkspaceSessionIds(
-      source.userId,
-      interaction
-        ? { sessionId: job.payload.cloudAgentSessionId, messageId: job.payload.question.id }
-        : job.payload,
-      source.messageId
-    );
+    const [lineage, { operationKey, siblingSessionId }] = await Promise.all([
+      resolveCallbackChildLineage(env, source.userId, job.payload.cloudAgentSessionId),
+      callbackWorkspaceSessionIds(
+        source.userId,
+        interaction
+          ? { sessionId: job.payload.cloudAgentSessionId, messageId: job.payload.question.id }
+          : job.payload,
+        source.messageId
+      ),
+    ]);
     const delegated = await getWorkspaceStub(
       env,
       source.userId,
-      workspace.workspaceSessionId
-    ).authorizeChat({ chatSessionId: siblingSessionId });
-    if (delegated.worktreeId !== workspaceId) {
+      lineage.workspaceSessionId
+    ).authorizeChat({
+      chatSessionId: siblingSessionId,
+      expectedOrganizationId: lineage.organizationId,
+      requireWorktree: true,
+    });
+    const workspaceId = cloudAgentWorktreeIdSchema.safeParse(delegated.worktreeId).data;
+    if (workspaceId === undefined || delegated.organizationId !== lineage.organizationId) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Parent workspace callback denied' });
     }
     const runtimeAuthorization = {
@@ -111,7 +109,7 @@ export async function deliverParentWorkspaceCallback(
       env,
       userId: source.userId,
       authToken: runtimeAuthorization.token,
-      organizationId: delegated.organizationId ?? undefined,
+      organizationId: lineage.organizationId ?? undefined,
       workspaceId,
       operationKey,
       siblingSessionId,

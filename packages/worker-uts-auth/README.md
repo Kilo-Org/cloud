@@ -60,12 +60,26 @@ challenge names it. When the same Worker also serves an STS metadata document at
   bearer is legacy (legacy verifies HS256 only).
 - `createUtsUserGate` has UTS issuer only, no PAT port: an STS token and a PAT get 401. The
   verifier runs with the deployment's environment, so a token whose `env` claim names another one,
-  or none, gets 401. Each route requires a session explicitly; a token with `act` gets 403
-  `insufficient_scope`; `org: 'forbidden'` refuses an organization-bound token and `org: 'required'`
-  refuses a token without one (and, given `requestOrg`, any other organization), each with 403
-  `org_mismatch`.
-- The caller's `client_id` must be one of the scope's registry `allowedClients` (else 403
-  `insufficient_scope`), and `exp - iat` must not exceed its `maxLifetimeSeconds` (else 401).
+  or none, gets 401. Each route requires a session explicitly; `org: 'forbidden'` refuses an
+  organization-bound token and `org: 'required'` refuses a token without one (and, given
+  `requestOrg`, any other organization), each with 403 `org_mismatch`.
+- A delegated token (`act` present) is admitted only through the route's delegated-caller
+  contract: `runtimeActor`, `actorWorkloads`, or `authorizeCaller`. Without a matching contract it
+  gets 403 `insufficient_scope`. Nested `act`, a failed workgrant check, or a delegated token that
+  fails a single-hop check is refused.
+  - `runtimeActor` requires the scope's registry issuance to be `runtime_lease`, and the token's
+    `act.sub`, `req`, and `client_id` all equal `runtimeActor`, with no nested `act`.
+  - `actorWorkloads` requires a workgrant (`workflow_grant`), `req` equal to `act.sub`, a single
+    hop (`act.act` absent), and `act.sub` listed in `actorWorkloads`.
+  - `authorizeCaller` lets the route's callback decide every delegated caller itself.
+- Undelegated tokens require `client_id` in the scope's registry `allowedClients`. Delegated
+  workflow tokens require `client_id` equal to `KILO_WEB_CLIENT_ID` on a workflow-eligible scope.
+  `authorizeCaller` replaces the default registry `allowedClients` check with its callback (the
+  registry entry must still exist); `runtimeActor` skips the client check because its workload was
+  checked above. Failures get 403 `insufficient_scope`.
+- `exp - iat` must not exceed the scope's `maxLifetimeSeconds` (else 401); delegated workflow
+  tokens use the smaller of `maxLifetimeSeconds` and `UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS`.
+  Runtime-lease tokens must be strictly unexpired with no clock-skew grace (else 401).
 - A missing environment mapping, resource origin or feed binding answers 500 (fail closed).
   Library failures keep their status and headers: 401/403 with the challenge, 503 with
   `Retry-After`. The gate's own 401 and `insufficient_scope` refusals carry the same `no-store`

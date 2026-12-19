@@ -16,6 +16,7 @@ import {
 } from '../../src/shared/remote-mcp-storage';
 import {
   buildPublicClientMetadata,
+  generateOAuthState,
   parseAuthorizationRedirect,
 } from '../../src/shared/remote-mcp-oauth';
 import { assertAllowedRemoteMcpRequestUrl } from '../../src/shared/remote-mcp-url';
@@ -121,6 +122,7 @@ export const AUTH_INCOMPLETE_MESSAGE = 'Sign-in did not complete. Start it again
  * and passes it to `transport.finishAuth(code)`.
  */
 export interface RemoteMcpOAuthProvider extends OAuthClientProvider {
+  state(): string;
   /** Returns the authorization code captured by the last redirect, or undefined. */
   takeAuthorizationCode(): string | undefined;
 }
@@ -135,6 +137,7 @@ export const createRemoteMcpOAuthProvider = ({
   const redirectUrl = browser.identity.getRedirectURL(REDIRECT_PATH);
   const clientMetadata = buildPublicClientMetadata(redirectUrl);
   let authorizationCode: string | undefined = undefined;
+  let pendingState: string | undefined = undefined;
 
   const readOAuthState = (): Promise<RemoteMcpOAuthState | undefined> => {
     syncOAuthStateCacheAccountScope();
@@ -273,6 +276,7 @@ export const createRemoteMcpOAuthProvider = ({
       if (scope === 'all') {
         await updateOAuthState();
         authorizationCode = undefined;
+        pendingState = undefined;
         return;
       }
       if (scope === 'client') {
@@ -284,6 +288,7 @@ export const createRemoteMcpOAuthProvider = ({
       if (scope === 'verifier') {
         await updateOAuthState({ codeVerifier: undefined });
         authorizationCode = undefined;
+        pendingState = undefined;
       }
     },
 
@@ -291,6 +296,10 @@ export const createRemoteMcpOAuthProvider = ({
       assertAllowedRemoteMcpRequestUrl(authorizationUrl, new URL(server.url), {
         allowCrossOrigin: true,
       });
+      const expectedState = pendingState ?? generateOAuthState();
+      pendingState = undefined;
+      authorizationCode = undefined;
+      authorizationUrl.searchParams.set('state', expectedState);
       let redirect: string | undefined = undefined;
       try {
         redirect = await browser.identity.launchWebAuthFlow({
@@ -304,7 +313,7 @@ export const createRemoteMcpOAuthProvider = ({
       if (redirect === undefined) {
         throw new Error(AUTH_INCOMPLETE_MESSAGE);
       }
-      authorizationCode = parseAuthorizationRedirect(redirect);
+      authorizationCode = parseAuthorizationRedirect(redirect, expectedState);
     },
 
     get redirectUrl(): string {
@@ -321,6 +330,11 @@ export const createRemoteMcpOAuthProvider = ({
 
     async saveTokens(tokens: OAuthTokens): Promise<void> {
       await updateOAuthState({ tokens });
+    },
+
+    state(): string {
+      pendingState = generateOAuthState();
+      return pendingState;
     },
 
     takeAuthorizationCode(): string | undefined {

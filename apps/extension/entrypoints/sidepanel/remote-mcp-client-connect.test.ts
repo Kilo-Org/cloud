@@ -19,10 +19,13 @@ const mocks = vi.hoisted(() => {
   const finishAuth = vi.fn<(code: string) => Promise<void>>();
   // Captures args passed to new StreamableHTTPClientTransport(url, opts)
   const transportCalls: { opts: TransportOpts; url: URL }[] = [];
-  const launchWebAuthFlow = vi.fn<() => Promise<string | undefined>>(() =>
+  const launchWebAuthFlow = vi.fn<
+    (details: { interactive: boolean; url: string }) => Promise<string | undefined>
+  >(({ url }) => {
+    const state = new URL(url).searchParams.get('state');
     // eslint-disable-next-line promise/prefer-await-to-then
-    Promise.resolve('https://abc.chromiumapp.org/remote-mcp?code=x')
-  );
+    return Promise.resolve(`https://abc.chromiumapp.org/remote-mcp?code=x&state=${state ?? ''}`);
+  });
 
   return { close, connect, finishAuth, launchWebAuthFlow, listTools, transportCalls };
 });

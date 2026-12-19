@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Layer } from 'effect';
 import type { SessionStore, StoreError } from '../../core/storage.js';
-import type { SqlDriver, SqlValue } from './driver.js';
+import type { SqlDriver, SqlMethod, SqlValue } from './driver.js';
 import { layerSqliteStore } from './sqlite.js';
 
 /**
@@ -36,9 +36,8 @@ const rowsOf = (database: DatabaseSync, sql: string, params: readonly SqlValue[]
  * row, through `all` and a `limit`, so the shape drizzle wants back from a
  * missing `get` is never asked for.
  */
-const nodeDriver =
-  (database: DatabaseSync): SqlDriver =>
-  (sql, params, method) => {
+const nodeDriver = (database: DatabaseSync): SqlDriver => {
+  const driver = (sql: string, params: readonly SqlValue[], method: SqlMethod) => {
     if (method === 'run') {
       database.prepare(sql).run(...params);
       return Promise.resolve({ rows: [] });
@@ -46,6 +45,8 @@ const nodeDriver =
     const rows = rowsOf(database, sql, params);
     return Promise.resolve({ rows: method === 'get' ? (rows[0] ?? []) : rows });
   };
+  return Object.assign(driver, { handle: database });
+};
 
 /** Opens the store on a database the caller already opened, and still closes. */
 const layerNodeStore = (database: DatabaseSync): Layer.Layer<SessionStore, StoreError> =>

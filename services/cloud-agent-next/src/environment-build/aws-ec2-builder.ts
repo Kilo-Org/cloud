@@ -181,6 +181,20 @@ export function createAwsEc2BuilderLifecycle(
         throw new BuilderStateInvalidError();
       const { configuration, controller } = bind(allocation, state, assertActive, policy);
       try {
+        const deadlineAt = Math.min(launch.deadlineAt, now() + 5 * 60_000);
+        // R2 runtime startup preparation is independent of BYOC/AWS verification; overlap them.
+        const startup = downloadedStartup({
+          env,
+          ctx,
+          descriptor: env.RUNTIME_RELEASE_DESCRIPTOR,
+          sandboxId: allocation.sandboxId,
+          allocationId: allocation.allocationId,
+          deadlineAt,
+          mainProcess: 'environment-builder',
+          reportUrl: `${launch.runner.url}/startup-failure`,
+        });
+        // Verification errors keep precedence; absorb a startup rejection until it is awaited.
+        void startup.catch(() => undefined);
         const stored = await configuration();
         const { config } = await (await runtime(stored)).verifyLaunch();
         // The host AMI can change between preparation and launch; refuse a stale pinned base.
@@ -189,16 +203,7 @@ export function createAwsEc2BuilderLifecycle(
           allocation.target.baseImage
         )
           throw new BuilderTargetMismatchError();
-        const deadlineAt = Math.min(launch.deadlineAt, now() + 5 * 60_000);
-        const command = await downloadedStartup({
-          env,
-          descriptor: env.RUNTIME_RELEASE_DESCRIPTOR,
-          sandboxId: allocation.sandboxId,
-          allocationId: allocation.allocationId,
-          deadlineAt,
-          mainProcess: 'environment-builder',
-          reportUrl: `${launch.runner.url}/startup-failure`,
-        });
+        const command = await startup;
         assertActive();
         const ref = await controller.reserve(allocation.allocationId, undefined, config);
         await controller.launch(

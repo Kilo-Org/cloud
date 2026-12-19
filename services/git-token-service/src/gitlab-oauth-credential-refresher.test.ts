@@ -192,12 +192,10 @@ const NEW_ENVELOPES: Record<string, string> = {
 function stubSeals(crypto: GitLabCredentialCrypto) {
   const seal = vi.fn(async (kind: string, _plaintext: string) => NEW_ENVELOPES[kind] ?? kind);
   const wipe = vi.fn();
-  const prepareSeals = vi
-    .spyOn(crypto, 'prepareSeals')
-    .mockImplementation(async ({ aads }) => ({
-      status: 'available' as const,
-      seals: { aads, seal, wipe },
-    }));
+  const prepareSeals = vi.spyOn(crypto, 'prepareSeals').mockImplementation(async ({ aads }) => ({
+    status: 'available' as const,
+    seals: { aads, seal, wipe },
+  }));
   return { prepareSeals, seal, wipe };
 }
 

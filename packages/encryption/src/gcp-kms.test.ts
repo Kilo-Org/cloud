@@ -447,9 +447,7 @@ describe('prepared seal', () => {
 
   test('rejects an empty AAD before any KMS call', async () => {
     const mock = createKmsMock();
-    await expect(encrypter(mock).prepareSeal('')).rejects.toBeInstanceOf(
-      GcpKmsConfigurationError
-    );
+    await expect(encrypter(mock).prepareSeal('')).rejects.toBeInstanceOf(GcpKmsConfigurationError);
     expect(mock.calls).toHaveLength(0);
   });
 });

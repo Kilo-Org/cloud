@@ -39,6 +39,7 @@ type TxOptions = {
   source?: SourceRow;
   generation?: number;
   lease?: { grantId: string; scope: string; issuedAt: string; deadline: string };
+  pepperMissing?: boolean;
   locked?: boolean;
   fenced?: (query: string, params: unknown[]) => boolean;
 };
@@ -112,7 +113,10 @@ function makeTx(options: TxOptions = {}) {
         } else if (keys.includes('generation')) {
           rows = [{ generation: options.generation ?? 1 }];
         } else if (keys.includes('grantId')) {
-          rows = options.lease === undefined ? [] : [options.lease];
+          rows =
+            options.lease === undefined || options.pepperMissing
+              ? []
+              : [{ ...options.lease, pepperGeneration: options.generation ?? 1 }];
         }
         return Promise.resolve(rows).then(onFulfilled, onRejected);
       },
@@ -252,9 +256,31 @@ describe('liveBotRuntimeLease query shape', () => {
       liveBotRuntimeLease(tx, 'production', id, member('owner', 7))
     ).resolves.toMatchObject({ subject: 'account-1', grantId, pepperGeneration: 3 });
 
-    expect(selectLogs).toHaveLength(3);
+    expect(selectLogs).toHaveLength(2);
+    const leaseSelect = selectLogs.find(log => log.keys.includes('grantId'));
+    expect(leaseSelect).toBeDefined();
+    expect(leaseSelect).toMatchObject({ joins: 1, lock: 'share' });
+    expect(leaseSelect!.keys).toContain('pepperGeneration');
     const joined = sourceSelect(selectLogs);
     expect(selectLogs.at(-1)).toBe(joined);
     expectFoldedCutoff(joined);
+  });
+
+  it('returns null without a matching pepper generation row', async () => {
+    const id = randomUUID();
+    const { tx, selectLogs } = makeTx({
+      lease: {
+        grantId: randomUUID(),
+        scope: LAUNCH_SCOPE,
+        issuedAt: ISSUED_AT,
+        deadline: '2026-01-02T04:04:05.000Z',
+      },
+      pepperMissing: true,
+      source: orgSource(),
+    });
+
+    await expect(liveBotRuntimeLease(tx, 'production', id, member('owner', 7))).resolves.toBeNull();
+
+    expect(selectLogs).toHaveLength(1);
   });
 });

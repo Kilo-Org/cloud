@@ -2503,6 +2503,11 @@ export const networkEmailStartAttestations = uts.table(
   },
   table => [
     index('network_email_start_attestations_window_idx').using('btree', table.windowStartedAt),
+    index('network_email_start_attestations_day_window_idx').using(
+      'btree',
+      table.dayStartedAt,
+      table.windowStartedAt
+    ),
     check(
       'network_email_start_attestations_client_network_check',
       sql`(client_network = (network(client_network))::inet)`

@@ -400,7 +400,7 @@ it('transfers one OAuth flow and keeps its challenge separate from ordinary emai
        expires_at = now() - interval '2 hours' WHERE link_hash = $1`,
       [secondHash]
     );
-    await new IdentityStore(app).transaction(maintainProviderSignInRows);
+    await maintainProviderSignInRows(new IdentityStore(app));
     expect(
       await app.query('SELECT id FROM uts.email_codes WHERE link_hash = $1', [secondHash])
     ).toMatchObject({ rowCount: 0 });
@@ -3533,7 +3533,7 @@ describe('privileges and maintenance', () => {
          expires_at = now() - interval '110 minutes' WHERE state_hash = $1`,
       [sha256(flow.state)]
     );
-    const rows = await new IdentityStore(app).drizzle(tx => maintainProviderSignInRows(tx));
+    const rows = await maintainProviderSignInRows(new IdentityStore(app));
     const deleted = Object.fromEntries(rows.map(row => [row.kind, row.deleted]));
     expect(deleted.sign_in_flows).toBeGreaterThanOrEqual(1);
     const left = await owner.query('SELECT 1 FROM uts.sign_in_flows WHERE state_hash = $1', [
@@ -3557,7 +3557,7 @@ describe('privileges and maintenance', () => {
       )
     ).toBe('23514');
 
-    const rows = await new IdentityStore(app).drizzle(tx => maintainProviderSignInRows(tx));
+    const rows = await maintainProviderSignInRows(new IdentityStore(app));
     expect(rows.find(row => row.kind === 'sign_in_signup_ja4')?.deleted).toBe(1);
     const left = await owner.query(
       'SELECT ja4 FROM uts.sign_in_signup_ja4 WHERE tx_hash IN ($1, $2)',
@@ -3575,9 +3575,6 @@ describe('privileges and maintenance', () => {
       [renewed, stale]
     );
     const blocker = await db.connectAsOwner();
-    const {
-      rows: [{ pid }],
-    } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
     await blocker.query('BEGIN');
     // A start renews the row and still holds it when the batch reaches it.
     await blocker.query(
@@ -3585,17 +3582,14 @@ describe('privileges and maintenance', () => {
        WHERE purpose = 'sign_in' AND email_hash = $1`,
       [renewed]
     );
-    let maintained;
     try {
-      maintained = new IdentityStore(await db.connect('uts_app_b')).drizzle(tx =>
-        maintainProviderSignInRows(tx)
-      );
-      await waitForLockWaiters(owner, pid, 1);
+      await expect(
+        maintainProviderSignInRows(new IdentityStore(await db.connect('uts_app_b')))
+      ).resolves.toBeDefined();
       await blocker.query('COMMIT');
     } finally {
       await blocker.end();
     }
-    await expect(maintained).resolves.toBeDefined();
     const left = await owner.query<{ email_hash: Buffer }>(
       `SELECT email_hash FROM uts.email_code_limits WHERE email_hash IN ($1, $2)`,
       [renewed, stale]
@@ -3623,7 +3617,7 @@ describe('privileges and maintenance', () => {
       `INSERT INTO uts.email_start_play_decode_budget (budget_day, decodes)
        VALUES ((now() at time zone 'utc')::date - 8, 5), ((now() at time zone 'utc')::date, 5)`
     );
-    const rows = await new IdentityStore(app).drizzle(tx => maintainProviderSignInRows(tx));
+    const rows = await maintainProviderSignInRows(new IdentityStore(app));
     expect(rows.map(row => row.kind)).toEqual([
       'sign_in_flows',
       'sign_in_emails',
@@ -3673,7 +3667,7 @@ describe('privileges and maintenance', () => {
               ('account', $1, (now() AT TIME ZONE 'America/Los_Angeles')::date, 4)`,
       [accountId]
     );
-    const rows = await new IdentityStore(app).drizzle(tx => maintainProviderSignInRows(tx));
+    const rows = await maintainProviderSignInRows(new IdentityStore(app));
     expect(rows.find(row => row.kind === 'play_decode_budget')?.deleted).toBe(1);
     const attestations = await owner.query(
       `SELECT client_network::text AS network FROM uts.network_email_start_attestations

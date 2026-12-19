@@ -56,18 +56,20 @@ const browserRow: Parameters<typeof recordBrowserSignIn>[1] = {
 };
 
 describe('sign-in recording', () => {
-  it('records a device sign-in in one statement without reading the session back', async () => {
+  it('records a device sign-in without reading the session back', async () => {
     const { tx, queries, selects } = fakeTx();
     await recordDeviceSignIn(tx, deviceRow);
 
     expect(selects).toEqual([]);
-    expect(queries).toHaveLength(1);
-    const [compiled] = queries;
+    expect(queries).toHaveLength(2);
+    const [compiled, prune] = queries;
     expect(compiled.sql).toContain('WITH baseline AS');
     expect(compiled.sql).toContain('ON CONFLICT (account_id, device_key)');
     expect(compiled.sql).toContain('ON CONFLICT (account_id, network_key)');
-    expect(compiled.sql).toContain('OFFSET 49');
-    expect(compiled.sql).not.toContain('OFFSET 50');
+    expect(compiled.sql).toMatch(/FROM inserted_sign_in\s*$/);
+    expect(compiled.sql).not.toContain('DELETE FROM');
+    expect(prune.sql).toContain('DELETE FROM');
+    expect(prune.sql).toContain('OFFSET 50');
     expect(compiled.params).toContain('Kilo CLI 1.2.3');
     expect(compiled.params).toContain('linux');
     expect(compiled.params).toContain('198.51.100.7');
@@ -88,14 +90,15 @@ describe('sign-in recording', () => {
     });
   });
 
-  it('records a browser sign-in in one statement, keeping the client label out of the notice', async () => {
+  it('records a browser sign-in, keeping the client label out of the notice', async () => {
     const { tx, queries, selects } = fakeTx();
     await recordBrowserSignIn(tx, browserRow);
 
     expect(selects).toEqual([]);
-    expect(queries).toHaveLength(1);
-    const [compiled] = queries;
+    expect(queries).toHaveLength(2);
+    const [compiled, prune] = queries;
     expect(compiled.sql).toContain('WITH baseline AS');
+    expect(prune.sql).toContain('DELETE FROM');
     const details = compiled.params.find(
       value => typeof value === 'string' && value.startsWith('{"sessionKind"')
     );

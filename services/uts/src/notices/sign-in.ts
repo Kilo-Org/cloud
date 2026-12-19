@@ -96,9 +96,12 @@ async function recordSignIn(tx: UtsDb, input: SignIn): Promise<void> {
       FROM device_new, network_new
       RETURNING 1
     )
+    SELECT 1 FROM inserted_sign_in
+  `);
+  await tx.execute(sql`
     DELETE FROM ${signIns} WHERE id IN (
       SELECT id FROM ${signIns} WHERE account_id = ${accountId}
-      ORDER BY signed_in_at DESC, id DESC OFFSET 49
+      ORDER BY signed_in_at DESC, id DESC OFFSET 50
     )
   `);
 }

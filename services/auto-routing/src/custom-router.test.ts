@@ -296,6 +296,7 @@ const env = {
       recordClassifierUsage: recordUsage,
       putEntry: async () => {},
       putStickyDecision: async () => {},
+      putConversationState: async () => {},
     }),
   },
   AUTO_ROUTING_MODE_CONFIG: {

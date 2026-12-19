@@ -46,9 +46,11 @@ import {
 } from './conversation-identity';
 import type { ContentHashes } from './conversation-identity';
 import {
+  STICKY_REFRESH_INTERVAL_MS,
   getHotCachedClassification,
   readConversationState,
   putCachedClassification,
+  putConversationState,
   putStickyDecision,
 } from './decision-cache';
 import type { ConversationState, DecisionScope, StickyDecision } from './decision-cache';
@@ -502,6 +504,7 @@ export async function runDecision(
   const preparedClassification = (async (): Promise<{
     ctx: DecisionContext;
     sticky: StickyDecision | null;
+    stickyStoredAt?: number;
     speculative: ClassificationRun | null;
     pendingCacheRead: Promise<ConversationState | undefined> | null;
     outcome:
@@ -604,12 +607,13 @@ export async function runDecision(
         };
       }
     }
-    const { classification: cached, sticky } = await cacheReadPromise;
+    const { classification: cached, sticky, stickyStoredAt } = await cacheReadPromise;
     timings.cacheReadMs ??= performance.now() - cacheReadStartedAt;
     if (cached) {
       return {
         ctx,
         sticky,
+        stickyStoredAt,
         speculative,
         pendingCacheRead: null,
         outcome: { kind: 'cache_hit', classifierModel, classification: cached },
@@ -672,7 +676,7 @@ export async function runDecision(
     shadowRoutingTable,
     customTable,
   } = routing;
-  const { ctx, sticky, speculative, pendingCacheRead, outcome } = prepared;
+  const { ctx, sticky, stickyStoredAt, speculative, pendingCacheRead, outcome } = prepared;
   const incumbent = stickyToIncumbent(sticky);
   // Only Auto Efficient and Frontier decisions carry the routing record.
   const reported = (
@@ -724,27 +728,22 @@ export async function runDecision(
             routingMode,
             { ...decisionOptions, confidence: classifier.classification.confidence }
           );
-          await Promise.all([
-            putCachedClassification(
-              c.env,
-              ctx.conversationKey,
-              ctx.hashes.exact,
-              classifier.classifierModel,
-              classifier.classification,
-              scope
-            ),
+          await putConversationState(
+            c.env,
+            ctx.conversationKey,
+            ctx.hashes.exact,
+            classifier.classifierModel,
+            classifier.classification,
             decision
-              ? putStickyDecision(
-                  c.env,
-                  ctx.conversationKey,
-                  decision.model,
-                  decisionVariant(decision),
-                  taxonomyRouteKey(classifier.classification),
-                  generation,
-                  scope
-                )
-              : Promise.resolve(),
-          ]);
+              ? {
+                  model: decision.model,
+                  variant: decisionVariant(decision),
+                  routeKey: taxonomyRouteKey(classifier.classification),
+                }
+              : null,
+            generation,
+            scope
+          );
           recordDecision(
             c.env,
             backgroundCtx,
@@ -810,17 +809,21 @@ export async function runDecision(
       onSelection: captureSelection,
     });
     if (decision) {
-      c.executionCtx.waitUntil(
-        putStickyDecision(
-          c.env,
-          ctx.conversationKey,
-          decision.model,
-          decisionVariant(decision),
-          taxonomyRouteKey(cached),
-          generation,
-          scope
-        )
-      );
+      const model = decision.model;
+      const variant = decisionVariant(decision);
+      const routeKey = taxonomyRouteKey(cached);
+      const stickyFresh =
+        stickyStoredAt !== undefined && Date.now() - stickyStoredAt < STICKY_REFRESH_INTERVAL_MS;
+      const stickyMatches =
+        sticky !== null &&
+        sticky.model === model &&
+        (sticky.variant ?? null) === variant &&
+        (sticky.routeKey ?? null) === routeKey;
+      if (!(stickyFresh && stickyMatches)) {
+        c.executionCtx.waitUntil(
+          putStickyDecision(c.env, ctx.conversationKey, model, variant, routeKey, generation, scope)
+        );
+      }
     }
     const shadow =
       shadowRoutingTable === null
@@ -879,16 +882,6 @@ export async function runDecision(
   try {
     if (outcome.kind === 'error') throw outcome.error;
     const classifier = outcome.classifier;
-    c.executionCtx.waitUntil(
-      putCachedClassification(
-        c.env,
-        ctx.conversationKey,
-        ctx.hashes.exact,
-        classifier.classifierModel,
-        classifier.classification,
-        scope
-      )
-    );
     const decision = computeDecision(
       classifier.classification,
       routingTable,
@@ -901,24 +894,54 @@ export async function runDecision(
         onSelection: captureSelection,
       }
     );
-    if (decision) {
-      const writeSticky = () =>
-        putStickyDecision(
+    if (pendingCacheRead !== null) {
+      c.executionCtx.waitUntil(
+        putCachedClassification(
           c.env,
           ctx.conversationKey,
-          decision.model,
-          decisionVariant(decision),
-          taxonomyRouteKey(classifier.classification),
+          ctx.hashes.exact,
+          classifier.classifierModel,
+          classifier.classification,
+          scope
+        )
+      );
+      if (decision) {
+        const model = decision.model;
+        const variant = decisionVariant(decision);
+        const routeKey = taxonomyRouteKey(classifier.classification);
+        c.executionCtx.waitUntil(
+          pendingCacheRead.then(lateState => {
+            if (lateState?.sticky != null) return;
+            return putStickyDecision(
+              c.env,
+              ctx.conversationKey,
+              model,
+              variant,
+              routeKey,
+              generation,
+              scope
+            );
+          })
+        );
+      }
+    } else {
+      c.executionCtx.waitUntil(
+        putConversationState(
+          c.env,
+          ctx.conversationKey,
+          ctx.hashes.exact,
+          classifier.classifierModel,
+          classifier.classification,
+          decision
+            ? {
+                model: decision.model,
+                variant: decisionVariant(decision),
+                routeKey: taxonomyRouteKey(classifier.classification),
+              }
+            : null,
           generation,
           scope
-        );
-      c.executionCtx.waitUntil(
-        pendingCacheRead !== null
-          ? pendingCacheRead.then(lateState => {
-              if (lateState?.sticky != null) return;
-              return writeSticky();
-            })
-          : writeSticky()
+        )
       );
     }
     recordDecision(

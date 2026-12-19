@@ -18,6 +18,7 @@ import { writeClassifierUsage } from './classifier-usage';
 
 const CLASSIFICATION_HOT_CACHE_LIMIT = 5000;
 const ENTRY_TTL_MS = 30 * 60 * 1000;
+export const STICKY_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 const USAGE_RETRY_BASE_MS = 1000;
 const USAGE_RETRY_MAX_MS = 15 * 60 * 1000;
 const USAGE_RETRY_RETENTION_MS = 24 * 60 * 60 * 1000;
@@ -51,7 +52,25 @@ type StoredEntry = {
 type StoredConversationState = {
   classification: StoredEntry | null;
   sticky: StoredValue | null;
+  stickyStoredAt?: number;
 };
+
+function stickyVariant(value: StoredValue): string | null {
+  return 'variant' in value ? (value.variant ?? null) : null;
+}
+
+function stickyRouteKey(value: StoredValue): string | null {
+  return 'routeKey' in value ? (value.routeKey ?? null) : null;
+}
+
+function isSameStickyValue(current: StoredValue, next: StickyDecision): boolean {
+  if (!('model' in current)) return false;
+  return (
+    current.model === next.model &&
+    stickyVariant(current) === (next.variant ?? null) &&
+    stickyRouteKey(current) === (next.routeKey ?? null)
+  );
+}
 
 const STICKY_DECISION_KEY = 'sticky';
 
@@ -71,6 +90,9 @@ export function clearClassificationHotCache(): void {
 }
 
 export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
+  private scheduledAlarm: number | null | undefined;
+  private stickyEntry: StoredEntry | null | undefined;
+
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
     // Pure read: one storage.get batch, and the TTL filter rewrites only the returned Map.
@@ -87,9 +109,11 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
     for (const [key, entry] of entries) {
       if (now - entry.storedAt >= ENTRY_TTL_MS) entries.delete(key);
     }
+    const stickyEntry = entries.get(STICKY_DECISION_KEY);
     return {
       classification: entries.get(classificationKey) ?? null,
-      sticky: entries.get(STICKY_DECISION_KEY)?.value ?? null,
+      sticky: stickyEntry?.value ?? null,
+      ...(stickyEntry ? { stickyStoredAt: stickyEntry.storedAt } : {}),
     };
   }
 
@@ -112,6 +136,9 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
   /** Returns the next retry time it stored, or null once the entry is gone. */
   private async attemptUsage(key: string, entry: UsageRetryEntry): Promise<number | null> {
     const outcome = await writeClassifierUsage(this.env, entry.usage, this.ctx);
+    // External I/O may have raced with concurrent storage writes or alarm changes.
+    this.scheduledAlarm = undefined;
+    this.stickyEntry = undefined;
     if (outcome.kind !== 'unavailable') {
       await this.ctx.storage.delete(key);
       return null;
@@ -140,29 +167,108 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
   }
 
   private async scheduleAlarm(time: number): Promise<void> {
-    const alarm = await this.ctx.storage.getAlarm();
-    if (alarm === null || time < alarm) {
-      await this.ctx.storage.setAlarm(time);
+    let alarm = this.scheduledAlarm;
+    if (alarm === undefined || (alarm !== null && alarm <= Date.now())) {
+      alarm = await this.ctx.storage.getAlarm();
     }
+    if (alarm !== null && time >= alarm) {
+      this.scheduledAlarm = alarm;
+      return;
+    }
+    try {
+      await this.ctx.storage.setAlarm(time);
+    } catch (error) {
+      this.scheduledAlarm = undefined;
+      throw error;
+    }
+    this.scheduledAlarm = time;
+  }
+
+  private async getStickyEntry(): Promise<StoredEntry | null> {
+    if (this.stickyEntry === undefined) {
+      this.stickyEntry = (await this.ctx.storage.get<StoredEntry>(STICKY_DECISION_KEY)) ?? null;
+    }
+    return this.stickyEntry;
+  }
+
+  private planStickyWrite(
+    current: StoredEntry | null,
+    value: StickyDecision,
+    generation: number,
+    now: number
+  ): StoredEntry | null | 'skip' {
+    if (generation < (current?.stickyGeneration ?? 0)) return 'skip';
+    if (
+      current &&
+      isSameStickyValue(current.value, value) &&
+      now - current.storedAt < STICKY_REFRESH_INTERVAL_MS
+    ) {
+      // Advance the in-memory generation so older writes still lose ordering checks.
+      this.stickyEntry = { ...current, stickyGeneration: generation };
+      return 'skip';
+    }
+    return { value, storedAt: now, stickyGeneration: generation };
   }
 
   async putStickyDecision(value: StickyDecision, generation: number): Promise<void> {
-    const current = await this.ctx.storage.get<StoredEntry>(STICKY_DECISION_KEY);
-    if (generation < (current?.stickyGeneration ?? 0)) return;
-    await this.ctx.storage.put(STICKY_DECISION_KEY, {
-      value,
-      storedAt: Date.now(),
-      stickyGeneration: generation,
-    } satisfies StoredEntry);
-    await this.scheduleAlarm(Date.now() + ENTRY_TTL_MS);
+    const now = Date.now();
+    const current = await this.getStickyEntry();
+    const next = this.planStickyWrite(current, value, generation, now);
+    if (next === 'skip') return;
+    try {
+      await this.ctx.storage.put(STICKY_DECISION_KEY, next);
+    } catch (error) {
+      this.stickyEntry = undefined;
+      throw error;
+    }
+    this.stickyEntry = next;
+    await this.scheduleAlarm(now + ENTRY_TTL_MS);
+  }
+
+  async putConversationState(
+    classificationKey: string,
+    classification: ClassifierOutput,
+    sticky: StickyDecision | null,
+    generation: number
+  ): Promise<void> {
+    const now = Date.now();
+    const classificationEntry = { value: classification, storedAt: now } satisfies StoredEntry;
+    let stickyToWrite: StoredEntry | null = null;
+    if (sticky !== null) {
+      const next = this.planStickyWrite(await this.getStickyEntry(), sticky, generation, now);
+      if (next !== 'skip') stickyToWrite = next;
+    }
+    const entries: Record<string, StoredEntry> = {
+      [classificationKey]: classificationEntry,
+      ...(stickyToWrite ? { [STICKY_DECISION_KEY]: stickyToWrite } : {}),
+    };
+    try {
+      await this.ctx.storage.put(entries);
+    } catch (error) {
+      this.stickyEntry = undefined;
+      throw error;
+    }
+    if (stickyToWrite) this.stickyEntry = stickyToWrite;
+    await this.scheduleAlarm(now + ENTRY_TTL_MS);
   }
 
   async putEntry(key: string, value: StoredValue): Promise<void> {
-    await this.ctx.storage.put(key, { value, storedAt: Date.now() } satisfies StoredEntry);
-    await this.scheduleAlarm(Date.now() + ENTRY_TTL_MS);
+    const storedAt = Date.now();
+    const entry = { value, storedAt } satisfies StoredEntry;
+    try {
+      await this.ctx.storage.put(key, entry);
+    } catch (error) {
+      this.stickyEntry = undefined;
+      throw error;
+    }
+    if (key === STICKY_DECISION_KEY) this.stickyEntry = entry;
+    await this.scheduleAlarm(storedAt + ENTRY_TTL_MS);
   }
 
   async alarm(): Promise<void> {
+    // The runtime clears the firing alarm before invoking alarm(); cached state is stale.
+    this.scheduledAlarm = undefined;
+    this.stickyEntry = undefined;
     // One list pass feeds both the expired sweep and the next alarm; a usage retry that lands
     // during the run reports its own next attempt instead of forcing a second scan.
     const entries = await this.ctx.storage.list<StoredEntry | UsageRetryEntry>();
@@ -191,6 +297,8 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
     }
     if (dueUsage.length === 0 && canReclaim) {
       await this.ctx.storage.deleteAll();
+      this.scheduledAlarm = undefined;
+      this.stickyEntry = undefined;
       return;
     }
     for (let start = 0; start < expiredKeys.length; start += DELETE_BATCH_SIZE) {
@@ -213,6 +321,8 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
             await this.ctx.storage.deleteAlarm();
           }
           await this.ctx.storage.deleteAll();
+          this.scheduledAlarm = undefined;
+          this.stickyEntry = undefined;
         }
       }
       return;
@@ -269,6 +379,7 @@ export type StickyDecision = z.infer<typeof StickyDecisionSchema>;
 export type ConversationState = {
   classification: ClassifierOutput | null;
   sticky: StickyDecision | null;
+  stickyStoredAt?: number;
 };
 
 export async function readConversationState(
@@ -293,6 +404,9 @@ export async function readConversationState(
     return {
       classification,
       sticky: sticky.success ? sticky.data : null,
+      ...(sticky.success && state.stickyStoredAt !== undefined
+        ? { stickyStoredAt: state.stickyStoredAt }
+        : {}),
     };
   } catch {
     return { classification: null, sticky: null };
@@ -315,6 +429,31 @@ export async function putStickyDecision(
     );
   } catch {
     // Sticky writes are best effort and must not fail the decision.
+  }
+}
+
+export async function putConversationState(
+  env: DecisionCacheEnv,
+  conversationKey: string,
+  contentHash: string,
+  classifierModel: string,
+  classification: ClassifierOutput,
+  sticky: StickyDecision | null,
+  generation: number,
+  scope: DecisionScope = DEFAULT_AUTO_ROUTER
+): Promise<void> {
+  try {
+    const key = entryKey(contentHash, classifierModel, scope);
+    const storedAt = Date.now();
+    await cacheStub(env, conversationKey, scope).putConversationState(
+      key,
+      classification,
+      sticky,
+      generation
+    );
+    cacheClassification(key, classification, storedAt);
+  } catch {
+    // Cache writes are best effort and must not fail the decision.
   }
 }
 

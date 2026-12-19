@@ -33,6 +33,7 @@ import { isSandboxV1Workspace, readWorkspaceSpec, requireLiveWorkspace } from '.
 
 const WORKSPACE_ARTIFACT_REVISION_KEY = 'workspace_artifacts_revision';
 const WORKSPACE_ARTIFACT_RESERVATION_PREFIX = 'workspace_artifact_reservation:';
+const WORKSPACE_ARTIFACT_CACHE_TTL_MS = 60_000;
 /** The object-key prefix of a spilled exec replay receipt; the v1 idempotency layer owns it. */
 const V1_REPLAY_ARTIFACT_PREFIX = 'v1-idempotency/';
 const workspaceArtifactReservationSchema = z
@@ -66,6 +67,39 @@ export function createWorkspaceArtifactIndex(input: {
 }) {
   const now = input.now ?? Date.now;
 
+  type ArtifactTotals = { count: number; bytes: number };
+  type TotalsCacheEntry = ArtifactTotals & { revision: number; at: number };
+  type CommitOutcome = {
+    result: CommitWorkspaceArtifactResult;
+    orphanSweepNeeded: boolean;
+  };
+  type OrphanCountCacheEntry = { count: number; at: number };
+  type EarliestOrphanCacheEntry = { queuedAt: number | null; at: number };
+
+  // Each cache holds at most one entry. A TTL plus the artifact revision and
+  // explicit mutation updates keep quota checks exact without rescanning.
+  let totalsCache: TotalsCacheEntry | null = null;
+  let queuedOrphanCache: OrphanCountCacheEntry | null = null;
+  let earliestOrphanCache: EarliestOrphanCacheEntry | null = null;
+
+  function cacheFresh(at: number, cachedAt: number): boolean {
+    return at >= cachedAt && at - cachedAt <= WORKSPACE_ARTIFACT_CACHE_TTL_MS;
+  }
+
+  function isReplayArtifactKey(objectKey: string): boolean {
+    return objectKey.startsWith(V1_REPLAY_ARTIFACT_PREFIX);
+  }
+
+  function invalidateOrphanCaches(): void {
+    queuedOrphanCache = null;
+    earliestOrphanCache = null;
+  }
+
+  function invalidateAllCaches(): void {
+    totalsCache = null;
+    invalidateOrphanCaches();
+  }
+
   function revision(): number {
     const stored = input.storage.kv.get<number>(WORKSPACE_ARTIFACT_REVISION_KEY);
     return typeof stored === 'number' && Number.isSafeInteger(stored) && stored >= 0 ? stored : 0;
@@ -76,6 +110,16 @@ export function createWorkspaceArtifactIndex(input: {
     if (!Number.isSafeInteger(next)) throw new Error('Workspace artifact revision exhausted');
     input.storage.kv.put(WORKSPACE_ARTIFACT_REVISION_KEY, next);
     return next;
+  }
+
+  function transact<T>(action: (tx: WorkspaceArtifactTransaction) => T): T {
+    try {
+      return input.db.transaction(action);
+    } catch (error) {
+      // A rolled-back transaction must not leave any incrementally updated cache behind.
+      invalidateAllCaches();
+      throw error;
+    }
   }
 
   function writeOrphan(tx: WorkspaceArtifactTransaction, objectKey: string, at: number): void {
@@ -139,9 +183,26 @@ export function createWorkspaceArtifactIndex(input: {
     };
   }
 
-  type ArtifactTotals = { count: number; bytes: number };
+  function cachedTotals(): TotalsCacheEntry | null {
+    const at = now();
+    if (
+      totalsCache === null ||
+      totalsCache.revision !== revision() ||
+      !cacheFresh(at, totalsCache.at)
+    ) {
+      totalsCache = null;
+      return null;
+    }
+    return totalsCache;
+  }
+
+  function setTotalsCache(totals: ArtifactTotals, at = now()): void {
+    totalsCache = { revision: revision(), count: totals.count, bytes: totals.bytes, at };
+  }
 
   function totals(tx: WorkspaceArtifactTransaction): ArtifactTotals {
+    const cached = cachedTotals();
+    if (cached !== null) return cached;
     const row = tx
       .select({
         count: count(),
@@ -149,7 +210,54 @@ export function createWorkspaceArtifactIndex(input: {
       })
       .from(workspaceArtifacts)
       .get();
-    return { count: row?.count ?? 0, bytes: row?.bytes ?? 0 };
+    const computed = { count: row?.count ?? 0, bytes: row?.bytes ?? 0 };
+    setTotalsCache(computed);
+    return computed;
+  }
+
+  function recordOrphanInserted(objectKey: string, queuedAt: number): void {
+    const at = now();
+    if (queuedOrphanCache !== null) {
+      if (cacheFresh(at, queuedOrphanCache.at)) {
+        queuedOrphanCache = {
+          count: queuedOrphanCache.count + (isReplayArtifactKey(objectKey) ? 0 : 1),
+          at: queuedOrphanCache.at,
+        };
+      } else {
+        queuedOrphanCache = null;
+      }
+    }
+    if (earliestOrphanCache !== null) {
+      if (cacheFresh(at, earliestOrphanCache.at)) {
+        const previous = earliestOrphanCache.queuedAt;
+        earliestOrphanCache = {
+          queuedAt: previous === null ? queuedAt : Math.min(previous, queuedAt),
+          at: earliestOrphanCache.at,
+        };
+      } else {
+        earliestOrphanCache = null;
+      }
+    }
+  }
+
+  function recordOrphansRemoved(objectKeys: readonly string[]): void {
+    const at = now();
+    if (queuedOrphanCache !== null) {
+      if (cacheFresh(at, queuedOrphanCache.at)) {
+        const removed = objectKeys.reduce(
+          (total, objectKey) => total + (isReplayArtifactKey(objectKey) ? 0 : 1),
+          0
+        );
+        queuedOrphanCache = {
+          count: Math.max(0, queuedOrphanCache.count - removed),
+          at: queuedOrphanCache.at,
+        };
+      } else {
+        queuedOrphanCache = null;
+      }
+    }
+    // Deleting the earliest row can move the minimum; recompute on demand.
+    earliestOrphanCache = null;
   }
 
   function withinQuota(
@@ -167,17 +275,23 @@ export function createWorkspaceArtifactIndex(input: {
   }
 
   function queuedOrphanCount(tx: WorkspaceArtifactTransaction): number {
+    const at = now();
+    if (queuedOrphanCache !== null && cacheFresh(at, queuedOrphanCache.at)) {
+      return queuedOrphanCache.count;
+    }
+    queuedOrphanCache = null;
     // Spilled exec replay receipts share the orphan table but are not uploaded artifacts, so
     // they must not consume the file budget. The literal prefix match mirrors the sweep.
-    return (
+    const queued =
       tx
         .select({ value: count() })
         .from(workspaceArtifactOrphans)
         .where(
           sql`instr(${workspaceArtifactOrphans.object_key}, ${V1_REPLAY_ARTIFACT_PREFIX}) <> 1`
         )
-        .get()?.value ?? 0
-    );
+        .get()?.value ?? 0;
+    queuedOrphanCache = { count: queued, at };
+    return queued;
   }
 
   function withinReservationQuota(
@@ -191,7 +305,7 @@ export function createWorkspaceArtifactIndex(input: {
   }
 
   function clearRows(): number {
-    return input.db.transaction(tx => {
+    return transact(tx => {
       const queued = tx
         .select({ objectKey: workspaceArtifactOrphans.object_key })
         .from(workspaceArtifactOrphans)
@@ -206,6 +320,8 @@ export function createWorkspaceArtifactIndex(input: {
       for (const row of rows) writeOrphan(tx, row.objectKey, at);
       tx.delete(workspaceArtifacts).run();
       bumpRevision();
+      setTotalsCache({ count: 0, bytes: 0 });
+      invalidateOrphanCaches();
       return rows.length;
     });
   }
@@ -240,7 +356,7 @@ export function createWorkspaceArtifactIndex(input: {
         }
       }
       const at = now();
-      return input.db.transaction(tx => {
+      return transact(tx => {
         const existing = tx
           .select({ sizeBytes: workspaceArtifacts.size_bytes })
           .from(workspaceArtifacts)
@@ -265,51 +381,64 @@ export function createWorkspaceArtifactIndex(input: {
         }
         const objectKey = workspaceArtifactObjectKey(input.sandboxId, crypto.randomUUID());
         writeOrphan(tx, objectKey, at);
+        recordOrphanInserted(objectKey, at);
         writeReservation(objectKey, at, parsed.data.sizeBytes);
         return { status: 'ok', objectKey };
       });
     },
 
     commit(commitInput: WorkspaceArtifactCommitInput): CommitWorkspaceArtifactResult {
+      return this.commitWithEffects(commitInput).result;
+    },
+
+    commitWithEffects(commitInput: WorkspaceArtifactCommitInput): CommitOutcome {
       const parsed = workspaceArtifactCommitInputSchema.safeParse(commitInput);
       if (!parsed.success) {
-        return validateWorkspaceArtifactPath(commitInput.relativePath).ok
-          ? { status: 'quota_exceeded' }
-          : { status: 'invalid_path' };
+        return {
+          result: validateWorkspaceArtifactPath(commitInput.relativePath).ok
+            ? { status: 'quota_exceeded' }
+            : { status: 'invalid_path' },
+          orphanSweepNeeded: false,
+        };
       }
       const { relativePath, objectKey, contentHash, sizeBytes, contentType } = parsed.data;
-      if (!objectKey.startsWith(`${input.sandboxId}/`)) return { status: 'invalid_path' };
+      if (!objectKey.startsWith(`${input.sandboxId}/`)) {
+        return { result: { status: 'invalid_path' }, orphanSweepNeeded: false };
+      }
       const at = now();
-      const result = input.db.transaction((tx): CommitWorkspaceArtifactResult => {
+      const outcome = transact((tx): CommitOutcome => {
         const existing = tx
           .select()
           .from(workspaceArtifacts)
           .where(eq(workspaceArtifacts.relative_path, relativePath))
           .get();
+        const orphan = hasOrphan(tx, objectKey);
         if (
           existing?.object_key === objectKey &&
           existing.content_hash === contentHash &&
-          !hasOrphan(tx, objectKey)
+          !orphan
         ) {
           deleteReservation(objectKey);
-          tx.delete(workspaceArtifactOrphans)
-            .where(eq(workspaceArtifactOrphans.object_key, objectKey))
-            .run();
-          return { status: 'unchanged', revision: revision() };
+          return {
+            result: { status: 'unchanged', revision: revision() },
+            orphanSweepNeeded: false,
+          };
         }
         const reservation = readReservation(objectKey);
-        if (
-          reservation === null ||
-          reservation.sandboxId !== input.sandboxId ||
-          !hasOrphan(tx, objectKey)
-        ) {
+        if (reservation === null || reservation.sandboxId !== input.sandboxId || !orphan) {
           if (reservation !== null) deleteReservation(objectKey);
-          return { status: 'reservation_missing' };
+          return {
+            result: { status: 'reservation_missing' },
+            orphanSweepNeeded: false,
+          };
         }
         if (reservation.expiresAt <= at) {
           // Leave the reservation for the alarm to claim and delete; deleting
           // it here would hide the expired object until the orphan grace.
-          return { status: 'reservation_expired' };
+          return {
+            result: { status: 'reservation_expired' },
+            orphanSweepNeeded: true,
+          };
         }
         if (existing?.content_hash === contentHash) {
           deleteReservation(objectKey);
@@ -317,8 +446,12 @@ export function createWorkspaceArtifactIndex(input: {
             tx.delete(workspaceArtifactOrphans)
               .where(eq(workspaceArtifactOrphans.object_key, objectKey))
               .run();
+            recordOrphansRemoved([objectKey]);
           }
-          return { status: 'unchanged', revision: revision() };
+          return {
+            result: { status: 'unchanged', revision: revision() },
+            orphanSweepNeeded: false,
+          };
         }
         const previousSizeBytes = existing?.size_bytes ?? null;
         if (
@@ -326,15 +459,21 @@ export function createWorkspaceArtifactIndex(input: {
           !withinQuota(totals(tx), sizeBytes, previousSizeBytes)
         ) {
           deleteReservation(objectKey);
-          return { status: 'quota_exceeded' };
+          return { result: { status: 'quota_exceeded' }, orphanSweepNeeded: false };
         }
+        const totalsBefore = cachedTotals();
+        let orphanQueued = false;
         if (existing !== undefined && existing.object_key !== objectKey) {
+          const oldKeyAlreadyOrphan = hasOrphan(tx, existing.object_key);
           writeOrphan(tx, existing.object_key, at);
+          if (!oldKeyAlreadyOrphan) recordOrphanInserted(existing.object_key, at);
+          orphanQueued = true;
         }
         deleteReservation(objectKey);
         tx.delete(workspaceArtifactOrphans)
           .where(eq(workspaceArtifactOrphans.object_key, objectKey))
           .run();
+        recordOrphansRemoved([objectKey]);
         tx.insert(workspaceArtifacts)
           .values({
             relative_path: relativePath,
@@ -355,10 +494,23 @@ export function createWorkspaceArtifactIndex(input: {
             },
           })
           .run();
-        return { status: 'committed', revision: bumpRevision() };
+        const nextRevision = bumpRevision();
+        if (totalsBefore !== null) {
+          setTotalsCache(
+            {
+              count: totalsBefore.count + (existing === undefined ? 1 : 0),
+              bytes: totalsBefore.bytes + sizeBytes - (existing?.size_bytes ?? 0),
+            },
+            totalsBefore.at
+          );
+        }
+        return {
+          result: { status: 'committed', revision: nextRevision },
+          orphanSweepNeeded: orphanQueued,
+        };
       });
-      if (result.status === 'committed') input.onChanged?.(result.revision);
-      return result;
+      if (outcome.result.status === 'committed') input.onChanged?.(outcome.result.revision);
+      return outcome;
     },
 
     deleteForUser(deleteInput: {
@@ -368,7 +520,7 @@ export function createWorkspaceArtifactIndex(input: {
       const parsed = workspaceArtifactDeleteInputSchema.safeParse(deleteInput);
       if (!parsed.success) return { status: 'absent', revision: revision() };
       const at = now();
-      const result = input.db.transaction((tx): DeleteWorkspaceArtifactForUserResult => {
+      const result = transact((tx): DeleteWorkspaceArtifactForUserResult => {
         const existing = tx
           .select()
           .from(workspaceArtifacts)
@@ -380,11 +532,24 @@ export function createWorkspaceArtifactIndex(input: {
         if (existing.content_hash !== parsed.data.expectedHash) {
           return { status: 'hash_mismatch', revision: revision() };
         }
+        const totalsBefore = cachedTotals();
+        const orphanAlreadyPresent = hasOrphan(tx, existing.object_key);
         writeOrphan(tx, existing.object_key, at);
+        if (!orphanAlreadyPresent) recordOrphanInserted(existing.object_key, at);
         tx.delete(workspaceArtifacts)
           .where(eq(workspaceArtifacts.relative_path, parsed.data.relativePath))
           .run();
-        return { status: 'deleted', revision: bumpRevision() };
+        const nextRevision = bumpRevision();
+        if (totalsBefore !== null) {
+          setTotalsCache(
+            {
+              count: totalsBefore.count - 1,
+              bytes: totalsBefore.bytes - existing.size_bytes,
+            },
+            totalsBefore.at
+          );
+        }
+        return { status: 'deleted', revision: nextRevision };
       });
       if (result.status === 'deleted') input.onChanged?.(result.revision);
       return result;
@@ -426,38 +591,48 @@ export function createWorkspaceArtifactIndex(input: {
     },
 
     queueReplayArtifact(objectKey: string, expiresAt: number): void {
-      input.db.transaction(tx => {
-        writeOrphan(
-          tx,
-          objectKey,
-          Math.max(now(), expiresAt - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS)
-        );
+      transact(tx => {
+        const queuedAt = Math.max(now(), expiresAt - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS);
+        const orphanAlreadyPresent = hasOrphan(tx, objectKey);
+        writeOrphan(tx, objectKey, queuedAt);
+        if (!orphanAlreadyPresent) recordOrphanInserted(objectKey, queuedAt);
       });
     },
 
-    expireReplayArtifacts(prefix: string): void {
+    expireReplayArtifacts(prefix: string): number {
       const at = now();
-      input.db
-        .update(workspaceArtifactOrphans)
-        .set({ queued_at: at })
-        .where(
-          and(
-            // The literal replay prefix exceeds Durable Object SQLite's LIKE pattern limit.
-            eq(sql<number>`instr(${workspaceArtifactOrphans.object_key}, ${prefix})`, 1),
-            gt(workspaceArtifactOrphans.queued_at, at)
-          )
-        )
-        .run();
+      const predicate = and(
+        // The literal replay prefix exceeds Durable Object SQLite's LIKE pattern limit.
+        eq(sql<number>`instr(${workspaceArtifactOrphans.object_key}, ${prefix})`, 1),
+        gt(workspaceArtifactOrphans.queued_at, at)
+      );
+      const rows = input.db
+        .select({ objectKey: workspaceArtifactOrphans.object_key })
+        .from(workspaceArtifactOrphans)
+        .where(predicate)
+        .all();
+      if (rows.length === 0) return 0;
+      input.db.update(workspaceArtifactOrphans).set({ queued_at: at }).where(predicate).run();
+      // The earliest row may now be one of the expired receipts.
+      earliestOrphanCache = null;
+      return rows.length;
     },
 
     earliestOrphanAt(): number | null {
+      const at = now();
+      if (earliestOrphanCache !== null && cacheFresh(at, earliestOrphanCache.at)) {
+        return earliestOrphanCache.queuedAt;
+      }
+      earliestOrphanCache = null;
       const row = input.db
         .select({ queuedAt: workspaceArtifactOrphans.queued_at })
         .from(workspaceArtifactOrphans)
         .orderBy(asc(workspaceArtifactOrphans.queued_at))
         .limit(1)
         .get();
-      return row?.queuedAt ?? null;
+      const queuedAt = row?.queuedAt ?? null;
+      earliestOrphanCache = { queuedAt, at };
+      return queuedAt;
     },
 
     claimOrphans(limit: number, at: number): string[] {
@@ -487,10 +662,12 @@ export function createWorkspaceArtifactIndex(input: {
     removeOrphans(objectKeys: readonly string[]): void {
       if (objectKeys.length === 0) return;
       for (const objectKey of objectKeys) deleteReservation(objectKey);
-      input.db
+      const removed = input.db
         .delete(workspaceArtifactOrphans)
         .where(inArray(workspaceArtifactOrphans.object_key, [...objectKeys]))
-        .run();
+        .returning({ objectKey: workspaceArtifactOrphans.object_key })
+        .all();
+      recordOrphansRemoved(removed.map(row => row.objectKey));
     },
   };
 }
@@ -599,9 +776,11 @@ export function commitArtifact(
     const state = await owners.allocation.read();
     const fence = workspaceArtifactFence(platform.sandboxId, state, parsed.data);
     if (fence !== 'ok') return { status: fence };
-    const result = owners.artifacts.commit(input);
-    await scheduleWorkspaceArtifactOrphanSweep(platform, storage, owners);
-    return result;
+    const outcome = owners.artifacts.commitWithEffects(input);
+    if (outcome.orphanSweepNeeded) {
+      await scheduleWorkspaceArtifactOrphanSweep(platform, storage, owners);
+    }
+    return outcome.result;
   });
 }
 
@@ -619,7 +798,9 @@ export function deleteArtifact(
     const fence = workspaceArtifactFence(platform.sandboxId, state, parsed.data);
     if (fence !== 'ok') return { status: fence };
     const result = owners.artifacts.deleteForUser(input);
-    await scheduleWorkspaceArtifactOrphanSweep(platform, storage, owners);
+    if (result.status === 'deleted') {
+      await scheduleWorkspaceArtifactOrphanSweep(platform, storage, owners);
+    }
     return result;
   });
 }
@@ -632,7 +813,9 @@ export function deleteArtifactForUser(
 ): Promise<DeleteWorkspaceArtifactForUserResult> {
   return platform.enqueue(async () => {
     const result = owners.artifacts.deleteForUser(input);
-    await scheduleWorkspaceArtifactOrphanSweep(platform, storage, owners);
+    if (result.status === 'deleted') {
+      await scheduleWorkspaceArtifactOrphanSweep(platform, storage, owners);
+    }
     return result;
   });
 }
@@ -674,16 +857,20 @@ export async function clearWorkspaceArtifactsForDeletion(
   owners: Pick<ArtifactOwners, 'artifacts'>
 ): Promise<void> {
   const workspace = readWorkspaceSpec(db);
+  let orphanSweepNeeded = false;
   if (workspace?.desiredState === 'deleted') {
     deleteSandboxProcesses(db);
     if (isSandboxV1Workspace(workspace)) {
-      owners.artifacts.expireReplayArtifacts(
-        `${V1_REPLAY_ARTIFACT_PREFIX}${workspace.workspaceId}/`
-      );
+      orphanSweepNeeded =
+        owners.artifacts.expireReplayArtifacts(
+          `${V1_REPLAY_ARTIFACT_PREFIX}${workspace.workspaceId}/`
+        ) > 0;
     }
   }
-  owners.artifacts.clear();
-  await scheduleWorkspaceArtifactOrphanSweep(platform, storage, owners);
+  if (owners.artifacts.clear() > 0) orphanSweepNeeded = true;
+  if (orphanSweepNeeded) {
+    await scheduleWorkspaceArtifactOrphanSweep(platform, storage, owners);
+  }
 }
 
 /** Deletes one batch of due orphans from the bucket; a failed delete leaves them for a later sweep. */

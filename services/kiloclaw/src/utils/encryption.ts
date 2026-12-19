@@ -8,11 +8,13 @@
  * - DEK (Data Encryption Key) is encrypted with RSA-OAEP using SHA-256
  * - Data is encrypted with AES-256-GCM using the DEK
  * - Format: { encryptedData, encryptedDEK, algorithm: 'rsa-aes-256-gcm', version: 1 }
+ *
+ * Readers must not call this directly on stored values: `decryptKiloClawEnvelope`
+ * in `../kms-envelope` dispatches between this legacy path and GCP KMS envelopes.
  */
 
 import { createDecipheriv, privateDecrypt, constants } from 'crypto';
-import { FIELD_KEY_TO_ENV_VAR } from '@kilocode/kiloclaw-secret-catalog';
-import type { EncryptedEnvelope, EncryptedChannelTokens } from '../schemas/instance-config';
+import type { LegacyRsaEnvelope } from '../schemas/instance-config';
 
 export class EncryptionConfigurationError extends Error {
   constructor(message: string) {
@@ -34,7 +36,7 @@ export class EncryptionFormatError extends Error {
  * 1. Decrypt DEK using RSA-OAEP with SHA-256
  * 2. Decrypt data using AES-256-GCM with the DEK
  */
-export function decryptWithPrivateKey(envelope: EncryptedEnvelope, privateKeyPem: string): string {
+export function decryptWithPrivateKey(envelope: LegacyRsaEnvelope, privateKeyPem: string): string {
   if (!privateKeyPem) {
     throw new EncryptionConfigurationError('Private key parameter is required');
   }
@@ -99,88 +101,4 @@ export function decryptWithPrivateKey(envelope: EncryptedEnvelope, privateKeyPem
     }
     throw new EncryptionConfigurationError('Decryption failed with unknown error');
   }
-}
-
-/**
- * Decrypt all encrypted secrets and return them as a plain Record<string, string>.
- */
-export function decryptSecrets(
-  encryptedSecrets: Record<string, EncryptedEnvelope>,
-  privateKeyPem: string
-): Record<string, string> {
-  const result: Record<string, string> = {};
-
-  for (const [key, envelope] of Object.entries(encryptedSecrets)) {
-    result[key] = decryptWithPrivateKey(envelope, privateKeyPem);
-  }
-
-  return result;
-}
-
-/**
- * Merge plaintext env vars with decrypted secrets.
- * Decrypted secrets override plaintext env vars on key conflicts.
- */
-export function mergeEnvVarsWithSecrets(
-  envVars: Record<string, string> | undefined,
-  encryptedSecrets: Record<string, EncryptedEnvelope> | undefined,
-  privateKeyPem: string | undefined
-): Record<string, string> {
-  const result: Record<string, string> = { ...(envVars ?? {}) };
-
-  if (encryptedSecrets && Object.keys(encryptedSecrets).length > 0) {
-    if (!privateKeyPem) {
-      throw new EncryptionConfigurationError(
-        'AGENT_ENV_VARS_PRIVATE_KEY is required to decrypt encrypted secrets'
-      );
-    }
-
-    const decrypted = decryptSecrets(encryptedSecrets, privateKeyPem);
-
-    // Secrets override env vars
-    for (const [key, value] of Object.entries(decrypted)) {
-      result[key] = value;
-    }
-  }
-
-  return result;
-}
-
-/**
- * Decrypt encrypted channel tokens and map to container env var names.
- *
- * Uses FIELD_KEY_TO_ENV_VAR from the secret catalog to map channel config keys
- * to the container env var names expected by the controller's bootstrap.
- *
- * Example: channels.telegramBotToken -> TELEGRAM_BOT_TOKEN
- *
- * Unknown keys (e.g. stale DO state from a rolled-back schema change) are
- * skipped with a console.warn rather than throwing, so a single unrecognised
- * key does not prevent the machine from starting.
- */
-export function decryptChannelTokens(
-  channels: EncryptedChannelTokens,
-  privateKeyPem: string
-): Record<string, string> {
-  const result: Record<string, string> = {};
-
-  for (const channelKey of Object.keys(channels) as (keyof EncryptedChannelTokens)[]) {
-    const envelope = channels[channelKey];
-    if (envelope) {
-      const envVarName = FIELD_KEY_TO_ENV_VAR.get(channelKey);
-      if (!envVarName) {
-        // Gracefully skip unknown keys rather than hard-failing.
-        // This can happen if DO state contains a key that was removed from the
-        // catalog (e.g. after a schema rollback) or added to EncryptedChannelTokens
-        // before the catalog was updated.
-        console.warn(
-          `[decryptChannelTokens] Unknown channel key '${channelKey}' — not in secret catalog. Skipping.`
-        );
-        continue;
-      }
-      result[envVarName] = decryptWithPrivateKey(envelope, privateKeyPem);
-    }
-  }
-
-  return result;
 }

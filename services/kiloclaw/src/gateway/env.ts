@@ -1,4 +1,3 @@
-import { readProviderSecret } from '../secrets';
 import {
   ALL_SECRET_ENV_VARS,
   INTERNAL_SENSITIVE_ENV_VARS,
@@ -15,10 +14,12 @@ import type {
 import { deriveGatewayToken } from '../auth/gateway-token';
 import { hostnameLabelFromSandboxId, instanceUrl } from '../auth/hostname-label';
 import {
-  mergeEnvVarsWithSecrets,
+  buildKiloClawGoogleTarballAad,
+  createKiloClawEnvelopeReader,
   decryptChannelTokens,
-  decryptWithPrivateKey,
-} from '../utils/encryption';
+  KiloClawDecryptionKeyMissingError,
+  mergeEnvVarsWithSecrets,
+} from '../kms-envelope';
 import { validateUserEnvVarName } from '../utils/env-encryption';
 
 /**
@@ -156,11 +157,13 @@ export async function buildEnvVars(
       }
     }
 
-    const privateKey =
-      cleanedSecrets || userConfig.channels || userConfig.googleCredentials
-        ? await readProviderSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY')
-        : undefined;
-    const userEnv = mergeEnvVarsWithSecrets(cleanedEnvVars, cleanedSecrets, privateKey);
+    const reader = createKiloClawEnvelopeReader(env);
+    const userEnv = await mergeEnvVarsWithSecrets(
+      sandboxId,
+      cleanedEnvVars,
+      cleanedSecrets,
+      reader
+    );
 
     // User-provided decrypted secrets are sensitive (they came from encrypted envelopes).
     // User-provided plaintext env vars: classify based on SENSITIVE_KEYS.
@@ -189,20 +192,28 @@ export async function buildEnvVars(
     }
 
     // Layer 4: Decrypt channel tokens and map to container env var names
-    if (userConfig.channels && privateKey) {
-      const channelEnv = decryptChannelTokens(userConfig.channels, privateKey);
-      // All channel tokens are sensitive
-      Object.assign(sensitive, channelEnv);
+    // A worker without the key material for these envelopes starts without channels.
+    if (userConfig.channels) {
+      try {
+        // All channel tokens are sensitive
+        Object.assign(
+          sensitive,
+          await decryptChannelTokens(sandboxId, userConfig.channels, reader)
+        );
+      } catch (err) {
+        if (!(err instanceof KiloClawDecryptionKeyMissingError)) throw err;
+        console.warn('Skipping channel tokens:', err.message);
+      }
     }
 
     // Layer 4b: Decrypt Google credentials (gog config tarball) and pass as env var.
     // Wrapped in try/catch so corrupted credentials don't block container startup —
     // the machine starts without Google access instead of failing entirely.
-    if (userConfig.googleCredentials && privateKey) {
+    if (userConfig.googleCredentials) {
       try {
-        const tarballBase64 = decryptWithPrivateKey(
+        const tarballBase64 = await reader.decrypt(
           userConfig.googleCredentials.gogConfigTarball,
-          privateKey
+          () => buildKiloClawGoogleTarballAad(sandboxId)
         );
         sensitive.KILOCLAW_GOG_CONFIG_TARBALL = tarballBase64;
         if (userConfig.googleCredentials.email) {

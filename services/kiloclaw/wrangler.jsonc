@@ -110,6 +110,16 @@
       "localConnectionString": "postgres://postgres:postgres@localhost:5432/postgres",
     },
   ],
+  // Production-only: GCP KMS (kiloclaw-env key) via Workload Identity Federation.
+  "federated_credentials": [
+    {
+      "binding": "KMS_GCP",
+      "provider": "gcp",
+      "workload_identity_provider": "projects/1000529458754/locations/global/workloadIdentityPools/cloudflare-workers/providers/kilo-federated",
+      "service_account": "kilo-kms-kiloclaw@kilocode.iam.gserviceaccount.com",
+      "scopes": ["https://www.googleapis.com/auth/cloudkms"],
+    },
+  ],
   "services": [
     {
       "binding": "KILOCLAW_BILLING",

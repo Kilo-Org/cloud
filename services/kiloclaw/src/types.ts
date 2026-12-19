@@ -5,6 +5,7 @@ import type { SnapshotRestoreMessage } from './schemas/snapshot-restore';
 import type { KiloClawBillingBinding } from './kiloclaw-billing-binding';
 import type { KiloChatBinding } from './kilo-chat-binding';
 import type { StsBinding } from '@kilocode/worker-utils/sts-sender';
+import type { GcpFederatedBinding } from '@kilocode/encryption';
 
 /**
  * Environment bindings for the KiloClaw Worker
@@ -50,6 +51,8 @@ export type KiloClawEnv = {
   SLACK_APP_TOKEN?: string;
   // Encryption (for user secrets)
   AGENT_ENV_VARS_PRIVATE_KEY?: string;
+  // Production-only federated GCP credential for the `kiloclaw-env` Cloud KMS key.
+  KMS_GCP?: GcpFederatedBinding;
 
   // Fly.io configuration
   FLY_API_TOKEN?: string;

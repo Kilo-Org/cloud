@@ -120,12 +120,13 @@ vi.mock('../utils/env-encryption', () => ({
   encryptEnvValue: vi.fn((_key: string, value: string) => `enc:v1:fake_${value}`),
 }));
 
-vi.mock('../utils/encryption', async () => {
-  const actual = await vi.importActual('../utils/encryption');
+vi.mock('../kms-envelope', async () => {
+  const actual = await vi.importActual('../kms-envelope');
   return {
     ...actual,
-    decryptChannelTokens: vi.fn((channels: Record<string, { encryptedData: string }>) => {
-      const result: Record<string, string> = {};
+    decryptChannelTokens: vi.fn(
+      async (_sandboxId: string, channels: Record<string, { encryptedData: string }>) => {
+        const result: Record<string, string> = {};
       if (channels.telegramBotToken) {
         result.TELEGRAM_BOT_TOKEN = channels.telegramBotToken.encryptedData;
       }
@@ -139,12 +140,15 @@ vi.mock('../utils/encryption', async () => {
         result.SLACK_APP_TOKEN = channels.slackAppToken.encryptedData;
       }
       return result;
-    }),
+      }
+    ),
   };
 });
 
 import { KiloClawInstance } from './kiloclaw-instance';
 import { buildChannelConfigPatch } from './kiloclaw-instance/channel-config';
+import { decryptChannelTokens } from '../kms-envelope';
+import type * as KmsEnvelopeModule from '../kms-envelope';
 import { destroyRetryDelay } from './kiloclaw-instance/log';
 import * as flyClient from '../fly/client';
 import { FlyApiError } from '../fly/client';
@@ -11051,7 +11055,7 @@ describe('channel config patch builder', () => {
   };
 
   it('builds telegram, discord, and slack config patches from stored channels', async () => {
-    const patch = await buildChannelConfigPatch(createFakeEnv(), {
+    const patch = await buildChannelConfigPatch(createFakeEnv(), 'sandbox-1', {
       telegramBotToken: { ...fakeEnvelope, encryptedData: 'telegram-token' },
       discordBotToken: { ...fakeEnvelope, encryptedData: 'discord-token' },
       slackBotToken: { ...fakeEnvelope, encryptedData: 'slack-bot-token' },
@@ -11089,19 +11093,22 @@ describe('channel config patch builder', () => {
   it('returns null for empty channels or partial slack state', async () => {
     const env = createFakeEnv();
 
-    await expect(buildChannelConfigPatch(env, null)).resolves.toBeNull();
-    await expect(buildChannelConfigPatch(env, { slackBotToken: fakeEnvelope })).resolves.toBeNull();
+    await expect(buildChannelConfigPatch(env, 'sandbox-1', null)).resolves.toBeNull();
+    await expect(
+      buildChannelConfigPatch(env, 'sandbox-1', { slackBotToken: fakeEnvelope })
+    ).resolves.toBeNull();
   });
 
-  it('throws when stored channels need decrypting but the worker has no private key', async () => {
+  it('throws when stored legacy channels need decrypting but the worker has no private key', async () => {
+    const actual = await vi.importActual<typeof KmsEnvelopeModule>('../kms-envelope');
+    vi.mocked(decryptChannelTokens).mockImplementationOnce(actual.decryptChannelTokens);
     await expect(
       buildChannelConfigPatch(
         { ...createFakeEnv(), AGENT_ENV_VARS_PRIVATE_KEY: undefined },
-        {
-          telegramBotToken: fakeEnvelope,
-        }
+        'sandbox-1',
+        { telegramBotToken: fakeEnvelope }
       )
-    ).rejects.toThrow('AGENT_ENV_VARS_PRIVATE_KEY is required to build live channel config patch');
+    ).rejects.toThrow('AGENT_ENV_VARS_PRIVATE_KEY is required to decrypt legacy RSA envelopes');
   });
 });
 

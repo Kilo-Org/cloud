@@ -11,28 +11,47 @@ import type { Env } from '../env';
  */
 export const PAT_TOUCH_INTERVAL_MS = 60 * 60 * 1000;
 
-/** The most PAT ids one isolate remembers; the oldest leaves first, so memory stays bounded. */
+/** The most PAT ids one isolate remembers; the least recently used leaves first. */
 export const PAT_TOUCH_MEMORY = 4_096;
 
 /** The most background touches one isolate runs at once; a burst drops excess best-effort work. */
 export const MAX_IN_FLIGHT_TOUCHES = 4;
 
 /**
- * How long a started touch holds its in-flight slot at most. Workers can cancel the work of a
- * request whose client went away, and a cancelled touch's promises never settle, so its `finally`
- * never runs; the slot then lapses here instead of staying taken for the life of the isolate.
+ * How long a started touch or pending flush owner holds its slot at most. Workers can cancel the
+ * work of a request whose client went away, and a cancelled touch's promises never settle, so its
+ * `finally` never runs; the slot then lapses here instead of staying taken for the life of the
+ * isolate.
  */
 export const PAT_TOUCH_LEASE_MS = 30_000;
+
+/** The most admitted ids one isolate collects into a single `last_used_at` statement. */
+export const PAT_TOUCH_BATCH_SIZE = 64;
+
+/** How long an admitted id waits for more ids before its batch flushes. */
+export const PAT_TOUCH_FLUSH_DELAY_MS = 25;
+
+export type FlushOwner = { lease: number; since: number };
 
 export type PatTouches = {
   lastTouched: Map<string, number>;
   /** Started touches, keyed by lease, valued at their start; leases past the timeout no longer count. */
   inFlight: Map<number, number>;
   nextLease: number;
+  /** Admitted ids waiting for the next batched touch. */
+  pending: Set<string>;
+  /** The request that owns the delayed flush timer for `pending`, if any. */
+  flushOwner: FlushOwner | null;
 };
 
 export function patTouches(): PatTouches {
-  return { lastTouched: new Map(), inFlight: new Map(), nextLease: 0 };
+  return {
+    lastTouched: new Map(),
+    inFlight: new Map(),
+    nextLease: 0,
+    pending: new Set(),
+    flushOwner: null,
+  };
 }
 
 const ISOLATE_TOUCHES = patTouches();
@@ -53,28 +72,153 @@ export function patTouchFailure(error: unknown): void {
   );
 }
 
-/**
- * Admits one touch per `patId` per hour and evicts the oldest remembered id at the cap. The hour
- * is recorded before the write starts: a failed touch then retries after the hour rather than on
- * every lookup, so a database outage cannot multiply the connections it opens.
- */
-function admit(touches: PatTouches, patId: string, now: number): boolean {
-  const last = touches.lastTouched.get(patId);
-  if (last !== undefined && now - last < PAT_TOUCH_INTERVAL_MS) return false;
-  if (last === undefined && touches.lastTouched.size >= PAT_TOUCH_MEMORY) {
-    const oldest = touches.lastTouched.keys().next().value;
-    if (oldest !== undefined) touches.lastTouched.delete(oldest);
+/** Removes an id from both the hourly memory and a pending batch. */
+export function invalidatePatTouch(touches: PatTouches, patId: string): void {
+  touches.lastTouched.delete(patId);
+  touches.pending.delete(patId);
+}
+
+/** Removes every remembered and pending id from one isolate's scheduler state. */
+export function clearPatTouches(touches: PatTouches): void {
+  touches.lastTouched.clear();
+  touches.pending.clear();
+}
+
+function normalizeIds(patIds: string | readonly string[]): string[] {
+  const list = typeof patIds === 'string' ? [patIds] : patIds;
+  if (list.length === 0) return [];
+  return [...new Set(list)].sort();
+}
+
+function pruneTouches(touches: PatTouches, now: number): void {
+  for (const [lease, since] of touches.inFlight) {
+    if (now - since >= PAT_TOUCH_LEASE_MS) touches.inFlight.delete(lease);
   }
-  touches.lastTouched.set(patId, now);
+  if (touches.flushOwner !== null && now - touches.flushOwner.since >= PAT_TOUCH_LEASE_MS) {
+    touches.flushOwner = null;
+  }
+}
+
+/** The most chained batches one request's `waitUntil` chain drains before shedding excess work. */
+const MAX_CHAINED_FLUSHES = 4;
+
+type ClaimedFlush = { lease: number; patIds: string[] };
+
+function claimFlush(touches: PatTouches, now: number): ClaimedFlush | null {
+  if (touches.pending.size === 0) return null;
+  pruneTouches(touches, now);
+  if (touches.inFlight.size >= MAX_IN_FLIGHT_TOUCHES) return null;
+  const patIds = [...touches.pending].sort();
+  touches.pending.clear();
+  touches.flushOwner = null;
+  const lease = touches.nextLease;
+  touches.nextLease += 1;
+  touches.inFlight.set(lease, now);
+  return { lease, patIds };
+}
+
+function flushIsDue(touches: PatTouches, now: number): boolean {
+  if (touches.pending.size === 0) return false;
+  pruneTouches(touches, now);
+  return touches.pending.size >= PAT_TOUCH_BATCH_SIZE || touches.flushOwner === null;
+}
+
+function dropPending(touches: PatTouches): void {
+  for (const patId of touches.pending) touches.lastTouched.delete(patId);
+  touches.pending.clear();
+  touches.flushOwner = null;
+}
+
+function executeFlush(
+  touches: PatTouches,
+  touch: (patIds: readonly string[]) => Promise<void>,
+  claim: ClaimedFlush,
+  clock: () => number,
+  remaining: number = MAX_CHAINED_FLUSHES
+): Promise<void> {
+  let work: Promise<void>;
+  try {
+    work = touch(claim.patIds);
+  } catch (error) {
+    work = Promise.reject(error);
+  }
+  return work
+    .catch(patTouchFailure)
+    .finally(() => {
+      touches.inFlight.delete(claim.lease);
+    })
+    .then(() => {
+      const now = clock();
+      if (!flushIsDue(touches, now)) return;
+      if (remaining <= 0) {
+        dropPending(touches);
+        return;
+      }
+      const next = claimFlush(touches, now);
+      if (next === null) return;
+      return executeFlush(touches, touch, next, clock, remaining - 1);
+    });
+}
+
+function startFlush(
+  touches: PatTouches,
+  context: Pick<WaitUntil, 'waitUntil'>,
+  touch: (patIds: readonly string[]) => Promise<void>,
+  now: number,
+  clock: () => number
+): boolean {
+  const claim = claimFlush(touches, now);
+  if (claim === null) return touches.pending.size === 0;
+  const work = executeFlush(touches, touch, claim, clock);
+  try {
+    context.waitUntil(work);
+  } catch (error) {
+    touches.inFlight.delete(claim.lease);
+    throw error;
+  }
   return true;
 }
 
-/** One statement through the shared identity-store config; it writes nothing when the row is recent. */
+function delay(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function scheduleFlush(
+  touches: PatTouches,
+  context: Pick<WaitUntil, 'waitUntil'>,
+  touch: (patIds: readonly string[]) => Promise<void>,
+  now: number,
+  clock: () => number
+): void {
+  if (touches.pending.size === 0 || touches.flushOwner !== null) return;
+  const lease = touches.nextLease;
+  touches.nextLease += 1;
+  touches.flushOwner = { lease, since: now };
+  try {
+    const work = delay(PAT_TOUCH_FLUSH_DELAY_MS)
+      .then(() => {
+        if (touches.flushOwner?.lease !== lease) return;
+        touches.flushOwner = null;
+        const claim = claimFlush(touches, clock());
+        if (claim === null) return;
+        return executeFlush(touches, touch, claim, clock, MAX_CHAINED_FLUSHES);
+      })
+      .catch(patTouchFailure);
+    context.waitUntil(work);
+  } catch (error) {
+    if (touches.flushOwner?.lease === lease) touches.flushOwner = null;
+    throw error;
+  }
+}
+
+/** One statement through the shared identity-store config; no write when the row is recent. */
 export async function touchPatLastUsed(
   connectionString: string,
   context: WaitUntil,
-  patId: string
+  patIds: string | readonly string[]
 ): Promise<void> {
+  const ids = normalizeIds(patIds);
+  if (ids.length === 0) return;
   await withIdentityStore(connectionString, context, store =>
     store.drizzle(db =>
       db
@@ -82,7 +226,7 @@ export async function touchPatLastUsed(
         .set({ lastUsedAt: sql`now()` })
         .where(
           and(
-            eq(personalAccessTokens.id, patId),
+            inArray(personalAccessTokens.id, ids),
             eq(personalAccessTokens.status, 'active'),
             sql`(${personalAccessTokens.lastUsedAt} is null
                  or ${personalAccessTokens.lastUsedAt} < now() - interval '1 hour')`
@@ -95,32 +239,74 @@ export async function touchPatLastUsed(
 /** A scheduler over an explicit touch, with its own memory and clock, for tests. */
 export function patTouchScheduler(
   context: Pick<WaitUntil, 'waitUntil'>,
-  touch: (patId: string) => Promise<void>,
+  touch: (patIds: readonly string[]) => Promise<void>,
   touches: PatTouches,
   now: () => number
 ): (patId: string) => void {
   return patId => {
     try {
       const startedAt = now();
-      for (const [lease, since] of touches.inFlight) {
-        if (startedAt - since >= PAT_TOUCH_LEASE_MS) touches.inFlight.delete(lease);
+      pruneTouches(touches, startedAt);
+      if (touches.pending.size >= PAT_TOUCH_BATCH_SIZE) {
+        if (!startFlush(touches, context, touch, startedAt, now)) {
+          scheduleFlush(touches, context, touch, startedAt, now);
+        }
       }
-      if (touches.inFlight.size >= MAX_IN_FLIGHT_TOUCHES) return;
-      const lease = touches.nextLease;
-      touches.nextLease += 1;
-      touches.inFlight.set(lease, startedAt);
-      if (!admit(touches, patId, startedAt)) {
-        touches.inFlight.delete(lease);
+
+      const last = touches.lastTouched.get(patId);
+      if (last !== undefined && startedAt - last < PAT_TOUCH_INTERVAL_MS) {
+        // A hit refreshes recency without extending its original hourly admission timestamp.
+        touches.lastTouched.delete(patId);
+        touches.lastTouched.set(patId, last);
+        if (touches.pending.size > 0 && touches.flushOwner === null) {
+          scheduleFlush(touches, context, touch, startedAt, now);
+        }
         return;
       }
-      context.waitUntil(
-        touch(patId)
-          .catch(patTouchFailure)
-          .finally(() => touches.inFlight.delete(lease))
-      );
+
+      if (touches.pending.size >= PAT_TOUCH_BATCH_SIZE) {
+        // Saturated: drop before admitting so the remembered set stays bounded.
+        return;
+      }
+
+      if (last === undefined && touches.lastTouched.size >= PAT_TOUCH_MEMORY) {
+        const oldest = touches.lastTouched.keys().next().value;
+        if (oldest !== undefined) touches.lastTouched.delete(oldest);
+      }
+      if (last !== undefined) touches.lastTouched.delete(patId);
+      touches.lastTouched.set(patId, startedAt);
+      touches.pending.add(patId);
+
+      if (touches.pending.size >= PAT_TOUCH_BATCH_SIZE) {
+        if (!startFlush(touches, context, touch, startedAt, now)) {
+          scheduleFlush(touches, context, touch, startedAt, now);
+        }
+      } else {
+        scheduleFlush(touches, context, touch, startedAt, now);
+      }
     } catch (error) {
       patTouchFailure(error);
     }
+  };
+}
+
+type BatchTouch = (
+  connectionString: string,
+  context: WaitUntil,
+  ids: readonly string[]
+) => Promise<void>;
+
+/**
+ * Keeps the identity-store client cleanup inside the flushing waitUntil chain instead of
+ * registering work on the request context asynchronously after the handler returned.
+ */
+function scopedBatchTouch(connectionString: string, touch: BatchTouch) {
+  return (ids: readonly string[]): Promise<void> => {
+    const cleanups: Promise<unknown>[] = [];
+    const scoped: WaitUntil = { waitUntil: promise => void cleanups.push(promise) };
+    return touch(connectionString, scoped, ids).finally(async () => {
+      await Promise.allSettled(cleanups);
+    });
   };
 }
 
@@ -139,7 +325,7 @@ export function patLastUsedTouch(
   if (binding === undefined) return () => undefined;
   return patTouchScheduler(
     context,
-    patId => touchPatLastUsed(binding.connectionString, context, patId),
+    scopedBatchTouch(binding.connectionString, touchPatLastUsed),
     touches,
     now
   );
@@ -149,8 +335,10 @@ export function patLastUsedTouch(
 export async function touchBotKeyLastUsed(
   connectionString: string,
   context: WaitUntil,
-  botKeyId: string
+  botKeyIds: string | readonly string[]
 ): Promise<void> {
+  const ids = normalizeIds(botKeyIds);
+  if (ids.length === 0) return;
   await withIdentityStore(connectionString, context, store =>
     store.drizzle(db =>
       db
@@ -158,7 +346,7 @@ export async function touchBotKeyLastUsed(
         .set({ lastUsedAt: sql`now()` })
         .where(
           and(
-            eq(orgBotKeys.id, botKeyId),
+            inArray(orgBotKeys.id, ids),
             inArray(orgBotKeys.status, ['active', 'kept', 'flagged']),
             sql`(${orgBotKeys.lastUsedAt} is null
                  or ${orgBotKeys.lastUsedAt} < now() - interval '1 hour')`
@@ -181,7 +369,7 @@ export function botKeyLastUsedTouch(
   if (binding === undefined) return () => undefined;
   return patTouchScheduler(
     context,
-    botKeyId => touchBotKeyLastUsed(binding.connectionString, context, botKeyId),
+    scopedBatchTouch(binding.connectionString, touchBotKeyLastUsed),
     touches,
     now
   );

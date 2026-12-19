@@ -631,10 +631,7 @@ describe('creator Cloud Agent dispatch', () => {
       if (request.url.includes('/trpc/prepareSession')) {
         return Response.json({ result: { data: { cloudAgentSessionId: 'session-1' } } });
       }
-      return Response.json(
-        { error: { message: 'Conflict' } },
-        { status: 409 }
-      );
+      return Response.json({ error: { message: 'Conflict' } }, { status: 409 });
     });
 
     await handleWebhookDeliveryBatch(h.batch, h.env);

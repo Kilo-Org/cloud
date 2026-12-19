@@ -64,9 +64,8 @@ function parseRetryAfterSeconds(headers: Headers): number | undefined {
 function readRetryableFlag(responseBody: string): boolean | undefined {
   try {
     const parsed: unknown = JSON.parse(responseBody);
-    const data = (parsed as { error?: { data?: unknown } })?.error?.data as
-      | Record<string, unknown>
-      | undefined;
+    const error = (parsed as { error?: { data?: Record<string, unknown> } } | null)?.error;
+    const data = error?.data;
     if (typeof data?.retryable === 'boolean') return data.retryable;
     const clientError = data?.clientError as Record<string, unknown> | undefined;
     if (typeof clientError?.retryable === 'boolean') return clientError.retryable;
@@ -112,8 +111,7 @@ export async function classifyInitiateResponse(
     const retryableFlag = readRetryableFlag(responseBody);
     const retryAfterSeconds = parseRetryAfterSeconds(response.headers);
     const isRetryable =
-      retryableFlag === true ||
-      (retryableFlag === undefined && retryAfterSeconds !== undefined);
+      retryableFlag === true || (retryableFlag === undefined && retryAfterSeconds !== undefined);
     if (isRetryable) {
       return retryAction(409, responseBody, retryAfterSeconds);
     }

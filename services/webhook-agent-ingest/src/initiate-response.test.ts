@@ -84,9 +84,8 @@ describe('classifyInitiateResponse', () => {
 
   it('returns fail for 409 with retryable false despite Retry-After', async () => {
     const body = JSON.stringify({ error: { data: { retryable: false } } });
-    const result = await classifyInitiateResponse(
-      makeResponse(409, body, { 'retry-after': '45' })
-    );
+    const response = makeResponse(409, body, { 'retry-after': '45' });
+    const result = await classifyInitiateResponse(response);
     expect(result).toEqual({ action: 'fail', errorMessage: body });
   });
 

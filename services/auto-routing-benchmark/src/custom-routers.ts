@@ -24,7 +24,7 @@ import {
   type GatewayCustomRouterEntry,
 } from '@kilocode/auto-routing-contracts';
 import type * as z from 'zod';
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import { benchmarkProfiles } from './db-schema';
 import {
@@ -186,6 +186,85 @@ export type ResolvedCustomRouterEntry =
       currentTarget: string | null;
     };
 
+type ProfileReadinessRow = Pick<
+  ProfileRow,
+  | 'model'
+  | 'router'
+  | 'variant'
+  | 'engine_identity'
+  | 'repetitions'
+  | 'status'
+  | 'run_id'
+  | 'completed_at'
+  | 'updated_at'
+>;
+
+/** Selects only the columns readiness resolution reads, for ready rows of the wanted pairs. */
+async function loadReadyProfileRowsForPairs(
+  db: D1Database,
+  router: AutoRouter,
+  pairs: readonly BenchmarkPair[]
+): Promise<ProfileReadinessRow[]> {
+  const models = [...new Set(pairs.map(pair => pair.model))];
+  if (models.length === 0) return [];
+  const wanted = new Set(pairs.map(benchmarkPairKey));
+  const rows: ProfileReadinessRow[] = [];
+  for (let offset = 0; offset < models.length; offset += 50) {
+    const chunk = models.slice(offset, offset + 50);
+    const chunkRows = await drizzle(db)
+      .select({
+        model: benchmarkProfiles.model,
+        router: benchmarkProfiles.router,
+        variant: benchmarkProfiles.variant,
+        engine_identity: benchmarkProfiles.engine_identity,
+        repetitions: benchmarkProfiles.repetitions,
+        status: benchmarkProfiles.status,
+        run_id: benchmarkProfiles.run_id,
+        completed_at: benchmarkProfiles.completed_at,
+        updated_at: benchmarkProfiles.updated_at,
+      })
+      .from(benchmarkProfiles)
+      .where(
+        and(
+          eq(benchmarkProfiles.router, router),
+          inArray(benchmarkProfiles.model, chunk),
+          eq(benchmarkProfiles.status, 'ready')
+        )
+      );
+    rows.push(...chunkRows);
+  }
+  return rows.filter(row =>
+    wanted.has(benchmarkPairKey({ model: row.model, variant: variantFromStorage(row.variant) }))
+  );
+}
+
+/** Distinct ready pairs with a measuring run for the given `measuredAs` models. */
+async function loadReadyLinkedPairs(
+  db: D1Database,
+  router: AutoRouter,
+  models: readonly string[]
+): Promise<Set<string>> {
+  const keys = new Set<string>();
+  for (let offset = 0; offset < models.length; offset += 50) {
+    const chunk = models.slice(offset, offset + 50);
+    const rows = await drizzle(db)
+      .selectDistinct({ model: benchmarkProfiles.model, variant: benchmarkProfiles.variant })
+      .from(benchmarkProfiles)
+      .where(
+        and(
+          eq(benchmarkProfiles.router, router),
+          inArray(benchmarkProfiles.model, chunk),
+          eq(benchmarkProfiles.status, 'ready'),
+          isNotNull(benchmarkProfiles.run_id)
+        )
+      );
+    for (const row of rows) {
+      keys.add(benchmarkPairKey({ model: row.model, variant: variantFromStorage(row.variant) }));
+    }
+  }
+  return keys;
+}
+
 export async function resolveCustomRouterEntries(
   entries: readonly CustomRouterEntry[],
   clientEvalEntryKeys: readonly string[],
@@ -196,6 +275,20 @@ export async function resolveCustomRouterEntries(
     ? await fetchCachedCustomRouterCatalog(source.catalogEnv, source.fetchImpl)
     : null;
   const clientEval = new Set(clientEvalEntryKeys);
+  const isClientEntry = (entry: CustomRouterEntry) =>
+    entry.kind === 'client' || clientEval.has(customRouterEntryKey(entry));
+  const measuredAsModels = [
+    ...new Set(
+      entries.flatMap(entry => {
+        const measuredAs = isClientEntry(entry) ? entry.measuredAs : undefined;
+        return measuredAs ? [measuredAs] : [];
+      })
+    ),
+  ];
+  const readyLinkedPairs =
+    measuredAsModels.length > 0
+      ? await loadReadyLinkedPairs(profiles.db, profiles.router, measuredAsModels)
+      : new Set<string>();
   const resolved = await Promise.all(
     entries.map(async (entry): Promise<ResolvedCustomRouterEntry> => {
       const servingPin = entry.kind === 'gateway' ? (entry.servingPin ?? null) : null;
@@ -217,20 +310,10 @@ export async function resolveCustomRouterEntries(
         if (!measuredAs) return { measuredBy: 'client', entry, variants };
         // Same-name variants link only when the platform has measured them: the catalog lists
         // variants it has not benchmarked yet, and those stay on the owner's client eval.
-        const measuredRows = await loadProfileRowsForPairs(
-          profiles.db,
-          profiles.router,
-          variants.map(variant => ({ model: measuredAs, variant }))
-        );
         const linkedVariants = new Map(
           variants
             .filter(variant =>
-              measuredRows.some(
-                row =>
-                  row.status === 'ready' &&
-                  row.run_id !== null &&
-                  variantFromStorage(row.variant) === variant
-              )
+              readyLinkedPairs.has(benchmarkPairKey({ model: measuredAs, variant }))
             )
             .map(variant => [variant, { model: measuredAs, variant }] as const)
         );
@@ -276,7 +359,8 @@ export function newestReadyMeasurement<T extends { status: string }>(
   return current ? { row: current, stale: false } : null;
 }
 
-const platformMeasuredAt = (row: ProfileRow) => row.completed_at ?? row.updated_at;
+const platformMeasuredAt = (row: Pick<ProfileRow, 'completed_at' | 'updated_at'>) =>
+  row.completed_at ?? row.updated_at;
 const clientMeasuredAt = (row: ClientProfileRow) => row.updated_at;
 
 function clientProfileComplete(router: AutoRouter, repetitions: number) {
@@ -294,8 +378,10 @@ function clientCandidatePricing(pricing: ClientModelPricing | null): CandidatePr
   };
 }
 
-function groupPlatformRows(rows: readonly ProfileRow[]): Map<string, ProfileRow[]> {
-  const byPair = new Map<string, ProfileRow[]>();
+function groupPlatformRows<T extends { model: string; variant: string }>(
+  rows: readonly T[]
+): Map<string, T[]> {
+  const byPair = new Map<string, T[]>();
   for (const row of rows) {
     const key = benchmarkPairKey({ model: row.model, variant: variantFromStorage(row.variant) });
     const list = byPair.get(key);
@@ -362,7 +448,7 @@ async function resolveReadyPlatformRows(
   db: D1Database,
   current: CurrentProfileContext,
   resolved: readonly ResolvedCustomRouterEntry[],
-  platformRows: ReadonlyMap<string, ProfileRow[]>
+  platformRows: ReadonlyMap<string, readonly ProfileReadinessRow[]>
 ): Promise<ReadyPlatformRow[]> {
   const sources: (Omit<ReadyPlatformRow, 'candidate'> & { pinned: boolean })[] = [];
   for (const item of resolved) {
@@ -592,25 +678,25 @@ export async function assembleCustomRouterTable(
     entry: ready.measured,
     runId: ready.runId,
   }));
-  const [allPlatformSummaries, allPlatformCases, clientCases] = await Promise.all([
+  // Same route-scoped rule as the platform table (src/probe/eligibility.ts): a platform pair
+  // whose run lacks complete probe results keeps every route the owner chose except the
+  // agentic ones, and a route it alone covered is omitted from this sparse table.
+  const probesActive =
+    context.baseRouter === 'efficient' && ACTIVE_MEASUREMENT_REVISION >= PROBE_REVISION;
+  const [allPlatformSummaries, allPlatformCases, clientCases, ineligible] = await Promise.all([
     getSummariesForRuns(db, [...new Set([...measuredReadies, ...linkedReady].map(r => r.runId))]),
     getRoutingCaseResultsForEntries(db, [...measuredReadies, ...linkedReady]),
     getClientRoutingCaseResults(
       db,
       clientReady.map(r => r.profile)
     ),
+    probesActive
+      ? pairsMissingProbeResults(db, {
+          entries: [...measuredReadies, ...linkedReady],
+          revision: PROBE_REVISION,
+        })
+      : Promise.resolve(new Set<string>()),
   ]);
-  // Same route-scoped rule as the platform table (src/probe/eligibility.ts): a platform pair
-  // whose run lacks complete probe results keeps every route the owner chose except the
-  // agentic ones, and a route it alone covered is omitted from this sparse table.
-  const probesActive =
-    context.baseRouter === 'efficient' && ACTIVE_MEASUREMENT_REVISION >= PROBE_REVISION;
-  const ineligible = probesActive
-    ? await pairsMissingProbeResults(db, {
-        entries: [...measuredReadies, ...linkedReady],
-        revision: PROBE_REVISION,
-      })
-    : new Set<string>();
   const platformSummaries = dropIneligibleAgenticSummaries(allPlatformSummaries, ineligible);
   const platformCases = dropIneligibleAgenticResults(allPlatformCases, ineligible);
   // A pool holding both an alias and its concrete target resolves both to one measured pair. The
@@ -907,22 +993,24 @@ export async function lookupCustomRouterStatuses(
   const platformRows = loaded.platformRows;
   // Read-only: the cutover and this owner's live paid requests fence inert pending rows out of
   // the platform status predicates below. Neither read writes.
-  const cutoverAt = await readBenchmarkCutover(db);
-  const paidRequestedPairs = await listPaidRequestedPairs(db, {
-    ownerType: context.ownerType,
-    ownerId: context.ownerId,
-    router: context.baseRouter,
-    engineIdentity: current.engineIdentity,
-    models: [...new Set(platformPairs(resolved).map(pair => pair.model))],
-  });
-  const legacy = await readLegacyServingTargets(
-    db,
-    context,
-    context.baseRouter,
-    resolved
-      .filter(item => item.measuredBy === 'platform' && item.servingPin === null)
-      .map(item => item.entry.model)
-  );
+  const [cutoverAt, paidRequestedPairs, legacy] = await Promise.all([
+    readBenchmarkCutover(db),
+    listPaidRequestedPairs(db, {
+      ownerType: context.ownerType,
+      ownerId: context.ownerId,
+      router: context.baseRouter,
+      engineIdentity: current.engineIdentity,
+      models: [...new Set(platformPairs(resolved).map(pair => pair.model))],
+    }),
+    readLegacyServingTargets(
+      db,
+      context,
+      context.baseRouter,
+      resolved
+        .filter(item => item.measuredBy === 'platform' && item.servingPin === null)
+        .map(item => item.entry.model)
+    ),
+  ]);
   // Informational only: an unpinned alias reports what the old owner snapshot recorded, when it
   // names exactly one target. A pinned entry has authoritative data and reports none.
   const provenanceFor = (item: ResolvedCustomRouterEntry) => {
@@ -1049,18 +1137,30 @@ export async function computeCustomRouterReadinessVersion(
   context: CustomRouterBenchmarkContext,
   source: CatalogSource
 ): Promise<string> {
-  const { current, resolved, platformRows } = await loadCustomRouterMeasurements(
-    db,
-    config,
-    context,
-    source,
-    'skip'
+  const current = currentProfileContextFromConfig(config);
+  const clientEval = new Set(context.clientEvalEntryKeys);
+  const platformEntries = context.entries.filter(
+    entry => entry.kind === 'gateway' && !clientEval.has(customRouterEntryKey(entry))
   );
-  // Same candidate ids and source multiplicity the table's own version hash counts, so a
-  // fingerprint match means the ranked set is unchanged.
-  const contributors = (await resolveReadyPlatformRows(db, current, resolved, platformRows)).map(
-    ready => ({ runId: ready.runId, model: ready.candidate, variant: ready.pair.variant })
-  );
+  // Client-only pools have no platform-measured contributor, so readiness needs neither the
+  // catalog nor any D1 read.
+  let contributors: { runId: string; model: string; variant: string | null }[] = [];
+  if (platformEntries.length > 0) {
+    const { resolved } = await resolveCustomRouterEntries(platformEntries, [], source, {
+      db,
+      router: context.baseRouter,
+    });
+    const rows = await loadReadyProfileRowsForPairs(
+      db,
+      context.baseRouter,
+      platformPairs(resolved)
+    );
+    // Same candidate ids and source multiplicity the table's own version hash counts, so a
+    // fingerprint match means the ranked set is unchanged.
+    contributors = (
+      await resolveReadyPlatformRows(db, current, resolved, groupPlatformRows(rows))
+    ).map(ready => ({ runId: ready.runId, model: ready.candidate, variant: ready.pair.variant }));
+  }
   const policy = resolveEffectivePolicy(config);
   return computeRegistryRoutingTableVersion(contributors, {
     router: context.baseRouter,

@@ -20,6 +20,7 @@ import {
   invalidateCustomRouterCatalogCache,
   lookupCustomRouterBlockers,
   lookupCustomRouterStatuses,
+  resolveCustomRouterEntries,
 } from './custom-routers';
 import { DECIDER_CASES } from './datasets/decider-cases';
 import { computeEngineIdentity } from './run';
@@ -2204,5 +2205,130 @@ describe('remote model catalog cache', () => {
     });
     expect(first.calls()).toBe(2);
     expect(second.calls()).toBe(1);
+  });
+
+  it('computes client-only readiness without fetching the catalog or reading D1', async () => {
+    const queries: string[] = [];
+    const capture = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (sql: string) => {
+            queries.push(sql);
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    let catalogFetches = 0;
+    const context: CustomRouterBenchmarkContext = {
+      ...clientOnly,
+      entries: [{ ...localModel, variants: [], measuredAs: 'vendor/gw' }],
+    };
+    const version = await computeCustomRouterReadinessVersion(capture, CONFIG, context, {
+      catalogEnv: { KILO_WEB_API_BASE_URL: 'https://app.test' },
+      fetchImpl: (async () => {
+        catalogFetches += 1;
+        return Response.json({ data: [] });
+      }) as typeof fetch,
+    });
+    expect(catalogFetches).toBe(0);
+    expect(queries.filter(query => /benchmark_profiles/i.test(query))).toEqual([]);
+    expect(version).toBeTruthy();
+  });
+
+  it('reads only ready readiness columns without touching client profile tables', async () => {
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
+          status, run_id, requested_at, updated_at, completed_at, platform_requested, user_requested)
+         VALUES ('efficient', 'vendor/gw', '', ?, 3, 'ready', 'run-gw', '2026-10-01',
+           '2026-10-01', '2026-10-01', 0, 1)`
+      )
+      .run(ENGINE);
+    const queries: string[] = [];
+    const binds: unknown[] = [];
+    const capture = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (sql: string) => {
+            queries.push(sql);
+            const stmt = target.prepare(sql);
+            return new Proxy(stmt, {
+              get(statement, key) {
+                if (key === 'bind') {
+                  return (...args: unknown[]) => {
+                    binds.push(...args);
+                    return statement.bind(...args);
+                  };
+                }
+                const value = Reflect.get(statement, key);
+                return typeof value === 'function' ? value.bind(statement) : value;
+              },
+            });
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    await computeCustomRouterReadinessVersion(capture, CONFIG, withGateway, source);
+    const profileQueries = queries.filter(query => /benchmark_profiles/i.test(query));
+    expect(profileQueries).toHaveLength(1);
+    const query = profileQueries[0] ?? '';
+    expect(binds).toContain('ready');
+    expect(query).not.toMatch(/failure_reason|client_profiles|\*/i);
+    for (const column of [
+      'model',
+      'router',
+      'variant',
+      'engine_identity',
+      'repetitions',
+      'status',
+      'run_id',
+      'completed_at',
+      'updated_at',
+    ]) {
+      expect(query).toContain(column);
+    }
+  });
+
+  it('batches measuredAs profile lookups into one query across entries', async () => {
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
+          status, run_id, requested_at, updated_at, completed_at, platform_requested, user_requested)
+         VALUES ('efficient', 'vendor/a', 'low', ?, 3, 'ready', 'run-a', '2026-10-01',
+           '2026-10-01', '2026-10-01', 0, 1)`
+      )
+      .run(ENGINE);
+    const queries: string[] = [];
+    const capture = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (sql: string) => {
+            queries.push(sql);
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const { resolved } = await resolveCustomRouterEntries(
+      [
+        { ...localModel, variants: ['low'], measuredAs: 'vendor/a' },
+        { ...localModel, model: 'other:7b', variants: ['low'], measuredAs: 'vendor/b' },
+      ],
+      [],
+      source,
+      { db: capture, router: 'efficient' }
+    );
+    expect(queries.filter(query => /benchmark_profiles/i.test(query))).toHaveLength(1);
+    const linked = (item: (typeof resolved)[number] | undefined) =>
+      item?.measuredBy === 'client' ? [...(item.linkedVariants?.keys() ?? [])] : null;
+    expect(linked(resolved[0])).toEqual(['low']);
+    expect(linked(resolved[1])).toEqual([]);
   });
 });

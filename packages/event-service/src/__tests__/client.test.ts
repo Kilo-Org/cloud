@@ -346,6 +346,37 @@ describe('EventServiceClient', () => {
     }
   });
 
+  it('treats a rejected unauthorized handler as a terminal auth failure', async () => {
+    vi.useFakeTimers();
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const refusedFetch = vi.fn(async () => new Response(null, { status: 401 }));
+      vi.stubGlobal('fetch', refusedFetch);
+      const onUnauthorized = vi.fn(async () => {
+        throw new Error('token refresh failed');
+      });
+
+      const client = new EventServiceClient({
+        url: 'ws://localhost:8080',
+        getToken: () => Promise.resolve('h.p.s'),
+        onUnauthorized,
+      });
+
+      await client.connect();
+
+      expect(onUnauthorized).toHaveBeenCalledTimes(1);
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(client.isConnected()).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(refusedFetch).toHaveBeenCalledTimes(1);
+      expect(allMockWs).toHaveLength(0);
+    } finally {
+      log.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('stops after a refused connection ticket when no unauthorized handler is configured', async () => {
     vi.useFakeTimers();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -700,6 +731,130 @@ describe('EventServiceClient', () => {
       });
     }
     expect(received).toHaveLength(0);
+  });
+
+  it('ignores a stale connect failure after a newer connect succeeds', async () => {
+    vi.useFakeTimers();
+    try {
+      let rejectStaleToken!: (reason?: unknown) => void;
+      const staleToken = new Promise<string>((_resolve, reject) => {
+        rejectStaleToken = reject;
+      });
+      let tokenCalls = 0;
+      const getToken = vi.fn(() => {
+        tokenCalls += 1;
+        return tokenCalls === 1 ? staleToken : Promise.resolve('fresh.token.sig');
+      });
+      const client = new EventServiceClient({
+        url: 'ws://localhost:8080',
+        getToken,
+      });
+
+      const staleConnect = client.connect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getToken).toHaveBeenCalledTimes(1);
+
+      await client.connect();
+      expect(client.isConnected()).toBe(true);
+      expect(allMockWs).toHaveLength(1);
+      const ws = lastMockWs;
+
+      rejectStaleToken(new Error('stale token fetch failed'));
+      await staleConnect;
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(allMockWs).toHaveLength(1);
+      expect(allMockWs[0]).toBe(ws);
+      expect(ws.readyState).toBe(1);
+      expect(client.isConnected()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores a stale reconnect failure after a newer connect succeeds', async () => {
+    vi.useFakeTimers();
+    try {
+      let rejectReconnectToken!: (reason?: unknown) => void;
+      const reconnectToken = new Promise<string>((_resolve, reject) => {
+        rejectReconnectToken = reject;
+      });
+      let tokenCalls = 0;
+      const getToken = vi.fn(() => {
+        tokenCalls += 1;
+        if (tokenCalls === 2) return reconnectToken;
+        return Promise.resolve(`token-${tokenCalls}`);
+      });
+      const client = new EventServiceClient({
+        url: 'ws://localhost:8080',
+        getToken,
+      });
+
+      await client.connect();
+      expect(allMockWs).toHaveLength(1);
+      lastMockWs.triggerClose();
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(getToken).toHaveBeenCalledTimes(2);
+      expect(allMockWs).toHaveLength(1);
+
+      await client.connect();
+      expect(client.isConnected()).toBe(true);
+      expect(getToken).toHaveBeenCalledTimes(3);
+      expect(allMockWs).toHaveLength(2);
+      const ws = lastMockWs;
+
+      rejectReconnectToken(new Error('stale reconnect failed'));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(allMockWs).toHaveLength(2);
+      expect(lastMockWs).toBe(ws);
+      expect(ws.readyState).toBe(1);
+      expect(client.isConnected()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts a superseded handshake and clears only its timer', async () => {
+    vi.useFakeTimers();
+    try {
+      const WebSocketMock = function (url: string, protocols?: string | string[]) {
+        lastMockWs = new MockWebSocket(url, protocols);
+        allMockWs.push(lastMockWs);
+        lastMockWs.readyState = 0; // CONNECTING, opened manually below
+        return lastMockWs;
+      };
+      WebSocketMock.OPEN = 1;
+      WebSocketMock.CLOSING = 2;
+      WebSocketMock.CLOSED = 3;
+      vi.stubGlobal('WebSocket', WebSocketMock);
+
+      const client = makeClient();
+      const firstConnect = client.connect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(allMockWs).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(1);
+
+      const secondConnect = client.connect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(allMockWs).toHaveLength(2);
+      // The superseded attempt's handshake timer must be cleared so only the
+      // new attempt's timer remains armed.
+      expect(vi.getTimerCount()).toBe(1);
+
+      allMockWs[1]!.readyState = 1;
+      allMockWs[1]!.triggerOpen();
+      await Promise.all([firstConnect, secondConnect]);
+
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(allMockWs).toHaveLength(2);
+      expect(allMockWs[0]!.closeReason).toBeUndefined();
+      expect(allMockWs[1]!.closeCode).toBeUndefined();
+      expect(allMockWs[1]!.readyState).toBe(1);
+      expect(client.isConnected()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('exports HandshakeTimeoutError', () => {

@@ -113,8 +113,7 @@ export class EventServiceClient {
   // intervals do not re-send identical ack frames.
   private lastSentAckSeq = -1;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
-  private handshakeTimer: ReturnType<typeof setTimeout> | null = null;
-  private abortHandshake: ((err: Error) => void) | null = null;
+  private pendingHandshakeAborts = new Set<(err: Error) => void>();
 
   constructor(config: EventServiceConfig) {
     this.url = config.url;
@@ -123,7 +122,7 @@ export class EventServiceClient {
   }
 
   async connect(): Promise<void> {
-    this.generation++;
+    const gen = ++this.generation;
     this.destroyed = false;
     this.reconnectAttempts = 0;
     this.authRecoveryAttempts = 0;
@@ -134,16 +133,19 @@ export class EventServiceClient {
     try {
       await this.connectOnce();
     } catch (err) {
-      if (await this.handleAuthFailure(err)) return;
-      if (!this.destroyed) {
-        this.scheduleReconnect();
-      }
+      if (gen !== this.generation || this.destroyed) return;
+      if (await this.handleAuthFailure(err, gen)) return;
+      if (gen !== this.generation || this.destroyed) return;
+      this.scheduleReconnect();
     }
   }
 
-  private async handleAuthFailure(err: unknown): Promise<boolean> {
+  private async handleAuthFailure(err: unknown, gen: number): Promise<boolean> {
     if (!(err instanceof WebSocketAuthError)) {
       return false;
+    }
+    if (gen !== this.generation || this.destroyed) {
+      return true;
     }
 
     // Without a handler no consumer can refresh the credential, so a refused
@@ -159,8 +161,21 @@ export class EventServiceClient {
       return true;
     }
 
-    const decision = await this.onUnauthorized();
-    if (decision === 'stop' || this.destroyed) {
+    let decision: 'retry' | 'stop' | void;
+    try {
+      decision = await this.onUnauthorized();
+    } catch (error) {
+      if (gen !== this.generation || this.destroyed) {
+        return true;
+      }
+      console.error('[event-service] onUnauthorized handler failed', error);
+      this.stopAfterUnauthorized();
+      return true;
+    }
+    if (gen !== this.generation || this.destroyed) {
+      return true;
+    }
+    if (decision === 'stop') {
       this.stopAfterUnauthorized();
       return true;
     }
@@ -180,6 +195,9 @@ export class EventServiceClient {
 
   private async connectOnce(): Promise<void> {
     const gen = this.generation;
+
+    // Abort any handshake from a superseded attempt before closing its socket.
+    this.abortPendingHandshakes(new Error('connection superseded'));
 
     // Close any existing socket to avoid leaking connections.
     if (this.ws) {
@@ -204,24 +222,32 @@ export class EventServiceClient {
       // WebSocket 'error' event, and disconnect() can all try to settle
       // this promise.
       let settled = false;
+      let handshakeTimer: ReturnType<typeof setTimeout> | null = null;
       const settleResolve = (): void => {
         if (settled) return;
         settled = true;
-        this.clearHandshakeTimer();
-        this.abortHandshake = null;
+        if (handshakeTimer !== null) {
+          clearTimeout(handshakeTimer);
+          handshakeTimer = null;
+        }
+        this.pendingHandshakeAborts.delete(abortHandshake);
         resolve();
       };
       const settleReject = (err: Error): void => {
         if (settled) return;
         settled = true;
-        this.clearHandshakeTimer();
-        this.abortHandshake = null;
+        if (handshakeTimer !== null) {
+          clearTimeout(handshakeTimer);
+          handshakeTimer = null;
+        }
+        this.pendingHandshakeAborts.delete(abortHandshake);
         reject(err);
       };
-      this.abortHandshake = settleReject;
+      const abortHandshake = (err: Error): void => settleReject(err);
+      this.pendingHandshakeAborts.add(abortHandshake);
 
-      this.handshakeTimer = setTimeout(() => {
-        this.handshakeTimer = null;
+      handshakeTimer = setTimeout(() => {
+        handshakeTimer = null;
         if (this.ws === ws) {
           // Close the stalled socket. The 'close' listener will fire and
           // call scheduleReconnect(); scheduleReconnect() guards against
@@ -268,7 +294,7 @@ export class EventServiceClient {
         if (this.ws !== ws) return;
         this.connected = false;
         this.stopPing();
-        this.clearHandshakeTimer();
+        settleReject(new Error('WebSocket connection closed'));
         this.clearPendingContextTransitions();
         if (!this.destroyed) {
           this.scheduleReconnect();
@@ -288,10 +314,9 @@ export class EventServiceClient {
     });
   }
 
-  private clearHandshakeTimer(): void {
-    if (this.handshakeTimer !== null) {
-      clearTimeout(this.handshakeTimer);
-      this.handshakeTimer = null;
+  private abortPendingHandshakes(err: Error): void {
+    for (const abort of [...this.pendingHandshakeAborts]) {
+      abort(err);
     }
   }
 
@@ -302,12 +327,9 @@ export class EventServiceClient {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    this.clearHandshakeTimer();
-    // If a connect handshake is still in flight, reject it so callers
+    // If any connect handshakes are still in flight, reject them so callers
     // awaiting connect() don't hang forever.
-    if (this.abortHandshake) {
-      this.abortHandshake(new Error('disconnected'));
-    }
+    this.abortPendingHandshakes(new Error('disconnected'));
     if (this.ws) {
       this.ws.close();
       this.ws = null;
@@ -572,17 +594,17 @@ export class EventServiceClient {
     this.reconnectAttempts++;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      this.generation++;
+      const gen = ++this.generation;
       this.connectOnce().catch(err => {
-        void this.handleReconnectFailure(err);
+        void this.handleReconnectFailure(err, gen);
       });
     }, delay);
   }
 
-  private async handleReconnectFailure(err: unknown): Promise<void> {
-    if (await this.handleAuthFailure(err)) return;
-    if (!this.destroyed) {
-      this.scheduleReconnect();
-    }
+  private async handleReconnectFailure(err: unknown, gen: number): Promise<void> {
+    if (gen !== this.generation || this.destroyed) return;
+    if (await this.handleAuthFailure(err, gen)) return;
+    if (gen !== this.generation || this.destroyed) return;
+    this.scheduleReconnect();
   }
 }

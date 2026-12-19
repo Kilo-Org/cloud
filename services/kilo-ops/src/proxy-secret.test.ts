@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   GRAFANA_PROXY_SECRET_HEADER,
   deriveGrafanaProxySecret,
+  fingerprintGrafanaProxySecret,
   withGrafanaProxySecret,
 } from './proxy-secret';
 
@@ -14,6 +15,22 @@ describe('deriveGrafanaProxySecret', () => {
 
     expect(await deriveGrafanaProxySecret('synthetic-key')).toBe(expected);
     expect(await deriveGrafanaProxySecret('synthetic-key')).not.toBe('synthetic-key');
+  });
+});
+
+describe('fingerprintGrafanaProxySecret', () => {
+  it('identifies the start secret without reusing the header derivation', async () => {
+    const expected = createHash('sha256')
+      .update('kilo-ops-grafana-proxy-fingerprint:synthetic-key')
+      .digest('hex');
+
+    expect(await fingerprintGrafanaProxySecret('synthetic-key')).toBe(expected);
+    expect(await fingerprintGrafanaProxySecret('synthetic-key')).not.toBe(
+      await deriveGrafanaProxySecret('synthetic-key')
+    );
+    expect(await fingerprintGrafanaProxySecret('synthetic-key')).not.toBe(
+      await fingerprintGrafanaProxySecret('other-key')
+    );
   });
 });
 

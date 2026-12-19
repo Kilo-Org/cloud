@@ -122,4 +122,26 @@ describe('discovery redirect with an existing OAuth client registration', () => 
     expect(seen.length).toBeGreaterThan(0);
     expect(seen.every(redirect => redirect === 'manual')).toBe(true);
   });
+
+  it('omits ambient credentials on every sign-in request', async () => {
+    const served = await serveOAuth();
+    const seen: (string | undefined)[] = [];
+    const { authProvider } = await registeredProvider();
+    await run(
+      Effect.flip(
+        remoteMcpSignIn(oauthServerFor(served.url), {
+          fetch: async (_url, init) => {
+            seen.push(init?.credentials);
+            return new Response('', {
+              status: 302,
+              headers: { location: 'https://elsewhere.test/' },
+            });
+          },
+          authProvider,
+        })
+      )
+    );
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every(credentials => credentials === 'omit')).toBe(true);
+  });
 });

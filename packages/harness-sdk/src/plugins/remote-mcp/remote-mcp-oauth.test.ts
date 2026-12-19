@@ -30,6 +30,17 @@ const replyFrom = (url: string): Response => {
   return response;
 };
 
+const redirectStatusOutcomes = async (deadline: Deadline): Promise<boolean[]> => {
+  const opaque = new Response('', { status: 200 });
+  Object.defineProperty(opaque, 'type', { value: 'opaqueredirect' });
+  const statuses = [300, 301, 303, 307, 308];
+  return Promise.all([
+    rejectedByRedirect(deadline, redirectResponse('https://elsewhere.test/')),
+    ...statuses.map(status => rejectedByRedirect(deadline, new Response('', { status }))),
+    rejectedByRedirect(deadline, opaque),
+  ]);
+};
+
 describe('signing in to an OAuth server', () => {
   it('is asked for before a person has signed in', async () => {
     const served = await serveOAuth();
@@ -85,18 +96,28 @@ describe('outbound redirect replies', () => {
     expect(seen).toEqual(['manual']);
   });
 
+  it('omits ambient credentials and overrides a caller asking to include them', async () => {
+    const seen: (string | undefined)[] = [];
+    const host = {
+      fetch: async (_url: string | URL, init?: { readonly credentials?: string }) => {
+        seen.push(init?.credentials);
+        return new Response('{}', { status: 200 });
+      },
+    };
+    const deadline = makeDeadline(1_000, { aborted: false });
+    try {
+      await bounded(host, deadline)('https://example.test/mcp', { credentials: 'include' });
+    } finally {
+      deadline.stop();
+    }
+    expect(seen).toEqual(['omit']);
+  });
+
   it('rejects a 3xx reply and an opaque redirect', async () => {
     const deadline = makeDeadline(1_000, { aborted: false });
     try {
-      const statuses = [300, 301, 303, 307, 308];
-      const outcomes = await Promise.all([
-        rejectedByRedirect(deadline, redirectResponse('https://elsewhere.test/')),
-        ...statuses.map(status => rejectedByRedirect(deadline, new Response('', { status }))),
-      ]);
-      expect(outcomes).toEqual([true, ...statuses.map(() => true)]);
-      const opaque = new Response('', { status: 200 });
-      Object.defineProperty(opaque, 'type', { value: 'opaqueredirect' });
-      expect(await rejectedByRedirect(deadline, opaque)).toBe(true);
+      const outcomes = await redirectStatusOutcomes(deadline);
+      expect(outcomes).toEqual([true, true, true, true, true, true, true]);
     } finally {
       deadline.stop();
     }

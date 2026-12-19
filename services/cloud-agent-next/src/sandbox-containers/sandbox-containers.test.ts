@@ -33,6 +33,7 @@ import {
   PREVIEW_MARKER_PORT_HEADER,
 } from '../shared/preview-headers.js';
 import type { Env } from '../types.js';
+import { createCloudflareContainersProviderAdapter } from '../sandbox-control/cloudflare-containers-provider.js';
 import type { ContainersOutboundProps } from './containers-outbound.js';
 import { encodeCloudflareProviderRef } from '../sandbox-control/provider-ref.js';
 import { retryableMethodNames } from '../utils/retryable-registry.js';
@@ -2723,6 +2724,70 @@ describe('SandboxContainers outbound credential target', () => {
 });
 
 describe('SandboxContainers stop', () => {
+  it('refuses a fence whose supplied provider reference names a different allocation', async () => {
+    const sandboxId = 'synthetic-sandbox';
+    const stop = vi.fn().mockResolvedValue('terminal');
+    const adapter = createCloudflareContainersProviderAdapter({
+      logicalSandboxId: sandboxId,
+      allocationName: sandboxId,
+      getContainer: () => ({ stop }) as unknown as DurableObjectStub<SandboxContainers>,
+    });
+    const reference = (instanceId: string) =>
+      encodeCloudflareProviderRef({ sandboxId, containment: false, instanceId });
+    const intent = { intentId: REF_A, createdAt: Date.now(), allocationName: sandboxId };
+    await expect(adapter.fenceAndStop?.(reference(REF_B), intent)).resolves.toBe('retryable');
+    expect(stop).not.toHaveBeenCalled();
+    await expect(adapter.fenceAndStop?.(null, intent)).resolves.toBe('terminal');
+    expect(stop).toHaveBeenCalledExactlyOnceWith(reference(REF_A), true);
+  });
+
+  it('durably fences an exact late launch without stopping its replacement', async () => {
+    const { instance, reconstruct, container, readRecord } = setup({
+      record: { ...idleRecord, state: 'running', allocationRef: REF_B },
+      running: true,
+    });
+    await expect(instance.stop(REF_A, true)).resolves.toBe('terminal');
+    await expect(launch(reconstruct(), REF_A)).rejects.toThrow();
+    expect(container.destroyCalls).toBe(0);
+    expect(readRecord().allocationRef).toBe(REF_B);
+    await expect(reconstruct().stop(REF_B, true)).resolves.toBe('terminal');
+    expect(container.destroyCalls).toBe(1);
+    await expect(launch(reconstruct(), REF_B)).rejects.toThrow();
+  });
+
+  it('blocks launches durably at fence capacity without stopping a different allocation', async () => {
+    const { instance, reconstruct, container, storage, readRecord, setPutGate } = setup();
+    for (let i = 0; i < 255; i++) storage.map.set(`fenced_allocation:retired-${i}`, true);
+    await expect(instance.stop(REF_A, true)).resolves.toBe('terminal');
+    await expect(reconstruct().stop(REF_A, true)).resolves.toBe('terminal');
+    await expect(launch(reconstruct(), REF_A)).rejects.toMatchObject({
+      code: 'allocation_conflict',
+    });
+    await expect(launch(reconstruct(), REF_B)).resolves.toMatchObject({ started: true });
+
+    const overflowRef = 'overflow-ref';
+    setPutGate(() => 'fail');
+    await expect(reconstruct().stop(overflowRef, true)).rejects.toThrow('storage put failed');
+    await expect(reconstruct().stop(overflowRef, true)).resolves.toBe('terminal');
+    await expect(launch(reconstruct(), overflowRef)).resolves.toMatchObject({
+      started: false,
+      startupFailure: 'cleanup_required',
+    });
+    expect(container.destroyCalls).toBe(0);
+    expect(readRecord().allocationRef).toBe(REF_B);
+
+    await expect(reconstruct().stop(REF_B, true)).resolves.toBe('terminal');
+    expect(container.destroyCalls).toBe(1);
+    await expect(launch(reconstruct(), 'new-ref')).resolves.toMatchObject({
+      started: false,
+      startupFailure: 'cleanup_required',
+    });
+    expect(container.startCalls).toHaveLength(1);
+    expect(
+      [...storage.map.keys()].filter(key => key.startsWith('fenced_allocation:'))
+    ).toHaveLength(256);
+  });
+
   it('destroys without snapshotting and keeps an already stored snapshot untouched', async () => {
     const { instance, container, readRecord } = setup({
       record: {

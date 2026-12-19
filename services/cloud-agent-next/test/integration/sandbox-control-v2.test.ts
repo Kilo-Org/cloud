@@ -527,25 +527,35 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     }
   );
 
-  it('fails a resumed launch that requires repair without confirming its stop', async () => {
-    const provider = createFakeProvider({ gateStop: true });
-    const stub = await startAllocation(provider, { preparingRoute: 'waiting' });
-    await awaitStarting(provider, stub);
-    provider.adapter.reconcileLaunch = async () => {
-      throw new ProviderCreationError('cleanup_required');
-    };
-    await runAlarm(stub);
-    await waitFor(() => expect(provider.stopCalls).toHaveLength(1));
-    expect((await stub.status({ sessionId: 'waiting' })).view).toMatchObject({
-      state: 'failed',
-      reason: 'provider_cleanup_required',
-    });
-    expect(await readState(stub)).toMatchObject({
-      kind: 'stopping',
-      providerRef: provider.refs[0],
-    });
-    expect(provider.createCalls).toBe(1);
-  });
+  it.each(['initial', 'resumed'] as const)(
+    'fails an %s launch that requires repair without confirming its stop',
+    async phase => {
+      const provider = createFakeProvider({ gateStop: true });
+      if (phase === 'initial') {
+        provider.adapter.launch = async () => {
+          throw new ProviderCreationError('cleanup_required');
+        };
+      }
+      const stub = await startAllocation(provider, { preparingRoute: 'waiting' });
+      if (phase === 'resumed') {
+        await awaitStarting(provider, stub);
+        provider.adapter.reconcileLaunch = async () => {
+          throw new ProviderCreationError('cleanup_required');
+        };
+        await runAlarm(stub);
+      }
+      await waitFor(() => expect(provider.stopCalls).toHaveLength(1));
+      expect((await stub.status({ sessionId: 'waiting' })).view).toMatchObject({
+        state: 'failed',
+        reason: 'provider_cleanup_required',
+      });
+      expect(await readState(stub)).toMatchObject({
+        kind: 'stopping',
+        providerRef: provider.refs[0],
+      });
+      expect(provider.createCalls).toBe(1);
+    }
+  );
 
   it.each(['provider_lifetime_exhausted', 'byoc_aws_proxy_expired'] as const)(
     'arms a durable deadline and reports %s before cleanup',

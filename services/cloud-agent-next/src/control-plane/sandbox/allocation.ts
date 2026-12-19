@@ -141,9 +141,11 @@ export type AllocationEvent =
       at: number;
       allocationId: string;
       nextAllocationId: string;
-      /** Whether the routes table still has a pending attempt deadline. */
+      /** Whether a live route or workspace preparation is still waiting. */
       retryAllowed: boolean;
       retryDeadlineAt?: number;
+      retryBudgetExpired?: true;
+      fenceBeforeRetry?: true;
       launchFailure?: 'native_startup_probe_timeout' | 'launch_deadline';
       /**
        * The create failed in the runtime-release storage preflight, before any
@@ -191,6 +193,8 @@ export type AllocationEvent =
       allocationId: string | null;
       stopAttempt: number;
       confirmed: boolean;
+      providerFenced?: true;
+      retryCreate?: Extract<AllocationEvent, { type: 'create-failed' }>;
     }
   | {
       type: 'tick';
@@ -213,6 +217,7 @@ export type AllocationEffect =
  * inside the same attempt").
  */
 export const CREATE_ATTEMPT_LIMIT = 2;
+export const FACTORY_CREATE_RETRY = 'factory-create-retry-after-stop';
 
 /**
  * Retryable runtime startup failures one preparation attempt may spend inside
@@ -470,7 +475,14 @@ export function reduceAllocation(
       if (state.kind !== 'creating' || state.allocationId !== event.allocationId) {
         return { state, effects: NO_EFFECTS };
       }
-      const retry = createRetryPlan(state, event, timers);
+      const retry = event.retryBudgetExpired ? null : createRetryPlan(state, event, timers);
+      if (event.fenceBeforeRetry) {
+        return {
+          ...enterStopping(state, event.at, timers, 'sandbox_create_failed'),
+          ...(retry === null &&
+            event.retryAllowed && { routeFailure: 'sandbox_create_failed' as const }),
+        };
+      }
       if (retry === null) return exhaustedCreate(event.retryAllowed);
       // Nothing is in flight now, so the deadline is the retry pause; the tick
       // that reaches it starts the next attempt with a full create deadline.
@@ -575,11 +587,34 @@ export function reduceAllocation(
       if (event.stopAttempt !== state.stopAttempt || state.stopPending) {
         return { state, effects: NO_EFFECTS };
       }
-      if (event.confirmed)
+      if (event.confirmed) {
+        if (event.retryCreate) {
+          const retryEvent = event.retryCreate;
+          const retry = createRetryPlan(state, retryEvent, timers);
+          if (
+            retry === null ||
+            event.at + retry.pauseMs >= (retryEvent.retryDeadlineAt ?? Infinity)
+          ) {
+            return exhaustedCreate(true);
+          }
+          return {
+            state: {
+              ...initialAllocationState(),
+              kind: 'creating',
+              allocationId: retryEvent.nextAllocationId,
+              createAttempt: state.createAttempt,
+              createDeadlineAt: event.at + retry.pauseMs,
+              createStorageRetry: retry.storage,
+              startupFailureRetry: state.startupFailureRetry,
+            },
+            effects: NO_EFFECTS,
+          };
+        }
         return {
           state: { ...initialAllocationState(), startupFailureRetry: state.startupFailureRetry },
           effects: NO_EFFECTS,
         };
+      }
       return scheduleStopAttempt(state, event.at, timers);
     }
 

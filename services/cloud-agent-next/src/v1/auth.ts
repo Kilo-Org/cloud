@@ -567,10 +567,6 @@ export async function authenticateV1(
     logControlDiagnostic('cloud_agent_sandbox_v1_workflow_admitted', {
       route: diagnosticCause(routeId),
       actor: 'factory',
-      userId,
-      orgId,
-      grantId: sid,
-      activationVersion: factory.activationVersion,
     });
     return {
       ...common,

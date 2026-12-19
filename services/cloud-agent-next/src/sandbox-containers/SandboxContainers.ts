@@ -90,7 +90,7 @@ import {
   type CaptureRecord,
 } from './native-capture.js';
 import type { Env } from '../types.js';
-import type { ProviderStartupCommand } from '../sandbox-control/provider.js';
+import { ProviderCreationError, type ProviderStartupCommand } from '../sandbox-control/provider.js';
 import { EgressAuditRequestSchema, type GetEgressAuditInput } from '../shared/egress-audit.js';
 import { EgressAuditStore } from './egress-audit.js';
 import { nativeEgressAllowlistSchema } from '../sandbox-control/egress-policy.js';
@@ -143,7 +143,7 @@ export type ContainersLaunchResult = {
   startSource: ContainersStartSource;
   snapshotFailed?: true;
   snapshotFailureReason?: SnapshotStartFailureReason;
-  startupFailure?: 'native_startup_probe_timeout';
+  startupFailure?: 'native_startup_probe_timeout' | 'cleanup_required';
 };
 
 export type ContainersObservation = {
@@ -211,6 +211,9 @@ type DelayedSchedule<T> = {
 };
 
 const RECORD_KEY = 'containers:record:v1';
+const ALLOCATION_FENCE_PREFIX = 'fenced_allocation:';
+const LAUNCHES_FENCED_KEY = 'containers:launches-fenced:v1';
+const MAX_ALLOCATION_FENCES = 256;
 const CONTAINER_IMAGE = 'app';
 const RUNTIME_FREE_CONTAINER_IMAGE = 'runtime-free';
 
@@ -395,6 +398,12 @@ export class SandboxContainers extends DurableObject<Env> {
     egressAudit?: boolean;
   }): Promise<{ ref: string; stored: ContainersRecord }> {
     const ref = input.allocationRef;
+    if ((await this.ctx.storage.get(LAUNCHES_FENCED_KEY)) === true) {
+      throw new ProviderCreationError('cleanup_required');
+    }
+    if ((await this.ctx.storage.get(ALLOCATION_FENCE_PREFIX + ref)) === true) {
+      throw new ContainersAllocationConflictError(ref);
+    }
     let stored = await this.readRecord();
     if (stored.allocationRef === ref && stored.state === 'stopping') {
       throw new ContainersAllocationConflictError(ref);
@@ -424,11 +433,14 @@ export class SandboxContainers extends DurableObject<Env> {
     }
     input = this.withValidatedEgressAllowlist(input);
     return this.runLaunch(input.allocationRef, async signal => {
-      const { ref, stored } = await this.prepareLaunch(input);
-      signal.throwIfAborted();
       try {
+        const { ref, stored } = await this.prepareLaunch(input);
+        signal.throwIfAborted();
         return await this.launchEntry(stored, ref, input, signal);
       } catch (error) {
+        if (error instanceof ProviderCreationError && error.code === 'cleanup_required') {
+          return { started: false, startSource: 'image', startupFailure: error.code };
+        }
         if (!(error instanceof NativeStartupProbeTimeout)) throw error;
         return {
           started: false,
@@ -998,7 +1010,29 @@ export class SandboxContainers extends DurableObject<Env> {
     await billing?.billingForceStop(generation);
   }
 
-  async stop(allocationRef: string): Promise<'terminal' | 'retryable'> {
+  private async fenceAllocation(ref: string): Promise<void> {
+    const storage = this.ctx.storage;
+    const key = ALLOCATION_FENCE_PREFIX + ref;
+    if ((await storage.get(LAUNCHES_FENCED_KEY)) === true || (await storage.get(key)) === true)
+      return;
+    const retained = await storage.list({
+      prefix: ALLOCATION_FENCE_PREFIX,
+      limit: MAX_ALLOCATION_FENCES,
+    });
+    if (retained.size < MAX_ALLOCATION_FENCES) {
+      await storage.put(key, true);
+      return;
+    }
+    // A delayed launch can outlive any individual fence's retention window.
+    await storage.put(LAUNCHES_FENCED_KEY, true);
+    logControlDiagnostic(
+      'container_allocation_fence_capacity_reached',
+      { sandboxId: this.sandboxNameForLog(), limit: MAX_ALLOCATION_FENCES },
+      'warn'
+    );
+  }
+
+  async stop(allocationRef: string, fence = false): Promise<'terminal' | 'retryable'> {
     for (const pending of this.pendingStarts) {
       if (pending.allocationRef === allocationRef) {
         pending.controller.abort(new ContainersLaunchInterruptedError());
@@ -1006,6 +1040,7 @@ export class SandboxContainers extends DurableObject<Env> {
     }
     return this.runExclusive(async () => {
       const ref = allocationRef;
+      if (fence) await this.fenceAllocation(ref);
       const record = await this.readRecord();
       if (record.allocationRef === null) return stopPath('no_allocation', 'terminal');
       if (record.allocationRef !== ref && record.state !== 'stopping') {

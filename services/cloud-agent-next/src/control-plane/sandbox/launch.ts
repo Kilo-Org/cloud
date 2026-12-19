@@ -13,6 +13,12 @@ import {
   mintSandboxLaunchCredential,
 } from '../../sandbox-control/credential.js';
 import { diagnosticCause, logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
+import {
+  factoryProviderCallUnsettled,
+  recordFactoryAllocationDispatch,
+  recordFactoryAllocationStop,
+  trackFactoryProviderCall,
+} from './factory-allocation-evidence.js';
 import { downloadedStartup } from '../../sandbox-control/downloaded-startup.js';
 import {
   ProviderCreationError,
@@ -43,7 +49,12 @@ import {
   commitReadTimeoutSubtypeEnabled,
 } from '../../shared/runtime-environment.js';
 import type { AgentSandboxProvider } from '../../types.js';
-import { CREATE_ATTEMPT_LIMIT, type AllocationEvent, type AllocationState } from './allocation.js';
+import {
+  CREATE_ATTEMPT_LIMIT,
+  FACTORY_CREATE_RETRY,
+  type AllocationEvent,
+  type AllocationState,
+} from './allocation.js';
 import {
   clearNativeBillingAdmissionDeadline,
   nativeBillingAdmissionDeadlineAt,
@@ -86,6 +97,7 @@ import {
   type SnapshotStartSelection,
 } from './snapshot-start.js';
 import { workspaceComputeAdmission, type WorkspaceLeaseState } from './workspace-lease.js';
+import { beginFactoryWorkspaceStop, type StopOwners } from './workspace-stop.js';
 import type { FreshBillingAdmission } from '../../v1/admission.js';
 import type { ProviderBillingAdmission } from '../../sandbox-control/provider.js';
 import { workspacePlacementInput } from './workspace-placement.js';
@@ -104,8 +116,8 @@ import {
   requireLiveWorkspace,
   requiresSandboxV1,
   workspaceMutable,
+  workspacePrepareDeadlineAt,
 } from './workspace-spec.js';
-import type { WorkspaceStopState } from './workspace-stop.js';
 import {
   cancelRetainedWorkspaceRelease,
   type RetainedWorkspaceReleaseState,
@@ -179,30 +191,31 @@ class RetainedWorkspaceReleasePendingError extends Error {
 }
 
 /** The owners a create attempt and a launch reconciliation ask. Each answer is read when it is used. */
-export type LaunchOwners = SnapshotStartOwners & {
-  launch: ReturnType<typeof createLaunchState>;
-  lease: WorkspaceLeaseState;
-  provider: Pick<
-    ProviderRuntime,
-    | 'adapter'
-    | 'allocationName'
-    | 'bind'
-    | 'build'
-    | 'containment'
-    | 'harness'
-    | 'leaseMs'
-    | 'setHarness'
-  >;
-  wrapper: Pick<WrapperLink, 'expect' | 'expected'>;
-  stop: Pick<WorkspaceStopState, 'factoryGrantDenied' | 'inFlight' | 'read'>;
-  prepare: Pick<WorkspacePrepareState, 'authorizes'>;
-  teardown: RetainedWorkspaceReleaseState;
-  routes: {
-    /** Sends a preparing route its preparation, unless a launch or a snapshot restore holds it back. */
-    sendPrepare(state: AllocationState, route: RouteRecord): void;
+export type LaunchOwners = SnapshotStartOwners &
+  StopOwners & {
+    launch: ReturnType<typeof createLaunchState>;
+    lease: WorkspaceLeaseState;
+    provider: Pick<
+      ProviderRuntime,
+      | 'adapter'
+      | 'allocationName'
+      | 'bind'
+      | 'build'
+      | 'containment'
+      | 'harness'
+      | 'kind'
+      | 'leaseMs'
+      | 'setHarness'
+    >;
+    wrapper: Pick<WrapperLink, 'expect' | 'expected'>;
+    prepare: Pick<WorkspacePrepareState, 'authorizes' | 'dispatching'>;
+    teardown: RetainedWorkspaceReleaseState;
+    routes: {
+      /** Sends a preparing route its preparation, unless a launch or a snapshot restore holds it back. */
+      sendPrepare(state: AllocationState, route: RouteRecord): void;
+    };
+    workspace: { networkSecretGrants(): readonly NetworkSecretGrant[] | undefined };
   };
-  workspace: { networkSecretGrants(): readonly NetworkSecretGrant[] | undefined };
-};
 
 /**
  * Admits compute and starts the allocation, from the pin `input` sets when the sandbox is
@@ -218,7 +231,13 @@ export async function ensureCompute(
     const state = await owners.allocation.read();
     let freshAdmission: FreshBillingAdmission | undefined;
     if (requiresSandboxV1(db)) {
-      freshAdmission = await assertV1ComputeAdmission(platform, db, owners, state.allocationId);
+      freshAdmission = await assertV1ComputeAdmission(
+        platform,
+        db,
+        owners,
+        state.allocationId,
+        true
+      );
       const workspace = requireLiveWorkspace(readWorkspaceSpec(db));
       if (
         state.kind === 'stopped' &&
@@ -257,6 +276,17 @@ export async function ensureCompute(
               false
             );
           }
+          if (
+            workspace?.spec.factoryGrantId !== undefined &&
+            error instanceof ProviderCreationError &&
+            error.code === 'insufficient_credits'
+          ) {
+            throw startRefusal(
+              'insufficient_credits',
+              'Insufficient credits for sandbox compute',
+              false
+            );
+          }
           throw startRefusal(
             'compute_admission_unavailable',
             'Compute admission is unavailable',
@@ -292,12 +322,21 @@ async function assertV1ComputeAdmission(
   platform: Platform,
   db: LaunchDatabase,
   owners: LaunchOwners,
-  allocationId?: string | null
+  allocationId: string | null,
+  onQueue = false
 ): Promise<FreshBillingAdmission | undefined> {
   if (owners.stop.factoryGrantDenied())
     throw startRefusal('compute_not_entitled', 'Factory workflow authorization denied', false);
   const admission = await workspaceComputeAdmission(platform, db, owners, allocationId);
   if (admission.ok) return admission.freshAdmission;
+  if (admission.reason === 'workflow_not_authorized') {
+    const fence = async () => {
+      const current = await owners.allocation.read();
+      await beginFactoryWorkspaceStop(platform, db, owners, current.allocationId, true);
+    };
+    if (onQueue) await fence();
+    else await platform.enqueue(fence);
+  }
   if (admission.retryable)
     throw startRefusal('compute_admission_unavailable', 'Compute admission is unavailable', true);
   throw startRefusal(
@@ -497,6 +536,33 @@ export async function runCreate(
         const workspace = requiresSandboxV1(db)
           ? requireLiveWorkspace(readWorkspaceSpec(db))
           : null;
+        if (workspace?.spec.factoryGrantId !== undefined) {
+          const retry =
+            storage.kv.get<Extract<AllocationEvent, { type: 'create-failed' }>>(
+              FACTORY_CREATE_RETRY
+            );
+          if (retry?.nextAllocationId === allocationId) {
+            const routeDeadline = await pendingRouteDeadlineAt(db);
+            const workspaceDeadline = owners.prepare.dispatching(workspace.prepareAttempt)
+              ? workspacePrepareDeadlineAt(workspace)
+              : null;
+            const at = Date.now();
+            const demandDeadline = Math.max(routeDeadline ?? 0, workspaceDeadline ?? 0);
+            if (at >= Math.min(demandDeadline, retry.retryDeadlineAt ?? Infinity)) {
+              storage.kv.delete(FACTORY_CREATE_RETRY);
+              await platform.dispatch({
+                type: 'create-failed',
+                allocationId,
+                at,
+                nextAllocationId: retry.nextAllocationId,
+                retryAllowed: demandDeadline > at,
+                retryBudgetExpired: true,
+              });
+              return;
+            }
+            storage.kv.delete(FACTORY_CREATE_RETRY);
+          }
+        }
         if (
           workspace !== null &&
           workspace.spec.repositories.length > 0 &&
@@ -509,8 +575,28 @@ export async function runCreate(
         }
         // Create and launch share one bound (the create deadline).
         const startedAt = Date.now();
+        if (workspace?.spec.factoryGrantId !== undefined) {
+          if (
+            !recordFactoryAllocationDispatch(
+              storage.kv,
+              allocationId,
+              pin.provider,
+              owners.provider.allocationName()
+            )
+          )
+            return;
+          logControlDiagnostic('factory_allocation_dispatched', {
+            workspaceId: workspace.workspaceId,
+            allocationId,
+            provider: pin.provider,
+          });
+        }
         const result = withTimeout(
-          owners.provider.adapter().create(intent),
+          workspace?.spec.factoryGrantId === undefined
+            ? owners.provider.adapter().create(intent)
+            : trackFactoryProviderCall(storage.kv, allocationId, () =>
+                owners.provider.adapter().create(intent)
+              ),
           remainingMs(Math.min(createDeadline, billingAdmissionDeadlineAt ?? createDeadline)),
           'Sandbox create timed out',
           () => {
@@ -566,7 +652,13 @@ export async function runCreate(
         billingAdmissionDeadlineAt = undefined;
       }
       if ('unresolved' in created) {
-        willRetrySnapshotCreate = await dispatchCreateFailed(platform, db, owners, allocationId);
+        willRetrySnapshotCreate = await dispatchCreateFailed(
+          platform,
+          storage,
+          db,
+          owners,
+          allocationId
+        );
         return;
       }
       if (
@@ -623,7 +715,8 @@ export async function runCreate(
       });
       const current = await owners.allocation.read();
       if (current.kind !== 'creating' || current.allocationId !== allocationId) {
-        await owners.provider.stopRef(createdRef, allocationId);
+        const { confirmed } = await owners.provider.stopRef(createdRef, allocationId);
+        if (confirmed) recordFactoryAllocationStop(storage.kv, allocationId);
         return;
       }
       const launchDeadline = current.createDeadlineAt ?? createDeadline;
@@ -671,16 +764,21 @@ export async function runCreate(
       owners.launch.launchStarted(allocationId);
       let launched: { result: ProviderLaunchResult; owned: boolean };
       try {
-        launched = await launchWithSnapshotRetry(snapshotLaunchDeps(platform, db, owners), {
-          allocationId,
-          createdRef,
-          launchDeadline,
-          selection: launch.selection,
-          launchEnv,
-          startupCommand,
-          startupCommandFor,
-          launchOptions,
-        });
+        const evidenceStorage =
+          readWorkspaceSpec(db)?.spec.factoryGrantId === undefined ? undefined : storage;
+        launched = await launchWithSnapshotRetry(
+          snapshotLaunchDeps(platform, db, owners, evidenceStorage),
+          {
+            allocationId,
+            createdRef,
+            launchDeadline,
+            selection: launch.selection,
+            launchEnv,
+            startupCommand,
+            startupCommandFor,
+            launchOptions,
+          }
+        );
       } finally {
         owners.launch.launchReturned(allocationId);
       }
@@ -876,11 +974,12 @@ export async function runCreate(
       if (createdRef !== null) {
         const latest = await owners.allocation.read();
         if (latest.kind === 'creating' && latest.allocationId === allocationId) {
-          if (!(await stopFailedLaunch(platform, db, owners, createdRef, allocationId))) return;
+          await stopFailedLaunch(storage, owners, createdRef, allocationId);
         }
       }
       willRetrySnapshotCreate = await dispatchCreateFailed(
         platform,
+        storage,
         db,
         owners,
         allocationId,
@@ -1010,6 +1109,7 @@ async function recordLaunch(
 
 async function dispatchCreateFailed(
   platform: Platform,
+  storage: DurableObjectStorage,
   db: LaunchDatabase,
   owners: LaunchOwners,
   allocationId: string,
@@ -1020,40 +1120,52 @@ async function dispatchCreateFailed(
   const nextAllocationId = crypto.randomUUID();
   // A storage retry must not outlive the attempt the routes still have time
   // in, so its pause is capped at that deadline.
-  const routeDeadlineAt = transientStorage ? await pendingRouteDeadlineAt(db) : null;
+  const workspace = readWorkspaceSpec(db);
+  const factory = workspace?.spec.factoryGrantId !== undefined;
+  const routeDeadlineAt = transientStorage || factory ? await pendingRouteDeadlineAt(db) : null;
+  const workspaceDeadlineAt =
+    factory && owners.prepare.dispatching(workspace.prepareAttempt)
+      ? workspacePrepareDeadlineAt(workspace)
+      : null;
+  const demandDeadlineAt = Math.max(routeDeadlineAt ?? 0, workspaceDeadlineAt ?? 0) || undefined;
+  const at = Date.now();
   const event = {
     type: 'create-failed' as const,
-    at: Date.now(),
+    at,
     allocationId,
     nextAllocationId,
-    retryAllowed: await routeRetryAllowed(owners.routes.context(await owners.allocation.read())),
-    retryDeadlineAt: retryDeadlineAt ?? routeDeadlineAt ?? undefined,
+    retryAllowed:
+      (workspaceDeadlineAt ?? 0) > at ||
+      (await routeRetryAllowed(owners.routes.context(await owners.allocation.read()))),
+    retryDeadlineAt:
+      retryDeadlineAt === undefined || !factory || demandDeadlineAt === undefined
+        ? (retryDeadlineAt ?? demandDeadlineAt)
+        : Math.min(retryDeadlineAt, demandDeadlineAt),
     launchFailure,
     transientStorage,
   };
-  const next = await platform.enqueue(() => platform.dispatch(event));
-  return next.kind === 'creating' && next.allocationId === nextAllocationId;
+  return platform.enqueue(async () => {
+    const next = await platform.dispatch(event);
+    if (next.kind === 'creating' && next.allocationId === nextAllocationId) return true;
+    if (!factory || next.kind !== 'stopping' || next.allocationId !== allocationId) return false;
+    const retained = storage.kv.get<typeof event>(FACTORY_CREATE_RETRY);
+    return (
+      retained?.allocationId === allocationId && retained.nextAllocationId === nextAllocationId
+    );
+  });
 }
 
 async function stopFailedLaunch(
-  platform: Platform,
-  db: LaunchDatabase,
+  storage: DurableObjectStorage,
   owners: LaunchOwners,
   providerRef: string,
   allocationId: string
-): Promise<boolean> {
+): Promise<void> {
+  const callUnsettled = factoryProviderCallUnsettled(storage.kv, allocationId);
   const { confirmed } = await owners.provider.stopRef(providerRef, allocationId);
-  if (confirmed || readWorkspaceSpec(db)?.spec.factoryGrantId === undefined) return true;
-  await platform.enqueue(async () => {
-    const current = await owners.allocation.read();
-    if (current.kind !== 'creating' || current.allocationId !== allocationId) return;
-    await platform.dispatch({
-      type: 'provider-failed',
-      at: Date.now(),
-      reason: 'sandbox_create_failed',
-    });
-  });
-  return false;
+  if (confirmed && !callUnsettled && !factoryProviderCallUnsettled(storage.kv, allocationId)) {
+    recordFactoryAllocationStop(storage.kv, allocationId);
+  }
 }
 
 async function dispatchResult(platform: Platform, event: AllocationEvent): Promise<void> {
@@ -1123,11 +1235,33 @@ export async function reconcileLaunch(
     state.kind === 'stopping'
   )
     return;
-  const providerRef = state.providerRef;
-  owners.launch.begin(state.allocationId);
+  const { allocationId, providerRef } = state;
+  const workspace = readWorkspaceSpec(db);
+  const factory = workspace?.spec.factoryGrantId !== undefined;
+  if (
+    factory &&
+    (workspace.spec.provider !== 'kilo-managed' ||
+      owners.provider.kind() !== 'cloudflare-containers')
+  ) {
+    await platform.enqueue(async () => {
+      const current = await owners.allocation.read();
+      if (
+        current.allocationId === allocationId &&
+        current.kind !== 'stopped' &&
+        current.kind !== 'stopping'
+      ) {
+        await beginFactoryWorkspaceStop(platform, db, owners, allocationId);
+      }
+    });
+    return;
+  }
+  owners.launch.begin(allocationId);
   try {
     const decision = await reconcileProviderLaunch(
-      () => reconcile(providerRef),
+      () =>
+        !factory
+          ? reconcile(providerRef)
+          : trackFactoryProviderCall(storage.kv, allocationId, () => reconcile(providerRef)),
       platform.timers().providerStopAttemptMs
     );
     if (decision.kind === 'stop') {
@@ -1187,9 +1321,8 @@ export async function reconcileLaunch(
         );
       });
       if (cleanup) return;
-      if (await stopFailedLaunch(platform, db, owners, state.providerRef, state.allocationId)) {
-        await dispatchCreateFailed(platform, db, owners, state.allocationId);
-      }
+      await stopFailedLaunch(storage, owners, state.providerRef, state.allocationId);
+      await dispatchCreateFailed(platform, storage, db, owners, state.allocationId);
     }
   } finally {
     owners.launch.end();

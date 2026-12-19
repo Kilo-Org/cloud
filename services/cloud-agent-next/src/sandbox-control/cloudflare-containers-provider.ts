@@ -240,6 +240,7 @@ export function createCloudflareContainersProviderAdapter(deps: {
         },
       });
       const { startSource, snapshotFailed, snapshotFailureReason, startupFailure } = result;
+      if (startupFailure === 'cleanup_required') throw new ProviderCreationError(startupFailure);
       if (startupFailure === 'native_startup_probe_timeout')
         throw new NativeStartupProbeTimeoutError();
       if (snapshotFailed)
@@ -309,6 +310,13 @@ export function createCloudflareContainersProviderAdapter(deps: {
         );
         return 'retryable';
       }
+    },
+    async fenceAndStop(ref, intent) {
+      const resolved = encodeIntentProviderRef(intent);
+      if ((ref !== null && ref !== resolved) || decodeOwnedProviderRef(resolved) === null) {
+        return 'retryable';
+      }
+      return deps.getContainer(deps.logicalSandboxId).stop(resolved, true);
     },
     async ensureLeaseAtLeast(ref, ms) {
       const decoded = decodeCloudflareProviderRef(ref);

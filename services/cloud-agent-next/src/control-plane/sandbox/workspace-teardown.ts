@@ -1,4 +1,9 @@
 import { withTimeout } from '@kilocode/worker-utils';
+import type { CredentialContainmentRequirements } from '../../sandbox-control/credential-containment.js';
+import {
+  factoryProviderCallUnsettled,
+  recordFactoryAllocationStop,
+} from './factory-allocation-evidence.js';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
 import type { ProviderAdapter } from '../../sandbox-control/provider.js';
@@ -242,6 +247,8 @@ export type TeardownOwners = ControlOwners & {
   provider: {
     adapter(): ProviderAdapter;
     kind(): AgentSandboxProvider;
+    allocationName?(): string;
+    containment?(): CredentialContainmentRequirements;
     /** A bounded provider stop that resolves true once the provider confirms it. */
     stopConfirmed(providerRef: string | null, allocationId: string | null): Promise<boolean>;
   };
@@ -663,6 +670,7 @@ async function deleteWorktreeInternal(
   ): Promise<WorktreeDeletionResult> =>
     // Phase 3 (serial queue): apply the confirmed result.
     platform.enqueue(async () => {
+      const factory = readWorkspaceSpec(db)?.spec.factoryGrantId !== undefined;
       let confirmedSessionIds: string[] | undefined;
       if (confirmation.kind === 'shared') {
         if (!confirmation.cleanup.ok) {
@@ -678,6 +686,14 @@ async function deleteWorktreeInternal(
               : 'Shared worktree runtime must reconnect before cleanup'
         );
       }
+      if (
+        factory &&
+        confirmation.kind === 'provider' &&
+        handoff.plan.allocationId !== null &&
+        factoryProviderCallUnsettled(storage.kv, handoff.plan.allocationId)
+      ) {
+        throw new WorktreeDeletionIncompleteError('The Factory provider call is unsettled');
+      }
       // Revoke the worktree's routes/grants even for a confirmed stop, so a
       // failed route cannot keep the sandbox looking shared forever.
       await revokeWorktreeRoutes(storage, db, owners, handoff.targetSessionIds);
@@ -692,6 +708,9 @@ async function deleteWorktreeInternal(
         // allocation while the provider stop ran off-queue.
         const current = await owners.allocation.read();
         if (current.allocationId === handoff.plan.allocationId) {
+          if (factory && handoff.plan.action === 'stop' && current.allocationId !== null) {
+            recordFactoryAllocationStop(storage.kv, current.allocationId);
+          }
           await platform.dispatch({ type: 'provider-gone', at: Date.now() });
         }
       }
@@ -725,7 +744,38 @@ async function deleteWorktreeInternal(
   }
 
   // Phase 2 (off-queue): the bounded provider stop or observation.
-  const confirmed = await confirmWorktreeRemoval(platform, owners, handoff.plan);
+  const allocationId = handoff.plan.allocationId;
+  const workspace = readWorkspaceSpec(db);
+  const fenceAndStop =
+    workspace?.spec.factoryGrantId === undefined
+      ? undefined
+      : owners.provider.adapter().fenceAndStop;
+  if (allocationId !== null && fenceAndStop && handoff.plan.action === 'stop') {
+    let confirmed: boolean;
+    try {
+      const result = await withTimeout(
+        fenceAndStop(handoff.plan.providerRef, {
+          intentId: allocationId,
+          allocationName: owners.provider.allocationName?.() ?? platform.sandboxId,
+          createdAt: Date.now(),
+          containment: owners.provider.containment?.(),
+        }),
+        platform.timers().providerStopAttemptMs,
+        'Factory provider stop timed out'
+      );
+      confirmed = result === 'terminal';
+    } catch {
+      confirmed = false;
+    }
+    if (confirmed) recordFactoryAllocationStop(storage.kv, allocationId, true);
+    return applyConfirmedDeletion({ kind: 'provider', confirmed });
+  }
+  const callUnsettled =
+    workspace?.spec.factoryGrantId !== undefined &&
+    allocationId !== null &&
+    factoryProviderCallUnsettled(storage.kv, allocationId);
+  const confirmed =
+    (await confirmWorktreeRemoval(platform, owners, handoff.plan)) && !callUnsettled;
   return applyConfirmedDeletion({ kind: 'provider', confirmed });
 }
 

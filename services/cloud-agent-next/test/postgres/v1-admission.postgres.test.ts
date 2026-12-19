@@ -5,6 +5,7 @@ import { Hono } from 'hono';
 import type { DeleteHostedWorkspaceSessionParams } from '@kilocode/session-ingest-contracts';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { createDrizzleClient } from '@kilocode/db/client';
+import { formatSandboxV1OperationKey } from '@kilocode/db/operation-ledger';
 import {
   agent_environment_profiles,
   cli_sessions_v2,
@@ -22,7 +23,7 @@ import type { Env } from '../../src/types.js';
 import { resolvePlacement } from '../../src/v1/admission.js';
 import type * as Admission from '../../src/v1/admission.js';
 import type { V1Auth } from '../../src/v1/auth.js';
-import { claimIdempotency } from '../../src/v1/idempotency.js';
+import { claimIdempotency, requestHash } from '../../src/v1/idempotency.js';
 import { registerV1Routes } from '../../src/v1/routes.js';
 import { loadChat, publicSandboxId, sandboxIdForWorktree } from '../../src/v1/workspaces.js';
 import type { V1WorkspaceControl, V1WorkspaceSummary } from '../../src/v1/workspace-peer.js';
@@ -53,7 +54,7 @@ if (
 const client = createDrizzleClient({ connectionString, ssl: false });
 const userId = `oauth/test-${randomUUID()}`;
 const orgId = randomUUID();
-const auth = { principal: { userId, orgId: null } } as V1Auth;
+let auth = { principal: { userId, orgId: null } } as V1Auth;
 const now = new Date().toISOString();
 const past = new Date(Date.now() - 60_000).toISOString();
 const managed = {
@@ -62,6 +63,39 @@ const managed = {
   allocation: 'cloudflare-containers-standard-3',
 } as const;
 const workspaceId = () => `worktree_${randomUUID()}`;
+
+async function withFactoryGrant(test: (grantId: string) => Promise<void>) {
+  const grantId = randomUUID();
+  const previous = auth;
+  await client.db.insert(organization_memberships).values({
+    organization_id: orgId,
+    kilo_user_id: userId,
+    role: 'member',
+  });
+  auth = {
+    principal: { userId, orgId },
+    credential: 'workflow',
+    factory: {
+      grantId,
+      workspaceId: randomUUID(),
+      workflowId: randomUUID(),
+      activationVersion: randomUUID(),
+      repository: 'o/r',
+    },
+    previewCredential: { kind: 'workflow', exp: 1 },
+    scope: 'cloud-agent-next:sandboxes.v1.use',
+    token: 'fixture',
+    revalidate: async () => true,
+  };
+  try {
+    await test(grantId);
+  } finally {
+    auth = previous;
+    await client.db
+      .delete(organization_memberships)
+      .where(eq(organization_memberships.organization_id, orgId));
+  }
+}
 
 const summaries = new Map<string, V1WorkspaceSummary>();
 const readSummary = vi.fn(
@@ -276,6 +310,7 @@ beforeEach(async () => {
   summaries.clear();
   artifacts.clear();
   vi.clearAllMocks();
+  prepare.mockReset();
   readSummary.mockReset();
   wake.mockReset();
   vi.mocked(resolvePlacement).mockResolvedValue(managed);
@@ -479,6 +514,83 @@ it('refuses a managed container quota failure and lets the same key retry', asyn
   expect((await create()).status).toBe(201);
   expect(register).toHaveBeenCalledOnce();
   expect(adopt).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ['quota_exceeded', 403],
+  ['insufficient_credits', 402],
+] as const)('returns %s from managed Factory sandbox creation', async (code, status) => {
+  await withFactoryGrant(async () => {
+    prepare.mockResolvedValueOnce({
+      error: { code, message: 'Synthetic refusal', retryable: false },
+    });
+    const response = await http(
+      'POST',
+      '/v1/sandboxes',
+      {
+        provider: 'kilo-managed',
+        repositories: [{ platform: 'github', fullName: 'o/r', branch: 'main' }],
+      },
+      'factory-create'
+    );
+    expect(response.status).toBe(status);
+    expect(await response.json()).toMatchObject({ error: { code, retryable: false } });
+    expect(adopt.mock.calls[0]?.[1].spec.payer).toEqual({ type: 'org', id: orgId });
+  });
+});
+
+it('refuses Factory BYOC before reservation or provider preparation', async () => {
+  await withFactoryGrant(async () => {
+    const response = await http(
+      'POST',
+      '/v1/sandboxes',
+      {
+        provider: 'aws-ec2',
+        repositories: [{ platform: 'github', fullName: 'o/r', branch: 'main' }],
+      },
+      'factory-byoc'
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: { code: 'compute_not_entitled' } });
+    expect(register).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+  });
+});
+
+it('lets the operator recover the Factory reservation from the ledger after losing the create response', async () => {
+  await withFactoryGrant(async grantId => {
+    const body = {
+      provider: 'kilo-managed',
+      repositories: [{ platform: 'github', fullName: 'o/r', branch: 'main' }],
+    };
+    const key = 'lost-factory-create';
+    const response = await http('POST', '/v1/sandboxes', body, key);
+    expect(response.status).toBe(201);
+    await response.body?.cancel();
+
+    const operationKey = formatSandboxV1OperationKey({
+      orgId,
+      parentId: grantId,
+      operation: 'sandboxes.create',
+      idempotencyKey: key,
+    });
+    const [ledger] = await client.db
+      .select({
+        org: operation_ledgers.organization_id,
+        resourceId: operation_ledgers.canonical_result,
+      })
+      .from(operation_ledgers)
+      .where(and(ledgers(), eq(operation_ledgers.operation_key, operationKey)));
+    expect(ledger).toMatchObject({
+      org: orgId,
+      resourceId: { resourceId: expect.any(String), requestSha256: await requestHash(body) },
+    });
+    const [registration] = register.mock.calls[0] ?? [];
+    const resourceId = ledger?.resourceId?.resourceId;
+    if (typeof resourceId !== 'string') throw new Error('Missing reserved resource ID');
+    expect(registration?.worktreeId).toBe(`worktree_${resourceId}`);
+    expect(register).toHaveBeenCalledOnce();
+  });
 });
 
 it('replays a large buffered HTTP exec from R2 without launching a second process', async () => {

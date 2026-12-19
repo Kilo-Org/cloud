@@ -13,6 +13,10 @@ import type {
 import type { AllocationState } from './allocation.js';
 import type { FactoryStopFence } from '../factory-stop.js';
 import type { PendingRequests } from './control-requests.js';
+import {
+  factoryAllocationNeverDispatched,
+  hasFactoryAllocationStopped,
+} from './factory-allocation-evidence.js';
 import type { Platform } from './platform.js';
 import type { StoredProviderPin } from './provider-adapters.js';
 import { listRoutes } from './routes.js';
@@ -202,7 +206,13 @@ export async function beginFactoryWorkspaceStop(
     return;
   }
   if (allocationId === null) {
-    if (denied) owners.stop.setFactory({ grantId, allocationId, forceAt: null, grantDenied: true });
+    if (denied) {
+      if (existing?.grantId === grantId && existing.forceAt === null) {
+        if (!existing.grantDenied) owners.stop.setFactory({ ...existing, grantDenied: true });
+      } else {
+        owners.stop.setFactory({ grantId, allocationId, forceAt: null, grantDenied: true });
+      }
+    }
     return;
   }
   const forceAt = Date.now() + FACTORY_STOP_GRACE_MS;
@@ -234,6 +244,20 @@ export async function beginWorkspaceLeaseStop(
   platform.waitUntil(startWorkspaceStop(platform, db, owners, { kind: 'lease', allocationId }));
 }
 
+export function factoryStopTargetSettled(
+  kv: DurableObjectStorage['kv'],
+  state: AllocationState,
+  target: string | null,
+  neverDispatchedTarget: string | null = null
+) {
+  return (
+    target === null ||
+    (state.allocationId !== target &&
+      (hasFactoryAllocationStopped(kv, target) ||
+        (target === neverDispatchedTarget && factoryAllocationNeverDispatched(kv, target))))
+  );
+}
+
 /** Called on the serial queue, after the Sandbox validates the claim. */
 export async function requestFactoryAllocationStop(
   platform: Platform,
@@ -245,9 +269,16 @@ export async function requestFactoryAllocationStop(
   const state = await owners.allocation.read();
   if (fence.grantDenied) {
     await beginFactoryWorkspaceStop(platform, db, owners, state.allocationId, true);
+    const stop = owners.stop.factory();
     return state.kind === 'stopped' &&
       state.unconfirmedProviderRef === null &&
-      !owners.launch.busy()
+      !owners.launch.busy() &&
+      factoryStopTargetSettled(
+        storage.kv,
+        state,
+        fence.allocationId,
+        stop?.forceAt === null ? stop.allocationId : null
+      )
       ? 'confirmed'
       : 'pending';
   }
@@ -270,16 +301,14 @@ export async function requestFactoryAllocationStop(
   if (pinTarget) storage.kv.put(FACTORY_STOP_TARGET_KEY, { allocationId: target });
 
   const stop = owners.stop.factory();
-  if (
-    target === null ||
-    (stop?.grantId === fence.grantId && stop.allocationId === target && stop.forceAt === null)
+  return factoryStopTargetSettled(
+    storage.kv,
+    state,
+    target,
+    pinned ? target : stop?.forceAt === null ? stop.allocationId : null
   )
-    return 'confirmed';
-  if (state.allocationId === target) return 'pending';
-  if (state.kind === 'stopped' && state.unconfirmedProviderRef === null && !owners.launch.busy()) {
-    return 'confirmed';
-  }
-  return 'pending';
+    ? 'confirmed'
+    : 'pending';
 }
 
 export function factoryWorkspaceStopAt(owners: Pick<StopOwners, 'stop'>, state: AllocationState) {

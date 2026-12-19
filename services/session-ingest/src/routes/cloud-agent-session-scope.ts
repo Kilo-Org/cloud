@@ -331,9 +331,6 @@ async function handleV2Create(
       parentSessionId,
     });
     if (retirement.kind === 'retired') return { status: 'session_deleted' } as const;
-    if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {
-      return { status: 'user_not_admitted' } as const;
-    }
 
     const parentResolution = await resolveScopedCreateParent(tx, {
       kiloUserId,
@@ -341,6 +338,9 @@ async function handleV2Create(
       scope: assertion,
     });
     if (parentResolution.kind !== 'ok') return { status: 'parent_not_found' } as const;
+    if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {
+      return { status: 'user_not_admitted' } as const;
+    }
     const { parent, memberRoot, memberRootScopeId } = parentResolution;
     const childScopeId = parent.cloudAgentSessionScopeId ?? memberRootScopeId;
 

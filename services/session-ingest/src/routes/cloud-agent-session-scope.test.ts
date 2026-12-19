@@ -778,6 +778,78 @@ describe('Cloud Agent session scope v2 routes', () => {
     vi.mocked(canCreateCliSessionForUser).mockResolvedValue(true);
   });
 
+  it('resolves parent scope before checking user admission and skips admission when denied', async () => {
+    vi.mocked(resolveScopedCreateParent).mockResolvedValue({ kind: 'denied' });
+    const { db } = makeDb([[]], []);
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    const response = await makeApp().fetch(createRequest(v2Headers()), env);
+
+    expect(response.status).toBe(409);
+    expect(resolveScopedCreateParent).toHaveBeenCalledTimes(1);
+    expect(canCreateCliSessionForUser).not.toHaveBeenCalled();
+  });
+
+  it('checks user admission after parent resolution but before locking the member root', async () => {
+    vi.mocked(resolveScopedCreateParent).mockResolvedValue({
+      kind: 'ok',
+      parent: rootParentRow(),
+      memberRoot: {
+        sessionId: memberRootId,
+        parentSessionId: null,
+        cloudAgentSessionId: 'workspace_root',
+        cloudAgentSessionScopeId: 'workspace_root',
+      },
+      memberRootScopeId: 'workspace_root',
+    });
+    const created = persistedRow({
+      parent_session_id: memberRootId,
+      organization_id: v2OrganizationId,
+      cloud_agent_session_scope_id: 'workspace_root',
+      cloud_agent_worktree_id: v2WorktreeId,
+    });
+    const { db, forConditions } = makeDb([[{ sessionId: memberRootId }], []], [created]);
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    vi.mocked(canCreateCliSessionForUser).mockImplementation(async () => {
+      expect(forConditions).toHaveLength(0);
+      return true;
+    });
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      putValidated: vi.fn(async () => undefined),
+    } as never);
+
+    const response = await makeApp().fetch(createRequest(v2Headers()), env);
+
+    expect(response.status).toBe(200);
+    const parentOrder = vi.mocked(resolveScopedCreateParent).mock.invocationCallOrder[0];
+    const admissionOrder = vi.mocked(canCreateCliSessionForUser).mock.invocationCallOrder[0];
+    expect(admissionOrder).toBeGreaterThan(parentOrder);
+    expect(forConditions).toHaveLength(1);
+  });
+
+  it('rejects a blocked user with a valid parent before locking the root or inserting', async () => {
+    vi.mocked(resolveScopedCreateParent).mockResolvedValue({
+      kind: 'ok',
+      parent: rootParentRow(),
+      memberRoot: {
+        sessionId: memberRootId,
+        parentSessionId: null,
+        cloudAgentSessionId: 'workspace_root',
+        cloudAgentSessionScopeId: 'workspace_root',
+      },
+      memberRootScopeId: 'workspace_root',
+    });
+    vi.mocked(canCreateCliSessionForUser).mockResolvedValue(false);
+    const { db, insertedValues, forConditions } = makeDb([], []);
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    const response = await makeApp().fetch(createRequest(v2Headers()), env);
+
+    expect(response.status).toBe(403);
+    expect(insertedValues).toHaveLength(0);
+    expect(forConditions).toHaveLength(0);
+  });
+
   it.each([
     ['worktree id', cloudAgentSessionScopeV2Headers.worktreeId],
     ['expected organization', cloudAgentSessionScopeV2Headers.expectedOrganization],

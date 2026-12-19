@@ -10,7 +10,6 @@ import { useMutation } from '@tanstack/react-query';
 import { signIn } from 'next-auth/react';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import { AccountLinkingProviders } from '@/lib/auth/provider-metadata';
-import { useClaudeSignInConfigured } from '@/lib/auth/claude/use-claude-sign-in-configured';
 import { SignInMethodCodeDialog, type SignInMethodChallenge } from './SignInMethodCodeDialog';
 
 export type AuthProvider = {
@@ -41,6 +40,7 @@ type LoginMethodsCardProps = {
    */
   codeChallenge: SignInMethodChallenge | null;
   onCodeChallengeChange: (challenge: SignInMethodChallenge | null) => void;
+  claudeSignInConfigured?: boolean;
 };
 
 export function LoginMethodsCard({
@@ -51,13 +51,13 @@ export function LoginMethodsCard({
   readOnly = false,
   codeChallenge,
   onCodeChallengeChange,
+  claudeSignInConfigured = false,
 }: LoginMethodsCardProps) {
   const trpc = useTRPC();
   const [codeProvider, setCodeProvider] = useState<AuthProviderId | null>(null);
   const alreadyLinkedProviders = new Set(providers.map(o => o.provider));
-  const claudeConfigured = useClaudeSignInConfigured();
   const availableProviders = AccountLinkingProviders.filter(
-    p => !alreadyLinkedProviders.has(p.id) && (p.id !== 'claude' || claudeConfigured)
+    p => !alreadyLinkedProviders.has(p.id) && (p.id !== 'claude' || claudeSignInConfigured)
   );
 
   const linkMutation = useMutation(

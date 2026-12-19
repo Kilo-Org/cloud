@@ -5,6 +5,7 @@ import { SignInForm } from '@/components/auth/SignInForm';
 import { SsoAccountMismatchNotice } from '@/components/auth/SsoAccountMismatchNotice';
 import { Button } from '@/components/ui/button';
 import { allow_fake_login, FIRST_TOPUP_BONUS_AMOUNT } from '@kilocode/web-shared/lib/constants';
+import { CLAUDE_SIGN_IN_CLIENT_ID } from '@kilocode/web-shared/lib/auth/claude/config';
 import type { SsoAccountMismatch } from '@/lib/auth/sso-account-mismatch';
 
 type GetStartedPageProps = {
@@ -50,6 +51,7 @@ export function GetStartedPage({
             title={title}
             accountMismatch={accountMismatch}
             subtitle={signUpText}
+            claudeSignInConfigured={Boolean(CLAUDE_SIGN_IN_CLIENT_ID)}
           />
         </div>
       </AuthPageLayout>

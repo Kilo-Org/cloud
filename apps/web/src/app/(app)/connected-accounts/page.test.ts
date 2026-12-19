@@ -129,7 +129,12 @@ describe('AccountsPage', () => {
     expect(
       elements.filter(element => element.type === mockLoginMethodsWrapper).map(({ props }) => props)
     ).toEqual([
-      { primaryEmail: 'user@example.com', sessionRef: null, callbackPath: '/connected-accounts' },
+      {
+        primaryEmail: 'user@example.com',
+        sessionRef: null,
+        callbackPath: '/connected-accounts',
+        claudeSignInConfigured: false,
+      },
     ]);
     expect(
       elements.filter(element => element.type === mockConnectedAppsCard).map(({ props }) => props)

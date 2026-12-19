@@ -1,6 +1,8 @@
 import {
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MCP_READ_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   type UtsOrgsListItem,
 } from '@kilocode/uts-contracts';
 import { drizzle } from 'drizzle-orm/node-postgres';
@@ -67,6 +69,12 @@ const isGrantSelect = (query: Query) =>
   query.text.includes('from "uts"."refresh_grants" "grant_row"');
 const isFamilySelect = (query: Query) =>
   query.text.includes('from "uts"."third_party_grant_families" "family"');
+const isMcpGateFamilySelect = (query: Query) =>
+  isFamilySelect(query) && query.text.includes('"third_party_refresh_tokens"');
+const isExchangeFamilySelect = (query: Query) =>
+  isFamilySelect(query) &&
+  query.text.includes('"third_party_consents"') &&
+  !query.text.includes('"third_party_refresh_tokens"');
 const isRevocations = (query: Query) => query.text.includes('from "uts"."revocations"');
 const isSubjectOperations = (query: Query) =>
   query.text.includes('from "uts"."subject_operations"');
@@ -166,8 +174,9 @@ describe('delegated exchange statements', () => {
     expect(isAudit(queries[3])).toBe(true);
 
     const select = queries[1].text;
-    expect(select.match(/for update of ([^ ]+)\s*$/)?.[1]).toBe('"grant_row"');
-    expect(select.match(/for update/g)).toHaveLength(1);
+    expect(select.match(/for share of ([^ ]+)\s*$/)?.[1]).toBe('"grant_row"');
+    expect(select.match(/for share/g)).toHaveLength(1);
+    expect(select).not.toMatch(/for update/g);
     expect(select).toContain('from "uts"."authority_holds"');
     expect(select).toContain('from "uts"."subject_operations"');
     expect(select).not.toContain('from "uts"."revocations"');
@@ -190,7 +199,47 @@ describe('delegated exchange statements', () => {
     expect(isFamilySelect(queries[1])).toBe(true);
     expect(isRevocations(queries[2])).toBe(true);
     expect(isAudit(queries[3])).toBe(true);
-    expect(queries[1].text.match(/for update of ([^ ]+)\s*$/)?.[1]).toBe('"family"');
+    const select = queries[1].text;
+    expect(select.match(/for share of ([^ ]+)\s*$/)?.[1]).toBe('"family"');
+    expect(select.match(/for share/g)).toHaveLength(1);
+    expect(select).not.toMatch(/for update/g);
+  });
+
+  it('locks the MCP pending-interactions family with FOR SHARE without upgrading to FOR UPDATE', async () => {
+    const { db, queries } = database(query => {
+      if (isMcpGateFamilySelect(query))
+        return [
+          ['session-1', 'conn-1', 'workos-org-1', 'activation-1', '2026-12-17T00:00:00.000Z'],
+        ];
+      if (isBrowserSession(query)) return [['conn-1', 'workos-org-1', 'activation-1']];
+      if (isExchangeFamilySelect(query)) return familyRows(liveFamily);
+      return undefined;
+    });
+    await expect(
+      exchangeDelegated(
+        db,
+        {
+          ...input,
+          clientKind: 'third_party',
+          clientId: 'third-party-client',
+          actor: 'kilo-mcp',
+          subjectScope: KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+          scope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+        },
+        authority
+      )
+    ).resolves.toMatchObject({ outcome: 'issued' });
+
+    const gate = queries.find(isMcpGateFamilySelect);
+    const exchange = queries.find(isExchangeFamilySelect);
+    expect(gate).toBeDefined();
+    expect(exchange).toBeDefined();
+    for (const query of [gate!, exchange!]) {
+      expect(query.text).toContain('for share of "family"');
+      expect(query.text).not.toMatch(/for update/g);
+    }
+    expect(exchange!.text.match(/for share of ([^ ]+)\s*$/)?.[1]).toBe('"family"');
+    expect(queries.some(query => query.text.match(/for update/g))).toBe(false);
   });
 
   it('does not probe organization fences on a personal exchange', async () => {

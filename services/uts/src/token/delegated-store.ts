@@ -115,7 +115,7 @@ async function firstParty(
         eq(grantRow.clientId, input.clientId)
       )
     )
-    .for('update', { of: grantRow });
+    .for('share', { of: grantRow });
   return state;
 }
 
@@ -151,7 +151,7 @@ async function thirdParty(
         eq(familyRow.clientId, input.clientId)
       )
     )
-    .for('update', { of: familyRow });
+    .for('share', { of: familyRow });
   return state;
 }
 

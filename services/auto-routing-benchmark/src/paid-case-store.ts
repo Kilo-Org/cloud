@@ -1819,24 +1819,30 @@ export function acceptPaidAttemptUsageStatements(
       ),
     db
       .prepare(
+        // O(1) idempotent delta: statement 0 changes exactly one row only when the receipt
+        // is newly inserted, so a replay or mismatched receipt never adds to the total.
+        // The amount is read by the receipt's primary key instead of rescanning the
+        // request's usage rows.
+        `UPDATE paid_benchmark_requests
+        SET charged_microdollars = charged_microdollars + (
+            SELECT usage.microdollars FROM paid_attempt_usage AS usage
+            WHERE usage.usage_id = ?
+          ),
+          updated_at = ?
+        WHERE id = (
+            SELECT NULLIF(usage.request_id, '') FROM paid_attempt_usage AS usage
+            WHERE usage.usage_id = ?
+          )
+          AND changes() = 1`
+      )
+      .bind(input.usageId, at, input.usageId),
+    db
+      .prepare(
         `UPDATE paid_model_requests SET state = 'completed', updated_at = ?
         WHERE id = (
             SELECT model_request_id FROM paid_attempt_usage WHERE usage_id = ?
           )
           AND state = 'admitted'`
-      )
-      .bind(at, input.usageId),
-    db
-      .prepare(
-        `UPDATE paid_benchmark_requests
-        SET charged_microdollars = COALESCE((
-              SELECT SUM(usage.microdollars) FROM paid_attempt_usage AS usage
-              WHERE usage.request_id = paid_benchmark_requests.id
-            ), 0),
-          updated_at = ?
-        WHERE id = (
-          SELECT NULLIF(request_id, '') FROM paid_attempt_usage WHERE usage_id = ?
-        )`
       )
       .bind(at, input.usageId),
   ];
@@ -3140,16 +3146,16 @@ function closeRequestStatements(
         `UPDATE benchmark_case_runs
         SET status = ?, failure_reason = ?, settled_at = ?, settlement_id = ?,
           updated_at = ?
-        WHERE status IN ('queued', 'running') AND platform_covered = 0
-          AND EXISTS (
-            SELECT 1 FROM paid_benchmark_request_cases AS mine
-            WHERE mine.engine_identity = benchmark_case_runs.engine_identity
-              AND mine.model = benchmark_case_runs.model
-              AND mine.variant = benchmark_case_runs.variant
-              AND mine.rep = benchmark_case_runs.rep
-              AND mine.case_id = benchmark_case_runs.case_id
-              AND mine.request_id = ?
+        -- Drive from the closing request's staged rows by primary key instead of scanning
+        -- every globally live uncovered case run.
+        WHERE (engine_identity, model, variant, rep, case_id) IN (
+            SELECT mine.engine_identity, mine.model, mine.variant, mine.rep, mine.case_id
+            FROM paid_benchmark_request_cases AS mine
+            WHERE mine.request_id = ?
           )
+          -- Unary + keeps the planner on the driving primary-key seek instead of a
+          -- status-index scan across every live uncovered run.
+          AND +status IN ('queued', 'running') AND platform_covered = 0
           -- No other live payer and no platform cover: this request owned the slot. A
           -- preparing sibling already staged this slot and counts it in staged_cases, so
           -- closing one request must never cancel work its sibling is about to activate.

@@ -986,7 +986,7 @@ describe('usage receipts', () => {
     await claim(db, { runId: 'run-1', token: 'token-1' });
   });
 
-  it('records usage once per stored native usage id and totals it by recomputation', async () => {
+  it('records usage once per stored native usage id and totals it by delta', async () => {
     const run = await caseRun(db);
     const paid = await payModelRequest(db, {
       generation: run.generation,
@@ -1010,6 +1010,66 @@ describe('usage receipts', () => {
     expect(usageOf(sqlite)).toHaveLength(1);
     expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(40);
     expect(outbox(sqlite)).toHaveLength(0);
+  });
+
+  it('charges a used request receipt once without changing its lifecycle state', async () => {
+    const run = await caseRun(db);
+    const paid = await payModelRequest(db, {
+      generation: run.generation,
+      modelRequestId: UUID_1,
+    });
+    sqlite.prepare(`UPDATE paid_model_requests SET state = 'used' WHERE id = ?`).run(UUID_1);
+    await acceptUsage(db, {
+      assignmentId: paid.assignmentId,
+      usageId: USAGE_1,
+      owner: alice,
+      microdollars: 40,
+      generation: run.generation,
+    });
+    // The newly inserted receipt is charged once, while the lifecycle state transition
+    // keeps its original admitted -> completed semantics.
+    expect((await readPaidModelRequest(db, UUID_1))?.state).toBe('used');
+    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(40);
+
+    await acceptUsage(db, {
+      assignmentId: paid.assignmentId,
+      usageId: USAGE_1,
+      owner: alice,
+      microdollars: 40,
+      generation: run.generation,
+    });
+    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(40);
+  });
+
+  it('does not re-charge a historical used receipt that was already applied', async () => {
+    const run = await caseRun(db);
+    const paid = await payModelRequest(db, {
+      generation: run.generation,
+      modelRequestId: UUID_1,
+    });
+    sqlite.prepare(`UPDATE paid_model_requests SET state = 'used' WHERE id = ?`).run(UUID_1);
+    sqlite
+      .prepare(
+        `INSERT INTO paid_attempt_usage (
+          usage_id, model_request_id, request_id, engine_identity, model, variant, rep,
+          case_id, generation, owner_type, owner_id, microdollars, platform_covered, created_at
+        ) VALUES (?, ?, 'request-a', ?, ?, '', 0, ?, ?, 'user', 'alice', 40, 0,
+          '2026-11-20T00:00:00.000Z')`
+      )
+      .run(USAGE_1, UUID_1, ENGINE, MODEL, CASE, run.generation);
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_requests SET charged_microdollars = 40 WHERE id = 'request-a'`
+      )
+      .run();
+    await acceptUsage(db, {
+      assignmentId: paid.assignmentId,
+      usageId: USAGE_1,
+      owner: alice,
+      microdollars: 40,
+      generation: run.generation,
+    });
+    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(40);
   });
 
   it('ignores a receipt whose native identity does not match the admission', async () => {

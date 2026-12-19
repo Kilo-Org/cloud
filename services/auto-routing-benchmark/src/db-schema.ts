@@ -1115,6 +1115,11 @@ export const benchmarkCaseRuns = sqliteTable(
       )
       .where(sql`${table.status} = 'running'`),
     index('IX_benchmark_case_runs_status').on(table.status, table.updated_at),
+    // Request-close cancellation intents look up a case run by its settlement id, so a
+    // partial index keeps settled/generated rows out of the historical status scan.
+    index('IX_benchmark_case_runs_settlement')
+      .on(table.settlement_id)
+      .where(sql`${table.settlement_id} IS NOT NULL`),
     // The sticky coverage latch: find a pair's still-uncovered live slots without
     // scanning every terminal row of the table.
     index('IX_benchmark_case_runs_uncovered')

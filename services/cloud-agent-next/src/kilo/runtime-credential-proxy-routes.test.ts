@@ -1,4 +1,4 @@
-import { EXA_ALLOWED_PATHS } from '@kilocode/usage-contracts';
+import { EXA_ALLOWED_PATHS, type ExaAllowedPath } from '@kilocode/usage-contracts';
 import { describe, expect, it } from 'vitest';
 import {
   classifyRuntimeCredentialProxyPath,
@@ -210,7 +210,8 @@ describe('runtime facade path classification', () => {
 
 describe('runtime Exa proxy allowlist', () => {
   it('derives the proxy paths from the canonical Exa allowlist', () => {
-    expect(EXA_PROXY_PATHS).toEqual(EXA_ALLOWED_PATHS.map(path => `/api/exa${path}`));
+    const proxyPaths: readonly `/api/exa${ExaAllowedPath}`[] = EXA_PROXY_PATHS;
+    expect(proxyPaths).toEqual(EXA_ALLOWED_PATHS.map(path => `/api/exa${path}`));
   });
 
   it.each(EXA_ALLOWED_PATHS)('admits POST %s through the backend target', path => {

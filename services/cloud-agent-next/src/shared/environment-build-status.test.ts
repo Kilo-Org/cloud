@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import * as canonical from '../../../../packages/sandbox-sdk/src/environment-build-status.js';
+import * as canonical from '../../../../packages/sandbox-sdk/src/environment-build-status';
 import * as shared from './environment-build-status.js';
 import { environmentBuildRequestResultSchema } from './environment-build-status.js';
 

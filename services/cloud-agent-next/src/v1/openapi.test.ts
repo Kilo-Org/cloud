@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { environmentBuildAcceptedSchema } from '../../../../packages/sandbox-sdk/src/environment-build-status.js';
+import { environmentBuildAcceptedSchema } from '../../../../packages/sandbox-sdk/src/environment-build-status';
 import { registerV1Routes } from './routes.js';
 import { invalidateV1OpenApiCache, v1OpenApiDocument, v1OpenApiJson } from './openapi.js';
 import type { HonoContext } from '../hono-context.js';

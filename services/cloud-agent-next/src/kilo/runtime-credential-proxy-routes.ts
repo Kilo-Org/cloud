@@ -1,5 +1,5 @@
 import { containedKiloSessionIdSchema } from '@kilocode/session-ingest-contracts';
-import { EXA_ALLOWED_PATHS } from '@kilocode/usage-contracts';
+import { EXA_ALLOWED_PATHS, type ExaAllowedPath } from '@kilocode/usage-contracts';
 import type { RuntimeProxyAttestationAudience } from '@kilocode/worker-utils/runtime-proxy-attestation';
 
 export type RuntimeCredentialProxyTargets = {
@@ -197,7 +197,9 @@ function logicalProviderPath(pathname: string, organizationId: string | undefine
     : null;
 }
 
-export const EXA_PROXY_PATHS: readonly string[] = EXA_ALLOWED_PATHS.map(path => `/api/exa${path}`);
+export const EXA_PROXY_PATHS: readonly `/api/exa${ExaAllowedPath}`[] = EXA_ALLOWED_PATHS.map(
+  path => `/api/exa${path}` as const
+);
 
 const exaProxyPathSet: ReadonlySet<string> = new Set(EXA_PROXY_PATHS);
 

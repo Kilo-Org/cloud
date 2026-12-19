@@ -577,6 +577,12 @@ export const benchmarkProfiles = sqliteTable(
       .where(
         sql`${table.status} = 'ready' AND ${table.run_id} IS NOT NULL AND ${table.run_id} <> ''`
       ),
+    // Ready platform listing reads distinct (model, variant) pairs per router without
+    // table lookups. run_id is included so SQLite treats matching partial-index rows
+    // as covering the `run_id IS NOT NULL` predicate too.
+    index('IX_benchmark_profiles_ready_pairs')
+      .on(table.router, table.model, table.variant, table.run_id)
+      .where(sql`${table.status} = 'ready' AND ${table.run_id} IS NOT NULL`),
     // Run claim/release transitions look up live running profiles by their run id.
     index('IX_benchmark_profiles_running_run')
       .on(table.run_id)

@@ -13,6 +13,7 @@ import {
   chargedEventInsertStatement,
   claimUserRequestedStatement,
   currentProfileContextFromConfig,
+  listReadyPlatformMeasurements,
   loadProfileRowsForPairs,
   lookupProfileStatuses,
   pendingRegisterUpsertStatement,
@@ -74,8 +75,10 @@ function runQuery(db: DatabaseSync, q: SqlQuery): void {
   execSql(db, q.sql, q.params);
 }
 
-function queryPlan(db: DatabaseSync, sqlText: string): string {
-  return (db.prepare(`EXPLAIN QUERY PLAN ${sqlText}`).all() as { detail: string }[])
+function queryPlan(db: DatabaseSync, sqlText: string, params: readonly unknown[] = []): string {
+  return (
+    db.prepare(`EXPLAIN QUERY PLAN ${sqlText}`).all(...(params as never[])) as { detail: string }[]
+  )
     .map(row => row.detail)
     .join('\n');
 }
@@ -879,11 +882,13 @@ describe('profile pair and current-engine reads (migrated SQLite)', () => {
   });
 
   function insertProfile(input: {
+    router?: string;
     model: string;
     variant?: string;
     status?: string;
     engine?: string;
     repetitions?: number;
+    runId?: string | null;
     failureReason?: string | null;
     failureClass?: string | null;
     failureAttempts?: number;
@@ -891,16 +896,18 @@ describe('profile pair and current-engine reads (migrated SQLite)', () => {
     execSql(
       sqlite,
       `INSERT INTO benchmark_profiles
-         (router, model, variant, engine_identity, repetitions, status, failure_reason,
+         (router, model, variant, engine_identity, repetitions, status, run_id, failure_reason,
           failure_class, failure_attempts, model_failure_attempts, first_failed_at,
           requested_at, updated_at)
-       VALUES ('efficient', ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
       [
+        input.router ?? 'efficient',
         input.model,
         input.variant ?? '',
         input.engine ?? current.engineIdentity,
         input.repetitions ?? current.repetitions,
         input.status ?? 'ready',
+        input.runId ?? null,
         input.failureReason ?? null,
         input.failureClass ?? null,
         input.failureAttempts ?? 0,
@@ -1037,5 +1044,45 @@ describe('profile pair and current-engine reads (migrated SQLite)', () => {
         )
         .get(current.repetitions)
     ).toEqual({ n: 0 });
+  });
+
+  it('lists ready platform pairs from the partial covering index', async () => {
+    insertProfile({ model: 'ready/b', variant: 'high', runId: 'run-1' });
+    insertProfile({ model: 'ready/a', runId: 'run-2' });
+    insertProfile({
+      model: 'ready/b',
+      variant: 'high',
+      runId: 'run-3',
+      engine: 'v-other:engine',
+      repetitions: current.repetitions + 1,
+    });
+    insertProfile({ model: 'ready/a', variant: 'low', runId: 'run-4' });
+    insertProfile({ model: 'ready/running', status: 'running', runId: 'run-5' });
+    insertProfile({ model: 'ready/failed', status: 'failed', runId: 'run-6' });
+    insertProfile({ model: 'ready/no-run', status: 'ready' });
+    insertProfile({ router: 'balanced', model: 'ready/other-router', runId: 'run-7' });
+    insertProfile({ model: 'kilo-auto/custom/mine', runId: 'run-8' });
+
+    const captured: CapturedQuery[] = [];
+    const db = recordingD1(sqlite, captured);
+
+    const pairs = await listReadyPlatformMeasurements(db, 'efficient');
+
+    expect(pairs).toEqual([
+      { model: 'ready/a', variant: null },
+      { model: 'ready/a', variant: 'low' },
+      { model: 'ready/b', variant: 'high' },
+    ]);
+    expect(captured).toHaveLength(1);
+    const query = captured[0];
+    // D1 plans partial-index eligibility at prepare time, so the ready status must be
+    // an inline SQL literal rather than a bound parameter.
+    expect(query.params).toEqual(['efficient']);
+    const plan = queryPlan(sqlite, query.sql, query.params);
+    expect(plan).toContain(
+      'SEARCH benchmark_profiles USING COVERING INDEX IX_benchmark_profiles_ready_pairs (router=?)'
+    );
+    expect(plan).not.toMatch(/\bSCAN benchmark_profiles\b/);
+    expect(plan).not.toContain('TEMP B-TREE');
   });
 });

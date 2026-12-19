@@ -542,6 +542,29 @@ it('restores the transaction lock timeout after a bounded grant read', async () 
   }
 });
 
+it('lets two concurrent refreshes proceed under a shared grant lock', async () => {
+  const fixture = await firstPartyGrantFixture();
+  try {
+    await fixture.owner.query('BEGIN');
+    try {
+      await fixture.owner.query(
+        'SELECT 1 FROM uts.refresh_grants WHERE id = $1 FOR SHARE',
+        [fixture.grant.grantId]
+      );
+      const [first, second] = await Promise.all([
+        fixture.grantsA.refreshFirstParty(refreshInput(fixture.grant)),
+        fixture.grantsB.refreshFirstParty(refreshInput(fixture.grant)),
+      ]);
+      expect(first).toMatchObject({ outcome: 'issued' });
+      expect(second).toMatchObject({ outcome: 'issued' });
+    } finally {
+      await fixture.owner.query('ROLLBACK');
+    }
+  } finally {
+    await fixture.db.drop();
+  }
+});
+
 it('pins the committed grant effects of two queued Drizzle writers', async () => {
   const baseline = await capture();
   expect(baseline.exchange).toEqual([

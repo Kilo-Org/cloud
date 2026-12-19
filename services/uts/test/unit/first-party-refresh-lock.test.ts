@@ -1,0 +1,329 @@
+import { KILO_API_PROFILE_READ_SCOPE, KILO_CLI_CLIENT_ID } from '@kilocode/uts-contracts';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { describe, expect, it } from 'vitest';
+import { TRANSACTION_LOCK_TIMEOUT, type UtsDb } from '../../src/db/client';
+import { deviceSessions, dpopProofs, refreshGrants } from '../../src/db/schema';
+import { refreshFirstParty } from '../../src/grants/first-party-refresh';
+import { REFRESH_GRANT_LOCK_TIMEOUT_MS } from '../../src/grants/refresh-queries';
+import type { FirstPartyRefreshInput } from '../../src/grants/store';
+
+/**
+ * The emitted row locks and opportunistic-write guards of `refreshFirstParty`: a bounded shared
+ * read lets concurrent refreshes and introspections proceed in parallel, while the optional
+ * metadata writes upgrade with a non-blocking `FOR NO KEY UPDATE SKIP LOCKED` so they never
+ * deadlock on the shared lock and skip instead of blocking or failing when contended.
+ */
+
+const dialect = new PgDialect();
+const GRANT_ID = '00000000-0000-4000-8000-000000000001';
+const DEVICE_SESSION_ID = '00000000-0000-4000-8000-000000000002';
+const ACCOUNT_ID = 'account-1';
+const JKT = Buffer.alloc(32, 7);
+const OTHER_JKT = Buffer.alloc(32, 9);
+
+type Lock = { mode: string; skipLocked: boolean };
+
+type Statement =
+  | { kind: 'execute'; text: string; params: unknown[] }
+  | { kind: 'select'; text: string; keys: readonly string[]; lock?: Lock }
+  | { kind: 'update'; table: string }
+  | { kind: 'insert'; table: string };
+
+function tableName(table: unknown): string {
+  if (table === refreshGrants) return 'refresh_grants';
+  if (table === deviceSessions) return 'device_sessions';
+  if (table === dpopProofs) return 'dpop_proofs';
+  return 'other';
+}
+
+/** Minimal Drizzle query-builder double recording the statements `refreshFirstParty` emits. */
+function fakeDb(options: { due?: boolean; contended?: boolean } = {}) {
+  const statements: Statement[] = [];
+  const grantRow = {
+    id: GRANT_ID,
+    accountId: ACCOUNT_ID,
+    deviceSessionId: DEVICE_SESSION_ID,
+    clientId: KILO_CLI_CLIENT_ID,
+    clientClass: 'desktop',
+    parentId: null,
+    idleExpiresAt: '2026-02-01T00:00:00.000Z',
+    jkt: JKT,
+    scopes: [KILO_API_PROFILE_READ_SCOPE],
+    orgId: null,
+    selectedSsoConnection: null,
+    selectedSsoOrganization: null,
+    selectedSsoActivation: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    expiresAt: '2026-02-01T00:00:00.000Z',
+    deadline: '2026-02-01T00:00:00.000Z',
+    revision: null,
+    authTime: '2026-01-01T00:00:00.000Z',
+    amr: ['passkey'],
+    ssoOrganizationId: null,
+    grantLive: true,
+    accountActive: true,
+    accountHeld: false,
+    due: options.due === true,
+  };
+
+  function select(selection: Record<string, unknown>) {
+    const keys = Object.keys(selection);
+    let where = '';
+    const builder = {
+      from(_table: unknown) {
+        return builder;
+      },
+      innerJoin(_table: unknown, _condition: unknown) {
+        return builder;
+      },
+      where(condition: SQL) {
+        where = dialect.sqlToQuery(condition).sql;
+        return builder;
+      },
+      limit(count: number) {
+        statements.push({
+          kind: 'select',
+          keys,
+          text: `select ${keys.join(', ')} from ... where ${where} limit ${count}`,
+        });
+        return Promise.resolve([] as unknown[]);
+      },
+      for(mode: string, lockOptions?: { skipLocked?: boolean }) {
+        const skipLocked = lockOptions?.skipLocked === true;
+        const lock: Lock = { mode, skipLocked };
+        const clause =
+          mode === 'no key update'
+            ? `FOR NO KEY UPDATE${skipLocked ? ' SKIP LOCKED' : ''}`
+            : `FOR ${mode.toUpperCase()}`;
+        statements.push({
+          kind: 'select',
+          keys,
+          lock,
+          text: `select ${keys.join(', ')} from ... where ${where} ${clause}`,
+        });
+        const rows = keys.includes('grantLive')
+          ? [grantRow]
+          : mode === 'no key update' && keys.length === 1 && keys[0] === 'id'
+            ? options.contended === true
+              ? []
+              : [{ id: GRANT_ID }]
+            : [];
+        return Promise.resolve(rows as unknown[]);
+      },
+      then<Result1 = unknown[], Result2 = never>(
+        onFulfilled?: ((value: unknown[]) => Result1 | PromiseLike<Result1>) | null,
+        onRejected?: ((reason: unknown) => Result2 | PromiseLike<Result2>) | null
+      ) {
+        return Promise.resolve([] as unknown[]).then(onFulfilled, onRejected);
+      },
+    };
+    return builder;
+  }
+
+  function update(table: unknown) {
+    const name = tableName(table);
+    const afterWhere = {
+      then<Result1 = void, Result2 = never>(
+        onFulfilled?: ((value: void) => Result1 | PromiseLike<Result1>) | null,
+        onRejected?: ((reason: unknown) => Result2 | PromiseLike<Result2>) | null
+      ) {
+        return Promise.resolve().then(onFulfilled, onRejected);
+      },
+      returning(_selection: unknown) {
+        return Promise.resolve([{ id: GRANT_ID }]);
+      },
+    };
+    const builder = {
+      set(_values: unknown) {
+        return builder;
+      },
+      where(_condition: SQL) {
+        statements.push({ kind: 'update', table: name });
+        return afterWhere;
+      },
+    };
+    return builder;
+  }
+
+  function insert(table: unknown) {
+    const name = tableName(table);
+    statements.push({ kind: 'insert', table: name });
+    const builder = {
+      values(_values: unknown) {
+        return builder;
+      },
+      onConflictDoNothing(_target?: unknown) {
+        return builder;
+      },
+      returning(_selection: unknown) {
+        return Promise.resolve([{ jti: 'proof-jti' }]);
+      },
+    };
+    return builder;
+  }
+
+  const tx = {
+    select,
+    update,
+    insert,
+    async execute(query: SQL) {
+      const compiled = dialect.sqlToQuery(query);
+      statements.push({ kind: 'execute', text: compiled.sql, params: compiled.params });
+      if (compiled.sql.includes('pg_try_advisory_xact_lock_shared')) {
+        return { rows: [{ locked: true }] };
+      }
+      return { rows: [] };
+    },
+  };
+  return { tx: tx as unknown as UtsDb, statements };
+}
+
+function input(proofJkt: Uint8Array = JKT): FirstPartyRefreshInput {
+  return {
+    environment: 'development',
+    tokenHash: Buffer.alloc(32, 3),
+    grantId: GRANT_ID,
+    clientId: KILO_CLI_CLIENT_ID,
+    proof: { jkt: proofJkt, jti: 'proof-jti-0000000001', iat: 1_800_000_000 },
+    scopes: null,
+    resources: null,
+  };
+}
+
+const selects = (statements: readonly Statement[]) =>
+  statements.filter(
+    (statement): statement is Extract<Statement, { kind: 'select' }> =>
+      statement.kind === 'select'
+  );
+
+const updates = (statements: readonly Statement[]) =>
+  statements.filter(
+    (statement): statement is Extract<Statement, { kind: 'update' }> =>
+      statement.kind === 'update'
+  );
+
+const executes = (statements: readonly Statement[]) =>
+  statements.filter(
+    (statement): statement is Extract<Statement, { kind: 'execute' }> =>
+      statement.kind === 'execute'
+  );
+
+const exclusiveLockSelects = (statements: readonly Statement[]) =>
+  selects(statements).filter(statement => statement.lock?.mode === 'no key update');
+
+const hasAuditWrite = (statements: readonly Statement[]) =>
+  executes(statements).some(statement => statement.text.includes('"audit_events"'));
+
+describe('first-party refresh row locks', () => {
+  it('reads the grant FOR SHARE under the bounded lock and leaves a non-due refresh update-free', async () => {
+    const { tx, statements } = fakeDb();
+    await expect(refreshFirstParty(tx, input(), null)).resolves.toMatchObject({
+      outcome: 'issued',
+    });
+
+    const grantRead = selects(statements).find(statement => statement.lock !== undefined);
+    expect(grantRead?.lock).toEqual({ mode: 'share', skipLocked: false });
+    expect(grantRead?.text).toMatch(/FOR SHARE\b/);
+
+    const lockTimeout = statements.findIndex(
+      statement =>
+        statement.kind === 'execute' &&
+        statement.text.includes(`lock_timeout = '${REFRESH_GRANT_LOCK_TIMEOUT_MS}ms'`)
+    );
+    const restore = statements.findIndex(
+      statement =>
+        statement.kind === 'execute' &&
+        statement.text.includes(`lock_timeout = '${TRANSACTION_LOCK_TIMEOUT}'`)
+    );
+    const readIndex = statements.indexOf(grantRead!);
+    expect(lockTimeout).toBeGreaterThanOrEqual(0);
+    expect(lockTimeout).toBeLessThan(readIndex);
+    expect(restore).toBeGreaterThan(readIndex);
+
+    expect(exclusiveLockSelects(statements)).toEqual([]);
+    expect(updates(statements)).toEqual([]);
+  });
+
+  it('lets concurrent refreshes hold the grant FOR SHARE without an exclusive lock', async () => {
+    const { tx, statements } = fakeDb();
+    const [first, second] = await Promise.all([
+      refreshFirstParty(tx, input(), null),
+      refreshFirstParty(tx, input(), null),
+    ]);
+    expect(first).toMatchObject({ outcome: 'issued' });
+    expect(second).toMatchObject({ outcome: 'issued' });
+    const sharedReads = selects(statements).filter(statement => statement.lock?.mode === 'share');
+    expect(sharedReads).toHaveLength(2);
+    expect(exclusiveLockSelects(statements)).toEqual([]);
+    expect(updates(statements)).toEqual([]);
+  });
+
+  it('upgrades with FOR NO KEY UPDATE SKIP LOCKED before a due grant metadata update', async () => {
+    const { tx, statements } = fakeDb({ due: true });
+    await expect(refreshFirstParty(tx, input(), null)).resolves.toMatchObject({
+      outcome: 'issued',
+    });
+
+    const upgrades = exclusiveLockSelects(statements);
+    expect(upgrades).toHaveLength(1);
+    const [upgrade] = upgrades;
+    expect(upgrade?.lock).toEqual({ mode: 'no key update', skipLocked: true });
+    expect(upgrade?.text).toMatch(/FOR NO KEY UPDATE SKIP LOCKED/);
+
+    const metadataUpdates = updates(statements);
+    expect(metadataUpdates.map(update => update.table)).toEqual([
+      'refresh_grants',
+      'device_sessions',
+    ]);
+    expect(statements.indexOf(upgrade!)).toBeLessThan(statements.indexOf(metadataUpdates[0]!));
+  });
+
+  it('skips due metadata updates when the lock upgrade is contended', async () => {
+    const { tx, statements } = fakeDb({ due: true, contended: true });
+    await expect(refreshFirstParty(tx, input(), null)).resolves.toMatchObject({
+      outcome: 'issued',
+    });
+
+    const upgrades = exclusiveLockSelects(statements);
+    expect(upgrades).toHaveLength(1);
+    expect(upgrades[0]?.lock).toEqual({ mode: 'no key update', skipLocked: true });
+    expect(updates(statements)).toEqual([]);
+    expect(hasAuditWrite(statements)).toBe(true);
+  });
+
+  it('claims the throttled denied audit after an uncontended lock upgrade on DPoP mismatch', async () => {
+    const { tx, statements } = fakeDb();
+    await expect(refreshFirstParty(tx, input(OTHER_JKT), null)).resolves.toEqual({
+      outcome: 'dpop_mismatch',
+    });
+
+    const upgrades = exclusiveLockSelects(statements);
+    expect(upgrades).toHaveLength(1);
+    const [upgrade] = upgrades;
+    expect(upgrade?.lock).toEqual({ mode: 'no key update', skipLocked: true });
+    const metadataUpdates = updates(statements);
+    expect(metadataUpdates.map(update => update.table)).toEqual(['refresh_grants']);
+    expect(statements.indexOf(upgrade!)).toBeLessThan(statements.indexOf(metadataUpdates[0]!));
+    const auditIndex = statements.findIndex(
+      statement => statement.kind === 'execute' && statement.text.includes('"audit_events"')
+    );
+    expect(auditIndex).toBeGreaterThan(statements.indexOf(metadataUpdates[0]!));
+    expect(hasAuditWrite(statements)).toBe(true);
+    expect(statements.some(statement => statement.kind === 'insert')).toBe(false);
+  });
+
+  it('refuses a DPoP mismatch without the denied-audit write when the upgrade is contended', async () => {
+    const { tx, statements } = fakeDb({ contended: true });
+    await expect(refreshFirstParty(tx, input(OTHER_JKT), null)).resolves.toEqual({
+      outcome: 'dpop_mismatch',
+    });
+
+    const upgrades = exclusiveLockSelects(statements);
+    expect(upgrades).toHaveLength(1);
+    expect(upgrades[0]?.lock).toEqual({ mode: 'no key update', skipLocked: true });
+    expect(updates(statements)).toEqual([]);
+    expect(hasAuditWrite(statements)).toBe(false);
+    expect(statements.some(statement => statement.kind === 'insert')).toBe(false);
+  });
+});

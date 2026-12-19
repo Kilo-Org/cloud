@@ -70,6 +70,9 @@ const RENDERED_CONTENT_TYPES = new Set([
 /** One RFC 9110 media type: a token, a slash, and a token. */
 const MIME_TYPE = /^[!#$%&'*+\-.^_`|~0-9a-z]+\/[!#$%&'*+\-.^_`|~0-9a-z]+$/u;
 
+/** The redirect statuses Chromium follows; another 3xx with a Location is a final response, not a hop. */
+const FOLLOWED_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
 /** One response header, as the protocol's `Fetch.requestPaused` reports it. */
 const headerSchema = z.object({ name: z.string(), value: z.string() });
 
@@ -154,8 +157,7 @@ export const downloadResponsePause = (
   const status = responseStatusCode;
   const redirect =
     status !== undefined &&
-    status >= 300 &&
-    status < 400 &&
+    FOLLOWED_REDIRECT_STATUSES.has(status) &&
     headersOf(responseHeaders, 'location').some(value => value.trim() !== '');
 
   return {

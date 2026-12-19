@@ -81,6 +81,38 @@ describe('the response pause', () => {
     expect(terminal.redirect).toBe(false);
   });
 
+  it('treats only the redirect statuses Chromium follows as redirects', () => {
+    for (const status of [301, 302, 303, 307, 308]) {
+      const followed = pausedOf({
+        documentURL: 'https://app.example/start',
+        requestId: `r-followed-${String(status)}`,
+        responseHeaders: [
+          { name: 'Content-Disposition', value: 'attachment; filename="hop.pdf"' },
+          { name: 'Location', value: 'https://app.example/final.pdf' },
+        ],
+        responseStatusCode: status,
+      });
+
+      expect(followed.redirect).toBe(true);
+    }
+
+    for (const status of [300, 304, 305]) {
+      const terminal = pausedOf({
+        documentURL: 'https://app.example/report.pdf',
+        requestId: `r-terminal-${String(status)}`,
+        responseHeaders: [
+          { name: 'Content-Disposition', value: 'attachment; filename="report.pdf"' },
+          { name: 'Location', value: 'https://app.example/other' },
+          { name: 'Content-Type', value: 'text/html' },
+        ],
+        responseStatusCode: status,
+      });
+
+      expect(terminal.redirect).toBe(false);
+      expect(isDownloadResponse(terminal)).toBe(true);
+    }
+  });
+
   it('continues a rendered page and fails a file, with the protocol reason that writes nothing', () => {
     const page = pausedOf({
       documentURL: 'https://app.example/dashboard',

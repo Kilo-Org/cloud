@@ -1894,8 +1894,12 @@ export const createBrowserRuntime = ({
   const chains = new Map<number, Promise<void>>();
   // The abort hook of the call currently running in the tab, keyed by tab.
   const inFlight = new Map<number, () => void>();
-  // The agent session each active call belongs to, so closing a session keeps its tab's interceptor until the call ends.
-  const activeCallSessions = new Map<number, string | undefined>();
+  // The hook that owns each active call's tab and the session it belongs to, so closing a session keeps its tab's
+  // Interceptor until that call ends.
+  const activeCallSessions = new Map<
+    number,
+    { readonly hook: () => void; readonly session: string | undefined }
+  >();
   // In-flight agent calls by session, aborted when the session closes so none dispatches a tool or keeps guarding after.
   const sessionCallAborts = new Map<string, Set<() => void>>();
   const registerSessionCallAbort = (session: string, abort: () => void): (() => void) => {
@@ -1919,7 +1923,7 @@ export const createBrowserRuntime = ({
       return;
     }
 
-    for (const abort of [...aborts]) {
+    for (const abort of aborts) {
       abort();
     }
   };
@@ -2283,8 +2287,8 @@ export const createBrowserRuntime = ({
     return token;
   };
 
-  /** A session that ends owes no approval, and its stopped files stay unreported: there is no model left to tell. */
-  const closeSessionRecords = (session: string): void => {
+  /** Drops everything a session's downloads left behind: its records, its steps and its approvals. */
+  const clearSessionRecords = (session: string): void => {
     downloadRecords.delete(session);
 
     if (lateInterceptedDownloads.delete(session)) {
@@ -2308,7 +2312,11 @@ export const createBrowserRuntime = ({
         approvedStepBindings.delete(key);
       }
     }
+  };
 
+  /** A session that ends owes no approval, and its stopped files stay unreported: there is no model left to tell. */
+  const closeSessionRecords = (session: string): void => {
+    clearSessionRecords(session);
     closedSessions.add(session);
     abortSessionCalls(session);
 
@@ -2324,9 +2332,18 @@ export const createBrowserRuntime = ({
     }
   };
 
-  /** Ends a session's downloads with it: a closed session owes no approval and has no model to report to. */
-  const closeDownloads = (session: string): void => {
-    closeSessionRecords(session);
+  /**
+   * Ends a session's downloads with it. A closed handle marks the session closed; disposing a caller while its
+   * Session stays live aborts its in-flight calls without closing the handle.
+   */
+  const closeDownloads = (session: string, markClosed: boolean): void => {
+    if (markClosed) {
+      closeSessionRecords(session);
+    } else {
+      clearSessionRecords(session);
+      abortSessionCalls(session);
+    }
+
     // The hold's approval dies with the session, and its reports have nobody to read them.
     downloadHold?.closeSession(session);
   };
@@ -3216,7 +3233,7 @@ export const createBrowserRuntime = ({
     const tabExists = await persistedTabExists(tabId);
 
     // The session may have closed or the tab been disarmed while the tab read was pending: release the stale debugger
-    // instead of leaving it attached with no watcher.
+    // Instead of leaving it attached with no watcher.
     if (
       (ownerSession !== undefined && closedSessions.has(ownerSession)) ||
       disarmedTabsBeforeHydration.has(tabId)
@@ -3297,7 +3314,9 @@ export const createBrowserRuntime = ({
       }
     }
 
-    const disarmable = [...tabs].filter(tabId => activeCallSessions.get(tabId) !== session);
+    const disarmable = [...tabs].filter(
+      tabId => activeCallSessions.get(tabId)?.session !== session
+    );
 
     await Promise.all(disarmable.map(tabId => disarmTabInterceptor(tabId)));
   };
@@ -3323,6 +3342,7 @@ export const createBrowserRuntime = ({
       }
     }
     inFlight.delete(tabId);
+    activeCallSessions.delete(tabId);
     // A closed tab has no next call, so its linger is over and nothing will report what it left: both go with it.
     takeOverDownloads(tabId);
     // A tab being disposed releases any response interception still armed on it before its debugger detaches.
@@ -3886,13 +3906,36 @@ export const createBrowserRuntime = ({
     title,
     toolName,
   }: BrowserToolRunInput): Promise<BrowserToolRunOutcome> => {
-    if (responseInterceptPersistence !== undefined) {
-      await interceptHydration.promise;
-    }
+    const callerSession = caller.kind === 'agent' ? caller.sessionHandle : undefined;
+    // The closure of this call's session is latched when its abort fires, so eviction from the bounded closed set
+    // Or a reopened handle cannot make a closed call look live again. A session already closed before this call began
+    // Is latched from the start.
+    let sessionClosedLatched = callerSession !== undefined && closedSessions.has(callerSession);
+    const { promise: takenAway, resolve: markTaken } = Promise.withResolvers<void>();
+    let taken = false;
+    const callerHook = (): void => {
+      taken = true;
+      markTaken();
+    };
+    const sessionClosed = (): boolean => sessionClosedLatched;
+    const closedOutcome = (): BrowserToolRunOutcome => ({
+      kind: 'result',
+      result: { error: TAB_TAKEN_ERROR, ok: false },
+    });
+    // Closing the session aborts this call just like a panel taking its tab. Registered before any await so a close
+    // During hydration, preflight or the tab probe still stops this call even if the handle later reopens.
+    const unregisterSessionAbort =
+      callerSession === undefined
+        ? undefined
+        : registerSessionCallAbort(callerSession, () => {
+            sessionClosedLatched = true;
+            callerHook();
+          });
+    const finishEarly = (outcome: BrowserToolRunOutcome): BrowserToolRunOutcome => {
+      unregisterSessionAbort?.();
 
-    if (caller.kind === 'agent' && closedSessions.has(caller.sessionHandle)) {
-      return { kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } };
-    }
+      return outcome;
+    };
 
     // A safe-mode caller has only the read-only tools, so its modal state says the dialog is the user's to answer.
     const dialogReading = (
@@ -3902,61 +3945,68 @@ export const createBrowserRuntime = ({
       answerable: safeMode !== true,
       messageReadable: dialogMessageReadable(dialog, context),
     });
-    // An agent reaches only its own session's tabs; the group is the boundary (D9).
-    // A session with nothing shared yet is refused too: no group means no reach.
-    if (caller.kind === 'agent' && !groups.isTabAllowed(caller.sessionHandle, tabId)) {
-      return { kind: 'result', result: { error: AGENT_TAB_OUTSIDE_GROUP_ERROR, ok: false } };
-    }
 
-    // A tool the platform cannot express is answered before any lease, grant or permission: nothing could run it.
-    const unavailable = sessionFor(tabId).getToolUnavailableError(toolName);
+    try {
+      if (responseInterceptPersistence !== undefined) {
+        await interceptHydration.promise;
+      }
 
-    if (unavailable !== undefined) {
-      return { kind: 'unsupported', result: { error: unavailable, ok: false } };
-    }
+      if (sessionClosed()) {
+        return finishEarly(closedOutcome());
+      }
 
-    const lease = await leases.acquire(tabId, caller, {
-      owner: liveSessionOwner(tabId),
-      ...(takeOver === undefined ? {} : { takeOver }),
-      ...(title === undefined ? {} : { title }),
-    });
+      // An agent reaches only its own session's tabs; the group is the boundary (D9).
+      // A session with nothing shared yet is refused too: no group means no reach.
+      if (caller.kind === 'agent' && !groups.isTabAllowed(caller.sessionHandle, tabId)) {
+        return finishEarly({
+          kind: 'result',
+          result: { error: AGENT_TAB_OUTSIDE_GROUP_ERROR, ok: false },
+        });
+      }
 
-    if (lease.kind === 'needs_take_over') {
-      return { kind: 'needs_take_over', owner: lease.owner };
-    }
+      // A tool the platform cannot express is answered before any lease, grant or permission: nothing could run it.
+      const unavailable = sessionFor(tabId).getToolUnavailableError(toolName);
 
-    if (lease.kind === 'busy') {
-      return { kind: 'result', result: { error: TAB_BUSY_ERROR, ok: false } };
-    }
+      if (unavailable !== undefined) {
+        return finishEarly({ kind: 'unsupported', result: { error: unavailable, ok: false } });
+      }
 
-    if (lease.kind === 'taken') {
-      return { kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } };
-    }
-
-    // Only a confirmed take-over ends the agent's in-flight call; a holder re-entering its own lease ends nothing.
-    if (lease.takeover !== undefined) {
-      inFlight.get(tabId)?.();
-    }
-
-    return runExclusive(tabId, async () => {
-      const callerSession = caller.kind === 'agent' ? caller.sessionHandle : undefined;
-      const sessionClosed = (): boolean =>
-        callerSession !== undefined && closedSessions.has(callerSession);
-      const closedOutcome = (): BrowserToolRunOutcome => ({
-        kind: 'result',
-        result: { error: TAB_TAKEN_ERROR, ok: false },
+      const lease = await leases.acquire(tabId, caller, {
+        owner: liveSessionOwner(tabId),
+        ...(takeOver === undefined ? {} : { takeOver }),
+        ...(title === undefined ? {} : { title }),
       });
 
       if (sessionClosed()) {
-        return closedOutcome();
+        return finishEarly(closedOutcome());
       }
 
-      const { promise: takenAway, resolve: markTaken } = Promise.withResolvers<void>();
-      let taken = false;
-      const callerHook = (): void => {
-        taken = true;
-        markTaken();
-      };
+      if (lease.kind === 'needs_take_over') {
+        return finishEarly({ kind: 'needs_take_over', owner: lease.owner });
+      }
+
+      if (lease.kind === 'busy') {
+        return finishEarly({ kind: 'result', result: { error: TAB_BUSY_ERROR, ok: false } });
+      }
+
+      if (lease.kind === 'taken') {
+        return finishEarly({ kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } });
+      }
+
+      // Only a confirmed take-over ends the agent's in-flight call; a holder re-entering its own lease ends nothing.
+      if (lease.takeover !== undefined) {
+        inFlight.get(tabId)?.();
+      }
+    } catch (error) {
+      unregisterSessionAbort?.();
+
+      throw error;
+    }
+
+    return runExclusive<BrowserToolRunOutcome>(tabId, async () => {
+      if (sessionClosed()) {
+        return finishEarly(closedOutcome());
+      }
 
       // A non-agent caller owns the tab now, and an agent call with the optional permission runs under an item guard:
       // Either way a leftover response interceptor must not keep failing that caller's own approved downloads.
@@ -3969,7 +4019,7 @@ export const createBrowserRuntime = ({
       }
 
       if (sessionClosed()) {
-        return closedOutcome();
+        return finishEarly(closedOutcome());
       }
 
       // A download an earlier call left for this session — stopped, kept, or only announced — has no result of its
@@ -3980,28 +4030,28 @@ export const createBrowserRuntime = ({
         const interceptedOwed = lateInterceptedRefusal(caller.sessionHandle);
 
         if (interceptedOwed !== undefined) {
-          return interceptedOwed;
+          return finishEarly(interceptedOwed);
         }
 
         const owed = lateDownloadRefusal(await collectDownloadReports(caller.sessionHandle));
 
         if (sessionClosed()) {
-          return closedOutcome();
+          return finishEarly(closedOutcome());
         }
 
         if (owed !== undefined) {
-          return owed;
+          return finishEarly(owed);
         }
       }
 
       const unreachable = await reachable(tabId);
 
       if (sessionClosed()) {
-        return closedOutcome();
+        return finishEarly(closedOutcome());
       }
 
       if (unreachable !== undefined) {
-        return { kind: 'result', result: unreachable };
+        return finishEarly({ kind: 'result', result: unreachable });
       }
 
       // The tab this call ends up driving: the caller's, or the one its step opened. Read by the cleanup below.
@@ -4030,18 +4080,8 @@ export const createBrowserRuntime = ({
       let settleState: DownloadSettle | null = null;
       const drivenChain = Promise.withResolvers<void>();
 
-      // Closing the session aborts this call just like a panel taking its tab.
-      const unregisterSessionAbort =
-        callerSession === undefined
-          ? undefined
-          : registerSessionCallAbort(callerSession, callerHook);
-
-      if (sessionClosed()) {
-        callerHook();
-      }
-
       inFlight.set(tabId, callerHook);
-      activeCallSessions.set(tabId, callerSession);
+      activeCallSessions.set(tabId, { hook: callerHook, session: callerSession });
 
       // A taken call stops issuing commands instead of interleaving them with the panel's.
       // The guard is read before every command this call sends.
@@ -4485,7 +4525,10 @@ export const createBrowserRuntime = ({
         // Driven tab's hook is installed only once this call really owns it (below).
         if (runTabId !== tabId) {
           inFlight.delete(tabId);
-          activeCallSessions.delete(tabId);
+
+          if (activeCallSessions.get(tabId)?.hook === callerHook) {
+            activeCallSessions.delete(tabId);
+          }
         }
 
         // A reused step tab may be held by a panel: refuse rather than wait, so the call cannot park for half a
@@ -4524,7 +4567,7 @@ export const createBrowserRuntime = ({
           };
 
           inFlight.set(runTabId, hook);
-          activeCallSessions.set(runTabId, callerSession);
+          activeCallSessions.set(runTabId, { hook, session: callerSession });
           drivenHook = hook;
         }
 
@@ -5516,21 +5559,26 @@ export const createBrowserRuntime = ({
         throw error;
       } finally {
         activeResponseInterceptor.current?.endCall();
-        unregisterSessionAbort?.();
         // Only this call's own hook goes on the caller tab too: a concurrent call that replaced it must keep its own.
         if (inFlight.get(tabId) === callerHook) {
           inFlight.delete(tabId);
+        }
+
+        if (activeCallSessions.get(tabId)?.hook === callerHook) {
           activeCallSessions.delete(tabId);
         }
 
         // Only this call's own hook goes: another holder's hook on the driven tab is not this call's to remove.
         if (drivenHook !== null && inFlight.get(drivenTabId) === drivenHook) {
           inFlight.delete(drivenTabId);
+        }
+
+        if (drivenHook !== null && activeCallSessions.get(drivenTabId)?.hook === drivenHook) {
           activeCallSessions.delete(drivenTabId);
         }
 
         // A close that found this call active kept its interceptor armed until the call settled; release it now.
-        if (callerSession !== undefined && closedSessions.has(callerSession)) {
+        if (callerSession !== undefined && sessionClosed()) {
           await disarmSessionInterceptors(callerSession);
         }
 
@@ -5541,6 +5589,8 @@ export const createBrowserRuntime = ({
           leases.release(drivenTabId, caller);
         }
       }
+    }).finally(() => {
+      unregisterSessionAbort?.();
     });
   };
 
@@ -5591,9 +5641,9 @@ export const createBrowserRuntime = ({
     }
 
     if (caller.kind === 'agent') {
-      // The session is over: its downloads are settled with no report, because there is no model left to tell,
-      // And a later session must never be asked to redeem a token bound to this one.
-      closeDownloads(caller.sessionHandle);
+      // The caller is disposed: its downloads are settled with no report, because there is no model left to tell,
+      // And a later session must never be asked to redeem a token bound to this one. The session handle stays live.
+      closeDownloads(caller.sessionHandle, false);
 
       for (const [tabId, watch] of openWatches) {
         if (watch.session === caller.sessionHandle) {
@@ -5746,7 +5796,7 @@ export const createBrowserRuntime = ({
     claimTab,
     closeSession: async input => {
       // A closed session owes no approval: whatever it left stopped is settled here, not handed to the next one.
-      closeDownloads(input.sessionHandle);
+      closeDownloads(input.sessionHandle, true);
 
       // The session's response interception ends with it: release the Fetch domain on every tab it held. A final
       // Sweep after the group closes catches an interceptor an in-flight call tried to arm in between.

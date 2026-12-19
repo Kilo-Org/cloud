@@ -2887,6 +2887,200 @@ describe('agent browser calls', () => {
     expect(cdp.commands()).toContain('Fetch.disable');
   });
 
+  it('refuses a call on a session that closed before the call began', async () => {
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false });
+
+    await runtime.closeSession({ sessionHandle: 'session-1' });
+
+    const outcome = await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+      arguments: { url: `${MAIN_ORIGIN}/dashboard` },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_navigate',
+    });
+
+    expect(outcome).toMatchObject({
+      kind: 'result',
+      result: { error: TAB_TAKEN_ERROR, ok: false },
+    });
+    expect(cdp.commands()).not.toContain('Page.navigate');
+    expect(cdp.commands()).not.toContain('Fetch.enable');
+  });
+
+  it('refuses a call arriving while its session close is still winding down', async () => {
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false });
+
+    await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+      arguments: { url: `${MAIN_ORIGIN}/dashboard` },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_navigate',
+    });
+
+    const disableReached = Promise.withResolvers<void>();
+    const disableGate = Promise.withResolvers<void>();
+
+    cdp.setHandlers({
+      'Fetch.disable': async () => {
+        disableReached.resolve();
+        await disableGate.promise;
+
+        return {};
+      },
+    });
+
+    const closing = runtime.closeSession({ sessionHandle: 'session-1' });
+    await disableReached.promise;
+
+    const during = await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+      arguments: { url: `${MAIN_ORIGIN}/dashboard` },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_navigate',
+    });
+
+    expect(during).toMatchObject({
+      kind: 'result',
+      result: { error: TAB_TAKEN_ERROR, ok: false },
+    });
+    expect(cdp.commands().filter(method => method === 'Page.navigate')).toHaveLength(1);
+
+    disableGate.resolve();
+    await closing;
+  });
+
+  it('keeps disarming a closed session interceptor after its handle reopens', async () => {
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false });
+    const preflightGate = Promise.withResolvers<void>();
+    const preflightReached = Promise.withResolvers<void>();
+    let parked = false;
+
+    await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+      arguments: { url: `${MAIN_ORIGIN}/dashboard` },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_navigate',
+    });
+    expect(cdp.commands()).toContain('Fetch.enable');
+    expect(cdp.commands()).not.toContain('Fetch.disable');
+
+    cdp.setHandlers({
+      'Page.getFrameTree': async () => {
+        if (!parked) {
+          parked = true;
+          preflightReached.resolve();
+          await preflightGate.promise;
+        }
+
+        return frameTreePayload(`${MAIN_ORIGIN}/dashboard`);
+      },
+    });
+
+    const pending = runtime.runTool({
+      agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+      arguments: { url: `${MAIN_ORIGIN}/dashboard` },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_navigate',
+    });
+
+    await preflightReached.promise;
+    await runtime.closeSession({ sessionHandle: 'session-1' });
+    // The close deferred disarming while the call was active; reopening the handle must not lose that deferral.
+    expect(cdp.commands()).not.toContain('Fetch.disable');
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Reopened',
+    });
+    preflightGate.resolve();
+
+    const outcome = await pending;
+
+    expect(outcome).toMatchObject({
+      kind: 'result',
+      result: { error: TAB_TAKEN_ERROR, ok: false },
+    });
+    expect(cdp.commands()).toContain('Fetch.disable');
+  });
+
+  it('stops a disposed call whose reachability probe resolves after its handle reopens', async () => {
+    const tab: BrowserTabInfo = { id: TAB_ID, title: 'Example', url: `${MAIN_ORIGIN}/dashboard` };
+    const probeReached = Promise.withResolvers<void>();
+    const probeGate = Promise.withResolvers<void>();
+    let park = false;
+    let parked = false;
+    const tabsApi: BrowserTabsApi = {
+      get: async () => {
+        if (park && !parked) {
+          parked = true;
+          probeReached.resolve();
+          await probeGate.promise;
+        }
+
+        return tab;
+      },
+      query: async () => [tab],
+    };
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false, tabsApi });
+    const caller = agent();
+
+    park = true;
+
+    const pending = runtime.runTool({
+      agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+      arguments: { url: `${MAIN_ORIGIN}/dashboard` },
+      caller,
+      tabId: TAB_ID,
+      toolName: 'browser_navigate',
+    });
+
+    await probeReached.promise;
+    runtime.disposeCaller(caller);
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Reopened',
+    });
+    probeGate.resolve();
+
+    const outcome = await pending;
+
+    expect(outcome).toMatchObject({
+      kind: 'result',
+      result: { error: TAB_TAKEN_ERROR, ok: false },
+    });
+    expect(cdp.commands()).not.toContain('Fetch.enable');
+    expect(cdp.commands()).not.toContain('Page.navigate');
+  });
+
+  it('admits a session call after its browser caller is disposed while the session stays live', async () => {
+    const { runtime } = await createHarness();
+
+    await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+      arguments: { url: `${MAIN_ORIGIN}/dashboard` },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_navigate',
+    });
+    runtime.disposeCaller(agent());
+
+    const next = await runtime.runTool({
+      agent: { authorized: [readGrant] },
+      arguments: {},
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_snapshot',
+    });
+
+    expect(next).toMatchObject({ kind: 'result', result: { ok: true } });
+  });
+
   it('releases the stale debugger when its session closes during restore', async () => {
     const { persistence, store } = createInterceptPersistence();
     store.set(RESPONSE_INTERCEPT_STATE_KEY, {
@@ -2909,7 +3103,7 @@ describe('agent browser calls', () => {
           await tabGate.promise;
         }
 
-        return tabId === TAB_ID ? tab : undefined;
+        return tab;
       },
       query: async () => [tab],
     };
@@ -2968,8 +3162,6 @@ describe('agent browser calls', () => {
         if (permissionReads === 1) {
           throw new Error('permission read failed');
         }
-
-        return undefined;
       },
       responseInterceptPersistence: persistence,
       share: false,

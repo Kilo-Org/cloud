@@ -664,6 +664,12 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   private cloudAgentSessionPushDeps(): DispatchCloudAgentSessionPushDeps {
     let db: ReturnType<typeof getWorkerDb> | undefined;
     const getDbForCall = () => (db ??= getWorkerDb(this.env.HYPERDRIVE.connectionString));
+    // `getWorkerDb` fixes `pg.Pool` at `max: 1`, so a shared pool would
+    // serialize the preference read behind the session lookup even when both
+    // are started together. A separate pool lets the two queries overlap.
+    let preferencesDb: ReturnType<typeof getWorkerDb> | undefined;
+    const getPreferencesDb = () =>
+      (preferencesDb ??= getWorkerDb(this.env.HYPERDRIVE.connectionString));
 
     return {
       // Each read binds the user, session or organization id: a failure leaves
@@ -706,7 +712,7 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
         );
         return membership !== undefined;
       },
-      readPreferences: async userId => readPreferencesRow(getDbForCall(), userId),
+      readPreferences: async userId => readPreferencesRow(getPreferencesDb(), userId),
       dispatchPush: input => getNotificationChannelStub(this.env, input.userId).dispatchPush(input),
     };
   }

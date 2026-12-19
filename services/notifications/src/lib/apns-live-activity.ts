@@ -40,6 +40,55 @@ export type LiveActivityAlert = { title: string; body: string };
 
 const encoder = new TextEncoder();
 
+// APNs provider tokens are valid for up to an hour. Refresh before that, and
+// keep imported keys a little longer so an expiring token re-signs without
+// repeating PEM decoding and key import.
+const APNS_JWT_TTL_SECONDS = 45 * 60;
+const APNS_KEY_TTL_SECONDS = 55 * 60;
+const APNS_AUTH_CACHE_MAX_ENTRIES = 16;
+
+type CachedApnsKey = { key: CryptoKey; loadedAtSeconds: number };
+type CachedApnsJwt = { jwt: string; issuedAtSeconds: number };
+
+const apnsKeyCache = new Map<string, CachedApnsKey>();
+const apnsJwtCache = new Map<string, CachedApnsJwt>();
+
+function setBounded<K, V>(cache: Map<K, V>, key: K, value: V, maxEntries: number): void {
+  if (!cache.has(key) && cache.size >= maxEntries) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, value);
+}
+
+/** Drop cached APNs keys and provider tokens, e.g. after rotating credentials. */
+export function clearApnsAuthCache(): void {
+  apnsKeyCache.clear();
+  apnsJwtCache.clear();
+}
+
+async function getCachedApnsPrivateKey(
+  privateKeyPem: string,
+  nowSeconds: number
+): Promise<CryptoKey> {
+  const cached = apnsKeyCache.get(privateKeyPem);
+  if (
+    cached &&
+    nowSeconds >= cached.loadedAtSeconds &&
+    nowSeconds < cached.loadedAtSeconds + APNS_KEY_TTL_SECONDS
+  ) {
+    return cached.key;
+  }
+  const key = await importApnsPrivateKey(privateKeyPem, false);
+  setBounded(
+    apnsKeyCache,
+    privateKeyPem,
+    { key, loadedAtSeconds: nowSeconds },
+    APNS_AUTH_CACHE_MAX_ENTRIES
+  );
+  return key;
+}
+
 /** The base64 body `pemToDer` decodes: the PEM armour and every whitespace character removed. */
 export function apnsPemBody(pem: string): string {
   return pem.replace(APNS_KEY_PREFIX, '').replace(APNS_KEY_SUFFIX, '').replace(/\s/g, '');
@@ -68,6 +117,16 @@ export async function signApnsJwt(
   credentials: ApnsCredentials,
   nowSeconds: number
 ): Promise<string> {
+  const jwtCacheKey = `${credentials.teamId}\u0000${credentials.keyId}\u0000${credentials.privateKeyPem}`;
+  const cachedJwt = apnsJwtCache.get(jwtCacheKey);
+  if (
+    cachedJwt &&
+    nowSeconds >= cachedJwt.issuedAtSeconds &&
+    nowSeconds < cachedJwt.issuedAtSeconds + APNS_JWT_TTL_SECONDS
+  ) {
+    return cachedJwt.jwt;
+  }
+
   const header = bytesToBase64url(
     encoder.encode(JSON.stringify({ alg: 'ES256', kid: credentials.keyId }))
   );
@@ -76,13 +135,20 @@ export async function signApnsJwt(
   );
   const signingInput = `${header}.${claims}`;
 
-  const key = await importApnsPrivateKey(credentials.privateKeyPem, false);
+  const key = await getCachedApnsPrivateKey(credentials.privateKeyPem, nowSeconds);
   const signature = await crypto.subtle.sign(
     { name: 'ECDSA', hash: 'SHA-256' },
     key,
     encoder.encode(signingInput)
   );
-  return `${signingInput}.${bytesToBase64url(new Uint8Array(signature))}`;
+  const jwt = `${signingInput}.${bytesToBase64url(new Uint8Array(signature))}`;
+  setBounded(
+    apnsJwtCache,
+    jwtCacheKey,
+    { jwt, issuedAtSeconds: nowSeconds },
+    APNS_AUTH_CACHE_MAX_ENTRIES
+  );
+  return jwt;
 }
 
 /**

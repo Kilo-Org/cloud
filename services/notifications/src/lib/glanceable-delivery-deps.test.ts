@@ -17,15 +17,25 @@ const fakeDb = vi.hoisted(() => ({
   deleteError: undefined as Error | undefined,
   deleteCalls: 0,
   retired: [] as Record<string, unknown>[],
+  selectCalls: 0,
+  selectError: undefined as Error | undefined,
 }));
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: () => ({
-    select: () => ({
-      from: () => ({
-        where: () =>
-          Object.assign(Promise.resolve(fakeDb.rows), { orderBy: async () => fakeDb.rows }),
-      }),
-    }),
+    select: () => {
+      fakeDb.selectCalls++;
+      return {
+        from: () => ({
+          where: () =>
+            Object.assign(Promise.resolve(fakeDb.rows), {
+              orderBy: async () => {
+                if (fakeDb.selectError) throw fakeDb.selectError;
+                return fakeDb.rows;
+              },
+            }),
+        }),
+      };
+    },
     delete: () => {
       fakeDb.deleteCalls++;
       return {
@@ -86,6 +96,7 @@ describe('glanceableDeliveryDeps activity token cleanup', () => {
         kind: 'ios_session_activity',
         id: 'row-1',
         updated_at: '2026-11-28T00:00:00.000Z',
+        superseded_at: null,
         expired: true,
       },
     ];
@@ -116,6 +127,7 @@ describe('glanceableDeliveryDeps activity token cleanup', () => {
         kind: 'ios_session_activity',
         id: 'row-expired-1',
         updated_at: '2026-11-28T00:00:00.000Z',
+        superseded_at: null,
         expired: true,
       },
       {
@@ -124,6 +136,7 @@ describe('glanceableDeliveryDeps activity token cleanup', () => {
         kind: 'ios_session_activity',
         id: 'row-expired-2',
         updated_at: '2026-11-28T00:00:00.000Z',
+        superseded_at: null,
         expired: true,
       },
       {
@@ -132,6 +145,7 @@ describe('glanceableDeliveryDeps activity token cleanup', () => {
         kind: 'ios_session_activity',
         id: 'row-live-1',
         updated_at: '2026-11-28T00:00:00.000Z',
+        superseded_at: null,
         expired: false,
       },
     ];
@@ -157,6 +171,7 @@ describe('glanceableDeliveryDeps activity token cleanup', () => {
         kind: 'ios_session_activity',
         id: 'row-live-1',
         updated_at: '2026-11-28T00:00:00.000Z',
+        superseded_at: null,
         expired: false,
       },
     ];
@@ -168,6 +183,122 @@ describe('glanceableDeliveryDeps activity token cleanup', () => {
       await deps.listIosSessionActivityTokens?.('user-1', null);
 
       expect(fakeDb.deleteCalls).toBe(0);
+    } finally {
+      fakeDb.rows = [];
+    }
+  });
+});
+
+describe('glanceableDeliveryDeps scoped activity reads', () => {
+  function activityRow(
+    values: Partial<Record<string, unknown>> & { id: string; token: string; kind: string }
+  ) {
+    return {
+      updated_at: '2026-11-28T00:00:00.000Z',
+      superseded_at: null,
+      retired_at: null,
+      sessionId: null,
+      utsSid: null,
+      grant_id: null,
+      grant_expires_at: null,
+      expired: false,
+      ...values,
+    };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    fakeDb.selectCalls = 0;
+    fakeDb.selectError = undefined;
+    fakeDb.deleteCalls = 0;
+    fakeDb.retired = [];
+    vi.mocked(sendWidgetApns).mockResolvedValue(undefined);
+  });
+
+  it('reads user_activity_tokens once for all five scoped readers in one refresh', async () => {
+    fakeDb.rows = [
+      activityRow({ id: 'row-ios', token: 'ios-token', kind: 'ios_activity' }),
+      activityRow({ id: 'row-android', token: 'android-token', kind: 'android_ongoing' }),
+      activityRow({
+        id: 'row-ios-session',
+        token: 'ios-session-token',
+        kind: 'ios_session_activity',
+        sessionId: 'ses_ios',
+      }),
+      activityRow({
+        id: 'row-android-session',
+        token: 'android-session-token',
+        kind: 'android_session_ongoing',
+        sessionId: 'ses_android',
+      }),
+      activityRow({ id: 'row-widget', token: 'widget-token', kind: 'ios_widget' }),
+    ];
+    const { env } = fakeEnv({ WORKER_ENV: 'development' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      const [iosActivities, hasAndroid, iosSessions, androidSessions] = await Promise.all([
+        deps.listIosActivityTokens('user-1', null),
+        deps.hasAndroidOngoingToken('user-1', null),
+        deps.listIosSessionActivityTokens!('user-1', null),
+        deps.listAndroidSessionTokens!('user-1', null),
+        deps.sendIosWidgetHints!('user-1', null),
+      ]);
+
+      expect(fakeDb.selectCalls).toBe(1);
+      expect(iosActivities.map(row => row.token)).toEqual(['ios-token']);
+      expect(hasAndroid).toBe(true);
+      expect(iosSessions).toEqual([{ token: 'ios-session-token', sessionId: 'ses_ios' }]);
+      expect(androidSessions).toEqual([
+        { token: 'android-session-token', sessionId: 'ses_android' },
+      ]);
+    } finally {
+      fakeDb.rows = [];
+    }
+  });
+
+  it('keeps separate scopes isolated and evicts a rejected read so the next call retries', async () => {
+    fakeDb.rows = [activityRow({ id: 'row-ios', token: 'ios-token', kind: 'ios_activity' })];
+    fakeDb.selectError = new Error('transient');
+    const { env } = fakeEnv({ WORKER_ENV: 'development' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      await expect(deps.listIosActivityTokens('user-1', null)).rejects.toThrow('transient');
+      fakeDb.selectError = undefined;
+      await deps.listIosActivityTokens('user-1', null);
+      await deps.listIosActivityTokens('user-1', null);
+      await deps.listIosActivityTokens('user-1', 'org-1');
+      await deps.listIosActivityTokens('user-2', null);
+      await deps.listIosActivityTokens('user-1', 'null');
+
+      expect(fakeDb.selectCalls).toBe(5);
+    } finally {
+      fakeDb.rows = [];
+      fakeDb.selectError = undefined;
+    }
+  });
+
+  it('invalidates the scope after deleting an expired session row', async () => {
+    fakeDb.rows = [
+      activityRow({
+        id: 'row-expired',
+        token: 'expired-token',
+        kind: 'ios_session_activity',
+        sessionId: 'ses_expired',
+        expired: true,
+      }),
+      activityRow({ id: 'row-ios', token: 'ios-token', kind: 'ios_activity' }),
+    ];
+    const { env } = fakeEnv({ WORKER_ENV: 'development' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      await deps.listIosSessionActivityTokens!('user-1', null);
+      await deps.listIosActivityTokens('user-1', null);
+
+      expect(fakeDb.deleteCalls).toBe(1);
+      expect(fakeDb.selectCalls).toBe(2);
     } finally {
       fakeDb.rows = [];
     }
@@ -221,6 +352,8 @@ describe('glanceableDeliveryDeps widget targets', () => {
     grant_expires_at?: string;
   }) {
     return {
+      kind: 'ios_widget',
+      retired_at: null,
       grant_revision: revision,
       grant_expires_at: future(),
       ...values,

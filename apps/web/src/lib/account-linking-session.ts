@@ -200,7 +200,7 @@ export function isLinkingWebSession(
   return webSessionId !== undefined && hashWebSessionId(webSessionId) === session.webSessionIdHash;
 }
 
-async function clearAccountLinkingSession(): Promise<void> {
+export async function clearAccountLinkingSession(): Promise<void> {
   const cookieStore = await cookies();
   cookieStore.delete(LINKING_COOKIE_NAME);
 }

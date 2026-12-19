@@ -153,17 +153,37 @@ export type GcpKmsDecrypter = {
   decrypt(envelope: string | GcpKmsEnvelope, aad: string): Promise<string>;
 };
 
+/**
+ * A Cloudflare `federated_credentials` binding (`provider: "gcp"`). Its `fetch`
+ * attaches the exchanged GCP credential itself, so the caller holds no token.
+ */
+export type GcpFederatedBinding = { fetch: GcpFetch };
+
+/** The caller mints a bearer token; `fetch` defaults to the global `fetch`. */
+export type GcpKmsTokenSourceAuth = {
+  getAccessToken: GcpAccessTokenSource;
+  fetch?: GcpFetch;
+  federatedBinding?: never;
+};
+
+/** The binding authenticates every request; no `Authorization` header is sent. */
+export type GcpKmsFederatedAuth = {
+  federatedBinding: GcpFederatedBinding;
+  getAccessToken?: never;
+  fetch?: never;
+};
+
+export type GcpKmsAuthOptions = GcpKmsTokenSourceAuth | GcpKmsFederatedAuth;
+
 export type GcpKmsCommonOptions = {
   /** CryptoKey resource name, not a CryptoKeyVersion. */
   keyName: string;
-  getAccessToken: GcpAccessTokenSource;
-  fetch?: GcpFetch;
   /** 1-5; the default is 3. */
   maxAttempts?: number;
   /** 0-10_000; the default is 100. Tests pass 0. */
   baseRetryDelayMs?: number;
   timeoutMs?: number;
-};
+} & GcpKmsAuthOptions;
 
 export type GcpKmsDekCacheOptions = {
   ttlMs: number;
@@ -247,6 +267,35 @@ function assertTokenSource(source: GcpAccessTokenSource): GcpAccessTokenSource {
   return source;
 }
 
+type KmsAuth =
+  | { kind: 'token'; getAccessToken: GcpAccessTokenSource; fetch: GcpFetch }
+  | { kind: 'federated'; binding: GcpFederatedBinding };
+
+function parseAuth(options: GcpKmsAuthOptions): KmsAuth {
+  if ((options.getAccessToken === undefined) === (options.federatedBinding === undefined)) {
+    throw new GcpKmsConfigurationError('Pass exactly one of getAccessToken or federatedBinding');
+  }
+  if (options.federatedBinding === undefined) {
+    return {
+      kind: 'token',
+      getAccessToken: assertTokenSource(options.getAccessToken),
+      fetch: assertFetch(options.fetch),
+    };
+  }
+  if (options.fetch !== undefined) {
+    throw new GcpKmsConfigurationError('fetch cannot be combined with federatedBinding');
+  }
+  const binding: unknown = options.federatedBinding;
+  if (
+    binding === null ||
+    typeof binding !== 'object' ||
+    typeof Reflect.get(binding, 'fetch') !== 'function'
+  ) {
+    throw new GcpKmsConfigurationError('federatedBinding must expose a fetch function');
+  }
+  return { kind: 'federated', binding: options.federatedBinding };
+}
+
 function parseCommonOptions(options: GcpKmsCommonOptions) {
   const parsed = commonOptionsSchema.safeParse({
     keyName: options.keyName,
@@ -261,8 +310,7 @@ function parseCommonOptions(options: GcpKmsCommonOptions) {
   }
   return {
     ...parsed.data,
-    fetch: assertFetch(options.fetch),
-    getAccessToken: assertTokenSource(options.getAccessToken),
+    auth: parseAuth(options),
     maxAttempts: parsed.data.maxAttempts ?? KMS_MAX_ATTEMPTS,
     baseRetryDelayMs: parsed.data.baseRetryDelayMs ?? KMS_BASE_RETRY_DELAY_MS,
     timeoutMs: parsed.data.timeoutMs ?? KMS_FETCH_TIMEOUT_MS,
@@ -319,16 +367,49 @@ type KmsTransport = {
   ): Promise<unknown>;
 };
 
+async function acquireAccessToken(getAccessToken: GcpAccessTokenSource): Promise<string> {
+  try {
+    const token = await getAccessToken();
+    if (typeof token.accessToken !== 'string' || !/^[\x21-\x7e]+$/u.test(token.accessToken)) {
+      throw new GcpKmsAuthError('Cloud KMS access token is not usable');
+    }
+    if (!Number.isFinite(token.expiresAt) || token.expiresAt <= Date.now()) {
+      throw new GcpKmsAuthError('Cloud KMS access token is expired');
+    }
+    return token.accessToken;
+  } catch (error) {
+    if (error instanceof GcpKmsError) throw error;
+    throw new GcpKmsAuthError('Cloud KMS access token is unavailable');
+  }
+}
+
+/**
+ * Cloudflare `federated_credentials` throws an `Error` whose message starts with
+ * a stable code. Only `gcp_unavailable` is retryable; every other `gcp_*` code
+ * and `authorization_error` stays refused on every attempt. A message without a
+ * code (`Internal error`, timeouts) returns `undefined` so the caller retries it
+ * like any transport failure.
+ */
+function federatedRefusal(
+  error: unknown,
+  operation: 'encrypt' | 'decrypt'
+): GcpKmsError | undefined {
+  if (!(error instanceof Error)) return undefined;
+  const code = /^(gcp_[a-z0-9_]+|authorization_error)(?![a-z0-9_])/u.exec(error.message)?.[1];
+  if (code === undefined || code === 'gcp_unavailable') return undefined;
+  if (code === 'gcp_host_not_allowed' || code === 'authorization_error') {
+    return new GcpKmsConfigurationError(
+      `Cloud KMS ${operation} federated binding is misconfigured (${code})`
+    );
+  }
+  return new GcpKmsAuthError(`Cloud KMS ${operation} federated credential was refused (${code})`);
+}
+
+const JSON_HEADERS = { 'Content-Type': 'application/json', Accept: 'application/json' };
+
 function createKmsTransport(options: GcpKmsCommonOptions): KmsTransport {
   const parsed = parseCommonOptions(options);
-  const {
-    keyName,
-    fetch: fetchImpl,
-    getAccessToken,
-    maxAttempts,
-    baseRetryDelayMs,
-    timeoutMs,
-  } = parsed;
+  const { keyName, auth, maxAttempts, baseRetryDelayMs, timeoutMs } = parsed;
 
   async function call(
     operation: 'encrypt' | 'decrypt',
@@ -338,42 +419,43 @@ function createKmsTransport(options: GcpKmsCommonOptions): KmsTransport {
     const url = `${KMS_BASE_URL}/${name}:${operation}`;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-      let accessToken: string;
-      try {
-        const token = await getAccessToken();
-        if (typeof token.accessToken !== 'string' || !/^[\x21-\x7e]+$/u.test(token.accessToken)) {
-          throw new GcpKmsAuthError('Cloud KMS access token is not usable');
-        }
-        if (!Number.isFinite(token.expiresAt) || token.expiresAt <= Date.now()) {
-          throw new GcpKmsAuthError('Cloud KMS access token is expired');
-        }
-        accessToken = token.accessToken;
-      } catch (error) {
-        if (error instanceof GcpKmsTransientError) {
-          if (attempt < maxAttempts) {
+      let headers: Record<string, string> = JSON_HEADERS;
+      if (auth.kind === 'token') {
+        let accessToken: string;
+        try {
+          accessToken = await acquireAccessToken(auth.getAccessToken);
+        } catch (error) {
+          if (error instanceof GcpKmsTransientError && attempt < maxAttempts) {
             await sleep(retryDelayMs(undefined, attempt, baseRetryDelayMs));
             continue;
           }
           throw error;
         }
-        if (error instanceof GcpKmsError) throw error;
-        throw new GcpKmsAuthError('Cloud KMS access token is unavailable');
+        headers = { Authorization: `Bearer ${accessToken}`, ...JSON_HEADERS };
       }
 
+      const init: RequestInit = {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        redirect: 'manual',
+        signal: AbortSignal.timeout(timeoutMs),
+      };
       let response: Response;
       try {
-        response = await fetchImpl(url, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-          },
-          body: JSON.stringify(body),
-          redirect: 'manual',
-          signal: AbortSignal.timeout(timeoutMs),
-        });
-      } catch {
+        if (auth.kind === 'federated') {
+          // A Workers `Fetcher` must be invoked as a method on its binding.
+          response = await auth.binding.fetch(url, init);
+        } else {
+          // Called unbound so a caller-supplied global `fetch` keeps its receiver.
+          const fetchImpl = auth.fetch;
+          response = await fetchImpl(url, init);
+        }
+      } catch (error) {
+        if (auth.kind === 'federated') {
+          const refusal = federatedRefusal(error, operation);
+          if (refusal) throw refusal;
+        }
         if (attempt < maxAttempts) {
           await sleep(retryDelayMs(undefined, attempt, baseRetryDelayMs));
           continue;

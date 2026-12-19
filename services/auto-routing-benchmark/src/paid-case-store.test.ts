@@ -293,6 +293,13 @@ async function acceptUsage(
   );
 }
 
+/** Canonical spend as reported by the consumed progress read (never the legacy mirror). */
+async function requestChargedMicrodollars(db: D1Database, requestId: string): Promise<number> {
+  const progress = await readPaidBenchmarkProgress(db, { requestId });
+  if (progress.status === 'empty') throw new Error(`expected progress for ${requestId}`);
+  return progress.chargedMicrodollars;
+}
+
 /** Select and admit one model request; returns its stored assignment identity. */
 async function payModelRequest(
   db: D1Database,
@@ -690,7 +697,7 @@ describe('per-model request payer selection', () => {
       assignment_id: ASSIGNMENT_2,
       platform_covered: 1,
     });
-    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(10);
+    expect(await requestChargedMicrodollars(db, 'request-a')).toBe(10);
   });
 
   it('never selects a platform-covered call without the paying organization', async () => {
@@ -1000,13 +1007,15 @@ describe('usage receipts', () => {
       microdollars: 40,
       generation: run.generation,
     });
-    // A stale or hostile mirror value must not affect either the request or progress totals.
+    // A stale or hostile mirror value must not leak through request reads or progress totals.
     sqlite
       .prepare(
         `UPDATE paid_benchmark_requests SET charged_microdollars = 999 WHERE id = 'request-a'`
       )
       .run();
-    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(40);
+    expect(await readPaidBenchmarkRequest(db, 'request-a')).not.toHaveProperty(
+      'charged_microdollars'
+    );
     const progress = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
     if (progress.status === 'empty') throw new Error('expected progress');
     expect(progress.chargedMicrodollars).toBe(40);
@@ -1050,7 +1059,7 @@ describe('usage receipts', () => {
       generation: run.generation,
     });
     expect(usageOf(sqlite)).toHaveLength(1);
-    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(40);
+    expect(await requestChargedMicrodollars(db, 'request-a')).toBe(40);
     expect(outbox(sqlite)).toHaveLength(0);
   });
 
@@ -1071,7 +1080,7 @@ describe('usage receipts', () => {
     // The newly inserted receipt is charged once, while the lifecycle state transition
     // keeps its original admitted -> completed semantics.
     expect((await readPaidModelRequest(db, UUID_1))?.state).toBe('used');
-    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(40);
+    expect(await requestChargedMicrodollars(db, 'request-a')).toBe(40);
 
     await acceptUsage(db, {
       assignmentId: paid.assignmentId,
@@ -1080,7 +1089,7 @@ describe('usage receipts', () => {
       microdollars: 40,
       generation: run.generation,
     });
-    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(40);
+    expect(await requestChargedMicrodollars(db, 'request-a')).toBe(40);
   });
 
   it('does not re-charge a historical used receipt that was already applied', async () => {
@@ -1111,7 +1120,7 @@ describe('usage receipts', () => {
       microdollars: 40,
       generation: run.generation,
     });
-    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(40);
+    expect(await requestChargedMicrodollars(db, 'request-a')).toBe(40);
   });
 
   it('ignores a receipt whose native identity does not match the admission', async () => {
@@ -1145,7 +1154,7 @@ describe('usage receipts', () => {
       generation: run.generation,
     });
     expect(usageOf(sqlite)).toHaveLength(1);
-    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(20);
+    expect(await requestChargedMicrodollars(db, 'request-a')).toBe(20);
   });
 
   it('counts a late receipt after the pool request paused', async () => {
@@ -1165,7 +1174,7 @@ describe('usage receipts', () => {
       generation: run.generation,
     });
     expect(usageOf(sqlite)).toHaveLength(1);
-    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(30);
+    expect(await requestChargedMicrodollars(db, 'request-a')).toBe(30);
   });
 
   it('rejects a receipt for an assignment that was never admitted', async () => {
@@ -2291,7 +2300,7 @@ describe('settlement and cancellation', () => {
     // it writes no outbox row and never fabricates a charge.
     expect(await caseRun(db)).toMatchObject({ status: 'settled', result_usable: 1 });
     expect(usageOf(sqlite)).toHaveLength(1);
-    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(75);
+    expect(await requestChargedMicrodollars(db, 'request-a')).toBe(75);
     expect(outbox(sqlite)).toHaveLength(0);
   });
 
@@ -2802,7 +2811,7 @@ describe('platform coverage', () => {
       state: 'completed',
     });
     // The latch applies to future requests of the pair, not to this accepted row.
-    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(20);
+    expect(await requestChargedMicrodollars(db, 'request-a')).toBe(20);
   });
 
   it('cannot cover a case that already settled', async () => {

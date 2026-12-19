@@ -13,9 +13,12 @@ import { deliverPaidCaseCancellations } from './run';
 import {
   decodeProgressCursor,
   encodeProgressCursor,
+  liveRequestCaseRunJoinSql,
   liveRequestCaseStatusSql,
   paidCaseRunId,
   paidCoveragePairsCteSql,
+  paidRequestCaseStatusCountsBatchSql,
+  paidRequestCaseStatusCountsSql,
   pausePaidBenchmarkRequestStatements,
   perCaseUsageCoverageSql,
   readPaidBenchmarkRequest,
@@ -40,13 +43,7 @@ const ADMIN_REQUEST_COLUMNS = `id, owner_type, owner_id, organization_id, router
 
 type AdminRequestRow = Omit<
   PaidBenchmarkRequestRow,
-  | 'charged_microdollars'
-  | 'quote_id'
-  | 'pool_version'
-  | 'engine_identity'
-  | 'context'
-  | 'updated_at'
-  | 'last_staged_at'
+  'quote_id' | 'pool_version' | 'engine_identity' | 'context' | 'updated_at' | 'last_staged_at'
 >;
 
 type AdminCaseCounts = PaidBenchmarkAdminRequest['counts'];
@@ -352,10 +349,7 @@ export async function listPaidBenchmarkAdminRequests(
   const placeholders = requestIds.map(() => '?').join(', ');
   const [counts, user, cover, payers, detachRows] = await Promise.all([
     db
-      .prepare(
-        `SELECT rc.request_id AS request_id, ${liveRequestCaseStatusSql('rc')} AS status, COUNT(*) AS count
-        FROM paid_benchmark_request_cases AS rc WHERE rc.request_id IN (${placeholders}) GROUP BY 1, 2`
-      )
+      .prepare(paidRequestCaseStatusCountsBatchSql(requestIds.length))
       .bind(...requestIds)
       .all<{ request_id: string; status: string; count: number }>(),
     db
@@ -463,12 +457,12 @@ export async function readPaidBenchmarkAdminProgress(
   }
   const cursorPredicate = cursor
     ? `AND (
-        engine_identity > ? OR
-        (engine_identity = ? AND (
-          model > ? OR
-          (model = ? AND (
-            variant > ? OR
-            (variant = ? AND (rep > ? OR (rep = ? AND case_id > ?)))
+        rc.engine_identity > ? OR
+        (rc.engine_identity = ? AND (
+          rc.model > ? OR
+          (rc.model = ? AND (
+            rc.variant > ? OR
+            (rc.variant = ? AND (rc.rep > ? OR (rc.rep = ? AND rc.case_id > ?)))
           ))
         ))
       )`
@@ -490,16 +484,12 @@ export async function readPaidBenchmarkAdminProgress(
     db
       .prepare(`SELECT ${ADMIN_REQUEST_COLUMNS} FROM paid_benchmark_requests WHERE id = ?`)
       .bind(input.requestId),
-    db
-      .prepare(
-        `SELECT ${liveRequestCaseStatusSql('rc')} AS status, COUNT(*) AS count FROM paid_benchmark_request_cases AS rc
-        WHERE rc.request_id = ? GROUP BY 1`
-      )
-      .bind(input.requestId),
+    db.prepare(paidRequestCaseStatusCountsSql()).bind(input.requestId),
     db
       .prepare(
         `SELECT rc.engine_identity, rc.model, rc.variant, rc.rep, rc.case_id, ${liveRequestCaseStatusSql('rc')} AS status, rc.covered_by_kilo, rc.reason
         FROM paid_benchmark_request_cases AS rc
+        ${liveRequestCaseRunJoinSql('rc')}
         WHERE rc.request_id = ? ${cursorPredicate}
         ORDER BY rc.engine_identity, rc.model, rc.variant, rc.rep, rc.case_id LIMIT ?`
       )

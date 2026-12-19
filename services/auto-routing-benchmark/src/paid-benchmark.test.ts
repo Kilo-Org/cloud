@@ -32,6 +32,7 @@ import {
   registerPaidBenchmarkRoutes,
 } from './paid-benchmark';
 import {
+  PAID_BENCHMARK_REQUEST_COLUMNS,
   enqueuePaidCaseBatchStatements,
   selectPaidModelRequestPayerStatements,
   type PaidBenchmarkRequestRow,
@@ -3605,7 +3606,10 @@ describe('paid request staging liveness', () => {
           return (sqlText: string) => {
             captured.push(sqlText);
             const statement = target.prepare(sqlText);
-            if (!sqlText.includes('SELECT * FROM paid_benchmark_requests WHERE id = ?'))
+            if (
+              sqlText !==
+              `SELECT ${PAID_BENCHMARK_REQUEST_COLUMNS} FROM paid_benchmark_requests WHERE id = ?`
+            )
               return statement;
             return {
               bind: (...values: never[]) => {

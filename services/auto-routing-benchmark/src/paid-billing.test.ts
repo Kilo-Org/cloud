@@ -13,6 +13,7 @@ import {
   publishPaidPoolPins,
 } from './paid-billing';
 import {
+  PAID_BENCHMARK_REQUEST_COLUMNS,
   completePaidBenchmarkRequestStatements,
   enqueuePaidPoolPinsStatement,
   readPaidBenchmarkRequest,
@@ -548,7 +549,7 @@ describe('paid billing outbox', () => {
     const failingRequestId = requestIds[0]!;
     for (const requestId of requestIds) seedOutbox(`pins:${requestId}`, requestId);
 
-    const readSql = 'SELECT * FROM paid_benchmark_requests WHERE id = ?';
+    const readSql = `SELECT ${PAID_BENCHMARK_REQUEST_COLUMNS} FROM paid_benchmark_requests WHERE id = ?`;
     let notifyError!: () => void;
     const errorObserved = new Promise<void>(resolve => {
       notifyError = resolve;

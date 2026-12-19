@@ -150,6 +150,17 @@ export type PaidAttemptUsageRow = {
   created_at: string;
 };
 
+/**
+ * The persisted request columns this worker reads. The legacy `charged_microdollars`
+ * column is no longer maintained: spend is derived from `paid_attempt_usage` where it is
+ * reported (progress and admin), so request reads stay O(1) and never expose a stale total.
+ */
+export const PAID_BENCHMARK_REQUEST_COLUMNS = `id, owner_type, owner_id, organization_id,
+  router, router_id, pool_version, engine_identity, status, quote_id, estimate_microdollars,
+  maximum_microdollars, plan_cases, staged_cases, last_staged_at, pause_reason, actor_user_id,
+  context, created_at, updated_at, activated_at, paused_at, completed_at, failure_reason,
+  failure_retryable`;
+
 export type PaidBenchmarkRequestRow = {
   id: string;
   owner_type: 'user' | 'organization';
@@ -163,7 +174,6 @@ export type PaidBenchmarkRequestRow = {
   quote_id: string;
   estimate_microdollars: number;
   maximum_microdollars: number;
-  charged_microdollars: number;
   plan_cases: number;
   staged_cases: number;
   /** When staging last added a slot; null until the first staged slot. */
@@ -2968,12 +2978,9 @@ export async function readPaidBenchmarkRequest(
   db: D1Database,
   requestId: string
 ): Promise<PaidBenchmarkRequestRow | null> {
-  // Spend comes from canonical receipts (`IX_paid_attempt_usage_request` bounds the seek).
+  // Primary-key lookup only: spend is derived where it is consumed, never on a status read.
   return db
-    .prepare(
-      `SELECT request.id, request.owner_type, request.owner_id, request.organization_id, request.router, request.router_id, request.pool_version, request.engine_identity, request.status, request.quote_id, request.estimate_microdollars, request.maximum_microdollars,
-        COALESCE((SELECT SUM(usage.microdollars) FROM paid_attempt_usage AS usage WHERE usage.request_id = request.id AND usage.platform_covered = 0), 0) AS charged_microdollars, request.plan_cases, request.staged_cases, request.last_staged_at, request.pause_reason, request.actor_user_id, request.context, request.created_at, request.updated_at, request.activated_at, request.paused_at, request.completed_at, request.failure_reason, request.failure_retryable FROM paid_benchmark_requests AS request WHERE request.id = ?`
-    )
+    .prepare(`SELECT ${PAID_BENCHMARK_REQUEST_COLUMNS} FROM paid_benchmark_requests WHERE id = ?`)
     .bind(requestId)
     .first<PaidBenchmarkRequestRow>();
 }
@@ -3803,13 +3810,97 @@ export function decodeProgressCursor(cursor: string): [string, string, string, n
   return [parsed[0], parsed[1], parsed[2], parsed[3] as number, parsed[4]];
 }
 
-/** Live `queued`/`running` case status comes from the canonical `benchmark_case_runs` row; terminal statuses stay authoritative. */
-export function liveRequestCaseStatusSql(alias: string): string {
+/** The bounded LEFT JOIN that supplies the canonical running run to {@link liveRequestCaseStatusSql}. */
+export function liveRequestCaseRunJoinSql(alias: string, runAlias = 'run'): string {
+  return `LEFT JOIN benchmark_case_runs AS ${runAlias}
+    ON ${runAlias}.engine_identity = ${alias}.engine_identity
+    AND ${runAlias}.model = ${alias}.model
+    AND ${runAlias}.variant = ${alias}.variant
+    AND ${runAlias}.rep = ${alias}.rep
+    AND ${runAlias}.case_id = ${alias}.case_id
+    AND ${runAlias}.status = 'running'
+    AND (${alias}.generation IS NULL OR ${runAlias}.generation = ${alias}.generation)`;
+}
+
+/**
+ * Live `queued`/`running` case status comes from the canonical `benchmark_case_runs` row
+ * joined as `runAlias`; terminal statuses stay authoritative.
+ */
+export function liveRequestCaseStatusSql(alias: string, runAlias = 'run'): string {
   const rc = `${alias}.`;
-  return `CASE WHEN ${rc}status NOT IN ('queued', 'running') THEN ${rc}status WHEN EXISTS (
-    SELECT 1 FROM benchmark_case_runs AS run WHERE run.engine_identity = ${rc}engine_identity AND run.model = ${rc}model AND run.variant = ${rc}variant
-      AND run.rep = ${rc}rep AND run.case_id = ${rc}case_id AND run.status = 'running'
-      AND (${rc}generation IS NULL OR run.generation = ${rc}generation)) THEN 'running' ELSE 'queued' END`;
+  return `CASE WHEN ${rc}status NOT IN ('queued', 'running') THEN ${rc}status WHEN ${runAlias}.case_id IS NOT NULL THEN 'running' ELSE 'queued' END`;
+}
+
+/**
+ * Set-based status counts for one request: terminal statuses read the covering request
+ * status index, live rows are counted by that index, and the running split drives from the
+ * small canonical `status = 'running'` set into the request's case rows. No correlated
+ * subquery probes one staging row at a time.
+ */
+export function paidRequestCaseStatusCountsSql(): string {
+  return `WITH terminal_counts AS MATERIALIZED (
+    SELECT rc.status AS status, COUNT(*) AS count
+    FROM paid_benchmark_request_cases AS rc
+    WHERE rc.request_id = ?1 AND rc.status NOT IN ('queued', 'running')
+    GROUP BY rc.status
+  ),
+  live_total AS MATERIALIZED (
+    SELECT COUNT(*) AS live
+    FROM paid_benchmark_request_cases AS rc
+    WHERE rc.request_id = ?1 AND rc.status IN ('queued', 'running')
+  ),
+  running_total AS MATERIALIZED (
+    SELECT COUNT(*) AS running
+    FROM benchmark_case_runs AS run
+    CROSS JOIN paid_benchmark_request_cases AS rc
+      ON rc.engine_identity = run.engine_identity AND rc.model = run.model
+     AND rc.variant = run.variant AND rc.rep = run.rep AND rc.case_id = run.case_id
+    WHERE run.status = 'running'
+      AND rc.request_id = ?1 AND rc.status IN ('queued', 'running')
+      AND (rc.generation IS NULL OR run.generation = rc.generation)
+  )
+  SELECT status, count FROM terminal_counts
+  UNION ALL SELECT 'running', running FROM running_total
+  UNION ALL SELECT 'queued', (SELECT live FROM live_total) - running FROM running_total`;
+}
+
+/** Batched form of {@link paidRequestCaseStatusCountsSql} for an admin page of request ids. */
+export function paidRequestCaseStatusCountsBatchSql(requestCount: number): string {
+  if (!Number.isSafeInteger(requestCount) || requestCount < 1)
+    throw new Error('requestCount must be a positive integer');
+  const placeholders = Array.from({ length: requestCount }, (_, index) => `?${index + 1}`).join(
+    ', '
+  );
+  return `WITH terminal_counts AS (
+    SELECT rc.request_id AS request_id, rc.status AS status, COUNT(*) AS count
+    FROM paid_benchmark_request_cases AS rc
+    WHERE rc.request_id IN (${placeholders}) AND rc.status NOT IN ('queued', 'running')
+    GROUP BY rc.request_id, rc.status
+  ),
+  live_totals AS (
+    SELECT rc.request_id AS request_id, COUNT(*) AS live
+    FROM paid_benchmark_request_cases AS rc
+    WHERE rc.request_id IN (${placeholders}) AND rc.status IN ('queued', 'running')
+    GROUP BY rc.request_id
+  ),
+  running_totals AS (
+    SELECT rc.request_id AS request_id, COUNT(*) AS running
+    FROM benchmark_case_runs AS run
+    CROSS JOIN paid_benchmark_request_cases AS rc
+      ON rc.engine_identity = run.engine_identity AND rc.model = run.model
+     AND rc.variant = run.variant AND rc.rep = run.rep AND rc.case_id = run.case_id
+    WHERE run.status = 'running'
+      AND rc.request_id IN (${placeholders}) AND rc.status IN ('queued', 'running')
+      AND (rc.generation IS NULL OR run.generation = rc.generation)
+    GROUP BY rc.request_id
+  )
+  SELECT request_id, status, count FROM terminal_counts
+  UNION ALL
+  SELECT lt.request_id AS request_id, 'running' AS status, COALESCE(rt.running, 0) AS count
+  FROM live_totals AS lt LEFT JOIN running_totals AS rt ON rt.request_id = lt.request_id
+  UNION ALL
+  SELECT lt.request_id AS request_id, 'queued' AS status, lt.live - COALESCE(rt.running, 0) AS count
+  FROM live_totals AS lt LEFT JOIN running_totals AS rt ON rt.request_id = lt.request_id`;
 }
 
 /**
@@ -3960,12 +4051,12 @@ export async function readPaidBenchmarkProgressSnapshot(
   }
   const cursorPredicate = cursor
     ? `AND (
-        engine_identity > ? OR
-        (engine_identity = ? AND (
-          model > ? OR
-          (model = ? AND (
-            variant > ? OR
-            (variant = ? AND (rep > ? OR (rep = ? AND case_id > ?)))
+        rc.engine_identity > ? OR
+        (rc.engine_identity = ? AND (
+          rc.model > ? OR
+          (rc.model = ? AND (
+            rc.variant > ? OR
+            (rc.variant = ? AND (rc.rep > ? OR (rc.rep = ? AND rc.case_id > ?)))
           ))
         ))
       )`
@@ -3988,22 +4079,18 @@ export async function readPaidBenchmarkProgressSnapshot(
   const batchResults = await db.batch([
     db
       .prepare(
-        `SELECT request.*,
+        `SELECT ${PAID_BENCHMARK_REQUEST_COLUMNS},
           EXISTS (SELECT 1 FROM paid_benchmark_display_backfill AS backfill
             WHERE backfill.request_id = request.id) AS display_backfill_queued
         FROM paid_benchmark_requests AS request WHERE request.id = ?`
       )
       .bind(input.requestId),
-    db
-      .prepare(
-        `SELECT ${liveRequestCaseStatusSql('rc')} AS status, COUNT(*) AS count FROM paid_benchmark_request_cases AS rc
-        WHERE rc.request_id = ? GROUP BY 1`
-      )
-      .bind(input.requestId),
+    db.prepare(paidRequestCaseStatusCountsSql()).bind(input.requestId),
     db
       .prepare(
         `SELECT rc.engine_identity, rc.model, rc.variant, rc.rep, rc.case_id, ${liveRequestCaseStatusSql('rc')} AS status, rc.covered_by_kilo, rc.reason
         FROM paid_benchmark_request_cases AS rc
+        ${liveRequestCaseRunJoinSql('rc')}
         WHERE rc.request_id = ? ${cursorPredicate}
         ORDER BY rc.engine_identity, rc.model, rc.variant, rc.rep, rc.case_id LIMIT ?`
       )

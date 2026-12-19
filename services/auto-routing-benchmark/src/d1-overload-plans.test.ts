@@ -19,9 +19,14 @@ import {
   enqueuePaidCaseBatchStatements,
   failUnavailablePaidRequestStatements,
   failUnreconciledServingPairStatements,
+  liveRequestCaseRunJoinSql,
+  liveRequestCaseStatusSql,
+  paidRequestCaseStatusCountsBatchSql,
+  paidRequestCaseStatusCountsSql,
   platformCoverageStatements,
   readLiveRequestPairStatement,
   readPaidBenchmarkProgress,
+  readPaidBenchmarkRequest,
   readReusedRequestPairStatement,
   type PaidBenchmarkRequestRow,
   type PaidCaseKey,
@@ -893,6 +898,61 @@ describe('new indexes serve their production queries', () => {
     const pending = captured.find(sql => sql.includes('owner_pending'));
     expect(pending).toBeDefined();
     expect(plan(pending as string)).toContain('IX_paid_model_requests_admitted_pool');
+  });
+
+  it('reads a request row by primary key without rescanning usage receipts', async () => {
+    const captured: string[] = [];
+    const db = capturingD1(captured);
+    insertRequest('request-1', { status: 'active', planCases: 0 });
+    const row = await readPaidBenchmarkRequest(db, 'request-1');
+    expect(row?.status).toBe('active');
+    expect(row).not.toHaveProperty('charged_microdollars');
+    expect(captured).toHaveLength(1);
+    expect(captured[0]).not.toContain('paid_attempt_usage');
+    expect(captured[0]).not.toContain('SUM(');
+    expect(plan(captured[0] as string)).toContain(
+      'SEARCH paid_benchmark_requests USING INDEX sqlite_autoindex_paid_benchmark_requests_1 (id=?)'
+    );
+  });
+
+  it('derives live status counts set-wise from running case runs', () => {
+    const single = plan(paidRequestCaseStatusCountsSql());
+    expect(single).toContain(
+      'SEARCH rc USING COVERING INDEX IX_paid_benchmark_request_cases_status (request_id=?)'
+    );
+    expect(single).toContain(
+      'SEARCH rc USING COVERING INDEX IX_paid_benchmark_request_cases_status (request_id=? AND status=?)'
+    );
+    expect(single).toContain('SEARCH run USING INDEX IX_benchmark_case_runs_status (status=?)');
+    expect(single).toContain(
+      'SEARCH rc USING INDEX sqlite_autoindex_paid_benchmark_request_cases_1 ' +
+        '(request_id=? AND engine_identity=? AND model=? AND variant=? AND rep=? AND case_id=?)'
+    );
+    expect(single).not.toContain('CORRELATED SCALAR SUBQUERY');
+    expect(single).not.toContain('SCAN paid_benchmark_request_cases');
+    expect(single).not.toContain('TEMP B-TREE');
+
+    const batch = plan(paidRequestCaseStatusCountsBatchSql(2));
+    expect(batch).toContain('SEARCH run USING INDEX IX_benchmark_case_runs_status (status=?)');
+    expect(batch).not.toContain('CORRELATED SCALAR SUBQUERY');
+    expect(batch).not.toContain('SCAN paid_benchmark_request_cases');
+
+    const page = plan(
+      `SELECT rc.case_id, ${liveRequestCaseStatusSql('rc')} AS status,
+        rc.covered_by_kilo, rc.reason
+      FROM paid_benchmark_request_cases AS rc
+      ${liveRequestCaseRunJoinSql('rc')}
+      WHERE rc.request_id = ? ORDER BY rc.engine_identity, rc.model, rc.variant, rc.rep, rc.case_id
+      LIMIT ?`
+    );
+    expect(page).toContain(
+      'SEARCH rc USING INDEX sqlite_autoindex_paid_benchmark_request_cases_1 (request_id=?)'
+    );
+    expect(page).toContain(
+      'SEARCH run USING INDEX sqlite_autoindex_benchmark_case_runs_1 ' +
+        '(engine_identity=? AND model=? AND variant=? AND rep=? AND case_id=?) LEFT-JOIN'
+    );
+    expect(page).not.toContain('CORRELATED SCALAR SUBQUERY');
   });
 
   it('progress covered receipts gate on materialized request pairs by index', async () => {
@@ -1831,7 +1891,7 @@ describe('terminal-incomplete paid close', () => {
           return (sql: string) => {
             // Another invocation commits a pause after this read's counts statement is
             // prepared but before the batch runs: the snapshot must show one consistent state.
-            if (!paused && sql.includes('GROUP BY 1')) {
+            if (!paused && sql.includes('terminal_counts')) {
               paused = true;
               sqlite
                 .prepare(
@@ -1889,7 +1949,7 @@ describe('terminal-incomplete paid close', () => {
       get(target, property) {
         if (property === 'prepare')
           return (sql: string) => {
-            if (sql.includes('GROUP BY 1')) countGroups += 1;
+            if (sql.includes('terminal_counts')) countGroups += 1;
             return target.prepare(sql);
           };
         const value = Reflect.get(target, property);

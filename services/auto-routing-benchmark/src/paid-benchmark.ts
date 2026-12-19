@@ -47,6 +47,7 @@ import {
   startPaidRequestRun,
 } from './run';
 import {
+  PAID_BENCHMARK_REQUEST_COLUMNS,
   acceptPaidAttemptUsageStatements,
   activatePaidBenchmarkRequestStatements,
   advanceStagedSlotsStatement,
@@ -199,7 +200,7 @@ async function readLatestRequest(
 ): Promise<PaidBenchmarkRequestRow | null> {
   return db
     .prepare(
-      `SELECT * FROM paid_benchmark_requests
+      `SELECT ${PAID_BENCHMARK_REQUEST_COLUMNS} FROM paid_benchmark_requests
       WHERE owner_type = ? AND owner_id = ? AND router_id = ?
       ORDER BY created_at DESC LIMIT 1`
     )
@@ -218,7 +219,7 @@ async function readLiveRequest(
 ): Promise<PaidBenchmarkRequestRow | null> {
   return db
     .prepare(
-      `SELECT * FROM paid_benchmark_requests
+      `SELECT ${PAID_BENCHMARK_REQUEST_COLUMNS} FROM paid_benchmark_requests
       WHERE owner_type = ? AND owner_id = ? AND router_id = ?
         AND status IN ('preparing', 'active')
       ORDER BY created_at DESC LIMIT 1`
@@ -1710,7 +1711,7 @@ export async function reconcilePaidBenchmarkRequests(
   const [preparingRows, activeRows] = await Promise.all([
     db
       .prepare(
-        `SELECT * FROM paid_benchmark_requests
+        `SELECT ${PAID_BENCHMARK_REQUEST_COLUMNS} FROM paid_benchmark_requests
         WHERE status = 'preparing'
         ORDER BY COALESCE(last_staged_at, created_at), id
         LIMIT ${CRON_STAGE_MAX_REQUESTS_PER_TICK}`
@@ -1718,7 +1719,7 @@ export async function reconcilePaidBenchmarkRequests(
       .all<PaidBenchmarkRequestRow>(),
     db
       .prepare(
-        `SELECT * FROM paid_benchmark_requests
+        `SELECT ${PAID_BENCHMARK_REQUEST_COLUMNS} FROM paid_benchmark_requests
         WHERE status = 'active'
         ORDER BY updated_at, id LIMIT ${CRON_STAGE_MAX_REQUESTS_PER_TICK}`
       )

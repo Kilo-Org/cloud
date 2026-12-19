@@ -775,9 +775,14 @@ it('counts a new container request before awaiting idle-stop cancellation', asyn
   await next;
 });
 
-it('does not arm a superseded idle stop while a new request is being accepted', async () => {
+it('arms prompt shutdown once the last overlapping request completes', async () => {
   const gated = gatedStorage();
-  vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(settledRunResponse());
+  const runGate = Promise.withResolvers<Response>();
+  vi.spyOn(Container.prototype, 'fetch').mockImplementation(request =>
+    new URL(request.url).pathname === '/run'
+      ? runGate.promise
+      : Promise.resolve(settledRunResponse())
+  );
   const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
   const deleteSchedules = vi.spyOn(Container.prototype, 'deleteSchedules');
   const container = createContainer({ storage: gated.storage });
@@ -787,9 +792,13 @@ it('does not arm a superseded idle stop while a new request is being accepted', 
   await gated.waitForPut();
   const second = container.fetch(warmupRequest());
   gated.releasePuts();
-  await Promise.all([first, second]);
+  await second;
 
-  expect(schedule).not.toHaveBeenCalled();
+  runGate.resolve(settledRunResponse());
+  const firstResponse = await first;
+  await firstResponse.text();
+
+  expect(schedule).toHaveBeenCalledExactlyOnceWith(30, IDLE_STOP_CALLBACK, expect.any(Number));
   expect(deleteSchedules).toHaveBeenCalledWith(IDLE_STOP_CALLBACK);
 });
 
@@ -894,6 +903,38 @@ it('re-arms prompt shutdown after a forwarded cancel reports settled delivery', 
   expect(stop).not.toHaveBeenCalled();
   await container.postRunIdleStop(secondToken);
   expect(stop).toHaveBeenCalledOnce();
+});
+
+it('arms prompt shutdown when a cancel settles before an overlapping run', async () => {
+  const runGate = Promise.withResolvers<Response>();
+  const containerFetch = vi
+    .spyOn(Container.prototype, 'fetch')
+    .mockImplementationOnce(() => runGate.promise)
+    .mockResolvedValueOnce(
+      Response.json(
+        { cancelled: false, state: 'not_running' },
+        { status: 200, headers: { [RUN_DELIVERY_STATE_HEADER]: 'settled' } }
+      )
+    );
+  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
+  vi.spyOn(Container.prototype, 'getState').mockResolvedValue({
+    status: 'healthy',
+    lastChange: 0,
+  });
+  const container = createContainer();
+
+  const running = container.fetch(runRequest());
+  await vi.waitFor(() => expect(containerFetch).toHaveBeenCalledTimes(1));
+
+  const cancellation = await container.fetch(cancelRequest());
+  expect(cancellation.status).toBe(200);
+  expect(schedule).not.toHaveBeenCalled();
+
+  runGate.resolve(settledRunResponse('settled', 409));
+  const response = await running;
+  await response.text();
+
+  expect(schedule).toHaveBeenCalledExactlyOnceWith(30, IDLE_STOP_CALLBACK, expect.any(Number));
 });
 
 it('keeps the full idle fallback when a forwarded cancel reports retrying delivery', async () => {

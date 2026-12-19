@@ -169,7 +169,6 @@ export class BenchRunnerContainer extends Container<Env> {
   private readonly activeResponseStreams = new Set<() => void>();
   private readonly containerWorkDeadlines = new Map<number, number>();
   private activeContainerRequests = 0;
-  private containerRequestEpoch = 0;
   private nextContainerWorkDeadlineId = 2;
   private containerWorkBaselineLoaded = false;
   private workDeadlineTransactions: Promise<void> = Promise.resolve();
@@ -227,7 +226,6 @@ export class BenchRunnerContainer extends Container<Env> {
     // its admission check is still pending.
     this.activeContainerRequests += 1;
     let response: Response;
-    let requestEpoch = 0;
     try {
       const refused = options.admission === undefined ? null : await options.admission();
       if (refused !== null) return refused;
@@ -237,7 +235,6 @@ export class BenchRunnerContainer extends Container<Env> {
       // and empty-output retries keep a warm container. This runs only once work is certain to
       // be forwarded: a refused `/run` and an early `/cancel` return must not clear a pending
       // idle stop.
-      requestEpoch = ++this.containerRequestEpoch;
       if (options.clearIdleStopBeforeRun !== false) await this.cancelScheduledIdleStop();
       response = await run();
     } finally {
@@ -246,11 +243,7 @@ export class BenchRunnerContainer extends Container<Env> {
     if (options.trackResponseStream === true) response = this.trackResponseStream(response);
     if (options.idleStopRequest !== undefined) {
       try {
-        await this.schedulePostRequestIdleStopIfEligible(
-          options.idleStopRequest,
-          response,
-          requestEpoch
-        );
+        await this.schedulePostRequestIdleStopIfEligible(options.idleStopRequest, response);
       } catch (error) {
         // The caller will never receive this response, so release a tracked stream here
         // instead of letting it pin the container to the old isolation scope forever.
@@ -629,8 +622,7 @@ export class BenchRunnerContainer extends Container<Env> {
 
   private async schedulePostRequestIdleStopIfEligible(
     request: Request,
-    response: Response,
-    requestEpoch: number
+    response: Response
   ): Promise<void> {
     try {
       if (request.method !== 'POST') return;
@@ -645,11 +637,7 @@ export class BenchRunnerContainer extends Container<Env> {
       // rolling deploy; keep the full `sleepAfter` fallback for them.
       if (response.headers.get(RUN_DELIVERY_STATE_HEADER) !== RUN_DELIVERY_SETTLED) return;
       await this.serializeIdleStopTransaction(async () => {
-        if (
-          callerGone() ||
-          this.activeContainerRequests !== 0 ||
-          requestEpoch !== this.containerRequestEpoch
-        ) {
+        if (callerGone() || this.activeContainerRequests !== 0) {
           return;
         }
         // Earlier work in this scope may still be delivering its result; keep the full
@@ -658,11 +646,7 @@ export class BenchRunnerContainer extends Container<Env> {
         const token = await this.nextIdleStopToken();
         // New work may have arrived while the token was persisted; that request cancels the
         // schedule, and arming one here would leave a live callback matching storage.
-        if (
-          callerGone() ||
-          this.activeContainerRequests !== 0 ||
-          requestEpoch !== this.containerRequestEpoch
-        ) {
+        if (callerGone() || this.activeContainerRequests !== 0) {
           return;
         }
         await this.schedule(POST_RUN_IDLE_STOP_DELAY_SECONDS, POST_RUN_IDLE_STOP_CALLBACK, token);

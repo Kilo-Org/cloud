@@ -1,8 +1,10 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { sdkAssistantErrorSchema } from '@kilocode/session-ingest-contracts';
 import {
   applySessionLiveSummaryStatus,
   decideLiveSummaryPersist,
   EMPTY_SESSION_LIVE_SUMMARY_STATE,
+  failureKindForToolPart,
   foldSessionLiveSummary,
   sessionLiveSummaryChanged,
   type SessionLiveBatchItem,
@@ -331,6 +333,105 @@ describe('foldSessionLiveSummary', () => {
     expect(
       sessionLiveSummaryChanged(base, { ...base, step: { verb: 'reading', target: 'a' } })
     ).toBe(true);
+  });
+
+  it('compares every drawn field of the summary', () => {
+    const base = {
+      step: { verb: 'editing' as const, target: 'a' },
+      plan: { done: 1, total: 2, current: 'b' },
+      changes: { files: 2, added: 3, removed: 4 },
+      failure: { kind: 'tool' as const },
+    };
+    expect(sessionLiveSummaryChanged(base, { ...base })).toBe(false);
+    expect(
+      sessionLiveSummaryChanged(base, { ...base, step: { verb: 'editing', target: 'z' } })
+    ).toBe(true);
+    expect(sessionLiveSummaryChanged(base, { ...base, plan: { ...base.plan, done: 0 } })).toBe(
+      true
+    );
+    expect(sessionLiveSummaryChanged(base, { ...base, plan: { ...base.plan, total: 3 } })).toBe(
+      true
+    );
+    expect(
+      sessionLiveSummaryChanged(base, { ...base, plan: { ...base.plan, current: null } })
+    ).toBe(true);
+    expect(
+      sessionLiveSummaryChanged(base, { ...base, changes: { ...base.changes, files: 1 } })
+    ).toBe(true);
+    expect(
+      sessionLiveSummaryChanged(base, { ...base, changes: { ...base.changes, added: 0 } })
+    ).toBe(true);
+    expect(
+      sessionLiveSummaryChanged(base, { ...base, changes: { ...base.changes, removed: 5 } })
+    ).toBe(true);
+    expect(sessionLiveSummaryChanged(base, { ...base, failure: { kind: 'provider' } })).toBe(true);
+  });
+
+  it('compares summary fields without serializing them', () => {
+    const previous = {
+      step: { verb: 'editing' as const, target: 'a' },
+      plan: { done: 1, total: 2, current: 'b' },
+      changes: { files: 2, added: 3, removed: 4 },
+      failure: { kind: 'tool' as const },
+    };
+    const next = {
+      step: { verb: 'editing' as const, target: 'a' },
+      plan: { done: 1, total: 2, current: 'b' },
+      changes: { files: 2, added: 3, removed: 4 },
+      failure: { kind: 'tool' as const },
+    };
+    const stringify = vi.spyOn(JSON, 'stringify');
+    try {
+      expect(sessionLiveSummaryChanged(previous, next)).toBe(false);
+      expect(stringify).not.toHaveBeenCalled();
+    } finally {
+      stringify.mockRestore();
+    }
+  });
+
+  it('ignores malformed tool parts and rejects malformed diff entries', () => {
+    const malformed: unknown[] = [
+      null,
+      'tool',
+      [],
+      {},
+      { type: 'tool', tool: 'bash' },
+      { type: 'tool', tool: 1, state: { status: 'running' } },
+      { type: 'tool', tool: 'bash', state: null },
+      { type: 'tool', tool: 'bash', state: { status: 'unknown' } },
+      { type: 'tool', tool: 'bash', state: { status: 'running', input: [] } },
+    ];
+    for (const raw of malformed) {
+      expect(failureKindForToolPart(raw)).toBeNull();
+      expect(run([{ type: 'part', data: raw }], 'busy')).toEqual(EMPTY_SESSION_LIVE_SUMMARY_STATE);
+    }
+    expect(failureKindForToolPart(part('bash', 'error', { command: 'false' }).data)).toBe('tool');
+
+    const badDiffs: unknown[] = [
+      null,
+      {},
+      [null],
+      [{ file: 1 }],
+      [{ file: 'a.ts', additions: '1' }],
+      [{ file: 'a.ts', additions: Number.NaN }],
+      [{ file: 'a.ts', deletions: Infinity }],
+      [{ file: 'a.ts', deletions: null }],
+    ];
+    for (const data of badDiffs) {
+      expect(run([{ type: 'session_diff', data }]).changes).toBeNull();
+    }
+  });
+
+  it('validates assistant errors only when a message carries one', () => {
+    const parse = vi.spyOn(sdkAssistantErrorSchema, 'safeParse');
+    try {
+      run([{ type: 'message', data: { role: 'assistant' } }], null);
+      run([{ type: 'message', data: { role: 'assistant', error: undefined } }], null);
+      run([{ type: 'message', data: { role: 'user' } }], null);
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
   });
 });
 

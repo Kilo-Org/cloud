@@ -489,7 +489,9 @@ it('retires the slot and refuses a queued case when case workspace removal fails
 });
 
 it('delivers a completed paid result and drains when post-case cleanup fails', async () => {
-  const fetch = vi.fn(async () => new Response(null, { status: 204 }));
+  const fetch = vi.fn(
+    async (_url: string, _init: RequestInit) => new Response(null, { status: 204 })
+  );
   vi.stubGlobal('fetch', fetch);
   mocks.rm.mockImplementation(async path => {
     if (path === '/tmp/benchmark-auth-test') {

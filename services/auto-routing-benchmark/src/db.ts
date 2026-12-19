@@ -46,6 +46,7 @@ import {
   configClassifierModels,
   configDeciderModels,
   modelSummaries,
+  PARKED_REQUESTED_AT,
   pendingDeciderOutputs,
   profileRemeasures,
   routingTableCandidates,
@@ -53,6 +54,7 @@ import {
   runLaneFailures,
   runModels,
 } from './db-schema';
+export { PARKED_REQUESTED_AT };
 import { pickClassifierWinner } from './winner';
 import {
   parsePersistedReasoningEffort,
@@ -1239,6 +1241,14 @@ export async function isPlatformPoolPair(
       `SELECT 1 FROM benchmark_profiles
       WHERE router = ? AND model = ? AND variant = ? AND engine_identity = ?
         AND repetitions = ? AND platform_requested = 1
+        AND requested_at > '${PARKED_REQUESTED_AT}'
+        AND (
+          status = 'ready'
+          OR COALESCE(
+            requested_at >= (SELECT cutover_at FROM benchmark_cutover WHERE id = 1),
+            1
+          ) = 1
+        )
       LIMIT 1`
     )
     .bind(
@@ -1303,13 +1313,6 @@ export async function ensureBenchmarkCutover(
   // out of `readBenchmarkCutover` (the caller then fails closed).
   return cutoverAt ?? nowIso;
 }
-
-/**
- * `requested_at` of work that is parked: earlier than any cutover, so the drain's
- * `requested_at >= cutover` filter never picks it up. An explicit admin requeue or a new
- * membership commit re-stamps it.
- */
-export const PARKED_REQUESTED_AT = '1970-01-01T00:00:00.000Z';
 
 /**
  * Park the registry claims of the given runs, without touching measurement rows or
@@ -3177,17 +3180,41 @@ export async function markProfilesRunningForRun(
   entries: readonly BenchmarkPair[],
   current: { router?: AutoRouter; engineIdentity: string; repetitions: number },
   nowIso: string = new Date().toISOString(),
-  options: { includeRemeasures?: boolean } = {}
+  options: {
+    includeRemeasures?: boolean;
+    /**
+     * Paid launches whose frozen plan has no covered slot for a pair may measure a parked
+     * platform pair at full user cost; platform and covered paid claims never may.
+     */
+    allowParkedPlatform?: boolean | ((entry: BenchmarkPair) => boolean);
+  } = {}
 ): Promise<BenchmarkPair[]> {
   if (entries.length === 0) return [];
   const orm = drizzle(db);
   const router = current.router ?? 'efficient';
+  const activePlatformRequested = sql`(
+    ${benchmarkProfiles.platform_requested} = 1
+    AND ${benchmarkProfiles.requested_at} > ${PARKED_REQUESTED_AT}
+    AND (
+      ${benchmarkProfiles.status} = 'ready'
+      OR COALESCE(
+        ${benchmarkProfiles.requested_at} >= (
+          SELECT cutover_at FROM benchmark_cutover WHERE id = 1
+        ),
+        1
+      ) = 1
+    )
+  )`;
   // Returns the entries this run actually claimed, in input order. An entry
   // already claimed by another run updates 0 rows and is dropped, so the pair
   // is measured once instead of being benchmarked (and billed) twice.
   const claimed = new Array<boolean>(entries.length).fill(false);
-  const claimStatements = entries.map(entry =>
-    orm
+  const claimStatements = entries.map(entry => {
+    const allowParkedPlatform =
+      typeof options.allowParkedPlatform === 'function'
+        ? options.allowParkedPlatform(entry)
+        : options.allowParkedPlatform === true;
+    return orm
       .update(benchmarkProfiles)
       .set({
         status: 'running',
@@ -3206,10 +3233,13 @@ export async function markProfilesRunningForRun(
           or(
             eq(benchmarkProfiles.status, 'pending'),
             and(eq(benchmarkProfiles.status, 'running'), eq(benchmarkProfiles.run_id, runId))
-          )
+          ),
+          ...(allowParkedPlatform
+            ? []
+            : [sql`(${benchmarkProfiles.platform_requested} = 0 OR ${activePlatformRequested})`])
         )
-      )
-  );
+      );
+  });
   const claimResults = (await orm.batch(
     claimStatements as unknown as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]
   )) as Array<{ meta: { changes?: number } }>;

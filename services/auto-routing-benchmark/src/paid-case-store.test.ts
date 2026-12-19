@@ -12,6 +12,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import type { PaidCaseKey, PaidCaseRunRow, PaidCreditOwner } from './paid-case-store';
 import { completePaidCaseStatements } from './db';
+import { PARKED_REQUESTED_AT } from './db-schema';
 import {
   CASE_INFERENCE_MAX_REQUESTS,
   CASE_INFERENCE_MAX_SPEND_MICRODOLLARS,
@@ -3077,18 +3078,30 @@ describe('platform membership latch ordering', () => {
   let sqlite: DatabaseSync;
   let db: D1Database;
 
-  function seedProfile(platformRequested: number, repetitions = 1) {
+  function seedProfile(
+    platformRequested: number,
+    repetitions = 1,
+    options: { status?: string; requestedAt?: string } = {}
+  ) {
     sqlite
       .prepare(
         `INSERT INTO benchmark_profiles (
           router, model, variant, engine_identity, repetitions, status,
           requested_at, updated_at, platform_requested, user_requested
-        ) VALUES ('efficient', ?, '', ?, ?, 'pending',
-          '2026-11-20T00:00:00.000Z', '2026-11-20T00:00:00.000Z', ?, 0)
+        ) VALUES ('efficient', ?, '', ?, ?, ?,
+          ?, '2026-11-20T00:00:00.000Z', ?, 0)
         ON CONFLICT (router, model, variant, engine_identity, repetitions)
-        DO UPDATE SET platform_requested = excluded.platform_requested`
+        DO UPDATE SET platform_requested = excluded.platform_requested,
+          status = excluded.status, requested_at = excluded.requested_at`
       )
-      .run(MODEL, ENGINE, repetitions, platformRequested);
+      .run(
+        MODEL,
+        ENGINE,
+        repetitions,
+        options.status ?? 'pending',
+        options.requestedAt ?? '2026-11-20T00:00:00.000Z',
+        platformRequested
+      );
   }
 
   beforeEach(async () => {
@@ -3154,6 +3167,40 @@ describe('platform membership latch ordering', () => {
     seedProfile(1);
     await db.batch(latch(db));
     seedProfile(0);
+    await db.batch(latch(db));
+    expect(await caseRun(db)).toMatchObject({ platform_covered: 1 });
+  });
+
+  it('does not latch a parked or pre-cutover non-ready platform row', async () => {
+    sqlite
+      .prepare(
+        "INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, '2026-11-01T00:00:00.000Z')"
+      )
+      .run();
+    seedProfile(1, 1, { requestedAt: PARKED_REQUESTED_AT });
+    await db.batch(latch(db));
+    expect(await caseRun(db)).toMatchObject({ platform_covered: 0 });
+
+    seedProfile(1, 1, { status: 'ready', requestedAt: PARKED_REQUESTED_AT });
+    await db.batch(latch(db));
+    expect(await caseRun(db)).toMatchObject({ platform_covered: 0 });
+
+    seedProfile(1, 1, { requestedAt: '2026-10-15T00:00:00.000Z' });
+    await db.batch(latch(db));
+    expect(await caseRun(db)).toMatchObject({ platform_covered: 0 });
+
+    seedProfile(1, 1, { requestedAt: '2026-11-15T00:00:00.000Z' });
+    await db.batch(latch(db));
+    expect(await caseRun(db)).toMatchObject({ platform_covered: 1 });
+  });
+
+  it('latches a ready platform row requested before the cutover', async () => {
+    sqlite
+      .prepare(
+        "INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, '2026-11-01T00:00:00.000Z')"
+      )
+      .run();
+    seedProfile(1, 1, { status: 'ready', requestedAt: '2026-10-15T00:00:00.000Z' });
     await db.batch(latch(db));
     expect(await caseRun(db)).toMatchObject({ platform_covered: 1 });
   });

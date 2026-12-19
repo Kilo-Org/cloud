@@ -25,15 +25,16 @@
  */
 import type { PaidBenchmarkProgress } from '@kilocode/auto-routing-contracts';
 import { BENCHMARK_PLATFORM_PROJECT_ID } from '@kilocode/auto-routing-contracts';
-import type {
-  PaidBenchmarkRequestCaseRowStatus,
-  PaidBenchmarkRequestRowStatus,
-  PaidBillingOutboxKind,
-  PaidBillingOutboxStatus,
-  PaidCaseCancellationStatus,
-  PaidCasePayerStatus,
-  PaidCaseRunRowStatus,
-  PaidModelRequestState,
+import {
+  activePlatformRequestedProfileSql,
+  type PaidBenchmarkRequestCaseRowStatus,
+  type PaidBenchmarkRequestRowStatus,
+  type PaidBillingOutboxKind,
+  type PaidBillingOutboxStatus,
+  type PaidCaseCancellationStatus,
+  type PaidCasePayerStatus,
+  type PaidCaseRunRowStatus,
+  type PaidModelRequestState,
 } from './db-schema';
 import { STAGE_SLICE_MAX_SLOTS } from './d1-limits';
 import {
@@ -2507,7 +2508,7 @@ export function platformCoverageStatements(
               AND profile.variant = ?
               AND profile.engine_identity = ?
               AND profile.repetitions = ?
-              AND profile.platform_requested = 1
+              AND ${activePlatformRequestedProfileSql('profile')}
           )`
       )
       .bind(

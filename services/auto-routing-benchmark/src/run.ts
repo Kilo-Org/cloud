@@ -272,7 +272,7 @@ import { applyProbeActivations } from './probe-activation';
 import { BenchmarkProbeFamilyError, runCancellableProbeCase } from './probe/executor';
 import { agenticEligibilityView, pairsMissingProbeResults } from './probe/eligibility';
 import { pauseUnfundedPaidRequests } from './paid-benchmark';
-import { PaidBenchmarkPlanSchema } from './paid-benchmark-plan';
+import { PaidBenchmarkPlanSchema, decodePlanPairBits } from './paid-benchmark-plan';
 import { readAutoRoutingBenchmarkSecret } from './secrets';
 import { SummaryGroup } from './summary-stats';
 
@@ -6483,6 +6483,14 @@ export async function startPaidRequestRun(
     reusedPairKeys.add(exactPairKey(row.model, variantFromStorage(row.variant)));
   }
   const measured = entries.filter(entry => !reusedPairKeys.has(entryKey(entry)));
+  // A pair whose frozen plan contains no covered slot is a user-funded measurement, even
+  // when the registry row still carries a parked platform flag; only a pair the quote
+  // promised or reused as Kilo-covered must never reclaim a parked platform row.
+  const coveredPlanPairs = new Set(
+    frozenPlan.data.pairs
+      .filter(pair => decodePlanPairBits(pair).covered.some(byte => byte !== 0))
+      .map(pair => exactPairKey(pair.model, variantFromStorage(pair.variant)))
+  );
   if (measured.length === 0) {
     // Every quoted pair is serving now: the request is fully reused, so it completes with its
     // pin intent instead of starting a run nobody needs.
@@ -6538,9 +6546,12 @@ export async function startPaidRequestRun(
     measured,
     current,
     undefined,
-    // A paid launch measures only the fresh slots this request paid for; remeasures are the
-    // platform's path to refresh a serving pair and must never be claimed here.
-    { includeRemeasures: false }
+    {
+      // A paid launch measures only the fresh slots this request paid for; remeasures are the
+      // platform's path to refresh a serving pair and must never be claimed here.
+      includeRemeasures: false,
+      allowParkedPlatform: entry => !coveredPlanPairs.has(entryKey(entry)),
+    }
   );
   if (claimed.length < measured.length) {
     // A run's snapshot must name every pair its plan stages, or initialization fails it

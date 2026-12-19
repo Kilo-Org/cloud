@@ -7,6 +7,8 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { openPaidDatabase } from '../test/paid-benchmark-d1';
 import { sqliteD1 } from '../test/sqlite-d1';
+import { exactPairKey } from './db';
+import { PARKED_REQUESTED_AT } from './db-schema';
 import type { MeasuredCase } from './measurement-revision';
 import {
   buildPaidBenchmarkPlan,
@@ -17,6 +19,7 @@ import {
   planSlotCount,
   planSlotIsCovered,
   planSlotIsMissing,
+  readPlatformRequestedPairs,
   readServingPairsStillReady,
   stableStringify,
   terminalPairReason,
@@ -1071,6 +1074,91 @@ describe('platform ownership', () => {
     if (outcome.status !== 'ready') return;
     expect(outcome.plan.counts.exclusive).toBe(9);
     expect(outcome.plan.maximumMicrodollars).toBeGreaterThan(0);
+  });
+
+  it('excludes parked and pre-cutover non-ready platform rows from platform ownership reads', async () => {
+    const { db, sqlite } = openPaidDatabase();
+    sqlite
+      .prepare(
+        "INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, '2026-02-01T00:00:00.000Z')"
+      )
+      .run();
+    const insert = sqlite.prepare(
+      `INSERT INTO benchmark_profiles
+        (router, model, variant, engine_identity, repetitions, status, requested_at,
+          updated_at, platform_requested, user_requested)
+      VALUES ('efficient', ?, 'high', ?, 3, ?, ?, ?, 1, 0)`
+    );
+    const profiles = [
+      ['parked', 'pending', PARKED_REQUESTED_AT],
+      ['parked-ready', 'ready', PARKED_REQUESTED_AT],
+      ['pre-cutover', 'pending', '2026-01-15T00:00:00.000Z'],
+      ['ready-pre-cutover', 'ready', '2026-01-15T00:00:00.000Z'],
+      ['live', 'pending', '2026-02-15T00:00:00.000Z'],
+    ] as const;
+    for (const [model, status, requestedAt] of profiles)
+      insert.run(model, ENGINE, status, requestedAt, requestedAt);
+    const platform = await readPlatformRequestedPairs(db, {
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 3,
+      pairs: profiles.map(([model]) => ({ model, variant: 'high' as const })),
+    });
+    expect([...platform].toSorted()).toEqual(
+      [exactPairKey('ready-pre-cutover', 'high'), exactPairKey('live', 'high')].toSorted()
+    );
+  });
+
+  it('quotes parked and pre-cutover platform rows at user cost, not Kilo-covered', async () => {
+    const quote = async (input: { status: string; requestedAt: string; cutoverAt?: string }) => {
+      const { db, sqlite } = openPaidDatabase();
+      if (input.cutoverAt)
+        sqlite
+          .prepare('INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, ?)')
+          .run(input.cutoverAt);
+      sqlite
+        .prepare(
+          `INSERT INTO benchmark_profiles
+            (router, model, variant, engine_identity, repetitions, status, requested_at,
+              updated_at, platform_requested, user_requested)
+          VALUES ('efficient', 'vendor/alpha', 'high', ?, 3, ?, ?, ?, 1, 0)`
+        )
+        .run(ENGINE, input.status, input.requestedAt, input.requestedAt);
+      const outcome = await buildPaidBenchmarkPlan(
+        { db, env: { KILO_WEB_API_BASE_URL: 'https://web.test' }, fetchImpl: fetchCatalog() },
+        {
+          context: context([{ kind: 'gateway', model: 'vendor/alpha' }]),
+          engineIdentity: ENGINE,
+          projectId: PROJECT_ID,
+          config: CONFIG,
+          cases: CASES,
+        }
+      );
+      expect(outcome.status).toBe('ready');
+      if (outcome.status !== 'ready') throw new Error('expected a ready quote');
+      return outcome.plan;
+    };
+
+    for (const input of [
+      { status: 'pending', requestedAt: PARKED_REQUESTED_AT },
+      {
+        status: 'pending',
+        requestedAt: '2026-01-15T00:00:00.000Z',
+        cutoverAt: '2026-02-01T00:00:00.000Z',
+      },
+    ]) {
+      const plan = await quote(input);
+      expect(plan.counts).toEqual({ reused: 0, covered: 0, shared: 0, exclusive: 9 });
+      expect(plan.maximumMicrodollars).toBeGreaterThan(0);
+    }
+
+    const live = await quote({
+      status: 'pending',
+      requestedAt: '2026-02-15T00:00:00.000Z',
+      cutoverAt: '2026-02-01T00:00:00.000Z',
+    });
+    expect(live.counts).toEqual({ reused: 0, covered: 9, shared: 0, exclusive: 0 });
+    expect(live.maximumMicrodollars).toBe(0);
   });
 });
 

@@ -155,6 +155,19 @@ it.each([
   }
 );
 
+it('stamps the Discord client that authenticated the callback', async () => {
+  const method = { provider: 'discord', provider_account_id: '9' } as const;
+  const account: Account = { provider: 'discord', providerAccountId: '9', type: 'oauth' };
+  const profile = { id: '9', email: mailbox, verified: true };
+  const unused = async () => undefined;
+  await expect(
+    observeUtsAuthMethod(method, account, profile, unused, receipt, '1576007028156006440')
+  ).resolves.toMatchObject({ issuer: 'https://discord.com', clientId: '1576007028156006440' });
+  await expect(
+    observeUtsAuthMethod(method, account, profile, unused, receipt)
+  ).resolves.toMatchObject({ clientId: 'local-discord-registration' });
+});
+
 it('does not attest a Google mailbox from another OIDC issuer', async () => {
   const account: Account = { provider: 'google', providerAccountId: '9', type: 'oauth' };
   const result = await observeUtsAuthMethod(

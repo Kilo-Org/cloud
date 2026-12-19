@@ -148,6 +148,7 @@ import {
   APPLE_KEY_ID,
 } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { parseDiscordOAuthCredentials } from '@/lib/auth/discord-oauth-credentials';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import jwt from 'jsonwebtoken';
 import { logExceptInTest, sentryLogger } from '@kilocode/web-shared/lib/utils.server';
@@ -738,17 +739,28 @@ function readImportObservation(
 ) {
   const receipt = utsAuthMethodReceipt(account);
   if (!receipt) return undefined;
+  // Read during the request: the proof names the Discord client that authenticated this
+  // callback, which the secret pair can move away from the env var during a cutover.
+  const discordClientId =
+    method.provider === 'discord'
+      ? readServerSecret('DISCORD_OAUTH_CLIENT_SECRET')
+          .then(secret => parseDiscordOAuthCredentials(secret, DISCORD_OAUTH_CLIENT_ID).clientId)
+          .catch(() => null)
+      : undefined;
   return async () => {
     const received = await receipt;
-    return received === undefined
-      ? undefined
-      : observeUtsAuthMethod(
-          method,
-          account,
-          profile,
-          () => githubEmailsForCallback(account),
-          received
-        );
+    if (received === undefined) return undefined;
+    const clientIdOverride = await discordClientId;
+    // A failed read cannot name the authenticating client: keep the receipt, attest nothing.
+    if (clientIdOverride === null) return received;
+    return observeUtsAuthMethod(
+      method,
+      account,
+      profile,
+      () => githubEmailsForCallback(account),
+      received,
+      clientIdOverride
+    );
   };
 }
 
@@ -1182,8 +1194,7 @@ const authProviders = new Map<string, AuthProviderDefinition>(
     discord: {
       create: clientSecret =>
         DiscordProvider({
-          clientId: DISCORD_OAUTH_CLIENT_ID ?? '',
-          clientSecret: clientSecret ?? '',
+          ...parseDiscordOAuthCredentials(clientSecret, DISCORD_OAUTH_CLIENT_ID),
           issuer: 'https://discord.com',
         }),
       readClientSecret: () => readServerSecret('DISCORD_OAUTH_CLIENT_SECRET'),

@@ -197,6 +197,30 @@ describe('Discord OAuth provider', () => {
       options: { issuer: 'https://discord.com' },
     });
   });
+
+  test('switches client id and secret together from a JSON secret pair', async () => {
+    const priorRead = globalThis.__kilocodeServerSecretRead;
+    try {
+      installServerSecretRead(async (name, env) =>
+        name === 'DISCORD_OAUTH_CLIENT_SECRET'
+          ? '{"clientId":"1576007028156006440","clientSecret":"sec"}'
+          : env
+      );
+      const options = await readAuthOptions('discord');
+      expect(options.providers[0]).toMatchObject({
+        options: { clientId: '1576007028156006440', clientSecret: 'sec' },
+      });
+
+      installServerSecretRead(async (name, env) =>
+        name === 'DISCORD_OAUTH_CLIENT_SECRET' ? '{"clientSecret":"sec"}' : env
+      );
+      await expect(readAuthOptions('discord')).rejects.toThrow(
+        'DISCORD_OAUTH_CLIENT_SECRET JSON must hold a clientId and clientSecret'
+      );
+    } finally {
+      globalThis.__kilocodeServerSecretRead = priorRead;
+    }
+  });
 });
 
 describe('Anaconda OAuth provider', () => {

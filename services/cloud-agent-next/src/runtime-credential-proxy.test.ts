@@ -48,83 +48,59 @@ describe('backingTokenGrantScope', () => {
 });
 
 describe('runtime credential proxy', () => {
-  it('matches a stored grant to the live fence for both binding planes', () => {
+  it('matches a stored control grant to the live fence', () => {
     const now = Date.now();
-    const base = {
+    const control = createRuntimeProxyGrant({
       authorizationId: '11111111-1111-4111-8111-111111111111',
       sessionId: 'workspace_1',
       kiloSessionId: 'kilo_1',
       userId: 'user_1',
-      mode: 'contained' as const,
+      mode: 'contained',
       allocationId: 'allocation_1',
-      leaseExpiresAt: now + 60_000,
-      state: 'active' as const,
-    };
-    const legacy = createRuntimeProxyGrant({
-      ...base,
-      plane: 'legacy',
-      instanceGeneration: 3,
-    });
-    expect(
-      sameRuntimeProxyGrantFence(legacy, {
-        plane: 'legacy',
-        allocationId: 'allocation_1',
-        instanceGeneration: 3,
-      })
-    ).toBe(true);
-    expect(
-      sameRuntimeProxyGrantFence(legacy, {
-        plane: 'legacy',
-        allocationId: 'allocation_1',
-        instanceGeneration: 4,
-      })
-    ).toBe(false);
-    expect(
-      sameRuntimeProxyGrantFence(legacy, {
-        plane: 'control',
-        allocationId: 'allocation_1',
-        connectionId: 'connection_1',
-        providerInstanceId: 'provider_1',
-        wrapperInstanceId: 'wrapper_1',
-      })
-    ).toBe(false);
-
-    const control = createRuntimeProxyGrant({
-      ...base,
-      plane: 'control',
       providerInstanceId: 'provider_1',
       connectionId: 'connection_1',
       wrapperInstanceId: 'wrapper_1',
+      leaseExpiresAt: now + 60_000,
+      state: 'active',
+      plane: 'control',
     });
-    const fence = {
-      plane: 'control' as const,
+    const fence: ControlFence = {
+      plane: 'control',
       allocationId: 'allocation_1',
       connectionId: 'connection_1',
       providerInstanceId: 'provider_1',
       wrapperInstanceId: 'wrapper_1',
     };
     expect(sameRuntimeProxyGrantFence(control, fence)).toBe(true);
-    // A reconnect keeps the allocation but names a new wrapper instance.
+    expect(sameRuntimeProxyGrantFence(control, { ...fence, connectionId: 'connection_2' })).toBe(
+      true
+    );
     expect(
-      sameRuntimeProxyGrantFence(control, {
-        ...fence,
-        wrapperInstanceId: 'wrapper_2',
-      })
+      sameRuntimeProxyGrantFence(control, { ...fence, providerInstanceId: 'provider_2' })
     ).toBe(false);
+    // A reconnect names a new wrapper instance.
+    expect(sameRuntimeProxyGrantFence(control, { ...fence, wrapperInstanceId: 'wrapper_2' })).toBe(
+      false
+    );
+    expect(sameRuntimeProxyGrantFence(control, { ...fence, allocationId: 'allocation_2' })).toBe(
+      false
+    );
   });
 
   it('issues a bounded strict handle for an active runtime proxy grant', async () => {
     const env = { NEXTAUTH_SECRET: 'test-secret' } as never;
     const now = Date.now();
     const grant = createRuntimeProxyGrant({
-      plane: 'legacy',
+      plane: 'control',
       authorizationId: '11111111-1111-4111-8111-111111111111',
       sessionId: 'agent_1',
       kiloSessionId: 'kilo_1',
       userId: 'user_1',
       mode: 'contained',
       allocationId: 'allocation_1',
-      instanceGeneration: 1,
+      providerInstanceId: 'provider_1',
+      connectionId: 'connection_1',
+      wrapperInstanceId: 'wrapper_1',
       leaseExpiresAt: now + 60_000,
       state: 'active',
     });
@@ -142,9 +118,6 @@ describe('runtime credential proxy', () => {
       exp: Math.floor(grant.leaseExpiresAt / 1000),
     });
     expect(claims?.iat).toBeGreaterThan(0);
-    if (grant.plane !== 'legacy' || grant.version !== 3) {
-      throw new Error('Expected legacy v3 grant');
-    }
     expect(
       claims &&
         matchesRuntimeProxyGrant(grant, claims, {
@@ -153,9 +126,11 @@ describe('runtime credential proxy', () => {
           kiloSessionId: grant.kiloSessionId,
           userId: grant.userId,
           fence: {
-            plane: 'legacy',
+            plane: 'control',
             allocationId: grant.allocationId,
-            instanceGeneration: grant.instanceGeneration,
+            providerInstanceId: grant.providerInstanceId,
+            connectionId: grant.connectionId,
+            wrapperInstanceId: grant.wrapperInstanceId,
           },
           now,
         })
@@ -175,14 +150,16 @@ describe('runtime credential proxy', () => {
   it('rejects expired, unsigned, non-HS256, and unknown claims', async () => {
     const env = { NEXTAUTH_SECRET: 'test-secret' } as never;
     const expired = createRuntimeProxyGrant({
-      plane: 'legacy',
+      plane: 'control',
       authorizationId: '11111111-1111-4111-8111-111111111111',
       sessionId: 'agent_1',
       kiloSessionId: 'kilo_1',
       userId: 'user_1',
       mode: 'direct',
       allocationId: 'allocation_1',
-      instanceGeneration: 1,
+      providerInstanceId: 'provider_1',
+      connectionId: 'connection_1',
+      wrapperInstanceId: 'wrapper_1',
       leaseExpiresAt: Date.now() - 1,
       state: 'active',
     });
@@ -223,8 +200,7 @@ describe('runtime credential proxy', () => {
     ).resolves.toBeNull();
   });
 
-  it('keeps control and legacy runtime grant fences disjoint and decodes v1 as legacy only', async () => {
-    const env = { NEXTAUTH_SECRET: 'test-secret' } as never;
+  it('rejects legacy-plane runtime grants and accepts only strict control grants', async () => {
     const now = Date.now();
     const control = createRuntimeProxyGrant({
       plane: 'control',
@@ -240,27 +216,7 @@ describe('runtime credential proxy', () => {
       leaseExpiresAt: now + 60_000,
       state: 'active',
     });
-    if (control.plane !== 'control') throw new Error('Expected control grant');
-    const claims = await verifyRuntimeCredentialProxyHandle(
-      env,
-      await issueRuntimeCredentialProxyHandle(env, control, undefined, undefined, true)
-    );
-    expect(claims).not.toBeNull();
-    expect(
-      claims &&
-        matchesRuntimeProxyGrant(control, claims, {
-          authorizationId: control.authorizationId,
-          sessionId: control.sessionId,
-          kiloSessionId: control.kiloSessionId,
-          userId: control.userId,
-          fence: {
-            plane: 'legacy',
-            allocationId: control.allocationId,
-            instanceGeneration: 1,
-          },
-          now,
-        })
-    ).toBe(false);
+    expect(runtimeProxyGrantSchema.parse(control)).toEqual(control);
     const {
       providerInstanceId: _providerInstanceId,
       connectionId: _connectionId,
@@ -268,14 +224,27 @@ describe('runtime credential proxy', () => {
       plane: _plane,
       ...common
     } = control;
-    const legacyV1 = runtimeProxyGrantSchema.parse({
-      ...common,
-      version: 1,
-      generation: 1,
-      wrapperRunId: 'run_1',
-      wrapperConnectionId: 'connection_1',
-    });
-    expect(legacyV1.plane).toBe('legacy');
+    for (const legacy of [
+      {
+        ...common,
+        version: 1,
+        plane: 'legacy',
+        generation: 1,
+        wrapperRunId: 'run_1',
+        wrapperConnectionId: 'connection_1',
+      },
+      {
+        ...common,
+        version: 2,
+        plane: 'legacy',
+        generation: 1,
+        wrapperRunId: 'run_1',
+        wrapperConnectionId: 'connection_1',
+      },
+      { ...common, version: 3, plane: 'legacy', instanceGeneration: 1 },
+    ]) {
+      expect(runtimeProxyGrantSchema.safeParse(legacy).success).toBe(false);
+    }
   });
 
   it('keeps a control grant valid when only the connection changes', async () => {
@@ -295,7 +264,6 @@ describe('runtime credential proxy', () => {
       leaseExpiresAt: now + 60_000,
       state: 'active',
     });
-    if (control.plane !== 'control') throw new Error('Expected control grant');
     const claims = await verifyRuntimeCredentialProxyHandle(
       env,
       await issueRuntimeCredentialProxyHandle(env, control, undefined, undefined, true)
@@ -334,53 +302,6 @@ describe('runtime credential proxy', () => {
       matchesRuntimeProxyGrant(control, claims, {
         ...context,
         fence: fence({ providerInstanceId: 'provider_2' }),
-      })
-    ).toBe(false);
-  });
-
-  it('matches a readable legacy v2 grant against a physical-only fence by allocation', async () => {
-    const env = { NEXTAUTH_SECRET: 'test-secret' } as never;
-    const now = Date.now();
-    const legacyV2 = runtimeProxyGrantSchema.parse({
-      version: 2,
-      plane: 'legacy',
-      grantId: '33333333-3333-4333-8333-333333333333',
-      authorizationId: '11111111-1111-4111-8111-111111111111',
-      sessionId: 'agent_1',
-      kiloSessionId: 'kilo_1',
-      userId: 'user_1',
-      nonce: 'a'.repeat(43),
-      mode: 'contained',
-      allocationId: 'allocation_1',
-      generation: 5,
-      wrapperRunId: 'run_1',
-      wrapperConnectionId: 'connection_1',
-      leaseExpiresAt: now + 60_000,
-      state: 'active',
-      issuedAt: now,
-    });
-    const claims = await verifyRuntimeCredentialProxyHandle(
-      env,
-      await issueRuntimeCredentialProxyHandle(env, legacyV2, undefined, undefined, true)
-    );
-    if (!claims) throw new Error('Expected legacy v2 handle claims');
-    const context = {
-      authorizationId: legacyV2.authorizationId,
-      sessionId: legacyV2.sessionId,
-      kiloSessionId: legacyV2.kiloSessionId,
-      userId: legacyV2.userId,
-      now,
-    };
-    expect(
-      matchesRuntimeProxyGrant(legacyV2, claims, {
-        ...context,
-        fence: { plane: 'legacy', allocationId: 'allocation_1', instanceGeneration: 5 },
-      })
-    ).toBe(true);
-    expect(
-      matchesRuntimeProxyGrant(legacyV2, claims, {
-        ...context,
-        fence: { plane: 'legacy', allocationId: 'allocation_2', instanceGeneration: 5 },
       })
     ).toBe(false);
   });
@@ -745,7 +666,13 @@ function utsHandleClaims(overrides: Record<string, unknown> = {}) {
     nonce: 'a'.repeat(43),
     mode: 'contained',
     allocationId: 'allocation_uts',
-    fence: { plane: 'legacy', instanceGeneration: 1 },
+    fence: {
+      plane: 'control',
+      connectionId: 'connection_uts',
+      connectionOrdinal: 0,
+      providerInstanceId: 'provider_uts',
+      wrapperInstanceId: 'wrapper_uts',
+    },
     iat: now - 1,
     exp: now + 120,
     ...overrides,

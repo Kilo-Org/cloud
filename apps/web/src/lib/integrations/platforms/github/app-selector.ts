@@ -70,6 +70,27 @@ export function getGitHubAppWebhookSecret(appType: GitHubAppType): Promise<strin
 }
 
 /**
+ * The optional secret retired by an in-flight webhook secret rotation; empty when no
+ * rotation is in progress.
+ */
+export function getGitHubAppPreviousWebhookSecret(appType: GitHubAppType): Promise<string> {
+  return readServerSecret(
+    appType === 'lite'
+      ? 'GITHUB_LITE_APP_WEBHOOK_SECRET_PREVIOUS'
+      : 'GITHUB_APP_WEBHOOK_SECRET_PREVIOUS'
+  ).catch((error: unknown) => {
+    if (
+      error instanceof Error &&
+      error.name === 'SecretUnavailableError' &&
+      'reason' in error &&
+      error.reason === 'missing'
+    )
+      return '';
+    throw error;
+  });
+}
+
+/**
  * Gets the GitHub App name for the specified app type.
  * This is a lightweight function that only reads the app name without loading other credentials.
  *

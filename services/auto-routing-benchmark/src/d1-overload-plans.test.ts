@@ -25,9 +25,13 @@ import {
 } from './paid-case-store';
 import {
   LANE_CANCELLED_CASE_COUNTS_SQL,
+  countCurrentProfilesByStatus,
+  countRequeueableCurrentProfiles,
   getConfigRows,
   laneCancelledCaseCounts,
+  listPendingCurrentProfiles,
   listRuns,
+  syncPlatformRegistryRows,
 } from './db';
 import { COPIED_VALID_CASE_SLOTS_SQL } from './profile-failure-history';
 import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measurement-revision';
@@ -699,6 +703,64 @@ describe('new indexes serve their production queries', () => {
     const runList = captured.find(sql => /from\s+"?benchmark_runs"?/i.test(sql));
     expect(runList).toBeDefined();
     expect(plan(runList as string)).toContain('IX_benchmark_runs_router_started');
+  });
+});
+
+describe('benchmark profile current-engine query plans', () => {
+  const current = { router: 'efficient' as const, engineIdentity: ENGINE, repetitions: 1 };
+
+  it('queue-drain pending listing seeks the current-status index without sorting', async () => {
+    const captured: string[] = [];
+    await listPendingCurrentProfiles(capturingD1(captured), current, 'user');
+    const sql = captured.find(statement => /from\s+"benchmark_profiles"/i.test(statement));
+    expect(sql).toBeDefined();
+    const detail = plan(sql as string);
+    expect(detail).toContain(
+      'SEARCH benchmark_profiles USING INDEX IX_benchmark_profiles_current_status ' +
+        '(router=? AND engine_identity=? AND repetitions=? AND status=?)'
+    );
+    expect(detail).not.toContain('TEMP B-TREE');
+    expect(detail).not.toMatch(/\bSCAN benchmark_profiles\b/);
+  });
+
+  it('status counts seek the current-status index and group without sorting', async () => {
+    const captured: string[] = [];
+    await countCurrentProfilesByStatus(capturingD1(captured), current, 'user', null);
+    const sql = captured.find(statement => /from\s+"benchmark_profiles"/i.test(statement));
+    expect(sql).toBeDefined();
+    const detail = plan(sql as string);
+    expect(detail).toContain(
+      'SEARCH benchmark_profiles USING INDEX IX_benchmark_profiles_current_status ' +
+        '(router=? AND engine_identity=? AND repetitions=?)'
+    );
+    expect(detail).not.toContain('TEMP B-TREE');
+    expect(detail).not.toMatch(/\bSCAN benchmark_profiles\b/);
+  });
+
+  it('requeueable current-profile count seeks the current-status index', async () => {
+    const captured: string[] = [];
+    await countRequeueableCurrentProfiles(capturingD1(captured), current, 'both');
+    const sql = captured.find(statement => /from\s+"benchmark_profiles"/i.test(statement));
+    expect(sql).toBeDefined();
+    const detail = plan(sql as string);
+    expect(detail).toContain(
+      'SEARCH benchmark_profiles USING INDEX IX_benchmark_profiles_current_status ' +
+        '(router=? AND engine_identity=? AND repetitions=? AND status=?)'
+    );
+    expect(detail).not.toMatch(/\bSCAN benchmark_profiles\b/);
+  });
+
+  it('platform registry sync seeks the current-status index for flagged rows', async () => {
+    const captured: string[] = [];
+    await syncPlatformRegistryRows(capturingD1(captured), current, [], AT);
+    const sql = captured.find(statement => /from\s+"benchmark_profiles"/i.test(statement));
+    expect(sql).toBeDefined();
+    const detail = plan(sql as string);
+    expect(detail).toContain(
+      'SEARCH benchmark_profiles USING INDEX IX_benchmark_profiles_current_status ' +
+        '(router=? AND engine_identity=? AND repetitions=?)'
+    );
+    expect(detail).not.toMatch(/\bSCAN benchmark_profiles\b/);
   });
 });
 

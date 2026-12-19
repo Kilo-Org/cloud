@@ -553,6 +553,28 @@ describe('reevaluateSystemOptimalSettings', () => {
     expect(saved?.minAccuracy?.evidence).toContain('on 2 routes');
   });
 
+  it('starts probe eligibility concurrently with loading routing case results', async () => {
+    vi.mocked(getBenchmarkConfig).mockResolvedValue(baseConfig);
+    vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue([
+      { model: 'platform/a', variant: '', run_id: 'run-1' },
+    ]);
+    let releaseProbes: (missing: Set<string>) => void = () => {};
+    const probes = new Promise<Set<string>>(resolve => {
+      releaseProbes = resolve;
+    });
+    vi.mocked(pairsMissingProbeResults).mockImplementationOnce(() => probes);
+
+    const pending = reevaluateSystemOptimalSettings(env, 'efficient', null);
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(pairsMissingProbeResults).toHaveBeenCalled();
+      expect(getRoutingCaseResultsForEntries).toHaveBeenCalled();
+    } finally {
+      releaseProbes(new Set());
+    }
+    await expect(pending).resolves.toBeNull();
+  });
+
   it('tunes thresholds under partial probe coverage', async () => {
     vi.mocked(getBenchmarkConfig).mockResolvedValue(baseConfig);
     vi.mocked(loadSubscriptionSnapshot).mockResolvedValue([

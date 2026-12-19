@@ -1433,6 +1433,49 @@ describe('decider run completion', () => {
     ).toEqual(['platform/a', 'platform/b']);
   });
 
+  it('starts probe eligibility concurrently with the routing-table reads', async () => {
+    vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue([
+      { model: 'platform/a', variant: '', run_id: 'probe-run' },
+    ]);
+    vi.mocked(getSummariesForRuns).mockResolvedValue(
+      TAXONOMY_ROUTE_KEYS.map(routeKey => ({
+        model: 'platform/a',
+        variant: null,
+        runId: 'probe-run',
+        routeKey,
+        accuracy: 0.9,
+        avgCostUsd: 0.002,
+        avgLatencyMs: 100,
+        p50LatencyMs: 100,
+        p95LatencyMs: 150,
+        cases: 10,
+        errors: 0,
+        timeouts: 0,
+        routeAccuracy: null,
+        avgInputTokens: null,
+        avgCachedInputTokens: null,
+        avgOutputTokens: null,
+        avgReasoningTokens: null,
+      }))
+    );
+    let releaseProbes: (missing: Set<string>) => void = () => {};
+    const probes = new Promise<Set<string>>(resolve => {
+      releaseProbes = resolve;
+    });
+    missingProbeResults.mockImplementationOnce(() => probes);
+
+    const publishing = publishPlatformRoutingTable(env, catalogFetch);
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(missingProbeResults).toHaveBeenCalled();
+      expect(getSummariesForRuns).toHaveBeenCalled();
+      expect(getRoutingCaseResultsForEntries).toHaveBeenCalled();
+    } finally {
+      releaseProbes(new Set());
+    }
+    await expect(publishing).resolves.not.toBeNull();
+  });
+
   it('records exact membership on a pre-cutover artifact without rebuilding it', async () => {
     // The live artifact predates the membership column, so there is no durable baseline to
     // compare against. Inferring one from the ranked routes would be wrong: a serving pair

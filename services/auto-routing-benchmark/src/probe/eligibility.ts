@@ -22,6 +22,7 @@ export async function pairsMissingProbeResults(
   db: D1Database,
   params: { entries: readonly { entry: BenchmarkPair; runId: string }[]; revision: number }
 ): Promise<Set<string>> {
+  if (params.entries.length === 0) return new Set<string>();
   const complete = new Set<string>();
   const rows = await countProbeCaseResults(db, {
     pairs: params.entries.map(({ entry, runId }) => ({

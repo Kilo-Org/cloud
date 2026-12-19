@@ -280,6 +280,17 @@ describe('probe eligibility (real SQLite)', () => {
     expect(rows.filter(row => row.probes === 0)).toHaveLength(30);
   });
 
+  it('skips D1 round trips when there are no entries', async () => {
+    let roundTrips = 0;
+    const emptyDb = sqliteD1(sqlite, () => {
+      roundTrips += 1;
+    });
+    expect(
+      await pairsMissingProbeResults(emptyDb, { entries: [], revision: PROBE_REVISION })
+    ).toEqual(new Set());
+    expect(roundTrips).toBe(0);
+  });
+
   it('declares a pair probe-complete only with every probe case, and re-admits it once measured', async () => {
     for (const probeCase of PROBE_CASES.slice(1)) {
       insertCase(sqlite, 'rev2', probeCase.id, { promptRevision: 3 });

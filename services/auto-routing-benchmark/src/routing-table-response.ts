@@ -42,6 +42,8 @@ const POINTER_SYNC_ATTEMPTS = 5;
  * Write the pointer for `latest`, then re-read D1 and rewrite it until both agree. Every
  * writer re-reads after its own write, so whichever write lands last is checked against
  * D1 after it, and an older pointer written by a racing reader or publish is replaced.
+ * When `latest` is absent, clearing the pointer already settles the cache: an empty
+ * pointer only causes a miss, so it is removed without another D1 read.
  * Returns the token the pointer was confirmed at.
  */
 async function confirmPointer(
@@ -51,6 +53,10 @@ async function confirmPointer(
 ): Promise<string | null> {
   const key = routingTableVersionKvKey(router);
   let token = publicationToken(latest);
+  if (token === null) {
+    await env.AUTO_ROUTING_CONFIG.delete(key);
+    return null;
+  }
   for (let attempt = 0; attempt < POINTER_SYNC_ATTEMPTS; attempt++) {
     if (token === null) await env.AUTO_ROUTING_CONFIG.delete(key);
     else await env.AUTO_ROUTING_CONFIG.put(key, token);

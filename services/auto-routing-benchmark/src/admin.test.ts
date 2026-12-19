@@ -138,9 +138,7 @@ vi.mock('./db', async importOriginal => {
     getLatestRoutingTablePublication: vi.fn<typeof actual.getLatestRoutingTablePublication>(
       async (...args) => {
         const latest = await getLatestRoutingTable(...args);
-        return latest
-          ? { version: latest.table.version, publishedAt: latest.publishedAt }
-          : null;
+        return latest ? { version: latest.table.version, publishedAt: latest.publishedAt } : null;
       }
     ),
     getClassifierWinner: vi.fn(),

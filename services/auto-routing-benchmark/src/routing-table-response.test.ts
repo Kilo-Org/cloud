@@ -265,6 +265,36 @@ describe('GET /admin/routing-table (KV in front of D1)', () => {
     expect(store.size).toBe(0);
   });
 
+  it('leaves no pointer or cache when the latest publication has invalid metadata', async () => {
+    await publish('v1', '2026-11-19T23:00:00.000Z');
+    sqlite.exec(`UPDATE routing_tables SET source = 'custom'`);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await syncRoutingTableVersionPointer(env, 'efficient');
+
+    expect(store.size).toBe(0);
+    expect(await (await get()).text()).toBe('{"table":null,"publishedAt":null}');
+    expect(store.size).toBe(0);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('routing_table_invalid'));
+  });
+
+  it('clears a pointer naming a route-invalid table without rewriting it', async () => {
+    await publish('v1', '2026-11-19T23:00:00.000Z');
+    expect(store.get(routingTableVersionKvKey('efficient'))?.value).toBe(
+      'v1 2026-11-19T23:00:00.000Z'
+    );
+    sqlite.exec(`UPDATE routing_table_candidates SET accuracy = 2`);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    expect(await (await get()).text()).toBe('{"table":null,"publishedAt":null}');
+    expect(store.size).toBe(0);
+
+    const readsBefore = d1Reads;
+    expect(await (await get()).text()).toBe('{"table":null,"publishedAt":null}');
+    expect(d1Reads).toBe(readsBefore + 2);
+    expect(store.size).toBe(0);
+  });
+
   it('corrects a seed written after a publish that raced it', async () => {
     await saveRoutingTable(db, table('v1'), '2026-11-19T23:00:00.000Z');
     onPut = async key => {

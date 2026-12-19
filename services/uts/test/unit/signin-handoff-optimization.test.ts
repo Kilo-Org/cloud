@@ -60,8 +60,9 @@ const session: BrowserSession = {
   authTime: new Date(),
 };
 
-function methods(store: SignInMethods['store'] = work =>
-  work({} as ProviderSignInStore)): SignInMethods {
+function methods(
+  store: SignInMethods['store'] = work => work({} as ProviderSignInStore)
+): SignInMethods {
   return {
     config,
     settings,
@@ -176,10 +177,7 @@ describe('sign-in hand-off session skips', () => {
 
   it('keeps loading the session when the SSO hint names a connection or is not first-party', async () => {
     const named = sessionReads();
-    const namedHandoff = signInHandoff(
-      { config, signIn: named.signIn, methods: methods() },
-      null
-    );
+    const namedHandoff = signInHandoff({ config, signIn: named.signIn, methods: methods() }, null);
     const namedResult = await namedHandoff(
       request('/authorize?client_id=kilo-cli&sso=true', { cookie: COOKIE }),
       pending({
@@ -266,6 +264,49 @@ describe('CLI organization hand-off reuse', () => {
     return { deps, records, startInputs, scopeCalls: () => scopeCalls };
   }
 
+  it('reads the confirmation body before opening the reuse scope', async () => {
+    const f = fixture({ kind: 'needs_sso', session, activation: ACTIVATION });
+    const order: string[] = [];
+    const handoff = signInHandoff(f.deps, null);
+    const rendered = await handoff(request(path, { cookie: COOKIE }), cliPending);
+    if (rendered.status !== 'interaction') throw new Error('expected the SSO confirmation card');
+    const confirmation = /name="confirmation" value="([^"]+)"/.exec(
+      await rendered.response.text()
+    )?.[1];
+    if (confirmation === undefined) throw new Error('missing confirmation binding');
+
+    const encoded = new TextEncoder().encode(new URLSearchParams({ confirmation }).toString());
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        order.push('body');
+        controller.enqueue(encoded);
+        controller.close();
+      },
+    });
+    const deps: SignInDeps = {
+      ...f.deps,
+      withStoreScope: async work => {
+        order.push('scope');
+        return await work();
+      },
+    };
+    const post = new Request(new URL(path, config.endpoints.issuer), {
+      method: 'POST',
+      headers: {
+        Cookie: COOKIE,
+        Origin: config.endpoints.issuer,
+        'CF-Connecting-IP': '203.0.113.10',
+      },
+      body,
+      duplex: 'half',
+    } as RequestInit);
+
+    const started = await signInHandoff(deps, null)(post, cliPending);
+
+    expect(started.status).toBe('interaction');
+    expect(order).toEqual(['body', 'scope']);
+  });
+
   it('shares one reuse scope and omits an absent preflight authority', async () => {
     const f = fixture({ kind: 'needs_sso', session, activation: ACTIVATION });
     const handoff = signInHandoff(f.deps, null);
@@ -318,7 +359,16 @@ describe('CLI organization hand-off reuse', () => {
           role: 'member',
           ssoEnforcement: 'required',
         },
-        sso: { kind: 'not_checked' },
+        sso: {
+          kind: 'ok',
+          appOrganizationId: ORG_ID,
+          orgName: 'Acme',
+          workosOrganizationId: 'org_workos',
+          workosConnectionIds: ['conn_sso'],
+          workosConnectionId: 'conn_sso',
+          verifiedDomains: ['acme.example'],
+          enforcement: 'required',
+        },
       },
     };
     const withAuthority = fixture(preflight);
@@ -410,7 +460,16 @@ describe('provider sign-in CLI authority reuse', () => {
         role: 'member',
         ssoEnforcement: 'required',
       },
-      sso: { kind: 'not_checked' },
+      sso: {
+        kind: 'ok',
+        appOrganizationId: ORG_ID,
+        orgName: 'Acme',
+        workosOrganizationId: 'org_workos',
+        workosConnectionIds: ['conn_sso'],
+        workosConnectionId: 'conn_sso',
+        verifiedDomains: ['acme.example'],
+        enforcement: 'required',
+      },
     };
     flowStartSpy.mockResolvedValue({ outcome: 'started', workosConnectionId: 'conn_1' });
     const provider = identityStoreProviderSignIn(store, sso, { freshSso: sso, orgs });
@@ -446,15 +505,10 @@ describe('provider sign-in CLI authority reuse', () => {
     expect(result).toEqual({ outcome: 'started', workosConnectionId: 'conn_1' });
     expect(drizzleCalls()).toBe(1);
     expect(orgs).toHaveBeenCalledWith({ appUserId: 'acct-1', appOrganizationId: ORG_ID });
-    expect(flowStartSpy).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      null,
-      {
-        kind: 'member',
-        organization,
-        sso: { kind: 'not_checked' },
-      }
-    );
+    expect(flowStartSpy).toHaveBeenCalledWith(expect.anything(), expect.anything(), null, {
+      kind: 'member',
+      organization,
+      sso: { kind: 'not_checked' },
+    });
   });
 });

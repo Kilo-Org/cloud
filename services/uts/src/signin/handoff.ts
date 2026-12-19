@@ -216,13 +216,27 @@ function tooLongSignInRequest(nextHref: string): {
   };
 }
 
-function cliOrgHandoff(
+async function cliOrgHandoff(
   request: Request,
   pending: PendingAuthorization,
   deps: SignInDeps,
   orgId: string
 ): Promise<HandoffResult> {
-  const work = () => cliOrgHandoffWork(request, pending, deps, orgId);
+  // Read the confirmation body before opening the reuse scope: a stalled upload must not hold
+  // a pooled identity-store connection across the request-body read.
+  let body: string | null;
+  try {
+    body = isSameOriginPost(request) ? await readBoundedText(request.body, 256) : null;
+  } catch (error) {
+    return {
+      status: 'refused',
+      error:
+        classifyFailure(error, 'authorize') === 'retryable'
+          ? 'temporarily_unavailable'
+          : 'server_error',
+    };
+  }
+  const work = () => cliOrgHandoffWork(request, pending, deps, orgId, body);
   return deps.withStoreScope === undefined ? work() : deps.withStoreScope(work);
 }
 
@@ -230,7 +244,8 @@ async function cliOrgHandoffWork(
   request: Request,
   pending: PendingAuthorization,
   deps: SignInDeps,
-  orgId: string
+  orgId: string,
+  body: string | null
 ): Promise<HandoffResult> {
   const url = new URL(request.url);
   const sessionToken = sessionCookieValue(request);
@@ -311,7 +326,6 @@ async function cliOrgHandoffWork(
         ? { status: 'refused', error: 'interaction_required' }
         : review();
     }
-    const body = await readBoundedText(request.body, 256);
     const form = new URLSearchParams(body ?? '');
     const confirmations = form.getAll('confirmation');
     const decisions = form.getAll('decision');
@@ -467,9 +481,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
           pending.signInHint?.kind === 'sso' &&
           pending.client.kind === 'first_party'));
     try {
-      session = skipSessionRead
-        ? null
-        : await requestSession(request, deps, selectedOrganization);
+      session = skipSessionRead ? null : await requestSession(request, deps, selectedOrganization);
     } catch (error) {
       const retryable = classifyFailure(error, 'authorize') === 'retryable';
       // OIDC Core 3.1.2.6: a `prompt=none` request never shows a page, a retry page included.

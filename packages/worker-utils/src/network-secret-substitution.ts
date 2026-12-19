@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
-import { networkSecretPolicySchema } from './network-secrets';
+import { isNetworkSecretAllowedTarget, networkSecretPolicySchema } from './network-secrets';
 import { CAPABILITY_FAMILY_PATTERN_SOURCE } from './scm-capability-contract';
 
 const keySchema = z
@@ -203,13 +203,7 @@ export async function substituteNetworkSecrets(
     }
     const secret = parsed.data;
     if (secret.type === 'network-denied') return deny(secret.reason, secret.key);
-    if (
-      url.protocol !== 'https:' ||
-      url.port !== '' ||
-      url.username ||
-      url.password ||
-      !secret.allowedHosts.includes(url.hostname)
-    )
+    if (!isNetworkSecretAllowedTarget(url, secret.allowedHosts))
       return deny('host_mismatch', secret.key);
     if (!secret.locations.includes('header')) return deny('location_denied', secret.key);
     resolved.set(alias, secret);

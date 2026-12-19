@@ -192,6 +192,14 @@ export function networkSecretStoreError(
   return null;
 }
 
+/** True when a target URL is HTTPS with no explicit port or userinfo and its host is allowed. */
+export function isNetworkSecretAllowedTarget(url: URL, allowedHosts: readonly string[]): boolean {
+  const { protocol, port, username, password, hostname } = url;
+  return (
+    protocol === 'https:' && !port && !username && !password && allowedHosts.includes(hostname)
+  );
+}
+
 export function assertNetworkSecretDestinations(
   secrets: NetworkSecrets,
   excludedUrls: readonly string[]

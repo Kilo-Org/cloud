@@ -226,7 +226,7 @@ describe('client eval (real SQLite)', () => {
     };
   });
 
-  it('creates or fetches a client profile in one statement without resetting its state', async () => {
+  it('fetches an existing client profile without writing or resetting its state', async () => {
     const identity = {
       ownerType: context.ownerType,
       ownerId: context.ownerId,
@@ -248,6 +248,7 @@ describe('client eval (real SQLite)', () => {
     const counted = sqliteD1(sqlite, () => {
       roundTrips++;
     });
+    const changesBefore = sqlite.prepare('SELECT total_changes() AS changes').get();
     const existing = await ensureClientProfile(counted, identity, '2026-10-16T12:00:00.000Z');
 
     expect(existing).toEqual({
@@ -256,6 +257,7 @@ describe('client eval (real SQLite)', () => {
       updated_at: '2026-01-02T00:00:00.000Z',
     });
     expect(roundTrips).toBe(1);
+    expect(sqlite.prepare('SELECT total_changes() AS changes').get()).toEqual(changesBefore);
   });
 
   it('plans every variant, case and repetition until uploaded, then only what is missing', async () => {

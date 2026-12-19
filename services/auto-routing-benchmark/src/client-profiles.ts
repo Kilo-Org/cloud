@@ -224,6 +224,27 @@ export async function ensureClientProfile(
 ): Promise<ClientProfileRow> {
   const orm = drizzle(db);
   const columns = identityColumns(identity);
+  // Select first so the common existing-profile path is a single read: an upsert would
+  // write a row (even when it sets updated_at to itself) on every eval result upload.
+  const [existing] = await orm
+    .select()
+    .from(clientProfiles)
+    .where(
+      and(
+        eq(clientProfiles.owner_type, columns.owner_type),
+        eq(clientProfiles.owner_id, columns.owner_id),
+        eq(clientProfiles.router, columns.router),
+        eq(clientProfiles.entry_kind, columns.entry_kind),
+        eq(clientProfiles.provider, columns.provider),
+        eq(clientProfiles.model, columns.model),
+        eq(clientProfiles.variant, columns.variant),
+        eq(clientProfiles.engine_identity, columns.engine_identity),
+        eq(clientProfiles.repetitions, columns.repetitions)
+      )
+    )
+    .limit(1);
+  if (existing) return existing;
+  // A concurrent insert between the read and this write is resolved by the upsert.
   const [row] = await orm
     .insert(clientProfiles)
     .values({

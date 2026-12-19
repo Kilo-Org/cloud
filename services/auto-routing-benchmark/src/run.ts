@@ -920,7 +920,7 @@ export async function publishPlatformRoutingTable(
     // re-point readers at its version and drop exactly the routing-table KV key. No table is
     // constructed, no D1 row is written.
     if (previous !== null && options.flushUnchangedTable) {
-      await syncRoutingTableVersionPointer(env, router, previous);
+      await syncRoutingTableVersionPointer(env, router);
       await env.AUTO_ROUTING_CONFIG.delete(routingTableKvKey(router));
       console.log(
         JSON.stringify({
@@ -1074,7 +1074,7 @@ export async function publishPlatformRoutingTable(
   // an identical version means an identical table. Skip the write, and the
   // flush unless the caller asked for it.
   if (previous?.table.version === table.version) {
-    await syncRoutingTableVersionPointer(env, router, previous);
+    await syncRoutingTableVersionPointer(env, router);
     if (options.flushUnchangedTable) {
       await env.AUTO_ROUTING_CONFIG.delete(routingTableKvKey(router));
     }

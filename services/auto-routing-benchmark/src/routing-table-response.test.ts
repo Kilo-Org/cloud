@@ -168,7 +168,7 @@ describe('GET /admin/routing-table (KV in front of D1)', () => {
     });
   });
 
-  it('reuses a supplied publication without a pre-read and still confirms the pointer', async () => {
+  it('reuses a just-saved publication without a pre-read and still confirms the pointer', async () => {
     await saveRoutingTable(db, table('v1'), '2026-11-19T23:00:00.000Z');
     const latest = await getLatestRoutingTable(db, 'efficient');
     d1Reads = 0;

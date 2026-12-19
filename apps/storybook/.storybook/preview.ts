@@ -3,7 +3,6 @@ import type { Decorator, Preview } from '@storybook/nextjs';
 import { themes } from 'storybook/theming';
 import { Inter, JetBrains_Mono, Roboto_Mono } from 'next/font/google';
 import { withTRPC } from '../src/decorators/withTRPC';
-import { withSessionProvider } from '../src/decorators/withSessionProvider';
 import './mockDate'; // Mock Date for consistent screenshots
 import './storybook.css';
 
@@ -93,7 +92,7 @@ const preview: Preview = {
       },
     },
   },
-  decorators: [withProductionFonts, withTRPC, withQueryClient, withSessionProvider],
+  decorators: [withProductionFonts, withTRPC, withQueryClient],
 };
 
 export default preview;

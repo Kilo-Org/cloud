@@ -1,5 +1,4 @@
-import type { NextRequestWithAuth } from 'next-auth/middleware';
-import { NextResponse } from 'next/server';
+import { type NextRequest, NextResponse } from 'next/server';
 import { withAdminEdgePathGuard } from './middleware/withAdminEdgePathGuard';
 import { withAuthenticatedAdminApiRoutes } from './middleware/withAuthenticatedAdminApiRoutes';
 import { withKiloEditorCookie } from './middleware/withKiloEditorCookie';
@@ -24,7 +23,7 @@ const UTS_SELF_CONTAINED_HTML_PATHS: Record<string, true> = {
 };
 
 /** A POST browser navigation (`form_post` callbacks such as Apple), not a fetch/XHR POST. */
-function isBrowserDocumentPost(request: NextRequestWithAuth): boolean {
+function isBrowserDocumentPost(request: NextRequest): boolean {
   if (request.method !== 'POST') return false;
   const mode = request.headers.get('sec-fetch-mode')?.trim().toLowerCase();
   const dest = request.headers.get('sec-fetch-dest')?.trim().toLowerCase();
@@ -33,7 +32,7 @@ function isBrowserDocumentPost(request: NextRequestWithAuth): boolean {
   return accept.includes('text/html') && !accept.includes('application/json');
 }
 
-function baseProxy(request: NextRequestWithAuth) {
+function baseProxy(request: NextRequest) {
   const requestHeaders = new Headers(request.headers);
   // An admin path is stamped in its canonical spelling, so the route the
   // privileged inventory matches downstream is the route the edge guard

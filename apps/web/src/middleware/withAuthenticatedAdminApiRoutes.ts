@@ -1,6 +1,6 @@
-import type { NextFetchEvent } from 'next/server';
+import type { NextFetchEvent, NextRequest } from 'next/server';
 import type { MiddlewareFactory } from '@/middleware/types';
-import type { NextRequestWithAuth } from 'next-auth/middleware';
+import type { NextMiddlewareWithAuth, NextRequestWithAuth } from 'next-auth/middleware';
 import { withAuth } from 'next-auth/middleware';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { installWebRuntimeSecrets } from '@/runtime-secrets';
@@ -62,7 +62,7 @@ export function hasOwnAdminCheck(pathname: string): boolean {
  * same for either session family) is the only gate.
  */
 export const withAuthenticatedAdminApiRoutes: MiddlewareFactory = nextMiddleware => {
-  return async (request: NextRequestWithAuth, nextFetchEvent: NextFetchEvent) => {
+  return async (request: NextRequest, nextFetchEvent: NextFetchEvent) => {
     if (
       request.nextUrl.pathname.startsWith('/admin/api/') &&
       !hasOwnAdminCheck(request.nextUrl.pathname) &&
@@ -77,12 +77,13 @@ export const withAuthenticatedAdminApiRoutes: MiddlewareFactory = nextMiddleware
         'NEXTAUTH_SECRET',
         () => process.env.NEXTAUTH_SECRET ?? process.env.AUTH_SECRET ?? ''
       );
-      return withAuth(nextMiddleware, {
+      // Narrow adapter for the retiring next-auth v4 `withAuth` wrapper until its Jan 13 removal.
+      return withAuth(nextMiddleware as NextMiddlewareWithAuth, {
         secret,
         callbacks: {
           authorized: ({ token }) => !!token?.isAdmin,
         },
-      })(request, nextFetchEvent);
+      })(request as NextRequestWithAuth, nextFetchEvent);
     } else {
       return await nextMiddleware(request, nextFetchEvent);
     }

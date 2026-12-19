@@ -54,7 +54,6 @@ const tokenResponseSchema = z.object({
 const ALLOWED_OPENAI_CONNECT_REDIRECT_URIS: ReadonlySet<string> = new Set([
   OPENAI_REDIRECT_URI,
   utsOpenAiWebConnectRedirectUri('production'),
-  utsOpenAiWebConnectRedirectUri('development'),
 ]);
 
 export function resolveOpenAiConnectRedirectTarget(): {

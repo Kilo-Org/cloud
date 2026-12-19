@@ -2797,15 +2797,15 @@ describe('OpenAI Web BYOK connect UTS callback relay contract', () => {
     const webState = `${UTS_OPENAI_WEB_CONNECT_STATE_PREFIX}${utsState}`;
     expect(isUtsOpenAiWebConnectState(webState)).toBe(true);
     expect(isUtsOpenAiWebConnectState(utsState)).toBe(false);
-    expect(isUtsOpenAiWebConnectState(`${UTS_OPENAI_WEB_CONNECT_STATE_PREFIX}${'A'.repeat(42)}`)).toBe(
-      false
-    );
-    expect(isUtsOpenAiWebConnectState(`${UTS_OPENAI_WEB_CONNECT_STATE_PREFIX}${'A'.repeat(123)}`)).toBe(
-      false
-    );
-    expect(isUtsOpenAiWebConnectState(`${UTS_OPENAI_WEB_CONNECT_STATE_PREFIX}${'A'.repeat(42)}!`)).toBe(
-      false
-    );
+    expect(
+      isUtsOpenAiWebConnectState(`${UTS_OPENAI_WEB_CONNECT_STATE_PREFIX}${'A'.repeat(42)}`)
+    ).toBe(false);
+    expect(
+      isUtsOpenAiWebConnectState(`${UTS_OPENAI_WEB_CONNECT_STATE_PREFIX}${'A'.repeat(123)}`)
+    ).toBe(false);
+    expect(
+      isUtsOpenAiWebConnectState(`${UTS_OPENAI_WEB_CONNECT_STATE_PREFIX}${'A'.repeat(42)}!`)
+    ).toBe(false);
     expect(isUtsOpenAiWebConnectState(null)).toBe(false);
 
     expect(UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH).toBe('/auth/openai/callback');

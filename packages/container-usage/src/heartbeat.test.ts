@@ -181,6 +181,7 @@ describe('installBillingHeartbeat', () => {
 
     await expect(controller.billingHeartbeatTick()).rejects.toBe(error);
     expect(budgetAction).toHaveBeenCalledOnce();
+    expect(schedule).toHaveBeenCalledTimes(1);
     expect(schedule).toHaveBeenCalledWith(300, BILLING_HEARTBEAT_CALLBACK, expect.any(String));
     expect((await getBillingContext(storage))?.nextSeq).toBe(2);
   });

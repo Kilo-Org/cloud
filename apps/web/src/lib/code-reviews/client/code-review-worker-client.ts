@@ -3,6 +3,12 @@ import 'server-only';
 import type { CodeReviewPayload } from '../triggers/prepare-review-payload';
 import type { CancelReviewTerminalReason } from '@kilocode/app-shared/code-review';
 import {
+  STS_CODE_REVIEW_CANCEL as cancel,
+  STS_CODE_REVIEW_DISPATCH as dispatch,
+  STS_CODE_REVIEW_RETRY_FRESH as retryFresh,
+  STS_CODE_REVIEW_STATUS_READ as statusRead,
+} from '@kilocode/sts-contracts';
+import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
   type ServiceSenderAuth,
@@ -39,19 +45,8 @@ const CODE_REVIEW_PRODUCTION_ORIGIN = 'https://kilo-code-review-worker.engineeri
 /** An STS token is for the Worker's origin only: a redirect fails rather than carry it on. */
 const STS_REQUEST: RequestInit = { redirect: 'error' };
 
-/**
- * The STS audience and scopes of the Code Review Worker's routes (E4, p4's scope handoff): one
- * scope per action, granted to the `web` workload only. They join `STS_SCOPE_REGISTRY` in
- * `@kilocode/sts-contracts` with the registry-and-grants change; until then STS refuses them as
- * `unknown_scope`.
- */
-const CODE_REVIEW_AUDIENCE = 'code-review';
-export const CODE_REVIEW_WORKER_SCOPES = {
-  dispatch: { audience: CODE_REVIEW_AUDIENCE, scope: 'code-review:review.dispatch' },
-  statusRead: { audience: CODE_REVIEW_AUDIENCE, scope: 'code-review:review.status-read' },
-  cancel: { audience: CODE_REVIEW_AUDIENCE, scope: 'code-review:review.cancel' },
-  retryFresh: { audience: CODE_REVIEW_AUDIENCE, scope: 'code-review:review.retry-fresh' },
-} as const;
+/** Code Review Worker STS scopes from the canonical `@kilocode/sts-contracts` registry. */
+export const CODE_REVIEW_WORKER_SCOPES = { dispatch, statusRead, cancel, retryFresh } as const;
 
 type CodeReviewWorkerAction = keyof typeof CODE_REVIEW_WORKER_SCOPES;
 

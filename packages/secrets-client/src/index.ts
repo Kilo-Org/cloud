@@ -5,6 +5,7 @@ export {
   createWorkerSecrets,
   readLegacyBinding,
   secretsSource,
+  workerBrokerProofFromEnv,
   workerSecretsFor,
 } from './worker';
 export type {

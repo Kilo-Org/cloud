@@ -1,8 +1,8 @@
 import {
-  brokerProofFromEnv,
   readLegacyBinding,
   SecretUnavailableError,
   secretsSource as sharedSecretsSource,
+  workerBrokerProofFromEnv,
   workerSecretsFor,
   type BundleBinding,
   type SecretUnavailableReason,
@@ -14,8 +14,7 @@ import { logger } from './util/logger';
 export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; ENVIRONMENT?: string };
 
 export function stsBrokerProof(env: StsBrokerEnv) {
-  const environment = env.ENVIRONMENT === 'development' ? 'development' : 'production';
-  return brokerProofFromEnv(env, 'cloudflare-webhook-agent-ingest', environment);
+  return workerBrokerProofFromEnv(env, 'cloudflare-webhook-agent-ingest', env.ENVIRONMENT);
 }
 
 /**

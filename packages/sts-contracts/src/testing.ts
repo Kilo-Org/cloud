@@ -2,6 +2,8 @@
 // (services/sts/src/dos/TokenSignerDO.ts). Web Crypto only, so it runs in workerd. Test suites
 // import this instead of copying the fixture; it is never imported by shipped code.
 
+import { STS_ISSUERS } from './token';
+
 export type TestSigner = {
   kid: string;
   privateKey: CryptoKey;
@@ -32,6 +34,33 @@ export async function testSigner(kid = 'sts-test-kid'): Promise<TestSigner> {
     privateKey: pair.privateKey,
     jwks: { keys: [{ kty: 'OKP', crv: 'Ed25519', x: exported.x, kid, alg: 'EdDSA', use: 'sig' }] },
   };
+}
+
+export const STS_ISSUER = STS_ISSUERS.production;
+export const STS_JWKS_URL = `${STS_ISSUER}/.well-known/jwks.json`;
+
+let signerPromise: Promise<TestSigner> | undefined;
+
+function signer(): Promise<TestSigner> {
+  return (signerPromise ??= testSigner());
+}
+
+/** A deployment setting that pins the production STS, as production configures it. */
+export const STS_ENV = {
+  STS_ENVIRONMENT: 'production',
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+} as const;
+
+/** The test key set for the STS issuer, or undefined when `input` is another URL. */
+export async function stsJwks(input: RequestInfo | URL): Promise<Response | undefined> {
+  const url = input instanceof Request ? input.url : String(input);
+  if (url !== STS_JWKS_URL) return undefined;
+  return Response.json((await signer()).jwks);
+}
+
+/** A fetch stub that serves the test key set and refuses everything else. */
+export async function stsOnlyFetch(input: RequestInfo | URL): Promise<Response> {
+  return (await stsJwks(input)) ?? new Response('unexpected', { status: 599 });
 }
 
 export async function signToken(
@@ -131,6 +160,23 @@ export function withRpcServiceTokens<T extends object>(
       };
     },
   });
+}
+
+/** A valid STS service token for the given workload, audience, and scope. */
+export async function stsServiceToken(input: {
+  workload: string;
+  audience: string;
+  scope: string;
+}): Promise<string> {
+  return await signToken(
+    await signer(),
+    serviceClaims({
+      issuer: STS_ISSUER,
+      workload: input.workload,
+      audience: input.audience,
+      scope: input.scope,
+    })
+  );
 }
 
 /** STS's claims for a service token of `workload`; `environment` defaults to production. */

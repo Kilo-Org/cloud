@@ -33,6 +33,8 @@ import {
   exactPairKey,
   getClassifierWinner,
   getConfigRows,
+  getLatestRoutingTable,
+  getLatestRoutingTablePublication,
   getLatestSummariesByModel,
   laneCancelledCaseCounts,
   listPaidRequestedPairs,
@@ -742,6 +744,55 @@ describe('new indexes serve their production queries', () => {
       );
       expect(closeDetail).not.toMatch(/\bSCAN live_chunk\b/);
     }
+  });
+  it('routing table lookups seek the router/published_at index', async () => {
+    const index = sqlite
+      .prepare(
+        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'IX_routing_tables_router_published_at'"
+      )
+      .get() as { sql: string } | undefined;
+    expect(index?.sql).toContain(
+      'CREATE INDEX `IX_routing_tables_router_published_at` ON `routing_tables` (`router`,`published_at`)'
+    );
+
+    const insert = sqlite.prepare(
+      `INSERT INTO routing_tables (run_id, router, published_at, generated_at, min_accuracy,
+        switch_cost_factor, source)
+       VALUES (?, ?, ?, ?, 0.7, 3, 'benchmark')`
+    );
+    insert.run('efficient-old', 'efficient', '2026-11-01T00:00:00.000Z', AT);
+    insert.run('efficient-new', 'efficient', '2026-12-01T00:00:00.000Z', AT);
+    insert.run('frontier-newest', 'frontier', '2026-12-15T00:00:00.000Z', AT);
+
+    const publicationCaptured: string[] = [];
+    await expect(
+      getLatestRoutingTablePublication(capturingD1(publicationCaptured), 'efficient')
+    ).resolves.toEqual({ version: 'efficient-new', publishedAt: '2026-12-01T00:00:00.000Z' });
+    const latestCaptured: string[] = [];
+    await expect(
+      getLatestRoutingTable(capturingD1(latestCaptured), 'efficient')
+    ).resolves.toMatchObject({
+      table: { version: 'efficient-new' },
+      publishedAt: '2026-12-01T00:00:00.000Z',
+      desiredPairs: null,
+    });
+
+    for (const sql of [publicationCaptured[0], latestCaptured[0]]) {
+      expect(sql).toBeDefined();
+      const detail = plan(sql as string);
+      expect(detail).toContain(
+        'SEARCH routing_tables USING INDEX IX_routing_tables_router_published_at (router=?)'
+      );
+      expect(detail).not.toMatch(/\bSCAN routing_tables\b/);
+      expect(detail).not.toContain('TEMP B-TREE');
+    }
+
+    await expect(
+      getLatestRoutingTablePublication(capturingD1([]), 'frontier')
+    ).resolves.toEqual({ version: 'frontier-newest', publishedAt: '2026-12-15T00:00:00.000Z' });
+    sqlite.prepare("DELETE FROM routing_tables WHERE router = 'frontier'").run();
+    await expect(getLatestRoutingTablePublication(capturingD1([]), 'frontier')).resolves.toBeNull();
+    await expect(getLatestRoutingTable(capturingD1([]), 'frontier')).resolves.toBeNull();
   });
   it('receipt acceptance uses the assignment index', () => {
     const captured: string[] = [];

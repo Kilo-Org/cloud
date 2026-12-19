@@ -436,26 +436,30 @@ export const schedulerSettings = sqliteTable('scheduler_settings', {
   updated_by: text('updated_by'),
 });
 
-export const routingTables = sqliteTable('routing_tables', {
-  run_id: text('run_id').primaryKey(),
-  router: text('router').$type<AutoRouter>().notNull().default('efficient'),
-  published_at: text('published_at').notNull(),
-  generated_at: text('generated_at').notNull(),
-  min_accuracy: real('min_accuracy').notNull(),
-  accuracy_noise_band: real('accuracy_noise_band'),
-  switch_cost_factor: real('switch_cost_factor').notNull(),
-  best_accuracy_switch_threshold: real('best_accuracy_switch_threshold').notNull().default(0.05),
-  production_token_profile: text('production_token_profile', {
-    mode: 'json',
-  }).$type<ProductionTokenProfile>(),
-  switch_horizon_turns: integer('switch_horizon_turns'),
-  low_confidence_threshold: real('low_confidence_threshold'),
-  effort_by_complexity: text('effort_by_complexity', { mode: 'json' }).$type<EffortByComplexity>(),
-  source: text('source').notNull(),
-  // Exact published platform membership, so a republish is gated on a real desired-set
-  // change rather than on ranked routes (a configured-but-ineligible pair is absent).
-  desired_pairs: text('desired_pairs', { mode: 'json' }).$type<string[]>(),
-});
+export const routingTables = sqliteTable(
+  'routing_tables',
+  {
+    run_id: text('run_id').primaryKey(),
+    router: text('router').$type<AutoRouter>().notNull().default('efficient'),
+    published_at: text('published_at').notNull(),
+    generated_at: text('generated_at').notNull(),
+    min_accuracy: real('min_accuracy').notNull(),
+    accuracy_noise_band: real('accuracy_noise_band'),
+    switch_cost_factor: real('switch_cost_factor').notNull(),
+    best_accuracy_switch_threshold: real('best_accuracy_switch_threshold').notNull().default(0.05),
+    production_token_profile: text('production_token_profile', {
+      mode: 'json',
+    }).$type<ProductionTokenProfile>(),
+    switch_horizon_turns: integer('switch_horizon_turns'),
+    low_confidence_threshold: real('low_confidence_threshold'),
+    effort_by_complexity: text('effort_by_complexity', { mode: 'json' }).$type<EffortByComplexity>(),
+    source: text('source').notNull(),
+    // Exact published platform membership, so a republish is gated on a real desired-set
+    // change rather than on ranked routes (a configured-but-ineligible pair is absent).
+    desired_pairs: text('desired_pairs', { mode: 'json' }).$type<string[]>(),
+  },
+  table => [index('IX_routing_tables_router_published_at').on(table.router, table.published_at)]
+);
 
 /**
  * Single row (id = 1) marking the first scheduler pass after the paid cutover. Pending

@@ -70,40 +70,41 @@ async function writeBackDependabotDismissal(params: {
   if (params.finding.source !== 'dependabot' || !params.finding.platform_integration_id) {
     return;
   }
-  const target = parseDependabotDismissalTarget({
-    sourceId: params.finding.source_id,
-    repoFullName: params.finding.repo_full_name,
-  });
-  if (!target) return;
-  const owner = findingOwner(params.finding);
-  if (!owner) return;
-
-  const rows = await params.db
-    .select({
-      installationId: platform_integrations.platform_installation_id,
-      githubAppType: platform_integrations.github_app_type,
-    })
-    .from(platform_integrations)
-    .where(
-      and(
-        eq(platform_integrations.id, params.finding.platform_integration_id),
-        eq(platform_integrations.platform, 'github'),
-        owner.type === 'org'
-          ? organizationWorkflowGitHubConnectionSql()
-          : eq(platform_integrations.github_connection_role, 'workflow'),
-        eq(platform_integrations.integration_type, 'app'),
-        eq(platform_integrations.integration_status, 'active'),
-        isNull(platform_integrations.github_disconnected_at),
-        owner.type === 'org'
-          ? eq(platform_integrations.owned_by_organization_id, owner.id)
-          : eq(platform_integrations.owned_by_user_id, owner.id)
-      )
-    )
-    .limit(1);
-  const installationId = rows[0]?.installationId;
-  if (!installationId) return;
 
   try {
+    const target = parseDependabotDismissalTarget({
+      sourceId: params.finding.source_id,
+      repoFullName: params.finding.repo_full_name,
+    });
+    if (!target) return;
+    const owner = findingOwner(params.finding);
+    if (!owner) return;
+
+    const rows = await params.db
+      .select({
+        installationId: platform_integrations.platform_installation_id,
+        githubAppType: platform_integrations.github_app_type,
+      })
+      .from(platform_integrations)
+      .where(
+        and(
+          eq(platform_integrations.id, params.finding.platform_integration_id),
+          eq(platform_integrations.platform, 'github'),
+          owner.type === 'org'
+            ? organizationWorkflowGitHubConnectionSql()
+            : eq(platform_integrations.github_connection_role, 'workflow'),
+          eq(platform_integrations.integration_type, 'app'),
+          eq(platform_integrations.integration_status, 'active'),
+          isNull(platform_integrations.github_disconnected_at),
+          owner.type === 'org'
+            ? eq(platform_integrations.owned_by_organization_id, owner.id)
+            : eq(platform_integrations.owned_by_user_id, owner.id)
+        )
+      )
+      .limit(1);
+    const installationId = rows[0]?.installationId;
+    if (!installationId) return;
+
     // A finding with an immutable repository ID is written back by that ID with a token
     // restricted to it, never by its stored name, which may now belong to another repository.
     // Older rows without an ID keep the name and the installation token.
@@ -164,6 +165,26 @@ async function writeBackDependabotDismissal(params: {
       error: error instanceof Error ? error.message : String(error),
     });
   }
+}
+
+async function runDependabotDismissalWriteback(params: {
+  db: WorkerDb;
+  env: CloudflareEnv;
+  finding: SecurityFindingRecord;
+  comment: string;
+  ctx: ExecutionContext | undefined;
+}): Promise<void> {
+  const task = writeBackDependabotDismissal(params).catch(error => {
+    logger.warn('Dependabot auto-dismiss writeback threw', {
+      finding_id: params.finding.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
+  if (params.ctx) {
+    params.ctx.waitUntil(task);
+    return;
+  }
+  await task;
 }
 
 async function dismissFindingWithAuditEvent(params: {
@@ -267,7 +288,7 @@ export async function maybeAutoDismissCompletedAnalysis(params: {
     });
     if (!dismissedFinding) return;
 
-    await writeBackDependabotDismissal({
+    await runDependabotDismissalWriteback({
       db: params.db,
       env: params.env,
       finding: dismissedFinding,
@@ -299,7 +320,7 @@ export async function maybeAutoDismissCompletedAnalysis(params: {
   });
   if (!dismissedFinding) return;
 
-  await writeBackDependabotDismissal({
+  await runDependabotDismissalWriteback({
     db: params.db,
     env: params.env,
     ctx: params.ctx,

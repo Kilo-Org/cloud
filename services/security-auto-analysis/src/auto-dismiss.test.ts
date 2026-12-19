@@ -86,6 +86,7 @@ function createDbHarness(
     config?: Record<string, unknown>;
     installationId?: string;
     auditError?: Error;
+    integrationLookupError?: Error;
   } = {}
 ) {
   const state = {
@@ -102,16 +103,18 @@ function createDbHarness(
         where: () => ({
           limit: async () => {
             rootSelectCount += 1;
-            return rootSelectCount === 1
-              ? [
-                  {
-                    config: options.config ?? {
-                      auto_dismiss_enabled: true,
-                      auto_dismiss_confidence_threshold: 'high',
-                    },
+            if (rootSelectCount === 1) {
+              return [
+                {
+                  config: options.config ?? {
+                    auto_dismiss_enabled: true,
+                    auto_dismiss_confidence_threshold: 'high',
                   },
-                ]
-              : [{ installationId: options.installationId ?? 'installation-123' }];
+                },
+              ];
+            }
+            if (options.integrationLookupError) throw options.integrationLookupError;
+            return [{ installationId: options.installationId ?? 'installation-123' }];
           },
         }),
       }),
@@ -225,6 +228,76 @@ describe('maybeAutoDismissCompletedAnalysis', () => {
         }),
       })
     );
+  });
+
+  it('defers Dependabot writeback via waitUntil when a context is provided', async () => {
+    const { db, state } = createDbHarness();
+    const waitUntil = vi.fn();
+    const ctx = { waitUntil } as unknown as ExecutionContext;
+    let releaseFetch!: () => void;
+    const fetchGate = new Promise<Response>(resolve => {
+      releaseFetch = () => resolve(new Response('', { status: 200 }));
+    });
+    let fetchResolved = false;
+    const fetchSpy = vi.fn(async () => {
+      const response = await fetchGate;
+      fetchResolved = true;
+      return response;
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    const releaseTimer = setTimeout(releaseFetch, 0);
+
+    try {
+      await maybeAutoDismissCompletedAnalysis({
+        db: db as never,
+        env: {
+          GIT_TOKEN_SERVICE: { getToken: async () => 'github-token' },
+        } as unknown as CloudflareEnv,
+        findingId: FINDING_ID,
+        finding: makeFinding() as never,
+        analysis: sandboxAnalysis('correlation-deferred-writeback'),
+        ctx,
+      });
+      clearTimeout(releaseTimer);
+      expect(state.finding.status).toBe('ignored');
+      expect(fetchResolved).toBe(false);
+      expect(waitUntil).toHaveBeenCalledTimes(1);
+
+      releaseFetch();
+      await Promise.all(waitUntil.mock.calls.map(([task]) => task));
+      expect(fetchResolved).toBe(true);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      clearTimeout(releaseTimer);
+      releaseFetch();
+    }
+  });
+
+  it('catches writeback lookup failures without rejecting deferred work', async () => {
+    const { db, state } = createDbHarness({
+      integrationLookupError: new Error('integration lookup failed'),
+    });
+    const waitUntil = vi.fn();
+    const ctx = { waitUntil } as unknown as ExecutionContext;
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+
+    await maybeAutoDismissCompletedAnalysis({
+      db: db as never,
+      env: {
+        GIT_TOKEN_SERVICE: { getToken: async () => 'github-token' },
+      } as unknown as CloudflareEnv,
+      findingId: FINDING_ID,
+      finding: makeFinding() as never,
+      analysis: sandboxAnalysis('correlation-lookup-failure'),
+      ctx,
+    });
+
+    expect(state.finding.status).toBe('ignored');
+    const tasks = waitUntil.mock.calls.map(([task]) => task);
+    expect(tasks).toHaveLength(1);
+    await expect(Promise.all(tasks)).resolves.toEqual([undefined]);
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it('writes back a finding with a repository ID by that ID, not its stored name', async () => {

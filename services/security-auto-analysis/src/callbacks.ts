@@ -432,6 +432,37 @@ function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+function runBestEffort(params: {
+  findingId: string;
+  label: string;
+  fn: () => Promise<void>;
+}): Promise<void> {
+  return (async () => {
+    try {
+      await params.fn();
+    } catch (error) {
+      console.error(`Security analysis callback ${params.label} failed`, {
+        findingId: params.findingId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  })();
+}
+
+async function runDeferredOrInline(params: {
+  ctx: ExecutionContext | undefined;
+  findingId: string;
+  label: string;
+  fn: () => Promise<void>;
+}): Promise<void> {
+  const task = runBestEffort(params);
+  if (params.ctx) {
+    params.ctx.waitUntil(task);
+    return;
+  }
+  await task;
+}
+
 export async function resolveCompletedCallbackMarkdown(params: {
   payload: SecurityAnalysisCallbackPayload;
   fetchLatestAssistantText?: FetchLatestAssistantText;
@@ -462,6 +493,7 @@ export async function finalizeCompletedAnalysisCallback(params: {
   findingId: string;
   attemptToken?: string;
   payload: SecurityAnalysisCallbackPayload;
+  ctx?: ExecutionContext;
   extractSandboxAnalysis: ExtractSandboxAnalysis;
   maybeAutoDismissAnalysis?: MaybeAutoDismissAnalysis;
   maybeAutoRemediateAnalysis?: MaybeAutoRemediateAnalysis;
@@ -578,38 +610,51 @@ export async function finalizeCompletedAnalysisCallback(params: {
   // best-effort. A throw here must not fail the callback (a retry would hit the
   // already-terminal guard and never re-run them) and must not skip the
   // lifecycle push the FromEnv wrapper emits after this returns.
-  async function runBestEffortFollowUp(label: string, fn: () => Promise<void>): Promise<void> {
-    try {
-      await fn();
-    } catch (error) {
-      console.error(`Security analysis callback ${label} follow-up failed`, {
-        findingId: params.findingId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
+  const followUp = (label: string, fn: () => Promise<void>) =>
+    runBestEffort({
+      findingId: params.findingId,
+      label: `${label} follow-up`,
+      fn,
+    });
 
-  await runBestEffortFollowUp('auto-dismiss', async () => {
-    await params.maybeAutoDismissAnalysis?.({
-      findingId: params.findingId,
-      analysis: completedAnalysis,
-      finding,
+  const autoDismissFollowUp = () =>
+    followUp('auto-dismiss', async () => {
+      await params.maybeAutoDismissAnalysis?.({
+        findingId: params.findingId,
+        analysis: completedAnalysis,
+        finding,
+      });
     });
-  });
-  await runBestEffortFollowUp('auto-remediate', async () => {
-    await params.maybeAutoRemediateAnalysis?.({
-      findingId: params.findingId,
-      analysis: completedAnalysis,
-      finding,
+  const autoRemediateFollowUp = () =>
+    followUp('auto-remediate', async () => {
+      await params.maybeAutoRemediateAnalysis?.({
+        findingId: params.findingId,
+        analysis: completedAnalysis,
+        finding,
+      });
     });
-  });
-  await runBestEffortFollowUp('track-completed', async () => {
-    await params.trackCompletedAnalysis?.({
-      findingId: params.findingId,
-      analysis: completedAnalysis,
-      finding,
+  const trackCompletedFollowUp = () =>
+    followUp('track-completed', async () => {
+      await params.trackCompletedAnalysis?.({
+        findingId: params.findingId,
+        analysis: completedAnalysis,
+        finding,
+      });
     });
-  });
+
+  if (params.ctx) {
+    // Auto-dismiss must commit its durable dismissal before auto-remediate checks
+    // eligibility; completion tracking is independent and runs concurrently.
+    const autoDismissTask = autoDismissFollowUp();
+    const autoRemediateTask = autoDismissTask.then(autoRemediateFollowUp);
+    params.ctx.waitUntil(autoDismissTask);
+    params.ctx.waitUntil(autoRemediateTask);
+    params.ctx.waitUntil(trackCompletedFollowUp());
+  } else {
+    await autoDismissFollowUp();
+    await autoRemediateFollowUp();
+    await trackCompletedFollowUp();
+  }
   return { status: 'completed-finalized' };
 }
 
@@ -706,12 +751,18 @@ export async function finalizeFailedAnalysisCallbackFromEnv(params: {
     payload: params.payload,
   });
   if (result.status === 'failed-finalized') {
-    await dispatchSecurityLifecycleEventForFinding({
-      env: params.env,
-      db,
-      findingId: params.findingId,
-      event: 'analysis_failed',
+    await runDeferredOrInline({
       ctx: params.ctx,
+      findingId: params.findingId,
+      label: 'lifecycle-push',
+      fn: () =>
+        dispatchSecurityLifecycleEventForFinding({
+          env: params.env,
+          db,
+          findingId: params.findingId,
+          event: 'analysis_failed',
+          ctx: params.ctx,
+        }),
     });
   }
   return result;
@@ -732,6 +783,7 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
     findingId: params.findingId,
     attemptToken: params.attemptToken,
     payload: params.payload,
+    ctx: params.ctx,
     fetchLatestAssistantText: ({ kiloSessionId, claim, analysis }) =>
       fetchAnalysisResult(
         params.env,
@@ -823,24 +875,36 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
     },
   });
   if (result.status === 'completed-finalized') {
-    await dispatchSecurityLifecycleEventForFinding({
-      env: params.env,
-      db,
-      findingId: params.findingId,
-      event: 'analysis_completed',
+    await runDeferredOrInline({
       ctx: params.ctx,
+      findingId: params.findingId,
+      label: 'lifecycle-push',
+      fn: () =>
+        dispatchSecurityLifecycleEventForFinding({
+          env: params.env,
+          db,
+          findingId: params.findingId,
+          event: 'analysis_completed',
+          ctx: params.ctx,
+        }),
     });
   } else if (
     result.status === 'result-missing' ||
     result.status === 'result-too-large' ||
     result.status === 'result-refused'
   ) {
-    await dispatchSecurityLifecycleEventForFinding({
-      env: params.env,
-      db,
-      findingId: params.findingId,
-      event: 'analysis_failed',
+    await runDeferredOrInline({
       ctx: params.ctx,
+      findingId: params.findingId,
+      label: 'lifecycle-push',
+      fn: () =>
+        dispatchSecurityLifecycleEventForFinding({
+          env: params.env,
+          db,
+          findingId: params.findingId,
+          event: 'analysis_failed',
+          ctx: params.ctx,
+        }),
     });
   }
   return result;
@@ -899,12 +963,18 @@ async function settleDeterministicCallbackFailure(params: {
     },
   });
   if (transition.status === 'failed') {
-    await dispatchSecurityLifecycleEventForFinding({
-      env: params.env,
-      db,
-      findingId: params.findingId,
-      event: 'analysis_failed',
+    await runDeferredOrInline({
       ctx: params.ctx,
+      findingId: params.findingId,
+      label: 'lifecycle-push',
+      fn: () =>
+        dispatchSecurityLifecycleEventForFinding({
+          env: params.env,
+          db,
+          findingId: params.findingId,
+          event: 'analysis_failed',
+          ctx: params.ctx,
+        }),
     });
   }
   return transition.status === 'stale-attempt' ? 'no-active-attempt' : 'settled';

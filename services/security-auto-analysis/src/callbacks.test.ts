@@ -512,6 +512,70 @@ describe('consumeAnalysisCallbackBatch', () => {
     HYPERDRIVE: { connectionString: 'unused-database' },
   } as unknown as CloudflareEnv;
 
+  function createCompletedCallbackDb() {
+    return {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => [
+              {
+                id: callbackBody.findingId,
+                session_id: 'agent-123',
+                cli_session_id: 'ses-123',
+                ignored_reason: null,
+                analysis_status: 'running',
+                claimToken: ATTEMPT_TOKEN,
+                owned_by_organization_id: null,
+                owned_by_user_id: 'user-1',
+                analysis: { triggeredByUserId: 'user-1' },
+              },
+            ],
+          }),
+        }),
+      }),
+    };
+  }
+
+  function completedCallbackFinalizer(
+    db: unknown,
+    overrides: Partial<Parameters<typeof finalizeCompletedAnalysisCallback>[0]> = {}
+  ) {
+    return (params: {
+      findingId: string;
+      attemptToken?: string;
+      payload: SecurityAnalysisCallbackPayload;
+      ctx?: ExecutionContext;
+    }) =>
+      finalizeCompletedAnalysisCallback({
+        db: db as never,
+        findingId: params.findingId,
+        attemptToken: params.attemptToken,
+        payload: params.payload,
+        ctx: params.ctx,
+        extractSandboxAnalysis: async ({ rawMarkdown }) => ({
+          isExploitable: false,
+          extractionStatus: 'succeeded',
+          exploitabilityReasoning: 'No reachable usage',
+          usageLocations: [],
+          suggestedFix: 'Upgrade package',
+          suggestedAction: 'dismiss',
+          summary: 'Not exploitable.',
+          rawMarkdown,
+          analysisAt: '2026-05-18T08:05:00.000Z',
+        }),
+        ...overrides,
+      });
+  }
+
+  const completedPayload = {
+    sessionId: 'session-123',
+    cloudAgentSessionId: 'agent-123',
+    executionId: 'exec-123',
+    kiloSessionId: 'ses-123',
+    status: 'completed' as const,
+    lastAssistantMessageText: '# Completed analysis',
+  };
+
   it('acknowledges callback messages after durable finalization succeeds', async () => {
     const ack = vi.fn();
     const retry = vi.fn();
@@ -526,6 +590,156 @@ describe('consumeAnalysisCallbackBatch', () => {
     expect(finalizeCallback).toHaveBeenCalledTimes(1);
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
+  });
+
+  it('acknowledges callback messages while deferred follow-ups are still pending', async () => {
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const waitUntil = vi.fn();
+    const ctx = { waitUntil } as unknown as ExecutionContext;
+    let released = false;
+    let ackObservedPendingFollowUp = false;
+    ack.mockImplementation(() => {
+      ackObservedPendingFollowUp = !released;
+    });
+    const pendingFollowUp = new Promise<void>(resolve => {
+      setTimeout(() => {
+        released = true;
+        resolve();
+      }, 0);
+    });
+    const maybeAutoRemediate = vi.fn(async () => {});
+    const finalizeCallback = completedCallbackFinalizer(createCompletedCallbackDb(), {
+      maybeAutoDismissAnalysis: async () => {
+        await pendingFollowUp;
+      },
+      maybeAutoRemediateAnalysis: maybeAutoRemediate,
+      trackCompletedAnalysis: async () => {},
+    });
+
+    await consumeAnalysisCallbackBatch(
+      {
+        messages: [
+          {
+            body: callbackBody,
+            ack,
+            retry,
+          },
+        ],
+      } as never,
+      {} as CloudflareEnv,
+      finalizeCallback,
+      ctx
+    );
+
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(ackObservedPendingFollowUp).toBe(true);
+    expect(retry).not.toHaveBeenCalled();
+    expect(waitUntil).toHaveBeenCalled();
+    expect(maybeAutoRemediate).not.toHaveBeenCalled();
+
+    await pendingFollowUp;
+    await Promise.all(waitUntil.mock.calls.map(([task]) => task));
+    expect(maybeAutoRemediate).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs auto-dismiss before auto-remediate while tracking completion concurrently', async () => {
+    const waitUntil = vi.fn();
+    const ctx = { waitUntil } as unknown as ExecutionContext;
+    const order: string[] = [];
+    let releaseAutoDismiss!: () => void;
+    const autoDismissGate = new Promise<void>(resolve => {
+      releaseAutoDismiss = resolve;
+    });
+    const finalizePromise = finalizeCompletedAnalysisCallback({
+      db: createCompletedCallbackDb() as never,
+      findingId: callbackBody.findingId,
+      attemptToken: ATTEMPT_TOKEN,
+      payload: completedPayload,
+      ctx,
+      extractSandboxAnalysis: async ({ rawMarkdown }) => ({
+        isExploitable: false,
+        extractionStatus: 'succeeded',
+        exploitabilityReasoning: 'No reachable usage',
+        usageLocations: [],
+        suggestedFix: 'Upgrade package',
+        suggestedAction: 'dismiss',
+        summary: 'Not exploitable.',
+        rawMarkdown,
+        analysisAt: '2026-05-18T08:05:00.000Z',
+      }),
+      maybeAutoDismissAnalysis: async () => {
+        order.push('dismiss:start');
+        await autoDismissGate;
+        order.push('dismiss:end');
+      },
+      maybeAutoRemediateAnalysis: async () => {
+        order.push('remediate');
+      },
+      trackCompletedAnalysis: async () => {
+        order.push('track');
+      },
+    });
+    const releaseTimer = setTimeout(releaseAutoDismiss, 0);
+
+    await expect(finalizePromise).resolves.toEqual({ status: 'completed-finalized' });
+    clearTimeout(releaseTimer);
+
+    expect(order).toContain('track');
+    expect(order).not.toContain('remediate');
+    expect(waitUntil).toHaveBeenCalledTimes(3);
+
+    releaseAutoDismiss();
+    await Promise.all(waitUntil.mock.calls.map(([task]) => task));
+    expect(order.indexOf('dismiss:end')).toBeLessThan(order.indexOf('remediate'));
+  });
+
+  it('catches deferred follow-up failures inside waitUntil tasks', async () => {
+    const waitUntil = vi.fn();
+    const ctx = { waitUntil } as unknown as ExecutionContext;
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let tasks: Promise<void>[] = [];
+    let errorCount = 0;
+
+    try {
+      await expect(
+        finalizeCompletedAnalysisCallback({
+          db: createCompletedCallbackDb() as never,
+          findingId: callbackBody.findingId,
+          attemptToken: ATTEMPT_TOKEN,
+          payload: completedPayload,
+          ctx,
+          extractSandboxAnalysis: async ({ rawMarkdown }) => ({
+            isExploitable: false,
+            extractionStatus: 'succeeded',
+            exploitabilityReasoning: 'No reachable usage',
+            usageLocations: [],
+            suggestedFix: 'Upgrade package',
+            suggestedAction: 'dismiss',
+            summary: 'Not exploitable.',
+            rawMarkdown,
+            analysisAt: '2026-05-18T08:05:00.000Z',
+          }),
+          maybeAutoDismissAnalysis: async () => {
+            throw new Error('auto-dismiss failed');
+          },
+          maybeAutoRemediateAnalysis: async () => {
+            throw new Error('auto-remediate failed');
+          },
+          trackCompletedAnalysis: async () => {
+            throw new Error('tracking failed');
+          },
+        })
+      ).resolves.toEqual({ status: 'completed-finalized' });
+      tasks = waitUntil.mock.calls.map(([task]) => task);
+      await expect(Promise.all(tasks)).resolves.toEqual([undefined, undefined, undefined]);
+      errorCount = errorSpy.mock.calls.length;
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    expect(tasks).toHaveLength(3);
+    expect(errorCount).toBe(3);
   });
 
   it('accepts legacy callback messages without an attempt token', async () => {
@@ -610,7 +824,8 @@ describe('consumeAnalysisCallbackBatch', () => {
     const retry = vi.fn();
     const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
     const rawMessage = `analysis actor unavailable ${ATTEMPT_TOKEN}`;
-    const ctx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
+    const waitUntil = vi.fn();
+    const ctx = { waitUntil } as unknown as ExecutionContext;
     vi.mocked(transitionAnalysisCallbackLifecycle).mockResolvedValueOnce({ status: 'failed' });
     const finalizeCallback = vi
       .fn()

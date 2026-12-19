@@ -59,15 +59,19 @@ describe('gitTokenRpcAuth', () => {
 
   it('returns undefined without minting when STS cannot mint', async () => {
     const STS = { mintTokens: 'not-a-function' };
+    const proof = vi.fn(() =>
+      brokerProofFromEnv({ STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY }, 'worker-utils', 'production')
+    );
 
     await expect(
       gitTokenRpcAuth(
         { STS, STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY },
         'tokens.read',
         undefined,
-        brokerProof({})
+        proof
       )
     ).resolves.toBeUndefined();
+    expect(proof).not.toHaveBeenCalled();
   });
 
   it.each([undefined, ''])(
@@ -75,10 +79,12 @@ describe('gitTokenRpcAuth', () => {
     async STS_BROKER_CALLER_HMAC_KEY => {
       const STS = issuingSts();
       const env = { STS, STS_BROKER_CALLER_HMAC_KEY };
+      const proof = vi.fn(() =>
+        brokerProofFromEnv({ STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY }, 'worker-utils', 'production')
+      );
 
-      await expect(
-        gitTokenRpcAuth(env, 'tokens.read', undefined, brokerProof(env))
-      ).resolves.toBeUndefined();
+      await expect(gitTokenRpcAuth(env, 'tokens.read', undefined, proof)).resolves.toBeUndefined();
+      expect(proof).not.toHaveBeenCalled();
       expect(STS.mintTokens).not.toHaveBeenCalled();
     }
   );

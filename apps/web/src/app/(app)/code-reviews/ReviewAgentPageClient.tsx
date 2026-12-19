@@ -328,6 +328,7 @@ export function ReviewAgentPageClient({
                   platform="github"
                   conversionUiEnabled={conversionUiEnabled}
                   integrationConnected={githubIntegrationConnected}
+                  localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
                 />
               )}
             </TabsContent>
@@ -447,6 +448,7 @@ export function ReviewAgentPageClient({
                   platform="gitlab"
                   conversionUiEnabled={conversionUiEnabled}
                   integrationConnected={gitlabIntegrationConnected}
+                  localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
                 />
               )}
             </TabsContent>

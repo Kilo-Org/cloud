@@ -896,7 +896,24 @@ describe('ReviewConfigForm', () => {
   });
 
   it('keeps Save Configuration primary when the explicit integrationConnected override is true', async () => {
+    queryStates.repos = { data: undefined, isLoading: true, error: null };
     await renderForm({ platform: 'github', integrationConnected: true });
+    expect(buttonByText('Save Configuration').getAttribute('data-variant')).toBe('default');
+  });
+
+  it('keeps Save Configuration primary in local development mode without an installed integration', async () => {
+    queryStates.repos = {
+      data: { ...repositories, integrationInstalled: false },
+      isLoading: false,
+      error: null,
+    };
+    await renderForm({ platform: 'github', localCodeReviewDevelopmentEnabled: true });
+    expect(buttonByText('Save Configuration').getAttribute('data-variant')).toBe('default');
+  });
+
+  it('keeps Save Configuration primary in local development mode while repositories are loading', async () => {
+    queryStates.repos = { data: undefined, isLoading: true, error: null };
+    await renderForm({ platform: 'gitlab', localCodeReviewDevelopmentEnabled: true });
     expect(buttonByText('Save Configuration').getAttribute('data-variant')).toBe('default');
   });
 

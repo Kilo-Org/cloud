@@ -407,7 +407,7 @@ it('verifies the exact enrolled binding after sign-out using only the existing W
     })
   );
 
-  recover = () =>
+  const inactive = () =>
     Response.json(
       { error: 'not_found' },
       {
@@ -415,6 +415,7 @@ it('verifies the exact enrolled binding after sign-out using only the existing W
         headers: { [UTS_FACTORY_WORKFLOW_INACTIVE_HEADER]: 'true' },
       }
     );
+  recover = inactive;
   const webDbRead = jest.spyOn(db, 'select').mockImplementation(() => {
     throw new Error('Web authority database unavailable');
   });
@@ -425,11 +426,22 @@ it('verifies the exact enrolled binding after sign-out using only the existing W
   webDbRead.mockRestore();
   recover = () => Response.json({ error: 'not_found' }, { status: 404 });
   expect((await verify()).status).toBe(503);
-  await expect((await handoff('status')).json()).resolves.toEqual({ status: 'inactive' });
+  const unavailableStatus = await handoff('status');
+  expect(unavailableStatus.status).toBe(503);
+  await expect(unavailableStatus.json()).resolves.toEqual({ error: 'approval_unavailable' });
   recover = () => new Response(null, { status: 503 });
   const retry = await verify();
   expect(retry.status).toBe(503);
   await expect(retry.json()).resolves.toEqual({ error: 'dispatch_unavailable' });
+  expect((await handoff('status')).status).toBe(503);
+  recover = () => Response.json({ grant_id: grantId });
+  await expect((await handoff('status')).json()).resolves.toMatchObject({
+    status: 'approved',
+    grantId,
+    integrationId: associationId,
+  });
+  recover = inactive;
+  await expect((await handoff('status')).json()).resolves.toEqual({ status: 'inactive' });
 });
 
 it('refuses a changed pin and credentials outside the dedicated development handoff', async () => {

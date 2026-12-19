@@ -986,6 +986,220 @@ async function runGitApply(
   return runGitApplyStreaming(workspacePath, [patch], extraArgs, signal, env);
 }
 
+type PatchPathCheck = { ok: true } | { ok: false; reason: 'outside_workspace' | 'unparseable' };
+
+type PatchVerificationEntry = { patch: string; relativeFile: string };
+
+function parseNumstatPaths(stdout: string): string[][] | null {
+  const tokens = stdout.split('\0');
+  if (tokens.length > 0 && tokens[tokens.length - 1] === '') tokens.pop();
+  const records: string[][] = [];
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    const match = /^(\d+|-)\t(\d+|-)\t(.*)$/.exec(token);
+    if (!match) return null;
+    const tokenPath = match[3];
+    if (tokenPath.length > 0) {
+      records.push([tokenPath]);
+    } else {
+      const oldPath = tokens[++index];
+      const newPath = tokens[++index];
+      if (oldPath === undefined || newPath === undefined) return null;
+      records.push([oldPath, newPath]);
+    }
+  }
+  return records;
+}
+
+function stripTrailingCr(line: string): string {
+  return line.endsWith('\r') ? line.slice(0, -1) : line;
+}
+
+function parseHunkHeader(line: string): { oldLines: number; newLines: number } | null {
+  const match = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+  if (!match) return null;
+  return {
+    oldLines: match[2] === undefined ? 1 : Number(match[2]),
+    newLines: match[4] === undefined ? 1 : Number(match[4]),
+  };
+}
+
+function isPathHeaderLine(line: string): boolean {
+  // Git parses traditional `---`/`+++` headers after applying its path
+  // stripping rules, so any non-empty path before a tab or newline can name a
+  // file section, including paths whose prefix starts with a space.
+  return /^(?:---|\+\+\+) [^\t\r\n]+/.test(line);
+}
+
+function isPathHeaderPairAt(lines: string[], index: number): boolean {
+  if (index + 1 >= lines.length) return false;
+  const first = stripTrailingCr(lines[index]);
+  const second = stripTrailingCr(lines[index + 1]);
+  return (
+    first.startsWith('--- ') &&
+    second.startsWith('+++ ') &&
+    isPathHeaderLine(first) &&
+    isPathHeaderLine(second)
+  );
+}
+
+function pathHeaderSectionAt(lines: string[], index: number): boolean {
+  if (!isPathHeaderPairAt(lines, index)) return false;
+  for (let next = index + 2; next < lines.length; next++) {
+    const line = stripTrailingCr(lines[next]);
+    if (parseHunkHeader(line)) return true;
+    if (line.length === 0) continue;
+    if (
+      line.startsWith('index ') ||
+      /^(?:new file mode|deleted file mode|old mode|new mode) /.test(line)
+    ) {
+      continue;
+    }
+    return false;
+  }
+  return false;
+}
+
+// A corrupt patch has no numstat output, so the parser cannot tell whether a
+// later line is hunk content or another file header. Track declared hunk line
+// counts so removed/added body lines that resemble path headers stay content,
+// and reject embedded path header sections instead of treating them as safe.
+function patchBodyReferencesPathHeader(patch: string): boolean {
+  const lines = patch.split('\n');
+  let index = 0;
+  let hunk = parseHunkHeader(stripTrailingCr(lines[0] ?? ''));
+  while (index < lines.length && !hunk) {
+    index++;
+    hunk = parseHunkHeader(stripTrailingCr(lines[index] ?? ''));
+  }
+  if (!hunk) return false;
+  index++;
+  while (index < lines.length) {
+    const line = stripTrailingCr(lines[index]);
+    if (hunk) {
+      if (hunk.oldLines === 0 && hunk.newLines === 0) {
+        hunk = null;
+        continue;
+      }
+      if (line.startsWith('-') && hunk.oldLines > 0) {
+        hunk.oldLines--;
+        index++;
+        continue;
+      }
+      if (line.startsWith('+') && hunk.newLines > 0) {
+        hunk.newLines--;
+        index++;
+        continue;
+      }
+      if (line.startsWith(' ') && hunk.oldLines > 0 && hunk.newLines > 0) {
+        hunk.oldLines--;
+        hunk.newLines--;
+        index++;
+        continue;
+      }
+      if (line.startsWith('\\')) {
+        index++;
+        continue;
+      }
+      const nextHunk = parseHunkHeader(line);
+      if (!nextHunk) {
+        // The declared hunk ended early or is malformed. Stop treating the
+        // remaining lines as hunk content and keep scanning so embedded path
+        // headers after an incomplete hunk cannot hide from this check.
+        hunk = null;
+        continue;
+      }
+      // Path-shaped lines consumed by the active hunk counts are hunk content.
+      // An embedded file section only starts after the declared counts end.
+      hunk = nextHunk;
+      index++;
+      continue;
+    }
+    if (isPathHeaderLine(line)) {
+      if (pathHeaderSectionAt(lines, index)) return true;
+      index++;
+      continue;
+    }
+    const nextHunk = parseHunkHeader(line);
+    if (nextHunk) hunk = nextHunk;
+    index++;
+  }
+  return false;
+}
+
+async function verifyPatchesTouchOnlyPaths(
+  workspacePath: string,
+  entries: ReadonlyArray<PatchVerificationEntry>,
+  signal?: AbortSignal,
+  env?: NodeJS.ProcessEnv
+): Promise<PatchPathCheck> {
+  if (entries.length === 0) return { ok: true };
+  signal?.throwIfAborted();
+  const allowedPaths = new Set(entries.map(entry => entry.relativeFile));
+  const proc = Bun.spawn(['git', 'apply', '--numstat', '-z', '--allow-empty'], {
+    cwd: workspacePath,
+    stdin: 'pipe',
+    stdout: 'pipe',
+    stderr: 'pipe',
+    signal,
+    env,
+  });
+  const stdoutPromise = new Response(proc.stdout).text().catch(() => null);
+  const stderrPromise = new Response(proc.stderr).text().catch(() => '');
+  let writeError: unknown;
+  try {
+    for (const entry of entries) {
+      signal?.throwIfAborted();
+      const chunk = entry.patch.endsWith('\n') ? entry.patch : `${entry.patch}\n`;
+      await proc.stdin.write(chunk);
+      await proc.stdin.flush();
+    }
+    await proc.stdin.end();
+    signal?.throwIfAborted();
+  } catch (err) {
+    writeError = err;
+    try {
+      proc.kill();
+    } catch {
+      // already exited
+    }
+    try {
+      await proc.stdin.end();
+    } catch {
+      // stdin is already closed or the child was killed
+    }
+  }
+  const exitCode = await proc.exited;
+  const stdout = await stdoutPromise;
+  await stderrPromise;
+  signal?.throwIfAborted();
+  if (stdout === null) return { ok: false, reason: 'outside_workspace' };
+  if (writeError !== undefined) return { ok: false, reason: 'outside_workspace' };
+
+  const records = parseNumstatPaths(stdout);
+  if (records === null) return { ok: false, reason: 'outside_workspace' };
+  if (records.some(record => record.some(filePath => !allowedPaths.has(filePath)))) {
+    return { ok: false, reason: 'outside_workspace' };
+  }
+  // Each entry must contribute exactly one numstat record so records cannot
+  // shift across entry boundaries. Reject any patch that embeds another file
+  // header section before binding records by position.
+  if (entries.some(entry => patchBodyReferencesPathHeader(entry.patch))) {
+    return { ok: false, reason: 'outside_workspace' };
+  }
+  if (exitCode !== 0 || records.length === 0) {
+    return { ok: false, reason: 'unparseable' };
+  }
+  if (records.length !== entries.length) return { ok: false, reason: 'outside_workspace' };
+  for (let index = 0; index < records.length; index++) {
+    const record = records[index];
+    if (record.length !== 1 || record[0] !== entries[index].relativeFile) {
+      return { ok: false, reason: 'outside_workspace' };
+    }
+  }
+  return { ok: true };
+}
+
 function describePatch(patch: string): string {
   const eofMarkers = patch.match(/^\\ No newline at end of file(?:\r?\n|$)/gm)?.length ?? 0;
   const absoluteHeaders =
@@ -1007,6 +1221,7 @@ function logPatchMetadata(file: string, phase: 'raw' | 'normalized', patch: stri
 }
 
 function resolveWorkspaceRelativePath(workspacePath: string, file: string): string | null {
+  if (file.includes('\0') || file.includes('\r') || file.includes('\n')) return null;
   const resolvedWorkspace = path.resolve(workspacePath);
   const resolvedFile = path.resolve(resolvedWorkspace, file);
   const relativeFile = path.relative(resolvedWorkspace, resolvedFile);
@@ -1020,13 +1235,123 @@ function resolveWorkspaceRelativePath(workspacePath: string, file: string): stri
   ) {
     return null;
   }
+  if (normalizedFile.split('/').some(segment => segment.toLowerCase() === '.git')) {
+    return null;
+  }
 
   return normalizedFile;
+}
+
+type WorkspaceTargetCheck =
+  | { ok: true; root: string; filePath: string; missingDirectories: string[] }
+  | { ok: false };
+
+function isWithinWorkspaceRoot(root: string, candidate: string): boolean {
+  return candidate === root || candidate.startsWith(`${root}${path.sep}`);
+}
+
+function inspectWorkspaceTarget(workspacePath: string, relativeFile: string): WorkspaceTargetCheck {
+  let root: string;
+  try {
+    root = fs.realpathSync(path.resolve(workspacePath));
+  } catch {
+    return { ok: false };
+  }
+  const segments = relativeFile.split('/').filter(segment => segment.length > 0);
+  if (segments.length === 0) return { ok: false };
+
+  let current = root;
+  for (let index = 0; index < segments.length; index++) {
+    const segment = segments[index];
+    const isLeaf = index === segments.length - 1;
+    const next = path.join(current, segment);
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(next);
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return { ok: false };
+      let realAncestor: string;
+      try {
+        realAncestor = fs.realpathSync(current);
+      } catch {
+        return { ok: false };
+      }
+      if (!isWithinWorkspaceRoot(root, realAncestor)) return { ok: false };
+      const missingDirectories: string[] = [];
+      let dir = current;
+      for (let rest = index; rest < segments.length; rest++) {
+        dir = path.join(dir, segments[rest]);
+        if (rest < segments.length - 1) missingDirectories.push(dir);
+      }
+      return { ok: true, root, filePath: dir, missingDirectories };
+    }
+    if (stat.isSymbolicLink()) return { ok: false };
+    if (!isLeaf && !stat.isDirectory()) return { ok: false };
+    current = next;
+  }
+
+  let realTarget: string;
+  try {
+    realTarget = fs.realpathSync(current);
+  } catch {
+    return { ok: false };
+  }
+  if (!isWithinWorkspaceRoot(root, realTarget)) return { ok: false };
+  return { ok: true, root, filePath: current, missingDirectories: [] };
+}
+
+function createWorkspaceDirectories(root: string, directories: string[]): boolean {
+  for (const directory of directories) {
+    try {
+      fs.mkdirSync(directory);
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') return false;
+      try {
+        const stat = fs.lstatSync(directory);
+        if (stat.isSymbolicLink() || !stat.isDirectory()) return false;
+      } catch {
+        return false;
+      }
+    }
+  }
+  if (directories.length > 0) {
+    const deepest = directories[directories.length - 1];
+    try {
+      if (!isWithinWorkspaceRoot(root, fs.realpathSync(deepest))) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function patchModesAreRegularFiles(patch: string): boolean {
+  for (const rawLine of patch.split('\n')) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    // `git apply` matches mode headers by prefix and parses the mode with
+    // strtoul(), which tolerates extra whitespace and trailing junk. Fail
+    // closed: any line that looks like a mode or index header must match the
+    // strict regular-file grammar, otherwise git could accept a symlink or
+    // gitlink mode that our permissive parser missed.
+    if (/^(?:new file mode|deleted file mode|old mode|new mode)(?:\s|$)/.test(line)) {
+      if (!/^(?:new file mode|deleted file mode|old mode|new mode) (?:100644|100755)$/.test(line)) {
+        return false;
+      }
+    }
+    if (line.startsWith('index ')) {
+      if (!/^index [0-9a-fA-F]+\.\.[0-9a-fA-F]+(?: (?:100644|100755))?$/.test(line)) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 type NormalizedPatch =
   | { ok: true; patch: string; relativeFile: string }
   | { ok: false; reason: Extract<RestoreSkipReason, 'missing_content' | 'outside_workspace'> };
+
+type PatchPreflight = { patch: string; relativeFile: string; check: PatchPathCheck };
 
 function normalizePatchForWorkspace(workspacePath: string, diff: SnapshotDiff): NormalizedPatch {
   if (!diff.patch) return { ok: false, reason: 'missing_content' };
@@ -1037,14 +1362,51 @@ function normalizePatchForWorkspace(workspacePath: string, diff: SnapshotDiff): 
     return { ok: false, reason: 'outside_workspace' };
   }
 
+  const rawPatch = diff.patch;
+  const hunkMatch = /^@@ /m.exec(rawPatch);
+  if (
+    /^(?:rename|copy) (?:from|to|old|new) /m.test(rawPatch) ||
+    !patchModesAreRegularFiles(rawPatch) ||
+    (rawPatch.match(/^diff --git /gm)?.length ?? 0) > 1 ||
+    (hunkMatch !== null && /^diff --git /m.test(rawPatch.slice(hunkMatch.index)))
+  ) {
+    log(`skipping invalid patch file=${diff.file}`);
+    return { ok: false, reason: 'outside_workspace' };
+  }
+
+  const headerEnd = hunkMatch?.index ?? rawPatch.length;
+  const headers = rawPatch.slice(0, headerEnd);
+  const body = rawPatch.slice(headerEnd);
+  const headerLines = headers.split('\n');
+  if (
+    headerLines.filter(line => /^--- /.test(line)).length > 1 ||
+    headerLines.filter(line => /^\+\+\+ /.test(line)).length > 1
+  ) {
+    log(`skipping multi-file patch file=${diff.file}`);
+    return { ok: false, reason: 'outside_workspace' };
+  }
+
   // Kilo's session.diff patches use absolute sandbox paths. Git treats those
-  // as patch pathnames, not filesystem paths, so rewrite every patch header to
-  // the workspace-relative file before applying it.
-  const normalizedPatch = diff.patch
-    .replace(/^diff --git [^\r\n]*$/m, `diff --git a/${relativeFile} b/${relativeFile}`)
-    .replace(/^Index: [^\r\n]*$/m, `Index: ${relativeFile}`)
-    .replace(/^--- [^\r\n]*$/m, `--- a/${relativeFile}`)
-    .replace(/^\+\+\+ [^\r\n]*$/m, `+++ b/${relativeFile}`);
+  // as patch pathnames, not filesystem paths, so rewrite only the leading file
+  // headers before the first hunk to the workspace-relative file.
+  const normalizedHeaders = headerLines
+    .map(line => {
+      const hasCr = line.endsWith('\r');
+      const content = hasCr ? line.slice(0, -1) : line;
+      let rewritten = content;
+      if (content.startsWith('diff --git ')) {
+        rewritten = `diff --git a/${relativeFile} b/${relativeFile}`;
+      } else if (content.startsWith('Index: ')) {
+        rewritten = `Index: ${relativeFile}`;
+      } else if (content.startsWith('--- ')) {
+        if (!/^--- \/dev\/null(?:\s|$)/.test(content)) rewritten = `--- a/${relativeFile}`;
+      } else if (content.startsWith('+++ ')) {
+        if (!/^\+\+\+ \/dev\/null(?:\s|$)/.test(content)) rewritten = `+++ b/${relativeFile}`;
+      }
+      return hasCr ? `${rewritten}\r` : rewritten;
+    })
+    .join('\n');
+  const normalizedPatch = `${normalizedHeaders}${body}`;
 
   return { ok: true, patch: normalizedPatch, relativeFile };
 }
@@ -1084,37 +1446,71 @@ async function applyPatchBatch(
   workspacePath: string,
   diffs: SnapshotDiff[],
   signal?: AbortSignal,
-  env?: NodeJS.ProcessEnv
+  env?: NodeJS.ProcessEnv,
+  preflightCache?: Map<SnapshotDiff, PatchPreflight>
 ): Promise<boolean> {
   if (diffs.length === 0) return false;
-  for (const diff of diffs) {
-    if (!diff.patch) return false;
-    if (!resolveWorkspaceRelativePath(workspacePath, diff.file)) {
-      log(`skipping patch outside workspace file=${diff.file}`);
-      return false;
-    }
-  }
-  function* normalizedPatches(): Generator<string, void, void> {
+  try {
+    const entries: Array<{
+      diff: SnapshotDiff;
+      patch: string;
+      normalized: Extract<NormalizedPatch, { ok: true }>;
+    }> = [];
     for (const diff of diffs) {
-      signal?.throwIfAborted();
+      if (!diff.patch) return false;
       const normalized = normalizePatchForWorkspace(workspacePath, diff);
       if (!normalized.ok) {
-        throw new Error(`batch patch failed normalization after validation file=${diff.file}`);
+        log(`skipping patch outside workspace file=${diff.file}`);
+        return false;
       }
-      yield normalized.patch.endsWith('\n') ? normalized.patch : `${normalized.patch}\n`;
+      if (!inspectWorkspaceTarget(workspacePath, normalized.relativeFile).ok) {
+        log(`skipping patch outside workspace file=${diff.file}`);
+        return false;
+      }
+      const patch = normalized.patch.endsWith('\n') ? normalized.patch : `${normalized.patch}\n`;
+      entries.push({ diff, patch, normalized });
     }
-  }
-  try {
-    const result = await runGitApplyStreaming(workspacePath, normalizedPatches(), [], signal, env);
-    if (result.exitCode === 0) return true;
-    log(
-      `git apply batch failed files=${diffs.length} exitCode=${result.exitCode}${result.stderr ? ` stderr=${result.stderr}` : ''}`
+    const check = await verifyPatchesTouchOnlyPaths(
+      workspacePath,
+      entries.map(entry => ({ patch: entry.patch, relativeFile: entry.normalized.relativeFile })),
+      signal,
+      env
     );
+    if (!check.ok) {
+      log(`skipping patch touching unexpected paths files=${diffs.length}`);
+      return false;
+    }
+    if (preflightCache) {
+      for (const entry of entries) {
+        preflightCache.set(entry.diff, {
+          patch: entry.normalized.patch,
+          relativeFile: entry.normalized.relativeFile,
+          check: { ok: true },
+        });
+      }
+    }
+    function* patches(): Generator<string, void, void> {
+      for (const entry of entries) {
+        signal?.throwIfAborted();
+        yield entry.patch;
+      }
+    }
+    try {
+      const result = await runGitApplyStreaming(workspacePath, patches(), [], signal, env);
+      if (result.exitCode === 0) return true;
+      log(
+        `git apply batch failed files=${diffs.length} exitCode=${result.exitCode}${result.stderr ? ` stderr=${result.stderr}` : ''}`
+      );
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      log(`git apply batch failed files=${diffs.length}`);
+    }
+    return false;
   } catch (err) {
     if (signal?.aborted) throw err;
     log(`git apply batch failed files=${diffs.length}`);
+    return false;
   }
-  return false;
 }
 
 type PatchApplyOutcome = { applied: true } | { applied: false; reason: RestoreSkipReason };
@@ -1122,7 +1518,9 @@ type PatchApplyOutcome = { applied: true } | { applied: false; reason: RestoreSk
 function applyDiffFallback(workspacePath: string, diff: SnapshotDiff): PatchApplyOutcome {
   const relativeFile = resolveWorkspaceRelativePath(workspacePath, diff.file);
   if (!relativeFile) return { applied: false, reason: 'outside_workspace' };
-  const filePath = path.resolve(workspacePath, relativeFile);
+  const target = inspectWorkspaceTarget(workspacePath, relativeFile);
+  if (!target.ok) return { applied: false, reason: 'outside_workspace' };
+  const filePath = target.filePath;
   if (diff.status === 'deleted') {
     try {
       fs.unlinkSync(filePath);
@@ -1134,23 +1532,97 @@ function applyDiffFallback(workspacePath: string, diff: SnapshotDiff): PatchAppl
     return { applied: true };
   }
   if (diff.after === undefined) return { applied: false, reason: 'missing_content' };
-  try {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    fs.writeFileSync(filePath, diff.after);
-  } catch {
+  if (!createWorkspaceDirectories(target.root, target.missingDirectories)) {
     return { applied: false, reason: 'write_failed' };
   }
+  const flags =
+    fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW;
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(filePath, flags, 0o666);
+    fs.writeFileSync(fd, diff.after);
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException).code === 'ELOOP') {
+      return { applied: false, reason: 'outside_workspace' };
+    }
+    return { applied: false, reason: 'write_failed' };
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // best-effort close
+      }
+    }
+  }
   return { applied: true };
+}
+
+function applyFallbackAfterPatchFailure(
+  workspacePath: string,
+  diff: SnapshotDiff
+): PatchApplyOutcome {
+  if (diff.status !== 'deleted' && diff.after === undefined) {
+    return { applied: false, reason: 'patch_apply_failed' };
+  }
+  const fallback = applyDiffFallback(workspacePath, diff);
+  if (fallback.applied) {
+    log(
+      diff.status === 'deleted'
+        ? `unlinked deleted file after failed patch file=${diff.file}`
+        : `wrote snapshot after-content file=${diff.file}`
+    );
+    return fallback;
+  }
+  if (fallback.reason === 'outside_workspace') {
+    const action = diff.status === 'deleted' ? 'deleted-file unlink' : 'after-content write';
+    log(`skipping ${action} outside workspace file=${path.resolve(workspacePath, diff.file)}`);
+  } else if (fallback.reason === 'unlink_failed') {
+    log(`failed to unlink deleted file=${diff.file}`);
+  } else if (fallback.reason === 'write_failed') {
+    log(`failed to write snapshot after-content file=${diff.file}`);
+  }
+  return fallback;
 }
 
 async function applyPatch(
   workspacePath: string,
   diff: SnapshotDiff,
   signal?: AbortSignal,
-  env?: NodeJS.ProcessEnv
+  env?: NodeJS.ProcessEnv,
+  preflight?: PatchPreflight
 ): Promise<PatchApplyOutcome> {
-  const normalized = normalizePatchForWorkspace(workspacePath, diff);
-  if (!normalized.ok) return { applied: false, reason: normalized.reason };
+  let normalized: Extract<NormalizedPatch, { ok: true }>;
+  let check: PatchPathCheck;
+  if (preflight) {
+    normalized = { ok: true, patch: preflight.patch, relativeFile: preflight.relativeFile };
+    check = preflight.check;
+  } else {
+    const pending = normalizePatchForWorkspace(workspacePath, diff);
+    if (!pending.ok) return { applied: false, reason: pending.reason };
+    if (!inspectWorkspaceTarget(workspacePath, pending.relativeFile).ok) {
+      log(`skipping patch outside workspace file=${diff.file}`);
+      return { applied: false, reason: 'outside_workspace' };
+    }
+    normalized = pending;
+    check = await verifyPatchesTouchOnlyPaths(
+      workspacePath,
+      [{ patch: pending.patch, relativeFile: pending.relativeFile }],
+      signal,
+      env
+    );
+  }
+  if (!check.ok) {
+    if (check.reason === 'outside_workspace') {
+      log(`skipping patch touching unexpected paths file=${diff.file}`);
+      return { applied: false, reason: 'outside_workspace' };
+    }
+    log(`git apply could not parse patch file=${diff.file}`);
+    logPatchFailureMetadata(normalized.relativeFile, diff.patch ?? '', normalized.patch);
+    await logGitPatchDiagnostics(workspacePath, normalized.patch, diff.file, signal, env);
+    signal?.throwIfAborted();
+    return applyFallbackAfterPatchFailure(workspacePath, diff);
+  }
   const patch = normalized.patch;
   signal?.throwIfAborted();
   const threeWay = await runGitApply(workspacePath, patch, ['--3way'], signal, env);
@@ -1193,27 +1665,7 @@ async function applyPatch(
     `git apply fallback failed file=${diff.file} exitCode=${plain.exitCode}${plain.stderr ? ` stderr=${plain.stderr}` : ''}`
   );
 
-  if (diff.status !== 'deleted' && diff.after === undefined) {
-    return { applied: false, reason: 'patch_apply_failed' };
-  }
-  const fallback = applyDiffFallback(workspacePath, diff);
-  if (fallback.applied) {
-    log(
-      diff.status === 'deleted'
-        ? `unlinked deleted file after failed patch file=${diff.file}`
-        : `wrote snapshot after-content file=${diff.file}`
-    );
-    return fallback;
-  }
-  if (fallback.reason === 'outside_workspace') {
-    const action = diff.status === 'deleted' ? 'deleted-file unlink' : 'after-content write';
-    log(`skipping ${action} outside workspace file=${path.resolve(workspacePath, diff.file)}`);
-  } else if (fallback.reason === 'unlink_failed') {
-    log(`failed to unlink deleted file=${diff.file}`);
-  } else if (fallback.reason === 'write_failed') {
-    log(`failed to write snapshot after-content file=${diff.file}`);
-  }
-  return fallback;
+  return applyFallbackAfterPatchFailure(workspacePath, diff);
 }
 
 type SnapshotDownloadOutcome =
@@ -1702,6 +2154,7 @@ export async function restoreSession(
       }
     }
     const batchAppliedDiffs = new Set<SnapshotDiff>();
+    const batchPreflight = new Map<SnapshotDiff, PatchPreflight>();
     for (const group of batchGroups.values()) {
       if (group.length <= 1) continue;
       const first = group[0];
@@ -1712,7 +2165,8 @@ export async function restoreSession(
           first.workspace,
           group.map(item => item.diff),
           options.signal,
-          env
+          env,
+          batchPreflight
         )
       ) {
         for (const item of group) batchAppliedDiffs.add(item.diff);
@@ -1727,7 +2181,13 @@ export async function restoreSession(
           continue;
         }
         try {
-          const outcome = await applyPatch(workspace, diff, options.signal, env);
+          const outcome = await applyPatch(
+            workspace,
+            diff,
+            options.signal,
+            env,
+            batchPreflight.get(diff)
+          );
           if (outcome.applied) {
             applied++;
           } else {

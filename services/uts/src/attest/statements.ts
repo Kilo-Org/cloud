@@ -218,11 +218,14 @@ async function countPlayDecode(
  * that fails still counts. A request without a connecting address counts against the shared
  * unknown-network budget, never for free.
  *
- * The three budget rows are locked and incremented in one autocommit statement, so the shared
- * daily exchange row's lock is held for no network round trip. A first-insert-of-day race that
- * updates only some of the three rows raises SQLSTATE 22012, rolling the partial write back.
- * Only an autocommit caller (store.drizzle) translates that rollback to false; inside an
- * explicit transaction it propagates, so the transaction aborts rather than swallowing it.
+ * The three budget rows are inserted or incremented in one autocommit statement, so the shared
+ * daily exchange row's lock is held for no network round trip. They are touched in one global
+ * order (the shared project row first, then the account rows), so a concurrent reservation that
+ * does not see a just-committed row in its snapshot still cannot acquire the account row before
+ * the project row and deadlock. A first-insert-of-day race that updates only some of the three
+ * rows raises SQLSTATE 22012, rolling the partial write back. Only an autocommit caller
+ * (store.drizzle) translates that rollback to false; inside an explicit transaction it propagates,
+ * so the transaction aborts rather than swallowing it.
  */
 export async function reservePlayDecode(
   tx: UtsDb,
@@ -237,27 +240,24 @@ export async function reservePlayDecode(
       : sql<string>`'network:' || ${clientNetwork(clientIp)}::text`;
   try {
     const { rows } = await tx.execute(sql`
-      WITH wanted(scope, key, cap) AS (
+      WITH wanted(tier, scope, key, cap) AS (
         VALUES
-          ('account'::text, ${accountId}::text, ${ACCOUNT_PLAY_DECODES_PER_DAY}::int),
-          ('account'::text, ${networkKey}, ${NETWORK_PLAY_DECODES_PER_DAY}::int),
-          ('project'::text, 'exchange'::text, ${EXCHANGE_PLAY_DECODES_PER_DAY}::int)
+          (0, 'project'::text, 'exchange'::text, ${EXCHANGE_PLAY_DECODES_PER_DAY}::int),
+          (1, 'account'::text, ${accountId}::text, ${ACCOUNT_PLAY_DECODES_PER_DAY}::int),
+          (1, 'account'::text, ${networkKey}, ${NETWORK_PLAY_DECODES_PER_DAY}::int)
       ),
       budget_day AS (
         SELECT ${pacificDay} AS day
       ),
-      locked AS MATERIALIZED (
-        SELECT b.${col(budget.scope)} AS scope, b.${col(budget.key)} AS key,
-          b.${col(budget.decodes)} AS decodes, w.cap
-        FROM wanted w
-        JOIN ${budget} b
-          ON b.${col(budget.scope)} = w.scope AND b.${col(budget.key)} = w.key
-          AND b.${col(budget.day)} = (SELECT day FROM budget_day)
-        ORDER BY b.${col(budget.scope)}, b.${col(budget.key)}
-        FOR UPDATE OF b
-      ),
       allowed AS MATERIALIZED (
-        SELECT NOT EXISTS (SELECT 1 FROM locked WHERE decodes >= cap) AS ok
+        SELECT NOT EXISTS (
+          SELECT 1
+          FROM wanted w
+          JOIN ${budget} b
+            ON b.${col(budget.scope)} = w.scope AND b.${col(budget.key)} = w.key
+            AND b.${col(budget.day)} = (SELECT day FROM budget_day)
+          WHERE b.${col(budget.decodes)} >= w.cap
+        ) AS ok
       ),
       upserted AS (
         INSERT INTO ${budget} (
@@ -266,6 +266,7 @@ export async function reservePlayDecode(
         SELECT w.scope, w.key, d.day, 1
         FROM wanted w CROSS JOIN budget_day d
         WHERE (SELECT ok FROM allowed)
+        ORDER BY w.tier, w.scope, w.key
         ON CONFLICT ON CONSTRAINT play_decode_budget_pkey DO UPDATE
         SET ${col(budget.decodes)} = ${budget.decodes} + 1
         WHERE ${budget.decodes} < (

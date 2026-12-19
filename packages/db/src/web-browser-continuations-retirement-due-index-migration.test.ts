@@ -20,8 +20,7 @@ import * as schema from './schema';
 const MIGRATION_TAG = '0535_web_browser_continuations_retirement_due_index';
 const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
 const INDEX_NAME = 'idx_web_browser_continuations_retirement_due';
-const PREDICATE =
-  `starts_with("web_browser_continuations"."proof_hash", 'uts-session-retirement:')`;
+const PREDICATE = `starts_with("web_browser_continuations"."proof_hash", 'uts-session-retirement:')`;
 
 type WhereQuery = { sql: string; params: unknown[] };
 type DeclaredIndex = {
@@ -204,31 +203,31 @@ describe('web_browser_continuations retirement_due index migration', () => {
     const previousSnapshot = readSnapshot(previous.idx);
     const currentSnapshot = readSnapshot(entry.idx);
     expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
-    expect(
-      currentSnapshot.tables['public.web_browser_continuations']?.indexes[INDEX_NAME]
-    ).toEqual({
-      name: INDEX_NAME,
-      columns: [
-        {
-          expression: `("facts"->>'environment')`,
-          isExpression: true,
-          asc: true,
-          nulls: 'last',
-        },
-        {
-          expression: `("facts"->>'retryAt')`,
-          isExpression: true,
-          asc: true,
-          nulls: 'last',
-        },
-        { expression: 'expires_at', isExpression: false, asc: true, nulls: 'last' },
-      ],
-      isUnique: false,
-      where: PREDICATE,
-      concurrently: true,
-      method: 'btree',
-      with: {},
-    });
+    expect(currentSnapshot.tables['public.web_browser_continuations']?.indexes[INDEX_NAME]).toEqual(
+      {
+        name: INDEX_NAME,
+        columns: [
+          {
+            expression: `("facts"->>'environment')`,
+            isExpression: true,
+            asc: true,
+            nulls: 'last',
+          },
+          {
+            expression: `("facts"->>'retryAt')`,
+            isExpression: true,
+            asc: true,
+            nulls: 'last',
+          },
+          { expression: 'expires_at', isExpression: false, asc: true, nulls: 'last' },
+        ],
+        isUnique: false,
+        where: PREDICATE,
+        concurrently: true,
+        method: 'btree',
+        with: {},
+      }
+    );
   });
 
   it('has no pending schema diff against the latest migration snapshot', async () => {

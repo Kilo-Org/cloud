@@ -1,3 +1,4 @@
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { IdentityStore, UtsDb } from '../../src/db/client';
 import {
@@ -32,12 +33,20 @@ const OTHER_CONNECTION_AUTHORITY: OrgAuthority = {
   workosConnectionId: 'conn_other',
 };
 
+const dialect = new PgDialect();
+
+function compiled(query: unknown): { sql: string; params: unknown[] } {
+  const result = dialect.sqlToQuery(query as Parameters<typeof dialect.sqlToQuery>[0]);
+  return { sql: result.sql.replace(/\s+/g, ' '), params: [...result.params] };
+}
+
 const state = {
   rows: [] as Row[],
   holderRows: [] as Row[],
   queries: 0,
   shareLocks: 0,
   executes: 0,
+  executed: [] as { sql: string; params: unknown[] }[],
 };
 
 function selectBuilder(fields: Record<string, unknown> | undefined) {
@@ -78,8 +87,9 @@ const db = {
   select(fields?: Record<string, unknown>) {
     return selectBuilder(fields);
   },
-  execute() {
+  execute(query: unknown) {
     state.executes++;
+    state.executed.push(compiled(query));
     return Promise.resolve({ rows: [{ keys: [] }] });
   },
   $with(_name: string) {
@@ -106,6 +116,7 @@ beforeEach(() => {
   state.queries = 0;
   state.shareLocks = 0;
   state.executes = 0;
+  state.executed = [];
 });
 
 describe('readPats', () => {
@@ -226,11 +237,24 @@ describe('validateOrgSession', () => {
 });
 
 describe('lockAccountSession', () => {
-  it('locks both session tables in one statement', async () => {
+  it('locks refresh_grants and browser_sessions with for share in one statement', async () => {
     await lockAccountSession(db, { accountId: ACCOUNT, grantId: GRANT });
 
     expect(state.executes).toBe(1);
     expect(state.shareLocks).toBe(0);
+    expect(state.executed).toHaveLength(1);
+    const [{ sql, params }] = state.executed;
+    const grantStart = sql.indexOf('grant_lock as materialized');
+    const browserStart = sql.indexOf('browser_lock as materialized');
+    expect(grantStart).toBeGreaterThanOrEqual(0);
+    expect(browserStart).toBeGreaterThan(grantStart);
+    const grantCte = sql.slice(grantStart, browserStart);
+    const browserCte = sql.slice(browserStart);
+    expect(grantCte).toContain('from "uts"."refresh_grants"');
+    expect(grantCte).toContain('for share');
+    expect(browserCte).toContain('from "uts"."browser_sessions"');
+    expect(browserCte).toContain('for share');
+    expect(params).toEqual([GRANT, ACCOUNT, GRANT, ACCOUNT]);
   });
 });
 

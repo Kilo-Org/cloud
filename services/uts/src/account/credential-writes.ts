@@ -181,6 +181,7 @@ export async function createPat(
   await lockAccountSession(tx, input);
   const [held] = await accountSession(tx, input).limit(1);
   if (!held) return { outcome: 'invalid_session' };
+  if (orgId !== null && !bffOrgAuthority(held)) return { outcome: 'org_denied' };
   if (
     !originalConnectionLive(sessionSso, {
       connection: held.selectedSsoConnection,
@@ -188,7 +189,6 @@ export async function createPat(
     })
   )
     return { outcome: 'invalid_session' };
-  if (orgId !== null && !bffOrgAuthority(held)) return { outcome: 'org_denied' };
   // Fence the prefetched membership admission inside the transaction, after the blocking locks:
   // a prepared hold or a subject operation newer than the admission's version refuses retryable
   // instead of minting an org-bound PAT for a since-removed member.
@@ -268,6 +268,7 @@ export async function createBotKey(
   await lockAccountSession(tx, input);
   const [held] = await accountSession(tx, input).limit(1);
   if (!held) return { outcome: 'invalid_session' };
+  if (!bffOrgAuthority(held)) return { outcome: 'not_org_admin' };
   if (
     !originalConnectionLive(sessionSso, {
       connection: held.selectedSsoConnection,
@@ -275,7 +276,6 @@ export async function createBotKey(
     })
   )
     return { outcome: 'invalid_session' };
-  if (!bffOrgAuthority(held)) return { outcome: 'not_org_admin' };
   // See `createPat`: fence the prefetched admin admission after the blocking locks.
   await assertMembershipAuthorityFence(tx, accountId, authorityVersion);
   // See `createPat`: the Tier B gate is read after the blocking locks, on the held session.
@@ -401,6 +401,7 @@ export async function revokeBotKey(
   await lockAccountSession(tx, input);
   const [held] = await accountSession(tx, input).limit(1);
   if (!held) return { outcome: 'invalid_session', feedEntries: [] };
+  if (!bffOrgAuthority(held)) return { outcome: 'not_org_admin', feedEntries: [] };
   if (
     !originalConnectionLive(sessionSso, {
       connection: held.selectedSsoConnection,
@@ -408,7 +409,6 @@ export async function revokeBotKey(
     })
   )
     return { outcome: 'invalid_session', feedEntries: [] };
-  if (!bffOrgAuthority(held)) return { outcome: 'not_org_admin', feedEntries: [] };
   if (
     authority !== null &&
     !proofMatches(authority, {

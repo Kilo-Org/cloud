@@ -1968,43 +1968,70 @@ describe('POST /admin/debug-cli', () => {
       KILO_API_AUDIENCE,
       KILO_API_BENCHMARK_CATALOG_SCOPE
     );
+    const answers = new Map([
+      [`${KILO_GATEWAY_AUDIENCE}\0${KILO_GATEWAY_INFERENCE_SCOPE}`, gateway],
+      [`${KILO_API_AUDIENCE}\0${KILO_API_AUTO_ROUTING_READ_SCOPE}`, api],
+      [`${KILO_GATEWAY_AUDIENCE}\0${KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE}`, catalog],
+      [`${KILO_API_AUDIENCE}\0${KILO_API_BENCHMARK_CATALOG_SCOPE}`, organizationCatalog],
+    ]);
+    const observedBodies: unknown[] = [];
+    const pendingResponses: Array<() => void> = [];
+    let failedBarrier: ReturnType<typeof setTimeout> | undefined;
     vi.stubGlobal(
       'fetch',
-      vi
-        .fn<typeof fetch>()
-        .mockResolvedValueOnce(Response.json(gateway))
-        .mockResolvedValueOnce(Response.json(api))
-        .mockResolvedValueOnce(Response.json(catalog))
-        .mockResolvedValueOnce(Response.json(organizationCatalog))
+      vi.fn<typeof fetch>(
+        (_request, init) =>
+          new Promise<Response>((resolve, reject) => {
+            const body = JSON.parse(init?.body as string) as {
+              account?: string;
+              audience: string;
+              scope: string;
+            };
+            observedBodies.push(body);
+            pendingResponses.push(() =>
+              resolve(Response.json(answers.get(`${body.audience}\0${body.scope}`)))
+            );
+            if (pendingResponses.length === 4) {
+              clearTimeout(failedBarrier);
+              for (const respond of pendingResponses.splice(0)) respond();
+            } else if (observedBodies.length === 1) {
+              failedBarrier = setTimeout(
+                () => reject(new Error('debug CLI mint requests were not concurrent')),
+                1000
+              );
+            }
+          })
+      )
     );
     try {
       const res = await authedPost('/admin/debug-cli', { model: 'a/b', prompt: 'hello' });
 
       expect(res.status).toBe(200);
-      expect(
-        vi.mocked(fetch).mock.calls.map(([, init]) => JSON.parse(init?.body as string))
-      ).toEqual([
-        {
-          account: DEFAULT_BENCHMARK_USER_ID,
-          audience: KILO_GATEWAY_AUDIENCE,
-          scope: KILO_GATEWAY_INFERENCE_SCOPE,
-        },
-        {
-          account: DEFAULT_BENCHMARK_USER_ID,
-          audience: KILO_API_AUDIENCE,
-          scope: KILO_API_AUTO_ROUTING_READ_SCOPE,
-        },
-        {
-          account: DEFAULT_BENCHMARK_USER_ID,
-          audience: KILO_GATEWAY_AUDIENCE,
-          scope: KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
-        },
-        {
-          account: DEFAULT_BENCHMARK_USER_ID,
-          audience: KILO_API_AUDIENCE,
-          scope: KILO_API_BENCHMARK_CATALOG_SCOPE,
-        },
-      ]);
+      expect(observedBodies).toEqual(
+        expect.arrayContaining([
+          {
+            account: DEFAULT_BENCHMARK_USER_ID,
+            audience: KILO_GATEWAY_AUDIENCE,
+            scope: KILO_GATEWAY_INFERENCE_SCOPE,
+          },
+          {
+            account: DEFAULT_BENCHMARK_USER_ID,
+            audience: KILO_API_AUDIENCE,
+            scope: KILO_API_AUTO_ROUTING_READ_SCOPE,
+          },
+          {
+            account: DEFAULT_BENCHMARK_USER_ID,
+            audience: KILO_GATEWAY_AUDIENCE,
+            scope: KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+          },
+          {
+            account: DEFAULT_BENCHMARK_USER_ID,
+            audience: KILO_API_AUDIENCE,
+            scope: KILO_API_BENCHMARK_CATALOG_SCOPE,
+          },
+        ])
+      );
+      expect(observedBodies).toHaveLength(4);
       const runBody = JSON.parse(await runnerFetch.mock.calls[0]![0].text()) as {
         kiloToken: string;
         kiloApiToken?: string;
@@ -2016,6 +2043,7 @@ describe('POST /admin/debug-cli', () => {
       expect(runBody.debugCatalogToken).toBe(catalog.access_token);
       expect(runBody.debugOrganizationCatalogToken).toBe(organizationCatalog.access_token);
     } finally {
+      clearTimeout(failedBarrier);
       delete runnerEnv.BENCH_RUNNER;
       delete runnerEnv.KILO_CLI_API_URL;
     }

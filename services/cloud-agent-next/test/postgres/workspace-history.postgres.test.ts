@@ -244,6 +244,14 @@ describe('workspace history authorization against PostgreSQL', () => {
       });
       const route = routeFor(anchor, worktreeId);
 
+      const shadowedSessionId = `workspace_${randomUUID()}`;
+      await client.db.insert(cli_sessions_v2).values({
+        kilo_user_id: users[0],
+        cloud_agent_worktree_id: worktreeId,
+        session_id: manifestChat.kiloSessionId,
+        cloud_agent_session_id: shadowedSessionId,
+      });
+
       const recent = await readWorkspaceHistorySessions(client.db, route);
       expect(recent).toHaveLength(2);
       expect(recent).toEqual(expect.arrayContaining([anchor, manifestChat]));
@@ -253,6 +261,13 @@ describe('workspace history authorization against PostgreSQL', () => {
           kiloSessionId: manifestChat.kiloSessionId,
         })
       ).toEqual([manifestChat]);
+      // The manifest entry shadows the legacy row for the same Kilo session id.
+      expect(
+        await readWorkspaceHistorySessions(client.db, route, {
+          sessionId: shadowedSessionId,
+          kiloSessionId: manifestChat.kiloSessionId,
+        })
+      ).toEqual([]);
     } finally {
       await client.db
         .delete(cloud_agent_worktrees)

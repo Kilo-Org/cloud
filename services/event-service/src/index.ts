@@ -30,6 +30,13 @@ import {
   eventServiceUserGate,
 } from './auth';
 import { TICKET_MINT_BUDGET_MS } from './ticket-mint-budget';
+import {
+  logSecretUnavailable,
+  readEventServiceSecret,
+  secretRefusal,
+  secretsSourceLabel,
+} from './secrets';
+import { parseConnectionTicket, signConnectionTicket, verifyConnectionTicket } from './ticket-mac';
 import { configureDevLogging, logger, withLogTags } from './util/logger';
 import { type ConnectionTicketDO, type TicketMintRequest } from './do/connection-ticket-do';
 
@@ -282,10 +289,12 @@ function acceptsWebSocketProtocol(header: string | undefined): boolean {
 }
 
 /**
- * A ticket is `<object id>.<secret>`. The object id comes from `newUniqueId()`:
- * the first use of an `idFromName()` id waits on a worldwide check that no
- * other colo created the same name, and every ticket is a first use. That
- * extra hop is where production mints missed the 8s budget.
+ * A ticket is `<signed object id and expiry>.<secret>`, where the signed
+ * prefix is HMAC-SHA256 tagged with `NEXTAUTH_SECRET`. The object id comes
+ * from `newUniqueId()`: the first use of an `idFromName()` id waits on a
+ * worldwide check that no other colo created the same name, and every ticket
+ * is a first use. That extra hop is where production mints missed the 8s
+ * budget.
  *
  * The mint hop is reported in three parts: a minted ticket, a rejection by the
  * object (a defect or a refusal — retrying answers the same, so the route
@@ -301,8 +310,32 @@ type ConnectionTicketMint =
 async function mintConnectionTicket(
   env: Env,
   userId: string,
-  deviceSessionId?: string
+  deviceSessionId?: string,
+  ctx?: SecretsExecutionContext
 ): Promise<ConnectionTicketMint> {
+  // Read the signer on every request before allocating an object: a transient STS outage must
+  // answer a retryable 503 and never instantiate a Durable Object.
+  let signingSecret: string;
+  try {
+    signingSecret = await readEventServiceSecret(env, 'NEXTAUTH_SECRET', ctx);
+  } catch (error) {
+    logSecretUnavailable({
+      route: 'connect_ticket',
+      secret: 'NEXTAUTH_SECRET',
+      source: secretsSourceLabel(env),
+      reason: secretRefusal(env, 'NEXTAUTH_SECRET', error),
+    });
+    throw error;
+  }
+  if (signingSecret === '') {
+    logSecretUnavailable({
+      route: 'connect_ticket',
+      secret: 'NEXTAUTH_SECRET',
+      source: secretsSourceLabel(env),
+      reason: 'empty',
+    });
+    return { kind: 'rejected' };
+  }
   const body = {
     userId,
     ...(deviceSessionId ? { deviceSessionId } : {}),
@@ -312,7 +345,8 @@ async function mintConnectionTicket(
   try {
     const id = env.CONNECTION_TICKET_DO.newUniqueId();
     await env.CONNECTION_TICKET_DO.get(id).mint(body);
-    return { kind: 'minted', ticket: `${id.toString()}.${body.secret}` };
+    const prefix = await signConnectionTicket(signingSecret, id.toString(), body.expiresAt);
+    return { kind: 'minted', ticket: `${prefix}.${body.secret}` };
   } catch (error) {
     if (isTransientDurableObjectFailure(error) || isDurableObjectRetryDeadline(error)) {
       return { kind: 'unavailable', reason: durableObjectFailureReason(error) };
@@ -324,11 +358,42 @@ async function mintConnectionTicket(
 type ConnectionTicketConsume =
   | { kind: 'ok'; userId: string; deviceSessionId?: string }
   | { kind: 'invalid' }
+  | { kind: 'secret_unavailable' }
   | { kind: 'unavailable'; reason: DurableObjectFailureReason };
 
-async function consumeConnectionTicket(env: Env, ticket: string): Promise<ConnectionTicketConsume> {
-  const [objectId, secret, ...rest] = ticket.split('.');
-  if (!objectId || !secret || rest.length > 0) return { kind: 'invalid' };
+async function consumeConnectionTicket(
+  env: Env,
+  ticket: string,
+  ctx?: SecretsExecutionContext
+): Promise<ConnectionTicketConsume> {
+  const parsed = parseConnectionTicket(ticket);
+  if (!parsed || parsed.expiresAt <= Date.now()) return { kind: 'invalid' };
+  let signingSecret: string;
+  try {
+    signingSecret = await readEventServiceSecret(env, 'NEXTAUTH_SECRET', ctx);
+  } catch (error) {
+    logSecretUnavailable({
+      route: 'connect',
+      secret: 'NEXTAUTH_SECRET',
+      source: secretsSourceLabel(env),
+      reason: secretRefusal(env, 'NEXTAUTH_SECRET', error),
+    });
+    if (error instanceof SecretUnavailableError && error.reason === 'unavailable') {
+      return { kind: 'secret_unavailable' };
+    }
+    throw error;
+  }
+  if (signingSecret === '') {
+    logSecretUnavailable({
+      route: 'connect',
+      secret: 'NEXTAUTH_SECRET',
+      source: secretsSourceLabel(env),
+      reason: 'empty',
+    });
+    throw new Error('NEXTAUTH_SECRET is not configured');
+  }
+  if (!(await verifyConnectionTicket(signingSecret, parsed))) return { kind: 'invalid' };
+  const { objectId, secret } = parsed;
   let stub: DurableObjectStub<ConnectionTicketDO>;
   try {
     stub = env.CONNECTION_TICKET_DO.get(env.CONNECTION_TICKET_DO.idFromString(objectId));
@@ -383,7 +448,7 @@ async function authenticateAndMintTicket(
       }
 
       progress.stage = 'do_mint';
-      const minted = await mintConnectionTicket(env, auth.userId, auth.deviceSessionId);
+      const minted = await mintConnectionTicket(env, auth.userId, auth.deviceSessionId, ctx);
       if (minted.kind === 'unavailable') {
         return {
           outcome: 'mint_unavailable',
@@ -514,7 +579,12 @@ app.get('/connect', async c => {
     return c.json({ error: 'Unauthorized' }, 401);
   }
 
-  const consumed = await consumeConnectionTicket(c.env, query.data.ticket);
+  const consumed = await consumeConnectionTicket(c.env, query.data.ticket, requestContext(c));
+  if (consumed.kind === 'secret_unavailable') {
+    return c.json({ error: 'Service temporarily unavailable' }, 503, {
+      'retry-after': UNAVAILABLE_RETRY_AFTER_SECONDS,
+    });
+  }
   if (consumed.kind === 'unavailable') {
     console.error(
       JSON.stringify({

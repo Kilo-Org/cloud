@@ -102,7 +102,7 @@ async function readLegacySecret(
 }
 
 /** The inbound credential checks, as fixed log labels. */
-export type GuardRoute = 'connect_ticket';
+export type GuardRoute = 'connect_ticket' | 'connect';
 
 /** Why a check had no expected value. Every value is fixed here; none comes from an error. */
 export type SecretRefusal =

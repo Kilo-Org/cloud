@@ -942,12 +942,12 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
     }
   );
 
-  test('reloads the execution plan inside the transaction when kilo_pass_threshold changes concurrently', async () => {
+  test('re-checks kilo_pass_threshold inside the transaction and aborts when it rises above usage concurrently', async () => {
     const user = await insertTestUser({
       microdollars_used: 55_000_000,
       kilo_pass_threshold: 49_000_000,
     });
-    const { subscriptionId, issuanceId } = await seedBaseIssuance({
+    const { issuanceId } = await seedBaseIssuance({
       kiloUserId: user.id,
       cadence: KiloPassCadence.Monthly,
       tier: KiloPassTier.Tier49,
@@ -968,12 +968,8 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
           return async (callback: (tx: DrizzleTransaction) => Promise<unknown>) => {
             await db
               .update(kilocode_users)
-              .set({ kilo_pass_threshold: 50_000_000 })
+              .set({ kilo_pass_threshold: 60_000_000 })
               .where(eq(kilocode_users.id, user.id));
-            await db
-              .update(kilo_pass_subscriptions)
-              .set({ status: 'canceled' })
-              .where(eq(kilo_pass_subscriptions.id, subscriptionId));
             return target.transaction(callback);
           };
         }
@@ -1000,8 +996,7 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
           /kilo_pass_subscriptions/i.test(query) && /kilo_pass_pause_events/i.test(query)
       )
       .map(({ index }) => index);
-    expect(subscriptionStateIndices).toHaveLength(1);
-    expect(subscriptionStateIndices[0]).toBeGreaterThan(userLockIndex);
+    expect(subscriptionStateIndices).toHaveLength(0);
 
     const bonusItems = await db.query.kilo_pass_issuance_items.findMany({
       where: and(
@@ -1014,7 +1009,7 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
     const userRow = await db.query.kilocode_users.findFirst({
       where: eq(kilocode_users.id, user.id),
     });
-    expect(userRow?.kilo_pass_threshold).toBeNull();
+    expect(userRow?.kilo_pass_threshold).toBe(60_000_000);
   });
 
   test('applies a concurrent subscription change made before the transaction', async () => {

@@ -44,6 +44,7 @@ const BITBUCKET_WORKSPACE_SCOPE = 'git-token-service:bitbucket.workspace-access-
 const BITBUCKET_CODE_REVIEW_SCOPE = Object.values(BITBUCKET_CODE_REVIEW_SCOPES)[0];
 
 const mockCreateGrant = jestGlobals.fn<typeof GitForgeGrants.createGitForgeGrant>();
+const mockResolveGrantSession = jestGlobals.fn<typeof GitForgeGrants.resolveGitForgeGrantSession>();
 const mockRetireWorkspaceGrant =
   jestGlobals.fn<typeof GitForgeGrants.retireBitbucketWorkspaceAccessTokenGrant>();
 const mockEndCodeReviewGrant =
@@ -112,6 +113,9 @@ jest.mock('./git-forge-grants', () => ({
     userId: string,
     request: { scopes: string[]; org?: string }
   ) => mockCreateGrant(headers, userId, request),
+  resolveGitForgeGrantSession: (
+    ...args: Parameters<typeof GitForgeGrants.resolveGitForgeGrantSession>
+  ) => mockResolveGrantSession(...args),
   retireBitbucketWorkspaceAccessTokenGrant: (grantId: string, organizationId: string) =>
     mockRetireWorkspaceGrant(grantId, organizationId),
   endBitbucketCodeReviewWorkflowGrant: (grantId: string, organizationId: string) =>
@@ -144,6 +148,10 @@ beforeEach(() => {
   );
   mockGetRedis.mockResolvedValue(redisClient);
   mockCreateGrant.mockResolvedValue({ kind: 'created', grantId: randomUUID() });
+  mockResolveGrantSession.mockImplementation(async (sessionHeaders, userId) => ({
+    kind: 'ok',
+    createGrant: request => mockCreateGrant(sessionHeaders, userId, request),
+  }));
   redisStrings.clear();
   redisHashes.clear();
   mockRedisCommit.mockResolvedValue(undefined);
@@ -394,6 +402,33 @@ it.each(['bitbucketWorkspace', 'bitbucketCodeReview'] as const)(
 );
 
 describe('enrollUnenrolledGitForgeGrants', () => {
+  it('resolves the browser session once per pass across both surfaces', async () => {
+    const first = await workspaceFixture();
+    await workspaceFixture({ ownerUserId: first.manager.id });
+    await codeReviewFixture({ ownerUserId: first.manager.id });
+
+    const summary = await enrollUnenrolledGitForgeGrants({
+      userId: first.manager.id,
+      headers: headers(),
+      webSessionId,
+    });
+
+    expect(summary.bitbucketWorkspace.enrolled).toBe(3);
+    expect(summary.bitbucketCodeReview.enrolled).toBe(1);
+    expect(mockResolveGrantSession).toHaveBeenCalledTimes(1);
+    expect(mockCreateGrant).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not resolve the browser session when no candidate reaches minting', async () => {
+    await enrollUnenrolledGitForgeGrants({
+      userId: randomUUID(),
+      headers: headers(),
+      webSessionId,
+    });
+
+    expect(mockResolveGrantSession).not.toHaveBeenCalled();
+    expect(mockCreateGrant).not.toHaveBeenCalled();
+  });
   it('counts an unrecorded orphan as failed rather than skipped', async () => {
     const { manager } = await workspaceFixture();
     mockEnrollWorkspaceBind.mockResolvedValueOnce('skipped');

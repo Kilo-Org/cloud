@@ -12739,6 +12739,20 @@ export const coding_plan_subscriptions = pgTable(
     index('IDX_coding_plan_sub_renewal').on(table.credit_renewal_at),
     index('IDX_coding_plan_sub_inventory').on(table.key_inventory_id),
     index('IDX_coding_plan_sub_user_id').on(table.user_id).concurrently(),
+    index('IDX_coding_plan_sub_installed_byok_key_id')
+      .on(table.installed_byok_key_id)
+      .where(sql`${table.installed_byok_key_id} IS NOT NULL`)
+      .concurrently(),
+    index('IDX_coding_plan_sub_renewal_due')
+      .on(table.credit_renewal_at, table.id)
+      .where(
+        sql`${table.status} IN ('active', 'past_due') AND ${table.cancel_at_period_end} = false`
+      )
+      .concurrently(),
+    index('IDX_coding_plan_sub_cancel_due')
+      .on(table.current_period_end, table.id)
+      .where(sql`${table.status} = 'active' AND ${table.cancel_at_period_end} = true`)
+      .concurrently(),
     enumCheck('coding_plan_subscriptions_status_check', table.status, CodingPlanSubscriptionStatus),
     check(
       'coding_plan_subscriptions_live_access_check',

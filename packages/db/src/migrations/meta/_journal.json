@@ -3760,6 +3760,13 @@
       "when": 1797685037512,
       "tag": "0536_bitbucket_code_review_grants_platform_integration_index",
       "breakpoints": true
+    },
+    {
+      "idx": 537,
+      "version": "7",
+      "when": 1797685037513,
+      "tag": "0537_coding_plan_subscriptions_byok_and_billing_sweep_indexes",
+      "breakpoints": true
     }
   ]
 }

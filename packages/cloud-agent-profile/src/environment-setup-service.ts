@@ -4,6 +4,7 @@ import {
   cloud_agent_environment_vars,
   cloud_agent_environments,
   environmentSetupRunDataSchema,
+  organizations,
   type EnvironmentSetupRunData,
   type CloudAgentEnvironment,
   type CloudAgentEnvironmentSetupRun,
@@ -15,7 +16,7 @@ import {
   type EnvironmentSetupTargetSettings,
   type EnvironmentSetupVerification,
 } from '@kilocode/db/schema';
-import { and, desc, eq, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { egressDomainSchema, type EgressMode } from '@kilocode/worker-utils/egress-allowlist';
 import { randomUUID } from 'node:crypto';
@@ -65,6 +66,9 @@ const ABANDONED_RUN_MS = 7 * 24 * 60 * 60 * 1000;
 const STALE_DRAFT_MS = 14 * 24 * 60 * 60 * 1000;
 const PREVIOUS_CONFIGURATION_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_STATUS_DETAIL_LENGTH = 2000;
+
+export const CLEANUP_STALE_DRAFT_LIMIT = 500;
+export const CLEANUP_STALE_DRAFT_BATCH_SIZE = 50;
 
 const runs = cloud_agent_environment_setup_runs;
 const environments = cloud_agent_environments;
@@ -1831,7 +1835,142 @@ export type CleanupSetupRunsResult = {
   previousConfigurationsCleared: number;
 };
 
-export async function cleanupSetupRuns(db: WorkerDb, now: Date): Promise<CleanupSetupRunsResult> {
+export type CleanupSetupRunsOptions = {
+  staleDraftLimit?: number;
+  staleDraftBatchSize?: number;
+};
+
+type StaleDraftCandidate = {
+  runId: string;
+  owner: EnvironmentOwner;
+};
+
+function staleDraftOwner(
+  organizationId: string | null,
+  userId: string | null
+): EnvironmentOwner | null {
+  if (organizationId) return { type: 'organization', id: organizationId };
+  if (userId) return { type: 'user', id: userId };
+  return null;
+}
+
+function sameOwner(left: EnvironmentOwner, right: EnvironmentOwner): boolean {
+  return left.type === right.type && left.id === right.id;
+}
+
+function runOwner(run: CloudAgentEnvironmentSetupRun): EnvironmentOwner | null {
+  return staleDraftOwner(run.owned_by_organization_id, run.owned_by_user_id);
+}
+
+function environmentOwnedBy(environment: CloudAgentEnvironment, owner: EnvironmentOwner): boolean {
+  if (owner.type === 'organization') return environment.owned_by_organization_id === owner.id;
+  return environment.owned_by_organization_id === null && environment.owned_by_user_id === owner.id;
+}
+
+async function deleteStaleDraftBatch(
+  db: WorkerDb,
+  batch: readonly StaleDraftCandidate[],
+  staleDraftBefore: string,
+  now: Date
+): Promise<number> {
+  const organizationIds = Array.from(
+    new Set(
+      batch.flatMap(candidate =>
+        candidate.owner.type === 'organization' ? [candidate.owner.id] : []
+      )
+    )
+  ).sort();
+
+  return db.transaction(async tx => {
+    const activeOrganizationIds = new Set<string>();
+    if (organizationIds.length > 0) {
+      const lockedOrganizations = await tx
+        .select({ id: organizations.id, deletedAt: organizations.deleted_at })
+        .from(organizations)
+        .where(inArray(organizations.id, organizationIds))
+        .orderBy(asc(organizations.id))
+        .for('share');
+      for (const organization of lockedOrganizations) {
+        if (!organization.deletedAt) activeOrganizationIds.add(organization.id);
+      }
+    }
+
+    const runnable = batch.filter(
+      candidate =>
+        candidate.owner.type !== 'organization' || activeOrganizationIds.has(candidate.owner.id)
+    );
+    if (runnable.length === 0) return 0;
+
+    const candidatesByRunId = new Map<string, StaleDraftCandidate>(
+      runnable.map(candidate => [candidate.runId, candidate] as const)
+    );
+    const runIds = Array.from(candidatesByRunId.keys()).sort();
+    const lockedRuns = await tx
+      .select()
+      .from(runs)
+      .where(inArray(runs.id, runIds))
+      .orderBy(asc(runs.id))
+      .for('update');
+    const staleDraftCutoff = new Date(staleDraftBefore).getTime();
+    const eligibleRuns: Array<{ run: CloudAgentEnvironmentSetupRun; owner: EnvironmentOwner }> = [];
+    for (const run of lockedRuns) {
+      const candidate = candidatesByRunId.get(run.id);
+      if (!candidate) continue;
+      const owner = runOwner(run);
+      if (!owner || !sameOwner(owner, candidate.owner)) continue;
+      if (!['cancelled', 'failed', 'reverted'].includes(run.status)) continue;
+      if (new Date(run.updated_at).getTime() >= staleDraftCutoff) continue;
+      if (!run.draft_environment_id) continue;
+      eligibleRuns.push({ run, owner });
+    }
+    if (eligibleRuns.length === 0) return 0;
+
+    const draftIds = Array.from(
+      new Set(eligibleRuns.map(({ run }) => run.draft_environment_id as string))
+    ).sort();
+    const lockedDrafts = await tx
+      .select()
+      .from(environments)
+      .where(inArray(environments.id, draftIds))
+      .orderBy(asc(environments.id))
+      .for('update');
+    const draftsById = new Map(lockedDrafts.map(draft => [draft.id, draft] as const));
+    const deletableDraftIds: string[] = [];
+    const failedRunIds: string[] = [];
+    for (const { run, owner } of eligibleRuns) {
+      const draft = draftsById.get(run.draft_environment_id as string);
+      if (!draft || !draft.is_draft || !environmentOwnedBy(draft, owner)) continue;
+      deletableDraftIds.push(draft.id);
+      if (run.status === 'failed') failedRunIds.push(run.id);
+    }
+    if (deletableDraftIds.length === 0) return 0;
+
+    if (failedRunIds.length > 0) {
+      await tx
+        .update(runs)
+        .set({
+          status: 'cancelled',
+          completed_at: now.toISOString(),
+          data: patchRunData({
+            status_reason: 'draft_deleted',
+          }),
+        })
+        .where(and(inArray(runs.id, failedRunIds), sql`${runs.status} = 'failed'`));
+    }
+
+    const deleted = await tx
+      .delete(environments)
+      .where(inArray(environments.id, deletableDraftIds))
+      .returning({ id: environments.id });
+    return deleted.length;
+  });
+}
+
+export async function cleanupSetupRuns(
+  db: WorkerDb,
+  now: Date,
+  options: CleanupSetupRunsOptions = {}
+): Promise<CleanupSetupRunsResult> {
   const abandonedBefore = new Date(now.getTime() - ABANDONED_RUN_MS).toISOString();
   const staleDraftBefore = new Date(now.getTime() - STALE_DRAFT_MS).toISOString();
   const previousBefore = new Date(now.getTime() - PREVIOUS_CONFIGURATION_MS).toISOString();
@@ -1870,6 +2009,14 @@ export async function cleanupSetupRuns(db: WorkerDb, now: Date): Promise<Cleanup
       )
     );
 
+  const staleDraftLimit = Math.max(
+    0,
+    Math.floor(options.staleDraftLimit ?? CLEANUP_STALE_DRAFT_LIMIT)
+  );
+  const staleDraftBatchSize = Math.max(
+    1,
+    Math.floor(options.staleDraftBatchSize ?? CLEANUP_STALE_DRAFT_BATCH_SIZE)
+  );
   const staleDraftRows = await db
     .select({
       runId: runs.id,
@@ -1878,56 +2025,30 @@ export async function cleanupSetupRuns(db: WorkerDb, now: Date): Promise<Cleanup
     })
     .from(runs)
     .innerJoin(environments, eq(environments.id, runs.draft_environment_id))
+    .leftJoin(organizations, eq(organizations.id, runs.owned_by_organization_id))
     .where(
       and(
         sql`${runs.status} IN ('cancelled', 'failed', 'reverted')`,
         lt(runs.updated_at, staleDraftBefore),
         isNotNull(runs.draft_environment_id),
-        eq(environments.is_draft, true)
+        eq(environments.is_draft, true),
+        or(isNull(runs.owned_by_organization_id), isNull(organizations.deleted_at))
       )
-    );
-  let draftsDeleted = 0;
-  for (const candidate of staleDraftRows) {
-    const owner: EnvironmentOwner | null = candidate.organizationId
-      ? { type: 'organization', id: candidate.organizationId }
-      : candidate.userId
-        ? { type: 'user', id: candidate.userId }
-        : null;
+    )
+    .orderBy(asc(runs.updated_at))
+    .limit(staleDraftLimit);
+
+  const staleDraftCandidates: StaleDraftCandidate[] = [];
+  for (const row of staleDraftRows) {
+    const owner = staleDraftOwner(row.organizationId, row.userId);
     if (!owner) continue;
-    draftsDeleted += await db
-      .transaction(async tx => {
-        await lockOwnerOrganization(tx, owner);
-        const run = await lockSetupRun(tx, candidate.runId, owner);
-        if (
-          !['cancelled', 'failed', 'reverted'].includes(run.status) ||
-          new Date(run.updated_at).getTime() >= new Date(staleDraftBefore).getTime()
-        )
-          return 0;
-        const draft = await readDraftEnvironment(tx, run.draft_environment_id, owner);
-        if (!draft) return 0;
-        if (isOpenSetupRunStatus(run.status)) {
-          await tx
-            .update(runs)
-            .set({
-              status: 'cancelled',
-              completed_at: now.toISOString(),
-              data: patchRunData({
-                status_reason: 'draft_deleted',
-              }),
-            })
-            .where(eq(runs.id, run.id));
-        }
-        const deleted = await tx
-          .delete(environments)
-          .where(eq(environments.id, draft.id))
-          .returning({ id: environments.id });
-        return deleted.length;
-      })
-      .catch(error => {
-        // A soft-deleted organization or concurrently deleted run must not block retention cleanup.
-        if (error instanceof TRPCError && error.code === 'NOT_FOUND') return 0;
-        throw error;
-      });
+    staleDraftCandidates.push({ runId: row.runId, owner });
+  }
+
+  let draftsDeleted = 0;
+  for (let start = 0; start < staleDraftCandidates.length; start += staleDraftBatchSize) {
+    const batch = staleDraftCandidates.slice(start, start + staleDraftBatchSize);
+    draftsDeleted += await deleteStaleDraftBatch(db, batch, staleDraftBefore, now);
   }
 
   const previousConfigurationsCleared = await db

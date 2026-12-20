@@ -203,4 +203,65 @@ describe('bot attachment uploads against the pending-upload ledger', () => {
         )
     ).toEqual([{ count: CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT }]);
   });
+
+  it('records the measured body size instead of the reserved size', async () => {
+    const kiloUserId = `bot-user-${crypto.randomUUID()}`;
+
+    const uploaded = await extractAndUploadAttachments(
+      createMessage([
+        {
+          type: 'file',
+          name: 'notes.md',
+          mimeType: 'text/plain',
+          size: 100,
+          fetchData: jest.fn(async () => Buffer.from('abcde')),
+        },
+      ]),
+      kiloUserId
+    );
+
+    expect(uploaded?.attachments?.files).toHaveLength(1);
+    const rows = await rowsFor(kiloUserId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.byte_size).toBe(5);
+  });
+
+  it('keeps the message attachment order when bodies finish out of order', async () => {
+    const kiloUserId = `bot-user-${crypto.randomUUID()}`;
+    const pending = new Map<string, () => void>();
+    let started = 0;
+    let resolveAllStarted: (() => void) | undefined;
+    const allStarted = new Promise<void>(resolve => {
+      resolveAllStarted = resolve;
+    });
+    const attachments = [
+      { name: 'one.txt', size: 1, body: 'a' },
+      { name: 'two.txt', size: 2, body: 'bb' },
+      { name: 'three.txt', size: 3, body: 'ccc' },
+    ].map(item => ({
+      type: 'file' as const,
+      name: item.name,
+      mimeType: 'text/plain' as const,
+      size: item.size,
+      fetchData: () =>
+        new Promise<Buffer>(resolve => {
+          pending.set(item.name, () => resolve(Buffer.from(item.body)));
+          started += 1;
+          if (started === 3) resolveAllStarted?.();
+        }),
+    }));
+
+    const resultPromise = extractAndUploadAttachments(createMessage(attachments), kiloUserId);
+    await allStarted;
+    for (const [name, resolve] of [...pending.entries()].reverse()) {
+      pending.delete(name);
+      resolve();
+    }
+    const uploaded = await resultPromise;
+
+    expect(uploaded?.attachments?.files).toHaveLength(3);
+    const rows = await rowsFor(kiloUserId);
+    const sizeByKey = new Map(rows.map(row => [row.object_key, row.byte_size]));
+    expect(uploaded?.objectKeys.map(key => sizeByKey.get(key))).toEqual([1, 2, 3]);
+  });
 });

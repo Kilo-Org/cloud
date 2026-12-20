@@ -163,6 +163,307 @@ export async function admitPendingUpload({
   });
 }
 
+export type AdmitPendingUploadsResultItem =
+  | { admitted: true; objectKey: string }
+  | { admitted: false; error: TRPCError };
+
+type WorkingRow = {
+  id: string | null;
+  attachment_id: string;
+  object_key: string;
+  message_uuid: string;
+  sourceIndex?: number;
+};
+
+type InsertSlot = {
+  index: number;
+  params: AdmitPendingUploadParams;
+  syntheticRow?: WorkingRow;
+};
+
+function pendingUploadConflictRefusal(): TRPCError {
+  return new TRPCError({
+    code: 'BAD_REQUEST',
+    message: 'Attachment object key is already in use',
+  });
+}
+
+/**
+ * Batch admission for one message's attachments. Uses one transaction, one
+ * per-user advisory lock, and one read of the user's pending rows, then admits
+ * each eligible item in input order while returning per-item refusals for the
+ * items that run past a quota. A refused item never aborts an admitted one.
+ */
+export async function admitPendingUploads(
+  uploads: AdmitPendingUploadParams[]
+): Promise<AdmitPendingUploadsResultItem[]> {
+  const firstUpload = uploads[0];
+  if (!firstUpload) return [];
+  const kiloUserId = firstUpload.kiloUserId;
+  if (uploads.some(upload => upload.kiloUserId !== kiloUserId)) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'A batch of pending uploads must belong to one user',
+    });
+  }
+
+  return db.transaction(async tx => {
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtext(${`cloud-agent-pending-upload-user:${kiloUserId}`}))`
+    );
+
+    const pendingRows = await tx
+      .select({
+        id: cloud_agent_pending_uploads.id,
+        attachment_id: cloud_agent_pending_uploads.attachment_id,
+        object_key: cloud_agent_pending_uploads.object_key,
+        message_uuid: cloud_agent_pending_uploads.message_uuid,
+      })
+      .from(cloud_agent_pending_uploads)
+      .where(
+        and(
+          eq(cloud_agent_pending_uploads.kilo_user_id, kiloUserId),
+          eq(cloud_agent_pending_uploads.status, 'pending')
+        )
+      );
+
+    // Track the rows this transaction has admitted so each item is counted
+    // against the same bounds an earlier item in the batch consumed.
+    const workingRows: WorkingRow[] = pendingRows.map(row => ({ ...row }));
+    const expiresAt = new Date(Date.now() + CLOUD_AGENT_PENDING_UPLOAD_TTL_MS).toISOString();
+    const results: (AdmitPendingUploadsResultItem | undefined)[] = uploads.map(() => undefined);
+    const refreshSlots: { index: number; rowId: string; params: AdmitPendingUploadParams }[] = [];
+    const insertSlots: InsertSlot[] = [];
+    const duplicateSlots: {
+      index: number;
+      sourceIndex: number;
+      params: AdmitPendingUploadParams;
+    }[] = [];
+
+    for (const [index, upload] of uploads.entries()) {
+      const suffix = upload.objectKey.slice(upload.objectKey.lastIndexOf('.'));
+      const matchesSame = (row: { attachment_id: string; object_key: string }) =>
+        row.attachment_id === upload.attachmentId && row.object_key.endsWith(suffix);
+
+      const messagePendingCount = workingRows.filter(
+        row => row.message_uuid === upload.messageUuid && !matchesSame(row)
+      ).length;
+      if (messagePendingCount >= CLOUD_AGENT_ATTACHMENT_MAX_COUNT) {
+        results[index] = {
+          admitted: false,
+          error: new TRPCError({
+            code: 'BAD_REQUEST',
+            message: `Maximum ${CLOUD_AGENT_ATTACHMENT_MAX_COUNT} attachments allowed per message`,
+          }),
+        };
+        continue;
+      }
+
+      const accountPendingCount = workingRows.filter(
+        row => !(matchesSame(row) && row.message_uuid === upload.messageUuid)
+      ).length;
+      if (accountPendingCount >= CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT) {
+        results[index] = {
+          admitted: false,
+          error: new TRPCError({
+            code: 'BAD_REQUEST',
+            message: `Maximum ${CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT} uploads allowed per account`,
+          }),
+        };
+        continue;
+      }
+
+      if (upload.byteSize > CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES) {
+        results[index] = {
+          admitted: false,
+          error: new TRPCError({
+            code: 'BAD_REQUEST',
+            message: 'Attachment exceeds the maximum size',
+          }),
+        };
+        continue;
+      }
+
+      const refreshRow = workingRows.find(
+        row => row.message_uuid === upload.messageUuid && matchesSame(row)
+      );
+      if (refreshRow) {
+        if (refreshRow.id !== null) {
+          refreshSlots.push({ index, rowId: refreshRow.id, params: upload });
+        } else if (refreshRow.sourceIndex !== undefined) {
+          duplicateSlots.push({ index, sourceIndex: refreshRow.sourceIndex, params: upload });
+        }
+      } else {
+        const syntheticRow: WorkingRow = {
+          id: null,
+          attachment_id: upload.attachmentId,
+          object_key: upload.objectKey,
+          message_uuid: upload.messageUuid,
+          sourceIndex: index,
+        };
+        workingRows.push(syntheticRow);
+        insertSlots.push({ index, params: upload, syntheticRow });
+      }
+    }
+
+    for (const slot of refreshSlots) {
+      const refreshed = await tx
+        .update(cloud_agent_pending_uploads)
+        .set({ byte_size: slot.params.byteSize, expires_at: expiresAt })
+        .where(
+          and(
+            eq(cloud_agent_pending_uploads.id, slot.rowId),
+            eq(cloud_agent_pending_uploads.kilo_user_id, kiloUserId),
+            eq(cloud_agent_pending_uploads.message_uuid, slot.params.messageUuid),
+            eq(cloud_agent_pending_uploads.status, 'pending')
+          )
+        )
+        .returning({ object_key: cloud_agent_pending_uploads.object_key });
+      const refreshedKey = refreshed[0]?.object_key;
+      if (refreshedKey !== undefined) {
+        results[slot.index] = { admitted: true, objectKey: refreshedKey };
+      } else {
+        // A concurrent release took it after the count; admit it as new.
+        insertSlots.push({ index: slot.index, params: slot.params });
+      }
+    }
+
+    if (insertSlots.length > 0) {
+      const rows = insertSlots.map(slot => ({
+        id: randomUUID(),
+        kilo_user_id: slot.params.kiloUserId,
+        message_uuid: slot.params.messageUuid,
+        attachment_id: slot.params.attachmentId,
+        object_key: slot.params.objectKey,
+        byte_size: slot.params.byteSize,
+        status: 'pending' as const,
+        expires_at: expiresAt,
+      }));
+      const inserted = await tx
+        .insert(cloud_agent_pending_uploads)
+        .values(rows)
+        .onConflictDoNothing({ target: cloud_agent_pending_uploads.object_key })
+        .returning({ object_key: cloud_agent_pending_uploads.object_key });
+      const insertedKeys = new Set(inserted.map(row => row.object_key));
+      for (const slot of insertSlots) {
+        if (insertedKeys.has(slot.params.objectKey)) {
+          results[slot.index] = { admitted: true, objectKey: slot.params.objectKey };
+        }
+      }
+
+      const conflicted = insertSlots.filter(slot => !insertedKeys.has(slot.params.objectKey));
+      if (conflicted.length > 0) {
+        const freshInserted = await tx
+          .insert(cloud_agent_pending_uploads)
+          .values(
+            conflicted.map(slot => ({
+              id: randomUUID(),
+              kilo_user_id: slot.params.kiloUserId,
+              message_uuid: slot.params.messageUuid,
+              attachment_id: slot.params.attachmentId,
+              object_key: slot.params.freshObjectKey,
+              byte_size: slot.params.byteSize,
+              status: 'pending' as const,
+              expires_at: expiresAt,
+            }))
+          )
+          .onConflictDoNothing({ target: cloud_agent_pending_uploads.object_key })
+          .returning({ object_key: cloud_agent_pending_uploads.object_key });
+        const freshInsertedKeys = new Set(freshInserted.map(row => row.object_key));
+        for (const slot of conflicted) {
+          if (freshInsertedKeys.has(slot.params.freshObjectKey)) {
+            results[slot.index] = { admitted: true, objectKey: slot.params.freshObjectKey };
+          } else {
+            results[slot.index] = {
+              admitted: false,
+              error: pendingUploadConflictRefusal(),
+            };
+            if (slot.syntheticRow) {
+              const syntheticIndex = workingRows.indexOf(slot.syntheticRow);
+              if (syntheticIndex >= 0) workingRows.splice(syntheticIndex, 1);
+            }
+          }
+        }
+      }
+    }
+
+    for (const duplicate of duplicateSlots) {
+      const source = results[duplicate.sourceIndex];
+      if (source?.admitted) {
+        await tx
+          .update(cloud_agent_pending_uploads)
+          .set({ byte_size: duplicate.params.byteSize, expires_at: expiresAt })
+          .where(
+            and(
+              eq(cloud_agent_pending_uploads.kilo_user_id, kiloUserId),
+              eq(cloud_agent_pending_uploads.message_uuid, duplicate.params.messageUuid),
+              eq(cloud_agent_pending_uploads.object_key, source.objectKey),
+              eq(cloud_agent_pending_uploads.status, 'pending')
+            )
+          );
+      }
+      results[duplicate.index] = source ?? {
+        admitted: false,
+        error: pendingUploadConflictRefusal(),
+      };
+    }
+
+    return results.map(
+      result =>
+        result ?? {
+          admitted: false,
+          error: new TRPCError({ code: 'BAD_REQUEST', message: 'Attachment was not admitted' }),
+        }
+    );
+  });
+}
+
+export type UpdatePendingUploadByteSizeParams = {
+  kiloUserId: string;
+  objectKey: string;
+  byteSize: number;
+};
+
+/**
+ * Record the measured body size on an admitted 'pending' row by its owner and
+ * key, without reopening the admission transaction, taking the advisory lock,
+ * or recounting quota.
+ */
+export async function updatePendingUploadByteSize({
+  kiloUserId,
+  objectKey,
+  byteSize,
+}: UpdatePendingUploadByteSizeParams): Promise<void> {
+  if (
+    !Number.isFinite(byteSize) ||
+    byteSize < 0 ||
+    byteSize > CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES
+  ) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message:
+        byteSize > CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES
+          ? 'Attachment exceeds the maximum size'
+          : 'Attachment size is invalid',
+    });
+  }
+  const expiresAt = new Date(Date.now() + CLOUD_AGENT_PENDING_UPLOAD_TTL_MS).toISOString();
+  const updated = await db
+    .update(cloud_agent_pending_uploads)
+    .set({ byte_size: byteSize, expires_at: expiresAt })
+    .where(
+      and(
+        eq(cloud_agent_pending_uploads.kilo_user_id, kiloUserId),
+        eq(cloud_agent_pending_uploads.object_key, objectKey),
+        eq(cloud_agent_pending_uploads.status, 'pending')
+      )
+    )
+    .returning({ id: cloud_agent_pending_uploads.id });
+  if (updated.length === 0) {
+    throw new Error('Pending upload is no longer available');
+  }
+}
+
 export type LinkPendingUploadsResult = {
   /** Object keys this call moved from 'pending' to 'linked', one per row. */
   linkedObjectKeys: string[];

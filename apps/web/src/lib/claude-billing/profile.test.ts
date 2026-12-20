@@ -24,10 +24,12 @@ import {
   getGrantedClaudeBillingConnection,
   insertClaudeBillingProfile,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
+import { resolveConnectionConnector } from '@kilocode/web-shared/lib/ai-gateway/connector';
 import { cleanupRemovedClaudeProfilesForUser } from '@/lib/claude-billing/delete';
-import { ensureClaudeBillingProfile } from './profile';
+import { claudeBillingConnectionState, ensureClaudeBillingProfile } from './profile';
 
 const OWNER = { kind: 'personal', kiloUserId: 'user-1' } as const;
+const ORGANIZATION = { kind: 'organization', organizationId: 'org-1' } as const;
 const USER_ID = 'user-1';
 
 const tx = { execute: jest.fn(async () => undefined) };
@@ -80,5 +82,35 @@ describe('ensureClaudeBillingProfile', () => {
       expect.anything()
     );
     expect(tx.execute).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('claudeBillingConnectionState', () => {
+  const connectedRow = {
+    status: ClaudeBillingConnectionStatus.Connected,
+    created_by: 'connector-1',
+  } as never;
+
+  it('reuses a preloaded gone connector without resolving it again', async () => {
+    await expect(
+      claudeBillingConnectionState(ORGANIZATION, connectedRow, { kind: 'gone' })
+    ).resolves.toBe('reconnect_required');
+    expect(resolveConnectionConnector).not.toHaveBeenCalled();
+  });
+
+  it('reuses a preloaded live connector without resolving it again', async () => {
+    await expect(
+      claudeBillingConnectionState(ORGANIZATION, connectedRow, { kind: 'present' })
+    ).resolves.toBe('connected');
+    expect(resolveConnectionConnector).not.toHaveBeenCalled();
+  });
+
+  it('resolves the connector when none is preloaded', async () => {
+    jest.mocked(resolveConnectionConnector).mockResolvedValue({ kind: 'gone' });
+
+    await expect(claudeBillingConnectionState(ORGANIZATION, connectedRow)).resolves.toBe(
+      'reconnect_required'
+    );
+    expect(resolveConnectionConnector).toHaveBeenCalledWith('connector-1', db);
   });
 });

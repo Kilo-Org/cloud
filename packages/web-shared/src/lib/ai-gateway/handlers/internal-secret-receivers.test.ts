@@ -212,6 +212,15 @@ it('denied-models refuses every bearer for an empty delivered secret', async () 
   expect(await response.json()).toEqual({ error: 'Unauthorized' });
 });
 
+it('denied-models sends a comma bearer through the legacy check outside production', async () => {
+  installServerSecretRead(installedRead);
+  installedRead.mockRejectedValue(new Error(READ_ERROR));
+  const response = await deniedModels(`Bearer ${DELIVERED}, Bearer other`);
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ error: 'Unavailable' });
+  expect(installedRead).toHaveBeenCalledTimes(1);
+});
+
 it('case inference keeps its not-configured answer for an empty delivered secret', async () => {
   installServerSecretRead(installedRead);
   installedRead.mockResolvedValue('');

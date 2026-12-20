@@ -66,8 +66,9 @@ export function createBatchedProviderLookup(
   const batchIds = staticIds === undefined ? undefined : new Set(staticIds);
   let batch: Promise<ReadonlyMap<string, ReadonlySet<string>>> | undefined;
   return modelId => {
+    // Rewritten catalog ids stay outside the static batch whether or not a batch lookup started.
+    if (batchIds && !batchIds.has(modelId)) return getProviderSlugsForModel(modelId);
     if (!batch) {
-      if (batchIds && !batchIds.has(modelId)) return getProviderSlugsForModel(modelId);
       batch =
         staticIds === undefined
           ? (async () => {

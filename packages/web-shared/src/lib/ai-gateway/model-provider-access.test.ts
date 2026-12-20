@@ -1,12 +1,23 @@
 import { beforeEach, describe, expect, it } from '@jest/globals';
-import { resolveModelProviderAccess } from '@kilocode/web-shared/lib/ai-gateway/model-provider-access';
+import {
+  createBatchedProviderLookup,
+  resolveModelProviderAccess,
+} from '@kilocode/web-shared/lib/ai-gateway/model-provider-access';
 import { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import {
   getEffectiveModelDecision,
   type EffectiveModelDecision,
   type EffectiveOrganizationModelPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
+import {
+  getProviderSlugsForModel,
+  getProviderSlugsForModels,
+} from './providers/openrouter/models-by-provider-index.server';
 
+jest.mock('./providers/openrouter/models-by-provider-index.server', () => ({
+  getProviderSlugsForModel: jest.fn(),
+  getProviderSlugsForModels: jest.fn(),
+}));
 jest.mock(
   '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server',
   () => ({
@@ -152,5 +163,70 @@ describe('resolveModelProviderAccess', () => {
     await access({ providerLookup });
 
     expect(getEffectiveModelDecision).toHaveBeenCalledWith(policy, MODEL, providerLookup);
+  });
+});
+
+describe('createBatchedProviderLookup', () => {
+  const batchIds = ['openai/gpt-5', 'anthropic/claude'];
+
+  beforeEach(() => {
+    jest.mocked(getProviderSlugsForModel).mockReset();
+    jest.mocked(getProviderSlugsForModels).mockReset();
+  });
+
+  it('looks up an out-of-batch id directly before the batch starts', async () => {
+    jest.mocked(getProviderSlugsForModel).mockResolvedValue(new Set(['synthetic']));
+    const lookup = createBatchedProviderLookup(batchIds);
+
+    await expect(lookup('synthetic/catalog')).resolves.toEqual(new Set(['synthetic']));
+
+    expect(getProviderSlugsForModels).not.toHaveBeenCalled();
+    expect(getProviderSlugsForModel).toHaveBeenCalledWith('synthetic/catalog');
+  });
+
+  it('looks up an out-of-batch id directly after the batch starts', async () => {
+    let resolveBatch: (map: ReadonlyMap<string, ReadonlySet<string>>) => void = () => {};
+    jest.mocked(getProviderSlugsForModels).mockReturnValue(
+      new Promise<ReadonlyMap<string, ReadonlySet<string>>>(resolve => {
+        resolveBatch = resolve;
+      })
+    );
+    jest.mocked(getProviderSlugsForModel).mockResolvedValue(new Set(['synthetic']));
+    const lookup = createBatchedProviderLookup(batchIds);
+
+    const inBatch = lookup(MODEL);
+    await expect(lookup('synthetic/catalog')).resolves.toEqual(new Set(['synthetic']));
+    expect(getProviderSlugsForModel).toHaveBeenCalledWith('synthetic/catalog');
+
+    resolveBatch(new Map([[MODEL, new Set(['openai'])]]));
+    await expect(inBatch).resolves.toEqual(new Set(['openai']));
+  });
+
+  it('does not make an out-of-batch id inherit a failed batch', async () => {
+    const failedBatch = Promise.reject(new Error('batch unavailable'));
+    failedBatch.catch(() => {});
+    jest.mocked(getProviderSlugsForModels).mockReturnValue(failedBatch);
+    jest.mocked(getProviderSlugsForModel).mockResolvedValue(new Set(['synthetic']));
+    const lookup = createBatchedProviderLookup(batchIds);
+
+    const inBatch = lookup(MODEL);
+    await expect(lookup('synthetic/catalog')).resolves.toEqual(new Set(['synthetic']));
+    await expect(inBatch).rejects.toThrow('batch unavailable');
+  });
+
+  it('uses the batch map for in-batch ids and the single lookup for missing ones', async () => {
+    jest
+      .mocked(getProviderSlugsForModels)
+      .mockResolvedValue(new Map([[MODEL, new Set(['openai'])]]));
+    jest.mocked(getProviderSlugsForModel).mockResolvedValue(new Set(['anthropic']));
+    const lookup = createBatchedProviderLookup(batchIds);
+
+    await expect(Promise.all([lookup(MODEL), lookup('anthropic/claude')])).resolves.toEqual([
+      new Set(['openai']),
+      new Set(['anthropic']),
+    ]);
+    expect(getProviderSlugsForModels).toHaveBeenCalledTimes(1);
+    expect(getProviderSlugsForModels).toHaveBeenCalledWith(batchIds);
+    expect(getProviderSlugsForModel).toHaveBeenCalledWith('anthropic/claude');
   });
 });

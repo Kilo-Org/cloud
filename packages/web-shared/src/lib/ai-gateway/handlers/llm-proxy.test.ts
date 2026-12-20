@@ -7008,9 +7008,14 @@ describe('kilo-auto/efficient classifier billing', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(mockedDeniedAutoRoutingCandidates).toHaveBeenCalledWith(expect.anything(), [
-      'anthropic/claude-haiku-4',
-    ]);
+    expect(mockedDeniedAutoRoutingCandidates).toHaveBeenCalledWith(
+      expect.anything(),
+      ['anthropic/claude-haiku-4'],
+      expect.objectContaining({
+        getDecision: expect.any(Function),
+        providerLookup: expect.any(Function),
+      })
+    );
     expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(PRIMARY_DEFAULT_MODEL);
   });
 
@@ -7987,10 +7992,14 @@ describe('custom routers and signed auto decisions', () => {
       // An organization context scopes the one pool read to that organization, never the member.
       const [poolLookup] = mockedFindDecisionPool.mock.calls;
       expect(poolLookup).toEqual([{ type: 'org', id: 'org-1' }, 'team']);
-      expect(mockedDeniedAutoRoutingCandidates).toHaveBeenCalledWith(expect.anything(), [
-        haiku,
-        'openai/gpt-5-mini',
-      ]);
+      expect(mockedDeniedAutoRoutingCandidates).toHaveBeenCalledWith(
+        expect.anything(),
+        [haiku, 'openai/gpt-5-mini'],
+        expect.objectContaining({
+          getDecision: expect.any(Function),
+          providerLookup: expect.any(Function),
+        })
+      );
       expect(mockedFetchCustomRouterDecision).toHaveBeenCalledWith(
         expect.objectContaining({
           customRouter: { scope: 'org', slug: 'team' },
@@ -8038,10 +8047,14 @@ describe('custom routers and signed auto decisions', () => {
       );
 
       expect(response.status).toBe(200);
-      expect(mockedDeniedAutoRoutingCandidates).toHaveBeenCalledWith(expect.anything(), [
-        haiku,
-        'openai/gpt-5-mini',
-      ]);
+      expect(mockedDeniedAutoRoutingCandidates).toHaveBeenCalledWith(
+        expect.anything(),
+        [haiku, 'openai/gpt-5-mini'],
+        expect.objectContaining({
+          getDecision: expect.any(Function),
+          providerLookup: expect.any(Function),
+        })
+      );
       expect(mockedFetchCustomRouterDecision).toHaveBeenCalledWith(
         expect.objectContaining({ deniedModelIds: ['openai/gpt-5-mini'] })
       );
@@ -8984,7 +8997,11 @@ describe('auto routing with organization gateway settings', () => {
 
       expect(mockedDeniedAutoRoutingCandidates).toHaveBeenCalledWith(
         expect.anything(),
-        expect.arrayContaining([alias, liveTarget, inRegionModel])
+        expect.arrayContaining([alias, liveTarget, inRegionModel]),
+        expect.objectContaining({
+          getDecision: expect.any(Function),
+          providerLookup: expect.any(Function),
+        })
       );
     });
 

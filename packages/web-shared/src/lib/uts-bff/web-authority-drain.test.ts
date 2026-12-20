@@ -9,6 +9,7 @@ import type * as WebAuthorityDrain from './web-authority-drain';
 import {
   createWebAuthoritySender,
   drainWebAuthority,
+  pushCommittedWebAuthority,
   WEB_AUTHORITY_BATCH_SIZE,
   WEB_AUTHORITY_CANDIDATE_WINDOW,
   WEB_AUTHORITY_MAX_CANDIDATE_SCANS,
@@ -19,6 +20,7 @@ const issuer = 'http://127.0.0.1:8800';
 const dueAt = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString();
 const authorityRow = ({
   operationId = randomUUID(),
+  stream = 'user',
   subject,
   sourceVersion,
   due,
@@ -28,6 +30,7 @@ const authorityRow = ({
   attempts = 0,
 }: {
   operationId?: string;
+  stream?: string;
   subject: string;
   sourceVersion: number;
   due: string;
@@ -37,7 +40,7 @@ const authorityRow = ({
   attempts?: number;
 }) => ({
   operation_id: operationId,
-  stream: 'user',
+  stream,
   subject,
   source_version: sourceVersion,
   kind,
@@ -52,10 +55,14 @@ async function loadAuthoritiesWithFakeDb(execute: jest.Mock) {
     work({ execute })
   );
   let loaded!: typeof WebAuthorityDrain;
-  await jest.isolateModulesAsync(async () => {
-    jest.doMock('@kilocode/web-shared/lib/drizzle', () => ({ db: { transaction } }));
-    loaded = await import('./web-authority-drain');
-  });
+  try {
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock('@kilocode/web-shared/lib/drizzle', () => ({ db: { transaction } }));
+      loaded = await import('./web-authority-drain');
+    });
+  } finally {
+    jest.dontMock('@kilocode/web-shared/lib/drizzle');
+  }
   return { module: loaded, transaction };
 }
 
@@ -122,20 +129,23 @@ describe('authority claim candidate selection', () => {
       query.sql.includes('SELECT locked.operation_id, locked.stream, locked.subject')
     );
     expect(cronLock).toBeDefined();
-    expect(cronLock?.sql).toContain('WITH due_window AS MATERIALIZED');
-    expect(cronLock?.sql).toContain('WHERE dead_reason IS NULL AND due_at <= now()');
-    expect(cronLock?.sql).toContain('ORDER BY due_at, operation_id');
+    expect(cronLock?.sql).toContain('WITH urgent_due AS MATERIALIZED');
+    expect(cronLock?.sql).toContain('due_window AS MATERIALIZED');
+    expect(cronLock?.sql).toContain('WHERE q.dead_reason IS NULL AND q.due_at <= now()');
+    expect(cronLock?.sql).toContain('ORDER BY q.due_at, q.operation_id');
     expect(cronLock?.sql).toContain('LIMIT');
     expect(cronLock?.params).toContain(WEB_AUTHORITY_CANDIDATE_WINDOW);
     expect(cronLock?.sql).toContain('selected_subjects AS MATERIALIZED');
-    expect(cronLock?.sql).toContain('page_end.due_at::text AS page_due_at');
     expect(cronLock?.sql).not.toContain('UNION ALL');
     expect(cronLock?.sql).not.toContain('WHERE true AND');
     expect(cronLock?.sql).not.toContain('AS selected(stream, subject)');
+    expect(cronLock?.sql).toContain("stream = 'organization'");
+    expect(cronLock?.sql).toContain('inflight.due_at > now()');
     expect(cronLock?.sql).toContain('source_row.stream = selected.stream');
     expect(cronLock?.sql).toContain('DISTINCT ON (q.stream, q.subject)');
     expect(cronLock?.sql).toContain('NOT EXISTS');
     expect(cronLock?.sql).toContain('security_effect');
+    expect(cronLock?.sql).toContain('(lane.security_effect AND q.lease_id IS NOT NULL)');
     expect(cronLock?.sql).toContain(
       'ORDER BY candidate.urgent DESC, candidate.due_at, candidate.operation_id'
     );
@@ -167,7 +177,7 @@ describe('authority claim candidate selection', () => {
   it('fills a full batch past a burst of due rows for one subject', async () => {
     const hot = randomUUID();
     const ready = Array.from({ length: 20 }, () => randomUUID());
-    const hotRows = WEB_AUTHORITY_CANDIDATE_WINDOW * 2 + 22;
+    const hotRows = WEB_AUTHORITY_MAX_CANDIDATE_SCANS * WEB_AUTHORITY_CANDIDATE_WINDOW + 22;
     fixtureSubjects.push(hot, ...ready);
     await db
       .insert(uts_web_authority_versions)
@@ -204,20 +214,19 @@ describe('authority claim candidate selection', () => {
     expect(sent).toContain(hot);
   });
 
-  it('pages past a multi-page window of subjects blocked by retried predecessors', async () => {
-    const blocked = Array.from({ length: WEB_AUTHORITY_CANDIDATE_WINDOW * 2 + 2 }, () =>
-      randomUUID()
-    );
+  it('reaches ready work past more than the per-transaction scan cap of blocked successors', async () => {
+    const blocked = randomUUID();
     const ready = randomUUID();
-    await seedSubjects([...blocked, ready], 2);
+    await seedSubjects([blocked, ready], 2);
     const older = dueAt(-5 * 60_000);
+    const successorCount = WEB_AUTHORITY_MAX_CANDIDATE_SCANS * WEB_AUTHORITY_CANDIDATE_WINDOW + 2;
     await db
       .insert(uts_web_authority_outbox)
       .values([
-        ...blocked.flatMap(subject => [
-          authorityRow({ subject, sourceVersion: 1, due: dueAt(60 * 60_000) }),
-          authorityRow({ subject, sourceVersion: 2, due: older }),
-        ]),
+        authorityRow({ subject: blocked, sourceVersion: 1, due: dueAt(60 * 60_000) }),
+        ...Array.from({ length: successorCount }, (_, index) =>
+          authorityRow({ subject: blocked, sourceVersion: index + 2, due: older })
+        ),
         authorityRow({ subject: ready, sourceVersion: 2, due: dueAt(-60_000) }),
       ]);
     const sent: string[] = [];
@@ -233,11 +242,43 @@ describe('authority claim candidate selection', () => {
     expect(sent).toEqual([ready]);
   });
 
+  it('does not let retired rows consume the bounded due window', async () => {
+    const retiredSubject = randomUUID();
+    const ready = randomUUID();
+    fixtureSubjects.push(retiredSubject, ready);
+    const retiredCount =
+      WEB_AUTHORITY_BATCH_SIZE * 8 +
+      WEB_AUTHORITY_MAX_CANDIDATE_SCANS * WEB_AUTHORITY_CANDIDATE_WINDOW +
+      1;
+    await db
+      .insert(uts_web_authority_versions)
+      .values([{ stream: 'user', subject: ready, source_version: 1 }]);
+    await db.insert(uts_web_authority_outbox).values([
+      ...Array.from({ length: retiredCount }, (_, index) =>
+        authorityRow({
+          stream: 'organization',
+          subject: retiredSubject,
+          sourceVersion: index + 1,
+          due: dueAt(-2 * 60 * 60_000),
+        })
+      ),
+      authorityRow({ subject: ready, sourceVersion: 1, due: dueAt(-60_000) }),
+    ]);
+    const sent: string[] = [];
+
+    await expect(
+      drainWebAuthority({
+        send: async row => {
+          sent.push(row.subject);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({ enabled: true, claimed: 1, done: 1 });
+    expect(sent).toEqual([ready]);
+  });
+
   it('prioritizes newly due urgent revokes ahead of an older non-urgent backlog', async () => {
-    const backlog = Array.from(
-      { length: WEB_AUTHORITY_CANDIDATE_WINDOW - WEB_AUTHORITY_BATCH_SIZE },
-      () => randomUUID()
-    );
+    const backlog = Array.from({ length: WEB_AUTHORITY_CANDIDATE_WINDOW * 2 }, () => randomUUID());
     const urgent = Array.from({ length: WEB_AUTHORITY_BATCH_SIZE }, () => randomUUID());
     const urgentSubjects = new Set<string>(urgent);
     await seedSubjects([...backlog, ...urgent]);
@@ -271,6 +312,46 @@ describe('authority claim candidate selection', () => {
     });
     expect(sent).toHaveLength(WEB_AUTHORITY_BATCH_SIZE);
     expect(sent.every(row => urgentSubjects.has(row.subject) && row.kind === 'revoke')).toBe(true);
+  });
+
+  it('does not let revokes without a reason sort ahead of urgent revokes', async () => {
+    const urgentOnly = Array.from({ length: WEB_AUTHORITY_BATCH_SIZE / 2 }, () => randomUUID());
+    const mixed = Array.from({ length: WEB_AUTHORITY_BATCH_SIZE / 2 }, () => randomUUID());
+    const reasonlessOnly = Array.from({ length: WEB_AUTHORITY_BATCH_SIZE }, () => randomUUID());
+    await seedSubjects([...urgentOnly, ...mixed, ...reasonlessOnly], 2);
+    const due = dueAt(-60_000);
+    const reasonless = { actor: 'system:proof' };
+    const urgentBody = { actor: 'system:proof', reason: 'access_block' };
+    await db
+      .insert(uts_web_authority_outbox)
+      .values([
+        ...urgentOnly.map(subject =>
+          authorityRow({ subject, sourceVersion: 1, due, kind: 'revoke', body: urgentBody })
+        ),
+        ...mixed.flatMap(subject => [
+          authorityRow({ subject, sourceVersion: 1, due, kind: 'revoke', body: reasonless }),
+          authorityRow({ subject, sourceVersion: 2, due, kind: 'revoke', body: urgentBody }),
+        ]),
+        ...reasonlessOnly.map(subject =>
+          authorityRow({ subject, sourceVersion: 1, due, kind: 'revoke', body: reasonless })
+        ),
+      ]);
+    const sent: { reason?: unknown }[] = [];
+
+    await expect(
+      drainWebAuthority({
+        send: async row => {
+          sent.push({ reason: (row.body as { reason?: unknown }).reason });
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({
+      enabled: true,
+      claimed: WEB_AUTHORITY_BATCH_SIZE,
+      done: WEB_AUTHORITY_BATCH_SIZE,
+    });
+    expect(sent).toHaveLength(WEB_AUTHORITY_BATCH_SIZE);
+    expect(sent.every(row => row.reason === 'access_block')).toBe(true);
   });
 
   it('leases an urgent revoke between older and newer non-urgent bursts within the candidate window', async () => {
@@ -359,17 +440,29 @@ describe('authority claim candidate selection', () => {
 
   it('keeps an in-flight security_effect lane reserved across the bounded preselection', async () => {
     const subject = randomUUID();
+    const operationId = randomUUID();
     await seedSubjects([subject], 2);
     await db.insert(uts_web_authority_outbox).values([
       authorityRow({
+        operationId,
         subject,
         sourceVersion: 1,
+        due: dueAt(-60_000),
+        body: {
+          actor: 'system:proof',
+          primary_email: 'fixture@example.invalid',
+          move: { kind: 'unconfirmed' },
+        },
+        attempts: 1,
+      }),
+      authorityRow({
+        subject,
+        sourceVersion: 2,
         due: dueAt(60_000),
         kind: 'credential-reset',
         leaseId: randomUUID(),
         attempts: 1,
       }),
-      authorityRow({ subject, sourceVersion: 2, due: dueAt(-60_000) }),
     ]);
     const send = jest.fn(async () => ({ state: 'done' as const }));
 
@@ -381,10 +474,16 @@ describe('authority claim candidate selection', () => {
       retry: 0,
       expired: 0,
     });
+    await expect(
+      pushCommittedWebAuthority([operationId], {
+        sender: send,
+        signal: AbortSignal.timeout(5_000),
+      })
+    ).resolves.toBeUndefined();
     expect(send).not.toHaveBeenCalled();
   });
 
-  it('advances keyset pagination cleanly across identical sub-millisecond due_at timestamps', async () => {
+  it('claims ready subjects sharing identical sub-millisecond due_at timestamps', async () => {
     const blocked = Array.from({ length: WEB_AUTHORITY_CANDIDATE_WINDOW * 2 + 2 }, () =>
       randomUUID()
     );
@@ -429,21 +528,18 @@ describe('authority claim candidate selection', () => {
     expect(new Set(sent)).toEqual(new Set([readySameMicro, readyLaterMicro]));
   });
 
-  it('caps sequential cron pagination rounds when full windows yield no claimable subjects', async () => {
+  it('caps sequential cron scans when each window yields only one new claimable subject', async () => {
     const queries: { sql: string; params: unknown[] }[] = [];
-    const cursorDueAt = '2025-01-01 00:00:00.123456+00';
     const execute = jest.fn(async (query: unknown) => {
       const compiled = new PgDialect().sqlToQuery(query as SQL);
       queries.push(compiled);
-      if (compiled.sql.includes('WITH due_window AS MATERIALIZED')) {
+      if (compiled.sql.includes('WITH urgent_due AS MATERIALIZED')) {
         return {
           rows: [
             {
-              operation_id: null,
-              stream: null,
-              subject: null,
-              page_due_at: cursorDueAt,
-              page_operation_id: randomUUID(),
+              operation_id: randomUUID(),
+              stream: 'user',
+              subject: randomUUID(),
               page_count: WEB_AUTHORITY_CANDIDATE_WINDOW,
             },
           ],
@@ -457,9 +553,8 @@ describe('authority claim candidate selection', () => {
       module.drainWebAuthority({ send: jest.fn(async () => ({ state: 'done' as const })) })
     ).resolves.toEqual({ enabled: true, claimed: 0, done: 0, dead: 0, retry: 0, expired: 0 });
 
-    const scans = queries.filter(query => query.sql.includes('WITH due_window AS MATERIALIZED'));
+    const scans = queries.filter(query => query.sql.includes('WITH urgent_due AS MATERIALIZED'));
     expect(scans).toHaveLength(WEB_AUTHORITY_MAX_CANDIDATE_SCANS);
-    expect(scans[1]?.params).toContain(cursorDueAt);
   });
 });
 

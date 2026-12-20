@@ -53,6 +53,12 @@ function ownerFindingPredicate(owner: Owner): SQL {
     : eq(security_findings.owned_by_user_id, owner.id);
 }
 
+function findingStatusPredicate(status: SecurityFindingStatusFilter): SQL {
+  return status === 'closed'
+    ? sql`${security_findings.status} IN ('fixed', 'ignored')`
+    : eq(security_findings.status, status);
+}
+
 function ownerConflictTarget(owner: Owner): SQL {
   return owner.type === 'org'
     ? sql`(${sql.identifier(security_findings.owned_by_organization_id.name)}, ${sql.identifier(security_findings.repo_full_name.name)}, ${sql.identifier(security_findings.source.name)}, ${sql.identifier(security_findings.source_id.name)}) WHERE ${sql.identifier(security_findings.owned_by_organization_id.name)} IS NOT NULL`
@@ -75,53 +81,6 @@ type CreateFindingParams = ParsedSecurityFinding & {
   repoFullName: string;
   slaDueAt?: Date;
 };
-
-export async function createSecurityFinding(params: CreateFindingParams): Promise<string> {
-  try {
-    const owner = toOwner(params.owner);
-
-    const [finding] = await db
-      .insert(security_findings)
-      .values({
-        owned_by_organization_id: owner.type === 'org' ? owner.id : null,
-        owned_by_user_id: owner.type === 'user' ? owner.id : null,
-        platform_integration_id: params.platformIntegrationId || null,
-        repo_full_name: params.repoFullName,
-        source: params.source,
-        source_id: params.source_id,
-        severity: params.severity,
-        ghsa_id: params.ghsa_id,
-        cve_id: params.cve_id,
-        package_name: params.package_name,
-        package_ecosystem: params.package_ecosystem,
-        vulnerable_version_range: params.vulnerable_version_range,
-        patched_version: params.patched_version,
-        manifest_path: params.manifest_path,
-        title: params.title,
-        description: params.description,
-        status: params.status,
-        ignored_reason: params.ignored_reason,
-        ignored_by: params.ignored_by,
-        fixed_at: params.fixed_at,
-        sla_due_at: params.slaDueAt?.toISOString() || null,
-        dependabot_html_url: params.dependabot_html_url,
-        raw_data: params.raw_data,
-        first_detected_at: params.first_detected_at,
-        cwe_ids: params.cwe_ids,
-        cvss_score: params.cvss_score?.toString() || null,
-        dependency_scope: params.dependency_scope,
-      })
-      .returning({ id: security_findings.id });
-
-    return finding.id;
-  } catch (error) {
-    captureException(error, {
-      tags: { operation: 'createSecurityFinding' },
-      extra: { params },
-    });
-    throw error;
-  }
-}
 
 export type UpsertSecurityFindingResult = {
   findingId: string;
@@ -452,22 +411,10 @@ export async function listSecurityFindings(
     } = params;
     const ownerConverted = toOwner(owner);
 
-    const conditions: Array<SQL | undefined> = [];
-
-    if (ownerConverted.type === 'org') {
-      conditions.push(eq(security_findings.owned_by_organization_id, ownerConverted.id));
-    } else {
-      conditions.push(eq(security_findings.owned_by_user_id, ownerConverted.id));
-    }
+    const conditions: Array<SQL | undefined> = [ownerFindingPredicate(ownerConverted)];
 
     if (status) {
-      if (status === 'closed') {
-        conditions.push(
-          or(eq(security_findings.status, 'fixed'), eq(security_findings.status, 'ignored'))
-        );
-      } else {
-        conditions.push(eq(security_findings.status, status));
-      }
+      conditions.push(findingStatusPredicate(status));
     }
     if (severity) {
       conditions.push(eq(security_findings.severity, severity));
@@ -700,22 +647,10 @@ export async function countSecurityFindings(params: {
     const { owner, status, severity, repoFullName } = params;
     const ownerConverted = toOwner(owner);
 
-    const conditions: Array<SQL | undefined> = [];
-
-    if (ownerConverted.type === 'org') {
-      conditions.push(eq(security_findings.owned_by_organization_id, ownerConverted.id));
-    } else {
-      conditions.push(eq(security_findings.owned_by_user_id, ownerConverted.id));
-    }
+    const conditions: Array<SQL | undefined> = [ownerFindingPredicate(ownerConverted)];
 
     if (status) {
-      if (status === 'closed') {
-        conditions.push(
-          or(eq(security_findings.status, 'fixed'), eq(security_findings.status, 'ignored'))
-        );
-      } else {
-        conditions.push(eq(security_findings.status, status));
-      }
+      conditions.push(findingStatusPredicate(status));
     }
     if (severity) {
       conditions.push(eq(security_findings.severity, severity));
@@ -757,26 +692,14 @@ export async function getSecurityFindingsSummary(params: {
     const { owner, repoFullName, status } = params;
     const ownerConverted = toOwner(owner);
 
-    const baseConditions = [];
-
-    if (ownerConverted.type === 'org') {
-      baseConditions.push(eq(security_findings.owned_by_organization_id, ownerConverted.id));
-    } else {
-      baseConditions.push(eq(security_findings.owned_by_user_id, ownerConverted.id));
-    }
+    const baseConditions: SQL[] = [ownerFindingPredicate(ownerConverted)];
 
     if (repoFullName) {
       baseConditions.push(eq(security_findings.repo_full_name, repoFullName));
     }
 
     if (status) {
-      if (status === 'closed') {
-        baseConditions.push(
-          or(eq(security_findings.status, 'fixed'), eq(security_findings.status, 'ignored'))
-        );
-      } else {
-        baseConditions.push(eq(security_findings.status, status));
-      }
+      baseConditions.push(findingStatusPredicate(status));
     }
 
     const [counts] = await db
@@ -837,15 +760,10 @@ export async function getRepositoriesWithFindings(owner: SecurityReviewOwner): P
   try {
     const ownerConverted = toOwner(owner);
 
-    const condition =
-      ownerConverted.type === 'org'
-        ? eq(security_findings.owned_by_organization_id, ownerConverted.id)
-        : eq(security_findings.owned_by_user_id, ownerConverted.id);
-
     const repos = await db
       .selectDistinct({ repo_full_name: security_findings.repo_full_name })
       .from(security_findings)
-      .where(condition);
+      .where(ownerFindingPredicate(ownerConverted));
 
     return repos.map(r => r.repo_full_name);
   } catch (error) {
@@ -902,13 +820,10 @@ export async function getLastSyncTime(params: {
     const syncState = await getSecurityAgentRepositorySyncState(db, ownerConverted, repoFullName);
     if (syncState?.last_succeeded_at) return syncState.last_succeeded_at;
 
-    const findingConditions: SQL[] = [];
-    if (ownerConverted.type === 'org') {
-      findingConditions.push(eq(security_findings.owned_by_organization_id, ownerConverted.id));
-    } else {
-      findingConditions.push(eq(security_findings.owned_by_user_id, ownerConverted.id));
-    }
-    findingConditions.push(eq(security_findings.repo_full_name, repoFullName));
+    const findingConditions: SQL[] = [
+      ownerFindingPredicate(ownerConverted),
+      eq(security_findings.repo_full_name, repoFullName),
+    ];
 
     const result = await db
       .select({ lastSyncedAt: max(security_findings.last_synced_at) })
@@ -933,21 +848,13 @@ export async function getOrphanedRepositoriesWithFindingCounts(params: {
     const { owner, accessibleRepoFullNames } = params;
     const ownerConverted = toOwner(owner);
 
-    const conditions: SQL[] = [];
-
-    if (ownerConverted.type === 'org') {
-      conditions.push(eq(security_findings.owned_by_organization_id, ownerConverted.id));
-    } else {
-      conditions.push(eq(security_findings.owned_by_user_id, ownerConverted.id));
-    }
-
     const reposWithFindings = await db
       .select({
         repoFullName: security_findings.repo_full_name,
         findingCount: count(),
       })
       .from(security_findings)
-      .where(and(...conditions))
+      .where(ownerFindingPredicate(ownerConverted))
       .groupBy(security_findings.repo_full_name);
 
     const orphanedRepos = reposWithFindings.filter(
@@ -977,15 +884,10 @@ export async function deleteFindingsByRepository(params: {
     const { owner, repoFullName } = params;
     const ownerConverted = toOwner(owner);
 
-    const conditions: SQL[] = [];
-
-    if (ownerConverted.type === 'org') {
-      conditions.push(eq(security_findings.owned_by_organization_id, ownerConverted.id));
-    } else {
-      conditions.push(eq(security_findings.owned_by_user_id, ownerConverted.id));
-    }
-
-    conditions.push(eq(security_findings.repo_full_name, repoFullName));
+    const conditions: SQL = and(
+      ownerFindingPredicate(ownerConverted),
+      eq(security_findings.repo_full_name, repoFullName)
+    )!;
 
     const ownerForAudit = toSecurityFindingAuditOwner(ownerConverted);
     const ownerKeyPart = ownerAuditKeyPart(ownerConverted);
@@ -999,17 +901,28 @@ export async function deleteFindingsByRepository(params: {
       let deleted = 0;
 
       for (;;) {
-        const findings = await tx
-          .select()
-          .from(security_findings)
-          .where(and(...conditions))
-          .limit(DELETE_FINDINGS_CHUNK_SIZE);
+        const deletedRows = await tx
+          .delete(security_findings)
+          .where(
+            and(
+              conditions,
+              inArray(
+                security_findings.id,
+                tx
+                  .select({ id: security_findings.id })
+                  .from(security_findings)
+                  .where(conditions)
+                  .limit(DELETE_FINDINGS_CHUNK_SIZE)
+              )
+            )
+          )
+          .returning();
 
-        if (findings.length === 0) break;
+        if (deletedRows.length === 0) break;
 
         await insertSecurityFindingAuditEvents(
           tx,
-          findings.map(finding => ({
+          deletedRows.map(finding => ({
             owner: ownerForAudit,
             finding,
             actor: params.actor,
@@ -1027,22 +940,9 @@ export async function deleteFindingsByRepository(params: {
           }))
         );
 
-        const deletedRows = await tx
-          .delete(security_findings)
-          .where(
-            and(
-              ...conditions,
-              inArray(
-                security_findings.id,
-                findings.map(finding => finding.id)
-              )
-            )
-          )
-          .returning({ id: security_findings.id });
-
         deleted += deletedRows.length;
 
-        if (findings.length < DELETE_FINDINGS_CHUNK_SIZE) break;
+        if (deletedRows.length < DELETE_FINDINGS_CHUNK_SIZE) break;
       }
 
       return deleted;

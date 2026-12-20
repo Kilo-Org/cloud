@@ -158,7 +158,44 @@ export async function POST(request: NextRequest) {
             );
       await db.transaction(async tx => {
         await lockActivityToken(tx, token);
+        // Never mutate or delete another account's Live Activity row, and never
+        // plant a widget tombstone on a token another account follows a session with.
+        const [foreign] = await tx
+          .select({ id: user_activity_tokens.id })
+          .from(user_activity_tokens)
+          .where(
+            and(
+              storedActivityTokenMatches(token),
+              ne(user_activity_tokens.user_id, principal.userId),
+              ne(user_activity_tokens.kind, 'ios_widget')
+            )
+          )
+          .limit(1);
+        if (foreign) {
+          signal.throwIfAborted();
+          await tx
+            .update(user_activity_tokens)
+            .set({
+              organization_id: principal.organizationId,
+              grant_id: grantId,
+              grant_revision: grantRevision,
+              grant_expires_at: grantExpiresAt,
+              retired_at: sql`now()`,
+              operation_sequence: sequence,
+              uts_sid: null,
+            })
+            .where(
+              and(
+                storedActivityTokenMatches(token),
+                eq(user_activity_tokens.user_id, principal.userId),
+                eq(user_activity_tokens.kind, 'ios_widget'),
+                canRetire
+              )
+            );
+          return;
+        }
         await canonicalizeStoredActivityTokens(tx, token);
+        signal.throwIfAborted();
         await tx
           .insert(user_activity_tokens)
           .values({

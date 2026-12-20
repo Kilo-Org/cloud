@@ -2885,6 +2885,30 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
     expect(await activityOwners(activity)).toEqual([{ userId: owner.id }]);
   });
 
+  test('refuses a token another account holds under a legacy spelling', async () => {
+    const owner = await insertTestUser();
+    const other = await insertTestUser();
+    const activity = crypto.randomUUID().replaceAll('-', '');
+    await db.insert(user_activity_tokens).values({
+      user_id: owner.id,
+      token: activity.toUpperCase(),
+      kind: 'android_ongoing',
+      platform: 'android',
+      organization_id: null,
+    });
+
+    const response = await mutate(
+      'user.registerActivityToken',
+      sessionCard(activity, await ownSession(other.id)),
+      await mobileToken(other.id)
+    );
+
+    const [item] = (await response.json()) as BatchItem[];
+    expect(item?.error?.data?.code).toBe('CONFLICT');
+    expect(await activityOwners(activity)).toEqual([]);
+    expect(await activityOwners(activity.toUpperCase())).toEqual([{ userId: owner.id }]);
+  });
+
   test('one account registers its token for the device and several sessions', async () => {
     const owner = await insertTestUser();
     const token = await mobileToken(owner.id);
@@ -2950,19 +2974,29 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
   });
 
   describe('beside the home widget registration', () => {
-    const widgetRegister = (userId: string, widgetToken: string): Promise<Response> => {
+    const widgetRegister = (
+      userId: string,
+      widgetToken: string,
+      overrides: Record<string, unknown> = {},
+      principalOverrides: {
+        grantId?: string | null;
+        grantRevision?: number | null;
+        grantExpiresAt?: number | null;
+      } = {}
+    ): Promise<Response> => {
       mockWidgetPrincipal.mockResolvedValue({
         userId,
         organizationId: null,
         grantId: null,
         grantRevision: null,
         grantExpiresAt: null,
+        ...principalOverrides,
       });
       return widgetPushToken(
         new NextRequest('http://localhost:3000/api/mobile/widgets/push-token', {
           method: 'POST',
           headers: { authorization: 'Bearer synthetic-widget-credential' },
-          body: JSON.stringify({ token: widgetToken, enabled: true }),
+          body: JSON.stringify({ token: widgetToken, enabled: true, ...overrides }),
         })
       );
     };
@@ -2980,6 +3014,335 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
 
       expect(await ownerIds(activity)).toEqual([owner.id]);
       await data(await mutate('user.registerActivityToken', card, ownerToken));
+    });
+
+    test('a widget write refuses a token another account holds under a legacy spelling', async () => {
+      const owner = await insertTestUser();
+      const other = await insertTestUser();
+      const activity = hexToken();
+      await db.insert(user_activity_tokens).values({
+        user_id: owner.id,
+        token: activity.toUpperCase(),
+        kind: 'ios_activity',
+        platform: 'ios',
+        organization_id: null,
+      });
+
+      expect((await widgetRegister(other.id, activity)).status).toBe(409);
+      expect((await widgetRegister(other.id, activity, { sequence: 1 })).status).toBe(409);
+      expect(await ownerIds(activity.toUpperCase())).toEqual([owner.id]);
+      expect(await ownerIds(activity)).toEqual([]);
+    });
+
+    test('a widget write stores a legacy uppercase spelling in canonical form', async () => {
+      const owner = await insertTestUser();
+      const activity = hexToken();
+
+      expect((await widgetRegister(owner.id, activity.toUpperCase())).status).toBe(200);
+      expect(await ownerIds(activity)).toEqual([owner.id]);
+      expect(await ownerIds(activity.toUpperCase())).toEqual([]);
+    });
+
+    test('a widget disable removes a row stored under a legacy spelling', async () => {
+      const owner = await insertTestUser();
+      const activity = hexToken();
+      await db.insert(user_activity_tokens).values({
+        user_id: owner.id,
+        token: activity.toUpperCase(),
+        kind: 'ios_widget',
+        platform: 'ios',
+        organization_id: null,
+      });
+
+      expect((await widgetRegister(owner.id, activity, { enabled: false })).status).toBe(200);
+      expect(await ownerIds(activity.toUpperCase())).toEqual([]);
+    });
+
+    test('a widget write folds duplicate legacy spellings for one installation', async () => {
+      const owner = await insertTestUser();
+      const activity = hexToken();
+      await db.insert(user_activity_tokens).values([
+        {
+          user_id: owner.id,
+          token: activity.toUpperCase(),
+          kind: 'ios_widget',
+          platform: 'ios',
+          organization_id: null,
+          updated_at: '2026-11-28T00:00:02.000Z',
+        },
+        {
+          user_id: owner.id,
+          token: activity,
+          kind: 'ios_widget',
+          platform: 'ios',
+          organization_id: null,
+          updated_at: '2026-11-28T00:00:01.000Z',
+        },
+      ]);
+
+      expect((await widgetRegister(owner.id, activity)).status).toBe(200);
+      const rows = await db
+        .select({ token: user_activity_tokens.token })
+        .from(user_activity_tokens)
+        .where(eq(user_activity_tokens.user_id, owner.id));
+      expect(rows).toEqual([{ token: activity }]);
+    });
+
+    test('a sequenced widget write folds duplicate legacy spellings for one installation', async () => {
+      const owner = await insertTestUser();
+      const activity = hexToken();
+      await db.insert(user_activity_tokens).values([
+        {
+          user_id: owner.id,
+          token: activity.toUpperCase(),
+          kind: 'ios_widget',
+          platform: 'ios',
+          organization_id: null,
+          updated_at: '2026-11-28T00:00:02.000Z',
+        },
+        {
+          user_id: owner.id,
+          token: activity,
+          kind: 'ios_widget',
+          platform: 'ios',
+          organization_id: null,
+          updated_at: '2026-11-28T00:00:01.000Z',
+        },
+      ]);
+
+      expect((await widgetRegister(owner.id, activity, { sequence: 1 })).status).toBe(200);
+      const rows = await db
+        .select({ token: user_activity_tokens.token })
+        .from(user_activity_tokens)
+        .where(eq(user_activity_tokens.user_id, owner.id));
+      expect(rows).toEqual([{ token: activity }]);
+    });
+
+    test('a sequenced widget disable folds duplicate legacy spellings into one tombstone', async () => {
+      const owner = await insertTestUser();
+      const activity = hexToken();
+      await db.insert(user_activity_tokens).values([
+        {
+          user_id: owner.id,
+          token: activity.toUpperCase(),
+          kind: 'ios_widget',
+          platform: 'ios',
+          organization_id: null,
+          updated_at: '2026-11-28T00:00:02.000Z',
+        },
+        {
+          user_id: owner.id,
+          token: activity,
+          kind: 'ios_widget',
+          platform: 'ios',
+          organization_id: null,
+          updated_at: '2026-11-28T00:00:01.000Z',
+        },
+      ]);
+
+      expect(
+        (await widgetRegister(owner.id, activity, { enabled: false, sequence: 1 })).status
+      ).toBe(200);
+      const rows = await db
+        .select({
+          token: user_activity_tokens.token,
+          retiredAt: user_activity_tokens.retired_at,
+        })
+        .from(user_activity_tokens)
+        .where(eq(user_activity_tokens.user_id, owner.id));
+      expect(rows).toEqual([{ token: activity, retiredAt: expect.any(String) }]);
+    });
+
+    test('a grant-bound widget still retires when a legacy duplicate holds a higher sequence', async () => {
+      const owner = await insertTestUser();
+      const activity = hexToken();
+      const grantId = crypto.randomUUID();
+      const grantExpiresAt = Math.floor(Date.now() / 1000) + 3600;
+      await db.insert(user_activity_tokens).values([
+        {
+          user_id: owner.id,
+          token: activity.toUpperCase(),
+          kind: 'ios_widget',
+          platform: 'ios',
+          organization_id: null,
+          operation_sequence: 50,
+          updated_at: '2026-11-28T00:00:02.000Z',
+        },
+        {
+          user_id: owner.id,
+          token: activity,
+          kind: 'ios_widget',
+          platform: 'ios',
+          organization_id: null,
+          grant_id: grantId,
+          grant_revision: 3,
+          grant_expires_at: new Date(grantExpiresAt * 1000).toISOString(),
+          operation_sequence: 1,
+          updated_at: '2026-11-28T00:00:01.000Z',
+        },
+      ]);
+
+      expect(
+        (
+          await widgetRegister(
+            owner.id,
+            activity,
+            { enabled: false, sequence: 2 },
+            { grantId, grantRevision: 3, grantExpiresAt }
+          )
+        ).status
+      ).toBe(200);
+      const rows = await db
+        .select({
+          token: user_activity_tokens.token,
+          grantId: user_activity_tokens.grant_id,
+          operationSequence: user_activity_tokens.operation_sequence,
+          retiredAt: user_activity_tokens.retired_at,
+        })
+        .from(user_activity_tokens)
+        .where(eq(user_activity_tokens.user_id, owner.id));
+      expect(rows).toEqual([
+        {
+          token: activity,
+          grantId,
+          operationSequence: 2,
+          retiredAt: expect.any(String),
+        },
+      ]);
+    });
+
+    test('a newer widget grant still claims when an older grant duplicate holds a higher sequence', async () => {
+      const owner = await insertTestUser();
+      const activity = hexToken();
+      const olderGrantId = crypto.randomUUID();
+      const newerGrantId = crypto.randomUUID();
+      const grantExpiresAt = Math.floor(Date.now() / 1000) + 3600;
+      await db.insert(user_activity_tokens).values([
+        {
+          user_id: owner.id,
+          token: activity.toUpperCase(),
+          kind: 'ios_widget',
+          platform: 'ios',
+          organization_id: null,
+          grant_id: olderGrantId,
+          grant_revision: 1,
+          grant_expires_at: new Date(grantExpiresAt * 1000).toISOString(),
+          operation_sequence: 50,
+          updated_at: '2026-11-28T00:00:02.000Z',
+        },
+        {
+          user_id: owner.id,
+          token: activity,
+          kind: 'ios_widget',
+          platform: 'ios',
+          organization_id: null,
+          grant_id: newerGrantId,
+          grant_revision: 3,
+          grant_expires_at: new Date(grantExpiresAt * 1000).toISOString(),
+          operation_sequence: 1,
+          updated_at: '2026-11-28T00:00:01.000Z',
+        },
+      ]);
+
+      expect(
+        (
+          await widgetRegister(
+            owner.id,
+            activity,
+            { enabled: true, sequence: 2 },
+            { grantId: newerGrantId, grantRevision: 3, grantExpiresAt }
+          )
+        ).status
+      ).toBe(200);
+      const rows = await db
+        .select({
+          token: user_activity_tokens.token,
+          grantId: user_activity_tokens.grant_id,
+          operationSequence: user_activity_tokens.operation_sequence,
+          retiredAt: user_activity_tokens.retired_at,
+        })
+        .from(user_activity_tokens)
+        .where(eq(user_activity_tokens.user_id, owner.id));
+      expect(rows).toEqual([
+        {
+          token: activity,
+          grantId: newerGrantId,
+          operationSequence: 2,
+          retiredAt: null,
+        },
+      ]);
+    });
+
+    test("a sequenced widget disable leaves another account's session activity untouched and adds no tombstone", async () => {
+      const owner = await insertTestUser();
+      const other = await insertTestUser();
+      const activity = hexToken();
+      const sessionId = await ownSession(owner.id);
+      await db.insert(user_activity_tokens).values({
+        user_id: owner.id,
+        token: activity.toUpperCase(),
+        kind: 'ios_session_activity',
+        platform: 'ios',
+        organization_id: null,
+        session_id: sessionId,
+      });
+
+      expect(
+        (await widgetRegister(other.id, activity, { enabled: false, sequence: 1 })).status
+      ).toBe(200);
+      expect(await ownerIds(activity.toUpperCase())).toEqual([owner.id]);
+      expect(await ownerIds(activity)).toEqual([]);
+    });
+
+    test("a sequenced widget disable retires only its own widget row beside another account's Live Activity", async () => {
+      const owner = await insertTestUser();
+      const other = await insertTestUser();
+      const activity = hexToken();
+      const otherGrantId = crypto.randomUUID();
+      const grantExpiresAt = Math.floor(Date.now() / 1000) + 3600;
+      await db.insert(user_activity_tokens).values([
+        {
+          user_id: owner.id,
+          token: activity.toUpperCase(),
+          kind: 'ios_activity',
+          platform: 'ios',
+          organization_id: null,
+        },
+        {
+          user_id: other.id,
+          token: activity,
+          kind: 'ios_widget',
+          platform: 'ios',
+          organization_id: null,
+          grant_id: otherGrantId,
+          grant_revision: 3,
+          grant_expires_at: new Date(grantExpiresAt * 1000).toISOString(),
+          operation_sequence: 1,
+        },
+      ]);
+
+      expect(
+        (
+          await widgetRegister(
+            other.id,
+            activity,
+            { enabled: false, sequence: 2 },
+            { grantId: otherGrantId, grantRevision: 3, grantExpiresAt }
+          )
+        ).status
+      ).toBe(200);
+      expect(await ownerIds(activity.toUpperCase())).toEqual([owner.id]);
+      const otherRows = await db
+        .select({
+          token: user_activity_tokens.token,
+          operationSequence: user_activity_tokens.operation_sequence,
+          retiredAt: user_activity_tokens.retired_at,
+        })
+        .from(user_activity_tokens)
+        .where(eq(user_activity_tokens.user_id, other.id));
+      expect(otherRows).toEqual([
+        { token: activity, operationSequence: 2, retiredAt: expect.any(String) },
+      ]);
     });
 
     test("a scoped Live Activity registration refuses a token another account's widget holds", async () => {

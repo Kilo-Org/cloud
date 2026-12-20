@@ -2387,7 +2387,7 @@ describe('user router - register activity token', () => {
       const caller = await createCallerForUser(tokenUser.id);
       await expect(
         caller.user.registerActivityToken({
-          token: `../device/${apnsToken('victim-token')}`,
+          token: `../device/${apnsToken('other-token')}`,
           kind: kind as 'ios_push_to_start' | 'ios_activity' | 'ios_session_activity',
           platform: 'ios',
           organizationId: null,
@@ -2401,6 +2401,47 @@ describe('user router - register activity token', () => {
       expect(rows).toHaveLength(0);
     }
   );
+
+  it.each([
+    { label: 'short', token: 'a'.repeat(31) },
+    { label: 'long', token: 'b'.repeat(513) },
+  ])('rejects a $label APNs token outside the allowed length', async ({ token }) => {
+    const caller = await createCallerForUser(tokenUser.id);
+    await expect(
+      caller.user.registerActivityToken({
+        token,
+        kind: 'ios_activity',
+        platform: 'ios',
+        organizationId: null,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    const rows = await db
+      .select()
+      .from(user_activity_tokens)
+      .where(eq(user_activity_tokens.user_id, tokenUser.id));
+    expect(rows).toHaveLength(0);
+  });
+
+  it('accepts APNs tokens at both allowed length boundaries', async () => {
+    const caller = await createCallerForUser(tokenUser.id);
+    const shortest = 'c'.repeat(32);
+    const longest = 'd'.repeat(512);
+
+    for (const token of [shortest, longest]) {
+      await caller.user.registerActivityToken({
+        token,
+        kind: 'ios_push_to_start',
+        platform: 'ios',
+        organizationId: null,
+      });
+    }
+
+    const stored = await db
+      .select({ token: user_activity_tokens.token })
+      .from(user_activity_tokens)
+      .where(eq(user_activity_tokens.user_id, tokenUser.id));
+    expect(stored.map(row => row.token).sort()).toEqual([shortest, longest].sort());
+  });
 
   it('canonicalizes uppercase APNs tokens for registration, lookup, and unregistration', async () => {
     const caller = await createCallerForUser(tokenUser.id);
@@ -2470,6 +2511,52 @@ describe('user router - register activity token', () => {
     expect(remaining).toEqual([]);
   });
 
+  it('folds a legacy spelling on registration without losing a grant-bound row', async () => {
+    const caller = await createCallerForUser(tokenUser.id);
+    const token = apnsToken('grant-owned-legacy-token');
+    await db.insert(user_activity_tokens).values([
+      {
+        user_id: tokenUser.id,
+        token: token.toUpperCase(),
+        kind: 'ios_push_to_start',
+        platform: 'ios',
+        organization_id: null,
+        grant_id: 'grant-legacy-owner',
+        grant_revision: 5,
+        operation_sequence: 4,
+        updated_at: '2026-11-28T00:00:01.000Z',
+      },
+      {
+        user_id: tokenUser.id,
+        token,
+        kind: 'ios_push_to_start',
+        platform: 'ios',
+        organization_id: null,
+        operation_sequence: 99,
+        updated_at: '2026-11-28T00:00:02.000Z',
+      },
+    ]);
+
+    await caller.user.registerActivityToken({
+      token,
+      kind: 'ios_push_to_start',
+      platform: 'ios',
+      organizationId: null,
+    });
+
+    const rows = await db
+      .select()
+      .from(user_activity_tokens)
+      .where(eq(user_activity_tokens.user_id, tokenUser.id));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      token,
+      grant_id: 'grant-legacy-owner',
+      grant_revision: 5,
+      operation_sequence: 4,
+    });
+  });
+
   it('canonicalizes non-iOS hexadecimal tokens consistently', async () => {
     const caller = await createCallerForUser(tokenUser.id);
     const token = apnsToken('android-hex-token');
@@ -2498,6 +2585,81 @@ describe('user router - register activity token', () => {
       .from(user_activity_tokens)
       .where(eq(user_activity_tokens.user_id, tokenUser.id));
     expect(remaining).toEqual([]);
+  });
+
+  it('leaves non-hex activity tokens unchanged across registration, lookup, and unregistration', async () => {
+    const caller = await createCallerForUser(tokenUser.id);
+    const token = `Legacy-Android-${crypto.randomUUID()}`;
+
+    await caller.user.registerActivityToken({
+      token,
+      kind: 'android_ongoing',
+      platform: 'android',
+      organizationId: null,
+    });
+
+    const stored = await db
+      .select({ token: user_activity_tokens.token })
+      .from(user_activity_tokens)
+      .where(eq(user_activity_tokens.user_id, tokenUser.id));
+    expect(stored).toEqual([{ token }]);
+
+    const lookup = await caller.user.lookupDeliveryRegistrations({
+      activityTokens: [token],
+    });
+    expect(lookup.activity.map(row => row.token)).toEqual([token]);
+
+    await caller.user.unregisterActivityToken({ token });
+    const remaining = await db
+      .select({ token: user_activity_tokens.token })
+      .from(user_activity_tokens)
+      .where(eq(user_activity_tokens.user_id, tokenUser.id));
+    expect(remaining).toEqual([]);
+  });
+
+  it('matches non-hex activity tokens only by their exact spelling', async () => {
+    const caller = await createCallerForUser(tokenUser.id);
+    const token = `Legacy-Android-${crypto.randomUUID()}`;
+    const differentlyCased = token.toLowerCase();
+
+    await caller.user.registerActivityToken({
+      token,
+      kind: 'android_ongoing',
+      platform: 'android',
+      organizationId: null,
+    });
+
+    const lookup = await caller.user.lookupDeliveryRegistrations({
+      activityTokens: [differentlyCased],
+    });
+    expect(lookup.activity).toEqual([]);
+
+    await caller.user.unregisterActivityToken({ token: differentlyCased });
+    const remaining = await db
+      .select({ token: user_activity_tokens.token })
+      .from(user_activity_tokens)
+      .where(eq(user_activity_tokens.user_id, tokenUser.id));
+    expect(remaining).toEqual([{ token }]);
+  });
+
+  it('looks up hex and non-hex activity tokens together', async () => {
+    const caller = await createCallerForUser(tokenUser.id);
+    const hexToken = apnsToken('mixed-lookup-hex');
+    const otherToken = `Legacy-Android-${crypto.randomUUID()}`;
+
+    for (const token of [hexToken, otherToken]) {
+      await caller.user.registerActivityToken({
+        token,
+        kind: 'android_ongoing',
+        platform: 'android',
+        organizationId: null,
+      });
+    }
+
+    const lookup = await caller.user.lookupDeliveryRegistrations({
+      activityTokens: [hexToken.toUpperCase(), otherToken],
+    });
+    expect(lookup.activity.map(row => row.token).sort()).toEqual([hexToken, otherToken].sort());
   });
 
   it('replaces the previous live ios_activity row for the same scope', async () => {

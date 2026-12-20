@@ -81,7 +81,8 @@ function outranksStoredActivityTokenRow(
 /**
  * Fold legacy mixed-case spellings of one hex token into its canonical lowercase form.
  * One row survives per session: a grant-bound row beats a legacy row, a tombstone keeps
- * its ownership state, and the surviving row keeps the highest operation sequence seen.
+ * its ownership state, and the surviving row keeps the highest operation sequence seen
+ * for its own grant.
  */
 export async function canonicalizeStoredActivityTokens(
   tx: DrizzleTransaction,
@@ -119,14 +120,18 @@ export async function canonicalizeStoredActivityTokens(
   const removedIds: string[] = [];
   const updates: Array<{ id: string; maxSequence: number }> = [];
   for (const group of sessions.values()) {
-    let survivor = group[0]!;
-    let maxSequence = survivor.operationSequence;
+    const first = group[0];
+    if (first === undefined) continue;
+    let survivor = first;
     for (const row of group.slice(1)) {
       if (outranksStoredActivityTokenRow(row, survivor)) survivor = row;
-      if (row.operationSequence > maxSequence) maxSequence = row.operationSequence;
     }
+    let maxSequence = survivor.operationSequence;
     for (const row of group) {
       if (row.id !== survivor.id) removedIds.push(row.id);
+      if (row.grantId === survivor.grantId && row.operationSequence > maxSequence) {
+        maxSequence = row.operationSequence;
+      }
     }
     if (survivor.token !== canonical || survivor.operationSequence < maxSequence) {
       updates.push({ id: survivor.id, maxSequence });

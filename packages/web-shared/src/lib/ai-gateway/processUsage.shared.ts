@@ -6,6 +6,7 @@ import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { OPENROUTER_BYOK_COST_MULTIPLIER } from '@kilocode/web-shared/lib/ai-gateway/processUsage.constants';
+import { isErrorFinishReason } from '@kilocode/web-shared/lib/ai-gateway/finishReason';
 import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type {
   JustTheCostsUsageStats,
@@ -707,6 +708,93 @@ export async function drainSseStream(
     malformedEventCount,
     timing: responseTiming(firstOutputAt, finalEventAt, requestStartedAt),
   };
+}
+
+/** Mutable parser state read once the stream has been drained. */
+export type SseUsageStreamState = {
+  messageId: string | null;
+  model: string | null;
+  responseContent: string;
+  reportedError: boolean;
+  inference_provider: string | null;
+  finish_reason: unknown;
+  hasUsage: boolean;
+};
+
+const SSE_USAGE_STREAM_APIS = {
+  generate_content: 'Generate Content',
+  messages: 'Messages',
+  responses: 'Responses',
+} as const;
+
+export type SseUsageStreamApi = keyof typeof SSE_USAGE_STREAM_APIS;
+
+export function createSseUsageStreamState(statusCode: number): SseUsageStreamState {
+  return {
+    messageId: null,
+    model: null,
+    responseContent: '',
+    reportedError: statusCode >= 400,
+    inference_provider: null,
+    finish_reason: null,
+    hasUsage: false,
+  };
+}
+
+/** Ends the request span, drains the stream, warns on missing usage, and returns core props. */
+export async function processSseUsageStream(
+  api: SseUsageStreamApi,
+  stream: ReadableStream<Uint8Array>,
+  onEvent: (event: EventSourceMessage) => boolean,
+  openrouterRequestSpan: Span | undefined,
+  context: {
+    kiloUserId: string;
+    provider: ProviderType;
+    statusCode: number;
+    requestStartedAt: number | undefined;
+  },
+  state: SseUsageStreamState
+): Promise<NotYetCostedUsageStats> {
+  const { kiloUserId, provider, statusCode, requestStartedAt } = context;
+  openrouterRequestSpan?.end();
+  const streamProcessingSpan = startInactiveSpan({
+    name: `${api.replace('_', '-')}-stream-processing`,
+    op: 'performance',
+  });
+  const { wasAborted, malformedEventCount, timing } = await drainSseStream(
+    stream,
+    onEvent,
+    streamProcessingSpan,
+    requestStartedAt,
+    `${api}.time_to_first_token_ms`,
+    () => ({ kiloUserId, provider, messageId: state.messageId, model: state.model })
+  );
+
+  if (!state.reportedError && !state.hasUsage) {
+    captureMessage(`SUSPICIOUS: No usage in ${SSE_USAGE_STREAM_APIS[api]} API stream`, {
+      level: 'warning',
+      tags: { source: `${api}_usage_processing` },
+      extra: { kiloUserId, provider, messageId: state.messageId, model: state.model },
+    });
+  }
+
+  return {
+    messageId: state.messageId,
+    hasError:
+      state.reportedError ||
+      wasAborted ||
+      malformedEventCount > 0 ||
+      isErrorFinishReason(state.finish_reason),
+    model: state.model,
+    responseContent: state.responseContent,
+    inference_provider: state.inference_provider,
+    finish_reason: state.finish_reason,
+    latency: timing.latency,
+    generation_time: timing.generation_time,
+    streamed: true,
+    cancelled: null,
+    status_code: statusCode,
+  } satisfies NotYetCostedUsageStats;
 }
 
 /** The parsed JSON of a response body, or why the body is not JSON. */

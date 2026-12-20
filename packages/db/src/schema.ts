@@ -9049,6 +9049,15 @@ export const github_branch_pull_requests = pgTable(
       .on(table.git_url, table.git_branch)
       .where(isNotNull(table.pr_number))
       .concurrently(),
+    // Tenant-scoped workspace branch lookups avoid scanning shared (git_url, git_branch) entries.
+    index('IDX_github_branch_prs_org_url_branch')
+      .on(table.owned_by_organization_id, table.git_url, table.git_branch)
+      .where(sql`${table.pr_number} IS NOT NULL AND ${table.owned_by_organization_id} IS NOT NULL`)
+      .concurrently(),
+    index('IDX_github_branch_prs_user_url_branch')
+      .on(table.owned_by_user_id, table.git_url, table.git_branch)
+      .where(sql`${table.pr_number} IS NOT NULL AND ${table.owned_by_user_id} IS NOT NULL`)
+      .concurrently(),
     // GitHub check_run/status webhooks match a cached PR by repository head SHA
     // under FOR UPDATE without scanning every PR cached for the repository.
     index('IDX_github_branch_prs_url_head_sha')

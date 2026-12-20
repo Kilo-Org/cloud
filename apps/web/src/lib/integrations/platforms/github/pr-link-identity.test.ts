@@ -73,6 +73,16 @@ describe('normalizeRepoUrl / parseRepoReference', () => {
     }
   });
 
+  it('rejects GitHub owner/repo values outside the GitHub name charset', () => {
+    for (const value of [
+      'https://github.com/acme.corp/repo',
+      'https://github.com/kilo/repo[1]',
+      'git@github.com:acme corp/repo.git',
+    ]) {
+      expect(parseRepoReference(value)).toBeNull();
+    }
+  });
+
   it('compares only matching host + owner + repo', () => {
     expect(repoReferencesMatch('https://github.com/Kilo/Repo', 'kilo/repo')).toBe(true);
     expect(
@@ -137,6 +147,25 @@ describe('parsePullRequestUrl / pullRequestUrlMatchesRepo', () => {
     ]) {
       expect(parsePullRequestUrl(value)).toBeNull();
     }
+  });
+
+  it('rejects GitHub owner/repo values outside the GitHub name charset', () => {
+    for (const value of [
+      'https://github.com/acme.corp/repo/pull/7',
+      'https://github.com/kilo/repo[1]/pull/7',
+      'https://github.com/kilo/re%20po/pull/7',
+    ]) {
+      expect(parsePullRequestUrl(value)).toBeNull();
+    }
+  });
+
+  it('requires a safe-integer PR number for every URL form', () => {
+    expect(parsePullRequestUrl('https://github.com/kilo/repo/pull/9007199254740992')).toBeNull();
+    expect(parsePullRequestUrl('github.com/kilo/repo/pull/9007199254740992')).toBeNull();
+    expect(parsePullRequestUrl('kilo/repo/pull/9007199254740992')).toBeNull();
+    expect(parsePullRequestUrl('https://github.com/kilo/repo/pull/9007199254740991')?.number).toBe(
+      9007199254740991
+    );
   });
 
   it('matches only a PR URL whose owner/repo is the session repository', () => {

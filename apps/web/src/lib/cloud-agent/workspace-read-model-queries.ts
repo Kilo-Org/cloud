@@ -4,6 +4,11 @@ import { sql, type SQL } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { cloud_agent_worktrees } from '@kilocode/db/schema';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
+import {
+  workspacePullRequestCandidateConditionSql,
+  workspacePullRequestRankOrder,
+  workspacePullRequestTenantConditionSql,
+} from '@kilocode/worker-utils';
 import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
 import { encodePercentEncodedSegments } from '@kilocode/app-shared/percent-encoded-segments';
 import { TRPCError } from '@trpc/server';
@@ -117,6 +122,13 @@ function directoryCtes(scope: WorkspaceReadScope, worktreeIds?: readonly string[
   if (!worktreeIds)
     return sql`scoped_workspaces AS (${scopedDirectory(scope)}),
     workspace_directory AS (SELECT ${scopedDirectoryColumns} FROM scoped_workspaces)`;
+  const cachedPrTenantCondition = workspacePullRequestTenantConditionSql({
+    ownedByOrganizationId: sql.raw('owned_by_organization_id'),
+    ownedByUserId: sql.raw('owned_by_user_id'),
+    organizationId:
+      scope.organizationId === null ? sql.raw('NULL::uuid') : sql`${scope.organizationId}::uuid`,
+    userId: sql`${scope.userId}::text`,
+  });
   return sql`scoped_workspaces AS MATERIALIZED (${scopedDirectory(scope)}),
     workspace_seeds AS (
       SELECT w.worktree_id, coalesce(w.git_url, visible.git_url) AS git_url
@@ -156,13 +168,13 @@ function directoryCtes(scope: WorkspaceReadScope, worktreeIds?: readonly string[
     workspace_pr_base_refs AS (
       SELECT git_url, pr_base_ref AS branch FROM github_branch_pull_requests
       WHERE pr_number IS NOT NULL AND pr_base_ref IS NOT NULL
-        AND ${scope.organizationId === null ? sql`owned_by_user_id = ${scope.userId}` : sql`owned_by_organization_id = ${scope.organizationId}::uuid`}
+        AND ${cachedPrTenantCondition}
         AND git_url IN (SELECT git_url FROM workspace_seeds)
     ),
     workspace_inferred_branches AS (
       SELECT git_url, git_branch AS branch FROM github_branch_pull_requests
       WHERE pr_number IS NOT NULL
-        AND ${scope.organizationId === null ? sql`owned_by_user_id = ${scope.userId}` : sql`owned_by_organization_id = ${scope.organizationId}::uuid`}
+        AND ${cachedPrTenantCondition}
         AND git_url IN (SELECT git_url FROM workspace_seeds)
       UNION
       SELECT git_url, branch FROM workspace_pr_base_refs
@@ -255,12 +267,25 @@ const workspacePrFields = sql`pr_url, pr_number, pr_state, pr_title, pr_head_sha
   stack_number, stack_position, stack_size`;
 
 function workspacePrQuery(fields: SQL) {
+  const [stateRank, numberRank] = workspacePullRequestRankOrder({
+    prState: sql.raw('pr_state'),
+    prNumber: sql.raw('pr_number'),
+  });
   return sql`SELECT ${fields}
   FROM github_branch_pull_requests
-  WHERE git_url = w.git_url AND git_branch = w.git_branch AND pr_number IS NOT NULL
-    AND ((w.organization_id IS NULL AND owned_by_user_id = w.kilo_user_id)
-      OR owned_by_organization_id = w.organization_id)
-  ORDER BY (pr_state IN ('open', 'draft')) DESC, pr_number DESC LIMIT 1`;
+  WHERE git_url = w.git_url AND git_branch = w.git_branch
+    AND ${workspacePullRequestCandidateConditionSql({
+      prNumber: sql.raw('pr_number'),
+      prUrl: sql.raw('pr_url'),
+      prLastSyncedAt: sql.raw('pr_last_synced_at'),
+    })}
+    AND ${workspacePullRequestTenantConditionSql({
+      ownedByOrganizationId: sql.raw('owned_by_organization_id'),
+      ownedByUserId: sql.raw('owned_by_user_id'),
+      organizationId: sql.raw('w.organization_id'),
+      userId: sql.raw('w.kilo_user_id'),
+    })}
+  ORDER BY ${stateRank}, ${numberRank} LIMIT 1`;
 }
 
 export function workspaceDirectoryQuery(

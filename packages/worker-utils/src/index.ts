@@ -331,3 +331,34 @@ export {
   scheduleAlarmAt,
 } from './durable-object-alarm.js';
 export type { AlarmStorage } from './durable-object-alarm.js';
+
+export {
+  PR_REVIEW_DECISIONS,
+  PR_STATES,
+  isPrReviewDecisionPending,
+  normalizePrHeadSha,
+  normalizePrReviewDecision,
+  normalizePrState,
+  normalizePrTimestamp,
+  normalizeRepoUrl,
+  parseGitHubPrUrl,
+  parseGitHubRepositoryUrl,
+  parsePullRequestUrl,
+  parseRepoReference,
+  pullRequestUrlMatchesRepo,
+  repoReferencesMatch,
+} from '@kilocode/app-shared/cloud-agent';
+export type {
+  NormalizedRepo,
+  ParsedPullRequestUrl,
+  PrReviewDecision,
+  PrState,
+} from '@kilocode/app-shared/cloud-agent';
+
+export {
+  WORKSPACE_PULL_REQUEST_OPEN_STATES,
+  workspacePullRequestCandidateConditionSql,
+  workspacePullRequestIsOpenSql,
+  workspacePullRequestRankOrder,
+  workspacePullRequestTenantConditionSql,
+} from './workspace-pull-request.js';

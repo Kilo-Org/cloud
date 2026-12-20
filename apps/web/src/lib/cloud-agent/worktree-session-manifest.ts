@@ -19,6 +19,11 @@ import {
   parentOrganizationsTable,
   parentOrganizationMembershipsTable,
 } from '@kilocode/worker-utils/organization-membership';
+import {
+  workspacePullRequestCandidateConditionSql,
+  workspacePullRequestRankOrder,
+  workspacePullRequestTenantConditionSql,
+} from '@kilocode/worker-utils';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 
@@ -214,17 +219,26 @@ export async function readWorkspacePullRequests(
     .where(
       and(
         inArray(github_branch_pull_requests.git_url, urls),
-        isNotNull(github_branch_pull_requests.pr_number),
-        scope.organizationId === null
-          ? eq(github_branch_pull_requests.owned_by_user_id, scope.userId)
-          : eq(github_branch_pull_requests.owned_by_organization_id, scope.organizationId)
+        workspacePullRequestCandidateConditionSql({
+          prNumber: github_branch_pull_requests.pr_number,
+          prUrl: github_branch_pull_requests.pr_url,
+          prLastSyncedAt: github_branch_pull_requests.pr_last_synced_at,
+        }),
+        workspacePullRequestTenantConditionSql({
+          ownedByOrganizationId: github_branch_pull_requests.owned_by_organization_id,
+          ownedByUserId: github_branch_pull_requests.owned_by_user_id,
+          organizationId: sql`${scope.organizationId}::uuid`,
+          userId: sql`${scope.userId}::text`,
+        })
       )
     )
     .orderBy(
       asc(github_branch_pull_requests.git_url),
       asc(github_branch_pull_requests.git_branch),
-      sql`${github_branch_pull_requests.pr_state} IN ('open', 'draft') DESC`,
-      desc(github_branch_pull_requests.pr_number)
+      ...workspacePullRequestRankOrder({
+        prState: github_branch_pull_requests.pr_state,
+        prNumber: github_branch_pull_requests.pr_number,
+      })
     );
 
   const wanted = new Set(

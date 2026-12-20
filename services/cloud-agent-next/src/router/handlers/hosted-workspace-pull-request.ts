@@ -3,9 +3,15 @@ import type {
   CloudAgentWorktreeId,
 } from '@kilocode/session-ingest-contracts';
 import { github_branch_pull_requests } from '@kilocode/db/schema';
+import {
+  parseGitHubRepositoryUrl,
+  workspacePullRequestCandidateConditionSql,
+  workspacePullRequestRankOrder,
+  workspacePullRequestTenantConditionSql,
+} from '@kilocode/worker-utils';
 import { normalizeGitUrl } from '@kilocode/worker-utils/normalize-git-url';
 import { resolveGitHubEgressRouteForOrganization } from '@kilocode/worker-utils/github-egress-route';
-import { and, desc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { getPgDb } from '../../db/pg.js';
 import { resolveCloudAgentGitHubAuthForRepo } from '../../services/git-token-service-client.js';
@@ -149,11 +155,9 @@ type PullRequestRevalidation =
 function parseGitHubRepository(
   gitUrl: string
 ): { owner: string; repo: string; repoFullName: string } | null {
-  const match = /^https:\/\/github\.com\/([^/]+)\/([^/]+)$/.exec(normalizeGitUrl(gitUrl));
-  if (!match) return null;
-  const [, owner, repo] = match;
-  if (!owner || !repo) return null;
-  return { owner, repo, repoFullName: `${owner}/${repo}` };
+  const parsed = parseGitHubRepositoryUrl(normalizeGitUrl(gitUrl));
+  if (parsed === null) return null;
+  return { ...parsed, repoFullName: `${parsed.owner}/${parsed.repo}` };
 }
 
 async function githubRequest(
@@ -330,8 +334,8 @@ async function revalidateLinkedPullRequest(
 
 function isWorkspacePullRequestRow(
   row: { pr_number: number | null; pr_url: string | null } | undefined
-): row is { pr_number: number; pr_url: string | null } {
-  return row !== undefined && row.pr_number !== null;
+): row is { pr_number: number; pr_url: string } {
+  return row !== undefined && row.pr_number !== null && row.pr_url !== null;
 }
 
 async function findCachedWorkspacePullRequest(
@@ -342,16 +346,12 @@ async function findCachedWorkspacePullRequest(
     return null;
   }
   const gitUrl = normalizeGitUrl(workspace.gitUrl);
-  const tenant =
-    workspace.organizationId === null
-      ? and(
-          isNull(github_branch_pull_requests.owned_by_organization_id),
-          eq(github_branch_pull_requests.owned_by_user_id, workspace.userId)
-        )
-      : and(
-          eq(github_branch_pull_requests.owned_by_organization_id, workspace.organizationId),
-          isNull(github_branch_pull_requests.owned_by_user_id)
-        );
+  const tenant = workspacePullRequestTenantConditionSql({
+    ownedByOrganizationId: github_branch_pull_requests.owned_by_organization_id,
+    ownedByUserId: github_branch_pull_requests.owned_by_user_id,
+    organizationId: sql`${workspace.organizationId}::uuid`,
+    userId: sql`${workspace.userId}::text`,
+  });
   const [row] = await getPgDb(ctx.env)
     .select({
       pr_number: github_branch_pull_requests.pr_number,
@@ -363,14 +363,19 @@ async function findCachedWorkspacePullRequest(
       and(
         eq(github_branch_pull_requests.git_url, gitUrl),
         eq(github_branch_pull_requests.git_branch, workspace.gitBranch),
-        tenant,
-        isNotNull(github_branch_pull_requests.pr_number),
-        isNotNull(github_branch_pull_requests.pr_last_synced_at)
+        workspacePullRequestCandidateConditionSql({
+          prNumber: github_branch_pull_requests.pr_number,
+          prUrl: github_branch_pull_requests.pr_url,
+          prLastSyncedAt: github_branch_pull_requests.pr_last_synced_at,
+        }),
+        tenant
       )
     )
     .orderBy(
-      sql`${github_branch_pull_requests.pr_state} IN ('open', 'draft') DESC`,
-      desc(github_branch_pull_requests.pr_number)
+      ...workspacePullRequestRankOrder({
+        prState: github_branch_pull_requests.pr_state,
+        prNumber: github_branch_pull_requests.pr_number,
+      })
     )
     .limit(1);
   return isWorkspacePullRequestRow(row) ? row : null;

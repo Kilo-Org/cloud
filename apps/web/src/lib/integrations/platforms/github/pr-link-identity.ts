@@ -26,176 +26,25 @@
  * refresh path, and tests without I/O.
  */
 
-const FALLBACK_HOST = 'github.com';
+import {
+  normalizeRepoUrl,
+  parsePullRequestUrl,
+  parseRepoReference,
+  pullRequestUrlMatchesRepo,
+  repoReferencesMatch,
+  type NormalizedRepo,
+  type ParsedPullRequestUrl,
+} from '@kilocode/app-shared/cloud-agent';
 
-/** A repository reference reduced to a comparison key. */
-export type NormalizedRepo = {
-  /** Lower-cased host, for example `github.com`. */
-  host: string;
-  /** Lower-cased owner (user or organization). */
-  owner: string;
-  /** Lower-cased repository name. */
-  repo: string;
-  /** `owner/repo`, lower-cased. */
-  fullName: string;
-  /** Canonical `https://host/owner/repo`. */
-  url: string;
-  /** `${host}/${owner}/${repo}`, lower-cased. The comparison key. */
-  key: string;
+export {
+  normalizeRepoUrl,
+  parsePullRequestUrl,
+  parseRepoReference,
+  pullRequestUrlMatchesRepo,
+  repoReferencesMatch,
+  type NormalizedRepo,
+  type ParsedPullRequestUrl,
 };
-
-export type ParsedPullRequestUrl = {
-  host: string;
-  owner: string;
-  repo: string;
-  /** PR number parsed from the URL. */
-  number: number;
-  /** Canonical `https://host/owner/repo`. */
-  repoUrl: string;
-};
-
-const PULL_PATH_RE = /^\/([^/]+)\/([^/]+)\/pull\/(\d+)(?:\/.*)?$/i;
-
-function buildRepo(host: string, rawPath: string): NormalizedRepo | null {
-  const path = rawPath
-    .trim()
-    .replace(/\/+$/, '')
-    .replace(/\.git$/i, '')
-    .replace(/\/pull\/\d+(?:\/.*)?$/i, '');
-  const withoutLeading = path.replace(/^\/+/, '');
-  const segments = withoutLeading.split('/').filter(Boolean);
-  if (segments.length < 2) return null;
-
-  const owner = segments[segments.length - 2].toLowerCase();
-  const repo = segments[segments.length - 1].toLowerCase();
-  const normalizedHost = (host || FALLBACK_HOST).toLowerCase();
-  if (!owner || !repo) return null;
-
-  return {
-    host: normalizedHost,
-    owner,
-    repo,
-    fullName: `${owner}/${repo}`,
-    url: `https://${normalizedHost}/${owner}/${repo}`,
-    key: `${normalizedHost}/${owner}/${repo}`,
-  };
-}
-
-/**
- * Parse a repository reference — a clone URL (`https`, `ssh`, `git@` SCP
- * form, with or without `.git`), an `owner/repo` full name, a `host/owner/repo`
- * path, or a pull-request URL — into a canonical, case-insensitive reference.
- *
- * Returns `null` when no owner/repo can be extracted, so callers can treat an
- * unparseable value as "no evidence" rather than guessing.
- */
-export function parseRepoReference(value: string | null | undefined): NormalizedRepo | null {
-  if (!value) return null;
-  const raw = value.trim();
-  if (!raw) return null;
-
-  // SCP-style clone URL: git@github.com:owner/repo.git
-  const scp = raw.match(/^([^@\s/]+)@([^:/\s]+):(.+)$/);
-  if (scp) {
-    return buildRepo(scp[2], scp[3]);
-  }
-
-  if (raw.includes('://')) {
-    let parsed: URL;
-    try {
-      parsed = new URL(raw);
-    } catch {
-      return null;
-    }
-    return buildRepo(parsed.hostname, parsed.pathname);
-  }
-
-  // No scheme. Either `owner/repo`, `host/owner/repo`, or a PR URL path.
-  const parts = raw
-    .replace(/\/+$/, '')
-    .replace(/\.git$/i, '')
-    .split('/')
-    .filter(Boolean);
-  if (parts.length === 2) {
-    return buildRepo(FALLBACK_HOST, parts.join('/'));
-  }
-  if (parts.length >= 3) {
-    // `github.com/owner/repo` or `.../owner/repo/pull/123`.
-    return buildRepo(parts[0], parts.slice(1).join('/'));
-  }
-  return null;
-}
-
-/**
- * Normalize any repo/PR reference to canonical `https://host/owner/repo`, or
- * `null` when it cannot be parsed. Never throws.
- */
-export function normalizeRepoUrl(value: string | null | undefined): string | null {
-  return parseRepoReference(value)?.url ?? null;
-}
-
-/** True when two repo references name the same host + owner + repo. */
-export function repoReferencesMatch(
-  a: string | null | undefined,
-  b: string | null | undefined
-): boolean {
-  const left = parseRepoReference(a);
-  const right = parseRepoReference(b);
-  return left !== null && right !== null && left.key === right.key;
-}
-
-/**
- * True when a stored pull-request URL names the given repository. Used at
- * ingest to reject a `session_pr_link`/heartbeat `prLink` whose owner/repo does
- * not match the session's `git_url`.
- */
-export function pullRequestUrlMatchesRepo(
-  prUrl: string | null | undefined,
-  repoUrl: string | null | undefined
-): boolean {
-  const parsed = parsePullRequestUrl(prUrl);
-  return parsed !== null && repoReferencesMatch(parsed.repoUrl, repoUrl);
-}
-
-/**
- * Parse `https://host/owner/repo/pull/123` (or the same without a scheme) into
- * its repository reference and PR number. Returns `null` for anything that is
- * not a pull-request URL.
- */
-export function parsePullRequestUrl(value: string | null | undefined): ParsedPullRequestUrl | null {
-  if (!value) return null;
-  const raw = value.trim();
-  if (!raw) return null;
-
-  let parsed: URL;
-  try {
-    // Preserve both `host/owner/repo/pull/123` and `owner/repo/pull/123`.
-    const url = raw.includes('://')
-      ? raw
-      : /^[^/?#]+\/[^/?#]+\/pull\//i.test(raw)
-        ? `https://${FALLBACK_HOST}/${raw}`
-        : `https://${raw}`;
-    parsed = new URL(url);
-  } catch {
-    return null;
-  }
-  const match = parsed.pathname.match(PULL_PATH_RE);
-  if (!match) return null;
-
-  const repoRef = buildRepo(parsed.hostname, `${match[1]}/${match[2]}`);
-  if (!repoRef) return null;
-
-  const number = Number(match[3]);
-  if (!Number.isSafeInteger(number) || number <= 0) return null;
-
-  return {
-    host: repoRef.host,
-    owner: repoRef.owner,
-    repo: repoRef.repo,
-    number,
-    repoUrl: repoRef.url,
-  };
-}
 
 /** What the session itself reported about its PR link. */
 export type SessionPullRequestLink = {

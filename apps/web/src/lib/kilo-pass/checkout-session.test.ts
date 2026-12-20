@@ -38,6 +38,28 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
   return { client, getStripeClient: async () => client };
 });
 
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const store = new Map<string, string>();
+  const redisClient = {
+    eval: jest.fn(async (script: string, keys: string[], args: unknown[]) => {
+      const [key] = keys;
+      const [token] = args;
+      if (script.includes("redis.call('DEL'")) {
+        if (store.get(key) !== token) return 0;
+        store.delete(key);
+        return 1;
+      }
+      const holder = store.get(key);
+      if (holder === undefined) {
+        store.set(key, String(token));
+        return 1;
+      }
+      return holder === token ? 1 : 0;
+    }),
+  };
+  return { redisClient, getRedisClient: async () => redisClient };
+});
+
 type StripeClientMock = {
   client: {
     checkout: {
@@ -56,6 +78,13 @@ const mockListSessions = stripeClient.client.checkout.sessions.list;
 const mockExpireSession = stripeClient.client.checkout.sessions.expire;
 const mockListSubscriptions = stripeClient.client.subscriptions.list;
 
+type RedisModuleMock = {
+  redisClient: {
+    eval: jest.Mock<(script: string, keys: string[], args: unknown[]) => Promise<unknown>>;
+  };
+};
+const redisMock = jest.requireMock<RedisModuleMock>('@kilocode/web-shared/lib/redis');
+
 // SWC static imports do not see jest.mock replacements on the same module id, so the SUT is loaded
 // after the Stripe client mock is registered; otherwise the real client runs with a test key.
 let createOrReuseKiloPassCheckoutSession: typeof CheckoutSession.createOrReuseKiloPassCheckoutSession;
@@ -66,7 +95,7 @@ beforeAll(() => {
   ));
 });
 
-type CreateSessionMock = (tx: unknown) => Promise<CheckoutSession.KiloPassCheckoutSessionForReport>;
+type CreateSessionMock = () => Promise<CheckoutSession.KiloPassCheckoutSessionForReport>;
 type OnSessionMock = Parameters<typeof createOrReuseKiloPassCheckoutSession>[0]['onSession'];
 
 const METADATA = {
@@ -104,21 +133,30 @@ describe('createOrReuseKiloPassCheckoutSession durable reporting', () => {
     mockExpireSession.mockResolvedValue({});
   });
 
+  async function cleanupCreatedUserRows() {
+    if (createdUserIds.length === 0) return;
+    const subscriptionIds = db
+      .select({ id: kilo_pass_subscriptions.id })
+      .from(kilo_pass_subscriptions)
+      .where(inArray(kilo_pass_subscriptions.kilo_user_id, createdUserIds));
+    await db
+      .delete(kilo_pass_pause_events)
+      .where(inArray(kilo_pass_pause_events.kilo_pass_subscription_id, subscriptionIds));
+    await db
+      .delete(kilo_pass_subscriptions)
+      .where(inArray(kilo_pass_subscriptions.kilo_user_id, createdUserIds));
+    await db
+      .delete(bouncer_credit_event_outbox)
+      .where(inArray(bouncer_credit_event_outbox.user_id, createdUserIds));
+    createdUserIds.length = 0;
+  }
+
   afterEach(async () => {
-    if (createdUserIds.length > 0) {
-      await db
-        .delete(bouncer_credit_event_outbox)
-        .where(inArray(bouncer_credit_event_outbox.user_id, createdUserIds));
-      createdUserIds.length = 0;
-    }
+    await cleanupCreatedUserRows();
   });
 
   afterAll(async () => {
-    if (createdUserIds.length > 0) {
-      await db
-        .delete(bouncer_credit_event_outbox)
-        .where(inArray(bouncer_credit_event_outbox.user_id, createdUserIds));
-    }
+    await cleanupCreatedUserRows();
   });
 
   async function insertOwner() {
@@ -215,6 +253,224 @@ describe('createOrReuseKiloPassCheckoutSession durable reporting', () => {
     expect(mockExpireSession).toHaveBeenCalledWith('cs_legacy_terms', expect.anything());
     expect(createSession).toHaveBeenCalledTimes(1);
     expect(result.url).toBe('https://checkout.stripe.test/cs_one_year_terms');
+  });
+
+  it('runs Stripe checkout session operations outside the checkout transaction', async () => {
+    const user = await insertOwner();
+    const mismatchedSession = stripeSession('cs_outside_tx_expired', {
+      metadata: { ...METADATA, kiloUserId: user.id, paid_credit_policy: 'legacy' },
+    });
+    const createdSession = stripeSession('cs_outside_tx_created', {
+      metadata: { ...METADATA, kiloUserId: user.id },
+    });
+
+    let transactionActive = false;
+    let sawTransaction = false;
+    let createSessionSawTransaction: boolean | undefined;
+    let onSessionSawTransaction = false;
+    const originalTransaction = db.transaction.bind(db) as (...args: unknown[]) => Promise<unknown>;
+    const wrappedTransaction = async (...args: unknown[]) => {
+      transactionActive = true;
+      sawTransaction = true;
+      try {
+        return await originalTransaction(...args);
+      } finally {
+        transactionActive = false;
+      }
+    };
+    const transactionSpy = jest
+      .spyOn(db, 'transaction')
+      .mockImplementation(wrappedTransaction as never);
+
+    try {
+      mockListSessions.mockImplementation(async () => {
+        expect(transactionActive).toBe(false);
+        return { data: [mismatchedSession], has_more: false };
+      });
+      mockExpireSession.mockImplementation(async () => {
+        expect(transactionActive).toBe(false);
+        return {};
+      });
+      mockListSubscriptions.mockImplementation(async () => {
+        expect(transactionActive).toBe(false);
+        return { data: [], has_more: false };
+      });
+
+      await createOrReuseKiloPassCheckoutSession({
+        userId: user.id,
+        stripeCustomerId: 'cus_test',
+        metadata: METADATA,
+        createSession: async () => {
+          createSessionSawTransaction = transactionActive;
+          return createdSession;
+        },
+        onSession: async () => {
+          onSessionSawTransaction = transactionActive;
+        },
+      });
+    } finally {
+      transactionSpy.mockRestore();
+    }
+
+    expect(sawTransaction).toBe(true);
+    expect(onSessionSawTransaction).toBe(true);
+    expect(createSessionSawTransaction).toBe(false);
+    expect(mockListSessions).toHaveBeenCalledTimes(1);
+    expect(mockExpireSession).toHaveBeenCalledWith('cs_outside_tx_expired', expect.anything());
+    expect(mockListSubscriptions).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs createSession outside the checkout transaction', async () => {
+    const user = await insertOwner();
+
+    let transactionActive = false;
+    let sawTransaction = false;
+    let createSessionSawTransaction = true;
+    const originalTransaction = db.transaction.bind(db) as (...args: unknown[]) => Promise<unknown>;
+    const wrappedTransaction = async (...args: unknown[]) => {
+      transactionActive = true;
+      sawTransaction = true;
+      try {
+        return await originalTransaction(...args);
+      } finally {
+        transactionActive = false;
+      }
+    };
+    const transactionSpy = jest
+      .spyOn(db, 'transaction')
+      .mockImplementation(wrappedTransaction as never);
+
+    try {
+      mockListSessions.mockResolvedValue({ data: [], has_more: false });
+      await createOrReuseKiloPassCheckoutSession({
+        userId: user.id,
+        stripeCustomerId: 'cus_test',
+        metadata: METADATA,
+        createSession: async () => {
+          createSessionSawTransaction = transactionActive;
+          return stripeSession('cs_created_outside_tx', {
+            metadata: { ...METADATA, kiloUserId: user.id },
+          });
+        },
+      });
+    } finally {
+      transactionSpy.mockRestore();
+    }
+
+    expect(sawTransaction).toBe(true);
+    expect(createSessionSawTransaction).toBe(false);
+  });
+
+  it('serializes concurrent checkouts for the same user so the second reuses the created session', async () => {
+    const user = await insertOwner();
+    const openSessions: Stripe.Checkout.Session[] = [];
+    mockListSessions.mockImplementation(async () => ({ data: [...openSessions], has_more: false }));
+
+    const createdSession = stripeSession('cs_concurrent', {
+      metadata: { ...METADATA, kiloUserId: user.id },
+    });
+    const createStarted = Promise.withResolvers<void>();
+    const releaseCreate = Promise.withResolvers<void>();
+    let createSessionCalls = 0;
+    const createSession = jest.fn<CreateSessionMock>(async () => {
+      createSessionCalls++;
+      createStarted.resolve();
+      await releaseCreate.promise;
+      openSessions.push(createdSession);
+      return createdSession;
+    });
+
+    const first = createOrReuseKiloPassCheckoutSession({
+      userId: user.id,
+      stripeCustomerId: 'cus_test',
+      metadata: METADATA,
+      createSession,
+    });
+    await createStarted.promise;
+    const second = createOrReuseKiloPassCheckoutSession({
+      userId: user.id,
+      stripeCustomerId: 'cus_test',
+      metadata: METADATA,
+      createSession,
+    });
+
+    await new Promise(resolve => setImmediate(resolve));
+    expect(mockListSessions).toHaveBeenCalledTimes(1);
+
+    releaseCreate.resolve();
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+
+    expect(createSessionCalls).toBe(1);
+    expect(firstResult.url).toBe('https://checkout.stripe.test/cs_concurrent');
+    expect(secondResult.url).toBe('https://checkout.stripe.test/cs_concurrent');
+    expect(mockListSessions).toHaveBeenCalledTimes(2);
+  });
+
+  it('holds the Redis lock until run settles when the acquire call fails', async () => {
+    const user = await insertOwner();
+    const evalMock = redisMock.redisClient.eval;
+    const originalEval = evalMock.getMockImplementation();
+    let releaseCalls = 0;
+    let releaseCallsDuringStripeCall = -1;
+    evalMock.mockImplementation(async script => {
+      if (script.includes("redis.call('DEL'")) {
+        releaseCalls++;
+        return 0;
+      }
+      throw new Error('redis acquire failed');
+    });
+    mockListSessions.mockImplementation(async () => {
+      await new Promise(resolve => setTimeout(resolve, 10));
+      releaseCallsDuringStripeCall = releaseCalls;
+      return { data: [], has_more: false };
+    });
+
+    try {
+      await createOrReuseKiloPassCheckoutSession({
+        userId: user.id,
+        stripeCustomerId: 'cus_test',
+        metadata: { ...METADATA, kiloUserId: user.id },
+        createSession: async () =>
+          stripeSession('cs_redis_acquire_error', {
+            metadata: { ...METADATA, kiloUserId: user.id },
+          }),
+      });
+    } finally {
+      if (originalEval) evalMock.mockImplementation(originalEval);
+    }
+
+    expect(releaseCallsDuringStripeCall).toBe(0);
+    expect(releaseCalls).toBe(1);
+  });
+
+  it('expires a newly created session when an active subscription appears before commit', async () => {
+    const user = await insertOwner();
+    mockListSessions.mockResolvedValue({ data: [], has_more: false });
+    const stripeSubId = `sub_active_during_create_${crypto.randomUUID()}`;
+    const createSession = jest.fn<CreateSessionMock>(async () => {
+      await db.insert(kilo_pass_subscriptions).values({
+        kilo_user_id: user.id,
+        provider_subscription_id: stripeSubId,
+        stripe_subscription_id: stripeSubId,
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+        started_at: '2026-01-01T00:00:00.000Z',
+        ended_at: null,
+      });
+      return stripeSession('cs_orphan', { metadata: { ...METADATA, kiloUserId: user.id } });
+    });
+
+    await expect(
+      createOrReuseKiloPassCheckoutSession({
+        userId: user.id,
+        stripeCustomerId: 'cus_test',
+        metadata: METADATA,
+        createSession,
+      })
+    ).rejects.toThrow('You already have an active Kilo Pass subscription.');
+
+    expect(mockExpireSession).toHaveBeenCalledWith('cs_orphan', expect.anything());
   });
 
   it('rolls back a failed enqueue and recovers exactly one row when the session is reused', async () => {

@@ -346,6 +346,15 @@ describe('Bitbucket workspace workflow grant metadata contract', () => {
       'a disconnecting grant',
       { displayName: 'Acme', workflowGrantId: grantId, disconnecting: true },
     ],
+    [
+      'a bound grant with a disconnecting key present',
+      {
+        displayName: 'Acme',
+        workflowGrantId: grantId,
+        workflowGrantSubjectId: 'member-1',
+        disconnecting: false,
+      },
+    ],
     ['a subject-only partial binding', { displayName: 'Acme', workflowGrantSubjectId: 'member-1' }],
     [
       'an invalid grant id alongside a subject',

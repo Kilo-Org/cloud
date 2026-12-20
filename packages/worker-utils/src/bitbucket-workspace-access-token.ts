@@ -116,7 +116,7 @@ export function parseBitbucketWorkspaceWorkflowGrantMetadata(
   };
   const parsed = BitbucketWorkspaceWorkflowGrantMetadataSchema.safeParse(metadata);
   if (!parsed.success) return failClosed;
-  if (parsed.data[BITBUCKET_WORKSPACE_DISCONNECTING_KEY] === true) return failClosed;
+  if (hasDisconnectingKey) return failClosed;
 
   const { workflowGrantId, workflowGrantSubjectId } = parsed.data;
   if (workflowGrantId === undefined) return failClosed;

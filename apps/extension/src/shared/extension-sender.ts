@@ -19,10 +19,7 @@ const extensionSenderSchema = z.object({
   url: z.unknown().optional(),
 });
 
-export const isTrustedExtensionSender = (
-  sender: unknown,
-  runtimeId: string | undefined
-): boolean => {
+export const isTrustedExtensionSender = (sender: unknown, runtimeId?: string): boolean => {
   if (runtimeId === undefined || runtimeId === '') {
     return false;
   }
@@ -42,8 +39,8 @@ export const isTrustedExtensionSender = (
   const originIsExtension = extensionSchemeSchema.safeParse(origin).success;
   const urlIsExtension = extensionSchemeSchema.safeParse(url).success;
 
-  // Same-extension is already pinned by `id === runtimeId`, so the location only separates an
-  // extension page from a content script. Every reported location must be an extension page.
+  // The id check already pins same-extension, so location only separates extension pages from
+  // Content scripts: every reported location must be an extension page.
   const originContradicts = origin !== undefined && !originIsExtension;
   const urlContradicts = url !== undefined && !urlIsExtension;
 

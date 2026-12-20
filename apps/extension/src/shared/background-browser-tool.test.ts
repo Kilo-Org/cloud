@@ -567,7 +567,8 @@ describe('background trusted-sender gate over the browser tool message', () => {
       }),
       {
         id: 'kilo-test-extension-id',
-        origin: 'chrome-extension://kilo-test-extension-id/entrypoints/sidepanel.html',
+        origin: 'chrome-extension://kilo-test-extension-id',
+        url: 'chrome-extension://kilo-test-extension-id/entrypoints/sidepanel.html',
       },
       sendResponse
     );

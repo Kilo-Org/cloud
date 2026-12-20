@@ -26,6 +26,12 @@ const HUB_ID = '6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
 const KEY = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
 const WS = 'ws://127.0.0.1:47917/__kilo_browser';
 const EXTENSION_ID = 'kilo-test-extension-id';
+// Firefox reports its per-profile extension host in `origin`/`url`; it is not `runtime.id`.
+const FIREFOX_HOST = '3b4e7f92-1a2b-4c3d-8e9f-0a1b2c3d4e5f';
+const CHROME_EXTENSION_ORIGIN = `chrome-extension://${EXTENSION_ID}`;
+const CHROME_EXTENSION_PAGE = `${CHROME_EXTENSION_ORIGIN}/sidepanel.html`;
+const FIREFOX_EXTENSION_ORIGIN = `moz-extension://${FIREFOX_HOST}`;
+const FIREFOX_EXTENSION_PAGE = `${FIREFOX_EXTENSION_ORIGIN}/sidepanel.html`;
 const CONTROLLER_ID = '11111111-2222-4333-8444-555555555555';
 const NEW_KEY = 'ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8';
 const TOKEN = 'EBESExQVFhcYGRobHB0eHw';
@@ -38,7 +44,11 @@ const NEXT_HUB_ID = '7a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d';
 const NEXT_TOKEN = 'QUJDREVGR0hJSktMTU5PUA';
 const NEXT_HUB_PAIRING_URL = `http://127.0.0.1:47917/__kilo_browser_pair#v=1&hub=${NEXT_HUB_ID}&t=${NEXT_TOKEN}&ws=${encodeURIComponent(WS)}`;
 const OTHER_CONTROLLER_ID = '22222222-3333-4444-8555-666666666666';
-const PANEL_SENDER = { id: EXTENSION_ID, url: `chrome-extension://${EXTENSION_ID}/sidepanel.html` };
+const PANEL_SENDER = {
+  id: EXTENSION_ID,
+  origin: CHROME_EXTENSION_ORIGIN,
+  url: CHROME_EXTENSION_PAGE,
+};
 
 const recordSchema = z.record(z.string(), z.unknown());
 const stringRecordSchema = z.record(z.string(), z.string());
@@ -735,7 +745,7 @@ describe('local agents host over a loopback endpoint', () => {
     const sendResponse = vi.fn();
     const returned = harness.listeners.message?.(
       { kind: 'stop_all', type: LOCAL_AGENTS_COMMAND_MESSAGE },
-      { id: EXTENSION_ID, url: `chrome-extension://${EXTENSION_ID}/sidepanel.html` },
+      PANEL_SENDER,
       sendResponse
     );
 
@@ -989,33 +999,41 @@ describe('local agents host over a loopback endpoint', () => {
     host.stop();
   });
 
-  it('accepts panel commands from Chrome and Firefox extension-page senders identified by origin or url', async () => {
+  it('accepts panel commands from Chrome and Firefox extension-page senders identified by origin, url, or both', async () => {
     const senders = [
-      { origin: `chrome-extension://${EXTENSION_ID}/sidepanel.html`, id: EXTENSION_ID },
-      { id: EXTENSION_ID, url: `chrome-extension://${EXTENSION_ID}/sidepanel.html` },
-      { origin: `moz-extension://${EXTENSION_ID}/sidepanel.html`, id: EXTENSION_ID },
-      { id: EXTENSION_ID, url: `moz-extension://${EXTENSION_ID}/sidepanel.html` },
+      { id: EXTENSION_ID, origin: CHROME_EXTENSION_ORIGIN },
+      { id: EXTENSION_ID, url: CHROME_EXTENSION_PAGE },
+      PANEL_SENDER,
+      { id: EXTENSION_ID, origin: FIREFOX_EXTENSION_ORIGIN },
+      { id: EXTENSION_ID, url: FIREFOX_EXTENSION_PAGE },
+      {
+        id: EXTENSION_ID,
+        origin: FIREFOX_EXTENSION_ORIGIN,
+        url: FIREFOX_EXTENSION_PAGE,
+      },
     ];
 
-    for (const sender of senders) {
-      const harness = createHarness();
-      harness.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: false });
-      const host = startHost(harness);
-      await host.ready;
+    await Promise.all(
+      senders.map(async sender => {
+        const harness = createHarness();
+        harness.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: false });
+        const host = startHost(harness);
+        await host.ready;
 
-      const sendResponse = vi.fn();
-      const returned = harness.listeners.message?.(
-        { kind: 'stop_all', type: LOCAL_AGENTS_COMMAND_MESSAGE },
-        sender,
-        sendResponse
-      );
+        const sendResponse = vi.fn();
+        const returned = harness.listeners.message?.(
+          { kind: 'stop_all', type: LOCAL_AGENTS_COMMAND_MESSAGE },
+          sender,
+          sendResponse
+        );
 
-      expect(returned).toBe(true);
-      await vi.waitFor(() => {
-        expect(sendResponse).toHaveBeenCalledWith({ ok: true });
-      });
-      host.stop();
-    }
+        expect(returned).toBe(true);
+        await vi.waitFor(() => {
+          expect(sendResponse).toHaveBeenCalledWith({ ok: true });
+        });
+        host.stop();
+      })
+    );
   });
 
   it('reports the native host as missing until a CLI installs it', async () => {

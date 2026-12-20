@@ -24,6 +24,7 @@ type AccountRow = {
 };
 
 type OrganizationRow = {
+  id?: string;
   deletedAt?: string | null;
   domains?: string[];
   parentOrganizationId?: string | null;
@@ -77,7 +78,7 @@ function database(rows: DatabaseRows) {
             ...account,
             organizationRole: membership?.role ?? null,
             organizationDeletedAt: organization.deletedAt ?? null,
-            id: ORGANIZATION_ID,
+            id: organization.id ?? ORGANIZATION_ID,
             domains: organization.domains ?? [],
             parentOrganizationId: organization.parentOrganizationId ?? null,
             parentId: organization.parentId ?? null,
@@ -462,6 +463,36 @@ describe('findAttributionIdentityVerdict', () => {
         ...utsClaims,
         amr: ['sso'],
         tokenOrganizationId: ORGANIZATION_ID,
+      })
+    ).resolves.toEqual(admitted('member'));
+    expect(db.calls.selects).toBe(2);
+  });
+
+  it('evaluates the SSO policy with the joined organization canonical id for an uppercase claim', async () => {
+    mockAdmitsInteractiveOrganizationCredentialFromRow.mockImplementation(
+      organizationSsoAdmission()
+    );
+    const canonicalOrganizationId = '00000000-0000-4000-8000-0000000000ab';
+    const db = database({
+      account: activeMember(null),
+      membership: [{ role: 'member' }],
+      organization: { id: canonicalOrganizationId, domains: ['example.test'] },
+      authorities: [
+        {
+          id: canonicalOrganizationId,
+          domain: 'example.test',
+          matchedDomain: 'example.test',
+          parentOrganizationId: null,
+          workosOrganizationId: null,
+        },
+      ],
+    });
+
+    await expect(
+      findAttributionIdentityVerdict(db, {
+        ...utsClaims,
+        organizationId: canonicalOrganizationId.toUpperCase(),
+        amr: ['sso'],
       })
     ).resolves.toEqual(admitted('member'));
     expect(db.calls.selects).toBe(2);

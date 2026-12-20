@@ -67,6 +67,18 @@ type AttributionIdentityRow = {
   organizationDeletedAt: string | null;
 };
 
+type AttributionIdentityWithSsoRow = AttributionIdentityRow & {
+  id: string | null;
+  domains: string[];
+  parentOrganizationId: string | null;
+  parentId: string | null;
+  parentDeletedAt: string | null;
+  parentDomains: string[];
+  parentParentOrganizationId: string | null;
+  workosOrganizationId: string | null;
+  parentWorkosOrganizationId: string | null;
+};
+
 async function loadIdentityRow(
   db: IdentityDb,
   claims: AttributionIdentityClaims
@@ -93,7 +105,10 @@ async function loadIdentityRow(
   return row;
 }
 
-async function loadIdentityWithSsoRow(db: IdentityDb, claims: AttributionIdentityClaims) {
+async function loadIdentityWithSsoRow(
+  db: IdentityDb,
+  claims: AttributionIdentityClaims
+): Promise<AttributionIdentityWithSsoRow | undefined> {
   const [row] = await db
     .select({
       blockedAt: kilocode_users.blocked_at,
@@ -170,11 +185,12 @@ export async function findAttributionIdentityVerdict(
     if (!row) return { admitted: false, refusal: 'identity_missing' };
     const evaluated = evaluateIdentityRow(row, claims);
     if ('refusal' in evaluated) return { admitted: false, refusal: evaluated.refusal };
+    if (row.id === null) return { admitted: false, refusal: 'membership_missing' };
 
     const admittedBySso = await admitsInteractiveOrganizationCredentialFromRow(db, {
-      organizationId: claims.organizationId,
+      organizationId: row.id,
       organization: {
-        id: claims.organizationId,
+        id: row.id,
         deletedAt: row.organizationDeletedAt,
         domains: row.domains,
         parentOrganizationId: row.parentOrganizationId,

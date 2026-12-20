@@ -151,7 +151,7 @@ export const TRANSACTION_LOCK_TIMEOUT = '1s';
 
 // Put the bounds in the same round trip as BEGIN, so even an interrupted caller leaves a
 // bounded transaction. Hyperdrive holds this backend until COMMIT/ROLLBACK.
-const DEFAULT_STATEMENT_TIMEOUT = '5s';
+export const DEFAULT_STATEMENT_TIMEOUT = '5s';
 const BEGIN_BOUNDED = `BEGIN;
   SET LOCAL statement_timeout = '${DEFAULT_STATEMENT_TIMEOUT}';
   SET LOCAL lock_timeout = '${TRANSACTION_LOCK_TIMEOUT}';

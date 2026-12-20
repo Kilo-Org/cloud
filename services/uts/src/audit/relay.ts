@@ -41,6 +41,8 @@ export type OutboxRead =
   | { status: 'empty'; waitingBehindHorizon: boolean }
   | { status: 'rows'; watermarkSeq: bigint; rows: readonly OutboxRow[] };
 
+export type AdvanceAndReadResult = { moved: false } | { moved: true; read: OutboxRead };
+
 export type AuditOutbox = {
   /** Up to `limit` committed rows past the shard's watermark, oldest first. */
   read(shard: number, limit: number): Promise<OutboxRead>;
@@ -49,6 +51,16 @@ export type AuditOutbox = {
    * moved, so another runner owns the shard now.
    */
   advance(shard: number, fromSeq: bigint, to: ShardWatermark): Promise<boolean>;
+  /**
+   * Moves the watermark as `advance` does and, when it moved, reads up to `limit` rows past the new
+   * watermark in the same round trip. Optional: callers fall back to `advance` then `read`.
+   */
+  advanceAndRead?(
+    shard: number,
+    fromSeq: bigint,
+    to: ShardWatermark,
+    limit: number
+  ): Promise<AdvanceAndReadResult>;
 };
 
 /** Sends one batch as one queue message; throws `AuditBatchTooLargeError` for a batch to split. */
@@ -101,15 +113,20 @@ type ShardRun = {
   send: SendBatch;
 };
 
+type SendRowsResult = { nextSeq: bigint; nextRead?: OutboxRead };
+
 /**
  * Sends `rows`, numbered from `fromSeq`, as one batch, or as halves when the encoder refuses the
- * batch, moving the watermark after each accepted message. Returns the next free sequence number.
+ * batch, moving the watermark after each accepted message. Returns the next free sequence number
+ * and, when `prefetchLimit` is set and the outbox supports it, the next read made in the same
+ * round trip as the final chunk's watermark move.
  */
 async function sendRows(
   run: ShardRun,
   rows: readonly OutboxRow[],
-  fromSeq: bigint
-): Promise<bigint> {
+  fromSeq: bigint,
+  prefetchLimit?: number
+): Promise<SendRowsResult> {
   const count = BigInt(rows.length);
   const toSeq = fromSeq + count - 1n;
   try {
@@ -125,30 +142,38 @@ async function sendRows(
     if (rows.length === 1) throw new AuditRowTooLargeError(run.shard);
     const middle = Math.ceil(rows.length / 2);
     const next = await sendRows(run, rows.slice(0, middle), fromSeq);
-    return await sendRows(run, rows.slice(middle), next);
+    return await sendRows(run, rows.slice(middle), next.nextSeq, prefetchLimit);
   }
   const last = rows[rows.length - 1];
-  const moved = await run.outbox.advance(run.shard, fromSeq - 1n, {
-    txid: last.txid,
-    id: last.id,
-    seq: toSeq,
-  });
+  const to: ShardWatermark = { txid: last.txid, id: last.id, seq: toSeq };
+  if (prefetchLimit !== undefined && run.outbox.advanceAndRead !== undefined) {
+    const advanced = await run.outbox.advanceAndRead(run.shard, fromSeq - 1n, to, prefetchLimit);
+    if (!advanced.moved) throw new WatermarkMovedError(run.shard);
+    return { nextSeq: toSeq + 1n, nextRead: advanced.read };
+  }
+  const moved = await run.outbox.advance(run.shard, fromSeq - 1n, to);
   if (!moved) throw new WatermarkMovedError(run.shard);
-  return toSeq + 1n;
+  return { nextSeq: toSeq + 1n };
 }
 
 /** One relay run for one shard: up to `RELAY_MAX_READS_PER_RUN` reads of up to 500 rows each. */
 export async function relayShard(run: ShardRun): Promise<RelayRunResult> {
   let sent = 0;
+  let prefetched: OutboxRead | undefined;
   for (let reads = 0; reads < RELAY_MAX_READS_PER_RUN; reads += 1) {
-    const read = await run.outbox.read(run.shard, RELAY_READ_LIMIT);
+    const read = prefetched ?? (await run.outbox.read(run.shard, RELAY_READ_LIMIT));
+    prefetched = undefined;
     if (read.status === 'empty') {
       if (sent > 0) return { status: 'drained', sent };
       return { status: read.waitingBehindHorizon ? 'waiting_horizon' : 'idle', sent };
     }
-    await sendRows(run, read.rows, read.watermarkSeq + 1n);
+    const full = read.rows.length === RELAY_READ_LIMIT;
+    const prefetchLimit =
+      full && reads + 1 < RELAY_MAX_READS_PER_RUN ? RELAY_READ_LIMIT : undefined;
+    const result = await sendRows(run, read.rows, read.watermarkSeq + 1n, prefetchLimit);
+    prefetched = result.nextRead;
     sent += read.rows.length;
-    if (read.rows.length < RELAY_READ_LIMIT) return { status: 'drained', sent };
+    if (!full) return { status: 'drained', sent };
   }
   return { status: 'more', sent };
 }

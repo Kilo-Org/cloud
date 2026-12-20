@@ -4,13 +4,18 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import { maintainAttestationRows } from '../attest/statements';
 import { maintainSignInRows } from '../bff/session-maintenance';
-import { IdentityStoreError, type IdentityStore } from '../db/client';
+import {
+  DEFAULT_STATEMENT_TIMEOUT,
+  IdentityStoreError,
+  TRANSACTION_LOCK_TIMEOUT,
+  type IdentityStore,
+} from '../db/client';
 
 import { auditEvents, auditRelayWatermarks } from '../db/schema';
 import { maintainOAuthRows, maintainThirdPartyClients } from '../grants/maintenance';
 import { maintainProviderSignInRows } from '../signin/providers/maintenance';
 import { maintainSubjectOperationRows } from '../subjects/maintenance-store';
-import type { AuditOutbox, OutboxRead, ShardWatermark } from './relay';
+import type { AdvanceAndReadResult, AuditOutbox, OutboxRead, ShardWatermark } from './relay';
 
 export const AuditEventRowSchema = z.strictObject({
   id: z.bigint(),
@@ -104,6 +109,16 @@ const DrizzleRelayReadRowSchema = RelayReadRowSchema.extend({
   txid: DecimalBigint,
   watermark_seq: DecimalBigint,
 });
+const ReturnedBigint = z.union([z.bigint(), DecimalBigint]);
+const AdvanceAndReadRowSchema = z.strictObject({
+  current_seq: ReturnedBigint.nullable(),
+  horizon: ReturnedBigint.nullable(),
+  moved_seq: ReturnedBigint.nullable(),
+  id: ReturnedBigint.nullable(),
+  txid: ReturnedBigint.nullable(),
+  event: AuditEventSchema.nullable(),
+  waiting_behind_horizon: z.boolean(),
+});
 
 function invalidWatermark() {
   return new IdentityStoreError('permanent', {
@@ -190,6 +205,8 @@ type AdvanceRow = {
   moved_seq: string | bigint | null;
 };
 
+type AdvanceAndReadRow = z.output<typeof AdvanceAndReadRowSchema>;
+
 /** The relay's outbox port over the identity store. */
 export function identityStoreOutbox(store: IdentityStore): AuditOutbox {
   return {
@@ -217,15 +234,20 @@ export function identityStoreOutbox(store: IdentityStore): AuditOutbox {
       };
     },
     async advance(shard: number, fromSeq: bigint, to: ShardWatermark): Promise<boolean> {
-      // One statement inside a bounded transaction replaces the locked read plus update while
-      // keeping `BEGIN_BOUNDED`'s 1 s `lock_timeout` on the watermark row: `cur` snapshots the
-      // watermark and horizon for classification, and the conditional `UPDATE` rechecks
-      // `last_seq` on the locked row version itself, so a concurrent move still loses the
-      // compare-and-set. The guard trigger also checks the horizon, exact row count and
-      // forward tuple against the row, even for direct SQL and older callers.
-      const { rows } = await store.transaction(tx =>
-        tx.execute<AdvanceRow>(sql`
-        WITH cur AS (
+      // One autocommit statement keeps the 1 s `lock_timeout` bound on the watermark row without a
+      // BEGIN/COMMIT pair on Hyperdrive. `bounded` is MATERIALIZED so it runs before the update is
+      // planned into the join; `cur` snapshots the watermark and horizon for classification, and
+      // the conditional `UPDATE` rechecks `last_seq` on the locked row version itself, so a
+      // concurrent move still loses the compare-and-set. The guard trigger also checks the horizon,
+      // exact row count and forward tuple against the row, even for direct SQL and older callers.
+      const { rows } = await store.drizzle(db =>
+        db.execute<AdvanceRow>(sql`
+        WITH bounded AS MATERIALIZED (
+          SELECT
+            pg_catalog.set_config('lock_timeout', ${TRANSACTION_LOCK_TIMEOUT}, true) AS lock_timeout,
+            pg_catalog.set_config('statement_timeout', ${DEFAULT_STATEMENT_TIMEOUT}, true) AS statement_timeout
+        ),
+        cur AS MATERIALIZED (
           SELECT last_seq, pg_snapshot_xmin(pg_current_snapshot()) AS horizon
           FROM ${auditRelayWatermarks}
           WHERE shard = ${shard}
@@ -233,6 +255,7 @@ export function identityStoreOutbox(store: IdentityStore): AuditOutbox {
         moved AS (
           UPDATE ${auditRelayWatermarks} AS watermark
           SET last_txid = ${to.txid.toString()}::xid8, last_id = ${to.id.toString()}, last_seq = ${to.seq.toString()}
+          FROM bounded
           WHERE watermark.shard = ${shard}
             AND watermark.last_seq = ${fromSeq.toString()}
             AND ${to.txid.toString()}::xid8 < pg_snapshot_xmin(pg_current_snapshot())
@@ -250,6 +273,98 @@ export function identityStoreOutbox(store: IdentityStore): AuditOutbox {
       if (BigInt(row.current_seq) !== fromSeq) return false;
       if (to.txid >= BigInt(row.horizon)) throw invalidWatermark();
       return false;
+    },
+    async advanceAndRead(
+      shard: number,
+      fromSeq: bigint,
+      to: ShardWatermark,
+      limit: number
+    ): Promise<AdvanceAndReadResult> {
+      // Same bounded autocommit advance as above, with the next batch read (and the waiting probe
+      // when nothing is eligible) joined to the RETURNING row so it runs only when the watermark
+      // actually moved. The LATERAL read keeps `RELAY_READ`'s (shard, txid, id) index condition and
+      // horizon check.
+      const { rows } = await store.drizzle(db =>
+        db.execute<AdvanceAndReadRow>(sql`
+        WITH bounded AS MATERIALIZED (
+          SELECT
+            pg_catalog.set_config('lock_timeout', ${TRANSACTION_LOCK_TIMEOUT}, true) AS lock_timeout,
+            pg_catalog.set_config('statement_timeout', ${DEFAULT_STATEMENT_TIMEOUT}, true) AS statement_timeout
+        ),
+        cur AS MATERIALIZED (
+          SELECT last_seq, pg_snapshot_xmin(pg_current_snapshot()) AS horizon
+          FROM ${auditRelayWatermarks}
+          WHERE shard = ${shard}
+        ),
+        moved AS (
+          UPDATE ${auditRelayWatermarks} AS watermark
+          SET last_txid = ${to.txid.toString()}::xid8, last_id = ${to.id.toString()}, last_seq = ${to.seq.toString()}
+          FROM bounded
+          WHERE watermark.shard = ${shard}
+            AND watermark.last_seq = ${fromSeq.toString()}
+            AND ${to.txid.toString()}::xid8 < pg_snapshot_xmin(pg_current_snapshot())
+          RETURNING watermark.last_txid, watermark.last_id, watermark.last_seq
+        ),
+        readable AS (
+          SELECT moved.last_txid, moved.last_id, moved.last_seq AS moved_seq,
+            event.id, event.txid, event.event
+          FROM moved
+          LEFT JOIN LATERAL (
+            SELECT candidate.id, candidate.txid, candidate.event
+            FROM ${auditEvents} AS candidate
+            WHERE candidate.shard = ${shard}
+              AND (candidate.txid, candidate.id) > (moved.last_txid, moved.last_id)
+              AND candidate.txid < pg_snapshot_xmin(pg_current_snapshot())
+            ORDER BY candidate.txid, candidate.id
+            LIMIT ${limit}
+          ) AS event ON true
+        )
+        SELECT
+          cur.last_seq AS current_seq,
+          cur.horizon,
+          readable.moved_seq,
+          readable.id,
+          readable.txid,
+          readable.event,
+          CASE WHEN readable.id IS NOT NULL THEN false
+          WHEN readable.last_txid IS NULL THEN false
+          ELSE (
+            SELECT waiting_candidate.id
+            FROM ${auditEvents} AS waiting_candidate
+            WHERE waiting_candidate.shard = ${shard}
+              AND (waiting_candidate.txid, waiting_candidate.id) > (readable.last_txid, readable.last_id)
+            ORDER BY waiting_candidate.txid, waiting_candidate.id
+            LIMIT 1
+          ) IS NOT NULL
+          END AS waiting_behind_horizon
+        FROM (SELECT 1) AS anchor
+        LEFT JOIN cur ON true
+        LEFT JOIN readable ON true
+        ORDER BY readable.txid, readable.id
+      `)
+      );
+      const parsed = rows.map(row => AdvanceAndReadRowSchema.parse(row));
+      const first = parsed[0];
+      if (first === undefined || first.current_seq === null) throw invalidWatermark();
+      if (first.moved_seq === null) {
+        if (first.current_seq !== fromSeq) return { moved: false };
+        if (first.horizon === null || to.txid >= first.horizon) throw invalidWatermark();
+        return { moved: false };
+      }
+      if (first.id === null) {
+        return {
+          moved: true,
+          read: { status: 'empty', waitingBehindHorizon: first.waiting_behind_horizon },
+        };
+      }
+      const readRows = parsed.map(row => {
+        if (row.id === null || row.txid === null || row.event === null) throw invalidWatermark();
+        return { txid: row.txid, id: row.id, event: row.event };
+      });
+      return {
+        moved: true,
+        read: { status: 'rows', watermarkSeq: first.moved_seq, rows: readRows },
+      };
     },
   };
 }

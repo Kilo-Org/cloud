@@ -1,4 +1,4 @@
-import type { ApiKind } from '../../core/catalog.js';
+import { apiKinds, type ApiKind } from '../../core/catalog.js';
 
 /**
  * Ranked by what each shape lets a caller control, best first. `messages` takes
@@ -13,7 +13,12 @@ import type { ApiKind } from '../../core/catalog.js';
  * and without it. What holds the ratio is the prefix never moving. See
  * AGENTS.md, "The kilo gateway".
  */
-const ranked: readonly ApiKind[] = ['messages', 'responses', 'chat_completions'];
+const rankOf: Readonly<Record<ApiKind, number>> = {
+  messages: 0,
+  responses: 1,
+  chat_completions: 2,
+};
+const ranked: readonly ApiKind[] = [...apiKinds].sort((a, b) => rankOf[a] - rankOf[b]);
 
 /** Picks the best kind a model speaks. Returns undefined when it speaks none. */
 const pickKind = (supported: readonly ApiKind[]): ApiKind | undefined =>

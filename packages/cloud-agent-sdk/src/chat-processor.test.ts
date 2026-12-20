@@ -694,6 +694,7 @@ describe('createChatProcessor', () => {
       expect(stored).toHaveLength(1);
       expect((stored[0] satisfies Part as ToolPart).state).toEqual({
         status: 'completed',
+        metadata: {},
         attachments: [],
       });
       expect(onToolAttachment).not.toHaveBeenCalled();

@@ -9,6 +9,9 @@ import {
   kilo2MessageSchema,
   customerBillingFailureSchema,
   toolDisplayModeSchema,
+  repairPartText,
+  repairPartPatchFiles,
+  repairCompletedToolMetadata,
 } from '@kilocode/session-ingest-contracts';
 import { associatedPrBackwardCompatSchema } from '@kilocode/app-shared/cloud-agent';
 import { preparationStepSchema } from './preparation-step';
@@ -201,27 +204,7 @@ export const cloudMessageInfoSchema = z.preprocess(
 );
 
 export const cloudMessagePartSchema = z.preprocess(
-  value => {
-    if (typeof value !== 'object' || value === null || !('type' in value)) return value;
-    if ((value.type === 'text' || value.type === 'reasoning') && !('text' in value)) {
-      return { ...value, text: '' };
-    }
-    if (value.type === 'patch' && !('files' in value)) {
-      return { ...value, files: [] };
-    }
-    if (
-      value.type === 'tool' &&
-      'state' in value &&
-      typeof value.state === 'object' &&
-      value.state !== null &&
-      'status' in value.state &&
-      value.state.status === 'completed' &&
-      !('metadata' in value.state)
-    ) {
-      return { ...value, state: { ...value.state, metadata: {} } };
-    }
-    return value;
-  },
+  value => repairCompletedToolMetadata(repairPartPatchFiles(repairPartText(value))),
   z.custom<Part>(value => kiloSdkPartSchema.safeParse(value).success)
 );
 

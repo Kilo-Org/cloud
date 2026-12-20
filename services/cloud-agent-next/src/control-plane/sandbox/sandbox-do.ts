@@ -804,7 +804,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         return 'pending';
       if (!receipt) storage.put(key, { allocationId });
       if (allocationId !== null && state.allocationId === allocationId) {
-        if (grantId !== undefined) {
+        if (workspace?.spec.factoryGrantId !== undefined) {
           await beginFactoryWorkspaceStop(this.platform, this.db, this.owners, allocationId);
         } else if (state.kind !== 'stopping') {
           await beginWorkspaceLeaseStop(this.platform, this.db, this.owners, allocationId);

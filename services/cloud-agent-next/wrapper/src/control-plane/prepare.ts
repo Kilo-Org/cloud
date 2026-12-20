@@ -16,6 +16,7 @@ import {
   CONTROL_PLANE_REMOTE_BRANCH_REF_COUNT_MAX,
   type AttachmentSpec,
   type ControlPlaneCommandFailure,
+  type ControlPlaneFailureReason,
   type ControlPlanePreparationStep,
   type ControlPlaneReviewCheckoutDiagnostics,
   type ControlPlaneRouteSpec,
@@ -702,8 +703,15 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
   function emitFailure(
     sessionId: string,
     step: ControlPlanePreparationStep,
-    error: unknown,
-    reviewCheckout?: ControlPlaneReviewCheckoutDiagnostics
+    {
+      error,
+      reviewCheckout,
+      reason,
+    }: {
+      error?: unknown;
+      reviewCheckout?: ControlPlaneReviewCheckoutDiagnostics;
+      reason?: ControlPlaneFailureReason;
+    } = {}
   ): void {
     // The ruleset apply runs inside the same session step that commits the
     // import, so both ruleset failures report the session-import reason instead
@@ -734,10 +742,11 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       type: 'session.failed',
       sessionId,
       reason:
-        error instanceof RuntimeProfileMismatchError ||
+        reason ??
+        (error instanceof RuntimeProfileMismatchError ||
         error instanceof KiloWorktreePolicyMismatchError
           ? 'invalid_configuration'
-          : 'workspace_setup_failed',
+          : 'workspace_setup_failed'),
       step,
       ...(subtype === undefined ? {} : { subtype }),
       ...(gitFailureEvidence === undefined ? {} : { gitFailure: gitFailureEvidence }),
@@ -1944,11 +1953,11 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     const kiloToken = credentials?.proxy?.handle ?? credentials?.kilo.token ?? kiloConfig?.token;
     if (!kiloConfig || !kiloToken) {
       log(`control-plane prepare is missing the Kilo context session=${sessionId}`);
-      emitFailure(sessionId, 'kilo_runtime', undefined);
+      emitFailure(sessionId, 'kilo_runtime');
       return;
     }
     if (spec.freshAllocation && spec.workspaceSnapshot) {
-      emitFailure(sessionId, 'restore', 'invalid_configuration');
+      emitFailure(sessionId, 'restore', { reason: 'invalid_configuration' });
       return;
     }
     const key = runtimeKey(spec);
@@ -2337,7 +2346,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         }`
       );
       const reviewCheckout = takeReviewCheckoutDiagnostics(sessionId);
-      emitFailure(sessionId, currentStep, error, reviewCheckout);
+      emitFailure(sessionId, currentStep, { error, reviewCheckout });
     }
   }
 

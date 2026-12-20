@@ -879,7 +879,7 @@ describe('server runtime credential proxy', () => {
     });
     env.SANDBOX_SESSION.get.mockReturnValue({ resolveRuntimeCredentialProxyGrant: resolve });
     const upstream = vi.fn(async (request: Request) => {
-      expect(new URL(request.url).pathname).toBe('/api/v1/isolated/chat/completions');
+      expect(request.headers.get('Authorization')).toBe(`Bearer ${token}`);
       expect(request.headers.get('x-kilocode-organizationid')).toBe('org_isolated');
       expect(request.headers.get(runtimeOrigin.RUNTIME_PROXY_ORIGIN_HEADER)).toBeNull();
       expect(request.headers.get(RUNTIME_PROXY_ATTESTATION_HEADER)).toBeTruthy();
@@ -891,34 +891,49 @@ describe('server runtime credential proxy', () => {
         ? fetchWorker(forwarded, env)
         : upstream(forwarded)
     );
-    const request = (includeProof: boolean, model: string) =>
-      new Request('https://worker.test/api/isolated-repository-inference/chat/completions', {
+    const request = (operation: string, includeProof: boolean, model: string) =>
+      new Request(`${env.WORKER_URL}/api/isolated-repository-inference/${operation}`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${opaque}`,
           'Content-Type': 'application/json',
           ...(includeProof ? { [runtimeOrigin.RUNTIME_PROXY_ORIGIN_HEADER]: proof } : {}),
         },
-        body: JSON.stringify({ model, messages: [{ role: 'user', content: 'Synthetic prompt' }] }),
+        body: JSON.stringify({
+          model,
+          ...(operation === 'responses'
+            ? { input: 'Synthetic prompt' }
+            : { messages: [{ role: 'user', content: 'Synthetic prompt' }], max_tokens: 128 }),
+        }),
       });
     try {
-      expect((await fetchWorker(request(false, 'anthropic/claude-sonnet-4.6'), env)).status).toBe(
+      const model = 'anthropic/claude-sonnet-4.6';
+      expect((await fetchWorker(request('messages', false, model), env)).status).toBe(404);
+      expect((await fetchWorker(request('messages', true, 'unsupported/model'), env)).status).toBe(
         404
       );
-      expect((await fetchWorker(request(true, 'unsupported/model'), env)).status).toBe(404);
+      expect(resolve).not.toHaveBeenCalled();
       expect(upstream).not.toHaveBeenCalled();
-      const controlRequest = request(false, 'anthropic/claude-sonnet-4.6');
-      const inferred = await isolatedRepositoryOutbound({
-        request: new Request(`${env.WORKER_URL}/api/openrouter/chat/completions`, controlRequest),
-        env: env as unknown as Parameters<typeof isolatedRepositoryOutbound>[0]['env'],
-        ctx: { waitUntil() {} },
-        containerId,
-        sandboxId: `sbx-${'a'.repeat(48)}`,
-        repository: 'example/source',
-      });
-      expect(inferred.status).toBe(200);
+      for (const operation of ['chat/completions', 'messages', 'responses']) {
+        const inferred = await isolatedRepositoryOutbound({
+          request: new Request(
+            `${env.WORKER_URL}/api/openrouter/${operation}`,
+            request(operation, false, model)
+          ),
+          env: env as unknown as Parameters<typeof isolatedRepositoryOutbound>[0]['env'],
+          ctx: { waitUntil() {} },
+          containerId,
+          sandboxId: `sbx-${'a'.repeat(48)}`,
+          repository: 'example/source',
+        });
+        expect(inferred.status, operation).toBe(200);
+      }
       expect(resolve).toHaveBeenCalledWith(opaque, proof, 'kilo-gateway', true);
-      expect(upstream).toHaveBeenCalledOnce();
+      expect(upstream.mock.calls.map(([request]) => request.url)).toEqual([
+        'http://localhost:3010/api/v1/isolated/chat/completions',
+        'http://localhost:3010/api/v1/isolated/messages',
+        'http://localhost:3010/api/v1/isolated/responses',
+      ]);
     } finally {
       verification.mockRestore();
       vi.unstubAllGlobals();

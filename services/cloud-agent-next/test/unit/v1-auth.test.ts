@@ -1468,6 +1468,9 @@ function installWorkspace() {
     stopFactoryWorkspace: vi
       .fn<SandboxHandle['control']['stopFactoryWorkspace']>()
       .mockResolvedValue('confirmed'),
+    stopIsolatedRepositoryWorkspace: vi
+      .fn<SandboxHandle['control']['stopIsolatedRepositoryWorkspace']>()
+      .mockResolvedValue('confirmed'),
     listWorkspaceFiles: vi
       .fn()
       .mockResolvedValue({ ok: true, value: { items: [], nextCursor: null } }),
@@ -1884,6 +1887,35 @@ it('checks live compute and balance before use, and permits cleanup after a bloc
   }
   expect(control.stopWorkspaceSandbox).toHaveBeenCalledOnce();
   expect(mocks.purgeChat).toHaveBeenCalledOnce();
+});
+
+it('does not stop a sandbox with a PAT while its summary is unavailable', async () => {
+  const { token } = await personalAccessToken();
+  const { handle, control } = installWorkspace();
+  const workspace = handle.runtime?.workspace;
+  if (!workspace) throw new Error('Expected a workspace fixture');
+  workspace.spec.repositoryPolicy = 'isolated-read-only';
+  const headers = { 'idempotency-key': 'original-stop' };
+  mocks.requireSandbox.mockResolvedValue({ ...handle, runtime: null, summaryUnavailable: true });
+
+  for (const requestHeaders of [undefined, headers]) {
+    const response = await http(token, 'POST', `${SANDBOX}/stop`, undefined, requestHeaders);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('2');
+    expect(await response.json()).toMatchObject({
+      error: { code: 'sandbox_summary_unavailable', retryable: true },
+    });
+  }
+  expect(control.stopWorkspaceSandbox).not.toHaveBeenCalled();
+  expect(control.stopIsolatedRepositoryWorkspace).not.toHaveBeenCalled();
+
+  mocks.requireSandbox.mockResolvedValue(handle);
+  const retry = await http(token, 'POST', `${SANDBOX}/stop`, undefined, headers);
+  expect(retry.status).toBe(200);
+  expect(control.stopIsolatedRepositoryWorkspace).toHaveBeenCalledExactlyOnceWith(
+    expect.stringMatching(/^[a-f0-9]{64}$/)
+  );
+  expect(control.stopWorkspaceSandbox).not.toHaveBeenCalled();
 });
 
 it('answers a live interaction without a balance check', async () => {

@@ -43,6 +43,7 @@ import {
   markWorkspaceDeleted,
   type WorkspaceSpecRecord,
   readWorkspaceSpec,
+  requiresExactWorkspaceStop,
   workspaceIdleTimeoutMs,
 } from './workspace-spec.js';
 import { FACTORY_EXPLICIT_STOP_PREFIX } from './workspace-stop.js';
@@ -349,7 +350,7 @@ export function pruneDeletedFactoryStopReceipts(
   db: TeardownDatabase
 ): void {
   const workspace = readWorkspaceSpec(db);
-  if (workspace?.desiredState !== 'deleted' || workspace.spec.factoryGrantId === undefined) return;
+  if (!requiresExactWorkspaceStop(workspace) || workspace.desiredState !== 'deleted') return;
   storage.transactionSync(() => {
     const entries = [
       ...storage.kv.list({
@@ -369,10 +370,9 @@ export async function workspaceDeletionRetryAt(
 ): Promise<number | null> {
   const workspace = readWorkspaceSpec(db);
   if (workspace?.desiredState !== 'deleted') return null;
-  const [stopReceipt] =
-    workspace.spec.factoryGrantId === undefined
-      ? []
-      : storage.kv.list({ prefix: FACTORY_EXPLICIT_STOP_PREFIX, limit: 1 });
+  const [stopReceipt] = requiresExactWorkspaceStop(workspace)
+    ? storage.kv.list({ prefix: FACTORY_EXPLICIT_STOP_PREFIX, limit: 1 })
+    : [];
   return stopReceipt !== undefined || (await workspaceDeletionPending(storage, workspace))
     ? (owners.teardown.retryAt() ?? owners.teardown.nextRetryAt())
     : null;

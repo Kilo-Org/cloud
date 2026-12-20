@@ -4487,6 +4487,32 @@ function gitKinds(calls: string[][]): string[] {
 }
 
 describe('restoring a workspace tail snapshot', () => {
+  it('rejects a workspace snapshot on a fresh allocation as invalid configuration', async () => {
+    const harness = createHarness();
+    const spec = routeSpec();
+
+    await harness.manager.prepare({
+      ...spec,
+      freshAllocation: true,
+      workspaceSnapshot: {
+        sourceAllocationId: 'alloc-builder',
+        workspaceId: 'worktree_00000000-0000-4000-8000-000000000000',
+        directory: spec.directory,
+      },
+    });
+
+    expect(harness.frames).toEqual([
+      {
+        type: 'session.failed',
+        sessionId: spec.sessionId,
+        reason: 'invalid_configuration',
+        step: 'restore',
+      },
+    ]);
+    expect(harness.ensureCalls()).toBe(0);
+    expect(harness.manager.isPreparing()).toBe(false);
+  });
+
   it('runs no commands and reports no command failures', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'prepare-tail-'));
     const directory = path.join(root, 'workspace');

@@ -332,7 +332,7 @@ app.use('*', async (c: Context<HonoContext>, next: Next) => {
       handle,
       claims,
       'provider',
-      `/api/gateway/v1/${operation}`,
+      `/api/gateway/${operation}`,
       operation
     );
   }

@@ -125,6 +125,19 @@ const SANDBOX_ID = 'sbx__sandbox_v1_spec';
 const WORKSPACE_ID = 'worktree_11111111-1111-4111-8111-111111111111';
 const USER_ID = 'user-test';
 const DIRECTORY = `/workspace/${USER_ID}/worktrees/${WORKSPACE_ID}`;
+const ISOLATED_ORG_ID = '22222222-2222-4222-8222-222222222222';
+const isolatedRepositoryWorkspace = {
+  mode: 'repository',
+  directory: workspaceDirectory(WORKSPACE_ID, { userId: USER_ID, orgId: ISOLATED_ORG_ID }, null),
+  owner: { userId: USER_ID, orgId: ISOLATED_ORG_ID },
+  payer: { type: 'org', id: ISOLATED_ORG_ID },
+  repositories: [{ fullName: 'acme/widgets' }],
+  repositoryPolicy: 'isolated-read-only',
+  repositoryAuthority: {
+    integrationId: '33333333-3333-4333-8333-333333333333',
+    repositoryId: 1729,
+  },
+} satisfies Partial<WorkspaceSpecPayload>;
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 const sandboxNamespace = (env as unknown as { SANDBOX_CONTROL: SandboxControlNamespace })
@@ -1968,72 +1981,95 @@ describe('sandbox v1 workspace spec', () => {
     replacement.wrapper.close();
   });
 
-  it('lets a normal credential stop a Factory-created isolated repository workspace', async () => {
+  it('force-stops a Factory-created isolated repository workspace on a normal credential stop', async () => {
     const grantId = crypto.randomUUID();
-    const organizationId = '22222222-2222-4222-8222-222222222222';
-    const { stub } = await adoptedStub({
-      mode: 'repository',
-      directory: workspaceDirectory(WORKSPACE_ID, { userId: USER_ID, orgId: organizationId }, null),
-      owner: { userId: USER_ID, orgId: organizationId },
-      payer: { type: 'org', id: organizationId },
+    const { stub, provider } = await adoptedStub({
+      ...isolatedRepositoryWorkspace,
       factoryGrantId: grantId,
-      placement: {},
-      repositories: [{ fullName: 'acme/widgets' }],
-      repositoryPolicy: 'isolated-read-only',
-      repositoryAuthority: {
-        integrationId: '33333333-3333-4333-8333-333333333333',
-        repositoryId: 1729,
-      },
+    });
+    const allocationId = crypto.randomUUID();
+    const providerRef = `mem_${allocationId}`;
+    const fenceAndStop = vi
+      .fn<NonNullable<ProviderAdapter['fenceAndStop']>>()
+      .mockResolvedValue('terminal');
+    provider.adapter.fenceAndStop = fenceAndStop;
+    await runInDurableObject(stub, async (instance, state) => {
+      vi.spyOn(instance['owners'].stop, 'join').mockResolvedValue(false);
+      seedAllocation(state, {
+        ...(await instance.getAllocationState()),
+        kind: 'starting',
+        allocationId,
+        providerRef,
+        firstConnectDeadlineAt: Date.now() + 60_000,
+      });
     });
     const keyHash = 'a'.repeat(64);
     await expect(
       stub.stopFactoryWorkspace({ grantId: crypto.randomUUID(), keyHash })
     ).resolves.toBe('not_owned');
+    await expect(stub.stopIsolatedRepositoryWorkspace(keyHash)).resolves.toBe('pending');
+    expect(fenceAndStop).not.toHaveBeenCalled();
+
+    const forceAt = await runInDurableObject(stub, (_, state) => state.storage.getAlarm());
+    if (forceAt === null) throw new Error('Expected a forced stop deadline');
+    await alarmAt(stub, forceAt);
+    expect(fenceAndStop).toHaveBeenCalledExactlyOnceWith(
+      providerRef,
+      expect.objectContaining({ intentId: allocationId })
+    );
+    expect((await stub.getAllocationState()).kind).toBe('stopped');
     await expect(stub.stopIsolatedRepositoryWorkspace(keyHash)).resolves.toBe('confirmed');
   });
 
-  it('prunes Factory sandbox stop receipts in batches only after permanent deletion', async () => {
-    const grantId = crypto.randomUUID();
-    const { stub, provider } = await adoptedStub({ factoryGrantId: grantId });
-    const request = { grantId, keyHash: 'a'.repeat(64) };
-    const prefix = 'factory_explicit_stop/';
-    await expect(stub.stopFactoryWorkspace(request)).resolves.toBe('confirmed');
-    await runInDurableObject(stub, (_, state) => {
-      for (let index = 0; index < 128; index++) {
-        state.storage.kv.put(prefix + index.toString(16).padStart(64, '0'), {
-          allocationId: null,
-        });
-      }
-      state.storage.kv.put('unrelated_test_data', true);
-    });
-    const count = () =>
-      runInDurableObject(stub, (_, state) => [...state.storage.kv.list({ prefix })].length);
-    await alarmAt(stub);
-    await expect(count()).resolves.toBe(129);
+  it.each(['Factory', 'PAT isolated'])(
+    'prunes %s sandbox stop receipts in batches only after permanent deletion',
+    async kind => {
+      const grantId = kind === 'Factory' ? crypto.randomUUID() : undefined;
+      const { stub, provider } = await adoptedStub(
+        grantId === undefined ? isolatedRepositoryWorkspace : { factoryGrantId: grantId }
+      );
+      const stop = (keyHash: string) =>
+        grantId === undefined
+          ? stub.stopIsolatedRepositoryWorkspace(keyHash)
+          : stub.stopFactoryWorkspace({ grantId, keyHash });
+      const key = 'a'.repeat(64);
+      const prefix = 'factory_explicit_stop/';
+      await expect(stop(key)).resolves.toBe('confirmed');
+      await runInDurableObject(stub, (_, state) => {
+        for (let index = 0; index < 128; index++) {
+          state.storage.kv.put(prefix + index.toString(16).padStart(64, '0'), {
+            allocationId: null,
+          });
+        }
+        state.storage.kv.put('unrelated_test_data', true);
+      });
+      const count = () =>
+        runInDurableObject(stub, (_, state) => [...state.storage.kv.list({ prefix })].length);
+      await alarmAt(stub);
+      await expect(count()).resolves.toBe(129);
 
-    await expect(
-      stub.deleteWorkspaceSandbox({ workspaceId: WORKSPACE_ID, kiloUserId: USER_ID })
-    ).resolves.toEqual({ deleted: true, cleanup: 'complete' });
-    await expect(stub.stopFactoryWorkspace(request)).resolves.toBe('not_owned');
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
-    await expect(count()).resolves.toBe(1);
+      await expect(
+        stub.deleteWorkspaceSandbox({ workspaceId: WORKSPACE_ID, kiloUserId: USER_ID })
+      ).resolves.toEqual({ deleted: true, cleanup: 'complete' });
+      await expect(stop(key)).resolves.toBe('not_owned');
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      await expect(count()).resolves.toBe(1);
 
-    await evictDurableObject(stub);
-    await installTestDoubles(stub, provider);
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
-    await expect(stub.stopFactoryWorkspace(request)).resolves.toBe('not_owned');
-    await expect(stub.stopFactoryWorkspace({ ...request, keyHash: 'b'.repeat(64) })).resolves.toBe(
-      'not_owned'
-    );
-    await expect(count()).resolves.toBe(0);
-    await runInDurableObject(stub, (_, state) => {
-      expect(state.storage.kv.get('unrelated_test_data')).toBe(true);
-      expect(
-        markWorkspacePrepareFailed(sandboxDb(state), { error: 'late launch failure' })
-      ).toMatchObject({ desiredState: 'deleted' });
-    });
-    await expect(stub.stopFactoryWorkspace(request)).resolves.toBe('not_owned');
-  });
+      await evictDurableObject(stub);
+      await installTestDoubles(stub, provider);
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      await expect(stop(key)).resolves.toBe('not_owned');
+      await expect(stop('b'.repeat(64))).resolves.toBe('not_owned');
+      await expect(count()).resolves.toBe(0);
+      await runInDurableObject(stub, (_, state) => {
+        expect(state.storage.kv.get('unrelated_test_data')).toBe(true);
+        expect(
+          markWorkspacePrepareFailed(sandboxDb(state), { error: 'late launch failure' })
+        ).toMatchObject({ desiredState: 'deleted' });
+      });
+      await expect(stop(key)).resolves.toBe('not_owned');
+    }
+  );
 
   it('releases only the exact Factory claim that still belongs to one attempt', async () => {
     const grantId = crypto.randomUUID();

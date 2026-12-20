@@ -615,7 +615,8 @@ export async function runCreate(
               storage.kv,
               allocationId,
               pin.provider,
-              owners.provider.allocationName()
+              owners.provider.allocationName(),
+              workspace.spec.factoryGrantId === undefined ? { compactStopped: true } : undefined
             )
           )
             return;

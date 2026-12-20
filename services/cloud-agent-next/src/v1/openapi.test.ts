@@ -10,6 +10,8 @@ import type { Env } from '../types.js';
 const env = (values: Record<string, string | undefined>): Env => values as unknown as Env;
 
 type OperationDocument = {
+  parameters?: Array<{ in: string; name: string; description?: string }>;
+  security?: Array<Record<string, string[]>>;
   responses: Record<string, { content?: Record<string, { schema?: Record<string, unknown> }> }>;
 };
 
@@ -73,6 +75,25 @@ describe('the cached /v1 OpenAPI document', () => {
       })
     );
     expect(schema).toMatchObject({ additionalProperties: false });
+  });
+
+  it('documents Factory preflight authentication without a mutation idempotency key', () => {
+    const document = v1OpenApiDocument() as unknown as OpenApiDocument;
+    const preflight = document.paths['/v1/sandboxes/preflight']?.post;
+    expect(preflight?.security).toContainEqual({ utsFactoryWorkflowToken: [] });
+    expect(preflight?.parameters).toContainEqual(
+      expect.objectContaining({ in: 'header', name: 'X-Kilocode-OrganizationId' })
+    );
+    expect(preflight?.parameters).not.toContainEqual(
+      expect.objectContaining({ in: 'header', name: 'Idempotency-Key' })
+    );
+    expect(document.paths['/v1/sandboxes']?.post?.parameters).toContainEqual(
+      expect.objectContaining({
+        in: 'header',
+        name: 'Idempotency-Key',
+        description: expect.stringContaining('Required for Factory workflow tokens'),
+      })
+    );
   });
 
   it('freezes the cached document so callers cannot mutate shared state', () => {

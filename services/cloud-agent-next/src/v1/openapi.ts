@@ -556,7 +556,8 @@ function buildV1OpenApiDocument(): Record<string, unknown> {
   for (const route of V1_ROUTES) {
     const operation = OPERATIONS[route.id];
     const factory = FACTORY_WORKFLOW_ROUTES.has(route.id);
-    const factoryMutation = factory && route.method !== 'GET';
+    const factoryMutation =
+      factory && route.method !== 'GET' && route.id !== 'POST /v1/sandboxes/preflight';
     const path = route.path.replace(/:([^/]+)/g, '{$1}');
     const parameters: Array<Record<string, unknown>> = [];
     for (const segment of route.path.split('/')) {

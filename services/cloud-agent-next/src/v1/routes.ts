@@ -392,6 +392,12 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
     'POST /v1/sandboxes/:id/stop': async (c, auth) => {
       const id = c.req.param('id') ?? '';
       const handle = await requireSandbox(c.env, auth, id, 'cleanup');
+      if (handle.summaryUnavailable) {
+        throw unavailable(
+          'sandbox_summary_unavailable',
+          'The sandbox state is unavailable; retry the stop'
+        );
+      }
       const isolated = handle.runtime?.workspace?.spec.repositoryPolicy === 'isolated-read-only';
       if (auth.credential === 'workflow' || isolated) {
         const key = mutationKey(c.req.raw, auth);

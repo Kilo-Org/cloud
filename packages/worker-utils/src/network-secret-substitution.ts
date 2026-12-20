@@ -160,8 +160,22 @@ export async function substituteNetworkSecrets(
     ...headers.flatMap(([, value]) => exactTokens(value)),
     ...exactTokens(basic?.password ?? ''),
   ]);
-  if (presented.some(alias => deps.classify(alias) === null)) return deny('unknown');
+  const aliasKinds = new Map<string, NetworkSecretAliasKind>();
+  for (const alias of presented) {
+    const kind = deps.classify(alias);
+    if (kind === null) return deny('unknown');
+    aliasKinds.set(alias, kind);
+  }
   if (presented.some(alias => !tokens.has(alias))) return deny('location_denied');
+  const resolutionOutcomes = await Promise.all(
+    presented.map(async alias => {
+      try {
+        return { alias, ok: true as const, result: await deps.resolve(alias) };
+      } catch (error) {
+        return { alias, ok: false as const, error };
+      }
+    })
+  );
   const resolved = new Map<string, ResolvedNetworkSecret>();
   const unavailable = (error: unknown): NetworkSecretRouting => ({
     type: 'denied',
@@ -175,17 +189,14 @@ export async function substituteNetworkSecrets(
     ),
     audit: [{ credentialDecision: 'unavailable' }],
   });
-  for (const alias of presented) {
-    let result: unknown;
-    try {
-      result = await deps.resolve(alias);
-    } catch (error) {
-      return unavailable(error);
-    }
+  for (const outcome of resolutionOutcomes) {
+    const { alias } = outcome;
+    if (!outcome.ok) return unavailable(outcome.error);
+    const result = outcome.result;
     const parsed = networkSecretResolutionSchema.safeParse(result);
     if (!parsed.success) {
       if (result !== null) return unavailable(undefined);
-      if (deps.classify(alias) === 'build') {
+      if (aliasKinds.get(alias) === 'build') {
         return {
           ...deny('unknown'),
           response: Response.json(

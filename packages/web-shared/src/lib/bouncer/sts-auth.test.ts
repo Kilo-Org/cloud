@@ -196,6 +196,25 @@ describe('createBouncerAuth', () => {
     expect(h.skipJitter).toHaveBeenCalledTimes(1);
   });
 
+  it('skips jitter when priming over an in-flight non-admission read', async () => {
+    jest.useFakeTimers();
+    const h = harness('kilocode-ai-gateway', GATEWAY_SCOPES);
+    const mint = Promise.withResolvers<string>();
+    h.read.mockResolvedValue(TOKEN).mockReturnValueOnce(mint.promise);
+    const afterResponse = h.auth.headers({ ...decideCall, wait: BOUNCER_AFTER_RESPONSE_WAIT });
+    await jest.advanceTimersByTimeAsync(1);
+    expect(h.skipJitter).not.toHaveBeenCalled();
+
+    h.auth.prime('bouncer:decide');
+    h.auth.prime('bouncer:decide');
+    await jest.advanceTimersByTimeAsync(1);
+    expect(h.read).toHaveBeenCalledTimes(1);
+    expect(h.skipJitter).toHaveBeenCalledTimes(1);
+
+    mint.resolve(TOKEN);
+    await expect(afterResponse).resolves.toMatchObject({ authorization: `Bearer ${TOKEN}` });
+  });
+
   it('never reads a scope the app is not granted', async () => {
     const h = harness('kilocode-ai-gateway', GATEWAY_SCOPES);
     h.read.mockResolvedValue(TOKEN);

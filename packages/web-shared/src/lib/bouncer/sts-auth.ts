@@ -224,6 +224,8 @@ export function createBouncerAuth(options: BouncerAuthOptions): BouncerAuth {
   const heldScopes = new Set<BouncerScope>();
   /** The pending read of each scope; every call for that scope reuses it until it settles. */
   const inflight = new Map<BouncerScope, Promise<string>>();
+  /** Pending reads for which `prime()` has already armed its one-shot jitter skip. */
+  const primedReads = new WeakSet<Promise<string>>();
   /** Counted timeouts while the breaker is closed; at the threshold the breaker is open. */
   let timeouts = 0;
   let countedAt: number | null = null;
@@ -356,13 +358,32 @@ export function createBouncerAuth(options: BouncerAuthOptions): BouncerAuth {
 
   return {
     prime(scope) {
-      if (!options.scopes.includes(scope) || inflight.has(scope)) return;
+      if (!options.scopes.includes(scope)) return;
+      const existing = inflight.get(scope);
+      if (existing !== undefined) {
+        if (primedReads.has(existing)) return;
+        primedReads.add(existing);
+        const transport = load();
+        void race(existing, 0, undefined).then(
+          held => {
+            if (held === 'waited') {
+              void transport.then(
+                t => t.skipJitter(),
+                () => undefined
+              );
+            }
+          },
+          () => undefined
+        );
+        return;
+      }
       if (resolved !== null) {
         const held = resolved.getHeld({ audience: 'bouncer', scope }, ctx);
         if (held.status !== 'not_held') return;
       }
       const transport = load();
       const reading = readScope(transport, scope);
+      primedReads.add(reading);
       void reading.then(
         () => warmSiblings(scope),
         () => undefined

@@ -14,6 +14,7 @@ import {
   lookupLimiter,
   lookupPatHash,
 } from '../../src/pat/lookup';
+import type { SsoAuthority } from '../../src/sso-authority/ports';
 
 const HASH = 'ab'.repeat(32);
 const HASH_BYTES = new Uint8Array(32).fill(0xab);
@@ -117,14 +118,33 @@ afterEach(() => {
   identityStoreMock.calls.length = 0;
 });
 
-function patRow(patId = crypto.randomUUID()): PatRow {
+function patRow(patId = crypto.randomUUID(), overrides: Partial<PatRow> = {}): PatRow {
   return {
     patId,
     accountId: 'oauth/pat-lookup',
     audience: 'kilo-gateway',
     scope: 'kilo-gateway:inference',
     orgId: null,
+    ssoConnectionId: null,
     expiresAt: new Date(Date.now() + 86_400_000),
+    ...overrides,
+  };
+}
+
+const ORG_ID = '11111111-1111-4111-8111-111111111111';
+const ORG_CONNECTION = 'conn-original';
+const WORKOS_ORG = 'org_workos';
+
+function connectionAuthority(connection = ORG_CONNECTION) {
+  return {
+    outcome: 'ok' as const,
+    appOrganizationId: ORG_ID,
+    orgName: 'Org',
+    workosOrganizationId: WORKOS_ORG,
+    workosConnectionIds: [connection],
+    workosConnectionId: connection,
+    verifiedDomains: [],
+    enforcement: 'optional' as const,
   };
 }
 
@@ -139,6 +159,117 @@ function botKeyRow(botKeyId = crypto.randomUUID()): BotKeyRow {
 }
 
 describe('the credential hash lookup', () => {
+  it('finds an org-bound PAT whose original WorkOS SSO connection is live', async () => {
+    const row = patRow('pat-org', {
+      orgId: ORG_ID,
+      ssoOrg: WORKOS_ORG,
+      ssoConnectionId: ORG_CONNECTION,
+    });
+    const sso = vi.fn<SsoAuthority>(async () => connectionAuthority());
+    const result = await lookupPatHash(
+      HASH,
+      async () => row,
+      4,
+      lookupLimiter(),
+      Date.now(),
+      undefined,
+      sso
+    );
+    expect(result.status).toBe('found');
+    expect(sso).toHaveBeenCalledWith({ kind: 'connection', workosConnectionId: ORG_CONNECTION });
+  });
+
+  it('answers not_found for an org-bound PAT whose original SSO connection is disabled or rotated', async () => {
+    const row = patRow('pat-org', {
+      orgId: ORG_ID,
+      ssoOrg: WORKOS_ORG,
+      ssoConnectionId: ORG_CONNECTION,
+    });
+    const sso = vi.fn<SsoAuthority>(async () => connectionAuthority('conn-rotated'));
+    const result = await lookupPatHash(
+      HASH,
+      async () => row,
+      4,
+      lookupLimiter(),
+      Date.now(),
+      undefined,
+      sso
+    );
+    expect(result).toEqual({ status: 'not_found' });
+  });
+
+  it('answers unavailable when the SSO connection authority cannot be resolved', async () => {
+    const row = patRow('pat-org', {
+      orgId: ORG_ID,
+      ssoOrg: WORKOS_ORG,
+      ssoConnectionId: ORG_CONNECTION,
+    });
+    const sso = vi.fn<SsoAuthority>(async () => ({ outcome: 'retry' as const }));
+    const result = await lookupPatHash(
+      HASH,
+      async () => row,
+      4,
+      lookupLimiter(),
+      Date.now(),
+      undefined,
+      sso
+    );
+    expect(result).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
+  });
+
+  it('bounds a stalled SSO authority lookup by the remaining lookup deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_800_000_000_000;
+      vi.setSystemTime(now);
+      const row = patRow('pat-org', {
+        orgId: ORG_ID,
+        ssoOrg: WORKOS_ORG,
+        ssoConnectionId: ORG_CONNECTION,
+      });
+      const sso = vi.fn<SsoAuthority>(() => new Promise(() => undefined));
+      const pending = lookupPatHash(
+        HASH,
+        async () => {
+          await new Promise(resolve => setTimeout(resolve, 4000));
+          return row;
+        },
+        4,
+        lookupLimiter(),
+        now,
+        undefined,
+        sso
+      );
+      let settled = false;
+      void pending.then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(sso).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await pending).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('skips SSO authority resolution for a PAT with no SSO connection', async () => {
+    const sso = vi.fn<SsoAuthority>();
+    const result = await lookupPatHash(
+      HASH,
+      async () => patRow(),
+      4,
+      lookupLimiter(),
+      Date.now(),
+      undefined,
+      sso
+    );
+    expect(result.status).toBe('found');
+    expect(sso).not.toHaveBeenCalled();
+  });
+
   it('does not share a concurrent positive PAT lookup so revocation is observed', async () => {
     const limiter = lookupLimiter();
     const { promise: gate, resolve } = Promise.withResolvers<void>();

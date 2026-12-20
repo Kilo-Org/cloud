@@ -24,6 +24,7 @@ const row = (overrides: Partial<PatRow> = {}): PatRow => ({
   audience: KILO_GATEWAY_AUDIENCE,
   scope: KILO_GATEWAY_INFERENCE_SCOPE,
   orgId: null,
+  ssoConnectionId: null,
   expiresAt: new Date(Date.now() + 86_400_000),
   ...overrides,
 });

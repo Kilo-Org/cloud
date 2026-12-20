@@ -427,6 +427,28 @@ export function cliOrgAuthorityIsCurrent(
  * port); a resolved-but-absent or failed read for a proof that names a connection refuses as
  * retryable, never as a silent pass, and a proof naming no connection needs no check.
  */
+/**
+ * The connection authority a device-code step checks a session or approved proof against: an
+ * organization-resolved authority proves a live connection even when the org holds no verified
+ * domain (for non-CLI scopes where IdP-initiated domain routing is not required), while an
+ * unavailable connection read stays unavailable so the action fails retryable.
+ */
+export function effectiveDeviceSessionSso(
+  sessionSso: OrgAuthority | null | undefined,
+  authority: OrgAuthorityAnswer | null
+): OrgAuthority | null | undefined {
+  if (sessionSso === undefined || sessionSso === null || sessionSso.kind === 'ok')
+    return sessionSso;
+  if (
+    sessionSso.kind !== 'unavailable' &&
+    authority?.kind === 'member' &&
+    authority.sso.kind === 'ok'
+  ) {
+    return authority.sso;
+  }
+  return sessionSso;
+}
+
 export function originalConnectionLive(
   sessionSso: OrgAuthority | null | undefined,
   proof: { connection: string | null; organization: string | null }

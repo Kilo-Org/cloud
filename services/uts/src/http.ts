@@ -823,6 +823,14 @@ async function handleMintRequest(
   if (pathname === UTS_SIGNIN_SCRIPT_PATH) return signInScript(request);
   let deployed: ReturnType<typeof deployedStsCallers> | undefined;
   const deployedOf = () => (deployed ??= deployedStsCallers(config, ctx));
+  let deployedMint: MintOptions | undefined;
+  const mintOf = () => options ?? (deployedMint ??= { ...DEPLOYED, ...deployedOf() });
+  // The non-OAuth routes' ports: the same isolate-wide memo the OAuth service reads, without
+  // constructing the OAuth service (and its secret deps) for a selected-org current, workflow,
+  // sandbox, runtime-handle, preview or work-grant request.
+  let light: AuthorityPorts | null = null;
+  const lightPorts = (): AuthorityPorts =>
+    (light ??= memoizedAuthorityPorts(env, ctx, config, mintOf()));
   if (pathname === UTS_PAT_LOOKUP_PATH) {
     return await handlePatLookup(request, {
       environment: config.environment,
@@ -841,7 +849,8 @@ async function handleMintRequest(
               ? sandboxPatLookupLimiter
               : gatewayPatLookupLimiter,
             undefined,
-            targetKey
+            targetKey,
+            input => lightPorts().sso(input)
           )
       ),
       touch: patLastUsedTouch(env, ctx),
@@ -875,8 +884,6 @@ async function handleMintRequest(
     );
     if (handled !== null) return handled;
   }
-  let deployedMint: MintOptions | undefined;
-  const mintOf = () => options ?? (deployedMint ??= { ...DEPLOYED, ...deployedOf() });
   if (pathname === UTS_SIGNUP_JA4_PATH) {
     const binding = identityStoreBinding(env);
     return await handleSignupJa4Registration(
@@ -968,13 +975,6 @@ async function handleMintRequest(
       },
       secrets
     ));
-  // The non-OAuth routes' ports: the same isolate-wide memo the OAuth service reads, without
-  // constructing the OAuth service (and its secret deps) for a selected-org current, workflow,
-  // sandbox, runtime-handle, preview or work-grant request.
-  let light: AuthorityPorts | null = null;
-  const lightPorts = (): AuthorityPorts =>
-    (light ??= memoizedAuthorityPorts(env, ctx, config, mintOf()));
-
   const discordStreamPath = Object.keys(DISCORD_RUN_STREAM_PATHS).find(
     (path): path is keyof typeof DISCORD_RUN_STREAM_PATHS => path === pathname
   );

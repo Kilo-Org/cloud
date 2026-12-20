@@ -599,6 +599,7 @@ describe('the PAT lookup HTTP boundary', () => {
         audience,
         scope,
         orgId: crypto.randomUUID(),
+        ssoConnectionId: null,
         expiresAt: new Date(Date.now() + 60_000),
       };
       const rows: Record<string, PatRow> = {

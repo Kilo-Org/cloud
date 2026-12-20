@@ -7,6 +7,8 @@ import {
 } from '../db/client';
 import { type PatLookupTarget, lookupBotKey, lookupPat } from '../db/lookups';
 import type { Env } from '../env';
+import { sessionSsoAuthority, type OrgAuthority, type SsoAuthority } from '../sso-authority/ports';
+import { originalConnectionLive } from '../subjects/selected-sso';
 import { hashOfHex } from './format';
 
 /**
@@ -35,6 +37,7 @@ export type PatRow = {
   scopes?: readonly string[];
   orgId: string | null;
   ssoOrg?: string | null;
+  ssoConnectionId: string | null;
   expiresAt: Date;
 };
 
@@ -258,6 +261,7 @@ export function identityStorePatLookup(
           scopes: row.scopes,
           orgId: row.org_id,
           ssoOrg: row.sso_organization_id,
+          ssoConnectionId: row.sso_connection_id,
           expiresAt: row.expires_at,
         };
   });
@@ -476,11 +480,45 @@ export async function lookupPatHash(
   inFlightCap: number,
   limiter: LookupLimiter = ISOLATE_LIMITER,
   now: number = Date.now(),
-  targetKey?: string
+  targetKey?: string,
+  sso?: SsoAuthority | null
 ): Promise<UtsPatLookupResult> {
+  const startedAt = Date.now();
   const answer = await lookupHash('pat_lookup', hash, store, inFlightCap, limiter, now, targetKey);
   if (answer.status !== 'row') return answer;
   const { row } = answer;
+  if (row.ssoConnectionId !== null) {
+    if (sso === undefined || sso === null)
+      return { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
+    const remainingMs = PAT_LOOKUP_DEADLINE_MS - (Date.now() - startedAt);
+    if (remainingMs <= 0)
+      return { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
+    let sessionSso: OrgAuthority | null;
+    const timedOut = Promise.withResolvers<typeof TIMED_OUT>();
+    const timer = setTimeout(() => timedOut.resolve(TIMED_OUT), remainingMs);
+    try {
+      const resolved = await Promise.race([
+        sessionSsoAuthority(sso, row.ssoConnectionId),
+        timedOut.promise,
+      ]);
+      if (resolved === TIMED_OUT)
+        return { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
+      sessionSso = resolved;
+    } catch {
+      return { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
+    } finally {
+      clearTimeout(timer);
+    }
+    if (sessionSso === null || sessionSso.kind === 'unavailable')
+      return { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
+    if (
+      !originalConnectionLive(sessionSso, {
+        connection: row.ssoConnectionId,
+        organization: row.ssoOrg ?? null,
+      })
+    )
+      return { status: 'not_found' };
+  }
   const scopes = row.scopes !== undefined && row.scopes.length > 0 ? [...row.scopes] : [row.scope];
   return {
     status: 'found',

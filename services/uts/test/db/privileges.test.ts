@@ -636,6 +636,7 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
       `SELECT * FROM uts.end_long_transactions_after(interval '1 second')`,
     ],
     ['call the PAT lookup', `SELECT * FROM uts.lookup_pat_v2('\\x00')`],
+    ['call the PAT lookup v3', `SELECT * FROM uts.lookup_pat_v3('\\x00')`],
     ['read the migration record', 'SELECT * FROM uts_migrations.applied'],
     ['supply a gate pass creation time', 'INSERT INTO uts.gate_passes (passed_at) VALUES (now())'],
     ['delete a gate pass', 'DELETE FROM uts.gate_passes'],
@@ -805,8 +806,11 @@ describe.each(['uts_pat_a', 'uts_pat_b'] as const)('PAT login %s', login => {
     );
 
     const pat = await db.connect(login);
-    const patRows = await pat.query('SELECT account_id FROM uts.lookup_pat_v2($1)', [patHash]);
-    expect(patRows.rows).toEqual([{ account_id: accountId }]);
+    const patRows = await pat.query(
+      'SELECT account_id, sso_connection_id FROM uts.lookup_pat_v3($1)',
+      [patHash]
+    );
+    expect(patRows.rows).toEqual([{ account_id: accountId, sso_connection_id: null }]);
     const botRows = await pat.query('SELECT audience FROM uts.lookup_bot_key($1)', [botHash]);
     expect(botRows.rows).toEqual([{ audience: 'gateway' }]);
   });
@@ -875,6 +879,9 @@ describe.each(['uts_reader_a', 'uts_reader_b'] as const)('reader login %s', logi
   it('cannot call the PAT lookup', async () => {
     const reader = await db.connect(login);
     expect(await sqlStateOf(() => reader.query(`SELECT * FROM uts.lookup_pat_v2('\\x00')`))).toBe(
+      INSUFFICIENT_PRIVILEGE
+    );
+    expect(await sqlStateOf(() => reader.query(`SELECT * FROM uts.lookup_pat_v3('\\x00')`))).toBe(
       INSUFFICIENT_PRIVILEGE
     );
   });
@@ -1715,6 +1722,7 @@ describe('functions', () => {
       { routine: 'lookup_bot_key', grantee: 'uts_pat' },
       { routine: 'lookup_bot_key_v2', grantee: 'uts_pat' },
       { routine: 'lookup_pat_v2', grantee: 'uts_pat' },
+      { routine: 'lookup_pat_v3', grantee: 'uts_pat' },
       { routine: 'maintain_audit_partitions', grantee: 'uts_app' },
       { routine: 'revoke_signing_key', grantee: 'uts_kid_revoker' },
     ]);
@@ -1847,6 +1855,7 @@ describe('functions', () => {
       'uts.lookup_bot_key(bytea)',
       'uts.lookup_bot_key_v2(bytea)',
       'uts.lookup_pat_v2(bytea)',
+      'uts.lookup_pat_v3(bytea)',
       'uts.maintain_audit_partitions()',
       'uts.protect_blocked_client_metadata()',
       'uts.protect_consumed_authorization_code()',

@@ -2,8 +2,14 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
 import { IdentityStore, type UtsDb } from '../../src/db/client';
-import type { DeviceExchangeInput } from '../../src/signin/store';
+import { identityStoreSignIn, type DeviceExchangeInput } from '../../src/signin/store';
 import { exchangeDeviceCode } from '../../src/signin/device/exchange-store';
+import type {
+  OrgAuthority,
+  OrgAuthorityAnswer,
+  OrgsDirectory,
+  SsoAuthority,
+} from '../../src/sso-authority/ports';
 
 const CODE_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 const CLIENT_ID = 'kilo-cli';
@@ -11,6 +17,30 @@ const HASH = new Uint8Array(32).fill(1);
 const REFRESH_HASH = new Uint8Array(32).fill(2);
 const JKT = new Uint8Array(32).fill(3);
 const OTHER_JKT = new Uint8Array(32).fill(4);
+const ORG_ID = '11111111-1111-4111-8111-111111111111';
+const ORG_CONNECTION = 'conn-original';
+const WORKOS_ORG = 'org_workos';
+
+function orgAuthority(): OrgAuthorityAnswer {
+  return {
+    kind: 'member',
+    organization: { id: ORG_ID, name: 'Org', role: 'member', ssoEnforcement: 'optional' },
+    sso: { kind: 'not_checked' },
+  };
+}
+
+function sessionSsoAuthority(connection = ORG_CONNECTION): OrgAuthority {
+  return {
+    kind: 'ok',
+    appOrganizationId: ORG_ID,
+    orgName: 'Org',
+    workosOrganizationId: WORKOS_ORG,
+    workosConnectionIds: [connection],
+    workosConnectionId: connection,
+    verifiedDomains: [],
+    enforcement: 'optional',
+  };
+}
 
 type Query = { text: string; params: readonly unknown[] };
 
@@ -29,11 +59,12 @@ function database(respond: (query: Query) => unknown[] | undefined = () => undef
       };
       queries.push(query);
       const rows = respond(query) ?? [];
-      return { rows, fields: [], command: 'SELECT', rowCount: rows.length, oid: 0 };
+      const command = /^\s*(COMMIT|ROLLBACK|BEGIN)\b/i.exec(text)?.[1]?.toUpperCase() ?? 'SELECT';
+      return { rows, fields: [], command, rowCount: rows.length, oid: 0 };
     },
   };
   const db = drizzle({ client: client as unknown as pg.Client }) as unknown as UtsDb;
-  return { db, queries };
+  return { client, db, queries };
 }
 
 /**
@@ -213,6 +244,16 @@ const isBrowserSessionShareSelect = (query: Query) =>
 const isRefreshGrantSelect = (query: Query) => query.text.includes('from "uts"."refresh_grants"');
 const isGrantUpdate = (query: Query) =>
   query.text.toLowerCase().includes('update "uts"."refresh_grants"');
+const isIssuanceLock = (query: Query) =>
+  query.text.includes('pg_advisory_xact_lock(') && !query.text.includes('_shared');
+const isIssuanceLimit = (query: Query) => query.text.toLowerCase().includes('as allowed');
+const isPendingFamilySelect = (query: Query) =>
+  query.text.includes('from "uts"."third_party_grant_families"') &&
+  !query.text.includes('inner join');
+const isFamilySelect = (query: Query) =>
+  query.text.includes('from "uts"."third_party_grant_families" "family"');
+const isThirdPartyRefreshInsert = (query: Query) =>
+  query.text.toLowerCase().includes('insert into "uts"."third_party_refresh_tokens"');
 
 const input: DeviceExchangeInput = {
   environment: 'development',
@@ -349,6 +390,169 @@ function lockedRows(row: LockedState = {}) {
 }
 
 describe('device code exchange store', () => {
+  function thirdPartyRetry(scenario: 'live' | 'rotated' | 'unavailable') {
+    const ssoInputs: unknown[] = [];
+    const orgs: OrgsDirectory = async () => ({
+      outcome: 'ok',
+      organizations: [{ id: ORG_ID, name: 'Org', role: 'member', ssoEnforcement: 'optional' }],
+    });
+    const sso: SsoAuthority = async request => {
+      ssoInputs.push(request);
+      if (request.kind !== 'connection') return { outcome: 'not_found' };
+      if (scenario === 'unavailable') return { outcome: 'retry' };
+      const connection = scenario === 'rotated' ? 'conn-rotated' : ORG_CONNECTION;
+      return {
+        outcome: 'ok',
+        appOrganizationId: ORG_ID,
+        orgName: 'Org',
+        workosOrganizationId: WORKOS_ORG,
+        workosConnectionIds: [connection],
+        workosConnectionId: connection,
+        verifiedDomains: [],
+        enforcement: 'optional',
+      };
+    };
+    const { client, queries } = database(query => {
+      if (isDevicePoll(query)) return pollRows({ status: 'approved', accountId: 'acct-1' });
+      if (isAdvisoryShared(query)) return [];
+      if (isDeviceLockedSelect(query))
+        return lockedRows({
+          status: 'approved',
+          accountId: 'acct-1',
+          orgId: ORG_ID,
+          selectedSsoConnection: ORG_CONNECTION,
+          selectedSsoOrganization: WORKOS_ORG,
+        });
+      if (isIssuanceLimit(query)) return [{ allowed: true }];
+      if (isIssuanceLock(query)) return [];
+      if (isPendingFamilySelect(query))
+        return [[ORG_ID, ['kilo-gateway:inference'], ORG_CONNECTION]];
+      if (isFamilySelect(query))
+        return [
+          [
+            'acct-1',
+            ORG_ID,
+            ['kilo-gateway:inference'],
+            '2026-01-01T00:00:00.000Z',
+            ['pwd'],
+            null,
+            ORG_CONNECTION,
+            WORKOS_ORG,
+            null,
+            null,
+          ],
+        ];
+      if (isDeviceUpdate(query)) return [[CODE_ID]];
+      if (isSubjectUnrevokedSelect(query)) return [['acct-1']];
+      if (isAccountStatusSelect(query)) return [['active', false]];
+      if (isThirdPartyRefreshInsert(query)) return [{ deadline: '2026-03-01T00:00:00.000Z' }];
+      return undefined;
+    });
+    const signIn = identityStoreSignIn(new IdentityStore(client as unknown as pg.Client), sso, {
+      freshOrgs: orgs,
+    });
+    return { ssoInputs, queries, result: signIn.exchangeDeviceCode(input) };
+  }
+
+  it('refuses an approved third-party org-bound exchange through the prefetch retry when the original SSO connection is rotated', async () => {
+    const { result, queries, ssoInputs } = thirdPartyRetry('rotated');
+    await expect(result).resolves.toEqual({ outcome: 'invalid_grant', feedEntries: [] });
+    expect(ssoInputs).toContainEqual({
+      kind: 'connection',
+      workosConnectionId: ORG_CONNECTION,
+    });
+    expect(queries.some(isDeviceUpdate)).toBe(false);
+    expect(queries.some(isThirdPartyRefreshInsert)).toBe(false);
+  });
+
+  it('surfaces unavailable on a third-party org-bound exchange through the prefetch retry when the original SSO connection authority is unavailable', async () => {
+    const { result, queries, ssoInputs } = thirdPartyRetry('unavailable');
+    await expect(result).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+    expect(ssoInputs).toContainEqual({
+      kind: 'connection',
+      workosConnectionId: ORG_CONNECTION,
+    });
+    expect(queries.some(isDeviceUpdate)).toBe(false);
+    expect(queries.some(isThirdPartyRefreshInsert)).toBe(false);
+  });
+
+  it('issues a third-party org-bound exchange through the prefetch retry when the original SSO connection is live', async () => {
+    const { result, queries, ssoInputs } = thirdPartyRetry('live');
+    await expect(result).resolves.toMatchObject({
+      outcome: 'issued',
+      grantId: CODE_ID,
+      subjectId: 'acct-1',
+      orgId: ORG_ID,
+      orgRole: 'member',
+      scopes: ['kilo-gateway:inference'],
+    });
+    expect(ssoInputs).toContainEqual({
+      kind: 'connection',
+      workosConnectionId: ORG_CONNECTION,
+    });
+    expect(queries.some(isDeviceUpdate)).toBe(true);
+    expect(queries.some(isThirdPartyRefreshInsert)).toBe(true);
+  });
+
+  it('refuses an approved first-party org-bound exchange when the original SSO connection is disabled', async () => {
+    const { db, queries } = database(query => {
+      if (isDevicePoll(query))
+        return pollRows({ status: 'approved', accountId: 'acct-1', jkt: Buffer.from(JKT) });
+      if (isAdvisoryShared(query)) return [];
+      if (isDeviceLockedSelect(query))
+        return lockedRows({
+          status: 'approved',
+          accountId: 'acct-1',
+          jkt: Buffer.from(JKT),
+          scopes: [],
+          orgId: ORG_ID,
+          selectedSsoConnection: ORG_CONNECTION,
+          selectedSsoOrganization: WORKOS_ORG,
+        });
+      if (isProofInsert(query)) return [['proof-1']];
+      if (isSubjectUnrevokedSelect(query)) return [['acct-1']];
+      if (isAccountStatusSelect(query)) return [['active']];
+      return undefined;
+    });
+    await expect(
+      exchangeDeviceCode(
+        db,
+        { ...input, firstParty },
+        orgAuthority(),
+        undefined,
+        sessionSsoAuthority('conn-rotated')
+      )
+    ).resolves.toEqual({ outcome: 'invalid_grant', feedEntries: [] });
+    expect(queries.some(isGrantUpdate)).toBe(false);
+  });
+
+  it('surfaces unavailable when the original SSO connection authority cannot be resolved', async () => {
+    const { db } = database(query => {
+      if (isDevicePoll(query))
+        return pollRows({ status: 'approved', accountId: 'acct-1', jkt: Buffer.from(JKT) });
+      if (isAdvisoryShared(query)) return [];
+      if (isDeviceLockedSelect(query))
+        return lockedRows({
+          status: 'approved',
+          accountId: 'acct-1',
+          jkt: Buffer.from(JKT),
+          scopes: [],
+          orgId: ORG_ID,
+          selectedSsoConnection: ORG_CONNECTION,
+          selectedSsoOrganization: WORKOS_ORG,
+        });
+      if (isProofInsert(query)) return [['proof-1']];
+      if (isSubjectUnrevokedSelect(query)) return [['acct-1']];
+      if (isAccountStatusSelect(query)) return [['active']];
+      return undefined;
+    });
+    await expect(
+      exchangeDeviceCode(db, { ...input, firstParty }, orgAuthority(), undefined, {
+        kind: 'unavailable',
+      })
+    ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+  });
+
   it('answers an unknown device code with a single unlocked read', async () => {
     const { db, queries } = database();
     await expect(exchangeDeviceCode(db, input, null)).resolves.toEqual({

@@ -3,6 +3,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UtsDb } from '../../src/db/client';
 import type * as BotRuntimeAuthorityModule from '../../src/exchange/bot-runtime-authority';
+import type * as SelectedSsoModule from '../../src/subjects/selected-sso';
 
 const dialect = new PgDialect();
 
@@ -35,14 +36,18 @@ vi.mock('../../src/exchange/bot-runtime-authority', async importOriginal => {
   };
 });
 
-vi.mock('../../src/subjects/selected-sso', () => ({
-  lockSelectedOrgAuthority: mocks.lockSelectedOrgAuthority,
-  membershipAuthorityFenced: async () => false,
-  authorityForBoundRow: (_orgId: string | null, answer: unknown) => answer,
-  orgAuthorityIsMember: () => true,
-  orgAuthorityRole: () => null,
-  selectedOrgAuthorityIsCurrent: () => true,
-}));
+vi.mock('../../src/subjects/selected-sso', async importOriginal => {
+  const actual = await importOriginal<typeof SelectedSsoModule>();
+  return {
+    ...actual,
+    lockSelectedOrgAuthority: mocks.lockSelectedOrgAuthority,
+    membershipAuthorityFenced: async () => false,
+    authorityForBoundRow: (_orgId: string | null, answer: unknown) => answer,
+    orgAuthorityIsMember: () => true,
+    orgAuthorityRole: () => null,
+    selectedOrgAuthorityIsCurrent: () => true,
+  };
+});
 
 vi.mock('../../src/bff/session-audit', () => ({
   writeSessionAudit: mocks.writeSessionAudit,
@@ -316,7 +321,8 @@ describe('Discord stream transaction batching', () => {
       ENVIRONMENT,
       RUN_ID,
       null,
-      'discord-bot'
+      'discord-bot',
+      undefined
     );
     expect(mocks.queries).toHaveLength(1);
     const text = normalized(mocks.queries[0]!.sql);
@@ -404,6 +410,35 @@ describe('Discord stream transaction batching', () => {
     expect(redeemed).toBeNull();
     expect(mocks.queries).toHaveLength(1);
     expect(mocks.writeSessionAudit).not.toHaveBeenCalled();
+  });
+
+  it('refuses a prefetched target whose original SSO connection is disabled or rotated', () => {
+    const link = verifyDiscordStreamTarget(
+      {
+        runId: RUN_ID,
+        grantId: GRANT_ID,
+        subject: SUBJECT,
+        organizationId: null,
+        purpose: 'discord-bot',
+        scope: LEASE_ROW.scope,
+        target: LIVE.target,
+        ssoConnectionId: 'conn-original',
+        ssoOrganizationId: 'org_workos',
+      },
+      null,
+      {
+        kind: 'ok',
+        appOrganizationId: '11111111-1111-4111-8111-111111111111',
+        orgName: 'Acme',
+        workosOrganizationId: 'org_workos',
+        workosConnectionIds: ['conn-rotated'],
+        workosConnectionId: 'conn-rotated',
+        verifiedDomains: [],
+        enforcement: 'optional',
+      }
+    );
+
+    expect(link).toBeNull();
   });
 
   it('verifies a prefetched target through the shared authority check', () => {

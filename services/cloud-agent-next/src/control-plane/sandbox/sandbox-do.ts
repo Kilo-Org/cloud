@@ -91,7 +91,10 @@ import {
   readWorkspaceNetworkSecretGrants,
   deleteNetworkSecretSnapshot,
 } from './network-secret-snapshot.js';
-import type { NetworkSecretGrant } from '../../network-secrets/grants.js';
+import {
+  networkSecretInfrastructureUrls,
+  type NetworkSecretGrant,
+} from '../../network-secrets/grants.js';
 
 import { admitNetworkSecretCredential } from '../../network-secrets/admission.js';
 import {
@@ -104,7 +107,6 @@ import {
   type NetworkSecretAuthority,
 } from '../../network-secrets/admission.js';
 import { parseControlPlaneCredential } from '../../shared/control-plane-credential.js';
-import { CLOUD_AGENT_SESSION_SYNC_ORIGIN } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import {
   grantGitSigning,
   hasRuntimeCredentialProxy,
@@ -1576,7 +1578,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
                 : { ok: false, status: 403, code: 'invalid_identity' },
           },
           this.envelopeKeys(),
-          [...(this.env.WORKER_URL ? [this.env.WORKER_URL] : []), CLOUD_AGENT_SESSION_SYNC_ORIGIN],
+          networkSecretInfrastructureUrls(this.env),
           input.url
         );
       } catch (error) {
@@ -1644,10 +1646,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       allowlist: this.owners.provider.pin()?.egressAllowlist,
       audit: this.owners.provider.pin()?.egressAudit === true,
     }),
-    networkSecretExcludedUrls: () => [
-      ...(this.env.WORKER_URL ? [this.env.WORKER_URL] : []),
-      CLOUD_AGENT_SESSION_SYNC_ORIGIN,
-    ],
+    networkSecretExcludedUrls: () => networkSecretInfrastructureUrls(this.env),
     resolveEc2Configuration: source => this.resolveAwsEc2Configuration(source),
   });
 
@@ -1894,7 +1893,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const match = matchNetworkSecret(
         [grantAuthority],
         input.credential,
-        [...(this.env.WORKER_URL ? [this.env.WORKER_URL] : []), CLOUD_AGENT_SESSION_SYNC_ORIGIN],
+        networkSecretInfrastructureUrls(this.env),
         input.url
       );
       if (match === null) return null;

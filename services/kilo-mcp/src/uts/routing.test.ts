@@ -750,7 +750,13 @@ describe('UTS /mcp handler wiring', () => {
       org: undefined,
       query: '?input=%7B%7D',
     },
-    { path: 'models.list', input: undefined, method: 'GET', org: undefined, query: '' },
+    {
+      path: 'models.list',
+      input: undefined,
+      method: 'GET',
+      org: undefined,
+      query: '?input=%7B%7D',
+    },
   ])('forwards $path for tenant $org', async ({ path, input, method, org, query = '' }) => {
     const exchange = vi.fn(async () => 'Bearer delegated');
     vi.mocked(readUtsRequest).mockResolvedValue({ ...caller(exchange, true), organizationId: org });

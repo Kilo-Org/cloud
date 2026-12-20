@@ -184,10 +184,7 @@ describe('modelsRouter.list', () => {
     expect(preferred.map(m => m.id)).toEqual(['anthropic/claude-opus']);
 
     const filtered = await caller().list({ query: '  MINIMAX  ' });
-    expect(filtered.map(m => m.id)).toEqual([
-      'minimax/minimax-m3.1-flash',
-      'minimax/minimax-m4',
-    ]);
+    expect(filtered.map(m => m.id)).toEqual(['minimax/minimax-m3.1-flash', 'minimax/minimax-m4']);
 
     const paged = await caller().list({ offset: 1, limit: 1 });
     expect(paged.map(m => m.id)).toEqual(['minimax/minimax-m3.1-flash']);

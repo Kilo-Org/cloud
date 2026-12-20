@@ -274,6 +274,16 @@ export async function ensureClientProfile(
   return row;
 }
 
+/** One success rule for client cases: zero exit code, no timeout, and non-empty output. */
+export function clientCaseRan(row: {
+  exit_code: number | null;
+  timed_out: boolean | number;
+  output: string;
+}): boolean {
+  return row.exit_code === 0 && !row.timed_out && row.output.length > 0;
+}
+
+// SQL mirror of `clientCaseRan`, used by upload guards and read queries.
 const ranSuccessfully = sql`(${clientCaseResults.exit_code} IS NOT NULL AND ${clientCaseResults.exit_code} = 0 AND ${clientCaseResults.timed_out} = 0 AND ${clientCaseResults.output} <> '')`;
 
 export async function getClientCase(
@@ -564,7 +574,9 @@ export function clientCaseKey(caseId: string, rep: number): string {
   return `${caseId}\0${rep}`;
 }
 
-type GradedClientCase = Omit<ClientCaseResultRow, 'output' | 'pending_grader_usage'>;
+type GradedClientCase = Omit<ClientCaseResultRow, 'output' | 'pending_grader_usage'> & {
+  ran: boolean;
+};
 
 async function listGradedClientCases(
   db: D1Database,
@@ -584,6 +596,7 @@ async function listGradedClientCases(
           duration_ms: clientCaseResults.duration_ms,
           exit_code: clientCaseResults.exit_code,
           timed_out: clientCaseResults.timed_out,
+          ran: sql`${ranSuccessfully}`.mapWith(Boolean),
           score: clientCaseResults.score,
           grader_cost_usd: clientCaseResults.grader_cost_usd,
           uploaded_at: clientCaseResults.uploaded_at,
@@ -598,9 +611,11 @@ async function listGradedClientCases(
   return rows;
 }
 
-function caseError(row: Pick<GradedClientCase, 'exit_code' | 'timed_out'>): string | null {
+function caseError(row: Pick<GradedClientCase, 'ran' | 'exit_code' | 'timed_out'>): string | null {
+  if (row.ran) return null;
   if (row.timed_out) return 'timed out';
-  return row.exit_code === 0 ? null : `exit code ${row.exit_code ?? 'none'}`;
+  if (row.exit_code !== 0) return `exit code ${row.exit_code ?? 'none'}`;
+  return 'empty output';
 }
 
 export type ClientProfileRollup = Pick<

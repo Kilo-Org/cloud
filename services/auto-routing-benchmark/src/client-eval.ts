@@ -36,6 +36,7 @@ import {
   claimClientCaseGrading,
   clearPendingGraderUsage,
   clientCaseKey,
+  clientCaseRan,
   clientPairKey,
   deleteClientCaseUpload,
   ensureClientProfile,
@@ -246,7 +247,11 @@ export async function gradeClientEvalResult(
     return settleStoredClientCase(db, caseKey, stored, deps);
   }
 
-  const ran = request.exitCode === 0 && !request.timedOut && request.output.length > 0;
+  const ran = clientCaseRan({
+    exit_code: request.exitCode,
+    timed_out: request.timedOut,
+    output: request.output,
+  });
   // Only a judged check pays for a grading call, so only it needs the claim.
   const gradingToken = ran && benchCase.check.kind === 'judged' ? crypto.randomUUID() : null;
   if (gradingToken !== null) {

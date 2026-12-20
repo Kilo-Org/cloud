@@ -1464,7 +1464,6 @@ export async function POST(
 ) {
   try {
     const { reviewId } = await params;
-    const githubClientScope = createGitHubInstallationClientScope();
     const callbackAttemptId = req.nextUrl.searchParams.get('attemptId') ?? '';
     const admission = await authorizeInternalServiceRequest(
       req,
@@ -1560,6 +1559,7 @@ export async function POST(
     const manualConfig = getManualCodeReviewConfig(review);
     const isManualReview = manualConfig !== null;
     const shouldPublishToProvider = shouldPublishCodeReviewToProvider(review);
+    const githubClientScope = createGitHubInstallationClientScope();
 
     // Every provider side effect below runs with the review owner's own integration. A review
     // row whose integration belongs to another owner resolves to null, so the completion still
@@ -2913,7 +2913,7 @@ export async function POST(
                   ) {
                     existing = fresh;
                   }
-                } else if (publicationObservation.kind === 'not_read') {
+                } else if (publicationObservation.kind !== 'found') {
                   existing = await findKiloReviewComment(
                     integration.platform_installation_id,
                     repoOwner,

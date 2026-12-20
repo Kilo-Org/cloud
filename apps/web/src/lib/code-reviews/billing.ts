@@ -88,26 +88,46 @@ export async function postCodeReviewBillingNotice(
     if (!integration.platform_installation_id) return false;
     const [repoOwner, repoName] = review.repo_full_name.split('/');
     const appType = integration.github_app_type ?? 'standard';
-    const alreadyPosted = await hasPRCommentWithMarker(
-      integration.platform_installation_id,
-      repoOwner,
-      repoName,
-      review.pr_number,
-      CODE_REVIEW_BILLING_NOTICE_MARKER,
-      appType,
-      options.clientScope
-    );
+    const alreadyPosted = options.clientScope
+      ? await hasPRCommentWithMarker(
+          integration.platform_installation_id,
+          repoOwner,
+          repoName,
+          review.pr_number,
+          CODE_REVIEW_BILLING_NOTICE_MARKER,
+          appType,
+          options.clientScope
+        )
+      : await hasPRCommentWithMarker(
+          integration.platform_installation_id,
+          repoOwner,
+          repoName,
+          review.pr_number,
+          CODE_REVIEW_BILLING_NOTICE_MARKER,
+          appType
+        );
     if (alreadyPosted) return false;
 
-    await createPRComment(
-      integration.platform_installation_id,
-      repoOwner,
-      repoName,
-      review.pr_number,
-      CODE_REVIEW_BILLING_NOTICE_BODY,
-      appType,
-      options.clientScope
-    );
+    if (options.clientScope) {
+      await createPRComment(
+        integration.platform_installation_id,
+        repoOwner,
+        repoName,
+        review.pr_number,
+        CODE_REVIEW_BILLING_NOTICE_BODY,
+        appType,
+        options.clientScope
+      );
+    } else {
+      await createPRComment(
+        integration.platform_installation_id,
+        repoOwner,
+        repoName,
+        review.pr_number,
+        CODE_REVIEW_BILLING_NOTICE_BODY,
+        appType
+      );
+    }
     logExceptInTest(
       `[code-review-billing] Posted billing notice on ${review.repo_full_name}#${review.pr_number}`
     );

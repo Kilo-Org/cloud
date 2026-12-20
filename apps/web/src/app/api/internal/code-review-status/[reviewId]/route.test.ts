@@ -6358,19 +6358,25 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(mockUpdateKiloReviewComment).not.toHaveBeenCalled();
     });
 
-    it('does not run a third scan when publication confirmed the summary missing', async () => {
-      mockGetCodeReviewById.mockResolvedValue(makeReview());
+    it('falls back to findKiloReviewComment using shared scope when publication observed missing', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ model: 'openai/gpt-5', total_tokens_in: 100, total_tokens_out: 20 })
+      );
       mockRecordCodeReviewPublicationOutcome.mockResolvedValue({
         result: 'recorded',
         observation: { kind: 'missing' },
+      });
+      mockFindKiloReviewComment.mockResolvedValue({
+        commentId: 777,
+        body: '<!-- kilo-review -->\nLate visible summary',
       });
 
       const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
 
       expect(response.status).toBe(200);
-      expect(mockFindKiloReviewComment).not.toHaveBeenCalled();
       expect(mockReadKiloReviewCommentIfFresh).not.toHaveBeenCalled();
-      expect(mockUpdateKiloReviewComment).not.toHaveBeenCalled();
+      expect(mockFindKiloReviewComment).toHaveBeenCalledTimes(1);
+      expect(mockUpdateKiloReviewComment).toHaveBeenCalledTimes(1);
     });
 
     it('uses the committed usage fields without a second review read', async () => {

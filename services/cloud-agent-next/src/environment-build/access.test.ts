@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { resolveBuilderGitSource } from './access.js';
+import { environmentActorAccess, resolveBuilderGitSource } from './access.js';
+import type { WorkerDb } from '@kilocode/db/client';
 import type { GitTokenService } from '../types.js';
 import type { EnvironmentScope } from './reference.js';
 
@@ -13,6 +14,43 @@ const reference: EnvironmentScope = {
 };
 
 const member = { identity: repository, repoFullName: repository.repoFullName, leaf: 'tools' };
+
+function dbWithMembershipRole(role: string | undefined): WorkerDb {
+  return {
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => (role === undefined ? [] : [{ role }]),
+        }),
+      }),
+    }),
+  } as unknown as WorkerDb;
+}
+
+it.each([
+  { role: 'owner', access: 'manage' },
+  { role: 'admin', access: 'manage' },
+  { role: 'member', access: 'read' },
+  { role: 'billing_manager', access: 'read' },
+  { role: undefined, access: 'none' },
+] as const)(
+  'derives organization environment access from the shared role authority ($role)',
+  async ({ role, access }) => {
+    await expect(
+      environmentActorAccess(
+        dbWithMembershipRole(role),
+        { type: 'organization', id: orgId },
+        'actor'
+      )
+    ).resolves.toBe(access);
+  }
+);
+
+it('restricts personal environment access to the owner', async () => {
+  const owner = { type: 'user', id: 'actor' } as const;
+  await expect(environmentActorAccess({} as WorkerDb, owner, 'actor')).resolves.toBe('manage');
+  await expect(environmentActorAccess({} as WorkerDb, owner, 'other')).resolves.toBe('none');
+});
 
 function envWith(getCloudAgentAuthForRepo: GitTokenService['getCloudAgentAuthForRepo']) {
   const unexpected = async () => {

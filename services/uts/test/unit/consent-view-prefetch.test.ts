@@ -2,9 +2,15 @@ import type { UtsOrgsListResponse } from '@kilocode/uts-contracts';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
-import { IdentityStoreError, type IdentityStore } from '../../src/db/client';
+import {
+  IdentityStoreError,
+  type IdentityStore,
+  type IdentityStoreSession,
+  type UtsDb,
+} from '../../src/db/client';
 import type { OrgsDirectory } from '../../src/sso-authority/ports';
-import { identityStoreThirdParty } from '../../src/third-party/store';
+import { grantConsent } from '../../src/third-party/consent-store';
+import { identityStoreThirdParty, thirdPartyAccess } from '../../src/third-party/store';
 
 /**
  * The consent screen's read path: one coalesced Postgres statement for the requested subqueries,
@@ -19,6 +25,8 @@ type ViewRow = {
   has_fresh_gate_step_up?: boolean;
   has_passkey?: boolean | null;
   exact_consented_organizations?: (string | null)[] | null;
+  reusable_consent_id?: string | null;
+  id?: string | null;
 };
 
 function deferred<T>() {
@@ -50,20 +58,46 @@ function fakeStore(options: {
   let drizzleCalls = 0;
   let executeCalls = 0;
   let active = 0;
+  const runQuery = async () => {
+    options.events?.push('query:start');
+    active++;
+    try {
+      if (options.queryGate !== undefined) await options.queryGate;
+      if (options.queryError !== undefined) throw options.queryError;
+      return [options.rows ?? {}];
+    } finally {
+      active--;
+      options.events?.push('query:end');
+    }
+  };
   const db = {
     execute: async (query: SQL) => {
       executeCalls++;
       options.queries?.push(dialect.sqlToQuery(query).sql);
-      options.events?.push('query:start');
-      active++;
-      try {
-        if (options.queryGate !== undefined) await options.queryGate;
-        if (options.queryError !== undefined) throw options.queryError;
-        return { rows: [options.rows ?? {}], rowCount: 1 };
-      } finally {
-        active--;
-        options.events?.push('query:end');
-      }
+      return { rows: await runQuery(), rowCount: 1 };
+    },
+    select: () => {
+      const select = {
+        from() {
+          return select;
+        },
+        where() {
+          return select;
+        },
+        orderBy() {
+          return select;
+        },
+        limit() {
+          return select;
+        },
+        then(
+          onFulfilled?: (rows: unknown[]) => unknown,
+          onRejected?: (reason: unknown) => unknown
+        ) {
+          return runQuery().then(onFulfilled, onRejected);
+        },
+      };
+      return select;
     },
   };
   const store = {
@@ -81,6 +115,19 @@ function fakeStore(options: {
     executeCalls: () => executeCalls,
     active: () => active,
   };
+}
+
+function releaseSession(store: IdentityStore) {
+  const releases: string[] = [];
+  const session = {
+    scope: async <Result>(work: () => Promise<Result>) => await work(),
+    access: async <Result>(work: (store: IdentityStore) => Promise<Result>) => await work(store),
+    track: <Result>(work: Promise<Result>) => work,
+    release: () => {
+      releases.push('release');
+    },
+  } as unknown as IdentityStoreSession;
+  return { session, releases: () => releases.length };
 }
 
 const input = (overrides: Record<string, unknown> = {}) => ({
@@ -289,5 +336,289 @@ describe('consent view pre-read', () => {
     });
     expect(fake.drizzleCalls()).toBe(1);
     expect(fake.active()).toBe(0);
+  });
+
+  it('returns a reusable consent from the single view query when the directory is unavailable', async () => {
+    const queries: string[] = [];
+    const orgs = vi.fn<OrgsDirectory>(async () => ({ outcome: 'retry' as const }));
+    const fake = fakeStore({ queries, rows: { reusable_consent_id: 'consent-1' } });
+    const thirdParty = identityStoreThirdParty(fake.store, orgs, null);
+
+    const view = await thirdParty.readConsentView(input({ reusableConsent: { orgId: null } }));
+
+    expect(view.reusableConsentId).toBe('consent-1');
+    expect(view.organizations).toEqual([]);
+    expect(fake.executeCalls()).toBe(1);
+    expect(queries[0]).toContain('reusable_consent_id');
+    expect(queries[0]).toContain('"scopes" @>');
+    expect(orgs).not.toHaveBeenCalled();
+  });
+
+  it('returns a reusable consent when the directory is unconfigured', async () => {
+    const fake = fakeStore({ rows: { reusable_consent_id: 'consent-1' } });
+    const thirdParty = identityStoreThirdParty(fake.store, null, null);
+
+    const view = await thirdParty.readConsentView(input({ reusableConsent: { orgId: null } }));
+
+    expect(view.reusableConsentId).toBe('consent-1');
+    expect(fake.executeCalls()).toBe(1);
+  });
+
+  it('surfaces a failed view query instead of an unavailable directory for a reusable read', async () => {
+    const queryError = new IdentityStoreError('retryable', {
+      sqlState: '57P01',
+      constraint: undefined,
+      table: undefined,
+      systemCode: undefined,
+    });
+    const orgs = vi.fn<OrgsDirectory>(async () => ({ outcome: 'retry' as const }));
+    const fake = fakeStore({ queryError });
+    const thirdParty = identityStoreThirdParty(fake.store, orgs, null);
+
+    await expect(
+      thirdParty.readConsentView(input({ reusableConsent: { orgId: null } }))
+    ).rejects.toBe(queryError);
+    expect(orgs).not.toHaveBeenCalled();
+
+    const unconfigured = identityStoreThirdParty(fake.store, null, null);
+    await expect(
+      unconfigured.readConsentView(input({ reusableConsent: { orgId: null } }))
+    ).rejects.toBe(queryError);
+  });
+
+  it('loads the directory only after no reusable consent is found and releases first', async () => {
+    const events: string[] = [];
+    const queryGate = deferred<void>();
+    const orgs = vi.fn<OrgsDirectory>(async () => {
+      events.push('orgs:start');
+      return orgsList();
+    });
+    const fake = fakeStore({ events, queryGate: queryGate.promise });
+    const { session, releases } = releaseSession(fake.store);
+    const access = thirdPartyAccess('unused', { waitUntil: () => {} }, orgs, null, session);
+
+    const pending = access(store =>
+      store.readConsentView(input({ reusableConsent: { orgId: null } }))
+    );
+    await flush();
+    expect(events).toEqual(['query:start']);
+    expect(releases()).toBe(0);
+    expect(orgs).not.toHaveBeenCalled();
+
+    queryGate.resolve();
+    const view = await pending;
+    expect(releases()).toBe(1);
+    expect(events).toEqual(['query:start', 'query:end', 'orgs:start']);
+    expect(view.reusableConsentId).toBeNull();
+    expect(view.organizations).toEqual([{ id: ORG_ID, name: 'Acme', lastConsented: false }]);
+  });
+
+  it('prefers a failed view query over a failed directory lookup', async () => {
+    const queryError = new IdentityStoreError('permanent', {
+      sqlState: '23514',
+      constraint: undefined,
+      table: undefined,
+      systemCode: undefined,
+    });
+    const orgs = vi.fn<OrgsDirectory>(async () => ({ outcome: 'retry' as const }));
+    const fake = fakeStore({ queryError });
+    const thirdParty = identityStoreThirdParty(fake.store, orgs, null);
+
+    await expect(thirdParty.readConsentView(input())).rejects.toBe(queryError);
+  });
+
+  it('overlaps the view query with the directory and releases on query settlement', async () => {
+    const events: string[] = [];
+    const queryGate = deferred<void>();
+    const orgsGate = deferred<UtsOrgsListResponse>();
+    const orgs = vi.fn<OrgsDirectory>(() => {
+      events.push('orgs:start');
+      return orgsGate.promise;
+    });
+    const fake = fakeStore({ events, queryGate: queryGate.promise, rows: { has_passkey: true } });
+    const { session, releases } = releaseSession(fake.store);
+    const access = thirdPartyAccess('unused', { waitUntil: () => {} }, orgs, null, session);
+
+    let settled = false;
+    const pending = access(store => store.readConsentView(input()));
+    void pending.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      }
+    );
+    await flush();
+
+    expect(events).toEqual(['query:start', 'orgs:start']);
+    expect(releases()).toBe(0);
+    queryGate.resolve();
+    await flush();
+    expect(releases()).toBe(1);
+    expect(settled).toBe(false);
+
+    orgsGate.resolve(orgsList());
+    const view = await pending;
+    expect(view.hasPasskey).toBe(true);
+  });
+
+  it('overlaps the organization picker query with the directory and releases on query settlement', async () => {
+    const events: string[] = [];
+    const queryGate = deferred<void>();
+    const orgsGate = deferred<UtsOrgsListResponse>();
+    const orgs = vi.fn<OrgsDirectory>(() => {
+      events.push('orgs:start');
+      return orgsGate.promise;
+    });
+    const fake = fakeStore({ events, queryGate: queryGate.promise, rows: { id: ORG_ID } });
+    const { session, releases } = releaseSession(fake.store);
+    const access = thirdPartyAccess('unused', { waitUntil: () => {} }, orgs, null, session);
+
+    let settled = false;
+    const pending = access(store => store.consentOrganizations('acc-1', 'client-1'));
+    void pending.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      }
+    );
+    await flush();
+
+    expect(events).toEqual(['query:start', 'orgs:start']);
+    expect(releases()).toBe(0);
+    queryGate.resolve();
+    await flush();
+    expect(releases()).toBe(1);
+    expect(settled).toBe(false);
+
+    orgsGate.resolve(orgsList());
+    await expect(pending).resolves.toEqual([{ id: ORG_ID, name: 'Acme', lastConsented: true }]);
+  });
+});
+
+class SelectQuery implements PromiseLike<unknown[]> {
+  readonly #rows: unknown[];
+  readonly #onFor: (() => void) | undefined;
+  constructor(rows: unknown[], onFor?: () => void) {
+    this.#rows = rows;
+    this.#onFor = onFor;
+  }
+  from() {
+    return this;
+  }
+  innerJoin() {
+    return this;
+  }
+  where() {
+    return this;
+  }
+  for() {
+    this.#onFor?.();
+    return Promise.resolve(this.#rows);
+  }
+  then<TResult1 = unknown[], TResult2 = never>(
+    onfulfilled?: ((value: unknown[]) => TResult1 | PromiseLike<TResult1>) | null,
+    onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+  ): Promise<TResult1 | TResult2> {
+    return Promise.resolve(this.#rows).then(onfulfilled, onrejected);
+  }
+}
+
+describe('grant consent folded statements', () => {
+  const ACCOUNT_ID = 'account-1';
+  const SESSION_ID = '11111111-1111-4111-8111-111111111111';
+  const grantInput = {
+    environment: 'development' as const,
+    sessionTokenHash: new Uint8Array(32).fill(1),
+    clientId: 'client-1',
+    orgId: null,
+    scopes: ['kilo-mcp:catalog.read'],
+  };
+
+  function fakeTx(options: { existingConsentId?: string | null } = {}) {
+    const selects: string[] = [];
+    const statements: { text: string; params: unknown[] }[] = [];
+    const sessionRow = {
+      id: SESSION_ID,
+      accountId: ACCOUNT_ID,
+      primaryEmail: 'user@example.test',
+      authTime: new Date('2026-01-01T00:00:00Z'),
+      ssoConnectionId: null,
+      ssoOrganizationId: null,
+      clientActive: true,
+    };
+    const tx = {
+      select(fields: Record<string, unknown>) {
+        const isSession = Object.hasOwn(fields, 'clientActive');
+        if (isSession) selects.push('session');
+        return new SelectQuery(isSession ? [sessionRow] : [], () => {
+          if (!isSession) selects.push('lock');
+        });
+      },
+      async execute(query: SQL) {
+        const rendered = dialect.sqlToQuery(query);
+        const text = rendered.sql;
+        statements.push({ text, params: rendered.params });
+        if (text.includes('pg_try_advisory_xact_lock_shared')) return { rows: [{ locked: true }] };
+        if (text.includes('AS fenced')) return { rows: [{ fenced: false }] };
+        if (text.includes('WITH existing_consent AS')) {
+          return {
+            rows: [
+              {
+                existing_consent_id: options.existingConsentId ?? null,
+                recent: true,
+                passkey: false,
+              },
+            ],
+          };
+        }
+        if (text.includes('WITH pass AS')) return { rows: [{ id: 'gate-pass-1' }] };
+        if (text.includes('WITH audit_event AS')) return { rows: [] };
+        throw new Error(`unexpected statement: ${text}`);
+      },
+    };
+    return { tx: tx as unknown as UtsDb, selects, statements };
+  }
+
+  it('reuses an existing active consent from the folded check with a single-row subquery', async () => {
+    const fake = fakeTx({ existingConsentId: 'existing-consent' });
+    const result = await grantConsent(fake.tx, grantInput, null);
+
+    expect(result).toEqual({ outcome: 'granted', consentId: 'existing-consent' });
+    expect(fake.selects).toEqual(['session', 'lock']);
+    expect(fake.statements).toHaveLength(3);
+    const combined = fake.statements.find(statement =>
+      statement.text.includes('WITH existing_consent AS')
+    );
+    expect(combined?.text).toContain('(SELECT id FROM existing_consent LIMIT 1)');
+    expect(combined?.text).toContain('FOR SHARE');
+    expect(fake.statements.some(statement => statement.text.includes('WITH pass AS'))).toBe(false);
+  });
+
+  it('folds the gate pass and consent inserts and the audit event and notice inserts', async () => {
+    const fake = fakeTx();
+    const result = await grantConsent(fake.tx, grantInput, null);
+
+    expect(result.outcome).toBe('granted');
+    expect(fake.selects).toEqual(['session', 'lock']);
+    expect(fake.statements).toHaveLength(5);
+    expect(fake.statements[2]?.text).toContain('(SELECT id FROM existing_consent LIMIT 1)');
+
+    const passStatement = fake.statements.find(statement =>
+      statement.text.includes('WITH pass AS')
+    );
+    expect(passStatement?.text).toContain('INSERT INTO "uts"."gate_passes"');
+    expect(passStatement?.text).toContain('INSERT INTO "uts"."third_party_consents"');
+
+    const auditStatement = fake.statements.find(statement =>
+      statement.text.includes('WITH audit_event AS')
+    );
+    expect(auditStatement?.text).toContain('INSERT INTO "uts"."audit_events"');
+    expect(auditStatement?.text).toContain('INSERT INTO "uts"."notices"');
+    expect(auditStatement?.text).toContain('::uts.notice_kind');
+    expect(auditStatement?.params).toContain('third_party_client_approved');
   });
 });

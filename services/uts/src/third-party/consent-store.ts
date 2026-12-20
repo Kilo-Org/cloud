@@ -1,12 +1,11 @@
 import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
-import { and, count, eq, exists, gt, isNull, sql } from 'drizzle-orm';
-import { auditClientId, writeAuditEvent } from '../audit/write';
+import { and, count, eq, gt, sql } from 'drizzle-orm';
+import { auditClientId, writeAuditEvent, writeAuditEventWithNotice } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
   accounts,
   browserSessions,
   gatePasses,
-  notices,
   stepUps,
   thirdPartyClients,
   thirdPartyConsents,
@@ -40,7 +39,12 @@ import type {
  * the caller resolved (`sessionSso`): a disabled or rotated connection ends the session here,
  * and a missing or unavailable authority fails closed. Left out where no SSO port exists.
  */
-async function readSession(tx: UtsDb, tokenHash: Uint8Array, sessionSso?: OrgAuthority | null) {
+async function readSession(
+  tx: UtsDb,
+  tokenHash: Uint8Array,
+  sessionSso?: OrgAuthority | null,
+  clientId?: string
+) {
   const [session] = await tx
     .select({
       id: browserSessions.id,
@@ -49,6 +53,12 @@ async function readSession(tx: UtsDb, tokenHash: Uint8Array, sessionSso?: OrgAut
       authTime: browserSessions.authTime,
       ssoConnectionId: browserSessions.ssoConnectionId,
       ssoOrganizationId: browserSessions.ssoOrganizationId,
+      clientActive:
+        clientId === undefined
+          ? sql<boolean>`true`
+          : sql<boolean>`EXISTS (SELECT 1 FROM ${thirdPartyClients}
+              WHERE ${thirdPartyClients.clientId} = ${clientId}
+                AND ${thirdPartyClients.status} = 'active')`,
     })
     .from(browserSessions)
     .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
@@ -99,13 +109,9 @@ export async function grantConsent(
     resources = null,
     requiresReview = false,
   } = input;
-  const session = await readSession(tx, input.sessionTokenHash, sessionSso);
+  const session = await readSession(tx, input.sessionTokenHash, sessionSso, clientId);
   if (!session) return { outcome: 'no_session' };
-  const [client] = await tx
-    .select({ id: thirdPartyClients.clientId })
-    .from(thirdPartyClients)
-    .where(and(eq(thirdPartyClients.clientId, clientId), eq(thirdPartyClients.status, 'active')));
-  if (!client) return { outcome: 'unknown_client' };
+  if (!session.clientActive) return { outcome: 'unknown_client' };
   await lockAccount(tx, session.accountId, 'no key update');
   // The prepared-hold half of the fence is subject-wide: run it for personal consent too, where
   // the version half is a no-op without an organization answer.
@@ -130,49 +136,55 @@ export async function grantConsent(
     if (!selectedSso) return { outcome: 'org_denied' };
   }
 
-  const { rows } = await tx.execute(sql`SELECT id FROM ${thirdPartyConsents}
-    WHERE account_id = ${session.accountId} AND client_id = ${clientId}
-      AND org_id IS NOT DISTINCT FROM ${orgId}::uuid AND scopes = ${sql.param(scopes)}::text[]
-      AND selected_sso_activation IS NOT DISTINCT FROM ${selectedSso?.activation ?? null}::uuid
-      AND service_account_id IS NOT DISTINCT FROM ${serviceAccountId}
-      AND resources IS NOT DISTINCT FROM ${sql.param(resources)}::text[]
-      AND status = 'active' FOR SHARE`);
-  if (typeof rows[0]?.id === 'string') {
-    return { outcome: 'granted', consentId: rows[0].id, ...(selectedSso && { selectedSso }) };
+  const { rows } = await tx.execute<{
+    existing_consent_id?: string | null;
+    recent?: boolean | null;
+    passkey?: boolean | null;
+  }>(sql`
+    WITH existing_consent AS (
+      SELECT id FROM ${thirdPartyConsents}
+      WHERE account_id = ${session.accountId} AND client_id = ${clientId}
+        AND org_id IS NOT DISTINCT FROM ${orgId}::uuid AND scopes = ${sql.param(scopes)}::text[]
+        AND selected_sso_activation IS NOT DISTINCT FROM ${selectedSso?.activation ?? null}::uuid
+        AND service_account_id IS NOT DISTINCT FROM ${serviceAccountId}
+        AND resources IS NOT DISTINCT FROM ${sql.param(resources)}::text[]
+        AND status = 'active' FOR SHARE
+    ),
+    gate AS (
+      SELECT
+        token_hash IS NOT NULL
+          AND auth_time > now() - ${recentSignInInterval}
+          AND auth_time <= now() AS recent,
+        EXISTS (
+          SELECT 1 FROM ${stepUps}
+          WHERE account_id = ${session.accountId}
+            AND browser_session_id = ${session.id}
+            AND device_session_id IS NULL
+            AND purpose = 'gate'
+            AND completed_at > now() - ${recentSignInInterval}
+            AND expires_at > now()
+        ) AS passkey
+      FROM ${browserSessions}
+      WHERE id = ${session.id}
+        AND status = 'active'
+        AND idle_expires_at > now()
+        AND expires_at > now()
+    )
+    SELECT
+      (SELECT id FROM existing_consent LIMIT 1) AS existing_consent_id,
+      (SELECT recent FROM gate) AS recent,
+      (SELECT passkey FROM gate) AS passkey
+  `);
+  if (typeof rows[0]?.existing_consent_id === 'string') {
+    return {
+      outcome: 'granted',
+      consentId: rows[0].existing_consent_id,
+      ...(selectedSso && { selectedSso }),
+    };
   }
-
-  const [gate] = await tx
-    .select({
-      recent: sql<boolean>`${browserSessions.tokenHash} IS NOT NULL
-      AND ${browserSessions.authTime} > now() - ${recentSignInInterval} AND ${browserSessions.authTime} <= now()`,
-      passkey: sql<boolean>`${exists(
-        tx
-          .select({ accountId: stepUps.accountId })
-          .from(stepUps)
-          .where(
-            and(
-              eq(stepUps.accountId, session.accountId),
-              eq(stepUps.browserSessionId, session.id),
-              isNull(stepUps.deviceSessionId),
-              eq(stepUps.purpose, 'gate'),
-              gt(stepUps.completedAt, sql`now() - ${recentSignInInterval}`),
-              gt(stepUps.expiresAt, sql`now()`)
-            )
-          )
-      )}`,
-    })
-    .from(browserSessions)
-    .where(
-      and(
-        eq(browserSessions.id, session.id),
-        eq(browserSessions.status, 'active'),
-        gt(browserSessions.idleExpiresAt, sql`now()`),
-        gt(browserSessions.expiresAt, sql`now()`)
-      )
-    );
   const checks = [
-    ...(gate?.recent ? ['recent_sign_in'] : []),
-    ...(gate?.passkey ? ['passkey'] : []),
+    ...(rows[0]?.recent === true ? ['recent_sign_in'] : []),
+    ...(rows[0]?.passkey === true ? ['passkey'] : []),
   ];
   if (checks.length === 0) {
     if (await claimDeniedAudit(tx, 'confidential_web', session.id))
@@ -190,35 +202,55 @@ export async function grantConsent(
   }
 
   const consentId = crypto.randomUUID();
-  const gatePass = await tx.execute(sql`INSERT INTO ${gatePasses} (
-    account_id, browser_session_id, tier, action, satisfied_by, expires_at, status, consumed_at
-  ) VALUES (${session.accountId}, ${session.id}, 'b', 'third_party_approve',
-    ${sql.param(checks)}::uts.gate_check[], now() + interval '10 minutes', 'consumed', now()) RETURNING id`);
+  const gatePass = await tx.execute<{ id?: unknown }>(sql`
+    WITH pass AS (
+      INSERT INTO ${gatePasses} (
+        account_id, browser_session_id, tier, action, satisfied_by, expires_at, status, consumed_at
+      ) VALUES (
+        ${session.accountId}, ${session.id}, 'b', 'third_party_approve',
+        ${sql.param(checks)}::uts.gate_check[], now() + interval '10 minutes', 'consumed', now()
+      ) RETURNING id
+    )
+    INSERT INTO ${thirdPartyConsents} (
+      id, account_id, client_id, org_id, scopes, gate_pass_id, selected_sso_activation,
+      service_account_id, resources, requires_review
+    )
+    SELECT ${consentId}::uuid, ${session.accountId}::text, ${clientId}::text,
+      ${orgId}::uuid, ${sql.param(scopes)}::text[], pass.id,
+      ${selectedSso?.activation ?? null}::uuid, ${serviceAccountId}::text,
+      ${sql.param(resources)}::text[], ${requiresReview}::boolean
+    FROM pass
+    RETURNING gate_pass_id AS id
+  `);
   const passId: unknown = gatePass.rows[0]?.id;
   if (typeof passId !== 'string') throw new Error('consent gate insert returned no ID');
-  await tx.execute(sql`INSERT INTO ${thirdPartyConsents} (id, account_id, client_id, org_id, scopes, gate_pass_id, selected_sso_activation, service_account_id, resources, requires_review)
-    VALUES (${consentId}, ${session.accountId}, ${clientId}, ${orgId}, ${sql.param(scopes)}::text[], ${passId}, ${selectedSso?.activation ?? null}, ${serviceAccountId}, ${sql.param(resources)}::text[], ${requiresReview})`);
   const clientRef = await auditClientId(clientId);
-  const eventId = await writeAuditEvent(tx, {
-    environment,
-    type: 'ai.kilo.uts.consent.granted',
-    classUid: 3002,
-    activityId: 1,
-    outcome: 'success',
-    accountId: session.accountId,
-    attributes: {
-      clientId: clientRef,
-      clientKind: 'third_party',
-      consentId,
-      gatePassId: passId,
-      gateChecks: checks,
-      scopes,
-      org: orgId,
-      sessionId: session.id,
+  await writeAuditEventWithNotice(
+    tx,
+    {
+      environment,
+      type: 'ai.kilo.uts.consent.granted',
+      classUid: 3002,
+      activityId: 1,
+      outcome: 'success',
+      accountId: session.accountId,
+      attributes: {
+        clientId: clientRef,
+        clientKind: 'third_party',
+        consentId,
+        gatePassId: passId,
+        gateChecks: checks,
+        scopes,
+        org: orgId,
+        sessionId: session.id,
+      },
     },
-  });
-  await tx.execute(sql`INSERT INTO ${notices} (account_id, kind, details, audit_event_id)
-    VALUES (${session.accountId}, 'third_party_client_approved', ${JSON.stringify({ clientId: clientRef })}::jsonb, ${eventId})`);
+    {
+      accountId: session.accountId,
+      kind: 'third_party_client_approved',
+      details: { clientId: clientRef },
+    }
+  );
   return { outcome: 'granted', consentId, ...(selectedSso && { selectedSso }) };
 }
 

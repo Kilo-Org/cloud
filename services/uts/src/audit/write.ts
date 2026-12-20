@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { Buffer } from 'node:buffer';
 import type { UtsDb } from '../db/client';
-import { auditEvents } from '../db/schema';
+import { auditEvents, notices } from '../db/schema';
 import { base64url, sha256 } from '../token/credentials';
 
 type AuditWrite = {
@@ -52,6 +52,30 @@ export async function writeAuditEvent(tx: UtsDb, input: AuditWrite): Promise<str
   await tx.execute(
     sql`INSERT INTO ${auditEvents} (event_id, event_type, account_id, event) VALUES ${auditInsertRow(eventId, input)}`
   );
+  return eventId;
+}
+
+/**
+ * Inserts an audit event and the notice naming it in one statement, so the notice's audit link
+ * needs no round trip between the two inserts.
+ */
+export async function writeAuditEventWithNotice(
+  tx: UtsDb,
+  input: AuditWrite,
+  notice: { accountId: string; kind: string; details: Record<string, unknown> }
+): Promise<string> {
+  const eventId = crypto.randomUUID();
+  await tx.execute(sql`
+    WITH audit_event AS (
+      INSERT INTO ${auditEvents} (event_id, event_type, account_id, event)
+      VALUES ${auditInsertRow(eventId, input)}
+      RETURNING event_id
+    )
+    INSERT INTO ${notices} (account_id, kind, details, audit_event_id)
+    SELECT ${notice.accountId}::text, ${notice.kind}::uts.notice_kind,
+      ${JSON.stringify(notice.details)}::jsonb, audit_event.event_id
+    FROM audit_event
+  `);
   return eventId;
 }
 

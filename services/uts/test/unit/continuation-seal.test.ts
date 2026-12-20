@@ -1,7 +1,11 @@
 import { Buffer } from 'node:buffer';
 import { hkdfSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { openContinuation, sealContinuation } from '../../src/signin/continuation-seal';
+import {
+  openContinuation,
+  sealContinuation,
+  sealContinuationV2,
+} from '../../src/signin/continuation-seal';
 
 const key = new Uint8Array(32).fill(1);
 const purpose = 'uts.par.request.v1';
@@ -25,8 +29,20 @@ async function legacySeal(firstByte: number) {
 }
 
 describe('continuation seals', () => {
-  it('writes v2 with HKDF-SHA-384 and AES-256-GCM, not the legacy key', async () => {
+  it('keeps production seals readable by the unversioned SHA-256 reader during rollout', async () => {
     const sealed = await sealContinuation(key, purpose, value);
+    const bytes = Buffer.from(sealed, 'base64url');
+    const plain = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: bytes.subarray(0, 12), additionalData: label },
+      await referenceKey('sha256'),
+      bytes.subarray(12)
+    );
+    expect(Buffer.from(plain).toString()).toBe(value);
+    expect(await openContinuation(key, purpose, sealed)).toBe(value);
+  });
+
+  it('writes v2 with HKDF-SHA-384 and AES-256-GCM, not the legacy key', async () => {
+    const sealed = await sealContinuationV2(key, purpose, value);
     expect(await openContinuation(key, purpose, sealed)).toBe(value);
     const bytes = Buffer.from(sealed, 'base64url');
     expect(bytes[0]).toBe(2);
@@ -55,8 +71,8 @@ describe('continuation seals', () => {
   });
 
   it('rejects altered envelopes, wrong keys and wrong purposes in both formats', async () => {
-    const current = await sealContinuation(key, purpose, value);
-    for (const sealed of [current, await legacySeal(2)]) {
+    const v2 = await sealContinuationV2(key, purpose, value);
+    for (const sealed of [v2, await legacySeal(2)]) {
       expect(await openContinuation(new Uint8Array(32), purpose, sealed)).toBeNull();
       expect(await openContinuation(key, 'uts.oidc.reauth.v1', sealed)).toBeNull();
       expect(await openContinuation(key, purpose, `${sealed}*`)).toBeNull();

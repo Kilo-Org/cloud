@@ -19,15 +19,27 @@ async function sealKey(hashKey: Uint8Array, label: Uint8Array, hash: SealHash): 
   );
 }
 
-export async function sealContinuation(hashKey: Uint8Array, purpose: string, value: string) {
+async function encrypt(hashKey: Uint8Array, purpose: string, value: string, hash: SealHash) {
   const label = encoder.encode(purpose);
   const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
   const sealed = await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv, additionalData: label },
-    await sealKey(hashKey, label, 'SHA-384'),
+    await sealKey(hashKey, label, hash),
     encoder.encode(value)
   );
-  return Buffer.concat([V2, iv, new Uint8Array(sealed)]).toString('base64url');
+  const ciphertext = new Uint8Array(sealed);
+  return Buffer.concat(hash === 'SHA-384' ? [V2, iv, ciphertext] : [iv, ciphertext]).toString(
+    'base64url'
+  );
+}
+
+// Keep writing v1 until every rollback target can open v2.
+export function sealContinuation(hashKey: Uint8Array, purpose: string, value: string) {
+  return encrypt(hashKey, purpose, value, 'SHA-256');
+}
+
+export function sealContinuationV2(hashKey: Uint8Array, purpose: string, value: string) {
+  return encrypt(hashKey, purpose, value, 'SHA-384');
 }
 
 async function decrypt(hashKey: Uint8Array, label: Uint8Array, hash: SealHash, bytes: Uint8Array) {

@@ -6,6 +6,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { handleRequest } from '../../src/http';
+import { sealContinuationV2 } from '../../src/signin/continuation-seal';
 import {
   approvalSession,
   deviceRenewalReturnTo,
@@ -492,8 +493,7 @@ function cookiePair(setCookie: string): string {
 const CONTINUATION_COOKIE =
   /^__Host-uts_device_([0-9a-f]{32})=BCDFGHJK; Path=\/; Max-Age=600; Secure; HttpOnly; SameSite=Lax$/;
 
-// The IV, encrypted eight-character code and GCM tag alone take 48 base64url characters.
-const SEALED_DEVICE_RETURN = /^\/device\?continuation=[A-Za-z0-9_-]{48,}$/;
+const SEALED_DEVICE_RETURN = /^\/device\?continuation=[A-Za-z0-9_-]{48}$/;
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -4538,23 +4538,27 @@ describe('email routes', () => {
   });
 
   it('opens a sealed code only on a finished sign-in, and strips it from every page way back', async () => {
-    const sealed = await sealedReturnPath(new Uint8Array(32), 'BCDFGHJK');
-    const byCode = methodsWith({
-      verifyEmailCode: async () => ({
-        outcome: 'signed_in',
-        returnTo: sealed,
-        signedIn: signedIn(),
-      }),
-    });
-    const signedInByCode = await handleEmailRequest(
-      post('/signin/email/code', 'email=a%40example.com&code=123456'),
-      '/signin/email/code',
-      byCode.methods
-    );
-    expect(signedInByCode?.headers.get('Location')).toMatch(/^\/device\?flow=[0-9a-f]{32}$/);
-    const codeCookies = setCookies(signedInByCode ?? new Response());
-    expect(codeCookies[0]).toMatch(/^__Host-uts_session=/);
-    expect(codeCookies.some(cookie => CONTINUATION_COOKIE.test(cookie))).toBe(true);
+    const key = new Uint8Array(32);
+    const sealed = await sealedReturnPath(key, 'BCDFGHJK');
+    const v2 = await sealContinuationV2(key, 'kilo-uts-device-continuation', 'BCDFGHJK');
+    for (const returnTo of [sealed, `/device?continuation=${v2}`]) {
+      const byCode = methodsWith({
+        verifyEmailCode: async () => ({
+          outcome: 'signed_in',
+          returnTo,
+          signedIn: signedIn(),
+        }),
+      });
+      const signedInByCode = await handleEmailRequest(
+        post('/signin/email/code', 'email=a%40example.com&code=123456'),
+        '/signin/email/code',
+        byCode.methods
+      );
+      expect(signedInByCode?.headers.get('Location')).toMatch(/^\/device\?flow=[0-9a-f]{32}$/);
+      const codeCookies = setCookies(signedInByCode ?? new Response());
+      expect(codeCookies[0]).toMatch(/^__Host-uts_session=/);
+      expect(codeCookies.some(cookie => CONTINUATION_COOKIE.test(cookie))).toBe(true);
+    }
 
     // A refusal's way back comes from the submitting form's validated return_to, never a sealed code.
     const locked = methodsWith({

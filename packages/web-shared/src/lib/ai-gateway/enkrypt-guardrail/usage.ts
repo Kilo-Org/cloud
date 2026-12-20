@@ -263,8 +263,6 @@ async function lookupId(
   select: () => Promise<{ id: number }[]>,
   insert: () => Promise<{ id: number }[]>
 ): Promise<number> {
-  const [row] = await select();
-  if (row) return row.id;
   const [inserted] = await insert();
   if (inserted) return inserted.id;
   const [concurrent] = await select();
@@ -273,29 +271,37 @@ async function lookupId(
 }
 
 /**
- * The lookup ids of the detectors, in their order, inserting the new ones. An insert that conflicts
- * with a concurrent one waits for it, so reading again afterwards finds every detector. New
- * detectors are inserted sorted, so concurrent inserts of the same detectors cannot deadlock.
+ * The lookup ids of the detectors, in their order, inserting only the missing ones. An insert that
+ * conflicts with a concurrent one waits for it, so the still-missing detectors are read again.
+ * New detectors are inserted sorted, so concurrent inserts of the same detectors cannot deadlock.
  */
 async function detectorIds(
   tx: DrizzleTransaction,
   detectors: readonly EnkryptDetectorId[]
 ): Promise<number[]> {
-  const select = () =>
+  const distinct = [...new Set(detectors)].sort();
+  const select = (keys: readonly EnkryptDetectorId[]) =>
     tx
       .select({ id: enkrypt_usage_detector.detector_id, detector: enkrypt_usage_detector.detector })
       .from(enkrypt_usage_detector)
-      .where(inArray(enkrypt_usage_detector.detector, [...detectors]));
-  const distinct = [...new Set(detectors)].sort();
-  let rows = await select();
-  if (rows.length < distinct.length) {
-    await tx
+      .where(inArray(enkrypt_usage_detector.detector, [...keys]));
+  const ids = new Map((await select(distinct)).map(row => [row.detector, row.id] as const));
+  const missing = distinct.filter(detector => !ids.has(detector));
+  if (missing.length > 0) {
+    const inserted = await tx
       .insert(enkrypt_usage_detector)
-      .values(distinct.map(detector => ({ detector })))
-      .onConflictDoNothing({ target: enkrypt_usage_detector.detector });
-    rows = await select();
+      .values(missing.map(detector => ({ detector })))
+      .onConflictDoNothing({ target: enkrypt_usage_detector.detector })
+      .returning({
+        id: enkrypt_usage_detector.detector_id,
+        detector: enkrypt_usage_detector.detector,
+      });
+    for (const row of inserted) ids.set(row.detector, row.id);
+    const unresolved = missing.filter(detector => !ids.has(detector));
+    if (unresolved.length > 0) {
+      for (const row of await select(unresolved)) ids.set(row.detector, row.id);
+    }
   }
-  const ids = new Map(rows.map(row => [row.detector, row.id]));
   return detectors.map(detector => {
     const id = ids.get(detector);
     if (id === undefined) throw new Error('Enkrypt usage detector lookup resolution failed');
@@ -594,13 +600,14 @@ function mergeOrganizationUsage(
 }
 
 /**
- * Resolves the ids of a set of dictionary values, inserting the missing values in sorted order.
- * A concurrent insert waits on the unique index, so reading the missing values again finds them.
+ * Resolves the ids of a set of dictionary values, inserting only the missing values in sorted
+ * order. A concurrent insert waits on the unique index, so the still-missing values are read
+ * again.
  */
 async function lookupIds<K extends string>(
   keys: readonly K[],
   select: (keys: K[]) => Promise<LookupRow<K>[]>,
-  insert: (keys: K[]) => Promise<unknown>
+  insert: (keys: K[]) => Promise<LookupRow<K>[]>
 ): Promise<Map<K, number>> {
   const distinct = [...new Set(keys)].sort();
   const ids = new Map<K, number>();
@@ -608,8 +615,11 @@ async function lookupIds<K extends string>(
   for (const row of await select(distinct)) ids.set(row.key, row.id);
   const missing = distinct.filter(key => !ids.has(key));
   if (missing.length > 0) {
-    await insert(missing);
-    for (const row of await select(missing)) ids.set(row.key, row.id);
+    for (const row of await insert(missing)) ids.set(row.key, row.id);
+    const unresolved = missing.filter(key => !ids.has(key));
+    if (unresolved.length > 0) {
+      for (const row of await select(unresolved)) ids.set(row.key, row.id);
+    }
   }
   for (const key of distinct) {
     if (!ids.has(key)) throw new Error('Enkrypt usage lookup resolution failed');
@@ -671,6 +681,10 @@ export async function recordEnkryptUsageBatchLocally(
           .insert(enkrypt_usage_decision)
           .values(keys.map(decision => ({ decision })))
           .onConflictDoNothing({ target: enkrypt_usage_decision.decision })
+          .returning({
+            key: enkrypt_usage_decision.decision,
+            id: enkrypt_usage_decision.decision_id,
+          })
     );
     const guardrails = await lookupIds(
       usageWrites.map(write => write.guardrail),
@@ -687,6 +701,10 @@ export async function recordEnkryptUsageBatchLocally(
           .insert(enkrypt_usage_guardrail)
           .values(keys.map(guardrail => ({ guardrail })))
           .onConflictDoNothing({ target: enkrypt_usage_guardrail.guardrail })
+          .returning({
+            key: enkrypt_usage_guardrail.guardrail,
+            id: enkrypt_usage_guardrail.guardrail_id,
+          })
     );
     const requestedModels = await lookupIds(
       dimensions.flatMap(each => (each.requestedModel === null ? [] : [each.requestedModel])),
@@ -700,6 +718,7 @@ export async function recordEnkryptUsageBatchLocally(
           .insert(usage_model)
           .values(keys.map(requestedModel => ({ usage_model: requestedModel })))
           .onConflictDoNothing({ target: usage_model.usage_model })
+          .returning({ key: usage_model.usage_model, id: usage_model.usage_model_id })
     );
     const projects = await lookupIds(
       dimensions.flatMap(each => (each.projectId === null ? [] : [each.projectId])),
@@ -713,6 +732,7 @@ export async function recordEnkryptUsageBatchLocally(
           .insert(usage_project)
           .values(keys.map(projectId => ({ usage_project: projectId })))
           .onConflictDoNothing({ target: usage_project.usage_project })
+          .returning({ key: usage_project.usage_project, id: usage_project.usage_project_id })
     );
     const sessions = await lookupIds(
       dimensions.flatMap(each => (each.sessionId === null ? [] : [each.sessionId])),
@@ -730,6 +750,8 @@ export async function recordEnkryptUsageBatchLocally(
           .insert(usage_session)
           .values(keys.map(sessionId => ({ session_id: sessionId })))
           .onConflictDoNothing({ target: usage_session.session_id })
+          .returning({ key: usage_session.session_id, id: usage_session.session_numeric_id })
+          .then(rows => rows.map(row => ({ key: row.key, id: Number(row.id) })))
     );
     const detectors = await lookupIds(
       usageWrites.flatMap(write => write.detectorsFired ?? []),
@@ -743,6 +765,10 @@ export async function recordEnkryptUsageBatchLocally(
           .insert(enkrypt_usage_detector)
           .values(keys.map(detector => ({ detector })))
           .onConflictDoNothing({ target: enkrypt_usage_detector.detector })
+          .returning({
+            key: enkrypt_usage_detector.detector,
+            id: enkrypt_usage_detector.detector_id,
+          })
     );
 
     const rows = usageWrites.map((usageWrite, index) => {

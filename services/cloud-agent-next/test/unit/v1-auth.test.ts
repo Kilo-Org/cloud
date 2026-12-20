@@ -12,10 +12,12 @@ import { createPatString } from '@kilocode/verify';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   ACCOUNT_REVALIDATION_CACHE_TTL_MS,
+  ORG_REVALIDATION_CACHE_MAX_ENTRIES,
   ORG_REVALIDATION_CACHE_TTL_MS,
   authenticateV1,
   clearAccountRevalidationCache,
   clearOrgRevalidationCache,
+  evictPreviewOrgRevalidationCache,
   revalidatePreviewCredential,
 } from '../../src/v1/auth.js';
 import type * as ChatsModule from '../../src/v1/chats.js';
@@ -625,6 +627,155 @@ it('caches org SSO decisions only for cached preview revalidation within the TTL
   }
 });
 
+it('bounds cached org decisions by the credential expiry', async () => {
+  const token = (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
+  const auth = await admit(token, ORG_ID);
+  if (!auth || auth.previewCredential.kind !== 'pat') {
+    throw new Error('Missing authorization');
+  }
+  const { patId } = auth.previewCredential;
+  const afterAdmission = mocks.access.mock.calls.length;
+  const start = Math.floor(Date.now() / 1000) * 1000 + 500;
+  const expiringExp = Math.floor(start / 1000) + 1;
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+  try {
+    expect(
+      await revalidatePreviewCredential(
+        env,
+        auth.principal,
+        { kind: 'pat', patId, exp: expiringExp, ssoOrg: 'workos-own' },
+        ctx,
+        { allowCached: true }
+      )
+    ).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 1);
+    // Advance past the credential expiry while still inside the org cache TTL.
+    clock.mockReturnValue(expiringExp * 1000 + 100);
+    expect(
+      await revalidatePreviewCredential(
+        env,
+        auth.principal,
+        { kind: 'pat', patId, exp: expiringExp + 300, ssoOrg: 'workos-own' },
+        ctx,
+        { allowCached: true }
+      )
+    ).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 2);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('does not cache denied or unavailable org decisions on cached preview checks', async () => {
+  const token = (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
+  const auth = await admit(token, ORG_ID);
+  if (!auth) throw new Error('Missing authorization');
+  const check = () =>
+    revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+      allowCached: true,
+    });
+  const afterAdmission = mocks.access.mock.calls.length;
+  mocks.access.mockResolvedValueOnce('sso_required');
+  await expect(check()).rejects.toMatchObject({ status: 403 });
+  expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 1);
+  mocks.access.mockResolvedValueOnce('unavailable');
+  await expect(check()).rejects.toMatchObject({ status: 503 });
+  expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 2);
+  expect(await check()).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 3);
+  expect(await check()).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 3);
+});
+
+it('bounds the org revalidation cache and refreshes LRU order on hits', async () => {
+  const { token } = await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-0' });
+  const auth = await admit(token, ORG_ID);
+  if (!auth || auth.previewCredential.kind !== 'pat') {
+    throw new Error('Missing authorization');
+  }
+  const { patId, exp } = auth.previewCredential;
+  mocks.access.mockClear();
+  const start = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+  try {
+    const check = (index: number) =>
+      revalidatePreviewCredential(
+        env,
+        auth.principal,
+        { kind: 'pat', patId, exp, ssoOrg: `workos-${index}` },
+        ctx,
+        { allowCached: true }
+      );
+    for (let i = 0; i < ORG_REVALIDATION_CACHE_MAX_ENTRIES; i += 1) {
+      expect(await check(i)).toBe(true);
+    }
+    expect(mocks.access).toHaveBeenCalledTimes(ORG_REVALIDATION_CACHE_MAX_ENTRIES);
+    // Touch the oldest entry so LRU keeps it, then overflow by one.
+    expect(await check(0)).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(ORG_REVALIDATION_CACHE_MAX_ENTRIES);
+    expect(await check(ORG_REVALIDATION_CACHE_MAX_ENTRIES)).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(ORG_REVALIDATION_CACHE_MAX_ENTRIES + 1);
+    // Entry 1 was least-recently used and evicted; entry 0 survived.
+    expect(await check(0)).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(ORG_REVALIDATION_CACHE_MAX_ENTRIES + 1);
+    expect(await check(1)).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(ORG_REVALIDATION_CACHE_MAX_ENTRIES + 2);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('evicts cached org decisions when a live v1 revalidation is denied', async () => {
+  const token = (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
+  const auth = await admit(token, ORG_ID);
+  if (!auth) throw new Error('Missing authorization');
+  const check = () =>
+    revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+      allowCached: true,
+    });
+  expect(await check()).toBe(true);
+  const afterPrime = mocks.access.mock.calls.length;
+  expect(await check()).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(afterPrime);
+  mocks.access.mockResolvedValueOnce('sso_required');
+  expect(await auth.revalidate()).toBe(false);
+  expect(mocks.access).toHaveBeenCalledTimes(afterPrime + 1);
+  expect(await check()).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(afterPrime + 2);
+});
+
+it('evicts cached org decisions when the credential is rejected', async () => {
+  const token = (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
+  const auth = await admit(token, ORG_ID);
+  if (!auth || auth.previewCredential.kind !== 'pat') {
+    throw new Error('Missing authorization');
+  }
+  const check = () =>
+    revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+      allowCached: true,
+    });
+  expect(await check()).toBe(true);
+  const afterPrime = mocks.access.mock.calls.length;
+  expect(await check()).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(afterPrime);
+  expect(
+    await revalidatePreviewCredential(
+      env,
+      auth.principal,
+      {
+        kind: 'pat',
+        patId: 'x'.repeat(256),
+        exp: Math.floor(Date.now() / 1000) + 300,
+        ssoOrg: 'workos-own',
+      },
+      ctx,
+      { allowCached: true }
+    )
+  ).toBe(false);
+  expect(await check()).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(afterPrime + 1);
+});
+
 it('evicts org SSO decisions on denial, explicit clear, and does not cache unavailable', async () => {
   const token = (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
   const auth = await admit(token, ORG_ID);
@@ -674,20 +825,42 @@ it('coalesces concurrent org SSO checks and blocks stale write-backs after clear
     });
   const afterAdmission = mocks.access.mock.calls.length;
   clearOrgRevalidationCache();
-  let release!: (decision: 'admitted' | 'unavailable') => void;
+  let releaseStale!: (decision: 'admitted' | 'sso_required') => void;
   mocks.access.mockImplementationOnce(
     () =>
       new Promise(resolve => {
-        release = resolve;
+        releaseStale = resolve;
       })
   );
-  const first = check();
-  const second = check();
+  const stale = check();
+  const joinedStale = check();
   await vi.waitFor(() => expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 1));
   clearOrgRevalidationCache();
-  release('admitted');
-  expect(await Promise.all([first, second])).toEqual([true, true]);
-  expect(await check()).toBe(true);
+  let releaseRefreshed!: (decision: 'admitted' | 'sso_required') => void;
+  mocks.access.mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        releaseRefreshed = resolve;
+      })
+  );
+  // A check started after the clear must not join the invalidated in-flight lookup.
+  const refreshed = check();
+  await vi.waitFor(() => expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 2));
+  releaseStale('admitted');
+  expect(await stale).toBe(true);
+  expect(await joinedStale).toBe(true);
+  // The stale completion must neither populate the cache nor drop the refreshed in-flight
+  // entry: later checks still coalesce onto and share the refreshed lookup's outcome.
+  const lateCached = check();
+  const lateConcurrent = check();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 2);
+  releaseRefreshed('sso_required');
+  await Promise.all(
+    [refreshed, lateCached, lateConcurrent].map(promise =>
+      expect(promise).rejects.toMatchObject({ status: 403 })
+    )
+  );
   expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 2);
 });
 
@@ -718,6 +891,85 @@ it('blocks stale org SSO write-backs after a live denial evicts the in-flight en
   expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 2);
   expect(await check()).toBe(true);
   expect(mocks.access).toHaveBeenCalledTimes(afterAdmission + 3);
+});
+
+it('evicts only the matching preview credential org cache entry and blocks stale write-backs', async () => {
+  const patToken = (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
+  const patAuth = await admit(patToken, ORG_ID);
+  const interactiveToken = await interactive(ORG_ID);
+  const interactiveAuth = await admit(interactiveToken, ORG_ID);
+  if (!patAuth || !interactiveAuth) throw new Error('Missing authorization');
+
+  const checkPat = () =>
+    revalidatePreviewCredential(env, patAuth.principal, patAuth.previewCredential, ctx, {
+      allowCached: true,
+    });
+  const checkInteractive = () =>
+    revalidatePreviewCredential(
+      env,
+      interactiveAuth.principal,
+      interactiveAuth.previewCredential,
+      ctx,
+      { allowCached: true }
+    );
+
+  // Prime both cached org decisions.
+  mocks.access.mockClear();
+  expect(await checkPat()).toBe(true);
+  expect(await checkInteractive()).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(2);
+  expect(await checkPat()).toBe(true);
+  expect(await checkInteractive()).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(2);
+
+  // Evicting the PAT entry leaves the interactive entry cached.
+  evictPreviewOrgRevalidationCache(env, patAuth.principal, patAuth.previewCredential);
+  expect(await checkInteractive()).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(2);
+  expect(await checkPat()).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(3);
+
+  // Evicting the interactive entry leaves the PAT entry cached.
+  evictPreviewOrgRevalidationCache(
+    env,
+    interactiveAuth.principal,
+    interactiveAuth.previewCredential
+  );
+  expect(await checkPat()).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(3);
+  expect(await checkInteractive()).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(4);
+
+  // Eviction while an org lookup is in-flight prevents stale write-back.
+  evictPreviewOrgRevalidationCache(env, patAuth.principal, patAuth.previewCredential);
+  let release!: (decision: 'admitted') => void;
+  mocks.access.mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        release = resolve;
+      })
+  );
+  const inflight = checkPat();
+  await vi.waitFor(() => expect(mocks.access).toHaveBeenCalledTimes(5));
+  evictPreviewOrgRevalidationCache(env, patAuth.principal, patAuth.previewCredential);
+  release('admitted');
+  expect(await inflight).toBe(true);
+  expect(await checkPat()).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(6);
+
+  // Personal principals, workflow credentials, and environments without HYPERDRIVE no-op safely.
+  evictPreviewOrgRevalidationCache(
+    env,
+    { userId: patAuth.principal.userId, orgId: null },
+    patAuth.previewCredential
+  );
+  evictPreviewOrgRevalidationCache(env, patAuth.principal, {
+    kind: 'workflow',
+    exp: Math.floor(Date.now() / 1000) + 300,
+  });
+  evictPreviewOrgRevalidationCache({} as Env, patAuth.principal, patAuth.previewCredential);
+  expect(await checkPat()).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(6);
 });
 
 it.each(['UTS', 'PAT'] as const)('coalesces concurrent %s account lookups', async kind => {

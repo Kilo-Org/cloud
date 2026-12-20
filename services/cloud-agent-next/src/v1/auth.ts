@@ -361,11 +361,9 @@ type OrgRevalidationInflight = {
 
 const orgRevalidationCache = new Map<string, CachedOrgRevalidation>();
 const orgRevalidationInflight = new Map<string, OrgRevalidationInflight>();
-let orgRevalidationEpoch = 0;
 
 /** Drops cached org SSO/membership decisions and blocks stale in-flight write-backs. */
 export function clearOrgRevalidationCache(): void {
-  orgRevalidationEpoch += 1;
   orgRevalidationCache.clear();
   orgRevalidationInflight.clear();
 }
@@ -393,16 +391,46 @@ function orgRevalidationKey(
   return `${prefix}w\x01${proof.grantId}\x01${proof.workload}\x01${proof.tokenOrganizationId}`;
 }
 
+function previewCredentialOrgProof(
+  principal: V1Principal,
+  credential: V1Auth['previewCredential']
+): UtsAuthOrgProof | null {
+  if (principal.orgId === null || credential.kind === 'workflow') return null;
+  return credential.kind === 'pat'
+    ? {
+        kind: 'pat',
+        tokenOrganizationId: principal.orgId,
+        ssoOrganizationId: credential.ssoOrg ?? null,
+      }
+    : {
+        kind: 'interactive',
+        amr: credential.amr,
+        tokenOrganizationId: credential.org ?? null,
+        ssoOrganizationId: credential.sso_org ?? null,
+      };
+}
+
 function evictOrgRevalidation(
   env: Env,
   userId: string,
-  orgId: string | null,
+  orgId: string,
   proof: UtsAuthOrgProof
 ): void {
-  if (orgId === null) return;
   const key = orgRevalidationKey(env, userId, orgId, proof);
   orgRevalidationCache.delete(key);
   orgRevalidationInflight.delete(key);
+}
+
+/** Drops cached or in-flight org SSO/membership decisions for a preview credential. */
+export function evictPreviewOrgRevalidationCache(
+  env: Env,
+  principal: V1Principal,
+  credential: V1Auth['previewCredential']
+): void {
+  if (env.HYPERDRIVE === undefined || principal.orgId === null) return;
+  const proof = previewCredentialOrgProof(principal, credential);
+  if (proof === null) return;
+  evictOrgRevalidation(env, principal.userId, principal.orgId, proof);
 }
 
 function readCachedOrgRevalidation(key: string): UtsAuthOrgDecision | undefined {
@@ -422,14 +450,9 @@ function readCachedOrgRevalidation(key: string): UtsAuthOrgDecision | undefined 
 function writeCachedOrgRevalidation(
   key: string,
   decision: UtsAuthOrgDecision,
-  expiresAt: number,
-  epoch: number
+  expiresAt: number
 ): void {
-  if (epoch !== orgRevalidationEpoch) return;
-  if (decision !== 'admitted' || expiresAt <= Date.now()) {
-    orgRevalidationCache.delete(key);
-    return;
-  }
+  if (decision !== 'admitted' || expiresAt <= Date.now()) return;
   orgRevalidationCache.delete(key);
   while (orgRevalidationCache.size >= ORG_REVALIDATION_CACHE_MAX_ENTRIES) {
     const oldest = orgRevalidationCache.keys().next().value;
@@ -450,7 +473,6 @@ async function authorizeOrganizationCached(
   if (cached !== undefined) return cached;
   const inflight = orgRevalidationInflight.get(key);
   if (inflight !== undefined) return inflight.promise;
-  const epoch = orgRevalidationEpoch;
   const token = {};
   const lookup = (async (): Promise<UtsAuthOrgDecision> => {
     const decision = await authorizeOrganization(gateEnv, input);
@@ -458,8 +480,7 @@ async function authorizeOrganizationCached(
       writeCachedOrgRevalidation(
         key,
         decision,
-        Math.min(Date.now() + ORG_REVALIDATION_CACHE_TTL_MS, expiresAtMs),
-        epoch
+        Math.min(Date.now() + ORG_REVALIDATION_CACHE_TTL_MS, expiresAtMs)
       );
     }
     return decision;
@@ -749,21 +770,7 @@ export async function revalidatePreviewCredential(
   }
   const gateEnv = gateEnvOf(env, ctx);
   const waitUntil = waitFor(ctx);
-  const proof: UtsAuthOrgProof | null =
-    principal.orgId === null
-      ? null
-      : credential.kind === 'pat'
-        ? {
-            kind: 'pat',
-            tokenOrganizationId: principal.orgId,
-            ssoOrganizationId: credential.ssoOrg ?? null,
-          }
-        : {
-            kind: 'interactive',
-            amr: credential.amr,
-            tokenOrganizationId: credential.org ?? null,
-            ssoOrganizationId: credential.sso_org ?? null,
-          };
+  const proof = previewCredentialOrgProof(principal, credential);
   const evictOrgCache = (): void => {
     if (proof !== null && principal.orgId !== null) {
       evictOrgRevalidation(env, principal.userId, principal.orgId, proof);

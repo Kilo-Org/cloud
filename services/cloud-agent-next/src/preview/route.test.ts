@@ -1857,6 +1857,130 @@ describe('preview proxy lookup parallelization and coalescing', () => {
     await expect(stale.text()).resolves.toBe(PREVIEW_SESSION_MISSING_TEXT);
   });
 
+  it('clears the org revalidation cache only for global invalidation', () => {
+    const { deps } = fixture();
+    const clear = vi.spyOn(sandboxAuth, 'clearOrgRevalidationCache').mockImplementation(() => {});
+    try {
+      invalidatePreviewProxyLookup(SESSION_ID, deps);
+      expect(clear).not.toHaveBeenCalled();
+      invalidatePreviewProxyLookup();
+      expect(clear).toHaveBeenCalledTimes(1);
+      invalidatePreviewProxyLookup(undefined, deps);
+      expect(clear).toHaveBeenCalledTimes(2);
+    } finally {
+      clear.mockRestore();
+    }
+  });
+
+  it('evicts the affected org cache entry on target-scoped preview invalidation paths', async () => {
+    const orgId = crypto.randomUUID();
+    const credential = {
+      kind: 'pat' as const,
+      patId: 'pat-org-1',
+      exp: Math.floor(Date.now() / 1000) + 300,
+      ssoOrg: 'workos-acme',
+    };
+    const target: ResolvedPreviewTarget = {
+      status: 'ok',
+      coordinates: FENCE,
+      allocationGeneration: 'allocation-1',
+    };
+    const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential').mockResolvedValue(true);
+    const clear = vi.spyOn(sandboxAuth, 'clearOrgRevalidationCache').mockImplementation(() => {});
+    const evict = vi
+      .spyOn(sandboxAuth, 'evictPreviewOrgRevalidationCache')
+      .mockImplementation(() => {});
+    try {
+      const { deps, fetchUpstream, resolveWorkspaceTarget } = fixture({ workspaceTarget: target });
+      const token = workspaceToken({
+        allocationGeneration: 'allocation-1',
+        credential,
+        organizationId: orgId,
+      });
+
+      // Entry invalidates the target and evicts the principal's org cache entry.
+      const ticket = workspaceEntryTicket({
+        allocationGeneration: 'allocation-1',
+        credential,
+        organizationId: orgId,
+      });
+      const entered = await handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}${PREVIEW_ENTER_PATH}?ticket=${ticket}`),
+        env,
+        deps
+      );
+      expect(entered.status).toBe(303);
+      expect(evict).toHaveBeenCalledTimes(1);
+      expect(evict).toHaveBeenLastCalledWith(env, { userId: 'user-1', orgId }, credential);
+
+      // Normal 200 proxy hit does not evict.
+      expect((await handlePreviewRequest(workspaceProxyRequest(token), env, deps)).status).toBe(
+        200
+      );
+      expect(evict).toHaveBeenCalledTimes(1);
+
+      // Upstream 503 evicts the affected org entry without flushing unrelated entries.
+      fetchUpstream.mockResolvedValueOnce(new Response('unavailable', { status: 503 }));
+      expect((await handlePreviewRequest(workspaceProxyRequest(token), env, deps)).status).toBe(
+        503
+      );
+      expect(evict).toHaveBeenCalledTimes(2);
+      expect(evict).toHaveBeenLastCalledWith(env, { userId: 'user-1', orgId }, credential);
+
+      // Thrown upstream fetch evicts the affected org entry.
+      fetchUpstream.mockRejectedValueOnce(new Error('upstream reset'));
+      expect((await handlePreviewRequest(workspaceProxyRequest(token), env, deps)).status).toBe(
+        503
+      );
+      expect(evict).toHaveBeenCalledTimes(3);
+
+      // Cached allocation-fence mismatch evicts the affected org entry before retrying live.
+      expect((await handlePreviewRequest(workspaceProxyRequest(token), env, deps)).status).toBe(
+        200
+      );
+      const replacedTarget: ResolvedPreviewTarget = {
+        status: 'ok',
+        coordinates: { ...FENCE, allocationRef: 'allocation-ref-2' },
+        allocationGeneration: 'allocation-2',
+      };
+      resolveWorkspaceTarget.mockResolvedValue(replacedTarget);
+      const replacedToken = workspaceToken({
+        allocationGeneration: 'allocation-2',
+        allocationRef: 'allocation-ref-2',
+        credential,
+        organizationId: orgId,
+      });
+      expect(
+        (await handlePreviewRequest(workspaceProxyRequest(replacedToken), env, deps)).status
+      ).toBe(200);
+      expect(evict).toHaveBeenCalledTimes(4);
+
+      // Credential revalidation outage evicts the affected org entry.
+      proof.mockRejectedValueOnce(new Error('auth outage'));
+      expect(
+        (await handlePreviewRequest(workspaceProxyRequest(replacedToken), env, deps)).status
+      ).toBe(503);
+      expect(evict).toHaveBeenCalledTimes(5);
+
+      // Personal sandboxes without organizationId skip org cache eviction.
+      const personalToken = workspaceToken({
+        allocationGeneration: 'allocation-2',
+        allocationRef: 'allocation-ref-2',
+        credential,
+      });
+      fetchUpstream.mockResolvedValueOnce(new Response('unavailable', { status: 503 }));
+      expect(
+        (await handlePreviewRequest(workspaceProxyRequest(personalToken), env, deps)).status
+      ).toBe(503);
+      expect(evict).toHaveBeenCalledTimes(5);
+      expect(clear).not.toHaveBeenCalled();
+    } finally {
+      proof.mockRestore();
+      clear.mockRestore();
+      evict.mockRestore();
+    }
+  });
+
   it('drops cached lookups when invalidated explicitly or after an upstream 503', async () => {
     const { deps, resolvePreviewTarget, fetchUpstream } = fixture();
     expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
@@ -1955,6 +2079,46 @@ describe('preview proxy lookup parallelization and coalescing', () => {
       gate.resolve(true);
       expect((await http).status).toBe(200);
       expect((await upgrade).status).toBe(200);
+    } finally {
+      proof.mockRestore();
+    }
+  });
+
+  it('coalesces concurrent live credential revalidations', async () => {
+    const credential = {
+      kind: 'pat' as const,
+      patId: 'pat-1',
+      exp: Math.floor(Date.now() / 1000) + 300,
+    };
+    const target: ResolvedPreviewTarget = {
+      status: 'ok',
+      coordinates: FENCE,
+      allocationGeneration: 'allocation-1',
+    };
+    const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential');
+    const gate = deferred<boolean>();
+    proof.mockImplementationOnce(() => gate.promise).mockResolvedValueOnce(true);
+    try {
+      const { deps, resolveWorkspaceTarget } = fixture({ workspaceTarget: target });
+      const token = workspaceToken({ allocationGeneration: 'allocation-1', credential });
+      const upgradeRequest = () =>
+        new Request(`${WORKTREE_ORIGIN}/ws`, {
+          headers: {
+            Cookie: `${PREVIEW_COOKIE_NAME}=${token}`,
+            Origin: WORKTREE_ORIGIN,
+            Upgrade: 'websocket',
+            Connection: 'Upgrade',
+          },
+        });
+      const first = handlePreviewRequest(upgradeRequest(), env, deps);
+      await vi.waitFor(() => expect(proof).toHaveBeenCalledTimes(1));
+      const second = handlePreviewRequest(upgradeRequest(), env, deps);
+      await vi.waitFor(() => expect(resolveWorkspaceTarget).toHaveBeenCalledTimes(2));
+      expect(proof).toHaveBeenCalledTimes(1);
+      gate.resolve(true);
+      const responses = await Promise.all([first, second]);
+      expect(responses.map(response => response.status)).toEqual([200, 200]);
+      expect(proof).toHaveBeenCalledTimes(1);
     } finally {
       proof.mockRestore();
     }
@@ -2510,6 +2674,13 @@ describe('upgraded preview WebSocket revalidation', () => {
       expect(pairs).toHaveLength(1);
       await vi.advanceTimersByTimeAsync(UTS_SOCKET_RECHECK_INTERVAL_MS);
       expect(proof).toHaveBeenCalledTimes(2);
+      expect(proof).toHaveBeenLastCalledWith(
+        env,
+        { userId: 'user-1', orgId: null },
+        credential,
+        undefined,
+        { allowCached: false }
+      );
 
       const http = handlePreviewRequest(workspaceProxyRequest(token), env, deps);
       for (let i = 0; i < 20 && resolveWorkspaceTarget.mock.calls.length < 2; i += 1) {

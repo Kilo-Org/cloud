@@ -1,4 +1,8 @@
-import { clearOrgRevalidationCache, revalidatePreviewCredential } from '../v1/auth.js';
+import {
+  clearOrgRevalidationCache,
+  evictPreviewOrgRevalidationCache,
+  revalidatePreviewCredential,
+} from '../v1/auth.js';
 import { V1Failure } from '../v1/errors.js';
 import { TRPCError } from '@trpc/server';
 import { PreviewTicketTargetSchema, UTS_PREVIEW_SESSION_PREFIX } from '@kilocode/uts-contracts';
@@ -222,6 +226,11 @@ function previewLookupState(deps: PreviewRouteDeps): PreviewLookupState {
 /**
  * Drops cached proxy access+target lookups. An epoch bump also blocks any
  * already-in-flight lookup from writing stale data back into the cache.
+ *
+ * Global invalidations (no `targetId`) also flush the entire org revalidation
+ * cache. Request-scoped invalidations go through `invalidatePreviewRequestLookup`
+ * to evict only the affected principal/org/credential entry without flushing
+ * unrelated org decisions.
  */
 export function invalidatePreviewProxyLookup(targetId?: string, deps?: PreviewRouteDeps): void {
   invalidateUtsPreviewSessionCache(targetId);
@@ -252,6 +261,26 @@ export function invalidatePreviewProxyLookup(targetId?: string, deps?: PreviewRo
       entry.invalidated = true;
       state.accessInflight.delete(key);
     }
+  }
+}
+
+function invalidatePreviewRequestLookup(
+  targetId: string | undefined,
+  deps: PreviewRouteDeps,
+  env: Env,
+  claims: PreviewEntryClaims | PreviewClaims
+): void {
+  invalidatePreviewProxyLookup(targetId, deps);
+  if (
+    targetId !== undefined &&
+    claims.credential !== undefined &&
+    claims.organizationId !== undefined
+  ) {
+    evictPreviewOrgRevalidationCache(
+      env,
+      { userId: claims.userId, orgId: claims.organizationId },
+      claims.credential
+    );
   }
 }
 
@@ -800,7 +829,7 @@ async function handleEntry(
     if (maxAge <= 0) return entryResponse(401, 'Preview ticket is missing or invalid');
     sessionToken = result.value.credential;
   }
-  invalidatePreviewProxyLookup(previewTargetId(match) ?? undefined, deps);
+  invalidatePreviewRequestLookup(previewTargetId(match) ?? undefined, deps, env, claims);
   const cookie = [
     `${previewCookieName(url.protocol === 'https:')}=${sessionToken}`,
     'HttpOnly',
@@ -1094,7 +1123,7 @@ async function handleProxy(
   if (credentialOutcome !== null) {
     const outcome = await credentialOutcome;
     if (outcome.status !== 'ok') {
-      invalidatePreviewProxyLookup(previewTargetId(claims) ?? undefined, deps);
+      invalidatePreviewRequestLookup(previewTargetId(claims) ?? undefined, deps, env, claims);
       await lookupPromise.catch(() => {});
       if (outcome.status === 'denied') return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
       if (outcome.status === 'forbidden') return fixed(403, 'Preview access denied');
@@ -1124,7 +1153,7 @@ async function handleProxy(
       break;
     }
     if (lookup.fromCache && attempt === 0) {
-      invalidatePreviewProxyLookup(previewTargetId(claims) ?? undefined, deps);
+      invalidatePreviewRequestLookup(previewTargetId(claims) ?? undefined, deps, env, claims);
       lookup = await resolveProxyAccessAndTarget(claims, env, deps, expiresAtMs, false);
       continue;
     }
@@ -1141,14 +1170,14 @@ async function handleProxy(
       upstreamRequest(request, claims.port, forwarded, coordinates, expiresAtMs, parentSession)
     );
   } catch (error) {
-    invalidatePreviewProxyLookup(previewTargetId(claims) ?? undefined, deps);
+    invalidatePreviewRequestLookup(previewTargetId(claims) ?? undefined, deps, env, claims);
     logger
       .withFields({ error: errorMessage(error), provider: coordinates.provider })
       .warn('Preview upstream fetch failed');
     return fixed(503, PREVIEW_UNAVAILABLE_TEXT, true);
   }
   if (response.status === 502 || response.status === 503) {
-    invalidatePreviewProxyLookup(previewTargetId(claims) ?? undefined, deps);
+    invalidatePreviewRequestLookup(previewTargetId(claims) ?? undefined, deps, env, claims);
   }
   const sanitized = sanitizedResponse(response, claims.port, url.origin, secure);
   if (socketCheck === undefined || sanitized.status !== 101 || sanitized.webSocket == null) {

@@ -1,4 +1,4 @@
-import { describe, test, expect, afterEach } from '@jest/globals';
+import { describe, test, expect, afterEach, jest } from '@jest/globals';
 import {
   organization_invitations,
   organization_membership_removals,
@@ -178,6 +178,48 @@ describe('isOrganizationAccessBlocked', () => {
 
   test('a missing organization is not reported as access-blocked', async () => {
     await expect(isOrganizationAccessBlocked(crypto.randomUUID())).resolves.toBe(false);
+  });
+
+  test('reads and classifies a standalone or child organization in one query', async () => {
+    const standaloneOwner = await insertTestUser();
+    const standalone = await createOrganization('Standalone Entitlement', standaloneOwner.id);
+    await db.insert(organization_seats_purchases).values({
+      subscription_stripe_id: `sub_entitlement_${crypto.randomUUID()}`,
+      organization_id: standalone.id,
+      seat_count: 1,
+      amount_usd: 72,
+      starts_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+      subscription_status: 'active',
+    });
+    const parent = await createOrganization('Billing Parent');
+    const childOwner = await insertTestUser();
+    const child = await createOrganization('Child Entitlement', childOwner.id);
+    await db
+      .update(organizations)
+      .set({ require_seats: false, parent_organization_id: parent.id })
+      .where(eq(organizations.id, child.id));
+
+    const cases = [
+      { organizationId: standalone.id, billingOrganizationId: standalone.id },
+      { organizationId: child.id, billingOrganizationId: parent.id },
+    ];
+    for (const { organizationId, billingOrganizationId } of cases) {
+      const select = jest.spyOn(db, 'select');
+      const findOrganization = jest.spyOn(db.query.organizations, 'findFirst');
+      try {
+        await expect(
+          readOrganizationEntitlementClassification(organizationId)
+        ).resolves.toMatchObject({
+          billingOrganization: { id: billingOrganizationId },
+          hasEntitlement: true,
+        });
+        expect(select.mock.calls.length + findOrganization.mock.calls.length).toBe(1);
+      } finally {
+        select.mockRestore();
+        findOrganization.mockRestore();
+      }
+    }
   });
 
   test('a disabled seat requirement bypasses the trial gate', async () => {

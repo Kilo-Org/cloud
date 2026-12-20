@@ -14,7 +14,8 @@ jest.mock('@/lib/workos', () => ({
 }));
 
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { createPendingAgreement } from '@/lib/kilo-pass-org/service';
 import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
 import { Client } from 'pg';
@@ -33,7 +34,7 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import type { DirectorySyncUpsertResult } from '@kilocode/scim-contracts';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   createOrganization,
   markOrganizationAsDeleted,
@@ -847,6 +848,33 @@ describe('SSO domain authority writer contract', () => {
         'https://c.example',
       ])
     ).toEqual(['a.example', 'b.example']);
+  });
+
+  test('acquires each sorted lock key set in one statement and skips empty sets', async () => {
+    const execute = jest.fn<(query: SQL) => Promise<{ rows: unknown[] }>>(async () => ({
+      rows: [],
+    }));
+    const tx = { execute } as unknown as DrizzleTransaction;
+
+    await lockSsoDomainAuthorities(tx, ['b.example', 'A.example', 'a.example', null]);
+    expect(execute).toHaveBeenCalledTimes(1);
+    const domainQuery = new PgDialect().sqlToQuery(execute.mock.calls[0]![0]);
+    expect(domainQuery.sql).toContain("'sso-domain:'");
+    expect(domainQuery.sql).toMatch(/ORDER BY ordinal/);
+    expect(domainQuery.params).toEqual([['a.example', 'b.example']]);
+
+    execute.mockClear();
+    await lockOrganizationHierarchyMutations(tx, ['B', 'a', 'A', null]);
+    expect(execute).toHaveBeenCalledTimes(1);
+    const hierarchyQuery = new PgDialect().sqlToQuery(execute.mock.calls[0]![0]);
+    expect(hierarchyQuery.sql).toContain("'org-hierarchy:'");
+    expect(hierarchyQuery.sql).toMatch(/ORDER BY ordinal/);
+    expect(hierarchyQuery.params).toEqual([['a', 'b']]);
+
+    execute.mockClear();
+    await lockSsoDomainAuthorities(tx, []);
+    await lockOrganizationHierarchyMutations(tx, []);
+    expect(execute).not.toHaveBeenCalled();
   });
 
   test('takes the smaller overlapping domain key before waiting for the larger key', async () => {

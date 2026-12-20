@@ -1,6 +1,13 @@
 import { TRPCError } from '@trpc/server';
-import type { Organization } from '@kilocode/db/schema';
+import { and, eq, isNull } from 'drizzle-orm';
+import {
+  billingOrganization,
+  billingOrganizationJoin,
+  latestBillingOrganizationSeatPurchaseStatus,
+} from '@kilocode/db/organization-entitlement';
+import { organizations, type Organization } from '@kilocode/db/schema';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getMostRecentSeatPurchase } from './organization-seat-purchases';
 import { getOrganizationById } from './organizations';
 import {
@@ -17,9 +24,36 @@ type EffectiveOrganizationEntitlement =
     };
 
 /** The current classification, or null when the organization itself is missing. */
-export async function readOrganizationEntitlementClassification(organizationId: string) {
-  const organization = await getOrganizationById(organizationId);
-  return organization ? classifyOrganizationWithBillingParent(organization) : null;
+export async function readOrganizationEntitlementClassification(
+  organizationId: string
+): Promise<EffectiveOrganizationEntitlement | null> {
+  const [row] = await db
+    .select({
+      billingOrganization,
+      latestSeatPurchaseStatus: latestBillingOrganizationSeatPurchaseStatus(),
+    })
+    .from(organizations)
+    .leftJoin(billingOrganization, billingOrganizationJoin())
+    .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
+    .limit(1);
+
+  if (!row) return null;
+  if (!row.billingOrganization) {
+    return {
+      billingOrganization: null,
+      hasEntitlement: false,
+      isTrialExpiredForEnforcement: true,
+    };
+  }
+
+  return {
+    ...classifyOrganizationEntitlement({
+      organization: row.billingOrganization,
+      latestSeatPurchaseStatus: row.latestSeatPurchaseStatus,
+      now: new Date(),
+    }),
+    billingOrganization: row.billingOrganization,
+  };
 }
 
 export async function getBillingOrganization(organization: Organization) {

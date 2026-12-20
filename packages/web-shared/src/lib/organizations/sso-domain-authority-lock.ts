@@ -1,4 +1,4 @@
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { normalizeSsoDomain } from '@kilocode/web-shared/lib/organizations/company-domain';
@@ -55,28 +55,40 @@ export function ssoDomainAuthorityDomains(
   return [...normalized].sort();
 }
 
+const SSO_DOMAIN_LOCK_PREFIX = sql`'sso-domain:'`;
+const ORGANIZATION_HIERARCHY_LOCK_PREFIX = sql`'org-hierarchy:'`;
+
+async function lockOrderedKeys(
+  tx: DrizzleTransaction,
+  prefix: SQL,
+  keys: readonly string[]
+): Promise<void> {
+  if (keys.length === 0) return;
+  await tx.execute(sql`
+    WITH ordered_keys AS MATERIALIZED (
+      SELECT lock_key, ordinal
+      FROM unnest(${sql.param(keys)}::text[]) WITH ORDINALITY AS t(lock_key, ordinal)
+      ORDER BY ordinal
+    )
+    SELECT pg_advisory_xact_lock(hashtextextended(${prefix} || lock_key, 0))
+    FROM ordered_keys
+  `);
+}
+
 export async function lockSsoDomainAuthorities(
   tx: DrizzleTransaction,
   domains: readonly (string | null | undefined)[]
 ): Promise<void> {
-  for (const domain of ssoDomainAuthorityDomains(domains)) {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtextextended('sso-domain:' || ${domain}, 0))`
-    );
-  }
+  await lockOrderedKeys(tx, SSO_DOMAIN_LOCK_PREFIX, ssoDomainAuthorityDomains(domains));
 }
 
 // Hierarchy writers take these keys before billing agreements, organization rows or domain keys.
 export async function lockOrganizationHierarchyMutations(
   tx: DrizzleTransaction,
   organizationIds: readonly (string | null | undefined)[]
-) {
+): Promise<void> {
   const ordered = [
     ...new Set(organizationIds.filter(id => id != null).map(id => id.toLowerCase())),
   ].sort();
-  for (const id of ordered) {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtextextended('org-hierarchy:' || ${id}, 0))`
-    );
-  }
+  await lockOrderedKeys(tx, ORGANIZATION_HIERARCHY_LOCK_PREFIX, ordered);
 }

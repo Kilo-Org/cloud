@@ -266,12 +266,7 @@ export function pruneAuditEventsIfDue(
     if (deleted === 0) return finish();
     pruned = true;
   }
-  const more = storage.sql
-    .exec<{ seq: number }>(
-      'SELECT seq FROM audit_event WHERE seq <= ? AND created_at < ? ORDER BY seq ASC LIMIT 1',
-      watermark,
-      cutoff
-    )
-    .next().value;
-  return more === undefined ? finish() : { due: true, pruned, moreToPruneNow: true };
+  // Reaching the batch cap leaves the prune interval unrecorded; the next call's one-row
+  // oldest check decides whether another run is needed without scanning retained rows.
+  return { due: true, pruned, moreToPruneNow: true };
 }

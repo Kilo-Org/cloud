@@ -4,5 +4,5 @@ export {
   auditPrune,
   auditWatermark,
   sqliteTableSpec,
-} from '@kilocode/worker-utils';
-export type { SqliteTableSpec } from '@kilocode/worker-utils';
+} from '../../../../packages/worker-utils/src/audit-outbox';
+export type { SqliteTableSpec } from '../../../../packages/worker-utils/src/audit-outbox';

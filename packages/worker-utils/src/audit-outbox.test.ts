@@ -199,6 +199,25 @@ describe('audit outbox canonical tables', () => {
     expect(readAuditPruneAt(storage)).toBe(12_000);
   });
 
+  it('reports the batch cap as more work without probing retained rows', () => {
+    const { storage, db } = createStorage();
+    insertAuditEvent(storage, 'old-1', 1_000);
+    insertAuditEvent(storage, 'old-2', 1_000);
+    insertAuditEvent(storage, 'fresh', 5_000);
+    advanceAuditWatermark(storage, 3);
+    const options = { retentionMs: 10_000, pruneIntervalMs: 1_000, batchRows: 2, maxBatches: 1 };
+
+    const first = pruneAuditEventsIfDue(storage, 12_000, options);
+    expect(first).toEqual({ due: true, pruned: true, moreToPruneNow: true });
+    expect(seqs(db)).toEqual([3]);
+    expect(readAuditPruneAt(storage)).toBeNull();
+
+    const second = pruneAuditEventsIfDue(storage, 12_000, options);
+    expect(second).toEqual({ due: true, pruned: false, moreToPruneNow: false });
+    expect(seqs(db)).toEqual([3]);
+    expect(readAuditPruneAt(storage)).toBe(12_000);
+  });
+
   it('respects the prune interval and leaves rows untouched while not due', () => {
     const { storage, db } = createStorage();
     insertAuditEvent(storage, 'old', 0);

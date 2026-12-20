@@ -44,6 +44,7 @@ import {
   MAX_ATTEMPTS,
   recordUsageInPrimaryRegion,
 } from './usage-record-client';
+import { prepareRegionHandoff } from './region-handoff';
 import type { UsageRecordRequest } from '@kilocode/usage-contracts';
 
 const mockedCaptureException = jest.requireMock<typeof SentryNextjs>('@sentry/nextjs')
@@ -272,5 +273,26 @@ describe('recordUsageInPrimaryRegion', () => {
     ];
     expect(options.tags.source).toBe('recordUsageInPrimaryRegion');
     expect(options.extra.usageId).toBe('usage-1');
+  });
+});
+
+describe('prepareRegionHandoff', () => {
+  test('builds the endpoint and credential from the validated app origin', async () => {
+    const prepared = await prepareRegionHandoff('/api/internal/enkrypt-usage/record');
+
+    expect(prepared).toMatchObject({
+      kind: 'ready',
+      credential: { header: 'x-internal-api-key', value: 'test-internal-secret' },
+    });
+    if (prepared.kind !== 'ready') throw new Error('expected a ready handoff');
+    expect(prepared.endpoint.toString()).toBe(
+      'https://app.example.com/api/internal/enkrypt-usage/record'
+    );
+  });
+
+  test('rejects a handoff path that could escape the validated origin', async () => {
+    const prepared = await prepareRegionHandoff('//evil.example.com/steal');
+
+    expect(prepared).toEqual({ kind: 'unavailable', reason: 'unsupported_app_url' });
   });
 });

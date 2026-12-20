@@ -4,7 +4,11 @@ import { eq } from 'drizzle-orm';
 import { GET } from '@/app/api/cron/cleanup-github-signing-keys/route';
 import { generateKeyPairSync } from 'node:crypto';
 import { sshEd25519PublicKeyFromSpkiDer } from '@kilocode/encryption/ssh-signing';
-import { GitHubSigningKeyKmsError, createGitHubSigningKeyManager } from './signing-key-kms';
+import {
+  GitHubSigningKeyKmsError,
+  clearGitHubSigningKeySessionCache,
+  createGitHubSigningKeyManager,
+} from './signing-key-kms';
 
 const ACCOUNT = '111122223333';
 const REGION = 'us-east-1';
@@ -15,6 +19,7 @@ const mockToken = jest.fn(async () => 'invocation-identity');
 jest.mock('@vercel/oidc', () => ({ getVercelOidcToken: () => mockToken() }));
 
 beforeEach(() => {
+  clearGitHubSigningKeySessionCache();
   jest.replaceProperty(process, 'env', {
     ...process.env,
     GITHUB_COMMIT_SIGNING_KMS_REGION: REGION,
@@ -119,6 +124,62 @@ describe('Web KMS signing key manager (simulated STS and KMS)', () => {
       'sts',
       'TrentService.ScheduleKeyDeletion',
       'TrentService.ScheduleKeyDeletion',
+      'sts',
+      'TrentService.ScheduleKeyDeletion',
+    ]);
+  });
+
+  it('reuses a cached STS session across manager instances with custom fetch binding', async () => {
+    const first = makeFetch(() => ({}));
+    const second = makeFetch(() => ({}));
+    await createGitHubSigningKeyManager({ fetch: first.fetch }).scheduleKeyDeletion(KEY_ARN);
+    await createGitHubSigningKeyManager({ fetch: second.fetch }).scheduleKeyDeletion(KEY_ARN);
+    expect(mockToken).toHaveBeenCalledTimes(1);
+    expect(first.calls.map(call => call.target)).toEqual([
+      'sts',
+      'TrentService.ScheduleKeyDeletion',
+    ]);
+    expect(second.calls.map(call => call.target)).toEqual(['TrentService.ScheduleKeyDeletion']);
+  });
+
+  it('deduplicates concurrent STS exchanges for the same role', async () => {
+    const { calls, fetch } = makeFetch(() => ({}));
+    await Promise.all([
+      createGitHubSigningKeyManager({ fetch }).scheduleKeyDeletion(KEY_ARN),
+      createGitHubSigningKeyManager({ fetch }).scheduleKeyDeletion(KEY_ARN),
+    ]);
+    expect(mockToken).toHaveBeenCalledTimes(1);
+    expect(calls.map(call => call.target)).toEqual([
+      'sts',
+      'TrentService.ScheduleKeyDeletion',
+      'TrentService.ScheduleKeyDeletion',
+    ]);
+  });
+
+  it('invalidates cached sessions on explicit cache clear', async () => {
+    const first = makeFetch(() => ({}));
+    await createGitHubSigningKeyManager({ fetch: first.fetch }).scheduleKeyDeletion(KEY_ARN);
+    clearGitHubSigningKeySessionCache();
+    const second = makeFetch(() => ({}));
+    await createGitHubSigningKeyManager({ fetch: second.fetch }).scheduleKeyDeletion(KEY_ARN);
+    expect(mockToken).toHaveBeenCalledTimes(2);
+    expect(second.calls.map(call => call.target)).toEqual([
+      'sts',
+      'TrentService.ScheduleKeyDeletion',
+    ]);
+  });
+
+  it('evicts a cached session after KMS rejects its STS token', async () => {
+    const expired = makeFetch(() =>
+      Response.json({ __type: 'ExpiredTokenException' }, { status: 400 })
+    );
+    await expect(
+      createGitHubSigningKeyManager({ fetch: expired.fetch }).scheduleKeyDeletion(KEY_ARN)
+    ).rejects.toMatchObject({ code: 'ExpiredTokenException' });
+    const fresh = makeFetch(() => ({}));
+    await createGitHubSigningKeyManager({ fetch: fresh.fetch }).scheduleKeyDeletion(KEY_ARN);
+    expect(mockToken).toHaveBeenCalledTimes(2);
+    expect(fresh.calls.map(call => call.target)).toEqual([
       'sts',
       'TrentService.ScheduleKeyDeletion',
     ]);

@@ -9,6 +9,7 @@ import {
   readStsCredentials,
   awsRegion,
   type AwsFetch,
+  type AwsCredentials,
 } from '@kilocode/worker-utils/aws-client';
 import {
   createAwsKmsClient,
@@ -23,6 +24,127 @@ const SIGNING_KEY_TAGS = [
 ] as const;
 const KEY_DESCRIPTION = 'Kilo Cloud Agent GitHub commit signing key (git-token-service)';
 const SAFE_CODE_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,80}$/;
+const STS_REFRESH_MARGIN_MS = 60_000;
+const MAX_SESSION_TTL_MS = 840_000;
+const MAX_SESSION_ENTRIES = 8;
+const STS_TOKEN_REJECTION_CODES = new Set([
+  'ExpiredTokenException',
+  'InvalidClientTokenId',
+  'UnrecognizedClientException',
+]);
+
+type StsSession = {
+  credentials: AwsCredentials;
+  refreshAt: number;
+  createdAt: number;
+  defaultClient?: AwsKmsClient;
+};
+
+const stsSessions = new Map<string, StsSession>();
+const stsInFlight = new Map<string, Promise<StsSession>>();
+let stsCacheGeneration = 0;
+
+/** Explicit invalidation for the module-level STS session cache (also used for test isolation). */
+export function clearGitHubSigningKeySessionCache(): void {
+  stsCacheGeneration++;
+  stsSessions.clear();
+  stsInFlight.clear();
+}
+
+function isStsTokenRejection(code: string): boolean {
+  return STS_TOKEN_REJECTION_CODES.has(code);
+}
+
+function evictStsSessionIfCurrent(key: string, session: StsSession): void {
+  if (stsSessions.get(key) === session) stsSessions.delete(key);
+}
+
+function storeStsSession(key: string, session: StsSession): void {
+  const now = Date.now();
+  stsSessions.delete(key);
+  for (const [candidateKey, candidate] of stsSessions) {
+    if (candidate.refreshAt <= now) stsSessions.delete(candidateKey);
+  }
+  while (stsSessions.size >= MAX_SESSION_ENTRIES) {
+    let oldestKey: string | undefined;
+    let oldestCreatedAt = Infinity;
+    for (const [candidateKey, candidate] of stsSessions) {
+      if (candidate.createdAt < oldestCreatedAt) {
+        oldestCreatedAt = candidate.createdAt;
+        oldestKey = candidateKey;
+      }
+    }
+    if (oldestKey === undefined) break;
+    stsSessions.delete(oldestKey);
+  }
+  stsSessions.set(key, session);
+}
+
+async function exchangeStsSession(
+  region: string,
+  roleArn: string,
+  fetchImpl: AwsFetch
+): Promise<StsSession> {
+  const token = await withTimeout(getVercelOidcToken(), 5_000, 'OIDC timeout').catch(() => '');
+  if (!token) throw new GitHubSigningKeyKmsError('OidcTokenUnavailable');
+  try {
+    const request = new Request(`https://sts.${region}.amazonaws.com/`, {
+      method: 'POST',
+      body: new URLSearchParams({
+        Action: 'AssumeRoleWithWebIdentity',
+        Version: '2011-06-15',
+        RoleArn: roleArn,
+        RoleSessionName: 'git-signing-key-manager',
+        DurationSeconds: '900',
+        WebIdentityToken: token,
+      }),
+      redirect: 'error',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(10_000),
+    });
+    const response = await fetchImpl(request);
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new GitHubSigningKeyKmsError('WebIdentityRejected');
+    }
+    const credentials = await readStsCredentials(response);
+    const now = Date.now();
+    const expiresRefreshAt = (credentials.expiresAt ?? 0) - STS_REFRESH_MARGIN_MS;
+    if (expiresRefreshAt <= now) throw new GitHubSigningKeyKmsError('InvalidCredentialsResponse');
+    return {
+      credentials,
+      refreshAt: Math.min(expiresRefreshAt, now + MAX_SESSION_TTL_MS),
+      createdAt: now,
+    };
+  } catch (error) {
+    if (error instanceof GitHubSigningKeyKmsError) throw error;
+    throw new GitHubSigningKeyKmsError('WebIdentityExchangeFailed');
+  }
+}
+
+async function resolveStsSession(
+  key: string,
+  region: string,
+  roleArn: string,
+  fetchImpl: AwsFetch
+): Promise<StsSession> {
+  const existing = stsSessions.get(key);
+  if (existing && Date.now() < existing.refreshAt) return existing;
+  if (existing) stsSessions.delete(key);
+  const pending = stsInFlight.get(key);
+  if (pending) return pending;
+  const generation = stsCacheGeneration;
+  const promise = exchangeStsSession(region, roleArn, fetchImpl).then(session => {
+    if (generation === stsCacheGeneration) storeStsSession(key, session);
+    return session;
+  });
+  stsInFlight.set(key, promise);
+  try {
+    return await promise;
+  } finally {
+    if (stsInFlight.get(key) === promise) stsInFlight.delete(key);
+  }
+}
 
 /** Fixed, non-sensitive failure classification for KMS signing key management. */
 export class GitHubSigningKeyKmsError extends Error {
@@ -74,42 +196,22 @@ export function createGitHubSigningKeyManager(
   const roleArn = getEnvVariable('GITHUB_COMMIT_SIGNING_KMS_WEB_ROLE_ARN')?.trim() ?? '';
   const roleAccountId = ROLE_ARN_PATTERN.exec(roleArn)?.[1];
   if (!roleAccountId) throw new GitHubSigningKeyKmsError('InvalidKeyAdminRole');
+  const cacheKey = `${region}\u0000${roleArn}`;
+  let boundCustomClient: { session: StsSession; client: AwsKmsClient } | undefined;
 
-  // One manager serves at most one request or cleanup batch.
-  let session: { client: AwsKmsClient; refreshAt: number } | undefined;
-  async function resolveClient() {
-    if (session && Date.now() < session.refreshAt) return session.client;
-    const token = await withTimeout(getVercelOidcToken(), 5_000, 'OIDC timeout').catch(() => '');
-    if (!token) throw new GitHubSigningKeyKmsError('OidcTokenUnavailable');
-    try {
-      const request = new Request(`https://sts.${region}.amazonaws.com/`, {
-        method: 'POST',
-        body: new URLSearchParams({
-          Action: 'AssumeRoleWithWebIdentity',
-          Version: '2011-06-15',
-          RoleArn: roleArn,
-          RoleSessionName: 'git-signing-key-manager',
-          DurationSeconds: '900',
-          WebIdentityToken: token,
-        }),
-        redirect: 'error',
-        cache: 'no-store',
-        signal: AbortSignal.timeout(10_000),
-      });
-      const response = await (options.fetch ?? fetch)(request);
-      if (!response.ok) {
-        await response.body?.cancel();
-        throw new GitHubSigningKeyKmsError('WebIdentityRejected');
+  async function resolveClient(): Promise<{ client: AwsKmsClient; session: StsSession }> {
+    const session = await resolveStsSession(cacheKey, region, roleArn, options.fetch ?? fetch);
+    if (options.fetch) {
+      if (!boundCustomClient || boundCustomClient.session !== session) {
+        boundCustomClient = {
+          session,
+          client: createAwsKmsClient({ credentials: session.credentials, fetch: options.fetch }),
+        };
       }
-      const credentials = await readStsCredentials(response);
-      const refreshAt = (credentials.expiresAt ?? 0) - 60_000;
-      if (refreshAt <= Date.now()) throw new GitHubSigningKeyKmsError('InvalidCredentialsResponse');
-      session = { client: createAwsKmsClient({ credentials, fetch: options.fetch }), refreshAt };
-      return session.client;
-    } catch (error) {
-      if (error instanceof GitHubSigningKeyKmsError) throw error;
-      throw new GitHubSigningKeyKmsError('WebIdentityExchangeFailed');
+      return { client: boundCustomClient.client, session };
     }
+    session.defaultClient ??= createAwsKmsClient({ credentials: session.credentials });
+    return { client: session.defaultClient, session };
   }
 
   function assertKeyScope(keyArn: string): void {
@@ -126,12 +228,13 @@ export function createGitHubSigningKeyManager(
 
   async function schedule(keyArn: string): Promise<'scheduled' | 'already_unavailable'> {
     assertKeyScope(keyArn);
-    const client = await resolveClient();
+    const { client, session } = await resolveClient();
     try {
       await client.scheduleKeyDeletion(keyArn, 7);
       return 'scheduled';
     } catch (error) {
       const mapped = kmsErrorFromAws(error);
+      if (isStsTokenRejection(mapped.code)) evictStsSessionIfCurrent(cacheKey, session);
       if (terminalDeletionCode(mapped.code)) return 'already_unavailable';
       throw mapped;
     }
@@ -139,7 +242,7 @@ export function createGitHubSigningKeyManager(
 
   return {
     async createKey() {
-      const client = await resolveClient();
+      const { client, session } = await resolveClient();
       let keyArn: string;
       try {
         const created = await client.createEd25519SigningKey({
@@ -150,7 +253,9 @@ export function createGitHubSigningKeyManager(
         keyArn = created.keyArn;
         assertKeyScope(keyArn);
       } catch (error) {
-        throw kmsErrorFromAws(error);
+        const mapped = kmsErrorFromAws(error);
+        if (isStsTokenRejection(mapped.code)) evictStsSessionIfCurrent(cacheKey, session);
+        throw mapped;
       }
       try {
         const publicKey = await client.getEd25519PublicKey(keyArn);
@@ -160,8 +265,10 @@ export function createGitHubSigningKeyManager(
           publicKey: await sshEd25519PublicKeyFromSpkiDer(publicKey.publicKeyDer),
         };
       } catch (error) {
+        const mapped = kmsErrorFromAws(error);
+        if (isStsTokenRejection(mapped.code)) evictStsSessionIfCurrent(cacheKey, session);
         // The caller records the unused key durably before scheduling deletion.
-        throw new GitHubSigningKeyKmsError(kmsErrorFromAws(error).code, keyArn);
+        throw new GitHubSigningKeyKmsError(mapped.code, keyArn);
       }
     },
     scheduleKeyDeletion: schedule,

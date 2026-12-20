@@ -1,6 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { hostedRunnerInstanceIDSchema } from '@kilocode/worker-utils/cloud-agent-session-sync';
-import { asc, count, eq, lt, lte, or } from 'drizzle-orm';
+import { asc, count, eq, inArray, isNull, lt, lte, or } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
@@ -43,6 +43,7 @@ const ATTACHMENT_BYTES = 1_536;
 const ADVERTISEMENT_BYTES = 8_192;
 const COMMAND_TIMEOUT_MS = 10_000;
 const COMMAND_ROUTE_LIMIT = 1_000;
+const ORPHAN_QUERY_CHUNK = 32;
 const encoder = new TextEncoder();
 const text = z.string().max(256);
 
@@ -201,6 +202,13 @@ function presenceName(userID: string): string {
   return JSON.stringify(['presence', userID]);
 }
 
+function chunks<T>(items: readonly T[]): T[][] {
+  const result: T[][] = [];
+  for (let index = 0; index < items.length; index += ORPHAN_QUERY_CHUNK)
+    result.push(items.slice(index, index + ORPHAN_QUERY_CHUNK));
+  return result;
+}
+
 /** One user's process advertisements; heartbeat state lives only in hibernation attachments. */
 export class SessionPresenceDO extends DurableObject<Env> {
   private watches: Watch[] = [];
@@ -268,23 +276,61 @@ export class SessionPresenceDO extends DurableObject<Env> {
         const saved = await ctx.storage.get<unknown>('watches');
         if (saved !== undefined) this.watches = z.array(watchSchema).max(WATCH_LIMIT).parse(saved);
         this.alarmAt = await ctx.storage.getAlarm();
-        // One bounded scan finishes both expired and orphaned command routes. An object with
-        // no route pays a single LIMIT 1 probe instead of walking the table on every wake.
+        // An object with no routes pays a single LIMIT 1 probe instead of running the
+        // indexed bulk cleanup on every wake.
         const now = Date.now();
-        const hasRoutes = this.db
-          .select({ commandID: presenceCommandRoutes.command_id })
-          .from(presenceCommandRoutes)
-          .limit(1)
-          .get();
-        if (hasRoutes !== undefined) {
-          for (const route of this.db.select().from(presenceCommandRoutes).all()) {
-            if (
-              route.expires_at <= now ||
-              !active.has(route.runner_connection_id) ||
-              route.controller_connection_id === null ||
-              !active.has(route.controller_connection_id)
-            )
-              this.finishUnknown(route);
+        const hasRoutes =
+          this.db
+            .select({ commandID: presenceCommandRoutes.command_id })
+            .from(presenceCommandRoutes)
+            .limit(1)
+            .get() !== undefined;
+        if (hasRoutes) {
+          if (active.size === 0) {
+            // No active sockets means no waiters or controllers to notify.
+            this.db.delete(presenceCommandRoutes).run();
+          } else {
+            const removed = [
+              ...this.db
+                .delete(presenceCommandRoutes)
+                .where(lte(presenceCommandRoutes.expires_at, now))
+                .returning()
+                .all(),
+              ...this.db
+                .delete(presenceCommandRoutes)
+                .where(isNull(presenceCommandRoutes.controller_connection_id))
+                .returning()
+                .all(),
+            ];
+            const orphanedRunners = this.db
+              .selectDistinct({ id: presenceCommandRoutes.runner_connection_id })
+              .from(presenceCommandRoutes)
+              .all()
+              .map(row => row.id)
+              .filter(id => !active.has(id));
+            const orphanedControllers = this.db
+              .selectDistinct({ id: presenceCommandRoutes.controller_connection_id })
+              .from(presenceCommandRoutes)
+              .all()
+              .map(row => row.id)
+              .filter((id): id is string => id !== null && !active.has(id));
+            for (const chunk of chunks(orphanedRunners))
+              removed.push(
+                ...this.db
+                  .delete(presenceCommandRoutes)
+                  .where(inArray(presenceCommandRoutes.runner_connection_id, chunk))
+                  .returning()
+                  .all()
+              );
+            for (const chunk of chunks(orphanedControllers))
+              removed.push(
+                ...this.db
+                  .delete(presenceCommandRoutes)
+                  .where(inArray(presenceCommandRoutes.controller_connection_id, chunk))
+                  .returning()
+                  .all()
+              );
+            this.notifyUnknown(removed);
           }
         }
         this.db
@@ -913,37 +959,44 @@ export class SessionPresenceDO extends DurableObject<Env> {
     }
   }
 
-  private finishUnknown(route: CommandRoute): void {
-    const removed = this.db
-      .delete(presenceCommandRoutes)
-      .where(eq(presenceCommandRoutes.command_id, route.command_id))
-      .returning()
-      .get();
-    if (!removed) return;
-    const waiter = this.httpWaiters.get(route.command_id);
-    if (waiter) {
-      this.httpWaiters.delete(route.command_id);
-      waiter.cancel();
-      waiter.resolve(
-        Response.json(
-          {
-            commandID: route.command_id,
-            instanceID: route.instance_id,
-            status: 'unknown',
-          },
-          { status: 202 }
-        )
-      );
-    } else if (route.controller_connection_id !== null) {
-      const controller = this.connections().find(
-        ([, saved]) =>
-          saved.connectionID === route.controller_connection_id &&
-          saved.ticket.role === 'controller' &&
-          saved.ticket.exp * 1000 > Date.now() &&
-          saved.ticket.tenant.type === route.tenant_type &&
-          saved.ticket.tenant.id === route.tenant_id
-      );
-      if (controller)
+  private notifyUnknown(routes: CommandRoute[]): void {
+    if (routes.length === 0) return;
+    const now = Date.now();
+    let controllers: Map<string, [WebSocket, Attachment]> | undefined;
+    for (const route of routes) {
+      const waiter = this.httpWaiters.get(route.command_id);
+      if (waiter) {
+        this.httpWaiters.delete(route.command_id);
+        waiter.cancel();
+        waiter.resolve(
+          Response.json(
+            {
+              commandID: route.command_id,
+              instanceID: route.instance_id,
+              status: 'unknown',
+            },
+            { status: 202 }
+          )
+        );
+        continue;
+      }
+      if (route.controller_connection_id === null) continue;
+      if (!controllers) {
+        controllers = new Map();
+        for (const entry of this.connections()) {
+          const [, saved] = entry;
+          if (saved.ticket.role === 'controller' && saved.ticket.exp * 1000 > now)
+            controllers.set(saved.connectionID, entry);
+        }
+      }
+      const controller = controllers.get(route.controller_connection_id);
+      if (
+        controller &&
+        !controller[1].closed &&
+        controller[1].ticket.exp * 1000 > now &&
+        controller[1].ticket.tenant.type === route.tenant_type &&
+        controller[1].ticket.tenant.id === route.tenant_id
+      )
         this.emit(controller[0], controller[1], 'command_status', {
           commandID: route.command_id,
           instanceID: route.instance_id,
@@ -953,12 +1006,13 @@ export class SessionPresenceDO extends DurableObject<Env> {
   }
 
   private expireCommands(now: number): void {
-    for (const route of this.db
-      .select()
-      .from(presenceCommandRoutes)
-      .where(lte(presenceCommandRoutes.expires_at, now))
-      .all())
-      this.finishUnknown(route);
+    this.notifyUnknown(
+      this.db
+        .delete(presenceCommandRoutes)
+        .where(lte(presenceCommandRoutes.expires_at, now))
+        .returning()
+        .all()
+    );
     this.db
       .delete(presenceCommandRates)
       .where(lt(presenceCommandRates.window, Math.floor(now / 60_000)))
@@ -1133,17 +1187,18 @@ export class SessionPresenceDO extends DurableObject<Env> {
       .where(eq(presenceAdvertisements.connection_id, state.connectionID))
       .run();
     this.advertisements.delete(state.connectionID);
-    for (const route of this.db
-      .select()
-      .from(presenceCommandRoutes)
-      .where(
-        or(
-          eq(presenceCommandRoutes.runner_connection_id, state.connectionID),
-          eq(presenceCommandRoutes.controller_connection_id, state.connectionID)
+    this.notifyUnknown(
+      this.db
+        .delete(presenceCommandRoutes)
+        .where(
+          or(
+            eq(presenceCommandRoutes.runner_connection_id, state.connectionID),
+            eq(presenceCommandRoutes.controller_connection_id, state.connectionID)
+          )
         )
-      )
-      .all())
-      this.finishUnknown(route);
+        .returning()
+        .all()
+    );
     closeSocketQuietly(ws, code, reason);
   }
 

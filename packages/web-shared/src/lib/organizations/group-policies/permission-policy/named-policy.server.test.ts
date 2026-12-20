@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from '@jest/globals';
+import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import * as schema from '@kilocode/db/schema';
 import { db, pool, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { drizzle } from 'drizzle-orm/node-postgres';
@@ -788,6 +788,70 @@ describe('named policy v2 member snapshot', () => {
 
   afterEach(async () => {
     await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
+  });
+
+  it('issues combined snapshot queries for managed members and single-query outcomes otherwise', async () => {
+    const { organizationId } = await createOrganization();
+    await enableFor(organizationId);
+    const [policy] = await seedPolicies(organizationId, {
+      ...agentPermissions,
+      name: 'Snapshot query policy',
+    });
+    const [group] = await addMemberGroups(organizationId, 'Snapshot query group');
+    await db.insert(organization_default_policy_links).values(policyLink(policy));
+    await db.insert(organization_group_policy_links).values({ ...policyLink(policy), ...group });
+
+    const captureSnapshotSelects = async (params: {
+      organizationId: string;
+      kiloUserId: string;
+    }) => {
+      const statements: string[] = [];
+      const countingDb = drizzle(pool, {
+        schema,
+        logger: { logQuery: query => statements.push(query) },
+      });
+      const capture = (callback: (tx: DrizzleTransaction) => Promise<unknown>, config?: unknown) =>
+        countingDb.transaction(callback as never, config as never);
+      const transaction = jest.spyOn(db, 'transaction').mockImplementation(capture as never);
+      let error: unknown;
+      try {
+        await getNamedPolicyV2MemberSnapshot(params);
+      } catch (caught) {
+        error = caught;
+      } finally {
+        transaction.mockRestore();
+      }
+      return {
+        selects: statements.filter(statement => statement.trimStart().startsWith('select')),
+        error,
+      };
+    };
+
+    const managed = await captureSnapshotSelects({ organizationId, kiloUserId: member });
+    expect(managed.error).toBeUndefined();
+    expect(managed.selects).toHaveLength(2);
+    expect(managed.selects[0]).toContain('organization_group_policy_settings');
+    expect(managed.selects[0]).toContain('ai_gateway_config');
+    expect(managed.selects[1]).toContain('union');
+    expect(managed.selects[1]).toContain('left join');
+    expect(managed.selects[1]).toContain('organization_named_policies');
+
+    const { organizationId: unmanagedOrganizationId } = await createOrganization('teams');
+    const unmanaged = await captureSnapshotSelects({
+      organizationId: unmanagedOrganizationId,
+      kiloUserId: member,
+    });
+    expect(unmanaged.error).toBeUndefined();
+    expect(unmanaged.selects).toHaveLength(1);
+    expect(unmanaged.selects[0]).not.toContain('organization_named_policies');
+
+    const unauthorized = await captureSnapshotSelects({
+      organizationId,
+      kiloUserId: 'missing-snapshot-member',
+    });
+    expect(unauthorized.error).toBeInstanceOf(TRPCError);
+    expect(unauthorized.error).toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(unauthorized.selects).toHaveLength(1);
   });
 
   it('orders anonymous All OS and matching OS layers by policy ID, retaining empty sets and deduplicating only links', async () => {

@@ -1,3 +1,4 @@
+import { CONTROL_PLANE_BRANCH_MODES } from './branch-selection.js';
 import { environmentSetupCommandCountSchema, setupCommandsSchema } from './setup-script.js';
 import {
   MAX_MCP_COMMAND_ARGS,
@@ -183,7 +184,7 @@ export const branchSelectionFields = {
   branch: z.string().min(1).max(256).optional(),
   requestedBranch: z.string().min(1).max(256).optional(),
   /** `working`: the generated branch; `default`: the repository default; `observed`: the branch the agent switched to. */
-  branchMode: z.enum(['working', 'default', 'observed']).optional(),
+  branchMode: z.enum(CONTROL_PLANE_BRANCH_MODES).optional(),
   /** Stacked workspace base branch, when the session starts from one. */
   baseBranch: z.string().min(1).max(256).optional(),
   baseSha: z

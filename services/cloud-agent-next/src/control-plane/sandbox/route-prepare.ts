@@ -36,6 +36,7 @@ import {
   hasRuntimeCredentialProxy,
   type SessionCredentialGrant,
 } from '../../sandbox-control/session-credentials.js';
+import type { BranchSelection } from '../../shared/branch-selection.js';
 import { PROVIDER_DESCRIPTORS } from '../../shared/sandbox-provider.js';
 import { logger } from '../../logger.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
@@ -148,11 +149,7 @@ type PrepareFrameMaterializationStage =
  * explicit branch and cannot tell it from one the user requested, so its
  * auto-commit must stay off.
  */
-function hasObservedBranch(value: {
-  branch?: string;
-  branchMode?: 'working' | 'default' | 'observed';
-  requestedBranch?: string;
-}): boolean {
+function hasObservedBranch(value: BranchSelection): boolean {
   return (
     value.branchMode === 'observed' ||
     (value.requestedBranch !== undefined &&
@@ -1348,20 +1345,47 @@ async function materializePrepareFrame(
   // the auto-commit guard. A root keeps its `branch`: every legacy prepare and
   // attach frame requires one, so dropping it would reject the whole frame.
   if (attachment?.autoGit !== true) {
-    if (wireSpec.branchMode === 'observed') delete wireSpec.branch;
-    if (wireSpec.branchMode === 'default' || wireSpec.branchMode === 'observed')
-      delete wireSpec.branchMode;
+    switch (wireSpec.branchMode) {
+      case 'observed':
+        delete wireSpec.branch;
+        delete wireSpec.branchMode;
+        break;
+      case 'default':
+        delete wireSpec.branchMode;
+        break;
+      case 'working':
+      case undefined:
+        break;
+      default: {
+        const _exhaustive: never = wireSpec.branchMode;
+        void _exhaustive;
+        break;
+      }
+    }
     delete wireSpec.requestedBranch;
     if (wireSpec.roots !== undefined) {
       wireSpec.roots = wireSpec.roots.map(root => {
         const { branchMode, requestedBranch: _requestedBranch, ...rest } = root;
-        if (branchMode === 'working') return { ...rest, branchMode };
-        // A legacy root requires a `branch`. A default-mode root without one
-        // has no legacy representation, so fail fast instead of sending a
-        // frame the wrapper rejects while the route waits for its deadline.
-        if (rest.branch === undefined)
-          throw new PrepareFrameMaterializationError('wrapper_auto_git_unsupported');
-        return rest;
+        switch (branchMode) {
+          case 'working':
+            return { ...rest, branchMode };
+          case 'default':
+          case 'observed':
+          case undefined:
+            // A legacy root requires a `branch`. A default-mode root without one
+            // has no legacy representation, so fail fast instead of sending a
+            // frame the wrapper rejects while the route waits for its deadline.
+            if (rest.branch === undefined)
+              throw new PrepareFrameMaterializationError('wrapper_auto_git_unsupported');
+            return rest;
+          default: {
+            const _exhaustive: never = branchMode;
+            void _exhaustive;
+            if (rest.branch === undefined)
+              throw new PrepareFrameMaterializationError('wrapper_auto_git_unsupported');
+            return rest;
+          }
+        }
       });
     }
   }

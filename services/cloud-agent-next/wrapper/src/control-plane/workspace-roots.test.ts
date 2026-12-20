@@ -42,6 +42,33 @@ describe('routeRoots requested branch', () => {
         ?.requestedBranch
     ).toBe('main');
   });
+
+  it('does not treat a default-mode branch as requested consent', () => {
+    expect(
+      routeRoots(spec({ branch: 'main', branchMode: 'default' }))[0]?.requestedBranch
+    ).toBeUndefined();
+  });
+
+  it('does not treat a default-mode root branch as requested consent', () => {
+    const roots = routeRoots(
+      spec({
+        roots: [
+          {
+            directory: '/workspace/web',
+            repoFullName: 'acme/web',
+            git: { url: 'https://github.com/acme/web.git', platform: 'github' },
+            branch: 'main',
+            branchMode: 'default',
+          },
+        ],
+      })
+    );
+    expect(roots[0]?.requestedBranch).toBeUndefined();
+  });
+
+  it('keeps a legacy branch without a branch mode as requested consent', () => {
+    expect(routeRoots(spec({ branch: 'main' }))[0]?.requestedBranch).toBe('main');
+  });
 });
 
 describe('prepareRoots', () => {

@@ -66,15 +66,21 @@ function projectTokenMap(
     : null;
 }
 
-async function deleteProjectTokenMetadataEntry(
+async function deleteProjectTokenMetadataEntries(
   tx: DrizzleTransaction,
-  input: { integrationId: string; projectId: string }
+  input: { integrationId: string; projectIds: readonly string[] }
 ): Promise<void> {
   await mutateGitLabMetadataInTransaction(tx, input.integrationId, currentMetadata => {
     const projectTokens = projectTokenMap(currentMetadata);
-    if (!projectTokens || !Object.hasOwn(projectTokens, input.projectId)) return null;
+    if (!projectTokens) return null;
     const remaining = { ...projectTokens };
-    delete remaining[input.projectId];
+    let removed = false;
+    for (const projectId of input.projectIds) {
+      if (!Object.hasOwn(remaining, projectId)) continue;
+      delete remaining[projectId];
+      removed = true;
+    }
+    if (!removed) return null;
     return { set: { project_tokens: remaining } };
   });
 }
@@ -85,7 +91,10 @@ export async function deleteStoredProjectCredential(input: {
   credential: ProjectCredentialRef;
 }): Promise<void> {
   await db.transaction(async tx => {
-    await deleteProjectTokenMetadataEntry(tx, input);
+    await deleteProjectTokenMetadataEntries(tx, {
+      integrationId: input.integrationId,
+      projectIds: [input.projectId],
+    });
     const deleted = await tx
       .delete(platform_access_token_credentials)
       .where(
@@ -116,7 +125,23 @@ export async function deleteStoredProjectTokenMetadataEntry(input: {
   integrationId: string;
   projectId: string;
 }): Promise<void> {
-  await db.transaction(tx => deleteProjectTokenMetadataEntry(tx, input));
+  await deleteStoredProjectTokenMetadataEntries({
+    integrationId: input.integrationId,
+    projectIds: [input.projectId],
+  });
+}
+
+/**
+ * Removes the legacy plaintext metadata entries of several project tokens in
+ * one advisory-locked metadata transaction and one JSONB update. Entries absent
+ * from the live metadata are skipped, and an empty input opens no transaction.
+ */
+export async function deleteStoredProjectTokenMetadataEntries(input: {
+  integrationId: string;
+  projectIds: readonly string[];
+}): Promise<void> {
+  if (input.projectIds.length === 0) return;
+  await db.transaction(tx => deleteProjectTokenMetadataEntries(tx, input));
 }
 
 export async function markStoredProjectCredentialUnusable(input: {

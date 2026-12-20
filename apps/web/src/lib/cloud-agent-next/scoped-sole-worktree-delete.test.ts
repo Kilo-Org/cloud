@@ -155,7 +155,15 @@ it.each([
     'another handle',
     {
       kind: 'current',
-      authority: { family: 'uts', user_id: user.id, generation: browserSession.generation },
+      authority: {
+        family: 'uts',
+        user_id: user.id,
+        generation: browserSession.generation,
+        reservation_hash: null,
+        reservation_action: null,
+        reservation_expires_at: null,
+        reservation_rotated: false,
+      },
       credential: `${'B'.repeat(43)}.none`,
     },
   ],
@@ -273,7 +281,15 @@ describe('personal runtime control transport', () => {
       'another handle',
       {
         kind: 'current',
-        authority: { family: 'uts', user_id: user.id, generation: browserSession.generation },
+        authority: {
+          family: 'uts',
+          user_id: user.id,
+          generation: browserSession.generation,
+          reservation_hash: null,
+          reservation_action: null,
+          reservation_expires_at: null,
+          reservation_rotated: false,
+        },
         credential: `${'B'.repeat(43)}.none`,
       },
     ],

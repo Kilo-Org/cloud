@@ -130,6 +130,7 @@ export async function mintScopedBrowserToken(
     webSessionId: resolved.webSessionId,
     target,
     setup: resolved.setup,
+    ...(options.budget ? { signal: options.budget } : {}),
   });
   const minted = options.budget
     ? await untilAborted(work, options.budget, options.unavailable)
@@ -156,9 +157,13 @@ export function createScopedBrowserTrpcClient(origin: string, token: string, sig
         headers: { authorization: `Bearer ${token}` },
         fetch: (url, init) => {
           signal?.throwIfAborted();
+          let requestSignal = init?.signal ?? undefined;
+          if (signal) {
+            requestSignal = requestSignal ? AbortSignal.any([requestSignal, signal]) : signal;
+          }
           return fetch(url, {
             ...init,
-            ...(signal ? { signal } : {}),
+            ...(requestSignal ? { signal: requestSignal } : {}),
             redirect: 'error',
             cache: 'no-store',
           });

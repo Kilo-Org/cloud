@@ -1,7 +1,9 @@
 import {
+  disposeRpcResult,
   FEED_INLINE_LIST_MAX_BYTES,
   FEED_SHARD_COUNT,
   parseIncompleteSignersHeader,
+  type RpcResultSchema,
   STS_UTS_FEED_REVOCATION_READ,
   STS_UTS_FEED_WIDGET_READ,
 } from '@kilocode/sts-contracts/service-names';
@@ -11,6 +13,7 @@ import { UtsSignerIndexSchema } from './jwks';
 import { readCapped } from './read-capped';
 
 export {
+  disposeRpcResult,
   FEED_HEAD_TYPE,
   FEED_INLINE_LIST_MAX_BYTES,
   FEED_SHARD_COUNT,
@@ -467,29 +470,6 @@ export type UtsFeedSources = {
 };
 
 /**
- * `Symbol.dispose` where the runtime has one. ES2024 defines none, so a consumer built for it
- * reads it here rather than from its lib; workerd and current Node have it.
- */
-const runtimeDispose: unknown = Reflect.get(Symbol, 'dispose');
-const DISPOSE = typeof runtimeDispose === 'symbol' ? runtimeDispose : undefined;
-
-/**
- * Runs the RPC disposer of `result`, which workerd gives every object an RPC call returns. A
- * result that is not an object carries none, nor does any result where the runtime has no
- * `Symbol.dispose`.
- */
-export function disposeRpcResult(result: unknown): void {
-  if (DISPOSE === undefined || typeof result !== 'object' || result === null) return;
-  try {
-    const dispose: unknown = Reflect.get(result, DISPOSE);
-    if (typeof dispose !== 'function') return;
-    dispose.call(result);
-  } catch {
-    // Never mask a callback outcome or turn a late-result disposal into an unhandled rejection.
-  }
-}
-
-/**
  * Runs a synchronous `use(result)` and disposes `result` in a `finally` block, whether `use`
  * returns or throws. `use` must copy or parse plain data synchronously; disposal runs as soon as
  * `use` returns, so never pass an async callback.
@@ -520,9 +500,7 @@ export async function plainRpcResult<P extends PromiseLike<object | null | void>
  * satisfies it, and so does any hand-written `safeParse`, which lets a consumer with no `zod`
  * dependency of its own still race and validate its binding calls through this module.
  */
-export type SafeParseSchema<T> = {
-  safeParse(input: unknown): { success: true; data: T } | { success: false; error?: unknown };
-};
+export type SafeParseSchema<T> = RpcResultSchema<T>;
 
 /**
  * An RPC answer did not match the schema it was validated against. `cause` is the schema's own

@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+export { disposeRpcResult, type RpcResultSchema } from './rpc-result';
+
 /**
  * Canonical audience/scope spellings and UTS verification wire names shared by the STS and UTS
  * contract packages. Leaf: imports only zod, so uts-contracts consumes it via the `service-names`

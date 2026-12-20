@@ -1,8 +1,8 @@
 /**
- * Disposal and validation of one STS RPC result, for a consumer that reaches STS over a Worker
- * service binding: workerd gives every object an RPC call returns a disposer, and until it runs
- * the call stays open. This module is the STS-side twin of the UTS contracts' helpers, with no
- * dependency on them: the STS clients validate a binding answer here, at the boundary, once.
+ * Disposal and validation of one RPC result: workerd gives every object an RPC call returns a
+ * disposer, and until it runs the call stays open. Shared by the STS clients, which validate a
+ * binding answer here at the boundary, and the UTS contracts, which consume it through the
+ * `service-names` leaf export without pulling this package's barrel. This module has no imports.
  */
 
 /**

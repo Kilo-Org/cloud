@@ -1,9 +1,35 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CUSTOM_ROUTER_MODEL_PREFIX,
+  KILO_AUTO_MODEL_NAMESPACE_PREFIX,
+  KILO_AUTO_MODEL_PREFIX,
+  KILOCODE_KILO_PROVIDER_PREFIX,
+  KILOCLAW_KILO_PROVIDER_PREFIX,
+  ORG_CUSTOM_ROUTER_MODEL_PREFIX,
+  RESERVED_CUSTOM_LLM_PUBLIC_ID_PREFIXES,
+  RESERVED_USER_CUSTOM_ROUTER_SLUG,
   modelAllowListChanges,
   modelSelectionFromSettings,
   setModelsAllowed,
 } from './model-access';
+
+describe('canonical model namespace prefixes', () => {
+  it('derives custom-router prefixes from the virtual auto-model namespace', () => {
+    expect(KILO_AUTO_MODEL_PREFIX).toBe(KILO_AUTO_MODEL_NAMESPACE_PREFIX);
+    expect(CUSTOM_ROUTER_MODEL_PREFIX).toBe(`${KILO_AUTO_MODEL_NAMESPACE_PREFIX}custom/`);
+    expect(ORG_CUSTOM_ROUTER_MODEL_PREFIX).toBe(
+      `${KILO_AUTO_MODEL_NAMESPACE_PREFIX}custom/${RESERVED_USER_CUSTOM_ROUTER_SLUG}/`
+    );
+  });
+
+  it('keeps reserved custom LLM prefixes aligned with the Kilo-owned namespaces', () => {
+    expect(RESERVED_CUSTOM_LLM_PUBLIC_ID_PREFIXES).toEqual([
+      KILOCODE_KILO_PROVIDER_PREFIX,
+      KILO_AUTO_MODEL_NAMESPACE_PREFIX,
+      KILOCLAW_KILO_PROVIDER_PREFIX,
+    ]);
+  });
+});
 
 describe('organization model access forms', () => {
   it('normalizes pending variants and sends one disable per model', () => {

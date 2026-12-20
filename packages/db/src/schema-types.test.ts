@@ -1,5 +1,9 @@
 import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import {
+  CUSTOM_ROUTER_MODEL_PREFIX,
+  ORG_CUSTOM_ROUTER_MODEL_PREFIX,
+} from '@kilocode/app-shared/organizations/model-access';
+import {
   ENKRYPT_DETECTOR_IDS as USAGE_CONTRACT_ENKRYPT_DETECTOR_IDS,
   ENKRYPT_GUARDRAIL_DECISIONS as USAGE_CONTRACT_ENKRYPT_GUARDRAIL_DECISIONS,
   ENKRYPT_GUARDRAIL_DIRECTIONS as USAGE_CONTRACT_ENKRYPT_GUARDRAIL_DIRECTIONS,
@@ -14,6 +18,7 @@ import {
   CodeReviewCouncilConfigSchema,
   CustomLlmApiConfigSchema,
   CustomLlmDefinitionSchema,
+  CustomLlmPublicIdSchema,
   ModelPricingSchema,
   MAX_MODEL_PRICING_TIERS,
   ENKRYPT_DETECTOR_IDS,
@@ -27,6 +32,7 @@ import {
   OpenRouterProvider,
   ReasoningDetailsTransformSchema,
   ReasoningEffortSchema,
+  OrganizationAutoModelSettingsSchema,
   OrganizationBrowserAllowedOriginSchema,
   OrganizationSettingsSchema,
   normalizeOrganizationBrowserOrigin,
@@ -1545,6 +1551,42 @@ describe('ByokPrivateProviderIdSchema', () => {
     expect(pattern.test('venice')).toBe(false);
     expect(pattern.test('xprivate-a1b2c3d4e5')).toBe(false);
     expect(pattern.test('private-a1b2c3d4e5x')).toBe(false);
+  });
+});
+
+describe('CustomLlmPublicIdSchema', () => {
+  it('rejects every reserved Kilo namespace prefix with a stable message', () => {
+    for (const prefix of ['kilo/', 'kilo-auto/', 'kilocode/']) {
+      expect(CustomLlmPublicIdSchema.safeParse(`${prefix}model`).success).toBe(false);
+    }
+    const result = CustomLlmPublicIdSchema.safeParse('kilo-auto/model');
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues[0]?.message).toBe(
+        'public_id must not start with kilo/, kilo-auto/, kilocode/'
+      );
+    }
+    expect(CustomLlmPublicIdSchema.safeParse('acme/model').success).toBe(true);
+  });
+});
+
+describe('OrganizationAutoModelSettingsSchema', () => {
+  const settings = (target: string) => ({
+    routes: { fast: target },
+    fallback_model: 'anthropic/claude-sonnet-4',
+  });
+
+  it('accepts organization custom routers and rejects personal custom routers', () => {
+    expect(
+      OrganizationAutoModelSettingsSchema.safeParse(
+        settings(`${ORG_CUSTOM_ROUTER_MODEL_PREFIX}my-router`)
+      ).success
+    ).toBe(true);
+    expect(
+      OrganizationAutoModelSettingsSchema.safeParse(
+        settings(`${CUSTOM_ROUTER_MODEL_PREFIX}my-router`)
+      ).success
+    ).toBe(false);
   });
 });
 

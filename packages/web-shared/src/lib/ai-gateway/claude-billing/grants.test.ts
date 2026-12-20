@@ -247,6 +247,105 @@ describe('Claude billing grants', () => {
     expect(bobSharing.shareableLinks).toEqual([]);
   });
 
+  it('forbids a former connector with a personal grant from sharing a payer reconnected by another admin', async () => {
+    const alice = await insertTestUser();
+    const bob = await insertTestUser();
+    const organization = await createTestOrganization('Claude reconnected payer', alice.id, 0);
+    const targetPersonal = await createTestOrganization(
+      'Claude reconnected target one',
+      alice.id,
+      0
+    );
+    const targetOrganization = await createTestOrganization(
+      'Claude reconnected target two',
+      alice.id,
+      0
+    );
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: bob.id,
+      role: 'admin',
+    });
+    const payer = await connectedPayer(null, organization.id);
+    await db
+      .update(claude_billing_connections)
+      .set({ created_by: alice.id })
+      .where(eq(claude_billing_connections.id, payer.id));
+    await db.insert(claude_billing_connection_grants).values([
+      {
+        payer_connection_id: payer.id,
+        kilo_user_id: null,
+        organization_id: organization.id,
+        created_by: alice.id,
+      },
+      {
+        payer_connection_id: payer.id,
+        kilo_user_id: alice.id,
+        organization_id: null,
+        created_by: alice.id,
+      },
+    ]);
+    // Another organization admin reconnects the shared payer; Alice keeps her
+    // personal grant but is no longer the connector.
+    await db
+      .update(claude_billing_connections)
+      .set({ created_by: bob.id })
+      .where(eq(claude_billing_connections.id, payer.id));
+
+    const personal: ClaudeBillingOwner = { kind: 'personal', kiloUserId: alice.id };
+    const organizationOwner: ClaudeBillingOwner = {
+      kind: 'organization',
+      organizationId: organization.id,
+    };
+    const targetPersonalOwner: ClaudeBillingOwner = {
+      kind: 'organization',
+      organizationId: targetPersonal.id,
+    };
+    const targetOrganizationOwner: ClaudeBillingOwner = {
+      kind: 'organization',
+      organizationId: targetOrganization.id,
+    };
+
+    await expect(
+      shareClaudeBillingConnection(personal, targetPersonalOwner, alice.id)
+    ).rejects.toMatchObject({
+      reason: 'source_forbidden',
+    } satisfies Partial<ClaudeBillingShareError>);
+    await expect(
+      shareClaudeBillingConnection(organizationOwner, targetOrganizationOwner, alice.id)
+    ).rejects.toMatchObject({
+      reason: 'source_forbidden',
+    } satisfies Partial<ClaudeBillingShareError>);
+    await expect(getGrantedClaudeBillingConnection(targetPersonalOwner)).resolves.toBeNull();
+    await expect(getGrantedClaudeBillingConnection(targetOrganizationOwner)).resolves.toBeNull();
+
+    const alicePersonalSharing = await describeClaudeBillingSharing(alice.id, personal, true, null);
+    expect(alicePersonalSharing.shareableLinks).toEqual([]);
+    const aliceOrganizationSharing = await describeClaudeBillingSharing(
+      alice.id,
+      organizationOwner,
+      true,
+      null
+    );
+    expect(aliceOrganizationSharing.shareableLinks).toEqual([]);
+
+    const bobPersonal: ClaudeBillingOwner = { kind: 'personal', kiloUserId: bob.id };
+    const bobSharing = await describeClaudeBillingSharing(bob.id, bobPersonal, true, null);
+    expect(bobSharing.shareableLinks).toEqual([
+      expect.objectContaining({
+        payerId: payer.id,
+        source: { organizationId: organization.id },
+      }),
+    ]);
+
+    await expect(
+      shareClaudeBillingConnection(organizationOwner, targetPersonalOwner, bob.id)
+    ).resolves.toMatchObject({ id: payer.id });
+    await expect(getGrantedClaudeBillingConnection(targetPersonalOwner)).resolves.toMatchObject({
+      connection: { id: payer.id },
+    });
+  });
+
   it('refuses a share authorized only by a grant that names both a person and an organization', async () => {
     const alice = await insertTestUser();
     const bob = await insertTestUser();

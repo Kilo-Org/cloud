@@ -58,6 +58,7 @@ import {
   watchBackground,
   alarmAt,
   holdQueue,
+  observeAlarmWrites,
   rearm,
   expireAllocation,
   setEnv,
@@ -2856,6 +2857,32 @@ describe('SandboxControlV2 cold-start alarm', () => {
 
     expect(armed.due).not.toBeNull();
     expect(armed.after).toBe(armed.due);
+  });
+
+  it('keeps a recently due alarm when the cold-start stop instant is earlier', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider, { preparingRoute: 'waiting' });
+    await awaitStarting(provider, stub);
+    const outcome = await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.setAlarm(Date.now() - 1_000);
+      const due = await state.storage.getAlarm();
+      if (due === null) throw new Error('Expected a due alarm');
+      const current = await instance.getAllocationState();
+      seedAllocation(state, {
+        ...current,
+        kind: 'stopping',
+        stopAttempt: 1,
+        stopPending: true,
+        stopAt: due - 1_000,
+      });
+      const writes: number[] = [];
+      observeAlarmWrites(state, () => writes.push(Date.now()));
+      await restart(instance, state, fresh => installFakeProvider(fresh, provider.adapter));
+      return { due, after: await state.storage.getAlarm(), writes };
+    });
+
+    expect(outcome.after).toBe(outcome.due);
+    expect(outcome.writes).toEqual([]);
   });
 });
 

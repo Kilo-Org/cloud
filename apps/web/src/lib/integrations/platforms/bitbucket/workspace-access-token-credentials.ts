@@ -53,6 +53,7 @@ import {
   retireRecordedBitbucketAutoEnrollOrphan,
   settleBitbucketAutoEnrollMint,
 } from './auto-enroll-orphans';
+import { invalidateBitbucketRepositoryCache } from './workspace-access-token-repository-cache-parse';
 
 const INITIAL_CREDENTIAL_VERSION = 1;
 
@@ -326,7 +327,7 @@ export async function disconnectBitbucketWorkspaceAccessToken(
   // Webhook deletion uses the Code Reviewer grant and needs the parent credential valid.
   await input.beforeDisconnect?.();
 
-  return db.transaction(async tx => {
+  const result = await db.transaction(async tx => {
     const actor = await requireOrganizationManager(
       tx,
       organizationId,
@@ -396,6 +397,8 @@ export async function disconnectBitbucketWorkspaceAccessToken(
 
     return { integrationId: integration.id };
   });
+  invalidateBitbucketRepositoryCache(result.integrationId);
+  return result;
 }
 
 export async function rotateBitbucketWorkspaceAccessToken(
@@ -632,6 +635,7 @@ export async function rotateBitbucketWorkspaceAccessToken(
     }
     throw error;
   }
+  invalidateBitbucketRepositoryCache(observed.integrationId);
   // The replacement committed and its transaction recorded the previous grant's retirement
   // intent: retire it now, leaving the intent queued when UTS does not confirm.
   if (previousWorkflowGrantId !== undefined && previousWorkflowGrantId !== createdWorkflowGrantId) {
@@ -756,7 +760,9 @@ export async function connectBitbucketWorkspaceAccessToken(
     };
   });
   try {
-    return await connection;
+    const result = await connection;
+    invalidateBitbucketRepositoryCache(result.integrationId);
+    return result;
   } catch (error) {
     // A transaction error does not prove rollback: settle checks for a committed binding
     // before retiring, and records a durable intent when it cannot tell.

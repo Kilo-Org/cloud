@@ -1268,8 +1268,8 @@ importers:
         specifier: 7.19.0
         version: 7.19.0
       '@stripe/stripe-js':
-        specifier: 5.10.0
-        version: 5.10.0
+        specifier: 10.5.0
+        version: 10.5.0
       '@tanstack/react-query':
         specifier: 'catalog:'
         version: 5.104.3(react@19.2.6)
@@ -11973,8 +11973,8 @@ packages:
   '@streamparser/json@0.0.22':
     resolution: {integrity: sha512-b6gTSBjJ8G8SuO3Gbbj+zXbVx8NSs1EbpbMKpzGLWMdkR+98McH9bEjSz3+0mPJf68c5nxa3CrJHp5EQNXM6zQ==}
 
-  '@stripe/stripe-js@5.10.0':
-    resolution: {integrity: sha512-PTigkxMdMUP6B5ISS7jMqJAKhgrhZwjprDqR1eATtFfh0OpKVNp110xiH+goeVdrJ29/4LeZJR4FaHHWstsu0A==}
+  '@stripe/stripe-js@10.5.0':
+    resolution: {integrity: sha512-gqWxMPhiu7YcrQKFYbHsZr8m0Ws0kgp8Xtts55lzfCpfksnJVy/vVjF/o7H0RI3y5b9ldPi3aRrZWK4j8mpaag==}
     engines: {node: '>=12.16'}
 
   '@swc/core-darwin-arm64@1.15.18':
@@ -31218,7 +31218,7 @@ snapshots:
 
   '@streamparser/json@0.0.22': {}
 
-  '@stripe/stripe-js@5.10.0': {}
+  '@stripe/stripe-js@10.5.0': {}
 
   '@swc/core-darwin-arm64@1.15.18':
     optional: true

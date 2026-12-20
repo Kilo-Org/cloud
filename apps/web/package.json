@@ -114,7 +114,7 @@
     "@simplewebauthn/server": "14.0.1",
     "@slack/types": "2.21.1",
     "@slack/web-api": "7.19.0",
-    "@stripe/stripe-js": "5.10.0",
+    "@stripe/stripe-js": "10.5.0",
     "@tanstack/react-query": "catalog:",
     "@trpc/client": "catalog:",
     "@trpc/server": "catalog:",

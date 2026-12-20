@@ -16,7 +16,7 @@ import { MetricCard } from './MetricCard';
 (globalThis as { React?: typeof React }).React = React;
 
 /** The reserved subtext row's class list, as `MetricCard` renders it. */
-const RESERVED_ROW = 'text-muted-foreground mt-1 min-h-4 text-xs';
+const RESERVED_ROW = 'text-muted-foreground mt-1 min-h-4 text-xs tabular-nums';
 
 describe('MetricCard reserved subtext row', () => {
   it('keeps the row after loading finishes without a subtext', () => {
@@ -41,5 +41,49 @@ describe('MetricCard reserved subtext row', () => {
 
     expect(html).toContain(RESERVED_ROW);
     expect(html).toContain('of 2,000');
+  });
+});
+
+describe('MetricCard KPI typography and states', () => {
+  it('renders the value in monospace tabular numerals with a matching skeleton', () => {
+    const loaded = renderToStaticMarkup(
+      createElement(MetricCard, { title: 'Cost', value: '$1.00' })
+    );
+    const loading = renderToStaticMarkup(
+      createElement(MetricCard, { title: 'Cost', value: '$1.00', loading: true })
+    );
+
+    expect(loaded).toContain('font-mono');
+    expect(loaded).toContain('tabular-nums');
+    expect(loaded).toContain('text-xl');
+    expect(loaded).toContain('$1.00');
+    expect(loading).toContain('h-7 w-20');
+    expect(loading).not.toContain('$1.00');
+  });
+
+  it('keeps non-interactive KPI cards as plain containers', () => {
+    const html = renderToStaticMarkup(createElement(MetricCard, { title: 'Cost', value: '$1.00' }));
+
+    expect(html).not.toContain('role="button"');
+    expect(html).not.toContain('tabindex="0"');
+    expect(html).not.toContain('aria-pressed');
+  });
+
+  it('exposes keyboard button semantics and focus-visible ring when clickable', () => {
+    const html = renderToStaticMarkup(
+      createElement(MetricCard, {
+        title: 'Cost',
+        value: '$1.00',
+        selected: true,
+        onClick: () => {},
+      })
+    );
+
+    expect(html).toContain('role="button"');
+    expect(html).toContain('tabindex="0"');
+    expect(html).toContain('aria-pressed="true"');
+    expect(html).toContain('focus-visible:ring-ring');
+    expect(html).toContain('bg-surface-selected');
+    expect(html).toContain('hover:bg-surface-hover');
   });
 });

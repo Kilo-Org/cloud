@@ -1,5 +1,5 @@
 'use client';
-import type { ReactNode, ComponentType } from 'react';
+import type { ReactNode, ComponentType, KeyboardEvent } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
@@ -31,19 +31,31 @@ export function MetricCard({
   className,
 }: MetricCardProps) {
   const clickable = !!onClick;
+  const handleKeyDown = clickable
+    ? (event: KeyboardEvent<HTMLDivElement>) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          onClick?.();
+        }
+      }
+    : undefined;
+
   return (
     <Card
       className={cn(
-        'relative overflow-hidden transition-all duration-200',
-        clickable && 'cursor-pointer hover:shadow-md',
-        selected
-          ? 'bg-blue-950/20 shadow-md ring-2 ring-blue-500'
-          : clickable
-            ? 'hover:bg-gray-900/20'
-            : '',
+        'relative overflow-hidden transition-colors duration-200 motion-reduce:transition-none',
+        clickable && [
+          'cursor-pointer hover:bg-surface-hover pointer-coarse:min-h-11',
+          'focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none',
+        ],
+        selected ? 'bg-surface-selected ring-2 ring-link' : '',
         className
       )}
       onClick={onClick}
+      onKeyDown={handleKeyDown}
+      role={clickable ? 'button' : undefined}
+      tabIndex={clickable ? 0 : undefined}
+      aria-pressed={clickable ? !!selected : undefined}
     >
       {sparkline && (
         <BackgroundChart
@@ -52,17 +64,14 @@ export function MetricCard({
           className={cn('transition-opacity duration-200', selected ? 'opacity-100' : 'opacity-80')}
         />
       )}
-      <CardHeader className="relative z-[1] flex flex-row items-center space-y-0 px-3 pt-2 pb-0.5">
-        {IconComponent && <IconComponent className="mr-2 h-4 w-4" />}
-        <CardTitle className="text-sm font-medium whitespace-nowrap">{title}</CardTitle>
+      <CardHeader className="relative z-[1] flex flex-row items-center gap-2 space-y-0 px-4 pt-3 pb-1">
+        {IconComponent && <IconComponent className="text-muted-foreground size-4 shrink-0" />}
+        <CardTitle className="text-muted-foreground text-sm font-medium whitespace-nowrap">
+          {title}
+        </CardTitle>
       </CardHeader>
-      <CardContent className="relative z-[1] px-3 pb-2">
-        <div
-          className={cn(
-            'text-xl font-bold transition-colors duration-200',
-            selected ? 'text-blue-300' : ''
-          )}
-        >
+      <CardContent className="relative z-[1] px-4 pt-0 pb-3">
+        <div className="font-mono text-xl leading-7 font-semibold tracking-tight tabular-nums transition-colors duration-200 motion-reduce:transition-none">
           {loading ? <Skeleton className="h-7 w-20" /> : value}
         </div>
         {/* The subtext row is reserved while the value is loading: the card
@@ -73,7 +82,7 @@ export function MetricCard({
             not only while loading or when there is a subtext: a card that ends
             up with no subtext would otherwise drop this line the moment its
             data lands and move everything below it. */}
-        <div className="text-muted-foreground mt-1 min-h-4 text-xs">{subtext}</div>
+        <div className="text-muted-foreground mt-1 min-h-4 text-xs tabular-nums">{subtext}</div>
       </CardContent>
     </Card>
   );

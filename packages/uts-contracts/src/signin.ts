@@ -66,6 +66,9 @@ export const UTS_TICKETS_PATH = '/tickets';
 /** Design 5.3: a one-time ticket lives 60 seconds and is consumed by its first redemption. */
 export const UTS_TICKET_LIFETIME_SECONDS = 60;
 
+/** Prefer ES384, with ES256 for authenticators that only support P-256. */
+export const PASSKEY_REGISTRATION_ALGORITHMS = [-35, -7];
+
 /** A passkey ceremony's challenge lifetime; the browser timeout matches it but grants nothing. */
 export const UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS = 300;
 

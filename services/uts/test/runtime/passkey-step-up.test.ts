@@ -1,4 +1,9 @@
-import { UTS_PASSKEY_STEP_UP_PATH, resourceOriginOf } from '@kilocode/uts-contracts';
+import {
+  INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+  UTS_KEYS_REVOKE_KID_SCOPE,
+  UTS_PASSKEY_STEP_UP_PATH,
+  resourceOriginOf,
+} from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { describe, expect, it } from 'vitest';
 import { IdentityStoreError } from '../../src/db/client';
@@ -46,6 +51,7 @@ describe('passkey step-up page', () => {
     expect(html).toContain('id="passkey-step-up-button"');
     expect(html).toContain(`data-return-to="${webOrigin}${returnTo}"`);
     expect(html).toContain(`data-session-id="${live.sessionId}"`);
+    expect(html).toContain(`data-step-up-purpose="${UTS_KEYS_REVOKE_KID_SCOPE}"`);
     expect(html).toContain(`data-rp-id="${deps.config.relyingParty.rpId}"`);
     expect(html).toContain('id="passkey-unavailable"');
     expect(html).toContain('id="passkey-step-up-failed"');
@@ -343,14 +349,52 @@ describe('passkey step-up page', () => {
   });
 
   /** A step-up JSON call of the page, with the step-up context header when given. */
-  function stepUpCall(path: string, body: unknown, context?: 'staff' | 'device'): Request {
+  function stepUpCall(path: string, body: unknown, context?: string): Request {
     const request = pageJson(path, body, { cookie: COOKIE });
     if (context !== undefined) request.headers.set('X-UTS-Step-Up-Context', context);
     return request;
   }
 
-  it('B3-33: binds the staff purpose into the stored challenge hash only on the staff page', async () => {
-    const stored = async (context?: 'staff' | 'device') => {
+  it('derives the scope-bound step-up purpose from the validated admin path', async () => {
+    const live = session();
+    const { deps } = fakeSignIn({ readSession: async () => live });
+    const rendered = async (query: string) => {
+      const response = await handlePasskeyStepUpPage(
+        pageRequest(`?return_to=${encodeURIComponent(query)}`),
+        deps
+      );
+      return await response.text();
+    };
+    expect(await rendered('/admin/read-proxy')).toContain(
+      `data-step-up-purpose="${INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE}"`
+    );
+    expect(await rendered('/admin/read-proxy?service=db&scope=x')).toContain(
+      `data-step-up-purpose="${INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE}"`
+    );
+    expect(await rendered('/admin/signing-keys')).toContain(
+      `data-step-up-purpose="${UTS_KEYS_REVOKE_KID_SCOPE}"`
+    );
+    const mismatch = await handlePasskeyStepUpPage(
+      pageRequest(
+        `?return_to=%2Fadmin%2Fread-proxy&scope=${encodeURIComponent(UTS_KEYS_REVOKE_KID_SCOPE)}`
+      ),
+      deps
+    );
+    expect(await mismatch.text()).toContain('data-step-up-purpose="generic"');
+    const match = await handlePasskeyStepUpPage(
+      pageRequest(
+        `?return_to=%2Fadmin%2Fread-proxy&scope=${encodeURIComponent(INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE)}`
+      ),
+      deps
+    );
+    expect(await match.text()).toContain(
+      `data-step-up-purpose="${INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE}"`
+    );
+    expect(await rendered('/admin')).toContain('data-step-up-purpose="generic"');
+  });
+
+  it('B3-33: binds each staff purpose into the stored challenge hash only for that context', async () => {
+    const stored = async (context?: string) => {
       const { deps, calls } = fakeSignIn({
         createChallenge: async () => ({ outcome: 'created', registration: null, passkeys: [] }),
       });
@@ -363,16 +407,21 @@ describe('passkey step-up page', () => {
       const input = calls[0]?.input[0] as { challengeHash: Uint8Array };
       return { challenge: options.challenge, hash: Buffer.from(input.challengeHash) };
     };
-    const staff = await stored('staff');
-    expect(staff.hash).toEqual(Buffer.from(await sha256(`staff:${staff.challenge}`)));
-    for (const context of [undefined, 'device'] as const) {
+    for (const purpose of [
+      INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+      UTS_KEYS_REVOKE_KID_SCOPE,
+    ] as const) {
+      const staff = await stored(purpose);
+      expect(staff.hash).toEqual(Buffer.from(await sha256(`${purpose}:${staff.challenge}`)));
+    }
+    for (const context of [undefined, 'device', 'staff'] as const) {
       const generic = await stored(context);
       expect(generic.hash).toEqual(Buffer.from(await sha256(generic.challenge)));
     }
   });
 
-  it('B3-33: looks the staff verification up under the staff-bound hash, a generic one under its own', async () => {
-    const lookedUp = async (context?: 'staff') => {
+  it('B3-33: looks each scoped verification up under its own bound hash, generic under its own', async () => {
+    const lookedUp = async (context?: string) => {
       const { deps, calls } = fakeSignIn({
         readAssertion: async () => ({ outcome: 'unknown_challenge' }),
       });
@@ -402,8 +451,15 @@ describe('passkey step-up page', () => {
       const input = calls[0]?.input[0] as { challengeHash: Uint8Array };
       return { challenge, hash: Buffer.from(input.challengeHash) };
     };
-    const staff = await lookedUp('staff');
-    expect(staff.hash).toEqual(Buffer.from(await sha256(`staff:${staff.challenge}`)));
+    for (const purpose of [
+      INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+      UTS_KEYS_REVOKE_KID_SCOPE,
+    ] as const) {
+      const scoped = await lookedUp(purpose);
+      expect(scoped.hash).toEqual(Buffer.from(await sha256(`${purpose}:${scoped.challenge}`)));
+    }
+    const legacy = await lookedUp('staff');
+    expect(legacy.hash).toEqual(Buffer.from(await sha256(legacy.challenge)));
     const generic = await lookedUp();
     expect(generic.hash).toEqual(Buffer.from(await sha256(generic.challenge)));
   });

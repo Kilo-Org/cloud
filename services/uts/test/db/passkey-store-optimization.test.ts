@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { UTS_KEYS_REVOKE_KID_SCOPE } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
@@ -444,7 +445,7 @@ describe('row-locked sign-in and step-up CTEs against PostgreSQL', () => {
           previousCount: 2n,
           newCount: 3n,
           backedUp: true,
-          purpose: 'staff',
+          purpose: UTS_KEYS_REVOKE_KID_SCOPE,
         })
       )
     );

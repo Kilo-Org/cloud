@@ -28,6 +28,7 @@ import { maskedAddress } from './email/address';
 import { CHEVRON_MARK, EMAIL_MARK, PASSKEY_MARK, PROVIDER_MARKS, SSO_MARK } from './icons';
 import type { LastMethod } from './last-method';
 import { SIGNIN_SCRIPT_URL } from './script';
+import type { StepUpPurpose } from './step-up-purpose';
 import type { PasskeySignal, PendingDevice, UserCodeSource } from './store';
 import { SIGNIN_NOSCRIPT_STYLE_URL, SIGNIN_STYLE_URL } from './style';
 
@@ -273,13 +274,14 @@ export function passkeyStepUpPage(
   returnTo: string,
   rpId: string,
   recoveryHref: string,
-  sessionId: string
+  sessionId: string,
+  purpose: StepUpPurpose = 'generic'
 ): Response {
   return render(
     'Verify your identity',
     'passkey-step-up',
     `<p>Confirm with your passkey to continue to the admin page.</p>
-<div id="passkey-step-up" data-return-to="${escapeHtml(returnTo)}" data-session-id="${escapeHtml(sessionId)}" hidden></div>
+<div id="passkey-step-up" data-return-to="${escapeHtml(returnTo)}" data-session-id="${escapeHtml(sessionId)}" data-step-up-purpose="${escapeHtml(purpose)}" hidden></div>
 <p id="passkey-step-up-failed" class="notice notice-error" role="alert" hidden>This sign-in cannot complete the passkey step-up. <a href="${escapeHtml(recoveryHref)}">Sign in again through Kilo</a>.</p>
 <button type="button" id="passkey-step-up-button" data-passkey>Verify with your passkey</button>`,
     200,

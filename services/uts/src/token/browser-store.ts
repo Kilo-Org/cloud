@@ -29,6 +29,7 @@ import {
   orgAuthorityRole,
   orgAuthorityUnavailable,
 } from '../subjects/selected-sso';
+import { stepUpPurposeForScope } from '../signin/step-up-purpose';
 import { accessTokenLifetimeSeconds } from './mint';
 
 const session = browserSessions;
@@ -197,10 +198,18 @@ export async function mintBrowserToken(
     };
     authTime = confirmation.verifiedAt;
     amr = amr.includes('passkey') ? amr : [...amr, 'passkey'];
-  } else if (input.stepUp && !(fresh_passkey && live.handleStepUpPurpose === 'staff')) {
-    // Only the staff step-up ceremony's own proof opens a step-up-gated staff scope: a generic
-    // step-up (device or consent page) or a secret-CRUD confirmation never does.
-    return { outcome: 'step_up_required' };
+  } else if (input.stepUp) {
+    // Only the step-up ceremony bound to this exact scope opens a step-up-gated scope: a generic
+    // step-up, another scope's proof, or a legacy unbound `staff` proof never does. A
+    // `stepUp: true` scope with no explicit purpose mapping fails closed.
+    const requiredPurpose = stepUpPurposeForScope(scope);
+    if (
+      requiredPurpose === null ||
+      !fresh_passkey ||
+      live.handleStepUpPurpose !== requiredPurpose
+    ) {
+      return { outcome: 'step_up_required' };
+    }
   }
   if (touch) {
     const [touched] = await tx

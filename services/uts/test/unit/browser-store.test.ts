@@ -1,6 +1,10 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
 import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
+import {
+  INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+  UTS_KEYS_REVOKE_KID_SCOPE,
+} from '@kilocode/uts-contracts';
 import type { MintInput } from '../../src/bff/store';
 import type { UtsDb } from '../../src/db/client';
 import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
@@ -30,7 +34,15 @@ const input: MintInput = {
 
 type Query = { text: string; params: readonly unknown[] };
 
-function snapshot(needsTouch: boolean, subjectLocked = true) {
+function snapshot(
+  needsTouch: boolean,
+  subjectLocked = true,
+  overrides: Partial<{
+    fresh_passkey: boolean;
+    handle_step_up_purpose: string | null;
+    handle_amr: string[];
+  }> = {}
+) {
   return {
     id: SESSION_ID,
     account_id: ACCOUNT_ID,
@@ -52,6 +64,7 @@ function snapshot(needsTouch: boolean, subjectLocked = true) {
     fresh_passkey: false,
     proof_accepted: true,
     subject_locked: subjectLocked,
+    ...overrides,
   };
 }
 
@@ -566,6 +579,51 @@ describe('mintBrowserToken browser session touch concurrency', () => {
     expect(queries.some(isShareLock)).toBe(true);
     expect(queries.some(isTouchUpdate)).toBe(false);
     expect(queries.some(isAudit)).toBe(false);
+  });
+
+  async function mintStepUp(scope: string, handleStepUpPurpose: string | null) {
+    const { db } = database(query => {
+      if (isSnapshot(query)) {
+        return [
+          snapshot(false, true, {
+            fresh_passkey: true,
+            handle_amr: ['oauth', 'passkey'],
+            handle_step_up_purpose: handleStepUpPurpose,
+          }),
+        ];
+      }
+      if (isShareLock(query)) return [[SESSION_ID, REFRESHED_DEADLINE, false]];
+      if (isAudit(query)) return [];
+      return undefined;
+    });
+    return await mintBrowserToken(db, { ...input, scope, stepUp: true }, null);
+  }
+
+  it('accepts only the exact scope-bound step-up purpose for each privileged scope', async () => {
+    await expect(
+      mintStepUp(INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE, INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE)
+    ).resolves.toMatchObject({ outcome: 'issued' });
+    await expect(
+      mintStepUp(UTS_KEYS_REVOKE_KID_SCOPE, UTS_KEYS_REVOKE_KID_SCOPE)
+    ).resolves.toMatchObject({ outcome: 'issued' });
+  });
+
+  it('refuses cross-scope, legacy staff, and unmapped passkey step-up proofs', async () => {
+    await expect(
+      mintStepUp(INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE, UTS_KEYS_REVOKE_KID_SCOPE)
+    ).resolves.toEqual({ outcome: 'step_up_required' });
+    await expect(
+      mintStepUp(UTS_KEYS_REVOKE_KID_SCOPE, INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE)
+    ).resolves.toEqual({ outcome: 'step_up_required' });
+    await expect(mintStepUp(INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE, 'staff')).resolves.toEqual({
+      outcome: 'step_up_required',
+    });
+    await expect(mintStepUp(UTS_KEYS_REVOKE_KID_SCOPE, 'staff')).resolves.toEqual({
+      outcome: 'step_up_required',
+    });
+    await expect(
+      mintStepUp('kilo-api:unmapped.step-up', 'kilo-api:unmapped.step-up')
+    ).resolves.toEqual({ outcome: 'step_up_required' });
   });
 
   it('refuses before locking the session when the shared subject lock is contended', async () => {

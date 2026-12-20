@@ -26,7 +26,8 @@ export async function readStaffSession(
   store: IdentityStore,
   sessionId: string,
   kid: string,
-  sessionSso: OrgAuthority | null
+  sessionSso: OrgAuthority | null,
+  stepUpPurpose: string | null = null
 ): Promise<StaffSession | null> {
   const [row] = await store.drizzle(db =>
     db
@@ -35,9 +36,13 @@ export async function readStaffSession(
         ssoConnectionId: browserSessions.ssoConnectionId,
         ssoOrganizationId: browserSessions.ssoOrganizationId,
         stepUpSatisfied:
-          sql<boolean>`(${browserSessions.handleAmr} @> array['passkey']::uts.auth_method[]
-          and ${browserSessions.handleAuthTime} > now() - ${staffStepUpInterval}
-          and ${browserSessions.handleStepUpPurpose} = 'staff') is true`.as('step_up_satisfied'),
+          stepUpPurpose === null
+            ? sql<boolean>`false`.as('step_up_satisfied')
+            : sql<boolean>`(
+                ${browserSessions.handleAmr} @> array['passkey']::uts.auth_method[]
+                and ${browserSessions.handleAuthTime} > now() - ${staffStepUpInterval}
+                and ${browserSessions.handleStepUpPurpose} = ${stepUpPurpose}
+              ) is true`.as('step_up_satisfied'),
       })
       .from(browserSessions)
       .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))

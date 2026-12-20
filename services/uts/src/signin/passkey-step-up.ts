@@ -12,6 +12,7 @@ import {
   passkeyStepUpPage,
   unavailablePage,
 } from './pages';
+import { stepUpPurposeForAdminPath, type StepUpPurpose } from './step-up-purpose';
 import type { BrowserSession } from './store';
 
 /**
@@ -26,6 +27,20 @@ import type { BrowserSession } from './store';
 const DEFAULT_RETURN_PATH = '/admin';
 const MAX_RETURN_LENGTH = 2048;
 const REAUTH_AWARE_ADMIN_PATHS = new Set(['/admin/secrets', '/admin/read-proxy']);
+
+/**
+ * The scope a step-up page's validated destination is for. An explicit `scope` query parameter
+ * must match the path's own scope; a mismatch fails closed to a generic step-up.
+ */
+export function stepUpPurposeForRequest(
+  destination: URL,
+  requestedScope: string | null
+): StepUpPurpose {
+  const pathPurpose = stepUpPurposeForAdminPath(destination.pathname);
+  if (pathPurpose === null) return 'generic';
+  if (requestedScope !== null && requestedScope !== pathPurpose) return 'generic';
+  return pathPurpose;
+}
 
 /**
  * The absolute Web admin URL this page returns to. `candidate` may be a relative `/admin`
@@ -115,6 +130,8 @@ export async function handlePasskeyStepUpPage(
   const url = new URL(request.url);
   const returnTo = stepUpReturnUrl(deps.config.environment, url.searchParams.get('return_to'));
   const destination = new URL(returnTo, url);
+  const requestedScope = url.searchParams.get('scope');
+  const purpose = stepUpPurposeForRequest(destination, requestedScope);
   // The Web session that started this flow must be the issuer session behind the cookie.
   const expectedSessionId = url.searchParams.get('session_id');
   let session: BrowserSession | null;
@@ -123,6 +140,9 @@ export async function handlePasskeyStepUpPage(
   } catch (error) {
     // A retry keeps every validated parameter, so it reaches the same page and the same binding.
     const retryQuery = new URLSearchParams({ return_to: returnTo });
+    if (requestedScope !== null && requestedScope.length <= 256) {
+      retryQuery.set('scope', requestedScope);
+    }
     if (expectedSessionId !== null && SESSION_ID.test(expectedSessionId)) {
       retryQuery.set('session_id', expectedSessionId);
     }
@@ -147,6 +167,7 @@ export async function handlePasskeyStepUpPage(
     returnTo,
     deps.config.relyingParty.rpId,
     recoveryHref(webOrigin, destination),
-    session.sessionId
+    session.sessionId,
+    purpose
   );
 }

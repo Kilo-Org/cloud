@@ -41,6 +41,7 @@ import type { DpopProof } from '../oauth/dpop';
 import type { FeedEntry } from '../revocation/entries';
 import type { ScopeRegistry } from '../scopes/policy';
 import type { SsoAuthority } from '../sso-authority/ports';
+import type { StepUpPurpose } from './step-up-purpose';
 import {
   localSsoActivation,
   selectedCliOrgAuthority,
@@ -221,10 +222,11 @@ export type SignInResult =
   | { outcome: 'sso_required'; email: string };
 
 /**
- * What a step-up ceremony was started for: `staff` only on the staff step-up page, whose options
- * and verification both carry the purpose in the stored challenge hash.
+ * What a step-up ceremony was started for: a scope-bound staff purpose on the passkey step-up
+ * page, whose options and verification both carry the purpose in the stored challenge hash, or
+ * `generic` for the other step-ups.
  */
-export type StepUpPurpose = 'staff' | 'generic';
+export type { StaffStepUpPurpose, StepUpPurpose } from './step-up-purpose';
 
 export type StepUpInput = PasskeyUse & {
   environment: UtsEnvironment;

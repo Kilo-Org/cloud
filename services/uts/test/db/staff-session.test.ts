@@ -1,4 +1,8 @@
-import { tokenKid } from '@kilocode/uts-contracts';
+import {
+  INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+  UTS_KEYS_REVOKE_KID_SCOPE,
+  tokenKid,
+} from '@kilocode/uts-contracts';
 import type { Client } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
@@ -34,7 +38,7 @@ async function session(
     amr: 'passkey' | 'sso';
     signedInAgo: string;
     status?: 'active' | 'revoked';
-    purpose?: 'staff';
+    purpose?: string;
     ssoConnectionId?: string;
     ssoOrganizationId?: string;
   }
@@ -70,15 +74,19 @@ async function session(
 describe('the staff session read', () => {
   it.each([
     ['sso', '2 hours', undefined, false],
-    ['passkey', '2 minutes', 'staff', true],
+    ['passkey', '2 minutes', UTS_KEYS_REVOKE_KID_SCOPE, true],
     ['passkey', '2 minutes', undefined, false],
-    ['passkey', '11 minutes', 'staff', false],
+    ['passkey', '11 minutes', UTS_KEYS_REVOKE_KID_SCOPE, false],
+    ['passkey', '2 minutes', 'staff', false],
+    ['passkey', '2 minutes', INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE, false],
   ] as const)(
     'reports step-up proof for %s at age %s (purpose %s)',
     async (amr, signedInAgo, purpose, stepUpSatisfied) => {
       const accountId = await insertAccount(owner);
       const sessionId = await session(accountId, { amr, signedInAgo, ...(purpose && { purpose }) });
-      await expect(readStaffSession(store, sessionId, KID, null)).resolves.toEqual({
+      await expect(
+        readStaffSession(store, sessionId, KID, null, UTS_KEYS_REVOKE_KID_SCOPE)
+      ).resolves.toEqual({
         accountId,
         ssoConnectionId: null,
         ssoOrganizationId: null,
@@ -116,12 +124,14 @@ describe('the staff session read', () => {
     const sessionId = await session(accountId, {
       amr: 'passkey',
       signedInAgo: '2 minutes',
-      purpose: 'staff',
+      purpose: UTS_KEYS_REVOKE_KID_SCOPE,
     });
     const revokedKid = tokenKid(7, 'B'.repeat(43));
     await owner.query(`INSERT INTO uts.runtime_delegation_revoked_keys (kid) VALUES ($1)`, [
       revokedKid,
     ]);
-    await expect(readStaffSession(store, sessionId, revokedKid, null)).resolves.toBeNull();
+    await expect(
+      readStaffSession(store, sessionId, revokedKid, null, UTS_KEYS_REVOKE_KID_SCOPE)
+    ).resolves.toBeNull();
   });
 });

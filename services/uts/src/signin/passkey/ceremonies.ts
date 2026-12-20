@@ -19,7 +19,8 @@ import { readSameOriginJson } from '../requests';
 import { sessionCookie } from '../session';
 import type { SignInDeps } from '../deps';
 import type { SignInMethods } from '../flows';
-import type { PasskeyDescriptor, SignInStore, StepUpPurpose } from '../store';
+import type { PasskeyDescriptor, SignInStore } from '../store';
+import { isStaffStepUpPurpose, type StepUpPurpose } from '../step-up-purpose';
 import {
   AuthenticationResponseSchema,
   AuthenticatorAttachmentSchema,
@@ -68,7 +69,8 @@ const RP_NAME = 'Kilo';
 const STEP_UP_CONTEXT = UTS_PASSKEY_STEP_UP_CONTEXT_HEADER;
 
 function stepUpPurposeOf(request: Request): StepUpPurpose {
-  return request.headers.get(STEP_UP_CONTEXT) === 'staff' ? 'staff' : 'generic';
+  const context = request.headers.get(STEP_UP_CONTEXT);
+  return isStaffStepUpPurpose(context) ? context : 'generic';
 }
 
 /** A passkey request body holds one authenticator response; a larger body is refused unread. */
@@ -209,9 +211,8 @@ export async function handlePasskeyOptions(
         : 'passkey_sign_in_challenge'
   );
   if (limited !== null) return limited;
-  const challenge = await newChallenge(
-    ceremony === 'step_up' && stepUpPurposeOf(request) === 'staff' ? 'staff' : undefined
-  );
+  const purpose: StepUpPurpose = ceremony === 'step_up' ? stepUpPurposeOf(request) : 'generic';
+  const challenge = await newChallenge(purpose === 'generic' ? undefined : purpose);
 
   try {
     const created = await deps.signIn(async store =>
@@ -479,10 +480,10 @@ export async function handlePasskeyVerify(request: Request, deps: SignInDeps): P
   }
   const sessionTokenHash = await sessionHashOf(request);
   if (sessionTokenHash === null) return refused('no_session');
-  const purpose = body.ceremony === 'step_up' ? stepUpPurposeOf(request) : 'generic';
+  const purpose: StepUpPurpose = body.ceremony === 'step_up' ? stepUpPurposeOf(request) : 'generic';
   const challenge = await challengeHashOf(
     body.response.response.clientDataJSON,
-    purpose === 'staff' ? 'staff' : undefined
+    purpose === 'generic' ? undefined : purpose
   );
   if (challenge === null) return refused('unknown_challenge');
   const session = { sessionTokenHash, challenge };

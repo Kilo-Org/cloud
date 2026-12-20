@@ -1689,7 +1689,7 @@ describe('lazy import refusal', () => {
         '11111111-1111-4111-8111-111111111111'
       ).text();
       expect(html).toContain(
-        '<div id="passkey-step-up" data-return-to="https://app.kilo.ai/admin" data-session-id="11111111-1111-4111-8111-111111111111" hidden></div>'
+        '<div id="passkey-step-up" data-return-to="https://app.kilo.ai/admin" data-session-id="11111111-1111-4111-8111-111111111111" data-step-up-purpose="generic" hidden></div>'
       );
     });
 

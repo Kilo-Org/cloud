@@ -596,7 +596,7 @@ export async function completeStepUp(
         ${col(b.handleAmr)} = case when coalesce(b.${col(b.handleAmr)}, ARRAY[]::uts.auth_method[]) @> ARRAY['passkey']::uts.auth_method[]
           then b.${col(b.handleAmr)}
           else coalesce(b.${col(b.handleAmr)}, ARRAY[]::uts.auth_method[]) || ARRAY['passkey']::uts.auth_method[] end,
-        ${col(b.handleStepUpPurpose)} = ${input.purpose === 'staff' ? 'staff' : null}
+        ${col(b.handleStepUpPurpose)} = ${input.purpose === 'generic' ? null : input.purpose}
       where b.${col(b.id)} = ${live.id}
         and b.${col(b.handleHash)} is not null
         and b.${col(b.status)} = 'active'
@@ -613,9 +613,10 @@ export async function completeStepUp(
   const stepUpId = rows[0].id;
   // Fold the completed ceremony into the session's BFF handle: the mint's freshness check then
   // sees the passkey proof this ceremony just made, even when the session signed in another way
-  // (`sso`) first. Only the staff ceremony marks the proof `staff`, which the step-up-gated staff
-  // scopes require; any other step-up replaces the proof and clears that mark. A UTS-only session
-  // has no handle columns, and `browser_sessions_handle_shape` allows either none or all.
+  // (`sso`) first. A scoped staff ceremony marks the proof with its exact scope purpose, which
+  // that scope's mint requires; any other step-up replaces the proof and clears that mark. A
+  // UTS-only session has no handle columns, and `browser_sessions_handle_shape` allows either
+  // none or all.
   await writeSignInAudit(
     tx,
     input.environment,

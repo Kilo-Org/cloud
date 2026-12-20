@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
 import {
+  INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   UTS_ENDPOINTS,
   UTS_GRANT_TYPES,
   UTS_KEYS_REVOKE_KID_SCOPE,
@@ -1086,7 +1087,12 @@ describe('passkey step-up', () => {
         )
       );
     let count = 1n;
-    const stepUp = async (purpose: 'staff' | 'generic') => {
+    const stepUp = async (
+      purpose:
+        | typeof INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE
+        | typeof UTS_KEYS_REVOKE_KID_SCOPE
+        | 'generic'
+    ) => {
       const { hash } = await challenge('step_up', session.hash);
       const result = await signIn.completeStepUp({
         environment,
@@ -1126,10 +1132,34 @@ describe('passkey step-up', () => {
     expect(generic.age).toBeLessThan(5);
     await expect(mintStepUp()).resolves.toMatchObject({ outcome: 'step_up_required' });
 
-    // The staff ceremony writes its purpose beside the same fresh proof, which mints.
-    expect(await stepUp('staff')).toMatchObject({ outcome: 'completed', handleUpdated: true });
-    expect(await handle()).toMatchObject({ handle_amr: '{sso,passkey}', purpose: 'staff' });
+    // Another privileged scope's step-up writes its own purpose, which does not open this scope.
+    expect(await stepUp(INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE)).toMatchObject({
+      outcome: 'completed',
+      handleUpdated: true,
+    });
+    expect(await handle()).toMatchObject({
+      handle_amr: '{sso,passkey}',
+      purpose: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+    });
+    await expect(mintStepUp()).resolves.toMatchObject({ outcome: 'step_up_required' });
+
+    // The scoped staff ceremony writes the exact purpose beside the same fresh proof, which mints.
+    expect(await stepUp(UTS_KEYS_REVOKE_KID_SCOPE)).toMatchObject({
+      outcome: 'completed',
+      handleUpdated: true,
+    });
+    expect(await handle()).toMatchObject({
+      handle_amr: '{sso,passkey}',
+      purpose: UTS_KEYS_REVOKE_KID_SCOPE,
+    });
     await expect(mintStepUp()).resolves.toMatchObject({ outcome: 'issued' });
+
+    // A legacy unbound `staff` mark is refused even with a fresh passkey proof.
+    await owner.query(
+      `UPDATE uts.browser_sessions SET handle_step_up_purpose = 'staff' WHERE id = $1`,
+      [session.id]
+    );
+    await expect(mintStepUp()).resolves.toMatchObject({ outcome: 'step_up_required' });
 
     // A later generic step-up replaces the proof and clears the staff mark.
     expect(await stepUp('generic')).toMatchObject({ outcome: 'completed', handleUpdated: true });
@@ -1137,13 +1167,13 @@ describe('passkey step-up', () => {
     await expect(mintStepUp()).resolves.toMatchObject({ outcome: 'step_up_required' });
   });
 
-  it('B3-33: refuses a staff purpose beside a stale passkey proof', async () => {
+  it('B3-33: refuses a scope purpose beside a stale passkey proof', async () => {
     const accountId = await insertAccount(owner);
     const session = await handleBrowserSession(accountId);
     await owner.query(
-      `UPDATE uts.browser_sessions SET handle_amr = '{sso,passkey}', handle_step_up_purpose = 'staff'
+      `UPDATE uts.browser_sessions SET handle_amr = '{sso,passkey}', handle_step_up_purpose = $2
        WHERE id = $1`,
-      [session.id]
+      [session.id, UTS_KEYS_REVOKE_KID_SCOPE]
     );
     await expect(
       new IdentityStore(app).transaction(tx =>

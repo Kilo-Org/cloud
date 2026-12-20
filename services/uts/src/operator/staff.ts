@@ -3,6 +3,7 @@ import { checkAccountBearer, type AccessTokenKeys } from '../account/bearer';
 import { withIdentityStore, type WaitUntil } from '../db/client';
 import type { UtsConfig } from '../env';
 import { readStaffSession, type StaffSession } from '../keys/revoke-store';
+import { stepUpPurposeForScope } from '../signin/step-up-purpose';
 import { jsonResponse } from '../responses';
 import { browserSessionConnectionById } from '../sso-authority/prefetch';
 import {
@@ -55,6 +56,7 @@ export function staffAdmission(params: {
   sso: SsoAuthority;
 }): (authorization: string | null) => Promise<StaffCheck> {
   const requireStepUp = staffStepUpRequired(params.scope);
+  const stepUpPurpose = requireStepUp ? stepUpPurposeForScope(params.scope) : null;
   return async authorization => {
     const check = await checkAccountBearer(
       authorization,
@@ -81,7 +83,13 @@ export function staffAdmission(params: {
             target === null || target.connection === null
               ? null
               : await ssoAuthorityForConnection(params.sso, target.connection);
-          return readStaffSession(store, check.caller.grantId, check.caller.kid, sessionSso);
+          return readStaffSession(
+            store,
+            check.caller.grantId,
+            check.caller.kid,
+            sessionSso,
+            stepUpPurpose
+          );
         },
         { connectionTimeoutMillis: 5_000 }
       );
@@ -91,7 +99,9 @@ export function staffAdmission(params: {
     if (session === null || session.accountId !== check.caller.accountId) {
       return { status: 'invalid' };
     }
-    if (requireStepUp && !session.stepUpSatisfied) return { status: 'step_up_required' };
+    if (requireStepUp && (stepUpPurpose === null || !session.stepUpSatisfied)) {
+      return { status: 'step_up_required' };
+    }
     return {
       status: 'ok',
       accountId: check.caller.accountId,

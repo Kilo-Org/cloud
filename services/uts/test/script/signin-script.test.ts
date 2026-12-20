@@ -1,3 +1,4 @@
+import { UTS_KEYS_REVOKE_KID_SCOPE } from '@kilocode/uts-contracts';
 import { setImmediate } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
@@ -2258,8 +2259,7 @@ describe('passkey step-up page', () => {
       }
     );
     await page.click('passkey-step-up-button');
-    // The step-up page ignores `sso` too: it binds the session and names itself the staff
-    // ceremony in a header, never in the body.
+    // A generic step-up page binds the session but names no privileged scope.
     expect(page.requests[0]).toEqual({
       path: '/signin/passkey/options',
       body: {
@@ -2267,10 +2267,7 @@ describe('passkey step-up page', () => {
         expectedSessionId: '5f0a1f5e-6f5e-4f5e-8f5e-000000000001',
       },
     });
-    expect(page.requestHeaders[0]).toEqual({
-      'Content-Type': 'application/json',
-      'X-UTS-Step-Up-Context': 'staff',
-    });
+    expect(page.requestHeaders[0]).toEqual({ 'Content-Type': 'application/json' });
     expect(page.element('status').textContent).toBe(
       'This account has no passkey. Add a passkey in your Kilo account settings, then try again.'
     );
@@ -2278,14 +2275,15 @@ describe('passkey step-up page', () => {
     expect(page.element('passkey-step-up-failed').hidden).toBe(true);
   });
 
-  it('B3-33: names the staff purpose on both ceremony calls and returns to the admin page', async () => {
+  it('B3-33: names the scope-bound purpose on both ceremony calls and returns to the admin page', async () => {
     const sessionId = '5f0a1f5e-6f5e-4f5e-8f5e-000000000001';
     const page = await load(
       passkeyStepUpPage(
-        'https://app.kilo.ai/admin/staff',
+        'https://app.kilo.ai/admin/signing-keys',
         RP_ID,
         'https://app.kilo.ai/signin',
-        sessionId
+        sessionId,
+        UTS_KEYS_REVOKE_KID_SCOPE
       ),
       {
         capabilities: { relatedOrigins: true },
@@ -2310,10 +2308,10 @@ describe('passkey step-up page', () => {
     ]);
     // The purpose rides a header on both calls, so the bodies keep the strict shape.
     expect(page.requestHeaders).toEqual([
-      { 'Content-Type': 'application/json', 'X-UTS-Step-Up-Context': 'staff' },
-      { 'Content-Type': 'application/json', 'X-UTS-Step-Up-Context': 'staff' },
+      { 'Content-Type': 'application/json', 'X-UTS-Step-Up-Context': UTS_KEYS_REVOKE_KID_SCOPE },
+      { 'Content-Type': 'application/json', 'X-UTS-Step-Up-Context': UTS_KEYS_REVOKE_KID_SCOPE },
     ]);
-    expect(page.assigned).toEqual(['https://app.kilo.ai/admin/staff']);
+    expect(page.assigned).toEqual(['https://app.kilo.ai/admin/signing-keys']);
   });
 });
 

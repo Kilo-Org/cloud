@@ -304,9 +304,12 @@ const SCRIPT = `'use strict';
     stopIfAborted();
     // A step-up's context is a header, never part of the JSON body: a page served by this script
     // must still pass the previous Worker's strict body schema during a rollout. The device
-    // approval names itself on the options call only; the staff step-up names itself on both
+    // approval names itself on the options call only; a scope-bound step-up names itself on both
     // calls, because its purpose is bound into the stored challenge and verified against it.
-    const staffContext = request.staff === true ? { [STEP_UP_CONTEXT]: 'staff' } : {};
+    const purposeContext =
+      typeof request.purpose === 'string' && request.purpose !== 'generic'
+        ? { [STEP_UP_CONTEXT]: request.purpose }
+        : {};
     const options = await post(
       OPTIONS,
       {
@@ -314,7 +317,7 @@ const SCRIPT = `'use strict';
         ...(request.mediation === 'conditional' ? { autofill: true } : {}),
         ...(typeof request.expectedSessionId === 'string' ? { expectedSessionId: request.expectedSessionId } : {}),
       },
-      request.device === true ? { [STEP_UP_CONTEXT]: 'device' } : staffContext
+      request.device === true ? { [STEP_UP_CONTEXT]: 'device' } : purposeContext
     );
     if (!options.ok) throw failure(options.data);
     stopIfAborted();
@@ -335,7 +338,7 @@ const SCRIPT = `'use strict';
       ceremony,
       response: assertionJson(credential),
       ...(typeof request.expectedSessionId === 'string' ? { expectedSessionId: request.expectedSessionId } : {}),
-    }, staffContext);
+    }, purposeContext);
     if (!verified.ok) {
       // The relying party holds no such credential: the provider may stop offering it.
       if (ceremony === 'sign_in' && verified.data && verified.data.unknown_credential === true) {
@@ -1114,6 +1117,7 @@ const SCRIPT = `'use strict';
     on('passkey-step-up-button', async () => {
       const box = document.getElementById('passkey-step-up');
       const expectedSessionId = box === null ? undefined : box.dataset.sessionId;
+      const purpose = box === null ? undefined : box.dataset.stepUpPurpose;
       const fail = () => {
         const button = document.getElementById('passkey-step-up-button');
         const failed = document.getElementById('passkey-step-up-failed');
@@ -1124,7 +1128,10 @@ const SCRIPT = `'use strict';
       status('Verify with your passkey.');
       let verified;
       try {
-        verified = await assertion('step_up', { staff: true, expectedSessionId });
+        verified = await assertion('step_up', {
+          ...(typeof purpose === 'string' && purpose !== 'generic' ? { purpose } : {}),
+          expectedSessionId,
+        });
       } catch (error) {
         // Another tab replaced or cleared the issuer cookie: this page's session is gone.
         if (

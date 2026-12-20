@@ -126,4 +126,20 @@ describe('readFeedEntries', () => {
       limit: FEED_MAX_ENTRIES,
     });
   });
+
+  it('rejects invalid column values in backfill rows', async () => {
+    const invalid: Row[] = [
+      { ...entryRow('g-1'), revoked_at: 0 },
+      { ...entryRow('g-1'), expires_at: -1 },
+      { ...entryRow('g-1'), revoked_before: T0 },
+      { ...entryRow('g-1'), kind: 'subject', revoked_before: null },
+      { ...entryRow('g-1'), id: 'a'.repeat(256) },
+      { ...entryRow('g-1'), id: '𐀀'.repeat(256) },
+      { ...entryRow('g-1'), kind: 'unknown', id: 'x' },
+    ];
+    for (const row of invalid) {
+      const { store } = fakeStore([row]);
+      await expect(readFeedEntries(store, { kind: 'since', afterSeq: 0 })).rejects.toThrow();
+    }
+  });
 });

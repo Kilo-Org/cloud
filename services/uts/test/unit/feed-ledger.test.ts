@@ -15,7 +15,7 @@ import {
   exportJWK,
   generateKeyPair,
 } from 'jose';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   FEED_BACKFILL_MAX_AGE_MS,
   FEED_BACKFILL_STALL_MS,
@@ -454,6 +454,54 @@ describe('shards', () => {
     expect(shards).toHaveLength(FEED_SHARD_COUNT);
     for (const shard of shards) expect(shard.bytes).toBeLessThanOrEqual(512 * 1024);
     expect(mergeSerializedShards(shards).hash).toBe(serializeList(many).hash);
+  });
+
+  it('keeps the whole list and every shard in step when an unblock removes a block', async () => {
+    const blocked = idEntry('blocked_account', 'acct-rm');
+    const unblocked: FeedEntry = {
+      kind: 'unblocked_account',
+      id: 'acct-rm',
+      revokedBefore: null,
+      revokedAt: T0 + 1000,
+      expiresAt: T0 + 20 * MINUTE,
+    };
+    const kept = grant('g-kept');
+    const ledger = backfilled([blocked, kept], T0);
+    expect(ledger.take([unblocked], T0 + 1000)).toBe(true);
+    const expected = [unblocked, kept];
+    const head = await signed(ledger, T0 + 1000);
+    expect(head.listHash).toBe(serializeList(expected).hash);
+    expect(ledger.list(head.listHash, T0 + 1000)?.text).toBe(serializeList(expected).text);
+    const expectedShards = serializeShards(expected, FEED_SHARD_COUNT);
+    expect(head.shards).toEqual(expectedShards.map(shard => shard.hash));
+    for (const shard of expectedShards) {
+      expect(ledger.list(shard.hash, T0 + 1000)?.text).toBe(shard.text);
+    }
+  });
+
+  it('matches serializeList and serializeShards after duplicate ids across kinds and expiries', async () => {
+    const duplicate: FeedEntry[] = [grant('same-id'), idEntry('pat', 'same-id')];
+    const expiring = grant('short-lived', T0 + 1000);
+    const ledger = backfilled([...duplicate, expiring], T0);
+    expect(ledger.expire(T0 + 1000)).toBe(true);
+    const head = await signed(ledger, T0 + 1000);
+    expect(ledger.list(head.listHash, T0 + 1000)?.text).toBe(serializeList(duplicate).text);
+    const expectedShards = serializeShards(duplicate, FEED_SHARD_COUNT);
+    expect(head.shards).toEqual(expectedShards.map(shard => shard.hash));
+    for (const shard of expectedShards) {
+      expect(ledger.list(shard.hash, T0 + 1000)?.text).toBe(shard.text);
+    }
+  });
+
+  it('rebuilds the list without reparsing shard JSON', () => {
+    const ledger = backfilled(entries, T0);
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      expect(ledger.take([grant('g-new')], T0 + 1)).toBe(true);
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   it('signs the 16 shard hashes beside list_hash and serves every shard by its hash', async () => {

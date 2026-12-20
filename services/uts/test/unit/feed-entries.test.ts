@@ -96,6 +96,32 @@ describe('feed entry schemas', () => {
       ]).success
     ).toBe(false);
   });
+
+  it('applies every stored column rule once, keeping strict objects strict', () => {
+    const row = { kind: 'grant', id: 'g-1', revoked_before: null, revoked_at: T0, expires_at: T0 };
+    expect(StatementFeedEntriesSchema.safeParse([row]).success).toBe(true);
+    expect(StatementFeedEntriesSchema.safeParse([{ ...row, extra: true }]).success).toBe(false);
+    expect(StatementFeedEntriesSchema.safeParse([{ ...row, id: 'a'.repeat(256) }]).success).toBe(
+      false
+    );
+    expect(StatementFeedEntriesSchema.safeParse([{ ...row, id: '𐀀'.repeat(256) }]).success).toBe(
+      false
+    );
+    expect(StatementFeedEntriesSchema.safeParse([{ ...row, revoked_at: 0 }]).success).toBe(false);
+    expect(StatementFeedEntriesSchema.safeParse([{ ...row, revoked_before: T0 }]).success).toBe(
+      false
+    );
+    expect(
+      StatementFeedEntriesSchema.safeParse([
+        { ...row, kind: 'subject', id: 'u-1', revoked_before: null },
+      ]).success
+    ).toBe(false);
+    expect(
+      StatementFeedEntriesSchema.safeParse([
+        { ...row, kind: 'subject', id: 'u-1', revoked_before: 0 },
+      ]).success
+    ).toBe(false);
+  });
 });
 
 describe('mergeEntry', () => {

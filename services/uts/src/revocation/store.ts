@@ -1,7 +1,7 @@
 import { and, eq, gt, inArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import type { IdentityStore, UtsDb } from '../db/client';
 import { revocations } from '../db/schema';
-import { FEED_MAX_ENTRIES, type FeedEntry, StoredFeedEntrySchema } from './entries';
+import { FEED_MAX_ENTRIES, type FeedEntry, StoredFeedEntryRowSchema } from './entries';
 
 /**
  * The feed objects' backfill read (design 5.6): the live entries of `uts.revocations`, as the app
@@ -38,7 +38,7 @@ function selectEntries(db: UtsDb) {
 
 async function orderedEntries(tx: UtsDb, where: SQL | undefined): Promise<FeedEntry[]> {
   const rows = await selectEntries(tx).where(where).orderBy(revocations.id);
-  return rows.map(row => StoredFeedEntrySchema.parse(row));
+  return rows.map(row => StoredFeedEntryRowSchema.parse(row));
 }
 
 /** Call after the revoking write, before committing that same transaction. */
@@ -135,19 +135,15 @@ export async function readFeedEntries(
     `)
   );
   const rev = rows[0]?.rev ?? 0;
-  const entries = rows.filter(row => row.kind !== null);
-  if (entries.length > FEED_MAX_ENTRIES) return { status: 'too_many', limit: FEED_MAX_ENTRIES };
-  return {
-    status: 'read',
-    entries: entries.map(row =>
-      StoredFeedEntrySchema.parse({
-        kind: row.kind,
-        id: row.id,
-        revoked_before: row.revoked_before,
-        revoked_at: row.revoked_at,
-        expires_at: row.expires_at,
-      })
-    ),
-    rev,
-  };
+  let count = 0;
+  for (const row of rows) {
+    if (row.kind !== null) count += 1;
+  }
+  if (count > FEED_MAX_ENTRIES) return { status: 'too_many', limit: FEED_MAX_ENTRIES };
+  const entries: FeedEntry[] = [];
+  for (const row of rows) {
+    if (row.kind === null) continue;
+    entries.push(StoredFeedEntryRowSchema.parse(row));
+  }
+  return { status: 'read', entries, rev };
 }

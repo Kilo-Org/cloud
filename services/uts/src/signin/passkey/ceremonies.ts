@@ -1,6 +1,7 @@
 import type * as WebAuthn from '@simplewebauthn/server';
 import type { RegistrationResponseJSON } from '@simplewebauthn/server';
 import {
+  PASSKEY_REGISTRATION_ALGORITHMS,
   UTS_PASSKEY_STEP_UP_CONTEXT_HEADER,
   aaguidOrNull,
   describePasskeyAuthenticator,
@@ -258,6 +259,7 @@ export async function handlePasskeyOptions(
       if (created.registration === null) throw new Error('a registration challenge without a user');
       const { generateRegistrationOptions } = await webauthn();
       const options = await generateRegistrationOptions({
+        supportedAlgorithmIDs: PASSKEY_REGISTRATION_ALGORITHMS,
         rpName: RP_NAME,
         rpID: rpId,
         userName: created.registration.accountEmail,
@@ -392,6 +394,7 @@ async function verifyRegistration(
   try {
     const { verifyRegistrationResponse } = await webauthn();
     const verified = await verifyRegistrationResponse({
+      supportedAlgorithmIDs: PASSKEY_REGISTRATION_ALGORITHMS,
       response: json,
       // The registration statement accepts only a challenge this session was given.
       expectedChallenge: challenge.challenge,

@@ -97,15 +97,25 @@ export {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PROVIDER_CREDENTIAL_TYPE,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_EFFECTIVE_SCOPES,
+  BITBUCKET_WORKSPACE_DISCONNECTING_KEY,
+  BITBUCKET_WORKSPACE_GRANT_ID_KEY,
+  BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY,
+  BitbucketWorkspaceAccessTokenMetadataSchema,
+  BitbucketWorkspaceWorkflowGrantMetadataSchema,
+  NonEmptyBitbucketMetadataStringSchema,
   buildBitbucketWorkspaceAccessTokenAad,
   hasBitbucketAccessTokenFamilyPrefix,
+  hasBitbucketWorkspaceDisconnectingMetadata,
   hasRequiredBitbucketWorkspaceAccessTokenScopes,
   normalizeBitbucketWorkspaceAccessTokenScopes,
+  parseBitbucketWorkspaceWorkflowGrantMetadata,
 } from './bitbucket-workspace-access-token.js';
 export type {
   BitbucketWorkspaceAccessTokenAadInput,
   BitbucketWorkspaceAccessTokenInvalidationReason,
+  BitbucketWorkspaceAccessTokenMetadata,
   BitbucketWorkspaceAccessTokenRequiredScope,
+  BitbucketWorkspaceWorkflowGrantMetadata,
 } from './bitbucket-workspace-access-token.js';
 export {
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,

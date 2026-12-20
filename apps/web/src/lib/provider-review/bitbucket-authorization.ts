@@ -15,11 +15,11 @@ import 'server-only';
 import { z } from 'zod';
 import { BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE } from '@kilocode/uts-contracts';
 import {
-  hasForgeGrantMetadataKey,
   isUnenrolledGitForgeFallbackEnabled,
   logUnenrolledGitForgeFallback,
   mintGitForgeToken,
 } from '@/lib/integrations/platforms/git-forge-grants';
+import { parseBitbucketWorkspaceWorkflowGrantMetadata } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { TRPCError } from '@trpc/server';
 import {
   isNetworkFailure,
@@ -219,23 +219,22 @@ function resolveWorkspaceGrantFromRow(
   row: BitbucketWorkspaceGrantSnapshotRow | null
 ): BitbucketWorkspaceGrant {
   if (!row || !row.integrationEligible || !row.parsedMetadata) return { kind: 'refused' };
-  const hasGrantId = hasForgeGrantMetadataKey(row.metadata, 'workflowGrantId');
-  const hasSubject = hasForgeGrantMetadataKey(row.metadata, 'workflowGrantSubjectId');
-  if (!hasGrantId && !hasSubject) {
+  const workflowGrant = parseBitbucketWorkspaceWorkflowGrantMetadata(row.metadata);
+  if (!workflowGrant.hasWorkflowGrantMetadata) {
     if (!isUnenrolledGitForgeFallbackEnabled()) return { kind: 'refused' };
     return { kind: 'unenrolled' };
   }
   // A partial binding — a subject or a null tombstone without a grant — is never unenrolled.
-  if (!hasGrantId || row.parsedMetadata.workflowGrantId === undefined) {
+  if (workflowGrant.workflowGrantId === null) {
     return { kind: 'refused' };
   }
   // The grant is the organization's consent, not the connector's: any active member releases
   // the token as the recorded subject, exactly as the token service verifies. Fail closed for a
   // caller outside the organization before minting anything.
   if (row.member !== true) return { kind: 'refused' };
-  const subjectUserId = row.parsedMetadata.workflowGrantSubjectId ?? row.createdByUserId;
+  const subjectUserId = workflowGrant.workflowGrantSubjectId ?? row.createdByUserId;
   if (!subjectUserId) return { kind: 'refused' };
-  return { kind: 'bound', grantId: row.parsedMetadata.workflowGrantId, subjectUserId };
+  return { kind: 'bound', grantId: workflowGrant.workflowGrantId, subjectUserId };
 }
 
 const BitbucketWorkspaceAccessTokenReleaseResultSchema = z.discriminatedUnion('status', [

@@ -38,11 +38,6 @@ jest.mock('@/lib/integrations/platforms/git-forge-grants', () => ({
   mintGitForgeToken: (input: unknown) => mockMintGitForgeToken(input),
   isUnenrolledGitForgeFallbackEnabled: () => mockFallbackEnabled.value,
   logUnenrolledGitForgeFallback: (...args: unknown[]) => mockLogFallback(...args),
-  hasForgeGrantMetadataKey: (metadata: unknown, key: string) =>
-    typeof metadata === 'object' &&
-    metadata !== null &&
-    !Array.isArray(metadata) &&
-    Object.hasOwn(metadata, key),
 }));
 
 const mockGitTokenServiceAuth = jest.fn();

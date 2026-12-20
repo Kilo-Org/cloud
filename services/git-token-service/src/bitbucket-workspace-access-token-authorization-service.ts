@@ -19,6 +19,7 @@ import {
   hasBitbucketAccessTokenFamilyPrefix,
   hasRequiredBitbucketWorkspaceAccessTokenScopes,
   normalizeBitbucketWorkspaceAccessTokenScopes,
+  parseBitbucketWorkspaceWorkflowGrantMetadata,
   type BitbucketWorkspaceAccessTokenInvalidationReason,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { and, eq, exists, isNull, lt, or, sql } from 'drizzle-orm';
@@ -26,13 +27,6 @@ import { availableAccountCondition } from './account-availability.js';
 import { normalizeBitbucketUuid } from './bitbucket-url.js';
 import { decryptGitTokenKmsEnvelope } from './kms-envelope.js';
 import { readDevRsaPrivateKey, type DevRsaPrivateKeyEnv } from './secrets';
-import { z } from 'zod';
-
-/** Only the grant id is read from the integration metadata the Web app writes at connect. */
-const WorkflowGrantMetadataSchema = z.object({
-  workflowGrantId: z.uuid(),
-  workflowGrantSubjectId: z.string().min(1).optional(),
-});
 
 export type BitbucketWorkspaceAccessTokenAuthorizationCandidate = {
   integrationId: string;
@@ -345,6 +339,7 @@ class DrizzleBitbucketWorkspaceAccessTokenAuthorizationStore implements Bitbucke
     ) {
       return null;
     }
+    const workflowGrant = parseBitbucketWorkspaceWorkflowGrantMetadata(candidate.metadata);
     return {
       integrationId: candidate.integrationId,
       credentialId: credential.data.id,
@@ -358,17 +353,9 @@ class DrizzleBitbucketWorkspaceAccessTokenAuthorizationStore implements Bitbucke
       accountLogin: candidate.accountLogin,
       authInvalidAt: candidate.authInvalidAt,
       createdByUserId: candidate.createdByUserId,
-      workflowGrantId:
-        WorkflowGrantMetadataSchema.safeParse(candidate.metadata).data?.workflowGrantId ?? null,
-      workflowGrantSubjectId:
-        WorkflowGrantMetadataSchema.safeParse(candidate.metadata).data?.workflowGrantSubjectId ??
-        null,
-      hasWorkflowGrantMetadata:
-        typeof candidate.metadata === 'object' &&
-        candidate.metadata !== null &&
-        !Array.isArray(candidate.metadata) &&
-        (Object.hasOwn(candidate.metadata, 'workflowGrantId') ||
-          Object.hasOwn(candidate.metadata, 'workflowGrantSubjectId')),
+      workflowGrantId: workflowGrant.workflowGrantId,
+      workflowGrantSubjectId: workflowGrant.workflowGrantSubjectId,
+      hasWorkflowGrantMetadata: workflowGrant.hasWorkflowGrantMetadata,
       tokenEncrypted: credential.data.token_encrypted,
       providerCredentialType: credential.data.provider_credential_type,
       providerScopes: credential.data.provider_scopes,

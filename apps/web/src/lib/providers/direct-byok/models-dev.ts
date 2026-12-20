@@ -117,9 +117,57 @@ export const modelsDevPricingSource: MetadataSource<ModelsDevCatalog> = {
   },
 };
 
-export function loadModelsDevPricingCatalog() {
-  // An experimental catalog outage must never prevent an import or add a live fetch to it.
-  return readStoredMetadata(modelsDevPricingSource, readDb);
+export const MODELS_DEV_PRICING_CATALOG_CACHE_TTL_MS = 5 * 60_000;
+
+type ModelsDevPricingCatalogCacheEntry = {
+  catalog: ModelsDevCatalog;
+  expiresAt: number;
+};
+
+let loadedPricingCatalogCache: ModelsDevPricingCatalogCacheEntry | null = null;
+let loadedPricingCatalogInFlight: {
+  generation: number;
+  promise: Promise<ModelsDevCatalog | null>;
+} | null = null;
+let loadedPricingCatalogGeneration = 0;
+
+/** Drops the cached models.dev v2 pricing catalog, including any in-flight load's result. */
+export function invalidateModelsDevPricingCatalogCache() {
+  loadedPricingCatalogGeneration += 1;
+  loadedPricingCatalogCache = null;
+  loadedPricingCatalogInFlight = null;
+}
+
+export async function loadModelsDevPricingCatalog(
+  loadCatalog: () => Promise<ModelsDevCatalog | null> = () =>
+    // An experimental catalog outage must never prevent an import or add a live fetch to it.
+    readStoredMetadata(modelsDevPricingSource, readDb)
+): Promise<ModelsDevCatalog | null> {
+  const now = Date.now();
+  if (loadedPricingCatalogCache) {
+    if (loadedPricingCatalogCache.expiresAt > now) return loadedPricingCatalogCache.catalog;
+    loadedPricingCatalogCache = null;
+  }
+  const generation = loadedPricingCatalogGeneration;
+  const inFlight = loadedPricingCatalogInFlight;
+  if (inFlight && inFlight.generation === generation) return inFlight.promise;
+  const promise = loadCatalog();
+  const inFlightEntry = { generation, promise };
+  loadedPricingCatalogInFlight = inFlightEntry;
+  try {
+    const catalog = await promise;
+    if (catalog !== null && generation === loadedPricingCatalogGeneration) {
+      loadedPricingCatalogCache = {
+        catalog,
+        expiresAt: Date.now() + MODELS_DEV_PRICING_CATALOG_CACHE_TTL_MS,
+      };
+    }
+    return catalog;
+  } finally {
+    if (loadedPricingCatalogInFlight === inFlightEntry) {
+      loadedPricingCatalogInFlight = null;
+    }
+  }
 }
 
 const v2Provider = z.object({ models: z.record(z.string(), z.unknown()) });

@@ -369,11 +369,12 @@ export function identityStoreGrants(
     },
     async exchangeCode(input) {
       const binding = await store.drizzle(db => codeBinding(db, input.codeHash));
+      if (binding === null) return { outcome: 'invalid_grant', feedEntries: [] };
       const [authority, personal] = await Promise.all([
         authorityOf(binding),
         personalSsoOf(binding),
       ]);
-      return store.transaction(tx => exchangeCode(tx, input, authority, personal));
+      return store.transaction(tx => exchangeCode(tx, input, authority, personal, binding));
     },
     async refreshFirstParty(input) {
       const requestedOrgId = input.requestedOrgId?.toLowerCase() ?? null;

@@ -24,9 +24,11 @@ import type { DpopProof } from '../oauth/dpop';
 import { roleAllowsScope } from '../scopes/policy';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
-  assertAuthorityVersionFence,
+  authorityAnswerVersion,
+  authorityVersionFenceSql,
   orgAuthorityIsMember,
   orgAuthorityRole,
+  orgAuthorityUnavailable,
 } from '../subjects/selected-sso';
 import { allowsRefreshGrant } from '../third-party/store';
 
@@ -63,16 +65,16 @@ export async function grantAuthority(
   accountId: string,
   authority: OrgAuthorityAnswer | null
 ) {
-  // Version fence: a subject operation newer than the prefetched answer refuses retryable.
-  await assertAuthorityVersionFence(
-    tx,
-    accountId,
-    authority === null || authority.kind === 'unavailable' ? undefined : authority.authorityVersion
-  );
+  // Version fence: a subject operation newer than the prefetched answer refuses retryable. The
+  // correlated EXISTS rides the account read, so both run in one round trip.
   const [account] = await tx
-    .select({ status: accounts.status })
+    .select({
+      status: accounts.status,
+      fenced: authorityVersionFenceSql(accountId, authorityAnswerVersion(authority)),
+    })
     .from(accounts)
     .where(eq(accounts.id, accountId));
+  if (account?.fenced === true) orgAuthorityUnavailable();
   return {
     active: account?.status === 'active' && orgAuthorityIsMember(authority),
     role: orgAuthorityRole(authority),

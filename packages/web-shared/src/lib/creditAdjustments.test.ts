@@ -1,9 +1,13 @@
 import { describe, expect, it } from '@jest/globals';
-import { and, asc, eq, sql } from 'drizzle-orm';
-import { credit_transactions, kilocode_users, organizations } from '@kilocode/db/schema';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import * as schema from '@kilocode/db/schema';
 import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import { recordRefundDebtRepayment } from '@kilocode/db/credit-refund-repayments';
+import {
+  recordRefundDebtRepayment,
+  refundDebtAllocationCategory,
+} from '@kilocode/db/credit-refund-repayments';
+import { db, pool, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
@@ -12,11 +16,23 @@ import {
   restoreCreditRefund,
   retireCreditBalance,
   transferCreditLots,
+  transferCreditLotsBatch,
 } from './creditAdjustments';
+
+const { credit_transactions, kilocode_users, organizations } = schema;
 
 const beforeDeadline = new Date('2030-01-01T00:00:00.000Z');
 const deadline = '2030-06-01T00:00:00.000Z';
 const afterDeadline = new Date('2030-07-01T00:00:00.000Z');
+
+function createQueryCountingDb() {
+  const statements: string[] = [];
+  const countingDb = drizzle(pool, {
+    schema,
+    logger: { logQuery: (query: string) => statements.push(query) },
+  });
+  return { countingDb, statements };
+}
 
 async function sourceLot(used = 0, expiry: string | null = deadline) {
   const user = await insertTestUser({
@@ -1096,5 +1112,401 @@ describe('source-lot transfers', () => {
     expect(new Date(targetRow!.updated_at).getTime()).toBeGreaterThan(
       new Date(oldUpdatedAt).getTime()
     );
+  });
+});
+
+describe('batched owner-locked credit adjustments', () => {
+  it('batches multi-lot refund retirements and repayment allocations', async () => {
+    const { user, lots } = await ownerWithLots(40, {
+      source: {
+        amount_microdollars: 100,
+        expiry_date: deadline,
+        paid_credit_policy: 'one_year',
+        credit_source: 'stripe',
+        is_free: false,
+      },
+      first: {
+        amount_microdollars: 5,
+        expiry_date: laterDeadline,
+        paid_credit_policy: 'one_year',
+        credit_source: 'stripe',
+        is_free: false,
+      },
+      second: {
+        amount_microdollars: 5,
+        expiry_date: laterDeadline,
+        paid_credit_policy: 'one_year',
+        credit_source: 'stripe',
+        is_free: false,
+      },
+      third: {
+        amount_microdollars: 5,
+        expiry_date: laterDeadline,
+        paid_credit_policy: 'one_year',
+        credit_source: 'stripe',
+        is_free: false,
+      },
+      fourth: {
+        amount_microdollars: 5,
+        expiry_date: laterDeadline,
+        paid_credit_policy: 'one_year',
+        credit_source: 'stripe',
+        is_free: false,
+      },
+    });
+    await db
+      .update(kilocode_users)
+      .set({ total_microdollars_acquired: 140 })
+      .where(eq(kilocode_users.id, user.id));
+
+    const { countingDb, statements } = createQueryCountingDb();
+    const result = await countingDb.transaction(tx =>
+      refundCreditTransaction(tx as DrizzleTransaction, {
+        owner: { type: 'user', id: user.id },
+        sourceTransactionId: lots.source.id,
+        amountMicrodollars: 100,
+        creditCategory: 'batched-refund',
+        description: 'Cash refund',
+        now: beforeDeadline,
+      })
+    );
+
+    expect(result.amountMicrodollars).toBe(100);
+    expect(await balance(user.id)).toBe(0);
+    expect((await lotRow(lots.source.id)).retired_microdollars).toBe(60);
+    const absorbedLots = await Promise.all(
+      [lots.first, lots.second, lots.third, lots.fourth].map(lot => lotRow(lot.id))
+    );
+    expect(absorbedLots.map(row => row.retired_microdollars)).toEqual([5, 5, 5, 5]);
+    const allocationRows = await db
+      .select()
+      .from(credit_transactions)
+      .where(
+        and(
+          eq(credit_transactions.kilo_user_id, user.id),
+          eq(
+            credit_transactions.credit_category,
+            refundDebtAllocationCategory(result.creditTransactionId)
+          )
+        )
+      );
+    expect(allocationRows).toHaveLength(5);
+    expect(
+      allocationRows.map(row => row.retired_microdollars).sort((left, right) => left - right)
+    ).toEqual([5, 5, 5, 5, 20]);
+    expect(allocationRows.find(row => row.source_transaction_id === null)).toMatchObject({
+      paid_credit_policy: 'legacy',
+      credit_source: null,
+      expiry_date: null,
+      amount_microdollars: 0,
+      retired_microdollars: 20,
+    });
+
+    const retiredUpdates = statements.filter(
+      statement =>
+        /update\s+"credit_transactions"/i.test(statement) &&
+        statement.includes('retired_microdollars')
+    );
+    expect(retiredUpdates).toHaveLength(1);
+    expect(retiredUpdates[0]).toContain('jsonb_to_recordset');
+    expect(
+      statements.filter(statement => /insert\s+into\s+"credit_transactions"/i.test(statement))
+    ).toHaveLength(2);
+  });
+
+  it('batches multi-lot retirement updates and rows', async () => {
+    const { user, lots } = await ownerWithLots(0, {
+      first: {
+        amount_microdollars: 50,
+        expiry_date: laterDeadline,
+        paid_credit_policy: 'one_year',
+        credit_source: 'stripe',
+        is_free: false,
+      },
+      second: {
+        amount_microdollars: 40,
+        expiry_date: laterDeadline,
+        paid_credit_policy: 'one_year',
+        credit_source: 'stripe',
+        is_free: false,
+      },
+      third: {
+        amount_microdollars: 30,
+        expiry_date: laterDeadline,
+        paid_credit_policy: 'one_year',
+        credit_source: 'stripe',
+        is_free: false,
+      },
+    });
+    const { countingDb, statements } = createQueryCountingDb();
+    const retired = await countingDb.transaction(tx =>
+      retireCreditBalance(tx as DrizzleTransaction, {
+        owner: { type: 'user', id: user.id },
+        actorId: user.id,
+        creditCategory: 'batched-retirement',
+        description: 'Retire credits',
+        amountMicrodollars: 130,
+        now: beforeDeadline,
+      })
+    );
+
+    expect(retired).toBe(130);
+    expect(await balance(user.id)).toBe(-10);
+    expect((await lotRow(lots.first.id)).retired_microdollars).toBe(50);
+    expect((await lotRow(lots.second.id)).retired_microdollars).toBe(40);
+    expect((await lotRow(lots.third.id)).retired_microdollars).toBe(30);
+    const rows = await db
+      .select()
+      .from(credit_transactions)
+      .where(
+        and(
+          eq(credit_transactions.kilo_user_id, user.id),
+          eq(credit_transactions.credit_category, 'batched-retirement')
+        )
+      )
+      .orderBy(asc(credit_transactions.amount_microdollars));
+    expect(rows.map(row => row.amount_microdollars)).toEqual([-50, -40, -30, -10]);
+    for (const row of rows.filter(row => row.source_transaction_id !== null)) {
+      expect(row.retired_microdollars).toBe(-row.amount_microdollars);
+    }
+    expect(rows.find(row => row.source_transaction_id === null)).toMatchObject({
+      paid_credit_policy: 'legacy',
+      credit_source: null,
+      expiry_date: null,
+      retired_microdollars: 0,
+    });
+
+    const retiredUpdates = statements.filter(
+      statement =>
+        /update\s+"credit_transactions"/i.test(statement) &&
+        statement.includes('retired_microdollars')
+    );
+    expect(retiredUpdates).toHaveLength(1);
+    expect(retiredUpdates[0]).toContain('jsonb_to_recordset');
+    expect(
+      statements.filter(statement => /insert\s+into\s+"credit_transactions"/i.test(statement))
+    ).toHaveLength(1);
+  });
+
+  it('preloads refund debts once and settles batched transfer repayments', async () => {
+    const targetA = await insertTestUser({
+      total_microdollars_acquired: 100,
+      microdollars_used: 20,
+    });
+    const [lotA1] = await db
+      .insert(credit_transactions)
+      .values({
+        kilo_user_id: targetA.id,
+        amount_microdollars: 100,
+        is_free: false,
+        expiry_date: deadline,
+        paid_credit_policy: 'one_year',
+        credit_source: 'stripe',
+        expiration_baseline_microdollars_used: 0,
+        original_baseline_microdollars_used: 0,
+      })
+      .returning();
+    const refundA1 = await refund(targetA.id, lotA1.id, 100, 'target-a-refund-1');
+    const [lotA2] = await db
+      .insert(credit_transactions)
+      .values({
+        kilo_user_id: targetA.id,
+        amount_microdollars: 100,
+        is_free: false,
+        expiry_date: deadline,
+        paid_credit_policy: 'one_year',
+        credit_source: 'stripe',
+        expiration_baseline_microdollars_used: 20,
+        original_baseline_microdollars_used: 20,
+      })
+      .returning();
+    await db
+      .update(kilocode_users)
+      .set({ total_microdollars_acquired: 100, microdollars_used: 40 })
+      .where(eq(kilocode_users.id, targetA.id));
+    const refundA2 = await refund(targetA.id, lotA2.id, 100, 'target-a-refund-2');
+    await db
+      .update(kilocode_users)
+      .set({ microdollars_used: 47 })
+      .where(eq(kilocode_users.id, targetA.id));
+
+    const targetB = await insertTestUser({
+      total_microdollars_acquired: 100,
+      microdollars_used: 10,
+    });
+    const [lotB] = await db
+      .insert(credit_transactions)
+      .values({
+        kilo_user_id: targetB.id,
+        amount_microdollars: 100,
+        is_free: false,
+        expiry_date: deadline,
+        paid_credit_policy: 'one_year',
+        credit_source: 'stripe',
+        expiration_baseline_microdollars_used: 0,
+        original_baseline_microdollars_used: 0,
+      })
+      .returning();
+    const refundB = await refund(targetB.id, lotB.id, 100, 'target-b-refund');
+
+    const orgOwner = await insertTestUser();
+    const targetOrg = await createTestOrganization('Batched Debt Org', orgOwner.id, 100);
+    const [orgLot] = await db
+      .insert(credit_transactions)
+      .values({
+        kilo_user_id: orgOwner.id,
+        organization_id: targetOrg.id,
+        amount_microdollars: 100,
+        is_free: false,
+        expiry_date: deadline,
+        paid_credit_policy: 'one_year',
+        credit_source: 'stripe',
+        expiration_baseline_microdollars_used: 0,
+        original_baseline_microdollars_used: 0,
+      })
+      .returning();
+    await db
+      .update(organizations)
+      .set({ microdollars_used: 10 })
+      .where(eq(organizations.id, targetOrg.id));
+    const refundOrg = await db.transaction(tx =>
+      refundCreditTransaction(tx, {
+        owner: { type: 'organization', id: targetOrg.id },
+        sourceTransactionId: orgLot.id,
+        amountMicrodollars: 100,
+        creditCategory: 'target-org-refund',
+        description: 'Cash refund',
+        now: beforeDeadline,
+      })
+    );
+
+    const { user: sourceOwner, lots: sourceLots } = await ownerWithLots(0, {
+      early: {
+        amount_microdollars: 30,
+        expiry_date: deadline,
+        paid_credit_policy: 'one_year',
+        credit_source: 'stripe',
+        is_free: false,
+      },
+      late: {
+        amount_microdollars: 100,
+        expiry_date: laterDeadline,
+        paid_credit_policy: 'one_year',
+        credit_source: 'stripe',
+        is_free: false,
+      },
+    });
+    const { countingDb, statements } = createQueryCountingDb();
+    await countingDb.transaction(tx =>
+      transferCreditLotsBatch(tx as DrizzleTransaction, {
+        from: { type: 'user', id: sourceOwner.id },
+        actorId: sourceOwner.id,
+        transfers: [
+          {
+            to: { type: 'user', id: targetA.id },
+            amountMicrodollars: 60,
+            outgoingCategory: 'batched-transfer-out',
+            incomingCategory: 'batched-transfer-in',
+            outgoingDescription: 'Outgoing transfer',
+            incomingDescription: 'Incoming transfer',
+          },
+          {
+            to: { type: 'user', id: targetB.id },
+            amountMicrodollars: 20,
+            outgoingCategory: 'batched-transfer-out',
+            incomingCategory: 'batched-transfer-in',
+            outgoingDescription: 'Outgoing transfer',
+            incomingDescription: 'Incoming transfer',
+          },
+          {
+            to: { type: 'organization', id: targetOrg.id.toUpperCase() },
+            amountMicrodollars: 25,
+            outgoingCategory: 'batched-transfer-out',
+            incomingCategory: 'batched-transfer-in',
+            outgoingDescription: 'Outgoing transfer',
+            incomingDescription: 'Incoming transfer',
+          },
+        ],
+        now: beforeDeadline,
+      })
+    );
+
+    expect(await balance(sourceOwner.id)).toBe(25);
+    expect(await balance(targetA.id)).toBe(13);
+    expect(await balance(targetB.id)).toBe(10);
+    const [orgRow] = await db
+      .select()
+      .from(organizations)
+      .where(eq(organizations.id, targetOrg.id));
+    expect(orgRow.total_microdollars_acquired - orgRow.microdollars_used).toBe(15);
+
+    const allocationCategories = [refundA1, refundA2, refundB, refundOrg].map(result =>
+      refundDebtAllocationCategory(result.creditTransactionId)
+    );
+    const allocationRows = await db
+      .select()
+      .from(credit_transactions)
+      .where(inArray(credit_transactions.credit_category, allocationCategories));
+    const allocatedByCategory = new Map<string, number>();
+    for (const row of allocationRows) {
+      if (!row.credit_category) continue;
+      allocatedByCategory.set(
+        row.credit_category,
+        (allocatedByCategory.get(row.credit_category) ?? 0) + row.consumed_microdollars
+      );
+    }
+    expect(
+      allocatedByCategory.get(refundDebtAllocationCategory(refundA1.creditTransactionId))
+    ).toBe(20);
+    expect(
+      allocatedByCategory.get(refundDebtAllocationCategory(refundA2.creditTransactionId))
+    ).toBe(20);
+    expect(allocatedByCategory.get(refundDebtAllocationCategory(refundB.creditTransactionId))).toBe(
+      10
+    );
+    expect(
+      allocatedByCategory.get(refundDebtAllocationCategory(refundOrg.creditTransactionId))
+    ).toBe(10);
+
+    const incomingRows = await db
+      .select()
+      .from(credit_transactions)
+      .where(
+        and(
+          eq(credit_transactions.credit_category, 'batched-transfer-in'),
+          inArray(credit_transactions.source_transaction_id, [
+            sourceLots.early.id,
+            sourceLots.late.id,
+          ])
+        )
+      );
+    expect(incomingRows).toHaveLength(4);
+    const incomingById = new Map(incomingRows.map(row => [row.id, row]));
+    for (const allocation of allocationRows) {
+      const incoming = allocation.source_transaction_id
+        ? incomingById.get(allocation.source_transaction_id)
+        : undefined;
+      expect(incoming).toBeDefined();
+      expect(allocation.created_at).toBe(incoming!.created_at);
+    }
+
+    const refundDebtScans = statements.filter(
+      statement =>
+        /\bselect\b/i.test(statement) &&
+        statement.includes('"credit_transactions"') &&
+        /refund_principal_microdollars"?\s*<=/.test(statement) &&
+        /amount_microdollars"?\s*<=/.test(statement)
+    );
+    expect(refundDebtScans).toHaveLength(2);
+    expect(
+      statements.filter(statement => /insert\s+into\s+"credit_transactions"/i.test(statement))
+    ).toHaveLength(2);
+    const grantRescans = statements.filter(
+      statement =>
+        /\bselect\b/i.test(statement) &&
+        statement.includes('from "credit_transactions"') &&
+        /where\s+"credit_transactions"\."id"\s*=/.test(statement)
+    );
+    expect(grantRescans).toHaveLength(0);
   });
 });

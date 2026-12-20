@@ -78,6 +78,7 @@ const PostLockStateRow = z.object({
   passkeys: z.array(StoredPasskeyRow),
   fences: z.array(FenceRow).default([]),
   holder: z.boolean().default(false),
+  otherMethod: z.boolean().default(false),
 });
 
 function prelockStateQuery(subject: string) {
@@ -163,7 +164,10 @@ function postLockStateQuery(
       ), '[]'::jsonb) AS "fences"`,
       sql`EXISTS (
         SELECT 1 FROM ${a} WHERE ${a.primaryEmail} = ${email}
-      ) AS "holder"`
+      ) AS "holder"`,
+      sql`EXISTS (
+        SELECT 1 FROM ${m} WHERE ${m.provider} = 'email' AND ${m.providerSubject} = ${email}
+      ) AS "otherMethod"`
     );
   }
   return sql`SELECT ${sql.join(fields, sql`, `)}`;
@@ -379,7 +383,7 @@ async function coreImport(
     });
     if (qualified.length === 0) return recovery;
   }
-  if (state.holder) return emailTaken;
+  if (state.holder || state.otherMethod) return emailTaken;
   if (known.length !== 0) return { outcome: 'refused', error: 'identity_taken' };
   if (keyIds.length !== 0 && state.passkeys.length !== 0)
     return { outcome: 'refused', error: 'passkey_taken' };

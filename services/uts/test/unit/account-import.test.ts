@@ -39,6 +39,7 @@ type FixtureOptions = {
   passkeys?: unknown[];
   fences?: unknown[];
   holder?: boolean;
+  otherMethod?: boolean;
   tombstones?: unknown[];
 };
 
@@ -107,6 +108,7 @@ function fixture(options: FixtureOptions = {}) {
                   passkeys: options.passkeys ?? [],
                   fences: options.fences ?? [],
                   holder: options.holder ?? false,
+                  otherMethod: options.otherMethod ?? false,
                 }
               : {
                   pending: options.pending ?? [],
@@ -313,6 +315,11 @@ describe('account import transaction locks and readiness queries', () => {
       { outcome: 'refused', error: 'email_taken' },
     ],
     [
+      'email sign-in method held by another account',
+      { otherMethod: true },
+      { outcome: 'refused', error: 'email_taken' },
+    ],
+    [
       'newer pre-lock tombstone',
       {
         tombstones: [
@@ -346,6 +353,14 @@ describe('account import transaction locks and readiness queries', () => {
       'identity collision',
       { known: [{ subject: OTHER_SUBJECT, provider: 'github', key: 'x', ref: null }] },
       { outcome: 'refused', error: 'identity_taken' },
+    ],
+    [
+      'email sign-in method collision ahead of identity collision',
+      {
+        otherMethod: true,
+        known: [{ subject: OTHER_SUBJECT, provider: 'github', key: 'x', ref: null }],
+      },
+      { outcome: 'refused', error: 'email_taken' },
     ],
     [
       'passkey collision',
@@ -520,6 +535,10 @@ describe('account import consolidated pre-write queries', () => {
     expect(sql).toContain(
       'SELECT 1 FROM "uts"."accounts" WHERE "uts"."accounts"."primary_email" = $7'
     );
+    expect(sql).toContain(
+      'SELECT 1 FROM "uts"."sign_in_methods" WHERE "uts"."sign_in_methods"."provider" = \'email\' AND "uts"."sign_in_methods"."provider_subject" = $8'
+    );
+    expect(sql).toContain('AS "otherMethod"');
     expect(params).toEqual([
       SUBJECT,
       EMAIL,
@@ -527,6 +546,7 @@ describe('account import consolidated pre-write queries', () => {
       'provider-subject-1',
       [passkeyBytes],
       SUBJECT,
+      EMAIL,
       EMAIL,
     ]);
   });
@@ -548,6 +568,7 @@ describe('account import consolidated pre-write queries', () => {
     expect(sql).not.toContain('credential_removal_fences');
     expect(sql).not.toContain('AS "fences"');
     expect(sql).not.toContain('AS "holder"');
+    expect(sql).not.toContain('AS "otherMethod"');
     expect(params).toEqual([SUBJECT, EMAIL, 'github', 'provider-subject-1', [passkeyBytes]]);
   });
 

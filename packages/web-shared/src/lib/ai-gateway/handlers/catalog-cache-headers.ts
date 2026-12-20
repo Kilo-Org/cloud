@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { NextResponse } from 'next/server';
+import { requestCountryCode } from '../custom-llm/country-deny-list';
 
 /**
  * Cache directives for the public model catalog routes.
@@ -67,14 +68,86 @@ interface SerializedCatalogBody {
   contentLength: string;
   etag: string;
   expiresAt: number;
+  revisionKey?: string;
+  bodyId?: number;
 }
 
-type CatalogBodyKey = string | object;
+interface CatalogCacheKey {
+  key: string;
+  revisionKey?: string;
+  bodyId?: number;
+}
+
+const objectIds = new WeakMap<object, number>();
+let nextObjectId = 1;
+
+function objectIdOf(object: object): number {
+  let id = objectIds.get(object);
+  if (id === undefined) {
+    id = nextObjectId++;
+    objectIds.set(object, id);
+  }
+  return id;
+}
+
+/**
+ * Builds a stable cache revision token from snapshot objects and primitives.
+ * Objects are identified by reference so callers can include cached snapshots
+ * without serializing or hashing them.
+ */
+export function catalogRevisionKey(...parts: readonly unknown[]): string {
+  let key = '';
+  for (let index = 0; index < parts.length; index++) {
+    if (index > 0) key += '\u0000';
+    const part = parts[index];
+    if (typeof part === 'object' && part !== null) {
+      key += `o:${objectIdOf(part)}`;
+    } else if (typeof part === 'string') {
+      key += `s:${part.length}:${part}`;
+    } else {
+      key += `v:${typeof part}:${String(part)}`;
+    }
+  }
+  return key;
+}
 
 // Segmented LRU: first-seen bodies enter probation so one-shot bodies cannot
 // evict actively reused snapshots, which are promoted to protected.
-const probationCache = new Map<CatalogBodyKey, SerializedCatalogBody>();
-const protectedCache = new Map<CatalogBodyKey, SerializedCatalogBody>();
+const probationCache = new Map<string, SerializedCatalogBody>();
+const protectedCache = new Map<string, SerializedCatalogBody>();
+
+function revisionKeyReferencesObject(revisionKey: string, objectId: number): boolean {
+  const target = `o:${objectId}`;
+  let index = 0;
+  while (index < revisionKey.length) {
+    if (revisionKey.startsWith('s:', index)) {
+      const colon = revisionKey.indexOf(':', index + 2);
+      if (colon === -1) return false;
+      const length = Number(revisionKey.slice(index + 2, colon));
+      if (!Number.isSafeInteger(length) || length < 0) return false;
+      index = colon + 1 + length;
+    } else {
+      const end = revisionKey.indexOf('\u0000', index);
+      const segment = revisionKey.slice(index, end === -1 ? revisionKey.length : end);
+      if (segment === target) return true;
+      index = end === -1 ? revisionKey.length : end;
+    }
+    if (index < revisionKey.length) {
+      if (revisionKey[index] !== '\u0000') return false;
+      index++;
+    }
+  }
+  return false;
+}
+
+function pruneExpiredResponseCache(now: number): void {
+  for (const [key, entry] of probationCache) {
+    if (entry.expiresAt <= now) probationCache.delete(key);
+  }
+  for (const [key, entry] of protectedCache) {
+    if (entry.expiresAt <= now) protectedCache.delete(key);
+  }
+}
 
 function trimResponseCache(): void {
   while (probationCache.size + protectedCache.size > CATALOG_RESPONSE_CACHE_MAX_ENTRIES) {
@@ -85,7 +158,7 @@ function trimResponseCache(): void {
   }
 }
 
-function readResponseCache(key: CatalogBodyKey): SerializedCatalogBody | undefined {
+function readResponseCache(key: string): SerializedCatalogBody | undefined {
   const now = Date.now();
   const protectedEntry = protectedCache.get(key);
   if (protectedEntry !== undefined) {
@@ -117,9 +190,10 @@ function readResponseCache(key: CatalogBodyKey): SerializedCatalogBody | undefin
   return probationEntry;
 }
 
-function writeResponseCache(key: CatalogBodyKey, entry: SerializedCatalogBody): void {
+function writeResponseCache(key: string, entry: SerializedCatalogBody, now: number): void {
   probationCache.delete(key);
   protectedCache.delete(key);
+  pruneExpiredResponseCache(now);
   probationCache.set(key, entry);
   trimResponseCache();
 }
@@ -134,20 +208,59 @@ export function invalidateCatalogResponseCache(target?: string | object): void {
     protectedCache.clear();
     return;
   }
-  probationCache.delete(target);
-  protectedCache.delete(target);
+  const bodyId = typeof target === 'object' ? objectIds.get(target) : undefined;
+  for (const cache of [probationCache, protectedCache]) {
+    for (const [key, entry] of cache) {
+      const matches =
+        typeof target === 'string'
+          ? entry.revisionKey === target
+          : bodyId !== undefined &&
+            (entry.bodyId === bodyId ||
+              (entry.revisionKey !== undefined &&
+                revisionKeyReferencesObject(entry.revisionKey, bodyId)));
+      if (matches) cache.delete(key);
+    }
+  }
+}
+
+function requestCacheRoute(request: Request | undefined): string {
+  if (request === undefined) return '';
+  try {
+    const url = new URL(request.url);
+    return `${url.pathname}${url.search}`;
+  } catch {
+    return request.url;
+  }
+}
+
+function cacheKeySegment(value: string): string {
+  return `${value.length}:${value}`;
 }
 
 function sharedCacheKey(
   cacheScope: CatalogCacheScope,
   status: number,
   body: unknown,
-  revisionKey: string | undefined
-): CatalogBodyKey | undefined {
+  request: Request | undefined,
+  revisionKey: string | undefined,
+  cacheRoute: string | undefined
+): CatalogCacheKey | undefined {
   if (status !== 200) return undefined;
   if (cacheScope !== 'shared' && cacheScope !== 'sharedByCountry') return undefined;
-  if (revisionKey !== undefined) return revisionKey;
-  return typeof body === 'object' && body !== null ? body : undefined;
+
+  const route = cacheRoute ?? requestCacheRoute(request);
+  const country =
+    cacheScope === 'sharedByCountry' ? (requestCountryCode(request?.headers) ?? '') : '';
+  const namespace = `${cacheKeySegment(cacheScope)}\u0000${cacheKeySegment(country)}\u0000${cacheKeySegment(route)}`;
+
+  if (revisionKey !== undefined) {
+    return { key: `${namespace}\u0000revision:${cacheKeySegment(revisionKey)}`, revisionKey };
+  }
+  if (typeof body === 'object' && body !== null) {
+    const bodyId = objectIdOf(body);
+    return { key: `${namespace}\u0000body:${bodyId}`, bodyId };
+  }
+  return undefined;
 }
 
 /**
@@ -173,6 +286,8 @@ export function catalogJsonResponse<T = unknown>(
     status?: number;
     headers?: Record<string, string>;
     allowNotModified?: boolean;
+    /** Stable route identifier; defaults to the request path when omitted. */
+    cacheRoute?: string;
     /** Identifies the catalog revision when `body` is rebuilt per request. */
     revisionKey?: string;
   }
@@ -182,8 +297,15 @@ export function catalogJsonResponse<T = unknown>(
     options.allowNotModified ?? (cacheScope !== 'perCaller' && status === 200);
   const needsEtag = cacheScope !== 'perCaller' || allowNotModified;
 
-  const cacheKey = sharedCacheKey(cacheScope, status, body, options.revisionKey);
-  const cached = cacheKey === undefined ? undefined : readResponseCache(cacheKey);
+  const cacheKey = sharedCacheKey(
+    cacheScope,
+    status,
+    body,
+    request,
+    options.revisionKey,
+    options.cacheRoute
+  );
+  const cached = cacheKey === undefined ? undefined : readResponseCache(cacheKey.key);
   let payload: string;
   let contentLength: string;
   let etag: string | undefined;
@@ -197,12 +319,19 @@ export function catalogJsonResponse<T = unknown>(
     if (needsEtag) {
       etag = catalogEtag(payload);
       if (cacheKey !== undefined) {
-        writeResponseCache(cacheKey, {
-          payload,
-          contentLength,
-          etag,
-          expiresAt: Date.now() + CATALOG_RESPONSE_CACHE_TTL_MS,
-        });
+        const now = Date.now();
+        writeResponseCache(
+          cacheKey.key,
+          {
+            payload,
+            contentLength,
+            etag,
+            expiresAt: now + CATALOG_RESPONSE_CACHE_TTL_MS,
+            revisionKey: cacheKey.revisionKey,
+            bodyId: cacheKey.bodyId,
+          },
+          now
+        );
       }
     }
   }

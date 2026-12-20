@@ -85,7 +85,10 @@ export async function handleProvidersRequest(request?: Request): Promise<NextRes
         { cacheScope: 'perCaller', status: 500 }
       );
     }
-    return catalogJsonResponse(request, responseBody, { cacheScope: 'shared' });
+    return catalogJsonResponse(request, responseBody, {
+      cacheScope: 'shared',
+      cacheRoute: 'openrouter/providers',
+    });
   } catch (error) {
     captureException(error, {
       tags: { endpoint: 'openrouter/providers' },

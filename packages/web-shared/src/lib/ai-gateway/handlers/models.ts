@@ -23,6 +23,7 @@ import {
 } from '@kilocode/web-shared/lib/model-stats/enkrypt';
 import {
   catalogJsonResponse,
+  catalogRevisionKey,
   hasNonAnonymousAuthorization,
   withoutHeadBody,
   type CatalogCacheScope,
@@ -32,16 +33,24 @@ async function modelResponse(
   request: Request,
   response: OpenRouterModelsResponse,
   cacheScope: CatalogCacheScope,
-  fromDb: ModelStatsLoadClient
+  fromDb: ModelStatsLoadClient,
+  revisionParts?: readonly unknown[]
 ) {
   const snapshot = await getEnkryptBenchmarks({ fromDb });
+  // A caller that does not pass the stable input snapshots gets the response
+  // itself as its revision, never an empty list that would collide.
+  const stableParts = revisionParts && revisionParts.length > 0 ? revisionParts : [response];
+  const revisionKey =
+    cacheScope === 'shared' || cacheScope === 'sharedByCountry'
+      ? catalogRevisionKey('openrouter/models', ...stableParts, snapshot)
+      : undefined;
   return catalogJsonResponse(
     request,
     {
       ...response,
       data: publishEnkryptModels(response.data, snapshot),
     },
-    { cacheScope }
+    { cacheScope, cacheRoute: 'openrouter/models', revisionKey }
   );
 }
 
@@ -137,16 +146,28 @@ export async function handleModelsRequest(
       if (!Array.isArray(data.data)) {
         // The passed-through body belongs to the catalog for this request
         // country, so it carries the same directive as the catalog response.
-        return catalogJsonResponse(request, data, { cacheScope: publicScope });
+        return catalogJsonResponse(request, data, {
+          cacheScope: publicScope,
+          cacheRoute: 'openrouter/models',
+          revisionKey:
+            publicScope === 'perCaller' ? undefined : catalogRevisionKey('openrouter/models', data),
+        });
       }
-      const models = await addAutoRoutingModels(await withoutUnservableByokOnlyModels(data.data));
+      const revisionParts: unknown[] = [];
+      const visibleModels = await withoutUnservableByokOnlyModels(
+        data.data,
+        undefined,
+        revisionParts
+      );
+      const models = await addAutoRoutingModels(visibleModels, revisionParts);
       return await modelResponse(
         request,
         {
           data: appendLocalFakeDeterministicCatalogModels(models),
         },
         publicScope,
-        readDb
+        readDb,
+        [data.data, ...revisionParts]
       );
     }
 

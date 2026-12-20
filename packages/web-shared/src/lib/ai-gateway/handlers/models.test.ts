@@ -505,6 +505,63 @@ describe('GET /api/openrouter/models', () => {
     await expect(response.json()).resolves.toEqual({ data: [allowedModel] });
   });
 
+  test('reuses the serialized public catalog for repeated requests with the same snapshot', async () => {
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+
+    const first = await handleModelsRequest(request());
+    const second = await handleModelsRequest(request());
+
+    expect(second.headers.get('ETag')).toBe(first.headers.get('ETag'));
+    expect(stringifySpy).toHaveBeenCalledTimes(1);
+    stringifySpy.mockRestore();
+  });
+
+  test('misses the serialized cache when the catalog snapshot changes with the same Enkrypt snapshot', async () => {
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+    const snapshot = { 'public/model': { score: 1 } };
+    mockedGetEnkryptBenchmarks.mockResolvedValue(snapshot as never);
+    mockedGetEnhancedOpenRouterModels.mockResolvedValue({ data: [makeModel('public/model')] });
+    const first = await handleModelsRequest(request());
+
+    mockedGetEnhancedOpenRouterModels.mockResolvedValue({ data: [makeModel('public/new-model')] });
+    const second = await handleModelsRequest(request());
+
+    expect(second.headers.get('ETag')).not.toBe(first.headers.get('ETag'));
+    await expect(second.json()).resolves.toEqual({ data: [makeModel('public/new-model')] });
+    expect(stringifySpy).toHaveBeenCalledTimes(2);
+    stringifySpy.mockRestore();
+  });
+
+  test('misses the serialized cache when auto-routing state changes with the same catalog snapshot', async () => {
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+    const autoModel = makeModel('kilo-auto/efficient');
+    const firstTarget = makeModel('google/gemini-2.5-flash');
+    const secondTarget = makeModel('openai/gpt-5.4-mini');
+    mockedGetEnhancedOpenRouterModels.mockResolvedValue({
+      data: [autoModel, firstTarget, secondTarget],
+    });
+    mockedGetCachedRoutingTable.mockResolvedValue({
+      routes: { 'implementation/code_generation': [{ model: firstTarget.id }] },
+    } as never);
+    const first = await handleModelsRequest(request());
+
+    mockedGetCachedRoutingTable.mockResolvedValue({
+      routes: { 'implementation/code_generation': [{ model: secondTarget.id }] },
+    } as never);
+    const second = await handleModelsRequest(request());
+
+    expect(second.headers.get('ETag')).not.toBe(first.headers.get('ETag'));
+    await expect(second.json()).resolves.toEqual({
+      data: [
+        { ...autoModel, autoRouting: { models: [secondTarget.id] } },
+        firstTarget,
+        secondTarget,
+      ],
+    });
+    expect(stringifySpy).toHaveBeenCalledTimes(2);
+    stringifySpy.mockRestore();
+  });
+
   test('returns 304 for a matching If-None-Match and keeps the public headers', async () => {
     const initial = await handleModelsRequest(request());
     const etag = initial.headers.get('ETag') ?? '';

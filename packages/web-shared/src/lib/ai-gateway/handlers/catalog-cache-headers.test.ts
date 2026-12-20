@@ -4,6 +4,7 @@ import {
   CATALOG_RESPONSE_CACHE_MAX_ENTRIES,
   CATALOG_RESPONSE_CACHE_TTL_MS,
   catalogJsonResponse,
+  catalogRevisionKey,
   invalidateCatalogResponseCache,
 } from './catalog-cache-headers';
 
@@ -99,6 +100,99 @@ describe('catalogJsonResponse', () => {
     await expect(perCallerAgain.json()).resolves.toEqual({ data: ['personal-2'] });
     expect(stringifySpy).toHaveBeenCalledTimes(3);
     expect(hashSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test('namespaces cached revisions by scope, country, and route', async () => {
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+    const sharedBody = { data: ['shared'] };
+    const usBody = { data: ['us'] };
+    const cuBody = { data: ['cu'] };
+    const otherRouteBody = { data: ['other'] };
+
+    const shared = catalogJsonResponse(request(), sharedBody, {
+      cacheScope: 'shared',
+      revisionKey: 'revision-1',
+    });
+    const us = catalogJsonResponse(request({ 'x-vercel-ip-country': 'us' }), usBody, {
+      cacheScope: 'sharedByCountry',
+      revisionKey: 'revision-1',
+    });
+    const cu = catalogJsonResponse(request({ 'x-vercel-ip-country': 'cu' }), cuBody, {
+      cacheScope: 'sharedByCountry',
+      revisionKey: 'revision-1',
+    });
+    const otherRoute = catalogJsonResponse(
+      new Request('https://example.test/api/v1/other'),
+      otherRouteBody,
+      { cacheScope: 'shared', revisionKey: 'revision-1' }
+    );
+
+    expect(stringifySpy).toHaveBeenCalledTimes(4);
+    await expect(shared.json()).resolves.toEqual(sharedBody);
+    await expect(us.json()).resolves.toEqual(usBody);
+    await expect(cu.json()).resolves.toEqual(cuBody);
+    await expect(otherRoute.json()).resolves.toEqual(otherRouteBody);
+
+    catalogJsonResponse(request({ 'x-vercel-ip-country': 'US' }), usBody, {
+      cacheScope: 'sharedByCountry',
+      revisionKey: 'revision-1',
+    });
+    catalogJsonResponse(request(), sharedBody, {
+      cacheScope: 'shared',
+      cacheRoute: 'route-a',
+      revisionKey: 'revision-1',
+    });
+    catalogJsonResponse(request(), sharedBody, {
+      cacheScope: 'shared',
+      cacheRoute: 'route-b',
+      revisionKey: 'revision-1',
+    });
+    expect(stringifySpy).toHaveBeenCalledTimes(6);
+  });
+
+  test('namespaces body-identity entries by scope and country', () => {
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+    const body = { data: ['same'] };
+
+    catalogJsonResponse(request(), body, { cacheScope: 'shared' });
+    catalogJsonResponse(request(), body, { cacheScope: 'sharedByCountry' });
+    catalogJsonResponse(request({ 'x-vercel-ip-country': 'US' }), body, {
+      cacheScope: 'sharedByCountry',
+    });
+
+    expect(stringifySpy).toHaveBeenCalledTimes(3);
+  });
+
+  test('prunes expired entries during writes so they do not hold protected capacity', () => {
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+    let now = 1_700_000_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+
+    const bodies = Array.from({ length: CATALOG_RESPONSE_CACHE_MAX_ENTRIES }, (_, index) => ({
+      index,
+    }));
+    for (const body of bodies) {
+      catalogJsonResponse(request(), body, { cacheScope: 'shared' });
+    }
+    // Promote entries into the protected segment before the TTL passes.
+    for (const body of bodies) {
+      catalogJsonResponse(request(), body, { cacheScope: 'shared' });
+    }
+    expect(stringifySpy).toHaveBeenCalledTimes(CATALOG_RESPONSE_CACHE_MAX_ENTRIES);
+
+    now += CATALOG_RESPONSE_CACHE_TTL_MS;
+    const fresh = Array.from({ length: CATALOG_RESPONSE_CACHE_MAX_ENTRIES }, (_, index) => ({
+      fresh: index,
+    }));
+    for (const body of fresh) {
+      catalogJsonResponse(request(), body, { cacheScope: 'shared' });
+    }
+    expect(stringifySpy).toHaveBeenCalledTimes(CATALOG_RESPONSE_CACHE_MAX_ENTRIES * 2);
+
+    for (const body of fresh) {
+      catalogJsonResponse(request(), body, { cacheScope: 'shared' });
+    }
+    expect(stringifySpy).toHaveBeenCalledTimes(CATALOG_RESPONSE_CACHE_MAX_ENTRIES * 2);
   });
 
   test('serializes fresh payloads for new object references and revision keys', () => {
@@ -206,5 +300,20 @@ describe('catalogJsonResponse', () => {
     invalidateCatalogResponseCache('revision-a');
     catalogJsonResponse(request(), body, { cacheScope: 'shared', revisionKey: 'revision-a' });
     expect(stringifySpy).toHaveBeenCalledTimes(5);
+  });
+
+  test('invalidates revision-keyed entries by any revision component object', () => {
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+    const snapshot = { data: [1] };
+    const body = { data: [2] };
+    const revisionKey = catalogRevisionKey('openrouter/models', snapshot);
+
+    catalogJsonResponse(request(), body, { cacheScope: 'shared', revisionKey });
+    catalogJsonResponse(request(), body, { cacheScope: 'shared', revisionKey });
+    expect(stringifySpy).toHaveBeenCalledTimes(1);
+
+    invalidateCatalogResponseCache(snapshot);
+    catalogJsonResponse(request(), body, { cacheScope: 'shared', revisionKey });
+    expect(stringifySpy).toHaveBeenCalledTimes(2);
   });
 });

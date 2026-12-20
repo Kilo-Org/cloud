@@ -111,9 +111,13 @@ export function ComputeChargesView({
   }));
   const payer =
     scope.kind === 'personal' ? t('usage.compute.payerPersonal') : t('common.organization');
-  // A failed background refetch keeps the rows already on screen; the error
-  // view replaces the body only when there is nothing loaded to show.
-  const errorView = error === null || data !== undefined ? null : selectUsageErrorView(error);
+  // A retryable background refetch failure keeps the rows already on screen;
+  // a terminal one (the resource is gone or access ended) replaces them.
+  const selectedError = error === null ? null : selectUsageErrorView(error);
+  const errorView =
+    selectedError !== null && (data === undefined || !selectedError.showRetry)
+      ? selectedError
+      : null;
   const loading = errorView === null && data === undefined;
   const empty = data?.rows.length === 0;
   // Pagination belongs to a loaded list: an error or an empty first page has

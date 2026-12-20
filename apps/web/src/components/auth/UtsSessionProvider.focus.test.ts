@@ -20,7 +20,7 @@
  */
 import { createRequire } from 'node:module';
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
-import React, { act, createElement } from 'react';
+import React, { act, createElement, useState } from 'react';
 import { SessionContext, type SessionContextValue } from 'next-auth/react';
 import type { Session } from 'next-auth';
 import {
@@ -60,12 +60,12 @@ function viewerAnswer(email = 'person@example.com'): Response {
   return Response.json({ id: 'u1', google_user_name: 'Person', google_user_email: email });
 }
 
-function signedInAnswer(): Response {
+function signedInAnswer(expires = '2026-12-27T00:00:00.000Z'): Response {
   return new Response(
     JSON.stringify({
       status: 'signed_in',
       family: 'uts',
-      expires: '2026-12-27T00:00:00.000Z',
+      expires,
       isNewUser: false,
     }),
     { status: 200 }
@@ -95,6 +95,12 @@ function SessionProbe() {
     { 'data-testid': 'probe', 'data-status': viewer.status, 'data-mode': mode },
     viewer.email ?? 'no identity'
   );
+}
+
+function DeferredUserProbe({ gate }: { gate: { open?: () => void } }) {
+  const [shown, setShown] = useState(false);
+  gate.open = () => setShown(true);
+  return shown ? createElement(UserProbe) : null;
 }
 
 function UserProbe() {
@@ -213,6 +219,13 @@ describe('UtsSessionProvider revalidation', () => {
       loading: node.getAttribute('data-loading') ?? '',
       text: node.textContent ?? '',
     };
+  }
+
+  /** Query notifications use `setTimeout(0)`, so flushing advances the fake clock by a few ms. */
+  async function flush() {
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(1);
+    });
   }
 
   /** Query notifications use `setTimeout(0)`, so flushing advances the fake clock by a few ms. */
@@ -371,6 +384,7 @@ describe('UtsSessionProvider revalidation', () => {
       focusManager.setFocused(true);
     });
     await settle(() => requested.length === 2, 'the stale focus refetch');
+    await flush();
     expect(probe()).toEqual({ status: 'authenticated', text: 'person@example.com' });
     expect(userProbe()).toMatchObject({
       state: 'user',
@@ -383,6 +397,7 @@ describe('UtsSessionProvider revalidation', () => {
       await jest.advanceTimersByTimeAsync(5);
     });
     await settle(() => viewerReads === 2, 'the next viewer request');
+    await flush();
     expect(probe()).toEqual({ status: 'authenticated', text: 'person@example.com' });
     expect(userProbe()).toMatchObject({
       state: 'user',
@@ -400,6 +415,78 @@ describe('UtsSessionProvider revalidation', () => {
       state: 'user',
       loading: 'false',
       text: 'next@example.com',
+    });
+  });
+
+  test('a newly mounted user consumer keeps the retained viewer during revalidation', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const staleCheck = Promise.withResolvers<Response>();
+    const gate: { open?: () => void } = {};
+    answerInOrder(signedInAnswer, () => staleCheck.promise);
+    await mount(createElement(DeferredUserProbe, { gate }));
+    expect(probe()).toEqual({ status: 'authenticated', text: 'person@example.com' });
+
+    await act(async () => {
+      jest.advanceTimersByTime(61_000);
+    });
+    await act(async () => {
+      focusManager.setFocused(false);
+    });
+    await act(async () => {
+      focusManager.setFocused(true);
+    });
+    await settle(() => requested.length === 2, 'the stale focus refetch');
+    await flush();
+    await act(async () => {
+      gate.open?.();
+    });
+
+    expect(probe()).toEqual({ status: 'authenticated', text: 'person@example.com' });
+    expect(userProbe()).toMatchObject({
+      state: 'user',
+      loading: 'false',
+      text: 'person@example.com',
+    });
+  });
+
+  test('does not retain the previous identity across a different signed-in session', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const nextViewer = Promise.withResolvers<Response>();
+    let viewerReads = 0;
+    answerInOrder(signedInAnswer, () => signedInAnswer('2026-12-28T00:00:00.000Z'));
+    readViewer = () => {
+      viewerReads += 1;
+      return viewerReads === 1 ? viewerAnswer() : nextViewer.promise;
+    };
+    await mount(createElement(UserProbe));
+    expect(probe()).toEqual({ status: 'authenticated', text: 'person@example.com' });
+
+    await act(async () => {
+      jest.advanceTimersByTime(61_000);
+    });
+    await act(async () => {
+      focusManager.setFocused(false);
+    });
+    await act(async () => {
+      focusManager.setFocused(true);
+    });
+    await settle(() => viewerReads === 2, 'the next session viewer request');
+    await flush();
+
+    expect(probe()).toEqual({ status: 'authenticated', text: 'no identity' });
+    expect(userProbe()).toMatchObject({ state: 'undefined', loading: 'true', text: 'no user' });
+
+    await act(async () => {
+      nextViewer.resolve(viewerAnswer('other@example.com'));
+      await jest.advanceTimersByTimeAsync(25);
+    });
+    await settle(() => probe().text === 'other@example.com', 'the new account viewer answer');
+    expect(userProbe()).toMatchObject({
+      state: 'user',
+      loading: 'false',
+      text: 'other@example.com',
     });
   });
 
@@ -596,6 +683,7 @@ describe('UtsSessionProvider revalidation', () => {
     await act(async () => {
       await jest.advanceTimersByTimeAsync(1);
     });
+    expect(probe()).toEqual({ status: 'authenticated', text: 'no identity' });
     expect(userProbe()).toMatchObject({ state: 'undefined', loading: 'true', text: 'no user' });
 
     await act(async () => {

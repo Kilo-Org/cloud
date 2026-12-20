@@ -69,8 +69,13 @@ export function useUser(viewerAttempt?: string | null) {
   const seedReadOnly = active && attempt === null;
   const identityReset = active ? (uts.identityReset ?? 0) : 0;
   const viewerRetained = active ? (uts.viewerRetained ?? true) : true;
+  const viewerSession = active ? (uts.viewerSession ?? null) : null;
   const utsStatus = uts?.status;
-  const retainedViewer = useRef<{ user: ClientUser; identityReset: number } | null>(null);
+  const retainedViewer = useRef<{
+    user: ClientUser;
+    identityReset: number;
+    viewerSession: string | null;
+  } | null>(null);
 
   const query = useQuery({
     queryKey:
@@ -90,16 +95,30 @@ export function useUser(viewerAttempt?: string | null) {
       retainedViewer.current = null;
       return;
     }
-    if (retainedViewer.current !== null && retainedViewer.current.identityReset !== identityReset) {
+    if (
+      retainedViewer.current !== null &&
+      (retainedViewer.current.identityReset !== identityReset ||
+        retainedViewer.current.viewerSession !== viewerSession)
+    ) {
       retainedViewer.current = null;
     }
     if (attempt === null) return;
     if (query.data !== undefined) {
-      retainedViewer.current = query.data === null ? null : { user: query.data, identityReset };
+      retainedViewer.current =
+        query.data === null ? null : { user: query.data, identityReset, viewerSession };
     } else if (querySettled) {
       retainedViewer.current = null;
     }
-  }, [active, attempt, identityReset, query.data, querySettled, utsStatus, viewerRetained]);
+  }, [
+    active,
+    attempt,
+    identityReset,
+    query.data,
+    querySettled,
+    utsStatus,
+    viewerRetained,
+    viewerSession,
+  ]);
 
   if (!active) return query;
 
@@ -115,11 +134,12 @@ export function useUser(viewerAttempt?: string | null) {
     (uts.checkSettled === false || (uts.status === 'authenticated' && viewerRetained));
   const seedData = seedVisible ? queryClient.getQueryData<ClientUser | null>(['user']) : undefined;
   const retained =
-    uts.status === 'authenticated' &&
-    viewerRetained &&
-    retainedViewer.current !== null &&
-    retainedViewer.current.identityReset === identityReset
-      ? retainedViewer.current.user
+    uts.status === 'authenticated' && viewerRetained
+      ? retainedViewer.current !== null &&
+        retainedViewer.current.identityReset === identityReset &&
+        retainedViewer.current.viewerSession === viewerSession
+        ? retainedViewer.current.user
+        : uts.viewerUser
       : undefined;
 
   if (attempt !== null) {

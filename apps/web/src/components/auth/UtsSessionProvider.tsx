@@ -217,7 +217,11 @@ export function UtsSessionProvider({
   });
   const [seedRetired, setSeedRetired] = useState(false);
   const [identityReset, setIdentityReset] = useState(0);
-  const lastViewerUserRef = useRef<ClientUser | undefined>(undefined);
+  const lastViewerUserRef = useRef<{
+    user: ClientUser;
+    identityReset: number;
+    viewerSession: string;
+  } | null>(null);
 
   const retireSeededUser = useCallback(() => {
     setSeedRetired(true);
@@ -241,7 +245,7 @@ export function UtsSessionProvider({
       // The SSR seed and bare ['user'] fallback must not survive a peer sign-out: retire the
       // seed so bare useUser() consumers stop surfacing it before the new session check settles.
       retireSeededUser();
-      lastViewerUserRef.current = undefined;
+      lastViewerUserRef.current = null;
       setIdentityReset(reset => reset + 1);
       // Clear the active viewer query as well; the refetched session check below decides whether
       // a viewer attempt exists again, and its new attempt key cannot accept the old reply.
@@ -266,28 +270,55 @@ export function UtsSessionProvider({
   const viewer = useUser(enabled ? viewerAttempt : null);
   const viewerPending =
     viewerAttempt !== null && (viewer.isPending || viewer.fetchStatus === 'fetching');
+  // A fresh sign-in for another account gets a new verified expiry, so binding retention to it
+  // keeps the previous session's viewer identity from surfacing across the account change.
+  const viewerSession =
+    check?.kind === 'signed_in' ? `${check.signedIn.family}:${check.signedIn.expires}` : null;
   const viewerSettled =
     enabled && viewerAttempt !== null && !viewer.isPending && viewer.fetchStatus !== 'fetching';
   const resolvedViewerUser =
     enabled && viewerAttempt !== null && !viewerPending ? (viewer.data ?? undefined) : undefined;
+  const retained = lastViewerUserRef.current;
   const retainedViewerUser =
-    enabled && check?.kind === 'signed_in' && (viewerAttempt === null || viewerPending)
-      ? lastViewerUserRef.current
+    enabled &&
+    viewerSession !== null &&
+    (viewerAttempt === null || viewerPending) &&
+    retained !== null &&
+    retained.identityReset === identityReset &&
+    retained.viewerSession === viewerSession
+      ? retained.user
       : undefined;
   const viewerUser = resolvedViewerUser ?? retainedViewerUser;
 
   useEffect(() => {
+    if (
+      lastViewerUserRef.current !== null &&
+      (lastViewerUserRef.current.identityReset !== identityReset ||
+        lastViewerUserRef.current.viewerSession !== viewerSession)
+    ) {
+      lastViewerUserRef.current = null;
+    }
     if (!enabled || signedIn === null || (check !== undefined && check.kind !== 'signed_in')) {
-      lastViewerUserRef.current = undefined;
+      lastViewerUserRef.current = null;
       return;
     }
-    if (viewerAttempt === null) return;
+    if (viewerAttempt === null || viewerSession === null) return;
     if (viewer.data !== undefined) {
-      lastViewerUserRef.current = viewer.data ?? undefined;
+      lastViewerUserRef.current =
+        viewer.data === null ? null : { user: viewer.data, identityReset, viewerSession };
     } else if (viewerSettled) {
-      lastViewerUserRef.current = undefined;
+      lastViewerUserRef.current = null;
     }
-  }, [enabled, signedIn, check, viewer.data, viewerAttempt, viewerSettled]);
+  }, [
+    enabled,
+    signedIn,
+    check,
+    viewer.data,
+    viewerAttempt,
+    viewerSettled,
+    identityReset,
+    viewerSession,
+  ]);
 
   useEffect(() => {
     if (!enabled || data === undefined) return;
@@ -309,6 +340,8 @@ export function UtsSessionProvider({
     seedRetired,
     viewerRetained: check?.kind === 'signed_in',
     identityReset,
+    viewerSession,
+    viewerUser,
   };
   // One stable value per outcome, so identity consumers re-render only when it changes.
   const viewerState = useMemo<BrowserViewerState>(

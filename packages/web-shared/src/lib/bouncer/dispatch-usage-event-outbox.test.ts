@@ -14,9 +14,10 @@ import {
   dispatchDurableOutboxRow,
   type DurableOutboxConfig,
 } from '@kilocode/web-shared/lib/bouncer/outbox-dispatch';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { bouncer_usage_event_outbox } from '@kilocode/db/schema';
+import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
 
 jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
   __esModule: true,
@@ -30,7 +31,30 @@ jest.mock('@sentry/nextjs', () => ({
 
 const mockDeliver = jest.mocked(deliverUsageEventWireBody);
 
-async function insertPending(userId: string, requestId = randomUUID()) {
+type CapturedQuery = { text: string; params: unknown[] };
+
+function capturePoolQueries() {
+  const queries: CapturedQuery[] = [];
+  const original = pool.query.bind(pool);
+  const spy = jest.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
+    const [config, values] = args;
+    let text = '';
+    let params: unknown[] = [];
+    if (typeof config === 'string') {
+      text = config;
+      if (Array.isArray(values)) params = values;
+    } else {
+      const queryConfig = config as { text?: string; values?: unknown[] } | undefined;
+      text = queryConfig?.text ?? '';
+      params = Array.isArray(values) ? values : (queryConfig?.values ?? []);
+    }
+    queries.push({ text, params });
+    return (original as unknown as (...a: unknown[]) => unknown)(...args);
+  }) as unknown as typeof pool.query);
+  return { queries, restore: () => spy.mockRestore() };
+}
+
+async function insertPending(userId: string, requestId: string = randomUUID()) {
   await db.insert(bouncer_usage_event_outbox).values({
     request_id: requestId,
     user_id: userId,
@@ -123,6 +147,80 @@ describe('bouncer usage-event outbox delivery', () => {
 
     expect(summary.delivered).toBe(1);
     expect((await rowFor(requestId))?.status).toBe('delivered');
+  });
+
+  it('batches owner blocked-state lookups across a claimed batch', async () => {
+    for (let index = 0; index < 10; index += 1) {
+      await insertPending(`owner-batch-${index}`, `req-owner-batch-${index}`);
+    }
+    mockDeliver.mockResolvedValue({ delivered: true, status: 204 });
+
+    const capture = capturePoolQueries();
+    let summary: Awaited<ReturnType<typeof dispatchQueuedBouncerUsageEvents>>;
+    try {
+      summary = await dispatchQueuedBouncerUsageEvents({ limit: 10 });
+    } finally {
+      capture.restore();
+    }
+
+    expect(summary.delivered).toBe(10);
+    const ownerQueries = capture.queries.filter(query =>
+      query.text.includes('from "kilocode_users"')
+    );
+    expect(ownerQueries).toHaveLength(1);
+    expect(ownerQueries[0]?.text).toContain(' in (');
+    expect(ownerQueries[0]?.params).toHaveLength(10);
+  });
+
+  it('drops soft-deleted owners while delivering active and absent owners', async () => {
+    const deletedUser = await insertTestUser({ blocked_reason: createSoftDeletedBlockedReason() });
+    const activeUser = await insertTestUser();
+    const absentUserId = randomUUID();
+    const deletedRequest = await insertPending(deletedUser.id, 'req-deleted-owner');
+    await insertPending(activeUser.id, 'req-active-owner');
+    await insertPending(absentUserId, 'req-absent-owner');
+    mockDeliver.mockResolvedValue({ delivered: true, status: 204 });
+
+    const summary = await dispatchQueuedBouncerUsageEvents({ limit: 10 });
+
+    expect(summary.delivered).toBe(2);
+    expect(summary.failed).toBe(1);
+    expect(mockDeliver).toHaveBeenCalledTimes(2);
+    expect(await rowFor(deletedRequest)).toBeUndefined();
+    expect((await rowFor('req-active-owner'))?.status).toBe('delivered');
+    expect((await rowFor('req-absent-owner'))?.status).toBe('delivered');
+  });
+
+  it('skips the owner prefetch when the budget is exhausted before dispatching a claimed batch', async () => {
+    for (let index = 0; index < 3; index += 1) {
+      await insertPending(`owner-budget-${index}`, `req-owner-budget-${index}`);
+    }
+    mockDeliver.mockResolvedValue({ delivered: true, status: 204 });
+
+    let now = 1_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const queries: CapturedQuery[] = [];
+    const original = pool.query.bind(pool);
+    const querySpy = jest.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
+      const result = (original as unknown as (...a: unknown[]) => unknown)(...args);
+      const config = args[0];
+      const text =
+        typeof config === 'string' ? config : ((config as { text?: string })?.text ?? '');
+      queries.push({ text, params: [] });
+      if (text.includes('"next_attempt_at"') && text.includes("'pending'")) now += 1_000;
+      return result;
+    }) as unknown as typeof pool.query);
+    try {
+      const summary = await dispatchQueuedBouncerUsageEvents({ limit: 10, budgetMs: 50 });
+
+      expect(summary.claimed).toBe(3);
+      expect(summary.delivered).toBe(0);
+      expect(mockDeliver).not.toHaveBeenCalled();
+      expect(queries.filter(query => query.text.includes('from "kilocode_users"'))).toHaveLength(0);
+    } finally {
+      querySpy.mockRestore();
+      nowSpy.mockRestore();
+    }
   });
 });
 

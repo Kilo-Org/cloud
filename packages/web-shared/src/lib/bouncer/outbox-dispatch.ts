@@ -191,12 +191,18 @@ export async function dispatchDurableOutboxPass<Row extends OutboxRow, Body>(
         stoppedPayers,
       });
     } else {
+      const first = claimed[0];
+      if (first && Date.now() - startedAt >= budgetMs) {
+        logWarning(`Bouncer ${eventName} outbox pass hit its budget`, logFields(first, 'cron'));
+        break;
+      }
+      const ownerBlockedReasons = await prefetchOwnerBlockedReasons(claimed);
       for (const row of claimed) {
         if (Date.now() - startedAt >= budgetMs) {
           logWarning(`Bouncer ${eventName} outbox pass hit its budget`, logFields(row, 'cron'));
           break;
         }
-        counts[await dispatchDurableOutboxRow(row, 'cron', config)] += 1;
+        counts[await dispatchDurableOutboxRow(row, 'cron', config, ownerBlockedReasons)] += 1;
       }
     }
   }

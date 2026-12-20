@@ -436,9 +436,12 @@ export async function workflowGrantBinding(db: UtsDb, grantId: string): Promise<
     .select({
       accountId: workflowGrants.accountId,
       orgId: workflowGrants.orgId,
-      ssoConnectionId: workflowGrants.ssoConnectionId,
+      ssoConnectionId: sql<
+        string | null
+      >`coalesce(${workSources.ssoConnectionId}, ${workflowGrants.ssoConnectionId})`,
     })
     .from(workflowGrants)
+    .leftJoin(workSources, eq(workSources.grantId, workflowGrants.id))
     .where(eq(workflowGrants.id, grantId.toLowerCase()));
   return row ?? null;
 }
@@ -777,9 +780,16 @@ export async function readDiscordStreamTarget(
 /** The account and organization a bot-runtime run's work grant binds. */
 export async function botRunBinding(db: UtsDb, runId: string): Promise<OrgBinding | null> {
   const [row] = await db
-    .select({ accountId: workflowGrants.accountId, orgId: workflowGrants.orgId })
+    .select({
+      accountId: workflowGrants.accountId,
+      orgId: workflowGrants.orgId,
+      ssoConnectionId: sql<
+        string | null
+      >`coalesce(${workSources.ssoConnectionId}, ${workflowGrants.ssoConnectionId})`,
+    })
     .from(botRuntimeDelegations)
     .innerJoin(workflowGrants, eq(workflowGrants.id, botRuntimeDelegations.workGrantId))
+    .leftJoin(workSources, eq(workSources.grantId, workflowGrants.id))
     .where(sql`${botRuntimeDelegations.id} = ${runId}::uuid`);
   return row ?? null;
 }

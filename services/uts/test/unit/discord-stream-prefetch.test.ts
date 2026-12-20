@@ -311,12 +311,59 @@ describe('discord stream request prefetch', () => {
     expect(mocks.queries).toEqual([
       {
         from: 'bot_runtime_delegations',
-        joins: ['inner:workflow_grants'],
+        joins: ['inner:workflow_grants', 'left:work_sources'],
         conditionNames: expect.any(Array),
       },
     ]);
     expect(d.orgs).toHaveBeenCalledTimes(1);
     expect(mocks.registerDiscordStreamRun).toHaveBeenCalledTimes(1);
+  });
+
+  it('prefetches the original WorkOS connection authority for /register in parallel', async () => {
+    mocks.rows = [{ accountId: 'acc-1', orgId: ORG_ID, ssoConnectionId: 'conn_abc123' }];
+    const d = deps();
+    d.verify.mockResolvedValue({ status: 'verified', workload: 'cloud-agent-next' });
+    const connectionAuthority = {
+      outcome: 'ok' as const,
+      appOrganizationId: ORG_ID,
+      orgName: 'Acme',
+      workosOrganizationId: 'org_01HXYZ',
+      workosConnectionIds: ['conn_abc123'],
+      workosConnectionId: 'conn_abc123',
+      verifiedDomains: ['acme.example'],
+      enforcement: 'optional' as const,
+    };
+    d.sso.mockResolvedValue(connectionAuthority);
+
+    const response = await handleDiscordStream(
+      request('/internal/discord-stream/register', validBody('/internal/discord-stream/register')),
+      '/internal/discord-stream/register',
+      d.config,
+      d.connection,
+      d.ctx,
+      d.verify,
+      d.validateLink,
+      d.ports
+    );
+
+    expect(response.status).toBe(200);
+    expect(d.sso).toHaveBeenCalledWith({ kind: 'connection', workosConnectionId: 'conn_abc123' });
+    expect(mocks.registerDiscordStreamRun).toHaveBeenCalledWith(
+      expect.anything(),
+      'development',
+      expect.any(Object),
+      expect.anything(),
+      {
+        kind: 'ok',
+        appOrganizationId: ORG_ID,
+        orgName: 'Acme',
+        workosOrganizationId: 'org_01HXYZ',
+        workosConnectionIds: ['conn_abc123'],
+        workosConnectionId: 'conn_abc123',
+        verifiedDomains: ['acme.example'],
+        enforcement: 'optional',
+      }
+    );
   });
 
   it('refuses /register without a run binding before authority or transaction', async () => {
@@ -385,6 +432,53 @@ describe('discord stream request prefetch', () => {
       expect.any(Buffer),
       GRANT_ID,
       expect.anything(),
+      null,
+      { runId: RUN_ID, payerId: 'acc-1', payerOrg: ORG_ID }
+    );
+  });
+
+  it('prefetches and verifies the original WorkOS connection authority for /issue', async () => {
+    mocks.rows = [
+      {
+        ...TARGET,
+        ssoConnectionId: 'conn_abc123',
+        ssoOrganizationId: 'org_01HXYZ',
+      },
+    ];
+    const d = deps();
+    d.verify.mockResolvedValue({ status: 'verified', workload: 'web' });
+    d.sso.mockResolvedValue({
+      outcome: 'ok',
+      appOrganizationId: ORG_ID,
+      orgName: 'Acme',
+      workosOrganizationId: 'org_01HXYZ',
+      workosConnectionIds: ['conn_abc123'],
+      workosConnectionId: 'conn_abc123',
+      verifiedDomains: ['acme.example'],
+      enforcement: 'optional',
+    });
+
+    const response = await handleDiscordStream(
+      request('/internal/discord-stream/issue', validBody('/internal/discord-stream/issue')),
+      '/internal/discord-stream/issue',
+      d.config,
+      d.connection,
+      d.ctx,
+      d.verify,
+      d.validateLink,
+      d.ports
+    );
+
+    expect(response.status).toBe(200);
+    expect(d.sso).toHaveBeenCalledWith({ kind: 'connection', workosConnectionId: 'conn_abc123' });
+    expect(mocks.issueDiscordStreamTicket).toHaveBeenCalledWith(
+      expect.anything(),
+      'development',
+      REF,
+      expect.any(Buffer),
+      GRANT_ID,
+      expect.anything(),
+      expect.objectContaining({ kind: 'ok', workosConnectionIds: ['conn_abc123'] }),
       { runId: RUN_ID, payerId: 'acc-1', payerOrg: ORG_ID }
     );
   });
@@ -451,6 +545,51 @@ describe('discord stream request prefetch', () => {
     expect(d.orgs).toHaveBeenCalledTimes(1);
     expect(d.validateLink).toHaveBeenCalledTimes(1);
     expect(mocks.redeemDiscordStreamTicket).toHaveBeenCalledTimes(1);
+  });
+
+  it('prefetches and verifies the original WorkOS connection authority for /redeem', async () => {
+    mocks.rows = [
+      {
+        ...TARGET,
+        ssoConnectionId: 'conn_abc123',
+        ssoOrganizationId: 'org_01HXYZ',
+      },
+    ];
+    const d = deps();
+    d.verify.mockResolvedValue({ status: 'verified', workload: 'cloud-agent-next' });
+    d.sso.mockResolvedValue({
+      outcome: 'ok',
+      appOrganizationId: ORG_ID,
+      orgName: 'Acme',
+      workosOrganizationId: 'org_01HXYZ',
+      workosConnectionIds: ['conn_abc123'],
+      workosConnectionId: 'conn_abc123',
+      verifiedDomains: ['acme.example'],
+      enforcement: 'optional',
+    });
+
+    const response = await handleDiscordStream(
+      request('/internal/discord-stream/redeem', validBody('/internal/discord-stream/redeem')),
+      '/internal/discord-stream/redeem',
+      d.config,
+      d.connection,
+      d.ctx,
+      d.verify,
+      d.validateLink,
+      d.ports
+    );
+
+    expect(response.status).toBe(200);
+    expect(d.sso).toHaveBeenCalledWith({ kind: 'connection', workosConnectionId: 'conn_abc123' });
+    expect(mocks.redeemDiscordStreamTicket).toHaveBeenCalledWith(
+      expect.anything(),
+      'development',
+      expect.any(Buffer),
+      RUN_ID,
+      GRANT_ID,
+      expect.anything(),
+      expect.objectContaining({ kind: 'ok', workosConnectionIds: ['conn_abc123'] })
+    );
   });
 
   it('refuses /redeem for non-live tickets before authority or transaction', async () => {

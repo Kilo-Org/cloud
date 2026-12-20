@@ -14,7 +14,11 @@ import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/er
 import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
 import { botRunBinding, readDiscordStreamTarget } from '../sso-authority/prefetch';
-import { resolveOrgAuthorityOrNull, type AuthorityPorts } from '../sso-authority/ports';
+import {
+  resolveOrgAuthorityOrNull,
+  ssoAuthorityForConnection,
+  type AuthorityPorts,
+} from '../sso-authority/ports';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import { randomCredential, sha256 } from '../token/credentials';
 import {
@@ -55,14 +59,16 @@ export async function handleDiscordStream(
           );
           if (binding === null) return invalid();
           session.release();
-          const authority = await resolveOrgAuthorityOrNull(
-            ports,
-            binding.accountId,
-            binding.orgId
-          );
+          const connectionId = binding.ssoConnectionId ?? null;
+          const [authority, sessionSso] = await Promise.all([
+            resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId),
+            connectionId === null
+              ? Promise.resolve(null)
+              : ssoAuthorityForConnection(ports.sso, connectionId),
+          ]);
           const reference = await session.access(store =>
             store.transaction(tx =>
-              registerDiscordStreamRun(tx, environment, input.data, authority)
+              registerDiscordStreamRun(tx, environment, input.data, authority, sessionSso)
             )
           );
           return reference ? jsonResponse({ reference }, 200) : invalid();
@@ -76,12 +82,14 @@ export async function handleDiscordStream(
           );
           if (target === null) return invalid();
           session.release();
-          const authority = await resolveOrgAuthorityOrNull(
-            ports,
-            target.subject,
-            target.organizationId
-          );
-          const link = verifyDiscordStreamTarget(target, authority);
+          const connectionId = target.ssoConnectionId ?? null;
+          const [authority, sessionSso] = await Promise.all([
+            resolveOrgAuthorityOrNull(ports, target.subject, target.organizationId),
+            connectionId === null
+              ? Promise.resolve(null)
+              : ssoAuthorityForConnection(ports.sso, connectionId),
+          ]);
+          const link = verifyDiscordStreamTarget(target, authority, sessionSso);
           if (!link) return invalid();
           const valid = await validateLink(BotRuntimeLinkSchema.parse(link));
           if (valid !== 'valid') return valid === 'invalid' ? invalid() : temporarilyUnavailable();
@@ -89,11 +97,20 @@ export async function handleDiscordStream(
           const hash = byteaParameter(await sha256(ticket));
           const accepted = await session.access(store =>
             store.transaction(tx =>
-              issueDiscordStreamTicket(tx, environment, reference, hash, link.grantId, authority, {
-                runId: target.runId,
-                payerId: target.payerId,
-                payerOrg: target.payerOrg,
-              })
+              issueDiscordStreamTicket(
+                tx,
+                environment,
+                reference,
+                hash,
+                link.grantId,
+                authority,
+                sessionSso,
+                {
+                  runId: target.runId,
+                  payerId: target.payerId,
+                  payerOrg: target.payerOrg,
+                }
+              )
             )
           );
           return accepted ? jsonResponse({ ticket }, 200) : invalid();
@@ -110,12 +127,14 @@ export async function handleDiscordStream(
           );
           if (target === null) return invalid();
           session.release();
-          const authority = await resolveOrgAuthorityOrNull(
-            ports,
-            target.subject,
-            target.organizationId
-          );
-          const link = verifyDiscordStreamTarget(target, authority);
+          const connectionId = target.ssoConnectionId ?? null;
+          const [authority, sessionSso] = await Promise.all([
+            resolveOrgAuthorityOrNull(ports, target.subject, target.organizationId),
+            connectionId === null
+              ? Promise.resolve(null)
+              : ssoAuthorityForConnection(ports.sso, connectionId),
+          ]);
+          const link = verifyDiscordStreamTarget(target, authority, sessionSso);
           if (!link) return invalid();
           const valid = await validateLink(BotRuntimeLinkSchema.parse(link));
           if (valid !== 'valid') return valid === 'invalid' ? invalid() : temporarilyUnavailable();
@@ -127,7 +146,8 @@ export async function handleDiscordStream(
                 hash,
                 target.runId,
                 link.grantId,
-                authority
+                authority,
+                sessionSso
               )
             )
           );

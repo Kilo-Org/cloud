@@ -11,12 +11,13 @@ import {
   workflowGrants,
   workSources,
 } from '../db/schema';
-import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
   authorityForBoundRow,
   membershipAuthorityFenced,
   orgAuthorityIsMember,
   orgAuthorityRole,
+  originalConnectionLive,
   selectedOrgAuthorityIsCurrent,
 } from '../subjects/selected-sso';
 
@@ -50,8 +51,12 @@ export const botRuntimeLeaseColumns = {
   organizationId: grants.orgId,
   purpose: grants.purpose,
   target: workSources.target,
-  ssoConnectionId: workSources.ssoConnectionId,
-  ssoOrganizationId: workSources.ssoOrganizationId,
+  ssoConnectionId: sql<
+    string | null
+  >`coalesce(${workSources.ssoConnectionId}, ${grants.ssoConnectionId})`,
+  ssoOrganizationId: sql<
+    string | null
+  >`coalesce(${workSources.ssoOrganizationId}, ${grants.ssoOrganizationId})`,
   grantId: leaseRows.workGrantId,
   scope: leaseRows.launchScope,
   issuedAt: leaseRows.launchIssuedAt,
@@ -77,13 +82,21 @@ export async function lockRuntimePepper(tx: UtsDb, environment: string) {
 export function authorizeBotRuntimeAuthority(
   authority: OrgAuthorityAnswer | null,
   launchScope: string,
-  source: BotRuntimeSourceRow
+  source: BotRuntimeSourceRow,
+  sessionSso: OrgAuthority | null | undefined
 ) {
   const binding = Object.entries(BOT_LAUNCH_PURPOSES).find(([scope]) => scope === launchScope);
   if (binding === undefined) return null;
   const [, purpose] = binding;
   if (source.purpose !== purpose) return null;
   authorityForBoundRow(source.organizationId, authority);
+  if (
+    !originalConnectionLive(sessionSso, {
+      connection: source.ssoConnectionId,
+      organization: source.ssoOrganizationId,
+    })
+  )
+    return null;
   if (
     source.organizationId !== null &&
     (!orgAuthorityIsMember(authority) ||
@@ -114,9 +127,10 @@ async function authorizeBotRuntimeSource(
   tx: UtsDb,
   authority: OrgAuthorityAnswer | null,
   launchScope: string,
-  source: BotRuntimeSourceRow
+  source: BotRuntimeSourceRow,
+  sessionSso: OrgAuthority | null | undefined
 ) {
-  const authorized = authorizeBotRuntimeAuthority(authority, launchScope, source);
+  const authorized = authorizeBotRuntimeAuthority(authority, launchScope, source, sessionSso);
   if (authorized === null) return null;
   // This read feeds minting (lease registration and live-lease token issue), so take the shared
   // subject lock and refuse a prepared hold before the version check: the grant-row `FOR SHARE`
@@ -167,9 +181,10 @@ export async function verifyBotRuntimeLease(
   tx: UtsDb,
   authority: OrgAuthorityAnswer | null,
   row: BotRuntimeLeaseRow,
+  sessionSso?: OrgAuthority | null,
   purpose?: string
 ) {
-  const source = await authorizeBotRuntimeSource(tx, authority, row.scope, row);
+  const source = await authorizeBotRuntimeSource(tx, authority, row.scope, row, sessionSso);
   if (source === null) return null;
   if (purpose !== undefined && source.purpose !== purpose) return null;
   return {
@@ -186,6 +201,7 @@ export async function botRuntimeSource(
   grantId: string,
   launchScope: string,
   authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null,
   issuedAt?: string
 ) {
   const binding = Object.entries(BOT_LAUNCH_PURPOSES).find(([scope]) => scope === launchScope);
@@ -206,8 +222,12 @@ export async function botRuntimeSource(
       organizationId: grants.orgId,
       purpose: grants.purpose,
       target: workSources.target,
-      ssoConnectionId: workSources.ssoConnectionId,
-      ssoOrganizationId: workSources.ssoOrganizationId,
+      ssoConnectionId: sql<
+        string | null
+      >`coalesce(${workSources.ssoConnectionId}, ${grants.ssoConnectionId})`,
+      ssoOrganizationId: sql<
+        string | null
+      >`coalesce(${workSources.ssoOrganizationId}, ${grants.ssoOrganizationId})`,
     })
     .from(grants)
     .innerJoin(workSources, eq(workSources.grantId, grants.id))
@@ -239,7 +259,7 @@ export async function botRuntimeSource(
     )
     .for('share', { of: grants });
   if (source === undefined) return null;
-  return authorizeBotRuntimeSource(tx, authority, launchScope, source);
+  return authorizeBotRuntimeSource(tx, authority, launchScope, source, sessionSso);
 }
 
 export async function liveBotRuntimeLease(
@@ -247,6 +267,7 @@ export async function liveBotRuntimeLease(
   environment: string,
   id: string,
   authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null,
   purpose?: string
 ) {
   const [row] = await tx
@@ -265,5 +286,5 @@ export async function liveBotRuntimeLease(
     .where(and(eq(leaseRows.id, id), ...botRuntimeLeasePredicates(tx, environment, purpose)))
     .for('share', { of: [leaseRows, pepperRows, grants] });
   if (row === undefined) return null;
-  return verifyBotRuntimeLease(tx, authority, row, purpose);
+  return verifyBotRuntimeLease(tx, authority, row, sessionSso, purpose);
 }

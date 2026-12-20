@@ -60,6 +60,7 @@ const state = vi.hoisted(() => ({
   connectionCalls: [] as string[],
   connectionAuthority: { kind: 'absent' } as unknown,
   botSource: null as Record<string, unknown> | null,
+  botSourceArgs: [] as unknown[],
   automationPurpose: null as string | null,
   audit: [] as Record<string, unknown>[],
   verified: null as unknown,
@@ -181,7 +182,10 @@ vi.mock('../../src/sso-authority/ports', async importOriginal => ({
 
 vi.mock('../../src/exchange/bot-runtime-authority', async importOriginal => ({
   ...(await importOriginal<typeof BotAuthorityModule>()),
-  botRuntimeSource: async () => state.botSource,
+  botRuntimeSource: async (...args: unknown[]) => {
+    state.botSourceArgs = args;
+    return state.botSource;
+  },
 }));
 
 vi.mock('../../src/exchange/automation-runtime-authority', async importOriginal => ({
@@ -224,6 +228,7 @@ beforeEach(() => {
   state.connectionCalls.length = 0;
   state.connectionAuthority = { kind: 'absent' };
   state.botSource = null;
+  state.botSourceArgs = [];
   state.automationPurpose = null;
   state.audit.length = 0;
   state.verified = null;
@@ -346,6 +351,75 @@ describe('botRuntimeDelegations.register', () => {
     expect(result).toEqual({ status: 'invalid_grant' });
     expect(state.queries).toEqual([]);
     expect(state.audit).toEqual([]);
+  });
+
+  it('prefetches the installation source original WorkOS connection and passes it to the authority check', async () => {
+    const store = botRuntimeDelegations(
+      'postgres://unused',
+      context,
+      {} as Parameters<typeof botRuntimeDelegations>[2]
+    );
+    const id = randomUUID();
+    const grantId = randomUUID();
+    const subject = 'account-1';
+    const target = `installation:${randomUUID()}`;
+    const issuedAt = new Date(1_800_000_000 * 1000);
+    const deadline = new Date(1_800_000_300 * 1000);
+    const connection = { kind: 'ok' as const };
+    state.binding = { accountId: subject, orgId: null, ssoConnectionId: 'conn-1' };
+    state.connectionAuthority = connection;
+    state.botSource = {
+      subject,
+      organizationId: null,
+      purpose: BOT_LAUNCH_PURPOSES['cloud-agent-next:slack.session.launch'],
+      target,
+    };
+    state.existingRows = [{ id, launchIssuedAt: issuedAt.toISOString() }];
+
+    await store.register({
+      environment,
+      id,
+      link: BotRuntimeLinkSchema.parse({
+        grantId,
+        subject,
+        organizationId: null,
+        purpose: 'slack-bot',
+        target,
+      }),
+      scope: 'cloud-agent-next:slack.session.launch',
+      issuedAt,
+      kid: 'launch-kid',
+      deadline,
+      pepper,
+      tokenIssuedAt: issuedAt,
+    });
+
+    expect(state.connectionCalls).toEqual(['conn-1']);
+    expect(state.botSourceArgs.at(-1)).toBe(connection);
+
+    state.binding = { accountId: subject, orgId: null };
+    state.connectionCalls.length = 0;
+    state.botSourceArgs = [];
+    await store.register({
+      environment,
+      id,
+      link: BotRuntimeLinkSchema.parse({
+        grantId,
+        subject,
+        organizationId: null,
+        purpose: 'slack-bot',
+        target,
+      }),
+      scope: 'cloud-agent-next:slack.session.launch',
+      issuedAt,
+      kid: 'launch-kid',
+      deadline,
+      pepper,
+      tokenIssuedAt: issuedAt,
+    });
+
+    expect(state.connectionCalls).toEqual([]);
+    expect(state.botSourceArgs.at(-1)).toBeNull();
   });
 });
 

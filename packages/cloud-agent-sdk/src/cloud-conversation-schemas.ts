@@ -11,7 +11,7 @@ import {
   toolDisplayModeSchema,
 } from '@kilocode/session-ingest-contracts';
 import { associatedPrBackwardCompatSchema } from '@kilocode/app-shared/cloud-agent';
-import { preparationStepSchema } from './preparation-step';
+import { preparationAttemptSchema } from './preparation-attempts';
 import { projectKilo2Message } from './kilo2-source-messages';
 import type {
   CloudAgentSessionId,
@@ -242,16 +242,7 @@ export const cloudSessionMessagesPageInputSchema = z.object({
  * control-plane route caps each detail line, ingest guards the capture time to
  * an integer, and the page strips output tails).
  */
-export const preparationAttemptPageSchema = z.object({
-  id: z.string(),
-  triggerMessageId: z.string(),
-  status: z.enum(['running', 'completed', 'failed']),
-  startedAt: z.number(),
-  completedAt: z.number().optional(),
-  safeError: z.string().optional(),
-  revision: z.number(),
-  steps: z.array(preparationStepSchema),
-});
+export const preparationAttemptPageSchema = preparationAttemptSchema;
 
 /**
  * The page's copy of one queued or failed turn. The shape is closed: the page

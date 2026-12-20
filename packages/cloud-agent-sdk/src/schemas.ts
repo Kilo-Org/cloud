@@ -11,6 +11,7 @@ export { customerBillingFailureSchema, type CustomerBillingFailure };
 import type { QuestionInfo } from '@kilocode/app-shared/opencode';
 import { PREPARATION_OUTPUT_MAX_LENGTH } from './limits';
 import { PREPARATION_MAX_DETAIL_LENGTH, preparationStepSchema } from './preparation-step';
+import { preparationAttemptMetadataSchema } from './preparation-attempts';
 import { mutationCursorSchema } from './cloud-conversation-schemas';
 import { sortRemoteModelCatalogProviders } from './remote-model-order';
 import type { KiloSessionId, SlashCommandCatalogStatus } from './types';
@@ -1054,16 +1055,6 @@ export type ErrorData = z.infer<typeof errorDataSchema>;
 export const wrapperDisconnectedDataSchema = z.unknown();
 export type WrapperDisconnectedData = z.infer<typeof wrapperDisconnectedDataSchema>;
 
-const preparationAttemptSchema = z.object({
-  id: z.string(),
-  triggerMessageId: z.string(),
-  status: z.enum(['running', 'completed', 'failed']),
-  startedAt: z.number(),
-  completedAt: z.number().optional(),
-  safeError: z.string().optional(),
-  revision: z.number(),
-});
-
 export const preparingDataSchema = z
   .object({
     step: z.string(),
@@ -1100,7 +1091,7 @@ export const preparingDataSchema = z
     output: z.string().max(PREPARATION_OUTPUT_MAX_LENGTH).optional(),
     safeError: z.string().optional(),
     exitCode: z.number().optional(),
-    attempt: preparationAttemptSchema.optional(),
+    attempt: preparationAttemptMetadataSchema.optional(),
     stepSnapshot: preparationStepSchema.optional(),
   })
   .passthrough();

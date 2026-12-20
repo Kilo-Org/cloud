@@ -566,6 +566,7 @@ import type {
   ControlRuntimeCredentialProxyFenceScope,
 } from '../sandbox/session-peers.js';
 import type { ScopeGrantView } from '../sandbox/scope-view.js';
+import { PREPARATION_CANCELLED_CODE } from '@kilocode/cloud-agent-sdk/preparation-attempts';
 import {
   diagnosticCause,
   logAlarmSchedule,
@@ -4573,7 +4574,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (this.route.state === 'preparing') {
       this.finalizeAttempt(this.route.attemptId, {
         status: 'failed',
-        safeError: 'preparation_cancelled',
+        safeError: PREPARATION_CANCELLED_CODE,
       });
     }
     this.finishWorktreePreparation();
@@ -4581,7 +4582,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     await this.ctx.storage.put(ROUTE_KEY, this.route);
     await this.clearPendingInteractions();
     await this.clearTransportRecovery();
-    this.emitCloudStatus({ type: 'error', message: 'preparation_cancelled' });
+    this.emitCloudStatus({ type: 'error', message: PREPARATION_CANCELLED_CODE });
     await this.armAlarm();
   }
 
@@ -8885,7 +8886,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       outcome:
         outcome.status === 'completed'
           ? 'ready'
-          : reason === 'preparation_cancelled'
+          : reason === PREPARATION_CANCELLED_CODE
             ? 'cancelled'
             : reason === 'preparation_timeout'
               ? 'timeout'

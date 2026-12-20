@@ -8,6 +8,7 @@ import {
   type CloudAgentProviderOwnership,
   type WorkspaceFailureSubtype,
 } from '@kilocode/worker-utils/cloud-agent-failure';
+import { PREPARATION_CANCELLED_CODE } from '@kilocode/cloud-agent-sdk/preparation-attempts';
 import {
   assistantTerminalCode,
   missingAgentSlug,
@@ -174,7 +175,7 @@ export function classifyControlPlaneFailure(
       return POST_DISPATCH_WRAPPER_ERROR_BEFORE_ACTIVITY;
     case 'sandbox_stopped':
     case 'execution_limit':
-    case 'preparation_cancelled':
+    case PREPARATION_CANCELLED_CODE:
       // Spec §10 maps both to interruption/system_interrupt. The report schema
       // permits an interruption classification only on an interrupted run, so
       // the report writer reports a run carrying this classification as

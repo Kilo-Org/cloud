@@ -14,9 +14,10 @@ export { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/app-shared/cloud-agent'
 export const PREPARATION_OUTPUT_MAX_LENGTH = 65_536;
 
 /**
- * Most recent step-output bytes a client retains per preparation step. Mirrors
- * the server-side tail in `services/cloud-agent-next/src/session/preparation-history.ts`,
- * which keeps the last 65,536 UTF-8 bytes of a running setup command.
+ * Most recent step-output bytes a client retains per preparation step. The
+ * control-plane trimmer in `services/cloud-agent-next/src/session/preparation-history.ts`
+ * imports this constant so client validation and the retained server-side tail
+ * cannot drift.
  */
 export const PREPARATION_OUTPUT_TAIL_MAX_BYTES = 65_536;
 

@@ -18,6 +18,7 @@ import {
 import { admitGitSigningAttempt } from './git-sign-quota.js';
 
 import { DurableObject } from 'cloudflare:workers';
+import { PREPARATION_CANCELLED_CODE } from '@kilocode/cloud-agent-sdk/preparation-attempts';
 import { markRetryable } from '../../utils/retryable-registry.js';
 import {
   FACTORY_EVIDENCE_ENABLED,
@@ -1030,7 +1031,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       await this.platform.dispatch({
         type: 'stop-requested',
         at: Date.now(),
-        reason: 'preparation_cancelled',
+        reason: PREPARATION_CANCELLED_CODE,
       });
       return { stopEpoch: stop.epoch, stopAt: stop.at };
     });

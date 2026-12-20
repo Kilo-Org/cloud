@@ -1,4 +1,30 @@
-import type { PreparationAttempt, PreparationStepSnapshot } from './types';
+import * as z from 'zod';
+import { preparationStepSchema, type PreparationStepSnapshot } from './preparation-step';
+
+export const preparationAttemptStatusSchema = z.enum(['running', 'completed', 'failed']);
+
+/**
+ * The attempt fields shared by the live `attempt_snapshot` action and the page
+ * payload. One declaration keeps both boundaries in lockstep as the attempt
+ * contract grows.
+ */
+export const preparationAttemptMetadataSchema = z.object({
+  id: z.string(),
+  triggerMessageId: z.string(),
+  status: preparationAttemptStatusSchema,
+  startedAt: z.number(),
+  completedAt: z.number().optional(),
+  safeError: z.string().optional(),
+  revision: z.number(),
+});
+
+/** The attempt record a page carries, steps included. */
+export const preparationAttemptSchema = preparationAttemptMetadataSchema.extend({
+  steps: z.array(preparationStepSchema),
+});
+
+export type PreparationAttemptStatus = z.infer<typeof preparationAttemptStatusSchema>;
+export type PreparationAttempt = z.infer<typeof preparationAttemptSchema>;
 
 /**
  * Steps `ensureWrapper` emits unconditionally on every message delivery, even
@@ -27,8 +53,8 @@ export function isNoOpCompletedPreparationAttempt(attempt: PreparationAttempt): 
  * Stop. It stores the reason code itself, so a reader that renders the attempt
  * or the replayed cloud status would otherwise show the raw code as a failure.
  */
-const PREPARATION_CANCELLED_CODE = 'preparation_cancelled';
-const PREPARATION_CANCELLED_MESSAGE = 'Environment preparation was stopped';
+export const PREPARATION_CANCELLED_CODE = 'preparation_cancelled';
+export const PREPARATION_CANCELLED_MESSAGE = 'Environment preparation was stopped';
 
 export function isPreparationCancellation(value: string | undefined): boolean {
   if (value === undefined) return false;

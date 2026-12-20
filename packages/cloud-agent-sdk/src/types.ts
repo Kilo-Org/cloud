@@ -27,6 +27,7 @@ import type { UserMessage, AssistantMessage, Part } from '@kilocode/app-shared/o
 import type { AssociatedPrBackwardCompat } from '@kilocode/app-shared/cloud-agent';
 import type * as z from 'zod';
 import type { cloudSessionMetadataSchema } from './schemas';
+import type { PreparationAttempt } from './preparation-attempts';
 
 export type {
   KiloSdkMessageHistory,
@@ -275,43 +276,12 @@ export type SessionCommit = {
   commitMessageTruncated?: true | undefined;
 };
 
-export type PreparationAttemptStatus = 'running' | 'completed' | 'failed';
-export type PreparationStepKind = 'phase' | 'setup_command';
-export type PreparationStepStatus = 'running' | 'completed' | 'failed';
-
-export type PreparationStepSnapshot = {
-  id: string;
-  key: string;
-  kind: PreparationStepKind;
-  label: string;
-  status: PreparationStepStatus;
-  startedAt: number;
-  startedRevision?: number | undefined;
-  parentStepId?: string | undefined;
-  completedAt?: number | undefined;
-  revision: number;
-  latestDetail?: string | undefined;
-  /** Capture time of the selected snapshot, in Unix epoch milliseconds. */
-  snapshotCapturedAt?: number | undefined;
-  safeError?: string | undefined;
-  command?: string | undefined;
-  commandIndex?: number | undefined;
-  commandCount?: number | undefined;
-  outputTail?: string | undefined;
-  outputTruncated?: boolean | undefined;
-  exitCode?: number | undefined;
-};
-
-export type PreparationAttempt = {
-  id: string;
-  triggerMessageId: string;
-  status: PreparationAttemptStatus;
-  startedAt: number;
-  completedAt?: number | undefined;
-  safeError?: string | undefined;
-  revision: number;
-  steps: PreparationStepSnapshot[];
-};
+export type { PreparationAttempt, PreparationAttemptStatus } from './preparation-attempts';
+export type {
+  PreparationStepKind,
+  PreparationStepSnapshot,
+  PreparationStepStatus,
+} from './preparation-step';
 
 /**
  * One of the run's queued or failed turns, as the `connected` event replays it.

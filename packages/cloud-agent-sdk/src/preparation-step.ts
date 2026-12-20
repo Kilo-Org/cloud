@@ -17,12 +17,15 @@ const preparationOutputTailSchema = z
     { message: `Output tail cannot exceed ${PREPARATION_OUTPUT_TAIL_MAX_BYTES} UTF-8 bytes` }
   );
 
+export const preparationStepKindSchema = z.enum(['phase', 'setup_command']);
+export const preparationStepStatusSchema = z.enum(['running', 'completed', 'failed']);
+
 export const preparationStepSchema = z.object({
   id: z.string(),
   key: z.string(),
-  kind: z.enum(['phase', 'setup_command']),
+  kind: preparationStepKindSchema,
   label: z.string(),
-  status: z.enum(['running', 'completed', 'failed']),
+  status: preparationStepStatusSchema,
   startedAt: z.number(),
   startedRevision: z.number().optional(),
   parentStepId: z.string().optional(),
@@ -38,3 +41,7 @@ export const preparationStepSchema = z.object({
   outputTruncated: z.boolean().optional(),
   exitCode: z.number().optional(),
 });
+
+export type PreparationStepKind = z.infer<typeof preparationStepKindSchema>;
+export type PreparationStepStatus = z.infer<typeof preparationStepStatusSchema>;
+export type PreparationStepSnapshot = z.infer<typeof preparationStepSchema>;

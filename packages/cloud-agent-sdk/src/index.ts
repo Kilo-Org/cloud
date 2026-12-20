@@ -184,9 +184,20 @@ export { calculateContextUsagePercentage } from './context-usage';
 export type { ContextUsage } from './context-usage';
 
 export {
+  PREPARATION_CANCELLED_CODE,
+  PREPARATION_CANCELLED_MESSAGE,
   isNoOpCompletedPreparationAttempt,
   isPreparationCancellation,
+  preparationAttemptMetadataSchema,
+  preparationAttemptSchema,
+  preparationAttemptStatusSchema,
 } from './preparation-attempts';
+export {
+  PREPARATION_MAX_DETAIL_LENGTH,
+  preparationStepKindSchema,
+  preparationStepSchema,
+  preparationStepStatusSchema,
+} from './preparation-step';
 
 export type {
   KiloSdkMessageHistory,

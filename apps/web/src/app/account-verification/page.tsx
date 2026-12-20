@@ -13,15 +13,17 @@ import { isCreditCampaignCallback, lookupCampaignBySlug } from '@/lib/credit-cam
 
 export default async function AccountVerificationPage({ searchParams }: AppPageProps) {
   const user = await getUserFromAuthOrRedirect('/users/sign_in');
-  // Capture whether the user was still unvalidated when they arrived. This
-  // prevents an already-verified user from directly visiting
-  // `/account-verification?callbackPath=/openclaw-advisor?code=...` to self-award
-  // the signup bonus. The bonus must only fire on the transition from
-  // null -> true, which is the real "new-user signup" event.
-  const isFirstValidation = user.has_validation_stytch === null;
   const params = await searchParams;
   const telemetry_id = typeof params.telemetry_id === 'string' ? params.telemetry_id : null;
-  const stytchStatus = await getStytchStatus(user, telemetry_id, await headers());
+  // The bonus must only fire on the atomic transition from
+  // has_validation_stytch=null to non-null. Taking this from the conditional
+  // UPDATE result (instead of the pre-request user snapshot) ensures at most
+  // one concurrent request can attribute a signup promotion.
+  const { status: stytchStatus, isFirstValidation } = await getStytchStatus(
+    user,
+    telemetry_id,
+    await headers()
+  );
 
   const rawCallback = params.callbackPath;
   const callbackStr = typeof rawCallback === 'string' ? rawCallback : null;

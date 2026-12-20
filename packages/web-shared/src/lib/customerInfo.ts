@@ -67,9 +67,12 @@ export const getCustomerInfo = async (
 };
 export type UserValidationInfo = Pick<User, 'has_validation_stytch'>;
 
-export const updateStytchValidation = async (user: User, newValues: UserValidationInfo) => {
+export const updateStytchValidation = async (
+  user: User,
+  newValues: UserValidationInfo
+): Promise<boolean> => {
   // Use optimistic concurrency control - only update if old values still match
-  await db
+  const updated = await db
     .update(kilocode_users)
     .set({
       has_validation_stytch: newValues.has_validation_stytch,
@@ -85,5 +88,7 @@ export const updateStytchValidation = async (user: User, newValues: UserValidati
           user.has_validation_novel_card_with_hold
         )
       )
-    );
+    )
+    .returning({ id: kilocode_users.id });
+  return updated.length > 0;
 };

@@ -3,7 +3,7 @@ import { userHasOrganizations } from '@kilocode/web-shared/lib/organizations/org
 import { hasPaymentMethodInStripe } from '@kilocode/web-shared/lib/stripe-client';
 import { hasReceivedAnyFreeWelcomeCredits } from '@kilocode/web-shared/lib/welcomeCredits';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { getCustomerInfo } from './customerInfo';
+import { getCustomerInfo, updateStytchValidation } from './customerInfo';
 
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
   hasPaymentMethodInStripe: jest.fn(),
@@ -17,17 +17,35 @@ jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
 jest.mock('@kilocode/web-shared/lib/welcomeCredits', () => ({
   hasReceivedAnyFreeWelcomeCredits: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
-  db: { query: { payment_methods: { findFirst: jest.fn() } } },
-}));
+jest.mock('@kilocode/web-shared/lib/drizzle', () => {
+  const returning = jest.fn();
+  const where = jest.fn(() => ({ returning }));
+  const set = jest.fn(() => ({ where }));
+  return {
+    db: {
+      query: { payment_methods: { findFirst: jest.fn() } },
+      update: jest.fn(() => ({ set })),
+      __testMocks: { returning, set, where },
+    },
+  };
+});
 
 const mockHasPaymentMethodInStripe = jest.mocked(hasPaymentMethodInStripe);
 const mockSummarizeUserPayments = jest.mocked(summarizeUserPayments);
 const mockUserHasOrganizations = jest.mocked(userHasOrganizations);
 const mockHasReceivedAnyFreeWelcomeCredits = jest.mocked(hasReceivedAnyFreeWelcomeCredits);
 const mockFindFirst = jest.mocked(db.query.payment_methods.findFirst);
+const mockUpdateMocks = (db as unknown as { __testMocks: { returning: jest.Mock; set: jest.Mock } })
+  .__testMocks;
+const mockUpdateReturning = mockUpdateMocks.returning;
+const mockUpdateSet = mockUpdateMocks.set;
 
 const testUser = { id: 'user-1', stripe_customer_id: 'cus_1' };
+const validationUser = {
+  id: 'user-1',
+  has_validation_stytch: null,
+  has_validation_novel_card_with_hold: false,
+};
 
 describe('getCustomerInfo', () => {
   beforeEach(() => {
@@ -71,5 +89,28 @@ describe('getCustomerInfo', () => {
     mockHasPaymentMethodInStripe.mockRejectedValue(new Error('Stripe is unavailable'));
 
     await expect(getCustomerInfo(testUser as never, {})).rejects.toThrow('Stripe is unavailable');
+  });
+});
+
+describe('updateStytchValidation', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('returns true when the optimistic-concurrency update matches a row', async () => {
+    mockUpdateReturning.mockResolvedValue([{ id: 'user-1' }]);
+
+    await expect(
+      updateStytchValidation(validationUser as never, { has_validation_stytch: true })
+    ).resolves.toBe(true);
+    expect(mockUpdateSet).toHaveBeenCalledWith({ has_validation_stytch: true });
+  });
+
+  it('returns false when the optimistic-concurrency update matches no row', async () => {
+    mockUpdateReturning.mockResolvedValue([]);
+
+    await expect(
+      updateStytchValidation(validationUser as never, { has_validation_stytch: true })
+    ).resolves.toBe(false);
   });
 });

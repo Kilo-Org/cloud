@@ -683,6 +683,54 @@ describe('Stytch Fingerprint Functions', () => {
   });
 });
 
+describe('first-validation atomicity', () => {
+  test('only one concurrent saveFingerprints call transitions the user from null to non-null', async () => {
+    const user = await insertTestUser({
+      has_validation_stytch: null,
+      google_user_email: 'occ-save@example.com',
+    });
+    const headers = createMockHeaders();
+
+    const results = await Promise.all([
+      saveFingerprints(user, createMockFingerprintData(), headers),
+      saveFingerprints(user, createMockFingerprintData(), headers),
+    ]);
+
+    expect(results.filter(result => result.updatedValidation)).toHaveLength(1);
+    const storedUser = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+      columns: { has_validation_stytch: true },
+    });
+    expect(storedUser?.has_validation_stytch).toBe(true);
+  });
+
+  test('only one concurrent getStytchStatus call reports isFirstValidation', async () => {
+    const secret = `test-secret-${Math.random()}`;
+    const lookup = jest.fn(async () => createMockFingerprintData());
+    jest.mocked(Client).mockImplementation(() => ({ fraud: { fingerprint: { lookup } } }) as never);
+    installServerSecretRead(async () => secret);
+
+    try {
+      const user = await insertTestUser({
+        has_validation_stytch: null,
+        google_user_email: 'occ-status@example.com',
+      });
+      const headers = createMockHeaders();
+
+      const results = await Promise.all([
+        getStytchStatus(user, 'telemetry-1', headers),
+        getStytchStatus(user, 'telemetry-2', headers),
+      ]);
+
+      expect(results.map(result => result.status)).toEqual([true, true]);
+      expect(results.filter(result => result.isFirstValidation)).toHaveLength(1);
+    } finally {
+      jest.mocked(Client).mockReset();
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
+  });
+});
+
 describe('stytch SDK boundary', () => {
   test('rejects unsafe project paths when constructing the real client', () => {
     const actualStytch = jest.requireActual<typeof Stytch>('stytch');

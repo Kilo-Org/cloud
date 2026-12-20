@@ -31,6 +31,11 @@ const MAX_JSON_OUTPUT_LENGTH = 20000;
 const TOOL_DETAIL_CACHE_TTL_MS = 60_000;
 const TOOL_DETAIL_CACHE_MAX_ENTRIES = 64;
 const TOOL_DETAIL_OUTPUT_CACHE_MAX_ENTRIES = 64;
+// Completed tool outputs can span multiple megabytes, so only compact states
+// are retained; large payloads are recomputed cheaply on render instead of
+// being pinned in memory until their TTL or eviction.
+const TOOL_DETAIL_CACHE_MAX_PAYLOAD_LENGTH = 10_000;
+const TOOL_DETAIL_CACHE_MAX_PAYLOAD_DEPTH = 32;
 
 type ToolDetailOutput = { text: string; isJson: boolean };
 
@@ -50,7 +55,15 @@ type ToolDetailOutputCacheEntry = {
   expiresAt: number;
 };
 
-const toolDetailCache = new Map<ToolPart['state'], ToolDetailCacheEntry>();
+type ExpiringCacheEntry = { expiresAt: number };
+
+type PayloadBudget = { remaining: number };
+
+// States are keyed by an opaque id held in a WeakMap so the cache never keeps
+// a whole `ToolPart['state']` alive through its map keys.
+const toolDetailCache = new Map<number, ToolDetailCacheEntry>();
+const toolDetailStateIds = new WeakMap<ToolPart['state'], number>();
+let nextToolDetailStateId = 1;
 const toolDetailOutputCache = new Map<string, ToolDetailOutputCacheEntry>();
 
 /**
@@ -63,7 +76,18 @@ export function clearToolDetailCache(): void {
   toolDetailOutputCache.clear();
 }
 
-function setBoundedCache<K, V>(cache: Map<K, V>, key: K, value: V, maxEntries: number): void {
+function setBoundedCache<K, V extends ExpiringCacheEntry>(
+  cache: Map<K, V>,
+  key: K,
+  value: V,
+  maxEntries: number,
+  now: number
+): void {
+  // Prune entries whose TTL elapsed even if they are never looked up again, so
+  // expired states do not stay pinned until the LRU bound turns over.
+  for (const [existingKey, entry] of cache) {
+    if (entry.expiresAt <= now) cache.delete(existingKey);
+  }
   // Deleting first moves a refreshed key to the newest end of Map order, so
   // the oldest untouched entry is always the one evicted.
   cache.delete(key);
@@ -73,6 +97,60 @@ function setBoundedCache<K, V>(cache: Map<K, V>, key: K, value: V, maxEntries: n
     if (oldest.done) break;
     cache.delete(oldest.value);
   }
+}
+
+function subtractPayloadSize(
+  value: unknown,
+  budget: PayloadBudget,
+  seen: Set<object>,
+  depth: number
+): void {
+  if (budget.remaining < 0) return;
+  if (typeof value === 'string') {
+    budget.remaining -= value.length;
+    return;
+  }
+  if (value === null || typeof value !== 'object') {
+    budget.remaining -= 1;
+    return;
+  }
+  if (depth > TOOL_DETAIL_CACHE_MAX_PAYLOAD_DEPTH) {
+    budget.remaining = -1;
+    return;
+  }
+  if (seen.has(value)) return;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    // Charge for the element count up front so a huge array is rejected in
+    // O(1) without reading or walking its elements.
+    budget.remaining -= value.length * 4 + 1;
+    if (budget.remaining < 0) return;
+    for (let index = 0; index < value.length; index += 1) {
+      subtractPayloadSize(value[index], budget, seen, depth + 1);
+      if (budget.remaining < 0) return;
+    }
+    return;
+  }
+  for (const key in value) {
+    if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+    budget.remaining -= key.length + 2;
+    if (budget.remaining < 0) return;
+    subtractPayloadSize((value as Record<string, unknown>)[key], budget, seen, depth + 1);
+    if (budget.remaining < 0) return;
+  }
+}
+
+function exceedsCachePayloadBudget(
+  input: Record<string, unknown>,
+  output: string | undefined,
+  error: string | undefined
+): boolean {
+  const budget: PayloadBudget = {
+    remaining: TOOL_DETAIL_CACHE_MAX_PAYLOAD_LENGTH - (output?.length ?? 0) - (error?.length ?? 0),
+  };
+  if (budget.remaining < 0) return true;
+  subtractPayloadSize(input, budget, new Set<object>(), 0);
+  return budget.remaining < 0;
 }
 /**
  * The row projection truncates the summary to 60 characters, so the whitespace
@@ -598,7 +676,13 @@ export function formatToolDetailOutput(text: string): { text: string; isJson: bo
     const cached = toolDetailOutputCache.get(text);
     if (cached !== undefined) {
       if (cached.expiresAt > now) {
-        setBoundedCache(toolDetailOutputCache, text, cached, TOOL_DETAIL_OUTPUT_CACHE_MAX_ENTRIES);
+        setBoundedCache(
+          toolDetailOutputCache,
+          text,
+          cached,
+          TOOL_DETAIL_OUTPUT_CACHE_MAX_ENTRIES,
+          now
+        );
         return cached.result;
       }
       toolDetailOutputCache.delete(text);
@@ -626,7 +710,8 @@ export function formatToolDetailOutput(text: string): { text: string; isJson: bo
       toolDetailOutputCache,
       text,
       { result, expiresAt: now + TOOL_DETAIL_CACHE_TTL_MS },
-      TOOL_DETAIL_OUTPUT_CACHE_MAX_ENTRIES
+      TOOL_DETAIL_OUTPUT_CACHE_MAX_ENTRIES,
+      now
     );
   }
   return result;
@@ -642,8 +727,9 @@ export function buildToolDetail(
   const output = state.status === 'completed' ? state.output : undefined;
   const error = state.status === 'error' ? state.error : undefined;
   const now = Date.now();
-  const cached = toolDetailCache.get(state);
-  if (cached !== undefined) {
+  const existingStateId = toolDetailStateIds.get(state);
+  const cached = existingStateId === undefined ? undefined : toolDetailCache.get(existingStateId);
+  if (existingStateId !== undefined && cached !== undefined) {
     if (
       cached.expiresAt > now &&
       cached.tool === tool &&
@@ -653,10 +739,10 @@ export function buildToolDetail(
       cached.output === output &&
       cached.error === error
     ) {
-      setBoundedCache(toolDetailCache, state, cached, TOOL_DETAIL_CACHE_MAX_ENTRIES);
+      setBoundedCache(toolDetailCache, existingStateId, cached, TOOL_DETAIL_CACHE_MAX_ENTRIES, now);
       return cached.detail;
     }
-    toolDetailCache.delete(state);
+    toolDetailCache.delete(existingStateId);
   }
 
   const args = resolveArguments(tool, input);
@@ -693,20 +779,29 @@ export function buildToolDetail(
   if (state.status === 'error') {
     detail.error = state.error;
   }
-  setBoundedCache(
-    toolDetailCache,
-    state,
-    {
-      tool,
-      maxLength,
-      status: state.status,
-      input,
-      output,
-      error,
-      expiresAt: now + TOOL_DETAIL_CACHE_TTL_MS,
-      detail,
-    },
-    TOOL_DETAIL_CACHE_MAX_ENTRIES
-  );
+  if (!exceedsCachePayloadBudget(input, output, error)) {
+    let stateId = existingStateId;
+    if (stateId === undefined) {
+      stateId = nextToolDetailStateId;
+      nextToolDetailStateId += 1;
+      toolDetailStateIds.set(state, stateId);
+    }
+    setBoundedCache(
+      toolDetailCache,
+      stateId,
+      {
+        tool,
+        maxLength,
+        status: state.status,
+        input,
+        output,
+        error,
+        expiresAt: now + TOOL_DETAIL_CACHE_TTL_MS,
+        detail,
+      },
+      TOOL_DETAIL_CACHE_MAX_ENTRIES,
+      now
+    );
+  }
   return detail;
 }

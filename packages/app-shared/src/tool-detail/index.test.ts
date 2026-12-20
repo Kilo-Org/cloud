@@ -625,4 +625,61 @@ describe('tool detail caching', () => {
     expect(first.output?.text).toBe('{\n  "v": 1\n}');
     expect(second.output?.text).toBe('{\n  "v": 2\n}');
   });
+
+  it('reuses a cached detail for compact payloads without re-reading input', () => {
+    let reads = 0;
+    const input: Record<string, unknown> = {};
+    Object.defineProperty(input, 'small', {
+      enumerable: true,
+      get() {
+        reads += 1;
+        return 'ok';
+      },
+    });
+    const state = pending(input);
+
+    detail('custom', state);
+    const readsAfterFirst = reads;
+    detail('custom', state);
+
+    expect(reads).toBe(readsAfterFirst);
+  });
+
+  it('does not cache details whose input exceeds the payload budget', () => {
+    let reads = 0;
+    const input: Record<string, unknown> = {};
+    Object.defineProperty(input, 'big', {
+      enumerable: true,
+      get() {
+        reads += 1;
+        return 'x'.repeat(10_001);
+      },
+    });
+    const state = pending(input);
+
+    detail('custom', state);
+    const readsAfterFirst = reads;
+    detail('custom', state);
+
+    expect(reads).toBeGreaterThan(readsAfterFirst);
+  });
+
+  it('does not cache details whose completed output exceeds the payload budget', () => {
+    let reads = 0;
+    const input: Record<string, unknown> = {};
+    Object.defineProperty(input, 'small', {
+      enumerable: true,
+      get() {
+        reads += 1;
+        return 'ok';
+      },
+    });
+    const state = completed(input, JSON.stringify({ payload: 'y'.repeat(10_001) }));
+
+    detail('custom', state);
+    const readsAfterFirst = reads;
+    detail('custom', state);
+
+    expect(reads).toBeGreaterThan(readsAfterFirst);
+  });
 });

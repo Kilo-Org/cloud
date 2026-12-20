@@ -5,8 +5,9 @@ import type { UtsDb } from '../../src/db/client';
 import { chargeEmailCodeEntry, checkUserCode } from '../../src/signin/rate-store';
 
 /**
- * Sign-in rate-limit helpers must read and lock the counter rows directly instead of paying
- * savepoint/rollback round trips or sequential per-table upserts on every entry.
+ * Sign-in rate-limit helpers consolidate their counter writes into single statements. User-code
+ * attempts reserve both counters before the lookup inside a savepoint so hits and refusals release
+ * the row locks and undo the reservation.
  */
 
 const dialect = new PgDialect();
@@ -60,6 +61,8 @@ function fixture(options: FixtureOptions = {}) {
 
   return { tx, queries, inserts, events };
 }
+
+const isReservation = (statement: string) => /with account_charged as/i.test(statement);
 
 describe('sign-in rate-limit statement consolidation', () => {
   it('checks a correct email-code entry with one read-only row-locking select', async () => {
@@ -122,8 +125,10 @@ describe('sign-in rate-limit statement consolidation', () => {
     expect(allowed.inserts).toHaveLength(1);
   });
 
-  it('refuses a capped user code in one locking check without lookup or writes', async () => {
-    const { tx, queries, inserts, events } = fixture({ execute: () => [{ allowed: false }] });
+  it('reserves both user-code counters in one statement and rolls back a refusal without lookup', async () => {
+    const { tx, queries, inserts, events } = fixture({
+      execute: statement => (isReservation(statement) ? [{ reserved: false }] : []),
+    });
     let lookups = 0;
 
     const result = await checkUserCode(tx, ACCOUNT, '203.0.113.10', async () => {
@@ -133,30 +138,34 @@ describe('sign-in rate-limit statement consolidation', () => {
 
     expect(result).toEqual({ outcome: 'too_many_attempts' });
     expect(lookups).toBe(0);
-    expect(queries).toHaveLength(1);
     expect(inserts).toEqual([]);
-    expect(queries.length + lookups).toBe(1);
-    expect(events).toEqual([expect.stringMatching(/^execute:/)]);
-    const [check] = queries;
-    expect(check.sql).toMatch(/with account_failure as materialized/i);
-    expect(check.sql).toMatch(/with account_failure[\s\S]*network_failure as materialized/i);
-    expect(check.sql.match(/for no key update/gi)).toHaveLength(2);
-    expect(check.sql).toMatch(/where account_id =/i);
-    expect(check.sql).toMatch(/where client_network =/i);
-    expect(check.sql).toMatch(/window_started_at > now\(\) - interval '1 hour'/i);
-    expect(check.sql).not.toMatch(/savepoint|rollback|release/i);
-    expect(check.sql).not.toMatch(/\b(insert|delete)\b|do update/i);
-    expect(check.params).toContain(ACCOUNT);
-    expect(check.params).toContain(10);
-    expect(check.params).toContain(30);
-    const accountAt = check.sql.indexOf('account_user_code_failures');
-    const networkAt = check.sql.indexOf('network_user_code_failures');
+    expect(queries).toHaveLength(4);
+    expect(events).toHaveLength(4);
+    expect(queries[0].sql).toMatch(/^\s*savepoint user_code_attempt\b/i);
+    const reservation = queries[1];
+    expect(reservation.sql).toMatch(/^\s*with account_charged as/i);
+    expect(reservation.sql.match(/insert into uts\.account_user_code_failures/gi)).toHaveLength(1);
+    expect(reservation.sql.match(/insert into uts\.network_user_code_failures/gi)).toHaveLength(1);
+    expect(reservation.sql.match(/on conflict/gi)).toHaveLength(2);
+    expect(reservation.sql).toMatch(/,\s*1,\s*now\(\)\s+from account_charged/i);
+    expect(reservation.sql).toMatch(/window_started_at <= now\(\) - interval '1 hour'/i);
+    expect(reservation.sql).toMatch(/failures < \$\d+/i);
+    expect(reservation.params).toContain(ACCOUNT);
+    expect(reservation.params).toContain(10);
+    expect(reservation.params).toContain(30);
+    expect(reservation.sql).not.toMatch(/savepoint|rollback|release|for no key update/i);
+    const accountAt = reservation.sql.indexOf('account_user_code_failures');
+    const networkAt = reservation.sql.indexOf('network_user_code_failures');
     expect(accountAt).toBeGreaterThanOrEqual(0);
     expect(networkAt).toBeGreaterThan(accountAt);
+    expect(queries[2].sql).toMatch(/^\s*rollback to savepoint user_code_attempt\b/i);
+    expect(queries[3].sql).toMatch(/^\s*release savepoint user_code_attempt\b/i);
   });
 
-  it('finds a user code after one lock check and one lookup without counter writes', async () => {
-    const { tx, queries, inserts } = fixture({ execute: () => [{ allowed: true }] });
+  it('rolls back the reservation on a hit, releasing its locks without consuming the attempt', async () => {
+    const { tx, queries, inserts } = fixture({
+      execute: statement => (isReservation(statement) ? [{ reserved: true }] : []),
+    });
     let lookups = 0;
 
     const result = await checkUserCode(tx, ACCOUNT, '203.0.113.10', async () => {
@@ -166,15 +175,17 @@ describe('sign-in rate-limit statement consolidation', () => {
 
     expect(result).toEqual({ outcome: 'found', row: { id: 'row-1' } });
     expect(lookups).toBe(1);
-    expect(queries).toHaveLength(1);
     expect(inserts).toEqual([]);
-    expect(queries.length + lookups).toBe(2);
-    expect(queries[0].sql).not.toMatch(/savepoint|rollback|release|\binsert\b/i);
+    expect(queries).toHaveLength(4);
+    expect(queries[0].sql).toMatch(/^\s*savepoint user_code_attempt\b/i);
+    expect(queries[1].sql).toMatch(/^\s*with account_charged as/i);
+    expect(queries[2].sql).toMatch(/^\s*rollback to savepoint user_code_attempt\b/i);
+    expect(queries[3].sql).toMatch(/^\s*release savepoint user_code_attempt\b/i);
   });
 
-  it('charges both counters in one consolidated statement on a miss', async () => {
+  it('keeps a missed reservation and releases only its savepoint', async () => {
     const { tx, queries, inserts } = fixture({
-      execute: (_sql, _params, call) => (call === 1 ? [{ allowed: true }] : [{ charged: true }]),
+      execute: statement => (isReservation(statement) ? [{ reserved: true }] : []),
     });
     let lookups = 0;
 
@@ -185,39 +196,12 @@ describe('sign-in rate-limit statement consolidation', () => {
 
     expect(result).toEqual({ outcome: 'unknown_code' });
     expect(lookups).toBe(1);
-    expect(queries).toHaveLength(2);
     expect(inserts).toEqual([]);
-    expect(queries.length + lookups).toBe(3);
-    const [check, miss] = queries;
-    expect(check.sql).toMatch(/for no key update/i);
-    expect(miss.sql).toMatch(/with account_failure as materialized/i);
-    expect(miss.sql.match(/for no key update/gi)).toHaveLength(2);
-    expect(miss.sql.match(/insert into uts\.account_user_code_failures/gi)).toHaveLength(1);
-    expect(miss.sql.match(/insert into uts\.network_user_code_failures/gi)).toHaveLength(1);
-    expect(miss.sql.match(/on conflict/gi)).toHaveLength(2);
-    expect(miss.sql).toMatch(/from gate where allowed/i);
-    expect(miss.sql).toMatch(/from account_charged/i);
-    expect(miss.sql).toMatch(/window_started_at <= now\(\) - interval '1 hour'/i);
-    expect(miss.sql).toMatch(/failures < \$\d+/i);
-    expect(miss.params).toContain(10);
-    expect(miss.params).toContain(30);
-    expect(miss.sql).not.toMatch(/savepoint|rollback|release/i);
-    const accountAt = miss.sql.indexOf('account_user_code_failures');
-    const networkAt = miss.sql.indexOf('network_user_code_failures');
-    expect(accountAt).toBeLessThan(networkAt);
-  });
-
-  it('reports too_many_attempts when the miss gate finds a cap was reached', async () => {
-    const { tx, queries } = fixture({
-      execute: (_sql, _params, call) => (call === 1 ? [{ allowed: true }] : [{ charged: false }]),
-    });
-
-    const result = await checkUserCode(tx, ACCOUNT, '203.0.113.10', async () => []);
-
-    expect(result).toEqual({ outcome: 'too_many_attempts' });
-    expect(queries).toHaveLength(2);
-    expect(queries[1].sql.match(/insert into uts\./gi)).toHaveLength(2);
-    expect(queries[1].sql).not.toMatch(/savepoint|rollback|release/i);
+    expect(queries).toHaveLength(3);
+    expect(queries[0].sql).toMatch(/^\s*savepoint user_code_attempt\b/i);
+    expect(queries[1].sql).toMatch(/^\s*with account_charged as/i);
+    expect(queries[2].sql).toMatch(/^\s*release savepoint user_code_attempt\b/i);
+    expect(queries.some(query => /rollback to savepoint/i.test(query.sql))).toBe(false);
   });
 
   it('types the network key as inet for null and IPv6 client addresses', async () => {
@@ -235,14 +219,21 @@ describe('sign-in rate-limit statement consolidation', () => {
       }
 
       const miss = fixture({
-        execute: (_sql, _params, call) => (call === 1 ? [{ allowed: true }] : [{ charged: true }]),
+        execute: statement => (isReservation(statement) ? [{ reserved: true }] : []),
       });
       await expect(checkUserCode(miss.tx, ACCOUNT, ip, async () => [])).resolves.toEqual({
         outcome: 'unknown_code',
       });
-      const missSql = miss.queries[1].sql;
-      expect((missSql.match(/::inet/gi) ?? []).length).toBeGreaterThanOrEqual(2);
-      expect(miss.queries[1].params).toContain(ip ?? '0.0.0.0/32');
+      const reservation = miss.queries.find(query => isReservation(query.sql));
+      expect(reservation).toBeDefined();
+      expect(reservation?.sql).toContain('::inet');
+      if (ip === null) {
+        expect(reservation?.params).toContain('0.0.0.0/32');
+      } else {
+        expect(reservation?.params).toContain(ip);
+        expect(reservation?.sql).toMatch(/network\(set_masklen/i);
+        expect(reservation?.sql).toMatch(/::inet::inet/);
+      }
     }
   });
 });

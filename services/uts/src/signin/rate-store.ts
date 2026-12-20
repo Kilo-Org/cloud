@@ -103,70 +103,17 @@ function nextWindow(expired: SQL, startedAt: SQLWrapper) {
 }
 
 /**
- * Checks both user-code counters without consuming an attempt: one row-locking round trip that
- * locks the account row first and the network row second, by primary key only, so concurrent
- * misses serialize (and cannot deadlock upgrading from a shared lock) without writing on hits or
- * refusals.
+ * Reserves one user-code attempt against both counters in one statement: conditionally upserts
+ * the account counter, then the network counter only if the account charge succeeded. Inserting
+ * an absent row before the lookup serializes concurrent bursts on the primary keys, and the
+ * caller rolls the savepoint back on a hit or refusal so neither counter is consumed or locked.
  */
-async function allowUserCodeAttempt(tx: UtsDb, accountId: string, clientIp: string | null) {
-  const { rows } = await tx.execute(sql`
-    with account_failure as materialized (
-      select failures, window_started_at
-      from uts.account_user_code_failures
-      where account_id = ${accountId}
-      for no key update
-    ), network_failure as materialized (
-      select failures, window_started_at
-      from uts.network_user_code_failures
-      where client_network = ${networkKey(clientIp)}::inet
-      for no key update
-    )
-    select (
-      not exists (
-        select 1 from account_failure
-        where window_started_at > now() - interval '1 hour' and failures >= ${accountCodeLimit}
-      )
-      and not exists (
-        select 1 from network_failure
-        where window_started_at > now() - interval '1 hour' and failures >= ${networkCodeLimit}
-      )
-    ) as allowed
-  `);
-  return rows[0]?.allowed === true;
-}
-
-/**
- * Charges both user-code counters on a miss in one statement: re-checks and locks both rows,
- * then conditionally upserts each counter only while both remain under their caps. Returns false
- * when either cap was reached first, leaving the counters uncharged where the gate refused.
- */
-async function countUserCodeMiss(tx: UtsDb, accountId: string, clientIp: string | null) {
+async function reserveUserCodeAttempt(tx: UtsDb, accountId: string, clientIp: string | null) {
   const key = networkKey(clientIp);
   const { rows } = await tx.execute(sql`
-    with account_failure as materialized (
-      select failures, window_started_at
-      from uts.account_user_code_failures
-      where account_id = ${accountId}
-      for no key update
-    ), network_failure as materialized (
-      select failures, window_started_at
-      from uts.network_user_code_failures
-      where client_network = ${key}::inet
-      for no key update
-    ), gate as materialized (
-      select (
-        not exists (
-          select 1 from account_failure
-          where window_started_at > now() - interval '1 hour' and failures >= ${accountCodeLimit}
-        )
-        and not exists (
-          select 1 from network_failure
-          where window_started_at > now() - interval '1 hour' and failures >= ${networkCodeLimit}
-        )
-      ) as allowed
-    ), account_charged as (
+    with account_charged as (
       insert into uts.account_user_code_failures (account_id, failures, window_started_at)
-      select ${accountId}, 1, now() from gate where allowed
+      values (${accountId}, 1, now())
       on conflict (account_id) do update set
         failures = case
           when uts.account_user_code_failures.window_started_at <= now() - interval '1 hour' then 1
@@ -198,9 +145,9 @@ async function countUserCodeMiss(tx: UtsDb, accountId: string, clientIp: string 
     select (
       (select count(*) from account_charged) = 1
       and (select count(*) from network_charged) = 1
-    ) as charged
+    ) as reserved
   `);
-  return rows[0]?.charged === true;
+  return rows[0]?.reserved === true;
 }
 
 export async function checkUserCode<Row>(
@@ -209,17 +156,19 @@ export async function checkUserCode<Row>(
   clientIp: string | null,
   lookup: () => Promise<Row[]>
 ): Promise<{ outcome: 'found'; row: Row } | { outcome: 'unknown_code' | 'too_many_attempts' }> {
-  // Check both counters before checking the code. A hit (or a refusal from either limit) must not
-  // consume an attempt or reset a window, and only a miss charges both counters.
-  if (!(await allowUserCodeAttempt(tx, accountId, clientIp))) {
-    return { outcome: 'too_many_attempts' };
+  // Reserve both counters in a savepoint before checking the code. The reservation takes both
+  // row locks (and inserts missing rows) before the lookup, so concurrent guesses serialize and
+  // cannot pass either cap. A hit (or a refusal from either limit) rolls the savepoint back so it
+  // neither consumes an attempt nor keeps the counter locks held for the rest of the transaction.
+  await tx.execute(sql`SAVEPOINT user_code_attempt`);
+  const allowed = await reserveUserCodeAttempt(tx, accountId, clientIp);
+  const row = allowed ? (await lookup())[0] : undefined;
+  if (!allowed || row !== undefined) {
+    await tx.execute(sql`ROLLBACK TO SAVEPOINT user_code_attempt`);
   }
-  const row = (await lookup())[0];
-  if (row !== undefined) return { outcome: 'found', row };
-  if (!(await countUserCodeMiss(tx, accountId, clientIp))) {
-    return { outcome: 'too_many_attempts' };
-  }
-  return { outcome: 'unknown_code' };
+  await tx.execute(sql`RELEASE SAVEPOINT user_code_attempt`);
+  if (!allowed) return { outcome: 'too_many_attempts' };
+  return row === undefined ? { outcome: 'unknown_code' } : { outcome: 'found', row };
 }
 
 /** A network's start count: allowed, or the seconds until its window ends. */

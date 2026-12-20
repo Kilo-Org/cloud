@@ -59,8 +59,9 @@ export type GitHubInstallationClientScope = {
 /**
  * One request-local cache of authorized installation clients. The in-flight
  * promise is memoized per installation and app type, so authorization and token
- * minting happen once per request and a denial or mint failure is retained
- * instead of retried by a later effect.
+ * minting happen once per request. Authorization denials stay cached for the
+ * request, while transient non-authorization rejections are evicted so later
+ * effects can retry.
  */
 export function createGitHubInstallationClientScope(): GitHubInstallationClientScope {
   const clients = new Map<string, Promise<Octokit>>();

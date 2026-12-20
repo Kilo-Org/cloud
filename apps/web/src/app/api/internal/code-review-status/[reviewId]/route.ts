@@ -2913,7 +2913,7 @@ export async function POST(
                   ) {
                     existing = fresh;
                   }
-                } else if (publicationObservation.kind !== 'found') {
+                } else {
                   existing = await findKiloReviewComment(
                     integration.platform_installation_id,
                     repoOwner,

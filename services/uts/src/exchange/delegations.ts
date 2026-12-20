@@ -22,12 +22,11 @@ import { resolvePersonalGrantSso, type PersonalDomainSsoMode } from '../grants/p
 import type { DelegatedExchangeInput, DelegatedExchangeResult } from '../grants/store';
 import { grantFeedExpiry, type FeedEntry } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
-import { grantBinding, runtimeDelegationBinding } from '../sso-authority/prefetch';
+import { grantBinding, runtimeDelegationBinding, type OrgBinding } from '../sso-authority/prefetch';
 import {
   resolveOrgAuthorityOrNull,
   ssoAuthorityForConnection,
   type AuthorityPorts,
-  type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
 import type { UtsSecrets } from '../secrets';
 import { lockSubjectShared } from '../subjects/authority-locks';
@@ -89,12 +88,20 @@ export function runtimeDelegations(
   options: { personalDomainSsoMode?: PersonalDomainSsoMode } = {}
 ): RuntimeDelegations {
   const personalMode = options.personalDomainSsoMode ?? 'observe';
-  const authorityOf = (
-    binding: { accountId: string; orgId: string | null } | null
-  ): Promise<OrgAuthorityAnswer | null> =>
-    binding === null
-      ? Promise.resolve(null)
-      : resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
+  const prefetchedAuthority = async (binding: OrgBinding | null) => {
+    const personal = await resolvePersonalGrantSso(ports, binding, personalMode);
+    const [authority, sessionSso] = await Promise.all([
+      binding === null
+        ? Promise.resolve(null)
+        : resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId),
+      binding === null || binding.orgId === null
+        ? Promise.resolve(personal.sessionSso ?? null)
+        : binding.ssoConnectionId == null
+          ? Promise.resolve(null)
+          : ssoAuthorityForConnection(ports.sso, binding.ssoConnectionId),
+    ]);
+    return { personal, authority, sessionSso };
+  };
 
   const withStore = <Result>(work: (store: IdentityStore) => Promise<Result>) =>
     withIdentityStore(connectionString, context, work, {
@@ -110,15 +117,7 @@ export function runtimeDelegations(
     create: input =>
       withIdentityStore(connectionString, context, async store => {
         const binding = await store.drizzle(db => grantBinding(db, input.grantId));
-        const personal = await resolvePersonalGrantSso(ports, binding, personalMode);
-        const [authority, sessionSso] = await Promise.all([
-          authorityOf(binding),
-          binding === null || binding.orgId === null
-            ? Promise.resolve(personal.sessionSso ?? null)
-            : binding.ssoConnectionId == null
-              ? Promise.resolve(null)
-              : ssoAuthorityForConnection(ports.sso, binding.ssoConnectionId),
-        ]);
+        const { personal, authority, sessionSso } = await prefetchedAuthority(binding);
         return store.transaction(async tx => {
           if (
             input.actor !== UTS_RUNTIME_DELEGATION_ACTOR ||
@@ -183,15 +182,7 @@ export function runtimeDelegations(
       usingStore(sharedStore, async store => {
         const binding = await store.drizzle(db => runtimeDelegationBinding(db, id));
         if (binding === null) return null;
-        const personal = await resolvePersonalGrantSso(ports, binding, personalMode);
-        const [authority, sessionSso] = await Promise.all([
-          authorityOf(binding),
-          binding.orgId === null
-            ? Promise.resolve(personal.sessionSso ?? null)
-            : binding.ssoConnectionId == null
-              ? Promise.resolve(null)
-              : ssoAuthorityForConnection(ports.sso, binding.ssoConnectionId),
-        ]);
+        const { personal, authority, sessionSso } = await prefetchedAuthority(binding);
         return store.transaction(async tx => {
           // Subject lock before the lease row: renewal used to lock the lease, then the
           // parent grant inside `exchangeDelegated`, while a membership removal holds the

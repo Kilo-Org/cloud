@@ -381,12 +381,17 @@ export async function handleFetch(
   if (request.method !== 'POST') {
     return new Response('Method Not Allowed', { status: 405, headers: { Allow: 'POST' } });
   }
-  if (pathname === USAGE_INGEST_ENKRYPT_USAGE_PATH) {
-    return handlePublishEnkryptUsage(request, env, entryAtMs, ctx);
+  switch (pathname) {
+    case USAGE_INGEST_USAGE_PATH:
+      return handlePublishUsage(request, env, entryAtMs, ctx);
+    case USAGE_INGEST_ENKRYPT_USAGE_PATH:
+      return handlePublishEnkryptUsage(request, env, entryAtMs, ctx);
+    case USAGE_INGEST_EXA_USAGE_PATH:
+      return handlePublishExaUsage(request, env, entryAtMs, ctx);
+    default: {
+      const unreachable: never = pathname;
+      void unreachable;
+      return new Response('Not Found', { status: 404 });
+    }
   }
-  if (pathname === USAGE_INGEST_EXA_USAGE_PATH) {
-    return handlePublishExaUsage(request, env, entryAtMs, ctx);
-  }
-
-  return handlePublishUsage(request, env, entryAtMs, ctx);
 }

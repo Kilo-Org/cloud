@@ -706,4 +706,25 @@ describe('modern model validation trust boundary', () => {
       new Headers(fetchMock.mock.calls[0][1]?.headers).has(RUNTIME_PROXY_ATTESTATION_HEADER)
     ).toBe(true);
   });
+
+  it.each([
+    [401, 'FORBIDDEN'],
+    [404, 'SERVICE_UNAVAILABLE'],
+    [302, 'SERVICE_UNAVAILABLE'],
+  ] as const)(
+    'keeps runtime credentials on the trusted override route without fallback or skip for HTTP %s',
+    async (status, expectedCode) => {
+      const bearer = await token();
+      const fetchMock = vi.spyOn(global, 'fetch').mockResolvedValue(new Response(null, { status }));
+      await expect(
+        assertKiloModelAvailable({
+          env: { ...env, KILO_OPENROUTER_BASE: 'https://backend.test/api' },
+          submittedModel: 'private/model',
+          originalToken: bearer,
+          procedure: 'send',
+        })
+      ).rejects.toMatchObject({ code: expectedCode });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    }
+  );
 });

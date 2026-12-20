@@ -8,6 +8,8 @@ import {
 } from './workspace-snapshot.js';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { type ProviderAdapter, ProviderCreationError } from '../../sandbox-control/provider.js';
+import { hasLegacyRsaNetworkSecrets } from '../../kms-envelope.js';
+import { NetworkSecretConfigurationError } from '../../network-secrets/errors.js';
 import {
   deleteWorkspaceNetworkSecretGrants,
   replaceWorkspaceNetworkSecretGrants,
@@ -527,6 +529,9 @@ export async function startWorkspacePrepare(
           now + platform.timers().credentialGrantMs
         );
         if (expiresAt <= now) return { error: PREPARE_CREDENTIAL_EXPIRED };
+        if (platform.env().KMS_GCP && hasLegacyRsaNetworkSecrets(secrets)) {
+          throw new NetworkSecretConfigurationError();
+        }
         // restart_required is thrown inside the transaction, so the new grants roll back.
         try {
           db.transaction(() => {

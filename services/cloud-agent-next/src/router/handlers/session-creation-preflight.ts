@@ -1,6 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import type { WorkerDb } from '@kilocode/db/client';
-import { classifyEnvelope } from '@kilocode/encryption';
+import { hasLegacyRsaProfileEnvelope } from '../../kms-envelope.js';
 import {
   awsNetworkSecretReferences,
   recordEnvironmentSecretRead,
@@ -353,30 +353,6 @@ function applyProfileResolution(
   };
 }
 
-function assertKmsOnlyProfileEnvelopes(resolved: SessionProfileBundle | undefined): void {
-  if (!resolved) return;
-  const rejectLegacy = () => {
-    throw new TRPCError({
-      code: 'BAD_REQUEST',
-      message: 'Legacy RSA credential envelopes are not accepted for new sessions',
-    });
-  };
-  for (const value of Object.values(resolved.encryptedSecrets ?? {})) {
-    if (classifyEnvelope(value) !== 'gcp-kms') rejectLegacy();
-  }
-  for (const entry of Object.values(resolved.networkSecrets ?? {})) {
-    if (entry && typeof entry === 'object' && 'envelope' in entry) {
-      if (classifyEnvelope(entry.envelope) !== 'gcp-kms') rejectLegacy();
-    }
-  }
-  for (const server of Object.values(resolved.mcpServers ?? {})) {
-    const record = server.type === 'local' ? server.environment : server.headers;
-    for (const value of Object.values(record ?? {})) {
-      if (typeof value !== 'string' && classifyEnvelope(value) !== 'gcp-kms') rejectLegacy();
-    }
-  }
-}
-
 function assertResolvedConfigurationWithinSessionLimits(
   resolved: SessionProfileBundle | undefined
 ): void {
@@ -523,8 +499,11 @@ export async function resolveEffectiveSessionConfiguration(
       .warn('Stored profile agents omitted from the session: their ids belong to the CLI');
   }
   assertResolvedConfigurationWithinSessionLimits(resolvedRequest.profile?.resolved);
-  if (ctx.env.KMS_GCP) {
-    assertKmsOnlyProfileEnvelopes(resolvedRequest.profile?.resolved);
+  if (ctx.env.KMS_GCP && hasLegacyRsaProfileEnvelope(resolvedRequest.profile?.resolved)) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'Legacy RSA credential envelopes are not accepted for new sessions',
+    });
   }
   // The reference, the allocation and the setup binding travel beside the
   // merged configuration; a client cannot set them.

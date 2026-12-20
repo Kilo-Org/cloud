@@ -147,6 +147,44 @@ export function openByocEnvelope(
   });
 }
 
+export function hasLegacyRsaNetworkSecrets(secrets: Record<string, unknown> | undefined): boolean {
+  if (!secrets) return false;
+  return Object.values(secrets).some(
+    entry =>
+      typeof entry === 'object' &&
+      entry !== null &&
+      'envelope' in entry &&
+      classifyEnvelope(entry.envelope) !== 'gcp-kms'
+  );
+}
+
+export function hasLegacyRsaProfileEnvelope(
+  profile:
+    | {
+        encryptedSecrets?: Record<string, unknown>;
+        networkSecrets?: Record<string, unknown>;
+        mcpServers?: Record<
+          string,
+          | { type: 'local'; environment?: Record<string, unknown> }
+          | { type: 'remote'; headers?: Record<string, unknown> }
+        >;
+      }
+    | undefined
+): boolean {
+  if (!profile) return false;
+  for (const value of Object.values(profile.encryptedSecrets ?? {})) {
+    if (classifyEnvelope(value) !== 'gcp-kms') return true;
+  }
+  if (hasLegacyRsaNetworkSecrets(profile.networkSecrets)) return true;
+  for (const server of Object.values(profile.mcpServers ?? {})) {
+    const record = server.type === 'local' ? server.environment : server.headers;
+    for (const value of Object.values(record ?? {})) {
+      if (typeof value !== 'string' && classifyEnvelope(value) !== 'gcp-kms') return true;
+    }
+  }
+  return false;
+}
+
 export type LegacyEnvelopeDecrypt = (envelope: EncryptedEnvelope, privateKey: string) => string;
 
 /**

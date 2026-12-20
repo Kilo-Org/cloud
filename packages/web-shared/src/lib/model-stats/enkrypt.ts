@@ -33,6 +33,8 @@ const INDEXED_SNAPSHOTS = new WeakMap<
   ReadonlyMap<string, IndexedSnapshotEntry>
 >();
 
+const SNAPSHOT_REVISION_BOUNDARIES = new WeakMap<ModelStatsSnapshot, readonly number[]>();
+
 /**
  * Parses the stored benchmark and verification once per snapshot entry. The
  * time-dependent checks (`ingestedAt <= now`, `checkedAt <= now`, and
@@ -122,6 +124,56 @@ export function publishEnkryptModels<T extends { id: string; enkrypt?: unknown }
     const enkrypt = enkryptFor(snapshot, model.id);
     return { ...model, ...(enkrypt && { enkrypt }) };
   });
+}
+
+function snapshotRevisionBoundaries(snapshot: ModelStatsSnapshot): readonly number[] {
+  const cached = SNAPSHOT_REVISION_BOUNDARIES.get(snapshot);
+  if (cached) return cached;
+
+  const times = new Set<number>();
+  for (const entry of indexSnapshot(snapshot).values()) {
+    if (entry === null) continue;
+    times.add(entry.ingestedAtMs);
+    times.add(entry.ingestedAtMs + ENKRYPT_STALE_AFTER_MS);
+    if (entry.checkedAtMs !== undefined) {
+      times.add(entry.checkedAtMs);
+      times.add(entry.checkedAtMs + ENKRYPT_STALE_AFTER_MS);
+    }
+  }
+  const boundaries = [...times].sort((a, b) => a - b);
+  SNAPSHOT_REVISION_BOUNDARIES.set(snapshot, boundaries);
+  return boundaries;
+}
+
+/**
+ * Revision token for the time-dependent parts of a snapshot's publication.
+ * A snapshot can publish different Enkrypt blocks as its entries cross their
+ * ingestion, verification, and staleness boundaries, or as the snapshot itself
+ * expires or is invalidated. Callers caching a serialized catalog keyed on
+ * snapshot identity include this token so a cached body never outlives a
+ * state transition.
+ */
+export function enkryptSnapshotRevision(snapshot: EnkryptBenchmarks): string {
+  if (!snapshot) return 'none';
+  const now = Date.now();
+  if (!isModelStatsSnapshotFresh(snapshot)) {
+    return now < snapshot.observedAt ? `pending:${snapshot.observedAt}` : 'inactive';
+  }
+  const boundaries = snapshotRevisionBoundaries(snapshot);
+  let low = 0;
+  let high = boundaries.length;
+  let boundary: number | undefined;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    const candidate = boundaries[mid];
+    if (candidate !== undefined && candidate <= now) {
+      boundary = candidate;
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  return boundary === undefined ? 'active:start' : `active:${boundary}`;
 }
 
 export async function getEnkryptBenchmarks(

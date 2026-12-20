@@ -18,6 +18,7 @@ import {
 import { appendLocalFakeDeterministicCatalogModels } from '@kilocode/web-shared/lib/ai-gateway/local-fake-llm';
 import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
 import {
+  enkryptSnapshotRevision,
   getEnkryptBenchmarks,
   publishEnkryptModels,
 } from '@kilocode/web-shared/lib/model-stats/enkrypt';
@@ -42,7 +43,12 @@ async function modelResponse(
   const stableParts = revisionParts && revisionParts.length > 0 ? revisionParts : [response];
   const revisionKey =
     cacheScope === 'shared' || cacheScope === 'sharedByCountry'
-      ? catalogRevisionKey('openrouter/models', ...stableParts, snapshot)
+      ? catalogRevisionKey(
+          'openrouter/models',
+          ...stableParts,
+          snapshot,
+          enkryptSnapshotRevision(snapshot)
+        )
       : undefined;
   return catalogJsonResponse(
     request,

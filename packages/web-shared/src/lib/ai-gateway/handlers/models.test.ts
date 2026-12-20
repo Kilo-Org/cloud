@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
+import { ENKRYPT_STALE_AFTER_MS } from '@kilocode/db/schema-types';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import type * as Enkrypt from '@kilocode/web-shared/lib/model-stats/enkrypt';
 import type * as Drizzle from '@kilocode/web-shared/lib/drizzle';
@@ -123,6 +124,32 @@ function makeModel(id: string): OpenRouterCatalogModel {
     top_provider: { is_moderated: false },
     pricing: { prompt: '0', completion: '0' },
     context_length: 0,
+  };
+}
+
+function makeEnkryptSnapshot(observedAt: number, ingestedAt: string) {
+  return {
+    entries: [
+      {
+        stat: {
+          openrouterId: 'public/model',
+          isActive: true,
+          isStealth: false,
+          benchmarks: {
+            enkrypt: {
+              model_name: 'public/model',
+              provider: 'Test Provider',
+              source: 'Enkrypt AI',
+              ingestedAt,
+              evaluatedAt: null,
+            },
+          },
+        },
+      },
+    ],
+    observedAt,
+    generation: 0,
+    customLlmIds: new Set<string>(),
   };
 }
 
@@ -559,6 +586,57 @@ describe('GET /api/openrouter/models', () => {
       ],
     });
     expect(stringifySpy).toHaveBeenCalledTimes(2);
+    stringifySpy.mockRestore();
+  });
+
+  test('re-serializes when Enkrypt freshness crosses a boundary for the same snapshot', async () => {
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+    let now = Date.parse('2026-08-27T00:00:00.000Z');
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const ingestedAt = new Date(now - ENKRYPT_STALE_AFTER_MS + 10_000).toISOString();
+    mockedGetEnkryptBenchmarks.mockResolvedValue(makeEnkryptSnapshot(now, ingestedAt) as never);
+
+    const fresh = await handleModelsRequest(request());
+    expect((await fresh.json()).data[0]?.enkrypt?.freshness).toBe('fresh');
+    // The first parse compiles the benchmark schema, which also uses
+    // JSON.stringify; count only the catalog serializations after warm-up.
+    stringifySpy.mockClear();
+
+    now += 10_000;
+    const stale = await handleModelsRequest(request());
+    expect(stale.headers.get('ETag')).not.toBe(fresh.headers.get('ETag'));
+    expect((await stale.json()).data[0]?.enkrypt?.freshness).toBe('stale');
+    expect(stringifySpy).toHaveBeenCalledTimes(1);
+    stringifySpy.mockClear();
+
+    now += 1_000;
+    const stillStale = await handleModelsRequest(request());
+    expect(stillStale.headers.get('ETag')).toBe(stale.headers.get('ETag'));
+    expect(stringifySpy).not.toHaveBeenCalled();
+    nowSpy.mockRestore();
+    stringifySpy.mockRestore();
+  });
+
+  test('withholds cached Enkrypt annotations when the snapshot expires', async () => {
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+    let now = Date.parse('2026-08-27T00:00:00.000Z');
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    mockedGetEnkryptBenchmarks.mockResolvedValue(
+      makeEnkryptSnapshot(now, new Date(now).toISOString()) as never
+    );
+
+    now += 290_000;
+    const annotated = await handleModelsRequest(request());
+    expect((await annotated.json()).data[0]?.enkrypt).toBeDefined();
+    // Ignore the benchmark schema's one-time compilation serialization.
+    stringifySpy.mockClear();
+
+    now += 10_000;
+    const expired = await handleModelsRequest(request());
+    expect(expired.headers.get('ETag')).not.toBe(annotated.headers.get('ETag'));
+    expect((await expired.json()).data[0]?.enkrypt).toBeUndefined();
+    expect(stringifySpy).toHaveBeenCalledTimes(1);
+    nowSpy.mockRestore();
     stringifySpy.mockRestore();
   });
 

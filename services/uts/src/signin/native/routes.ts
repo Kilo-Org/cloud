@@ -103,7 +103,22 @@ export type NativeSignInDeps = {
   signIn: SignInAccess;
   methods: SignInMethods;
   attestation: AttestationService;
+  /**
+   * Runs `work` in the request's identity-store reuse scope so consecutive statements share one
+   * pg.Client. Absent for standalone callers, which keep dedicated connections.
+   */
+  withStoreScope?: <Result>(work: () => Promise<Result>) => Promise<Result>;
+  /** Ends the request's held identity-store connection before an external HTTP call. */
+  releaseStore?: () => void;
 };
+
+/** Runs `work` in the request's identity-store reuse scope when the caller provides one. */
+function runInStoreScope<Result>(
+  deps: NativeSignInDeps,
+  work: () => Promise<Result>
+): Promise<Result> {
+  return deps.withStoreScope === undefined ? work() : deps.withStoreScope(work);
+}
 
 const STATUS: Readonly<Record<UtsNativeSignInError, number>> = {
   invalid_request: 400,
@@ -255,6 +270,12 @@ function appleBundleAudiences(attestation: AttestationService): string[] {
 /** A lazy-import refusal: its answer, and whether no retry of the same proof can change it. */
 type ResolveRefusal = { refusal: Response; terminal: boolean };
 
+type ResolvedAccount = {
+  accountId: string;
+  /** The method row the owner lookup already read, forwarded to the settlement's prefetch. */
+  prefetchedMethod?: { id: string; email: string | null; importedAt: string | null };
+};
+
 /** The expected account of a local miss, through the lazy import; undefined when there is none. */
 async function resolvedAccount(
   deps: NativeSignInDeps,
@@ -265,11 +286,19 @@ async function resolvedAccount(
   emailProven: boolean,
   providerClientId: string | undefined,
   observedAt: string
-): Promise<string | undefined | ResolveRefusal> {
-  const owner = await store.localSignInOwner(provider, subject);
-  if (owner !== undefined) return owner;
+): Promise<ResolvedAccount | undefined | ResolveRefusal> {
+  const readOwnerAccount = store.localSignInOwnerAccount;
+  if (readOwnerAccount !== undefined) {
+    const owner = await readOwnerAccount(provider, subject);
+    if (owner !== undefined) return { accountId: owner.id, prefetchedMethod: owner };
+  } else {
+    const owner = await store.localSignInOwner(provider, subject);
+    if (owner !== undefined) return { accountId: owner };
+  }
   const resolve = deps.methods.resolve;
   if (resolve === undefined) return undefined;
+  // The lazy import leaves the Worker for Web: end any held connection before it.
+  deps.releaseStore?.();
   const resolved = await resolve(
     provider === 'email'
       ? { provider: 'email', subject: email ?? subject }
@@ -288,7 +317,7 @@ async function resolvedAccount(
   );
   switch (resolved.outcome) {
     case 'ready':
-      return resolved.accountId;
+      return { accountId: resolved.accountId };
     case 'retry':
       return { refusal: retryLater(), terminal: false };
     case 'sso_required':
@@ -427,6 +456,9 @@ async function settledCode(
 ): Promise<Response> {
   const code = randomCredential();
   try {
+    // An organization-bound code reads the account's live authority from Web before its
+    // transaction: release the settlement's connection first.
+    if (authorization.call.orgId !== null) deps.releaseStore?.();
     const outcome = await deps.grants(async grants =>
       grants.issueCode({
         environment: deps.config.environment,
@@ -623,6 +655,10 @@ export async function handleNativeEmailStart(
   request: Request,
   deps: NativeSignInDeps
 ): Promise<Response> {
+  return await runInStoreScope(deps, () => nativeEmailStart(request, deps));
+}
+
+async function nativeEmailStart(request: Request, deps: NativeSignInDeps): Promise<Response> {
   if (request.method !== 'POST') return refusal('invalid_request', 'use POST');
   const read = await readJson(request, UtsNativeEmailStartRequestSchema);
   if (read instanceof Response) return read;
@@ -704,6 +740,8 @@ export async function handleNativeEmailStart(
           );
         }
       }
+      // Verification may leave the Worker for Google Play Integrity: end any held connection.
+      deps.releaseStore?.();
       try {
         const verdict = await attestEmailStart({
           attestation: proof,
@@ -782,6 +820,8 @@ export async function handleNativeEmailStart(
     if (stored.outcome !== 'stored') {
       return refusal('rate_limited', 'too many sign-in emails', {}, { 'Retry-After': '600' });
     }
+    // Mail delivery leaves the Worker: end the stored-start connection before it is sent.
+    deps.releaseStore?.();
     const sent = await sendSignInEmail(deps.methods.store, setting.delivery.mailer, stored, {
       issuer: deps.config.endpoints.issuer,
       email,
@@ -820,6 +860,10 @@ export async function handleNativeToken(
   request: Request,
   deps: NativeSignInDeps
 ): Promise<Response> {
+  return await runInStoreScope(deps, () => nativeToken(request, deps));
+}
+
+async function nativeToken(request: Request, deps: NativeSignInDeps): Promise<Response> {
   if (request.method !== 'POST') return refusal('invalid_request', 'use POST');
   const read = await readJson(request, UtsNativeTokenRequestSchema);
   if (read instanceof Response) return read;
@@ -889,6 +933,8 @@ async function settleIdentity(
       if (live === null) {
         return refusal('invalid_grant', 'the challenge is unknown, used or expired');
       }
+      // OIDC verification may fetch the provider's keys: end the flow read's connection first.
+      deps.releaseStore?.();
       const identity = await oidcIdentity(
         deps.methods.settings,
         deps.attestation,
@@ -900,7 +946,7 @@ async function settleIdentity(
       const sessionToken = randomCredential();
       const sessionTokenHash = await sha256(sessionToken);
       const result = await deps.methods.store(async store => {
-        const expectedAccount = await resolvedAccount(
+        const expected = await resolvedAccount(
           deps,
           store,
           method,
@@ -910,11 +956,11 @@ async function settleIdentity(
           identity.profile?.clientId,
           new Date().toISOString()
         );
-        if (typeof expectedAccount === 'object') {
+        if (expected !== undefined && 'refusal' in expected) {
           // A refusal no retry of this proof can change spends the challenge, so one challenge
           // cannot ask the resolver again.
-          if (expectedAccount.terminal) await store.consumeFlow(stateHash, binderHash, method);
-          return expectedAccount.refusal;
+          if (expected.terminal) await store.consumeFlow(stateHash, binderHash, method);
+          return expected.refusal;
         }
         return await store.completeFlow({
           environment: deps.config.environment,
@@ -924,7 +970,14 @@ async function settleIdentity(
           identity,
           sessionTokenHash,
           network,
-          ...(expectedAccount === undefined ? {} : { expectedAccount }),
+          ...(expected === undefined
+            ? {}
+            : {
+                expectedAccount: expected.accountId,
+                ...(expected.prefetchedMethod === undefined
+                  ? {}
+                  : { prefetchedMethod: expected.prefetchedMethod }),
+              }),
         });
       });
       if (result instanceof Response) return result;
@@ -997,7 +1050,7 @@ async function settleIdentity(
         return refusal('invalid_grant', 'the sign-in was refused');
       }
       if (verified.outcome !== 'redeemed_email') return signInRefusal(verified.outcome);
-      const expectedAccount = await resolvedAccount(
+      const expected = await resolvedAccount(
         deps,
         store,
         'email',
@@ -1007,17 +1060,17 @@ async function settleIdentity(
         undefined,
         new Date().toISOString()
       );
-      if (typeof expectedAccount === 'object') {
+      if (expected !== undefined && 'refusal' in expected) {
         // The code is already consumed: a retryable account-read failure cannot be retried with
         // the same OTP. Tell the app to replace the code instead of inviting a doomed retry.
-        return expectedAccount.terminal
-          ? expectedAccount.refusal
+        return expected.terminal
+          ? expected.refusal
           : refusal(
               'invalid_code',
               'that code was accepted but the account could not be loaded; request a new email'
             );
       }
-      if (expectedAccount === undefined) {
+      if (expected === undefined) {
         return refusal('link_required', 'no account holds this address');
       }
       return await store.finishResolvedEmail({
@@ -1026,7 +1079,10 @@ async function settleIdentity(
         network,
         proof: verified,
         method: 'email_code',
-        expectedAccount,
+        expectedAccount: expected.accountId,
+        ...(expected.prefetchedMethod === undefined
+          ? {}
+          : { prefetchedMethod: expected.prefetchedMethod }),
       });
     });
     if (settled instanceof Response) return settled;

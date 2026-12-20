@@ -231,6 +231,8 @@ export async function signInWithPasskeyAssertion(
         outcome: local.outcome === 'unknown_passkey' ? 'unknown_passkey' : 'unknown_challenge',
       };
     }
+    // The lazy import leaves the Worker for Web: end the held connection before it.
+    deps.releaseStore?.();
     const source = await resolve({ ...exact, phase: 'verify' });
     if (source.outcome === 'retry') return { outcome: 'temporarily_unavailable' };
     // Only a credential neither store holds is unknown: the sign-in page then tells the browser's
@@ -267,6 +269,8 @@ export async function signInWithPasskeyAssertion(
     return { outcome: 'passkey_refused' };
   }
   if (resolve !== undefined) {
+    // The lazy import leaves the Worker for Web: end the held connection before it.
+    deps.releaseStore?.();
     const settled = await resolve({ ...exact, phase: 'settle' });
     if (settled.outcome === 'retry') return { outcome: 'temporarily_unavailable' };
     if (settled.outcome !== 'ready' || settled.accountId !== proof.accountId)

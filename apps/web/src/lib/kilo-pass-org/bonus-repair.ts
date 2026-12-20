@@ -7,7 +7,7 @@ import {
 } from '@kilocode/db/schema';
 import { KiloPassOrgBonusMode } from '@kilocode/db/schema-types';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { and, asc, eq, gte, isNull, lt, sql } from 'drizzle-orm';
+import { and, asc, eq, isNull, lt, sql } from 'drizzle-orm';
 
 const REPAIR_BATCH_SIZE = 250;
 
@@ -16,7 +16,7 @@ export async function repairExpiredOrganizationPassBonuses(
   nowIso: string
 ): Promise<{ examined: number; recordedMisses: number }> {
   const snapshots = await tx
-    .select()
+    .select({ id: kilo_pass_org_issuance_snapshots.id })
     .from(kilo_pass_org_issuance_snapshots)
     .where(
       and(
@@ -29,50 +29,85 @@ export async function repairExpiredOrganizationPassBonuses(
     .orderBy(asc(kilo_pass_org_issuance_snapshots.window_end))
     .limit(REPAIR_BATCH_SIZE)
     .for('update', { skipLocked: true });
-  let recordedMisses = 0;
 
-  for (const snapshot of snapshots) {
-    // The missed-bonus decision is a closed-window decision: sum the spend that
-    // occurred inside the issuance window, the same interval the write path
-    // enforces, so spend recorded after window_end never reaches the threshold
-    // comparison or the stored total.
-    const [total] = await tx
-      .select({
-        spent: sql<number>`coalesce(sum(${kilo_pass_org_qualifying_spend_events.spent_microdollars}), 0)`,
-      })
-      .from(kilo_pass_org_qualifying_spend_events)
-      .where(
-        and(
-          eq(kilo_pass_org_qualifying_spend_events.issuance_snapshot_id, snapshot.id),
-          gte(
-            kilo_pass_org_qualifying_spend_events.occurred_at,
-            snapshot.qualifying_spend_starts_at
-          ),
-          lt(kilo_pass_org_qualifying_spend_events.occurred_at, snapshot.window_end)
-        )
-      );
-    const spent = Number(total?.spent ?? 0);
-    await tx
-      .update(kilo_pass_org_issuance_snapshots)
-      .set({
-        qualifying_spend_microdollars: spent,
-        repair_completed_at: nowIso,
-      })
-      .where(eq(kilo_pass_org_issuance_snapshots.id, snapshot.id));
-    if (spent >= snapshot.unlock_spend_microdollars) {
-      const recorded = await tx
-        .insert(kilo_pass_org_audit_records)
-        .values({
-          agreement_id: snapshot.agreement_id,
-          action: 'bonus_missed_after_expiry',
-          reason: 'qualifying_spend_repair',
-          after_json: { issuanceSnapshotId: snapshot.id, qualifyingSpendMicrodollars: spent },
-          idempotency_key: `kpo:expired-bonus-miss:${snapshot.id}`,
-        })
-        .onConflictDoNothing()
-        .returning({ id: kilo_pass_org_audit_records.id });
-      if (recorded[0]) recordedMisses++;
-    }
+  if (snapshots.length === 0) {
+    return { examined: 0, recordedMisses: 0 };
   }
-  return { examined: snapshots.length, recordedMisses };
+
+  const lockedIds = sql.join(
+    snapshots.map(snapshot => sql`${snapshot.id}::uuid`),
+    sql`, `
+  );
+
+  // The missed-bonus decision is a closed-window decision: sum the spend that
+  // occurred inside each issuance window, the same interval the write path
+  // enforces, so spend recorded after window_end never reaches the threshold
+  // comparison or the stored total. A single writable CTE keeps the locked
+  // transaction to two statements regardless of the batch size.
+  const { rows } = await tx.execute(sql`
+    WITH locked AS (
+      SELECT
+        id,
+        agreement_id,
+        qualifying_spend_starts_at,
+        window_end,
+        unlock_spend_microdollars
+      FROM ${kilo_pass_org_issuance_snapshots}
+      WHERE id IN (${lockedIds})
+    ),
+    totals AS (
+      SELECT
+        locked.id,
+        COALESCE(SUM(events.spent_microdollars), 0)::bigint AS spent_microdollars
+      FROM locked
+      LEFT JOIN ${kilo_pass_org_qualifying_spend_events} AS events
+        ON events.issuance_snapshot_id = locked.id
+       AND events.occurred_at >= locked.qualifying_spend_starts_at
+       AND events.occurred_at < locked.window_end
+      GROUP BY locked.id
+    ),
+    updated AS (
+      UPDATE ${kilo_pass_org_issuance_snapshots} AS snapshots
+      SET qualifying_spend_microdollars = totals.spent_microdollars,
+          repair_completed_at = ${nowIso}::timestamptz
+      FROM totals
+      WHERE snapshots.id = totals.id
+      RETURNING snapshots.id
+    ),
+    inserted AS (
+      INSERT INTO ${kilo_pass_org_audit_records} (
+        agreement_id,
+        action,
+        reason,
+        after_json,
+        idempotency_key
+      )
+      SELECT
+        locked.agreement_id,
+        'bonus_missed_after_expiry',
+        'qualifying_spend_repair',
+        jsonb_build_object(
+          'issuanceSnapshotId', locked.id,
+          'qualifyingSpendMicrodollars', totals.spent_microdollars
+        ),
+        'kpo:expired-bonus-miss:' || locked.id::text
+      FROM updated
+      JOIN totals ON totals.id = updated.id
+      JOIN locked ON locked.id = updated.id
+      WHERE totals.spent_microdollars >= locked.unlock_spend_microdollars
+      ON CONFLICT DO NOTHING
+      RETURNING id
+    )
+    SELECT
+      (SELECT count(*)::int FROM updated) AS examined,
+      (SELECT count(*)::int FROM inserted) AS recorded_misses
+  `);
+
+  const row = rows[0] as
+    | { examined: number | string; recorded_misses: number | string }
+    | undefined;
+  return {
+    examined: Number(row?.examined ?? snapshots.length),
+    recordedMisses: Number(row?.recorded_misses ?? 0),
+  };
 }

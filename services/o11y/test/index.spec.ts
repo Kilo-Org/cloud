@@ -17,11 +17,11 @@ afterEach(() => {
 });
 
 function makeWriteDataPointSpy() {
-  return { writeDataPoint: vi.fn<(event?: AnalyticsEngineDataPoint) => void>() };
+  return { writeDataPoint: vi.fn<(event: Required<AnalyticsEngineDataPoint>) => void>() };
 }
 
 function makePipelineSpy() {
-  return { send: vi.fn(async () => {}) };
+  return { send: vi.fn<Env['API_METRICS_STREAM']['send']>(async () => {}) };
 }
 
 function makeKvMock(): KVNamespace {

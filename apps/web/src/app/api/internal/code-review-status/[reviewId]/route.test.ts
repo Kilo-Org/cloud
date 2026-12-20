@@ -207,7 +207,7 @@ jest.mock('@/lib/code-reviews/thread-resolution/completion', () => ({
 jest.mock('@/lib/code-reviews/db/code-reviews', () => ({
   getCodeReviewById: mockGetCodeReviewById,
   updateCodeReviewStatus: mockUpdateCodeReviewStatus,
-  updateCodeReviewStatusIfNonTerminal: mockUpdateCodeReviewStatusIfNonTerminal,
+  updateCodeReviewStatusIfNonTerminal: jest.fn(() => Promise.resolve(true)),
   updateCodeReviewStatusIfNonTerminalForCompletion: mockUpdateCodeReviewStatusIfNonTerminal,
   backfillCodeReviewUsage: mockBackfillCodeReviewUsage,
   getSessionUsageFromBilling: mockGetSessionUsageFromBilling,
@@ -6340,7 +6340,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
     });
 
     it('skips the summary PATCH when the comment changed between observation and refresh', async () => {
-      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ model: 'openai/gpt-5', total_tokens_in: 100, total_tokens_out: 20 })
+      );
       mockRecordCodeReviewPublicationOutcome.mockResolvedValue({
         result: 'recorded',
         observation: { kind: 'found', commentId: 99, body: 'observed summary' },
@@ -6376,7 +6378,72 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(response.status).toBe(200);
       expect(mockReadKiloReviewCommentIfFresh).not.toHaveBeenCalled();
       expect(mockFindKiloReviewComment).toHaveBeenCalledTimes(1);
+      expect(mockGitHubAdapterScopes.findKiloReviewComment).toEqual([mockGitHubClientScope]);
       expect(mockUpdateKiloReviewComment).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses analytics completion committedUsage without a second review read', async () => {
+      const review = makeReview({
+        model: null,
+        total_tokens_in: null,
+        total_tokens_out: null,
+      });
+      mockGetCodeReviewById.mockResolvedValue(review);
+      mockGetLatestCodeReviewAttempt.mockResolvedValue({
+        id: 'attempt-analytics',
+        attempt_number: 1,
+        status: 'running',
+        cloud_agent_session_id: 'agent-session',
+        analytics_enabled_at_dispatch: true,
+      });
+      mockFinalizeCompletedCodeReviewWithAnalytics.mockResolvedValue({
+        outcome: 'applied',
+        committedUsage: {
+          cli_session_id: 'ses_analytics_committed',
+          completed_at: '2025-01-01T00:07:00Z',
+          model: 'openai/gpt-5',
+          total_tokens_in: 900,
+          total_tokens_out: 250,
+        },
+      });
+      mockGetSessionUsageFromBilling.mockResolvedValue({
+        model: 'openai/gpt-5',
+        totalTokensIn: 900,
+        totalTokensOut: 250,
+        tokensIn: 750,
+        tokensOut: 250,
+        cachedTokens: 150,
+        totalCostMusd: 40,
+      });
+      const marker =
+        '<!-- kilo-review-analytics:v1 {"schemaVersion":1,"taxonomyVersion":1,"change":{"type":"feature","impact":"medium","complexity":"high","confidence":"high"},"findings":[]} -->';
+
+      const response = await POST(
+        makeRequest({
+          status: 'completed',
+          sessionId: 'agent-session',
+          cliSessionId: 'ses_analytics_committed',
+          lastAssistantMessageText: `Review complete.\n${marker}`,
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockGetCodeReviewById).toHaveBeenCalledTimes(1);
+      expect(mockGetSessionUsageFromBilling).toHaveBeenCalledWith(
+        'ses_analytics_committed',
+        '2025-01-01T00:00:00Z',
+        '2025-01-01T00:07:00Z'
+      );
+      expect(mockAppendReviewSummaryFooter).toHaveBeenCalledWith('existing body', {
+        usage: {
+          model: 'openai/gpt-5',
+          tokensIn: 750,
+          tokensOut: 250,
+          cachedTokens: 150,
+        },
+        reviewGuidance: { used: false, ref: null, truncated: false },
+      });
     });
 
     it('uses the committed usage fields without a second review read', async () => {

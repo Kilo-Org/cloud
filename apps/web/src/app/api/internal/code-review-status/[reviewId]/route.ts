@@ -2912,6 +2912,15 @@ export async function POST(
                     fresh.body === observed.body
                   ) {
                     existing = fresh;
+                  } else {
+                    logExceptInTest(
+                      `[code-review-status] Skipping summary comment metadata update on ${review.repo_full_name}#${review.pr_number}: observed comment could not be confirmed fresh`,
+                      {
+                        reviewId,
+                        commentId: observed.commentId,
+                        freshnessFound: fresh !== null,
+                      }
+                    );
                   }
                 } else {
                   existing = await findKiloReviewComment(

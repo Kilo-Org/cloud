@@ -41,6 +41,7 @@ import {
   GitHubCredentialRejectionError,
   GitHubRateLimitError,
   hasPRCommentWithMarker,
+  readKiloReviewCommentIfFresh,
   updateCheckRun,
   updateKiloReviewComment,
   verifyGitHubInstallationRepository,
@@ -64,6 +65,14 @@ describe('GitHub installation authorization', () => {
     mockListComments.mockResolvedValue({ headers: {}, data: [] });
     mockReactionCreateForIssue.mockResolvedValue({ data: {} });
     mockChecksUpdate.mockResolvedValue({ data: {} });
+    mockGetComment.mockResolvedValue({
+      data: {
+        id: 42,
+        body: '<!-- kilo-review -->\nSummary',
+        issue_url: 'https://api.github.com/repos/acme/widgets/issues/7',
+        performed_via_github_app: { id: 123 },
+      },
+    });
   });
 
   it('mints one installation client per request scope across mixed GitHub operations', async () => {
@@ -75,6 +84,9 @@ describe('GitHub installation authorization', () => {
       hasPRCommentWithMarker('installation-1', 'acme', 'widgets', 7, 'marker', 'standard', scope)
     ).resolves.toBe(false);
     await findKiloReviewComment('installation-1', 'acme', 'widgets', 7, 'standard', scope);
+    await expect(
+      readKiloReviewCommentIfFresh('installation-1', 'acme', 'widgets', 7, 42, 'standard', scope)
+    ).resolves.toEqual({ commentId: 42, body: '<!-- kilo-review -->\nSummary' });
     await updateKiloReviewComment(
       'installation-1',
       'acme',
@@ -99,8 +111,20 @@ describe('GitHub installation authorization', () => {
     expect(mockReactionCreateForIssue).toHaveBeenCalledTimes(1);
     expect(mockIssueCreateComment).toHaveBeenCalledTimes(1);
     expect(mockListComments).toHaveBeenCalledTimes(2);
+    expect(mockGetComment).toHaveBeenCalledTimes(1);
     expect(mockIssueUpdateComment).toHaveBeenCalledTimes(1);
     expect(mockChecksUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it('isolates cached installation clients by installationId and appType within one scope', async () => {
+    const scope = createGitHubInstallationClientScope();
+
+    await addReactionToPR('installation-1', 'acme', 'widgets', 7, 'eyes', 'standard', scope);
+    await addReactionToPR('installation-2', 'acme', 'widgets', 7, 'eyes', 'standard', scope);
+    await addReactionToPR('installation-1', 'acme', 'widgets', 7, 'eyes', 'lite', scope);
+
+    expect(mockAuthorize).toHaveBeenCalledTimes(3);
+    expect(mockAuth).toHaveBeenCalledTimes(3);
   });
 
   it('mints separately for two requests with their own scopes', async () => {

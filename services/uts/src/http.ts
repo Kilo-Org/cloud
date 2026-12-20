@@ -628,18 +628,7 @@ function accountDeps(
   if (binding.kind === 'unprovisioned') return null;
   // A bot-key action is fenced on Web's live organization list and SSO policy, never on a
   // memoized answer or the organization mirror.
-  const ports: AccountPorts = {
-    orgs:
-      mint.orgsDirectory ??
-      stsOrgsDirectory(env.STS, config, ctx, () =>
-        brokerProofFromEnv(env, 'uts', config.environment)
-      ),
-    sso:
-      mint.ssoAuthority ??
-      stsSsoAuthority(env.STS, config, ctx, () =>
-        brokerProofFromEnv(env, 'uts', config.environment)
-      ),
-  };
+  const ports: AccountPorts = liveAuthorityPorts(env, ctx, config, mint);
   const notices: CredentialNotices = async notice => {
     const email = noticeEmailTransport(await mailSettingsFor(env, secrets, config), platformFetch);
     if (email === null) return;

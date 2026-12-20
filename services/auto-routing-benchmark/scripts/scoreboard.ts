@@ -4,20 +4,15 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import * as z from 'zod';
 import {
-  BenchmarkModelSummarySchema,
   CandidatePricingSchema,
   ComplexityLabelsSchema,
   ProductionTokenProfileSchema,
 } from '@kilocode/auto-routing-contracts';
-import { rowsToRoutingTable } from '../src/db';
-import { computeEngineIdentity } from '../src/run';
-import { pickClassifierWinner } from '../src/winner';
 import { BenchmarkModelCatalogSchema, catalogCandidatePrices } from '../src/platform-models';
 import { buildScoreboard } from '../src/scoreboard/build';
 import { compareScoreboards } from '../src/scoreboard/compare';
+import { loadLiveTable } from '../src/scoreboard/live';
 import {
-  LiveScoreboardCandidateRowSchema,
-  LiveScoreboardTableRowSchema,
   OfflineSweepSchema,
   ProdMetricsSchema,
   ReplayMetricsSchema,
@@ -27,11 +22,6 @@ import {
 
 const execFileAsync = promisify(execFile);
 const packageDirectory = fileURLToPath(new URL('..', import.meta.url));
-const classifierRunSchema = z.object({
-  id: z.string(),
-  min_accuracy: z.number(),
-  classifier_max_p95_latency_ms: z.number().nullable(),
-});
 
 const pricingCatalogSchema = BenchmarkModelCatalogSchema.transform(catalog =>
   Object.fromEntries(catalogCandidatePrices(catalog))
@@ -49,7 +39,100 @@ async function readJson<T>(path: string, schema: z.ZodType<T>): Promise<T> {
   return schema.parse(JSON.parse(await readFile(path, 'utf8')));
 }
 
-async function queryD1<T>(sql: string, rowSchema: z.ZodType<T>): Promise<T[]> {
+const wranglerResultSchema = z.array(
+  z.object({
+    success: z.literal(true),
+    results: z.array(z.record(z.string(), z.unknown())),
+  })
+);
+
+function sqlLiteral(value: unknown): string {
+  if (value === null) return 'NULL';
+  if (typeof value === 'boolean') return value ? '1' : '0';
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new Error('Cannot bind a non-finite D1 parameter');
+    return String(value);
+  }
+  if (typeof value === 'string') return `'${value.replaceAll("'", "''")}'`;
+  throw new Error(`Unsupported D1 bound parameter type: ${typeof value}`);
+}
+
+function interpolateParams(sql: string, params: readonly unknown[]): string {
+  let out = '';
+  let nextParam = 0;
+  const used = new Set<number>();
+  for (let index = 0; index < sql.length; index += 1) {
+    const char = sql[index]!;
+    if (char === "'" || char === '"' || char === '`') {
+      const quote = char;
+      out += char;
+      index += 1;
+      while (index < sql.length) {
+        const current = sql[index]!;
+        out += current;
+        if (current === quote) {
+          if (sql[index + 1] === quote) {
+            out += sql[index + 1];
+            index += 2;
+            continue;
+          }
+          break;
+        }
+        index += 1;
+      }
+      continue;
+    }
+    if (char === '[') {
+      const close = sql.indexOf(']', index + 1);
+      const end = close === -1 ? sql.length : close + 1;
+      out += sql.slice(index, end);
+      index = end - 1;
+      continue;
+    }
+    if (char === '-' && sql[index + 1] === '-') {
+      const newline = sql.indexOf('\n', index);
+      const end = newline === -1 ? sql.length : newline;
+      out += sql.slice(index, end);
+      index = end - 1;
+      continue;
+    }
+    if (char === '/' && sql[index + 1] === '*') {
+      const close = sql.indexOf('*/', index + 2);
+      const end = close === -1 ? sql.length : close + 2;
+      out += sql.slice(index, end);
+      index = end - 1;
+      continue;
+    }
+    if (char === '?') {
+      let digitsEnd = index + 1;
+      while (digitsEnd < sql.length && /[0-9]/.test(sql[digitsEnd]!)) digitsEnd += 1;
+      if (digitsEnd > index + 1) {
+        const position = Number(sql.slice(index + 1, digitsEnd));
+        if (position < 1 || position > params.length) {
+          throw new Error(`D1 statement placeholder ?${position} has no bound value`);
+        }
+        used.add(position - 1);
+        out += sqlLiteral(params[position - 1]);
+        index = digitsEnd - 1;
+        continue;
+      }
+      if (nextParam >= params.length) {
+        throw new Error('D1 statement has more placeholders than bound values');
+      }
+      used.add(nextParam);
+      out += sqlLiteral(params[nextParam]);
+      nextParam += 1;
+      continue;
+    }
+    out += char;
+  }
+  if (nextParam !== params.length || used.size !== params.length) {
+    throw new Error('D1 statement has more bound values than placeholders');
+  }
+  return out;
+}
+
+async function executeWranglerSql(sql: string): Promise<Record<string, unknown>[]> {
   const { stdout } = await execFileAsync(
     'pnpm',
     [
@@ -65,62 +148,57 @@ async function queryD1<T>(sql: string, rowSchema: z.ZodType<T>): Promise<T[]> {
     ],
     { cwd: packageDirectory, maxBuffer: 16 * 1024 * 1024 }
   );
-  const results = z
-    .array(z.object({ success: z.literal(true), results: z.array(rowSchema) }))
-    .parse(JSON.parse(stdout));
-  return results.flatMap(result => result.results);
+  const parsed = wranglerResultSchema.parse(JSON.parse(stdout));
+  return parsed.flatMap(result => result.results);
 }
 
-function sqlString(value: string): string {
-  return `'${value.replaceAll("'", "''")}'`;
-}
-
-async function loadLiveTable() {
-  const [tableRows, classifierRuns] = await Promise.all([
-    queryD1(
-      'SELECT * FROM routing_tables ORDER BY published_at DESC LIMIT 1',
-      LiveScoreboardTableRowSchema
-    ),
-    queryD1(
-      `SELECT id, min_accuracy, classifier_max_p95_latency_ms FROM benchmark_runs
-      WHERE kind = 'classifier' AND status = 'completed'
-        AND engine_identity = ${sqlString(computeEngineIdentity('classifier'))}
-      ORDER BY completed_at DESC LIMIT 1`,
-      classifierRunSchema
-    ),
-  ]);
-  const tableRow = tableRows[0];
-  if (!tableRow) throw new Error('No published platform routing table found');
-  const classifierRun = classifierRuns[0];
-  const [candidateRows, summaries] = await Promise.all([
-    queryD1(
-      `SELECT * FROM routing_table_candidates
-      WHERE run_id = ${sqlString(tableRow.run_id)} ORDER BY route_key, rank`,
-      LiveScoreboardCandidateRowSchema
-    ),
-    classifierRun
-      ? queryD1(
-          `SELECT model, NULLIF(variant, '') AS variant, route_key AS routeKey,
-      accuracy, avg_cost_usd AS avgCostUsd, avg_latency_ms AS avgLatencyMs,
-      p50_latency_ms AS p50LatencyMs, p95_latency_ms AS p95LatencyMs,
-      cases, errors, timeouts, route_accuracy AS routeAccuracy
-      FROM model_summaries WHERE run_id = ${sqlString(classifierRun.id)} AND route_key = '*'`,
-          BenchmarkModelSummarySchema
-        )
-      : [],
-  ]);
-  const assembled = rowsToRoutingTable(tableRow, candidateRows);
-  const winner = classifierRun
-    ? pickClassifierWinner(
-        summaries,
-        classifierRun.min_accuracy,
-        classifierRun.classifier_max_p95_latency_ms
-      )
-    : null;
-  return {
-    table: ScoreboardRoutingTableSchema.parse(assembled),
-    classifierRouteAccuracy: winner?.routeAccuracy ?? null,
+function wranglerD1(): D1Database {
+  const prepare = (sql: string, params: readonly unknown[]): D1PreparedStatement => {
+    const all = async () => {
+      const results = await executeWranglerSql(interpolateParams(sql, params));
+      return {
+        success: true as const,
+        results,
+        meta: {
+          duration: 0,
+          size_after: 0,
+          rows_read: results.length,
+          rows_written: 0,
+          last_row_id: 0,
+          changed_db: false,
+          changes: 0,
+        },
+      };
+    };
+    return {
+      bind: (...values: unknown[]) => prepare(sql, values),
+      all,
+      async first(column?: string) {
+        const { results } = await all();
+        const row = results[0];
+        if (!row) return null;
+        return column === undefined ? row : (row[column] ?? null);
+      },
+      async raw(options?: { columnNames?: boolean }) {
+        const { results } = await all();
+        const rows = results.map(row => Object.values(row));
+        if (options?.columnNames) {
+          return [results[0] ? Object.keys(results[0]) : [], ...rows];
+        }
+        return rows;
+      },
+      async run() {
+        return all();
+      },
+    } as unknown as D1PreparedStatement;
   };
+
+  return {
+    prepare: (sql: string) => prepare(sql, []),
+    async batch(statements: D1PreparedStatement[]) {
+      return Promise.all(statements.map(statement => statement.all()));
+    },
+  } as unknown as D1Database;
 }
 
 async function main() {
@@ -153,7 +231,7 @@ async function main() {
     const [source, prod, replay, pricing, rerankProfile, costProfile, sweep, complexityLabels] =
       await Promise.all([
         tablePath === 'live'
-          ? loadLiveTable()
+          ? loadLiveTable(wranglerD1())
           : readJson(tablePath, ScoreboardRoutingTableSchema).then(table => ({
               table,
               classifierRouteAccuracy: null,

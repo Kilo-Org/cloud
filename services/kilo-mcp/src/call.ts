@@ -228,24 +228,35 @@ export function decodeStringifiedInput(
 }
 
 function fitArrayPrefix(
-  totalCount: number,
+  array: unknown[],
   maxBytes: number,
-  build: (kept: number) => string
+  build: (items: unknown[], kept: number) => string
 ): string | null {
-  let lo = 0;
-  let hi = totalCount - 1;
-  let best: string | null = null;
-  while (lo <= hi) {
-    const mid = (lo + hi) >>> 1;
-    const candidate = build(mid);
-    if (UTF8_ENCODER.encode(candidate).byteLength <= maxBytes) {
-      best = candidate;
-      lo = mid + 1;
-    } else {
-      hi = mid - 1;
-    }
+  // Measure the empty-array envelope once, then walk items linearly so each
+  // element is serialized at most once instead of re-stringifying on every
+  // probe. Reserve worst-case digit width for `returnedCount` and trim by one
+  // if the final serialization still exceeds `maxBytes`.
+  const maxDigits = String(array.length).length;
+  const emptyEnvelopeBytes = UTF8_ENCODER.encode(build([], 0)).byteLength;
+  if (emptyEnvelopeBytes > maxBytes) return null;
+
+  const budget = maxBytes - emptyEnvelopeBytes - Math.max(0, maxDigits - 1) * 2;
+  let usedBytes = 0;
+  let kept = 0;
+  for (let i = 0; i < array.length; i += 1) {
+    const serialized = JSON.stringify(array[i]) ?? 'null';
+    const itemBytes = UTF8_ENCODER.encode(serialized).byteLength + (i > 0 ? 1 : 0);
+    if (usedBytes + itemBytes > budget) break;
+    usedBytes += itemBytes;
+    kept = i + 1;
   }
-  return best;
+
+  let candidate = build(array.slice(0, kept), kept);
+  while (UTF8_ENCODER.encode(candidate).byteLength > maxBytes && kept > 0) {
+    kept -= 1;
+    candidate = build(array.slice(0, kept), kept);
+  }
+  return UTF8_ENCODER.encode(candidate).byteLength <= maxBytes ? candidate : null;
 }
 
 /**
@@ -270,9 +281,9 @@ export function serializeWithCap(
     return { text: full, truncated: false };
   }
   if (Array.isArray(data) && data.length > 0) {
-    const fitted = fitArrayPrefix(data.length, maxBytes, kept =>
+    const fitted = fitArrayPrefix(data, maxBytes, (items, kept) =>
       JSON.stringify({
-        items: data.slice(0, kept),
+        items,
         truncated: true,
         totalCount: data.length,
         returnedCount: kept,
@@ -286,19 +297,24 @@ export function serializeWithCap(
     const record = data as Record<string, unknown>;
     let bestKey: string | null = null;
     let bestArray: unknown[] | null = null;
+    let bestBytes = 0;
     for (const [key, value] of Object.entries(record)) {
-      if (Array.isArray(value) && value.length > (bestArray?.length ?? 0)) {
-        bestKey = key;
-        bestArray = value;
+      if (Array.isArray(value) && value.length > 0) {
+        const valueBytes = UTF8_ENCODER.encode(JSON.stringify(value) ?? '[]').byteLength;
+        if (valueBytes > bestBytes) {
+          bestKey = key;
+          bestArray = value;
+          bestBytes = valueBytes;
+        }
       }
     }
-    if (bestKey !== null && bestArray !== null && bestArray.length > 0) {
+    if (bestKey !== null && bestArray !== null) {
       const targetKey = bestKey;
       const targetArray = bestArray;
       // Drop continuation tokens/flags that would skip past the items removed
       // from this page, and namespace truncation metadata so upstream fields
       // such as `totalCount` or `truncated` are never overwritten.
-      const baseRecord: Record<string, unknown> = {};
+      const baseRecord = Object.create(null) as Record<string, unknown>;
       for (const [key, value] of Object.entries(record)) {
         if (
           key === targetKey ||
@@ -314,10 +330,10 @@ export function serializeWithCap(
         }
         baseRecord[key] = value;
       }
-      const fitted = fitArrayPrefix(targetArray.length, maxBytes, kept =>
+      const fitted = fitArrayPrefix(targetArray, maxBytes, (items, kept) =>
         JSON.stringify({
           ...baseRecord,
-          [targetKey]: targetArray.slice(0, kept),
+          [targetKey]: items,
           _truncation: {
             truncated: true,
             field: targetKey,

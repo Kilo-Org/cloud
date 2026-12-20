@@ -495,13 +495,19 @@ export type DirectByokCatalogModel = { provider: DirectByokProvider; model: Dire
  * The catalog id that serves `catalogModelId`: a latest alias's current target, or the id itself.
  * Null when the id, or the target its alias points at, is no longer a servable catalog id.
  */
-async function resolveServedCatalogModelId(catalogModelId: string): Promise<string | null> {
-  const targetModelId = await resolveOpenRouterModelAlias(catalogModelId);
-  if (!(await isByokServableCatalogModelId(catalogModelId))) return null;
-  if (targetModelId !== catalogModelId && !(await isByokServableCatalogModelId(targetModelId))) {
-    return null;
-  }
-  return targetModelId;
+async function resolveServedCatalogModelId(
+  catalogModelId: string,
+  resolvedTargetModelId?: string
+): Promise<string | null> {
+  const targetModelId =
+    resolvedTargetModelId ?? (await resolveOpenRouterModelAlias(catalogModelId));
+  const [aliasServable, targetServable] = await Promise.all([
+    isByokServableCatalogModelId(catalogModelId),
+    targetModelId === catalogModelId
+      ? Promise.resolve(true)
+      : isByokServableCatalogModelId(targetModelId),
+  ]);
+  return aliasServable && targetServable ? targetModelId : null;
 }
 
 /**
@@ -530,19 +536,35 @@ type CatalogModeModels = Map<string, DirectByokCatalogModel[]>;
 async function addLatestAliasModelIds(modelsByModelId: CatalogModeModels): Promise<void> {
   if (modelsByModelId.size === 0) return;
   const storedModels = await getOpenRouterModelsMetadataFromDatabase();
-  for (const modelId of Object.keys(storedModels)) {
-    if (!modelId.startsWith('~')) continue;
-    const servedModelId = await resolveServedCatalogModelId(modelId);
-    const targetModels = servedModelId ? modelsByModelId.get(servedModelId) : undefined;
-    if (targetModels) modelsByModelId.set(modelId, targetModels);
+  const aliasIds = Object.keys(storedModels).filter(modelId => modelId.startsWith('~'));
+  const aliases = await Promise.all(
+    aliasIds.map(async modelId => {
+      const targetModelId = await resolveOpenRouterModelAlias(modelId);
+      // A target no catalog-mode key serves has no models to attach the alias to.
+      if (!modelsByModelId.has(targetModelId)) return null;
+      const servedModelId = await resolveServedCatalogModelId(modelId, targetModelId);
+      const targetModels = servedModelId ? modelsByModelId.get(servedModelId) : undefined;
+      return targetModels ? ([modelId, targetModels] as const) : null;
+    })
+  );
+  for (const alias of aliases) {
+    if (alias) modelsByModelId.set(alias[0], alias[1]);
   }
 }
 
 /** Whether a catalog-mode key with policy target `target` may serve `catalogModelId`. */
-export type DirectByokCatalogServingCheck = (
+export type DirectByokCatalogServingCheck = ((
   catalogModelId: string,
   target: DirectByokPolicyTarget
-) => Promise<boolean>;
+) => Promise<boolean>) & {
+  /**
+   * Prepares the check for all `catalogModelIds` of a catalog pass, returning the check to use
+   * for them. Lets a caller batch lookups across the whole pass.
+   */
+  forCatalogModels?: (
+    catalogModelIds: readonly string[]
+  ) => DirectByokCatalogServingCheck | Promise<DirectByokCatalogServingCheck>;
+};
 
 const allowEveryCatalogProvider: DirectByokCatalogServingCheck = async () => true;
 
@@ -558,30 +580,63 @@ function servingKey(
   };
 }
 
+function policyTargetKey(target: DirectByokPolicyTarget): string {
+  return target.kind === 'provider' ? `provider:${target.providerSlug}` : 'private-provider';
+}
+
 async function getCatalogModeServing(
   keys: readonly EnabledByokProvider[],
   isServingAllowed: DirectByokCatalogServingCheck
 ): Promise<DirectByokCatalogServing> {
+  const providers = providersOfKeys(keys, { catalogMode: true });
   const modelsByModelId: CatalogModeModels = new Map();
-  for (const provider of providersOfKeys(keys, { catalogMode: true })) {
-    for (const { catalogModelId, model } of await listCatalogModelsOfProvider(provider)) {
-      modelsByModelId.set(catalogModelId, [
-        ...(modelsByModelId.get(catalogModelId) ?? []),
-        { provider, model },
-      ]);
+  const providerModels = await Promise.all(
+    providers.map(provider => listCatalogModelsOfProvider(provider))
+  );
+  providers.forEach((provider, index) => {
+    for (const { catalogModelId, model } of providerModels[index] ?? []) {
+      const catalogModel = { provider, model };
+      const existing = modelsByModelId.get(catalogModelId);
+      if (existing) existing.push(catalogModel);
+      else modelsByModelId.set(catalogModelId, [catalogModel]);
     }
-  }
+  });
   await addLatestAliasModelIds(modelsByModelId);
-  const serving = new Map<string, DirectByokCatalogServingKey[]>();
-  for (const [modelId, catalogModels] of modelsByModelId) {
-    const allowed: DirectByokCatalogServingKey[] = [];
-    for (const catalogModel of catalogModels) {
-      const target = getDirectByokPolicyTarget(catalogModel.provider);
-      if (await isServingAllowed(modelId, target)) {
-        allowed.push(servingKey(catalogModel, target));
+  const check = isServingAllowed.forCatalogModels
+    ? await isServingAllowed.forCatalogModels([...modelsByModelId.keys()])
+    : isServingAllowed;
+  const evaluated = await Promise.all(
+    [...modelsByModelId].map(async ([modelId, catalogModels]) => {
+      if (check === allowEveryCatalogProvider) {
+        return [
+          modelId,
+          catalogModels.map(catalogModel =>
+            servingKey(catalogModel, getDirectByokPolicyTarget(catalogModel.provider))
+          ),
+        ] as const;
       }
-    }
-    if (allowed.length > 0) serving.set(modelId, allowed);
+      const allowedByTarget = new Map<string, Promise<boolean>>();
+      const results = await Promise.all(
+        catalogModels.map(async catalogModel => {
+          const target = getDirectByokPolicyTarget(catalogModel.provider);
+          const targetKey = policyTargetKey(target);
+          let allowed = allowedByTarget.get(targetKey);
+          if (!allowed) {
+            allowed = check(modelId, target);
+            allowedByTarget.set(targetKey, allowed);
+          }
+          return (await allowed) ? servingKey(catalogModel, target) : null;
+        })
+      );
+      const allowed = results.filter(
+        (serving): serving is DirectByokCatalogServingKey => serving !== null
+      );
+      return allowed.length > 0 ? ([modelId, allowed] as const) : null;
+    })
+  );
+  const serving = new Map<string, DirectByokCatalogServingKey[]>();
+  for (const entry of evaluated) {
+    if (entry) serving.set(entry[0], entry[1]);
   }
   return serving;
 }

@@ -41,6 +41,12 @@ import {
   resolvePlacement as resolveV1Placement,
   sizeOf,
 } from './admission.js';
+import {
+  activeProviderForWorktreeProvider,
+  isActiveV1Provider,
+  persistenceOf,
+  worktreeProviderOf as internalWorktreeProvider,
+} from './sandbox-providers.js';
 import type {
   SandboxGitCredential,
   SandboxLayerDeps,
@@ -65,6 +71,8 @@ import {
   type SandboxInfo,
 } from './schemas.js';
 import type { V1WorkspaceControl, V1WorkspaceSummary } from './workspace-peer.js';
+
+export { internalWorktreeProvider };
 
 /**
  * How long one step of a create or wake (a layer resolution or a Durable Object call) may take
@@ -111,9 +119,9 @@ export function sandboxInfo(row: V1WorkspaceRow, runtime: V1WorkspaceSummary | n
     persistence:
       spec === undefined
         ? null
-        : spec.provider === 'vercel' || spec.repositoryPolicy === 'isolated-read-only'
+        : spec.repositoryPolicy === 'isolated-read-only'
           ? 'ephemeral'
-          : 'durable',
+          : persistenceOf(spec.provider),
     workspaceMode: spec?.mode ?? null,
     ...(spec?.repositoryPolicy === undefined ? {} : { repositoryPolicy: spec.repositoryPolicy }),
     repositories: repositoriesFromRuntime(runtime, row.gitUrl),
@@ -548,11 +556,7 @@ export async function createSandbox(
   const registeredProvider = adopted === null && location.success ? location.data.provider : null;
   if (registeredProvider === 'vercel') throw retiredWorkspace();
   const pinnedProvider =
-    registeredProvider === 'aws'
-      ? 'aws-ec2'
-      : registeredProvider === 'cloudflare-containers'
-        ? 'kilo-managed'
-        : undefined;
+    registeredProvider === null ? undefined : activeProviderForWorktreeProvider(registeredProvider);
   if (
     (auth.factory || isolated) &&
     (input.provider === 'aws-ec2' ||
@@ -940,13 +944,9 @@ export async function gitCredential(
   }
 }
 
-export function internalWorktreeProvider(provider: V1Provider): 'aws' | 'cloudflare-containers' {
-  return provider === 'aws-ec2' ? 'aws' : 'cloudflare-containers';
-}
-
 /** The provider of an adopted workspace. A workspace on retired Vercel compute starts nothing. */
 export function adoptedProvider(spec: Pick<WorkspaceSpecPayload, 'provider'>): V1Provider {
-  if (spec.provider === 'vercel') throw retiredWorkspace();
+  if (!isActiveV1Provider(spec.provider)) throw retiredWorkspace();
   return spec.provider;
 }
 

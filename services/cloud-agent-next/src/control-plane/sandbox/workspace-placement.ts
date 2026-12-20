@@ -18,7 +18,7 @@ import {
   environmentWorkspaceDirectory,
   ISOLATED_CONTAINER_WORKSPACE_PATH,
 } from '../../shared/environment-workspace.js';
-import type { AgentSandboxProvider } from '../../types.js';
+import { internalProviderOf } from '../../v1/sandbox-providers.js';
 import { getWorktreeWorkspacePath } from '../../workspace.js';
 import type { EnsureAllocationInput } from './provider-pin.js';
 import { isSandboxV1Workspace, type WorkspaceSpecRecord } from './workspace-spec.js';
@@ -96,7 +96,7 @@ export function workspacePlacementInput(
   if (binding !== null && !binding.success)
     throw new Error('The workspace provider binding is invalid');
   const bound = binding?.success === true ? binding.data : null;
-  const requiredProvider = internalWorkspaceProvider(workspace.spec.provider);
+  const requiredProvider = internalProviderOf(workspace.spec.provider);
   if (
     isRetiredSandboxProvider(requiredProvider) ||
     (bound !== null && isRetiredSandboxProvider(bound.kind))
@@ -105,7 +105,7 @@ export function workspacePlacementInput(
   if (bound !== null && bound.kind !== requiredProvider)
     throw new Error('The workspace provider binding conflicts with its provider');
   const placementProvider =
-    placement.provider === undefined ? undefined : internalWorkspaceProvider(placement.provider);
+    placement.provider === undefined ? undefined : internalProviderOf(placement.provider);
   if (placementProvider !== undefined && placementProvider !== requiredProvider)
     throw new Error('The workspace placement conflicts with its provider');
   const provider = requiredProvider;
@@ -158,10 +158,4 @@ export function workspacePlacementInput(
       ...(sandboxKind === undefined ? {} : { sandboxKind }),
     }),
   };
-}
-/** The internal provider a required public provider maps to. */
-function internalWorkspaceProvider(
-  provider: 'aws-ec2' | 'vercel' | 'kilo-managed'
-): AgentSandboxProvider {
-  return provider === 'kilo-managed' ? 'cloudflare-containers' : provider;
 }

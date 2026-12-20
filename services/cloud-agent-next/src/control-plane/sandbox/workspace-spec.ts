@@ -8,6 +8,7 @@ import {
   isolatedReadOnlyRepositorySchema,
   isolatedRepositoryPolicy,
 } from '../../shared/isolated-repository.js';
+import { STORED_V1_PROVIDERS } from '../../v1/sandbox-providers.js';
 import { workspaceSpec as workspaceSpecTable } from './sqlite-schema.js';
 
 export type WorkspaceSpecDatabase = ReturnType<typeof drizzle>;
@@ -45,7 +46,7 @@ const workspaceOwnerSchema = z
 
 const workspacePlacementSchema = z
   .object({
-    provider: z.enum(['aws-ec2', 'vercel', 'kilo-managed']).optional(),
+    provider: z.enum(STORED_V1_PROVIDERS).optional(),
     allocationName: z.string().min(1).max(128).optional(),
     sandboxKind: sandboxKindSchema.optional(),
     byoc: z.unknown().optional(),
@@ -84,7 +85,7 @@ export const workspaceSpecPayloadSchema = z
     owner: workspaceOwnerSchema,
     factoryGrantId: z.uuid().optional(),
     /** Public provider; the internal binding stays opaque to this table. */
-    provider: z.enum(['aws-ec2', 'vercel', 'kilo-managed']),
+    provider: z.enum(STORED_V1_PROVIDERS),
     providerBinding: z.unknown(),
     allocation: z.string().min(1).max(128),
     payer: workspacePayerSchema,

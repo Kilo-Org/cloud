@@ -9,11 +9,30 @@ import {
 import { PROVIDER_SIZES, sizeOf } from './admission.js';
 import { V1Failure, v1Error } from './errors.js';
 import { canonicalJson, readIdempotencyKey, requestHash } from './idempotency.js';
-import { createSandboxSchema } from './schemas.js';
+import { sandboxProviderSchema, sandboxSizeSchema, createSandboxSchema } from './schemas.js';
+import {
+  STORED_V1_PROVIDER_TABLE,
+  STORED_V1_PROVIDERS,
+  V1_PROVIDERS,
+  V1_SIZES,
+  activeProviderForWorktreeProvider,
+  allocationForCloudflareContainersInstance,
+  internalProviderOf,
+  isActiveV1Provider,
+  persistenceOf,
+  placementOfAllocation,
+  providerSizes,
+  resolveAllocation,
+  worktreeProviderOf,
+} from './sandbox-providers.js';
 import { authenticateV1 } from './auth.js';
 import { registerV1Routes } from './routes.js';
 import { createPatString } from '@kilocode/verify';
-import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
+import {
+  workspaceSpecPayloadSchema,
+  type WorkspaceSpecRecord,
+} from '../control-plane/sandbox/workspace-spec.js';
+import { adoptedProvider, internalWorktreeProvider, sandboxInfo } from './workspaces.js';
 import type { Env } from '../types.js';
 import type { HonoContext } from '../hono-context.js';
 
@@ -88,15 +107,103 @@ describe('the /v1 workspace placement gate', () => {
   });
 });
 
+describe('the /v1 provider vocabulary', () => {
+  it('derives every schema vocabulary and the stored table from one source', () => {
+    expect(sandboxProviderSchema.options).toEqual([...V1_PROVIDERS]);
+    expect(sandboxSizeSchema.options).toEqual([...V1_SIZES]);
+    expect(Object.keys(STORED_V1_PROVIDER_TABLE)).toEqual([...STORED_V1_PROVIDERS]);
+    expect(STORED_V1_PROVIDERS.filter(isActiveV1Provider)).toEqual([...V1_PROVIDERS]);
+    expect(PROVIDER_SIZES).toEqual({
+      'aws-ec2': { small: 'aws-ec2-4g', medium: 'aws-ec2-8g', large: 'aws-ec2-16g' },
+      'kilo-managed': {
+        small: 'cloudflare-containers-standard-3',
+        large: 'cloudflare-containers-standard-4',
+      },
+    });
+  });
+
+  it('derives internal, worktree and persistence mappings from the provider table', () => {
+    expect(internalProviderOf('aws-ec2')).toBe('aws-ec2');
+    expect(internalProviderOf('kilo-managed')).toBe('cloudflare-containers');
+    expect(internalProviderOf('vercel')).toBe('vercel');
+    expect(worktreeProviderOf('aws-ec2')).toBe('aws');
+    expect(worktreeProviderOf('kilo-managed')).toBe('cloudflare-containers');
+    expect(internalWorktreeProvider('aws-ec2')).toBe('aws');
+    expect(internalWorktreeProvider('kilo-managed')).toBe('cloudflare-containers');
+    expect(activeProviderForWorktreeProvider('aws')).toBe('aws-ec2');
+    expect(activeProviderForWorktreeProvider('cloudflare-containers')).toBe('kilo-managed');
+    expect(activeProviderForWorktreeProvider('vercel')).toBeUndefined();
+    expect(persistenceOf('aws-ec2')).toBe('durable');
+    expect(persistenceOf('kilo-managed')).toBe('durable');
+    expect(persistenceOf('vercel')).toBe('ephemeral');
+    expect(providerSizes('aws-ec2')).toEqual(['small', 'medium', 'large']);
+    expect(providerSizes('kilo-managed')).toEqual(['small', 'large']);
+  });
+
+  it('derives Cloudflare Containers builder allocations from the shared allocation table', () => {
+    expect(allocationForCloudflareContainersInstance('standard-3')).toBe(
+      'cloudflare-containers-standard-3'
+    );
+    expect(allocationForCloudflareContainersInstance('standard-4')).toBe(
+      'cloudflare-containers-standard-4'
+    );
+  });
+
+  it('keeps retired stored providers decodable but inactive for new placement', () => {
+    const storedSpec = (provider: string) => ({
+      mode: 'blank',
+      directory: '/workspace',
+      owner: { userId: 'user-1', orgId: null },
+      provider,
+      providerBinding: null,
+      allocation: 'vercel-small',
+      payer: { type: 'user', id: 'user-1' },
+    });
+    for (const provider of STORED_V1_PROVIDERS) {
+      expect(workspaceSpecPayloadSchema.parse(storedSpec(provider)).provider).toBe(provider);
+    }
+    expect(sandboxProviderSchema.safeParse('vercel').success).toBe(false);
+    expect(isActiveV1Provider('vercel')).toBe(false);
+    expect(() => adoptedProvider({ provider: 'vercel' })).toThrow(V1Failure);
+    expect(adoptedProvider({ provider: 'kilo-managed' })).toBe('kilo-managed');
+    const legacy = workspaceSpecPayloadSchema.parse({
+      ...storedSpec('vercel'),
+      placement: { provider: 'vercel' },
+    });
+    expect(legacy.placement.provider).toBe('vercel');
+    const info = sandboxInfo(
+      {
+        worktreeId: 'worktree_00000000-0000-4000-8000-000000000001',
+        deletionStartedAt: null,
+        deletionCompletedAt: null,
+        gitUrl: null,
+        createdAt: '2025-01-01T00:00:00.000Z',
+        updatedAt: '2025-01-01T00:00:00.000Z',
+      } as unknown as Parameters<typeof sandboxInfo>[0],
+      { workspace: { spec: legacy } } as unknown as Parameters<typeof sandboxInfo>[1]
+    );
+    expect(info).toMatchObject({ provider: 'vercel', persistence: 'ephemeral', size: null });
+  });
+});
+
 describe('the /v1 size projection', () => {
   it('round-trips every advertised provider and size pair', () => {
-    for (const [provider, bySize] of Object.entries(PROVIDER_SIZES)) {
-      for (const [size, allocation] of Object.entries(bySize)) {
+    for (const provider of V1_PROVIDERS) {
+      for (const size of providerSizes(provider)) {
+        const allocation = PROVIDER_SIZES[provider][size]!;
         expect(sizeOf(allocation), `${provider} ${size}`).toBe(size);
+        expect(placementOfAllocation(allocation), `${provider} ${size}`).toEqual({
+          provider,
+          size,
+        });
+        expect(resolveAllocation(provider, size)).toBe(allocation);
       }
     }
     expect(sizeOf('unknown')).toBeNull();
+    expect(sizeOf('vercel-small')).toBeNull();
     expect(sizeOf(null)).toBeNull();
+    expect(placementOfAllocation('vercel-small')).toBeNull();
+    expect(placementOfAllocation('unknown')).toBeNull();
   });
 });
 

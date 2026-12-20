@@ -31,12 +31,8 @@ import {
 import type { SessionMetadata } from '../persistence/session-metadata.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { Env } from '../types.js';
-import {
-  adoptedProvider,
-  internalWorktreeProvider,
-  requireSandbox,
-  type SandboxHandle,
-} from './workspaces.js';
+import { adoptedProvider, requireSandbox, type SandboxHandle } from './workspaces.js';
+import { internalProviderOf, worktreeProviderOf } from './sandbox-providers.js';
 import type { WorkspaceSpecPayload } from '../control-plane/sandbox/workspace-spec.js';
 import { SandboxProviderBindingSchema } from '../sandbox-provider-binding.js';
 import { sandboxAllocationSchema } from '@kilocode/worker-utils/sandbox-allocation';
@@ -165,7 +161,7 @@ export function chatMetadata(input: {
 }): SessionMetadata {
   const row = input.handle.row;
   const spec = input.spec;
-  const provider = spec.provider === 'kilo-managed' ? 'cloudflare-containers' : spec.provider;
+  const provider = internalProviderOf(spec.provider);
   const allocation = sandboxAllocationSchema.parse(spec.allocation);
   const binding = SandboxProviderBindingSchema.parse(spec.providerBinding);
   const repository = metadataRepository(spec, row);
@@ -376,7 +372,7 @@ export async function createChat(
     cloudAgentWorktreeId: cloudAgentWorktreeIdSchema.parse(handle.row.worktreeId),
     cloudAgentWorktreeLocation: {
       sandboxId: handle.sandboxId,
-      provider: internalWorktreeProvider(adoptedProvider(spec)),
+      provider: worktreeProviderOf(adoptedProvider(spec)),
     },
     ...(auth.principal.orgId === null ? {} : { organizationId: auth.principal.orgId }),
     createdOnPlatform: 'sandbox-v1',

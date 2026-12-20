@@ -320,7 +320,7 @@ export async function getResourceDelegationAuthority(
     if (options?.organizationId !== undefined) {
       const policy = await resolveOrganizationSsoPolicyOrUnavailable(
         options.organizationId,
-        options.headers
+        requestHeaders
       );
       // Require live WorkOS organization provenance from a UTS browser session for
       // SSO-required organizations (matching `/api/organizations/[id]/user-tokens`
@@ -372,7 +372,7 @@ export async function getResourceDelegationAuthority(
     }
     // Web-minted HS256 bearers carry no verified SSO provenance, so they never
     // admit an organization whose live policy requires SSO (or is misconfigured).
-    await assertNonSsoOrganization(options?.organizationId, options?.headers);
+    await assertNonSsoOrganization(options?.organizationId, requestHeaders);
     return {
       user,
       credentialKind: claims.tokenPurpose,
@@ -398,7 +398,7 @@ export async function getResourceDelegationAuthority(
     forbidden('Unsupported legacy credential context');
   }
   // Legacy HS256 bearers carry no verified SSO provenance.
-  await assertNonSsoOrganization(options?.organizationId, options?.headers);
+  await assertNonSsoOrganization(options?.organizationId, requestHeaders);
   return {
     user,
     credentialKind: isLegacyDevice ? 'device-access' : 'human-api',

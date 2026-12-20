@@ -7,7 +7,7 @@ const mockMintSession = jest.fn();
 const mockSso = jest.fn();
 const mockDelegation = jest.fn();
 const user = { id: 'synthetic-org-owner' } as User;
-const org = '11111111-1111-4111-8111-111111111111';
+const org = '11111111-1111-4111-8111-11111111111a';
 const sid = '22222222-2222-4222-8222-222222222222';
 const issuer = UTS_ENDPOINTS.development.issuer;
 const browserSession = {
@@ -162,6 +162,32 @@ it('maps a denied, retryable, stale or unavailable mint without dispatching', as
 it('coalesces SSO and delegation authority across reads sharing request headers', async () => {
   await createScopedOrganizationQuery(context, offers, unavailable);
   await createScopedOrganizationQuery(context, { ...message, org: org.toUpperCase() }, unavailable);
+  expect(mockSso).toHaveBeenCalledTimes(1);
+  expect(mockDelegation).toHaveBeenCalledTimes(1);
+  expect(mockMintSession).toHaveBeenCalledTimes(2);
+});
+
+it('shares in-flight SSO and delegation authority reads across concurrent batch reads', async () => {
+  let resolveSso!: (value: unknown) => void;
+  let resolveDelegation!: (value: unknown) => void;
+  const ssoPending = new Promise(resolve => {
+    resolveSso = resolve;
+  });
+  const delegationPending = new Promise(resolve => {
+    resolveDelegation = resolve;
+  });
+  mockSso.mockReturnValueOnce(ssoPending);
+  mockDelegation.mockReturnValueOnce(delegationPending);
+  const batchContext = { ...context, headersList: requestHeaders() };
+
+  const first = createScopedOrganizationQuery(batchContext, offers, unavailable);
+  const second = createScopedOrganizationQuery(batchContext, message, unavailable);
+
+  expect(mockSso).toHaveBeenCalledTimes(1);
+  expect(mockDelegation).toHaveBeenCalledTimes(1);
+  resolveSso({ id: 'org_live', connectionIds: ['conn_live'] });
+  resolveDelegation(undefined);
+  await Promise.all([first, second]);
   expect(mockSso).toHaveBeenCalledTimes(1);
   expect(mockDelegation).toHaveBeenCalledTimes(1);
   expect(mockMintSession).toHaveBeenCalledTimes(2);

@@ -153,17 +153,18 @@ describe('lookupRequiredSso', () => {
     providerPages([{ id: 'conn_a', state: 'active', organizationId: 'org_workos' }]);
     const headers = new Headers();
 
-    await expect(lookupRequiredSso('app-org', headers)).resolves.toEqual({
-      id: 'org_workos',
-      connectionIds: ['conn_a'],
-      verifiedDomains: ['acme.com'],
-    });
     await expect(lookupRequiredSso('APP-ORG', headers)).resolves.toEqual({
       id: 'org_workos',
       connectionIds: ['conn_a'],
       verifiedDomains: ['acme.com'],
     });
+    await expect(lookupRequiredSso('app-org', headers)).resolves.toEqual({
+      id: 'org_workos',
+      connectionIds: ['conn_a'],
+      verifiedDomains: ['acme.com'],
+    });
     expect(resolveEffectiveOrganizationSsoPolicy).toHaveBeenCalledTimes(1);
+    expect(resolveEffectiveOrganizationSsoPolicy).toHaveBeenCalledWith('app-org');
   });
 
   test('does not cache a failed effective policy read for the request', async () => {

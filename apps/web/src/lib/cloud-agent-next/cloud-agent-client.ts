@@ -18,7 +18,8 @@ import { TRPCError } from '@trpc/server';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import { type TRPC_ERROR_CODE_KEY } from '@trpc/server/rpc';
 import * as z from 'zod';
-import type { AgentConfig } from '@kilocode/db/schema-types';
+import type { RuntimeAgentInput, RuntimeSkillInput } from '@cloud-agent-shared/runtime-profile';
+export type { RuntimeAgentInput, RuntimeSkillInput };
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
 import { isNetworkSecretStoreRejectionMessage } from '@kilocode/worker-utils/network-secrets';
@@ -139,24 +140,6 @@ type MCPRemoteServerConfig = {
 };
 
 type MCPServerConfig = MCPLocalServerConfig | MCPRemoteServerConfig;
-
-/** Runtime skill materialized into the sandbox. `rawMarkdown` is written verbatim to SKILL.md;
- * `files` holds companion files keyed by relative path (excluding SKILL.md). */
-export type RuntimeSkillInput = {
-  name: string;
-  rawMarkdown: string;
-  files?: Record<string, string>;
-};
-
-/**
- * Custom kilo agent materialized into `KILO_CONFIG_CONTENT.agent.<slug>`.
- * Mirrors the CLI's AgentConfig shape from `@kilocode/db/schema-types`.
- */
-export type RuntimeAgentInput = {
-  slug: string;
-  name: string;
-  config: AgentConfig;
-};
 
 /**
  * Type definitions for cloud-agent-next API procedures

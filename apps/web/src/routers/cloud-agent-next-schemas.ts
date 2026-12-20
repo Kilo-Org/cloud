@@ -23,11 +23,14 @@ import {
 import { SandboxStatusSessionIdSchema } from '@cloud-agent-shared/sandbox-status';
 import { SESSION_ID_RE } from '@cloud-agent-shared/protocol';
 import {
+  RuntimeProfileLimits,
+  RuntimeSkillsSchema,
+  RuntimeAgentsSchema,
+} from '@cloud-agent-shared/runtime-profile';
+import {
   MAX_ENCRYPTED_DATA_LENGTH,
   MAX_ENCRYPTED_DEK_LENGTH,
   MAX_ENV_VARS,
-  MAX_RUNTIME_SKILL_COMPANION_FILES,
-  MAX_RUNTIME_SKILL_COMPANION_FILES_TOTAL,
   mcpCommandSchema,
   mcpEnvOrHeadersRecordSchema,
   mcpRemoteUrlSchema,
@@ -60,6 +63,10 @@ export {
   SandboxStatusSnapshotSchema as baseGetSandboxStatusNextOutputSchema,
   SANDBOX_STATUS_DETAIL_MESSAGES,
 } from '@cloud-agent-shared/sandbox-status';
+export {
+  RuntimeSkillSchema as runtimeSkillInputSchema,
+  RuntimeAgentSchema as runtimeAgentInputSchema,
+} from '@cloud-agent-shared/runtime-profile';
 export {
   ListPreviewServicesOutputSchema as baseListPreviewServicesNextOutputSchema,
   type ListPreviewServicesOutput,
@@ -238,75 +245,6 @@ const mcpRemoteServerConfigSchema = z
   })
   .strict();
 
-// Runtime skill input (materialized to SKILL.md + companion files in the sandbox)
-const runtimeSkillSchemaMax = 100_000;
-export const runtimeSkillInputSchema = z.object({
-  name: z
-    .string()
-    .min(1)
-    .max(100)
-    .regex(/^[a-z0-9][a-z0-9-]*$/, 'Skill name must be a slug'),
-  rawMarkdown: z.string().min(1).max(runtimeSkillSchemaMax),
-  /** Companion files keyed by relative path, excluding SKILL.md. */
-  files: z
-    .record(z.string().max(200), z.string().max(runtimeSkillSchemaMax))
-    .refine(
-      files => Object.keys(files).length <= MAX_RUNTIME_SKILL_COMPANION_FILES,
-      `A skill may have at most ${MAX_RUNTIME_SKILL_COMPANION_FILES} companion files`
-    )
-    .refine(
-      files =>
-        Object.values(files).reduce((total, content) => total + content.length, 0) <=
-        MAX_RUNTIME_SKILL_COMPANION_FILES_TOTAL,
-      `A skill's companion files may total at most ${MAX_RUNTIME_SKILL_COMPANION_FILES_TOTAL} characters`
-    )
-    .optional(),
-});
-
-/** Permission schema — mirrors the CLI's AgentConfig.permission shape. */
-const permissionActionSchema = z.enum(['allow', 'ask', 'deny']);
-const permissionActionOrNullSchema = z.union([permissionActionSchema, z.null()]);
-const permissionRuleSchema = z.union([
-  permissionActionOrNullSchema,
-  z.record(z.string(), permissionActionOrNullSchema),
-]);
-const permissionConfigSchema = z.union([
-  permissionActionSchema,
-  z.record(z.string(), permissionRuleSchema),
-]);
-
-/** Runtime agent input (materialized to KILO_CONFIG_CONTENT.agent.<slug>) */
-export const runtimeAgentInputSchema = z.object({
-  slug: z
-    .string()
-    .min(1)
-    .max(50)
-    .regex(/^[a-z][a-z0-9-]*$/, 'Agent slug must start with a letter'),
-  name: z.string().min(1).max(100),
-  config: z
-    .object({
-      prompt: z.string().max(50_000).optional(),
-      description: z.string().max(2_000).optional(),
-      mode: z.enum(['subagent', 'primary', 'all']).optional(),
-      model: z.string().max(200).nullable().optional(),
-      variant: z.string().max(50).optional(),
-      temperature: z.number().optional(),
-      top_p: z.number().optional(),
-      steps: z.number().int().positive().optional(),
-      hidden: z.boolean().optional(),
-      disable: z.boolean().optional(),
-      color: z.string().max(50).optional(),
-      permission: permissionConfigSchema.optional(),
-      options: z.record(z.string(), z.unknown()).optional(),
-    })
-    // Variant keys are model-specific, so a variant without a model has no
-    // anchor — mirror the AgentConfigSchema invariant from @kilocode/db.
-    .refine(c => !c.variant || (typeof c.model === 'string' && c.model.length > 0), {
-      message: 'variant requires a model — variants are model-specific',
-      path: ['variant'],
-    }),
-});
-
 /**
  * Agent mode accepted by every cloud-agent-next call that names one: create,
  * update, and a follow-up send. A mode is a slug, and `custom` is one of them —
@@ -317,7 +255,7 @@ export const runtimeAgentInputSchema = z.object({
 export const agentSessionModeSchema = z
   .string()
   .min(1)
-  .max(50)
+  .max(RuntimeProfileLimits.MAX_RUNTIME_AGENT_SLUG_LENGTH)
   .regex(/^[a-z][a-z0-9-]*$/, 'Mode must be a slug');
 
 /**
@@ -450,8 +388,8 @@ const PrepareSessionSharedFields = {
     .optional(),
   setupCommands: setupCommandsSchema.optional(),
   mcpServers: mcpServersRecordSchema(mcpServerConfigNextSchema).optional(),
-  runtimeSkills: z.array(runtimeSkillInputSchema).max(50).optional(),
-  runtimeAgents: z.array(runtimeAgentInputSchema).max(20).optional(),
+  runtimeSkills: RuntimeSkillsSchema.optional(),
+  runtimeAgents: RuntimeAgentsSchema.optional(),
   upstreamBranch: z.string().optional(),
   /** Start the new working branch from an existing pushed branch instead of the default. */
   baseBranch: z.string().min(1).max(256).optional(),

@@ -1941,6 +1941,74 @@ describe('user automatic git settings', () => {
     );
   });
 
+  it('does not apply personal defaults for an organization-bound bot work grant', async () => {
+    await preflightSessionCreation(
+      request({
+        options: {
+          createdOnPlatform: 'slack',
+          kilocodeOrganizationId: orgId,
+        },
+      }),
+      {
+        ...context,
+        botWorkGrant: {
+          binding: {
+            grantId: '11111111-1111-4111-8111-111111111111',
+            subject: 'user-123',
+            target: 'installation:22222222-2222-4222-8222-222222222222',
+            organizationId: orgId,
+            purpose: 'slack-bot',
+          },
+          platform: 'slack',
+          token: 'bot-token',
+        },
+      },
+      'prepareSession'
+    );
+
+    expect(mergeProfileConfigurationMock).toHaveBeenCalledWith(
+      db,
+      expect.objectContaining({
+        owner: { type: 'organization', id: orgId },
+        userId: 'user-123',
+        includePersonalDefault: false,
+      })
+    );
+  });
+
+  it('still applies personal defaults for a personal bot work grant', async () => {
+    await preflightSessionCreation(
+      request({
+        options: {
+          createdOnPlatform: 'slack',
+        },
+      }),
+      {
+        ...context,
+        botWorkGrant: {
+          binding: {
+            grantId: '11111111-1111-4111-8111-111111111111',
+            subject: 'user-123',
+            target: 'installation:22222222-2222-4222-8222-222222222222',
+            organizationId: null,
+            purpose: 'slack-bot',
+          },
+          platform: 'slack',
+          token: 'bot-token',
+        },
+      },
+      'prepareSession'
+    );
+
+    expect(mergeProfileConfigurationMock).toHaveBeenCalledWith(
+      db,
+      expect.objectContaining({
+        owner: { type: 'user', id: 'user-123' },
+        includePersonalDefault: true,
+      })
+    );
+  });
+
   it('does not apply personal defaults to an automation origin', async () => {
     getCloudAgentUserSettingsMock.mockResolvedValueOnce(
       userSettings({ autoGit: { autoCommit: false, autoBranch: false } })

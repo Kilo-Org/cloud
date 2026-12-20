@@ -125,17 +125,18 @@ function environmentOwnerForSession(
     : { type: 'user', id: ctx.userId };
 }
 
-type CredentialScopeContext = Pick<
+export type CredentialScopeContext = Pick<
   TRPCContext,
-  'hostedTenant' | 'legacyTokenOrganizationId' | 'utsSessionReaderOrganizationId'
+  'hostedTenant' | 'legacyTokenOrganizationId' | 'utsSessionReaderOrganizationId' | 'botWorkGrant'
 >;
 
 /** Credentials bound to one organization never apply the user's personal default. */
-function isOrganizationScopedCredential(ctx: CredentialScopeContext): boolean {
+export function isOrganizationScopedCredential(ctx: CredentialScopeContext): boolean {
   return (
     (ctx.hostedTenant !== undefined && ctx.hostedTenant.organizationId !== null) ||
     ctx.legacyTokenOrganizationId !== undefined ||
-    ctx.utsSessionReaderOrganizationId !== undefined
+    ctx.utsSessionReaderOrganizationId !== undefined ||
+    (ctx.botWorkGrant !== undefined && ctx.botWorkGrant.binding.organizationId != null)
   );
 }
 

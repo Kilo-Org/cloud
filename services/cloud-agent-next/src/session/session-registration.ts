@@ -46,6 +46,7 @@ import {
 } from '../sandbox-selection.js';
 import { assertOrganizationMembership } from '../router/handlers/organization-membership.js';
 import {
+  isOrganizationScopedCredential,
   profileResolutionPolicyForSessionCreateOrigin,
   resolveEffectiveSessionConfiguration,
 } from '../router/handlers/session-creation-preflight.js';
@@ -81,7 +82,12 @@ import {
 } from '@kilocode/worker-utils/runtime-authorization';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 
-import { agentSandboxProviderSchema, type Env, type SandboxId } from '../types.js';
+import {
+  agentSandboxProviderSchema,
+  type Env,
+  type SandboxId,
+  type TRPCContext,
+} from '../types.js';
 import { sessionIngest } from '../session-ingest-auth.js';
 import { precreateHostedSession } from '../session-sync-hosted-lifecycle.js';
 import {
@@ -302,6 +308,9 @@ export type SessionRegistrationContext = {
   utsPrepareBearer?: string;
   botWorkGrant?: BotWorkGrant;
   botId?: string;
+  hostedTenant?: TRPCContext['hostedTenant'];
+  legacyTokenOrganizationId?: string;
+  utsSessionReaderOrganizationId?: string;
   /** The STS workload that admitted the internal call, when one did. */
   internalServiceWorkload?: string;
 };
@@ -2812,17 +2821,25 @@ async function assertCreateIntentUnchanged(
   const scopedChild =
     ctx.cloudAgentAuthority !== undefined &&
     input.parentCloudAgentSessionId === ctx.cloudAgentAuthority.parentSessionId;
-  if (scopedChild) {
+  // Deployed organization-scoped credentials used personal-default precedence.
+  const orgScopedLegacy = isOrganizationScopedCredential(ctx);
+  if (scopedChild || orgScopedLegacy) {
     const legacyInput = await resolveEffectiveSessionConfiguration(
-      ctx,
+      { env: ctx.env, userId: ctx.userId },
       {
         ...input,
-        options: { ...input.options, createdOnPlatform: 'cloud-agent' },
+        ...(scopedChild ? { options: { ...input.options, createdOnPlatform: 'cloud-agent' } } : {}),
         profile: { id: input.profile?.id, overrides: input.profile?.overrides },
       },
-      profileResolutionPolicyForSessionCreateOrigin('cloud-agent')
+      profileResolutionPolicyForSessionCreateOrigin(
+        scopedChild ? 'cloud-agent' : input.options?.createdOnPlatform
+      )
     );
-    if ((await sessionCreateIntentFingerprint(legacyInput)) === stored) return;
+    const legacyFingerprint = await sessionCreateIntentFingerprint(
+      legacyInput,
+      Boolean(ctx.utsPrepareBearer)
+    );
+    if (legacyFingerprint === stored) return;
   }
   throw new TRPCError({ code: 'CONFLICT', message: 'session_create_intent_conflict' });
 }

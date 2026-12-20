@@ -2310,11 +2310,13 @@ export async function syncOwner(params: {
       totalResult.staleRepos.push(...repoResult.staleRepos);
 
       if (repoResult.partial) {
-        partialRepo = {
-          repoFullName: selectedRepoFullName,
-          processedSourceIds: repoResult.processedSourceIds ?? [],
-          errors: (resumedPartialRepo?.errors ?? 0) + repoResult.errors,
-        };
+        if (partialRepo === null || partialRepo.repoFullName === selectedRepoFullName) {
+          partialRepo = {
+            repoFullName: selectedRepoFullName,
+            processedSourceIds: repoResult.processedSourceIds ?? [],
+            errors: (resumedPartialRepo?.errors ?? 0) + repoResult.errors,
+          };
+        }
         partiallyProcessedThisPass += repoResult.newlyProcessedCount ?? 0;
         exhaustedBudget = true;
         nextRepo = selectedRepoFullName;

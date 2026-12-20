@@ -1111,6 +1111,12 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `POSTHOG_ENVIRONMENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `141915` | Production non-secret Vercel config for POSTHOG_ENVIRONMENT_ID. |
 | `PREVIEW_HOST_SUFFIX` | `worker:cloud-agent-next` | — | `cloud-agent.kiloapps.ai` | Cloudflare Worker Wrangler non-secret variable `PREVIEW_HOST_SUFFIX`. |
 | `PROACTIVE_REFRESH_THRESHOLD_HOURS` | `worker:kiloclaw` | — | `72` | Cloudflare Worker Wrangler non-secret variable `PROACTIVE_REFRESH_THRESHOLD_HOURS`. |
+| `PROXY_BASELINE_ORIGIN` | `github-env:byoc-proxy-production` | — | `https://kilo-byoc-release-442116982024.s3.us-east-1.amazonaws…` | S3 origin for BYOC proxy baseline release artifacts. |
+| `PROXY_KEY_ID` | `github-env:byoc-proxy-production` | — | `prod-2026-12` | Public identifier for the BYOC proxy release signing key. |
+| `PROXY_RELEASE_BUCKET` | `github-env:byoc-proxy-production` | — | `byoc-proxy-releases-b62f2c8628ebbf70` | S3 bucket for BYOC proxy release artifacts. |
+| `PROXY_RELEASE_ROLE` | `github-env:byoc-proxy-production` | — | `arn:aws:iam::481448018896:role/byoc-proxy-production-release` | IAM role ARN assumed when publishing BYOC proxy releases. |
+| `PROXY_STATE_BUCKET` | `github-env:byoc-proxy-production` | — | `byoc-proxy-state-b62f2c8628ebbf70` | S3 bucket for BYOC proxy release state. |
+| `PROXY_WORKER_ORIGIN` | `github-env:byoc-proxy-production` | — | `https://cloud-agent-next.kilosessions.ai` | Cloud Agent Worker origin used by the BYOC proxy. |
 | `R2_ACCOUNT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `e115e769bcdd4c3d66af59d3332cb394` | Production non-secret Vercel config for R2_ACCOUNT_ID. |
 | `R2_ACCOUNT_ID` | `worker:kilo-chat`, `worker:kilo-chat-local`, `worker:user-data-export` | — | `e115e769bcdd4c3d66af59d3332cb394` | Cloudflare Worker Wrangler non-secret variable `R2_ACCOUNT_ID`. |
 | `R2_AI_PROVIDER_METADATA_BUCKET_NAME` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `ai-gateway-provider-metadata` | Production non-secret Vercel config for R2_AI_PROVIDER_METADATA_BUCKET_NAME. |

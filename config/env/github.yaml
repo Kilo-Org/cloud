@@ -1,4 +1,4 @@
-# Non-secret GitHub Actions repository variables for Kilo-Org/cloud.
+# Non-secret GitHub Actions repository and environment variables for Kilo-Org/cloud.
 
 vars:
   AWS_BYOC_RELEASE_BAKE_ROLE_ARN:
@@ -140,6 +140,36 @@ vars:
     production: projects/1000529458754/locations/global/workloadIdentityPools/kwf-explorer-ios/providers/github-explorer-ios
     targets:
       - github:repo
+  PROXY_BASELINE_ORIGIN:
+    description: S3 origin for BYOC proxy baseline release artifacts.
+    production: https://kilo-byoc-release-442116982024.s3.us-east-1.amazonaws.com
+    targets:
+      - github-env:byoc-proxy-production
+  PROXY_KEY_ID:
+    description: Public identifier for the BYOC proxy release signing key.
+    production: prod-2026-12
+    targets:
+      - github-env:byoc-proxy-production
+  PROXY_RELEASE_BUCKET:
+    description: S3 bucket for BYOC proxy release artifacts.
+    production: byoc-proxy-releases-b62f2c8628ebbf70
+    targets:
+      - github-env:byoc-proxy-production
+  PROXY_RELEASE_ROLE:
+    description: IAM role ARN assumed when publishing BYOC proxy releases.
+    production: arn:aws:iam::481448018896:role/byoc-proxy-production-release
+    targets:
+      - github-env:byoc-proxy-production
+  PROXY_STATE_BUCKET:
+    description: S3 bucket for BYOC proxy release state.
+    production: byoc-proxy-state-b62f2c8628ebbf70
+    targets:
+      - github-env:byoc-proxy-production
+  PROXY_WORKER_ORIGIN:
+    description: Cloud Agent Worker origin used by the BYOC proxy.
+    production: https://cloud-agent-next.kilosessions.ai
+    targets:
+      - github-env:byoc-proxy-production
   RUNNER_DEFAULT_LABEL:
     description: Default GitHub Actions runner label.
     production: blacksmith-2vcpu-ubuntu-2404

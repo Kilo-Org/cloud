@@ -370,7 +370,9 @@ async function recordClaudeBillingRefusalResponse(
       return;
     }
     if (response.ok) {
-      await clearClaudeBillingRefusal(userProfileId, connectedAt);
+      if (provider.claudeBillingHasRefusal !== false) {
+        await clearClaudeBillingRefusal(userProfileId, connectedAt);
+      }
       return;
     }
     if (!isClaudeBillingRefusedStatus(response.status)) return;

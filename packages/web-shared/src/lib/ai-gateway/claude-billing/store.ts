@@ -1,5 +1,18 @@
 import 'server-only';
-import { and, asc, eq, inArray, isNull, ne, not, notExists, or, sql, type SQL } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  not,
+  notExists,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
 import { type AnyPgColumn } from 'drizzle-orm/pg-core';
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import {
@@ -1041,7 +1054,8 @@ async function updateConnectedClaudeBillingConnection(
   userProfileId: string,
   connectedAt: string,
   change: ConnectedClaudeBillingConnectionChange,
-  onDb: DrizzleConnection = db
+  onDb: DrizzleConnection = db,
+  extraWhere?: SQL
 ): Promise<void> {
   await onDb
     .update(claude_billing_connections)
@@ -1053,7 +1067,8 @@ async function updateConnectedClaudeBillingConnection(
       and(
         eq(claude_billing_connections.user_profile_id, userProfileId),
         eq(claude_billing_connections.connected_at, connectedAt),
-        eq(claude_billing_connections.status, ClaudeBillingConnectionStatus.Connected)
+        eq(claude_billing_connections.status, ClaudeBillingConnectionStatus.Connected),
+        extraWhere
       )
     );
 }
@@ -1121,6 +1136,10 @@ export async function clearClaudeBillingRefusal(
       last_refusal_code: null,
       last_refusal_at: null,
     },
-    onDb
+    onDb,
+    or(
+      isNotNull(claude_billing_connections.last_refusal_code),
+      isNotNull(claude_billing_connections.last_refusal_at)
+    )
   );
 }

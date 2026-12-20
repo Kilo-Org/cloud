@@ -283,6 +283,7 @@ export async function checkClaudeBilling(
     provider: {
       ...buildClaudeBillingProvider(accessToken, upstreamModel, owner, connection.user_profile_id),
       claudeBillingConnectedAt: connection.connected_at ?? undefined,
+      claudeBillingHasRefusal: connection.has_refusal,
     },
     userByok: null,
     skipBalanceCheck: true,

@@ -28,12 +28,19 @@ jest.mock('./vercel/mapModelIdToVercel', () => ({
 jest.mock('./preferred-provider-order-config', () => ({
   getPreferredProviderOrderConfig: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/store', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/ai-gateway/claude-billing/store');
+  return {
+    ...actual,
+    clearClaudeBillingRefusal: jest.fn(actual.clearClaudeBillingRefusal),
+  };
+});
 
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import { after } from 'next/server';
 import { randomUUID } from 'crypto';
-import { eq } from 'drizzle-orm';
-import { openai_chatgpt_connections } from '@kilocode/db/schema';
+import { eq, sql } from 'drizzle-orm';
+import { claude_billing_connections, openai_chatgpt_connections } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
@@ -69,6 +76,7 @@ import { isValidVercelModelId } from './vercel';
 import { getVercelModelIdOverrides } from './vercel/mapModelIdToVercel';
 import { upstreamRequest } from './upstream-request';
 import { sendUpstreamAttempt } from './upstream-attempt';
+import * as claudeBillingStore from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 
 const ACCESS_TOKEN = 'delegated-access-token';
 const upstreamDurationBudgetMs = 123_000;
@@ -118,7 +126,8 @@ describe('bounded spending provider enforcement', () => {
     providerId: string,
     userByok: BYOKResult[] | null,
     availableBalanceMicrodollars = 2_000_000,
-    isFree = false
+    isFree = false,
+    providerFields: Partial<Provider> = {}
   ) {
     jest.mocked(upstreamRequest).mockResolvedValue({
       type: 'success',
@@ -127,7 +136,11 @@ describe('bounded spending provider enforcement', () => {
     return sendUpstreamAttempt({
       dataRegion: null,
       upstreamDurationBudgetMs,
-      providerContext: { provider: { type: providerId }, userByok, isFree } as never,
+      providerContext: {
+        provider: { type: providerId, ...providerFields },
+        userByok,
+        isFree,
+      } as never,
       requestedModel: model.id,
       request: {
         kind: 'chat_completions',
@@ -150,6 +163,82 @@ describe('bounded spending provider enforcement', () => {
       costLimit: { maximumMicrodollars: '500', availableBalanceMicrodollars },
     });
   }
+
+  it('skips clearing a Claude refusal on success when routing read no stored refusal', async () => {
+    const user = await insertTestUser();
+    const profileId = `uprof_${user.id}`;
+    const connectedAt = '2026-06-01T00:00:00Z';
+    await db.insert(claude_billing_connections).values({
+      kilo_user_id: user.id,
+      user_profile_id: profileId,
+      created_by: user.id,
+      status: 'connected',
+      connected_at: connectedAt,
+    });
+    const rowVersion = async () => {
+      const { rows } = await db.execute<{ xmin: string }>(sql`
+        SELECT xmin::text AS xmin
+        FROM claude_billing_connections
+        WHERE user_profile_id = ${profileId}
+      `);
+      return rows[0]?.xmin;
+    };
+    const before = await rowVersion();
+    const clear = jest.mocked(claudeBillingStore.clearClaudeBillingRefusal);
+    clear.mockClear();
+    jest.mocked(after).mockClear();
+    const result = await attempt('claude-billing', null, 0, false, {
+      claudeBillingUserProfileId: profileId,
+      claudeBillingConnectedAt: connectedAt,
+      claudeBillingHasRefusal: false,
+    });
+    expect(result.type).toBe('success');
+    const task = jest.mocked(after).mock.calls[0]?.[0];
+    if (typeof task !== 'function') throw new Error('Missing deferred connection update');
+    await task();
+    expect(clear).not.toHaveBeenCalled();
+    expect(await rowVersion()).toBe(before);
+  });
+
+  it('clears a recorded Claude refusal on success and preserves updated_at', async () => {
+    const user = await insertTestUser();
+    const profileId = `uprof_${user.id}`;
+    const connectedAt = '2026-06-01T00:00:00Z';
+    const [inserted] = await db
+      .insert(claude_billing_connections)
+      .values({
+        kilo_user_id: user.id,
+        user_profile_id: profileId,
+        created_by: user.id,
+        status: 'connected',
+        connected_at: connectedAt,
+        last_refusal_code: 'permission_error',
+        last_refusal_at: '2026-06-01T00:00:00Z',
+      })
+      .returning({ updated_at: claude_billing_connections.updated_at });
+    const clear = jest.mocked(claudeBillingStore.clearClaudeBillingRefusal);
+    clear.mockClear();
+    jest.mocked(after).mockClear();
+    const result = await attempt('claude-billing', null, 0, false, {
+      claudeBillingUserProfileId: profileId,
+      claudeBillingConnectedAt: connectedAt,
+      claudeBillingHasRefusal: true,
+    });
+    expect(result.type).toBe('success');
+    const task = jest.mocked(after).mock.calls[0]?.[0];
+    if (typeof task !== 'function') throw new Error('Missing deferred connection update');
+    await task();
+    expect(clear).toHaveBeenCalledTimes(1);
+    const [row] = await db
+      .select()
+      .from(claude_billing_connections)
+      .where(eq(claude_billing_connections.user_profile_id, profileId));
+    expect(row).toMatchObject({
+      last_refusal_code: null,
+      last_refusal_at: null,
+      updated_at: inserted.updated_at,
+    });
+  });
 
   it('serves a connected customer without applying a Kilo debit limit to the external bill', async () => {
     jest

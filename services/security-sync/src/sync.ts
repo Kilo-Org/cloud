@@ -152,6 +152,13 @@ export const SECURITY_SYNC_OWNER_BUDGET_MS = 8 * 60 * 1000;
 export const SECURITY_SYNC_LEASE_TTL_MS = 20 * 60 * 1000;
 export const SECURITY_SYNC_NO_PROGRESS_CHUNK_LIMIT = 2;
 
+const PartialRepoSyncSchema = z.object({
+  repoFullName: z.string().min(1),
+  processedSourceIds: z.array(z.string()),
+  errors: z.number().int().nonnegative().default(0),
+});
+type PartialRepoSyncProgress = z.infer<typeof PartialRepoSyncSchema>;
+
 const SyncRunProgressSchema = z.object({
   runId: z.string().min(1),
   completedRepos: z.array(z.string().min(1)),
@@ -164,6 +171,7 @@ const SyncRunProgressSchema = z.object({
   reauthRequired: z.boolean(),
   noProgressChunks: z.number().int().nonnegative().default(0),
   chunkIndex: z.number().int().nonnegative().optional(),
+  partialRepo: PartialRepoSyncSchema.optional(),
 });
 
 type SyncRunProgress = z.infer<typeof SyncRunProgressSchema>;
@@ -264,7 +272,8 @@ function toSyncRunProgress(
   result: SyncResult,
   completedRepos: string[],
   chunkIndex: number,
-  noProgressChunks: number
+  noProgressChunks: number,
+  partialRepo?: PartialRepoSyncProgress
 ): SyncRunProgressWrite {
   return {
     runId,
@@ -278,6 +287,7 @@ function toSyncRunProgress(
     reauthRequired: result.reauthRequired,
     noProgressChunks,
     chunkIndex,
+    ...(partialRepo ? { partialRepo } : {}),
   };
 }
 
@@ -2149,7 +2159,8 @@ export async function syncOwner(params: {
         parsedProgress !== null &&
         (parsedProgress.completedRepos.length > 0 ||
           parsedProgress.chunkIndex !== undefined ||
-          parsedProgress.noProgressChunks > 0);
+          parsedProgress.noProgressChunks > 0 ||
+          parsedProgress.partialRepo !== undefined);
       previousProgress = resumed ? parsedProgress : null;
       console.info('Security sync run claim acquired', {
         runId,
@@ -2216,11 +2227,26 @@ export async function syncOwner(params: {
   }
 
   const completedRepos = new Set(previousProgress?.completedRepos ?? []);
-  const remainingRepositories = repositories.filter(name => !completedRepos.has(name));
+  const incompleteRepositories = repositories.filter(name => !completedRepos.has(name));
+  const partialRepoFullName = previousProgress?.partialRepo?.repoFullName;
+  const remainingRepositories =
+    partialRepoFullName && incompleteRepositories.includes(partialRepoFullName)
+      ? [
+          partialRepoFullName,
+          ...incompleteRepositories.filter(name => name !== partialRepoFullName),
+        ]
+      : incompleteRepositories;
   const totalResult = createEmptySyncResult();
   if (previousProgress) {
     applySyncRunProgress(totalResult, previousProgress);
   }
+  const deadlineAt = params.budgetMs === undefined ? undefined : startTime + params.budgetMs;
+  let partialRepo: PartialRepoSyncProgress | null =
+    previousProgress?.partialRepo &&
+    remainingRepositories.includes(previousProgress.partialRepo.repoFullName)
+      ? previousProgress.partialRepo
+      : null;
+  let partiallyProcessedThisPass = 0;
   let firstError: Error | null = null;
   let successfulRepos = 0;
   let processedThisPass = 0;
@@ -2233,23 +2259,19 @@ export async function syncOwner(params: {
     : [];
 
   for (const selectedRepoFullName of remainingRepositories) {
-    if (
-      processedThisPass > 0 &&
-      params.budgetMs !== undefined &&
-      Date.now() - startTime >= params.budgetMs
-    ) {
+    if (processedThisPass > 0 && deadlineAt !== undefined && Date.now() >= deadlineAt) {
       exhaustedBudget = true;
       nextRepo = selectedRepoFullName;
       break;
     }
 
     const remainingBudgetMs =
-      params.budgetMs === undefined
-        ? null
-        : Math.max(0, params.budgetMs - (Date.now() - startTime));
+      deadlineAt === undefined ? null : Math.max(0, deadlineAt - Date.now());
     const repoStartedAt = Date.now();
     const repoRef = redactedRepoRef(selectedRepoFullName);
-    let outcome: 'synced' | 'skipped' | 'auth_invalid' | 'stale' | 'error' = 'synced';
+    let outcome: 'synced' | 'skipped' | 'auth_invalid' | 'stale' | 'error' | 'budget' = 'synced';
+    const resumedPartialRepo =
+      partialRepo?.repoFullName === selectedRepoFullName ? partialRepo : null;
     console.info('Security sync repo started', {
       runId,
       repo_ref: repoRef,
@@ -2273,6 +2295,11 @@ export async function syncOwner(params: {
         notificationRecipientUserIds,
         autoAnalysisEnabledAt: config.autoAnalysisEnabledAt,
         githubEgress: params.githubEgress,
+        deadlineAt,
+        alreadyProcessedSourceIds: resumedPartialRepo
+          ? new Set(resumedPartialRepo.processedSourceIds)
+          : undefined,
+        priorPartialErrors: resumedPartialRepo?.errors ?? 0,
       });
       totalResult.synced += repoResult.synced;
       totalResult.errors += repoResult.errors;
@@ -2281,6 +2308,23 @@ export async function syncOwner(params: {
       totalResult.authInvalidRepos.push(...repoResult.authInvalidRepos);
       totalResult.reauthRequired = totalResult.reauthRequired || repoResult.reauthRequired;
       totalResult.staleRepos.push(...repoResult.staleRepos);
+
+      if (repoResult.partial) {
+        partialRepo = {
+          repoFullName: selectedRepoFullName,
+          processedSourceIds: repoResult.processedSourceIds ?? [],
+          errors: (resumedPartialRepo?.errors ?? 0) + repoResult.errors,
+        };
+        partiallyProcessedThisPass += repoResult.newlyProcessedCount ?? 0;
+        exhaustedBudget = true;
+        nextRepo = selectedRepoFullName;
+        outcome = 'budget';
+        break;
+      }
+
+      if (partialRepo?.repoFullName === selectedRepoFullName) {
+        partialRepo = null;
+      }
       successfulRepos++;
       completedRepos.add(selectedRepoFullName);
       processedThisPass++;
@@ -2319,6 +2363,9 @@ export async function syncOwner(params: {
       if (!firstError && error instanceof Error) {
         firstError = error;
       }
+      if (resumedPartialRepo) {
+        partialRepo = null;
+      }
       processedThisPass++;
     } finally {
       console.info('Security sync repo finished', {
@@ -2335,7 +2382,8 @@ export async function syncOwner(params: {
   const remainingRepoCount = repositories.filter(name => !completedRepos.has(name)).length;
   if (exhaustedBudget && remainingRepoCount > 0 && !totalResult.reauthRequired) {
     const admission = previousProgress?.noProgressChunks ?? 0;
-    const noProgressChunks = successfulRepos > 0 ? 0 : admission + 1;
+    const madeProgress = successfulRepos > 0 || partiallyProcessedThisPass > 0;
+    const noProgressChunks = madeProgress ? 0 : admission + 1;
     const stoppedForNoProgress = noProgressChunks >= SECURITY_SYNC_NO_PROGRESS_CHUNK_LIMIT;
 
     const lastCompletedRepo = [...completedRepos].at(-1) ?? null;
@@ -2346,10 +2394,7 @@ export async function syncOwner(params: {
         remainingRepoCount,
         durationMs: Date.now() - startTime,
         budgetMs: params.budgetMs ?? null,
-        remainingBudgetMs:
-          params.budgetMs === undefined
-            ? null
-            : Math.max(0, params.budgetMs - (Date.now() - startTime)),
+        remainingBudgetMs: deadlineAt === undefined ? null : Math.max(0, deadlineAt - Date.now()),
         lastCompletedRepoRef:
           lastCompletedRepo === null ? null : redactedRepoRef(lastCompletedRepo),
         nextRepoRef: nextRepo === null ? null : redactedRepoRef(nextRepo),
@@ -2406,7 +2451,14 @@ export async function syncOwner(params: {
     const written = await writeSyncRunProgress(
       database,
       owner,
-      toSyncRunProgress(runId, totalResult, [...completedRepos], chunkIndex, noProgressChunks)
+      toSyncRunProgress(
+        runId,
+        totalResult,
+        [...completedRepos],
+        chunkIndex,
+        noProgressChunks,
+        partialRepo ?? undefined
+      )
     );
     if (!written.written) {
       const miss = await classifyOwnerMutationMiss(database, owner, runId, chunkIndex);
@@ -2581,6 +2633,15 @@ export async function syncOwner(params: {
   return { ...totalResult, remainingRepoCount: 0 };
 }
 
+type RepoSyncResult = SyncResult & {
+  /** The invocation deadline stopped finding processing before the repo finished. */
+  partial?: boolean;
+  /** All source IDs attempted for this repo, including previous partial chunks. */
+  processedSourceIds?: string[];
+  /** Source IDs attempted in this pass. */
+  newlyProcessedCount?: number;
+};
+
 async function syncRepo(params: {
   db: WorkerDb;
   gitTokenService: GitTokenService & TokenCacheInvalidation;
@@ -2597,7 +2658,13 @@ async function syncRepo(params: {
   autoAnalysisEnabledAt: string | null;
   /** Resolves this repository's installation-token GitHub route at the first read. */
   githubEgress?: () => Promise<GitHubEgressFetch | null>;
-}): Promise<SyncResult> {
+  /** Stops finding processing cleanly at this epoch millisecond. */
+  deadlineAt?: number;
+  /** Alerts already handled by an earlier partial pass of this repo. */
+  alreadyProcessedSourceIds?: ReadonlySet<string>;
+  /** Finding errors already counted by earlier partial passes of this repo. */
+  priorPartialErrors?: number;
+}): Promise<RepoSyncResult> {
   const {
     db: database,
     gitTokenService,
@@ -2740,7 +2807,16 @@ async function syncRepo(params: {
     repo_ref: redactedRepoRef(repoFullName),
   });
 
+  const processedSourceIds = new Set(params.alreadyProcessedSourceIds ?? []);
+  let newlyProcessedCount = 0;
+  let stoppedEarly = false;
+
   for (const finding of findings) {
+    if (params.alreadyProcessedSourceIds?.has(finding.source_id)) continue;
+    if (params.deadlineAt !== undefined && Date.now() >= params.deadlineAt) {
+      stoppedEarly = true;
+      break;
+    }
     try {
       const slaDays = getSlaForSeverity(slaConfig, finding.severity);
       const slaDueAt = calculateSlaDueAt(finding.first_detected_at, slaDays);
@@ -2825,10 +2901,14 @@ async function syncRepo(params: {
         autoAnalysisIncludeExisting: slaConfig.auto_analysis_include_existing,
       });
       result.synced++;
+      processedSourceIds.add(finding.source_id);
+      newlyProcessedCount++;
     } catch (error) {
       if (error instanceof LegacyFindingMismatchError) {
         // Fail closed: the older row keeps its history and this alert is not stored.
         result.skipped++;
+        processedSourceIds.add(finding.source_id);
+        newlyProcessedCount++;
         console.warn(
           `Skipped an alert that does not match the older finding for ${redactedRepoRef(repoFullName)}`,
           {
@@ -2845,6 +2925,16 @@ async function syncRepo(params: {
         ...errorClass(error),
       });
     }
+  }
+
+  if (stoppedEarly) {
+    console.info('Security sync repo paused for owner budget', {
+      runId,
+      repo_ref: redactedRepoRef(repoFullName),
+      processedCount: processedSourceIds.size,
+      totalAlertCount: findings.length,
+      errors: result.errors,
+    });
   }
 
   let supersedeResult: SupersedeResult = { count: 0, supersededFindingIds: [] };
@@ -2877,7 +2967,16 @@ async function syncRepo(params: {
     });
   }
 
-  if (result.errors > 0) {
+  if (stoppedEarly) {
+    return {
+      ...result,
+      partial: true,
+      processedSourceIds: [...processedSourceIds],
+      newlyProcessedCount,
+    };
+  }
+
+  if (result.errors > 0 || (params.priorPartialErrors ?? 0) > 0) {
     await recordSecurityAgentRepositorySyncFailure(database, {
       owner: commandOwner,
       repoFullName,

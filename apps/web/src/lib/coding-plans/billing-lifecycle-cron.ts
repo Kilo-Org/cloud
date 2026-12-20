@@ -3,6 +3,7 @@ import 'server-only';
 import { addDays, addHours } from 'date-fns';
 import { and, asc, eq, inArray, lte, sql } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
+import pLimit from 'p-limit';
 
 import { maybePerformAutoTopUp } from '@kilocode/web-shared/lib/autoTopUp';
 import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
@@ -23,6 +24,7 @@ import type * as schema from '@kilocode/db/schema';
 const logInfo = sentryLogger('coding-plans-billing-cron', 'info');
 const logError = sentryLogger('coding-plans-billing-cron', 'error');
 const BILLING_LIFECYCLE_SWEEP_LIMIT = 1_000;
+const RENEWAL_SWEEP_USER_CONCURRENCY = 4;
 
 export type CodingPlanCronSummary = {
   renewals: number;
@@ -32,27 +34,6 @@ export type CodingPlanCronSummary = {
   past_due_started: number;
   auto_top_up_triggered: number;
   errors: number;
-};
-
-type RenewalRow = {
-  id: string;
-  user_id: string;
-  installed_byok_key_id: string | null;
-  key_inventory_id: string | null;
-  plan_id: string;
-  provider_id: string;
-  status: 'active' | 'past_due';
-  cost_microdollars: number;
-  billing_period_days: number;
-  current_period_end: string;
-  credit_renewal_at: string;
-  cancel_at_period_end: boolean;
-  payment_grace_expires_at: string | null;
-  total_microdollars_acquired: number;
-  microdollars_used: number;
-  auto_top_up_enabled: boolean;
-  next_credit_expiration_at: string | null;
-  user_updated_at: string;
 };
 
 type RenewalResult = 'renewed' | 'duplicate' | 'past_due_started' | 'waiting' | 'terminated';
@@ -202,25 +183,8 @@ async function sweepRenewals(
     .select({
       id: coding_plan_subscriptions.id,
       user_id: coding_plan_subscriptions.user_id,
-      installed_byok_key_id: coding_plan_subscriptions.installed_byok_key_id,
-      key_inventory_id: coding_plan_subscriptions.key_inventory_id,
-      plan_id: coding_plan_subscriptions.plan_id,
-      provider_id: coding_plan_subscriptions.provider_id,
-      status: coding_plan_subscriptions.status,
-      cost_microdollars: coding_plan_subscriptions.cost_microdollars,
-      billing_period_days: coding_plan_subscriptions.billing_period_days,
-      current_period_end: coding_plan_subscriptions.current_period_end,
-      credit_renewal_at: coding_plan_subscriptions.credit_renewal_at,
-      cancel_at_period_end: coding_plan_subscriptions.cancel_at_period_end,
-      payment_grace_expires_at: coding_plan_subscriptions.payment_grace_expires_at,
-      total_microdollars_acquired: kilocode_users.total_microdollars_acquired,
-      microdollars_used: kilocode_users.microdollars_used,
-      auto_top_up_enabled: kilocode_users.auto_top_up_enabled,
-      next_credit_expiration_at: kilocode_users.next_credit_expiration_at,
-      user_updated_at: kilocode_users.updated_at,
     })
     .from(coding_plan_subscriptions)
-    .innerJoin(kilocode_users, eq(coding_plan_subscriptions.user_id, kilocode_users.id))
     .where(
       and(
         inArray(coding_plan_subscriptions.status, ['active', 'past_due']),
@@ -231,57 +195,70 @@ async function sweepRenewals(
     .orderBy(asc(coding_plan_subscriptions.credit_renewal_at), asc(coding_plan_subscriptions.id))
     .limit(BILLING_LIFECYCLE_SWEEP_LIMIT);
 
-  for (const selectedRow of rows) {
-    const row: RenewalRow = {
-      ...selectedRow,
-      status: selectedRow.status === 'past_due' ? 'past_due' : 'active',
-    };
-    try {
-      const result = await processCodingPlanRenewal(database, row.id, row.user_id, nowIso);
-      if (result === 'renewed') {
-        summary.renewals++;
-        try {
-          await maybeIssueKiloPassBonusFromUsageThreshold({
-            kiloUserId: row.user_id,
-            nowIso,
-          });
-        } catch (error) {
-          logError('Kilo Pass bonus evaluation failed after coding plan renewal', {
-            user_id: row.user_id,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      } else if (result === 'duplicate') {
-        summary.renewals_skipped_duplicate++;
-      } else if (result === 'past_due_started') {
-        summary.past_due_started++;
-        try {
-          const payer = await database.query.kilocode_users.findFirst({
-            where: eq(kilocode_users.id, row.user_id),
-          });
-          if (payer) await maybePerformAutoTopUp(payer);
-        } catch (error) {
-          logError('Auto top-up attempt failed during coding plan recovery', {
-            user_id: row.user_id,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-        // Counts auto-top-up attempts that were triggered, not successful charges.
-        // maybePerformAutoTopUp is best-effort, so the attempt still counts when it
-        // throws (the failure is logged above). This matches spec rule 5.5: at most
-        // one auto-top-up attempt is triggered per due term, regardless of outcome.
-        summary.auto_top_up_triggered++;
-      } else if (result === 'terminated') {
-        summary.canceled_insufficient_balance++;
-      }
-    } catch (error) {
-      summary.errors++;
-      logError('Failed to process coding plan renewal', {
-        subscriptionId: row.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
+  const rowsByUser = new Map<string, typeof rows>();
+  for (const row of rows) {
+    const userRows = rowsByUser.get(row.user_id);
+    if (userRows) {
+      userRows.push(row);
+    } else {
+      rowsByUser.set(row.user_id, [row]);
     }
   }
+
+  const userLimit = pLimit(RENEWAL_SWEEP_USER_CONCURRENCY);
+  await Promise.all(
+    Array.from(rowsByUser.values()).map(userRows =>
+      userLimit(async () => {
+        for (const row of userRows) {
+          try {
+            const result = await processCodingPlanRenewal(database, row.id, row.user_id, nowIso);
+            if (result === 'renewed') {
+              summary.renewals++;
+              try {
+                await maybeIssueKiloPassBonusFromUsageThreshold({
+                  kiloUserId: row.user_id,
+                  nowIso,
+                });
+              } catch (error) {
+                logError('Kilo Pass bonus evaluation failed after coding plan renewal', {
+                  user_id: row.user_id,
+                  error: error instanceof Error ? error.message : String(error),
+                });
+              }
+            } else if (result === 'duplicate') {
+              summary.renewals_skipped_duplicate++;
+            } else if (result === 'past_due_started') {
+              summary.past_due_started++;
+              try {
+                const payer = await database.query.kilocode_users.findFirst({
+                  where: eq(kilocode_users.id, row.user_id),
+                });
+                if (payer) await maybePerformAutoTopUp(payer);
+              } catch (error) {
+                logError('Auto top-up attempt failed during coding plan recovery', {
+                  user_id: row.user_id,
+                  error: error instanceof Error ? error.message : String(error),
+                });
+              }
+              // Counts auto-top-up attempts that were triggered, not successful charges.
+              // maybePerformAutoTopUp is best-effort, so the attempt still counts when it
+              // throws (the failure is logged above). This matches spec rule 5.5: at most
+              // one auto-top-up attempt is triggered per due term, regardless of outcome.
+              summary.auto_top_up_triggered++;
+            } else if (result === 'terminated') {
+              summary.canceled_insufficient_balance++;
+            }
+          } catch (error) {
+            summary.errors++;
+            logError('Failed to process coding plan renewal', {
+              subscriptionId: row.id,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+      })
+    )
+  );
 }
 
 export async function processCodingPlanRenewal(
@@ -300,7 +277,8 @@ export async function processCodingPlanRenewal(
     await reconcileCreditExpirationsInTransaction(
       { type: 'user', id: userId },
       tx,
-      new Date(nowIso)
+      new Date(nowIso),
+      { onlyIfDue: true }
     );
     const [row] = await tx
       .select({

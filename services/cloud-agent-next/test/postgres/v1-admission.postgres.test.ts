@@ -340,19 +340,18 @@ const isolatedRepository = {
 };
 
 it.each(['workflow', 'pat'] as const)(
-  'preflights and pins isolated repository creation with %s without changing the organization payer',
+  'creates an isolated repository sandbox with %s and stops it with a PAT',
   async credential => {
-    await withFactoryGrant(async () => {
-      if (credential === 'pat') {
-        auth = {
-          principal: { userId, orgId },
-          credential: 'pat',
-          previewCredential: { kind: 'pat', patId: randomUUID(), exp: 1 },
-          scope: 'cloud-agent-next:sandboxes.v1.use',
-          token: 'fixture',
-          revalidate: async () => true,
-        };
-      }
+    await withFactoryGrant(async grantId => {
+      const pat: V1Auth = {
+        principal: { userId, orgId },
+        credential: 'pat',
+        previewCredential: { kind: 'pat', patId: randomUUID(), exp: 1 },
+        scope: 'cloud-agent-next:sandboxes.v1.use',
+        token: 'fixture',
+        revalidate: async () => true,
+      };
+      if (credential === 'pat') auth = pat;
       env.SANDBOX_V1_ENABLED_IDS = orgId;
       supportsIsolatedRepository.mockResolvedValue(true);
       supportsReadOnlyGitHubSessionCapability.mockResolvedValue(true);
@@ -411,33 +410,56 @@ it.each(['workflow', 'pat'] as const)(
           sandboxProvider: 'cloudflare-containers',
         })
       );
-      expect(adopt.mock.calls[0]?.[1].spec).toMatchObject({
+      const adopted = adopt.mock.calls[0]?.[1].spec;
+      expect(adopted).toMatchObject({
         repositoryPolicy: 'isolated-read-only',
         repositoryAuthority: { integrationId, repositoryId: 42 },
         payer: { type: 'org', id: orgId },
-        placement: { sandboxKind: 'isolated' },
       });
+      expect(adopted?.placement).toEqual({ provider: 'kilo-managed' });
+      expect(adopted?.factoryGrantId).toBe(credential === 'workflow' ? grantId : undefined);
       expect(prepare.mock.calls[0]?.[1]).toMatchObject({
         spec: { git: { url: 'https://github.com/O/R.git' } },
       });
-      if (credential === 'pat') {
-        const path = `/v1/sandboxes/${sandbox.id}/stop`;
-        expect((await http('POST', path)).status).toBe(400);
-        expect(stopIsolatedRepositoryWorkspace).not.toHaveBeenCalled();
-        stopIsolatedRepositoryWorkspace
-          .mockResolvedValueOnce('pending')
-          .mockResolvedValueOnce('confirmed');
-        const pending = await http('POST', path, undefined, 'stop-exact');
-        expect(pending.status).toBe(202);
-        const stopped = await http('POST', path, undefined, 'stop-exact');
-        expect(stopped.status).toBe(200);
-        expect(stopIsolatedRepositoryWorkspace.mock.calls[0]).toEqual(
-          stopIsolatedRepositoryWorkspace.mock.calls[1]
-        );
-      }
+      auth = pat;
+      const path = `/v1/sandboxes/${sandbox.id}/stop`;
+      expect((await http('POST', path)).status).toBe(400);
+      expect(stopIsolatedRepositoryWorkspace).not.toHaveBeenCalled();
+      stopIsolatedRepositoryWorkspace
+        .mockResolvedValueOnce('pending')
+        .mockResolvedValueOnce('confirmed');
+      const pending = await http('POST', path, undefined, 'stop-exact');
+      expect(pending.status).toBe(202);
+      const stopped = await http('POST', path, undefined, 'stop-exact');
+      expect(stopped.status).toBe(200);
+      expect(await stopped.json()).toMatchObject({ status: 'stopped' });
+      expect(stopIsolatedRepositoryWorkspace).toHaveBeenCalledTimes(2);
+      expect(stopIsolatedRepositoryWorkspace.mock.calls[0]).toEqual(
+        stopIsolatedRepositoryWorkspace.mock.calls[1]
+      );
     });
   }
 );
+
+it('answers a retryable 503 when a read-only isolated repository lookup is ambiguous', async () => {
+  await withFactoryGrant(async () => {
+    env.SANDBOX_V1_ENABLED_IDS = orgId;
+    supportsIsolatedRepository.mockResolvedValue(true);
+    supportsReadOnlyGitHubSessionCapability.mockResolvedValue(true);
+    issueReadOnlyGitHub.mockResolvedValueOnce({
+      success: false,
+      reason: 'no_installation_found',
+      rejectionProvenance: 'ambiguous_eligible_installations',
+    });
+    const response = await http('POST', '/v1/sandboxes', isolatedRepository, 'isolated-ambiguous');
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({
+      error: { code: 'repository_policy_unavailable', retryable: true },
+    });
+    expect(register).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+  });
+});
 
 it('refuses missing or unproven controls and incorrect repositories before allocation or reservation', async () => {
   await withFactoryGrant(async () => {

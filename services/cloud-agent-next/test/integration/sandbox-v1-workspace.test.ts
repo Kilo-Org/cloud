@@ -26,7 +26,7 @@ import { parseSessionMetadata } from '../../src/persistence/session-metadata.js'
 import type { Env } from '../../src/types.js';
 import { chatMetadata } from '../../src/v1/chats.js';
 import { resolveSandboxLayers, type SandboxLayerDeps } from '../../src/v1/sandbox-layers.js';
-import { workspaceSpecFor } from '../../src/v1/workspaces.js';
+import { sandboxIdForWorktree, workspaceSpecFor } from '../../src/v1/workspaces.js';
 import { buildControlPlaneSandboxSelection } from '../../src/session/control-plane-session-input.js';
 import {
   liveSandboxProcesses,
@@ -1925,6 +1925,7 @@ describe('sandbox v1 workspace spec', () => {
     const request = { grantId, keyHash: 'a'.repeat(64) };
     const { wrapper, allocationId } = await prepareToReady(stub, provider);
     const providerStop = vi.spyOn(provider.adapter, 'stop');
+    await expect(stub.stopIsolatedRepositoryWorkspace(request.keyHash)).resolves.toBe('not_owned');
     await expect(
       stub.stopFactoryWorkspace({ ...request, grantId: crypto.randomUUID() })
     ).resolves.toBe('not_owned');
@@ -1965,6 +1966,30 @@ describe('sandbox v1 workspace spec', () => {
       ])
     );
     replacement.wrapper.close();
+  });
+
+  it('lets a normal credential stop a Factory-created isolated repository workspace', async () => {
+    const grantId = crypto.randomUUID();
+    const organizationId = '22222222-2222-4222-8222-222222222222';
+    const { stub } = await adoptedStub({
+      mode: 'repository',
+      directory: workspaceDirectory(WORKSPACE_ID, { userId: USER_ID, orgId: organizationId }, null),
+      owner: { userId: USER_ID, orgId: organizationId },
+      payer: { type: 'org', id: organizationId },
+      factoryGrantId: grantId,
+      placement: {},
+      repositories: [{ fullName: 'acme/widgets' }],
+      repositoryPolicy: 'isolated-read-only',
+      repositoryAuthority: {
+        integrationId: '33333333-3333-4333-8333-333333333333',
+        repositoryId: 1729,
+      },
+    });
+    const keyHash = 'a'.repeat(64);
+    await expect(
+      stub.stopFactoryWorkspace({ grantId: crypto.randomUUID(), keyHash })
+    ).resolves.toBe('not_owned');
+    await expect(stub.stopIsolatedRepositoryWorkspace(keyHash)).resolves.toBe('confirmed');
   });
 
   it('prunes Factory sandbox stop receipts in batches only after permanent deletion', async () => {
@@ -3298,7 +3323,7 @@ describe('sandbox v1 lifecycle and eviction', () => {
       }
       return fetchOriginal(input, init);
     });
-    const sandboxId = `sbx-${'a'.repeat(48)}`;
+    const sandboxId = await sandboxIdForWorktree(WORKSPACE_ID);
     const stub = sandboxNamespace.getByName(sandboxId);
     const provider = fakeProvider();
     const organizationId = '22222222-2222-4222-8222-222222222222';
@@ -3391,7 +3416,7 @@ describe('sandbox v1 lifecycle and eviction', () => {
         directory,
         owner,
         payer: { type: 'org', id: organizationId },
-        placement: { sandboxKind: 'isolated' },
+        placement: {},
         repositories: [{ fullName: repository }],
         repositoryPolicy: 'isolated-read-only',
         repositoryAuthority,
@@ -3399,23 +3424,30 @@ describe('sandbox v1 lifecycle and eviction', () => {
     });
     const sessionId = 'workspace_22222222-3333-4444-8555-666666666666';
     const kiloSessionId = `ses_${'c'.repeat(26)}`;
-    await expect(
-      stub.prepare({
-        spec: { sessionId, kiloSessionId, directory, attemptId: 'forbidden-child' },
-        credentials: {
-          userId: USER_ID,
-          orgId: organizationId,
-          kiloSessionId,
-          scopeId: WORKSPACE_ID,
-          workspaceId: WORKSPACE_ID,
-          createdOnPlatform: 'sandbox-v1',
-          billingOrigin: 'sandbox-v1',
-          runtimeCredentialKind: 'uts-inference',
-          repository: { type: 'github', repo: repository },
-          allowSubagentSessions: true,
-        },
-      })
-    ).resolves.toMatchObject({ state: 'failed', reason: 'invalid_configuration' });
+    for (const [attemptId, source] of [
+      ['unsupported-custody', { runtimeCredentialKind: 'uts-inference' }],
+      [
+        'forbidden-child',
+        { kiloToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN, allowSubagentSessions: true },
+      ],
+    ] as const) {
+      await expect(
+        stub.prepare({
+          spec: { sessionId, kiloSessionId, directory, attemptId },
+          credentials: {
+            userId: USER_ID,
+            orgId: organizationId,
+            kiloSessionId,
+            scopeId: WORKSPACE_ID,
+            workspaceId: WORKSPACE_ID,
+            createdOnPlatform: 'sandbox-v1',
+            billingOrigin: 'sandbox-v1',
+            repository: { type: 'github', repo: repository },
+            ...source,
+          },
+        })
+      ).resolves.toMatchObject({ state: 'failed', attemptId, reason: 'invalid_configuration' });
+    }
     expect(create).not.toHaveBeenCalled();
     const diskOwner = {
       sandboxId,
@@ -3441,9 +3473,7 @@ describe('sandbox v1 lifecycle and eviction', () => {
       mode: 'repository' as const,
       git: { url: `https://github.com/${repository}.git`, platform: 'github' as const },
     };
-    await expect(stub.prepareWorkspaceSandbox({ spec: prepare })).resolves.toMatchObject({
-      state: 'preparing',
-    });
+    await expect(stub.prepareV1WorkspaceSandbox({ spec: prepare })).resolves.toEqual({});
     const ready = async (index: number) => {
       await waitFor(async () => {
         expect((await stub.getWorkspaceSandboxStatus()).workspace?.lastError).toBeNull();

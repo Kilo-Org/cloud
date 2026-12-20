@@ -109,7 +109,6 @@ export function workspacePlacementInput(
   if (placementProvider !== undefined && placementProvider !== requiredProvider)
     throw new Error('The workspace placement conflicts with its provider');
   const provider = requiredProvider;
-  const sandboxKind = placement.sandboxKind;
   const allocationName = placement.allocationName;
   const source = bound !== null && 'source' in bound ? bound.source : undefined;
   if (source !== undefined && source.kind !== 'byoc')
@@ -135,6 +134,7 @@ export function workspacePlacementInput(
       ? workspace.spec.repositories[0]
       : null;
   if (isolatedRepository === undefined) throw new Error('The isolated repository is missing');
+  const sandboxKind = isolatedRepository === null ? placement.sandboxKind : undefined;
   return {
     provider,
     ...(allocationName === undefined ? {} : { allocationName }),

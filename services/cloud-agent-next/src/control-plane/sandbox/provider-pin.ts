@@ -90,7 +90,8 @@ export function pinFromInput(
     !isolatedRepository.success ||
     (isolatedRepository.data !== undefined &&
       (provider !== 'cloudflare-containers' ||
-        input.sandboxKind !== 'isolated' ||
+        input.sandboxKind !== undefined ||
+        !sandboxId.startsWith('ses-') ||
         (input.allocationName !== undefined && input.allocationName !== sandboxId) ||
         (input.configuration !== undefined && input.configuration.provider !== provider) ||
         input.byoc !== undefined ||
@@ -166,8 +167,8 @@ export async function readProviderPin(
     (!isolatedReadOnlyRepositorySchema.safeParse(pin.isolatedReadOnlyRepository).success ||
       pin.provider !== 'cloudflare-containers' ||
       pin.configuration?.provider !== 'cloudflare-containers' ||
-      pin.sandboxKind !== 'isolated' ||
-      !sandboxKindMatchesKey(sandboxId, pin.sandboxKind) ||
+      pin.sandboxKind !== undefined ||
+      !sandboxId.startsWith('ses-') ||
       pin.allocationName !== sandboxId ||
       pin.byoc !== undefined ||
       pin.egressAllowlist !== undefined ||

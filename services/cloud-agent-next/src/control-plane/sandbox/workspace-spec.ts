@@ -120,7 +120,6 @@ export const workspaceSpecPayloadSchema = z
       spec.owner.orgId !== null &&
       spec.payer.type === 'org' &&
       spec.payer.id === spec.owner.orgId &&
-      spec.placement.sandboxKind === 'isolated' &&
       spec.placement.egressMode === undefined &&
       spec.placement.egressAllowlist === undefined &&
       spec.placement.egressAudit === undefined &&

@@ -782,8 +782,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (
         !isSandboxV1Workspace(workspace) ||
         workspace?.desiredState === 'deleted' ||
-        workspace?.spec.factoryGrantId !== grantId ||
-        (grantId === undefined && workspace?.spec.repositoryPolicy !== 'isolated-read-only')
+        (grantId === undefined
+          ? workspace?.spec.repositoryPolicy !== 'isolated-read-only'
+          : workspace?.spec.factoryGrantId !== grantId)
       )
         return 'not_owned';
       const state = await this.owners.allocation.read();

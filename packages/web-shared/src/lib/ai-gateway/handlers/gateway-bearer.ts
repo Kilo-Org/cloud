@@ -65,6 +65,7 @@ export type GatewayBearer =
        * policy decides it. `tokenOrganizationId` is passed only when the credential binds one.
        */
       interactiveSso?: GatewayInteractiveSso;
+      runtimeDelegated?: true;
     }
   | { kind: 'uts-org-bot'; organizationId: string; botUserId?: string }
   | {
@@ -629,7 +630,10 @@ export async function getGatewayUserFromAuth(headers: Headers, bearer?: GatewayB
 
 export async function getIsolatedGatewayUserFromAuth(headers: Headers, bearer: GatewayBearer) {
   if (bearer.kind === 'uts' || bearer.kind === 'uts-bot-runtime' || bearer.kind === 'refused') {
-    return authorizePresentedBearer(bearer, headers);
+    const auth = await authorizePresentedBearer(bearer, headers);
+    return bearer.kind === 'uts' && bearer.runtimeDelegated && auth.user
+      ? { ...auth, cloudAgentRuntimeProxied: true }
+      : auth;
   }
   if (
     bearer.kind !== 'legacy' ||

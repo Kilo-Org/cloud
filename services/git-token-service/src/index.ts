@@ -1327,6 +1327,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
           | 'repository_mismatch'
           | 'repository_not_installed'
           | 'source_unavailable';
+        rejectionProvenance?: GitHubBrokerRejectionProvenance;
       }
   > {
     const installation = await this.installationLookupService.findManagedInstallationForRepo({
@@ -1339,13 +1340,13 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
         : { expectedIntegrationId: params.expectedIntegrationId }),
     });
     if (!installation.success) {
-      return {
-        success: false,
-        reason:
-          installation.reason === 'ambiguous_installation'
-            ? 'no_installation_found'
-            : installation.reason,
-      };
+      return installation.reason === 'ambiguous_installation'
+        ? {
+            success: false,
+            reason: 'no_installation_found',
+            rejectionProvenance: 'ambiguous_eligible_installations',
+          }
+        : { success: false, reason: installation.reason };
     }
     if (
       installation.ownedByOrganizationId !== params.orgId ||
@@ -1465,6 +1466,9 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
                   success: false,
                   reason:
                     scoped.reason === 'identity_mismatch' ? 'source_unavailable' : scoped.reason,
+                  ...(scoped.rejectionProvenance === undefined
+                    ? {}
+                    : { rejectionProvenance: scoped.rejectionProvenance }),
                 };
               auth = scoped;
               readOnlyScope = {
@@ -1494,7 +1498,13 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
               error instanceof GitHubTokenGenerationError &&
               error.reason !== undefined
             )
-              return { success: false, reason: error.reason };
+              return {
+                success: false,
+                reason: error.reason,
+                ...(error.rejectionProvenance === undefined
+                  ? {}
+                  : { rejectionProvenance: error.rejectionProvenance }),
+              };
             // The provider answered the installation-token request, so this is a
             // bounded credential denial, not an RPC failure. The token service
             // already classified the provider message; only the capability result

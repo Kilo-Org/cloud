@@ -83,7 +83,7 @@ async function scopedWorkspace(broker: ReturnType<typeof credentialBroker>) {
         providerBinding: { kind: 'cloudflare-containers' },
         allocation: 'cloudflare-containers-standard-3',
         payer: { type: 'org', id: OWNER.orgId },
-        placement: { sandboxKind: 'isolated' },
+        placement: {},
         repositories: [{ fullName: REPO }],
         repositoryPolicy: 'isolated-read-only',
         repositoryAuthority: PIN,

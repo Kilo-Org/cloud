@@ -459,7 +459,6 @@ export function workspaceSpecFor(input: {
       owner.orgId === null ? { type: 'user', id: owner.userId } : { type: 'org', id: owner.orgId },
     placement: {
       provider: layers.provider,
-      ...(input.repositoryAuthority === undefined ? {} : { sandboxKind: 'isolated' as const }),
       ...(layers.egressMode === undefined
         ? {}
         : {

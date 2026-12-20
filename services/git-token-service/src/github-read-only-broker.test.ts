@@ -280,6 +280,7 @@ describe('managed read-only GitHub capability at the broker RPC boundary', () =>
     await expect(broker.issueGitHubSessionCapability(issueParams)).resolves.toEqual({
       success: false,
       reason: 'no_installation_found',
+      rejectionProvenance: 'ambiguous_eligible_installations',
     });
     expect(upstream).not.toHaveBeenCalled();
   });

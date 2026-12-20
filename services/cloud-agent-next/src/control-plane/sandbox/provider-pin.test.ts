@@ -6,11 +6,10 @@ import { pinFromInput, readProviderPin, type EnsureAllocationInput } from './pro
 
 vi.mock('./allocation-store.js', () => ({ readProviderPinJson: vi.fn() }));
 
-const sandboxId = `sbx-${'a'.repeat(48)}`;
+const sandboxId = `ses-${'a'.repeat(48)}`;
 const env = { WORKER_URL: 'https://cloud-agent.example.test' } as Env;
 const input = {
   provider: 'cloudflare-containers',
-  sandboxKind: 'isolated',
   isolatedReadOnlyRepository: 'Acme/Repo',
 } satisfies EnsureAllocationInput;
 const db = {} as Parameters<typeof readProviderPin>[0];
@@ -20,10 +19,10 @@ describe('isolated repository provider pin', () => {
     const pin = pinFromInput({ sandboxId, env }, input);
     expect(pin).toMatchObject({
       provider: 'cloudflare-containers',
-      sandboxKind: 'isolated',
       allocationName: sandboxId,
       isolatedReadOnlyRepository: 'Acme/Repo',
     });
+    expect(pin.sandboxKind).toBeUndefined();
     expect(pin.egressAllowlist).toBeUndefined();
     vi.mocked(readProviderPinJson).mockResolvedValueOnce(JSON.stringify(pin));
     await expect(readProviderPin(db, sandboxId)).resolves.toMatchObject(pin);
@@ -45,7 +44,6 @@ describe('isolated repository provider pin', () => {
 
   it.each([
     { provider: 'aws-ec2' },
-    { sandboxKind: 'isolated-standard' },
     { allocationName: 'another-allocation' },
     { isolatedReadOnlyRepository: 'https://github.com/Acme/Repo' },
     { egressMode: 'allowlist', egressAllowlist: ['other.example'] },
@@ -60,8 +58,16 @@ describe('isolated repository provider pin', () => {
     }
   );
 
+  it('rejects an isolated repository pin for a placed sandbox key', () => {
+    const placed = `sbx-${'a'.repeat(48)}`;
+    expect(() =>
+      pinFromInput({ sandboxId: placed, env }, { ...input, sandboxKind: 'isolated' })
+    ).toThrow('invalid or unsupported');
+  });
+
   it.each([
     { provider: 'aws-ec2' },
+    { sandboxKind: 'isolated' },
     { allocationName: 'another-allocation' },
     { isolatedReadOnlyRepository: null },
     { egressAllowlist: ['other.example'] },

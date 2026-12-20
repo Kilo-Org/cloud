@@ -1417,6 +1417,29 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
       });
     });
 
+    it('keeps the first-byte keep-alive for an isolated runtime-delegated UTS request', async () => {
+      await runWithDualMode(async () => {
+        const token = await fixture.token({
+          ...target,
+          sub: user.id,
+          act: { sub: 'cloud-agent-next' },
+        });
+        const response = await handleLlmProxyRequest(
+          makeRequest(
+            makeBody(ISOLATED_INFERENCE_MODEL),
+            { authorization: `Bearer ${token}` },
+            '/chat/completions',
+            '/api/v1/isolated'
+          ),
+          { isolated: true }
+        );
+        expect(response.status).toBe(200);
+        expect(mockedRewriteModelResponse).toHaveBeenCalledWith(
+          expect.objectContaining({ keepAliveUntilFirstByte: true })
+        );
+      });
+    });
+
     it('refuses isolated paid inference when the signed-in payer has no balance', async () => {
       await runWithDualMode(async () => {
         mockedGetBalanceAndOrgSettings.mockResolvedValueOnce({

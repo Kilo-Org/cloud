@@ -10,12 +10,10 @@ import { z } from 'zod';
 import type { ProviderAdapter } from '../../sandbox-control/provider.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import { SANDBOX_INTERACTION_POLICIES } from '../../shared/control-plane-permission.js';
-import {
-  controlPlaneWorktreeDeletionPayloadSchema,
-  type ControlPlaneWrapperFrame,
-} from '../../shared/control-plane-protocol.js';
+import type { ControlPlaneWrapperFrame } from '../../shared/control-plane-protocol.js';
 import {
   SANDBOX_CONTROL_ATTACH_TIMEOUT_MS,
+  worktreeDeletePayloadSchema,
   worktreeDeleteResultSchema,
   worktreePrepareDeletionResultSchema,
 } from '../../shared/sandbox-control-protocol.js';
@@ -860,7 +858,7 @@ async function forwardWorktreeDeletion(
   sessionIds: readonly string[],
   operation: 'prepareDeletion' | 'delete'
 ): Promise<unknown> {
-  const payload = controlPlaneWorktreeDeletionPayloadSchema.parse({
+  const payload = worktreeDeletePayloadSchema.parse({
     worktreeId,
     directory,
     sessionIds: [...sessionIds],

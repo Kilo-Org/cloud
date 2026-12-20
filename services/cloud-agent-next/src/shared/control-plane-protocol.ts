@@ -22,6 +22,8 @@ import {
   branchSelectionFields,
   gitAuthorSchema,
   sessionAttachMcpServersSchema,
+  worktreeDeletePayloadSchema,
+  type WorktreeDeletePayload,
 } from './sandbox-control-protocol.js';
 import {
   sessionTerminalClosePayloadSchema,
@@ -2025,19 +2027,11 @@ const controlPlaneWorktreeResultFrameSchema = z.discriminatedUnion('ok', [
  * Worktree-deletion payload (R2, spec §6 "Billing, credentials and deletion").
  * Both deletion requests answer with the shared `worktree.result` frame.
  */
-export const controlPlaneWorktreeDeletionPayloadSchema = z
-  .object({
-    worktreeId: cloudAgentWorktreeIdSchema,
-    directory: z.string().min(1).max(1024),
-    sessionIds: z.array(z.string().startsWith('ses_').length(30)),
-  })
-  .strict();
-
 const controlPlaneWorktreePrepareDeletionFrameSchema = z
   .object({
     type: z.literal('worktree.prepareDeletion'),
     requestId: z.string().min(1).max(128),
-    payload: controlPlaneWorktreeDeletionPayloadSchema,
+    payload: worktreeDeletePayloadSchema,
   })
   .strict();
 
@@ -2045,7 +2039,7 @@ const controlPlaneWorktreeDeleteFrameSchema = z
   .object({
     type: z.literal('worktree.delete'),
     requestId: z.string().min(1).max(128),
-    payload: controlPlaneWorktreeDeletionPayloadSchema,
+    payload: worktreeDeletePayloadSchema,
   })
   .strict();
 
@@ -2859,9 +2853,7 @@ export type ControlPlaneWorktreeSummaryFrame = z.infer<
 >;
 export type ControlPlaneWorktreeGitFrame = z.infer<typeof controlPlaneWorktreeGitFrameSchema>;
 export type ControlPlaneWorktreeResultFrame = z.infer<typeof controlPlaneWorktreeResultFrameSchema>;
-export type ControlPlaneWorktreeDeletionPayload = z.infer<
-  typeof controlPlaneWorktreeDeletionPayloadSchema
->;
+export type ControlPlaneWorktreeDeletionPayload = WorktreeDeletePayload;
 export type ControlPlaneWorktreePrepareDeletionFrame = z.infer<
   typeof controlPlaneWorktreePrepareDeletionFrameSchema
 >;

@@ -30,7 +30,7 @@ export const bitbucketRouter = createTRPCRouter({
       canManage = role === 'owner' || role === 'billing_manager';
     }
     const owner = resolveOwner(ctx, input?.organizationId);
-    const status = await getBitbucketOAuthIntegrationStatus(owner, canManage);
+    const status = await getBitbucketOAuthIntegrationStatus(owner, canManage, ctx.user.id);
     if (!status) return { status: 'not_connected' as const, canManage };
 
     if (

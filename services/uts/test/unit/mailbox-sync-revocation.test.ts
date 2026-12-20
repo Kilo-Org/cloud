@@ -223,7 +223,8 @@ describe('mailbox sync revocation sweep', () => {
 
     const audits = auditInserts();
     expect(audits).toHaveLength(1);
-    expect(audits[0]?.text.match(/jsonb_set\(/g)).toHaveLength(3);
+    expect(audits[0]?.text.match(/::jsonb/g)).toHaveLength(3);
+    expect(audits[0]?.text).not.toContain('jsonb_set(');
     expect(audits[0]?.params).toContain('ai.kilo.uts.workflow_grant.revoked');
     expect(
       audits[0]?.params.some(
@@ -508,7 +509,8 @@ describe('revokeFirstPartyGrants', () => {
       /insert\s+into\s+"uts"\."audit_events"/i.test(query.text)
     );
     expect(audits).toHaveLength(1);
-    expect(audits[0]?.text.match(/jsonb_set\(/g)).toHaveLength(1);
+    expect(audits[0]?.text.match(/::jsonb/g)).toHaveLength(1);
+    expect(audits[0]?.text).not.toContain('jsonb_set(');
     expect(audits[0]?.params).toContain('ai.kilo.uts.grant.revoked');
     expect(
       audits[0]?.params.some(

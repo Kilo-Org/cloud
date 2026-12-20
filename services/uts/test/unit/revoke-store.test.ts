@@ -117,12 +117,14 @@ describe('writeAuditEvents', () => {
     expect(ids).toHaveLength(3);
     expect(new Set(ids).size).toBe(3);
     expect(insert.text).toMatch(/^INSERT INTO "uts"\."audit_events"/);
-    expect(insert.text.match(/jsonb_set\(/g)).toHaveLength(3);
-    expect(insert.text).toContain('jsonb_strip_nulls');
-    expect(insert.text).toContain("to_char(now() AT TIME ZONE 'UTC'");
+    expect(insert.text.match(/::jsonb/g)).toHaveLength(3);
+    expect(insert.text).not.toContain('jsonb_set(');
+    expect(insert.text).not.toContain('jsonb_strip_nulls');
+    expect(insert.text).not.toContain('jsonb_build_object');
+    expect(insert.text).not.toContain('to_char(');
+    expect(insert.params).toHaveLength(12);
 
-    const objects = jsonParams(insert);
-    const envelopes = objects.filter(object => object.specversion === '1.0');
+    const envelopes = jsonParams(insert);
     expect(envelopes).toHaveLength(3);
     for (let index = 0; index < ids.length; index += 1) {
       const eventId = ids[index];
@@ -131,12 +133,116 @@ describe('writeAuditEvents', () => {
         id: eventId,
         source: 'kilo:uts:development',
         type: 'ai.kilo.uts.test.event',
-        data: { classUid: 6003, activityId: 7, outcome: 'success' },
+        time: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
+        data: {
+          classUid: 6003,
+          activityId: 7,
+          outcome: 'success',
+          attributes: { patId: `pat-${index + 1}` },
+        },
       });
     }
-    const attributes = objects.filter(object => 'patId' in object);
-    expect(attributes).toEqual([{ patId: 'pat-1' }, { patId: 'pat-2' }, { patId: 'pat-3' }]);
+    expect(envelopes.map(envelope => envelope.time)).toEqual([
+      envelopes[0].time,
+      envelopes[0].time,
+      envelopes[0].time,
+    ]);
     expect(insert.params).toContain(null);
+  });
+
+  it('strips null and undefined attributes recursively while preserving arrays', async () => {
+    const [id] = await writeAuditEvents(tx, [
+      input({
+        attributes: {
+          keep: 'value',
+          dropNull: null,
+          dropUndefined: undefined,
+          nested: { keep: 1, drop: null, deeper: { drop: undefined } },
+          list: [1, null, { keep: true, drop: null }],
+        },
+      }),
+    ]);
+
+    const [insert] = state.queries;
+    const [envelope] = jsonParams(insert);
+    expect(envelope).toMatchObject({ id });
+    expect((envelope.data as Row).attributes).toEqual({
+      keep: 'value',
+      nested: { keep: 1, deeper: {} },
+      list: [1, null, { keep: true }],
+    });
+    expect(JSON.stringify(envelope)).not.toContain('dropNull');
+    expect(JSON.stringify(envelope)).not.toContain('dropUndefined');
+  });
+
+  it('serializes toJSON values like Date and strips nulls they produce', async () => {
+    const timestamp = new Date('2026-01-02T03:04:05.678Z');
+    const withToJSON = {
+      keep: 1,
+      drop: null,
+      toJSON() {
+        return { keep: 1, drop: null };
+      },
+    };
+    const nullToJSON = {
+      toJSON() {
+        return null;
+      },
+    };
+    const invalidDate = new Date('invalid');
+    const [id] = await writeAuditEvents(tx, [
+      input({
+        attributes: {
+          timestamp,
+          withToJSON,
+          nullToJSON,
+          invalidDate,
+          list: [timestamp, withToJSON, nullToJSON, invalidDate],
+        },
+      }),
+    ]);
+
+    const [insert] = state.queries;
+    const [envelope] = jsonParams(insert);
+    expect(envelope).toMatchObject({ id });
+    expect((envelope.data as Row).attributes).toEqual({
+      timestamp: '2026-01-02T03:04:05.678Z',
+      withToJSON: { keep: 1 },
+      list: ['2026-01-02T03:04:05.678Z', { keep: 1 }, null, null],
+    });
+    const attributes = (envelope.data as Row).attributes as Row;
+    expect(attributes).not.toHaveProperty('nullToJSON');
+    expect(attributes).not.toHaveProperty('invalidDate');
+  });
+
+  it('serializes non-finite numbers as null in objects and arrays', async () => {
+    const [id] = await writeAuditEvents(tx, [
+      input({
+        attributes: {
+          keep: 1,
+          nan: Number.NaN,
+          infinity: Number.POSITIVE_INFINITY,
+          negativeInfinity: Number.NEGATIVE_INFINITY,
+          nested: { keep: 2, nan: Number.NaN },
+          list: [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY],
+          toJSON: { toJSON: () => Number.NaN },
+        },
+      }),
+    ]);
+
+    const [insert] = state.queries;
+    const [envelope] = jsonParams(insert);
+    expect(envelope).toMatchObject({ id });
+    const attributes = (envelope.data as Row).attributes as Row;
+    expect(attributes).toEqual({
+      keep: 1,
+      nested: { keep: 2 },
+      list: [null, null, null],
+    });
+    expect(attributes).not.toHaveProperty('nan');
+    expect(attributes).not.toHaveProperty('infinity');
+    expect(attributes).not.toHaveProperty('negativeInfinity');
+    expect(attributes).not.toHaveProperty('toJSON');
   });
 
   it('chunks large batches below the parameter limit', async () => {
@@ -145,10 +251,12 @@ describe('writeAuditEvents', () => {
 
     expect(new Set(ids).size).toBe(1001);
     expect(state.queries).toHaveLength(2);
+    expect(state.queries[0].params.length).toBe(4000);
+    expect(state.queries[1].params.length).toBe(4);
     expect(state.queries[0].params.length).toBeLessThan(65_535);
     expect(state.queries[1].params.length).toBeLessThan(65_535);
-    expect(state.queries[0].text.match(/jsonb_set\(/g)).toHaveLength(1000);
-    expect(state.queries[1].text.match(/jsonb_set\(/g)).toHaveLength(1);
+    expect(state.queries[0].text.match(/::jsonb/g)).toHaveLength(1000);
+    expect(state.queries[1].text.match(/::jsonb/g)).toHaveLength(1);
   });
 });
 
@@ -162,18 +270,13 @@ describe('writeAuditEvent', () => {
     expect(state.queries).toHaveLength(1);
     const [insert] = state.queries;
     expect(insert.text).toMatch(/^INSERT INTO "uts"\."audit_events"/);
-    expect(insert.text.match(/jsonb_set\(/g)).toHaveLength(1);
-    expect(insert.params).toEqual([
-      eventId,
-      'ai.kilo.uts.test.event',
-      'account-1',
-      expect.any(String),
-      JSON.stringify({ patId: 'pat-1' }),
-    ]);
+    expect(insert.text.match(/::jsonb/g)).toHaveLength(1);
+    expect(insert.params).toHaveLength(4);
+    expect(insert.params.slice(0, 3)).toEqual([eventId, 'ai.kilo.uts.test.event', 'account-1']);
     const envelope = jsonParams(insert).find(object => object.specversion === '1.0');
     expect(envelope).toMatchObject({
       id: eventId,
-      data: { outcomeDetail: 'detail' },
+      data: { outcomeDetail: 'detail', attributes: { patId: 'pat-1' } },
     });
   });
 });
@@ -197,13 +300,13 @@ describe('revokePats', () => {
     expect(state.queries[1].text).toMatch(/^INSERT INTO "uts"\."revocations"/);
     const audits = auditInserts();
     expect(audits).toHaveLength(1);
-    expect(audits[0].text.match(/jsonb_set\(/g)).toHaveLength(2);
-    const attributes = jsonParams(audits[0]).filter(object => 'patId' in object);
+    expect(audits[0].text.match(/::jsonb/g)).toHaveLength(2);
+    const envelopes = jsonParams(audits[0]).filter(object => object.specversion === '1.0');
+    const attributes = envelopes.map(envelope => (envelope.data as Row).attributes);
     expect(attributes).toEqual([
       { patId: 'pat-1', patRef: expect.any(String), reason: 'member_removed', org: 'org-1' },
       { patId: 'pat-2', patRef: expect.any(String), reason: 'member_removed', org: 'org-1' },
     ]);
-    const envelopes = jsonParams(audits[0]).filter(object => object.specversion === '1.0');
     expect(envelopes).toHaveLength(2);
     for (const envelope of envelopes)
       expect(envelope).toMatchObject({
@@ -601,8 +704,9 @@ describe('flagBotKeys', () => {
 
     const audits = auditInserts();
     expect(audits).toHaveLength(1);
-    expect(audits[0].text.match(/jsonb_set\(/g)).toHaveLength(2);
-    const attributes = jsonParams(audits[0]).filter(object => 'botKeyId' in object);
+    expect(audits[0].text.match(/::jsonb/g)).toHaveLength(2);
+    const envelopes = jsonParams(audits[0]).filter(object => object.specversion === '1.0');
+    const attributes = envelopes.map(envelope => (envelope.data as Row).attributes);
     expect(attributes).toEqual([
       {
         botKeyId: 'key-1',
@@ -619,7 +723,6 @@ describe('flagBotKeys', () => {
         stopsAt: '2026-12-24T00:00:00Z',
       },
     ]);
-    const envelopes = jsonParams(audits[0]).filter(object => object.specversion === '1.0');
     expect(envelopes).toHaveLength(2);
     for (const envelope of envelopes)
       expect(envelope).toMatchObject({

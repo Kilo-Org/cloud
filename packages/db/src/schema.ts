@@ -13961,6 +13961,14 @@ export const operation_ledgers = pgTable(
       .on(table.operation_key)
       .concurrently()
       .where(sql`${table.domain} = 'code_review'`),
+    // Partial covering: hosted-delete replay scans due session deletes in
+    // lease_expires_at order, projecting only kilo_user_id and operation_key.
+    index('IDX_operation_ledgers_hosted_delete_due')
+      .on(table.lease_expires_at, table.kilo_user_id, table.operation_key)
+      .concurrently()
+      .where(
+        sql`${table.domain} = 'session' AND ${table.intent} = 'delete_hosted_session' AND ${table.status} IN ('admitted', 'reconcile_pending')`
+      ),
   ]
 );
 

@@ -838,4 +838,47 @@ describe('resolveBitbucketCodeReviewGrant', () => {
       })
     ).resolves.toEqual({ kind: 'refused' });
   });
+
+  it('refuses a soft-deleted organization even when it carries a live grant', async () => {
+    const { bot, manager, organization, workspace } = await setup();
+    const grantId = crypto.randomUUID();
+    await db.insert(bitbucket_code_review_grants).values({
+      grant_id: grantId,
+      organization_id: organization.id,
+      platform_integration_id: workspace.integrationId,
+      workspace_uuid: workspace.workspaceUuid,
+      kilo_user_id: manager.id,
+    });
+    const binding = {
+      grantId,
+      organizationId: organization.id,
+      kiloUserId: bot.id,
+      integrationId: workspace.integrationId,
+      workspaceUuid: workspace.workspaceUuid,
+      workspaceSlug: workspace.workspaceSlug,
+    };
+    await expect(live(binding)).resolves.toBe(true);
+
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, organization.id));
+
+    await expect(
+      resolveBitbucketCodeReviewGrant({ organizationId: organization.id, workspace })
+    ).resolves.toEqual({ kind: 'refused' });
+    await expect(live(binding)).resolves.toBe(false);
+  });
+
+  it('refuses a soft-deleted organization even when the integration is unenrolled', async () => {
+    const { organization, workspace } = await setup();
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, organization.id));
+
+    await expect(
+      resolveBitbucketCodeReviewGrant({ organizationId: organization.id, workspace })
+    ).resolves.toEqual({ kind: 'refused' });
+  });
 });

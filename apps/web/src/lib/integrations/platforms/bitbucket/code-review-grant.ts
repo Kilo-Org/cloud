@@ -4,6 +4,7 @@ import { BITBUCKET_CODE_REVIEW_SCOPES } from '@kilocode/uts-contracts';
 import {
   agent_configs,
   bitbucket_code_review_grants,
+  organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
 import {
@@ -94,6 +95,12 @@ export async function resolveBitbucketCodeReviewGrant(input: {
   workspace: BitbucketCodeReviewWorkspaceIdentity;
   repository?: BitbucketCodeReviewGrantRepository;
 }): Promise<BitbucketCodeReviewGrantResolution> {
+  const [organization] = await db
+    .select({ id: organizations.id })
+    .from(organizations)
+    .where(and(eq(organizations.id, input.organizationId), isNull(organizations.deleted_at)))
+    .limit(1);
+  if (!organization) return { kind: 'refused' };
   const rows = await db
     .select({
       grantId: bitbucket_code_review_grants.grant_id,

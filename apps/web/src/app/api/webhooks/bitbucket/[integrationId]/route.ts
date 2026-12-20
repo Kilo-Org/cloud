@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
-import { and, eq, sql } from 'drizzle-orm';
-import { agent_configs, platform_integrations } from '@kilocode/db/schema';
+import { and, eq, isNull, sql } from 'drizzle-orm';
+import { agent_configs, organizations, platform_integrations } from '@kilocode/db/schema';
 import { CodeReviewAgentConfigSchema } from '@kilocode/db/schema-types';
 import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
@@ -171,6 +171,13 @@ async function selectedRepositoryFromCurrentLifecycleState(
     repositoryFullName: string;
   }
 ): Promise<CurrentLifecycleSelection | null> {
+  const [organization] = await tx
+    .select({ id: organizations.id })
+    .from(organizations)
+    .where(and(eq(organizations.id, input.organizationId), isNull(organizations.deleted_at)))
+    .limit(1);
+  if (!organization) return null;
+
   const [integration] = await tx
     .select()
     .from(platform_integrations)
@@ -295,6 +302,15 @@ export async function POST(request: NextRequest, context: RouteContext) {
     !workspaceUuid ||
     !workspaceSlug.success
   ) {
+    return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  }
+
+  const [liveOrganization] = await db
+    .select({ id: organizations.id })
+    .from(organizations)
+    .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
+    .limit(1);
+  if (!liveOrganization) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 });
   }
 

@@ -4,6 +4,7 @@ import {
   bitbucket_code_review_grants,
   kilocode_users,
   organization_memberships,
+  organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
 import { bitbucketCodeReviewerSubject } from '@kilocode/uts-contracts';
@@ -50,6 +51,7 @@ export function buildBitbucketCodeReviewGrantQuery(
       eq(platform_integrations.id, bitbucket_code_review_grants.platform_integration_id)
     )
     .innerJoin(kilocode_users, eq(kilocode_users.id, binding.kiloUserId))
+    .innerJoin(organizations, eq(organizations.id, binding.organizationId))
     .innerJoin(
       organization_memberships,
       and(
@@ -72,6 +74,7 @@ export function buildBitbucketCodeReviewGrantQuery(
         eq(kilocode_users.is_bot, true),
         isNull(kilocode_users.blocked_at),
         isNull(kilocode_users.blocked_reason),
+        isNull(organizations.deleted_at),
         repository &&
           sql`${platform_integrations.repositories} @> jsonb_build_array(jsonb_build_object('id', ${repository.repositoryUuid}::text, 'full_name', ${repository.repositoryFullName}::text))`,
         selected && exists(selected)
@@ -116,9 +119,11 @@ export async function isUnenrolledBitbucketCodeReviewAllowed(
   const [integration] = await db
     .select({ id: platform_integrations.id })
     .from(platform_integrations)
+    .innerJoin(organizations, eq(organizations.id, input.organizationId))
     .where(
       and(
         eq(platform_integrations.id, input.integrationId),
+        isNull(organizations.deleted_at),
         eq(platform_integrations.owned_by_organization_id, input.organizationId),
         eq(platform_integrations.platform, 'bitbucket'),
         eq(platform_integrations.integration_type, 'workspace_access_token'),

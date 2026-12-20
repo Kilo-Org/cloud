@@ -388,8 +388,9 @@ describe('useModelFavorites', () => {
 
     serverFavorites = [...SERVER_FAVORITES, 'openai/gpt-5'];
     await settle(() => api().addFavorite({ model: 'openai/gpt-5' }));
-    await flushUntil(() =>
-      queryClient.getQueryData<Preferences>(GET_KEY)?.favorites.includes('openai/gpt-5')
+    await flushUntil(
+      () =>
+        queryClient.getQueryData<Preferences>(GET_KEY)?.favorites.includes('openai/gpt-5') === true
     );
     expect(mockAdd).toHaveBeenCalledTimes(1);
     expect(queryClient.getQueryState(orgQueryKey)?.fetchStatus).toBe('fetching');

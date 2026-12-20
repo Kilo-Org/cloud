@@ -40,16 +40,24 @@ const state = vi.hoisted(() => ({
   existingRows: [] as Record<string, unknown>[],
   active: true,
   revoked: false,
-  binding: null as { accountId: string; orgId: string | null } | null,
+  binding: null as {
+    accountId: string;
+    orgId: string | null;
+    ssoConnectionId?: string | null;
+  } | null,
   bindingCalls: [] as string[][],
   bindingImpl: null as
     | ((
         ids: readonly string[]
-      ) => Promise<Map<string, { accountId: string; orgId: string | null }>>)
+      ) => Promise<
+        Map<string, { accountId: string; orgId: string | null; ssoConnectionId?: string | null }>
+      >)
     | null,
   orgAuthority: null as unknown,
   resolveCalls: [] as { accountId: string; orgId: string | null }[],
   resolveImpl: null as ((accountId: string, orgId: string | null) => Promise<unknown>) | null,
+  connectionCalls: [] as string[],
+  connectionAuthority: { kind: 'absent' } as unknown,
   botSource: null as Record<string, unknown> | null,
   automationPurpose: null as string | null,
   audit: [] as Record<string, unknown>[],
@@ -146,7 +154,10 @@ vi.mock('../../src/sso-authority/prefetch', () => ({
   workflowGrantBindings: async (_db: unknown, ids: readonly string[]) => {
     state.bindingCalls.push([...ids]);
     if (state.bindingImpl !== null) return state.bindingImpl(ids);
-    const bindings = new Map<string, { accountId: string; orgId: string | null }>();
+    const bindings = new Map<
+      string,
+      { accountId: string; orgId: string | null; ssoConnectionId?: string | null }
+    >();
     if (state.binding !== null) {
       for (const id of ids) bindings.set(id.toLowerCase(), state.binding);
     }
@@ -160,6 +171,10 @@ vi.mock('../../src/sso-authority/ports', async importOriginal => ({
   resolveOrgAuthorityOrNull: async (_ports: unknown, accountId: string, orgId: string | null) => {
     state.resolveCalls.push({ accountId, orgId });
     return state.resolveImpl === null ? state.orgAuthority : state.resolveImpl(accountId, orgId);
+  },
+  ssoAuthorityForConnection: async (_sso: unknown, connectionId: string) => {
+    state.connectionCalls.push(connectionId);
+    return state.connectionAuthority;
   },
 }));
 
@@ -201,6 +216,8 @@ beforeEach(() => {
   state.orgAuthority = null;
   state.resolveCalls.length = 0;
   state.resolveImpl = null;
+  state.connectionCalls.length = 0;
+  state.connectionAuthority = { kind: 'absent' };
   state.botSource = null;
   state.automationPurpose = null;
   state.audit.length = 0;
@@ -453,7 +470,7 @@ describe('botRuntimeDelegations automation authority prefetch', () => {
     expect(state.resolveCalls).toEqual([{ accountId: source.subject, orgId: org }]);
   });
 
-  it('skips binding and authority reads for a personal source without a root grant', async () => {
+  it('reads the personal source binding and prefetches its WorkOS connection authority', async () => {
     const store = automationStore();
     const source = AutomationRuntimeSourceSchema.parse({
       scope: 'cloud-agent-next:webhook.personal.execute',
@@ -463,10 +480,38 @@ describe('botRuntimeDelegations automation authority prefetch', () => {
       target: 'user/user-1/trigger',
       requestId: randomUUID(),
     });
+    state.bindingImpl = async () =>
+      new Map([
+        [
+          source.grantId.toLowerCase(),
+          { accountId: source.subject, orgId: null, ssoConnectionId: 'conn-1' },
+        ],
+      ]);
 
     await registerAutomation(store, source);
 
-    expect(state.bindingCalls).toEqual([]);
+    expect(state.bindingCalls).toEqual([[source.grantId]]);
+    expect(state.connectionCalls).toEqual(['conn-1']);
+    expect(state.resolveCalls).toEqual([]);
+  });
+
+  it('skips the WorkOS connection authority read when the personal source stores no connection', async () => {
+    const store = automationStore();
+    const source = AutomationRuntimeSourceSchema.parse({
+      scope: 'cloud-agent-next:webhook.personal.execute',
+      grantId: randomUUID(),
+      subject: 'user-1',
+      organizationId: null,
+      target: 'user/user-1/trigger',
+      requestId: randomUUID(),
+    });
+    state.bindingImpl = async () =>
+      new Map([[source.grantId.toLowerCase(), { accountId: source.subject, orgId: null }]]);
+
+    await registerAutomation(store, source);
+
+    expect(state.bindingCalls).toEqual([[source.grantId]]);
+    expect(state.connectionCalls).toEqual([]);
     expect(state.resolveCalls).toEqual([]);
   });
 });

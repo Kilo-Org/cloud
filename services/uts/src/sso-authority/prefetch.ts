@@ -455,11 +455,22 @@ export async function workflowGrantBindings(
       id: workflowGrants.id,
       accountId: workflowGrants.accountId,
       orgId: workflowGrants.orgId,
+      ssoConnectionId: sql<
+        string | null
+      >`coalesce(${workSources.ssoConnectionId}, ${workflowGrants.ssoConnectionId})`,
     })
     .from(workflowGrants)
+    .leftJoin(workSources, eq(workSources.grantId, workflowGrants.id))
     .where(inArray(workflowGrants.id, ids));
   return new Map(
-    rows.map(row => [row.id.toLowerCase(), { accountId: row.accountId, orgId: row.orgId }])
+    rows.map(row => [
+      row.id.toLowerCase(),
+      {
+        accountId: row.accountId,
+        orgId: row.orgId,
+        ssoConnectionId: row.ssoConnectionId,
+      },
+    ])
   );
 }
 

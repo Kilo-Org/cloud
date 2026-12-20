@@ -164,11 +164,12 @@ export async function exchangeDeviceCode(
   requireInputs(environment, deviceCodeHash, clientId, refreshTokenHash);
   const refresh = bytes(refreshTokenHash);
   const hash = bytes(deviceCodeHash);
-  // The row is read unlocked first. Most RFC 8628 poll outcomes are read-only, and pending polls
-  // mutate with a conditional update guarded by the row's current state, so only a raced row or
-  // an approved/consumed exchange needs the locked select below. A reset takes the subject lock
-  // exclusively and sweeps approved codes, so this order means a reset that wins never blocks on
-  // the row the locked statement holds.
+  // The row is read unlocked first and, for a live pending poll, its conditional state update
+  // runs in the same writable CTE so the high-frequency RFC 8628 poll path takes one round trip
+  // instead of a select followed by an update. Most other outcomes are read-only, and only a
+  // raced row or an approved/consumed exchange needs the locked select below. A reset takes the
+  // subject lock exclusively and sweeps approved codes, so this order means a reset that wins
+  // never blocks on the row the locked statement holds.
   const readDeviceState = async (proof?: DpopProof) => {
     const [row] = await tx
       .select({
@@ -189,60 +190,76 @@ export async function exchangeDeviceCode(
     return row;
   };
   const pendingProof = firstParty?.proof;
-  const initial = await readDeviceState(pendingProof);
+  // The proof is spent only after the conditional update wins the row, so a poll never waits
+  // on the device row while holding a dpop_proofs lock: an approval holding the row and
+  // waiting for the same proof cannot deadlock with it. The update also refuses a proof the
+  // ledger already holds, leaving a replayed poll's row untouched without a separate lookup.
+  const proofSpent =
+    pendingProof === undefined
+      ? sql`false`
+      : sql`exists (select 1 from ${dpopProofs} where ${dpopProofs.jkt} = ${bytes(pendingProof.jkt)} and ${dpopProofs.jti} = ${pendingProof.jti})`;
+  const { rows: initialRows } = await tx.execute<{
+    id: string;
+    clientId: string;
+    status: 'pending' | 'approved' | 'denied' | 'consumed';
+    accountId: string | null;
+    jkt: Buffer | null;
+    live: boolean;
+    early: boolean;
+    proofSpent: boolean;
+    updated: boolean;
+  }>(sql`
+    WITH current_row AS (
+      SELECT
+        d.id,
+        d.client_id,
+        d.status,
+        d.account_id,
+        d.dpop_jkt,
+        d.expires_at > now() AS live,
+        coalesce(d.last_polled_at > now() - make_interval(secs => d.poll_interval_seconds), false) AS early,
+        ${proofSpent} AS proof_spent
+      FROM ${code} d
+      WHERE d.device_code_hash = ${hash}
+    ),
+    polled AS (
+      UPDATE ${code} d
+      SET
+        last_polled_at = now(),
+        poll_interval_seconds = case
+          when c.early then least(60, d.poll_interval_seconds + 5)
+          else d.poll_interval_seconds
+        end
+      FROM current_row c
+      WHERE d.id = c.id
+        AND d.client_id = ${clientId}
+        AND d.status = 'pending'::uts.device_code_status
+        AND d.expires_at > now()
+        AND NOT c.proof_spent
+        AND case
+          when c.early then d.last_polled_at > now() - make_interval(secs => d.poll_interval_seconds)
+          else d.last_polled_at is null or d.last_polled_at <= now() - make_interval(secs => d.poll_interval_seconds)
+        end
+      RETURNING d.id
+    )
+    SELECT
+      c.id,
+      c.client_id AS "clientId",
+      c.status,
+      c.account_id AS "accountId",
+      c.dpop_jkt AS "jkt",
+      c.live,
+      c.early,
+      c.proof_spent AS "proofSpent",
+      exists (select 1 from polled) AS "updated"
+    FROM current_row c
+  `);
+  const initial = initialRows[0];
   if (!initial || initial.clientId !== clientId)
     return { outcome: 'invalid_grant', feedEntries: [] };
   const initialRetry = initial.status === 'consumed';
   let proofRejected = false;
   let heldSubject: string | null = null;
-  const updatePendingPoll = async (
-    early: boolean,
-    proof: DpopProof | undefined
-  ): Promise<boolean> => {
-    // The proof is spent only after the conditional update wins the row, so a poll never waits
-    // on the device row while holding a dpop_proofs lock: an approval holding the row and
-    // waiting for the same proof cannot deadlock with it. The update also refuses a proof the
-    // ledger already holds, leaving a replayed poll's row untouched without a separate lookup.
-    const proofUnspent =
-      proof === undefined
-        ? undefined
-        : sql`not exists (select 1 from ${dpopProofs} where ${dpopProofs.jkt} = ${bytes(proof.jkt)} and ${dpopProofs.jti} = ${proof.jti})`;
-    const [polled] = early
-      ? await tx
-          .update(code)
-          .set({
-            lastPolledAt: now,
-            pollIntervalSeconds: sql`least(60, ${code.pollIntervalSeconds} + 5)`,
-          })
-          .where(
-            and(
-              eq(code.id, initial.id),
-              eq(code.status, 'pending'),
-              sql`${code.lastPolledAt} > now() - make_interval(secs => ${code.pollIntervalSeconds})`,
-              proofUnspent
-            )
-          )
-          .returning({ id: code.id })
-      : await tx
-          .update(code)
-          .set({ lastPolledAt: now })
-          .where(
-            and(
-              eq(code.id, initial.id),
-              eq(code.status, 'pending'),
-              sql`(${code.lastPolledAt} is null or ${code.lastPolledAt} <= now() - make_interval(secs => ${code.pollIntervalSeconds}))`,
-              proofUnspent
-            )
-          )
-          .returning({ id: code.id });
-    if (polled === undefined) return false;
-    if (proof !== undefined && !(await consumeProof(tx, proof))) {
-      // A concurrent request spent the proof after the update's check. Abort the transaction so
-      // the row update is undone and the retry answers from the committed proof state.
-      throw retryableTransaction();
-    }
-    return true;
-  };
   const resolveProofConflict = async (proof: DpopProof): Promise<DeviceExchangeResult | null> => {
     // A duplicate request with the same proof may have just moved the row into its interval or
     // approved/consumed it. Re-read unlocked so a still-pending poll answers from the committed
@@ -283,23 +300,20 @@ export async function exchangeDeviceCode(
       // `lastPolledAt` or growing the interval. A third-party poll carries no DPoP proof. A
       // pending row never carries an account (device_codes_status_shape), so it takes no
       // subject lock.
-      let proofConflict = false;
-      if (pendingProof !== undefined && initial.proofSpent) {
+      if (initial.updated) {
+        if (pendingProof !== undefined && !(await consumeProof(tx, pendingProof))) {
+          // A concurrent request spent the proof after the update's check. Abort the transaction
+          // so the row update is undone and the retry answers from the committed proof state.
+          throw retryableTransaction();
+        }
+        return {
+          outcome: initial.early ? 'slow_down' : 'authorization_pending',
+          feedEntries: [],
+        };
+      }
+      if (pendingProof !== undefined) {
         const resolved = await resolveProofConflict(pendingProof);
         if (resolved !== null) return resolved;
-        proofConflict = true;
-      }
-      if (!proofConflict) {
-        const updated = await updatePendingPoll(initial.early, pendingProof);
-        if (updated)
-          return {
-            outcome: initial.early ? 'slow_down' : 'authorization_pending',
-            feedEntries: [],
-          };
-        if (pendingProof !== undefined) {
-          const resolved = await resolveProofConflict(pendingProof);
-          if (resolved !== null) return resolved;
-        }
       }
     }
   } else if (firstParty !== undefined) {

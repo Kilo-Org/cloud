@@ -356,7 +356,11 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
     );
   }
 
-  /** Drops expired scoped child entries and evicts the oldest ones past the hard cap. */
+  /**
+   * Drops expired scoped child entries and evicts the oldest ones past the hard cap while keeping
+   * the entry for `currentKey`. Runs even when refreshing an existing entry, so expired keys never
+   * linger and a pre-existing over-cap store converges back to the bound.
+   */
   private pruneScopedChildEntries(now: number, currentKey: string): void {
     const live: Array<{ key: string; expiresAt: number }> = [];
     for (const [key, value] of this.ctx.storage.kv.list<unknown>({
@@ -368,11 +372,15 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
       }
       live.push({ key, expiresAt: value.expiresAt });
     }
-    if (live.some(entry => entry.key === currentKey)) return;
     live.sort((a, b) => a.expiresAt - b.expiresAt);
-    while (live.length >= MAX_SCOPED_CHILD_CACHE_ENTRIES) {
-      const oldest = live.shift();
-      if (oldest) this.ctx.storage.kv.delete(oldest.key);
+    const currentLive = live.some(entry => entry.key === currentKey);
+    const limit = currentLive ? MAX_SCOPED_CHILD_CACHE_ENTRIES : MAX_SCOPED_CHILD_CACHE_ENTRIES - 1;
+    let excess = live.length - limit;
+    for (const entry of live) {
+      if (excess <= 0) break;
+      if (entry.key === currentKey) continue;
+      this.ctx.storage.kv.delete(entry.key);
+      excess -= 1;
     }
   }
 

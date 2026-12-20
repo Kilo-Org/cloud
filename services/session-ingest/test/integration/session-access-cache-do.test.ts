@@ -294,6 +294,46 @@ describe('SessionAccessCacheDO integration', () => {
     expect(keys).toHaveLength(MAX_SCOPED_CHILD_CACHE_ENTRIES + MAX_SCOPE_IDENTITY_CACHE_ENTRIES);
   });
 
+  it('prunes expired and over-cap scoped child entries when refreshing an existing entry', async () => {
+    const stub = getStub('usr_scoped_child_refresh_prune');
+    const liveSessionId = 'ses_refresh_live';
+    const common = {
+      organizationId: null,
+      cloudAgentSessionScopeId: 'workspace_root',
+      cloudAgentWorktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+      memberRootKiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
+    };
+    const now = Date.now();
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.kv.put(`scopedChild/${liveSessionId}`, {
+        ...common,
+        expiresAt: now + 30_000,
+      });
+      state.storage.kv.put('scopedChild/ses_refresh_expired', {
+        ...common,
+        expiresAt: now - 1,
+      });
+      for (let index = 0; index < MAX_SCOPED_CHILD_CACHE_ENTRIES + 2; index += 1) {
+        state.storage.kv.put(`scopedChild/ses_refresh_${String(index).padStart(4, '0')}`, {
+          ...common,
+          expiresAt: now + 60_000 + index,
+        });
+      }
+    });
+
+    await stub.putScopedChildValidated({ sessionId: liveSessionId, ...common });
+
+    const keys = await runInDurableObject(stub, async (_instance, state) => {
+      return [...state.storage.kv.list({ prefix: 'scopedChild/' })].map(([key]) => key);
+    });
+    expect(keys).toHaveLength(MAX_SCOPED_CHILD_CACHE_ENTRIES);
+    expect(keys).toContain(`scopedChild/${liveSessionId}`);
+    expect(keys).not.toContain('scopedChild/ses_refresh_expired');
+    await expect(stub.getScopedChildAccess(liveSessionId)).resolves.toMatchObject({
+      sessionId: liveSessionId,
+    });
+  });
+
   it('bounds scope identity fences and evicts the oldest', async () => {
     const stub = getStub('usr_scope_identity_cap');
     const sessionIds = Array.from(

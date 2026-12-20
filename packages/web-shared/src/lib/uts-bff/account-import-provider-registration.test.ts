@@ -102,7 +102,7 @@ it('expires a cached readback after the TTL elapsed', async () => {
 it('invalidates cached readbacks and keeps stale in-flight reads out of the cache', async () => {
   const warm = { status: 'read', registrations: { openai: { status: 'unattested' } } } as const;
   const stale = { status: 'read', registrations: { openai: { status: 'invalid' } } } as const;
-  const fresh = { status: 'read', registrations: { claude: { status: 'mismatch' } } } as const;
+  const fresh = { status: 'read', registrations: { anthropic: { status: 'mismatch' } } } as const;
   const deferred = Promise.withResolvers<AccountImportContinuityRead>();
   const read = jest
     .fn<Promise<AccountImportContinuityRead>, [AbortSignal?]>()
@@ -151,9 +151,12 @@ it.each([
 it('does not cache a read containing a per-provider unavailable result', async () => {
   const degraded = {
     status: 'read',
-    registrations: { openai: { status: 'unavailable' }, claude: { status: 'unattested' } },
+    registrations: { openai: { status: 'unavailable' }, anthropic: { status: 'unattested' } },
   } as const;
-  const healthy = { status: 'read', registrations: { claude: { status: 'unattested' } } } as const;
+  const healthy = {
+    status: 'read',
+    registrations: { anthropic: { status: 'unattested' } },
+  } as const;
   const read = jest
     .fn<Promise<AccountImportContinuityRead>, [AbortSignal?]>()
     .mockResolvedValueOnce(degraded)
@@ -169,7 +172,10 @@ it('does not cache a read containing a per-provider unavailable result', async (
 
 it('does not let an older in-flight read overwrite a fresher cached entry', async () => {
   const older = { status: 'read', registrations: { openai: { status: 'invalid' } } } as const;
-  const fresher = { status: 'read', registrations: { claude: { status: 'unattested' } } } as const;
+  const fresher = {
+    status: 'read',
+    registrations: { anthropic: { status: 'unattested' } },
+  } as const;
   const deferred = Promise.withResolvers<AccountImportContinuityRead>();
   const read = jest
     .fn<Promise<AccountImportContinuityRead>, [AbortSignal?]>()

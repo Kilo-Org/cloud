@@ -146,6 +146,21 @@ describe('checkWorkspaceChatTarget', () => {
     expect(manifestWhere.params).toContain(JSON.stringify([{ cloudAgentSessionId }]));
     expect(manifestWhere.params).not.toContain(cloudAgentSessionId);
   });
+
+  it('treats lone surrogates and NUL as matches-nothing rather than a failing jsonb cast', async () => {
+    const dialect = new PgDialect();
+    for (const cloudAgentSessionId of ['workspace_\ud800', 'workspace_\udc00', 'workspace_\0']) {
+      const captured = createCapturingDb();
+      await checkWorkspaceChatTarget(captured.db as never, {
+        cloudAgentSessionId,
+        userId: 'usr_1',
+        organizationId: null,
+      });
+      const manifestWhere = dialect.sqlToQuery(captured.whereConditions[0] as never);
+      expect(manifestWhere.sql).not.toContain('::jsonb');
+      expect(manifestWhere.params).not.toContain(JSON.stringify([{ cloudAgentSessionId }]));
+    }
+  });
 });
 
 describe('queryAccessibleCloudAgentSessions', () => {

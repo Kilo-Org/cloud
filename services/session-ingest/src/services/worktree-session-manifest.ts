@@ -58,6 +58,9 @@ export function sessionManifestContainsSession(
   field: 'sessionId' | 'cloudAgentSessionId',
   value: string
 ): SQL {
+  // PostgreSQL rejects lone UTF-16 surrogates and NUL escapes when casting to jsonb; no stored
+  // manifest value can carry either, so such an id matches nothing instead of raising a DB error.
+  if (!value.isWellFormed() || value.includes('\0')) return sql`false`;
   const probe = JSON.stringify([{ [field]: value }]);
   return sql`${cloud_agent_worktrees.session_manifest} @> ${probe}::jsonb`;
 }

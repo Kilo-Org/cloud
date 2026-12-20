@@ -55,6 +55,15 @@ describe('worktree session manifest', () => {
     }
   });
 
+  it('treats lone surrogates and NUL as matches-nothing rather than a failing jsonb cast', () => {
+    const dialect = new PgDialect();
+    for (const value of ['ses_\ud800', 'ses_\udc00', 'ses_\0']) {
+      const query = dialect.sqlToQuery(sessionManifestContainsSession('sessionId', value));
+      expect(query.sql).not.toContain('::jsonb');
+      expect(query.params).toEqual([]);
+    }
+  });
+
   it('removes only the named sessions and keeps the remaining order', () => {
     const third = {
       ...second,

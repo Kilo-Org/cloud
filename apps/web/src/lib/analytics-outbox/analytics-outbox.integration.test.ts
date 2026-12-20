@@ -18,6 +18,8 @@ import {
   markOutboxDelivered,
   markOutboxRetry,
   markOutboxFailed,
+  markOutboxDeliveredBatch,
+  markOutboxRetryBatch,
   reclaimStaleSendingEvents,
   purgeExpired,
   OUTBOX_MAX_ATTEMPTS,
@@ -137,6 +139,62 @@ describe('analytics outbox (integration)', () => {
     expect(delivered?.delivered_at).not.toBeNull();
     expect(delivered?.claimed_at).toBeNull();
     expect(delivered?.next_attempt_at).toBeNull();
+  });
+
+  it('marks a claimed batch delivered and omits stale claims', async () => {
+    const first = await insertOutboxRow();
+    const second = await insertOutboxRow();
+    const [firstClaim, secondClaim] = await claimDueOutboxEvents(db, 10);
+    if (!firstClaim?.claimed_at || !secondClaim?.claimed_at) {
+      throw new Error('claimDueOutboxEvents did not stamp claimed_at');
+    }
+
+    const delivered = await markOutboxDeliveredBatch(db, [
+      { eventId: firstClaim.id, claimedAt: firstClaim.claimed_at },
+      { eventId: secondClaim.id, claimedAt: secondClaim.claimed_at },
+    ]);
+    expect(delivered.map(row => row.id).sort()).toEqual([first.id, second.id].sort());
+    for (const row of delivered) {
+      expect(row.status).toBe('delivered');
+      expect(row.claimed_at).toBeNull();
+      expect(row.delivered_at).not.toBeNull();
+    }
+
+    // A replayed batch with the now-stale claim token is a no-op.
+    const replay = await markOutboxDeliveredBatch(db, [
+      { eventId: first.id, claimedAt: firstClaim.claimed_at },
+    ]);
+    expect(replay).toEqual([]);
+  });
+
+  it('requeues a claimed batch with per-row backoff and terminal failure', async () => {
+    const retried = await insertOutboxRow();
+    const capped = await insertOutboxRow({ attempts: OUTBOX_MAX_ATTEMPTS - 1 });
+    const claimed = await claimDueOutboxEvents(db, 10);
+    const retriedClaim = claimed.find(row => row.id === retried.id);
+    const cappedClaim = claimed.find(row => row.id === capped.id);
+    if (!retriedClaim?.claimed_at || !cappedClaim?.claimed_at) {
+      throw new Error('claimDueOutboxEvents did not stamp claimed_at');
+    }
+
+    const results = await markOutboxRetryBatch(db, [
+      { eventId: retried.id, claimedAt: retriedClaim.claimed_at, error: 'posthog 500' },
+      { eventId: capped.id, claimedAt: cappedClaim.claimed_at, error: 'final failure' },
+    ]);
+    const byId = new Map(results.map(result => [result.row.id, result]));
+    expect(byId.get(retried.id)).toMatchObject({
+      outcome: 'retried',
+      row: { status: 'pending', attempts: 1, last_error: 'posthog 500' },
+    });
+    expect(byId.get(capped.id)).toMatchObject({
+      outcome: 'failed',
+      row: { status: 'failed', attempts: OUTBOX_MAX_ATTEMPTS, last_error: 'final failure' },
+    });
+
+    const stale = await markOutboxRetryBatch(db, [
+      { eventId: retried.id, claimedAt: retriedClaim.claimed_at, error: 'late' },
+    ]);
+    expect(stale).toEqual([]);
   });
 
   it('requeues a failed send with backoff and records the error', async () => {

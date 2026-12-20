@@ -101,6 +101,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'autoRoutingAnalytics.getSummary',
       'autoRoutingAnalytics.getTable',
       'autoRoutingAnalytics.getTimeseries',
+      'computeBilling.charges',
       'computeBilling.rates',
       'computeBilling.sessionCharges',
       'credits.getMobileStoreProducts',

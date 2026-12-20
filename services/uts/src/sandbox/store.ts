@@ -10,16 +10,15 @@ import {
   UTS_SANDBOX_WORKLOAD,
   UTS_SCOPE_PATTERN,
 } from '@kilocode/uts-contracts';
-import { and, eq, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
-import { writeAuditEvent } from '../audit/write';
+import { auditInsertRowForAttributes, writeAuditEvent } from '../audit/write';
 import {
   IdentityStoreError,
   type IdentityStore,
   type WaitUntil,
   withIdentityStore,
 } from '../db/client';
-import { retiredSandboxSessions, sandboxGrants } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
 import { sandboxGrantBinding } from '../sso-authority/prefetch';
@@ -82,6 +81,9 @@ export type SandboxGrantAccess = <Result>(
   work: (store: SandboxGrantStore) => Promise<Result>
 ) => Promise<Result>;
 
+/** Runs one phase of sandbox work on an identity-store connection. */
+type SandboxStoreRun = <Result>(work: (store: IdentityStore) => Promise<Result>) => Promise<Result>;
+
 function scopeAllowed(scope: string, role: string | null): boolean {
   return (
     scope === 'kilo-api:profile.read' ||
@@ -104,8 +106,136 @@ function invalidInput(): never {
   });
 }
 
-export function identityStoreSandboxGrants(
+function mintTransaction(
   store: IdentityStore,
+  binding: { accountId: string; orgId: string | null } | null,
+  authority: Awaited<ReturnType<typeof resolveOrgAuthorityOrNull>>,
+  input: SandboxTokenInput,
+  environment: UtsEnvironment
+): Promise<SandboxTokenResult> {
+  return store.transaction<SandboxTokenResult>(async tx => {
+    if (binding !== null) {
+      await tx.execute(
+        sql`select pg_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${binding.accountId}::text, 0))`
+      );
+    } else {
+      const { rows: located } = await tx.execute<{ locked: boolean }>(sql`
+        SELECT pg_advisory_xact_lock_shared(
+          hashtextextended('uts.subject:' || g.account_id::text, 0)
+        ) AS locked
+        FROM uts.sandbox_grants AS g
+        WHERE g.id = ${input.grantId}
+      `);
+      if (located.length === 0) return { outcome: 'unknown_grant' };
+    }
+
+    const authorityVersion =
+      authority === null || authority.kind === 'unavailable'
+        ? undefined
+        : authority.authorityVersion;
+    const stale =
+      authorityVersion === undefined
+        ? sql`false`
+        : sql`EXISTS (
+            SELECT 1 FROM uts.subject_operations
+            WHERE target = g.account_id AND source_version > ${String(authorityVersion)}::bigint
+          )`;
+    const {
+      rows: [grant],
+    } = await tx.execute<{
+      id: string;
+      account_id: string;
+      allowed_scopes: string[];
+      org_id: string | null;
+      status: string;
+      expired: boolean;
+      account_status: string | null;
+      held: boolean;
+      stale: boolean;
+      reset_pending: boolean;
+      issued_at: number;
+      expires_at: number;
+    }>(sql`
+      WITH locked AS MATERIALIZED (
+        SELECT id, account_id, allowed_scopes, org_id, status, expires_at
+        FROM uts.sandbox_grants
+        WHERE id = ${input.grantId}
+        FOR SHARE
+      ),
+      timing AS MATERIALIZED (
+        SELECT clock_timestamp() AS now_ts
+      )
+      SELECT
+        g.id,
+        g.account_id,
+        g.allowed_scopes,
+        g.org_id,
+        g.status::text AS status,
+        g.expires_at <= timing.now_ts AS expired,
+        a.status::text AS account_status,
+        EXISTS (
+          SELECT 1 FROM uts.authority_holds
+          WHERE subject = g.account_id AND state = 'prepared'
+        ) AS held,
+        ${stale} AS stale,
+        coalesce(
+          to_timestamp(floor(extract(epoch from timing.now_ts))::integer) <= a.revoked_before::timestamptz,
+          false
+        ) AS reset_pending,
+        floor(extract(epoch from timing.now_ts))::integer AS issued_at,
+        least(
+          floor(extract(epoch from timing.now_ts))::integer + ${UTS_SANDBOX_TOKEN_MAX_LIFETIME_SECONDS}::integer,
+          floor(extract(epoch from g.expires_at))::integer
+        ) AS expires_at
+      FROM locked AS g
+      CROSS JOIN timing
+      LEFT JOIN uts.accounts AS a ON a.id = g.account_id
+    `);
+    if (grant === undefined) return { outcome: 'unknown_grant' };
+    if (grant.status !== 'active' || grant.expired !== false) return { outcome: 'grant_ended' };
+    if (!grant.allowed_scopes.includes(input.scope)) return { outcome: 'scope_not_granted' };
+    if (grant.account_status !== 'active') return { outcome: 'account_inactive' };
+    authorityForBoundRow(grant.org_id, authority);
+    if (grant.held === true || grant.stale === true) orgAuthorityUnavailable();
+    if (!orgAuthorityIsMember(authority)) return { outcome: 'membership_denied' };
+    if (selectedOrgSsoRequirement(authority) === 'required') return { outcome: 'sso_required' };
+    if (!scopeAllowed(input.scope, orgAuthorityRole(authority)))
+      return { outcome: 'scope_not_granted' };
+    if (grant.reset_pending === true) return { outcome: 'reset_pending' };
+    if (grant.expires_at <= grant.issued_at) return { outcome: 'grant_ended' };
+    const tokenId = crypto.randomUUID();
+    await writeAuditEvent(tx, {
+      environment,
+      type: 'ai.kilo.uts.sandbox_token.issued',
+      classUid: 6003,
+      activityId: 1,
+      outcome: 'success',
+      accountId: grant.account_id,
+      actor: { kind: 'workload', id: UTS_SANDBOX_WORKLOAD },
+      attributes: {
+        grantType: 'sandbox_grant',
+        grantId: grant.id,
+        org: grant.org_id,
+        tokenRefs: [tokenId],
+        scopes: [input.scope],
+        audiences: [audienceOfScope(input.scope)],
+        expiresAt: grant.expires_at,
+      },
+    });
+    return {
+      outcome: 'issued',
+      tokenId,
+      grantId: grant.id,
+      accountId: grant.account_id,
+      orgId: grant.org_id,
+      issuedAt: grant.issued_at,
+      expiresAt: grant.expires_at,
+    };
+  });
+}
+
+function sandboxGrants(
+  run: SandboxStoreRun,
   ports: AuthorityPorts,
   environment: UtsEnvironment
 ): SandboxGrantStore {
@@ -135,316 +265,250 @@ export function identityStoreSandboxGrants(
       const stale =
         authorityVersion === undefined
           ? sql`false`
-          : sql`EXISTS (
-              SELECT 1 FROM uts.subject_operations
-              WHERE target = ${input.accountId} AND source_version > ${String(authorityVersion)}::bigint
-            )`;
-      return store.transaction<SandboxGrantResult>(async tx => {
-        await tx.execute(sql`
-          SELECT
-            pg_advisory_xact_lock(hashtextextended('uts.sandbox_session:' || ${input.sessionId}, 0)),
-            pg_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${input.accountId}::text, 0))
-        `);
-        const {
-          rows: [precheck],
-        } = await tx.execute<{
-          retired: boolean;
-          held: boolean;
-          stale: boolean;
-          account_status: string | null;
-          subject_reset: boolean;
-        }>(sql`
-          SELECT
-            r.sandbox_session_id IS NOT NULL AS retired,
-            EXISTS (
-              SELECT 1 FROM uts.authority_holds
-              WHERE subject = ${input.accountId} AND state = 'prepared'
-            ) AS held,
-            ${stale} AS stale,
-            a.status::text AS account_status,
-            coalesce(
-              a.revoked_before >= least(${input.requestedAt.toISOString()}::timestamptz, now()),
-              false
-            ) AS subject_reset
-          FROM (SELECT 1) AS anchor
-          LEFT JOIN uts.retired_sandbox_sessions AS r
-            ON r.sandbox_session_id = ${input.sessionId}
-          LEFT JOIN uts.accounts AS a
-            ON a.id = ${input.accountId}
-        `);
-        if (precheck?.retired === true) return { outcome: 'session_conflict' };
-        if (precheck?.held === true || precheck?.stale === true) orgAuthorityUnavailable();
-        if (precheck?.account_status !== 'active') return { outcome: 'account_inactive' };
-        if (precheck?.subject_reset === true) return { outcome: 'subject_reset' };
-        if (!orgAuthorityIsMember(authority)) return { outcome: 'membership_denied' };
-        if (selectedOrgSsoRequirement(authority) === 'required') return { outcome: 'sso_required' };
-        if (input.scopes.some(scope => !scopeAllowed(scope, orgAuthorityRole(authority))))
-          return { outcome: 'scope_denied' };
-
-        const scopes = [...input.scopes];
-        const expiresAt = sql<number>`floor(extract(epoch from ${sandboxGrants.expiresAt}))::integer`;
-        const [created] = await tx
-          .insert(sandboxGrants)
-          .values({
-            accountId: input.accountId,
-            sandboxSessionId: input.sessionId,
-            authorizationId: input.authorizationId,
-            allocationId: input.allocationId,
-            allowedScopes: scopes,
-            orgId: input.orgId,
-            expiresAt: sql`date_trunc('second', statement_timestamp()) + make_interval(secs => ${input.ttlSeconds}::integer)`,
-          })
-          .onConflictDoNothing({ target: sandboxGrants.sandboxSessionId })
-          .returning({ grantId: sandboxGrants.id, expiresAt });
-        if (created !== undefined) {
-          await writeAuditEvent(tx, {
-            environment,
-            type: 'ai.kilo.uts.sandbox_grant.created',
-            classUid: 3002,
-            activityId: 1,
-            outcome: 'success',
-            accountId: input.accountId,
-            actor: { kind: 'workload', id: UTS_SANDBOX_WORKLOAD },
-            attributes: {
-              grantId: created.grantId,
-              org: input.orgId,
-              scopes,
-              sessionRef: auditRef(input.sessionId),
-              authorizationRef: auditRef(input.authorizationId),
-              allocationRef: auditRef(input.allocationId),
-              expiresAt: created.expiresAt,
-            },
-          });
-          return { outcome: 'issued', ...created };
-        }
-
-        const [existing] = await tx
-          .select({ grantId: sandboxGrants.id, expiresAt })
-          .from(sandboxGrants)
-          .where(
-            and(
-              eq(sandboxGrants.sandboxSessionId, input.sessionId),
-              eq(sandboxGrants.status, 'active'),
-              sql`${sandboxGrants.expiresAt} > clock_timestamp()`,
-              eq(sandboxGrants.accountId, input.accountId),
-              eq(sandboxGrants.authorizationId, input.authorizationId),
-              eq(sandboxGrants.allocationId, input.allocationId),
-              sql`${sandboxGrants.orgId} is not distinct from ${input.orgId}::uuid`,
-              eq(sandboxGrants.allowedScopes, scopes)
+          : sql`EXISTS (SELECT 1 FROM uts.subject_operations WHERE target = i.account_id AND source_version > ${String(authorityVersion)}::bigint)`;
+      // Database refusals precede authority denials, so the combined statement evaluates the
+      // authority answer only in its verdict's final branch after the precheck.
+      const authorityOutcome =
+        authority === null || authority.kind === 'member'
+          ? selectedOrgSsoRequirement(authority) === 'required'
+            ? 'sso_required'
+            : input.scopes.some(scope => !scopeAllowed(scope, orgAuthorityRole(authority)))
+              ? 'scope_denied'
+              : 'ok'
+          : authority.kind === 'unavailable'
+            ? 'fenced'
+            : 'membership_denied';
+      const scopes = [...input.scopes];
+      const scopesParam = sql.param(scopes);
+      const eventId = crypto.randomUUID();
+      const auditRow = auditInsertRowForAttributes(
+        eventId,
+        {
+          environment,
+          type: 'ai.kilo.uts.sandbox_grant.created',
+          classUid: 3002,
+          activityId: 1,
+          outcome: 'success',
+          accountId: sql`i.account_id`,
+          actor: { kind: 'workload', id: UTS_SANDBOX_WORKLOAD },
+        },
+        sql`jsonb_build_object('grantId', c.id, 'org', i.org_id, 'scopes', to_jsonb(${scopesParam}::uts.scope_set),
+          'sessionRef', ${auditRef(input.sessionId)}::text, 'authorizationRef', ${auditRef(input.authorizationId)}::text,
+          'allocationRef', ${auditRef(input.allocationId)}::text, 'expiresAt', c.expires_at)`
+      );
+      return run(store =>
+        store.transaction<SandboxGrantResult>(async tx => {
+          await tx.execute(sql`
+            SELECT
+              pg_advisory_xact_lock(hashtextextended('uts.sandbox_session:' || ${input.sessionId}, 0)),
+              pg_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${input.accountId}::text, 0))
+          `);
+          const {
+            rows: [result],
+          } = await tx.execute<{
+            precheck_outcome: string;
+            created_grant_id: string | null;
+            created_expires_at: number | null;
+            existing_grant_id: string | null;
+            existing_expires_at: number | null;
+          }>(sql`
+            WITH inp AS MATERIALIZED (
+              SELECT ${input.accountId}::text AS account_id, ${input.orgId}::uuid AS org_id,
+                ${input.sessionId}::text AS session_id, ${input.authorizationId}::text AS authorization_id,
+                ${input.allocationId}::text AS allocation_id,
+                ${input.requestedAt.toISOString()}::timestamptz AS requested_at
+            ),
+            precheck AS MATERIALIZED (
+              SELECT i.account_id, i.org_id, i.session_id, i.authorization_id, i.allocation_id,
+                r.sandbox_session_id IS NOT NULL AS retired,
+                EXISTS (SELECT 1 FROM uts.authority_holds WHERE subject = i.account_id AND state = 'prepared') AS held,
+                ${stale} AS stale,
+                a.status::text AS account_status,
+                coalesce(a.revoked_before >= least(i.requested_at, now()), false) AS subject_reset
+              FROM inp AS i
+              LEFT JOIN uts.retired_sandbox_sessions AS r ON r.sandbox_session_id = i.session_id
+              LEFT JOIN uts.accounts AS a ON a.id = i.account_id
+            ),
+            verdict AS MATERIALIZED (
+              SELECT p.*, CASE WHEN retired THEN 'session_conflict' WHEN held OR stale THEN 'fenced' WHEN account_status IS DISTINCT FROM 'active' THEN 'account_inactive' WHEN subject_reset THEN 'subject_reset' ELSE ${authorityOutcome}::text END AS outcome
+              FROM precheck AS p
+            ),
+            created AS (
+              INSERT INTO uts.sandbox_grants (account_id, sandbox_session_id, authorization_id, allocation_id, allowed_scopes, org_id, expires_at)
+              SELECT v.account_id, v.session_id, v.authorization_id, v.allocation_id, ${scopesParam}::uts.scope_set, v.org_id,
+                date_trunc('second', statement_timestamp()) + make_interval(secs => ${input.ttlSeconds}::integer)
+              FROM verdict AS v WHERE v.outcome = 'ok'
+              ON CONFLICT (sandbox_session_id) DO NOTHING
+              RETURNING id, floor(extract(epoch from expires_at))::integer AS expires_at
+            ),
+            audited AS (
+              INSERT INTO uts.audit_events (event_id, event_type, account_id, event)
+              SELECT ${auditRow} FROM created AS c CROSS JOIN inp AS i
+              RETURNING event_id
+            ),
+            existing AS (
+              SELECT g.id AS grant_id, floor(extract(epoch from g.expires_at))::integer AS expires_at
+              FROM uts.sandbox_grants AS g CROSS JOIN verdict AS v
+              WHERE v.outcome = 'ok' AND NOT EXISTS (SELECT 1 FROM created)
+                AND g.sandbox_session_id = v.session_id AND g.status = 'active'
+                AND g.expires_at > clock_timestamp() AND g.account_id = v.account_id
+                AND g.authorization_id = v.authorization_id AND g.allocation_id = v.allocation_id
+                AND g.org_id IS NOT DISTINCT FROM v.org_id AND g.allowed_scopes = ${scopesParam}::uts.scope_set
             )
-          );
-        return existing === undefined
-          ? { outcome: 'session_conflict' }
-          : { outcome: 'existing', ...existing };
-      });
+            SELECT verdict.outcome AS precheck_outcome, created.id AS created_grant_id,
+              created.expires_at AS created_expires_at, existing.grant_id AS existing_grant_id,
+              existing.expires_at AS existing_expires_at
+            FROM verdict LEFT JOIN created ON true LEFT JOIN existing ON true
+          `);
+          if (result === undefined)
+            throw new Error('Sandbox grant issue combined statement returned no row');
+          if (result.precheck_outcome === 'fenced') orgAuthorityUnavailable();
+          if (result.precheck_outcome === 'session_conflict')
+            return { outcome: 'session_conflict' };
+          if (result.precheck_outcome === 'account_inactive')
+            return { outcome: 'account_inactive' };
+          if (result.precheck_outcome === 'subject_reset') return { outcome: 'subject_reset' };
+          if (result.precheck_outcome === 'membership_denied')
+            return { outcome: 'membership_denied' };
+          if (result.precheck_outcome === 'sso_required') return { outcome: 'sso_required' };
+          if (result.precheck_outcome === 'scope_denied') return { outcome: 'scope_denied' };
+          if (result.created_grant_id !== null)
+            return {
+              outcome: 'issued',
+              grantId: result.created_grant_id,
+              expiresAt: Number(result.created_expires_at),
+            };
+          if (result.existing_grant_id !== null)
+            return {
+              outcome: 'existing',
+              grantId: result.existing_grant_id,
+              expiresAt: Number(result.existing_expires_at),
+            };
+          return { outcome: 'session_conflict' };
+        })
+      );
     },
     async mint(input) {
       if (!UTS_SCOPE_PATTERN.test(input.scope)) invalidInput();
-      const binding = await store.drizzle(db => sandboxGrantBinding(db, input.grantId));
-      const authority =
-        binding === null
-          ? null
-          : await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
-      return store.transaction<SandboxTokenResult>(async tx => {
+      const first = await run(async store => {
+        const binding = await store.drizzle(db => sandboxGrantBinding(db, input.grantId));
         if (binding !== null) {
-          await tx.execute(
-            sql`select pg_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${binding.accountId}::text, 0))`
-          );
-        } else {
-          const { rows: located } = await tx.execute<{ locked: boolean }>(sql`
-            SELECT pg_advisory_xact_lock_shared(
-              hashtextextended('uts.subject:' || g.account_id::text, 0)
-            ) AS locked
-            FROM uts.sandbox_grants AS g
-            WHERE g.id = ${input.grantId}
-          `);
-          if (located.length === 0) return { outcome: 'unknown_grant' };
+          if (binding.status !== 'active' || binding.expired)
+            return { phase: 'result', result: { outcome: 'grant_ended' } } as const;
+          if (!binding.allowedScopes.includes(input.scope))
+            return { phase: 'result', result: { outcome: 'scope_not_granted' } } as const;
         }
-
-        const authorityVersion =
-          authority === null || authority.kind === 'unavailable'
-            ? undefined
-            : authority.authorityVersion;
-        const stale =
-          authorityVersion === undefined
-            ? sql`false`
-            : sql`EXISTS (
-                SELECT 1 FROM uts.subject_operations
-                WHERE target = g.account_id AND source_version > ${String(authorityVersion)}::bigint
-              )`;
-        const {
-          rows: [grant],
-        } = await tx.execute<{
-          id: string;
-          account_id: string;
-          allowed_scopes: string[];
-          org_id: string | null;
-          status: string;
-          expired: boolean;
-          account_status: string | null;
-          held: boolean;
-          stale: boolean;
-          reset_pending: boolean;
-          issued_at: number;
-          expires_at: number;
-        }>(sql`
-          WITH locked AS MATERIALIZED (
-            SELECT id, account_id, allowed_scopes, org_id, status, expires_at
-            FROM uts.sandbox_grants
-            WHERE id = ${input.grantId}
-            FOR SHARE
-          ),
-          timing AS MATERIALIZED (
-            SELECT clock_timestamp() AS now_ts
-          )
-          SELECT
-            g.id,
-            g.account_id,
-            g.allowed_scopes,
-            g.org_id,
-            g.status::text AS status,
-            g.expires_at <= timing.now_ts AS expired,
-            a.status::text AS account_status,
-            EXISTS (
-              SELECT 1 FROM uts.authority_holds
-              WHERE subject = g.account_id AND state = 'prepared'
-            ) AS held,
-            ${stale} AS stale,
-            coalesce(
-              to_timestamp(floor(extract(epoch from timing.now_ts))::integer) <= a.revoked_before::timestamptz,
-              false
-            ) AS reset_pending,
-            floor(extract(epoch from timing.now_ts))::integer AS issued_at,
-            least(
-              floor(extract(epoch from timing.now_ts))::integer + ${UTS_SANDBOX_TOKEN_MAX_LIFETIME_SECONDS}::integer,
-              floor(extract(epoch from g.expires_at))::integer
-            ) AS expires_at
-          FROM locked AS g
-          CROSS JOIN timing
-          LEFT JOIN uts.accounts AS a ON a.id = g.account_id
-        `);
-        if (grant === undefined) return { outcome: 'unknown_grant' };
-        if (grant.status !== 'active' || grant.expired !== false) return { outcome: 'grant_ended' };
-        if (!grant.allowed_scopes.includes(input.scope)) return { outcome: 'scope_not_granted' };
-        if (grant.account_status !== 'active') return { outcome: 'account_inactive' };
-        authorityForBoundRow(grant.org_id, authority);
-        if (grant.held === true || grant.stale === true) orgAuthorityUnavailable();
-        if (!orgAuthorityIsMember(authority)) return { outcome: 'membership_denied' };
-        if (selectedOrgSsoRequirement(authority) === 'required') return { outcome: 'sso_required' };
-        if (!scopeAllowed(input.scope, orgAuthorityRole(authority)))
-          return { outcome: 'scope_not_granted' };
-        if (grant.reset_pending === true) return { outcome: 'reset_pending' };
-        if (grant.expires_at <= grant.issued_at) return { outcome: 'grant_ended' };
-        const tokenId = crypto.randomUUID();
-        await writeAuditEvent(tx, {
-          environment,
-          type: 'ai.kilo.uts.sandbox_token.issued',
-          classUid: 6003,
-          activityId: 1,
-          outcome: 'success',
-          accountId: grant.account_id,
-          actor: { kind: 'workload', id: UTS_SANDBOX_WORKLOAD },
-          attributes: {
-            grantType: 'sandbox_grant',
-            grantId: grant.id,
-            org: grant.org_id,
-            tokenRefs: [tokenId],
-            scopes: [input.scope],
-            audiences: [audienceOfScope(input.scope)],
-            expiresAt: grant.expires_at,
-          },
-        });
-        return {
-          outcome: 'issued',
-          tokenId,
-          grantId: grant.id,
-          accountId: grant.account_id,
-          orgId: grant.org_id,
-          issuedAt: grant.issued_at,
-          expiresAt: grant.expires_at,
-        };
+        if (binding === null || binding.orgId === null) {
+          return {
+            phase: 'result',
+            result: await mintTransaction(store, binding, null, input, environment),
+          } as const;
+        }
+        return { phase: 'binding', binding } as const;
       });
+      if (first.phase === 'result') return first.result;
+
+      const { binding } = first;
+      const authority = await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
+      // mintTransaction applies the authority answer after the database refusal checks, so a
+      // stale or held grant still retries and an inactive account still refuses first.
+      return run(store => mintTransaction(store, binding, authority, input, environment));
     },
     end(input) {
-      return store.transaction<FeedEntry[] | null>(async tx => {
-        await tx.execute(sql`
-          SELECT pg_advisory_xact_lock(
-            hashtextextended('uts.sandbox_session:' || ${input.sessionId}, 0)
-          )
-        `);
-        const { rows } = await tx.execute<{
-          retired: boolean;
-          retired_authorization_id: string | null;
-          retired_allocation_id: string | null;
-          grant_id: string | null;
-          grant_authorization_id: string | null;
-          grant_allocation_id: string | null;
-          grant_status: string | null;
-        }>(sql`
-          WITH locked_grant AS MATERIALIZED (
-            SELECT id, authorization_id, allocation_id, status
-            FROM uts.sandbox_grants
-            WHERE sandbox_session_id = ${input.sessionId}
-            FOR UPDATE
-          )
-          SELECT
-            r.sandbox_session_id IS NOT NULL AS retired,
-            r.authorization_id AS retired_authorization_id,
-            r.allocation_id AS retired_allocation_id,
-            g.id AS grant_id,
-            g.authorization_id AS grant_authorization_id,
-            g.allocation_id AS grant_allocation_id,
-            g.status::text AS grant_status
-          FROM (SELECT 1) AS anchor
-          LEFT JOIN uts.retired_sandbox_sessions AS r
-            ON r.sandbox_session_id = ${input.sessionId}
-          LEFT JOIN locked_grant AS g ON true
-        `);
-        const row = rows[0];
-        if (row === undefined) throw new Error('Sandbox retirement pre-check returned no row');
-        if (
-          row.retired &&
-          (row.retired_authorization_id !== input.authorizationId ||
-            row.retired_allocation_id !== input.allocationId)
-        )
-          return null;
-        if (
-          row.grant_id !== null &&
-          (row.grant_authorization_id !== input.authorizationId ||
-            row.grant_allocation_id !== input.allocationId)
-        )
-          return null;
-
-        if (!row.retired) {
-          await tx.execute(sql`insert into ${retiredSandboxSessions}
-            (sandbox_session_id, authorization_id, allocation_id)
-            values (${input.sessionId}, ${input.authorizationId}, ${input.allocationId})
-            on conflict do nothing`);
-        }
-        if (row.grant_id === null) return [];
-        if (row.grant_status === 'active') {
-          const [ended] = await tx
-            .update(sandboxGrants)
-            .set({ status: 'ended', endedAt: sql`statement_timestamp()` })
-            .where(and(eq(sandboxGrants.id, row.grant_id), eq(sandboxGrants.status, 'active')))
-            .returning({ accountId: sandboxGrants.accountId, orgId: sandboxGrants.orgId });
-          if (ended !== undefined) {
-            await writeAuditEvent(tx, {
-              environment: input.environment,
-              type: 'ai.kilo.uts.grant.revoked',
-              classUid: 3002,
-              activityId: 2,
-              outcome: 'success',
-              accountId: ended.accountId,
-              actor: { kind: 'system', id: 'uts' },
-              attributes: { grantId: row.grant_id, reason: 'sandbox_ended', org: ended.orgId },
-            });
-          }
-        }
-        return liveFeedEntries(tx, 'sandbox_grant', row.grant_id);
-      });
+      const eventId = crypto.randomUUID();
+      const auditRow = auditInsertRowForAttributes(
+        eventId,
+        {
+          environment: input.environment,
+          type: 'ai.kilo.uts.grant.revoked',
+          classUid: 3002,
+          activityId: 2,
+          outcome: 'success',
+          accountId: sql`u.account_id`,
+          actor: { kind: 'system', id: 'uts' },
+        },
+        sql`jsonb_build_object('grantId', u.id, 'reason', 'sandbox_ended', 'org', u.org_id)`
+      );
+      return run(store =>
+        store.transaction<FeedEntry[] | null>(async tx => {
+          await tx.execute(sql`
+            SELECT pg_advisory_xact_lock(
+              hashtextextended('uts.sandbox_session:' || ${input.sessionId}, 0)
+            )
+          `);
+          const {
+            rows: [row],
+          } = await tx.execute<{
+            grant_id: string | null;
+            binding_mismatch: boolean;
+          }>(sql`
+            WITH locked_grant AS MATERIALIZED (
+              SELECT id, authorization_id, allocation_id, status FROM uts.sandbox_grants
+              WHERE sandbox_session_id = ${input.sessionId} FOR UPDATE
+            ),
+            inp AS MATERIALIZED (
+              SELECT ${input.sessionId}::text AS session_id, ${input.authorizationId}::text AS authorization_id,
+                ${input.allocationId}::text AS allocation_id
+            ),
+            precheck AS MATERIALIZED (
+              SELECT r.sandbox_session_id IS NOT NULL AS retired,
+                r.authorization_id AS retired_authorization_id, r.allocation_id AS retired_allocation_id,
+                g.id AS grant_id, g.authorization_id AS grant_authorization_id,
+                g.allocation_id AS grant_allocation_id, g.status::text AS grant_status,
+                i.session_id AS input_session_id, i.authorization_id AS input_authorization_id,
+                i.allocation_id AS input_allocation_id
+              FROM inp AS i
+              LEFT JOIN uts.retired_sandbox_sessions AS r ON r.sandbox_session_id = i.session_id
+              LEFT JOIN locked_grant AS g ON true
+            ),
+            verdict AS MATERIALIZED (
+              SELECT p.*, (
+                (p.retired AND (p.retired_authorization_id IS DISTINCT FROM p.input_authorization_id OR p.retired_allocation_id IS DISTINCT FROM p.input_allocation_id))
+                OR (p.grant_id IS NOT NULL AND (p.grant_authorization_id IS DISTINCT FROM p.input_authorization_id OR p.grant_allocation_id IS DISTINCT FROM p.input_allocation_id))
+              ) AS binding_mismatch
+              FROM precheck AS p
+            ),
+            retired_insert AS (
+              INSERT INTO uts.retired_sandbox_sessions (sandbox_session_id, authorization_id, allocation_id)
+              SELECT input_session_id, input_authorization_id, input_allocation_id FROM verdict
+              WHERE NOT binding_mismatch AND NOT retired
+              ON CONFLICT DO NOTHING
+              RETURNING sandbox_session_id
+            ),
+            updated AS (
+              UPDATE uts.sandbox_grants AS g
+              SET status = 'ended', ended_at = statement_timestamp()
+              WHERE g.id = (
+                SELECT grant_id FROM verdict
+                WHERE NOT binding_mismatch AND grant_id IS NOT NULL AND grant_status = 'active'
+              )
+                AND g.status = 'active'
+              RETURNING g.id, g.account_id, g.org_id
+            ),
+            audited AS (
+              INSERT INTO uts.audit_events (event_id, event_type, account_id, event)
+              SELECT ${auditRow} FROM updated AS u
+              RETURNING event_id
+            )
+            SELECT verdict.grant_id AS grant_id, verdict.binding_mismatch AS binding_mismatch
+            FROM verdict
+          `);
+          if (row === undefined) throw new Error('Sandbox retirement statement returned no row');
+          if (row.binding_mismatch) return null;
+          if (row.grant_id === null) return [];
+          return liveFeedEntries(tx, 'sandbox_grant', row.grant_id);
+        })
+      );
     },
   };
+}
+
+export function identityStoreSandboxGrants(
+  store: IdentityStore,
+  ports: AuthorityPorts,
+  environment: UtsEnvironment
+): SandboxGrantStore {
+  return sandboxGrants(work => work(store), ports, environment);
 }
 
 /** Each call opens one identity-store connection for its work and closes it in the background. */
@@ -455,7 +519,11 @@ export function sandboxGrantAccess(
   environment: UtsEnvironment
 ): SandboxGrantAccess {
   return work =>
-    withIdentityStore(connectionString, context, store =>
-      work(identityStoreSandboxGrants(store, ports, environment))
+    work(
+      sandboxGrants(
+        phase => withIdentityStore(connectionString, context, phase),
+        ports,
+        environment
+      )
     );
 }

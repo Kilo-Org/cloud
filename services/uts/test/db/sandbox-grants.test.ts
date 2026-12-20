@@ -173,6 +173,12 @@ describe('sandbox grant issue', () => {
     });
   });
 
+  it('keeps session retirement ahead of a membership denial', async () => {
+    const binding = input({ orgId: randomUUID() });
+    expect(await store.end({ ...binding, environment: 'development' })).toEqual([]);
+    expect(await store.issue(binding)).toEqual({ outcome: 'session_conflict' });
+  });
+
   it('refuses a grant for a blocked or missing account', async () => {
     const blocked = `user-${randomBytes(6).toString('hex')}`;
     await owner.query(
@@ -339,6 +345,26 @@ describe('sandbox grant issue and mint', () => {
     await owner.query(
       `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
       [account]
+    );
+    expect(await store.mint({ grantId: issued.grantId, scope: SCOPES[0] })).toEqual({
+      outcome: 'account_inactive',
+    });
+  });
+
+  it('keeps an inactive account refusal ahead of a membership denial on mint', async () => {
+    const accountId = `user-${randomBytes(6).toString('hex')}`;
+    const orgId = randomUUID();
+    await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
+      accountId,
+      `${randomBytes(4).toString('hex')}-mint-precedence@example.com`,
+    ]);
+    authorityFixture.member(accountId, orgId, 'member');
+    const issued = await store.issue(input({ accountId, orgId }));
+    if (issued.outcome !== 'issued') throw new Error('expected issued');
+    authorityFixture.removeMember(accountId, orgId);
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
+      [accountId]
     );
     expect(await store.mint({ grantId: issued.grantId, scope: SCOPES[0] })).toEqual({
       outcome: 'account_inactive',

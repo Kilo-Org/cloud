@@ -1,4 +1,4 @@
-import { sql } from 'drizzle-orm';
+import { type SQL, sql } from 'drizzle-orm';
 import { Buffer } from 'node:buffer';
 import type { UtsDb } from '../db/client';
 import { auditEvents } from '../db/schema';
@@ -24,7 +24,34 @@ export async function auditClientId(clientId: string): Promise<string> {
   return `sha256:${base64url(await sha256(clientId))}`;
 }
 
-function auditInsertRow(eventId: string, input: AuditWrite) {
+type AuditWriteHeader = Omit<AuditWrite, 'attributes' | 'accountId' | 'actor'> & {
+  accountId: string | SQL;
+  actor: NonNullable<AuditWrite['actor']>;
+};
+
+function auditInsertColumns(eventId: string, input: AuditWriteHeader, attributes: SQL): SQL {
+  const envelope = {
+    specversion: '1.0',
+    id: eventId,
+    source: `kilo:uts:${input.environment}`,
+    type: input.type,
+    datacontenttype: 'application/json',
+    data: {
+      classUid: input.classUid,
+      activityId: input.activityId,
+      outcome: input.outcome,
+      actor: input.actor,
+      ...(input.outcomeDetail != null ? { outcomeDetail: input.outcomeDetail } : {}),
+    },
+  };
+  return sql`${eventId}::uuid, ${input.type}::text, ${input.accountId}::text,
+      jsonb_set(${JSON.stringify(envelope)}::jsonb, '{data,attributes}',
+        jsonb_strip_nulls(${attributes})) || jsonb_build_object(
+          'time', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+        )`;
+}
+
+export function auditInsertRow(eventId: string, input: AuditWrite): SQL {
   const envelope = {
     specversion: '1.0',
     id: eventId,
@@ -39,11 +66,23 @@ function auditInsertRow(eventId: string, input: AuditWrite) {
       ...(input.outcomeDetail != null ? { outcomeDetail: input.outcomeDetail } : {}),
     },
   };
-  return sql`(${eventId}, ${input.type}, ${input.accountId},
+  return sql`(${eventId}::uuid, ${input.type}::text, ${input.accountId}::text,
       jsonb_set(${JSON.stringify(envelope)}::jsonb, '{data,attributes}',
         jsonb_strip_nulls(${JSON.stringify(input.attributes)}::jsonb)) || jsonb_build_object(
           'time', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
         ))`;
+}
+
+/**
+ * Builds the audit columns whose attributes are a SQL jsonb expression, for `INSERT ... SELECT`
+ * inside a writable CTE that references the rows it produces.
+ */
+export function auditInsertRowForAttributes(
+  eventId: string,
+  input: AuditWriteHeader,
+  attributes: SQL
+): SQL {
+  return auditInsertColumns(eventId, input, attributes);
 }
 
 /** Inserts into the caller's transaction; the database supplies time, xid, identity and shard. */

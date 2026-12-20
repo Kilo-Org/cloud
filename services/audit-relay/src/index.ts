@@ -16,7 +16,10 @@ const CHECKPOINT_KEYS_CACHE_TTL_MS = 60_000;
 type CheckpointKeysCache = { keys: CheckpointPublicKeys; cachedAt: number };
 
 let checkpointKeysCache: CheckpointKeysCache | null = null;
-/** A failed fill is not retried against the DO for this long; a stale copy still serves. */
+/**
+ * A failed refresh with a stale copy still in memory is not retried against the DO for this
+ * long; a cold-miss failure retries immediately.
+ */
 let checkpointKeysFailedAt = 0;
 const CHECKPOINT_KEYS_RETRY_MS = 5_000;
 
@@ -34,7 +37,9 @@ export function ageCheckpointKeysCacheForTest(byMs: number): void {
 /**
  * The route is public and unauthenticated, so the isolate serves it from memory. A miss calls
  * `SignerDO.publicKeys()` for that request only: Workers can cancel the first request's I/O when
- * its client disconnects, so no promise is shared across requests. A failed call is not cached.
+ * its client disconnects, so no promise is shared across requests. A cold-miss failure is not
+ * cached and retries immediately; only a failed refresh with a stale cached copy is throttled
+ * for `CHECKPOINT_KEYS_RETRY_MS` while that stale copy serves.
  */
 async function checkpointPublicKeys(env: Env): Promise<CheckpointKeysCache> {
   const cached = checkpointKeysCache;

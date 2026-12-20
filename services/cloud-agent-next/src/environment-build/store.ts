@@ -10,6 +10,8 @@ import {
   environmentRecord,
   publishedSnapshot,
   secretReads,
+  BUILD_OUTCOMES,
+  BUILD_STATES,
   type BuildOutcome,
   type BuildState,
 } from './sqlite-schema.js';
@@ -46,19 +48,10 @@ export function parseBuildBillingAdmission(value: string | null): BuildBillingAd
   }
 }
 
-export const TERMINAL_STATES: readonly BuildState[] = [
-  'succeeded',
-  'failed',
-  'canceled',
-  'obsolete',
-];
-const ACTIVE_STATES: readonly BuildState[] = [
-  'queued',
-  'preparing',
-  'capturing',
-  'publishing',
-  'stopping',
-];
+export const TERMINAL_STATES: readonly BuildState[] = BUILD_OUTCOMES;
+export const ACTIVE_STATES: readonly BuildState[] = BUILD_STATES.filter(
+  state => !isTerminal(state)
+);
 const snapshotCleanupSchema = z.object({
   snapshot: publishedSnapshotSchema,
   nextAt: z.number().int().nonnegative(),

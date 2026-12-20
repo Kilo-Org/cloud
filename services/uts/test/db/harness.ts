@@ -116,6 +116,13 @@ export async function renewWebReadiness(client: pg.Client, environment: string):
  */
 export { RELAY_READ } from '../../src/audit/outbox';
 
+/**
+ * The relay's combined watermark advance and next batch read (`src/audit/outbox.ts`), so the plan
+ * test checks the statement the relay sends. Parameters: `$1` the lock timeout, `$2` the shard,
+ * `$3`-`$5` the target watermark, `$6` the sequence the move starts from, `$7` the batch size.
+ */
+export { ADVANCE_AND_READ } from '../../src/audit/outbox';
+
 /** Runs `work` and returns the SQLSTATE it fails with. */
 export async function sqlStateOf(work: () => Promise<unknown>): Promise<string> {
   try {

@@ -24,7 +24,6 @@ import {
   type ShardWatermark,
 } from '../../src/audit/relay';
 import {
-  DEFAULT_STATEMENT_TIMEOUT,
   IdentityStoreError,
   TRANSACTION_LOCK_TIMEOUT,
   type IdentityStore,
@@ -437,7 +436,7 @@ const TO: ShardWatermark = { txid: 90n, id: 12n, seq: 5n };
 const PAST_HORIZON: ShardWatermark = { txid: 100n, id: 12n, seq: 5n };
 
 describe('UTS audit outbox over the identity store', () => {
-  it('advances in one bounded autocommit statement without a transaction', async () => {
+  it('advances in one autocommit statement without a transaction', async () => {
     const fake = recordingStore(() => [{ current_seq: '0', horizon: '100', moved_seq: '5' }]);
     const outbox = identityStoreOutbox(fake.store);
     await expect(outbox.advance(SHARD, 0n, TO)).resolves.toBe(true);
@@ -445,10 +444,11 @@ describe('UTS audit outbox over the identity store', () => {
     expect(fake.statements).toHaveLength(1);
     const [statement] = fake.statements;
     expect(statement.sql).toContain("pg_catalog.set_config('lock_timeout'");
-    expect(statement.sql).toContain("pg_catalog.set_config('statement_timeout'");
+    // The login role's default statement_timeout is 5 s; an in-statement set_config would only
+    // affect later statements, not this one.
+    expect(statement.sql).not.toContain("pg_catalog.set_config('statement_timeout'");
     expect(statement.sql).toContain('MATERIALIZED');
     expect(statement.params).toContain(TRANSACTION_LOCK_TIMEOUT);
-    expect(statement.params).toContain(DEFAULT_STATEMENT_TIMEOUT);
   });
 
   it('classifies a stale or concurrently moved watermark as a compare-and-set loss', async () => {
@@ -503,7 +503,9 @@ describe('UTS audit outbox over the identity store', () => {
     const [statement] = fake.statements;
     expect(statement.sql).toContain('LEFT JOIN LATERAL');
     expect(statement.sql).toContain('waiting_behind_horizon');
-    expect(statement.params).toContain(500);
+    expect(statement.sql).not.toContain("pg_catalog.set_config('statement_timeout'");
+    // Parameter order matches `ADVANCE_AND_READ`'s `$1`..`$7` placeholders.
+    expect(statement.params).toEqual([TRANSACTION_LOCK_TIMEOUT, SHARD, '90', '12', '5', '0', 500]);
   });
 
   it('reports an empty prefetch and whether rows wait behind the horizon', async () => {

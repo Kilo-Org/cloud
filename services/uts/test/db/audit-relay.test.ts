@@ -1,4 +1,4 @@
-import { encodeAuditBatch, type AuditBatch } from '@kilocode/sts-contracts';
+import { AUDIT_BATCH_MAX_EVENTS, encodeAuditBatch, type AuditBatch } from '@kilocode/sts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
@@ -380,5 +380,88 @@ describe('the relay watermark advance', () => {
       ).rejects.toThrow('expected 2 to be less than or equal to 1');
     });
     expect(sink.events).toEqual([]);
+  }, 35_000);
+
+  it('relays a full batch and the next one in a single run through the combined advance-and-read', async () => {
+    const shard = 0;
+    const total = AUDIT_BATCH_MAX_EVENTS + 1;
+    const stream = auditStreamName('development', shard);
+    const sink = archive(stream);
+    const event = auditEvent();
+    // Earlier tests leave rows in shard 0; relay them first so this run owns the whole shard.
+    await vi.waitFor(
+      async () => {
+        await withStore(store =>
+          relayUntilIdle(identityStoreOutbox(store), shard, batch => sink.send(batch))
+        );
+        const pending = await owner.query<{ pending: number }>(
+          `SELECT count(*)::int AS pending
+           FROM uts.audit_events AS event
+           JOIN uts.audit_relay_watermarks AS watermark ON watermark.shard = event.shard
+           WHERE event.shard = $1
+             AND (event.txid, event.id) > (watermark.last_txid, watermark.last_id)`,
+          [shard]
+        );
+        expect(pending.rows[0].pending).toBe(0);
+      },
+      { timeout: 30_000, interval: 200 }
+    );
+    const before = sink.events.length;
+    sink.batches.length = 0;
+    // Identity ids cycle through all 8 shards, so this leaves `total` rows in shard 0.
+    await app.query(
+      `INSERT INTO uts.audit_events (event_id, event_type, event)
+       SELECT ids.id, $1, jsonb_set($2::jsonb, '{id}', to_jsonb(ids.id::text))
+       FROM (SELECT gen_random_uuid() AS id FROM generate_series(1, $3::int)) AS ids`,
+      [event.type, event, total * 8]
+    );
+    await vi.waitFor(
+      async () => {
+        const pending = await owner.query<{ pending: number }>(
+          `SELECT count(*)::int AS pending FROM uts.audit_events
+           WHERE shard = $1 AND txid >= pg_snapshot_xmin(pg_current_snapshot())`,
+          [shard]
+        );
+        expect(pending.rows[0].pending).toBe(0);
+      },
+      { timeout: 30_000, interval: 100 }
+    );
+    const expected = await owner.query<{ event_id: string }>(
+      `SELECT event_id::text AS event_id FROM uts.audit_events
+       WHERE shard = $1 ORDER BY txid, id`,
+      [shard]
+    );
+    expect(expected.rows).toHaveLength(before + total);
+
+    let combined = 0;
+    await withStore(async store => {
+      const real = identityStoreOutbox(store);
+      const advanceAndRead = real.advanceAndRead;
+      if (advanceAndRead === undefined)
+        throw new Error('identity store outbox lacks advanceAndRead');
+      const outbox: AuditOutbox = {
+        read: (s, limit) => real.read(s, limit),
+        advance: (s, fromSeq, to) => real.advance(s, fromSeq, to),
+        advanceAndRead: async (s, fromSeq, to, limit) => {
+          combined += 1;
+          return await advanceAndRead(s, fromSeq, to, limit);
+        },
+      };
+      const result = await relayShard({
+        outbox,
+        shard,
+        stream,
+        send: batch => sink.send(batch),
+      });
+      expect(result).toEqual({ status: 'drained', sent: total });
+    });
+    expect(combined).toBe(1);
+    expect(sink.batches.map(batch => batch.events.length)).toEqual([AUDIT_BATCH_MAX_EVENTS, 1]);
+    expect(sink.events).toEqual(expected.rows.map(row => row.event_id));
+    const watermark = await owner.query<{ last_seq: bigint }>(
+      'SELECT last_seq FROM uts.audit_relay_watermarks WHERE shard = $1',
+      [shard]
+    );
+    expect(watermark.rows[0].last_seq).toBe(BigInt(before + total));
   }, 35_000);
 });

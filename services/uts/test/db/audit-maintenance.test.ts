@@ -1,10 +1,17 @@
 import { AUDIT_BATCH_MAX_EVENTS } from '@kilocode/sts-contracts';
 import type pg from 'pg';
-import { IdentityStore } from '../../src/db/client';
+import { IdentityStore, TRANSACTION_LOCK_TIMEOUT } from '../../src/db/client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { UNRELAYED_AGE, maintainRows } from '../../src/audit/outbox';
-import { RELAY_READ, TestDatabase, auditEvent, insertAudit, sqlStateOf } from './harness';
+import {
+  ADVANCE_AND_READ,
+  RELAY_READ,
+  TestDatabase,
+  auditEvent,
+  insertAudit,
+  sqlStateOf,
+} from './harness';
 
 /**
  * Partition maintenance and the relay read at volume (design section 8.1). The database holds an
@@ -53,6 +60,10 @@ const TODAY_PARTITION = partitionFor(0);
 /** `(txid, id) > (last_txid, last_id)`, as EXPLAIN prints it inside an index condition. */
 const ROW_COMPARISON =
   /ROW\((\w+\.)?txid, (\w+\.)?id\) > ROW\(watermark(?:_\d+)?\.last_txid, watermark(?:_\d+)?\.last_id\)/;
+
+/** The same comparison when the watermark comes from the combined advance-and-read statement. */
+const ADVANCE_ROW_COMPARISON =
+  /ROW\((\w+\.)?txid, (\w+\.)?id\) > ROW\((?:moved|readable)(?:_\d+)?\.last_txid, (?:moved|readable)(?:_\d+)?\.last_id\)/;
 
 const PlanNodeSchema: z.ZodType<PlanNode> = z.lazy(() =>
   z.looseObject({
@@ -263,6 +274,84 @@ describe('audit reads at volume', () => {
       `unrelayed age over ${scans.length} partitions, ${OLD_ROWS} relayed rows: ${executionMs} ms`
     );
   });
+
+  it('advance the watermark and read the next batch through every partition index', async () => {
+    const shard = 4;
+    const relay = await db.connect('uts_app_a');
+    const target = await vi.waitFor(
+      async () => {
+        const result = await owner.query<{
+          from_seq: string;
+          to_seq: string;
+          txid: string;
+          id: string;
+          final: boolean;
+        }>(
+          `SELECT watermark.last_seq::text AS from_seq,
+                  (watermark.last_seq + ${AUDIT_BATCH_MAX_EVENTS})::text AS to_seq,
+                  event.txid::text AS txid, event.id::text AS id,
+                  event.txid < pg_snapshot_xmin(pg_current_snapshot()) AS final
+           FROM uts.audit_relay_watermarks AS watermark
+           CROSS JOIN LATERAL (
+             SELECT candidate.txid, candidate.id
+             FROM uts.audit_events AS candidate
+             WHERE candidate.shard = watermark.shard
+               AND (candidate.txid, candidate.id) > (watermark.last_txid, watermark.last_id)
+             ORDER BY candidate.txid, candidate.id
+             OFFSET ${AUDIT_BATCH_MAX_EVENTS - 1} LIMIT 1
+           ) AS event
+           WHERE watermark.shard = $1`,
+          [shard]
+        );
+        const row = result.rows[0];
+        expect(row?.final).toBe(true);
+        if (row === undefined) throw new Error('no target row for the watermark advance');
+        return row;
+      },
+      { timeout: 30_000, interval: 100 }
+    );
+    await relay.query('SET plan_cache_mode = force_generic_plan');
+    await relay.query(
+      `PREPARE advance_and_read(text, smallint, xid8, bigint, bigint, bigint, integer) AS ${ADVANCE_AND_READ}`
+    );
+    try {
+      const { nodes, executionMs } = await explain(
+        relay,
+        `EXECUTE advance_and_read('${TRANSACTION_LOCK_TIMEOUT}', ${shard}, '${target.txid}', ${target.id}, ${target.to_seq}, ${target.from_seq}, ${AUDIT_BATCH_MAX_EVENTS})`
+      );
+      const scans = nodes.filter(node => node['Relation Name']?.startsWith('audit_events_'));
+      const expectedPartitions = await partitions();
+      const byPartition = new Map<string, PlanNode[]>();
+      for (const scan of scans) {
+        const rel = scan['Relation Name'] ?? '';
+        const list = byPartition.get(rel) ?? [];
+        list.push(scan);
+        byPartition.set(rel, list);
+        expect(['Index Scan', 'Index Only Scan']).toContain(scan['Node Type']);
+        expect(scan['Index Name']).toBe(`${rel}_shard_txid_id_idx`);
+        expect(scan['Index Cond']).toMatch(ADVANCE_ROW_COMPARISON);
+      }
+      expect([...byPartition.keys()].sort()).toEqual(expectedPartitions);
+      for (const partition of expectedPartitions) {
+        const types = (byPartition.get(partition) ?? []).map(scan => scan['Node Type']).sort();
+        expect(types).toEqual(['Index Only Scan', 'Index Scan']);
+      }
+      const relayed = scans.filter(scan => scan['Relation Name'] === OLD_PARTITION);
+      expect(relayed.length).toBeGreaterThan(0);
+      for (const scan of relayed) expect(scan['Actual Rows']).toBe(0);
+      const moved = await owner.query<{ last_seq: bigint }>(
+        'SELECT last_seq FROM uts.audit_relay_watermarks WHERE shard = $1',
+        [shard]
+      );
+      expect(moved.rows[0].last_seq).toBe(BigInt(target.to_seq));
+      console.info(
+        `advance-and-read (generic plan) over ${OLD_ROWS} relayed rows: ${executionMs} ms`
+      );
+    } finally {
+      await relay.query('DEALLOCATE advance_and_read');
+      await relay.query('RESET plan_cache_mode');
+    }
+  }, 35_000);
 });
 
 describe('expired DPoP proofs at volume', () => {

@@ -4,12 +4,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import { maintainAttestationRows } from '../attest/statements';
 import { maintainSignInRows } from '../bff/session-maintenance';
-import {
-  DEFAULT_STATEMENT_TIMEOUT,
-  IdentityStoreError,
-  TRANSACTION_LOCK_TIMEOUT,
-  type IdentityStore,
-} from '../db/client';
+import { IdentityStoreError, TRANSACTION_LOCK_TIMEOUT, type IdentityStore } from '../db/client';
 
 import { auditEvents, auditRelayWatermarks } from '../db/schema';
 import { maintainOAuthRows, maintainThirdPartyClients } from '../grants/maintenance';
@@ -83,6 +78,95 @@ function relayReadWithWaiting(shard: number | SQL, limit: number | SQL) {
 
 export const RELAY_READ = new PgDialect().sqlToQuery(
   relayReadWithWaiting(sql.raw('$1'), sql.raw('$2'))
+).sql;
+
+/**
+ * The relay's watermark advance and next batch read in one autocommit statement. The watermark
+ * read drives the `LATERAL` batch read, so its row comparison is the index condition on every
+ * partition's (`shard`, `txid`, `id`) index and the read never touches a relayed row
+ * (`test/db/audit-maintenance.test.ts` checks the plan). `ADVANCE_AND_READ` below is this exact
+ * statement with placeholders: `$1` the lock timeout, `$2` the shard, `$3`-`$5` the target
+ * watermark, `$6` the sequence number the move starts from, and `$7` the batch size.
+ *
+ * `lock_timeout` is armed when the lock wait begins, so setting it in the same statement bounds
+ * the watermark update. `statement_timeout` is not set here: PostgreSQL arms it when a statement
+ * starts, so an in-statement `set_config` would only affect later statements; the login roles
+ * default it to 5 s (`migrations/0000_roles.sql`).
+ */
+function advanceAndReadStatement(
+  lockTimeout: string | SQL,
+  shard: number | SQL,
+  fromSeq: string | SQL,
+  to: { txid: string | SQL; id: string | SQL; seq: string | SQL },
+  limit: number | SQL
+) {
+  return sql`
+  WITH bounded AS MATERIALIZED (
+    SELECT pg_catalog.set_config('lock_timeout', ${lockTimeout}, true) AS lock_timeout
+  ),
+  cur AS MATERIALIZED (
+    SELECT shard, last_seq, pg_snapshot_xmin(pg_current_snapshot()) AS horizon
+    FROM ${auditRelayWatermarks}
+    WHERE shard = ${shard}
+  ),
+  target AS (
+    SELECT ${to.txid}::xid8 AS txid, ${to.id}::bigint AS id, ${to.seq}::bigint AS seq
+  ),
+  moved AS (
+    UPDATE ${auditRelayWatermarks} AS watermark
+    SET last_txid = target.txid, last_id = target.id, last_seq = target.seq
+    FROM bounded, cur, target
+    WHERE watermark.shard = cur.shard
+      AND watermark.last_seq = ${fromSeq}
+      AND target.txid < cur.horizon
+    RETURNING watermark.shard, watermark.last_txid, watermark.last_id, watermark.last_seq
+  ),
+  readable AS (
+    SELECT moved.shard, moved.last_txid, moved.last_id, moved.last_seq AS moved_seq,
+      event.id, event.txid, event.event
+    FROM moved
+    LEFT JOIN LATERAL (
+      SELECT candidate.id, candidate.txid, candidate.event
+      FROM ${auditEvents} AS candidate
+      WHERE candidate.shard = moved.shard
+        AND (candidate.txid, candidate.id) > (moved.last_txid, moved.last_id)
+        AND candidate.txid < pg_snapshot_xmin(pg_current_snapshot())
+      ORDER BY candidate.txid, candidate.id
+      LIMIT ${limit}
+    ) AS event ON true
+  )
+  SELECT
+    cur.last_seq AS current_seq,
+    cur.horizon,
+    readable.moved_seq,
+    readable.id,
+    readable.txid,
+    readable.event,
+    CASE WHEN readable.id IS NOT NULL THEN false
+    WHEN readable.last_txid IS NULL THEN false
+    ELSE (
+      SELECT waiting_candidate.id
+      FROM ${auditEvents} AS waiting_candidate
+      WHERE waiting_candidate.shard = readable.shard
+        AND (waiting_candidate.txid, waiting_candidate.id) > (readable.last_txid, readable.last_id)
+      ORDER BY waiting_candidate.txid, waiting_candidate.id
+      LIMIT 1
+    ) IS NOT NULL
+    END AS waiting_behind_horizon
+  FROM (SELECT 1) AS anchor
+  LEFT JOIN cur ON true
+  LEFT JOIN readable ON true
+  ORDER BY readable.txid, readable.id`;
+}
+
+export const ADVANCE_AND_READ = new PgDialect().sqlToQuery(
+  advanceAndReadStatement(
+    sql.raw('$1'),
+    sql.raw('$2'),
+    sql.raw('$6'),
+    { txid: sql.raw('$3'), id: sql.raw('$4'), seq: sql.raw('$5') },
+    sql.raw('$7')
+  )
 ).sql;
 
 const CombinedWaitingSchema = z.looseObject({ waiting_behind_horizon: z.boolean() });
@@ -235,17 +319,18 @@ export function identityStoreOutbox(store: IdentityStore): AuditOutbox {
     },
     async advance(shard: number, fromSeq: bigint, to: ShardWatermark): Promise<boolean> {
       // One autocommit statement keeps the 1 s `lock_timeout` bound on the watermark row without a
-      // BEGIN/COMMIT pair on Hyperdrive. `bounded` is MATERIALIZED so it runs before the update is
-      // planned into the join; `cur` snapshots the watermark and horizon for classification, and
-      // the conditional `UPDATE` rechecks `last_seq` on the locked row version itself, so a
-      // concurrent move still loses the compare-and-set. The guard trigger also checks the horizon,
-      // exact row count and forward tuple against the row, even for direct SQL and older callers.
+      // BEGIN/COMMIT pair on Hyperdrive; the lock timer is armed when a lock wait begins, so
+      // `bounded` bounds the update. The statement runs under the login role's default 5 s
+      // `statement_timeout` (`migrations/0000_roles.sql`): an in-statement `set_config` would only
+      // affect later statements. `bounded` is MATERIALIZED so it runs before the update is planned
+      // into the join; `cur` snapshots the watermark and horizon for classification, and the
+      // conditional `UPDATE` rechecks `last_seq` on the locked row version itself, so a concurrent
+      // move still loses the compare-and-set. The guard trigger also checks the horizon, exact row
+      // count and forward tuple against the row, even for direct SQL and older callers.
       const { rows } = await store.drizzle(db =>
         db.execute<AdvanceRow>(sql`
         WITH bounded AS MATERIALIZED (
-          SELECT
-            pg_catalog.set_config('lock_timeout', ${TRANSACTION_LOCK_TIMEOUT}, true) AS lock_timeout,
-            pg_catalog.set_config('statement_timeout', ${DEFAULT_STATEMENT_TIMEOUT}, true) AS statement_timeout
+          SELECT pg_catalog.set_config('lock_timeout', ${TRANSACTION_LOCK_TIMEOUT}, true) AS lock_timeout
         ),
         cur AS MATERIALIZED (
           SELECT last_seq, pg_snapshot_xmin(pg_current_snapshot()) AS horizon
@@ -285,63 +370,15 @@ export function identityStoreOutbox(store: IdentityStore): AuditOutbox {
       // actually moved. The LATERAL read keeps `RELAY_READ`'s (shard, txid, id) index condition and
       // horizon check.
       const { rows } = await store.drizzle(db =>
-        db.execute<AdvanceAndReadRow>(sql`
-        WITH bounded AS MATERIALIZED (
-          SELECT
-            pg_catalog.set_config('lock_timeout', ${TRANSACTION_LOCK_TIMEOUT}, true) AS lock_timeout,
-            pg_catalog.set_config('statement_timeout', ${DEFAULT_STATEMENT_TIMEOUT}, true) AS statement_timeout
-        ),
-        cur AS MATERIALIZED (
-          SELECT last_seq, pg_snapshot_xmin(pg_current_snapshot()) AS horizon
-          FROM ${auditRelayWatermarks}
-          WHERE shard = ${shard}
-        ),
-        moved AS (
-          UPDATE ${auditRelayWatermarks} AS watermark
-          SET last_txid = ${to.txid.toString()}::xid8, last_id = ${to.id.toString()}, last_seq = ${to.seq.toString()}
-          FROM bounded
-          WHERE watermark.shard = ${shard}
-            AND watermark.last_seq = ${fromSeq.toString()}
-            AND ${to.txid.toString()}::xid8 < pg_snapshot_xmin(pg_current_snapshot())
-          RETURNING watermark.last_txid, watermark.last_id, watermark.last_seq
-        ),
-        readable AS (
-          SELECT moved.last_txid, moved.last_id, moved.last_seq AS moved_seq,
-            event.id, event.txid, event.event
-          FROM moved
-          LEFT JOIN LATERAL (
-            SELECT candidate.id, candidate.txid, candidate.event
-            FROM ${auditEvents} AS candidate
-            WHERE candidate.shard = ${shard}
-              AND (candidate.txid, candidate.id) > (moved.last_txid, moved.last_id)
-              AND candidate.txid < pg_snapshot_xmin(pg_current_snapshot())
-            ORDER BY candidate.txid, candidate.id
-            LIMIT ${limit}
-          ) AS event ON true
+        db.execute<AdvanceAndReadRow>(
+          advanceAndReadStatement(
+            TRANSACTION_LOCK_TIMEOUT,
+            shard,
+            fromSeq.toString(),
+            { txid: to.txid.toString(), id: to.id.toString(), seq: to.seq.toString() },
+            limit
+          )
         )
-        SELECT
-          cur.last_seq AS current_seq,
-          cur.horizon,
-          readable.moved_seq,
-          readable.id,
-          readable.txid,
-          readable.event,
-          CASE WHEN readable.id IS NOT NULL THEN false
-          WHEN readable.last_txid IS NULL THEN false
-          ELSE (
-            SELECT waiting_candidate.id
-            FROM ${auditEvents} AS waiting_candidate
-            WHERE waiting_candidate.shard = ${shard}
-              AND (waiting_candidate.txid, waiting_candidate.id) > (readable.last_txid, readable.last_id)
-            ORDER BY waiting_candidate.txid, waiting_candidate.id
-            LIMIT 1
-          ) IS NOT NULL
-          END AS waiting_behind_horizon
-        FROM (SELECT 1) AS anchor
-        LEFT JOIN cur ON true
-        LEFT JOIN readable ON true
-        ORDER BY readable.txid, readable.id
-      `)
       );
       const parsed = rows.map(row => AdvanceAndReadRowSchema.parse(row));
       const first = parsed[0];

@@ -116,6 +116,8 @@ export type OrganizationSsoRow = {
   workosOrganizationId?: string | null;
   /** The WorkOS organization the row's parent binds, when the loader read it. */
   parentWorkosOrganizationId?: string | null;
+  /** The live authorities of every domain this row claims, when the loader preloaded them. */
+  domainAuthorities?: SsoAuthorityRow[];
 };
 
 /**

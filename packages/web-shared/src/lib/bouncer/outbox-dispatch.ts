@@ -54,22 +54,22 @@ export type DurableOutboxConfig<Row extends OutboxRow, Body> = {
     deleteClaimed(database: Database, input: Claim): Promise<boolean>;
     purgeExpired(database: Database, limit: number): Promise<PurgeResult>;
   };
-  parsePayload(payload: unknown): Body | null;
-  deliver(body: Body, source: Source): Promise<BouncerDeliveryResult>;
+  parsePayload: (payload: unknown) => Body | null;
+  deliver: (body: Body, source: Source) => Promise<BouncerDeliveryResult>;
   /** Event slug used in log messages, e.g. "usage-event". */
   eventName: string;
-  logFields(row: Row, source: Source): Record<string, unknown>;
+  logFields: (row: Row, source: Source) => Record<string, unknown>;
   /** Supplying `logInfo` logs successful deliveries and skipped delivery marks. */
   logInfo?: Log;
   logWarning: Log;
   logError: Log;
   /** Logs a retry failure before the mark so a mark error cannot hide the transport error. */
-  logRetryFailure(row: Row, source: Source, error: string): void;
+  logRetryFailure: (row: Row, source: Source, error: string) => void;
   /** Also logs exhaustion with `logError` when the retry mark reaches the attempt cap. */
   logRetryExhausted?: boolean;
   /** Groups rows into sequential lanes drained concurrently; `orderRows` sets lane order. */
-  laneKey?(row: Row): string;
-  orderRows?(rows: Row[]): Row[];
+  laneKey?: (row: Row) => string;
+  orderRows?: (rows: Row[]) => Row[];
 };
 
 /**
@@ -179,9 +179,11 @@ export async function dispatchDurableOutboxPass<Row extends OutboxRow, Body>(
     if (claimed.length === 0) break;
     claimedTotal += claimed.length;
     remaining -= claimed.length;
-    if (config.laneKey) {
+    const laneKey = config.laneKey;
+    if (laneKey) {
       await dispatchLaneBatch(claimed, {
         config,
+        laneKey,
         counts,
         budgetMs,
         startedAt,
@@ -211,6 +213,7 @@ async function dispatchLaneBatch<Row extends OutboxRow, Body>(
   claimed: Row[],
   context: {
     config: DurableOutboxConfig<Row, Body>;
+    laneKey: (row: Row) => string;
     counts: Record<Outcome, number>;
     budgetMs: number;
     startedAt: number;
@@ -218,12 +221,12 @@ async function dispatchLaneBatch<Row extends OutboxRow, Body>(
     stoppedPayers: Set<string>;
   }
 ): Promise<void> {
-  const { config, counts, budgetMs, startedAt, concurrency, stoppedPayers } = context;
+  const { config, laneKey, counts, budgetMs, startedAt, concurrency, stoppedPayers } = context;
   const { eventName, logFields, logWarning, logError } = config;
   const ordered = config.orderRows ? config.orderRows(claimed) : claimed;
   const lanesByPayer = new Map<string, Row[]>();
   for (const row of ordered) {
-    const key = config.laneKey!(row);
+    const key = laneKey(row);
     const lane = lanesByPayer.get(key);
     if (lane) lane.push(row);
     else lanesByPayer.set(key, [row]);

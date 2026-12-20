@@ -1464,6 +1464,68 @@ describe('revocation feed shapes', () => {
     await expect(failing.feed.lists([THUMBPRINT], signal)).rejects.toThrow('HTTP 503');
   });
 
+  it('splits batched HTTPS list bytes on newlines without UTF-8 round-tripping', async () => {
+    const signal = new AbortController().signal;
+    const otherHash = 'B'.repeat(43);
+    const thirdHash = 'C'.repeat(43);
+    const utf8A = new TextEncoder().encode('{"sign":"café-😀-日本語"}');
+    const utf8B = new TextEncoder().encode('{"n":1}');
+    const joined = new Uint8Array(utf8A.byteLength + 1 + utf8B.byteLength);
+    joined.set(utf8A, 0);
+    joined[utf8A.byteLength] = 0x0a;
+    joined.set(utf8B, utf8A.byteLength + 1);
+
+    const decode = vi.spyOn(TextDecoder.prototype, 'decode');
+    const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+    try {
+      const batch = httpsFeedSources('https://feed.example', async () => new Response(joined));
+      const lists = await batch.feed.lists([THUMBPRINT, otherHash], signal);
+      // Multi-byte UTF-8 payloads are preserved byte-for-byte as zero-copy views over the
+      // single capped response buffer, with no TextDecoder/TextEncoder pass.
+      expect(lists.map(list => Array.from(list))).toEqual([Array.from(utf8A), Array.from(utf8B)]);
+      expect(lists[0]?.buffer).toBe(lists[1]?.buffer);
+      expect(lists[0]?.byteOffset).toBe(0);
+      expect(lists[1]?.byteOffset).toBe(utf8A.byteLength + 1);
+      expect(decode).not.toHaveBeenCalled();
+      expect(encode).not.toHaveBeenCalled();
+    } finally {
+      decode.mockRestore();
+      encode.mockRestore();
+    }
+
+    const listFor = (body: string, hashes: readonly string[] = [THUMBPRINT]) =>
+      httpsFeedSources('https://feed.example', async () => new Response(body)).feed.lists(
+        hashes,
+        signal
+      );
+    // An empty answer for one hash is a malformed list, not a missing one.
+    await expect(listFor('')).rejects.toThrow('feed lists answer is malformed');
+    // Leading and consecutive newlines leave empty segments when the count matches.
+    await expect(listFor('\nfoo', [THUMBPRINT, otherHash])).rejects.toThrow(
+      'feed lists answer is malformed'
+    );
+    await expect(listFor('a\n\nb', [THUMBPRINT, otherHash, thirdHash])).rejects.toThrow(
+      'feed lists answer is malformed'
+    );
+    // A trailing newline adds an excess segment, as do fewer or extra lines.
+    await expect(listFor('foo\nbar\n', [THUMBPRINT, otherHash])).rejects.toThrow(
+      'feed lists answered the wrong number of lists'
+    );
+    await expect(listFor('{}', [THUMBPRINT, otherHash])).rejects.toThrow(
+      'feed lists answered the wrong number of lists'
+    );
+    // The line count check wins over per-line content errors.
+    await expect(listFor('null\nextra')).rejects.toThrow(
+      'feed lists answered the wrong number of lists'
+    );
+    // An exact 4-byte "null" segment is not_found; any other bytes are a list.
+    await expect(listFor('null')).rejects.toThrow('feed list not_found');
+    await expect(listFor('a\nnull', [THUMBPRINT, otherHash])).rejects.toThrow(
+      'feed list not_found'
+    );
+    expect(Array.from((await listFor('nullx'))[0] ?? [])).toEqual([0x6e, 0x75, 0x6c, 0x6c, 0x78]);
+  });
+
   it('cancels sibling HTTPS reads and stops queued reads when a fallback batch fails', async () => {
     const signal = new AbortController().signal;
     const hashes = Array.from({ length: 6 }, (_, index) => `${String(index)}${'A'.repeat(42)}`);

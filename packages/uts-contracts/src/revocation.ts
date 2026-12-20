@@ -693,13 +693,6 @@ function supportsLists(binding: FeedReaderBinding): binding is FeedReaderBinding
   return typeof binding.lists === 'function';
 }
 
-const feedUtf8Encoder = new TextEncoder();
-
-/** The UTF-8 bytes of `text` in a fresh `ArrayBuffer`-backed array. */
-function encodeFeedUtf8(text: string): Uint8Array<ArrayBuffer> {
-  return new Uint8Array(feedUtf8Encoder.encode(text));
-}
-
 /**
  * One port set per binding object in this isolate. Every verifier and gate a Worker builds from
  * the same `env.UTS_FEED` then receives the same `{ jwks, feed, bootstrap }` objects, so
@@ -979,19 +972,35 @@ export function httpsFeedSources(feedOrigin: string, fetcher: FeedFetch): UtsFee
     }
     if (response.status !== 200) return await rejectNonOk(response);
     const bytes = await readCapped(response, BATCH_RESPONSE_LIMIT);
-    const lines = new TextDecoder().decode(bytes).split('\n');
-    if (lines.length !== hashes.length) {
+    // Count the newline-delimited segments first, so a wrong line count keeps precedence
+    // over per-line content errors and an excess answer fails before it is examined.
+    let start = 0;
+    let lineCount = 0;
+    for (;;) {
+      lineCount += 1;
+      if (lineCount > hashes.length) {
+        throw new Error('feed lists answered the wrong number of lists');
+      }
+      const newline = bytes.indexOf(0x0a, start);
+      if (newline === -1) break;
+      start = newline + 1;
+    }
+    if (lineCount !== hashes.length) {
       throw new Error('feed lists answered the wrong number of lists');
     }
     const lists: Uint8Array<ArrayBuffer>[] = [];
-    for (const line of lines) {
-      if (line === 'null') throw new Error('feed list not_found');
-      if (line.length === 0) throw new Error('feed lists answer is malformed');
-      const list = encodeFeedUtf8(line);
+    start = 0;
+    for (let index = 0; index < hashes.length; index++) {
+      const newline = bytes.indexOf(0x0a, start);
+      const end = newline === -1 ? bytes.byteLength : newline;
+      const list = bytes.subarray(start, end);
+      if (isNullLine(list)) throw new Error('feed list not_found');
+      if (list.byteLength === 0) throw new Error('feed lists answer is malformed');
       if (list.byteLength > UTS_FEED_LIST_BODY_LIMIT) {
         throw new Error('feed list exceeds the list body limit');
       }
       lists.push(list);
+      start = end + 1;
     }
     return lists;
   }
@@ -1048,6 +1057,16 @@ export function httpsFeedSources(feedOrigin: string, fetcher: FeedFetch): UtsFee
       };
     },
   };
+}
+
+function isNullLine(bytes: Uint8Array): boolean {
+  return (
+    bytes.byteLength === 4 &&
+    bytes[0] === 0x6e &&
+    bytes[1] === 0x75 &&
+    bytes[2] === 0x6c &&
+    bytes[3] === 0x6c
+  );
 }
 
 const BASE64URL_TEXT_DECODER = new TextDecoder();

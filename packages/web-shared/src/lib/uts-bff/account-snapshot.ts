@@ -37,7 +37,10 @@ import {
   type DrizzleConnection,
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import {
+  hasPunycodeLabel,
+  normalizeSsoDomain,
+} from '@kilocode/app-shared/organizations/sso-domain';
 import {
   getDeliveredEmailAddress,
   getLowerDomainFromEmail,
@@ -867,6 +870,7 @@ async function readSnapshotRows(
     if (
       normalized !== null &&
       normalized === domain &&
+      !hasPunycodeLabel(domain) &&
       ASCII_SSO_DOMAIN.test(domain) &&
       sqlDomainByUser.get(userId) === domain
     ) {

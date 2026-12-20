@@ -13,6 +13,7 @@ import {
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { AccountImportRequestSchema, UTS_WEB_MIRROR_PASSKEY_LIMIT } from '@kilocode/uts-contracts';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { Client, db } from '@kilocode/web-shared/lib/drizzle';
@@ -57,6 +58,34 @@ it('only enables the configured user on the production deployment and target', (
       VERCEL_TARGET_ENV: 'production',
     })
   ).toBe(false);
+});
+
+it('resolves a punycode email domain against a legacy unicode SSO claim through the live resolver', async () => {
+  const suffix = randomUUID().slice(0, 8);
+  const unicodeDomain = `legacy-${suffix}.münchen.test`;
+  const canonicalDomain = normalizeSsoDomain(unicodeDomain);
+  if (canonicalDomain === null) throw new Error('Expected a valid IDN fixture');
+  const [organization] = await db
+    .insert(organizations)
+    .values({ name: `Legacy IDN SSO ${suffix}` })
+    .returning();
+  const user = await insertTestUserAndGoogleAuth({
+    google_user_email: `member-${suffix}@${canonicalDomain}`,
+    hosted_domain: canonicalDomain,
+  });
+  try {
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: unicodeDomain,
+    });
+    await expect(loadUtsAccountSnapshot(user.id)).resolves.toEqual({
+      outcome: 'unsupported_snapshot',
+      reason: 'sso_domain_required',
+    });
+  } finally {
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+    await db.delete(organizations).where(eq(organizations.id, organization.id));
+  }
 });
 
 it('reads one snapshot from Web and preserves mailbox spelling, verified subjects and passkey fields', async () => {

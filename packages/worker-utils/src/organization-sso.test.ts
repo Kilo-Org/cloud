@@ -186,6 +186,32 @@ describe('the interactive organization SSO admission', () => {
     ).resolves.toBe(false);
   });
 
+  it('resolves a legacy stored unicode claim through its canonical A-label', async () => {
+    const unicodeDomain = 'legacy-idn.münchen.test';
+    await expect(
+      findEffectiveOrganizationSsoStatus(
+        fakeDb([
+          [
+            organizationRow({
+              domains: [unicodeDomain],
+              workosOrganizationId: 'org_workos',
+            }),
+          ],
+          [
+            {
+              id: ORG,
+              domain: unicodeDomain,
+              matchedDomain: unicodeDomain,
+              parentOrganizationId: null,
+              workosOrganizationId: 'org_workos',
+            },
+          ],
+        ]),
+        ORG
+      )
+    ).resolves.toBe('required');
+  });
+
   it('resolves the organization policy and its live authorities in one query', async () => {
     const authority = {
       id: ORG,

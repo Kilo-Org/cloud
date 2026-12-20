@@ -41,6 +41,7 @@ import {
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
+import { normalizeSsoDomain } from '@kilocode/web-shared/lib/organizations/company-domain';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   WorkOsOrganizationLinkError,
@@ -892,6 +893,29 @@ describe('organization SSO router', () => {
       await expect(readSsoDomains(claimant.id)).resolves.toEqual([]);
     });
 
+    test('refuses the canonical A-label when a soft-deleted organization holds its legacy U-label row', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const suffix = crypto.randomUUID().slice(0, 8);
+      const unicodeDomain = `legacy-${suffix}.münchen.test`;
+      const canonicalDomain = normalizeSsoDomain(unicodeDomain);
+      if (canonicalDomain === null) throw new Error('Expected a valid IDN fixture');
+      const retired = await createSsoOrganization('Retired IDN Domain Organization', unicodeDomain);
+      await db
+        .update(organizations)
+        .set({ deleted_at: new Date().toISOString() })
+        .where(eq(organizations.id, retired.id));
+      const claimant = await createSsoOrganization('Retired IDN Claimant', null, false);
+
+      await expect(
+        caller.organizations.sso.addSsoDomain({
+          organizationId: claimant.id,
+          domain: canonicalDomain,
+        })
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+      await expect(readSsoDomains(claimant.id)).resolves.toEqual([]);
+    });
+
     test('refuses a domain beyond the UTS cap of 100', async () => {
       const caller = await createSessionCallerForUser(admin.id);
       const target = await createSsoOrganization('Capped Domain Organization', null);
@@ -1042,6 +1066,29 @@ describe('organization SSO router', () => {
 
       await expect(readSsoDomains(target.id)).resolves.toEqual([]);
       await expect(readDomainAudits(target.id)).resolves.toEqual([]);
+    });
+
+    test('removes a legacy stored unicode row addressed by its canonical A-label', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const suffix = crypto.randomUUID().slice(0, 8);
+      const unicodeDomain = `legacy-removal-${suffix}.münchen.test`;
+      const canonicalDomain = normalizeSsoDomain(unicodeDomain);
+      if (canonicalDomain === null) throw new Error('Expected a valid IDN fixture');
+      const target = await createSsoOrganization('Legacy IDN Removal Organization', unicodeDomain);
+
+      await caller.organizations.sso.removeSsoDomain({
+        organizationId: target.id,
+        domain: canonicalDomain,
+      });
+
+      await expect(readSsoDomains(target.id)).resolves.toEqual([]);
+      await expect(readDomainAudits(target.id)).resolves.toEqual([
+        {
+          action: 'organization.sso.remove_domain',
+          actor_id: admin.id,
+          message: `Removed SSO domain ${canonicalDomain}`,
+        },
+      ]);
     });
 
     test('removes a backfilled value that fails domain validation', async () => {

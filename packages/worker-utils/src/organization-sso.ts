@@ -13,7 +13,10 @@ import {
   type SsoAuthorityRow,
   type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import {
+  normalizeSsoDomain,
+  ssoDomainLookupCandidates,
+} from '@kilocode/app-shared/organizations/sso-domain';
 import { and, eq, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
@@ -36,9 +39,13 @@ async function loadLiveDomainAuthorities(
   db: OrganizationSsoDb,
   domains: readonly string[]
 ): Promise<SsoAuthorityRow[]> {
-  if (domains.length === 0) return [];
+  const lookupDomains = new Set<string>();
+  for (const domain of domains) {
+    for (const candidate of ssoDomainLookupCandidates(domain)) lookupDomains.add(candidate);
+  }
+  if (lookupDomains.size === 0) return [];
 
-  return db
+  const rows = await db
     .select({
       id: organizations.id,
       domain: organization_sso_domains.domain,
@@ -49,8 +56,16 @@ async function loadLiveDomainAuthorities(
     .from(organization_sso_domains)
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
     .where(
-      and(inArray(organization_sso_domains.domain, [...domains]), isNull(organizations.deleted_at))
+      and(
+        inArray(organization_sso_domains.domain, [...lookupDomains]),
+        isNull(organizations.deleted_at)
+      )
     );
+  return rows.map(row => ({
+    ...row,
+    // Legacy stored U-label rows bucket under the canonical A-label their callers normalize to.
+    matchedDomain: normalizeSsoDomain(row.domain) ?? row.matchedDomain,
+  }));
 }
 
 export function organizationSsoDomainsSql(organizationId: SQLWrapper) {

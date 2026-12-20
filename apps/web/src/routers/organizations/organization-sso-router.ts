@@ -16,8 +16,12 @@ import { GenerateLinkIntent, OrganizationDomainState } from '@workos-inc/node';
 import * as z from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
-import { and, eq, isNull } from 'drizzle-orm';
-import { OrganizationSSODomainSchema } from '@kilocode/web-shared/lib/organizations/company-domain';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { ssoDomainLookupCandidates } from '@kilocode/app-shared/organizations/sso-domain';
+import {
+  normalizeSsoDomain,
+  OrganizationSSODomainSchema,
+} from '@kilocode/web-shared/lib/organizations/company-domain';
 import {
   type OrganizationSsoConfigView,
   type OrganizationSsoStatusView,
@@ -507,7 +511,29 @@ export const organizationSsoRouter = createTRPCRouter({
           });
         }
 
+        // A legacy row may still hold the Unicode U-label of the canonical domain,
+        // in this organization or another one.
+        const domainCandidates = ssoDomainLookupCandidates(domain);
+        const equivalentRows = domainCandidates.length
+          ? await tx
+              .select({ organizationId: organization_sso_domains.organization_id })
+              .from(organization_sso_domains)
+              .where(inArray(organization_sso_domains.domain, domainCandidates))
+          : [];
+        if (equivalentRows.some(row => row.organizationId !== organizationId)) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'This SSO domain is already assigned to another organization',
+          });
+        }
         const claimedDomains = await readSsoDomains(tx, organizationId);
+        if (
+          claimedDomains.some(
+            claimed => claimed !== domain && normalizeSsoDomain(claimed) === domain
+          )
+        ) {
+          return;
+        }
         if (
           claimedDomains.length >= MAX_SSO_DOMAINS_PER_ORGANIZATION &&
           !claimedDomains.includes(domain)
@@ -619,9 +645,17 @@ export const organizationSsoRouter = createTRPCRouter({
         if (organization.deleted_at) return;
 
         await lockSsoDomainAuthorities(tx, [domain]);
+        // Match legacy stored U-label rows as well as the canonical A-label.
+        const domainCandidates = ssoDomainLookupCandidates(domain);
+        const lookupCandidates = domainCandidates.length > 0 ? domainCandidates : [domain];
         const claimedDomains = await readSsoDomains(tx, organizationId);
-        const remainingDomains = claimedDomains.filter(claimed => claimed !== domain);
-        if (claimedDomains.includes(domain) && remainingDomains.length > 0) {
+        const matchingDomains = claimedDomains.filter(claimed =>
+          lookupCandidates.includes(claimed)
+        );
+        const remainingDomains = claimedDomains.filter(
+          claimed => !lookupCandidates.includes(claimed)
+        );
+        if (matchingDomains.length > 0 && remainingDomains.length > 0) {
           const ineligible = await findIneligibleHumanMembersForSsoDomains(tx, {
             organizationId,
             allowedDomains: remainingDomains,
@@ -634,12 +668,13 @@ export const organizationSsoRouter = createTRPCRouter({
             });
           }
         }
+        if (matchingDomains.length === 0) return;
         const removed = await tx
           .delete(organization_sso_domains)
           .where(
             and(
               eq(organization_sso_domains.organization_id, organizationId),
-              eq(organization_sso_domains.domain, domain)
+              inArray(organization_sso_domains.domain, matchingDomains)
             )
           )
           .returning({ domain: organization_sso_domains.domain });

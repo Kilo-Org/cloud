@@ -62,6 +62,21 @@ describe('ssoAuthorityForUser domain fixtures', () => {
     ).toBe(undefined);
   });
 
+  test('a punycode domain falls back to the live resolver for legacy unicode claims', () => {
+    const punycodeClaim: SsoAuthorityRow = {
+      ...claim,
+      domain: 'xn--mnchen-3ya.de',
+      matchedDomain: 'xn--mnchen-3ya.de',
+    };
+    expect(
+      ssoAuthorityForUser(
+        userWithEmail('someone@xn--mnchen-3ya.de'),
+        [punycodeClaim],
+        'xn--mnchen-3ya.de'
+      )
+    ).toBe(undefined);
+  });
+
   test('no user decides nothing', () => {
     expect(ssoAuthorityForUser(null, [claim], 'acme.example')).toBe(undefined);
   });

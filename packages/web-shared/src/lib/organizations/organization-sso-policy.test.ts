@@ -4,6 +4,7 @@ import { eq, sql } from 'drizzle-orm';
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { admitsSsoPolicy, browserSsoProof } from '@kilocode/app-shared/organizations/sso-policy';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import {
   assertOrganizationSso,
   type EffectiveOrganizationSsoPolicy,
@@ -50,6 +51,38 @@ describe('organization SSO policy', () => {
       await db.delete(organizations).where(eq(organizations.id, organizationId));
     }
     createdOrganizationIds.length = 0;
+  });
+
+  test('resolves a legacy stored unicode claim through its canonical A-label', async () => {
+    const unicodeDomain = 'legacy-idn.münchen.test';
+    const canonicalDomain = normalizeSsoDomain(unicodeDomain);
+    if (canonicalDomain === null) throw new Error('Expected a valid IDN fixture');
+    const organization = await createOrganization({ name: 'Legacy IDN SSO Organization' }, [
+      unicodeDomain,
+    ]);
+    const required = {
+      status: 'required',
+      domain: canonicalDomain,
+      sourceOrganizationId: organization.id,
+      workosOrganizationId: null,
+    } as const;
+
+    await expect(resolveSsoAuthorityForDomain(canonicalDomain)).resolves.toEqual(required);
+    await expect(resolveEffectiveOrganizationSsoPolicy(organization.id)).resolves.toEqual({
+      status: 'required',
+      organizationId: organization.id,
+      source: 'self',
+      sourceOrganizationId: organization.id,
+      domains: [canonicalDomain],
+    });
+    await expect(
+      resolveSsoAuthoritiesForDomains([canonicalDomain, unicodeDomain])
+    ).resolves.toEqual(
+      new Map([
+        [canonicalDomain, required],
+        [unicodeDomain, required],
+      ])
+    );
   });
 
   test('resolves a direct organization SSO policy', async () => {
@@ -573,12 +606,11 @@ describe('organization SSO policy', () => {
     ]);
 
     // PostgreSQL lower() maps the final sigma to σ (example.οσ), while JavaScript maps it to ς
-    // (example.ος). The claim matches the query through the database expression, so it stays
-    // authoritative; bucketing by a JavaScript fold would drop it.
+    // (example.ος). The claim still matches and reports its canonical ASCII A-label.
     const authorities = await resolveSsoAuthoritiesForDomains(['Example.Οσ']);
     expect(authorities.get('Example.Οσ')).toEqual({
       status: 'required',
-      domain: 'example.οσ',
+      domain: 'example.xn--0xai',
       sourceOrganizationId: organization.id,
       workosOrganizationId: null,
     });
@@ -588,7 +620,7 @@ describe('organization SSO policy', () => {
     const organizationId = '00000000-0000-0000-0000-000000000001';
     // PostgreSQL lower() maps the final sigma of 'example.οΣ' to σ, while JavaScript
     // lowercases it to the final ς. The inline read cannot answer for the
-    // JavaScript-normalized domain, so the fallback looks up 'example.ος' directly.
+    // canonical A-label, so the fallback looks up 'example.ος' directly.
     const authorityRow = {
       id: organizationId,
       domain: 'example.ος',
@@ -638,7 +670,7 @@ describe('organization SSO policy', () => {
         organizationId,
         source: 'self',
         sourceOrganizationId: organizationId,
-        domains: ['example.ος'],
+        domains: ['example.xn--0xag'],
         workosOrganizationId: 'org_sso_policy_mixed_case',
       });
       expect(select).toHaveBeenCalledTimes(2);

@@ -1,0 +1,74 @@
+import { describe, expect, it } from 'vitest';
+
+import { hasPunycodeLabel, normalizeSsoDomain, ssoDomainLookupCandidates } from './sso-domain';
+
+describe('normalizeSsoDomain', () => {
+  it('trims and lowercases a bare ASCII domain', () => {
+    expect(normalizeSsoDomain('  ACME.COM  ')).toBe('acme.com');
+  });
+
+  it('canonicalizes Unicode IDNs and their punycode equivalents to the same A-label', () => {
+    const expected = 'xn--mnchen-3ya.de';
+    expect(normalizeSsoDomain('münchen.de')).toBe(expected);
+    expect(normalizeSsoDomain('MÜNCHEN.DE')).toBe(expected);
+    expect(normalizeSsoDomain('xn--mnchen-3ya.de')).toBe(expected);
+    expect(normalizeSsoDomain('Xn--Mnchen-3ya.DE')).toBe(expected);
+  });
+
+  it('canonicalizes non-Latin IDNs and punycode TLDs', () => {
+    expect(normalizeSsoDomain('例え.jp')).toBe('xn--r8jz45g.jp');
+    expect(normalizeSsoDomain('example.xn--p1ai')).toBe('example.xn--p1ai');
+  });
+
+  it('rejects URLs, paths, ports, and malformed domains', () => {
+    expect(normalizeSsoDomain('https://acme.com')).toBeNull();
+    expect(normalizeSsoDomain('acme.com/path')).toBeNull();
+    expect(normalizeSsoDomain('acme.com:443')).toBeNull();
+    expect(normalizeSsoDomain('acme')).toBeNull();
+    expect(normalizeSsoDomain('acme.c')).toBeNull();
+    expect(normalizeSsoDomain('a..com')).toBeNull();
+    expect(normalizeSsoDomain('-acme.com')).toBeNull();
+    expect(normalizeSsoDomain('acme-.com')).toBeNull();
+    expect(normalizeSsoDomain('   ')).toBeNull();
+  });
+
+  it('rejects IPv4 addresses including shorthand and hex forms', () => {
+    expect(normalizeSsoDomain('127.0.0.1')).toBeNull();
+    expect(normalizeSsoDomain('1.23')).toBeNull();
+    expect(normalizeSsoDomain('0x7f.1')).toBeNull();
+  });
+
+  it('rejects invalid punycode and IDNA labels', () => {
+    expect(normalizeSsoDomain('example.xn--')).toBeNull();
+    expect(normalizeSsoDomain('example.xn--p1ai-')).toBeNull();
+    expect(normalizeSsoDomain('\u200d.de')).toBeNull();
+    expect(normalizeSsoDomain('a\u200d.de')).toBeNull();
+  });
+
+  it('rejects domains whose canonical ASCII form exceeds length bounds', () => {
+    const longUnicodeLabel = 'ü'.repeat(60);
+    expect(normalizeSsoDomain(`${longUnicodeLabel}.de`)).toBeNull();
+    const labels = Array.from({ length: 6 }, () => 'ü'.repeat(40));
+    expect(normalizeSsoDomain(`${labels.join('.')}.de`)).toBeNull();
+  });
+
+  it('looks up legacy stored unicode rows alongside the canonical A-label', () => {
+    expect(ssoDomainLookupCandidates('münchen.de').sort()).toEqual(
+      ['münchen.de', 'xn--mnchen-3ya.de'].sort()
+    );
+    expect(ssoDomainLookupCandidates('xn--mnchen-3ya.de').sort()).toEqual(
+      ['münchen.de', 'xn--mnchen-3ya.de'].sort()
+    );
+    expect(ssoDomainLookupCandidates('MÜNCHEN.DE').sort()).toEqual(
+      ['münchen.de', 'xn--mnchen-3ya.de'].sort()
+    );
+    expect(ssoDomainLookupCandidates('acme.com')).toEqual(['acme.com']);
+    expect(ssoDomainLookupCandidates('not a domain')).toEqual([]);
+  });
+
+  it('detects punycode labels for ASCII fast-path fallbacks', () => {
+    expect(hasPunycodeLabel('xn--mnchen-3ya.de')).toBe(true);
+    expect(hasPunycodeLabel('example.xn--p1ai')).toBe(true);
+    expect(hasPunycodeLabel('acme.com')).toBe(false);
+  });
+});

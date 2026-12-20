@@ -21,7 +21,10 @@ import {
   type SsoAuthorityRow,
   type SsoDomainAuthority,
 } from '@kilocode/app-shared/organizations/sso-policy';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import {
+  normalizeSsoDomain,
+  ssoDomainLookupCandidates,
+} from '@kilocode/app-shared/organizations/sso-domain';
 import {
   db,
   type DrizzleConnection,
@@ -93,15 +96,24 @@ async function loadLiveDomainAuthorities(
   domains: readonly string[],
   dbOrTx: DrizzleConnection
 ): Promise<SsoAuthorityRow[]> {
-  if (domains.length === 0) {
+  const lookupDomains = new Set<string>();
+  for (const domain of domains) {
+    for (const candidate of ssoDomainLookupCandidates(domain)) lookupDomains.add(candidate);
+  }
+  if (lookupDomains.size === 0) {
     return [];
   }
 
-  return dbOrTx
+  const rows = await dbOrTx
     .select(domainClaimProjection())
     .from(organization_sso_domains)
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
-    .where(liveDomainClaimPredicate(domains));
+    .where(liveDomainClaimPredicate([...lookupDomains]));
+  return rows.map(row => ({
+    ...row,
+    // Legacy stored U-label rows bucket under the canonical A-label their callers normalize to.
+    matchedDomain: normalizeSsoDomain(row.domain) ?? row.matchedDomain,
+  }));
 }
 
 async function resolveAuthorityForNormalizedDomain(
@@ -173,16 +185,16 @@ export async function resolveSsoAuthoritySnapshotForDomain(
     .from(organization_sso_domains)
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
     .leftJoin(uts_web_authority_versions, organizationStreamVersionJoin())
-    .where(liveDomainClaimPredicate([normalizedDomain]));
+    .where(liveDomainClaimPredicate(ssoDomainLookupCandidates(normalizedDomain)));
 
   const claims: SsoAuthorityRow[] = rows.map(row => ({
     id: row.id,
     domain: row.domain,
-    matchedDomain: row.matchedDomain,
+    matchedDomain: normalizeSsoDomain(row.domain) ?? row.matchedDomain,
     parentOrganizationId: row.parentOrganizationId,
     workosOrganizationId: row.workosOrganizationId,
   }));
-  // Bucket by PostgreSQL's own lowercase, matching `resolveSsoAuthoritiesForDomains`.
+  // Bucket by canonical normalized domain, including legacy stored U-label rows.
   const matches = claims.filter(claim => claim.matchedDomain === normalizedDomain);
   const authority = domainAuthorityFromClaims(normalizedDomain, matches);
   if (authority.status === 'not_required') {
@@ -232,9 +244,8 @@ export async function resolveSsoAuthoritiesForDomains(
   if (rawByNormalized.size === 0) return authorities;
 
   const rows = await loadLiveDomainAuthorities([...rawByNormalized.keys()], dbOrTx);
-  // Bucket by PostgreSQL's own lowercase of the stored domain: the same expression the query
-  // matched with, so a database case mapping that differs from the JavaScript one cannot split
-  // or merge authorities that this read answered for.
+  // Bucket by the canonical normalized domain, so legacy stored U-label rows and their A-label
+  // equivalents share one authority decision.
   const matchesByDomain = new Map<string, SsoAuthorityRow[]>();
   for (const row of rows) {
     const matches = matchesByDomain.get(row.matchedDomain) ?? [];

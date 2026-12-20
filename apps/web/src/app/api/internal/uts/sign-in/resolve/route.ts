@@ -87,6 +87,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import { hasPendingWebAuthorityEffectsSql } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import { loadWebAccountMirror } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
+import { createUtsImportContinuityReader } from '@kilocode/web-shared/lib/uts-bff/account-import-provider-registration';
 import {
   advanceUserAuthorityVersion,
   webAuthorityEnabled,
@@ -1196,9 +1197,10 @@ async function resolve(
     // The copy already accepts what it can (a hold-enrolled account among them) in one read. Only a
     // refusal this live sign-in can improve is worth the write and the second read.
     load: async () => {
+      const readContinuity = createUtsImportContinuityReader();
       let source = await loadWebAccountMirror(
         subject,
-        undefined,
+        readContinuity,
         undefined,
         pendingWorkosRestorationFor === undefined ? undefined : { pendingWorkosRestorationFor }
       );
@@ -1222,7 +1224,7 @@ async function resolve(
         );
         if (proof === 'retry') return { outcome: 'retry' };
         if (proof === 'refused') return { outcome: 'refused', reason: 'mailbox_proof' };
-        if (proof === 'recorded') source = await loadWebAccountMirror(subject);
+        if (proof === 'recorded') source = await loadWebAccountMirror(subject, readContinuity);
       }
       return source;
     },

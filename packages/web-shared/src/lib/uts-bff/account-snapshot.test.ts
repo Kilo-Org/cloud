@@ -29,11 +29,17 @@ import {
   type WebMirrorAccountRead,
   type WebMirrorSnapshotResult,
 } from './account-snapshot';
-import type { UtsImportContinuityReader } from './account-import-provider-registration';
+import {
+  invalidateUtsImportContinuityCache,
+  type UtsImportContinuityReader,
+} from './account-import-provider-registration';
 
 jest.mock('./account-operator', () => ({
   utsAccountOperator: { readImportContinuity: jest.fn() },
 }));
+
+beforeEach(() => invalidateUtsImportContinuityCache());
+afterEach(() => invalidateUtsImportContinuityCache());
 
 it('only enables the configured user on the production deployment and target', () => {
   const env = {
@@ -311,6 +317,7 @@ it('composes live OpenAI registration and production origin with the durable mai
       },
     });
 
+    invalidateUtsImportContinuityCache();
     read.mockResolvedValueOnce({
       status: 'read',
       registrations: { openai: { status: 'mismatch' } },
@@ -320,11 +327,13 @@ it('composes live OpenAI registration and production origin with the durable mai
       reason: 'uts_registration_mismatch',
     });
 
+    invalidateUtsImportContinuityCache();
     read.mockResolvedValueOnce({ status: 'invalid' });
     expect(await loadUtsAccountSnapshot(user.id)).toEqual({
       outcome: 'unsupported_snapshot',
       reason: 'uts_registration_evidence_invalid',
     });
+    invalidateUtsImportContinuityCache();
     read.mockResolvedValueOnce({ status: 'unavailable', retryAfterMs: 2000 });
     expect(await loadUtsAccountSnapshot(user.id)).toEqual({
       outcome: 'temporarily_unavailable',
@@ -398,6 +407,7 @@ it('composes live OpenAI registration and production origin with the durable mai
       },
     });
 
+    invalidateUtsImportContinuityCache();
     const correction = randomUUID();
     read.mockImplementationOnce(async () => {
       await db.insert(uts_mailbox_proof_corrections).values({
@@ -660,6 +670,7 @@ it('copies Apple and LinkedIn rows without a proof when UTS attests Web registra
       snapshot: { verified_identities: expected },
     });
 
+    invalidateUtsImportContinuityCache();
     read.mockResolvedValueOnce({
       status: 'read',
       registrations: { apple, linkedin: { status: 'unattested' } },

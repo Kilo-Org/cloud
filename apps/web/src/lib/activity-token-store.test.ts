@@ -1,9 +1,11 @@
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { canonicalizeStoredActivityTokens } from './activity-token-store';
+import { canonicalizeStoredActivityTokens, widgetRetirementSession } from './activity-token-store';
 
 type StoredRow = {
   id: string;
+  userId: string;
   token: string;
+  kind: 'ios_widget' | 'ios_activity';
   sessionId: string | null;
   grantId: string | null;
   grantRevision: number | null;
@@ -22,16 +24,23 @@ function sqlValues(query: unknown): unknown[] {
   return [];
 }
 
-function fakeTx(rows: StoredRow[]) {
+function fakeTx(rows: StoredRow[], options: { scanLimit?: number } = {}) {
   const stored = rows.map(row => ({ ...row }));
   const deleted: StoredRow[] = [];
   const updates: Array<{ id: string; token: string; operationSequence: number }> = [];
   const events: string[] = [];
+  let selects = 0;
   const tx = {
     select: () => ({
       from: () => ({
         where: () => ({
-          limit: async () => stored,
+          limit: async (limit: number) => {
+            selects += 1;
+            if (selects === 1) {
+              return stored.slice(0, Math.min(limit, options.scanLimit ?? limit));
+            }
+            return stored.filter(row => row.sessionId === null).slice(0, limit);
+          },
         }),
       }),
     }),
@@ -70,6 +79,8 @@ const TOKEN = 'ab'.repeat(32);
 
 function storedRow(values: Partial<StoredRow> & { id: string; token: string }): StoredRow {
   return {
+    userId: 'account-a',
+    kind: 'ios_activity',
     sessionId: null,
     grantId: null,
     grantRevision: null,
@@ -469,6 +480,202 @@ describe('canonicalizeStoredActivityTokens', () => {
     ]);
     expect(deleted).toEqual([]);
     expect(updates).toEqual([{ id: 'session-a-row', token: TOKEN, operationSequence: 0 }]);
+  });
+
+  it('keeps widget rows of different accounts apart when folding widget sessions', async () => {
+    const rows = [
+      storedRow({
+        id: 'retirement-row',
+        userId: 'account-b',
+        kind: 'ios_widget',
+        token: TOKEN,
+        sessionId: widgetRetirementSession('account-b'),
+        retiredAt: '2026-11-28T00:00:02.000Z',
+        operationSequence: 5,
+      }),
+      storedRow({
+        id: 'active-row',
+        userId: 'account-c',
+        kind: 'ios_widget',
+        token: TOKEN.toUpperCase(),
+        grantId: 'grant-c',
+        grantRevision: 3,
+        operationSequence: 1,
+      }),
+    ];
+    const { tx, rows: remaining, deleted } = fakeTx(rows);
+
+    await canonicalizeStoredActivityTokens(tx, TOKEN, {
+      foldWidgetSessions: true,
+      widgetRetirementUserId: 'account-b',
+    });
+
+    expect(deleted).toEqual([]);
+    expect(remaining).toEqual([
+      expect.objectContaining({
+        id: 'retirement-row',
+        sessionId: widgetRetirementSession('account-b'),
+        operationSequence: 5,
+      }),
+      expect.objectContaining({
+        id: 'active-row',
+        token: TOKEN,
+        sessionId: null,
+        operationSequence: 1,
+      }),
+    ]);
+  });
+
+  it('folds session-null widget spellings of different accounts into one canonical row', async () => {
+    const rows = [
+      storedRow({
+        id: 'legacy-row',
+        userId: 'account-a',
+        kind: 'ios_widget',
+        token: TOKEN.toUpperCase(),
+        operationSequence: 4,
+        updatedAt: '2026-11-28T00:00:03.000Z',
+      }),
+      storedRow({
+        id: 'grant-row',
+        userId: 'account-b',
+        kind: 'ios_widget',
+        token: TOKEN,
+        grantId: 'grant-b',
+        grantRevision: 3,
+        operationSequence: 1,
+        updatedAt: '2026-11-28T00:00:01.000Z',
+      }),
+    ];
+    const { tx, rows: remaining, deleted, updates } = fakeTx(rows);
+
+    await canonicalizeStoredActivityTokens(tx, TOKEN, {
+      foldWidgetSessions: true,
+      widgetRetirementUserId: 'account-b',
+    });
+
+    expect(deleted.map(row => row.id)).toEqual(['legacy-row']);
+    expect(remaining).toEqual([
+      expect.objectContaining({
+        id: 'grant-row',
+        userId: 'account-b',
+        token: TOKEN,
+        sessionId: null,
+        operationSequence: 1,
+      }),
+    ]);
+    expect(updates).toEqual([]);
+  });
+
+  it('keeps a null session distinct from an empty session key', async () => {
+    const rows = [
+      storedRow({
+        id: 'null-row',
+        token: TOKEN,
+        sessionId: null,
+        updatedAt: '2026-11-28T00:00:03.000Z',
+      }),
+      storedRow({
+        id: 'empty-row',
+        token: TOKEN.toUpperCase(),
+        sessionId: '',
+        updatedAt: '2026-11-28T00:00:01.000Z',
+      }),
+    ];
+    const { tx, rows: remaining, deleted, updates } = fakeTx(rows);
+
+    await canonicalizeStoredActivityTokens(tx, TOKEN);
+
+    expect(deleted).toEqual([]);
+    expect(remaining).toEqual([
+      expect.objectContaining({ id: 'null-row', token: TOKEN, sessionId: null }),
+      expect.objectContaining({ id: 'empty-row', token: TOKEN, sessionId: '' }),
+    ]);
+    expect(updates).toEqual([{ id: 'empty-row', token: TOKEN, operationSequence: 0 }]);
+  });
+
+  it('does not clear a scoped retirement session while another account holds the pending key', async () => {
+    const rows = [
+      storedRow({
+        id: 'retirement-row',
+        userId: 'account-b',
+        kind: 'ios_widget',
+        token: TOKEN,
+        sessionId: widgetRetirementSession('account-b'),
+        retiredAt: '2026-11-28T00:00:02.000Z',
+        operationSequence: 5,
+      }),
+      storedRow({
+        id: 'active-row',
+        userId: 'account-c',
+        kind: 'ios_widget',
+        token: TOKEN,
+        retiredAt: null,
+        operationSequence: 1,
+      }),
+    ];
+    const { tx, rows: remaining, deleted } = fakeTx(rows);
+
+    await canonicalizeStoredActivityTokens(tx, TOKEN, {
+      foldWidgetSessions: true,
+      widgetRetirementUserId: 'account-b',
+    });
+
+    expect(deleted).toEqual([]);
+    expect(remaining).toEqual([
+      expect.objectContaining({
+        id: 'retirement-row',
+        sessionId: widgetRetirementSession('account-b'),
+      }),
+      expect.objectContaining({
+        id: 'active-row',
+        sessionId: null,
+        retiredAt: null,
+      }),
+    ]);
+  });
+
+  it('does not clear a scoped retirement session when the bounded scan omits a session-null row', async () => {
+    const rows = [
+      storedRow({
+        id: 'retirement-row',
+        userId: 'account-b',
+        kind: 'ios_widget',
+        token: TOKEN,
+        sessionId: widgetRetirementSession('account-b'),
+        retiredAt: '2026-11-28T00:00:02.000Z',
+        operationSequence: 5,
+      }),
+      storedRow({
+        id: 'active-row',
+        userId: 'account-c',
+        kind: 'ios_widget',
+        token: TOKEN,
+        retiredAt: null,
+        operationSequence: 1,
+      }),
+    ];
+    const { tx, rows: remaining, deleted, updates, events } = fakeTx(rows, { scanLimit: 1 });
+
+    await canonicalizeStoredActivityTokens(tx, TOKEN, {
+      foldWidgetSessions: true,
+      widgetRetirementUserId: 'account-b',
+    });
+
+    expect(deleted).toEqual([]);
+    expect(updates).toEqual([]);
+    expect(events).toEqual([]);
+    expect(remaining).toEqual([
+      expect.objectContaining({
+        id: 'retirement-row',
+        sessionId: widgetRetirementSession('account-b'),
+      }),
+      expect.objectContaining({
+        id: 'active-row',
+        sessionId: null,
+        retiredAt: null,
+      }),
+    ]);
   });
 
   it('removes the spelling that lost before renaming the survivor to its canonical token', async () => {

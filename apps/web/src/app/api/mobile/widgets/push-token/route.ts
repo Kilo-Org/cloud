@@ -12,6 +12,7 @@ import { canonicalizeApnsDeviceToken } from '@/lib/apns-device-token';
 import {
   canonicalizeStoredActivityTokens,
   storedActivityTokenMatches,
+  widgetRetirementSession,
 } from '@/lib/activity-token-store';
 
 const bodySchema = z
@@ -23,6 +24,58 @@ const bodySchema = z
     sequence: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   })
   .strict();
+
+type WidgetOwnershipRow = {
+  grantId: string | null;
+  grantRevision: number | null;
+  operationSequence: number;
+  retiredAt: string | null;
+};
+
+function hasNewerGrantRevision(
+  grantRevision: number | null,
+  rowGrantRevision: number | null
+): boolean {
+  if (grantRevision === null) return false;
+  return rowGrantRevision === null || rowGrantRevision < grantRevision;
+}
+
+function rowAllowsClaim(
+  row: WidgetOwnershipRow,
+  grantId: string | null,
+  grantRevision: number | null,
+  sequence: number
+): boolean {
+  if (grantId === null) {
+    return (
+      row.grantId === null &&
+      (row.retiredAt === null
+        ? row.operationSequence <= sequence
+        : row.operationSequence < sequence)
+    );
+  }
+  if (row.grantId === null) return true;
+  if (row.grantId === grantId) {
+    return row.retiredAt === null
+      ? row.operationSequence <= sequence
+      : row.operationSequence < sequence;
+  }
+  return hasNewerGrantRevision(grantRevision, row.grantRevision);
+}
+
+function rowAllowsRetire(
+  row: WidgetOwnershipRow,
+  grantId: string | null,
+  grantRevision: number | null,
+  sequence: number
+): boolean {
+  if (grantId === null) {
+    return row.grantId === null && row.operationSequence <= sequence;
+  }
+  if (row.grantId === grantId) return row.operationSequence <= sequence;
+  if (row.grantId === null) return true;
+  return hasNewerGrantRevision(grantRevision, row.grantRevision);
+}
 
 /** Bounded, widget-only registration. Account and organization come solely from the verified credential. */
 export async function POST(request: NextRequest) {
@@ -99,7 +152,10 @@ export async function POST(request: NextRequest) {
             )
             .limit(1);
           if (foreign) throw new TRPCError({ code: 'CONFLICT' });
-          await canonicalizeStoredActivityTokens(tx, token);
+          await canonicalizeStoredActivityTokens(tx, token, {
+            foldWidgetSessions: true,
+            widgetRetirementUserId: principal.userId,
+          });
           // The lock wait can outlast the deadline; a request that already answered
           // 504 rolls back instead of rebinding the token.
           signal.throwIfAborted();
@@ -146,6 +202,7 @@ export async function POST(request: NextRequest) {
               lte(user_activity_tokens.operation_sequence, sequence)
             )
           : or(
+              isNull(user_activity_tokens.grant_id),
               and(
                 eq(user_activity_tokens.grant_id, grantId),
                 lte(user_activity_tokens.operation_sequence, sequence)
@@ -173,30 +230,88 @@ export async function POST(request: NextRequest) {
           .limit(1);
         if (foreign) {
           signal.throwIfAborted();
-          await tx
-            .update(user_activity_tokens)
-            .set({
-              organization_id: principal.organizationId,
-              grant_id: grantId,
-              grant_revision: grantRevision,
-              grant_expires_at: grantExpiresAt,
-              retired_at: sql`now()`,
-              operation_sequence: sequence,
-              uts_sid: null,
-            })
-            .where(
-              and(
-                storedActivityTokenMatches(token),
-                eq(user_activity_tokens.user_id, principal.userId),
-                eq(user_activity_tokens.kind, 'ios_widget'),
-                canRetire
+          // Fold only this principal's widget spellings; the foreign row stays untouched.
+          const folded = await canonicalizeStoredActivityTokens(tx, token, {
+            userId: principal.userId,
+            kind: 'ios_widget',
+            preserveSpelling: true,
+            foldWidgetSessions: true,
+            widgetRetirementUserId: principal.userId,
+          });
+          signal.throwIfAborted();
+          if (folded > 0) {
+            await tx
+              .update(user_activity_tokens)
+              .set({
+                organization_id: principal.organizationId,
+                grant_id: grantId,
+                grant_revision: grantRevision,
+                grant_expires_at: grantExpiresAt,
+                retired_at: sql`now()`,
+                operation_sequence: sequence,
+                uts_sid: null,
+              })
+              .where(
+                and(
+                  storedActivityTokenMatches(token),
+                  eq(user_activity_tokens.user_id, principal.userId),
+                  eq(user_activity_tokens.kind, 'ios_widget'),
+                  canRetire
+                )
               )
-            );
+              .returning({ id: user_activity_tokens.id });
+            return;
+          }
+          // No principal widget row exists yet: record this retirement sequence so a
+          // delayed enable cannot take the token later. The retirement stays under the
+          // principal's own session key so a later write for another account cannot replace it.
+          await tx.insert(user_activity_tokens).values({
+            token,
+            session_id: widgetRetirementSession(principal.userId),
+            user_id: principal.userId,
+            organization_id: principal.organizationId,
+            kind: 'ios_widget',
+            platform: 'ios',
+            grant_id: grantId,
+            grant_revision: grantRevision,
+            grant_expires_at: grantExpiresAt,
+            operation_sequence: sequence,
+            retired_at: sql`now()`,
+            uts_sid: null,
+          });
           return;
         }
-        await canonicalizeStoredActivityTokens(tx, token);
+        await canonicalizeStoredActivityTokens(tx, token, {
+          foldWidgetSessions: true,
+          widgetRetirementUserId: principal.userId,
+        });
         signal.throwIfAborted();
-        await tx
+        const scopedSession = widgetRetirementSession(principal.userId);
+        const [scopedTombstone] = await tx
+          .select({
+            id: user_activity_tokens.id,
+            grantId: user_activity_tokens.grant_id,
+            grantRevision: user_activity_tokens.grant_revision,
+            operationSequence: user_activity_tokens.operation_sequence,
+            retiredAt: user_activity_tokens.retired_at,
+          })
+          .from(user_activity_tokens)
+          .where(
+            and(
+              storedActivityTokenMatches(token),
+              eq(user_activity_tokens.user_id, principal.userId),
+              eq(user_activity_tokens.kind, 'ios_widget'),
+              eq(user_activity_tokens.session_id, scopedSession)
+            )
+          )
+          .limit(1);
+        if (
+          scopedTombstone !== undefined &&
+          !rowAllowsRetire(scopedTombstone, grantId, grantRevision, sequence)
+        ) {
+          return;
+        }
+        const retired = await tx
           .insert(user_activity_tokens)
           .values({
             token,
@@ -224,7 +339,60 @@ export async function POST(request: NextRequest) {
               uts_sid: null,
             },
             setWhere: and(eq(user_activity_tokens.kind, 'ios_widget'), canRetire),
-          });
+          })
+          .returning({ id: user_activity_tokens.id });
+        const retirement = {
+          organization_id: principal.organizationId,
+          grant_id: grantId,
+          grant_revision: grantRevision,
+          grant_expires_at: grantExpiresAt,
+          retired_at: sql`now()`,
+          operation_sequence: sequence,
+          uts_sid: null,
+        };
+        if (retired.length > 0) {
+          if (scopedTombstone !== undefined) {
+            await tx
+              .delete(user_activity_tokens)
+              .where(eq(user_activity_tokens.id, scopedTombstone.id));
+          }
+          return;
+        }
+        if (scopedTombstone !== undefined) {
+          await tx
+            .update(user_activity_tokens)
+            .set(retirement)
+            .where(
+              and(
+                eq(user_activity_tokens.id, scopedTombstone.id),
+                eq(user_activity_tokens.kind, 'ios_widget'),
+                canRetire
+              )
+            );
+          return;
+        }
+        const [occupied] = await tx
+          .select({ userId: user_activity_tokens.user_id })
+          .from(user_activity_tokens)
+          .where(and(storedActivityTokenMatches(token), isNull(user_activity_tokens.session_id)))
+          .limit(1);
+        if (occupied === undefined || occupied.userId === principal.userId) return;
+        // A session-null row held by another account could not be retired:
+        // record this principal's ordering under its own session key.
+        await tx.insert(user_activity_tokens).values({
+          token,
+          session_id: scopedSession,
+          user_id: principal.userId,
+          organization_id: principal.organizationId,
+          kind: 'ios_widget',
+          platform: 'ios',
+          grant_id: grantId,
+          grant_revision: grantRevision,
+          grant_expires_at: grantExpiresAt,
+          operation_sequence: sequence,
+          retired_at: sql`now()`,
+          uts_sid: null,
+        });
       });
     } else {
       const canClaim =
@@ -275,8 +443,35 @@ export async function POST(request: NextRequest) {
           )
           .limit(1);
         if (foreign) throw new TRPCError({ code: 'CONFLICT' });
-        await canonicalizeStoredActivityTokens(tx, token);
+        await canonicalizeStoredActivityTokens(tx, token, {
+          foldWidgetSessions: true,
+          widgetRetirementUserId: principal.userId,
+        });
         signal.throwIfAborted();
+        const [scopedTombstone] = await tx
+          .select({
+            id: user_activity_tokens.id,
+            grantId: user_activity_tokens.grant_id,
+            grantRevision: user_activity_tokens.grant_revision,
+            operationSequence: user_activity_tokens.operation_sequence,
+            retiredAt: user_activity_tokens.retired_at,
+          })
+          .from(user_activity_tokens)
+          .where(
+            and(
+              storedActivityTokenMatches(token),
+              eq(user_activity_tokens.user_id, principal.userId),
+              eq(user_activity_tokens.kind, 'ios_widget'),
+              eq(user_activity_tokens.session_id, widgetRetirementSession(principal.userId))
+            )
+          )
+          .limit(1);
+        if (
+          scopedTombstone !== undefined &&
+          !rowAllowsClaim(scopedTombstone, grantId, grantRevision, sequence)
+        ) {
+          throw new TRPCError({ code: 'CONFLICT' });
+        }
         const claimed = await tx
           .insert(user_activity_tokens)
           .values({
@@ -312,6 +507,11 @@ export async function POST(request: NextRequest) {
             setWhere: and(eq(user_activity_tokens.kind, 'ios_widget'), canClaim),
           })
           .returning({ id: user_activity_tokens.id });
+        if (claimed.length > 0 && scopedTombstone !== undefined) {
+          await tx
+            .delete(user_activity_tokens)
+            .where(eq(user_activity_tokens.id, scopedTombstone.id));
+        }
         if (claimed.length > 0 && grantId !== null) {
           // The installation token binds to the account that currently holds
           // this device's widget credential. Only a claimed registration

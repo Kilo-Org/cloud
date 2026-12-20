@@ -1,4 +1,4 @@
-import { eq, inArray, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { user_activity_tokens } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { canonicalizeApnsDeviceToken, isApnsDeviceToken } from './apns-device-token';
@@ -38,9 +38,20 @@ export function storedActivityTokenIn(tokens: readonly string[]): SQL {
   return clauses.length === 1 ? clauses[0] : (or(...clauses) ?? sql`false`);
 }
 
+const WIDGET_RETIREMENT_SESSION_PREFIX = '\u001fwidget-retirement';
+
+/** Session key keeping one account's widget tombstone apart from other session rows. */
+export function widgetRetirementSession(userId: string): string {
+  return `${WIDGET_RETIREMENT_SESSION_PREFIX}:${userId}`;
+}
+
+type ActivityTokenKind = (typeof user_activity_tokens.$inferSelect)['kind'];
+
 type StoredActivityTokenRow = {
   id: string;
+  userId: string;
   token: string;
+  kind: ActivityTokenKind;
   sessionId: string | null;
   grantId: string | null;
   grantRevision: number | null;
@@ -84,17 +95,40 @@ function outranksStoredActivityTokenRow(
  * its ownership state, and the surviving row keeps the highest operation sequence seen
  * for its own grant.
  */
+export type CanonicalizeStoredActivityTokensOptions = {
+  /** Fold only the given account's rows, leaving every other account's rows untouched. */
+  userId?: string;
+  /** Fold only rows of this kind. */
+  kind?: ActivityTokenKind;
+  /** Keep the surviving row's stored spelling when another row occupies the canonical one. */
+  preserveSpelling?: boolean;
+  /** Fold widget rows together as one installation. */
+  foldWidgetSessions?: boolean;
+  /** Account whose scoped widget retirement session is folded back into the installation row. */
+  widgetRetirementUserId?: string;
+};
+
 export async function canonicalizeStoredActivityTokens(
   tx: DrizzleTransaction,
-  token: string
-): Promise<void> {
+  token: string,
+  options: CanonicalizeStoredActivityTokensOptions = {}
+): Promise<number> {
   const canonical = canonicalizeApnsDeviceToken(token);
-  if (!isApnsDeviceToken(canonical)) return;
+  if (!isApnsDeviceToken(canonical)) return 0;
 
+  const filters: SQL[] = [storedActivityTokenMatches(canonical)];
+  if (options.userId !== undefined) {
+    filters.push(eq(user_activity_tokens.user_id, options.userId));
+  }
+  if (options.kind !== undefined) {
+    filters.push(eq(user_activity_tokens.kind, options.kind));
+  }
   const rows = await tx
     .select({
       id: user_activity_tokens.id,
+      userId: user_activity_tokens.user_id,
       token: user_activity_tokens.token,
+      kind: user_activity_tokens.kind,
       sessionId: user_activity_tokens.session_id,
       grantId: user_activity_tokens.grant_id,
       grantRevision: user_activity_tokens.grant_revision,
@@ -103,10 +137,13 @@ export async function canonicalizeStoredActivityTokens(
       updatedAt: user_activity_tokens.updated_at,
     })
     .from(user_activity_tokens)
-    .where(storedActivityTokenMatches(canonical))
+    .where(and(...filters))
     .limit(LEGACY_TOKEN_ROW_LIMIT);
-  if (rows.length === 0) return;
+  if (rows.length === 0) return 0;
 
+  // One row survives per session key: null sessions are distinct from every string
+  // session, and duplicate spellings of an installation row fold together regardless
+  // of which account wrote them. A scoped retirement session keeps its own key.
   const sessions = new Map<string | null, StoredActivityTokenRow[]>();
   for (const row of rows) {
     const group = sessions.get(row.sessionId);
@@ -118,7 +155,11 @@ export async function canonicalizeStoredActivityTokens(
   }
 
   const removedIds: string[] = [];
-  const updates: Array<{ id: string; maxSequence: number }> = [];
+  const plans: Array<{
+    survivor: StoredActivityTokenRow;
+    maxSequence: number;
+    clearCandidate: boolean;
+  }> = [];
   for (const group of sessions.values()) {
     const first = group[0];
     if (first === undefined) continue;
@@ -133,16 +174,79 @@ export async function canonicalizeStoredActivityTokens(
         maxSequence = row.operationSequence;
       }
     }
-    if (survivor.token !== canonical || survivor.operationSequence < maxSequence) {
-      updates.push({ id: survivor.id, maxSequence });
+    const clearCandidate =
+      options.foldWidgetSessions === true &&
+      !options.preserveSpelling &&
+      options.widgetRetirementUserId !== undefined &&
+      survivor.kind === 'ios_widget' &&
+      survivor.userId === options.widgetRetirementUserId &&
+      survivor.sessionId === widgetRetirementSession(options.widgetRetirementUserId);
+    plans.push({ survivor, maxSequence, clearCandidate });
+  }
+
+  let nullSessionOccupied = false;
+  if (plans.some(plan => plan.clearCandidate)) {
+    const [occupied] = await tx
+      .select({ id: user_activity_tokens.id })
+      .from(user_activity_tokens)
+      .where(and(storedActivityTokenMatches(canonical), isNull(user_activity_tokens.session_id)))
+      .limit(1);
+    nullSessionOccupied = occupied !== undefined;
+  }
+  const planned = plans.map(plan => ({
+    ...plan,
+    clearSession: plan.clearCandidate && !nullSessionOccupied,
+  }));
+
+  const skipRenameIds = new Set<string>();
+  if (!options.preserveSpelling) {
+    const renameBuckets = new Map<string, typeof planned>();
+    for (const plan of planned) {
+      const finalSession = plan.clearSession ? null : plan.survivor.sessionId;
+      const key = `${canonical}\u0000${finalSession ?? '\u0000null'}`;
+      const bucket = renameBuckets.get(key);
+      if (bucket === undefined) {
+        renameBuckets.set(key, [plan]);
+      } else {
+        bucket.push(plan);
+      }
+    }
+    for (const bucket of renameBuckets.values()) {
+      if (bucket.length < 2) continue;
+      const keeper = bucket.find(plan => plan.survivor.token === canonical) ?? bucket[0];
+      for (const plan of bucket) {
+        if (plan !== keeper) skipRenameIds.add(plan.survivor.id);
+      }
+    }
+  }
+
+  const updates: Array<{
+    id: string;
+    targetToken: string;
+    maxSequence: number;
+    clearSession: boolean;
+  }> = [];
+  for (const plan of planned) {
+    const { survivor, maxSequence, clearSession } = plan;
+    const finalToken =
+      options.preserveSpelling || skipRenameIds.has(survivor.id) ? survivor.token : canonical;
+    if (finalToken !== survivor.token || clearSession || survivor.operationSequence < maxSequence) {
+      updates.push({ id: survivor.id, targetToken: finalToken, maxSequence, clearSession });
     }
   }
   if (removedIds.length > 0) {
     await tx.delete(user_activity_tokens).where(inArray(user_activity_tokens.id, removedIds));
   }
   for (const update of updates) {
+    if (!update.clearSession) {
+      await tx.execute(
+        sql`update "user_activity_tokens" set "token" = ${update.targetToken}, "operation_sequence" = ${update.maxSequence} where "id" = ${update.id}`
+      );
+      continue;
+    }
     await tx.execute(
-      sql`update "user_activity_tokens" set "token" = ${canonical}, "operation_sequence" = ${update.maxSequence} where "id" = ${update.id}`
+      sql`update "user_activity_tokens" set "token" = ${update.targetToken}, "operation_sequence" = ${update.maxSequence}, "session_id" = null where "id" = ${update.id}`
     );
   }
+  return rows.length;
 }

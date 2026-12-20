@@ -206,7 +206,7 @@ describe('usage writer telemetry caller context', () => {
     expect(response.status).toBe(503);
     const timings = [console.log, console.info, console.warn, console.error]
       .flatMap(log => jest.mocked(log).mock.calls)
-      .map(([line]) => (typeof line === 'string' ? JSON.parse(line) : null))
+      .map(([line]) => (typeof line === 'string' && line.startsWith('{') ? JSON.parse(line) : null))
       .filter(line => line?.type === 'usage_record_timing');
     expect(timings).toHaveLength(1);
     expect(timings[0]).toMatchObject({

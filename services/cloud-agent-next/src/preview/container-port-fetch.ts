@@ -153,11 +153,12 @@ export async function fetchPreviewPort(
     void response.body?.cancel().catch(() => {});
     return fixedResponse(401, 'Preview session expired');
   }
-  if (response.body === null || (expiresAtMs === undefined && authorization === undefined)) {
+  const body: ReadableStream<Uint8Array> | null = response.body;
+  if (body === null || (expiresAtMs === undefined && authorization === undefined)) {
     return new Response(response.body, { status: response.status, headers: response.headers });
   }
   return new Response(
-    gateResponseBody(response.body, {
+    gateResponseBody(body, {
       expiresAtMs,
       ...(authorization === undefined ? {} : { gate: utsSocketGate(authorization) }),
     }),

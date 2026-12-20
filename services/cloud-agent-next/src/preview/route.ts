@@ -1120,11 +1120,12 @@ async function handleProxy(
   }
   const sanitized = sanitizedResponse(response, claims.port, url.origin, secure);
   if (sanitized.webSocket === null || sanitized.webSocket === undefined) {
-    if (sanitized.body === null || (expiresAtMs === undefined && socketCheck === undefined)) {
+    const body: ReadableStream<Uint8Array> | null = sanitized.body;
+    if (body === null || (expiresAtMs === undefined && socketCheck === undefined)) {
       return sanitized;
     }
     return new Response(
-      gateResponseBody(sanitized.body, {
+      gateResponseBody(body, {
         expiresAtMs,
         ...(socketCheck === undefined
           ? {}

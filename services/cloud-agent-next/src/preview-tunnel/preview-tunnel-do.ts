@@ -516,11 +516,12 @@ export class PreviewTunnel extends DurableObject<Env> {
       stream.startHeadBackstop(this.limits.headBackstopMs);
       const head = await stream.headResult();
       if (head.ok) {
-        if (head.response.body === null || (expiresAtMs === undefined && parent === null)) {
+        const body: ReadableStream<Uint8Array> | null = head.response.body;
+        if (body === null || (expiresAtMs === undefined && parent === null)) {
           return head.response;
         }
         return new Response(
-          gateResponseBody(head.response.body, {
+          gateResponseBody(body, {
             expiresAtMs,
             ...(parent === null
               ? {}

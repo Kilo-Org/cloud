@@ -53,6 +53,7 @@ const state = vi.hoisted(() => ({
   audit: [] as Record<string, unknown>[],
   verified: null as unknown,
   registerResult: null as unknown,
+  leaseInserted: true,
 }));
 
 vi.mock('../../src/db/client', async importOriginal => {
@@ -68,6 +69,8 @@ vi.mock('../../src/db/client', async importOriginal => {
     if (query.kind === 'execute') {
       if (includes(query.sql, ' as active')) return [{ active: state.active }];
       if (includes(query.sql, ' as revoked')) return [{ revoked: state.revoked }];
+      if (includes(query.sql, 'insert into') && includes(query.sql, 'returning'))
+        return state.leaseInserted ? [{ id: 'inserted' }] : [];
     }
     return [];
   };
@@ -204,6 +207,7 @@ beforeEach(() => {
   state.audit.length = 0;
   state.verified = null;
   state.registerResult = null;
+  state.leaseInserted = true;
 });
 
 describe('botRuntimeDelegations.register', () => {
@@ -226,6 +230,7 @@ describe('botRuntimeDelegations.register', () => {
       purpose: BOT_LAUNCH_PURPOSES['cloud-agent-next:slack.session.launch'],
       target,
     };
+    state.leaseInserted = false;
     state.existingRows = [{ id, launchIssuedAt: issuedAt.toISOString() }];
 
     const result = await store.register({
@@ -289,6 +294,110 @@ describe('botRuntimeDelegations.register', () => {
     expect(sql).toContain('launch_kid');
     expect(sql).toContain('runtime_delegation_revoked_keys');
     expect(sql).toContain('clock_timestamp');
+    const insert = state.queries.find(
+      query => query.kind === 'execute' && query.sql.toLowerCase().includes('insert into')
+    );
+    expect(insert?.sql.toLowerCase()).toContain('returning id');
+  });
+
+  it('skips the post-insert lease reselect and duplicate revocation check on a fresh insert', async () => {
+    const store = botRuntimeDelegations(
+      'postgres://unused',
+      context,
+      {} as Parameters<typeof botRuntimeDelegations>[2]
+    );
+    const id = randomUUID();
+    const grantId = randomUUID();
+    const subject = 'account-1';
+    const target = `installation:${randomUUID()}`;
+    const issuedAt = new Date(1_800_000_000 * 1000);
+    const deadline = new Date(1_800_000_300 * 1000);
+    state.binding = { accountId: subject, orgId: null };
+    state.botSource = {
+      subject,
+      organizationId: null,
+      purpose: BOT_LAUNCH_PURPOSES['cloud-agent-next:slack.session.launch'],
+      target,
+    };
+    state.existingRows = [{ id, launchIssuedAt: issuedAt.toISOString() }];
+
+    const result = await store.register({
+      environment,
+      id,
+      link: BotRuntimeLinkSchema.parse({
+        grantId,
+        subject,
+        organizationId: null,
+        purpose: 'slack-bot',
+        target,
+      }),
+      scope: 'cloud-agent-next:slack.session.launch',
+      issuedAt,
+      kid: 'launch-kid',
+      deadline,
+      pepper,
+      tokenIssuedAt: issuedAt,
+    });
+
+    expect(result).toMatchObject({ status: 'registered' });
+    expect(
+      state.queries.some(
+        query => query.kind === 'select' && query.table === 'bot_runtime_delegations'
+      )
+    ).toBe(false);
+    expect(
+      state.queries.filter(
+        query => query.kind === 'execute' && query.sql.toLowerCase().includes(' as revoked')
+      )
+    ).toHaveLength(1);
+  });
+
+  it('revalidates a conflicting lease replay and refuses a mismatched row', async () => {
+    const store = botRuntimeDelegations(
+      'postgres://unused',
+      context,
+      {} as Parameters<typeof botRuntimeDelegations>[2]
+    );
+    const id = randomUUID();
+    const grantId = randomUUID();
+    const subject = 'account-1';
+    const target = `installation:${randomUUID()}`;
+    const issuedAt = new Date(1_800_000_000 * 1000);
+    const deadline = new Date(1_800_000_300 * 1000);
+    state.binding = { accountId: subject, orgId: null };
+    state.botSource = {
+      subject,
+      organizationId: null,
+      purpose: BOT_LAUNCH_PURPOSES['cloud-agent-next:slack.session.launch'],
+      target,
+    };
+    state.leaseInserted = false;
+    state.existingRows = [];
+
+    const result = await store.register({
+      environment,
+      id,
+      link: BotRuntimeLinkSchema.parse({
+        grantId,
+        subject,
+        organizationId: null,
+        purpose: 'slack-bot',
+        target,
+      }),
+      scope: 'cloud-agent-next:slack.session.launch',
+      issuedAt,
+      kid: 'launch-kid',
+      deadline,
+      pepper,
+      tokenIssuedAt: issuedAt,
+    });
+
+    expect(result).toEqual({ status: 'invalid_grant' });
+    expect(
+      state.queries.some(
+        query => query.kind === 'select' && query.table === 'bot_runtime_delegations'
+      )
+    ).toBe(true);
   });
 
   it('refuses a token lifetime under one second before inserting a lease or audit event', async () => {

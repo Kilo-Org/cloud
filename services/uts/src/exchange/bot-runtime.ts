@@ -270,40 +270,45 @@ export function botRuntimeDelegations(
               return { status: 'invalid_grant' };
           }
           const launchScope = source?.scope ?? scope;
-          await tx.execute(sql`
+          const {
+            rows: [inserted],
+          } = await tx.execute<{ id: string }>(sql`
           insert into ${leases} (id, environment, work_grant_id, launch_scope, launch_kid, launch_issued_at,
             deadline, pepper_generation, pepper_tag, automation_source)
           values (${id}, ${environment}, ${link.grantId}, ${launchScope}, ${kid}, ${issuedAt.toISOString()},
             ${deadline.toISOString()}, ${pepper.generation}, ${Buffer.from(pepper.tag)},
             ${source === null ? null : JSON.stringify(source)}::jsonb)
           on conflict (id) do nothing
+          returning id
         `);
-          const [existing] = await tx
-            .select({ id: leases.id, launchIssuedAt: leases.launchIssuedAt })
-            .from(leases)
-            .where(
-              and(
-                eq(leases.id, id),
-                eq(leases.environment, environment),
-                eq(leases.workGrantId, link.grantId),
-                eq(leases.launchScope, launchScope),
-                eq(leases.deadline, deadline.toISOString()),
-                gt(leases.deadline, sql`clock_timestamp()`),
-                eq(leases.pepperGeneration, pepper.generation),
-                eq(leases.pepperTag, Buffer.from(pepper.tag)),
-                isNull(leases.revokedAt),
-                notExists(
-                  tx.select().from(revokedKeys).where(eq(revokedKeys.kid, leases.launchKid))
-                ),
-                source === null
-                  ? isNull(leases.automationSource)
-                  : sql`${leases.automationSource} = ${JSON.stringify(source)}::jsonb`
+          if (inserted === undefined) {
+            const [existing] = await tx
+              .select({ id: leases.id, launchIssuedAt: leases.launchIssuedAt })
+              .from(leases)
+              .where(
+                and(
+                  eq(leases.id, id),
+                  eq(leases.environment, environment),
+                  eq(leases.workGrantId, link.grantId),
+                  eq(leases.launchScope, launchScope),
+                  eq(leases.deadline, deadline.toISOString()),
+                  gt(leases.deadline, sql`clock_timestamp()`),
+                  eq(leases.pepperGeneration, pepper.generation),
+                  eq(leases.pepperTag, Buffer.from(pepper.tag)),
+                  isNull(leases.revokedAt),
+                  notExists(
+                    tx.select().from(revokedKeys).where(eq(revokedKeys.kid, leases.launchKid))
+                  ),
+                  source === null
+                    ? isNull(leases.automationSource)
+                    : sql`${leases.automationSource} = ${JSON.stringify(source)}::jsonb`
+                )
               )
-            )
-            .for('update');
-          if (existing === undefined) return { status: 'invalid_grant' };
-          if (await subjectRevoked(tx, link.subject, existing.launchIssuedAt))
-            return { status: 'invalid_grant' };
+              .for('update');
+            if (existing === undefined) return { status: 'invalid_grant' };
+            if (await subjectRevoked(tx, link.subject, existing.launchIssuedAt))
+              return { status: 'invalid_grant' };
+          }
           if (tokenIssuedAt === undefined || lifetime === null) return { status: 'registered' };
           const tokenId = crypto.randomUUID();
           let live: {

@@ -13,11 +13,13 @@ const BYOK_STATUS_PREFETCH_TIMEOUT_MS = 1500;
 
 async function prefetchByokStatuses(organizationId: string, role: OrganizationRole) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const deadlineAt = Date.now() + BYOK_STATUS_PREFETCH_TIMEOUT_MS;
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     const prefetch = (async () => {
       try {
         const ctx = await createTRPCContext();
+        if (Date.now() >= deadlineAt) return;
         const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
         const queries: Promise<unknown>[] = [
           queryClient.query(trpc.openAiChatGpt.status.queryOptions({ organizationId })),
@@ -44,7 +46,7 @@ async function prefetchByokStatuses(organizationId: string, role: OrganizationRo
     await Promise.race([
       prefetch,
       new Promise<void>(resolve => {
-        timeout = setTimeout(resolve, BYOK_STATUS_PREFETCH_TIMEOUT_MS);
+        timeout = setTimeout(resolve, Math.max(0, deadlineAt - Date.now()));
       }),
     ]);
   } finally {

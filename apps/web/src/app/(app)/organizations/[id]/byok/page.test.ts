@@ -161,4 +161,35 @@ describe('OrganizationBYOKPage status prefetch', () => {
       collectElements(content).find(element => element.type === mockBYOKContent)?.props
     ).toMatchObject({ organizationId: ORG_ID, role: 'owner' });
   });
+
+  it('does not start status queries when the context resolves after the prefetch deadline', async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-18T12:34:56.789Z') });
+    try {
+      let resolveContext: (ctx: Record<string, unknown>) => void = () => {};
+      mockCreateTRPCContext.mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveContext = resolve;
+          })
+      );
+
+      const contentPromise = renderPageContent('owner');
+      await jest.advanceTimersByTimeAsync(0);
+      expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+
+      await jest.advanceTimersByTimeAsync(1500);
+      const content = await contentPromise;
+      resolveContext({ user: { id: 'user-1' } });
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
+      expect(mockOpenAiStatusQueryOptions).not.toHaveBeenCalled();
+      expect(mockClaudeStatusQueryOptions).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(hydratedQueries(content)).toEqual([]);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

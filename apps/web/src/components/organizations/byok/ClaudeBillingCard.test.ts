@@ -380,4 +380,12 @@ describe('ClaudeBillingCardView', () => {
     );
     expect(html).toContain('Shared with Personal account, Acme.');
   });
+
+  it('formats the linked date as the same UTC day during SSR and hydration', () => {
+    const html = render({
+      status: { ...status('connected'), connectedAt: '2026-09-16T00:30:00.000Z' },
+      scope: 'organization',
+    });
+    expect(html).toContain('Linked on Sep 16, 2026.');
+  });
 });

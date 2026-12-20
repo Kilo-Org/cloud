@@ -27,6 +27,12 @@ import { CHATGPT_USAGE_SETTINGS_URL } from '@kilocode/web-shared/lib/ai-gateway/
 
 const ORG_ID = '00000000-0000-4000-8000-000000000001';
 
+type StatusMutationOptions = {
+  onMutate?: () => Promise<unknown> | unknown;
+  onSuccess?: (status: OpenAiChatGptStatus) => unknown;
+  onError?: (error: unknown) => unknown;
+  onSettled?: (status: OpenAiChatGptStatus | undefined) => unknown;
+};
 const mockStatusQueryOptions = jest.fn((input: unknown, options: Record<string, unknown> = {}) => ({
   queryKey: ['openAiChatGpt', 'status', input],
   queryFn: async () => undefined,
@@ -36,14 +42,22 @@ const mockMutationOptions = jest.fn((options: Record<string, unknown> = {}) => (
   ...options,
   mutationFn: jest.fn(),
 }));
+const mockDisconnectMutationOptions = jest.fn((options: StatusMutationOptions = {}) => ({
+  ...options,
+  mutationFn: jest.fn(),
+}));
+const mockSetEnabledMutationOptions = jest.fn((options: StatusMutationOptions = {}) => ({
+  ...options,
+  mutationFn: jest.fn(),
+}));
 const mockTrpc = {
   openAiChatGpt: {
     status: {
       queryOptions: mockStatusQueryOptions,
       queryKey: (input: unknown) => ['openAiChatGpt', 'status', input],
     },
-    disconnect: { mutationOptions: mockMutationOptions },
-    setEnabled: { mutationOptions: mockMutationOptions },
+    disconnect: { mutationOptions: mockDisconnectMutationOptions },
+    setEnabled: { mutationOptions: mockSetEnabledMutationOptions },
   },
   user: { linkAuthProvider: { mutationOptions: mockMutationOptions } },
 };
@@ -60,11 +74,19 @@ const mockUseMutationResult = {
   error: undefined,
   reset: jest.fn(),
 };
+const mockSetQueryData = jest.fn();
+const mockInvalidateQueries = jest.fn();
+const mockCancelQueries = jest.fn();
+const mockQueryClient = {
+  setQueryData: mockSetQueryData,
+  invalidateQueries: mockInvalidateQueries,
+  cancelQueries: mockCancelQueries,
+};
 jest.mock('@/lib/trpc/utils', () => ({ useTRPC: () => mockTrpc }));
 jest.mock('@tanstack/react-query', () => ({
   useQuery: () => mockStatusQueryResult,
   useMutation: () => mockUseMutationResult,
-  useQueryClient: () => ({ invalidateQueries: jest.fn(), cancelQueries: jest.fn() }),
+  useQueryClient: () => mockQueryClient,
 }));
 jest.mock('@/components/profile/SignInMethodCodeDialog', () => ({
   SignInMethodCodeDialog: () => null,
@@ -232,7 +254,7 @@ describe('OpenAiChatGptCard connected state', () => {
 
     expect(html).toContain('Connected');
     expect(html).toContain('Connected as user@example.com');
-    expect(html).toContain(new Date(CONNECTED_AT).toLocaleDateString());
+    expect(html).toContain('Connected on Sep 16, 2026');
     expect(html.match(/Disconnect/g)).toHaveLength(1);
     expect(html).not.toContain(CONNECT_LABEL);
   });
@@ -651,6 +673,11 @@ describe('OpenAiChatGptCard status query', () => {
 
   beforeEach(() => {
     mockStatusQueryOptions.mockClear();
+    mockDisconnectMutationOptions.mockClear();
+    mockSetEnabledMutationOptions.mockClear();
+    mockSetQueryData.mockClear();
+    mockInvalidateQueries.mockClear();
+    mockCancelQueries.mockClear();
     mockStatusQueryResult.data = undefined;
     mockStatusQueryResult.isError = false;
   });
@@ -684,6 +711,46 @@ describe('OpenAiChatGptCard status query', () => {
 
     expect(html).toContain('Connected as user@example.com');
     expect(html).not.toContain("We couldn't load your ChatGPT connection. Try again.");
+  });
+
+  it('writes the disconnect response to the status cache before invalidating', async () => {
+    await renderContainer(ORG_ID);
+    const options = mockDisconnectMutationOptions.mock.calls[0]?.[0];
+    const disconnected: OpenAiChatGptStatus = { state: 'disconnected' };
+    const statusKey = ['openAiChatGpt', 'status', { organizationId: ORG_ID }];
+
+    await options?.onMutate?.();
+    options?.onSuccess?.(disconnected);
+
+    expect(mockCancelQueries).toHaveBeenCalledWith({ queryKey: statusKey });
+    expect(mockSetQueryData).toHaveBeenCalledWith(statusKey, disconnected);
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: statusKey });
+    expect(mockSetQueryData.mock.invocationCallOrder[0]).toBeLessThan(
+      mockInvalidateQueries.mock.invocationCallOrder[0]
+    );
+  });
+
+  it('writes the setEnabled response to the status cache before invalidating', async () => {
+    await renderContainer(ORG_ID);
+    const options = mockSetEnabledMutationOptions.mock.calls[0]?.[0];
+    const disabled: OpenAiChatGptStatus = {
+      state: 'connected',
+      email: 'user@example.com',
+      connectedAt: CONNECTED_AT,
+      enabled: false,
+    };
+    const statusKey = ['openAiChatGpt', 'status', { organizationId: ORG_ID }];
+
+    await options?.onMutate?.();
+    options?.onSuccess?.(disabled);
+    options?.onSettled?.(disabled);
+
+    expect(mockCancelQueries).toHaveBeenCalledWith({ queryKey: statusKey });
+    expect(mockSetQueryData).toHaveBeenCalledWith(statusKey, disabled);
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: statusKey });
+    expect(mockSetQueryData.mock.invocationCallOrder[0]).toBeLessThan(
+      mockInvalidateQueries.mock.invocationCallOrder[0]
+    );
   });
 });
 

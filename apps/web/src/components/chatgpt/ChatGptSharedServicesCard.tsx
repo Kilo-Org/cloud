@@ -316,13 +316,18 @@ function ChatGptSharedServicesCardConnected({
       retryDelay: accountQueryRetryDelay,
     })
   );
+  const statusQueryKey = trpc.openAiChatGpt.status.queryKey(ownerInput);
   const disconnectMutation = useMutation(
     trpc.openAiChatGpt.disconnect.mutationOptions({
-      onSuccess: () => {
+      // A status read already in flight may predate the change, so it must not
+      // land after it and put the old state back on the card.
+      onMutate: async () => {
+        await queryClient.cancelQueries({ queryKey: statusQueryKey });
+      },
+      onSuccess: status => {
         setHasDisconnectError(false);
-        void queryClient.invalidateQueries({
-          queryKey: trpc.openAiChatGpt.status.queryKey(ownerInput),
-        });
+        queryClient.setQueryData(statusQueryKey, status);
+        void queryClient.invalidateQueries({ queryKey: statusQueryKey });
       },
       onError: () => {
         setHasDisconnectError(true);
@@ -334,17 +339,16 @@ function ChatGptSharedServicesCardConnected({
       // A status read already in flight may predate the change, so it must not
       // land after it and put the old state back on the card.
       onMutate: async () => {
-        await queryClient.cancelQueries({
-          queryKey: trpc.openAiChatGpt.status.queryKey(ownerInput),
-        });
+        await queryClient.cancelQueries({ queryKey: statusQueryKey });
+      },
+      onSuccess: status => {
+        queryClient.setQueryData(statusQueryKey, status);
       },
       onError: () => {
         toast.error(SET_ENABLED_ERROR_MESSAGE);
       },
       onSettled: () => {
-        void queryClient.invalidateQueries({
-          queryKey: trpc.openAiChatGpt.status.queryKey(ownerInput),
-        });
+        void queryClient.invalidateQueries({ queryKey: statusQueryKey });
       },
     })
   );

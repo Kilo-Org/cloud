@@ -24,6 +24,7 @@ import {
   accountQueryRetryDelay,
   retryTransientAccountQuery,
 } from '@/components/profile/account-query-retry';
+import { formatConnectedDate } from './formatConnectedDate';
 
 const LINKED_PLATFORMS_URL = 'https://platform.claude.com/linked-platforms';
 
@@ -207,7 +208,7 @@ export function ClaudeBillingCardView({
             {connected && (status.connectedAt || status.sharedWith.length > 0) ? (
               <p className="type-body text-muted-foreground">
                 {status.connectedAt
-                  ? `Linked on ${new Date(status.connectedAt).toLocaleDateString()}.`
+                  ? `Linked on ${formatConnectedDate(status.connectedAt)}.`
                   : null}
                 {status.connectedAt && status.sharedWith.length > 0 ? ' ' : null}
                 {status.sharedWith.length > 0

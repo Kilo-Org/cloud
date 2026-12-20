@@ -112,6 +112,6 @@ describe('resolveConnectionConnector', () => {
     await expect(resolveConnectionConnector(connectorUser.id, fromDb)).resolves.toEqual({
       kind: 'gone',
     });
-    expect(lookup).toHaveBeenCalledWith(connectorUser.id, expect.anything());
+    expect(lookup).toHaveBeenCalledWith(connectorUser.id, fromDb);
   });
 });

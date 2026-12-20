@@ -389,7 +389,8 @@ describe('prepareCredentialRefusal', () => {
               envelope: {
                 scheme: 'gcp-kms-aes-256-gcm',
                 version: 1,
-                kmsKeyVersionName: 'projects/p/locations/l/keyRings/r/cryptoKeys/k/cryptoKeyVersions/1',
+                kmsKeyVersionName:
+                  'projects/p/locations/l/keyRings/r/cryptoKeys/k/cryptoKeyVersions/1',
                 wrappedDek: 'AAAA',
                 iv: 'BBBB',
                 tag: 'CCCC',

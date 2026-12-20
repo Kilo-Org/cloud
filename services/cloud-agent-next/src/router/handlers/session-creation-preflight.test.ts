@@ -2650,7 +2650,10 @@ describe('preflight continuation mode resolution', () => {
 
     const kmsContext = {
       ...context,
-      env: { ...context.env, KMS_GCP: { fetch: vi.fn() } as unknown as TRPCContext['env']['KMS_GCP'] },
+      env: {
+        ...context.env,
+        KMS_GCP: { fetch: vi.fn() } as unknown as TRPCContext['env']['KMS_GCP'],
+      },
     };
     await expect(
       preflightSessionCreation(creation, kmsContext, 'startSession')

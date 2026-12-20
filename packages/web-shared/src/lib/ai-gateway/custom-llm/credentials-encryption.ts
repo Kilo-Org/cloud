@@ -112,7 +112,13 @@ export function invalidateCustomLlmCredentialsCache(envelope?: CustomLlmCredenti
     credentialsInFlight.clear();
     return;
   }
-  const key = credentialsCacheKey(envelope);
+  let key: string;
+  try {
+    key = credentialsCacheKey(envelope);
+  } catch {
+    // A malformed envelope is never cached under a key, so there is nothing to drop.
+    return;
+  }
   credentialsCache.delete(key);
   credentialsInFlight.delete(key);
 }
@@ -123,7 +129,14 @@ export async function readCustomLlmCredentials(
 ): Promise<CustomLlmCredentialsRead> {
   if (envelope === null) return { kind: 'invalid' };
 
-  const key = credentialsCacheKey(envelope);
+  let key: string;
+  try {
+    key = credentialsCacheKey(envelope);
+  } catch (cause) {
+    // The JSONB column is not runtime-typed, so a malformed row must read as unreadable
+    // instead of throwing a TypeError on every request.
+    return { kind: 'unreadable', cause };
+  }
   const now = Date.now();
   const cached = credentialsCache.get(key);
   if (cached) {

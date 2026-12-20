@@ -116,6 +116,25 @@ describe('readCustomLlmCredentials', () => {
     expect(read.kind).toBe('unreadable');
     expect(JSON.stringify(read)).not.toContain('sk-upstream-secret');
   });
+
+  test('reports malformed envelopes as unreadable instead of throwing', async () => {
+    const valid = testCustomLlmCredentialsEnvelope(credentials);
+    const malformed: unknown[] = [
+      {},
+      { ...valid, encrypted_data: undefined },
+      { ...valid, encrypted_data: null },
+      'not-an-envelope',
+    ];
+
+    for (const envelope of malformed) {
+      await expect(
+        readCustomLlmCredentials(envelope as CustomLlmCredentialsEnvelope)
+      ).resolves.toMatchObject({ kind: 'unreadable' });
+      expect(() =>
+        invalidateCustomLlmCredentialsCache(envelope as CustomLlmCredentialsEnvelope)
+      ).not.toThrow();
+    }
+  });
 });
 
 describe('readCustomLlmCredentials cache', () => {

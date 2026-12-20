@@ -1,6 +1,14 @@
 import { z } from 'zod';
 
 import { KILO_SESSION_ID_LENGTH, KILO_SESSION_ID_PREFIX } from './kilo-session-id';
+import {
+  CONTROL_PLANE_SESSION_PREFIX,
+  cloudAgentSessionIdSchema,
+  type CloudAgentSessionId,
+} from './cloud-agent-ids';
+
+export { CONTROL_PLANE_SESSION_PREFIX, cloudAgentSessionIdSchema };
+export type { CloudAgentSessionId };
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -31,25 +39,11 @@ export const containedKiloSessionIdSchema = z
     )
   );
 
-export const CONTROL_PLANE_SESSION_PREFIX = 'workspace_';
-
 export function isControlPlaneSessionId(
   id: string
 ): id is `${typeof CONTROL_PLANE_SESSION_PREFIX}${string}` {
   return id.startsWith(CONTROL_PLANE_SESSION_PREFIX);
 }
-
-/**
- * The shape this system mints a Cloud Agent session id in. This is the issuing
- * contract, not the rule a reader of a stored id may apply: a row keeps the id
- * it was created with, including ids minted before this shape, so
- * `cloudAgentSessionScopeAssertionSchema` reads one loosely on purpose.
- */
-export const cloudAgentSessionIdSchema = z.templateLiteral([
-  CONTROL_PLANE_SESSION_PREFIX,
-  z.uuid(),
-]);
-export type CloudAgentSessionId = z.infer<typeof cloudAgentSessionIdSchema>;
 
 export const cloudAgentSessionScopeAssertionSchema = z.object({
   /**

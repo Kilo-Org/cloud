@@ -256,6 +256,40 @@ export async function hasCloudAgentWorkspaceOnBranch(
 }
 
 /**
+ * Resolve the canonical repository URL when a PR's base and head repositories
+ * are the same repository. Cross-repo/fork PRs, missing head clone URLs, and
+ * unparseable references return null.
+ */
+export function resolveSameRepoPullRequest(
+  repositoryFullName: string | null | undefined,
+  headRepoCloneUrl: string | null | undefined
+): { gitUrl: string } | null {
+  if (!headRepoCloneUrl) return null;
+  const baseRepoRef = parseRepoReference(repositoryFullName);
+  const headRepoRef = parseRepoReference(headRepoCloneUrl);
+  if (!baseRepoRef || !headRepoRef || baseRepoRef.key !== headRepoRef.key) return null;
+  return { gitUrl: baseRepoRef.url };
+}
+
+/**
+ * Shared cache eligibility gate for pull request webhooks: true only when a
+ * session verifiably links the PR or a live Cloud Agent workspace has the
+ * branch checked out in the tenant.
+ */
+export async function isPullRequestEligibleForCache(
+  evidence: PullRequestSessionEvidence,
+  owner: WebhookInstallationOwner
+): Promise<boolean> {
+  const gateResult = await markSessionsVerifyingPullRequest(evidence, owner);
+  if (gateResult.kind === 'session') return true;
+  if (evidence.headRef === null) return false;
+  return hasCloudAgentWorkspaceOnBranch(
+    { gitUrl: evidence.gitUrl, headRef: evidence.headRef },
+    owner
+  );
+}
+
+/**
  * Side-effect: when a pull_request webhook arrives for one of the tracked
  * actions, a session that verifiably links the PR is marked verified and the
  * `github_branch_pull_requests` state/review cache row is upserted keyed on PR
@@ -296,9 +330,8 @@ export async function upsertCliSessionPullRequestsFromWebhook(
   // Only a PR whose base and head repositories are the same repository can be
   // a session's own PR. A fork or another repo that happens to share the
   // branch name is never a match.
-  const baseRepoRef = parseRepoReference(repository.full_name);
-  const headRepoRef = parseRepoReference(headRepo.clone_url);
-  if (!baseRepoRef || !headRepoRef || baseRepoRef.key !== headRepoRef.key) {
+  const sameRepo = resolveSameRepoPullRequest(repository.full_name, headRepo.clone_url);
+  if (!sameRepo) {
     logExceptInTest('pull_request upsert: base and head repos differ, skipping', {
       action,
       pr_number: pull_request.number,
@@ -312,10 +345,10 @@ export async function upsertCliSessionPullRequestsFromWebhook(
   const prUrl = pull_request.html_url;
   if (!prUrl) return 0;
 
-  const gitUrl = baseRepoRef.url;
+  const gitUrl = sameRepo.gitUrl;
 
   try {
-    const gateResult = await markSessionsVerifyingPullRequest(
+    const eligible = await isPullRequestEligibleForCache(
       {
         gitUrl,
         prNumber: pull_request.number,
@@ -324,10 +357,7 @@ export async function upsertCliSessionPullRequestsFromWebhook(
       },
       owner
     );
-    if (
-      gateResult.kind === 'no_session' &&
-      !(await hasCloudAgentWorkspaceOnBranch({ gitUrl, headRef: branch }, owner))
-    ) {
+    if (!eligible) {
       logExceptInTest('pull_request upsert: no session or workspace links this PR, skipping', {
         action,
         pr_number: pull_request.number,

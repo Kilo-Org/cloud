@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  CLOUD_AGENT_SESSION_ID_PATTERN,
   cloudAgentSessionIdSchema,
   cloudAgentWorktreeIdSchema,
   isWorkspaceAnchorSessionId,
@@ -7,6 +8,7 @@ import {
   sessionIdSchema,
   toolDisplayModeSchema,
   workspaceAnchorSessionId,
+  WORKSPACE_SESSION_ID_PREFIX,
 } from '@kilocode/session-ingest-contracts';
 import { AttachmentsSchema } from './cloud-agent-attachments';
 import { CLOUD_AGENT_NEXT_AUDIENCE, KILO_API_AUDIENCE } from './internal-service-token-audiences';
@@ -23,8 +25,10 @@ export const PARENT_WORKSPACE_CALLBACK_URL = 'workspace:new-chat';
 export const WORKSPACE_SESSION_CALLBACK_PREFIX = 'workspace:';
 export const CLOUD_AGENT_STACK_TARGET_DENIED =
   'Stack target must be this workspace or a direct child workspace';
-const WORKSPACE_SESSION_CALLBACK_URL_PATTERN =
-  /^workspace:workspace_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export { WORKSPACE_SESSION_ID_PREFIX };
+const WORKSPACE_SESSION_CALLBACK_URL_PATTERN = new RegExp(
+  String.raw`^workspace:${CLOUD_AGENT_SESSION_ID_PATTERN}$`
+);
 export const ParentWorkspaceCallbackTargetSchema = z
   .object({
     url: z.literal(PARENT_WORKSPACE_CALLBACK_URL),

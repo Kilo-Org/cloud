@@ -1,4 +1,15 @@
-import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+jest.mock('@kilocode/app-shared/organizations/sso-policy', () => {
+  const actual = jest.requireActual<typeof SsoPolicy>(
+    '@kilocode/app-shared/organizations/sso-policy'
+  );
+  return {
+    ...actual,
+    interactiveSsoProof: jest.fn(actual.interactiveSsoProof),
+    browserSsoProof: jest.fn(actual.browserSsoProof),
+  };
+});
+
+import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import {
   assertSignedOrganizationScope,
   ensureMemberOrganizationAccess,
@@ -27,6 +38,7 @@ import { supportStepUpPort } from '@kilocode/web-shared/lib/admin/support-step-u
 import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.server';
 
 import { evaluateSupportAccess } from '@kilocode/web-shared/lib/admin/support-access-resolver';
+import type * as SsoPolicy from '@kilocode/app-shared/organizations/sso-policy';
 import type { AdminStepUpDecision } from '@kilocode/web-shared/lib/admin/privileged-access';
 import {
   createCallerFactory,
@@ -52,6 +64,10 @@ import {
 
 import { hashStepUpBinding, hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { and, eq, inArray } from 'drizzle-orm';
+
+const mockedSsoPolicy = jest.requireMock<jest.Mocked<typeof SsoPolicy>>(
+  '@kilocode/app-shared/organizations/sso-policy'
+);
 
 /**
  * `is_admin` on these helpers lets a Kilo employee act on a customer
@@ -2444,6 +2460,40 @@ describe('organization credential binding', () => {
     await expect(
       ensureOrganizationAccess(utsCtx(user, { utsPersonalScopeOnly: true }), organization.id)
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('builds the interactive SSO proof once for a batch of organizations', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const first = await ownedOrganization(user.id);
+    const second = await ownedOrganization(user.id);
+    const proofSpy = mockedSsoPolicy.interactiveSsoProof;
+    proofSpy.mockClear();
+
+    await expect(
+      ensureOrganizationsAccess(utsCtx(user, { utsInteractiveSso: { amr: ['sso'] } }), [
+        first.id,
+        second.id,
+      ])
+    ).resolves.toBeUndefined();
+    expect(proofSpy).toHaveBeenCalledTimes(1);
+    proofSpy.mockClear();
+  });
+
+  test('builds the browser SSO proof once for a batch of organizations', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const first = await ownedOrganization(user.id);
+    const second = await ownedOrganization(user.id);
+    const proofSpy = mockedSsoPolicy.browserSsoProof;
+    proofSpy.mockClear();
+
+    await expect(
+      ensureOrganizationsAccess({ ...utsCtx(user), userBearerFamily: undefined, browserSso: {} }, [
+        first.id,
+        second.id,
+      ])
+    ).resolves.toBeUndefined();
+    expect(proofSpy).toHaveBeenCalledTimes(1);
+    proofSpy.mockClear();
   });
 
   test('refuses a personal bearer on an SSO-required organization in a batch', async () => {

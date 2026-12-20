@@ -3549,3 +3549,52 @@ describe('pending credentials a revocation must also end', () => {
     expect(after).toEqual([{ status: 'consumed' }]);
   });
 });
+
+describe('browser-session feed entries under uts_import', () => {
+  it('replays end-browser-sessions under uts_import without reading privileged columns', async () => {
+    const accountId = await insertAccount(owner);
+    const { rows: sessions } = await owner.query<{ id: string }>(
+      `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
+       VALUES ($1, $2, now(), '{oauth}', now() + interval '14 days', now() + interval '30 days')
+       RETURNING id`,
+      [accountId, randomBytes(32)]
+    );
+    const sessionId = sessions[0]!.id;
+    // Mirror reconciliation runs `applySubjectOperation` directly under `uts_import`.
+    const importerStore = new IdentityStore(await db.connect('uts_import'));
+    const result = await importerStore.transaction(tx =>
+      applySubjectOperation(tx, {
+        environment,
+        workload,
+        operation: 'end-browser-sessions',
+        operationId: randomUUID(),
+        subject: accountId,
+        reason: 'sign_out',
+        actor,
+        sourceVersion: 0,
+      })
+    );
+    if (result.outcome !== 'applied') throw new Error(`expected applied, got ${result.outcome}`);
+    expect(
+      result.feedEntries.some(entry => entry.kind === 'session' && entry.id === sessionId)
+    ).toBe(true);
+    const fresh = await importerStore.transaction(tx =>
+      applySubjectOperation(tx, {
+        environment,
+        workload,
+        operation: 'end-browser-sessions',
+        operationId: randomUUID(),
+        subject: accountId,
+        reason: 'sign_out',
+        actor,
+        sourceVersion: 0,
+      })
+    );
+    if (fresh.outcome !== 'already_applied') {
+      throw new Error(`expected already_applied, got ${fresh.outcome}`);
+    }
+    expect(
+      fresh.feedEntries.some(entry => entry.kind === 'session' && entry.id === sessionId)
+    ).toBe(true);
+  });
+});

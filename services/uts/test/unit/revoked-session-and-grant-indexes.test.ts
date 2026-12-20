@@ -216,7 +216,7 @@ describe('revoked browser sessions and kilo-web grants account indexes', () => {
     expect(text.toLowerCase()).not.toContain('exists');
     expect(text).not.toMatch(/subject_id\s*~\s*/);
     expect(text).not.toContain('::uuid');
-    expect(text).toContain("now() - interval '48 hours'");
+    expect(text).not.toMatch(/"(?:browser_sessions|refresh_grants)"\."revoked_at"/);
     expect(params).not.toContain(
       '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
     );

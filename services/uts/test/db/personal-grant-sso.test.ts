@@ -733,22 +733,35 @@ describe('personal code exchange domain SSO', () => {
     });
   });
 
-  it('does not stamp provenance that the live connection does not verify', async () => {
+  it('refuses to issue a personal code when the live connection does not verify the session proof', async () => {
     const { domain, proof } = ssoDomain();
     const accountId = await insertAccountWithEmail(`employee@${domain}`);
     const session = await browserSession(accountId, {
       ...proof,
       workosOrganizationId: `workos_${randomUUID()}`,
     });
-    const fixture = await issuePersonalCode(observeGrants, accountId, session);
+    const codeHash = sha256(token());
+    const challenge = sha256(token()).toString('base64url');
+    const outcome = await observeGrants.issueCode({
+      environment,
+      codeHash,
+      client: { kind: 'first_party', clientId: 'kilo-cli', dpopJkt: randomBytes(32) },
+      accountId,
+      browserSessionId: session.id,
+      redirectUri: 'http://127.0.0.1:4100/callback',
+      audiences: ['gateway'],
+      scopes: ['gateway:models.read'],
+      orgId: null,
+      codeChallenge: challenge,
+      authTime: session.authTime,
+      amr: session.amr,
+    });
+    expect(outcome).toEqual({ outcome: 'access_denied' });
     const stored = await owner.query(
       'SELECT selected_sso_connection FROM uts.authorization_codes WHERE code_hash = $1',
-      [fixture.exchange.codeHash]
+      [codeHash]
     );
-    expect(stored.rows).toEqual([{ selected_sso_connection: null }]);
-    expect(await enforceGrants.exchangeCode(fixture.exchange)).toMatchObject({
-      outcome: 'invalid_grant',
-    });
+    expect(stored.rows).toEqual([]);
   });
 });
 

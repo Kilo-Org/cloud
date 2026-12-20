@@ -42,6 +42,7 @@ type State = {
   sessionId: string;
   authCodeInsert: { sql: string; params: unknown[] } | null;
   updates: number;
+  inserts: number;
 };
 
 const state: State = {
@@ -52,6 +53,7 @@ const state: State = {
   sessionId: SESSION_ID,
   authCodeInsert: null,
   updates: 0,
+  inserts: 0,
 };
 
 function selectBuilder() {
@@ -151,6 +153,7 @@ function fakeTx(): UtsDb {
     insert() {
       return {
         values() {
+          state.inserts++;
           return {
             onConflictDoNothing() {
               return { returning: async () => [{ jti: 'jti' }] };
@@ -325,6 +328,7 @@ beforeEach(() => {
   state.sessionId = SESSION_ID;
   state.authCodeInsert = null;
   state.updates = 0;
+  state.inserts = 0;
 });
 
 describe('codes browser session query reuse', () => {
@@ -360,6 +364,25 @@ describe('codes browser session query reuse', () => {
     ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
   });
 
+  const nonLiveSessionSso: Array<[string, OrgAuthority | null]> = [
+    ['absent', { kind: 'absent' }],
+    ['misconfigured', { kind: 'misconfigured', reason: 'connection_organization_mismatch' }],
+    [
+      'non-matching',
+      liveSessionSso({ workosConnectionIds: ['conn-retired'], workosConnectionId: 'conn-retired' }),
+    ],
+    ['unresolved', null],
+  ];
+  it.each(nonLiveSessionSso)(
+    'issueCode refuses an SSO browser session whose connection authority is %s',
+    async (_label, sessionSso) => {
+      const result = await issueCode(fakeTx(), issueInput(), optionalAuthority(), sessionSso);
+
+      expect(result).toEqual({ outcome: 'access_denied' });
+      expect(state.authCodeInsert).toBeNull();
+    }
+  );
+
   it('exchangeCode refuses a disabled original connection before consuming proof or code', async () => {
     state.codeRow = codeRow();
 
@@ -374,6 +397,7 @@ describe('codes browser session query reuse', () => {
 
     expect(result).toEqual({ outcome: 'invalid_grant', feedEntries: [] });
     expect(state.updates).toBe(0);
+    expect(state.inserts).toBe(0);
   });
 
   it('exchangeCode fails retryably on an unavailable approving-session connection authority', async () => {
@@ -385,6 +409,7 @@ describe('codes browser session query reuse', () => {
       })
     ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
     expect(state.updates).toBe(0);
+    expect(state.inserts).toBe(0);
   });
 
   it('exchangeCode keeps an unavailable session authority retryable beside a live org authority', async () => {
@@ -396,12 +421,13 @@ describe('codes browser session query reuse', () => {
       })
     ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
     expect(state.updates).toBe(0);
+    expect(state.inserts).toBe(0);
   });
 
   it.each([undefined, null])(
     'exchangeCode falls back to a live org authority when the session authority is %s',
     async sessionSso => {
-      state.codeRow = codeRow({ selectedSsoConnection: 'conn-retired' });
+      state.codeRow = codeRow();
 
       const result = await exchangeCode(
         fakeTx(),
@@ -412,10 +438,27 @@ describe('codes browser session query reuse', () => {
         sessionSso
       );
 
-      expect(result).toEqual({ outcome: 'invalid_grant', feedEntries: [] });
-      expect(state.updates).toBe(0);
+      expect(result).toMatchObject({ outcome: 'issued', orgId: ORG_ID });
+      expect(state.inserts).toBe(1);
     }
   );
+
+  it('exchangeCode checks the org authority when the session authority is undefined', async () => {
+    state.codeRow = codeRow({ selectedSsoConnection: 'conn-retired' });
+
+    const result = await exchangeCode(
+      fakeTx(),
+      firstPartyExchangeInput(),
+      requiredAuthority(),
+      undefined,
+      null,
+      undefined
+    );
+
+    expect(result).toEqual({ outcome: 'invalid_grant', feedEntries: [] });
+    expect(state.updates).toBe(0);
+    expect(state.inserts).toBe(0);
+  });
 
   it('exchangeCode skips liveness query when the MCP SSO proof locked the session', async () => {
     state.codeRow = codeRow({

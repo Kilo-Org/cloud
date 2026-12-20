@@ -16,15 +16,21 @@ import {
   customRouterModelId,
   isVirtualAutoModelId,
   type AutoRouter,
+  type CreateCustomRouterRequest,
+  type CustomRouterClientEntryId,
   type CustomRouterDefinition,
   type CustomRouterEntry,
   type CustomRouterErrorCode,
   type CustomRouterErrorResponse,
   type CustomRouterListEntry,
+  type CustomRouterListResponse,
+  type CustomRouterResponse,
   type CustomRouterBenchmarkContext,
   type OwnerType,
   type CustomRouterSummary,
   type CustomRouterVariantStatus,
+  type RegisterClientEntryRequest,
+  type UpdateCustomRouterRequest,
 } from '@kilocode/auto-routing-contracts';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
@@ -94,6 +100,13 @@ export class CustomRouterApiError extends Error {
 
 const routerNotFound = () =>
   new CustomRouterApiError('router_not_found', 'Custom router not found');
+
+/** A staff admission refusal that carries the REST response the route returns verbatim. */
+export class CustomRouterStaffRefusal extends Error {
+  constructor(readonly response: NextResponse) {
+    super('Staff admission refused');
+  }
+}
 
 export function customRouterErrorResponse(error: CustomRouterApiError): NextResponse {
   const body: CustomRouterErrorResponse = {
@@ -289,35 +302,31 @@ export async function handleCustomRouterRequest(
     return await handler(context);
   } catch (error) {
     if (error instanceof CustomRouterApiError) return customRouterErrorResponse(error);
+    if (error instanceof CustomRouterStaffRefusal) return error.response;
     throw error;
   }
 }
 
 /**
  * Runs a router write for the owner `scope` names. The editor check, with any staff admission it
- * needs, answers first, so a write that never got permission is not audited. Every later refusal
- * becomes an error response inside the audit, so an organization write a Kilo admin makes through
- * the admin bypass is recorded with the status it answered.
+ * needs, answers first, so a write that never got permission is not audited. Later refusals throw
+ * inside the audit, so an organization write a Kilo admin makes through the admin bypass is
+ * recorded as a failure when it refuses.
  */
-async function runRouterWrite(
+async function runRouterWrite<T>(
   context: CustomRouterRequestContext,
   scope: OwnerType,
   audit: { action: AdminActionAuditAction; message: string; slug: string },
-  write: (owner: CustomRouterOwner) => Promise<NextResponse>
-): Promise<NextResponse> {
+  write: (owner: CustomRouterOwner) => Promise<T>
+): Promise<T> {
   const { owner, canEdit } = resolveScopedOwner(context, scope);
   const editorRefusal =
     owner.type === 'org' && !canEdit ? await admitOrganizationEditor(context, owner.id) : null;
-  if (editorRefusal instanceof NextResponse) return editorRefusal;
-  if (editorRefusal) return customRouterErrorResponse(editorRefusal);
+  if (editorRefusal instanceof NextResponse) throw new CustomRouterStaffRefusal(editorRefusal);
+  if (editorRefusal) throw editorRefusal;
   const run = async () => {
-    try {
-      if (owner.type === 'org') await requireWritableOrganization(owner.id);
-      return await write(owner);
-    } catch (error) {
-      if (error instanceof CustomRouterApiError) return customRouterErrorResponse(error);
-      throw error;
-    }
+    if (owner.type === 'org') await requireWritableOrganization(owner.id);
+    return await write(owner);
   };
   if (owner.type !== 'org') return run();
   return runElevatedOrganizationWrite(
@@ -902,18 +911,9 @@ async function saveRouter(
   return toCustomRouterDefinition(row);
 }
 
-async function singleRouterResponse(
-  router: CustomRouterDefinition,
-  canEdit: boolean,
-  status = 200
-): Promise<NextResponse> {
-  const summary = await toSummary(router, canEdit);
-  return NextResponse.json({ router: summary }, { status });
-}
-
-export async function listCustomRoutersResponse(
+export async function listCustomRoutersCore(
   context: CustomRouterRequestContext
-): Promise<NextResponse> {
+): Promise<CustomRouterListResponse> {
   const utsTenant = context.bearerFamily === 'uts';
   const organizationBound = context.verifiedOrganizationId !== null;
   const personalVisible = !organizationBound;
@@ -937,23 +937,37 @@ export async function listCustomRoutersResponse(
       )
     )
   );
-  return NextResponse.json({
+  return {
     routers: summaries,
     canCreate: organizationBound
       ? orgCanEdit
       : utsTenant
         ? personalVisible || orgCanEdit
         : !context.organization || orgCanEdit,
-  });
+  };
+}
+
+export async function listCustomRoutersResponse(
+  context: CustomRouterRequestContext
+): Promise<NextResponse> {
+  return NextResponse.json(await listCustomRoutersCore(context));
+}
+
+export async function getCustomRouterCore(
+  context: CustomRouterRequestContext,
+  params: { scope: string; slug: string }
+): Promise<CustomRouterResponse> {
+  const { scope, slug } = parseRouterParams(params);
+  const { owner, canEdit } = resolveScopedOwner(context, scope);
+  const router = await findRouter(db, owner, slug);
+  return { router: await toSummary(router, canEdit) };
 }
 
 export async function getCustomRouterResponse(
   context: CustomRouterRequestContext,
   params: { scope: string; slug: string }
 ): Promise<NextResponse> {
-  const { scope, slug } = parseRouterParams(params);
-  const { owner, canEdit } = resolveScopedOwner(context, scope);
-  return singleRouterResponse(await findRouter(db, owner, slug), canEdit);
+  return NextResponse.json(await getCustomRouterCore(context, params));
 }
 
 function assertCanCreate(existing: { slug: string }[], slug: string): void {
@@ -988,13 +1002,10 @@ async function ownerRouterSlugs(
  * lock for the same reason, and refuses when the base router changed meanwhile, because a link
  * for the new difficulty cannot be checked without that request.
  */
-export async function createCustomRouterResponse(
+export async function createCustomRouterCore(
   context: CustomRouterRequestContext,
-  request: NextRequest
-): Promise<NextResponse> {
-  const parsed = CreateCustomRouterRequestSchema.safeParse(await readJsonBody(request));
-  if (!parsed.success) throw invalidRequest(parsed.error);
-  const input = parsed.data;
+  input: CreateCustomRouterRequest
+): Promise<CustomRouterResponse> {
   return runRouterWrite(
     context,
     input.scope,
@@ -1044,9 +1055,18 @@ export async function createCustomRouterResponse(
         return toCustomRouterDefinition(row);
       });
 
-      return singleRouterResponse(router, true, 201);
+      return { router: await toSummary(router, true) };
     }
   );
+}
+
+export async function createCustomRouterResponse(
+  context: CustomRouterRequestContext,
+  request: NextRequest
+): Promise<NextResponse> {
+  const parsed = CreateCustomRouterRequestSchema.safeParse(await readJsonBody(request));
+  if (!parsed.success) throw invalidRequest(parsed.error);
+  return NextResponse.json(await createCustomRouterCore(context, parsed.data), { status: 201 });
 }
 
 function applyUpdate(
@@ -1084,16 +1104,12 @@ function applyUpdate(
   return next;
 }
 
-export async function updateCustomRouterResponse(
+export async function updateCustomRouterCore(
   context: CustomRouterRequestContext,
   params: { scope: string; slug: string },
-  request: NextRequest
-): Promise<NextResponse> {
+  input: UpdateCustomRouterRequest
+): Promise<CustomRouterResponse> {
   const { scope, slug } = parseRouterParams(params);
-  const rawInput = await readJsonBody(request);
-  const parsed = UpdateCustomRouterRequestSchema.safeParse(rawInput);
-  if (!parsed.success) throw invalidRequest(parsed.error);
-  const input = parsed.data;
   return runRouterWrite(
     context,
     scope,
@@ -1197,9 +1213,19 @@ export async function updateCustomRouterResponse(
         return saveRouter(tx, next);
       });
 
-      return singleRouterResponse(router, true);
+      return { router: await toSummary(router, true) };
     }
   );
+}
+
+export async function updateCustomRouterResponse(
+  context: CustomRouterRequestContext,
+  params: { scope: string; slug: string },
+  request: NextRequest
+): Promise<NextResponse> {
+  const parsed = UpdateCustomRouterRequestSchema.safeParse(await readJsonBody(request));
+  if (!parsed.success) throw invalidRequest(parsed.error);
+  return NextResponse.json(await updateCustomRouterCore(context, params, parsed.data));
 }
 
 /**
@@ -1247,12 +1273,12 @@ async function pausePoolBeforeMutation(owner: CustomRouterOwner, routerId: strin
   );
 }
 
-export async function deleteCustomRouterResponse(
+export async function deleteCustomRouterCore(
   context: CustomRouterRequestContext,
   params: { scope: string; slug: string }
-): Promise<NextResponse> {
+): Promise<void> {
   const { scope, slug } = parseRouterParams(params);
-  return runRouterWrite(
+  await runRouterWrite(
     context,
     scope,
     { action: 'organization.custom_router.delete', message: 'Deleted a custom router', slug },
@@ -1266,20 +1292,25 @@ export async function deleteCustomRouterResponse(
           .delete(auto_routing_custom_routers)
           .where(eq(auto_routing_custom_routers.id, current.id));
       });
-      return new NextResponse(null, { status: 204 });
     }
   );
 }
 
-export async function registerClientEntryResponse(
+export async function deleteCustomRouterResponse(
+  context: CustomRouterRequestContext,
+  params: { scope: string; slug: string }
+): Promise<NextResponse> {
+  await deleteCustomRouterCore(context, params);
+  return new NextResponse(null, { status: 204 });
+}
+
+export async function registerClientEntryCore(
   context: CustomRouterRequestContext,
   params: { scope: string; slug: string },
-  request: NextRequest
-): Promise<NextResponse> {
+  input: RegisterClientEntryRequest
+): Promise<CustomRouterResponse> {
   const { scope, slug } = parseRouterParams(params);
-  const parsed = RegisterClientEntryRequestSchema.safeParse(await readJsonBody(request));
-  if (!parsed.success) throw invalidRequest(parsed.error);
-  const incoming = parsed.data.entry;
+  const incoming = input.entry;
   const key = customRouterEntryKey(incoming);
   return runRouterWrite(
     context,
@@ -1331,23 +1362,28 @@ export async function registerClientEntryResponse(
         return saveRouter(tx, { ...current, entries });
       });
 
-      return singleRouterResponse(router, true);
+      return { router: await toSummary(router, true) };
     }
   );
 }
 
-export async function removeClientEntryResponse(
+export async function registerClientEntryResponse(
   context: CustomRouterRequestContext,
   params: { scope: string; slug: string },
   request: NextRequest
 ): Promise<NextResponse> {
-  const { scope, slug } = parseRouterParams(params);
-  const parsed = CustomRouterClientEntryIdSchema.safeParse({
-    provider: request.nextUrl.searchParams.get('provider') ?? undefined,
-    model: request.nextUrl.searchParams.get('model') ?? undefined,
-  });
+  const parsed = RegisterClientEntryRequestSchema.safeParse(await readJsonBody(request));
   if (!parsed.success) throw invalidRequest(parsed.error);
-  const key = customRouterEntryKey({ kind: 'client', ...parsed.data });
+  return NextResponse.json(await registerClientEntryCore(context, params, parsed.data));
+}
+
+export async function removeClientEntryCore(
+  context: CustomRouterRequestContext,
+  params: { scope: string; slug: string },
+  clientEntry: CustomRouterClientEntryId
+): Promise<CustomRouterResponse> {
+  const { scope, slug } = parseRouterParams(params);
+  const key = customRouterEntryKey({ kind: 'client', ...clientEntry });
   return runRouterWrite(
     context,
     scope,
@@ -1374,7 +1410,20 @@ export async function removeClientEntryResponse(
         });
       });
 
-      return singleRouterResponse(router, true);
+      return { router: await toSummary(router, true) };
     }
   );
+}
+
+export async function removeClientEntryResponse(
+  context: CustomRouterRequestContext,
+  params: { scope: string; slug: string },
+  request: NextRequest
+): Promise<NextResponse> {
+  const parsed = CustomRouterClientEntryIdSchema.safeParse({
+    provider: request.nextUrl.searchParams.get('provider') ?? undefined,
+    model: request.nextUrl.searchParams.get('model') ?? undefined,
+  });
+  if (!parsed.success) throw invalidRequest(parsed.error);
+  return NextResponse.json(await removeClientEntryCore(context, params, parsed.data));
 }

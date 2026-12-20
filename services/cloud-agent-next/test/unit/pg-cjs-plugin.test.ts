@@ -1,11 +1,13 @@
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { resolvePgCjsDependency } from '../helpers/pg-cjs-plugin.js';
 
-const importer = fileURLToPath(import.meta.url);
+// Resolve through `@kilocode/db`, which declares `pg` directly. Under pnpm's
+// isolated linker the pg dependencies only link inside pg's own graph, not
+// beside this test file.
+const importer = createRequire(import.meta.resolve('@kilocode/db/client')).resolve('pg');
 
 describe('resolvePgCjsDependency', () => {
   it('resolves pg-protocol to its CJS entry', () => {

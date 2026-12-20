@@ -27,24 +27,74 @@ type CachedMemoryResult = {
 
 const memoryCache = new Map<string, CachedMemoryResult>();
 const inFlight = new Map<string, Promise<boolean>>();
+const pendingWrites = new Map<string, Set<Promise<void>>>();
+const pendingRedisDeletes = new Map<string, Promise<void>>();
 let cacheGeneration = 0;
 
+function deleteCachedResult(
+  organizationId: string,
+  previous: Promise<void> | undefined
+): Promise<void> {
+  const deletion = (async () => {
+    try {
+      if (previous) await previous;
+      const writes = pendingWrites.get(organizationId);
+      if (writes) await Promise.all(writes);
+      const redis = await getRedisClient();
+      await redis.del(nonTrialEnterpriseRedisKey(organizationId));
+    } catch (error) {
+      console.warn('Non-trial enterprise cache invalidation failed', { organizationId, error });
+    }
+  })();
+  pendingRedisDeletes.set(organizationId, deletion);
+  void deletion.then(() => {
+    if (pendingRedisDeletes.get(organizationId) === deletion) {
+      pendingRedisDeletes.delete(organizationId);
+    }
+  });
+  try {
+    after(deletion);
+  } catch {
+    // `after()` throws outside a request scope; the deletion still runs, unawaited.
+  }
+  return deletion;
+}
+
 /**
- * Drops cached entitlement results for one organization, or all of them when omitted.
- * In-flight lookups started before this call will not repopulate the cache.
+ * Drops cached entitlement results for one organization from this process's in-process cache and
+ * Redis, so the next lookup reads fresh entitlement data. When omitted, clears the in-process
+ * cache and deletes the Redis entries for organizations currently known to this process.
+ * In-flight lookups started before this call will not repopulate the caches.
  */
 export function invalidateNonTrialEnterpriseCache(organizationId?: Organization['id']): void {
   cacheGeneration += 1;
   if (organizationId === undefined) {
+    const organizationIds = new Set([
+      ...memoryCache.keys(),
+      ...inFlight.keys(),
+      ...pendingWrites.keys(),
+      ...pendingRedisDeletes.keys(),
+    ]);
     memoryCache.clear();
     inFlight.clear();
+    for (const id of organizationIds) {
+      deleteCachedResult(id, pendingRedisDeletes.get(id));
+    }
     return;
   }
   memoryCache.delete(organizationId);
   inFlight.delete(organizationId);
+  deleteCachedResult(organizationId, pendingRedisDeletes.get(organizationId));
 }
 
 async function readCachedResult(organizationId: string): Promise<boolean | null> {
+  let pending = pendingRedisDeletes.get(organizationId);
+  while (pending) {
+    await pending;
+    const next = pendingRedisDeletes.get(organizationId);
+    if (next === pending) break;
+    pending = next;
+  }
   try {
     const redis = await getRedisClient();
     const cached = await redis.get<string>(nonTrialEnterpriseRedisKey(organizationId));
@@ -72,6 +122,17 @@ function writeCachedResult(organizationId: string, result: boolean): void {
       warn(error);
     }
   })();
+  let writes = pendingWrites.get(organizationId);
+  if (!writes) {
+    writes = new Set();
+    pendingWrites.set(organizationId, writes);
+  }
+  writes.add(write);
+  void write.then(() => {
+    const currentWrites = pendingWrites.get(organizationId);
+    currentWrites?.delete(write);
+    if (currentWrites?.size === 0) pendingWrites.delete(organizationId);
+  });
   try {
     after(write);
   } catch {

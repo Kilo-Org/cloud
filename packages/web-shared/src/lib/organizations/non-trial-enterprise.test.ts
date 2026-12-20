@@ -15,7 +15,7 @@ import {
 } from './non-trial-enterprise';
 
 jest.mock('@kilocode/web-shared/lib/redis', () => {
-  const redisClient = { get: jest.fn(), set: jest.fn() };
+  const redisClient = { get: jest.fn(), set: jest.fn(), del: jest.fn() };
   const deferredRedisClient = { set: jest.fn() };
   return {
     redisClient,
@@ -32,6 +32,7 @@ const { redisClient, deferredRedisClient } = jest.requireMock<{
 }>('@kilocode/web-shared/lib/redis');
 const mockedRedisGet = jest.mocked(redisClient.get);
 const mockedRedisSet = jest.mocked(redisClient.set);
+const mockedRedisDel = jest.mocked(redisClient.del);
 const mockedDeferredRedisSet = jest.mocked(deferredRedisClient.set);
 const mockedAfter = jest.mocked(after);
 let afterTasks: Array<Promise<unknown>> = [];
@@ -113,12 +114,16 @@ async function insertSeatPurchase(
 
 describe('isNonTrialEnterpriseOrganization', () => {
   beforeEach(async () => {
-    invalidateNonTrialEnterpriseCache();
     await cleanupDbForTest();
+    invalidateNonTrialEnterpriseCache();
+    await new Promise<void>(resolve => setImmediate(resolve));
     const cache = new Map<string, string>();
     mockedRedisGet.mockReset();
     mockedRedisGet.mockImplementation((async (key: string) => cache.get(key) ?? null) as never);
     mockedRedisSet.mockReset();
+    mockedRedisDel.mockReset();
+    mockedRedisDel.mockImplementation((async (key: string) =>
+      cache.delete(key) ? 1 : 0) as never);
     mockedDeferredRedisSet.mockReset();
     mockedDeferredRedisSet.mockImplementation((async (key: string, value: string) => {
       cache.set(key, value);
@@ -129,6 +134,23 @@ describe('isNonTrialEnterpriseOrganization', () => {
     mockedAfter.mockImplementation(task => {
       afterTasks.push(task as Promise<unknown>);
     });
+  });
+
+  it('keeps Redis deletion alive through after() on invalidation', async () => {
+    mockedRedisGet.mockImplementation((async () => null) as never);
+    const { fromDb } = fakeDb([]);
+    const organizationId = crypto.randomUUID();
+
+    expect(await checkWithDb(organizationId, fromDb)).toBe(false);
+    mockedAfter.mockClear();
+    afterTasks = [];
+
+    invalidateNonTrialEnterpriseCache(organizationId);
+
+    expect(mockedAfter).toHaveBeenCalledTimes(1);
+    expect(afterTasks).toHaveLength(1);
+    await runAfterTasks();
+    expect(mockedRedisDel).toHaveBeenCalledWith(nonTrialEnterpriseRedisKey(organizationId));
   });
 
   it('answers without waiting for the cache write, which after() keeps alive', async () => {
@@ -369,8 +391,7 @@ describe('isNonTrialEnterpriseOrganization', () => {
     expect(mockedDeferredRedisSet).toHaveBeenCalledTimes(1);
   });
 
-  it('evicts cached results on targeted or global invalidation', async () => {
-    mockedRedisGet.mockImplementation((async () => null) as never);
+  it('evicts in-process and Redis results on targeted or global invalidation', async () => {
     const { fromDb, select } = fakeDb(
       [subscribedEntitlementRow],
       [],
@@ -384,6 +405,7 @@ describe('isNonTrialEnterpriseOrganization', () => {
     expect(await checkWithDb(entitledOrg, fromDb)).toBe(true);
     expect(await checkWithDb(trialOrg, fromDb)).toBe(false);
     expect(mockedRedisGet).toHaveBeenCalledTimes(2);
+    expect(select).toHaveBeenCalledTimes(2);
 
     await checkWithDb(entitledOrg, fromDb);
     await checkWithDb(trialOrg, fromDb);
@@ -392,46 +414,54 @@ describe('isNonTrialEnterpriseOrganization', () => {
     invalidateNonTrialEnterpriseCache(entitledOrg);
     expect(await checkWithDb(entitledOrg, fromDb)).toBe(true);
     expect(mockedRedisGet).toHaveBeenCalledTimes(3);
+    expect(mockedRedisDel).toHaveBeenCalledWith(nonTrialEnterpriseRedisKey(entitledOrg));
     expect(await checkWithDb(trialOrg, fromDb)).toBe(false);
     expect(mockedRedisGet).toHaveBeenCalledTimes(3);
+    expect(select).toHaveBeenCalledTimes(3);
 
     invalidateNonTrialEnterpriseCache();
     expect(await checkWithDb(entitledOrg, fromDb)).toBe(true);
     expect(await checkWithDb(trialOrg, fromDb)).toBe(false);
     expect(mockedRedisGet).toHaveBeenCalledTimes(5);
     expect(select).toHaveBeenCalledTimes(5);
+    expect(mockedRedisDel).toHaveBeenCalledWith(nonTrialEnterpriseRedisKey(entitledOrg));
+    expect(mockedRedisDel).toHaveBeenCalledWith(nonTrialEnterpriseRedisKey(trialOrg));
   });
 
-  it('does not let an invalidated in-flight lookup repopulate the cache', async () => {
-    mockedRedisGet.mockImplementation((async () => null) as never);
-    const firstOutcome = Promise.withResolvers<unknown[]>();
-    const secondOutcome = Promise.withResolvers<unknown[]>();
-    const { fromDb, select } = fakeDb(firstOutcome.promise, secondOutcome.promise, []);
-    const organizationId = crypto.randomUUID();
+  it.each([true, false])(
+    'does not let an invalidated in-flight lookup repopulate the cache (targeted: %s)',
+    async targeted => {
+      mockedRedisGet.mockImplementation((async () => null) as never);
+      const firstOutcome = Promise.withResolvers<unknown[]>();
+      const secondOutcome = Promise.withResolvers<unknown[]>();
+      const { fromDb, select } = fakeDb(firstOutcome.promise, secondOutcome.promise, []);
+      const organizationId = crypto.randomUUID();
 
-    const first = isNonTrialEnterpriseOrganization(organizationId, fromDb);
-    invalidateNonTrialEnterpriseCache(organizationId);
-    const second = isNonTrialEnterpriseOrganization(organizationId, fromDb);
+      const first = isNonTrialEnterpriseOrganization(organizationId, fromDb);
+      if (targeted) invalidateNonTrialEnterpriseCache(organizationId);
+      else invalidateNonTrialEnterpriseCache();
+      const second = isNonTrialEnterpriseOrganization(organizationId, fromDb);
 
-    secondOutcome.resolve([subscribedEntitlementRow]);
-    await new Promise<void>(resolve => setImmediate(resolve));
-    firstOutcome.resolve([]);
+      secondOutcome.resolve([subscribedEntitlementRow]);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      firstOutcome.resolve([]);
 
-    await expect(first).resolves.toBe(false);
-    await expect(second).resolves.toBe(true);
-    await runAfterTasks();
-    expect(mockedRedisGet).toHaveBeenCalledTimes(2);
-    expect(select).toHaveBeenCalledTimes(2);
-    expect(mockedDeferredRedisSet).toHaveBeenCalledTimes(1);
-    expect(mockedDeferredRedisSet).toHaveBeenCalledWith(
-      nonTrialEnterpriseRedisKey(organizationId),
-      'true',
-      { ex: 3600 }
-    );
+      await expect(first).resolves.toBe(false);
+      await expect(second).resolves.toBe(true);
+      await runAfterTasks();
+      expect(mockedRedisGet).toHaveBeenCalledTimes(2);
+      expect(select).toHaveBeenCalledTimes(2);
+      expect(mockedDeferredRedisSet).toHaveBeenCalledTimes(1);
+      expect(mockedDeferredRedisSet).toHaveBeenCalledWith(
+        nonTrialEnterpriseRedisKey(organizationId),
+        'true',
+        { ex: 3600 }
+      );
 
-    // The second lookup's fresh result remains cached; the first lookup's stale result was dropped.
-    expect(await checkWithDb(organizationId, fromDb)).toBe(true);
-    expect(mockedRedisGet).toHaveBeenCalledTimes(2);
-    expect(select).toHaveBeenCalledTimes(2);
-  });
+      // The second lookup's fresh result remains cached; the first lookup's stale result was dropped.
+      expect(await checkWithDb(organizationId, fromDb)).toBe(true);
+      expect(mockedRedisGet).toHaveBeenCalledTimes(2);
+      expect(select).toHaveBeenCalledTimes(2);
+    }
+  );
 });

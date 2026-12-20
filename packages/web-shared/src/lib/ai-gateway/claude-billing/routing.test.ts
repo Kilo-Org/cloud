@@ -228,6 +228,18 @@ describe('Claude customer-billed routing', () => {
     expect(headers['anthropic-user-profile-id']).toBe('uprof_test');
     expect(headers['anthropic-beta']).toContain('user-profiles-billing-2026-10-01');
     expect(result.skipBalanceCheck).toBe(true);
+    expect(result.provider.claudeBillingHasRefusal).toBe(false);
+  });
+
+  it('propagates a recorded refusal to the provider', async () => {
+    jest
+      .mocked(getGrantedClaudeBillingConnection)
+      .mockResolvedValue(
+        granted({ ...row, last_refusal_code: 'linked_organization_spend_limit_reached' })
+      );
+    const result = await checkClaudeBilling(input());
+    if (result?.kind !== 'provider') throw new Error('Expected customer-billed provider');
+    expect(result.provider.claudeBillingHasRefusal).toBe(true);
   });
 
   it('does not serve an organization request from a personal connection', async () => {

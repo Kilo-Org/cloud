@@ -28,7 +28,7 @@ export const ClaudeBillingOwnerSchema = z.discriminatedUnion('kind', [
 export type ClaudeBillingPayerState = Pick<
   ClaudeBillingConnectionRow,
   'status' | 'user_profile_id' | 'kilo_user_id' | 'organization_id' | 'created_by'
-> & { connected_at: string | null; connector?: ConnectionConnector };
+> & { connected_at: string | null; has_refusal: boolean; connector?: ConnectionConnector };
 
 export function claudeBillingPayerState(
   row: ClaudeBillingConnectionRow | null,
@@ -42,6 +42,7 @@ export function claudeBillingPayerState(
         kilo_user_id: row.kilo_user_id,
         organization_id: row.organization_id,
         created_by: row.created_by,
+        has_refusal: row.last_refusal_code !== null || row.last_refusal_at !== null,
         ...(connector ? { connector } : {}),
       }
     : null;

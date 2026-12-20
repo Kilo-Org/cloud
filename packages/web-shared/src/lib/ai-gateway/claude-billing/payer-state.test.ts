@@ -76,7 +76,27 @@ describe('Claude payer state', () => {
       kilo_user_id: 'owner',
       organization_id: null,
       created_by: 'sharer',
+      has_refusal: false,
     });
+  });
+
+  it('reports whether the connection carries a recorded refusal', async () => {
+    granted
+      .mockResolvedValueOnce(
+        grantedTo(
+          { kilo_user_id: 'owner', organization_id: null, created_by: 'owner' },
+          { last_refusal_code: 'permission_error' }
+        )
+      )
+      .mockResolvedValueOnce(
+        grantedTo(
+          { kilo_user_id: 'owner', organization_id: null, created_by: 'owner' },
+          { last_refusal_at: '2026-01-02T00:00:00Z' }
+        )
+      );
+    await expect(getClaudeBillingPayerState(owner)).resolves.toMatchObject({ has_refusal: true });
+    await expect(getClaudeBillingPayerState(owner)).resolves.toMatchObject({ has_refusal: true });
+    expect(granted).toHaveBeenCalledTimes(2);
   });
 
   it('propagates the projected connector for an organization owner', async () => {

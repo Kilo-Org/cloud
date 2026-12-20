@@ -20,35 +20,23 @@ export function jsonError(message: string, status: number) {
   });
 }
 
-export function tryFormatJson(value: unknown): string {
+export function formatExportPayload(value: unknown): { content: string; isJson: boolean } {
   if (typeof value === 'string') {
     try {
-      return JSON.stringify(JSON.parse(value), null, 2);
+      return { content: JSON.stringify(JSON.parse(value), null, 2), isJson: true };
     } catch {
-      return value;
+      return { content: value, isJson: false };
     }
   }
   if (value !== null && value !== undefined) {
+    const isJson = typeof value === 'object';
     try {
-      return JSON.stringify(value, null, 2);
+      return { content: JSON.stringify(value, null, 2), isJson };
     } catch {
-      return String(value);
+      return { content: String(value), isJson };
     }
   }
-  return '';
-}
-
-export function isJson(value: unknown): boolean {
-  if (typeof value === 'object' && value !== null) return true;
-  if (typeof value === 'string') {
-    try {
-      JSON.parse(value);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  return false;
+  return { content: '', isJson: false };
 }
 
 export function formatTimestamp(isoString: string): string {
@@ -344,8 +332,18 @@ export function streamBatchedZipExport<Row extends ExportRow>({
     let exportedRows = 0;
     let rows = firstBatch ?? (await fetchBatch(null));
     while (rows.length > 0) {
-      await writeRows(rows, append);
       const lastRow = rows[rows.length - 1];
+      // Start the next keyset query before loading this batch's payloads and
+      // waiting for archiver backpressure, so DB latency overlaps with R2 reads
+      // and compression. Skip the prefetch once the time budget is gone; the
+      // current batch still finishes before the incomplete-export check below.
+      const nextRowsPromise = Date.now() - startedAt < timeBudgetMs ? fetchBatch(lastRow) : null;
+      // The prefetch can be abandoned when the budget runs out or writing
+      // fails; observe its rejection so it cannot become an unhandled rejection.
+      // Awaiting the same promise below still propagates fetch errors.
+      nextRowsPromise?.catch(() => {});
+
+      await writeRows(rows, append);
       exportedRows += rows.length;
 
       // Archiver maintains its own input queue, which is not reflected by the
@@ -371,7 +369,7 @@ export function streamBatchedZipExport<Row extends ExportRow>({
         }
         break;
       }
-      rows = await fetchBatch(lastRow);
+      rows = nextRowsPromise ? await nextRowsPromise : [];
     }
 
     writeSummary?.(append);

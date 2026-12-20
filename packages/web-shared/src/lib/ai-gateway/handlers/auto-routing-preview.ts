@@ -269,19 +269,6 @@ export async function prepareAutoRoutingPreview(request: Request) {
       response.headers.set('cache-control', 'no-store');
       return { kind: 'error', response } as const;
     }
-    const policy = previewPolicy(principalKiloUserId, organizationId, organizationBot);
-    const { deniedModels } = policy;
-    const table = await getCachedRoutingTable(profile);
-    if (organizationId && !table) {
-      return { kind: 'error', response: previewError(503, 'preview_unavailable') } as const;
-    }
-    const [tableDenied, configuredUnavailable, current] = await Promise.all([
-      deniedModels(candidateModelIdsFromTable(table)),
-      getConfiguredUnavailableModelIdSet(),
-      resolvePreviewCurrentModel(currentModel, policy),
-    ]);
-    const deniedModelIds = new Set([...tableDenied, ...configuredUnavailable]);
-
     const body = { model: `kilo-auto/${profile}`, messages: [{ role: 'user', content: prompt }] };
     const input = normalizeClassifierInput('chat_completions', body);
     if (!input) return { kind: 'error', response: previewError(400, 'invalid_preview') } as const;
@@ -295,10 +282,31 @@ export async function prepareAutoRoutingPreview(request: Request) {
       organizationId,
       feature,
     });
-    const verdict = await bouncer.decide({
-      tier: bouncerDecideTier(organizationId, account.plan, account.balance),
-      payer: account.payer,
-    });
+    const verdict = bouncer
+      .decide({
+        tier: bouncerDecideTier(organizationId, account.plan, account.balance),
+        payer: account.payer,
+      })
+      .then(
+        value => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error })
+      );
+    const policy = previewPolicy(principalKiloUserId, organizationId, organizationBot);
+    const { deniedModels } = policy;
+    const table = await getCachedRoutingTable(profile);
+    if (organizationId && !table) {
+      return { kind: 'error', response: previewError(503, 'preview_unavailable') } as const;
+    }
+    const [tableDenied, configuredUnavailable, current] = await Promise.all([
+      deniedModels(candidateModelIdsFromTable(table)),
+      getConfiguredUnavailableModelIdSet(),
+      resolvePreviewCurrentModel(currentModel, policy),
+    ]);
+    const deniedModelIds = new Set([...tableDenied, ...configuredUnavailable]);
+
+    const settledVerdict = await verdict;
+    if (!settledVerdict.ok) throw settledVerdict.error;
+    const appliedVerdict = settledVerdict.value;
     const usage = await bouncer.usage(
       {
         occurredAt: new Date(),
@@ -309,7 +317,7 @@ export async function prepareAutoRoutingPreview(request: Request) {
       },
       account.payer
     );
-    const bouncerRefusal = bouncer.apply(verdict, usage);
+    const bouncerRefusal = bouncer.apply(appliedVerdict, usage);
     if (bouncerRefusal) {
       bouncerRefusal.headers.set('cache-control', 'no-store');
       return { kind: 'error', response: bouncerRefusal } as const;

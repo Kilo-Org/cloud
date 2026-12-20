@@ -438,13 +438,17 @@ const CHARGE_REPAIR_GRACE_MS = 10 * 60_000;
  */
 const CHARGE_QUEUE_DELIVERY_WINDOW_MS = 14 * 86_400_000;
 
-function chargeAccounting(row: Pick<BriefingReportRow, 'summary' | 'generation_id'>) {
-  return briefingChargeAccountingSchema.parse(
+function chargeAccountingCandidate(row: Pick<BriefingReportRow, 'summary' | 'generation_id'>) {
+  return (
     row.summary.chargeAccounting ?? {
       baselineCostMicrodollars: 0,
       generations: row.generation_id ? [{ id: row.generation_id, usageId: null }] : [],
     }
   );
+}
+
+function chargeAccounting(row: Pick<BriefingReportRow, 'summary' | 'generation_id'>) {
+  return briefingChargeAccountingSchema.parse(chargeAccountingCandidate(row));
 }
 
 async function generationBilled(reportId: string, generationId: string): Promise<boolean> {
@@ -540,11 +544,12 @@ function briefingChargePatch(
   );
   const awaitingRows = settlements.includes('waiting');
   const chargeStatus = settled ? 'settled' : 'pending';
-  const summary = briefingSummarySchema.parse(row.summary);
+  const summary = briefingSummarySchema.safeParse(row.summary);
+  if (!summary.success) return null;
   if (
     settled &&
     row.summary.chargeStatus === 'settled' &&
-    summary.chargeStatus === 'settled' &&
+    summary.data.chargeStatus === 'settled' &&
     z.number().nonnegative().catch(-1).parse(row.summary.costMicrodollars) === total &&
     row.next_charge_check_at === null
   )
@@ -556,11 +561,23 @@ function briefingChargePatch(
   };
 }
 
+async function quarantineUnreadableCharge(tx: BriefingTransaction, id: string): Promise<void> {
+  await tx
+    .update(agent_briefing_snapshots)
+    .set({ next_charge_check_at: null })
+    .where(eq(agent_briefing_snapshots.id, id));
+}
+
 async function reconcileLockedBriefingCharge(
   tx: BriefingTransaction,
   row: BriefingReportRow
 ): Promise<BriefingReportRow> {
-  const accounting = chargeAccounting(row);
+  const parsedAccounting = briefingChargeAccountingSchema.safeParse(chargeAccountingCandidate(row));
+  if (!parsedAccounting.success || !briefingSummarySchema.safeParse(row.summary).success) {
+    await quarantineUnreadableCharge(tx, row.id);
+    return row;
+  }
+  const accounting = parsedAccounting.data;
   if (accounting.generations.length === 0) return row;
   const generationIds = accounting.generations.map(generation => generation.id);
   const charges = await tx
@@ -634,7 +651,25 @@ async function reconcileBriefingChargeChunk(
     .orderBy(asc(agent_briefing_snapshots.id))
     .for('update', { skipLocked: true });
   if (rows.length === 0) return 0;
-  const prepared = rows.map(row => ({ row, accounting: chargeAccounting(row) }));
+  const prepared: Array<{
+    row: BriefingChargeRow;
+    accounting: ReturnType<typeof chargeAccounting>;
+  }> = [];
+  const unreadableIds: string[] = [];
+  for (const row of rows) {
+    const accounting = briefingChargeAccountingSchema.safeParse(chargeAccountingCandidate(row));
+    if (!accounting.success || !briefingSummarySchema.safeParse(row.summary).success) {
+      unreadableIds.push(row.id);
+      continue;
+    }
+    prepared.push({ row, accounting: accounting.data });
+  }
+  if (unreadableIds.length > 0) {
+    await tx
+      .update(agent_briefing_snapshots)
+      .set({ next_charge_check_at: null })
+      .where(inArray(agent_briefing_snapshots.id, unreadableIds));
+  }
   const active = prepared.filter(item => item.accounting.generations.length > 0);
   const chargesByKey = new Map<string, BriefingChargeUsage>();
   if (active.length > 0) {
@@ -661,6 +696,10 @@ async function reconcileBriefingChargeChunk(
         inArray(microdollar_usage_metadata.session_id, Array.from(context.generationIds))
       )
     );
+    const userIds = Array.from(new Set(Array.from(contexts.values(), c => c.userId)));
+    const generationIds = Array.from(
+      new Set(Array.from(contexts.values(), c => Array.from(c.generationIds)).flat())
+    );
     const charges = await tx
       .select({
         userId: microdollar_usage.kilo_user_id,
@@ -674,7 +713,13 @@ async function reconcileBriefingChargeChunk(
         microdollar_usage_metadata,
         eq(microdollar_usage_metadata.id, microdollar_usage.id)
       )
-      .where(or(...conditions))
+      .where(
+        and(
+          sql`${microdollar_usage.kilo_user_id} = ANY(${sql.param(userIds)}::text[])`,
+          sql`${microdollar_usage_metadata.session_id} = ANY(${sql.param(generationIds)}::text[])`,
+          or(...conditions)
+        )
+      )
       .groupBy(
         microdollar_usage.kilo_user_id,
         microdollar_usage.organization_id,

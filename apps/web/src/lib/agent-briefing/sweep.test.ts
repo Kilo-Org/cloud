@@ -253,6 +253,68 @@ it('reconciles due charges in bounded chunks', async () => {
   }
 });
 
+it('quarantines an unreadable charge accounting row without failing valid rows in the chunk', async () => {
+  const user = await insertTestUser();
+  const now = new Date();
+  const due = new Date(now.getTime() - 60_000).toISOString();
+  const deadline = new Date(now.getTime() + 3_600_000).toISOString();
+  const generationId = `readable-${crypto.randomUUID()}`;
+  const usageId = crypto.randomUUID();
+  await db.insert(microdollar_usage).values({
+    id: usageId,
+    kilo_user_id: user.id,
+    cost: 17,
+    input_tokens: 1,
+    output_tokens: 1,
+    cache_write_tokens: 0,
+    cache_hit_tokens: 0,
+  });
+  await db.insert(microdollar_usage_metadata).values({ id: usageId, session_id: generationId });
+  const inserted = await db
+    .insert(agent_briefing_snapshots)
+    .values([
+      snapshotValues(user.id, {
+        generation_id: generationId,
+        generation_deadline_at: deadline,
+        next_charge_check_at: due,
+        summary: {
+          ...emptySummary,
+          status: 'ready',
+          chargeStatus: 'pending',
+          chargeAccounting: {
+            baselineCostMicrodollars: 0,
+            generations: [{ id: generationId, usageId }],
+          },
+        },
+      }),
+      snapshotValues(user.id, {
+        next_charge_check_at: due,
+        summary: {
+          ...emptySummary,
+          status: 'ready',
+          chargeAccounting: { unreadable: true },
+        },
+      }),
+    ])
+    .returning({ id: agent_briefing_snapshots.id });
+
+  await sweepAgentBriefings(now);
+
+  const rows = await db
+    .select({
+      id: agent_briefing_snapshots.id,
+      summary: agent_briefing_snapshots.summary,
+      nextChargeCheckAt: agent_briefing_snapshots.next_charge_check_at,
+    })
+    .from(agent_briefing_snapshots);
+  const readable = rows.find(row => row.id === inserted[0]!.id);
+  const unreadable = rows.find(row => row.id === inserted[1]!.id);
+  expect(readable?.summary.costMicrodollars).toBe(17);
+  expect(readable?.summary.chargeStatus).toBe('settled');
+  expect(readable?.nextChargeCheckAt).toBeNull();
+  expect(unreadable?.nextChargeCheckAt).toBeNull();
+});
+
 it('keeps the exported single-row reconcile contract for direct callers', async () => {
   const user = await insertTestUser();
   const generationId = `single-${crypto.randomUUID()}`;

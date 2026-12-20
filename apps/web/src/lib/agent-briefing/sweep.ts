@@ -22,13 +22,13 @@ async function pruneExpiredBriefingSnapshots(iso: string): Promise<void> {
   for (let batch = 0; batch < BRIEFING_EXPIRED_SNAPSHOT_MAX_BATCHES; batch += 1) {
     const result = await db.execute<{ id: string }>(sql`
       DELETE FROM ${agent_briefing_snapshots}
-      WHERE id IN (
+      WHERE id = ANY(ARRAY(
         SELECT id FROM ${agent_briefing_snapshots}
         WHERE expires_at <= ${iso}::timestamptz
         ORDER BY expires_at ASC
         LIMIT ${BRIEFING_EXPIRED_SNAPSHOT_BATCH_SIZE}
         FOR UPDATE SKIP LOCKED
-      )
+      ))
       RETURNING id
     `);
     if ((result.rowCount ?? result.rows.length) < BRIEFING_EXPIRED_SNAPSHOT_BATCH_SIZE) return;

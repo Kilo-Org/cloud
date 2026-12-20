@@ -28,6 +28,7 @@ import {
   ENKRYPT_VERDICT_CACHE_TTL_SECONDS,
   refreshRequestVerdicts,
   rememberRequestVerdict,
+  rememberRequestVerdicts,
   scanRequestWithVerdictCache,
   verdictCacheKey,
   type EnkryptCachedScanResult,
@@ -2300,6 +2301,7 @@ describe('scanRequestWithVerdictCache', () => {
       if (!oldest || !middle || !newest) throw new Error('expected three segments');
       const gates = new Map<string, () => void>();
       const reported: string[] = [];
+      const batched: EnkryptVerdictCacheEntry[][] = [];
       const dependencies = deps(memoryStore(), undefined, 2);
       jest.mocked(dependencies.fetch).mockImplementation(
         (_url: string | URL | Request, init?: RequestInit) =>
@@ -2317,6 +2319,7 @@ describe('scanRequestWithVerdictCache', () => {
           reported.push(entry.key);
           if (reported.length === 1) throw new Error('cache callback failed');
         },
+        onCacheEntries: entries => batched.push(entries),
       }).then(
         () => {
           settled = true;
@@ -2343,6 +2346,8 @@ describe('scanRequestWithVerdictCache', () => {
         expect(outcome.error).toBeInstanceOf(Error);
         expect((outcome.error as Error).message).toBe('cache callback failed');
         expect(reported).toHaveLength(1);
+        expect(batched).toEqual([expect.any(Array)]);
+        expect(batched[0]?.map(entry => entry.key)).toEqual(reported);
         expect([...gates.keys()]).toEqual([renderSegment(newest), renderSegment(middle)]);
         expect(gates.has(renderSegment(oldest))).toBe(false);
       } finally {
@@ -4018,11 +4023,96 @@ describe('scanRequestWithVerdictCache', () => {
 
     it('reports nothing without a store', async () => {
       const onCacheEntry = jest.fn();
+      const onCacheEntries = jest.fn();
 
-      await scanConversation(makeRequest(conversation), { ...deps(null), onCacheEntry });
+      await scanConversation(makeRequest(conversation), {
+        ...deps(null),
+        onCacheEntry,
+        onCacheEntries,
+      });
 
       expect(onCacheEntry).not.toHaveBeenCalled();
+      expect(onCacheEntries).not.toHaveBeenCalled();
     });
+
+    it('reports every collected entry once after the scan drains', async () => {
+      const perCall: EnkryptVerdictCacheEntry[] = [];
+      const batches: EnkryptVerdictCacheEntry[][] = [];
+
+      const results = await scanRequestWithVerdictCache(partsRequest(), {
+        ...deps(memoryStore()),
+        onCacheEntry: entry => perCall.push(entry),
+        onCacheEntries: entries => batches.push(entries),
+      });
+
+      const inResults = results.flatMap(result => result.cacheEntries);
+      expect(batches).toEqual([perCall]);
+      expect(batches[0]).toHaveLength(inResults.length);
+      for (const entry of inResults) expect(batches[0]).toContain(entry);
+    });
+  });
+});
+
+describe('rememberRequestVerdicts', () => {
+  it('writes every entry in one setMany call and maps replies in input order', async () => {
+    const set = jest.fn(async () => 'OK');
+    const setMany = jest.fn(async (_entries: EnkryptVerdictCacheEntry[]) => ['OK', null]);
+    const store = {
+      mget: jest.fn(async () => []),
+      set,
+      setMany,
+      refresh: jest.fn(async () => 0),
+    } satisfies EnkryptVerdictCacheStore;
+    const entries = allowed(['key-a', 'key-b']);
+
+    await expect(rememberRequestVerdicts(entries, store)).resolves.toEqual(['written', 'skipped']);
+    expect(setMany).toHaveBeenCalledTimes(1);
+    expect(setMany).toHaveBeenCalledWith(entries);
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  it('reports failed for an entry error, an incomplete reply, or a rejected batch', async () => {
+    const base = {
+      mget: jest.fn(async () => []),
+      set: jest.fn(async () => 'OK'),
+      refresh: jest.fn(async () => 0),
+    };
+    const entries = allowed(['key-a', 'key-b', 'key-c']);
+    const partial = {
+      ...base,
+      setMany: jest.fn(async () => ['OK', new Error('entry failed')]),
+    } satisfies EnkryptVerdictCacheStore;
+    await expect(rememberRequestVerdicts(entries, partial)).resolves.toEqual([
+      'written',
+      'failed',
+      'failed',
+    ]);
+    const rejected = {
+      ...base,
+      setMany: jest.fn(async () => {
+        throw new Error('timeout');
+      }),
+    } satisfies EnkryptVerdictCacheStore;
+    await expect(rememberRequestVerdicts(entries, rejected)).resolves.toEqual([
+      'failed',
+      'failed',
+      'failed',
+    ]);
+    expect(mockedWarnExceptInTest).toHaveBeenCalledWith(
+      '[enkrypt-guardrail] verdict cache write failed',
+      { entries: 3, error: 'timeout' }
+    );
+  });
+
+  it('falls back to one set per entry when the store omits setMany', async () => {
+    const store = memoryStore();
+    const entries = allowed(['key-a', 'key-b']);
+
+    await expect(rememberRequestVerdicts(entries, store)).resolves.toEqual(['written', 'written']);
+    expect(store.set.mock.calls).toEqual([
+      ['key-a', 'allow', { ex: ENKRYPT_VERDICT_CACHE_TTL_SECONDS, nx: true }],
+      ['key-b', 'allow', { ex: ENKRYPT_VERDICT_CACHE_TTL_SECONDS, nx: true }],
+    ]);
   });
 });
 

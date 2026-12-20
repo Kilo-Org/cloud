@@ -84,6 +84,12 @@ export type EnkryptVerdictCacheStore = {
     options: { ex: number } & ({ nx: true } | { nx?: never })
   ): Promise<unknown>;
   /**
+   * Writes all `entries` in one pipelined round trip, with the same per-entry `EX`/`NX` options as
+   * `set`. Returns one reply per entry in order: `null` for an NX no-op, `'OK'` for a write, or an
+   * error for a failed entry.
+   */
+  setMany?(entries: EnkryptVerdictCacheEntry[]): Promise<unknown[]>;
+  /**
    * Resets the TTL of each of `keys` to `ex` seconds, but only of a key that still holds an allow
    * and has more than `minRemainingMs` milliseconds left, so neither a block, including one that
    * replaced the allow since the lookup, nor a failed scan's short-lived allow is ever renewed.
@@ -106,6 +112,8 @@ export type EnkryptCachedScanResult = Omit<EnkryptGuardrailScanResult, 'report'>
 
 type ReadyConfig = Extract<EnkryptGuardrailConfig, { status: 'ready' }>;
 
+type VerdictCacheWrite = EnkryptGuardrailReport['scans'][number]['verdict_cache_write'];
+
 /** How many uncached scan calls one request may have in flight at once by default. */
 const DEFAULT_SCAN_CONCURRENCY = 4;
 
@@ -121,6 +129,13 @@ type ScanDependencies = EnkryptDetectDependencies & {
    * while the scan goes on. The same object is also in the part's result.
    */
   onCacheEntry?: (entry: EnkryptVerdictCacheEntry) => void;
+  /**
+   * Called once after the scan's in-flight calls drain, with every cache entry they collected in
+   * completion order, including entries from calls that finished before a mid-scan rejection. This
+   * lets a caller persist the scan's entries in one batch. Not called when no entries were
+   * collected.
+   */
+  onCacheEntries?: (entries: EnkryptVerdictCacheEntry[]) => void;
   /**
    * Called once, after every lookup and before any call starts, with the keys of the cached allows
    * the request found, each once, so their TTLs can be renewed with `refreshRequestVerdicts`.
@@ -996,15 +1011,16 @@ function planTools(
  * next request rescans only the calls that did not finish. Its entry goes to `deps.onCacheEntry` as
  * soon as it finishes, so a concurrent request of the organization, such as a parallel subagent
  * with the same system prompt and tools, can already use it while this scan goes on; the part's
- * result holds the same entry object. A call the deadline leaves no time to start is not made, and
- * fails like one that ran out of time, but caches nothing, so the next request tries it again; see
- * `isFailedAllow`. They all share one deadline, started
+ * result holds the same entry object. `deps.onCacheEntries` receives every collected entry once
+ * after the scan's in-flight calls drain, including after a mid-scan rejection. A call the deadline
+ * leaves no time to start is not made, and fails like one that ran out of time, but caches nothing,
+ * so the next request tries it again; see `isFailedAllow`. They all share one deadline, started
  * before the lookups unless `deps.deadline` is given, so the part results arrive within
  * `deps.timeoutMs` plus the lookup.
  */
 export async function scanRequestWithVerdictCache(
   { parts, ...request }: EnkryptGuardrailRequest,
-  { store, onCacheEntry, onCacheHits, concurrency, ...deps }: ScanDependencies
+  { store, onCacheEntry, onCacheEntries, onCacheHits, concurrency, ...deps }: ScanDependencies
 ): Promise<EnkryptCachedScanResult[]> {
   const scanDeps: EnkryptDetectDependencies = {
     ...deps,
@@ -1119,6 +1135,7 @@ export async function scanRequestWithVerdictCache(
   });
   await Promise.all(workers);
   await Promise.all(emptyScans);
+  if (entries.size > 0) onCacheEntries?.([...entries.values()]);
   if (failure.stopped) throw failure.error;
   return plans.map(plan =>
     plan.finish(
@@ -1131,7 +1148,7 @@ export async function scanRequestWithVerdictCache(
 export async function rememberRequestVerdict(
   { key, verdict, ttlSeconds }: EnkryptVerdictCacheEntry,
   store: EnkryptVerdictCacheStore
-): Promise<EnkryptGuardrailReport['scans'][number]['verdict_cache_write']> {
+): Promise<VerdictCacheWrite> {
   try {
     const result = await store.set(
       key,
@@ -1144,6 +1161,37 @@ export async function rememberRequestVerdict(
       error: error instanceof Error ? error.message : String(error),
     });
     return 'failed';
+  }
+}
+
+/**
+ * Writes the cache entries of one scan, in input order, in a single `store.setMany` round trip
+ * when the store supports it, else one `store.set` per entry. Returns one outcome per entry: an
+ * NX no-op is `skipped`, `'OK'` is `written`, and a failed entry, an incomplete reply, or a
+ * rejected batch is `failed`. Never rejects.
+ */
+export async function rememberRequestVerdicts(
+  entries: EnkryptVerdictCacheEntry[],
+  store: EnkryptVerdictCacheStore
+): Promise<VerdictCacheWrite[]> {
+  if (entries.length === 0) return [];
+  if (!store.setMany) {
+    return Promise.all(entries.map(entry => rememberRequestVerdict(entry, store)));
+  }
+  try {
+    const replies = await store.setMany(entries);
+    return entries.map((_, index): VerdictCacheWrite => {
+      const reply = Array.isArray(replies) && index < replies.length ? replies[index] : undefined;
+      if (reply === null) return 'skipped';
+      if (reply === 'OK') return 'written';
+      return 'failed';
+    });
+  } catch (error) {
+    warnExceptInTest('[enkrypt-guardrail] verdict cache write failed', {
+      entries: entries.length,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return entries.map(() => 'failed' as const);
   }
 }
 

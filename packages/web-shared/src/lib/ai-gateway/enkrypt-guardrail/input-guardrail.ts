@@ -15,7 +15,7 @@ import {
 import {
   mostSevereVerdict,
   refreshRequestVerdicts,
-  rememberRequestVerdict,
+  rememberRequestVerdicts,
   scanRequestWithVerdictCache,
   type EnkryptCachedScanResult,
   type EnkryptGuardrailRequest,
@@ -56,7 +56,7 @@ export type EnkryptInputGuardrail = {
 
 type VerdictCacheWrite = EnkryptGuardrailReport['scans'][number]['verdict_cache_write'];
 
-/** The write of each cache entry a scan reported, by entry, started as its call finished. */
+/** The write of each cache entry a scan reported, by entry, started when its scan drained. */
 type CacheWrites = Map<EnkryptVerdictCacheEntry, Promise<VerdictCacheWrite>>;
 
 /** For a result's cache entries: `failed` if any write failed, else `written` if any was written. */
@@ -147,6 +147,21 @@ return refreshed
 
 function verdictCacheStore(signal: AbortSignal, stop: AbortSignal): EnkryptVerdictCacheStore {
   let acquiredClient: RedisClient | undefined;
+  /** Writes keep the existing cache writes on timeout, but without a new credential read. */
+  const writeClient = async (): Promise<RedisClient> => {
+    if (signal.aborted) throw new Error('client_aborted');
+    if (!stop.aborted) {
+      const result = await acquire(getRedisClient, stop);
+      if (!stop.aborted) {
+        if (result.kind !== 'ready') throw new Error('cache_client_read_failed');
+        acquiredClient = result.value;
+      }
+    }
+    if (signal.aborted) throw new Error('client_aborted');
+    // The command itself remains subject to Redis's own deadline.
+    if (!acquiredClient) throw new Error('timeout');
+    return acquiredClient;
+  };
   return {
     async mget(keys) {
       const result = await acquire(getRedisClient, stop);
@@ -161,19 +176,18 @@ function verdictCacheStore(signal: AbortSignal, stop: AbortSignal): EnkryptVerdi
       }
     },
     async set(key, value, options) {
-      if (signal.aborted) throw new Error('client_aborted');
-      if (!stop.aborted) {
-        const result = await acquire(getRedisClient, stop);
-        if (!stop.aborted) {
-          if (result.kind !== 'ready') throw new Error('cache_client_read_failed');
-          acquiredClient = result.value;
-        }
+      const client = await writeClient();
+      return client.set(key, value, options);
+    },
+    async setMany(entries) {
+      if (entries.length === 0) return [];
+      const client = await writeClient();
+      const pipeline = client.pipeline();
+      for (const { key, verdict, ttlSeconds } of entries) {
+        if (verdict === 'allow') pipeline.set(key, verdict, { ex: ttlSeconds, nx: true });
+        else pipeline.set(key, verdict, { ex: ttlSeconds });
       }
-      if (signal.aborted) throw new Error('client_aborted');
-      // Keep the existing cache writes on timeout, but without a new credential read. The
-      // command itself remains subject to Redis's own deadline.
-      if (!acquiredClient) throw new Error('timeout');
-      return acquiredClient.set(key, value, options);
+      return pipeline.exec();
     },
     // A write, so on an sfo1 gateway a round trip to the fra1 primary: nothing waits for it.
     async refresh(keys, { ex, minRemainingMs }) {
@@ -313,7 +327,15 @@ export function startEnkryptInputGuardrail(
         maxScanCharacters: limits.max_scan_characters,
         admitCall: () => enkryptCallRateLimiter.tryAcquire(limits.calls_per_minute),
         store,
-        onCacheEntry: entry => writes.set(entry, rememberRequestVerdict(entry, store)),
+        onCacheEntries: entries => {
+          const outcomes = rememberRequestVerdicts(entries, store);
+          entries.forEach((entry, index) => {
+            writes.set(
+              entry,
+              outcomes.then(result => result[index] ?? 'failed')
+            );
+          });
+        },
         onCacheHits: keys => refreshes.push(refreshRequestVerdicts(keys, store)),
         requestLog: {
           guardrail: 'input',

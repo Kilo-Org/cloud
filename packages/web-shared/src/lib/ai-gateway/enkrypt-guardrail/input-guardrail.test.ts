@@ -67,9 +67,50 @@ jest.mock('@kilocode/web-shared/lib/redis', () => {
     pipeline: () => ({ incrby: jest.fn(), expire: jest.fn(), exec: jest.fn(async () => []) }),
     eval: jest.fn(async () => 0),
   };
+  const pipelineState = {
+    writes: [] as Array<[string, unknown, { ex: number; nx?: true }]>,
+    batches: [] as Array<Array<[string, unknown, { ex: number; nx?: true }]>>,
+    execs: 0,
+  };
+  const setRedisMock = jest.fn();
+  const redisClient = {
+    mget: jest.fn(),
+    set: setRedisMock,
+    pipeline: jest.fn(() => {
+      const commands: Array<[string, unknown, { ex: number; nx?: true }]> = [];
+      const setRedis = setRedisMock as unknown as (
+        key: string,
+        value: unknown,
+        options: unknown
+      ) => Promise<unknown>;
+      const pipeline = {
+        set: (key: string, value: unknown, options: { ex: number; nx?: true }) => {
+          const command: [string, unknown, { ex: number; nx?: true }] = [key, value, options];
+          commands.push(command);
+          pipelineState.writes.push(command);
+          return pipeline;
+        },
+        exec: async () => {
+          pipelineState.execs += 1;
+          pipelineState.batches.push(commands);
+          return Promise.all(
+            commands.map(async ([key, value, options]) => {
+              try {
+                return await setRedis(key, value, options);
+              } catch (error) {
+                return error instanceof Error ? error : new Error(String(error));
+              }
+            })
+          );
+        },
+      };
+      return pipeline;
+    }),
+  };
   return {
-    redisClient: { mget: jest.fn(), set: jest.fn() },
+    redisClient,
     deferredRedisClient,
+    pipelineState,
     getRedisClient: jest.fn(),
     getDeferredRedisClient: async () => deferredRedisClient,
   };
@@ -82,9 +123,14 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/limits', () => 
   })),
 }));
 
-const { redisClient, deferredRedisClient } = jest.requireMock<{
+const { redisClient, deferredRedisClient, pipelineState } = jest.requireMock<{
   redisClient: RedisClient;
   deferredRedisClient: { eval: jest.Mock<Promise<unknown>, unknown[]> };
+  pipelineState: {
+    writes: Array<[string, unknown, { ex: number; nx?: true }]>;
+    batches: Array<Array<[string, unknown, { ex: number; nx?: true }]>>;
+    execs: number;
+  };
 }>('@kilocode/web-shared/lib/redis');
 const mockedAfter = jest.mocked(after);
 const mockedRecordUsage = jest.mocked(recordEnkryptUsage);
@@ -309,6 +355,9 @@ beforeEach(() => {
   mockedRedisClient.mockReset().mockResolvedValue(redisClient);
   mockedRedisMget.mockReset().mockResolvedValue([null]);
   mockedRedisSet.mockReset().mockResolvedValue('OK');
+  pipelineState.writes.length = 0;
+  pipelineState.batches.length = 0;
+  pipelineState.execs = 0;
   deferredRedisClient.eval.mockReset().mockResolvedValue(0);
 });
 
@@ -544,20 +593,13 @@ describe('startEnkryptInputGuardrail', () => {
     ]);
   });
 
-  it("writes each call's verdict once, as soon as the call finishes", async () => {
-    const writesAtCall: number[] = [];
-    const writeStarted = [0, 1, 2].map(() => Promise.withResolvers<void>());
-    mockedRedisSet.mockImplementation(async () => {
-      writeStarted[mockedRedisSet.mock.calls.length - 1]?.resolve();
-      return 'OK';
-    });
+  it('writes all entries of a scan wave in one pipeline after its calls finish', async () => {
     let scans = 0;
+    let execsDuringScan = 0;
     mockedScanRequest.mockImplementation(async resolved => {
-      const index = scans++;
-      // A finished call's write reaches Redis only after the store resolves its client, so this
-      // call is held until the previous call's write has started.
-      if (index > 0) await writeStarted[index - 1]?.promise;
-      writesAtCall.push(mockedRedisSet.mock.calls.length);
+      scans += 1;
+      await new Promise(resolve => setImmediate(resolve));
+      execsDuringScan = Math.max(execsDuringScan, pipelineState.execs);
       return {
         verdict: { action: 'allow' },
         report: { ...scanReport, part: partOf(resolved) },
@@ -569,14 +611,17 @@ describe('startEnkryptInputGuardrail', () => {
     await guardrail.report();
     await runAfterTasks();
 
-    expect(writesAtCall).toEqual([0, 1, 2]);
-    expect(mockedRedisSet.mock.calls).toEqual(
-      allowWrites([
-        ...partKeys(partsScan),
-        ...partKeys(partsScan, 'system'),
-        ...partKeys(partsScan, 'tools'),
-      ])
-    );
+    const expected = allowWrites([
+      ...partKeys(partsScan),
+      ...partKeys(partsScan, 'system'),
+      ...partKeys(partsScan, 'tools'),
+    ]);
+    expect(scans).toBe(3);
+    expect(execsDuringScan).toBe(0);
+    expect(pipelineState.execs).toBe(1);
+    expect(pipelineState.batches).toHaveLength(1);
+    expect(pipelineState.batches[0]).toHaveLength(3);
+    expect(pipelineState.batches[0]).toEqual(expect.arrayContaining(expected));
     expect((await guardrail.report())?.scans.map(each => each.verdict_cache_write)).toEqual([
       'written',
       'written',

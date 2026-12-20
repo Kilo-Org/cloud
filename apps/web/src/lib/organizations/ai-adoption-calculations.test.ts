@@ -9,6 +9,7 @@ import {
   calculateUserScores,
   calculateWeeklyTrends,
   generateDailyTimeseries,
+  generateDailyTimeseriesAndUserScores,
   AI_ADOPTION_THRESHOLDS,
   type UserMetrics,
   type DailyActivityData,
@@ -665,6 +666,63 @@ describe('AI Adoption Calculations', () => {
       expect(calculateUserScores(userIds, userMetricsByDate)).toEqual(
         userIds.map(userId => calculateUserScore(userId, userMetricsByDate))
       );
+    });
+  });
+
+  describe('generateDailyTimeseriesAndUserScores', () => {
+    const expectParity = (
+      startDate: string,
+      endDate: string,
+      members: MemberInfo[],
+      activityData: DailyActivityData
+    ) => {
+      const legacy = generateDailyTimeseries(startDate, endDate, members, activityData);
+      const legacyUserScores = calculateUserScores(
+        members.map(member => member.userId),
+        legacy.userMetricsByDate
+      );
+      const fused = generateDailyTimeseriesAndUserScores(startDate, endDate, members, activityData);
+
+      expect(fused.timeseries).toEqual(legacy.timeseries);
+      expect(fused.userScores).toEqual(legacyUserScores);
+    };
+
+    it('matches separate calculations across users, gaps, inactive and non-member rows', () => {
+      const members: MemberInfo[] = [
+        { userId: 'user1', email: 'user1@example.com' },
+        { userId: 'user2', email: 'user2@example.com' },
+        { userId: 'user2', email: 'user2@example.com' },
+        { userId: 'inactive', email: 'inactive@example.com' },
+      ];
+      const activityData: DailyActivityData = {
+        agentInteractions: new Map([
+          ['2026-11-30', new Map([['user1', 10]])],
+          ['2026-12-01', new Map([['user1', 10]])],
+          ['2026-12-03', new Map([['user1', 5]])],
+          ['2026-12-02', new Map([['user2', 3]])],
+          ['2026-12-04', new Map([['outsider', 100]])],
+        ]),
+        cloudAgentSessions: new Map([['2026-12-03', new Map([['user1', 1]])]]),
+        codeReviews: new Map([
+          ['2026-12-03', new Map([['user1', 2]])],
+          ['2026-12-04', new Map([['user2', 4]])],
+        ]),
+      };
+
+      expectParity('2026-12-01T00:00:00.000Z', '2026-12-06T00:00:00.000Z', members, activityData);
+    });
+
+    it('matches the separate calculations for an empty range and an inactive-only range', () => {
+      const members: MemberInfo[] = [{ userId: 'user1', email: 'user1@example.com' }];
+      const emptyActivity: DailyActivityData = {
+        agentInteractions: new Map(),
+        cloudAgentSessions: new Map(),
+        codeReviews: new Map(),
+      };
+
+      expectParity('2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', members, emptyActivity);
+      expectParity('2026-12-01T00:00:00.000Z', '2026-12-04T00:00:00.000Z', members, emptyActivity);
+      expectParity('2026-12-01T10:00:00.000Z', '2026-12-04T10:00:00.000Z', [], emptyActivity);
     });
   });
 });

@@ -34,8 +34,7 @@ import { roundAIAdoptionDateRange } from '@/lib/organizations/ai-adoption-date-r
 import { readCachedAIAdoption, writeCachedAIAdoption } from '@/lib/organizations/ai-adoption-cache';
 import {
   buildActivityDataMaps,
-  generateDailyTimeseries,
-  calculateUserScores,
+  generateDailyTimeseriesAndUserScores,
   calculateWeeklyTrends,
 } from '@/lib/organizations/ai-adoption-calculations';
 
@@ -198,10 +197,10 @@ async function computeAIAdoptionTimeseries(
   for (const row of cloudAgentSessionsData) addMember(row.userId);
   for (const row of codeReviewsData) addMember(row.userId);
 
-  // Generate daily timeseries
+  // Generate daily timeseries and per-user scores in one pass
   // The query range ends at the next hour boundary, which can be tomorrow's midnight.
   const seriesEnd = new Date(Math.min(new Date(endDate).getTime(), Date.now())).toISOString();
-  const { timeseries: data, userMetricsByDate } = generateDailyTimeseries(
+  const { timeseries: data, userScores: allUserScores } = generateDailyTimeseriesAndUserScores(
     startDate,
     seriesEnd,
     members,
@@ -212,10 +211,7 @@ async function computeAIAdoptionTimeseries(
   const weeklyTrends = calculateWeeklyTrends(data);
 
   // Calculate per-user scores (anonymized - no identifying information)
-  const userScores = calculateUserScores(
-    members.map(member => member.userId),
-    userMetricsByDate
-  ).filter(score => score.total > 0);
+  const userScores = allUserScores.filter(score => score.total > 0);
 
   // Check if this is a new organization (first activity < 3 days ago)
   // Look at the earliest activity across all data sources

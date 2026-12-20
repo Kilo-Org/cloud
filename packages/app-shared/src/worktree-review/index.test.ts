@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '../cloud-agent';
 import {
   MAX_WORKTREE_REVIEW_COMMENT_LENGTH,
+  MAX_WORKTREE_REVIEW_PROMPT_LENGTH,
   WORKTREE_REVIEW_PROMPT_INTRO,
   addWorktreeReviewComment,
   createWorktreeReviewAnchorFromPatch,
@@ -170,6 +172,20 @@ describe('serializeWorktreeReview', () => {
     });
     const tooLong = { ...comment('one'), text: 'x'.repeat(MAX_WORKTREE_REVIEW_COMMENT_LENGTH + 1) };
     expect(serializeWorktreeReview([tooLong]).ok).toBe(false);
+  });
+
+  it('derives its prompt cap from the shared cloud-agent constant', () => {
+    expect(MAX_WORKTREE_REVIEW_PROMPT_LENGTH).toBe(CLOUD_AGENT_PROMPT_MAX_LENGTH);
+  });
+
+  it('rejects a review whose message exceeds the shared prompt cap', () => {
+    const comments = Array.from({ length: 50 }, (_, index) =>
+      comment(`c${index}`, anchorFor(2, 'additions').anchor)
+    ).map(item => ({ ...item, text: 'x'.repeat(MAX_WORKTREE_REVIEW_COMMENT_LENGTH) }));
+    expect(serializeWorktreeReview(comments)).toEqual({
+      ok: false,
+      error: `The complete review exceeds ${CLOUD_AGENT_PROMPT_MAX_LENGTH} characters. Remove comments or shorten feedback before sending.`,
+    });
   });
 
   it('does not re-validate the payload schema after validating its comments', () => {

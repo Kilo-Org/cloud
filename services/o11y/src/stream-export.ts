@@ -69,6 +69,7 @@ interface InvocationStreamState {
 interface SendLease {
   startedAt: number;
   released: boolean;
+  state: InvocationStreamState;
 }
 
 interface PipelineStreamState {
@@ -144,7 +145,7 @@ export function scheduleStreamSend<RecordType>(
     streams.set(stream, created);
   }
 
-  pruneStaleInFlight(pipelineState);
+  pruneStaleInFlight(pipelineState, sender, stream);
   if (
     pipelineState.inFlight.size >= MAX_IN_FLIGHT_SENDS &&
     pipelineState.queuedRecords >= MAX_QUEUED_RECORDS
@@ -235,7 +236,7 @@ function requestDrain(
   stream: MetricsStream,
   state: InvocationStreamState
 ): void {
-  pruneStaleInFlight(pipelineState);
+  pruneStaleInFlight(pipelineState, sender, stream);
   if (state.waiting) {
     if (pipelineState.inFlight.size < MAX_IN_FLIGHT_SENDS) wakeNextWaiter(pipelineState);
     return;
@@ -273,18 +274,18 @@ function dispatchBatch(
 ): void {
   pipelineState.queuedRecords -= batch.records.length;
   if (pipelineState.queuedRecords < MAX_QUEUED_RECORDS) pipelineState.droppedLogged = false;
-  const lease: SendLease = { startedAt: Date.now(), released: false };
+  const lease: SendLease = { startedAt: Date.now(), released: false, state };
   pipelineState.inFlight.add(lease);
   state.inFlight++;
   const dispatched = batch;
   void sendBatch(sender, stream, dispatched.records).finally(() => {
-    state.inFlight--;
     if (!lease.released) {
       lease.released = true;
       pipelineState.inFlight.delete(lease);
+      lease.state.inFlight--;
     }
     dispatched.settle();
-    requestDrain(pipelineState, sender, stream, state);
+    requestDrain(pipelineState, sender, stream, lease.state);
   });
 }
 
@@ -318,7 +319,7 @@ function enqueueWaiter(
   state.wake = wake;
   timer = setTimeout(() => {
     timer = undefined;
-    pruneStaleInFlight(pipelineState);
+    pruneStaleInFlight(pipelineState, sender, stream);
     wake();
   }, STALE_SEND_MS);
   // The continuation is registered in the waiting invocation's context, so its own
@@ -338,7 +339,11 @@ function wakeNextWaiter(pipelineState: PipelineStreamState): void {
   }
 }
 
-function pruneStaleInFlight(pipelineState: PipelineStreamState): number {
+function pruneStaleInFlight(
+  pipelineState: PipelineStreamState,
+  sender: StreamPipeline,
+  stream: MetricsStream
+): number {
   if (pipelineState.inFlight.size === 0) return 0;
   const cutoff = Date.now() - STALE_SEND_MS;
   let pruned = 0;
@@ -346,6 +351,15 @@ function pruneStaleInFlight(pipelineState: PipelineStreamState): number {
     if (lease.startedAt <= cutoff) {
       lease.released = true;
       pipelineState.inFlight.delete(lease);
+      lease.state.inFlight--;
+      // The abandoned invocation still owns any pending batches; make them dispatchable again.
+      if (lease.state.inFlight === 0) {
+        if (hasPendingWork(lease.state)) {
+          if (!lease.state.waiting) enqueueWaiter(pipelineState, sender, stream, lease.state);
+        } else if (!lease.state.waiting) {
+          maybeDetach(lease.state);
+        }
+      }
       pruned++;
     }
   }

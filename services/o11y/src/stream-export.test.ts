@@ -446,6 +446,44 @@ describe('scheduleStreamSend', () => {
     );
   });
 
+  it('resumes pending batches after reclaiming an abandoned invocation send', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const pipeline = makeDeferredPipeline();
+    const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const first = collectWaitUntil();
+    const second = collectWaitUntil();
+
+    scheduleStreamSend(pipeline, 'api_metrics', { id: 'first-1' }, first.waitUntil);
+    await flushMicrotasks();
+    scheduleStreamSend(pipeline, 'api_metrics', { id: 'first-2' }, first.waitUntil);
+    await flushMicrotasks();
+    scheduleStreamSend(pipeline, 'api_metrics', { id: 'second-1' }, second.waitUntil);
+    await flushMicrotasks();
+    expect(pipeline.send).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await flushMicrotasks();
+    expect(pipeline.send.mock.calls[1][0]).toEqual([{ id: 'second-1' }]);
+
+    pipeline.pending[1].resolve();
+    await flushMicrotasks();
+    expect(pipeline.send).toHaveBeenCalledTimes(3);
+    expect(pipeline.send.mock.calls[2][0]).toEqual([{ id: 'first-2' }]);
+
+    pipeline.pending[2].resolve();
+    await flushMicrotasks();
+    pipeline.pending[0].resolve();
+    await Promise.all(first.promises);
+    await Promise.all(second.promises);
+    expect(warnLog).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: 'o11y_metrics_export_slow',
+        stream: 'api_metrics',
+        durationMs: 5_000,
+      })
+    );
+  });
+
   it('sheds excess records while saturated and logs once per episode', async () => {
     const pipeline = makeDeferredPipeline();
     const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});

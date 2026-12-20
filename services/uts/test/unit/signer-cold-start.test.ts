@@ -119,6 +119,7 @@ async function start(
   idName = SIGNER_ID
 ): Promise<InstanceType<typeof UtsSignerDO>> {
   let loaded: Promise<void> = Promise.resolve();
+  const background: Promise<unknown>[] = [];
   const ctx = {
     id: objectId(idName),
     storage,
@@ -126,10 +127,13 @@ async function start(
       loaded = fn();
       return loaded;
     },
-    waitUntil: () => undefined,
+    waitUntil: (promise: Promise<unknown>) => {
+      background.push(promise);
+    },
   };
   const instance = new UtsSignerDO(ctx as unknown as DurableObjectState, makeEnv());
   await loaded;
+  await Promise.all(background);
   return instance;
 }
 
@@ -139,13 +143,19 @@ function stateAt(now: number): Promise<SignerState> {
 
 let errors: MockInstance<typeof console.error>;
 let logs: MockInstance<typeof console.log>;
+let fetchMock: MockInstance<typeof fetch>;
 
 beforeEach(() => {
   errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   logs = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+    status: 200,
+    text: async () => 'colo=FRA\n',
+  } as unknown as Response);
 });
 
 afterEach(() => {
+  fetchMock.mockRestore();
   errors.mockRestore();
   logs.mockRestore();
 });

@@ -20,10 +20,10 @@ import {
 } from '@/src/shared/agent-workflows-storage';
 import type { AgentWorkflowsStorageArea } from '@/src/shared/agent-workflows-storage';
 
-/* AutoApproved is true only for saves applied without a card, enabled by the
-   per-kind auto-approve setting. Every card approval reports false. */
 export type ApprovalFailureCode = 'store_full';
 
+/* AutoApproved is true only for saves applied without a card, enabled by the
+   per-kind auto-approve setting. Every card approval reports false. */
 export type ApprovalOutcome =
   | { status: 'approved'; savedId: string; autoApproved: boolean }
   | { status: 'rejected' }

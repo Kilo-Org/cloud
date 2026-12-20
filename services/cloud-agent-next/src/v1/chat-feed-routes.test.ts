@@ -3,7 +3,12 @@ import { SANDBOX_V1_SCOPES } from '@kilocode/uts-contracts';
 import type { Context } from 'hono';
 import type { HonoContext } from '../hono-context.js';
 import type { V1Auth } from './auth.js';
-import { decodeChatCursor, encodeChatCursor } from './chat-feed-schemas.js';
+import {
+  chatEventItemSchema,
+  chatEventsResponseSchema,
+  decodeChatCursor,
+  encodeChatCursor,
+} from './chat-feed-schemas.js';
 import { authenticationUnavailable, notFound, V1Failure } from './errors.js';
 import type { V1Handler } from './http.js';
 import { FACTORY_WORKFLOW_ROUTES } from './scopes.js';
@@ -74,6 +79,31 @@ describe('the chat feed cursor', () => {
     expect(decodeChatCursor('%%')).toBeNull();
     expect(decodeChatCursor(btoa('{"c":-1,"e":"x"}').replace(/=+$/, ''))).toBeNull();
     expect(decodeChatCursor(btoa('{"c":1}').replace(/=+$/, ''))).toBeNull();
+  });
+});
+
+describe('the chat feed response schema', () => {
+  const item = { entityId: null, type: 'kilocode', timestamp: 't', data: null };
+  const page = {
+    items: [item],
+    cursor: 'cursor',
+    hasMore: false,
+    chatStatus: 'needs_input',
+  };
+
+  it('accepts every canonical status and the strict item shape', () => {
+    for (const chatStatus of ['idle', 'running', 'needs_input']) {
+      expect(chatEventsResponseSchema.parse({ ...page, chatStatus }).chatStatus).toBe(chatStatus);
+    }
+    expect(chatEventItemSchema.parse(item)).toEqual(item);
+  });
+
+  it('rejects an unknown status and incomplete or extra item fields', () => {
+    expect(() => chatEventsResponseSchema.parse({ ...page, chatStatus: 'paused' })).toThrow();
+    expect(() =>
+      chatEventItemSchema.parse({ entityId: null, type: 't', timestamp: 't' })
+    ).toThrow();
+    expect(() => chatEventItemSchema.parse({ ...item, extra: true })).toThrow();
   });
 });
 

@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { RUNTIME_DISTRIBUTION } from '../../../src/shared/runtime-distribution.js';
 import { git, type ExecResult, type ProcessOptions } from '../utils.js';
 import { pinWorkspaceDirectory } from './sandbox-files.js';
 
@@ -14,9 +15,12 @@ export type WorkloadIdentity = {
   home: string;
 };
 
-const DEFAULT_USER = 'kilo-workload';
-const DEFAULT_HOME = '/home/kilo-workload';
-const DEFAULT_UID = 10001;
+const {
+  user: DEFAULT_USER,
+  home: DEFAULT_HOME,
+  uid: DEFAULT_UID,
+  gid: DEFAULT_GID,
+} = RUNTIME_DISTRIBUTION.workload;
 
 function parseId(value: string | undefined): number | null {
   if (value === undefined || !/^\d+$/.test(value)) return null;
@@ -57,12 +61,14 @@ function lookupUser(user: string): { uid: number; gid: number } | null {
 
 function createUser(): void {
   if (process.getuid?.() !== 0) return;
+  run(['groupadd', '--gid', String(DEFAULT_GID), DEFAULT_USER]);
   if (
     run([
       'useradd',
       '-u',
       String(DEFAULT_UID),
-      '-U',
+      '-g',
+      String(DEFAULT_GID),
       '-M',
       '-d',
       DEFAULT_HOME,

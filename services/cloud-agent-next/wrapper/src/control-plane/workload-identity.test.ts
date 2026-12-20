@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { RUNTIME_DISTRIBUTION } from '../../../src/shared/runtime-distribution.js';
 import {
+  defaultWorkloadHome,
   handOverWorkspace,
   resolveWorkloadIdentity,
   separatesFromWrapper,
@@ -38,6 +40,18 @@ async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
 }
 
 describe('workload identity', () => {
+  it('defaults the workload user and home from the shared runtime contract', () => {
+    const { user, uid, home } = RUNTIME_DISTRIBUTION.workload;
+    const explicitUid = process.getuid?.() === uid ? uid + 1 : uid;
+    expect(defaultWorkloadHome()).toBe(path.resolve(home));
+    expect(resolveWorkloadIdentity({ KILO_WORKLOAD_UID: String(explicitUid) })).toEqual({
+      uid: explicitUid,
+      gid: explicitUid,
+      user,
+      home,
+    });
+  });
+
   it('rejects root and the wrapper identity', () => {
     expect(separatesFromWrapper({ uid: 0 })).toBe(false);
     expect(separatesFromWrapper({ uid: process.getuid?.() ?? 0 })).toBe(false);

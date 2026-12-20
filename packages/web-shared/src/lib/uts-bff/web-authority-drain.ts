@@ -25,6 +25,10 @@ import {
 import { z } from 'zod';
 
 export const WEB_AUTHORITY_BATCH_SIZE = 16;
+/** Bounded due-index rows inspected before applying per-subject authority rules. */
+const WEB_AUTHORITY_CLAIM_WINDOW = WEB_AUTHORITY_BATCH_SIZE * 8;
+/** Cap on due-index windows read by one claim, so blocked subjects cannot make it unbounded. */
+const WEB_AUTHORITY_CLAIM_MAX_WINDOWS = 8;
 /** Ceiling for any one durable retry delay, upstream-supplied or computed. */
 const MAX_RETRY_DELAY_SECONDS = 3600;
 const claimedRow = z.object({
@@ -56,7 +60,7 @@ export type WebAuthorityScope =
  * decides whether an older row still holds its subject back: a straggler is
  * written after the discard ran, so it must never gate a later event.
  */
-export function retiredWebAuthorityRow(alias: 'q' | 'previous' | 'retired') {
+export function retiredWebAuthorityRow(alias: 'q' | 'previous' | 'retired' | 'due_row') {
   return sql`(${sql.identifier(alias)}.stream = 'organization' OR ${sql.identifier(alias)}.kind IN ('membership', 'sso-organization'))`;
 }
 
@@ -286,6 +290,21 @@ function authorityCandidates(subjects: SQL) {
   `;
 }
 
+type ClaimedSubject = { stream: string; subject: string };
+type DueClaimCursor = { due_at: string; operation_id: string };
+type DueClaimRow = DueClaimCursor & { stream: string; subject: string };
+
+function preselectedSubjectsSql(subjects: readonly ClaimedSubject[]): SQL {
+  const pairs = sql.join(
+    subjects.map(({ stream, subject }) => sql`(${stream}::text, ${subject}::text)`),
+    sql`, `
+  );
+  return sql`(q.stream, q.subject) IN (
+    SELECT preselected.stream, preselected.subject
+    FROM (VALUES ${pairs}) AS preselected(stream, subject)
+  )`;
+}
+
 async function claim(leaseId: string, operationIds?: readonly string[]): Promise<ClaimedRow[]> {
   const targetIds = operationIds
     ? sql.join(
@@ -294,10 +313,6 @@ async function claim(leaseId: string, operationIds?: readonly string[]): Promise
       )
     : undefined;
   const targets = targetIds ? sql`AND candidate.operation_id IN (${targetIds})` : sql``;
-  const subjects = targetIds
-    ? sql`(q.stream, q.subject) IN (SELECT stream, subject FROM ${uts_web_authority_outbox}
-        WHERE operation_id IN (${targetIds}))`
-    : sql`true`;
   return db.transaction(async tx => {
     // An instance still on the previous release can enqueue a retired row while the release
     // rolls out. Discard it before claiming so it neither reaches UTS nor pins readiness; it is
@@ -307,50 +322,101 @@ async function claim(leaseId: string, operationIds?: readonly string[]): Promise
       WHERE q.operation_id IN (
         SELECT retired.operation_id FROM ${uts_web_authority_outbox} retired
         WHERE ${retiredWebAuthorityRow('retired')}
-        LIMIT ${WEB_AUTHORITY_BATCH_SIZE * 8}
+        LIMIT ${WEB_AUTHORITY_CLAIM_WINDOW}
       )
     `);
-    // Two invocations can otherwise choose different rows of one subject using different snapshots.
-    // Hold the version rows before rechecking eligibility in a fresh statement and taking leases.
-    const locked = await tx.execute<{ operation_id: string }>(sql`
-      SELECT candidate.operation_id FROM (${authorityCandidates(subjects)}) candidate
-      JOIN ${uts_web_authority_versions} v USING (stream, subject)
-      WHERE candidate.due_at <= now()
-      ${targets}
-      ORDER BY candidate.urgent DESC, candidate.due_at, candidate.operation_id
-      LIMIT ${WEB_AUTHORITY_BATCH_SIZE} FOR UPDATE OF v SKIP LOCKED
-    `);
-    if (locked.rows.length === 0) return [];
-    const ids = sql.join(
-      locked.rows.map(row => sql`${row.operation_id}::uuid`),
-      sql`, `
-    );
-    const result = await tx.execute(sql`
-      WITH locked_subjects AS (
-        SELECT stream, subject FROM ${uts_web_authority_outbox} WHERE operation_id IN (${ids})
-      ), due AS (
-        SELECT q.operation_id FROM (${authorityCandidates(sql`
-          (q.stream, q.subject) IN (SELECT stream, subject FROM locked_subjects)
-        `)}) candidate JOIN ${uts_web_authority_outbox} q USING (operation_id)
-        WHERE q.due_at <= now() AND q.dead_reason IS NULL
+    const claimSubjects = async (subjects: SQL, limit: number): Promise<ClaimedRow[]> => {
+      // Two invocations can otherwise choose different rows of one subject using different
+      // snapshots. Hold the version rows before rechecking eligibility in a fresh statement and
+      // taking leases.
+      const locked = await tx.execute<{ operation_id: string }>(sql`
+        SELECT candidate.operation_id FROM (${authorityCandidates(subjects)}) candidate
+        JOIN ${uts_web_authority_versions} v USING (stream, subject)
+        WHERE candidate.due_at <= now()
         ${targets}
-        FOR UPDATE OF q SKIP LOCKED
-      )
-      -- A claim consumes the previous no-write proof. A reclaim or a retry without that proof
-      -- makes the operation replay-only: a later collision does not resolve the earlier attempt.
-      UPDATE ${uts_web_authority_outbox} q SET lease_id = ${leaseId},
-        due_at = now() + interval '60 seconds', attempts = q.attempts + 1,
-        body = CASE WHEN q.kind = 'email' AND q.body @> '{"move":{"kind":"unconfirmed"}}'::jsonb THEN
-            (q.body - 'prewrite_mailbox_conflict') || CASE
-              WHEN q.attempts > 0 AND (q.lease_id IS NOT NULL OR NOT (q.body ? 'prewrite_mailbox_conflict'))
-              THEN '{"mailbox_replay_only":true}'::jsonb ELSE '{}'::jsonb END
-          ELSE q.body END
-      FROM due WHERE q.operation_id = due.operation_id
-      RETURNING q.operation_id, q.subject, q.source_version, q.kind, q.attempts,
-        CASE WHEN q.kind = 'email' AND q.body ? 'mailbox_replay_only'
-          THEN q.body - 'mailbox_replay_only' ELSE q.body END AS body
-    `);
-    return z.array(claimedRow).parse(result.rows);
+        ORDER BY candidate.urgent DESC, candidate.due_at, candidate.operation_id
+        LIMIT ${limit} FOR UPDATE OF v SKIP LOCKED
+      `);
+      if (locked.rows.length === 0) return [];
+      const ids = sql.join(
+        locked.rows.map(row => sql`${row.operation_id}::uuid`),
+        sql`, `
+      );
+      const result = await tx.execute(sql`
+        WITH locked_subjects AS (
+          SELECT stream, subject FROM ${uts_web_authority_outbox} WHERE operation_id IN (${ids})
+        ), due AS (
+          SELECT q.operation_id FROM (${authorityCandidates(sql`
+            (q.stream, q.subject) IN (SELECT stream, subject FROM locked_subjects)
+          `)}) candidate JOIN ${uts_web_authority_outbox} q USING (operation_id)
+          WHERE q.due_at <= now() AND q.dead_reason IS NULL
+          ${targets}
+          FOR UPDATE OF q SKIP LOCKED
+        )
+        -- A claim consumes the previous no-write proof. A reclaim or a retry without that proof
+        -- makes the operation replay-only: a later collision does not resolve the earlier attempt.
+        UPDATE ${uts_web_authority_outbox} q SET lease_id = ${leaseId},
+          due_at = now() + interval '60 seconds', attempts = q.attempts + 1,
+          body = CASE WHEN q.kind = 'email' AND q.body @> '{"move":{"kind":"unconfirmed"}}'::jsonb THEN
+              (q.body - 'prewrite_mailbox_conflict') || CASE
+                WHEN q.attempts > 0 AND (q.lease_id IS NOT NULL OR NOT (q.body ? 'prewrite_mailbox_conflict'))
+                THEN '{"mailbox_replay_only":true}'::jsonb ELSE '{}'::jsonb END
+            ELSE q.body END
+        FROM due WHERE q.operation_id = due.operation_id
+        RETURNING q.operation_id, q.subject, q.source_version, q.kind, q.attempts,
+          CASE WHEN q.kind = 'email' AND q.body ? 'mailbox_replay_only'
+            THEN q.body - 'mailbox_replay_only' ELSE q.body END AS body
+      `);
+      return z.array(claimedRow).parse(result.rows);
+    };
+
+    if (targetIds) {
+      const subjects = sql`(q.stream, q.subject) IN (SELECT stream, subject FROM ${uts_web_authority_outbox}
+        WHERE operation_id IN (${targetIds}))`;
+      return claimSubjects(subjects, WEB_AUTHORITY_BATCH_SIZE);
+    }
+
+    const claimed: ClaimedRow[] = [];
+    const seenSubjects = new Set<string>();
+    let cursor: DueClaimCursor | null = null;
+    for (
+      let window = 0;
+      window < WEB_AUTHORITY_CLAIM_MAX_WINDOWS && claimed.length < WEB_AUTHORITY_BATCH_SIZE;
+      window++
+    ) {
+      const page: { rows: DueClaimRow[] } = await tx.execute<DueClaimRow>(sql`
+        SELECT due_row.stream, due_row.subject, due_row.due_at::text AS due_at,
+          due_row.operation_id
+        FROM ${uts_web_authority_outbox} due_row
+        WHERE due_row.dead_reason IS NULL AND due_row.due_at <= now()
+          AND NOT ${retiredWebAuthorityRow('due_row')}
+          ${
+            cursor
+              ? sql`AND (due_row.due_at, due_row.operation_id) >
+                  (${cursor.due_at}::timestamptz, ${cursor.operation_id}::uuid)`
+              : sql``
+          }
+        ORDER BY due_row.due_at, due_row.operation_id
+        LIMIT ${WEB_AUTHORITY_CLAIM_WINDOW}
+      `);
+      const rows = page.rows;
+      if (rows.length === 0) break;
+      const last = rows[rows.length - 1]!;
+      cursor = { due_at: last.due_at, operation_id: last.operation_id };
+      const pageSubjects: ClaimedSubject[] = [];
+      for (const row of rows) {
+        const key = `${row.stream}\u0000${row.subject}`;
+        if (seenSubjects.has(key)) continue;
+        seenSubjects.add(key);
+        pageSubjects.push({ stream: row.stream, subject: row.subject });
+      }
+      if (pageSubjects.length > 0) {
+        const subjects = preselectedSubjectsSql(pageSubjects);
+        claimed.push(...(await claimSubjects(subjects, WEB_AUTHORITY_BATCH_SIZE - claimed.length)));
+      }
+      if (rows.length < WEB_AUTHORITY_CLAIM_WINDOW) break;
+    }
+    return claimed;
   });
 }
 

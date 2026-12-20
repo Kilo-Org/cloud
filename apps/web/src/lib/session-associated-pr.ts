@@ -13,6 +13,7 @@ import {
 } from '@/lib/integrations/platforms/github/repository-coordinates';
 import { pullRequestUrlMatchesRepo } from '@/lib/integrations/platforms/github/pr-link-identity';
 import {
+  compactPrObservationSummarySql,
   getPrObservationSummary,
   prObservationSummarySchema,
 } from '@/lib/integrations/platforms/github/pr-observations';
@@ -65,7 +66,9 @@ export const sessionAssociatedPr = new QueryBuilder()
     pr_state: github_branch_pull_requests.pr_state,
     pr_title: github_branch_pull_requests.pr_title,
     pr_head_sha: github_branch_pull_requests.pr_head_sha,
-    pr_observations: github_branch_pull_requests.pr_observations,
+    pr_observations: compactPrObservationSummarySql(github_branch_pull_requests.pr_observations).as(
+      'pr_observations'
+    ),
     pr_last_synced_at: github_branch_pull_requests.pr_last_synced_at,
     pr_review_decision: github_branch_pull_requests.pr_review_decision,
     review_decision_pending: github_branch_pull_requests.review_decision_pending,

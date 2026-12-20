@@ -1,3 +1,4 @@
+import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import * as z from 'zod';
 
 export const PR_OBSERVATION_LIMIT = 200;
@@ -35,6 +36,21 @@ export const prMergeabilitySchema = z.object({
   observedAt: timestamp,
 });
 export type PrMergeability = z.infer<typeof prMergeabilitySchema>;
+const storedSummaryCheckSchema = z.object({
+  total: z.number().int().nonnegative(),
+  failed: z.number().int().nonnegative(),
+  passed: z.number().int().nonnegative(),
+  pending: z.number().int().nonnegative(),
+  skipped: z.number().int().nonnegative(),
+  unknown: z.number().int().nonnegative(),
+});
+const storedSummarySchema = z.object({
+  checks: storedSummaryCheckSchema,
+  threads: z.object({
+    unresolved: z.number().int().nonnegative(),
+    unknown: z.boolean(),
+  }),
+});
 export const prObservationsSchema = z.object({
   version: z.literal(1),
   headSha: sha.nullable(),
@@ -49,8 +65,24 @@ export const prObservationsSchema = z.object({
   threadsComplete: z.boolean().optional(),
   unavailable: z.array(unavailableSchema).optional(),
   mergeability: prMergeabilitySchema.optional(),
+  summary: storedSummarySchema.optional(),
 });
 export type PrObservations = z.infer<typeof prObservationsSchema>;
+export const prObservationsCompactSchema = z.object({
+  version: z.literal(1),
+  headSha: sha.nullable(),
+  threadsObserved: z.boolean(),
+  threadsUnknown: z.boolean(),
+  checksTruncated: z.boolean(),
+  threadsTruncated: z.boolean(),
+  checksObserved: z.boolean().optional(),
+  checksComplete: z.boolean().optional(),
+  threadsComplete: z.boolean().optional(),
+  unavailable: z.array(unavailableSchema).optional(),
+  mergeability: prMergeabilitySchema.optional(),
+  summary: storedSummarySchema,
+});
+export type PrObservationsCompact = z.infer<typeof prObservationsCompactSchema>;
 const summaryCheckSchema = z.object({
   total: z.number().int().nonnegative(),
   failed: z.number().int().nonnegative(),
@@ -151,6 +183,51 @@ function checkOutcome(check: {
   if (check.outcome) return check.outcome;
   if (check.failed) return 'failed';
   return check.phase >= 2 ? 'unknown' : 'pending';
+}
+
+function checkOutcomeCounts(
+  checks: readonly z.infer<typeof checkSchema>[]
+): z.infer<typeof storedSummaryCheckSchema> {
+  const counts = { total: checks.length, failed: 0, passed: 0, pending: 0, skipped: 0, unknown: 0 };
+  for (const check of checks) {
+    const outcome = checkOutcome(check);
+    if (outcome === 'failed') counts.failed += 1;
+    else if (outcome === 'passed') counts.passed += 1;
+    else if (outcome === 'pending') counts.pending += 1;
+    else if (outcome === 'skipped') counts.skipped += 1;
+    else counts.unknown += 1;
+  }
+  return counts;
+}
+
+/**
+ * Attach the compact counts persisted inside `pr_observations` so list
+ * queries can project them without transferring the full check/thread arrays.
+ */
+export function withPrObservationSummary(state: PrObservations): PrObservations {
+  return {
+    ...state,
+    summary: {
+      checks: checkOutcomeCounts(state.checks),
+      threads: {
+        unresolved: state.threads.filter(thread => thread.state === 'unresolved').length,
+        unknown: state.threads.some(thread => thread.state === 'unknown'),
+      },
+    },
+  };
+}
+
+/**
+ * SQL projection of a `pr_observations` JSONB column that strips the large
+ * `checks` and `threads` arrays only for rows carrying a persisted `summary`.
+ * Legacy rows without a summary fall back to the full payload.
+ */
+export function compactPrObservationSummarySql(column: SQLWrapper): SQL {
+  return sql`CASE
+    WHEN jsonb_typeof(${column}) = 'object' AND jsonb_exists(${column}, 'summary')
+    THEN ${column} - 'checks' - 'threads'
+    ELSE ${column}
+  END`;
 }
 
 function checkRunOutcome(
@@ -265,6 +342,15 @@ export function reducePrObservation(
   currentHeadSha: string | null,
   event: PrObservationEvent
 ): PrObservations | null {
+  const reduced = reducePrObservationState(raw, currentHeadSha, event);
+  return reduced === null ? null : withPrObservationSummary(reduced);
+}
+
+function reducePrObservationState(
+  raw: unknown,
+  currentHeadSha: string | null,
+  event: PrObservationEvent
+): PrObservations | null {
   const parsed = prObservationsSchema.safeParse(raw);
   const state: PrObservations = parsed.success
     ? parsed.data
@@ -338,38 +424,41 @@ export function reducePrObservation(
   return state;
 }
 
-export function getPrObservationSummary(
-  raw: unknown,
-  currentHeadSha: string | null
+type ObservationSummaryState = Pick<
+  PrObservations,
+  | 'headSha'
+  | 'threadsObserved'
+  | 'threadsUnknown'
+  | 'checksTruncated'
+  | 'threadsTruncated'
+  | 'checksObserved'
+  | 'checksComplete'
+  | 'threadsComplete'
+  | 'unavailable'
+  | 'mergeability'
+>;
+
+function summarizePrObservation(
+  state: ObservationSummaryState,
+  currentHeadSha: string | null,
+  counts: z.infer<typeof storedSummaryCheckSchema>,
+  hasUnknownThread: boolean,
+  unresolvedThreads: number
 ): PrObservationSummary | null {
-  const parsed = prObservationsSchema.safeParse(raw);
-  if (!parsed.success) return null;
-  const state = parsed.data;
   const headMatches = state.headSha === currentHeadSha?.toLowerCase();
   const checksUnavailable =
     state.unavailable?.includes('checks') || state.unavailable?.includes('statuses');
   const reviewsUnavailable = state.unavailable?.includes('reviews');
-  const checksObserved = headMatches && (state.checksObserved === true || state.checks.length > 0);
+  const checksObserved = headMatches && (state.checksObserved === true || counts.total > 0);
   let checks: PrObservationSummary['checks'] = null;
   if (checksObserved) {
-    const counts = {
-      total: state.checks.length,
-      failed: 0,
-      passed: 0,
-      pending: 0,
-      skipped: 0,
-      unknown: 0,
-    };
-    for (const check of state.checks) {
-      const outcome = checkOutcome(check);
-      if (outcome === 'failed') counts.failed += 1;
-      else if (outcome === 'passed') counts.passed += 1;
-      else if (outcome === 'pending') counts.pending += 1;
-      else if (outcome === 'skipped') counts.skipped += 1;
-      else counts.unknown += 1;
-    }
     checks = {
-      ...counts,
+      total: counts.total,
+      failed: counts.failed,
+      passed: counts.passed,
+      pending: counts.pending,
+      skipped: counts.skipped,
+      unknown: counts.unknown,
       complete: state.checksComplete === true && !state.checksTruncated && !checksUnavailable,
     };
   }
@@ -381,14 +470,10 @@ export function getPrObservationSummary(
         : null;
   if (checks === null && !state.threadsObserved && !mergeability && !state.unavailable?.length)
     return null;
-  const unknownThreads =
-    state.threadsUnknown || state.threads.some(thread => thread.state === 'unknown');
+  const unknownThreads = state.threadsUnknown || hasUnknownThread;
   const summary: PrObservationSummary = {
     checks,
-    unresolvedThreads:
-      state.threadsObserved && !unknownThreads
-        ? state.threads.filter(thread => thread.state === 'unresolved').length
-        : null,
+    unresolvedThreads: state.threadsObserved && !unknownThreads ? unresolvedThreads : null,
     truncated:
       (headMatches && state.checksTruncated) ||
       state.threadsTruncated ||
@@ -404,4 +489,36 @@ export function getPrObservationSummary(
   if (mergeability !== undefined) summary.mergeability = mergeability;
   if (state.unavailable && state.unavailable.length > 0) summary.unavailable = state.unavailable;
   return summary;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function getPrObservationSummary(
+  raw: unknown,
+  currentHeadSha: string | null
+): PrObservationSummary | null {
+  if (isRecord(raw) && !('checks' in raw) && !('threads' in raw)) {
+    const parsed = prObservationsCompactSchema.safeParse(raw);
+    if (!parsed.success) return null;
+    const state = parsed.data;
+    return summarizePrObservation(
+      state,
+      currentHeadSha,
+      state.summary.checks,
+      state.summary.threads.unknown,
+      state.summary.threads.unresolved
+    );
+  }
+  const parsed = prObservationsSchema.safeParse(raw);
+  if (!parsed.success) return null;
+  const state = parsed.data;
+  return summarizePrObservation(
+    state,
+    currentHeadSha,
+    checkOutcomeCounts(state.checks),
+    state.threads.some(thread => thread.state === 'unknown'),
+    state.threads.filter(thread => thread.state === 'unresolved').length
+  );
 }

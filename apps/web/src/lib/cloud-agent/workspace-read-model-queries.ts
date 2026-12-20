@@ -4,6 +4,7 @@ import { sql, type SQL } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { cloud_agent_worktrees } from '@kilocode/db/schema';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
+import { compactPrObservationSummarySql } from '@kilocode/worker-utils/pr-observations';
 import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
 import { encodePercentEncodedSegments } from '@kilocode/app-shared/percent-encoded-segments';
 import { TRPCError } from '@trpc/server';
@@ -387,6 +388,7 @@ const hydratedRowSchema = z.object({
 export type WorkspaceHydratedRow = z.infer<typeof hydratedRowSchema>;
 
 function workspaceSummaryHydrationQuery(scope: WorkspaceReadScope, worktreeIds: string[]) {
+  const prFields = sql`${workspacePrFields}, ${compactPrObservationSummarySql(sql`pr_observations`)} AS pr_observations`;
   return sql`WITH scoped_workspaces AS (${scopedDirectory(scope)}),
     workspace_open_runs AS (
       SELECT DISTINCT s.cloud_agent_worktree_id AS worktree_id
@@ -414,7 +416,7 @@ function workspaceSummaryHydrationQuery(scope: WorkspaceReadScope, worktreeIds: 
       pr.pr_observations AS observations
     FROM scoped_workspaces w
     LEFT JOIN workspace_open_runs open_runs ON open_runs.worktree_id = w.worktree_id
-    LEFT JOIN LATERAL (${workspacePrQuery(sql`${workspacePrFields}, pr_observations`)}) pr ON true
+    LEFT JOIN LATERAL (${workspacePrQuery(prFields)}) pr ON true
     INNER JOIN LATERAL (
       SELECT s.session_id, s.title
       FROM cli_sessions_v2 s

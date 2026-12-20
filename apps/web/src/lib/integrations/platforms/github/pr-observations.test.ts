@@ -5,6 +5,7 @@ import {
   PR_OBSERVATION_LIMIT,
   prMergeabilitySchema,
   reducePrObservation,
+  withPrObservationSummary,
   type PrObservationEvent,
 } from './pr-observations';
 
@@ -514,5 +515,45 @@ describe('webhook-only PR observations', () => {
       state = apply(state, comment(100 + index));
     expect(state?.threads).toHaveLength(PR_OBSERVATION_LIMIT);
     expect(getPrObservationSummary(apply(state, comment()), head)?.truncated).toBe(true);
+  });
+  it('persists compact counts and summarizes a projected payload identically to the full payload', () => {
+    const full = withPrObservationSummary(
+      apply(
+        apply(apply(null, check()), check(2, 'other', 1, 'success')),
+        thread('unresolved', [{ id: 101 }])
+      )!
+    );
+    expect(full.summary).toEqual({
+      checks: { total: 2, failed: 1, passed: 1, pending: 0, skipped: 0, unknown: 0 },
+      threads: { unresolved: 1, unknown: false },
+    });
+    const { checks: _checks, threads: _threads, ...projected } = full;
+    expect(getPrObservationSummary(projected, head)).toEqual(getPrObservationSummary(full, head));
+  });
+  it('computes summaries from full arrays even when a stale summary is attached', () => {
+    const state = {
+      ...createEmptyPrObservations(),
+      headSha: head,
+      checksObserved: true,
+      checksComplete: true,
+      checks: [
+        {
+          key: 'check:1:test',
+          id: '1',
+          attempt: 1,
+          at: null,
+          phase: 2,
+          failed: false,
+          outcome: 'passed' as const,
+        },
+      ],
+      summary: {
+        checks: { total: 0, failed: 0, passed: 0, pending: 0, skipped: 0, unknown: 0 },
+        threads: { unresolved: 0, unknown: false },
+      },
+    };
+    expect(getPrObservationSummary(state, head)?.checks).toEqual(
+      checkCounts(1, 0, 1, 0, 0, 0, true)
+    );
   });
 });

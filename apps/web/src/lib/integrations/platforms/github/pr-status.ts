@@ -21,6 +21,7 @@ import {
   prMergeabilitySchema,
   prObservationsSchema,
   reducePrObservation,
+  withPrObservationSummary,
   type PrObservationEvent,
   type PrObservations,
 } from './pr-observations';
@@ -520,7 +521,7 @@ export async function fetchPullRequestObservations(
   if (mergeability) working.mergeability = mergeability;
 
   return {
-    observations: prObservationsSchema.parse(working),
+    observations: prObservationsSchema.parse(withPrObservationSummary(working)),
     reviewDecision: reviews?.reviewDecision ?? null,
     reviewDecisionFetched: reviewsResult.status === 'fulfilled',
   };

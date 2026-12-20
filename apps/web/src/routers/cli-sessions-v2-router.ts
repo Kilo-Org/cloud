@@ -130,6 +130,7 @@ import { triggerBatchReviewDecisionFetchIfNeeded } from '@/lib/integrations/plat
 import {
   createEmptyPrObservations,
   prObservationsSchema,
+  withPrObservationSummary,
 } from '@/lib/integrations/platforms/github/pr-observations';
 import { fetchPullRequestObservations } from '@/lib/integrations/platforms/github/pr-status';
 import {
@@ -3000,6 +3001,21 @@ export const cliSessionsV2Router = createTRPCRouter({
         return { associatedPr: null };
       }
 
+      if (
+        cacheUpdatedAt !== null &&
+        cacheRow.pr_observations !== null &&
+        typeof cacheRow.pr_observations === 'object' &&
+        'summary' in cacheRow.pr_observations &&
+        !('checks' in cacheRow.pr_observations) &&
+        !('threads' in cacheRow.pr_observations)
+      ) {
+        const [fullObservations] = await db
+          .select({ pr_observations: github_branch_pull_requests.pr_observations })
+          .from(github_branch_pull_requests)
+          .where(cacheIdentity)
+          .limit(1);
+        if (fullObservations) cacheRow.pr_observations = fullObservations.pr_observations;
+      }
       const previousObservations = prObservationsSchema.safeParse(cacheRow.pr_observations);
       let observations = previousObservations.success
         ? previousObservations.data
@@ -3033,13 +3049,13 @@ export const cliSessionsV2Router = createTRPCRouter({
             cause: { reason: 'rate_limited', retryAt: rateLimit.resetAt.toISOString() },
           });
         }
-        observations = {
+        observations = withPrObservationSummary({
           ...observations,
           checksComplete: false,
           threadsComplete: false,
           mergeability: undefined,
           unavailable: ['checks', 'statuses', 'reviews'],
-        };
+        });
         captureException(error, {
           tags: { source: 'cli-sessions-v2-router', endpoint: 'refreshPullRequestObservations' },
           extra: { sessionId },

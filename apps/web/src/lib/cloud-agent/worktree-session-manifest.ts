@@ -19,6 +19,7 @@ import {
   parentOrganizationsTable,
   parentOrganizationMembershipsTable,
 } from '@kilocode/worker-utils/organization-membership';
+import { compactPrObservationSummarySql } from '@kilocode/worker-utils/pr-observations';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 
@@ -199,7 +200,9 @@ export async function readWorkspacePullRequests(
         prState: github_branch_pull_requests.pr_state,
         prTitle: github_branch_pull_requests.pr_title,
         prHeadSha: github_branch_pull_requests.pr_head_sha,
-        prObservations: github_branch_pull_requests.pr_observations,
+        prObservations: compactPrObservationSummarySql(
+          github_branch_pull_requests.pr_observations
+        ).as('prObservations'),
         prLastSyncedAt: github_branch_pull_requests.pr_last_synced_at,
         prReviewDecision: github_branch_pull_requests.pr_review_decision,
         reviewDecisionPending: github_branch_pull_requests.review_decision_pending,

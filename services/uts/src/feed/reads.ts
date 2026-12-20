@@ -27,8 +27,8 @@ import type { UtsFeedDO } from './UtsFeedDO';
 export const FEED_HEAD_OBJECT_CALL_DEADLINE_MS = 1_100;
 
 /**
- * Total budget for minting the DO RPC bundle plus calling the head object, kept under the feed
- * Worker's 1.4 s head timeout (`FEED_HEAD_TIMEOUT_MS`) so a cold 500 ms mint cannot overrun it.
+ * Total budget for admission, minting the DO RPC bundle, and calling the head object, kept under
+ * the feed Worker's 1.4 s head timeout (`FEED_HEAD_TIMEOUT_MS`) so cold prep cannot overrun it.
  */
 export const FEED_HEAD_TOTAL_CALL_DEADLINE_MS = 1_350;
 
@@ -38,7 +38,7 @@ export const FEED_OBJECT_CALL_DEADLINE_MS = 800;
 type Refused = { status: 'refused' };
 
 type Prepared =
-  | { kind: 'call'; auth: string }
+  | { kind: 'call'; auth: string; feedIndex: number }
   | {
       kind: 'answer';
       answer: Refused | { status: 'misconfigured' } | { status: 'unavailable' };
@@ -264,7 +264,7 @@ export async function feedCall<
     const auth = await tokenPromise;
     if (signal?.aborted) return { kind: 'answer', answer: { status: 'unavailable' } };
     if (auth === 'unavailable') return { kind: 'answer', answer: { status: 'unavailable' } };
-    return { kind: 'call', auth };
+    return { kind: 'call', auth, feedIndex: index.data };
   };
   try {
     const prepared =
@@ -272,7 +272,6 @@ export async function feedCall<
         ? await prepare()
         : await withCallScope({ deadlineAt: headDeadlineAt }, signal => prepare(signal));
     if (prepared.kind === 'answer') return prepared.answer;
-    if (!index.success) return { status: 'misconfigured' };
     const now = Date.now();
     const deadlineAt =
       headDeadlineAt !== undefined
@@ -281,7 +280,7 @@ export async function feedCall<
     if (deadlineAt <= now) return { status: 'unavailable' };
     return await withCallScope({ deadlineAt }, async signal => {
       if (signal.aborted) throw signal.reason;
-      const stub = getFeedStub(env, config, index.data, {
+      const stub = getFeedStub(env, config, prepared.feedIndex, {
         retry: stubRetryForDeadline(deadlineAt),
       });
       const result = await call(stub, prepared.auth);

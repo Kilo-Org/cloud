@@ -737,8 +737,8 @@ npx wrangler secret put R2_ACCESS_KEY_ID
 npx wrangler secret put R2_SECRET_ACCESS_KEY
 npx wrangler secret put CF_ACCOUNT_ID
 
-# Set encryption key (get from the Next.js deployment's AGENT_ENV_VARS_PRIVATE_KEY)
-npx wrangler secret put AGENT_ENV_VARS_PRIVATE_KEY
+# Production encrypts/decrypts user secrets via the `KMS_GCP` federated credential
+# binding (`kiloclaw-env` Cloud KMS key). `AGENT_ENV_VARS_PRIVATE_KEY` is local-dev only.
 
 # WORKER_ENV defaults to "production" in wrangler.jsonc -- no secret needed.
 
@@ -752,7 +752,7 @@ pnpm deploy
 |---|---|---|
 | `NEXTAUTH_SECRET` | `NEXTAUTH_SECRET` | Same HS256 signing key for JWT verification |
 | `INTERNAL_API_SECRET` | `INTERNAL_API_SECRET` | Platform API authentication |
-| `AGENT_ENV_VARS_PRIVATE_KEY` | `AGENT_ENV_VARS_PUBLIC_KEY` | RSA key pair (worker has private, Next.js has public) |
+| `AGENT_ENV_VARS_PRIVATE_KEY` | `AGENT_ENV_VARS_PUBLIC_KEY` | Local development only (ignored in production when `KMS_GCP` is bound) |
 | `WORKER_ENV` | `NODE_ENV` | Defaults to `production` in `wrangler.jsonc` |
 
 ## Troubleshooting

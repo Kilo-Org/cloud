@@ -12,7 +12,10 @@ import * as fly from '../fly/client';
 import type { InstanceStatus } from '../durable-objects/kiloclaw-instance/types';
 import { isAgentConfigErrorEnvelope } from '../durable-objects/gateway-controller-types';
 import type { AppEnv } from '../types';
-import { LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE } from '../kms-envelope';
+import {
+  assertWritableKiloClawEnvelopes,
+  LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE,
+} from '../kms-envelope';
 import {
   ProvisionRequestSchema,
   UserIdRequestSchema,
@@ -1281,6 +1284,13 @@ platform.post('/provision', async c => {
   } = result.data;
   if (requestedInstanceType && !isOfferedTier(requestedInstanceType)) {
     return c.json({ error: 'instanceType must be an offered tier' }, 400);
+  }
+  try {
+    assertWritableKiloClawEnvelopes(c.env, encryptedSecrets);
+    assertWritableKiloClawEnvelopes(c.env, channels);
+  } catch (err) {
+    const { message, status } = sanitizeError(err, 'provision');
+    return jsonError(message, status);
   }
   const provisionedInstanceId = instanceId ?? crypto.randomUUID();
   const shouldInsertInstanceRecord = !instanceId;

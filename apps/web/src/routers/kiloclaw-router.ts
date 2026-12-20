@@ -126,6 +126,7 @@ import type Stripe from 'stripe';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getAffiliateAttribution } from '@/lib/affiliate-attribution';
 import { clawAccessProcedure } from '@/lib/kiloclaw/access-gate';
+import { requireFreshGoogleSetupBrowserPrincipal } from '@/lib/kiloclaw/google-setup-session';
 import { dispatchInstallFromSource } from '@/lib/kiloclaw/install-dispatch';
 import { INSTALL_SOURCE_KEYS } from '@/lib/kiloclaw/install-sources';
 import { cancelCliRun, createCliRun, getCliRunStatus } from '@/lib/kiloclaw/cli-runs';
@@ -4139,13 +4140,8 @@ export const kiloclawRouter = createTRPCRouter({
   }),
 
   getGoogleSetupCommand: clawAccessProcedure.query(async ({ ctx }) => {
-    if (ctx.authViaToken) {
-      throw new TRPCError({
-        code: 'FORBIDDEN',
-        message: 'Google setup requires an authenticated browser session',
-      });
-    }
-    const instance = await getActiveInstance(ctx.user.id);
+    const freshUser = await requireFreshGoogleSetupBrowserPrincipal(ctx);
+    const instance = await getActiveInstance(freshUser.id);
     if (!instance) {
       throw new TRPCError({
         code: 'NOT_FOUND',
@@ -4153,7 +4149,7 @@ export const kiloclawRouter = createTRPCRouter({
       });
     }
     const isDev = process.env.NODE_ENV === 'development';
-    const token = await generateKiloClawGoogleSetupToken(ctx.user, {
+    const token = await generateKiloClawGoogleSetupToken(freshUser, {
       deviceSessionId: ctx.deviceSessionId,
       instanceId: instance.id,
     });

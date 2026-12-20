@@ -154,6 +154,39 @@ describe('Google credentials write routing', () => {
       expect.objectContaining({ error: LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE })
     );
   });
+
+  it('rejects legacy RSA envelopes on /provision before admitting a fresh reservation when KMS_GCP is bound', async () => {
+    const beginFreshProvision = vi.fn();
+    const { env, idFromName } = makeEnv();
+    const kmsEnv = {
+      ...(env as Record<string, unknown>),
+      KMS_GCP: { fetch: vi.fn() },
+      KILOCLAW_REGISTRY: {
+        idFromName: vi.fn((id: string) => id),
+        get: () => ({ beginFreshProvision }),
+      },
+    } as never;
+
+    const response = await platform.request(
+      '/provision',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          userId: currentUserId,
+          encryptedSecrets: { API_KEY: googleCredentials.gogConfigTarball },
+        }),
+      },
+      kmsEnv
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual(
+      expect.objectContaining({ error: LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE })
+    );
+    expect(beginFreshProvision).not.toHaveBeenCalled();
+    expect(idFromName).not.toHaveBeenCalled();
+  });
 });
 
 describe('legacy platform DO routing', () => {

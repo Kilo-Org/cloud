@@ -16,6 +16,7 @@ import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
+  device_sessions,
   kiloclaw_inbound_email_aliases,
   kiloclaw_inbound_email_reserved_aliases,
   kiloclaw_instances,
@@ -24,6 +25,12 @@ import {
 } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
+import type * as UserServerModule from '@kilocode/web-shared/lib/user/server';
+import {
+  getUserFromInstanceSetupBearer,
+  getUserFromSessionForCredentialIssuance,
+} from '@kilocode/web-shared/lib/user/server';
+import { KILOCLAW_GOOGLE_SETUP_AUDIENCE } from '@/lib/auth/kilo-token-signing';
 import {
   LEGACY_KILOCLAW_PRICE_VERSION,
   PersonalSubscriptionCollapseUQConflictError,
@@ -44,6 +51,16 @@ type KiloClawClientMock = {
   __destroyMock: AnyMock;
   __startMock: AnyMock;
 };
+
+jest.mock('@kilocode/web-shared/lib/user/server', () => {
+  const actual = jest.requireActual<typeof UserServerModule>(
+    '@kilocode/web-shared/lib/user/server'
+  );
+  return {
+    ...actual,
+    getUserFromSessionForCredentialIssuance: jest.fn(),
+  };
+});
 
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
   const stripeMock = {
@@ -1105,11 +1122,21 @@ describe('kiloclawRouter installFromSource', () => {
 });
 
 describe('kiloclawRouter getGoogleSetupCommand', () => {
+  const mockCredentialSession = jest.mocked(getUserFromSessionForCredentialIssuance);
+
+  beforeEach(() => {
+    mockCredentialSession.mockReset();
+  });
+
   it.each(['11111111-1111-4111-8111-111111111111', undefined])(
-    'emits :v2 with scoped setup token preserving authenticated device context %s',
+    'emits :v2 with verified scoped setup token preserving authenticated device context %s',
     async deviceSessionId => {
       await cleanupDbForTest();
       const user = await insertTestUser({ api_token_pepper: 'setup-command-pepper' });
+      if (deviceSessionId) {
+        await db.insert(device_sessions).values({ id: deviceSessionId, kilo_user_id: user.id });
+      }
+      mockCredentialSession.mockResolvedValue({ user });
       const instanceId = await createActivePersonalInstance(user.id);
       await db.insert(kiloclaw_subscriptions).values({
         user_id: user.id,
@@ -1122,6 +1149,15 @@ describe('kiloclawRouter getGoogleSetupCommand', () => {
       const token = result.command.match(/--token="([^"]+)"/)?.[1];
       expect(token).toBeDefined();
       if (!token) throw new Error('Expected setup command credential');
+      const verified = await getUserFromInstanceSetupBearer(
+        new Headers({ Authorization: `Bearer ${token}` }),
+        KILOCLAW_GOOGLE_SETUP_AUDIENCE
+      );
+      expect(verified).toMatchObject({
+        user: expect.objectContaining({ id: user.id }),
+        instanceId,
+        organizationId: null,
+      });
       const decoded = jwt.decode(token);
       if (
         !decoded ||
@@ -1131,10 +1167,8 @@ describe('kiloclawRouter getGoogleSetupCommand', () => {
       ) {
         throw new Error('Expected setup credential lifetime');
       }
-      expect(decoded.kiloUserId).toBe(user.id);
       expect(decoded.deviceSessionId).toBe(deviceSessionId);
-      expect(decoded.aud).toBe('kiloclaw-google-setup');
-      expect(decoded.instanceId).toBe(instanceId);
+      expect(decoded.aud).toBe(KILOCLAW_GOOGLE_SETUP_AUDIENCE);
       expect(decoded.exp - decoded.iat).toBe(3600);
       expect(result.command).toContain('docker pull ghcr.io/kilo-org/google-setup:v2');
       expect(result.command).toContain(
@@ -1144,17 +1178,50 @@ describe('kiloclawRouter getGoogleSetupCommand', () => {
     }
   );
 
-  it('rejects when no active personal instance exists', async () => {
+  it('rejects with NOT_FOUND when the anchored personal instance is destroyed', async () => {
     await cleanupDbForTest();
     const user = await insertTestUser({ api_token_pepper: 'setup-no-instance-pepper' });
+    mockCredentialSession.mockResolvedValue({ user });
+    const destroyedInstanceId = await createActivePersonalInstance(user.id);
+    await db
+      .update(kiloclaw_instances)
+      .set({ destroyed_at: new Date().toISOString() })
+      .where(eq(kiloclaw_instances.id, destroyedInstanceId));
     await db.insert(kiloclaw_subscriptions).values({
       user_id: user.id,
+      instance_id: destroyedInstanceId,
       plan: 'trial',
       status: 'trialing',
       trial_ends_at: new Date(Date.now() + 86400000).toISOString(),
     });
     await expect(createCaller({ user }).getGoogleSetupCommand()).rejects.toMatchObject({
       code: 'NOT_FOUND',
+    });
+  });
+
+  it('rejects stale or ended browser sessions and fails closed when session checks are unavailable', async () => {
+    await cleanupDbForTest();
+    const user = await insertTestUser({ api_token_pepper: 'setup-stale-session-pepper' });
+    const instanceId = await createActivePersonalInstance(user.id);
+    await db.insert(kiloclaw_subscriptions).values({
+      user_id: user.id,
+      instance_id: instanceId,
+      plan: 'trial',
+      status: 'trialing',
+      trial_ends_at: new Date(Date.now() + 86400000).toISOString(),
+    });
+
+    mockCredentialSession.mockResolvedValueOnce({ user: null });
+    await expect(createCaller({ user }).getGoogleSetupCommand()).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+
+    mockCredentialSession.mockResolvedValueOnce({
+      user: null,
+      sessionCheckUnavailable: { reason: 'issuer_unavailable', retryAfterSeconds: 5 },
+    });
+    await expect(createCaller({ user }).getGoogleSetupCommand()).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
     });
   });
 
@@ -1177,6 +1244,7 @@ describe('kiloclawRouter getGoogleSetupCommand', () => {
       await expect(
         createCaller({ user, authViaToken: true, deviceSessionId }).getGoogleSetupCommand()
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(mockCredentialSession).not.toHaveBeenCalled();
     }
   );
 });

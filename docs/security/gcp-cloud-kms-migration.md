@@ -1,8 +1,9 @@
 # GCP Cloud KMS envelope migration (`IMP-19`)
 
 Status: Phase 4 backfill and strict unwrap verification passed. Phase 5B removes
-production RSA read access for Web, Git Token Service, and Cloud Agent Next.
-KiloClaw RSA retirement is separate.
+production RSA read access for Web, Git Token Service, and Cloud Agent Next;
+Phase 5C retires KiloClaw production RSA read/write access and legacy Google
+setup v1 routes.
 
 Decision: `Q24` in `sts-uts-threat-model.md`. AWS KMS remains isolated for
 customer BYOK; this keyring is only for Kilo-owned Postgres envelopes.

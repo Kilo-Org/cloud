@@ -82,31 +82,30 @@ describe('admin machine restart route failures', () => {
 });
 
 describe('retired legacy Google setup admin routes', () => {
-  it('returns 410 Gone for GET /api/admin/public-key without reading AGENT_ENV_VARS_PRIVATE_KEY', async () => {
-    const { app, env } = createRestartHarness({ success: false, error: 'unused' });
-    const response = await app.request('/api/admin/public-key', { method: 'GET' }, env);
+  it.each([
+    ['GET', '/api/admin/public-key'],
+    ['GET', '/api/admin/google-credentials'],
+    ['POST', '/api/admin/google-credentials'],
+    ['DELETE', '/api/admin/google-credentials'],
+  ] as const)(
+    'returns 410 Gone for %s %s without touching DO state or AGENT_ENV_VARS_PRIVATE_KEY',
+    async (method, path) => {
+      const { app, env } = createRestartHarness({ success: false, error: 'unused' });
+      const response = await app.request(
+        path,
+        {
+          method,
+          ...(method === 'POST'
+            ? { headers: { 'content-type': 'application/json' }, body: '{}' }
+            : {}),
+        },
+        env
+      );
 
-    expect(response.status).toBe(410);
-    expect(await response.json()).toEqual({
-      error: expect.stringContaining('google-setup:v2'),
-    });
-  });
-
-  it('returns 410 Gone for POST /api/admin/google-credentials', async () => {
-    const { app, env } = createRestartHarness({ success: false, error: 'unused' });
-    const response = await app.request(
-      '/api/admin/google-credentials',
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: '{}',
-      },
-      env
-    );
-
-    expect(response.status).toBe(410);
-    expect(await response.json()).toEqual({
-      error: expect.stringContaining('google-setup:v2'),
-    });
-  });
+      expect(response.status).toBe(410);
+      expect(await response.json()).toEqual({
+        error: expect.stringContaining('google-setup:v2'),
+      });
+    }
+  );
 });

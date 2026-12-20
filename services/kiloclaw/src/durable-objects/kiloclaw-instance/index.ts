@@ -1664,9 +1664,6 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
       }
     }
 
-    const hasChannels = Object.keys(channelsSubset).length > 0;
-    this.s.channels = hasChannels ? (channelsSubset as PersistedState['channels']) : null;
-
     // Build cleaned catalog secrets (non-null only)
     const cleanedSecrets: Record<string, EncryptedEnvelope> = {};
     for (const [key, value] of Object.entries(currentSecrets)) {
@@ -1687,6 +1684,10 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
       const envName = FIELD_KEY_TO_ENV_VAR.get(key) ?? key;
       remappedSecrets[envName] = value;
     }
+    assertWritableKiloClawEnvelopes(this.env, remappedSecrets);
+
+    const hasChannels = Object.keys(channelsSubset).length > 0;
+    this.s.channels = hasChannels ? (channelsSubset as PersistedState['channels']) : null;
     const hasSecrets = Object.keys(remappedSecrets).length > 0;
     this.s.encryptedSecrets = hasSecrets ? remappedSecrets : null;
 

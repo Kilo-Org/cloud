@@ -160,7 +160,7 @@ adminApi.post('/gateway/restart', c =>
 );
 
 const LEGACY_GOOGLE_SETUP_RETIRED_ERROR =
-  'Google setup v1 has been retired. Copy a fresh command from Kilo settings (ghcr.io/kilo-org/google-setup:v2).';
+  'Legacy Google setup (v1) has been retired. Use ghcr.io/kilo-org/google-setup:v2 or connect Google Workspace in KiloClaw settings.';
 
 // GET /api/admin/public-key - Retired (google-setup:v2 seals credentials in apps/web via Cloud KMS)
 adminApi.get('/public-key', c =>
@@ -169,24 +169,11 @@ adminApi.get('/public-key', c =>
   )
 );
 
-// GET /api/admin/google-credentials - Check Google connection status
+// GET /api/admin/google-credentials - Retired (apps/web handles status and disconnect with tenant authorization)
 adminApi.get('/google-credentials', c =>
-  instrumented(c, 'GET /api/admin/google-credentials', async () => {
-    const parsed = parseInstanceId(c);
-    if ('error' in parsed) return parsed.error;
-    const { instanceId } = parsed;
-    const stub = resolveStub(c, instanceId);
-    try {
-      const status = await stub.getStatus();
-      if (instanceId && status.userId !== c.get('userId')) {
-        return c.json({ error: 'Access denied' }, 403);
-      }
-      return c.json({ googleConnected: status.googleConnected ?? false }, 200);
-    } catch (err) {
-      console.error('[api] google-credentials status failed:', err);
-      return c.json({ error: 'Failed to check Google credentials status' }, 500);
-    }
-  })
+  instrumented(c, 'GET /api/admin/google-credentials', async () =>
+    c.json({ error: LEGACY_GOOGLE_SETUP_RETIRED_ERROR }, 410)
+  )
 );
 
 // POST /api/admin/google-credentials - Retired (google-setup:v2 uploads via apps/web Cloud KMS route)
@@ -196,23 +183,11 @@ adminApi.post('/google-credentials', c =>
   )
 );
 
-// DELETE /api/admin/google-credentials - Clear Google credentials
+// DELETE /api/admin/google-credentials - Retired (apps/web handles disconnect via internal platform API)
 adminApi.delete('/google-credentials', c =>
-  instrumented(c, 'DELETE /api/admin/google-credentials', async () => {
-    const parsed = parseInstanceId(c);
-    if ('error' in parsed) return parsed.error;
-    const { instanceId } = parsed;
-    const stub = resolveStub(c, instanceId);
-    const denied = await verifyInstanceOwnership(c, stub, instanceId);
-    if (denied) return denied;
-    try {
-      const result = await stub.clearGoogleCredentials();
-      return c.json(result, 200);
-    } catch (err) {
-      console.error('[api] google-credentials delete failed:', err);
-      return c.json({ error: 'Failed to clear Google credentials' }, 500);
-    }
-  })
+  instrumented(c, 'DELETE /api/admin/google-credentials', async () =>
+    c.json({ error: LEGACY_GOOGLE_SETUP_RETIRED_ERROR }, 410)
+  )
 );
 
 // Mount admin API routes under /admin

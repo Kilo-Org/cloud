@@ -9,6 +9,7 @@ import {
   generateKiloClawGoogleSetupToken,
   TOKEN_EXPIRY,
 } from '@/lib/auth/kilo-token-signing';
+import { requireFreshGoogleSetupBrowserPrincipal } from '@/lib/kiloclaw/google-setup-session';
 import { KiloClawInternalClient, KiloClawApiError } from '@/lib/kiloclaw/kiloclaw-internal-client';
 import {
   AgentIdSchema,
@@ -1376,15 +1377,10 @@ export const organizationKiloclawRouter = createTRPCRouter({
   // ── Google integration ────────────────────────────────────────
 
   getGoogleSetupCommand: organizationMemberProcedure.query(async ({ ctx, input }) => {
-    if (ctx.authViaToken) {
-      throw new TRPCError({
-        code: 'FORBIDDEN',
-        message: 'Google setup requires an authenticated browser session',
-      });
-    }
-    const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
+    const freshUser = await requireFreshGoogleSetupBrowserPrincipal(ctx);
+    const instance = await requireOrgInstance(freshUser.id, input.organizationId);
     const isDev = process.env.NODE_ENV === 'development';
-    const token = await generateKiloClawGoogleSetupToken(ctx.user, {
+    const token = await generateKiloClawGoogleSetupToken(freshUser, {
       deviceSessionId: ctx.deviceSessionId,
       organizationId: input.organizationId,
       instanceId: instance.id,

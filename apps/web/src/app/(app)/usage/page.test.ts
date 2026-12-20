@@ -51,8 +51,10 @@ const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
   },
 }));
 const mockUsageAnalyticsDashboard = jest.fn((_props: unknown) => null);
+const mockHeaders = jest.fn<() => Promise<Headers>>();
 
 jest.mock('@sentry/nextjs', () => ({ captureException: mockCaptureException }));
+jest.mock('next/headers', () => ({ headers: mockHeaders }));
 jest.mock('@/routers/root-router', () => ({ rootRouter: {} }));
 jest.mock('@trpc/tanstack-react-query', () => ({
   createTRPCOptionsProxy: mockCreateTRPCOptionsProxy,
@@ -138,6 +140,7 @@ beforeEach(() => {
     breakdownData(input.dimension)
   );
   mockGetTable.mockResolvedValue(TABLE_DATA);
+  mockHeaders.mockResolvedValue(new Headers());
   mockCreateTRPCOptionsProxy.mockImplementation((_args: unknown) => ({
     usageAnalytics: {
       getSummary: { queryOptions: mockSummaryQueryOptions },
@@ -318,5 +321,16 @@ describe('UsagePage overview prefetch', () => {
       collectElements(page).some(element => element.type === mockUsageAnalyticsDashboard)
     ).toBe(true);
     expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('skips the prefetch on RSC navigations that re-render the page', async () => {
+    mockHeaders.mockResolvedValue(new Headers({ rsc: '1' }));
+    const page = await loadPageElement({ period: '30d' });
+
+    expect(mockCreateTRPCContext).not.toHaveBeenCalled();
+    expect(hydratedState(page).queries).toEqual([]);
+    expect(
+      collectElements(page).some(element => element.type === mockUsageAnalyticsDashboard)
+    ).toBe(true);
   });
 });

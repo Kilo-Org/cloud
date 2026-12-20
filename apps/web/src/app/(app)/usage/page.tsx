@@ -1,4 +1,5 @@
 import { Suspense } from 'react';
+import { headers } from 'next/headers';
 import * as Sentry from '@sentry/nextjs';
 import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
@@ -82,7 +83,12 @@ export default async function UsagePage({
 } = {}) {
   const user = await getUserFromAuthOrRedirect();
   const search = (await searchParams) ?? {};
-  const inputs = resolvePrefetchInputs(search);
+  // Client-side navigations (such as the dashboard syncing filters through
+  // `router.replace`) trigger RSC requests that re-render this page with the
+  // new searchParams. The mounted dashboard hooks already fetch those keys, so
+  // only prefetch on initial document loads to avoid doubling usage DB load.
+  const candidateInputs = resolvePrefetchInputs(search);
+  const inputs = candidateInputs && (await headers()).get('rsc') !== '1' ? candidateInputs : null;
 
   // Seed the overview queries so the settled zero-usage states paint on first
   // render instead of a full page of loading skeletons. A failed or slow

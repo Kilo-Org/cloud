@@ -1,4 +1,5 @@
 import { Suspense } from 'react';
+import { headers } from 'next/headers';
 import * as Sentry from '@sentry/nextjs';
 import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
@@ -99,8 +100,13 @@ async function UsageDetailsPageContent({
     isSalesDemo,
     searchParams,
   });
+  // Client-side navigations (such as the dashboard syncing filters through
+  // `router.replace`) trigger RSC requests that re-render this page with the
+  // new searchParams. The mounted dashboard hooks already fetch those keys, so
+  // only prefetch on initial document loads to avoid doubling usage DB load.
+  const isRscNavigation = prefetchPeriod ? (await headers()).get('rsc') === '1' : false;
 
-  if (prefetchPeriod) {
+  if (prefetchPeriod && !isRscNavigation) {
     const deadlineAt = Date.now() + USAGE_DETAILS_PREFETCH_TIMEOUT_MS;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {

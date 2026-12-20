@@ -919,11 +919,14 @@ async function authorize(
   }
 
   const resources = params.all('resource');
+  // One spelling per resource set, so a consent given for it matches the same set named again in
+  // another order or with repeats.
+  const canonicalResources = [...new Set(resources)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   // The web BFF's resource, when it names one, is the UTS issuer, whose account API its
   // bootstrap scope belongs to.
   if (
     client.kind === 'confidential_web' &&
-    resources.some(resource => resource !== deps.config.endpoints.issuer)
+    canonicalResources.some(resource => resource !== deps.config.endpoints.issuer)
   ) {
     return refuse('invalid_target', 'resource must be the UTS issuer');
   }
@@ -931,12 +934,15 @@ async function authorize(
   if (audiences.length > UTS_MAX_TOKENS_PER_CALL) {
     return refuse('invalid_target', 'the authorization names too many audiences');
   }
-  if (resources.length > 0) {
-    const named = audiencesOfResources(resources, deps.config.environment);
+  if (canonicalResources.length > 16) {
+    return refuse('invalid_target', 'the authorization names too many resources');
+  }
+  if (canonicalResources.length > 0) {
+    const named = audiencesOfResources(canonicalResources, deps.config.environment);
     if (
       named === null ||
       targetMismatch(scopes, named) ||
-      resourceTargetMismatch(scopes, resources, deps.config.environment)
+      resourceTargetMismatch(scopes, canonicalResources, deps.config.environment)
     ) {
       return refuse(
         'invalid_target',
@@ -944,12 +950,6 @@ async function authorize(
       );
     }
     audiences = named;
-  }
-  // One spelling per resource set, so a consent given for it matches the same set named again in
-  // another order or with repeats.
-  const canonicalResources = [...new Set(resources)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  if (canonicalResources.length > 16) {
-    return refuse('invalid_target', 'the authorization names too many resources');
   }
 
   // RFC 9449 section 10: a first-party code is bound to the DPoP key of its later token request.

@@ -5338,5 +5338,23 @@
       "notifications": "brīdinājumi|paziņojumi",
       "privacy": "analītika|izsekošana"
     }
+  },
+  "support": {
+    "title": "Atbalsts un instalēšana",
+    "profileSubtitle": "Sazinieties ar mums vai instalējiet Kilo darbvirsmas datoriem un IDE",
+    "contactSection": "Kontakti",
+    "contactTitle": "Atbalsts pa e-pastu",
+    "contactSubtitle": "Sūtiet mums ziņu uz {{supportEmail}}",
+    "installSection": "Instalēšana",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Lejupielādēt macOS, Windows un Linux",
+    "vscodeTitle": "VS Code paplašinājums",
+    "vscodeSubtitle": "Instalējiet Kilo Code no Visual Studio Marketplace",
+    "jetbrainsTitle": "JetBrains IDE",
+    "jetbrainsSubtitle": "Instalējiet Kilo Code spraudni",
+    "cliTitle": "Komandrindas saskarne",
+    "cliSubtitle": "Instalējiet Kilo komandrindas rīku",
+    "allTitle": "Skatīt visas instalēšanas iespējas",
+    "allSubtitle": "Salīdziniet visas darbvirsmas, redaktora un termināļa opcijas"
   }
 }

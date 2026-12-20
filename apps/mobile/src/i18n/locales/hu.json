@@ -5244,5 +5244,23 @@
       "notifications": "értesítések|riasztások",
       "privacy": "analitika|követés|adatvédelem"
     }
+  },
+  "support": {
+    "title": "Támogatás és telepítés",
+    "profileSubtitle": "Lépjen kapcsolatba velünk, vagy telepítse a Kilót asztali gépre és IDE-kbe",
+    "contactSection": "Kapcsolat",
+    "contactTitle": "E-mailes támogatás",
+    "contactSubtitle": "Küldjön nekünk üzenetet a {{supportEmail}} címre",
+    "installSection": "Telepítés",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Letöltés macOS, Windows és Linux rendszerre",
+    "vscodeTitle": "VS Code-bővítmény",
+    "vscodeSubtitle": "Telepítse a Kilo Code-ot a Visual Studio Marketplace-ről",
+    "jetbrainsTitle": "JetBrains IDE-k",
+    "jetbrainsSubtitle": "Telepítse a Kilo Code plugint",
+    "cliTitle": "Parancssori felület",
+    "cliSubtitle": "Telepítse a Kilo parancssori eszközt",
+    "allTitle": "Az összes telepítési lehetőség megtekintése",
+    "allSubtitle": "Hasonlítsa össze az összes asztali, szerkesztő és terminállehetőséget"
   }
 }

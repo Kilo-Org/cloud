@@ -5155,5 +5155,23 @@
       "notifications": "알림|푸시 알림",
       "privacy": "분석|추적|개인정보"
     }
+  },
+  "support": {
+    "title": "지원 및 설치",
+    "profileSubtitle": "문의하거나 데스크톱 및 IDE용 Kilo를 설치하세요",
+    "contactSection": "문의",
+    "contactTitle": "이메일 지원",
+    "contactSubtitle": "{{supportEmail}}로 메시지를 보내주세요",
+    "installSection": "설치",
+    "desktopTitle": "Kilo 데스크톱",
+    "desktopSubtitle": "macOS, Windows, Linux용 다운로드",
+    "vscodeTitle": "VS Code 확장 프로그램",
+    "vscodeSubtitle": "Visual Studio Marketplace에서 Kilo Code 설치",
+    "jetbrainsTitle": "JetBrains IDE",
+    "jetbrainsSubtitle": "Kilo Code 플러그인 설치",
+    "cliTitle": "명령줄 인터페이스",
+    "cliSubtitle": "Kilo 명령줄 도구 설치",
+    "allTitle": "모든 설치 옵션 보기",
+    "allSubtitle": "모든 데스크톱, 편집기, 터미널 옵션 비교"
   }
 }

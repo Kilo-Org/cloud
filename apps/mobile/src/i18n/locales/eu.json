@@ -5244,5 +5244,23 @@
       "notifications": "alertak|jakinarazpenak|abisuak",
       "privacy": "estatistikak|jarraipena|pribatutasuna"
     }
+  },
+  "support": {
+    "title": "Laguntza eta instalazioa",
+    "profileSubtitle": "Jarri gurekin harremanetan edo instalatu Kilo mahaigaineko eta IDEetarako",
+    "contactSection": "Kontaktua",
+    "contactTitle": "Posta elektronikoko laguntza",
+    "contactSubtitle": "Bidali guri mezu bat {{supportEmail}} helbidera",
+    "installSection": "Instalatu",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Deskargatu macOS, Windows eta Linuxerako",
+    "vscodeTitle": "VS Code luzapena",
+    "vscodeSubtitle": "Instalatu Kilo Code Visual Studio Marketplacetik",
+    "jetbrainsTitle": "JetBrains IDEak",
+    "jetbrainsSubtitle": "Instalatu Kilo Code plugina",
+    "cliTitle": "Komando-lerroko interfazea",
+    "cliSubtitle": "Instalatu Kilo komando-lerroko tresna",
+    "allTitle": "Ikusi instalatzeko aukera guztiak",
+    "allSubtitle": "Konparatu mahaigaineko, editoreko eta terminaleko aukera guztiak"
   }
 }

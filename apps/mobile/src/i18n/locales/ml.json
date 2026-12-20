@@ -5244,5 +5244,23 @@
       "notifications": "അറിയിപ്പുകൾ|മുന്നറിയിപ്പുകൾ",
       "privacy": "വിശകലനം|നിരീക്ഷണം|സ്വകാര്യത"
     }
+  },
+  "support": {
+    "title": "പിന്തുണയും ഇൻസ്റ്റാളും",
+    "profileSubtitle": "ഞങ്ങളെ ബന്ധപ്പെടുക അല്ലെങ്കിൽ ഡെസ്ക്ടോപ്പിനും IDE-കൾക്കുമായി Kilo ഇൻസ്റ്റാൾ ചെയ്യുക",
+    "contactSection": "ബന്ധപ്പെടുക",
+    "contactTitle": "ഇമെയിൽ പിന്തുണ",
+    "contactSubtitle": "{{supportEmail}} എന്ന വിലാസത്തിൽ ഞങ്ങൾക്ക് സന്ദേശം അയയ്ക്കുക",
+    "installSection": "ഇൻസ്റ്റാൾ",
+    "desktopTitle": "Kilo ഡെസ്ക്ടോപ്പ്",
+    "desktopSubtitle": "macOS, Windows, Linux എന്നിവയ്ക്കായി ഡൗൺലോഡ് ചെയ്യുക",
+    "vscodeTitle": "VS Code എക്സ്റ്റൻഷൻ",
+    "vscodeSubtitle": "Visual Studio Marketplace-ൽ നിന്ന് Kilo Code ഇൻസ്റ്റാൾ ചെയ്യുക",
+    "jetbrainsTitle": "JetBrains IDE-കൾ",
+    "jetbrainsSubtitle": "Kilo Code പ്ലഗിൻ ഇൻസ്റ്റാൾ ചെയ്യുക",
+    "cliTitle": "കമാൻഡ്-ലൈൻ ഇന്റർഫേസ്",
+    "cliSubtitle": "Kilo കമാൻഡ്-ലൈൻ ടൂൾ ഇൻസ്റ്റാൾ ചെയ്യുക",
+    "allTitle": "എല്ലാ ഇൻസ്റ്റാൾ ഓപ്ഷനുകളും കാണുക",
+    "allSubtitle": "എല്ലാ ഡെസ്ക്ടോപ്പ്, എഡിറ്റർ, ടെർമിനൽ ഓപ്ഷനുകളും താരതമ്യം ചെയ്യുക"
   }
 }

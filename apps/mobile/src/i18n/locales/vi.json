@@ -5244,5 +5244,23 @@
       "notifications": "cảnh báo|thông báo đẩy",
       "privacy": "phân tích|theo dõi"
     }
+  },
+  "support": {
+    "title": "Hỗ trợ & cài đặt",
+    "profileSubtitle": "Liên hệ với chúng tôi hoặc cài đặt Kilo cho máy tính để bàn và IDE",
+    "contactSection": "Liên hệ",
+    "contactTitle": "Hỗ trợ qua email",
+    "contactSubtitle": "Gửi tin nhắn cho chúng tôi tại {{supportEmail}}",
+    "installSection": "Cài đặt",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Tải xuống cho macOS, Windows và Linux",
+    "vscodeTitle": "Tiện ích mở rộng VS Code",
+    "vscodeSubtitle": "Cài đặt Kilo Code từ Visual Studio Marketplace",
+    "jetbrainsTitle": "Các IDE JetBrains",
+    "jetbrainsSubtitle": "Cài đặt plugin Kilo Code",
+    "cliTitle": "Giao diện dòng lệnh",
+    "cliSubtitle": "Cài đặt công cụ dòng lệnh Kilo",
+    "allTitle": "Xem tất cả tùy chọn cài đặt",
+    "allSubtitle": "So sánh mọi tùy chọn cho máy tính để bàn, trình soạn thảo và terminal"
   }
 }

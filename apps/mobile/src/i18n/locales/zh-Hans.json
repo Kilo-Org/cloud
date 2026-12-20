@@ -5156,5 +5156,23 @@
       "notifications": "提醒|推送|通知",
       "privacy": "数据分析|跟踪|隐私"
     }
+  },
+  "support": {
+    "title": "支持与安装",
+    "profileSubtitle": "联系我们，或为桌面端和 IDE 安装 Kilo",
+    "contactSection": "联系",
+    "contactTitle": "邮件支持",
+    "contactSubtitle": "发送消息至 {{supportEmail}}",
+    "installSection": "安装",
+    "desktopTitle": "Kilo 桌面版",
+    "desktopSubtitle": "下载 macOS、Windows 和 Linux 版本",
+    "vscodeTitle": "VS Code 扩展",
+    "vscodeSubtitle": "从 Visual Studio Marketplace 安装 Kilo Code",
+    "jetbrainsTitle": "JetBrains IDE",
+    "jetbrainsSubtitle": "安装 Kilo Code 插件",
+    "cliTitle": "命令行界面",
+    "cliSubtitle": "安装 Kilo 命令行工具",
+    "allTitle": "查看所有安装选项",
+    "allSubtitle": "比较所有桌面端、编辑器和终端选项"
   }
 }

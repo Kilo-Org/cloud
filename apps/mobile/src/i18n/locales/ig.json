@@ -5162,5 +5162,23 @@
       "notifications": "ọkwa|ịma ọkwa|ịdọ aka ná ntị",
       "privacy": "nyocha|nsuso|nzuzo"
     }
+  },
+  "support": {
+    "title": "Nkwado & nwụnye",
+    "profileSubtitle": "Kpọtụrụ anyị ma ọ bụ wụnye Kilo maka desktọpụ na IDE",
+    "contactSection": "Kpọtụrụ",
+    "contactTitle": "Nkwado email",
+    "contactSubtitle": "Zitere anyị ozi na {{supportEmail}}",
+    "installSection": "Nwụnye",
+    "desktopTitle": "Kilo Desktọpụ",
+    "desktopSubtitle": "Budata maka macOS, Windows, na Linux",
+    "vscodeTitle": "Mgbakwunye VS Code",
+    "vscodeSubtitle": "Wụnye Kilo Code site na Visual Studio Marketplace",
+    "jetbrainsTitle": "JetBrains IDE",
+    "jetbrainsSubtitle": "Wụnye ngwa mgbakwunye Kilo Code",
+    "cliTitle": "Ihu ahịrị iwu",
+    "cliSubtitle": "Wụnye ngwa ahịrị iwu Kilo",
+    "allTitle": "Lelee nhọrọ nwụnye niile",
+    "allSubtitle": "Tụnyere nhọrọ desktọpụ, editọ, na teminal ọ bụla"
   }
 }

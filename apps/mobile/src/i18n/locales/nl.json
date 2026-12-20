@@ -5244,5 +5244,23 @@
       "notifications": "waarschuwingen|pushmeldingen",
       "privacy": "analyse|volgen|gegevens"
     }
+  },
+  "support": {
+    "title": "Ondersteuning & installeren",
+    "profileSubtitle": "Neem contact met ons op of installeer Kilo voor desktop en IDE's",
+    "contactSection": "Contact",
+    "contactTitle": "E-mailondersteuning",
+    "contactSubtitle": "Stuur ons een bericht naar {{supportEmail}}",
+    "installSection": "Installeren",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Downloaden voor macOS, Windows en Linux",
+    "vscodeTitle": "VS Code-extensie",
+    "vscodeSubtitle": "Installeer Kilo Code via de Visual Studio Marketplace",
+    "jetbrainsTitle": "JetBrains IDE's",
+    "jetbrainsSubtitle": "Installeer de Kilo Code-plugin",
+    "cliTitle": "Opdrachtregelinterface",
+    "cliSubtitle": "Installeer het Kilo-opdrachtregelprogramma",
+    "allTitle": "Alle installatieopties bekijken",
+    "allSubtitle": "Vergelijk alle opties voor desktop, editors en terminal"
   }
 }

@@ -5244,5 +5244,23 @@
       "notifications": "uyarılar|anlık bildirimler",
       "privacy": "analiz|takip|gizlilik"
     }
+  },
+  "support": {
+    "title": "Destek ve kurulum",
+    "profileSubtitle": "Bizimle iletişime geçin veya Kilo'yu masaüstü ve IDE'ler için kurun",
+    "contactSection": "İletişim",
+    "contactTitle": "E-posta desteği",
+    "contactSubtitle": "{{supportEmail}} adresine bir mesaj gönderin",
+    "installSection": "Kurulum",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "macOS, Windows ve Linux için indirin",
+    "vscodeTitle": "VS Code uzantısı",
+    "vscodeSubtitle": "Kilo Code'u Visual Studio Marketplace'ten yükleyin",
+    "jetbrainsTitle": "JetBrains IDE'leri",
+    "jetbrainsSubtitle": "Kilo Code eklentisini yükleyin",
+    "cliTitle": "Komut satırı arayüzü",
+    "cliSubtitle": "Kilo komut satırı aracını yükleyin",
+    "allTitle": "Tüm kurulum seçeneklerini görüntüle",
+    "allSubtitle": "Tüm masaüstü, düzenleyici ve terminal seçeneklerini karşılaştırın"
   }
 }

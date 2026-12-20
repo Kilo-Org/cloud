@@ -5244,5 +5244,23 @@
       "notifications": "اعلان|هشدار",
       "privacy": "تحلیل داده‌ها|ردیابی"
     }
+  },
+  "support": {
+    "title": "پشتیبانی و نصب",
+    "profileSubtitle": "با ما تماس بگیرید یا Kilo را برای دسکتاپ و IDEها نصب کنید",
+    "contactSection": "تماس",
+    "contactTitle": "پشتیبانی از طریق ایمیل",
+    "contactSubtitle": "پیامی به {{supportEmail}} برای ما ارسال کنید",
+    "installSection": "نصب",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "دانلود برای macOS، Windows و Linux",
+    "vscodeTitle": "افزونه VS Code",
+    "vscodeSubtitle": "نصب Kilo Code از Visual Studio Marketplace",
+    "jetbrainsTitle": "IDEهای JetBrains",
+    "jetbrainsSubtitle": "نصب افزونه Kilo Code",
+    "cliTitle": "رابط خط فرمان",
+    "cliSubtitle": "نصب ابزار خط فرمان Kilo",
+    "allTitle": "مشاهده همه گزینه‌های نصب",
+    "allSubtitle": "مقایسه همه گزینه‌های دسکتاپ، ویرایشگر و ترمینال"
   }
 }

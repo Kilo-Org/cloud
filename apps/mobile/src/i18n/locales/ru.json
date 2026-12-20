@@ -5432,5 +5432,23 @@
       "notifications": "оповещения|пуш-уведомления",
       "privacy": "аналитика|отслеживание"
     }
+  },
+  "support": {
+    "title": "Поддержка и установка",
+    "profileSubtitle": "Свяжитесь с нами или установите Kilo для компьютера и IDE",
+    "contactSection": "Контакты",
+    "contactTitle": "Поддержка по электронной почте",
+    "contactSubtitle": "Отправьте нам сообщение на {{supportEmail}}",
+    "installSection": "Установка",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Скачать для macOS, Windows и Linux",
+    "vscodeTitle": "Расширение VS Code",
+    "vscodeSubtitle": "Установите Kilo Code из Visual Studio Marketplace",
+    "jetbrainsTitle": "IDE JetBrains",
+    "jetbrainsSubtitle": "Установите плагин Kilo Code",
+    "cliTitle": "Интерфейс командной строки",
+    "cliSubtitle": "Установите инструмент командной строки Kilo",
+    "allTitle": "Все варианты установки",
+    "allSubtitle": "Сравните все варианты для компьютера, редакторов и терминала"
   }
 }

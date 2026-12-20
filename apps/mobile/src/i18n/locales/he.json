@@ -5338,5 +5338,23 @@
       "notifications": "התראות|הודעות דחיפה",
       "privacy": "ניתוח נתונים|מעקב|פרטיות"
     }
+  },
+  "support": {
+    "title": "תמיכה והתקנה",
+    "profileSubtitle": "צרו איתנו קשר או התקינו את Kilo למחשב ולסביבות IDE",
+    "contactSection": "יצירת קשר",
+    "contactTitle": "תמיכה בדוא״ל",
+    "contactSubtitle": "שלחו לנו הודעה לכתובת {{supportEmail}}",
+    "installSection": "התקנה",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "הורדה עבור macOS, Windows ו-Linux",
+    "vscodeTitle": "תוסף VS Code",
+    "vscodeSubtitle": "התקינו את Kilo Code מ-Visual Studio Marketplace",
+    "jetbrainsTitle": "סביבות IDE של JetBrains",
+    "jetbrainsSubtitle": "התקינו את התוסף Kilo Code",
+    "cliTitle": "ממשק שורת פקודה",
+    "cliSubtitle": "התקינו את כלי שורת הפקודה Kilo",
+    "allTitle": "הצגת כל אפשרויות ההתקנה",
+    "allSubtitle": "השוו בין כל אפשרויות המחשב, העורך והמסוף"
   }
 }

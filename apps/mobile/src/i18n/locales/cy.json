@@ -5620,5 +5620,23 @@
       "notifications": "rhybuddion|hysbysiadau gwthio",
       "privacy": "dadansoddeg|olrhain"
     }
+  },
+  "support": {
+    "title": "Cymorth a gosod",
+    "profileSubtitle": "Cysylltwch â ni neu gosodwch Kilo ar gyfer bwrdd gwaith ac IDEau",
+    "contactSection": "Cysylltu",
+    "contactTitle": "Cymorth e-bost",
+    "contactSubtitle": "Anfonwch neges atom i {{supportEmail}}",
+    "installSection": "Gosod",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Lawrlwythwch ar gyfer macOS, Windows a Linux",
+    "vscodeTitle": "Estyniad VS Code",
+    "vscodeSubtitle": "Gosodwch Kilo Code o'r Visual Studio Marketplace",
+    "jetbrainsTitle": "IDEau JetBrains",
+    "jetbrainsSubtitle": "Gosodwch ategyn Kilo Code",
+    "cliTitle": "Rhyngwyneb llinell orchymyn",
+    "cliSubtitle": "Gosodwch offeryn llinell orchymyn Kilo",
+    "allTitle": "Gweld yr holl opsiynau gosod",
+    "allSubtitle": "Cymharwch bob opsiwn bwrdd gwaith, golygydd a therfynell"
   }
 }

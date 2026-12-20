@@ -318,7 +318,18 @@ export function redirectSystemPath({
       }
       return `/(auth)/compute-charges-fixture${query ? `?${query}` : ''}`;
     }
+    // Dev-only Support & install fixture (`kiloapp:///dev/support-fixture[/<state>]`).
+    const supportFixture = /(?:^|\/)dev\/support-fixture(?:\/([a-z][a-z-]*))?\/?(?:[?#].*)?$/.exec(
+      path
+    );
+    if (supportFixture) {
+      const state = supportFixture[1];
+      return state === undefined
+        ? '/(auth)/support-fixture'
+        : `/(auth)/support-fixture?state=${state}`;
+    }
   }
+
   if (handleAppActionPath({ path, initial })) {
     return null;
   }

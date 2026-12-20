@@ -5244,5 +5244,23 @@
       "notifications": "შეტყობინებები|გაფრთხილებები",
       "privacy": "ანალიტიკა|თვალთვალი"
     }
+  },
+  "support": {
+    "title": "მხარდაჭერა და ინსტალაცია",
+    "profileSubtitle": "დაგვიკავშირდით ან დააყენეთ Kilo დესკტოპისა და IDE-ებისთვის",
+    "contactSection": "კონტაქტი",
+    "contactTitle": "ელფოსტით მხარდაჭერა",
+    "contactSubtitle": "გამოგვიგზავნეთ შეტყობინება მისამართზე {{supportEmail}}",
+    "installSection": "ინსტალაცია",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "ჩამოტვირთვა macOS, Windows და Linux-ისთვის",
+    "vscodeTitle": "VS Code გაფართოება",
+    "vscodeSubtitle": "დააინსტალირეთ Kilo Code Visual Studio Marketplace-დან",
+    "jetbrainsTitle": "JetBrains IDE-ები",
+    "jetbrainsSubtitle": "დააინსტალირეთ Kilo Code-ის დანამატი",
+    "cliTitle": "ბრძანების ხაზის ინტერფეისი",
+    "cliSubtitle": "დააინსტალირეთ Kilo-ს ბრძანების ხაზის ხელსაწყო",
+    "allTitle": "ყველა ინსტალაციის ვარიანტის ნახვა",
+    "allSubtitle": "შეადარეთ დესკტოპის, რედაქტორისა და ტერმინალის ყველა ვარიანტი"
   }
 }

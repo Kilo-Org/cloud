@@ -5244,5 +5244,23 @@
       "notifications": "ඇඟවීම්|දැනුම්දීම්",
       "privacy": "විශ්ලේෂණ|ලුහුබැඳීම"
     }
+  },
+  "support": {
+    "title": "සහාය සහ ස්ථාපනය",
+    "profileSubtitle": "අප හා සම්බන්ධ වන්න හෝ ඩෙස්ක්ටොප් සහ IDE සඳහා Kilo ස්ථාපනය කරන්න",
+    "contactSection": "සම්බන්ධතා",
+    "contactTitle": "ඊමේල් සහාය",
+    "contactSubtitle": "{{supportEmail}} වෙත අපට පණිවිඩයක් යවන්න",
+    "installSection": "ස්ථාපනය",
+    "desktopTitle": "Kilo ඩෙස්ක්ටොප්",
+    "desktopSubtitle": "macOS, Windows සහ Linux සඳහා බාගන්න",
+    "vscodeTitle": "VS Code එක්ස්ටෙන්ෂන්",
+    "vscodeSubtitle": "Visual Studio Marketplace වෙතින් Kilo Code ස්ථාපනය කරන්න",
+    "jetbrainsTitle": "JetBrains IDE",
+    "jetbrainsSubtitle": "Kilo Code ප්ලගින් ස්ථාපනය කරන්න",
+    "cliTitle": "විධාන රේඛා අතුරුමුහුණත",
+    "cliSubtitle": "Kilo විධාන රේඛා මෙවලම ස්ථාපනය කරන්න",
+    "allTitle": "සියලු ස්ථාපන විකල්ප බලන්න",
+    "allSubtitle": "සියලු ඩෙස්ක්ටොප්, සංස්කාරක සහ ටර්මිනල් විකල්ප සසඳන්න"
   }
 }

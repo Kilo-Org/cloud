@@ -5244,5 +5244,23 @@
       "notifications": "abiso|paalala",
       "privacy": "pagsusuri|pagsubaybay"
     }
+  },
+  "support": {
+    "title": "Suporta at pag-install",
+    "profileSubtitle": "Makipag-ugnayan sa amin o i-install ang Kilo para sa desktop at mga IDE",
+    "contactSection": "Kontak",
+    "contactTitle": "Suporta sa email",
+    "contactSubtitle": "Magpadala ng mensahe sa amin sa {{supportEmail}}",
+    "installSection": "I-install",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "I-download para sa macOS, Windows, at Linux",
+    "vscodeTitle": "Extension ng VS Code",
+    "vscodeSubtitle": "I-install ang Kilo Code mula sa Visual Studio Marketplace",
+    "jetbrainsTitle": "Mga IDE ng JetBrains",
+    "jetbrainsSubtitle": "I-install ang plugin ng Kilo Code",
+    "cliTitle": "Interface ng command-line",
+    "cliSubtitle": "I-install ang command-line tool ng Kilo",
+    "allTitle": "Tingnan ang lahat ng opsyon sa pag-install",
+    "allSubtitle": "Ihambing ang lahat ng opsyon sa desktop, editor, at terminal"
   }
 }

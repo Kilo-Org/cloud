@@ -5620,5 +5620,23 @@
       "notifications": "تنبيهات|إشعارات",
       "privacy": "تحليلات|تتبع"
     }
+  },
+  "support": {
+    "title": "الدعم والتثبيت",
+    "profileSubtitle": "تواصل معنا أو ثبّت Kilo لسطح المكتب وبيئات التطوير",
+    "contactSection": "التواصل",
+    "contactTitle": "الدعم عبر البريد الإلكتروني",
+    "contactSubtitle": "أرسل لنا رسالة إلى {{supportEmail}}",
+    "installSection": "التثبيت",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "تنزيل لـ macOS، Windows، وLinux",
+    "vscodeTitle": "إضافة VS Code",
+    "vscodeSubtitle": "ثبّت Kilo Code من Visual Studio Marketplace",
+    "jetbrainsTitle": "بيئات تطوير JetBrains",
+    "jetbrainsSubtitle": "ثبّت إضافة Kilo Code",
+    "cliTitle": "واجهة سطر الأوامر",
+    "cliSubtitle": "ثبّت أداة سطر أوامر Kilo",
+    "allTitle": "عرض جميع خيارات التثبيت",
+    "allSubtitle": "قارن بين جميع خيارات سطح المكتب، المحررات، والطرفية"
   }
 }

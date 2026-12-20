@@ -5526,5 +5526,23 @@
       "notifications": "foláirimh|fógraí",
       "privacy": "anailísíocht|rianú"
     }
+  },
+  "support": {
+    "title": "Tacaíocht & suiteáil",
+    "profileSubtitle": "Déan teagmháil linn nó suiteáil Kilo don deasc agus do IDEanna",
+    "contactSection": "Teagmháil",
+    "contactTitle": "Tacaíocht trí ríomhphost",
+    "contactSubtitle": "Seol teachtaireacht chugainn ag {{supportEmail}}",
+    "installSection": "Suiteáil",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Íoslódáil do macOS, Windows agus Linux",
+    "vscodeTitle": "Eiseint VS Code",
+    "vscodeSubtitle": "Suiteáil Kilo Code ó Visual Studio Marketplace",
+    "jetbrainsTitle": "IDEanna JetBrains",
+    "jetbrainsSubtitle": "Suiteáil an breiseán Kilo Code",
+    "cliTitle": "Comhéadan líne orduithe",
+    "cliSubtitle": "Suiteáil an uirlis líne orduithe Kilo",
+    "allTitle": "Féach ar gach rogha suiteála",
+    "allSubtitle": "Déan comparáid idir gach rogha deisce, eagarthóra agus teirminéal"
   }
 }

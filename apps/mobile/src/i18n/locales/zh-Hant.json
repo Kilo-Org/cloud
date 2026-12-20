@@ -5157,5 +5157,23 @@
       "notifications": "提醒|推播|通知",
       "privacy": "分析|追蹤|隱私"
     }
+  },
+  "support": {
+    "title": "支援與安裝",
+    "profileSubtitle": "聯絡我們或安裝 Kilo 桌面版與 IDE 版本",
+    "contactSection": "聯絡",
+    "contactTitle": "電子郵件支援",
+    "contactSubtitle": "傳送訊息至 {{supportEmail}}",
+    "installSection": "安裝",
+    "desktopTitle": "Kilo 桌面版",
+    "desktopSubtitle": "下載 macOS、Windows 與 Linux 版本",
+    "vscodeTitle": "VS Code 擴充功能",
+    "vscodeSubtitle": "從 Visual Studio Marketplace 安裝 Kilo Code",
+    "jetbrainsTitle": "JetBrains IDE",
+    "jetbrainsSubtitle": "安裝 Kilo Code 外掛",
+    "cliTitle": "命令列介面",
+    "cliSubtitle": "安裝 Kilo 命令列工具",
+    "allTitle": "檢視所有安裝選項",
+    "allSubtitle": "比較所有桌面、編輯器與終端機選項"
   }
 }

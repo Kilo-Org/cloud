@@ -5338,5 +5338,23 @@
       "notifications": "avisos|alertes|notificacions",
       "privacy": "analítica|seguiment"
     }
+  },
+  "support": {
+    "title": "Suport i instal·lació",
+    "profileSubtitle": "Contacta amb nosaltres o instal·la Kilo per a escriptori i IDE",
+    "contactSection": "Contacte",
+    "contactTitle": "Suport per correu electrònic",
+    "contactSubtitle": "Envia'ns un missatge a {{supportEmail}}",
+    "installSection": "Instal·lació",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Descarrega'l per a macOS, Windows i Linux",
+    "vscodeTitle": "Extensió per a VS Code",
+    "vscodeSubtitle": "Instal·la Kilo Code des del Visual Studio Marketplace",
+    "jetbrainsTitle": "IDE de JetBrains",
+    "jetbrainsSubtitle": "Instal·la el connector de Kilo Code",
+    "cliTitle": "Interfície de línia d'ordres",
+    "cliSubtitle": "Instal·la l'eina de línia d'ordres de Kilo",
+    "allTitle": "Veure totes les opcions d'instal·lació",
+    "allSubtitle": "Compara totes les opcions per a escriptori, editors i terminal"
   }
 }

@@ -5244,5 +5244,23 @@
       "notifications": "viðvaranir|tilkynningar|ýtitilkynningar",
       "privacy": "notkunargreining|rakning"
     }
+  },
+  "support": {
+    "title": "Stuðningur og uppsetning",
+    "profileSubtitle": "Hafðu samband við okkur eða settu Kilo upp fyrir skjáborð og IDE",
+    "contactSection": "Hafa samband",
+    "contactTitle": "Stuðningur í tölvupósti",
+    "contactSubtitle": "Sendu okkur skilaboð á {{supportEmail}}",
+    "installSection": "Uppsetning",
+    "desktopTitle": "Kilo fyrir skjáborð",
+    "desktopSubtitle": "Sæktu fyrir macOS, Windows og Linux",
+    "vscodeTitle": "VS Code viðbót",
+    "vscodeSubtitle": "Settu Kilo Code upp frá Visual Studio Marketplace",
+    "jetbrainsTitle": "JetBrains IDE",
+    "jetbrainsSubtitle": "Settu upp Kilo Code viðbótina",
+    "cliTitle": "Skipanalínuviðmót",
+    "cliSubtitle": "Settu upp Kilo skipanalínutólið",
+    "allTitle": "Skoða alla uppsetningarmöguleika",
+    "allSubtitle": "Bera saman alla valkosti fyrir skjáborð, ritla og skipanalínu"
   }
 }

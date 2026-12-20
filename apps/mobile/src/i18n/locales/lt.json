@@ -5432,5 +5432,23 @@
       "notifications": "įspėjimai|tiesioginiai pranešimai",
       "privacy": "analitika|sekimas"
     }
+  },
+  "support": {
+    "title": "Pagalba ir įdiegimas",
+    "profileSubtitle": "Susisiekite su mumis arba įdiekite Kilo darbalaukiui ir IDE",
+    "contactSection": "Kontaktai",
+    "contactTitle": "Pagalba el. paštu",
+    "contactSubtitle": "Siųskite mums žinutę adresu {{supportEmail}}",
+    "installSection": "Įdiegimas",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Atsisiųskite macOS, Windows ir Linux sistemoms",
+    "vscodeTitle": "VS Code plėtinys",
+    "vscodeSubtitle": "Įdiekite Kilo Code iš Visual Studio Marketplace",
+    "jetbrainsTitle": "JetBrains IDE aplinkos",
+    "jetbrainsSubtitle": "Įdiekite Kilo Code papildinį",
+    "cliTitle": "Komandinės eilutės sąsaja",
+    "cliSubtitle": "Įdiekite Kilo komandinės eilutės įrankį",
+    "allTitle": "Peržiūrėti visas įdiegimo parinktis",
+    "allSubtitle": "Palyginkite visas darbalaukio, redaktorių ir terminalo parinktis"
   }
 }

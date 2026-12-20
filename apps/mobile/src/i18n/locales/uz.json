@@ -5244,5 +5244,23 @@
       "notifications": "bildirishnomalar|ogohlantirishlar",
       "privacy": "tahlil|kuzatuv"
     }
+  },
+  "support": {
+    "title": "Qo'llab-quvvatlash va o'rnatish",
+    "profileSubtitle": "Biz bilan bog'laning yoki Kilo'ni kompyuter va IDE'lar uchun o'rnating",
+    "contactSection": "Bog'lanish",
+    "contactTitle": "Elektron pochta orqali yordam",
+    "contactSubtitle": "Bizga {{supportEmail}} manziliga xabar yuboring",
+    "installSection": "O'rnatish",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "macOS, Windows va Linux uchun yuklab oling",
+    "vscodeTitle": "VS Code kengaytmasi",
+    "vscodeSubtitle": "Kilo Code'ni Visual Studio Marketplace'dan o'rnating",
+    "jetbrainsTitle": "JetBrains IDE'lari",
+    "jetbrainsSubtitle": "Kilo Code plaginini o'rnating",
+    "cliTitle": "Buyruq qatori interfeysi",
+    "cliSubtitle": "Kilo buyruq qatori vositasini o'rnating",
+    "allTitle": "Barcha o'rnatish variantlarini ko'rish",
+    "allSubtitle": "Barcha kompyuter, muharrir va terminal variantlarini solishtiring"
   }
 }

@@ -5244,5 +5244,23 @@
       "notifications": "ескертулер|хабарландырулар",
       "privacy": "талдау|қадағалау"
     }
+  },
+  "support": {
+    "title": "Қолдау және орнату",
+    "profileSubtitle": "Бізбен байланысыңыз немесе Kilo бағдарламасын десктопқа және IDE-лерге орнатыңыз",
+    "contactSection": "Байланыс",
+    "contactTitle": "Электрондық пошта арқылы қолдау",
+    "contactSubtitle": "Бізге {{supportEmail}} мекенжайына хабарлама жіберіңіз",
+    "installSection": "Орнату",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "macOS, Windows және Linux үшін жүктеп алыңыз",
+    "vscodeTitle": "VS Code кеңейтімі",
+    "vscodeSubtitle": "Kilo Code бағдарламасын Visual Studio Marketplace-тен орнатыңыз",
+    "jetbrainsTitle": "JetBrains IDE-лері",
+    "jetbrainsSubtitle": "Kilo Code плагинін орнатыңыз",
+    "cliTitle": "Пәрмен жолы интерфейсі",
+    "cliSubtitle": "Kilo пәрмен жолы құралын орнатыңыз",
+    "allTitle": "Барлық орнату нұсқаларын көру",
+    "allSubtitle": "Барлық десктоп, редактор және терминал нұсқаларын салыстырыңыз"
   }
 }

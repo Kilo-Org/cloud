@@ -5244,5 +5244,23 @@
       "notifications": "ειδοποιήσεις|ενημερώσεις",
       "privacy": "στατιστικά|παρακολούθηση|απόρρητο"
     }
+  },
+  "support": {
+    "title": "Υποστήριξη & εγκατάσταση",
+    "profileSubtitle": "Επικοινωνήστε μαζί μας ή εγκαταστήστε το Kilo για υπολογιστή και IDE",
+    "contactSection": "Επικοινωνία",
+    "contactTitle": "Υποστήριξη μέσω email",
+    "contactSubtitle": "Στείλτε μας μήνυμα στο {{supportEmail}}",
+    "installSection": "Εγκατάσταση",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Λήψη για macOS, Windows και Linux",
+    "vscodeTitle": "Επέκταση VS Code",
+    "vscodeSubtitle": "Εγκαταστήστε το Kilo Code από το Visual Studio Marketplace",
+    "jetbrainsTitle": "IDE της JetBrains",
+    "jetbrainsSubtitle": "Εγκαταστήστε το πρόσθετο Kilo Code",
+    "cliTitle": "Διεπαφή γραμμής εντολών",
+    "cliSubtitle": "Εγκαταστήστε το εργαλείο γραμμής εντολών Kilo",
+    "allTitle": "Δείτε όλες τις επιλογές εγκατάστασης",
+    "allSubtitle": "Συγκρίνετε κάθε επιλογή για υπολογιστή, επεξεργαστή και τερματικό"
   }
 }

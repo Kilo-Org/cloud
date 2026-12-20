@@ -5160,5 +5160,23 @@
       "notifications": "peringatan|pemberitahuan",
       "privacy": "analitik|pelacakan"
     }
+  },
+  "support": {
+    "title": "Dukungan & instalasi",
+    "profileSubtitle": "Hubungi kami atau instal Kilo untuk desktop dan IDE",
+    "contactSection": "Kontak",
+    "contactTitle": "Dukungan email",
+    "contactSubtitle": "Kirim pesan kepada kami di {{supportEmail}}",
+    "installSection": "Instal",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Unduh untuk macOS, Windows, dan Linux",
+    "vscodeTitle": "Ekstensi VS Code",
+    "vscodeSubtitle": "Instal Kilo Code dari Visual Studio Marketplace",
+    "jetbrainsTitle": "IDE JetBrains",
+    "jetbrainsSubtitle": "Instal plugin Kilo Code",
+    "cliTitle": "Antarmuka baris perintah",
+    "cliSubtitle": "Instal alat baris perintah Kilo",
+    "allTitle": "Lihat semua opsi instalasi",
+    "allSubtitle": "Bandingkan semua opsi desktop, editor, dan terminal"
   }
 }

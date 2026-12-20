@@ -5164,5 +5164,23 @@
       "notifications": "ìfitónilétí|ìkìlọ̀",
       "privacy": "ìtúpalẹ̀|ìtọpinpin|àṣírí"
     }
+  },
+  "support": {
+    "title": "Ìtìlẹ́yìn & ìgbékalẹ̀",
+    "profileSubtitle": "Kàn sí wa tàbí fi Kilo sori ẹrọ fún desktop àti IDE",
+    "contactSection": "Ìkànsí",
+    "contactTitle": "Ìtìlẹ́yìn ìmeèlì",
+    "contactSubtitle": "Rán ìfiránṣẹ́ kan sí wa ní {{supportEmail}}",
+    "installSection": "Ìgbékalẹ̀",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Gba sílẹ̀ fún macOS, Windows, àti Linux",
+    "vscodeTitle": "Àfikún VS Code",
+    "vscodeSubtitle": "Fi Kilo Code sori ẹrọ láti Visual Studio Marketplace",
+    "jetbrainsTitle": "Àwọn IDE JetBrains",
+    "jetbrainsSubtitle": "Fi àfikún Kilo Code sori ẹrọ",
+    "cliTitle": "Ìmúṣẹ́ ìlà àṣẹ",
+    "cliSubtitle": "Fi irinṣẹ́ ìlà àṣẹ Kilo sori ẹrọ",
+    "allTitle": "Wo gbogbo àwọn àṣàyàn ìgbékalẹ̀",
+    "allSubtitle": "Fi gbogbo àṣàyàn desktop, olóòtú, àti terminal wé"
   }
 }

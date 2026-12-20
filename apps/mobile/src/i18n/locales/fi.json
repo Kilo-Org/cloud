@@ -5244,5 +5244,23 @@
       "notifications": "ilmoitukset|hälytykset|push-ilmoitukset",
       "privacy": "analytiikka|seuranta"
     }
+  },
+  "support": {
+    "title": "Tuki ja asennus",
+    "profileSubtitle": "Ota meihin yhteyttä tai asenna Kilo työpöydälle ja IDE-ympäristöihin",
+    "contactSection": "Yhteystiedot",
+    "contactTitle": "Sähköpostituki",
+    "contactSubtitle": "Lähetä meille viesti osoitteeseen {{supportEmail}}",
+    "installSection": "Asennus",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Lataa macOS:lle, Windowsille ja Linuxille",
+    "vscodeTitle": "VS Code -laajennus",
+    "vscodeSubtitle": "Asenna Kilo Code Visual Studio Marketplacesta",
+    "jetbrainsTitle": "JetBrains IDE-ympäristöt",
+    "jetbrainsSubtitle": "Asenna Kilo Code -liitännäinen",
+    "cliTitle": "Komentorivikäyttöliittymä",
+    "cliSubtitle": "Asenna Kilo-komentorivityökalu",
+    "allTitle": "Näytä kaikki asennusvaihtoehdot",
+    "allSubtitle": "Vertaa kaikkia työpöytä-, editori- ja päätevaihtoehtoja"
   }
 }

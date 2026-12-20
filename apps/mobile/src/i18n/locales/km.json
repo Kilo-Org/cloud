@@ -5157,5 +5157,23 @@
       "notifications": "ការជូនដំណឹង|ការដាស់តឿន",
       "privacy": "ការវិភាគ|ការតាមដាន"
     }
+  },
+  "support": {
+    "title": "ជំនួយ និងការដំឡើង",
+    "profileSubtitle": "ទាក់ទងយើង ឬដំឡើង Kilo សម្រាប់កុំព្យូទ័រផ្ទៃតុ និង IDE",
+    "contactSection": "ទាក់ទង",
+    "contactTitle": "ជំនួយតាមអ៊ីមែល",
+    "contactSubtitle": "ផ្ញើសារមកយើងតាម {{supportEmail}}",
+    "installSection": "ដំឡើង",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "ទាញយកសម្រាប់ macOS, Windows និង Linux",
+    "vscodeTitle": "ផ្នែកបន្ថែម VS Code",
+    "vscodeSubtitle": "ដំឡើង Kilo Code ពី Visual Studio Marketplace",
+    "jetbrainsTitle": "IDE របស់ JetBrains",
+    "jetbrainsSubtitle": "ដំឡើងកម្មវិធីជំនួយ Kilo Code",
+    "cliTitle": "ចំណុចប្រទាក់បន្ទាត់ពាក្យបញ្ជា",
+    "cliSubtitle": "ដំឡើងឧបករណ៍បន្ទាត់ពាក្យបញ្ជា Kilo",
+    "allTitle": "មើលជម្រើសដំឡើងទាំងអស់",
+    "allSubtitle": "ប្រៀបធៀបគ្រប់ជម្រើស desktop កម្មវិធីនិពន្ធ និងស្ថានីយ"
   }
 }

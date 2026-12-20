@@ -5244,5 +5244,23 @@
       "notifications": "fampandrenesana|fanairana",
       "privacy": "fanadihadiana|fanarahana"
     }
+  },
+  "support": {
+    "title": "Fanampiana sy fametrahana",
+    "profileSubtitle": "Mifandraisa aminay na ampidiro Kilo ho an'ny desktop sy IDE",
+    "contactSection": "Fifandraisana",
+    "contactTitle": "Fanampiana amin'ny mailaka",
+    "contactSubtitle": "Alefaso aminay ny hafatra amin'ny {{supportEmail}}",
+    "installSection": "Fametrahana",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Sintomy ho an'ny macOS, Windows, ary Linux",
+    "vscodeTitle": "Fanampiny VS Code",
+    "vscodeSubtitle": "Ampidiro Kilo Code avy ao amin'ny Visual Studio Marketplace",
+    "jetbrainsTitle": "IDE JetBrains",
+    "jetbrainsSubtitle": "Ampidiro ny plugin Kilo Code",
+    "cliTitle": "Interface amin'ny andalana baiko",
+    "cliSubtitle": "Ampidiro ny fitaovana andalana baiko Kilo",
+    "allTitle": "Jereo ny safidy fametrahana rehetra",
+    "allSubtitle": "Ampitahao ny safidy rehetra ho an'ny desktop, editor, ary terminal"
   }
 }

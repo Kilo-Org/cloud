@@ -5338,5 +5338,23 @@
       "notifications": "upozorenja|obavijesti",
       "privacy": "analitika|praćenje"
     }
+  },
+  "support": {
+    "title": "Podrška i instalacija",
+    "profileSubtitle": "Kontaktirajte nas ili instalirajte Kilo za stolna računala i IDE-ove",
+    "contactSection": "Kontakt",
+    "contactTitle": "Podrška e-poštom",
+    "contactSubtitle": "Pošaljite nam poruku na {{supportEmail}}",
+    "installSection": "Instalacija",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Preuzmite za macOS, Windows i Linux",
+    "vscodeTitle": "Proširenje za VS Code",
+    "vscodeSubtitle": "Instalirajte Kilo Code iz Visual Studio Marketplacea",
+    "jetbrainsTitle": "JetBrains IDE-ovi",
+    "jetbrainsSubtitle": "Instalirajte dodatak Kilo Code",
+    "cliTitle": "Sučelje naredbenog retka",
+    "cliSubtitle": "Instalirajte Kilo alat za naredbeni redak",
+    "allTitle": "Prikaži sve mogućnosti instalacije",
+    "allSubtitle": "Usporedite sve mogućnosti za stolna računala, uređivače i terminal"
   }
 }

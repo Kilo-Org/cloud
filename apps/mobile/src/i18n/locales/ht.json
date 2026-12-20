@@ -5244,5 +5244,23 @@
       "notifications": "alèt|notifikasyon",
       "privacy": "analiz|swivi|konfidansyalite"
     }
+  },
+  "support": {
+    "title": "Sipò ak enstalasyon",
+    "profileSubtitle": "Kontakte nou oswa enstale Kilo pou desktop ak IDE",
+    "contactSection": "Kontak",
+    "contactTitle": "Sipò pa imèl",
+    "contactSubtitle": "Voye nou yon mesaj nan {{supportEmail}}",
+    "installSection": "Enstalasyon",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Telechaje pou macOS, Windows, ak Linux",
+    "vscodeTitle": "Ekstansyon VS Code",
+    "vscodeSubtitle": "Enstale Kilo Code soti nan Visual Studio Marketplace",
+    "jetbrainsTitle": "IDE JetBrains",
+    "jetbrainsSubtitle": "Enstale plugin Kilo Code",
+    "cliTitle": "Entèfas liy kòmand",
+    "cliSubtitle": "Enstale zouti liy kòmand Kilo",
+    "allTitle": "Gade tout opsyon enstalasyon yo",
+    "allSubtitle": "Konpare tout opsyon desktop, editè, ak tèminal"
   }
 }

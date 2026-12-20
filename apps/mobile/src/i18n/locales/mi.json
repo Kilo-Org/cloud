@@ -5244,5 +5244,23 @@
       "notifications": "whakamōhiotanga|matohi",
       "privacy": "tātaritanga|aroturuki|matatapu"
     }
+  },
+  "support": {
+    "title": "Tautoko me te tāuta",
+    "profileSubtitle": "Whakapā mai ki a mātou, tāuta rānei a Kilo mō te papamahi me ngā IDE",
+    "contactSection": "Whakapā",
+    "contactTitle": "Tautoko mā te īmēra",
+    "contactSubtitle": "Tukuna mai he karere ki {{supportEmail}}",
+    "installSection": "Tāuta",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Tikiake mō macOS, Windows, me Linux",
+    "vscodeTitle": "Toronga VS Code",
+    "vscodeSubtitle": "Tāuta a Kilo Code mai i te Mākete Visual Studio",
+    "jetbrainsTitle": "Ngā IDE JetBrains",
+    "jetbrainsSubtitle": "Tāuta te mono Kilo Code",
+    "cliTitle": "Atanga raina whakahau",
+    "cliSubtitle": "Tāuta te taputapu raina whakahau a Kilo",
+    "allTitle": "Tirohia ngā kōwhiringa tāuta katoa",
+    "allSubtitle": "Whakatauritea ngā kōwhiringa papamahi, ētita, me te tauranga katoa"
   }
 }

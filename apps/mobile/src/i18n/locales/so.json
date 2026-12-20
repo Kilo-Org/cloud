@@ -5244,5 +5244,23 @@
       "notifications": "digniino|ogeysiisyo",
       "privacy": "asturnaan|falanqayn|dabagal"
     }
+  },
+  "support": {
+    "title": "Taageero iyo rakibid",
+    "profileSubtitle": "Nala soo xiriir ama Kilo u rakib desktop-ka iyo IDE-yada",
+    "contactSection": "Xiriir",
+    "contactTitle": "Taageerada iimaylka",
+    "contactSubtitle": "Noo soo dir fariin {{supportEmail}}",
+    "installSection": "Rakibid",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Soo deji macOS, Windows, iyo Linux",
+    "vscodeTitle": "Kordhinta VS Code",
+    "vscodeSubtitle": "Kilo Code ka rakib Visual Studio Marketplace",
+    "jetbrainsTitle": "IDE-yada JetBrains",
+    "jetbrainsSubtitle": "Rakib plugin-ka Kilo Code",
+    "cliTitle": "Interfeyska khadka amarka",
+    "cliSubtitle": "Rakib qalabka khadka amarka ee Kilo",
+    "allTitle": "Eeg dhammaan ikhtiyaarada rakibidda",
+    "allSubtitle": "Isbarbar dhig dhammaan ikhtiyaarada desktop-ka, tifaftiraha, iyo terminal-ka"
   }
 }

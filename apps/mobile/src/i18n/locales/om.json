@@ -5244,5 +5244,23 @@
       "notifications": "beeksisa|akeekkachiisa",
       "privacy": "iccitii|xiinxala|hordoffii"
     }
+  },
+  "support": {
+    "title": "Deeggarsa fi sadarkuu",
+    "profileSubtitle": "Nu qunnamaa yookaan Kilo desktooppii fi IDEwwaniif sadarkaa",
+    "contactSection": "Qunnamtii",
+    "contactTitle": "Deeggarsa imeelii",
+    "contactSubtitle": "Nuuf ergi ergaa {{supportEmail}} irratti",
+    "installSection": "Sadarkuu",
+    "desktopTitle": "Kilo Desktooppii",
+    "desktopSubtitle": "macOS, Windows fi Linuxiif buufadhaa",
+    "vscodeTitle": "Ekisteenshinii VS Code",
+    "vscodeSubtitle": "Kilo Code Visual Studio Marketplace irraa sadarkaa",
+    "jetbrainsTitle": "JetBrains IDEwwan",
+    "jetbrainsSubtitle": "Pilaaginsii Kilo Code sadarkaa",
+    "cliTitle": "Interfeysii sarara ajajaa",
+    "cliSubtitle": "Meeshaa sarara ajajaa Kilo sadarkaa",
+    "allTitle": "Filannoo sadarkuu hunda ilaalaa",
+    "allSubtitle": "Filannoo desktooppii, editera fi terminaalii hunda walbira qabaa"
   }
 }

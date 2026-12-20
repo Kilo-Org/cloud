@@ -5432,5 +5432,23 @@
       "notifications": "upozornění|oznámení",
       "privacy": "analytika|sledování"
     }
+  },
+  "support": {
+    "title": "Podpora a instalace",
+    "profileSubtitle": "Kontaktujte nás nebo si nainstalujte Kilo pro počítač a IDE",
+    "contactSection": "Kontakt",
+    "contactTitle": "Podpora e-mailem",
+    "contactSubtitle": "Pošlete nám zprávu na {{supportEmail}}",
+    "installSection": "Instalace",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Stáhnout pro macOS, Windows a Linux",
+    "vscodeTitle": "Rozšíření VS Code",
+    "vscodeSubtitle": "Nainstalujte Kilo Code z Visual Studio Marketplace",
+    "jetbrainsTitle": "IDE JetBrains",
+    "jetbrainsSubtitle": "Nainstalujte plugin Kilo Code",
+    "cliTitle": "Rozhraní příkazového řádku",
+    "cliSubtitle": "Nainstalujte nástroj Kilo pro příkazový řádek",
+    "allTitle": "Zobrazit všechny možnosti instalace",
+    "allSubtitle": "Porovnejte všechny možnosti pro počítač, editor a terminál"
   }
 }

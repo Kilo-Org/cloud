@@ -5338,5 +5338,23 @@
       "notifications": "alerte|notificări",
       "privacy": "statistici|urmărire"
     }
+  },
+  "support": {
+    "title": "Suport și instalare",
+    "profileSubtitle": "Contactează-ne sau instalează Kilo pentru desktop și IDE-uri",
+    "contactSection": "Contact",
+    "contactTitle": "Suport prin e-mail",
+    "contactSubtitle": "Trimite-ne un mesaj la {{supportEmail}}",
+    "installSection": "Instalare",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Descarcă pentru macOS, Windows și Linux",
+    "vscodeTitle": "Extensie VS Code",
+    "vscodeSubtitle": "Instalează Kilo Code din Visual Studio Marketplace",
+    "jetbrainsTitle": "IDE-uri JetBrains",
+    "jetbrainsSubtitle": "Instalează pluginul Kilo Code",
+    "cliTitle": "Interfață de linie de comandă",
+    "cliSubtitle": "Instalează instrumentul de linie de comandă Kilo",
+    "allTitle": "Vezi toate opțiunile de instalare",
+    "allSubtitle": "Compară toate opțiunile pentru desktop, editor și terminal"
   }
 }

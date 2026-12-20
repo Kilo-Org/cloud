@@ -5244,5 +5244,23 @@
       "notifications": "notifikationer|advarsler|pushbeskeder",
       "privacy": "analyse|sporing"
     }
+  },
+  "support": {
+    "title": "Support og installation",
+    "profileSubtitle": "Kontakt os, eller installer Kilo til desktop og IDE'er",
+    "contactSection": "Kontakt",
+    "contactTitle": "E-mail-support",
+    "contactSubtitle": "Send os en besked på {{supportEmail}}",
+    "installSection": "Installer",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Download til macOS, Windows og Linux",
+    "vscodeTitle": "VS Code-udvidelse",
+    "vscodeSubtitle": "Installer Kilo Code fra Visual Studio Marketplace",
+    "jetbrainsTitle": "JetBrains IDE'er",
+    "jetbrainsSubtitle": "Installer Kilo Code-pluginnet",
+    "cliTitle": "Kommandolinjegrænseflade",
+    "cliSubtitle": "Installer Kilo-kommandolinjeværktøjet",
+    "allTitle": "Se alle installationsmuligheder",
+    "allSubtitle": "Sammenlign alle muligheder for desktop, editor og terminal"
   }
 }

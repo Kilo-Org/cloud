@@ -5244,5 +5244,23 @@
       "notifications": "izexwayiso|izaziso",
       "privacy": "ukuhlaziya|ukulandelela"
     }
+  },
+  "support": {
+    "title": "Ukusekelwa nokufaka",
+    "profileSubtitle": "Xhumana nathi noma ufake i-Kilo kwi-desktop nama-IDE",
+    "contactSection": "Xhumana nathi",
+    "contactTitle": "Ukusekelwa nge-imeyili",
+    "contactSubtitle": "Sithumele umlayezo ku-{{supportEmail}}",
+    "installSection": "Faka",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Landa ku-macOS, Windows, ne-Linux",
+    "vscodeTitle": "Isengezo se-VS Code",
+    "vscodeSubtitle": "Faka i-Kilo Code kusuka ku-Visual Studio Marketplace",
+    "jetbrainsTitle": "Ama-IDE e-JetBrains",
+    "jetbrainsSubtitle": "Faka i-plugin ye-Kilo Code",
+    "cliTitle": "I-interface yomugqa womyalo",
+    "cliSubtitle": "Faka ithuluzi le-Kilo lomugqa womyalo",
+    "allTitle": "Buka zonke izinketho zokufaka",
+    "allSubtitle": "Qhathanisa zonke izinketho zedeskithophu, zomhleli, ne-terminal"
   }
 }

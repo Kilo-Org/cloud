@@ -5161,5 +5161,23 @@
       "notifications": "ແຈ້ງເຕືອນ|ຂໍ້ຄວາມແຈ້ງເຕືອນ",
       "privacy": "ການວິເຄາະ|ການຕິດຕາມ"
     }
+  },
+  "support": {
+    "title": "ການຊ່ວຍເຫຼືອ ແລະ ການຕິດຕັ້ງ",
+    "profileSubtitle": "ຕິດຕໍ່ພວກເຮົາ ຫຼື ຕິດຕັ້ງ Kilo ສຳລັບເດັສທັອບ ແລະ IDE",
+    "contactSection": "ຕິດຕໍ່",
+    "contactTitle": "ການຊ່ວຍເຫຼືອທາງອີເມວ",
+    "contactSubtitle": "ສົ່ງຂໍ້ຄວາມຫາພວກເຮົາທີ່ {{supportEmail}}",
+    "installSection": "ຕິດຕັ້ງ",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "ດາວໂຫຼດສຳລັບ macOS, Windows ແລະ Linux",
+    "vscodeTitle": "ສ່ວນຂະຫຍາຍ VS Code",
+    "vscodeSubtitle": "ຕິດຕັ້ງ Kilo Code ຈາກ Visual Studio Marketplace",
+    "jetbrainsTitle": "JetBrains IDEs",
+    "jetbrainsSubtitle": "ຕິດຕັ້ງປລັກອິນ Kilo Code",
+    "cliTitle": "ອິນເຕີເຟສແບບຄຳສັ່ງ",
+    "cliSubtitle": "ຕິດຕັ້ງເຄື່ອງມືຄຳສັ່ງ Kilo",
+    "allTitle": "ເບິ່ງທຸກຕົວເລືອກການຕິດຕັ້ງ",
+    "allSubtitle": "ປຽບທຽບທຸກຕົວເລືອກສຳລັບເດັສທັອບ, ເອດິຕອຣ໌ ແລະ ເທີມິນອລ"
   }
 }

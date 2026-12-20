@@ -5244,5 +5244,23 @@
       "notifications": "خبرتیاوې|فوري خبرتیاوې",
       "privacy": "شننه|تعقیب|محرمیت"
     }
+  },
+  "support": {
+    "title": "ملاتړ او نصب",
+    "profileSubtitle": "له موږ سره اړیکه ونیسئ یا د ډیسکټاپ او IDEونو لپاره Kilo نصب کړئ",
+    "contactSection": "اړیکه",
+    "contactTitle": "د بریښنالیک ملاتړ",
+    "contactSubtitle": "موږ ته په {{supportEmail}} کې پیغام واستوئ",
+    "installSection": "نصب",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "د macOS، Windows او Linux لپاره ډاونلوډ کړئ",
+    "vscodeTitle": "VS Code غزونه",
+    "vscodeSubtitle": "Kilo Code د Visual Studio Marketplace څخه نصب کړئ",
+    "jetbrainsTitle": "JetBrains IDEونه",
+    "jetbrainsSubtitle": "د Kilo Code پلاګین نصب کړئ",
+    "cliTitle": "د کمانډ کرښې انټرفیس",
+    "cliSubtitle": "د Kilo کمانډ کرښې وسیله نصب کړئ",
+    "allTitle": "د نصب ټول اختیارونه وګورئ",
+    "allSubtitle": "د ډیسکټاپ، ایډیټر او ټرمینل هر اختیار پرتله کړئ"
   }
 }

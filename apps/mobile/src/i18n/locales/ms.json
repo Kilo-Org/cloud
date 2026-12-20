@@ -5158,5 +5158,23 @@
       "notifications": "makluman|amaran|pemberitahuan",
       "privacy": "analitik|penjejakan"
     }
+  },
+  "support": {
+    "title": "Sokongan & pemasangan",
+    "profileSubtitle": "Hubungi kami atau pasang Kilo untuk desktop dan IDE",
+    "contactSection": "Hubungi",
+    "contactTitle": "Sokongan e-mel",
+    "contactSubtitle": "Hantar mesej kepada kami di {{supportEmail}}",
+    "installSection": "Pasang",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Muat turun untuk macOS, Windows dan Linux",
+    "vscodeTitle": "Sambungan VS Code",
+    "vscodeSubtitle": "Pasang Kilo Code daripada Visual Studio Marketplace",
+    "jetbrainsTitle": "IDE JetBrains",
+    "jetbrainsSubtitle": "Pasang pemalam Kilo Code",
+    "cliTitle": "Antara muka baris arahan",
+    "cliSubtitle": "Pasang alat baris arahan Kilo",
+    "allTitle": "Lihat semua pilihan pemasangan",
+    "allSubtitle": "Bandingkan setiap pilihan desktop, editor dan terminal"
   }
 }

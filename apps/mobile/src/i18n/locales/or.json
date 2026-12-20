@@ -5244,5 +5244,23 @@
       "notifications": "ସୂଚନା|ସତର୍କତା|ବିଜ୍ଞପ୍ତି",
       "privacy": "ଗୋପନୀୟତା|ବିଶ୍ଳେଷଣ|ଅନୁସରଣ"
     }
+  },
+  "support": {
+    "title": "ସମର୍ଥନ ଓ ସ୍ଥାପନ",
+    "profileSubtitle": "ଆମ ସହିତ ଯୋଗାଯୋଗ କରନ୍ତୁ କିମ୍ବା ଡେସ୍କଟପ୍ ଓ IDE ପାଇଁ Kilo ସ୍ଥାପନ କରନ୍ତୁ",
+    "contactSection": "ଯୋଗାଯୋଗ",
+    "contactTitle": "ଇମେଲ ସମର୍ଥନ",
+    "contactSubtitle": "{{supportEmail}} ରେ ଆମକୁ ଏକ ସନ୍ଦେଶ ପଠାନ୍ତୁ",
+    "installSection": "ସ୍ଥାପନ",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "macOS, Windows ଓ Linux ପାଇଁ ଡାଉନଲୋଡ୍ କରନ୍ତୁ",
+    "vscodeTitle": "VS Code ଏକ୍ସଟେନ୍ସନ",
+    "vscodeSubtitle": "Visual Studio Marketplace ରୁ Kilo Code ସ୍ଥାପନ କରନ୍ତୁ",
+    "jetbrainsTitle": "JetBrains IDE ଗୁଡ଼ିକ",
+    "jetbrainsSubtitle": "Kilo Code ପ୍ଲଗଇନ୍ ସ୍ଥାପନ କରନ୍ତୁ",
+    "cliTitle": "କମାଣ୍ଡ-ଲାଇନ୍ ଇଣ୍ଟରଫେସ୍",
+    "cliSubtitle": "Kilo କମାଣ୍ଡ-ଲାଇନ୍ ଟୁଲ୍ ସ୍ଥାପନ କରନ୍ତୁ",
+    "allTitle": "ସମସ୍ତ ସ୍ଥାପନ ବିକଳ୍ପ ଦେଖନ୍ତୁ",
+    "allSubtitle": "ପ୍ରତ୍ୟେକ ଡେସ୍କଟପ୍, ଏଡିଟର ଓ ଟର୍ମିନାଲ୍ ବିକଳ୍ପ ତୁଳନା କରନ୍ତୁ"
   }
 }

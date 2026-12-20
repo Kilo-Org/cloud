@@ -5244,5 +5244,23 @@
       "notifications": "sanarwa|faɗakarwa",
       "privacy": "nazari|bibiyar bayanai|sirri"
     }
+  },
+  "support": {
+    "title": "Tallafi da shigarwa",
+    "profileSubtitle": "Tuntuɓe mu ko shigar da Kilo don kwamfutar tebur da IDE",
+    "contactSection": "Tuntuɓa",
+    "contactTitle": "Tallafin imel",
+    "contactSubtitle": "Aika mana saƙo a {{supportEmail}}",
+    "installSection": "Shigarwa",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Zazzage don macOS, Windows, da Linux",
+    "vscodeTitle": "Ƙarin VS Code",
+    "vscodeSubtitle": "Shigar da Kilo Code daga Visual Studio Marketplace",
+    "jetbrainsTitle": "IDE na JetBrains",
+    "jetbrainsSubtitle": "Shigar da plugin ɗin Kilo Code",
+    "cliTitle": "Interface ɗin layin umarni",
+    "cliSubtitle": "Shigar da kayan aikin layin umarni na Kilo",
+    "allTitle": "Duba duk zaɓuɓɓukan shigarwa",
+    "allSubtitle": "Kwatanta kowane zaɓi na kwamfutar tebur, edita, da tasha"
   }
 }

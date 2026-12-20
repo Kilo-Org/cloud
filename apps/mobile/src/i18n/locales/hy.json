@@ -5244,5 +5244,23 @@
       "notifications": "ծանուցումներ|ազդանշաններ",
       "privacy": "վերլուծություն|հետևում"
     }
+  },
+  "support": {
+    "title": "Աջակցություն և տեղադրում",
+    "profileSubtitle": "Կապվեք մեզ հետ կամ տեղադրեք Kilo-ն աշխատասեղանի և IDE-ների համար",
+    "contactSection": "Կապ",
+    "contactTitle": "Աջակցություն էլ. փոստով",
+    "contactSubtitle": "Ուղարկեք մեզ հաղորդագրություն {{supportEmail}} հասցեով",
+    "installSection": "Տեղադրում",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Ներբեռնեք macOS-ի, Windows-ի և Linux-ի համար",
+    "vscodeTitle": "VS Code ընդլայնում",
+    "vscodeSubtitle": "Տեղադրեք Kilo Code-ը Visual Studio Marketplace-ից",
+    "jetbrainsTitle": "JetBrains IDE-ներ",
+    "jetbrainsSubtitle": "Տեղադրեք Kilo Code փլագինը",
+    "cliTitle": "Հրամանային տողի միջերես",
+    "cliSubtitle": "Տեղադրեք Kilo հրամանային տողի գործիքը",
+    "allTitle": "Դիտել տեղադրման բոլոր տարբերակները",
+    "allSubtitle": "Համեմատեք դեսքտոպի, խմբագրիչի և տերմինալի բոլոր տարբերակները"
   }
 }

@@ -5244,5 +5244,23 @@
       "notifications": "märguanded|tõuketeavitused",
       "privacy": "analüütika|jälgimine"
     }
+  },
+  "support": {
+    "title": "Tugi ja installimine",
+    "profileSubtitle": "Võtke meiega ühendust või installige Kilo töölaua ja IDE-de jaoks",
+    "contactSection": "Kontakt",
+    "contactTitle": "E-posti tugi",
+    "contactSubtitle": "Saatke meile sõnum aadressil {{supportEmail}}",
+    "installSection": "Installimine",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Laadige alla macOS-i, Windowsi ja Linuxi jaoks",
+    "vscodeTitle": "VS Code'i laiendus",
+    "vscodeSubtitle": "Installige Kilo Code Visual Studio Marketplace'ist",
+    "jetbrainsTitle": "JetBrainsi IDE-d",
+    "jetbrainsSubtitle": "Installige Kilo Code'i lisandmoodul",
+    "cliTitle": "Käsurea liides",
+    "cliSubtitle": "Installige Kilo käsurea tööriist",
+    "allTitle": "Vaadake kõiki installimisvalikuid",
+    "allSubtitle": "Võrrelge kõiki töölaua-, redaktori- ja terminalivalikuid"
   }
 }

@@ -5526,5 +5526,23 @@
       "notifications": "twissijiet|notifiki",
       "privacy": "analiżi|traċċar|privatezza"
     }
+  },
+  "support": {
+    "title": "Appoġġ u installazzjoni",
+    "profileSubtitle": "Ikkuntattjana jew installa Kilo għad-desktop u l-IDEs",
+    "contactSection": "Kuntatt",
+    "contactTitle": "Appoġġ bl-email",
+    "contactSubtitle": "Ibgħatilna messaġġ fuq {{supportEmail}}",
+    "installSection": "Installa",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Niżżel għal macOS, Windows u Linux",
+    "vscodeTitle": "Estensjoni ta' VS Code",
+    "vscodeSubtitle": "Installa Kilo Code mill-Visual Studio Marketplace",
+    "jetbrainsTitle": "IDEs ta' JetBrains",
+    "jetbrainsSubtitle": "Installa l-plugin ta' Kilo Code",
+    "cliTitle": "Interfaċċa tal-linja tal-kmand",
+    "cliSubtitle": "Installa l-għodda tal-linja tal-kmand ta' Kilo",
+    "allTitle": "Ara l-għażliet kollha ta' installazzjoni",
+    "allSubtitle": "Qabbel kull għażla tad-desktop, tal-editur u tat-terminal"
   }
 }

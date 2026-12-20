@@ -5244,5 +5244,23 @@
       "notifications": "அறிவிப்புகள்|விழிப்பூட்டல்கள்",
       "privacy": "பகுப்பாய்வு|கண்காணிப்பு"
     }
+  },
+  "support": {
+    "title": "ஆதரவு மற்றும் நிறுவல்",
+    "profileSubtitle": "எங்களைத் தொடர்பு கொள்ளவும் அல்லது டெஸ்க்டாப் மற்றும் IDEகளுக்கு Kilo ஐ நிறுவவும்",
+    "contactSection": "தொடர்பு",
+    "contactTitle": "மின்னஞ்சல் ஆதரவு",
+    "contactSubtitle": "{{supportEmail}} முகவரிக்கு எங்களுக்கு ஒரு செய்தி அனுப்பவும்",
+    "installSection": "நிறுவல்",
+    "desktopTitle": "Kilo டெஸ்க்டாப்",
+    "desktopSubtitle": "macOS, Windows மற்றும் Linux ஆகியவற்றிற்குப் பதிவிறக்கவும்",
+    "vscodeTitle": "VS Code நீட்டிப்பு",
+    "vscodeSubtitle": "Visual Studio Marketplace இலிருந்து Kilo Code ஐ நிறுவவும்",
+    "jetbrainsTitle": "JetBrains IDEகள்",
+    "jetbrainsSubtitle": "Kilo Code செருகுநிரலை நிறுவவும்",
+    "cliTitle": "கட்டளை வரி இடைமுகம்",
+    "cliSubtitle": "Kilo கட்டளை வரி கருவியை நிறுவவும்",
+    "allTitle": "அனைத்து நிறுவல் விருப்பங்களையும் காண்க",
+    "allSubtitle": "ஒவ்வொரு டெஸ்க்டாப், எடிட்டர் மற்றும் டெர்மினல் விருப்பத்தையும் ஒப்பிடுங்கள்"
   }
 }

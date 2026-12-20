@@ -5244,5 +5244,23 @@
       "notifications": "alerts|push notifications",
       "privacy": "analytics|tracking"
     }
+  },
+  "support": {
+    "title": "Support & install",
+    "profileSubtitle": "Contact us or install Kilo for desktop and IDEs",
+    "contactSection": "Contact",
+    "contactTitle": "Email support",
+    "contactSubtitle": "Send us a message at {{supportEmail}}",
+    "installSection": "Install",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Download for macOS, Windows, and Linux",
+    "vscodeTitle": "VS Code extension",
+    "vscodeSubtitle": "Install Kilo Code from the Visual Studio Marketplace",
+    "jetbrainsTitle": "JetBrains IDEs",
+    "jetbrainsSubtitle": "Install the Kilo Code plugin",
+    "cliTitle": "Command-line interface",
+    "cliSubtitle": "Install the Kilo command-line tool",
+    "allTitle": "View all install options",
+    "allSubtitle": "Compare every desktop, editor, and terminal option"
   }
 }

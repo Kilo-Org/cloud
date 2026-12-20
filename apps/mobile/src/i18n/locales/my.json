@@ -5162,5 +5162,23 @@
       "notifications": "အသိပေးချက်|သတိပေးချက်",
       "privacy": "ခွဲခြမ်းစိတ်ဖြာမှု|ခြေရာခံခြင်း"
     }
+  },
+  "support": {
+    "title": "ပံ့ပိုးမှုနှင့် ထည့်သွင်းခြင်း",
+    "profileSubtitle": "ကျွန်ုပ်တို့ကို ဆက်သွယ်ပါ သို့မဟုတ် ဒက်စ်တော့ပ်နှင့် IDE များအတွက် Kilo ကို ထည့်သွင်းပါ",
+    "contactSection": "ဆက်သွယ်ရန်",
+    "contactTitle": "အီးမေးလ် ပံ့ပိုးမှု",
+    "contactSubtitle": "{{supportEmail}} သို့ ကျွန်ုပ်တို့ထံ မက်ဆေ့ချ်ပို့ပါ",
+    "installSection": "ထည့်သွင်းရန်",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "macOS၊ Windows နှင့် Linux အတွက် ဒေါင်းလုဒ်လုပ်ပါ",
+    "vscodeTitle": "VS Code တိုးချဲ့မှု",
+    "vscodeSubtitle": "Visual Studio Marketplace မှ Kilo Code ကို ထည့်သွင်းပါ",
+    "jetbrainsTitle": "JetBrains IDE များ",
+    "jetbrainsSubtitle": "Kilo Code ပလပ်ဂင်ကို ထည့်သွင်းပါ",
+    "cliTitle": "ကွန်မန်းလိုင်း အင်တာဖေ့စ်",
+    "cliSubtitle": "Kilo ကွန်မန်းလိုင်း ကိရိယာကို ထည့်သွင်းပါ",
+    "allTitle": "ထည့်သွင်းရန် ရွေးချယ်စရာအားလုံးကို ကြည့်ပါ",
+    "allSubtitle": "ဒက်စ်တော့ပ်၊ အယ်ဒီတာနှင့် တာမင်နယ် ရွေးချယ်စရာများအားလုံးကို နှိုင်းယှဉ်ပါ"
   }
 }

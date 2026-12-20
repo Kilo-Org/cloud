@@ -5244,5 +5244,23 @@
       "notifications": "мэдэгдэл|сануулга",
       "privacy": "дүн шинжилгээ|мөрдөх|нууцлал"
     }
+  },
+  "support": {
+    "title": "Дэмжлэг ба суулгалт",
+    "profileSubtitle": "Бидэнтэй холбогдох эсвэл Kilo-г компьютер болон IDE-д суулгана уу",
+    "contactSection": "Холбоо барих",
+    "contactTitle": "Имэйл дэмжлэг",
+    "contactSubtitle": "Бидэнд {{supportEmail}} хаягаар мессеж илгээнэ үү",
+    "installSection": "Суулгах",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "macOS, Windows болон Linux-д татаж авах",
+    "vscodeTitle": "VS Code өргөтгөл",
+    "vscodeSubtitle": "Kilo Code-г Visual Studio Marketplace-аас суулгах",
+    "jetbrainsTitle": "JetBrains IDE",
+    "jetbrainsSubtitle": "Kilo Code залгуурыг суулгах",
+    "cliTitle": "Командын мөрний интерфэйс",
+    "cliSubtitle": "Kilo командын мөрний хэрэгслийг суулгах",
+    "allTitle": "Бүх суулгах сонголтыг харах",
+    "allSubtitle": "Компьютер, редактор болон терминалын бүх сонголтыг харьцуулах"
   }
 }

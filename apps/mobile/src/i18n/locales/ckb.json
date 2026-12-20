@@ -5244,5 +5244,23 @@
       "notifications": "ئاگادارکردنەوە|ئاگاداری",
       "privacy": "شیکردنەوە|بەدواداچوون|تایبەتی"
     }
+  },
+  "support": {
+    "title": "پشتگیری و دامەزراندن",
+    "profileSubtitle": "پەیوەندیمان پێوە بکە یان Kilo بۆ دێسکتۆپ و IDEکان دابمەزرێنە",
+    "contactSection": "پەیوەندی",
+    "contactTitle": "پشتگیری ئیمەیڵ",
+    "contactSubtitle": "نامەیەک بۆ {{supportEmail}} بنێرە",
+    "installSection": "دامەزراندن",
+    "desktopTitle": "Kilo دێسکتۆپ",
+    "desktopSubtitle": "بۆ macOS، Windows، و Linux دایبگرە",
+    "vscodeTitle": "پێوەدیزی VS Code",
+    "vscodeSubtitle": "Kilo Code لە Visual Studio Marketplace دابمەزرێنە",
+    "jetbrainsTitle": "IDEاکانی JetBrains",
+    "jetbrainsSubtitle": "پێوەدیزی Kilo Code دابمەزرێنە",
+    "cliTitle": "ڕووکاری هێڵی فەرمان",
+    "cliSubtitle": "ئامرازی هێڵی فەرمانی Kilo دابمەزرێنە",
+    "allTitle": "هەموو هەڵبژاردەکانی دامەزراندن ببینە",
+    "allSubtitle": "هەموو هەڵبژاردەکانی دێسکتۆپ، سەرنووسەر و تێرمیناڵ بەراورد بکە"
   }
 }

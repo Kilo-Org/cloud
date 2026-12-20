@@ -5244,5 +5244,23 @@
       "notifications": "avisos|alertas|notificacións",
       "privacy": "analítica|seguimento"
     }
+  },
+  "support": {
+    "title": "Soporte e instalación",
+    "profileSubtitle": "Contacta connosco ou instala Kilo para escritorio e IDEs",
+    "contactSection": "Contacto",
+    "contactTitle": "Soporte por correo electrónico",
+    "contactSubtitle": "Envíanos unha mensaxe a {{supportEmail}}",
+    "installSection": "Instalación",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Descarga para macOS, Windows e Linux",
+    "vscodeTitle": "Extensión de VS Code",
+    "vscodeSubtitle": "Instala Kilo Code desde o Visual Studio Marketplace",
+    "jetbrainsTitle": "IDEs de JetBrains",
+    "jetbrainsSubtitle": "Instala o complemento Kilo Code",
+    "cliTitle": "Interface de liña de comandos",
+    "cliSubtitle": "Instala a ferramenta de liña de comandos de Kilo",
+    "allTitle": "Ver todas as opcións de instalación",
+    "allSubtitle": "Compara todas as opcións de escritorio, editor e terminal"
   }
 }

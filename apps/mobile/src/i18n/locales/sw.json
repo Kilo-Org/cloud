@@ -5244,5 +5244,23 @@
       "notifications": "arifa|tahadhari",
       "privacy": "uchanganuzi|ufuatiliaji"
     }
+  },
+  "support": {
+    "title": "Usaidizi na usakinishaji",
+    "profileSubtitle": "Wasiliana nasi au usakinishe Kilo kwa desktop na IDE",
+    "contactSection": "Mawasiliano",
+    "contactTitle": "Usaidizi wa barua pepe",
+    "contactSubtitle": "Tutumie ujumbe kwa {{supportEmail}}",
+    "installSection": "Sakinisha",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Pakua kwa macOS, Windows, na Linux",
+    "vscodeTitle": "Kiendelezi cha VS Code",
+    "vscodeSubtitle": "Sakinisha Kilo Code kutoka Visual Studio Marketplace",
+    "jetbrainsTitle": "IDE za JetBrains",
+    "jetbrainsSubtitle": "Sakinisha programu-jalizi ya Kilo Code",
+    "cliTitle": "Kiolesura cha mstari wa amri",
+    "cliSubtitle": "Sakinisha zana ya Kilo ya mstari wa amri",
+    "allTitle": "Tazama chaguo zote za usakinishaji",
+    "allSubtitle": "Linganisha chaguo zote za desktop, mhariri, na terminal"
   }
 }

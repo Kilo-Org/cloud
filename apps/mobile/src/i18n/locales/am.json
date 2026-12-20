@@ -5244,5 +5244,23 @@
       "notifications": "ማንቂያዎች|ማሳወቂያዎች",
       "privacy": "ትንታኔ|ክትትል"
     }
+  },
+  "support": {
+    "title": "ድጋፍ እና መጫን",
+    "profileSubtitle": "ያግኙን ወይም Kiloን ለዴስክቶፕ እና ለIDEዎች ይጫኑ",
+    "contactSection": "እውቂያ",
+    "contactTitle": "የኢሜይል ድጋፍ",
+    "contactSubtitle": "በ{{supportEmail}} መልእክት ይላኩልን",
+    "installSection": "መጫን",
+    "desktopTitle": "Kilo ዴስክቶፕ",
+    "desktopSubtitle": "ለmacOS፣ Windows እና Linux ያውርዱ",
+    "vscodeTitle": "የVS Code ቅጥያ",
+    "vscodeSubtitle": "Kilo Codeን ከVisual Studio Marketplace ይጫኑ",
+    "jetbrainsTitle": "JetBrains IDEዎች",
+    "jetbrainsSubtitle": "የKilo Code ተሰኪ ይጫኑ",
+    "cliTitle": "የትዕዛዝ መስመር በይነገጽ",
+    "cliSubtitle": "የKilo የትዕዛዝ መስመር መሣሪያን ይጫኑ",
+    "allTitle": "ሁሉንም የመጫኛ አማራጮች ይመልከቱ",
+    "allSubtitle": "ሁሉንም የዴስክቶፕ፣ የአርታዒ እና የተርሚናል አማራጮች ያወዳድሩ"
   }
 }

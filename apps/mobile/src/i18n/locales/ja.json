@@ -5157,5 +5157,23 @@
       "notifications": "通知|プッシュ通知",
       "privacy": "データ分析|トラッキング|プライバシー"
     }
+  },
+  "support": {
+    "title": "サポートとインストール",
+    "profileSubtitle": "お問い合わせ、またはデスクトップとIDE向けのKiloをインストール",
+    "contactSection": "お問い合わせ",
+    "contactTitle": "メールサポート",
+    "contactSubtitle": "{{supportEmail}} までメッセージをお送りください",
+    "installSection": "インストール",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "macOS、Windows、Linux 版をダウンロード",
+    "vscodeTitle": "VS Code 拡張機能",
+    "vscodeSubtitle": "Visual Studio Marketplace から Kilo Code をインストール",
+    "jetbrainsTitle": "JetBrains IDE",
+    "jetbrainsSubtitle": "Kilo Code プラグインをインストール",
+    "cliTitle": "コマンドラインインターフェース",
+    "cliSubtitle": "Kilo コマンドラインツールをインストール",
+    "allTitle": "すべてのインストールオプションを表示",
+    "allSubtitle": "デスクトップ、エディター、ターミナルのすべてのオプションを比較"
   }
 }

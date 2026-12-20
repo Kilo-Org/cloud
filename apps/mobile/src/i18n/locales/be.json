@@ -5432,5 +5432,23 @@
       "notifications": "абвесткі|апавяшчэнні|пуш-апавяшчэнні",
       "privacy": "аналітыка|адсочванне"
     }
+  },
+  "support": {
+    "title": "Падтрымка і ўсталяванне",
+    "profileSubtitle": "Звяжыцеся з намі або ўсталюйце Kilo для камп'ютара і IDE",
+    "contactSection": "Кантакты",
+    "contactTitle": "Падтрымка па электроннай пошце",
+    "contactSubtitle": "Дашліце нам паведамленне на {{supportEmail}}",
+    "installSection": "Усталяванне",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Спампуйце для macOS, Windows і Linux",
+    "vscodeTitle": "Пашырэнне для VS Code",
+    "vscodeSubtitle": "Усталюйце Kilo Code з Visual Studio Marketplace",
+    "jetbrainsTitle": "IDE JetBrains",
+    "jetbrainsSubtitle": "Усталюйце плагін Kilo Code",
+    "cliTitle": "Інтэрфейс каманднага радка",
+    "cliSubtitle": "Усталюйце камандны інструмент Kilo",
+    "allTitle": "Паглядзець усе варыянты ўсталявання",
+    "allSubtitle": "Параўнайце ўсе варыянты для камп'ютара, рэдактара і тэрмінала"
   }
 }

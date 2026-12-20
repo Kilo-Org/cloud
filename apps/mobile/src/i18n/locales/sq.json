@@ -5244,5 +5244,23 @@
       "notifications": "sinjalizime|njoftime",
       "privacy": "analiza|gjurmim"
     }
+  },
+  "support": {
+    "title": "Mbështetje dhe instalim",
+    "profileSubtitle": "Na kontaktoni ose instaloni Kilo për desktop dhe IDE",
+    "contactSection": "Kontakt",
+    "contactTitle": "Mbështetje me email",
+    "contactSubtitle": "Na dërgoni një mesazh në {{supportEmail}}",
+    "installSection": "Instalim",
+    "desktopTitle": "Kilo Desktop",
+    "desktopSubtitle": "Shkarkoni për macOS, Windows dhe Linux",
+    "vscodeTitle": "Shtesa e VS Code",
+    "vscodeSubtitle": "Instaloni Kilo Code nga Visual Studio Marketplace",
+    "jetbrainsTitle": "IDE-të JetBrains",
+    "jetbrainsSubtitle": "Instaloni shtojcën Kilo Code",
+    "cliTitle": "Ndërfaqja e linjës së komandës",
+    "cliSubtitle": "Instaloni mjetin Kilo të linjës së komandës",
+    "allTitle": "Shikoni të gjitha opsionet e instalimit",
+    "allSubtitle": "Krahasoni çdo opsion desktop, redaktori dhe terminali"
   }
 }

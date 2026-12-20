@@ -1,7 +1,30 @@
-import type { EnvironmentSetupRunData } from './environment-setup-run-data';
+import {
+  ENVIRONMENT_SETUP_RUN_STATUSES,
+  OPEN_SETUP_RUN_STATUSES,
+  TERMINAL_SETUP_RUN_STATUSES,
+  ABANDONABLE_SETUP_RUN_STATUSES,
+  STALE_DRAFT_SETUP_RUN_STATUSES,
+  type EnvironmentSetupRunData,
+  type EnvironmentSetupRunStatus,
+} from './environment-setup-run-data';
 export {
   environmentSetupRunDataSchema,
+  ENVIRONMENT_SETUP_RUN_STATUSES,
+  ENVIRONMENT_SETUP_RUN_STATUS_METADATA,
+  OPEN_SETUP_RUN_STATUSES,
+  TERMINAL_SETUP_RUN_STATUSES,
+  ABANDONABLE_SETUP_RUN_STATUSES,
+  AGENT_WRITABLE_SETUP_RUN_STATUSES,
+  RESUMABLE_SETUP_RUN_STATUSES,
+  STALE_DRAFT_SETUP_RUN_STATUSES,
+  isOpenSetupRunStatus,
+  isTerminalSetupRunStatus,
+  isAgentWritableSetupRunStatus,
+  isResumableSetupRunStatus,
+  isStaleDraftSetupRunStatus,
   type EnvironmentSetupRunData,
+  type EnvironmentSetupRunStatus,
+  type EnvironmentSetupRunStatusMetadata,
   type EnvironmentSetupTargetSettings,
   type EnvironmentSetupSecretRequest,
   type EnvironmentSetupNetworkRequest,
@@ -37,7 +60,7 @@ import {
   vector,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
-import { isNotNull, isNull, sql } from 'drizzle-orm';
+import { isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import * as z from 'zod';
 import type {
   RuntimeHarness,
@@ -10888,19 +10911,39 @@ export type CloudAgentEnvironmentVar = typeof cloud_agent_environment_vars.$infe
 // row owns the draft environment, the requests the agent made to the user, the
 // verification evidence, and the publish/revert state in a validated JSON payload.
 
-export const ENVIRONMENT_SETUP_RUN_STATUSES = [
-  'starting',
-  'running',
-  'needs_input',
-  'verifying',
-  'publish_conflict',
-  'failed',
-  'published',
-  'reverted',
-  'cancelled',
-] as const;
+const SETUP_RUN_STATUS_SET: ReadonlySet<EnvironmentSetupRunStatus> = new Set(
+  ENVIRONMENT_SETUP_RUN_STATUSES
+);
 
-export type EnvironmentSetupRunStatus = (typeof ENVIRONMENT_SETUP_RUN_STATUSES)[number];
+function setupRunStatusLiterals(statuses: readonly EnvironmentSetupRunStatus[]): string {
+  if (statuses.length === 0) {
+    throw new Error('Environment setup run status list must not be empty');
+  }
+  return statuses
+    .map(status => {
+      if (!SETUP_RUN_STATUS_SET.has(status)) {
+        throw new Error(`Unknown environment setup run status: ${String(status)}`);
+      }
+      return `'${status.replaceAll("'", "''")}'`;
+    })
+    .join(', ');
+}
+
+/** Emits a validated literal IN predicate so PostgreSQL can match partial indexes. */
+export function setupRunStatusInSql(
+  column: AnyPgColumn,
+  statuses: readonly EnvironmentSetupRunStatus[]
+): SQL {
+  return sql`${column} IN (${sql.raw(setupRunStatusLiterals(statuses))})`;
+}
+
+/** Emits a validated literal NOT IN predicate so PostgreSQL can match partial indexes. */
+export function setupRunStatusNotInSql(
+  column: AnyPgColumn,
+  statuses: readonly EnvironmentSetupRunStatus[]
+): SQL {
+  return sql`${column} NOT IN (${sql.raw(setupRunStatusLiterals(statuses))})`;
+}
 
 export const cloud_agent_environment_setup_runs = pgTable(
   'cloud_agent_environment_setup_runs',
@@ -10949,25 +10992,23 @@ export const cloud_agent_environment_setup_runs = pgTable(
     uniqueIndex('UQ_env_setup_runs_open_target')
       .on(table.target_environment_id)
       .where(
-        sql`${table.target_environment_id} IS NOT NULL AND ${table.status} NOT IN ('published', 'reverted', 'cancelled')`
+        sql`${table.target_environment_id} IS NOT NULL AND ${setupRunStatusNotInSql(table.status, TERMINAL_SETUP_RUN_STATUSES)}`
       ),
     // Partial indexes backing the daily cleanupSetupRuns retention sweeps.
     index('IDX_env_setup_runs_abandon_due')
       .on(table.updated_at)
-      .where(
-        sql`${table.status} IN ('starting', 'running', 'needs_input', 'verifying', 'publish_conflict')`
-      )
+      .where(setupRunStatusInSql(table.status, ABANDONABLE_SETUP_RUN_STATUSES))
       .concurrently(),
     index('IDX_env_setup_runs_open_without_draft')
       .on(table.id)
       .where(
-        sql`${table.status} IN ('starting', 'running', 'needs_input', 'verifying', 'publish_conflict', 'failed') AND ${table.draft_environment_id} IS NULL`
+        sql`${setupRunStatusInSql(table.status, OPEN_SETUP_RUN_STATUSES)} AND ${table.draft_environment_id} IS NULL`
       )
       .concurrently(),
     index('IDX_env_setup_runs_stale_draft_due')
       .on(table.updated_at)
       .where(
-        sql`${table.status} IN ('cancelled', 'failed', 'reverted') AND ${table.draft_environment_id} IS NOT NULL`
+        sql`${setupRunStatusInSql(table.status, STALE_DRAFT_SETUP_RUN_STATUSES)} AND ${table.draft_environment_id} IS NOT NULL`
       )
       .concurrently(),
     index('IDX_env_setup_runs_previous_config_due')
@@ -10984,7 +11025,7 @@ export const cloud_agent_environment_setup_runs = pgTable(
     ),
     check(
       'env_setup_runs_status_check',
-      sql`${table.status} IN ('starting', 'running', 'needs_input', 'verifying', 'publish_conflict', 'failed', 'published', 'reverted', 'cancelled')`
+      setupRunStatusInSql(table.status, ENVIRONMENT_SETUP_RUN_STATUSES)
     ),
     check(
       'env_setup_runs_verification_check',

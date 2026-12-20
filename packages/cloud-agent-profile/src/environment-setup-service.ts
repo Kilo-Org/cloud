@@ -5,6 +5,7 @@ import {
   cloud_agent_environments,
   environmentSetupRunDataSchema,
   organizations,
+  setupRunStatusInSql,
   type EnvironmentSetupRunData,
   type CloudAgentEnvironment,
   type CloudAgentEnvironmentSetupRun,
@@ -22,14 +23,17 @@ import { egressDomainSchema, type EgressMode } from '@kilocode/worker-utils/egre
 import { randomUUID } from 'node:crypto';
 import {
   ENVIRONMENT_SETUP_LIMITS,
+  ABANDONABLE_SETUP_RUN_STATUSES,
   OPEN_SETUP_RUN_STATUSES,
   AGENT_WRITABLE_SETUP_RUN_STATUSES,
+  STALE_DRAFT_SETUP_RUN_STATUSES,
   effectiveEgressAllowlist,
   evaluateCompletionGate,
   hasDuplicateCheckNames,
   isHighPrivilegeSecretKey,
   isOpenSetupRunStatus,
   isResumableSetupRunStatus,
+  isStaleDraftSetupRunStatus,
   pendingRequestCount,
 } from './environment-setup-contracts';
 import type { ENVIRONMENT_SETUP_STATUS_REASONS } from './environment-setup-contracts';
@@ -1918,7 +1922,7 @@ async function deleteStaleDraftBatch(
       if (!candidate) continue;
       const owner = runOwner(run);
       if (!owner || !sameOwner(owner, candidate.owner)) continue;
-      if (!['cancelled', 'failed', 'reverted'].includes(run.status)) continue;
+      if (!isStaleDraftSetupRunStatus(run.status)) continue;
       if (new Date(run.updated_at).getTime() >= staleDraftCutoff) continue;
       if (!run.draft_environment_id) continue;
       eligibleRuns.push({ run, owner });
@@ -1987,7 +1991,7 @@ export async function cleanupSetupRuns(
     .where(
       and(
         // Keep status predicates literal so PostgreSQL can match the partial indexes.
-        sql`${runs.status} IN ('starting', 'running', 'needs_input', 'verifying', 'publish_conflict')`,
+        setupRunStatusInSql(runs.status, ABANDONABLE_SETUP_RUN_STATUSES),
         lt(runs.updated_at, abandonedBefore)
       )
     )
@@ -2004,7 +2008,7 @@ export async function cleanupSetupRuns(
     })
     .where(
       and(
-        sql`${runs.status} IN ('starting', 'running', 'needs_input', 'verifying', 'publish_conflict', 'failed')`,
+        setupRunStatusInSql(runs.status, OPEN_SETUP_RUN_STATUSES),
         isNull(runs.draft_environment_id)
       )
     );
@@ -2028,7 +2032,7 @@ export async function cleanupSetupRuns(
     .leftJoin(organizations, eq(organizations.id, runs.owned_by_organization_id))
     .where(
       and(
-        sql`${runs.status} IN ('cancelled', 'failed', 'reverted')`,
+        setupRunStatusInSql(runs.status, STALE_DRAFT_SETUP_RUN_STATUSES),
         lt(runs.updated_at, staleDraftBefore),
         isNotNull(runs.draft_environment_id),
         eq(environments.is_draft, true),

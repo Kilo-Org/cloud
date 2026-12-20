@@ -29,9 +29,9 @@ const OPEN_WITHOUT_DRAFT_INDEX = 'IDX_env_setup_runs_open_without_draft';
 const STALE_DRAFT_INDEX = 'IDX_env_setup_runs_stale_draft_due';
 const PREVIOUS_CONFIG_INDEX = 'IDX_env_setup_runs_previous_config_due';
 
-const ABANDON_STATUSES = ['starting', 'running', 'needs_input', 'verifying', 'publish_conflict'];
-const OPEN_STATUSES = [...ABANDON_STATUSES, 'failed'];
-const STALE_DRAFT_STATUSES = ['cancelled', 'failed', 'reverted'];
+const ABANDON_STATUSES = schema.ABANDONABLE_SETUP_RUN_STATUSES;
+const OPEN_STATUSES = schema.OPEN_SETUP_RUN_STATUSES;
+const STALE_DRAFT_STATUSES = schema.STALE_DRAFT_SETUP_RUN_STATUSES;
 
 type IndexColumn = { name: string; order: string; nulls: string };
 type ColumnIndexConfig = { order?: string; nulls?: string };
@@ -183,6 +183,50 @@ function bestIndex(
 }
 
 describe('env setup runs cleanup partial indexes', () => {
+  it('partitions the canonical statuses into disjoint open and terminal sets', () => {
+    const all = schema.ENVIRONMENT_SETUP_RUN_STATUSES;
+    const open = schema.OPEN_SETUP_RUN_STATUSES;
+    const terminal = schema.TERMINAL_SETUP_RUN_STATUSES;
+    const expectedOpen = [
+      'starting',
+      'running',
+      'needs_input',
+      'verifying',
+      'publish_conflict',
+      'failed',
+    ];
+    const expectedTerminal = ['published', 'reverted', 'cancelled'];
+    const expectedAbandonable = [
+      'starting',
+      'running',
+      'needs_input',
+      'verifying',
+      'publish_conflict',
+    ];
+    const expectedAgentWritable = ['running', 'needs_input', 'verifying'];
+    const expectedResumable = ['running', 'failed'];
+    const expectedStaleDraft = ['cancelled', 'failed', 'reverted'];
+
+    expect([...open, ...terminal].sort()).toEqual([...all].sort());
+    expect(open.filter(status => terminal.includes(status))).toEqual([]);
+    expect([...open]).toEqual(expectedOpen);
+    expect([...terminal]).toEqual(expectedTerminal);
+    expect([...schema.ABANDONABLE_SETUP_RUN_STATUSES]).toEqual(expectedAbandonable);
+    expect([...schema.AGENT_WRITABLE_SETUP_RUN_STATUSES]).toEqual(expectedAgentWritable);
+    expect([...schema.RESUMABLE_SETUP_RUN_STATUSES]).toEqual(expectedResumable);
+    expect([...schema.STALE_DRAFT_SETUP_RUN_STATUSES]).toEqual(expectedStaleDraft);
+    for (const status of all) {
+      expect(schema.isOpenSetupRunStatus(status)).toBe(expectedOpen.includes(status));
+      expect(schema.isTerminalSetupRunStatus(status)).toBe(expectedTerminal.includes(status));
+      expect(schema.isOpenSetupRunStatus(status)).toBe(!schema.isTerminalSetupRunStatus(status));
+      expect(schema.isAgentWritableSetupRunStatus(status)).toBe(
+        expectedAgentWritable.includes(status)
+      );
+      expect(schema.isResumableSetupRunStatus(status)).toBe(expectedResumable.includes(status));
+      expect(schema.isStaleDraftSetupRunStatus(status)).toBe(expectedStaleDraft.includes(status));
+    }
+  });
+
   it('declares the four concurrent partial indexes and keeps existing constraints', () => {
     const indexes = indexDefinitions(schema.cloud_agent_environment_setup_runs);
     expect(indexes.get(ABANDON_INDEX)).toEqual({

@@ -403,7 +403,7 @@ describe('External OIDC JWT verification (ES256)', () => {
     ).toEqual({ ok: false, refreshable: true });
   });
 
-  it('avoids redundant JWKS refreshes across policies, starts SA check in parallel, and maps unavailable to 503', async () => {
+  it('avoids redundant JWKS refreshes across policies, checks SA after JWKS, and maps unavailable to 503', async () => {
     clearOidcJwksCache();
     const keyPair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
       'sign',
@@ -470,19 +470,20 @@ describe('External OIDC JWT verification (ES256)', () => {
       },
     ];
 
-    const fakeStore = {
-      drizzle: async (fn: (db: unknown) => Promise<unknown>) =>
-        fn({
-          select: () => ({ from: () => ({ where: async () => policyRows }) }),
-          execute: async () => ({
-            rows: [{ active: true, dpop_consumed: true, assertion_consumed: true }],
-          }),
-          update: () => ({
-            set: () => ({
-              where: () => ({ returning: async () => [{ id: 'pol-2' }] }),
-            }),
-          }),
+    const fakeDb = {
+      select: () => ({ from: () => ({ where: async () => policyRows }) }),
+      execute: async () => ({
+        rows: [{ active: true, dpop_consumed: true, assertion_consumed: true }],
+      }),
+      update: () => ({
+        set: () => ({
+          where: () => ({ returning: async () => [{ id: 'pol-2' }] }),
         }),
+      }),
+    };
+    const fakeStore = {
+      drizzle: async (fn: (db: unknown) => Promise<unknown>) => fn(fakeDb),
+      transaction: async (fn: (db: unknown) => Promise<unknown>) => fn(fakeDb),
     } as never;
 
     let fetchCount = 0;
@@ -517,16 +518,17 @@ describe('External OIDC JWT verification (ES256)', () => {
     });
 
     await jwksStarted.promise;
-    // Speculative service-account check must already have been started while JWKS is still pending.
-    expect(activeCalls).toEqual([`${orgId}:${botUserId}`]);
+    // The service-account check is not speculative: it waits until JWKS verification matches.
+    expect(activeCalls).toEqual([]);
     jwksGate.resolve();
 
     const minted = await pendingExchange;
     expect(minted).toMatchObject({ ok: true, accessToken: 'minted-jwt', policyId: 'pol-2' });
+    expect(activeCalls).toEqual([`${orgId}:${botUserId}`]);
     // Exactly 2 fetches (discovery + JWKS), NOT 4 (wrong audience on pol-1 must NOT force-refresh).
     expect(fetchCount).toBe(2);
 
-    // Expired JWT on warm cache triggers 0 additional fetches and never exposes speculative failure.
+    // Expired JWT on warm cache triggers 0 additional fetches and never runs the SA check.
     const expiredJwt = await makeJwt('https://uts.kiloapps.io', now - 600);
     const expiredRes = await exchangeWorkloadOidcToken({
       store: fakeStore,
@@ -629,19 +631,20 @@ describe('External OIDC JWT verification (ES256)', () => {
         lastUsedAt: null,
       },
     ];
-    const fakeStore = {
-      drizzle: async (fn: (db: unknown) => Promise<unknown>) =>
-        fn({
-          select: () => ({ from: () => ({ where: async () => policyRows }) }),
-          execute: async () => ({
-            rows: [{ active: true, dpop_consumed: true, assertion_consumed: true }],
-          }),
-          update: () => ({
-            set: () => ({
-              where: () => ({ returning: async () => [{ id: 'pol-1' }] }),
-            }),
-          }),
+    const fakeDb = {
+      select: () => ({ from: () => ({ where: async () => policyRows }) }),
+      execute: async () => ({
+        rows: [{ active: true, dpop_consumed: true, assertion_consumed: true }],
+      }),
+      update: () => ({
+        set: () => ({
+          where: () => ({ returning: async () => [{ id: 'pol-1' }] }),
         }),
+      }),
+    };
+    const fakeStore = {
+      drizzle: async (fn: (db: unknown) => Promise<unknown>) => fn(fakeDb),
+      transaction: async (fn: (db: unknown) => Promise<unknown>) => fn(fakeDb),
     } as never;
     const fetcher = (async (url: string) =>
       url.endsWith('/.well-known/openid-configuration')
@@ -696,18 +699,19 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
   }
 
   function fakeMintStore() {
-    return {
-      drizzle: async (fn: (db: unknown) => Promise<unknown>) =>
-        fn({
-          execute: async () => ({
-            rows: [{ active: true, dpop_consumed: true, assertion_consumed: true }],
-          }),
-          update: () => ({
-            set: () => ({
-              where: () => ({ returning: async () => [{ id: 'ok' }] }),
-            }),
-          }),
+    const db = {
+      execute: async () => ({
+        rows: [{ active: true, dpop_consumed: true, assertion_consumed: true }],
+      }),
+      update: () => ({
+        set: () => ({
+          where: () => ({ returning: async () => [{ id: 'ok' }] }),
         }),
+      }),
+    };
+    return {
+      drizzle: async (fn: (db: unknown) => Promise<unknown>) => fn(db),
+      transaction: async (fn: (db: unknown) => Promise<unknown>) => fn(db),
     } as never;
   }
 
@@ -976,7 +980,7 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
     expect(calls).toBe(1);
   });
 
-  it('batches policy liveness, touch, and replay consumption into one store.drizzle round trip', async () => {
+  it('runs policy liveness, touch, and replay consumption in one subject-locked transaction', async () => {
     clearOidcJwksCache();
     clearOidcPolicyTouchCache();
     const issuer = 'https://oidc-single-roundtrip.example.com';
@@ -991,29 +995,31 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
       now,
     });
     const { fetcher } = fetcherForJwks(issuer, () => [publicJwk]);
-    let drizzleCalls = 0;
+    let transactionCalls = 0;
     let executeCalls = 0;
+    const db = {
+      execute: async () => {
+        executeCalls++;
+        return {
+          rows: [{ active: true, dpop_consumed: true, assertion_consumed: true }],
+        };
+      },
+      update: () => ({
+        set: () => ({ where: () => ({ returning: async () => [{ id: 'pol-single' }] }) }),
+      }),
+      insert: () => ({
+        values: () => ({
+          onConflictDoNothing: () => ({
+            returning: async () => [{ jti: 'dpop-proof-jti-0001' }],
+          }),
+        }),
+      }),
+    };
     const store = {
-      drizzle: async (work: (db: unknown) => Promise<unknown>) => {
-        drizzleCalls++;
-        return work({
-          execute: async () => {
-            executeCalls++;
-            return {
-              rows: [{ active: true, dpop_consumed: true, assertion_consumed: true }],
-            };
-          },
-          update: () => ({
-            set: () => ({ where: () => ({ returning: async () => [{ id: 'pol-single' }] }) }),
-          }),
-          insert: () => ({
-            values: () => ({
-              onConflictDoNothing: () => ({
-                returning: async () => [{ jti: 'dpop-proof-jti-0001' }],
-              }),
-            }),
-          }),
-        });
+      drizzle: async (work: (db: unknown) => Promise<unknown>) => work(db),
+      transaction: async (work: (db: unknown) => Promise<unknown>) => {
+        transactionCalls++;
+        return work(db);
       },
     } as never;
     const result = await mintForTrustPolicies({
@@ -1039,8 +1045,9 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
     });
 
     expect(result).toMatchObject({ ok: true, policyId: 'pol-single' });
-    expect(drizzleCalls).toBe(1);
-    expect(executeCalls).toBe(1);
+    expect(transactionCalls).toBe(1);
+    // Subject lock, post-lock fence/revocation probe, and the batched replay CTE.
+    expect(executeCalls).toBe(3);
   });
 
   it('returns authFailure when the batched policy check reports an inactive policy', async () => {
@@ -1059,18 +1066,19 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
     });
     const { fetcher } = fetcherForJwks(issuer, () => [publicJwk]);
     let assertionCalls = 0;
-    const store = {
-      drizzle: async (work: (db: unknown) => Promise<unknown>) =>
-        work({
-          execute: async () => ({
-            rows: [{ active: false, dpop_consumed: false, assertion_consumed: false }],
-          }),
-          insert: () => ({
-            values: () => ({
-              onConflictDoNothing: () => ({ returning: async () => [] }),
-            }),
-          }),
+    const db = {
+      execute: async () => ({
+        rows: [{ active: false, dpop_consumed: false, assertion_consumed: false }],
+      }),
+      insert: () => ({
+        values: () => ({
+          onConflictDoNothing: () => ({ returning: async () => [] }),
         }),
+      }),
+    };
+    const store = {
+      drizzle: async (work: (db: unknown) => Promise<unknown>) => work(db),
+      transaction: async (work: (db: unknown) => Promise<unknown>) => work(db),
     } as never;
     const result = await mintForTrustPolicies({
       store,
@@ -1105,6 +1113,116 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
       description: 'OIDC trust policy is no longer active',
     });
     expect(assertionCalls).toBe(1);
+  });
+
+  it('propagates a versioned membership answer through the workload OIDC handler and fences newer subject operations', async () => {
+    clearOidcJwksCache();
+    clearOidcPolicyTouchCache();
+    const issuer = 'https://oidc-authority-fence.example.com';
+    const { keyPair, publicJwk } = await generateSigningKey('k1');
+    const now = Math.floor(Date.now() / 1000);
+    const token = await signJwt({
+      keyPair,
+      kid: 'k1',
+      issuer,
+      subject: 'repo:acme/app:main',
+      audience: utsIssuer,
+      now,
+    });
+    const { fetcher } = fetcherForJwks(issuer, () => [publicJwk]);
+    const signs: unknown[] = [];
+    const depsFor = (authorityVersion: number) =>
+      ({
+        config: { endpoints: { issuer: utsIssuer }, environment: 'production' },
+        sign: async (_grantId: string, claims: unknown[]) => {
+          signs.push(...claims);
+          return { status: 'signed', tokens: ['minted-jwt'] };
+        },
+        ports: {
+          orgs: async () => ({
+            outcome: 'ok',
+            organizations: [{ id: orgId }],
+            authority_version: authorityVersion,
+          }),
+        },
+      }) as never;
+    const sqlParams = (node: unknown): unknown[] => {
+      if (typeof node === 'string' || typeof node === 'number' || node instanceof Uint8Array) {
+        return [node];
+      }
+      if (Array.isArray(node)) return node.flatMap(sqlParams);
+      if (!node || typeof node !== 'object') return [];
+      const obj = node as Record<string, unknown>;
+      if ('queryChunks' in obj) return sqlParams(obj.queryChunks);
+      if (Array.isArray(obj.value) && obj.value.every(part => typeof part === 'string')) return [];
+      if ('value' in obj) return [obj.value];
+      return [];
+    };
+    const storeFor = (latestSubjectOperationVersion: number) => {
+      const rows = [makePolicy({ id: 'pol-authority', issuer })];
+      let executes = 0;
+      const db = {
+        select: () => ({ from: () => ({ where: async () => rows }) }),
+        execute: async (query: unknown) => {
+          executes++;
+          if (executes === 1) return { rows: [] };
+          if (executes === 2) {
+            const authorityVersionParam = sqlParams(query).find(
+              param => typeof param === 'string' && /^\d+$/.test(param)
+            );
+            return {
+              rows: [
+                {
+                  authority_fenced:
+                    authorityVersionParam !== undefined &&
+                    latestSubjectOperationVersion > Number(authorityVersionParam),
+                  subject_revoked: false,
+                },
+              ],
+            };
+          }
+          return {
+            rows: [{ active: true, dpop_consumed: true, assertion_consumed: true }],
+          };
+        },
+      };
+      return {
+        drizzle: async (work: (db: unknown) => Promise<unknown>) => work(db),
+        transaction: async (work: (db: unknown) => Promise<unknown>) => work(db),
+      } as never;
+    };
+    const params = paramsOf(
+      new URLSearchParams([
+        ['subject_token', token],
+        ['subject_token_type', 'urn:ietf:params:oauth:token-type:jwt'],
+        ['service_account_id', botUserId],
+      ])
+    );
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = fetcher;
+    try {
+      const fenced = await handleWorkloadOidcGrant(
+        new Request(`${utsIssuer}/token`, { method: 'POST' }),
+        params,
+        depsFor(42),
+        async work => work(storeFor(43))
+      );
+      expect(fenced.status).toBe(503);
+      expect(await fenced.json()).toMatchObject({ error: 'temporarily_unavailable' });
+      expect(signs).toEqual([]);
+
+      const matching = await handleWorkloadOidcGrant(
+        new Request(`${utsIssuer}/token`, { method: 'POST' }),
+        params,
+        depsFor(43),
+        async work => work(storeFor(43))
+      );
+      expect(matching.status).toBe(200);
+      expect(await matching.json()).toMatchObject({ access_token: 'minted-jwt' });
+      expect(signs).toHaveLength(1);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 
   it.each([
@@ -1393,6 +1511,13 @@ describe('touchOidcPolicyAndConsumeReplay CTE SQL', () => {
         walk(obj.queryChunks);
         return;
       }
+      const nameSymbol = Object.getOwnPropertySymbols(obj).find(
+        symbol => symbol.description === 'drizzle:Name'
+      );
+      if (nameSymbol) {
+        parts.push(String((obj as Record<PropertyKey, unknown>)[nameSymbol]));
+        return;
+      }
       if (Array.isArray(obj.value) && obj.value.every(part => typeof part === 'string')) {
         parts.push(obj.value.join(''));
       }
@@ -1401,22 +1526,76 @@ describe('touchOidcPolicyAndConsumeReplay CTE SQL', () => {
     return parts.join('');
   }
 
-  function mockStore(statements: string[], rows: Record<string, unknown>[] = []) {
-    return {
-      drizzle: async <Result>(work: (db: UtsDb) => PromiseLike<Result>) => {
-        try {
-          const result = await work({
-            execute: async (query: unknown) => {
-              statements.push(sqlText(query));
-              return { rows };
-            },
-          } as unknown as UtsDb);
-          if (result && typeof result === 'object' && 'rows' in result) return result;
-          return { rows } as unknown as Result;
-        } catch {
-          return { rows } as unknown as Result;
+  function paramsOfQuery(query: unknown): unknown[] {
+    const params: unknown[] = [];
+    const walk = (node: unknown): void => {
+      if (
+        typeof node === 'string' ||
+        typeof node === 'number' ||
+        typeof node === 'boolean' ||
+        node instanceof Uint8Array
+      ) {
+        params.push(node);
+        return;
+      }
+      if (Array.isArray(node)) {
+        for (const item of node) walk(item);
+        return;
+      }
+      if (!node || typeof node !== 'object') return;
+      const obj = node as Record<string, unknown>;
+      if ('queryChunks' in obj) {
+        walk(obj.queryChunks);
+        return;
+      }
+      if (Array.isArray(obj.value) && obj.value.every(part => typeof part === 'string')) return;
+      if ('value' in obj) params.push(obj.value);
+    };
+    walk(query);
+    return params;
+  }
+
+  function mockStore(
+    statements: string[],
+    rows: Record<string, unknown>[] = [],
+    state: {
+      authority_fenced?: boolean;
+      subject_revoked?: boolean;
+      /** Simulated newest `uts.subject_operations.source_version` for the subject. */
+      latestSubjectOperationVersion?: number;
+    } = {},
+    queries: Array<{ text: string; params: unknown[] }> = []
+  ) {
+    const db = {
+      execute: async (query: unknown) => {
+        const text = sqlText(query);
+        const params = paramsOfQuery(query);
+        statements.push(text);
+        queries.push({ text, params });
+        if (text.includes('pg_advisory_xact_lock_shared')) return { rows: [] };
+        if (text.includes('authority_fenced')) {
+          const authorityVersionParam = params.find(
+            param => typeof param === 'string' && /^\d+$/.test(param)
+          );
+          const newerSubjectOperation =
+            state.latestSubjectOperationVersion !== undefined &&
+            authorityVersionParam !== undefined &&
+            state.latestSubjectOperationVersion > Number(authorityVersionParam);
+          return {
+            rows: [
+              {
+                authority_fenced: state.authority_fenced === true || newerSubjectOperation,
+                subject_revoked: state.subject_revoked === true,
+              },
+            ],
+          };
         }
+        return { rows };
       },
+    } as unknown as UtsDb;
+    return {
+      drizzle: async <Result>(work: (db: UtsDb) => PromiseLike<Result>) => work(db),
+      transaction: async <Result>(work: (db: UtsDb) => PromiseLike<Result>) => work(db),
     } as unknown as IdentityStore;
   }
 
@@ -1427,6 +1606,7 @@ describe('touchOidcPolicyAndConsumeReplay CTE SQL', () => {
       mockStore(statements, [{ active: true, dpop_consumed: true, assertion_consumed: true }]),
       'pol-cte',
       {
+        botUserId: 'bot-sa-22222222-2222-4222-8222-222222222222',
         lastUsedAt: null,
         dpopProof: {
           jkt: new Uint8Array(32).fill(1),
@@ -1441,9 +1621,17 @@ describe('touchOidcPolicyAndConsumeReplay CTE SQL', () => {
       }
     );
 
-    expect(result).toEqual({ active: true, dpopConsumed: true, assertionConsumed: true });
-    expect(statements).toHaveLength(1);
-    const statement = statements[0]!;
+    expect(result).toEqual({
+      active: true,
+      dpopConsumed: true,
+      assertionConsumed: true,
+      authorityFenced: false,
+      subjectRevoked: false,
+    });
+    expect(statements).toHaveLength(3);
+    expect(statements[0]).toContain('pg_advisory_xact_lock_shared');
+    expect(statements[1]).toContain('authority_holds');
+    const statement = statements[2]!;
     expect(statement).toContain('update');
     expect(statement).toContain('touched_policy');
     expect(statement).toContain('from touched_policy');
@@ -1459,6 +1647,7 @@ describe('touchOidcPolicyAndConsumeReplay CTE SQL', () => {
     clearOidcPolicyTouchCache();
     const statements: string[] = [];
     const result = await touchOidcPolicyAndConsumeReplay(mockStore(statements), 'pol-revoked', {
+      botUserId: 'bot-sa-22222222-2222-4222-8222-222222222222',
       lastUsedAt: null,
       dpopProof: {
         jkt: new Uint8Array(32).fill(1),
@@ -1467,14 +1656,20 @@ describe('touchOidcPolicyAndConsumeReplay CTE SQL', () => {
       },
     });
 
-    expect(result).toEqual({ active: false, dpopConsumed: false, assertionConsumed: false });
-    expect(statements).toHaveLength(2);
-    expect(statements[0]).toContain('touched_policy');
-    expect(statements[0]).not.toContain('union all');
-    expect(statements[1]).not.toContain('touched_policy');
-    expect(statements[1]).not.toContain('update');
-    expect(statements[1]).toContain('policy_active');
-    expect(statements[1]).toContain("status = 'active'");
+    expect(result).toEqual({
+      active: false,
+      dpopConsumed: false,
+      assertionConsumed: false,
+      authorityFenced: false,
+      subjectRevoked: false,
+    });
+    expect(statements).toHaveLength(4);
+    expect(statements[2]).toContain('touched_policy');
+    expect(statements[2]).not.toContain('union all');
+    expect(statements[3]).not.toContain('touched_policy');
+    expect(statements[3]).not.toContain('update');
+    expect(statements[3]).toContain('policy_active');
+    expect(statements[3]).toContain("status = 'active'");
   });
 
   it('emits no replay INSERT CTEs when no replay marker is supplied', async () => {
@@ -1483,12 +1678,21 @@ describe('touchOidcPolicyAndConsumeReplay CTE SQL', () => {
     const result = await touchOidcPolicyAndConsumeReplay(
       mockStore(statements, [{ active: true, dpop_consumed: true, assertion_consumed: true }]),
       'pol-no-replay',
-      { lastUsedAt: new Date().toISOString() }
+      {
+        botUserId: 'bot-sa-22222222-2222-4222-8222-222222222222',
+        lastUsedAt: new Date().toISOString(),
+      }
     );
 
-    expect(result).toEqual({ active: true, dpopConsumed: true, assertionConsumed: true });
-    expect(statements).toHaveLength(1);
-    const statement = statements[0]!;
+    expect(result).toEqual({
+      active: true,
+      dpopConsumed: true,
+      assertionConsumed: true,
+      authorityFenced: false,
+      subjectRevoked: false,
+    });
+    expect(statements).toHaveLength(3);
+    const statement = statements[2]!;
     expect(statement).toContain('policy_active');
     expect(statement).toContain('true as dpop_consumed');
     expect(statement).toContain('true as assertion_consumed');
@@ -1502,6 +1706,7 @@ describe('touchOidcPolicyAndConsumeReplay CTE SQL', () => {
     clearOidcPolicyTouchCache();
     const statements: string[] = [];
     await touchOidcPolicyAndConsumeReplay(mockStore(statements), 'pol-recent', {
+      botUserId: 'bot-sa-22222222-2222-4222-8222-222222222222',
       lastUsedAt: new Date().toISOString(),
       dpopProof: {
         jkt: new Uint8Array(32).fill(1),
@@ -1510,8 +1715,8 @@ describe('touchOidcPolicyAndConsumeReplay CTE SQL', () => {
       },
     });
 
-    expect(statements).toHaveLength(1);
-    const statement = statements[0]!;
+    expect(statements).toHaveLength(3);
+    const statement = statements[2]!;
     expect(statement).not.toContain('update');
     expect(statement).not.toContain('touched_policy');
     expect(statement).toContain('policy_active');
@@ -1523,57 +1728,131 @@ describe('touchOidcPolicyAndConsumeReplay CTE SQL', () => {
     clearOidcPolicyTouchCache();
     const calls = { updates: 0, selects: 0, executes: 0 };
     let active = true;
-    const store = {
-      drizzle: async <Result>(work: (db: UtsDb) => PromiseLike<Result>) => {
-        const result = await work({
-          execute: async () => {
-            calls.executes++;
-            return {
-              rows: [{ active, dpop_consumed: true, assertion_consumed: true }],
-            };
-          },
-          update: () => ({
-            set: () => ({
-              where: () => ({
-                returning: async () => {
-                  calls.updates++;
-                  return [{ id: 'pol-cache' }];
-                },
-              }),
-            }),
-          }),
-          select: () => ({
-            from: () => ({
-              where: async () => {
-                calls.selects++;
-                return [{ id: 'pol-cache' }];
-              },
-            }),
-          }),
-        } as unknown as UtsDb);
-        return result;
+    const db = {
+      execute: async () => {
+        calls.executes++;
+        return {
+          rows: [{ active, dpop_consumed: true, assertion_consumed: true }],
+        };
       },
+      update: () => ({
+        set: () => ({
+          where: () => ({
+            returning: async () => {
+              calls.updates++;
+              return [{ id: 'pol-cache' }];
+            },
+          }),
+        }),
+      }),
+      select: () => ({
+        from: () => ({
+          where: async () => {
+            calls.selects++;
+            return [{ id: 'pol-cache' }];
+          },
+        }),
+      }),
+    } as unknown as UtsDb;
+    const store = {
+      drizzle: async <Result>(work: (db: UtsDb) => PromiseLike<Result>) => work(db),
+      transaction: async <Result>(work: (db: UtsDb) => PromiseLike<Result>) => work(db),
     } as unknown as IdentityStore;
 
-    expect(await touchOidcPolicyAndConsumeReplay(store, 'pol-cache', { lastUsedAt: null })).toEqual(
-      {
-        active: true,
-        dpopConsumed: true,
-        assertionConsumed: true,
-      }
-    );
+    expect(
+      await touchOidcPolicyAndConsumeReplay(store, 'pol-cache', {
+        botUserId: 'bot-sa-22222222-2222-4222-8222-222222222222',
+        lastUsedAt: null,
+      })
+    ).toEqual({
+      active: true,
+      dpopConsumed: true,
+      assertionConsumed: true,
+      authorityFenced: false,
+      subjectRevoked: false,
+    });
     expect(await touchOidcPolicyLastUsed(store, 'pol-cache')).toBe(true);
     expect(calls.updates).toBe(0);
     expect(calls.selects).toBe(1);
 
     active = false;
-    expect(await touchOidcPolicyAndConsumeReplay(store, 'pol-cache')).toEqual({
+    expect(
+      await touchOidcPolicyAndConsumeReplay(store, 'pol-cache', {
+        botUserId: 'bot-sa-22222222-2222-4222-8222-222222222222',
+        lastUsedAt: null,
+      })
+    ).toEqual({
       active: false,
       dpopConsumed: true,
       assertionConsumed: true,
+      authorityFenced: false,
+      subjectRevoked: false,
     });
     expect(await touchOidcPolicyLastUsed(store, 'pol-cache')).toBe(true);
     expect(calls.updates).toBe(1);
+  });
+
+  it('fences authority changes and revoked subjects before touching or consuming replay markers', async () => {
+    clearOidcPolicyTouchCache();
+    const botUserId = 'bot-sa-22222222-2222-4222-8222-222222222222';
+    const jtiUse = {
+      jkt: new Uint8Array(32).fill(2),
+      jti: 'assertion-jti-0000001',
+      expiresAt: new Date('2030-01-01T00:00:00Z'),
+    };
+    const fencedStatements: string[] = [];
+    const fencedQueries: Array<{ text: string; params: unknown[] }> = [];
+    const fenced = await touchOidcPolicyAndConsumeReplay(
+      mockStore(
+        fencedStatements,
+        [{ active: true, dpop_consumed: true, assertion_consumed: true }],
+        { latestSubjectOperationVersion: 43 },
+        fencedQueries
+      ),
+      'pol-fenced',
+      { botUserId, authorityVersion: 42, lastUsedAt: null, jtiUse }
+    );
+    expect(fenced).toEqual({
+      active: false,
+      dpopConsumed: false,
+      assertionConsumed: false,
+      authorityFenced: true,
+      subjectRevoked: false,
+    });
+    // Only the subject lock and post-lock probe ran; no touch or replay CTE executed.
+    expect(fencedStatements).toHaveLength(2);
+    expect(fencedStatements[1]).toContain('authority_holds');
+    expect(fencedStatements[1]).toContain('subject_operations');
+    expect(fencedStatements[1]).toContain('subject_tombstones');
+    expect(fencedStatements[1]).toContain("t.reason = 'account_deleted'");
+    expect(fencedStatements[1]).toContain(
+      "t.operation in ('revoke', 'credential_reset_sync', 'workos_relink_sync')"
+    );
+    expect(fencedStatements[1]).toContain('feed_expires_at > now()');
+    expect(fencedStatements[1]).toContain('blocked_account');
+    expect(fencedStatements[1]).toContain('unblocked_account');
+    expect(fencedStatements[1]).toContain('u.revoked_at >= r.revoked_at');
+    expect(fencedStatements[1]).toContain('revoked_before');
+    expect(fencedQueries[1]!.params).toContain('42');
+
+    const revokedStatements: string[] = [];
+    const revoked = await touchOidcPolicyAndConsumeReplay(
+      mockStore(
+        revokedStatements,
+        [{ active: true, dpop_consumed: true, assertion_consumed: true }],
+        { subject_revoked: true }
+      ),
+      'pol-revoked-subject',
+      { botUserId, lastUsedAt: null, jtiUse }
+    );
+    expect(revoked).toEqual({
+      active: false,
+      dpopConsumed: false,
+      assertionConsumed: false,
+      authorityFenced: false,
+      subjectRevoked: true,
+    });
+    expect(revokedStatements).toHaveLength(2);
   });
 });
 

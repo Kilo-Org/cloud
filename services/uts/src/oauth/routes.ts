@@ -44,9 +44,9 @@ import {
   handleClientCredentialsGrant,
   handleIdJagGrant,
   handleWorkloadOidcGrant,
+  serviceAccountStatus,
   type WorkloadOidcStoreAccess,
 } from '../oidc-exchange/http-handler';
-import { orgMembershipOf } from '../sso-authority/ports';
 import type { MintOptions } from '../http';
 import { delegationPepper, runtimeDelegations } from '../exchange/delegations';
 import { type FeedPublish, feedPublisher } from '../revocation/publish';
@@ -670,11 +670,7 @@ async function handleDpopEndpoint(
                 ),
               workloadOidcExchange: {
                 withStore: deps.workloadOidc as WorkloadOidcStoreAccess,
-                isServiceAccountActive: async (orgId, botUserId) => {
-                  const membership = await orgMembershipOf(deps.ports.orgs, botUserId, orgId);
-                  if (membership.kind === 'unavailable') return 'unavailable';
-                  return membership.kind === 'ok' ? 'active' : 'inactive';
-                },
+                isServiceAccountActive: serviceAccountStatus(deps),
               },
             }
           : {}),

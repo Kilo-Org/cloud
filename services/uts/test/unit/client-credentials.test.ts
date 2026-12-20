@@ -134,40 +134,68 @@ function queryParts(query: unknown): { text: string; params: unknown[] } {
   return { text: texts.join(''), params };
 }
 
-function fakeStore(rows: unknown[], proofs = new Set<string>()) {
+function fakeStore(
+  rows: unknown[],
+  proofs = new Set<string>(),
+  options: {
+    authorityFenced?: boolean;
+    subjectRevoked?: boolean;
+    /** Simulated newest `uts.subject_operations.source_version` for the subject. */
+    latestSubjectOperationVersion?: number;
+  } = {}
+) {
   const recorded: RecordedProof[] = [];
-  const store = {
-    drizzle: async (work: (db: unknown) => Promise<unknown>) =>
-      work({
-        select: () => ({
-          from: () => ({
-            where: async () => rows,
-          }),
-        }),
-        execute: async (query: unknown) => {
-          const { text, params } = queryParts(query);
-          if (rows.length === 0) {
-            return { rows: [{ active: false, dpop_consumed: false, assertion_consumed: false }] };
-          }
-          let assertionConsumed = true;
-          if (text.includes('from assertion_consumed')) {
-            const jktIndex = params.findIndex(param => param instanceof Uint8Array);
-            const jkt = params[jktIndex] as Uint8Array;
-            const jti = params[jktIndex + 1] as string;
-            const expiresAt = params[jktIndex + 2] as string;
-            const key = `${base64Url(jkt)}:${jti}`;
-            if (proofs.has(key)) {
-              assertionConsumed = false;
-            } else {
-              proofs.add(key);
-              recorded.push({ jkt, jti, expiresAt });
-            }
-          }
-          return {
-            rows: [{ active: true, dpop_consumed: true, assertion_consumed: assertionConsumed }],
-          };
-        },
+  const db = {
+    select: () => ({
+      from: () => ({
+        where: async () => rows,
       }),
+    }),
+    execute: async (query: unknown) => {
+      const { text, params } = queryParts(query);
+      if (text.includes('pg_advisory_xact_lock_shared')) return { rows: [] };
+      if (text.includes('authority_fenced')) {
+        const authorityVersionParam = params.find(
+          param => typeof param === 'string' && /^\d+$/.test(param)
+        );
+        const newerSubjectOperation =
+          options.latestSubjectOperationVersion !== undefined &&
+          authorityVersionParam !== undefined &&
+          options.latestSubjectOperationVersion > Number(authorityVersionParam);
+        return {
+          rows: [
+            {
+              authority_fenced: options.authorityFenced === true || newerSubjectOperation,
+              subject_revoked: options.subjectRevoked === true,
+            },
+          ],
+        };
+      }
+      if (rows.length === 0) {
+        return { rows: [{ active: false, dpop_consumed: false, assertion_consumed: false }] };
+      }
+      let assertionConsumed = true;
+      if (text.includes('from assertion_consumed')) {
+        const jktIndex = params.findIndex(param => param instanceof Uint8Array);
+        const jkt = params[jktIndex] as Uint8Array;
+        const jti = params[jktIndex + 1] as string;
+        const expiresAt = params[jktIndex + 2] as string;
+        const key = `${base64Url(jkt)}:${jti}`;
+        if (proofs.has(key)) {
+          assertionConsumed = false;
+        } else {
+          proofs.add(key);
+          recorded.push({ jkt, jti, expiresAt });
+        }
+      }
+      return {
+        rows: [{ active: true, dpop_consumed: true, assertion_consumed: assertionConsumed }],
+      };
+    },
+  };
+  const store = {
+    drizzle: async (work: (db: unknown) => Promise<unknown>) => work(db),
+    transaction: async (work: (db: unknown) => Promise<unknown>) => work(db),
   };
   return { store: store as never, proofs, recorded };
 }
@@ -243,6 +271,183 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
     expect(recorded).toHaveLength(1);
     expect(recorded[0]!.jti.length).toBe(64);
     expect(Date.parse(recorded[0]!.expiresAt)).toBeGreaterThanOrEqual((exp + 30) * 1000);
+  });
+
+  it('refuses gateway inference when the trust policy only opts into an MCP scope', async () => {
+    const result = await exchangeClientCredentialsAssertion({
+      store: fakeStore([policy({ extraClaims: { scope: KILO_MCP_CATALOG_READ_SCOPE } })]).store,
+      utsIssuer: UTS_ISSUER,
+      environment: 'production',
+      request: {
+        clientId: BOT,
+        clientAssertionType: UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
+        clientAssertion: await clientAssertion({ scope: 'kilo-gateway:inference' }),
+        resources: [GATEWAY_RESOURCE],
+      },
+      isServiceAccountActive: async () => 'active',
+      signInferenceToken: async () => 'never',
+      fetchImpl: jwksFetch(),
+    });
+    expect(result).toMatchObject({ ok: false, status: 401, error: 'invalid_client' });
+  });
+
+  it('refuses gateway inference when the MCP-only policy pin matches the assertion scope', async () => {
+    let signCalls = 0;
+    const result = await exchangeClientCredentialsAssertion({
+      store: fakeStore([policy({ extraClaims: { scope: KILO_MCP_CATALOG_READ_SCOPE } })]).store,
+      utsIssuer: UTS_ISSUER,
+      environment: 'production',
+      request: {
+        clientId: BOT,
+        clientAssertionType: UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
+        clientAssertion: await clientAssertion({ scope: KILO_MCP_CATALOG_READ_SCOPE }),
+        resources: [GATEWAY_RESOURCE],
+      },
+      isServiceAccountActive: async () => 'active',
+      signInferenceToken: async () => {
+        signCalls++;
+        return 'never';
+      },
+      fetchImpl: jwksFetch(),
+    });
+    expect(result).toMatchObject({ ok: false, status: 401, error: 'invalid_client' });
+    expect(signCalls).toBe(0);
+  });
+
+  it('includes the trust-policy sid on gateway inference tokens', async () => {
+    let signedClaims: Record<string, unknown> | undefined;
+    const result = await exchangeClientCredentialsAssertion({
+      store: fakeStore([policy()]).store,
+      utsIssuer: UTS_ISSUER,
+      environment: 'production',
+      request: {
+        clientId: BOT,
+        clientAssertionType: UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
+        clientAssertion: await clientAssertion(),
+        resources: [GATEWAY_RESOURCE],
+      },
+      isServiceAccountActive: async () => 'active',
+      signInferenceToken: async claims => {
+        signedClaims = claims;
+        return 'signed-gateway-token';
+      },
+      fetchImpl: jwksFetch(),
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      accessToken: 'signed-gateway-token',
+      scope: 'kilo-gateway:inference',
+      policyId: 'pol-cc-1',
+    });
+    expect(signedClaims).toMatchObject({
+      sub: BOT,
+      org: ORG_ID,
+      aud: 'kilo-gateway',
+      scope: 'kilo-gateway:inference',
+      sid: 'pol-cc-1',
+    });
+  });
+
+  it('returns 503 when subject authority is fenced and 401 when revoked, consuming no replay marker', async () => {
+    const policies = [policy()];
+    const fencedProofs = new Set<string>();
+    const fenced = await exchangeClientCredentialsAssertion({
+      store: fakeStore(policies, fencedProofs, { authorityFenced: true }).store,
+      utsIssuer: UTS_ISSUER,
+      environment: 'production',
+      request: {
+        clientId: BOT,
+        clientAssertionType: UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
+        clientAssertion: await clientAssertion(),
+        resources: [GATEWAY_RESOURCE],
+      },
+      isServiceAccountActive: async () => 'active',
+      signInferenceToken: async () => 'never',
+      fetchImpl: jwksFetch(),
+    });
+    expect(fenced).toMatchObject({
+      ok: false,
+      status: 503,
+      error: 'temporarily_unavailable',
+    });
+    expect(fencedProofs.size).toBe(0);
+
+    const revokedProofs = new Set<string>();
+    const revoked = await exchangeClientCredentialsAssertion({
+      store: fakeStore(policies, revokedProofs, { subjectRevoked: true }).store,
+      utsIssuer: UTS_ISSUER,
+      environment: 'production',
+      request: {
+        clientId: BOT,
+        clientAssertionType: UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
+        clientAssertion: await clientAssertion(),
+        resources: [GATEWAY_RESOURCE],
+      },
+      isServiceAccountActive: async () => 'active',
+      signInferenceToken: async () => 'never',
+      fetchImpl: jwksFetch(),
+    });
+    expect(revoked).toMatchObject({ ok: false, status: 401, error: 'invalid_client' });
+    expect(revokedProofs.size).toBe(0);
+  });
+
+  it('propagates a versioned membership answer through the handler and fences newer subject operations', async () => {
+    const signs: unknown[] = [];
+    const depsFor = (authorityVersion: number) =>
+      ({
+        config: { endpoints: { issuer: UTS_ISSUER }, environment: 'production' },
+        sign: async (_grantId: string, claims: unknown[]) => {
+          signs.push(...claims);
+          return { status: 'signed', tokens: ['minted-token'] };
+        },
+        ports: {
+          orgs: async () => ({
+            outcome: 'ok',
+            organizations: [{ id: ORG_ID }],
+            authority_version: authorityVersion,
+          }),
+        },
+      }) as never;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = jwksFetch();
+    try {
+      const fencedProofs = new Set<string>();
+      const fenced = await handleClientCredentialsGrant(
+        new Request(`${UTS_ISSUER}/token`, { method: 'POST' }),
+        paramsOf(
+          new URLSearchParams([
+            ['client_assertion_type', UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER],
+            ['client_assertion', await clientAssertion()],
+          ])
+        ),
+        depsFor(42),
+        async work =>
+          work(fakeStore([policy()], fencedProofs, { latestSubjectOperationVersion: 43 }).store)
+      );
+      expect(fenced.status).toBe(503);
+      expect(await fenced.json()).toMatchObject({ error: 'temporarily_unavailable' });
+      expect(signs).toEqual([]);
+      expect(fencedProofs.size).toBe(0);
+
+      const matchingProofs = new Set<string>();
+      const matching = await handleClientCredentialsGrant(
+        new Request(`${UTS_ISSUER}/token`, { method: 'POST' }),
+        paramsOf(
+          new URLSearchParams([
+            ['client_assertion_type', UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER],
+            ['client_assertion', await clientAssertion()],
+          ])
+        ),
+        depsFor(43),
+        async work =>
+          work(fakeStore([policy()], matchingProofs, { latestSubjectOperationVersion: 43 }).store)
+      );
+      expect(matching.status).toBe(200);
+      expect(signs).toHaveLength(1);
+      expect(matchingProofs.size).toBe(1);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 
   it('refuses MCP scopes on existing inference-only trust policies without explicit opt-in', async () => {
@@ -582,6 +787,7 @@ describe('Audited workload-oidc delegated broker exchange', () => {
   function fakeDelegationTx(options: {
     policyRows: Array<{ id: string; extraClaims: Record<string, string> }>;
     revokedRows?: Array<{ id: string }>;
+    authorityFenced?: boolean;
   }) {
     const executedSql: string[] = [];
     const policyLockModes: string[] = [];
@@ -596,6 +802,12 @@ describe('Audited workload-oidc delegated broker exchange', () => {
               if (Array.isArray(node)) return node.flatMap(item => collect(item, depth + 1));
               if (typeof node === 'object') {
                 const obj = node as Record<string, unknown>;
+                const nameSymbol = Object.getOwnPropertySymbols(obj).find(
+                  symbol => symbol.description === 'drizzle:Name'
+                );
+                if (nameSymbol) {
+                  return [String((obj as Record<PropertyKey, unknown>)[nameSymbol])];
+                }
                 const out: string[] = [];
                 if ('queryChunks' in obj) out.push(...collect(obj['queryChunks'], depth + 1));
                 if ('value' in obj) out.push(...collect(obj['value'], depth + 1));
@@ -603,7 +815,11 @@ describe('Audited workload-oidc delegated broker exchange', () => {
               }
               return [];
             };
-            executedSql.push(collect(query).join(' '));
+            const text = collect(query).join(' ');
+            executedSql.push(text);
+            if (text.includes('authority_fenced')) {
+              return { rows: [{ authority_fenced: options.authorityFenced === true }] };
+            }
             return { rows: [] };
           },
           select: () => ({
@@ -652,10 +868,36 @@ describe('Audited workload-oidc delegated broker exchange', () => {
     const { store, executedSql, policyLockModes } = fakeDelegationTx({
       policyRows: [{ id: 'pol-cc-1', extraClaims: { scope: KILO_MCP_CATALOG_READ_SCOPE } }],
     });
-    const res = await exchangeWorkloadOidcDelegated(store, baseInput);
+    const res = await exchangeWorkloadOidcDelegated(store, { ...baseInput, authorityVersion: 12 });
     expect(res.outcome).toBe('issued');
     expect(executedSql.some(s => s.includes('ai.kilo.uts.token.exchanged'))).toBe(true);
+    const fenceSql = executedSql.find(s => s.includes('authority_fenced'));
+    expect(fenceSql).toContain('authority_holds');
+    expect(fenceSql).toContain('subject_operations');
+    expect(fenceSql).toContain('12');
     expect(policyLockModes).toEqual(['share']);
+  });
+
+  it('fences a prepared authority hold or newer subject operation', async () => {
+    const fenced = fakeDelegationTx({
+      policyRows: [{ id: 'pol-cc-1', extraClaims: { scope: KILO_MCP_CATALOG_READ_SCOPE } }],
+      authorityFenced: true,
+    });
+    await expect(
+      exchangeWorkloadOidcDelegated(fenced.store, { ...baseInput, authorityVersion: 12 })
+    ).rejects.toMatchObject({ failure: 'retryable' });
+    expect(fenced.executedSql.some(s => s.includes('token.exchanged'))).toBe(false);
+
+    const held = fakeDelegationTx({
+      policyRows: [{ id: 'pol-cc-1', extraClaims: { scope: KILO_MCP_CATALOG_READ_SCOPE } }],
+      authorityFenced: true,
+    });
+    await expect(exchangeWorkloadOidcDelegated(held.store, baseInput)).rejects.toMatchObject({
+      failure: 'retryable',
+    });
+    const holdSql = held.executedSql.find(s => s.includes('authority_fenced'));
+    expect(holdSql).toContain('authority_holds');
+    expect(holdSql).not.toContain('subject_operations');
   });
 
   it('refuses and audits exchange_refused when policy is revoked, subject/kid is revoked, or service account is inactive', async () => {

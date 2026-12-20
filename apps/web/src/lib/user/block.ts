@@ -1,5 +1,6 @@
 import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import { kilocode_users } from '@kilocode/db/schema';
+import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   closeBlockedAccounts,
@@ -50,6 +51,7 @@ export type BlockUserParams = {
  * `false` if the user was already blocked (or does not exist).
  */
 export async function blockUser(params: BlockUserParams): Promise<boolean> {
+  assertNotReservedBlockReason(params.reason);
   const where = eq(kilocode_users.id, params.kiloUserId);
   let revokedDeviceSessionIds: string[] = [];
   if (!params.dbOrTx && (await requiresWebAuthorityHold(params.kiloUserId))) {
@@ -63,7 +65,7 @@ export async function blockUser(params: BlockUserParams): Promise<boolean> {
           const [row] = await tx
             .select({ id: kilocode_users.id })
             .from(kilocode_users)
-            .where(and(where, unblockedUserCondition))
+            .where(and(where, unblockedUserCondition, eq(kilocode_users.is_super_admin, false)))
             .for('update');
           return row
             ? {
@@ -111,6 +113,12 @@ type BlockUsersParams = {
   tx?: DrizzleTransaction;
 };
 
+function assertNotReservedBlockReason(reason: string) {
+  if (isGoneOrDeletingBlockedReason(reason.trim())) {
+    throw new Error('Block reason prefix is reserved for account deletion');
+  }
+}
+
 async function applyBlock(tx: DrizzleTransaction, params: BlockUsersParams) {
   const rows = await tx
     .update(kilocode_users)
@@ -121,7 +129,7 @@ async function applyBlock(tx: DrizzleTransaction, params: BlockUsersParams) {
       api_token_pepper: sql`gen_random_uuid()::text`,
       web_session_pepper: sql`gen_random_uuid()::text`,
     })
-    .where(and(params.where, unblockedUserCondition))
+    .where(and(params.where, unblockedUserCondition, eq(kilocode_users.is_super_admin, false)))
     .returning({ id: kilocode_users.id });
   const ids = rows.map(row => row.id);
   let revokedDeviceSessionIds: string[] = [];
@@ -140,6 +148,7 @@ async function applyBlock(tx: DrizzleTransaction, params: BlockUsersParams) {
 }
 
 export async function blockUsers(params: BlockUsersParams): Promise<string[]> {
+  assertNotReservedBlockReason(params.reason);
   // Device sessions revoked by the block, dropped from this instance's cache
   // only after the committing transaction returns.
   let revokedDeviceSessionIds: string[] = [];

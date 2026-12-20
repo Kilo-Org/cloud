@@ -1332,6 +1332,7 @@ export const adminRouter = createTRPCRouter({
               blocked_reason: kilocode_users.blocked_reason,
               blocked_at: kilocode_users.blocked_at,
               blocked_by_kilo_user_id: kilocode_users.blocked_by_kilo_user_id,
+              is_super_admin: kilocode_users.is_super_admin,
             })
             .from(kilocode_users)
             .where(eq(kilocode_users.id, input.userId))
@@ -1339,10 +1340,22 @@ export const adminRouter = createTRPCRouter({
             .limit(1);
 
           if (input.blocked_reason) {
+            if (isGoneOrDeletingBlockedReason(input.blocked_reason.trim())) {
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message: 'Block reason prefix is reserved for account deletion',
+              });
+            }
             if (isRetiredInternalBotBlockedReason(input.blocked_reason.trim())) {
               throw new TRPCError({
                 code: 'BAD_REQUEST',
                 message: 'Block reason prefix is reserved for internal bot retirement',
+              });
+            }
+            if (current?.is_super_admin) {
+              throw new TRPCError({
+                code: 'FORBIDDEN',
+                message: 'Cannot block a superadmin account',
               });
             }
             didTransition = await blockUser({

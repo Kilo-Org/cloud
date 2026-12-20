@@ -141,6 +141,45 @@ describe('admin.users.updateBlockStatus', () => {
     expect(after?.api_token_pepper).toBe('blocked-pepper');
   });
 
+  test('refuses to block a superadmin account', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const superadmin = await insertTestUser({
+      is_admin: true,
+      is_super_admin: true,
+      api_token_pepper: 'super-pepper',
+    });
+
+    const caller = await createSessionCallerForUser(admin.id);
+    await expect(
+      caller.admin.users.updateBlockStatus({
+        userId: superadmin.id,
+        blocked_reason: 'abuse',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const after = await getBlockState(superadmin.id);
+    expect(after?.blocked_reason).toBeNull();
+    expect(after?.blocked_at).toBeNull();
+    expect(after?.api_token_pepper).toBe('super-pepper');
+  });
+
+  test('refuses to block with a reserved account-deletion prefix', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ api_token_pepper: 'initial-pepper' });
+
+    const caller = await createSessionCallerForUser(admin.id);
+    await expect(
+      caller.admin.users.updateBlockStatus({
+        userId: user.id,
+        blocked_reason: createDeletionInProgressBlockedReason(new Date()),
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    const after = await getBlockState(user.id);
+    expect(after?.blocked_reason).toBeNull();
+    expect(after?.api_token_pepper).toBe('initial-pepper');
+  });
+
   test('blocking an already-blocked user preserves the original block and pepper', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const user = await insertTestUser({

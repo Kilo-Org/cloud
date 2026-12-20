@@ -7,12 +7,13 @@ import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import { refreshGrants } from '../db/schema';
 import { feedEntriesOfTransaction } from '../revocation/store';
-import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockAccount } from '../subjects/authority-locks';
 import {
   assertAuthorityFence,
   authorityForBoundRow,
   orgAuthorityRole,
+  originalConnectionLive,
   selectedOrgAuthorityIsCurrent,
 } from '../subjects/selected-sso';
 import { base64url } from '../token/credentials';
@@ -31,6 +32,7 @@ export async function exchangeWidget(
   tx: UtsDb,
   input: HomeWidgetExchangeInput,
   authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null,
   personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<HomeWidgetExchangeResult> {
   const [located] = await tx
@@ -125,6 +127,15 @@ export async function exchangeWidget(
         return { outcome: 'org_denied' };
       return { outcome: 'invalid_grant' };
     }
+  } else if (
+    !originalConnectionLive(sessionSso, {
+      connection: parent.selectedSsoConnection,
+      organization: parent.selectedSsoOrganization,
+    })
+  ) {
+    // An organization-bound parent keeps its original WorkOS connection check even where the
+    // organization does not require SSO: disabling that connection revokes the widget exchange.
+    return { outcome: 'invalid_grant' };
   }
   if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
   const { scope } = input;

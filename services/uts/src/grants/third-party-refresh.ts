@@ -14,7 +14,7 @@ import {
   thirdPartyRotatedTokens,
 } from '../db/schema';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
-import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import { tryLockSubjectShared } from '../subjects/authority-locks';
 import {
   assertAuthorityVersionFence,
@@ -23,6 +23,7 @@ import {
   browserSessionSatisfiesOrgSsoById,
   orgAuthorityRole,
   orgAuthorityUnavailable,
+  originalConnectionLive,
   selectedOrgAuthorityIsCurrent,
   selectedOrgSsoFromBrowser,
   selectedOrgSsoFromLockedBrowserSession,
@@ -237,6 +238,7 @@ export async function refreshThirdParty(
   tx: UtsDb,
   input: ThirdPartyRefreshInput,
   authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null,
   personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<ThirdPartyRefreshResult> {
   const grant = await readThirdPartyRefresh(tx, input.tokenHash, true);
@@ -307,15 +309,21 @@ export async function refreshThirdParty(
     return { outcome: 'invalid_grant', feedEntries: [] };
   // A personal family has no organization authority to re-check, so its stored SSO proof and
   // its primary-email domain are checked here instead (src/grants/personal-sso.ts).
-  if (
-    grant.orgId === null &&
-    !personalGrantSsoAllows(
-      personal,
-      { connection: grant.connection, organization: grant.organization },
-      { flow: 'third_party_refresh', clientKind: 'third_party', grantId: grant.id }
+  const proof = { connection: grant.connection, organization: grant.organization };
+  if (grant.orgId === null) {
+    if (
+      !personalGrantSsoAllows(personal, proof, {
+        flow: 'third_party_refresh',
+        clientKind: 'third_party',
+        grantId: grant.id,
+      })
     )
-  )
+      return { outcome: 'invalid_grant', feedEntries: [] };
+  } else if (!originalConnectionLive(sessionSso, proof)) {
+    // An organization-bound family keeps its original WorkOS connection check even where the
+    // organization does not require SSO: disabling that connection revokes the grant.
     return { outcome: 'invalid_grant', feedEntries: [] };
+  }
   const role = orgAuthorityRole(authority);
   if (grant.serviceAccountId !== null && role !== 'owner' && role !== 'admin') {
     return { outcome: 'invalid_grant', feedEntries: [] };

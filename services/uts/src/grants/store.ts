@@ -24,6 +24,7 @@ import {
   resolveOrgAuthorityOrNull,
   ssoAuthorityForConnection,
   type AuthorityPorts,
+  type OrgAuthority,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
 import { exchangeDelegated } from '../token/delegated-store';
@@ -347,6 +348,14 @@ export function identityStoreGrants(
   const personalSsoOf = (binding: OrgBinding | null): Promise<PersonalGrantSso> =>
     resolvePersonalGrantSso(ports, binding, mode);
 
+  // A personal binding already resolved its original connection inside `personal`; an
+  // organization-bound one resolves the stored WorkOS connection authority alongside its
+  // organization authority so the grant statement can check it even when SSO is not required.
+  const sessionSsoOf = (binding: OrgBinding | null): Promise<OrgAuthority | null> =>
+    binding === null || binding.orgId === null || binding.ssoConnectionId == null
+      ? Promise.resolve(null)
+      : ssoAuthorityForConnection(ports.sso, binding.ssoConnectionId);
+
   return {
     async issueCode(input) {
       const { accountId, orgId, browserSessionId, scopes } = input;
@@ -381,38 +390,42 @@ export function identityStoreGrants(
       const binding = await store.drizzle(db => grantBindingByToken(db, input.tokenHash));
       // For a silent org mint from a primary (personal) grant, read the requested organization's
       // live membership and SSO policy before opening the transaction.
-      const [authority, personal] = await Promise.all([
+      const [authority, personal, sessionSso] = await Promise.all([
         binding !== null && binding.orgId === null && requestedOrgId !== null
           ? resolveOrgAuthorityOrNull(ports, binding.accountId, requestedOrgId, {
               requireSsoAuthority: false,
             })
           : authorityOf(binding),
         personalSsoOf(binding),
+        sessionSsoOf(binding),
       ]);
       return store.transaction(
-        tx => refreshFirstParty(tx, { ...input, requestedOrgId }, authority, personal),
+        tx => refreshFirstParty(tx, { ...input, requestedOrgId }, authority, sessionSso, personal),
         { lockTimeoutMillis: REFRESH_GRANT_LOCK_TIMEOUT_MS }
       );
     },
     async refreshThirdParty(input) {
       const binding = await store.drizzle(db => thirdPartyBindingByToken(db, input.tokenHash));
-      const [authority, personal] = await Promise.all([
+      const [authority, personal, sessionSso] = await Promise.all([
         authorityOf(binding),
         personalSsoOf(binding),
+        sessionSsoOf(binding),
       ]);
-      return store.transaction(tx => refreshThirdParty(tx, input, authority, personal));
+      return store.transaction(tx => refreshThirdParty(tx, input, authority, sessionSso, personal));
     },
     revoke: input => store.transaction(tx => revokeRefresh(tx, input)),
 
     async introspect(input) {
       const binding = await store.drizzle(db => grantBindingByToken(db, input.tokenHash));
-      const [authority, personal] = await Promise.all([
+      const [authority, personal, sessionSso] = await Promise.all([
         authorityOf(binding),
         personalSsoOf(binding),
+        sessionSsoOf(binding),
       ]);
-      return store.transaction(tx => introspectRefresh(tx, input, authority, personal), {
-        lockTimeoutMillis: REFRESH_GRANT_LOCK_TIMEOUT_MS,
-      });
+      return store.transaction(
+        tx => introspectRefresh(tx, input, authority, sessionSso, personal),
+        { lockTimeoutMillis: REFRESH_GRANT_LOCK_TIMEOUT_MS }
+      );
     },
 
     async exchangeDelegated(input) {
@@ -430,19 +443,17 @@ export function identityStoreGrants(
         // organization-bound one still needs it for the delegated original-connection check.
         binding === null || binding.orgId === null
           ? Promise.resolve(personal.sessionSso ?? null)
-          : binding.ssoConnectionId == null
-            ? Promise.resolve(null)
-            : ssoAuthorityForConnection(ports.sso, binding.ssoConnectionId),
+          : sessionSsoOf(binding),
       ]);
       return store.transaction(tx => exchangeDelegated(tx, input, authority, sessionSso, personal));
     },
 
     async exchangeHomeWidget(input) {
       const parent = await store.drizzle(db => grantBindingByToken(db, input.parentTokenHash));
-      const authority =
+      const [authority, personal, sessionSso] = await Promise.all([
         parent === null
-          ? null
-          : await resolveOrgAuthorityOrNull(
+          ? Promise.resolve<OrgAuthorityAnswer | null>(null)
+          : resolveOrgAuthorityOrNull(
               ports,
               parent.accountId,
               parent.orgId ?? input.orgId,
@@ -451,9 +462,11 @@ export function identityStoreGrants(
               {
                 requireSsoAuthority: input.scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
               }
-            );
-      const personal = await personalSsoOf(parent);
-      return store.transaction(tx => exchangeWidget(tx, input, authority, personal));
+            ),
+        personalSsoOf(parent),
+        sessionSsoOf(parent),
+      ]);
+      return store.transaction(tx => exchangeWidget(tx, input, authority, sessionSso, personal));
     },
 
     consumeJti: use => store.drizzle(db => consumeJtiUse(db, use)),

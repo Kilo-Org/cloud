@@ -11,7 +11,7 @@ import { eq, sql } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import { refreshGrants } from '../db/schema';
-import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import { tryLockSubjectShared } from '../subjects/authority-locks';
 import {
   authorityForBoundRow,
@@ -19,6 +19,7 @@ import {
   isCliOrgPermissionPolicy,
   orgAuthorityRole,
   orgAuthorityUnavailable,
+  originalConnectionLive,
   selectedCliOrgAuthority,
   selectedOrgAuthorityIsCurrent,
   storedOrgAuthority,
@@ -180,6 +181,7 @@ export async function refreshFirstParty(
   tx: UtsDb,
   input: FirstPartyRefreshInput,
   authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null,
   personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<FirstPartyRefreshResult> {
   // Every grant, personal ones included, is read under a bounded 500 ms shared row lock:
@@ -288,6 +290,15 @@ export async function refreshFirstParty(
         return { outcome: 'interaction_required' };
       return { outcome: 'invalid_grant' };
     }
+  } else if (
+    !originalConnectionLive(sessionSso, {
+      connection: grant.selectedSsoConnection,
+      organization: grant.selectedSsoOrganization,
+    })
+  ) {
+    // An organization-bound grant keeps its original WorkOS connection check even where the
+    // organization does not require SSO: disabling that connection revokes the grant.
+    return { outcome: 'invalid_grant' };
   }
 
   if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
@@ -428,6 +439,7 @@ export async function introspectRefresh(
   tx: UtsDb,
   input: IntrospectInput,
   authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null,
   personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<IntrospectResult> {
   // Shared bounded read: a concurrent revocation commits in milliseconds and is read as
@@ -462,15 +474,18 @@ export async function introspectRefresh(
   const state = (authorityState ??= grantAuthorityState(grant, authority));
   if (!state.storedAllowed || (state.cliPolicy && !state.cliCurrent))
     return { outcome: 'inactive' };
-  if (
-    grant.orgId === null &&
-    !personalGrantSsoAllows(personal, proof, {
-      flow: 'introspection',
-      clientKind: 'first_party',
-      grantId: grant.id,
-    })
-  )
+  if (grant.orgId === null) {
+    if (
+      !personalGrantSsoAllows(personal, proof, {
+        flow: 'introspection',
+        clientKind: 'first_party',
+        grantId: grant.id,
+      })
+    )
+      return { outcome: 'inactive' };
+  } else if (!originalConnectionLive(sessionSso, proof)) {
     return { outcome: 'inactive' };
+  }
   if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
   return {
     outcome: 'active',

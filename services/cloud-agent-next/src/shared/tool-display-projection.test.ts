@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  readToolDetailMarker,
+  TOOL_DETAIL_MARKER_FIELD,
+  TOOL_DISPLAY_PROJECTION_VERSION,
+  toolDetailMarkerSchema,
+} from '@kilocode/session-ingest-contracts';
+import {
   projectKilo2MessageForDisplay,
   projectKilocodeEventForDisplay,
   projectToolPartForDisplay,
@@ -245,6 +251,40 @@ describe('projectToolPartForDisplay', () => {
     expect(projected.state.input.nested).toBe(nested);
     expect(projected.state.metadata).toBe(part.state.metadata);
     expect(part.state.input.content).toBe(large);
+  });
+});
+
+describe('canonical tool detail marker contract', () => {
+  it('projects markers that parse through the shared schema', () => {
+    const large = 'x'.repeat(TOOL_OUTPUT_PREVIEW_BYTES + 1);
+    const v1 = projectToolPartForDisplay(toolPart({ output: large }), 5);
+    const v2 = projectKilo2MessageForDisplay(
+      {
+        id: 'msg_1',
+        type: 'assistant',
+        time: { created: 1 },
+        content: [
+          {
+            type: 'tool',
+            id: 'call_1',
+            name: 'shell',
+            state: { status: 'completed', input: { command: large }, content: [] },
+          },
+        ],
+      },
+      5
+    ) as { content: unknown[] };
+    const event = projectKilocodeEventForDisplay(
+      { event: 'message.part.updated', properties: { part: toolPart({ output: large }) } },
+      5
+    ) as { properties: { part: unknown } };
+
+    for (const projected of [v1, v2.content[0], event.properties.part]) {
+      const raw = Reflect.get(projected as object, TOOL_DETAIL_MARKER_FIELD);
+      expect(toolDetailMarkerSchema.safeParse(raw).success).toBe(true);
+      expect(readToolDetailMarker(projected)).toEqual(raw);
+      expect((raw as { version: number }).version).toBe(TOOL_DISPLAY_PROJECTION_VERSION);
+    }
   });
 });
 

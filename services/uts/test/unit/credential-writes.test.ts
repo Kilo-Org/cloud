@@ -7,15 +7,20 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UtsDb } from '../../src/db/client';
 import { orgBotKeys, personalAccessTokens } from '../../src/db/schema';
+import type * as OidcExchangeStore from '../../src/oidc-exchange/store';
 import {
   createBotKey,
+  createOidcPolicy,
   createPat,
   keepBotKey,
   revokeBotKey,
   revokePat,
 } from '../../src/account/credential-writes';
 
-const sso = vi.hoisted(() => ({ live: true }));
+const sso = vi.hoisted(() => ({
+  live: true,
+  fences: [] as [string, number | undefined][],
+}));
 
 vi.mock('../../src/audit/write', () => ({
   auditClientId: async (clientId: string) => clientId,
@@ -25,9 +30,52 @@ vi.mock('../../src/signin/gates-store', () => ({
   tierBChecks: async () => ['recent_sign_in'],
 }));
 vi.mock('../../src/subjects/selected-sso', () => ({
-  assertMembershipAuthorityFence: async () => {},
+  assertMembershipAuthorityFence: async (
+    _tx: unknown,
+    subject: string,
+    authorityVersion: number | undefined
+  ) => {
+    sso.fences.push([subject, authorityVersion]);
+  },
   originalConnectionLive: () => sso.live,
 }));
+vi.mock('../../src/oidc-exchange/store', async importOriginal => {
+  const actual = await importOriginal<typeof OidcExchangeStore>();
+  return {
+    ...actual,
+    createOidcTrustPolicy: vi.fn(
+      async (
+        _tx: unknown,
+        input: {
+          orgId: string;
+          botUserId: string;
+          name: string;
+          issuer: string;
+          audience?: string | null;
+          subjectPattern: string;
+          extraClaims: Record<string, string>;
+          maxTtlSeconds: number;
+          createdBy: string;
+        }
+      ) => ({
+        id: '99999999-9999-4999-8999-999999999999',
+        orgId: input.orgId,
+        botUserId: input.botUserId,
+        name: input.name,
+        issuer: input.issuer,
+        audience: input.audience ?? null,
+        subjectPattern: input.subjectPattern,
+        extraClaims: input.extraClaims,
+        maxTtlSeconds: input.maxTtlSeconds,
+        status: 'active' as const,
+        createdBy: input.createdBy,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        lastUsedAt: null,
+        revokedAt: null,
+      })
+    ),
+  };
+});
 
 type Row = Record<string, unknown>;
 
@@ -56,6 +104,7 @@ const state = {
   keepRows: [] as Row[],
   calls: [] as string[],
   quotaQueries: [] as { sql: string; params: unknown[] }[],
+  subjectLocks: [] as unknown[],
 };
 
 function selectBuilder(fields: Record<string, unknown>) {
@@ -184,6 +233,11 @@ function execute(query: unknown) {
     state.calls.push('lock-org');
     return Promise.resolve({ rows: [] });
   }
+  if (sql.includes('uts.subject:')) {
+    state.calls.push('lock-subject-shared');
+    state.subjectLocks.push(...params);
+    return Promise.resolve({ rows: [] });
+  }
   if (sql.includes('uts.org_bot_keys:')) {
     state.calls.push('lock-org-keys');
     return Promise.resolve({ rows: [] });
@@ -302,6 +356,7 @@ function webHolder() {
 
 beforeEach(() => {
   sso.live = true;
+  sso.fences = [];
   state.roundTrips = 0;
   state.sessionReads = 0;
   state.countQueries = 0;
@@ -313,6 +368,7 @@ beforeEach(() => {
   state.keepRows = [{ id: KEY_ID }];
   state.calls = [];
   state.quotaQueries = [];
+  state.subjectLocks = [];
 });
 
 describe('createPat', () => {
@@ -393,22 +449,28 @@ describe('createPat', () => {
 
 describe('createBotKey', () => {
   it('reads the session once and checks both limits in one query under the locks', async () => {
-    const result = await createBotKey(db, botKeyInput, null);
+    const result = await createBotKey(db, botKeyInput, null, undefined, 7, true, 9);
 
     expect(result.outcome).toBe('created');
     expect(state.sessionReads).toBe(1);
     expect(state.countQueries).toBe(1);
-    expect(state.roundTrips).toBe(9);
+    expect(state.roundTrips).toBe(10);
     expect(state.calls).toEqual([
       'lock-org',
       'lock-account:key share',
       'lock-session',
       'session',
+      'lock-subject-shared',
       'lock-org-keys',
       'counts',
       'insert-pass',
       'insert-key',
       'insert-notice',
+    ]);
+    expect(state.subjectLocks).toContain(botKeyInput.botUserId);
+    expect(sso.fences).toEqual([
+      [ACCOUNT, 7],
+      [botKeyInput.botUserId, 9],
     ]);
   });
 
@@ -446,6 +508,34 @@ describe('createBotKey', () => {
     expect(result.outcome).toBe('not_org_admin');
     expect(state.roundTrips).toBe(4);
     expect(state.calls).toEqual(['lock-org', 'lock-account:key share', 'lock-session', 'session']);
+  });
+});
+
+describe('createOidcPolicy', () => {
+  const OIDC_INPUT = {
+    environment: 'development' as const,
+    accountId: ACCOUNT,
+    grantId: GRANT,
+    kid: 'kid_1',
+    orgId: ORG,
+    botUserId: 'bot-sa-22222222-2222-4222-8222-222222222222',
+    name: 'ci',
+    issuer: 'https://idp.example.com',
+    subjectPattern: 'repo:acme/app',
+  };
+
+  it('locks and fences the bound service account before inserting the policy', async () => {
+    const result = await createOidcPolicy(db, OIDC_INPUT, null, undefined, 11, true, 13);
+
+    expect(result.outcome).toBe('created');
+    expect(state.subjectLocks).toContain(OIDC_INPUT.botUserId);
+    expect(sso.fences).toEqual([
+      [ACCOUNT, 11],
+      [OIDC_INPUT.botUserId, 13],
+    ]);
+    const subjectLock = state.calls.indexOf('lock-subject-shared');
+    expect(subjectLock).toBeGreaterThan(-1);
+    expect(state.calls.indexOf('insert-pass')).toBeGreaterThan(subjectLock);
   });
 });
 

@@ -293,6 +293,17 @@ export async function syncMembershipRemoval(
     counts.revokedGrants += endedFamilies.length;
     thirdPartyFeedIds.push(...endedFamilies.map(row => row.id));
 
+    if (serviceAccount) {
+      // Delete issued delegated codes before revoking the consent row: redemption locks the
+      // code first and then the consent, so the reverse order here can deadlock.
+      const c = authorizationCodes;
+      const delegatedCodes = await tx
+        .delete(c)
+        .where(and(eq(c.serviceAccountId, subject), eq(c.orgId, orgId), eq(c.status, 'issued')))
+        .returning({ codeHash: c.codeHash });
+      counts.deletedAuthorizationCodes = delegatedCodes.length;
+    }
+
     // Org-bound consents end with the membership: a later re-add must consent again
     // instead of silently reusing the pre-removal consent. Their grant families end
     // first, or the deferred consent trigger aborts the whole removal at commit.
@@ -341,13 +352,6 @@ export async function syncMembershipRemoval(
     counts.revokedConsents = revokedConsents.length;
 
     if (serviceAccount) {
-      const c = authorizationCodes;
-      const delegatedCodes = await tx
-        .delete(c)
-        .where(and(eq(c.serviceAccountId, subject), eq(c.orgId, orgId), eq(c.status, 'issued')))
-        .returning({ codeHash: c.codeHash });
-      counts.deletedAuthorizationCodes = delegatedCodes.length;
-
       const revokedOidc = await revokeOidcTrustPoliciesForBot(tx, {
         botUserId: subject,
         orgId,

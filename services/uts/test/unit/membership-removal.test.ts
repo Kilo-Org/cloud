@@ -705,28 +705,51 @@ describe('syncMembershipRemoval', () => {
       query => query.kind === 'select' && query.table === 'third_party_grant_families'
     );
     expect(familySelect?.whereSql).toMatch(/service_account_id/i);
-    expect(familySelect?.params).toContain(subject);
+    expect(familySelect?.whereSql).toMatch(/org_id/i);
+    expect(familySelect?.params).toEqual(expect.arrayContaining([subject, ORG]));
     const consentSelect = hoisted.queries.find(
       query => query.kind === 'select' && query.table === 'third_party_consents'
     );
     expect(consentSelect?.whereSql).toMatch(/service_account_id/i);
+    expect(consentSelect?.whereSql).toMatch(/org_id/i);
+    expect(consentSelect?.params).toEqual(expect.arrayContaining([subject, ORG]));
+
+    const familyUpdate = hoisted.queries.find(
+      query => query.kind === 'update' && query.table === 'third_party_grant_families'
+    );
+    expect(familyUpdate?.params).toContain('fam-sa-1');
+    const consentUpdate = hoisted.queries.find(
+      query => query.kind === 'update' && query.table === 'third_party_consents'
+    );
+    expect(consentUpdate?.whereSql).toMatch(/service_account_id/i);
+    expect(consentUpdate?.whereSql).toMatch(/org_id/i);
+    expect(consentUpdate?.params).toEqual(expect.arrayContaining([subject, ORG]));
+
     const codeDelete = hoisted.queries.find(
       query => query.kind === 'delete' && query.table === 'authorization_codes'
     );
     expect(codeDelete?.whereSql).toMatch(/service_account_id/i);
     expect(codeDelete?.whereSql).toMatch(/org_id/i);
     expect(codeDelete?.params).toEqual(expect.arrayContaining([subject, ORG]));
+    expect(hoisted.queries.indexOf(codeDelete!)).toBeLessThan(
+      hoisted.queries.indexOf(consentUpdate!)
+    );
 
     const oidcUpdate = hoisted.queries.find(
       query => query.kind === 'update' && query.table === 'oidc_trust_policies'
     );
-    expect(oidcUpdate?.text).toMatch(/bot_user_id/i);
-    expect(oidcUpdate?.text).toMatch(/org_id/i);
+    expect(oidcUpdate?.whereSql).toMatch(/bot_user_id/i);
+    expect(oidcUpdate?.whereSql).toMatch(/org_id/i);
+    expect(oidcUpdate?.params).toEqual(expect.arrayContaining([subject, ORG]));
     const boundKeyUpdate = hoisted.queries.find(
       query =>
-        query.kind === 'update' && query.table === 'org_bot_keys' && /bot_user_id/i.test(query.text)
+        query.kind === 'update' &&
+        query.table === 'org_bot_keys' &&
+        /bot_user_id/i.test(query.whereSql ?? '') &&
+        !/created_by/i.test(query.whereSql ?? '')
     );
-    expect(boundKeyUpdate?.text).toMatch(/org_id/i);
+    expect(boundKeyUpdate?.whereSql).toMatch(/bot_user_id" =/i);
+    expect(boundKeyUpdate?.whereSql).toMatch(/org_id/i);
     expect(boundKeyUpdate?.params).toEqual(expect.arrayContaining([subject, ORG]));
 
     const events = auditEvents();
@@ -736,7 +759,22 @@ describe('syncMembershipRemoval', () => {
     const botKeyEvent = events.find(event => event.type === 'ai.kilo.uts.bot_key.revoked');
     expect(botKeyEvent?.accountId).toBe(subject);
     expect(botKeyEvent?.attributes.botKeyId).toBe('key-sa-1');
+    const orgEvent = events.find(event => event.type === 'ai.kilo.uts.org_member.removed');
+    expect(orgEvent?.attributes).toMatchObject({
+      org: ORG,
+      revokedConsents: 1,
+      deletedAuthorizationCodes: 1,
+      revokedOidcPolicies: 1,
+      revokedBotKeys: 1,
+    });
 
+    const familyFeed = hoisted.queries.find(
+      query =>
+        query.kind === 'execute' &&
+        /insert\s+into\s+"uts"\."revocations"/i.test(query.text) &&
+        /'third_party_family'/i.test(query.text)
+    );
+    expect(JSON.stringify(familyFeed?.params)).toContain('fam-sa-1');
     const combinedFeed = hoisted.queries.find(
       query =>
         query.kind === 'execute' &&
@@ -751,11 +789,6 @@ describe('syncMembershipRemoval', () => {
     );
     expect(JSON.stringify(combinedFeed?.params)).toContain('policy-sa-1');
     expect(JSON.stringify(combinedFeed?.params)).toContain('key-sa-1');
-    expect(
-      hoisted.queries.some(
-        query => query.kind === 'execute' && /subject_tombstones/i.test(query.text)
-      )
-    ).toBe(false);
   });
 
   it('keeps no_subject for a non-service-account subject without an accounts row', async () => {

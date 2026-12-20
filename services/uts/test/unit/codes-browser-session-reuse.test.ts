@@ -40,6 +40,7 @@ type State = {
   codeRow: Record<string, unknown> | null;
   consentId: string;
   sessionId: string;
+  subjectLocks: { sql: string; params: unknown[] }[];
 };
 
 const state: State = {
@@ -48,6 +49,7 @@ const state: State = {
   codeRow: null,
   consentId: CONSENT_ID,
   sessionId: SESSION_ID,
+  subjectLocks: [],
 };
 
 function selectBuilder() {
@@ -92,6 +94,7 @@ function selectBuilder() {
                   accountId: code.accountId,
                   authTime: code.authTime,
                   orgId: code.orgId,
+                  serviceAccountId: code.serviceAccountId,
                   code,
                   fresh: true,
                 },
@@ -113,7 +116,10 @@ function fakeTx(): UtsDb {
       return selectBuilder();
     },
     execute: async (query: SQL) => {
-      const sqlText = dialect.sqlToQuery(query).sql;
+      const compiled = dialect.sqlToQuery(query);
+      const sqlText = compiled.sql;
+      if (sqlText.includes('pg_advisory_xact_lock_shared'))
+        state.subjectLocks.push({ sql: sqlText, params: [...compiled.params] });
       if (sqlText.includes('device_sessions') && sqlText.includes('RETURNING id'))
         return { rows: [{ id: state.sessionId }] };
       if (
@@ -281,6 +287,7 @@ beforeEach(() => {
   state.codeRow = null;
   state.consentId = CONSENT_ID;
   state.sessionId = SESSION_ID;
+  state.subjectLocks = [];
 });
 
 describe('codes browser session query reuse', () => {
@@ -312,5 +319,48 @@ describe('codes browser session query reuse', () => {
 
     expect(result).toMatchObject({ outcome: 'issued', ssoOrganizationId: WORKOS_ORG });
     expect(state.browserQueries).toBe(1);
+  });
+
+  it('issueCode takes the shared subject lock of a delegated service account', async () => {
+    const serviceAccountId = 'bot-sa-22222222-2222-4222-8222-222222222222';
+    const base = requiredAuthority();
+    if (base.kind !== 'member') throw new Error('expected member authority');
+    const authority: OrgAuthorityAnswer = {
+      ...base,
+      organization: { ...base.organization, ssoEnforcement: 'optional' },
+      sso: { kind: 'not_checked' },
+    };
+    const input: IssueCodeInput = {
+      ...issueInput(),
+      client: { kind: 'third_party', clientId: CLIENT_ID, consentId: CONSENT_ID },
+      scopes: ['kilo-api:profile.read'],
+      audiences: ['kilo-api'],
+      serviceAccountId,
+    };
+
+    const result = await issueCode(fakeTx(), input, authority, null);
+
+    expect(result).toEqual({ outcome: 'issued', orgRole: 'member' });
+    const params = state.subjectLocks.flatMap(lock => lock.params);
+    expect(params).toContain(ACCOUNT_ID);
+    expect(params).toContain(serviceAccountId);
+  });
+
+  it('exchangeCode takes the shared subject lock of a delegated service account', async () => {
+    const serviceAccountId = 'bot-sa-22222222-2222-4222-8222-222222222222';
+    state.codeRow = codeRow({
+      clientKind: 'third_party',
+      dpopJkt: null,
+      consentId: CONSENT_ID,
+      scopes: [MCP_SCOPE],
+      serviceAccountId,
+    });
+
+    const result = await exchangeCode(fakeTx(), mcpExchangeInput(), requiredAuthority());
+
+    expect(result).toMatchObject({ outcome: 'issued', ssoOrganizationId: WORKOS_ORG });
+    const params = state.subjectLocks.flatMap(lock => lock.params);
+    expect(params).toContain(ACCOUNT_ID);
+    expect(params).toContain(serviceAccountId);
   });
 });

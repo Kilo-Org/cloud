@@ -45,6 +45,8 @@ import {
 export type OrgBinding = {
   accountId: string;
   orgId: string | null;
+  /** The service account a delegated authorization code acts for, when one is named. */
+  serviceAccountId?: string | null;
   requireSsoAuthority?: boolean;
   ssoConnectionId?: string | null;
   /** The account's primary email, where the binding read joined the account row. */
@@ -69,6 +71,7 @@ export async function codeBinding(db: UtsDb, codeHash: Uint8Array): Promise<OrgB
     .select({
       accountId: authorizationCodes.accountId,
       orgId: authorizationCodes.orgId,
+      serviceAccountId: authorizationCodes.serviceAccountId,
       scopes: authorizationCodes.scopes,
       ssoConnectionId: authorizationCodes.selectedSsoConnection,
       primaryEmail: accounts.primaryEmail,
@@ -81,6 +84,7 @@ export async function codeBinding(db: UtsDb, codeHash: Uint8Array): Promise<OrgB
     : {
         accountId: row.accountId,
         orgId: row.orgId,
+        serviceAccountId: row.serviceAccountId,
         requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
         ssoConnectionId: row.ssoConnectionId,
         primaryEmail: row.primaryEmail,

@@ -726,6 +726,7 @@ async function applyUnheld(
   let classUid = 3001;
   let activityId = 99;
   let counts: Record<string, unknown> = {};
+  let deferredApiCredentialFeed: { patIds: string[]; botKeyIds: string[] } | null = null;
   switch (operation) {
     case 'unblock': {
       event = 'subject.unblocked';
@@ -818,8 +819,8 @@ async function applyUnheld(
       event = 'api_credentials.revoked';
       classUid = 6003;
       activityId = 4;
-      const pats = await revokePats(tx, subject, 'staff_api_reset');
-      let botKeys = 0;
+      const patIds = await revokePatsDeferred(tx, subject, 'staff_api_reset');
+      let botKeyIds: string[] = [];
       if (serviceAccount) {
         const revoked = await revokeBotKeysBoundToBotUser(
           tx,
@@ -827,17 +828,11 @@ async function applyUnheld(
           input.environment,
           input.reason
         );
-        botKeys = revoked.length;
-        if (revoked.length !== 0)
-          await tx.execute(sql`
-            INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
-            SELECT 'bot_key', id, now() + interval '15 minutes'
-            FROM unnest(${sql.param(revoked.map(row => row.id))}::text[]) AS ids(id)
-            ON CONFLICT (kind, subject_id) DO NOTHING
-          `);
+        botKeyIds = revoked.map(row => row.id);
       }
-      counts = { pats, botKeys };
-      changed = pats > 0 || botKeys > 0;
+      counts = { pats: patIds.length, botKeys: botKeyIds.length };
+      changed = patIds.length > 0 || botKeyIds.length > 0;
+      deferredApiCredentialFeed = { patIds, botKeyIds };
       break;
     }
   }
@@ -846,6 +841,36 @@ async function applyUnheld(
       .update(a)
       .set({ statusVersion: version })
       .where(and(target, sql`${a.statusVersion} < ${version}::bigint`));
+  }
+  const auditChanged = async () => {
+    if (changed) await audit(tx, input, event, classUid, activityId, counts);
+    else if (
+      account &&
+      !stale &&
+      (reason === 'access_block' || reason === 'access_unblock') &&
+      BigInt(account.version) < BigInt(version)
+    )
+      await audit(tx, input, 'subject.status_version_advanced', classUid, activityId, {});
+  };
+  if (deferredApiCredentialFeed !== null) {
+    await auditChanged();
+    const parts: SQL[] = [];
+    if (deferredApiCredentialFeed.patIds.length !== 0)
+      parts.push(sql`
+        SELECT 'pat'::uts.revocation_kind, id, now() + interval '15 minutes'
+        FROM unnest(${sql.param(deferredApiCredentialFeed.patIds)}::text[]) AS ids(id)
+      `);
+    if (deferredApiCredentialFeed.botKeyIds.length !== 0)
+      parts.push(sql`
+        SELECT 'bot_key'::uts.revocation_kind, id, now() + interval '15 minutes'
+        FROM unnest(${sql.param(deferredApiCredentialFeed.botKeyIds)}::text[]) AS ids(id)
+      `);
+    if (parts.length !== 0)
+      await tx.execute(sql`
+        INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+        ${sql.join(parts, sql` UNION ALL `)}
+        ON CONFLICT (kind, subject_id) DO NOTHING
+      `);
   }
   const feedEntries = await feedEntriesOfTransaction(tx);
   if (operation === 'end-browser-sessions') {
@@ -859,14 +884,7 @@ async function applyUnheld(
     await tx.delete(a).where(target);
     await tx.delete(credentialRemovalFences).where(eq(credentialRemovalFences.subject, subject));
   }
-  if (changed) await audit(tx, input, event, classUid, activityId, counts);
-  else if (
-    account &&
-    !stale &&
-    (reason === 'access_block' || reason === 'access_unblock') &&
-    BigInt(account.version) < BigInt(version)
-  )
-    await audit(tx, input, 'subject.status_version_advanced', classUid, activityId, {});
+  if (deferredApiCredentialFeed === null) await auditChanged();
   await recordOperation(tx, operationId, dbOperation, subject, sourceVersion, feedEntries);
   return { outcome: changed ? 'applied' : 'already_applied', feedEntries };
 }

@@ -164,6 +164,7 @@ export async function issueCode(
   }
   const delegatedServiceAccountId =
     client.kind === 'third_party' ? (input.serviceAccountId ?? null) : null;
+  if (delegatedServiceAccountId !== null) await lockSubjectShared(tx, delegatedServiceAccountId);
   const authorizationDetails =
     client.kind === 'third_party' ? (input.authorizationDetails ?? null) : null;
   const oidc = scopes.some(isOidcScope);
@@ -311,31 +312,36 @@ export async function exchangeCode(
   input: ExchangeCodeInput,
   authority: OrgAuthorityAnswer | null,
   personal: PersonalGrantSso = noPersonalGrantSso,
-  prefetched?: Pick<OrgBinding, 'accountId' | 'orgId'> | null
+  prefetched?: Pick<OrgBinding, 'accountId' | 'orgId' | 'serviceAccountId'> | null
 ): Promise<ExchangeResult> {
   const { binding, codeHash, clientId, grantId, refreshTokenHash } = input;
   const key = sql`${authorizationCodes.codeHash} = ${codeHash}`;
   let accountId: string;
   let orgId: string | null;
+  let serviceAccountId: string | null;
   if (prefetched !== undefined && prefetched !== null) {
     accountId = prefetched.accountId;
     orgId = prefetched.orgId;
+    serviceAccountId = prefetched.serviceAccountId ?? null;
   } else {
     const [identified] = await tx
       .select({
         accountId: authorizationCodes.accountId,
         orgId: authorizationCodes.orgId,
+        serviceAccountId: authorizationCodes.serviceAccountId,
       })
       .from(authorizationCodes)
       .where(key);
     if (!identified) return { outcome: 'invalid_grant', feedEntries: [] };
     accountId = identified.accountId;
     orgId = identified.orgId;
+    serviceAccountId = identified.serviceAccountId ?? null;
   }
-  // The reset holds the exclusive subject lock and sweeps issued codes; this statement takes the
-  // shared half first, so a code whose approval predates the reset cannot redeem after it and
-  // cannot be swept while it redeems.
+  // The reset holds the exclusive subject lock and sweeps issued codes; the membership removal
+  // holds the service account's exclusive subject lock and sweeps delegated state. Taking the
+  // shared half first keeps both statements from overtaking an in-flight redemption.
   await lockSubjectShared(tx, accountId);
+  if (serviceAccountId !== null) await lockSubjectShared(tx, serviceAccountId);
   const [row] = await tx
     .select({
       code: authorizationCodes,

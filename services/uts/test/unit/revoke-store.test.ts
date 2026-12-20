@@ -362,6 +362,12 @@ type RecordedQuery = {
   params: unknown[];
 };
 
+function compileWhere(condition: unknown): { sql: string; params: unknown[] } {
+  if (condition === undefined || condition === null) return { sql: '', params: [] };
+  const compiled = dialect.sqlToQuery(condition as SQL);
+  return { sql: compiled.sql, params: compiled.params as unknown[] };
+}
+
 function revokeEverythingTx() {
   const queries: RecordedQuery[] = [];
   const pendingGrantIds: string[] = [];
@@ -416,11 +422,13 @@ function revokeEverythingTx() {
   const update = (table: unknown) => {
     const name = String(getTableName(table as never));
     let hasReturning = false;
+    let where: unknown;
     const builder = {
       set() {
         return builder;
       },
-      where() {
+      where(condition: unknown) {
+        where = condition;
         return builder;
       },
       returning() {
@@ -431,7 +439,13 @@ function revokeEverythingTx() {
         onFulfilled?: (value: unknown) => Result,
         onRejected?: (reason: unknown) => unknown
       ) {
-        queries.push({ kind: 'update', table: name, text: '', params: [] });
+        const compiled = compileWhere(where);
+        queries.push({
+          kind: 'update',
+          table: name,
+          text: `update "uts"."${name}"${compiled.sql ? ` where ${compiled.sql}` : ''}`,
+          params: compiled.params,
+        });
         let value: unknown = hasReturning ? [] : { rowCount: 1 };
         if (name === 'personal_access_tokens' && hasReturning)
           value = [{ id: 'pat-1', hash: new Uint8Array(32) }];
@@ -457,12 +471,14 @@ function revokeEverythingTx() {
 
   const select = () => {
     let from = '';
+    let where: unknown;
     const builder = {
       from(table: unknown) {
         from = String(getTableName(table as never));
         return builder;
       },
-      where() {
+      where(condition: unknown) {
+        where = condition;
         return builder;
       },
       orderBy() {
@@ -475,13 +491,22 @@ function revokeEverythingTx() {
         return builder;
       },
       getSQL() {
-        return sql`(SELECT 1 FROM ${sql.identifier('uts')}.${sql.identifier(from)})`;
+        const condition = where as SQL | undefined;
+        return sql`(SELECT 1 FROM ${sql.identifier('uts')}.${sql.identifier(from)}${
+          condition === undefined ? sql`` : sql` WHERE ${condition}`
+        })`;
       },
       then<Result = unknown>(
         onFulfilled?: (value: Row[]) => Result,
         onRejected?: (reason: unknown) => unknown
       ) {
-        queries.push({ kind: 'select', table: from, text: '', params: [] });
+        const compiled = compileWhere(where);
+        queries.push({
+          kind: 'select',
+          table: from,
+          text: `select from "uts"."${from}"${compiled.sql ? ` where ${compiled.sql}` : ''}`,
+          params: compiled.params,
+        });
         const rows: Row[] = from === 'third_party_grant_families' ? [{ id: 'family-1' }] : [];
         return Promise.resolve(rows).then(onFulfilled, onRejected);
       },
@@ -491,15 +516,23 @@ function revokeEverythingTx() {
 
   const remove = (table: unknown) => {
     const name = String(getTableName(table as never));
+    let where: unknown;
     const builder = {
-      where() {
+      where(condition: unknown) {
+        where = condition;
         return builder;
       },
       then<Result = unknown>(
         onFulfilled?: (value: unknown) => Result,
         onRejected?: (reason: unknown) => unknown
       ) {
-        queries.push({ kind: 'delete', table: name, text: '', params: [] });
+        const compiled = compileWhere(where);
+        queries.push({
+          kind: 'delete',
+          table: name,
+          text: `delete from "uts"."${name}"${compiled.sql ? ` where ${compiled.sql}` : ''}`,
+          params: compiled.params,
+        });
         return Promise.resolve({ rowCount: 1 }).then(onFulfilled, onRejected);
       },
     };
@@ -714,12 +747,43 @@ describe('revokeEverything', () => {
       authorizationCodes: 1,
       consents: 1,
     });
+
+    const familyUpdate = queries.find(
+      query => query.kind === 'update' && query.table === 'third_party_grant_families'
+    );
+    expect(familyUpdate?.text).toMatch(/service_account_id/i);
+    expect(familyUpdate?.text).not.toMatch(/"account_id"/i);
+    expect(familyUpdate?.params).toContain(subject);
+
+    const codeDelete = queries.find(
+      query => query.kind === 'delete' && query.table === 'authorization_codes'
+    );
+    expect(codeDelete?.text).toMatch(/where/i);
+    expect(codeDelete?.text).toMatch(/service_account_id/i);
+    expect(codeDelete?.text).toMatch(/status/i);
+    expect(codeDelete?.text).not.toMatch(/"account_id"/i);
+    expect(codeDelete?.params).toContain(subject);
+
+    const consentUpdate = queries.find(
+      query => query.kind === 'update' && query.table === 'third_party_consents'
+    );
+    expect(consentUpdate?.text).toMatch(/where/i);
+    expect(consentUpdate?.text).toMatch(/service_account_id/i);
+    expect(consentUpdate?.text).toMatch(/status/i);
+    expect(consentUpdate?.text).not.toMatch(/"account_id"/i);
+    expect(consentUpdate?.params).toContain(subject);
+
     expect(
       queries.some(query => query.kind === 'update' && query.table === 'oidc_trust_policies')
     ).toBe(true);
-    expect(queries.some(query => query.kind === 'update' && query.table === 'org_bot_keys')).toBe(
-      true
+    const boundKeyUpdate = queries.find(
+      query =>
+        query.kind === 'update' &&
+        query.table === 'org_bot_keys' &&
+        /bot_user_id"\s*=/i.test(query.text) &&
+        !/created_by/i.test(query.text)
     );
+    expect(boundKeyUpdate?.params).toContain(subject);
     const auditJson = queries
       .filter(query => query.kind === 'execute' && /audit_events/i.test(query.text))
       .flatMap(query => query.params)
@@ -729,9 +793,61 @@ describe('revokeEverything', () => {
 
     const batch = queries.find(isExplicitFeedBatch);
     expect(batch?.text).toContain("'grant'");
+    expect(batch?.text).toContain("'third_party_family'");
     expect(batch?.text).toContain("'bot_key'");
     expect(JSON.stringify(batch?.params)).toContain('policy-1');
+    expect(JSON.stringify(batch?.params)).toContain('family-1');
     expect(JSON.stringify(batch?.params)).toContain('key-1');
+  });
+
+  it('writes deferred pat and bot_key feed entries after the audit for revoke-api-credentials', async () => {
+    const { tx, queries } = revokeEverythingTx();
+    const subject = 'bot-sa-22222222-2222-4222-8222-222222222222';
+
+    await applySubjectOperation(tx, {
+      environment: 'development',
+      workload: 'web',
+      operation: 'revoke-api-credentials',
+      reason: 'staff_api_reset',
+      actor: 'admin-1',
+      subject,
+      sourceVersion: 1,
+      operationId: '33333333-3333-4333-8333-333333333333',
+    });
+
+    const auditIndex = queries.findIndex(
+      query =>
+        query.kind === 'execute' &&
+        /insert\s+into\s+"uts"\."audit_events"/i.test(query.text) &&
+        query.params.some(
+          param => typeof param === 'string' && param === 'ai.kilo.uts.api_credentials.revoked'
+        )
+    );
+    expect(auditIndex).toBeGreaterThan(-1);
+    const feedIndex = queries.findIndex(
+      query =>
+        query.kind === 'execute' &&
+        /insert\s+into\s+"uts"\."revocations"/i.test(query.text) &&
+        /union all/i.test(query.text)
+    );
+    expect(feedIndex).toBeGreaterThan(auditIndex);
+    expect(
+      queries
+        .slice(0, auditIndex)
+        .some(
+          query =>
+            query.kind === 'execute' && /insert\s+into\s+"uts"\."revocations"/i.test(query.text)
+        )
+    ).toBe(false);
+    const feed = queries[feedIndex];
+    expect(feed?.text).toContain("'pat'");
+    expect(feed?.text).toContain("'bot_key'");
+    expect(JSON.stringify(feed?.params)).toContain('pat-1');
+    expect(JSON.stringify(feed?.params)).toContain('key-1');
+    const feedReadIndex = queries.findIndex(
+      query => query.kind === 'select' && query.table === 'revocations'
+    );
+    expect(feedReadIndex).toBeGreaterThan(feedIndex);
   });
 });
 
@@ -756,9 +872,15 @@ describe('applySubjectOperation for managed service accounts', () => {
     expect(
       queries.some(query => query.kind === 'update' && query.table === 'oidc_trust_policies')
     ).toBe(true);
-    expect(queries.some(query => query.kind === 'update' && query.table === 'org_bot_keys')).toBe(
-      true
+    const boundKeyUpdate = queries.find(
+      query =>
+        query.kind === 'update' &&
+        query.table === 'org_bot_keys' &&
+        /bot_user_id"\s*=/i.test(query.text) &&
+        !/created_by/i.test(query.text)
     );
+    expect(boundKeyUpdate?.text).toMatch(/where/i);
+    expect(boundKeyUpdate?.params).toContain(subject);
     const auditParams = queries
       .filter(query => query.kind === 'execute' && /audit_events/i.test(query.text))
       .flatMap(query => query.params)
@@ -793,9 +915,15 @@ describe('applySubjectOperation for managed service accounts', () => {
     });
 
     expect(result.outcome).toBe('applied');
-    expect(queries.some(query => query.kind === 'update' && query.table === 'org_bot_keys')).toBe(
-      true
+    const boundKeyUpdate = queries.find(
+      query =>
+        query.kind === 'update' &&
+        query.table === 'org_bot_keys' &&
+        /bot_user_id"\s*=/i.test(query.text) &&
+        !/created_by/i.test(query.text)
     );
+    expect(boundKeyUpdate?.text).toMatch(/where/i);
+    expect(boundKeyUpdate?.params).toContain(subject);
     const auditParams = queries
       .filter(query => query.kind === 'execute' && /audit_events/i.test(query.text))
       .flatMap(query => query.params)

@@ -22,7 +22,11 @@ import { StatementFeedEntriesSchema } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
 import { tierBChecks } from '../signin/gates-store';
 import { type OrgAuthority, proofMatches } from '../sso-authority/ports';
-import { lockAccount, lockOrganizationAuthorityShared } from '../subjects/authority-locks';
+import {
+  lockAccount,
+  lockOrganizationAuthorityShared,
+  lockSubjectShared,
+} from '../subjects/authority-locks';
 import { assertMembershipAuthorityFence, originalConnectionLive } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accountSession, lockAccountSession, type CredentialHolder } from './credential-reads';
@@ -283,7 +287,8 @@ export async function createBotKey(
   authority: OrgAuthority | null,
   sessionSso?: OrgAuthority | null,
   authorityVersion?: number,
-  botMembershipOk = true
+  botMembershipOk = true,
+  botAuthorityVersion?: number
 ): Promise<CreateBotKeyResult> {
   validateLifetime(input.lifetimeDays);
   const { accountId, orgId, name, tokenHash, lastFour, scope, lifetimeDays } = input;
@@ -318,6 +323,10 @@ export async function createBotKey(
     return { outcome: 'gate_required' };
   }
   if (!botMembershipOk) return { outcome: 'bot_user_not_found' };
+  if (input.botUserId) {
+    await lockSubjectShared(tx, input.botUserId);
+    await assertMembershipAuthorityFence(tx, input.botUserId, botAuthorityVersion);
+  }
   await tx.execute(
     sql`select pg_advisory_xact_lock(hashtextextended('uts.org_bot_keys:' || ${orgId}::uuid::text, 0))`
   );
@@ -580,7 +589,8 @@ export async function createOidcPolicy(
   authority: OrgAuthority | null,
   sessionSso?: OrgAuthority | null,
   authorityVersion?: number,
-  botMembershipOk = true
+  botMembershipOk = true,
+  botAuthorityVersion?: number
 ): Promise<CreateOidcPolicyResult> {
   const { accountId, orgId } = input;
   await lockOrganizationAuthorityShared(tx, orgId);
@@ -625,6 +635,8 @@ export async function createOidcPolicy(
     maxTtlSeconds: input.maxTtlSeconds,
     createdBy: accountId,
   });
+  await lockSubjectShared(tx, input.botUserId);
+  await assertMembershipAuthorityFence(tx, input.botUserId, botAuthorityVersion);
   const gatePassId = await insertPass(tx, accountId, held, 'oidc_policy_create', checks);
   const policy = await createOidcTrustPolicy(tx, { ...prepared, gatePassId });
   await recordOidcPolicyCreated(tx, input, held, policy, gatePassId, checks);

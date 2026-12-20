@@ -128,7 +128,7 @@ function exchangeDatabase() {
     const text = query.text.toLowerCase();
     if (text.includes('pg_advisory_xact_lock_shared')) return [];
     if (text.includes('for update')) return [];
-    if (text.includes('authorization_codes')) return [[ACCOUNT_ID, ORG_ID]];
+    if (text.includes('authorization_codes')) return [[ACCOUNT_ID, ORG_ID, null]];
     throw new Error(`Unexpected query: ${query.text}`);
   });
 }
@@ -206,7 +206,7 @@ describe('identityStoreGrants.exchangeCode prefetch', () => {
       const text = query.text.toLowerCase();
       if (text.includes('pg_advisory_xact_lock_shared')) return [];
       if (text.includes('inner join') && text.includes('authorization_codes'))
-        return [[ACCOUNT_ID, null, [], null, null]];
+        return [[ACCOUNT_ID, null, null, [], null, null]];
       if (text.includes('for update')) return [];
       throw new Error(`Unexpected query: ${query.text}`);
     });

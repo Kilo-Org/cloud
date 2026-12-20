@@ -4,17 +4,13 @@ import { is } from 'drizzle-orm';
 import { IndexedColumn, PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
 import type pg from 'pg';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  DRIZZLE_DIR,
-  applyMigrations,
-  loadMigrations,
-  type Migration,
-} from '../../scripts/migrator';
+import { DRIZZLE_DIR, applyMigrations, loadMigrations } from '../../scripts/migrator';
 import type * as ClientModule from '../../src/db/client';
 import { IdentityStore } from '../../src/db/client';
 import { signInMethods } from '../../src/db/tables';
 import type { SsfTransmitter } from '../../src/ssf/config';
 import { lookupSsfAccounts } from '../../src/ssf/store';
+import { fakeMigrationClient, loadDrizzleMigration } from '../migration-support';
 
 const INDEX = 'sign_in_methods_provider_verified_email_idx';
 const INDEX_QUALIFIED = `"uts"."${INDEX}"`;
@@ -29,7 +25,6 @@ vi.mock('../../src/db/client', async importOriginal => {
   return { ...actual, withIdentityStore: dbClient.withIdentityStore };
 });
 
-type RecordedQuery = { text: string; values?: unknown[] };
 type Query = { text: string; values: readonly unknown[] };
 
 function fakeClient(respond: (query: Query) => unknown[][] = () => []) {
@@ -52,55 +47,8 @@ function fakeClient(respond: (query: Query) => unknown[][] = () => []) {
   return { client: client as unknown as pg.Client, queries };
 }
 
-type MigratorClient = {
-  client: pg.Client;
-  queries: RecordedQuery[];
-  applied: { name: string; checksum: string }[];
-};
-
-function fakeMigrationClient(
-  options: { valid?: Record<string, boolean>; failOnCreate?: boolean } = {}
-): MigratorClient {
-  const queries: RecordedQuery[] = [];
-  const applied: { name: string; checksum: string }[] = [];
-  const valid = new Map(Object.entries(options.valid ?? {}));
-  const query = async (
-    config: string | { text: string; values?: unknown[] },
-    values?: unknown[]
-  ) => {
-    const text = typeof config === 'string' ? config : config.text;
-    const params = typeof config === 'string' ? values : config.values;
-    queries.push({ text, values: params });
-    if (text.includes("to_regclass('uts_migrations.applied')")) {
-      return { rows: [{ present: true }] };
-    }
-    if (text.startsWith('SELECT name, checksum FROM uts_migrations.applied')) {
-      return { rows: applied.map(row => ({ ...row })) };
-    }
-    if (text.includes('FROM pg_catalog.pg_index')) {
-      const key = params?.[0] as string;
-      const value = valid.get(key);
-      return { rows: value === undefined ? [] : [{ valid: value }] };
-    }
-    if (text.startsWith('INSERT INTO uts_migrations.applied')) {
-      applied.push({ name: params?.[0] as string, checksum: params?.[1] as string });
-      return { rows: [] };
-    }
-    if (options.failOnCreate && text.startsWith('CREATE INDEX CONCURRENTLY')) {
-      throw new Error('interrupted index build');
-    }
-    return { rows: [] };
-  };
-  return { client: { query } as unknown as pg.Client, queries, applied };
-}
-
-async function migration0138(): Promise<Migration> {
-  const migrations = await loadMigrations();
-  const migration = migrations.find(({ name }) =>
-    name.startsWith('drizzle/0138_sign_in_methods_provider_verified_email_idx.sql')
-  );
-  if (!migration) throw new Error('0138 migration is missing from the Drizzle manifest');
-  return migration;
+async function migration0138() {
+  return await loadDrizzleMigration('0138_sign_in_methods_provider_verified_email_idx.sql');
 }
 
 function subject(

@@ -3,6 +3,8 @@ import {
   UTS_NOTICE_ATTEMPT_OUTCOMES,
   UTS_NOTICE_DELIVERY_MAX_ROUNDS,
   UTS_NOTICE_KINDS,
+  UTS_OAUTH_PROVIDER_DISPLAY_NAMES,
+  UTS_OAUTH_PROVIDERS,
 } from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { describe, expect, it } from 'vitest';
@@ -218,6 +220,41 @@ describe('notice kinds', () => {
       )[0];
     expect(line('github')).toBe('GitHub sign-in was removed on your Kilo account.');
     expect(line('toString')).toBe('A sign-in method was removed on your Kilo account.');
+    expect(line('constructor')).toBe('A sign-in method was removed on your Kilo account.');
+  });
+
+  it('derives OAuth sign-in method names from the shared provider display names', () => {
+    const line = (details: Record<string, unknown>) =>
+      renderNotice('sign_in_method_changed', details, CREATED_AT).text.split('\n')[0];
+    for (const provider of UTS_OAUTH_PROVIDERS) {
+      const displayName = UTS_OAUTH_PROVIDER_DISPLAY_NAMES[provider];
+      const expected =
+        provider === 'apple' ? `Sign in with ${displayName}` : `${displayName} sign-in`;
+      expect(line({ method: provider, change: 'added' })).toBe(
+        `${expected} was added on your Kilo account.`
+      );
+    }
+    expect(line({ method: 'openai', change: 'added' })).toBe(
+      'ChatGPT sign-in was added on your Kilo account.'
+    );
+    expect(line({ method: 'anthropic', change: 'removed' })).toBe(
+      'Claude sign-in was removed on your Kilo account.'
+    );
+    expect(line({ method: 'passkey', change: 'added' })).toBe(
+      'A passkey was added on your Kilo account.'
+    );
+    expect(line({ method: 'workos', change: 'added' })).toBe(
+      'Single sign-on was added on your Kilo account.'
+    );
+    expect(line({ method: 'email', change: 'added' })).toBe(
+      'Email sign-in was added on your Kilo account.'
+    );
+    expect(line({ change: 'added' })).toBe(
+      'A passkey or sign-in method was added on your Kilo account.'
+    );
+    expect(line({ method: 'unknown', change: 'added' })).toBe(
+      'A sign-in method was added on your Kilo account.'
+    );
   });
 
   it('says a change came from Kilo support without naming anyone', () => {

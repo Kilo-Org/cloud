@@ -1,4 +1,8 @@
-import { UTS_BOT_KEY_FLAGGED_GRACE_DAYS } from '@kilocode/uts-contracts';
+import {
+  UTS_BOT_KEY_FLAGGED_GRACE_DAYS,
+  UTS_OAUTH_PROVIDER_DISPLAY_NAMES,
+  type UtsOAuthProvider,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { noticeKind } from '../db/tables';
 import { emailHtml } from './email-layout';
@@ -103,21 +107,15 @@ export function placeName(value: string): string {
     .trim();
 }
 
-/** The closed names of sign-in methods a notice can mention; any other value reads generically. */
-const METHOD_NAMES: Readonly<Record<string, string>> = Object.freeze({
-  passkey: 'A passkey',
-  google: 'Google sign-in',
-  openai: 'OpenAI sign-in',
-  anthropic: 'Anthropic sign-in',
-  anaconda: 'Anaconda sign-in',
-  apple: 'Sign in with Apple',
-  github: 'GitHub sign-in',
-  gitlab: 'GitLab sign-in',
-  discord: 'Discord sign-in',
-  linkedin: 'LinkedIn sign-in',
-  workos: 'Single sign-on',
-  email: 'Email sign-in',
-});
+function methodName(method: string): string {
+  if (method === 'passkey') return 'A passkey';
+  if (method === 'workos') return 'Single sign-on';
+  if (method === 'email') return 'Email sign-in';
+  if (!Object.hasOwn(UTS_OAUTH_PROVIDER_DISPLAY_NAMES, method)) return 'A sign-in method';
+  const provider = method as UtsOAuthProvider;
+  const name = UTS_OAUTH_PROVIDER_DISPLAY_NAMES[provider];
+  return provider === 'apple' ? `Sign in with ${name}` : `${name} sign-in`;
+}
 
 function what(kind: NoticeKind, details: NoticeDetails): { title: string; line: string } {
   const by = details.actor === 'support' ? ' by Kilo support' : '';
@@ -130,9 +128,7 @@ function what(kind: NoticeKind, details: NoticeDetails): { title: string; line: 
     case 'sign_in_method_changed': {
       let method = 'A passkey or sign-in method';
       if (details.method !== undefined) {
-        method = Object.hasOwn(METHOD_NAMES, details.method)
-          ? METHOD_NAMES[details.method]
-          : 'A sign-in method';
+        method = methodName(details.method);
       }
       const change = details.change === undefined ? 'added or removed' : details.change;
       return {

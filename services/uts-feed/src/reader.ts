@@ -50,7 +50,7 @@ export async function readerJwks(
   ctx: ExecutionContext,
   withIncompleteSigners = false
 ): Promise<FeedReaderJwks> {
-  const read = await serveKeySet(env.UTS_MINT, readConfig(env), ctx);
+  const read = await serveKeySet(env.UTS_MINT, readConfig(env), ctx, 'rpc');
   if (read.status !== 'ok') {
     return { status: 'unavailable', retryAfterSeconds: KEY_SET_READ_GUARD_MS / 1000 };
   }
@@ -333,7 +333,8 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
       readConfig(this.env),
       this.ctx,
       undefined,
-      admission.caller
+      admission.caller,
+      'rpc'
     );
     return read.status === 'ok'
       ? {

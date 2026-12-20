@@ -312,6 +312,16 @@ describe('redactSecretValues', () => {
       'GET /verify?confirm_code=[Filtered]&page=2',
     ],
     [
+      'a confirm_code parameter with trailing punctuation',
+      'GET /verify?confirm_code=123456.&page=2',
+      'GET /verify?confirm_code=[Filtered].&page=2',
+    ],
+    [
+      'a confirm_code parameter with encoded trailing punctuation',
+      'GET /verify?confirm_code=123456%2E&page=2',
+      'GET /verify?confirm_code=[Filtered]&page=2',
+    ],
+    [
       'a percent-encoded verification_code parameter',
       'GET /verify?verification_code=%31%32%33%34%35%36',
       'GET /verify?verification_code=[Filtered]',
@@ -325,6 +335,11 @@ describe('redactSecretValues', () => {
       'an unquoted *code header value',
       'x-verification-code: 654321 rejected',
       'x-verification-code: [Filtered] rejected',
+    ],
+    [
+      'an unquoted *code header value with trailing punctuation',
+      'x-verification-code: 654321) rejected',
+      'x-verification-code: [Filtered]) rejected',
     ],
     [
       'a header line in error text',
@@ -471,6 +486,8 @@ describe('redactSecretValues', () => {
     '{"code":"invalid_grant","error_code":"rate_limited","status":429}',
     'Error: request failed after retries statusCode: 404',
     'x-error-code: 123456 rejected',
+    'x-error-code: 123456) rejected',
+    'GET /verify?error_code=123456.',
     'GET /verify?verification_code=invalid_grant',
     'sk_live_short',
     '{"code":"1113","message":"insufficient balance"}',

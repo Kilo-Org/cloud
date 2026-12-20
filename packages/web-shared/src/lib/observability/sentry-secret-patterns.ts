@@ -122,6 +122,10 @@ const OPAQUE_TOKEN = /^[A-Za-z0-9_.+/=~-]{20,}$/;
 const CODE_SUFFIX = /code$/i;
 // `errorCode`, `statusCode`, `exitCode`: diagnostic codes, never credentials.
 const DIAGNOSTIC_CODE_QUALIFIERS = new Set(['error', 'status', 'exit']);
+// Free-text captures keep sentence punctuation after a value; it is not part of
+// the value for the shape check and stays readable in the output.
+const TRAILING_PUNCTUATION = /[.,;:!?)\]}>]/;
+const CLOSING_BRACKET_OPENER: Record<string, string> = { ')': '(', ']': '[', '}': '{' };
 
 // Names that carry a credential only as a parameter, matched whole: `key` is a
 // Google API key, `code` an OAuth or one-time code, `sig` a signed-URL signature.
@@ -238,6 +242,18 @@ function decodedParameterValue(value: string): string {
   }
 }
 
+function splitTrailingPunctuation(value: string): [string, string] {
+  let end = value.length;
+  while (end > 0 && TRAILING_PUNCTUATION.test(value[end - 1])) {
+    const opener = CLOSING_BRACKET_OPENER[value[end - 1]];
+    if (opener !== undefined && value.lastIndexOf(opener, end - 2) !== -1) {
+      break;
+    }
+    end--;
+  }
+  return [value.slice(0, end), value.slice(end)];
+}
+
 function redactSensitiveParameter(
   match: string,
   prefix: string,
@@ -245,12 +261,22 @@ function redactSensitiveParameter(
   separator: string,
   value: string
 ): string {
-  const sensitive =
-    value.length > 0 &&
-    (SENSITIVE_PARAMETER_NAMES.has(name.toLowerCase()) ||
-      ((SENSITIVE_NAME_HINT.test(name) || CODE_SUFFIX.test(name)) &&
-        isSensitiveEntry(name, decodedParameterValue(value))));
-  return sensitive ? `${prefix}${name}${separator}${FILTERED_VALUE}` : match;
+  if (value.length === 0) {
+    return match;
+  }
+  if (SENSITIVE_PARAMETER_NAMES.has(name.toLowerCase())) {
+    const [, punctuation] = splitTrailingPunctuation(value);
+    return `${prefix}${name}${separator}${FILTERED_VALUE}${punctuation}`;
+  }
+  if (!SENSITIVE_NAME_HINT.test(name) && !CODE_SUFFIX.test(name)) {
+    return match;
+  }
+  const [shape] = splitTrailingPunctuation(decodedParameterValue(value));
+  if (!isSensitiveEntry(name, shape)) {
+    return match;
+  }
+  const [, punctuation] = splitTrailingPunctuation(value);
+  return `${prefix}${name}${separator}${FILTERED_VALUE}${punctuation}`;
 }
 
 function redactSensitiveJsonPair(
@@ -324,10 +350,15 @@ function redactSensitiveHeaderLine(
     return `${prefix}${authName}${authSeparator}${keptScheme}${FILTERED_VALUE}`;
   }
   const value = quoted ?? unquoted ?? '';
-  if (name === undefined || value.length === 0 || !isSensitiveEntry(name, value)) {
+  if (name === undefined || value.length === 0) {
     return match;
   }
-  const filtered = quoted === undefined ? FILTERED_VALUE : `"${FILTERED_VALUE}"`;
+  const [shape, punctuation] =
+    quoted === undefined ? splitTrailingPunctuation(value) : ([value, ''] as const);
+  if (!isSensitiveEntry(name, shape)) {
+    return match;
+  }
+  const filtered = quoted === undefined ? `${FILTERED_VALUE}${punctuation}` : `"${FILTERED_VALUE}"`;
   return `${prefix}${name}${separator}${scheme ?? ''}${filtered}`;
 }
 

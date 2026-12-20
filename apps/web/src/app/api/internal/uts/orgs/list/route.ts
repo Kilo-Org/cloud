@@ -13,6 +13,7 @@ import {
   UTS_SIGNIN_ADMISSION_EXPLICIT,
   UTS_SIGNIN_ADMISSION_HEADER,
   UtsOrgsListRequestSchema,
+  isServiceAccountUserId,
   utsOrganizationDisplayName,
   type UtsOrgServiceAccount,
   type UtsOrgsListItem,
@@ -84,7 +85,7 @@ async function listOrganizations(
           pendingWorkosInvite: false,
         };
       }
-      if (user.is_bot && appUserId.startsWith('bot-sa-')) {
+      if (user.is_bot && isServiceAccountUserId(appUserId)) {
         const [sa] = await tx
           .select({ status: organization_service_accounts.status })
           .from(organization_service_accounts)

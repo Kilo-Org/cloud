@@ -5,6 +5,7 @@ import {
   UTS_OIDC_DEFAULT_TTL_SECONDS,
   UTS_OIDC_MAX_TTL_SECONDS,
   UTS_OIDC_MIN_TTL_SECONDS,
+  isServiceAccountUserId,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { auditClientId, writeAuditEvent } from '../audit/write';
@@ -136,7 +137,7 @@ export async function listActiveOidcPoliciesForBot(
   store: IdentityStore,
   botUserId: string
 ): Promise<StoredOidcTrustPolicy[]> {
-  if (!botUserId.startsWith('bot-sa-')) return [];
+  if (!isServiceAccountUserId(botUserId)) return [];
   const rows = await store.drizzle(db =>
     db
       .select()
@@ -181,7 +182,7 @@ export async function exchangeWorkloadOidcDelegated(
   return await store.transaction(async tx => {
     await lockSubjectShared(tx, input.botUserId);
     let refusal: 'invalid_grant' | 'invalid_scope' | undefined;
-    if (!input.botUserId.startsWith('bot-sa-') || !input.serviceAccountActive) {
+    if (!isServiceAccountUserId(input.botUserId) || !input.serviceAccountActive) {
       refusal = 'invalid_grant';
     } else {
       const [policyRow] = await tx
@@ -303,7 +304,7 @@ export async function createOidcTrustPolicy(
   store: IdentityStore,
   input: CreateOidcTrustPolicyInput
 ): Promise<StoredOidcTrustPolicy> {
-  if (!input.botUserId.startsWith('bot-sa-')) {
+  if (!isServiceAccountUserId(input.botUserId)) {
     throw new Error('OIDC trust policies can only be attached to managed service accounts');
   }
   const rawIssuer = input.issuer.trim();

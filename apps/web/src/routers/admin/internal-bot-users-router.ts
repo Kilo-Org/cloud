@@ -12,6 +12,8 @@ import {
   FixedInternalBotInputSchema,
   GATEWAY_CI_BOT_SLUGS,
   type GatewayCiBot,
+  INTERNAL_BOT_SLUG_PATTERN,
+  INTERNAL_BOT_USER_ID_PATTERN,
   InternalBotAccountResponseSchema,
   isEnsurableInternalBotAccount,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
@@ -34,12 +36,7 @@ import {
   InternalBotUnusableError,
   listInternalBotUsers,
 } from '@/lib/bot-users/bot-user-service';
-import {
-  CI_BOT_DEFAULT_DAILY_LIMIT_USD,
-  CI_BOTS,
-  INTERNAL_BOT_SLUG_PATTERN,
-  INTERNAL_BOT_USER_ID_PREFIX,
-} from '@/lib/bot-users/types';
+import { CI_BOT_DEFAULT_DAILY_LIMIT_USD, CI_BOTS } from '@/lib/bot-users/types';
 import {
   createRetiredInternalBotBlockedReason,
   isRetiredInternalBotBlockedReason,
@@ -76,7 +73,7 @@ export const RemoveInternalBotUserInputSchema = z.strictObject({
   userId: z
     .string()
     .regex(
-      new RegExp(`^${INTERNAL_BOT_USER_ID_PREFIX}[a-z0-9][a-z0-9-]{0,40}$`),
+      INTERNAL_BOT_USER_ID_PATTERN,
       'User id must be an internal bot id (bot-internal-<slug>)'
     ),
   reason: z.string().trim().min(1).max(200).optional(),

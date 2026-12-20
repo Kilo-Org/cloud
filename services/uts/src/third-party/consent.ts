@@ -7,6 +7,7 @@ import {
   UTS_SIGNIN_CHOICE_PARAM,
   type UtsAuthorizationDetail,
   isPreregisteredThirdPartyClientId,
+  isServiceAccountUserId,
 } from '@kilocode/uts-contracts';
 import { IdentityStoreError } from '../db/client';
 import {
@@ -521,8 +522,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     let serviceAccountId: string | null = null;
     if (rawSa.length > 0) {
       const isCreateRequest = rawSa === '__create__';
-      const isCanonicalSa =
-        /^bot-sa-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(rawSa);
+      const isCanonicalSa = isServiceAccountUserId(rawSa);
       const isInferenceOnly =
         pending.scopes.length === 1 && pending.scopes[0] === KILO_GATEWAY_INFERENCE_SCOPE;
       if (

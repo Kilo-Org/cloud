@@ -1,4 +1,8 @@
-import { UTS_ID_JAG_JWT_TYPE, type UtsEnvironment } from '@kilocode/uts-contracts';
+import {
+  UTS_ID_JAG_JWT_TYPE,
+  isServiceAccountUserId,
+  type UtsEnvironment,
+} from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 import type { IdentityStore } from '../db/client';
@@ -104,7 +108,7 @@ export async function exchangeIdJagAssertion(params: {
 }): Promise<WorkloadOidcMintResult | WorkloadOidcMintError> {
   const { store, utsIssuer, environment, request } = params;
 
-  if (!request.clientId.startsWith('bot-sa-')) {
+  if (!isServiceAccountUserId(request.clientId)) {
     return refusal('invalid_grant', 'client_id must be a managed service account ID');
   }
   const explicitScope = request.scope?.trim();

@@ -8,6 +8,7 @@ import {
   UTS_JWT_TOKEN_TYPE_URN,
   UTS_OIDC_MIN_TTL_SECONDS,
   audienceOfScope,
+  isServiceAccountUserId,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import type { IdentityStore } from '../db/client';
@@ -174,7 +175,7 @@ export async function exchangeWorkloadOidcToken(params: {
     };
   }
 
-  if (!request.serviceAccountId.startsWith('bot-sa-')) {
+  if (!isServiceAccountUserId(request.serviceAccountId)) {
     return {
       ok: false,
       status: 400,

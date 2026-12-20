@@ -2,6 +2,7 @@ import {
   UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
   UTS_CLIENT_AUTHENTICATION_JWT_TYPE,
   UTS_ID_JAG_JWT_TYPE,
+  isServiceAccountUserId,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
@@ -155,7 +156,7 @@ export async function exchangeClientCredentialsAssertion(params: {
   // RFC 7523 §3: `sub` must identify the client itself (`bot-sa-*`); when `client_id` is also sent
   // in the form body, both must name the exact same managed service account.
   const serviceAccountId = request.clientId?.trim() || unverified.data.sub;
-  if (!serviceAccountId.startsWith('bot-sa-')) {
+  if (!isServiceAccountUserId(serviceAccountId)) {
     return refusal(401, 'invalid_client', 'client_id must be a managed service account ID');
   }
   if (unverified.data.sub !== serviceAccountId) {

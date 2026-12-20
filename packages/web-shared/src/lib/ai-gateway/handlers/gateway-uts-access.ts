@@ -15,6 +15,7 @@ import {
   KILO_GATEWAY_PROFILE_READ_SCOPE,
   KILO_WEB_CLIENT_ID,
   KWF_INFERENCE_GRANTS,
+  isServiceAccountUserId,
   matchesInternalBotGrant,
   UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_RUNTIME_DELEGATION_ACTOR,
@@ -464,7 +465,7 @@ export async function decideGatewayUtsAccess(
     actor === null &&
     clientId === 'workload-oidc' &&
     org !== null &&
-    subject.startsWith('bot-sa-') &&
+    isServiceAccountUserId(subject) &&
     scopeEntry &&
     claims.exp - claims.iat <= scopeEntry.maxLifetimeSeconds
   ) {

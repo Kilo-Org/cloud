@@ -3,6 +3,12 @@ import {
   STS_UTS_CI_BOT_ACCOUNT_PROVISION,
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
+import {
+  INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+  internalBotUserEmail,
+  internalBotUserId,
+  UTS_BOT_ACCOUNT_PATTERN,
+} from './bot-identities';
 import { GATEWAY_CI_BOT_SLUGS, isGatewayCiBotAccountId } from './ci';
 import { UtsAudienceSchema, UtsScopeSchema, type UtsAccessTokenClaims } from './token';
 
@@ -41,15 +47,13 @@ export const UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS = 3600;
 export const BOUNCER_WATCH_BOT = {
   workload: 'bouncer-watch',
   userId: 'bot-internal-bouncer-watch',
-  organizationId: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
+  organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
 } as const;
 
 export const KWF_INTERNAL_BOT_SLUGS = ['kwf-scanner', 'kwf-fixer', 'kwf-publisher'] as const;
 
 const fixedInternalBotSlugs = ['bouncer-watch', 'benchmark', ...KWF_INTERNAL_BOT_SLUGS] as const;
 export const FixedInternalBotInputSchema = z.strictObject({ bot: z.enum(fixedInternalBotSlugs) });
-
-const INTERNAL_BOT_PAYER_ORGANIZATION_ID = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
 
 export const KWF_INFERENCE_GRANTS: readonly InternalBotGrant[] = [
   {
@@ -80,8 +84,8 @@ export const KWF_INFERENCE_GRANTS: readonly InternalBotGrant[] = [
 
 export function ensurableInternalBotAccount(bot: EnsurableInternalBot) {
   return {
-    userId: `bot-internal-${bot}`,
-    email: `${bot}-internal-bot@kilocode.internal`,
+    userId: internalBotUserId(bot),
+    email: internalBotUserEmail(bot),
     organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
   } as const;
 }
@@ -159,11 +163,7 @@ export type InternalBotAccountResponse = z.infer<typeof InternalBotAccountRespon
  * letter or digit; or a per-organization webhook or CI bot with the organization's lower-case UUID.
  * A policy names the whole account string, never a prefix.
  */
-export const UtsBotAccountSchema = z
-  .string()
-  .regex(
-    /^(?:bot-internal-[a-z0-9][a-z0-9-]{0,40}|bot-(?:webhook|ci)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/
-  );
+export const UtsBotAccountSchema = z.string().regex(UTS_BOT_ACCOUNT_PATTERN);
 
 export const BotTokenRequestSchema = z.strictObject({
   account: UtsBotAccountSchema,

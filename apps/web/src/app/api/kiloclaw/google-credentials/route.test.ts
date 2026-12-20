@@ -17,9 +17,18 @@ import * as handlers from './route';
 
 jest.mock('@/lib/gcp/kms-envelope', () => ({ createWebKmsEnvelopeSealer: jest.fn() }));
 
-const mockGetStatus = jest.fn<KiloClawStatusReader['getStatus']>();
-const mockUpdate = jest.fn<KiloClawInternalClient['updateGoogleCredentials']>();
-const mockSeal = jest.fn<WebKmsEnvelopeSealer['seal']>();
+const mockGetStatus = jest.fn<
+  ReturnType<KiloClawStatusReader['getStatus']>,
+  Parameters<KiloClawStatusReader['getStatus']>
+>();
+const mockUpdate = jest.fn<
+  ReturnType<KiloClawInternalClient['updateGoogleCredentials']>,
+  Parameters<KiloClawInternalClient['updateGoogleCredentials']>
+>();
+const mockSeal = jest.fn<
+  ReturnType<WebKmsEnvelopeSealer['seal']>,
+  Parameters<WebKmsEnvelopeSealer['seal']>
+>();
 
 jest.mock('@/lib/kiloclaw/kiloclaw-internal-client', () => ({
   KiloClawApiError: jest.requireActual<typeof import('@/lib/kiloclaw/kiloclaw-internal-client')>(

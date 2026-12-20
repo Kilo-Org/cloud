@@ -135,6 +135,38 @@ describe('IdentityStore transaction statement timeout', () => {
     expect(recorded.filter(text => text.includes('SET LOCAL'))).toHaveLength(2);
   });
 
+  it('batches a custom lock timeout into BEGIN and rejects invalid values', async () => {
+    const recorded: string[] = [];
+    const client = {
+      query: async (arg: unknown) => {
+        const text = typeof arg === 'string' ? arg : (arg as { text: string }).text;
+        recorded.push(text);
+        return {
+          rows: [],
+          fields: [],
+          rowCount: 0,
+          command: text === 'COMMIT' ? 'COMMIT' : 'BEGIN',
+        };
+      },
+    };
+    const store = new IdentityStore(client as unknown as pg.Client);
+
+    for (const invalid of [0, -1, 1.5, Number.NaN, 2_147_483_648]) {
+      await expect(
+        store.transaction(async () => undefined, { lockTimeoutMillis: invalid })
+      ).rejects.toBeInstanceOf(RangeError);
+    }
+    expect(recorded).toEqual([]);
+
+    await store.transaction(async () => undefined, { lockTimeoutMillis: 500 });
+    await store.transaction(async () => undefined, { lockTimeoutMillis: 2_147_483_647 });
+    expect(recorded).toHaveLength(4);
+    expect(recorded[0]).toContain("SET LOCAL lock_timeout = '500ms'");
+    expect(recorded[0].startsWith('BEGIN;')).toBe(true);
+    expect(recorded[2]).toContain("SET LOCAL lock_timeout = '2147483647ms'");
+    expect(recorded[3]).toBe('COMMIT');
+  });
+
   it('rejects invalid statement timeouts before querying or making the store unusable', async () => {
     let queryCount = 0;
     const client = {

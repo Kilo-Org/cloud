@@ -2,11 +2,11 @@ import { KILO_API_PROFILE_READ_SCOPE, KILO_CLI_CLIENT_ID } from '@kilocode/uts-c
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
-import { TRANSACTION_LOCK_TIMEOUT, type UtsDb } from '../../src/db/client';
+import type { IdentityStore, UtsDb } from '../../src/db/client';
 import { deviceSessions, dpopProofs, refreshGrants } from '../../src/db/schema';
 import { refreshFirstParty } from '../../src/grants/first-party-refresh';
 import { REFRESH_GRANT_LOCK_TIMEOUT_MS } from '../../src/grants/refresh-queries';
-import type { FirstPartyRefreshInput } from '../../src/grants/store';
+import { identityStoreGrants, type FirstPartyRefreshInput } from '../../src/grants/store';
 import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
 
 /**
@@ -262,20 +262,9 @@ describe('first-party refresh row locks', () => {
     expect(grantRead?.lock).toEqual({ mode: 'share', skipLocked: false });
     expect(grantRead?.text).toMatch(/FOR SHARE\b/);
 
-    const lockTimeout = statements.findIndex(
-      statement =>
-        statement.kind === 'execute' &&
-        statement.text.includes(`lock_timeout = '${REFRESH_GRANT_LOCK_TIMEOUT_MS}ms'`)
-    );
-    const restore = statements.findIndex(
-      statement =>
-        statement.kind === 'execute' &&
-        statement.text.includes(`lock_timeout = '${TRANSACTION_LOCK_TIMEOUT}'`)
-    );
-    const readIndex = statements.indexOf(grantRead!);
-    expect(lockTimeout).toBeGreaterThanOrEqual(0);
-    expect(lockTimeout).toBeLessThan(readIndex);
-    expect(restore).toBeGreaterThan(readIndex);
+    expect(
+      executes(statements).filter(statement => statement.text.includes('lock_timeout'))
+    ).toEqual([]);
 
     expect(exclusiveLockSelects(statements)).toEqual([]);
     expect(updates(statements)).toEqual([]);
@@ -384,6 +373,34 @@ describe('first-party refresh row locks', () => {
     expect(auditIndex).toBeGreaterThan(statements.indexOf(metadataUpdates[0]!));
     expect(hasAuditWrite(statements)).toBe(true);
     expect(statements.some(statement => statement.kind === 'insert')).toBe(false);
+  });
+
+  it('batches the bounded lock timeout into the refresh and introspection transactions', async () => {
+    const options: unknown[] = [];
+    const store = {
+      drizzle: async (work: (db: UtsDb) => PromiseLike<unknown>) => work(fakeDb().tx),
+      transaction: async (
+        work: (tx: UtsDb) => PromiseLike<unknown>,
+        transactionOptions: unknown
+      ) => {
+        options.push(transactionOptions);
+        return work(fakeDb().tx);
+      },
+    } as unknown as IdentityStore;
+    const grants = identityStoreGrants(store, {} as never);
+
+    await expect(grants.refreshFirstParty(input())).resolves.toMatchObject({ outcome: 'issued' });
+    await expect(
+      grants.introspect({
+        tokenHash: Buffer.alloc(32, 3),
+        clientId: KILO_CLI_CLIENT_ID,
+        proof: input().proof,
+      })
+    ).resolves.toMatchObject({ outcome: 'active' });
+    expect(options).toEqual([
+      { lockTimeoutMillis: REFRESH_GRANT_LOCK_TIMEOUT_MS },
+      { lockTimeoutMillis: REFRESH_GRANT_LOCK_TIMEOUT_MS },
+    ]);
   });
 
   it('writes the denied audit on a contended DPoP mismatch while skipping the throttle claim', async () => {

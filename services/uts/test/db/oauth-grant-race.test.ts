@@ -524,19 +524,28 @@ it('aborts a stalled grant lock at the bounded timeout with retryable 55P03', as
   }
 });
 
-it('restores the transaction lock timeout after a bounded grant read', async () => {
+it('scopes the bounded lock timeout to the transaction and restores the default afterwards', async () => {
   const fixture = await firstPartyGrantFixture();
   try {
     const store = new IdentityStore(await fixture.db.connect('uts_app_a'));
-    for (const lock of ['bounded_update', 'bounded_share'] as const) {
-      await store.transaction(async tx => {
-        await readFirstPartyRefresh(tx, fixture.grant.tokenHash, lock);
-        const { rows } = await tx.execute<{ lock_timeout: string }>(
-          sql`SELECT current_setting('lock_timeout') AS lock_timeout`
-        );
-        expect(rows).toEqual([{ lock_timeout: TRANSACTION_LOCK_TIMEOUT }]);
-      });
+    for (const lock of ['update', 'share'] as const) {
+      await store.transaction(
+        async tx => {
+          await readFirstPartyRefresh(tx, fixture.grant.tokenHash, lock);
+          const { rows } = await tx.execute<{ lock_timeout: string }>(
+            sql`SELECT current_setting('lock_timeout') AS lock_timeout`
+          );
+          expect(rows).toEqual([{ lock_timeout: `${REFRESH_GRANT_LOCK_TIMEOUT_MS}ms` }]);
+        },
+        { lockTimeoutMillis: REFRESH_GRANT_LOCK_TIMEOUT_MS }
+      );
     }
+    await store.transaction(async tx => {
+      const { rows } = await tx.execute<{ lock_timeout: string }>(
+        sql`SELECT current_setting('lock_timeout') AS lock_timeout`
+      );
+      expect(rows).toEqual([{ lock_timeout: TRANSACTION_LOCK_TIMEOUT }]);
+    });
   } finally {
     await fixture.db.drop();
   }

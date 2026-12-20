@@ -9,7 +9,11 @@ import {
   createOrganization,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { drainPendingSpendAlertDeliveries, type SpendAlertDeliveryDeps } from './delivery';
+import {
+  drainPendingSpendAlertDeliveries,
+  pruneTerminalSpendAlertDeliveries,
+  type SpendAlertDeliveryDeps,
+} from './delivery';
 import { organizationScopeKey } from './settings';
 
 type EmailInput = Parameters<SpendAlertDeliveryDeps['sendEmail']>[0];
@@ -865,6 +869,126 @@ describe('drainPendingSpendAlertDeliveries', () => {
       await expect(
         drainPendingSpendAlertDeliveries(db, deps, { limit: 10, concurrency })
       ).rejects.toThrow('Spend alert delivery concurrency must be a positive safe integer.');
+    }
+  });
+});
+
+function daysAgo(days: number): string {
+  return new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+}
+
+describe('pruneTerminalSpendAlertDeliveries', () => {
+  it('prunes only expired terminal rows and preserves pending and retained rows', async () => {
+    const expiredSentId = await insertDelivery({
+      status: 'sent',
+      next_attempt_at: daysAgo(8),
+      updated_at: daysAgo(8),
+    });
+    const expiredFailedId = await insertDelivery({
+      status: 'failed',
+      next_attempt_at: daysAgo(31),
+      updated_at: daysAgo(31),
+    });
+    const recentSentId = await insertDelivery({
+      status: 'sent',
+      next_attempt_at: daysAgo(3),
+      updated_at: daysAgo(3),
+    });
+    const recentUpdatedSentId = await insertDelivery({
+      status: 'sent',
+      next_attempt_at: daysAgo(8),
+      updated_at: daysAgo(1),
+    });
+    const recentAttemptSentId = await insertDelivery({
+      status: 'sent',
+      next_attempt_at: daysAgo(1),
+      updated_at: daysAgo(8),
+    });
+    const withinFailedRetentionId = await insertDelivery({
+      status: 'failed',
+      next_attempt_at: daysAgo(10),
+      updated_at: daysAgo(10),
+    });
+    const oldPendingId = await insertDelivery({
+      status: 'pending',
+      next_attempt_at: daysAgo(100),
+      updated_at: daysAgo(100),
+    });
+
+    const summary = await pruneTerminalSpendAlertDeliveries(db);
+
+    expect(summary.sentPruned).toBeGreaterThanOrEqual(1);
+    expect(summary.failedPruned).toBeGreaterThanOrEqual(1);
+    expect(await readDelivery(expiredSentId)).toBeUndefined();
+    expect(await readDelivery(expiredFailedId)).toBeUndefined();
+    expect(await readDelivery(recentSentId)).toBeDefined();
+    expect(await readDelivery(recentUpdatedSentId)).toBeDefined();
+    expect(await readDelivery(recentAttemptSentId)).toBeDefined();
+    expect(await readDelivery(withinFailedRetentionId)).toBeDefined();
+    expect(await readDelivery(oldPendingId)).toBeDefined();
+  });
+
+  it('caps each status at maxBatches batches of batchSize rows', async () => {
+    const oldSentIds: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      oldSentIds.push(
+        await insertDelivery({
+          status: 'sent',
+          next_attempt_at: daysAgo(1000 + i),
+          updated_at: daysAgo(1000 + i),
+        })
+      );
+    }
+
+    const summary = await pruneTerminalSpendAlertDeliveries(db, {
+      sentRetentionDays: 999,
+      failedRetentionDays: 2000,
+      batchSize: 2,
+      maxBatches: 1,
+    });
+
+    expect(summary.sentPruned).toBe(2);
+    expect(summary.failedPruned).toBe(0);
+    const remaining = await Promise.all(oldSentIds.map(id => readDelivery(id)));
+    expect(remaining.filter(Boolean)).toHaveLength(1);
+  });
+
+  it('deletes in pending-index order with FOR UPDATE SKIP LOCKED', async () => {
+    await insertDelivery({
+      status: 'sent',
+      next_attempt_at: daysAgo(800),
+      updated_at: daysAgo(800),
+    });
+    const queries: string[] = [];
+
+    await pruneTerminalSpendAlertDeliveries(databaseRecordingQueries(queries), {
+      batchSize: 10,
+      maxBatches: 1,
+      sentRetentionDays: 7,
+      failedRetentionDays: 30,
+    });
+
+    const deletes = queries.filter(text => text.includes('DELETE FROM spend_alert_deliveries'));
+    expect(deletes.length).toBeGreaterThan(0);
+    for (const statement of deletes) {
+      expect(statement).toContain('FOR UPDATE SKIP LOCKED');
+      expect(statement).toContain(
+        'ORDER BY delivery.next_attempt_at, delivery.attempt_count, delivery.id'
+      );
+    }
+  });
+
+  it('rejects non-positive or non-integer prune options', async () => {
+    for (const options of [
+      { batchSize: 0 },
+      { batchSize: 1.5 },
+      { maxBatches: -1 },
+      { sentRetentionDays: 0 },
+      { failedRetentionDays: Number.NaN },
+    ]) {
+      await expect(pruneTerminalSpendAlertDeliveries(db, options)).rejects.toThrow(
+        'Spend alert delivery prune'
+      );
     }
   });
 });

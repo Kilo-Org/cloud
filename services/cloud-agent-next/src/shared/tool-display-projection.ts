@@ -12,33 +12,30 @@
  * and failed tools keep their complete error context.
  */
 
-export const TOOL_DISPLAY_PROJECTION_VERSION = 1;
+import {
+  TOOL_DETAIL_MARKER_FIELD,
+  TOOL_DISPLAY_PROJECTION_VERSION,
+  type ToolDetailMarker,
+} from '@kilocode/session-ingest-contracts';
+
+export {
+  TOOL_DETAIL_MARKER_FIELD,
+  TOOL_DISPLAY_PROJECTION_VERSION,
+  toolDetailMarkerSchema,
+  toolDisplayModeSchema,
+  type ToolDetailMarker,
+  type ToolDisplayMode,
+} from '@kilocode/session-ingest-contracts';
+
 /** Complete tool outputs up to this many UTF-8 bytes are kept whole. */
 export const TOOL_OUTPUT_PREVIEW_BYTES = 1024;
 /** Every other string inside tool input or metadata is bounded separately. */
 export const TOOL_FIELD_PREVIEW_BYTES = 1024;
-export const TOOL_DETAIL_MARKER_FIELD = 'cloudDetail';
 
 const MAX_OMITTED_PATHS = 32;
 const MAX_SUMMARY_PATHS = 200;
 const MAX_SUMMARY_PATH_LENGTH = 512;
 const MAX_DEPTH = 8;
-
-export type ToolDisplayMode = 'full' | 'preview';
-
-export type ToolDetailMarker = {
-  version: typeof TOOL_DISPLAY_PROJECTION_VERSION;
-  /** The stored row's mutation cursor; a newer revision invalidates fetched details. */
-  revision: number;
-  /** Bounded list of shortened fields, as dotted paths such as `output` or `input.content`. */
-  omitted: string[];
-  /** Total number of shortened fields, which can exceed `omitted.length`. */
-  omittedCount: number;
-  /** Complete UTF-8 size of the shortened values. */
-  omittedBytes: number;
-  /** Small values derived from shortened fields that collapsed tool rows need. */
-  summary?: { paths?: string[] };
-};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);

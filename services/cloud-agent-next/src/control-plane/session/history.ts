@@ -1,7 +1,7 @@
 import { and, desc, eq, gte, inArray, lt, or, sql, type SQL } from 'drizzle-orm';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
-import { sessionIdSchema } from '@kilocode/session-ingest-contracts';
+import { sessionIdSchema, toolDisplayModeSchema } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
 import { isKilocodeRow, type SessionEventQueries } from './event-queries.js';
@@ -52,7 +52,7 @@ export const sessionHistoryPageInputSchema = z
     kiloSessionId: sessionIdSchema.optional(),
     expectedRootKiloSessionId: sessionIdSchema.optional(),
     /** `preview` bounds completed tool bodies; the tool-detail read returns them whole. */
-    toolDisplay: z.enum(['full', 'preview']).default('full'),
+    toolDisplay: toolDisplayModeSchema.default('full'),
   })
   .strict();
 

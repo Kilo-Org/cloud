@@ -5,6 +5,7 @@ import {
   isWorkspaceAnchorSessionId,
   MESSAGE_ID_PATTERN,
   sessionIdSchema,
+  toolDisplayModeSchema,
   workspaceAnchorSessionId,
 } from '@kilocode/session-ingest-contracts';
 import { AttachmentsSchema } from './cloud-agent-attachments';
@@ -251,7 +252,7 @@ const scopedChildOperations = {
       cursor: z.string().min(1).max(2048).optional(),
       limit: z.number().int().min(1).max(100).optional(),
       kiloSessionId: sessionIdSchema.optional(),
-      toolDisplay: z.enum(['full', 'preview']).optional(),
+      toolDisplay: toolDisplayModeSchema.optional(),
     }),
   },
   getSessionToolPartDetail: {

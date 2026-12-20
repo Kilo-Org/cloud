@@ -7,6 +7,7 @@ import {
   kilo2ConversationSourceSchema,
   kilo2MessageSchema,
   customerBillingFailureSchema,
+  toolDisplayModeSchema,
 } from '@kilocode/session-ingest-contracts';
 import { preparationStepSchema } from './preparation-step';
 import { projectKilo2Message } from './kilo2-source-messages';
@@ -241,7 +242,7 @@ export const cloudSessionMessagesPageInputSchema = z.object({
   cursor: z.string().min(1).optional(),
   limit: z.number().int().min(1).max(100).optional(),
   /** `preview` bounds completed tool bodies; read them with the tool-detail procedure. */
-  toolDisplay: z.enum(['full', 'preview']).optional(),
+  toolDisplay: toolDisplayModeSchema.optional(),
 });
 
 /**

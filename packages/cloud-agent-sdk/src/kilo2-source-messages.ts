@@ -3,6 +3,7 @@ import { projectKilo2Notification } from './kilo2-notification';
 import {
   kilo2FileContentSchema,
   kilo2PartId,
+  TOOL_DETAIL_MARKER_FIELD,
   type Kilo2Message,
   type Kilo2Session,
 } from '@kilocode/session-ingest-contracts';
@@ -548,7 +549,9 @@ export function projectSingleKilo2Message(
           ...tool,
           // A Cloud preview marks its shortened native entry; keep the marker on
           // the display part so the complete call can be read on expansion.
-          ...(item['cloudDetail'] === undefined ? {} : { cloudDetail: item['cloudDetail'] }),
+          ...(item[TOOL_DETAIL_MARKER_FIELD] === undefined
+            ? {}
+            : { [TOOL_DETAIL_MARKER_FIELD]: item[TOOL_DETAIL_MARKER_FIELD] }),
           state: {
             status: 'completed',
             input,

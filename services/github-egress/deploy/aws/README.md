@@ -352,6 +352,31 @@ aws ec2 release-address --region us-east-1 --allocation-id eipalloc-0123456789ab
   GitHub OIDC `CiDeployRole` provisioned by `template.ci-bootstrap.json` to run `bake-ami.sh` and
   `deploy.sh`. `stack-policy.json` protects all resources in `github-egress` except in-place
   modifications to `LaunchTemplate`, `EgressGroupA`, and `EgressGroupB`.
+- **Protected listener/ALB changes (manual admin apply):** Changes to `HttpsListener` (such as
+  upgrading `SslPolicy` to `ELBSecurityPolicy-TLS13-1-3-CNSA2-INTEROP1-FIPS-PQ-2026-07`) are
+  intentionally blocked by both `stack-policy.json` and `deploy.sh`, and `CiDeployRole` holds only
+  read-only `elasticloadbalancing:Describe*` permissions. Apply listener changes once with an AWS
+  admin role before the next automated CI deploy using a scoped temporary override policy so
+  subsequent CI deploys see zero diff on `HttpsListener`:
+
+  ```sh
+  aws cloudformation update-stack \
+    --region us-east-1 \
+    --stack-name github-egress \
+    --template-body file://services/github-egress/deploy/aws/template.egress.json \
+    --use-previous-template false \
+    --capabilities CAPABILITY_IAM \
+    --parameters \
+      ParameterKey=AmiId,UsePreviousValue=true \
+      ParameterKey=CertificateArn,UsePreviousValue=true \
+      ParameterKey=PublicUrl,UsePreviousValue=true \
+      ParameterKey=AvailabilityZoneA,UsePreviousValue=true \
+      ParameterKey=AvailabilityZoneB,UsePreviousValue=true \
+      ParameterKey=AlarmTopicArn,UsePreviousValue=true \
+      ParameterKey=EnableCloudTrail,UsePreviousValue=true \
+      ParameterKey=EnableGuardDuty,UsePreviousValue=true \
+    --stack-policy-during-update-body '{"Statement":[{"Effect":"Allow","Action":"Update:Modify","Principal":"*","Resource":"LogicalResourceId/HttpsListener"},{"Effect":"Deny","Action":["Update:Replace","Update:Delete"],"Principal":"*","Resource":"*"}]}'
+  ```
 - **Load balancer ingress:** `AlbSecurityGroup` restricts port 443 to the 15 published Cloudflare
   IPv4 ranges (`https://www.cloudflare.com/ips-v4/`). Any Cloudflare customer can still reach the
   load balancer through those ranges; the STS bearer token is the caller security boundary, and the

@@ -1128,10 +1128,10 @@ function fnv1aHex(input: string): string {
 }
 
 // Identifies the benchmark inputs that a run measured under, beyond the
-// per-model reasoning_effort and run-level repetitions tracked separately:
+// per-model variant and run-level repetitions tracked separately:
 // the dataset contents (ids + grading checks/expectations) and an engine
 // version for code-level execution changes. Two runs sharing this identity
-// (plus repetitions + reasoning_effort) produced comparable measurements, so a
+// (plus repetitions + variant) produced comparable measurements, so a
 // model's prior summaries can be carried instead of re-run. The hash covers the
 // cases of ENGINE_IDENTITY_REVISION; later measurement revisions keep it.
 const ENGINE_IDENTITY_CACHE_MAX_SIZE = 16;
@@ -1448,15 +1448,16 @@ export async function startRun(
     claimedPairKeys.has(exactPairKey(e.model, e.variant))
   );
 
-  // Build run_models rows for ALL exact entries of this run. reasoning_effort is
-  // a legacy mirror of the variant, kept for provenance and rollback.
+  // Build run_models rows for ALL exact entries of this run. `variant` is the
+  // sole canonical identity; the legacy nullable `reasoning_effort` column is
+  // kept for rollback compatibility and always written as null.
   const enqueuedPairKeys = new Set(enqueuedRunEntries.map(e => exactPairKey(e.model, e.variant)));
   const runModelRows: RunModelRow[] = runEntries.map(entry => ({
     run_id: runId,
     model: entry.model,
     variant: variantToStorage(entry.variant),
     enqueued: enqueuedPairKeys.has(exactPairKey(entry.model, entry.variant)),
-    reasoning_effort: entry.variant,
+    reasoning_effort: null,
   }));
 
   // Generate the admission marker once so the immediate-completion snapshot agrees with the
@@ -4020,7 +4021,7 @@ async function processDeciderJob(
       : variantFromStorage(modelRow.variant);
   const storedVariant = variantToStorage(entryVariant);
   // Canonical variant passed to the CLI — derived only from the resolved pair.
-  const cliVariant = entryVariant ?? modelRow.reasoning_effort ?? null;
+  const cliVariant = entryVariant;
 
   const instanceName = `benchmark-slot:${claim.slot}`;
 
@@ -6706,7 +6707,7 @@ export async function startPaidRequestRun(
     model: entry.model,
     variant: variantToStorage(entry.variant),
     enqueued: true,
-    reasoning_effort: entry.variant,
+    reasoning_effort: null,
   }));
   const startedAt = new Date().toISOString();
   try {

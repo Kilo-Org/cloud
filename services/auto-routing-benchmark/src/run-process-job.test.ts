@@ -2052,6 +2052,16 @@ describe('processJob — scheduler-owned execution', () => {
     expect(finishChunk).not.toHaveBeenCalled();
   });
 
+  it('passes the canonical snapshot variant to the CLI and ignores legacy reasoning_effort', async () => {
+    mockRunSnapshot([{ model, variant: '', enqueued: true, reasoning_effort: 'high' }]);
+    mockClaim({ variant: '' });
+    await processJob(env, deciderMessage());
+    expect(runDeciderCaseViaCli).toHaveBeenCalledWith(
+      env,
+      expect.objectContaining({ model, variant: null })
+    );
+  });
+
   it('makes a delivery whose token no longer owns its chunk a no-op', async () => {
     vi.mocked(startChunk).mockResolvedValue(false);
     await processJob(env, deciderMessage());

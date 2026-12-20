@@ -165,10 +165,14 @@ function organizationDomains(organizationId: SQLWrapper) {
 
 /**
  * The live authorities of every domain claimed by the organization or its direct
- * parent, aggregated in the same query as the organization row. Domains are
- * matched by their database-lowercased value; `loadOrganizationSsoInput` filters
- * on each authority's database-lowercased domain and falls back to
- * `loadLiveDomainAuthorities` when normalization changes the stored value.
+ * parent, aggregated in the same query as the organization row. The requested
+ * domains drive the read and are matched against the stored unique `domain`
+ * values directly (the table's normalized check guarantees they are already
+ * lowercased), so the authority lookup uses `UQ_organization_sso_domains_domain`
+ * and skips the authority table when the organization has no domains.
+ * `loadOrganizationSsoInput` buckets on each authority's database-lowercased
+ * domain and falls back to `loadLiveDomainAuthorities` when normalization changes
+ * the stored value.
  */
 function organizationAuthorityRows(organizationId: SQLWrapper) {
   return sql<SsoAuthorityRow[]>`COALESCE((
@@ -179,19 +183,19 @@ function organizationAuthorityRows(organizationId: SQLWrapper) {
       'parentOrganizationId', authority_org.parent_organization_id,
       'workosOrganizationId', authority_org.external_org_id
     ))
-    FROM ${organization_sso_domains} claimed
+    FROM (
+      SELECT DISTINCT requested_domain.domain
+      FROM ${organization_sso_domains} requested_domain
+      WHERE requested_domain.organization_id = ${organizationId}
+        OR requested_domain.organization_id = (
+          SELECT requested_org.parent_organization_id
+          FROM ${organizations} requested_org
+          WHERE requested_org.id = ${organizationId}
+        )
+    ) requested
+    INNER JOIN ${organization_sso_domains} claimed ON claimed.domain = requested.domain
     INNER JOIN ${organizations} authority_org ON authority_org.id = claimed.organization_id
     WHERE authority_org.deleted_at IS NULL
-      AND lower(claimed.domain) IN (
-        SELECT lower(requested_domain.domain)
-        FROM ${organization_sso_domains} requested_domain
-        WHERE requested_domain.organization_id = ${organizationId}
-          OR requested_domain.organization_id = (
-            SELECT requested_org.parent_organization_id
-            FROM ${organizations} requested_org
-            WHERE requested_org.id = ${organizationId}
-          )
-      )
   ), '[]'::jsonb)`;
 }
 

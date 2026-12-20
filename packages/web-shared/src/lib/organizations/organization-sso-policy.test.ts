@@ -584,12 +584,15 @@ describe('organization SSO policy', () => {
     });
   });
 
-  test('resolves an authority whose stored domain differs from its normalized key', async () => {
+  test('resolves a fallback authority when normalization changes the stored domain', async () => {
     const organizationId = '00000000-0000-0000-0000-000000000001';
+    // PostgreSQL lower() maps the final sigma of 'example.οΣ' to σ, while JavaScript
+    // lowercases it to the final ς. The inline read cannot answer for the
+    // JavaScript-normalized domain, so the fallback looks up 'example.ος' directly.
     const authorityRow = {
       id: organizationId,
-      domain: 'Example.COM',
-      matchedDomain: 'example.com',
+      domain: 'example.ος',
+      matchedDomain: 'example.ος',
       parentOrganizationId: null,
       workosOrganizationId: 'org_sso_policy_mixed_case',
     };
@@ -598,7 +601,7 @@ describe('organization SSO policy', () => {
         {
           id: organizationId,
           deletedAt: null,
-          domains: ['Example.COM'],
+          domains: ['example.οΣ'],
           parentOrganizationId: null,
           parentId: null,
           parentDeletedAt: null,
@@ -635,7 +638,7 @@ describe('organization SSO policy', () => {
         organizationId,
         source: 'self',
         sourceOrganizationId: organizationId,
-        domains: ['example.com'],
+        domains: ['example.ος'],
         workosOrganizationId: 'org_sso_policy_mixed_case',
       });
       expect(select).toHaveBeenCalledTimes(2);
@@ -645,12 +648,14 @@ describe('organization SSO policy', () => {
     }
   });
 
-  test('fails closed when live claims collide on the database-lowercased domain', async () => {
+  test('matches live claims by stored domain so the unique index stays usable', async () => {
     const firstOrganizationId = '00000000-0000-0000-0000-000000000011';
     const secondOrganizationId = '00000000-0000-0000-0000-000000000012';
 
     // Temporary tables on the transaction's connection let the fixture insert a case-variant
-    // claim that the production table's normalized-domain check constraint rejects.
+    // claim that the production table's normalized-domain check constraint rejects. Matching the
+    // stored domain directly ignores it, proving the query does not apply lower() to the indexed
+    // column.
     const policy = await db.transaction(async tx => {
       await tx.execute(sql`
         CREATE TEMP TABLE organizations (
@@ -684,9 +689,11 @@ describe('organization SSO policy', () => {
     });
 
     expect(policy).toEqual({
-      status: 'misconfigured',
+      status: 'required',
       organizationId: firstOrganizationId,
-      reason: 'ambiguous_domain',
+      source: 'self',
+      sourceOrganizationId: firstOrganizationId,
+      domains: ['example.com'],
     });
   });
 

@@ -5,10 +5,7 @@ import { and, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { github_branch_pull_requests, platform_integrations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { normalizeGitUrl } from '@kilocode/worker-utils/normalize-git-url';
-import {
-  assertGitHubInstallationRuntimeAuthorized,
-  GitHubRuntimeAuthorizationError,
-} from '@/lib/integrations/github/runtime-authorization';
+import { filterAuthorizedGitHubInstallationIntegrationIds } from '@/lib/integrations/github/runtime-authorization';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import type { GitHubAppType } from './app-selector';
 import { normalizePrObservationEvent, reducePrObservation } from './pr-observations';
@@ -58,71 +55,122 @@ export async function observePrWebhook(input: {
         )
       )
     );
-  const gitUrl = normalizeGitUrl(`https://github.com/${event.repository}`);
+  if (integrations.length === 0) return;
+  const authorizedIds = new Set(
+    await filterAuthorizedGitHubInstallationIntegrationIds(
+      event.installationId,
+      input.appType,
+      integrations.map(integration => integration.id)
+    )
+  );
+  if (authorizedIds.size === 0) return;
+  const owners: (
+    | { organizationId: string; userId: null }
+    | { organizationId: null; userId: string }
+  )[] = [];
+  const seenOwnerKeys = new Set<string>();
   for (const integration of integrations) {
-    try {
-      await assertGitHubInstallationRuntimeAuthorized(
-        event.installationId,
-        input.appType,
-        integration.id,
-        'agent'
-      );
-    } catch (error) {
-      if (error instanceof GitHubRuntimeAuthorizationError) continue;
-      throw error;
+    if (!authorizedIds.has(integration.id)) continue;
+    const organizationId = integration.owned_by_organization_id;
+    const userId = integration.owned_by_user_id;
+    if ((organizationId !== null) === (userId !== null)) continue;
+    if (organizationId !== null) {
+      const ownerKey = `organization:${organizationId}`;
+      if (seenOwnerKeys.has(ownerKey)) continue;
+      seenOwnerKeys.add(ownerKey);
+      owners.push({ organizationId, userId: null });
+    } else if (userId !== null) {
+      const ownerKey = `user:${userId}`;
+      if (seenOwnerKeys.has(ownerKey)) continue;
+      seenOwnerKeys.add(ownerKey);
+      owners.push({ organizationId: null, userId });
     }
-    const hasOrganization = integration.owned_by_organization_id !== null;
-    const hasUser = integration.owned_by_user_id !== null;
-    if (hasOrganization === hasUser) continue;
-    const ownerCondition =
-      integration.owned_by_organization_id !== null
-        ? and(
-            eq(
-              github_branch_pull_requests.owned_by_organization_id,
-              integration.owned_by_organization_id
-            ),
-            isNull(github_branch_pull_requests.owned_by_user_id)
-          )
-        : integration.owned_by_user_id !== null
-          ? and(
-              eq(github_branch_pull_requests.owned_by_user_id, integration.owned_by_user_id),
-              isNull(github_branch_pull_requests.owned_by_organization_id)
-            )
-          : undefined;
-    if (!ownerCondition) continue;
-    const target = and(
-      ownerCondition,
-      eq(github_branch_pull_requests.git_url, gitUrl),
-      isNotNull(github_branch_pull_requests.pr_number),
-      event.kind === 'check'
-        ? eq(github_branch_pull_requests.pr_head_sha, event.sha)
-        : eq(github_branch_pull_requests.pr_number, event.prNumber)
-    );
-    await db.transaction(async tx => {
-      const rows = await tx
-        .select({
-          pr_number: github_branch_pull_requests.pr_number,
-          pr_head_sha: github_branch_pull_requests.pr_head_sha,
-          pr_observations: github_branch_pull_requests.pr_observations,
-        })
-        .from(github_branch_pull_requests)
-        .where(target)
-        .for('update');
-      for (const row of rows) {
-        if (row.pr_number === null) continue;
-        const observations = reducePrObservation(row.pr_observations, row.pr_head_sha, event);
-        if (observations === null || isDeepStrictEqual(row.pr_observations, observations)) continue;
-        await tx
-          .update(github_branch_pull_requests)
-          .set({ pr_observations: observations })
-          .where(
-            and(
-              ownerCondition,
-              eq(github_branch_pull_requests.git_url, gitUrl),
-              eq(github_branch_pull_requests.pr_number, row.pr_number)
-            )
-          );
-      }
-    });
   }
+  if (owners.length === 0) return;
+  const ownerConditions = owners.map(owner =>
+    owner.organizationId !== null
+      ? and(
+          eq(github_branch_pull_requests.owned_by_organization_id, owner.organizationId),
+          isNull(github_branch_pull_requests.owned_by_user_id)
+        )
+      : and(
+          eq(github_branch_pull_requests.owned_by_user_id, owner.userId),
+          isNull(github_branch_pull_requests.owned_by_organization_id)
+        )
+  );
+  const ownerScope = ownerConditions.length === 1 ? ownerConditions[0] : or(...ownerConditions);
+  const gitUrl = normalizeGitUrl(`https://github.com/${event.repository}`);
+  const target = and(
+    ownerScope,
+    eq(github_branch_pull_requests.git_url, gitUrl),
+    isNotNull(github_branch_pull_requests.pr_number),
+    event.kind === 'check'
+      ? eq(github_branch_pull_requests.pr_head_sha, event.sha)
+      : eq(github_branch_pull_requests.pr_number, event.prNumber)
+  );
+  await db.transaction(async tx => {
+    const rows = await tx
+      .select({
+        owned_by_organization_id: github_branch_pull_requests.owned_by_organization_id,
+        owned_by_user_id: github_branch_pull_requests.owned_by_user_id,
+        pr_number: github_branch_pull_requests.pr_number,
+        pr_head_sha: github_branch_pull_requests.pr_head_sha,
+        pr_observations: github_branch_pull_requests.pr_observations,
+      })
+      .from(github_branch_pull_requests)
+      .where(target)
+      .orderBy(
+        github_branch_pull_requests.owned_by_organization_id,
+        github_branch_pull_requests.owned_by_user_id,
+        github_branch_pull_requests.pr_number
+      )
+      .for('update');
+    const updates: {
+      owned_by_organization_id: string | null;
+      owned_by_user_id: string | null;
+      pr_number: number;
+      pr_observations: unknown;
+    }[] = [];
+    for (const row of rows) {
+      if (row.pr_number === null) continue;
+      const observations = reducePrObservation(row.pr_observations, row.pr_head_sha, event);
+      if (observations === null || isDeepStrictEqual(row.pr_observations, observations)) continue;
+      updates.push({
+        owned_by_organization_id: row.owned_by_organization_id,
+        owned_by_user_id: row.owned_by_user_id,
+        pr_number: row.pr_number,
+        pr_observations: observations,
+      });
+    }
+    if (updates.length === 0) return;
+    await tx
+      .update(github_branch_pull_requests)
+      .set({
+        pr_observations: sql`updates.pr_observations`,
+        updated_at: sql`now()`,
+      })
+      .from(
+        sql`jsonb_to_recordset(${JSON.stringify(updates)}::jsonb) as updates(owned_by_organization_id uuid, owned_by_user_id text, pr_number integer, pr_observations jsonb)`
+      )
+      .where(
+        and(
+          eq(github_branch_pull_requests.git_url, gitUrl),
+          eq(github_branch_pull_requests.pr_number, sql`updates.pr_number`),
+          sql`(
+            (
+              updates.owned_by_organization_id is not null
+              and updates.owned_by_user_id is null
+              and ${github_branch_pull_requests.owned_by_organization_id} = updates.owned_by_organization_id
+              and ${github_branch_pull_requests.owned_by_user_id} is null
+            )
+            or (
+              updates.owned_by_user_id is not null
+              and updates.owned_by_organization_id is null
+              and ${github_branch_pull_requests.owned_by_user_id} = updates.owned_by_user_id
+              and ${github_branch_pull_requests.owned_by_organization_id} is null
+            )
+          )`
+        )
+      );
+  });
 }

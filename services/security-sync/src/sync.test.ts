@@ -264,7 +264,7 @@ function installFindingUpsertMocks(db: object, options: { firstSourceId?: number
     if (text.includes('legacyPresent')) {
       return { rows: [{ adopted: false, eligible: true, legacyPresent: false }] };
     }
-    if (text.includes('wasInserted')) {
+    if (text.includes('wasInserted') && text.includes('FROM upserted')) {
       const sourceId = String(nextSourceId++);
       return { rows: [createFindingUpsertRow(sourceId)] };
     }
@@ -1453,6 +1453,7 @@ describe('Worker GitHub auth-invalid sync', () => {
       })
     ).resolves.toMatchObject({
       synced: 3,
+      errors: 0,
       exhaustedBudget: false,
       remainingRepoCount: 0,
     });

@@ -1,6 +1,6 @@
 import jwt from 'jsonwebtoken';
 import { z, ZodError } from 'zod';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -438,7 +438,7 @@ const CHARGE_REPAIR_GRACE_MS = 10 * 60_000;
  */
 const CHARGE_QUEUE_DELIVERY_WINDOW_MS = 14 * 86_400_000;
 
-function chargeAccounting(row: BriefingReportRow) {
+function chargeAccounting(row: Pick<BriefingReportRow, 'summary' | 'generation_id'>) {
   return briefingChargeAccountingSchema.parse(
     row.summary.chargeAccounting ?? {
       baselineCostMicrodollars: 0,
@@ -468,41 +468,54 @@ async function generationBilled(reportId: string, generationId: string): Promise
   );
 }
 
-async function reconcileLockedBriefingCharge(
-  tx: BriefingTransaction,
-  row: BriefingReportRow
-): Promise<BriefingReportRow> {
-  const accounting = chargeAccounting(row);
-  if (accounting.generations.length === 0) return row;
-  const generationIds = accounting.generations.map(generation => generation.id);
-  const charges = await tx
-    .select({
-      generationId: microdollar_usage_metadata.session_id,
-      cost: sql<number>`coalesce(sum(${microdollar_usage.cost}), 0)::float8`,
-      usageIds: sql<string[]>`array_agg(${microdollar_usage.id}::text)`,
-    })
-    .from(microdollar_usage)
-    .innerJoin(microdollar_usage_metadata, eq(microdollar_usage_metadata.id, microdollar_usage.id))
-    .where(
-      and(
-        eq(microdollar_usage.kilo_user_id, row.kilo_user_id),
-        sql`${microdollar_usage_metadata.session_id} = ANY(${sql.param(generationIds)}::text[])`,
-        row.organization_id
-          ? eq(microdollar_usage.organization_id, row.organization_id)
-          : sql`${microdollar_usage.organization_id} IS NULL`
-      )
-    )
-    .groupBy(microdollar_usage_metadata.session_id);
-  const chargesByGeneration = new Map(charges.map(charge => [charge.generationId, charge]));
+type BriefingChargeRow = Pick<
+  BriefingReportRow,
+  | 'id'
+  | 'kilo_user_id'
+  | 'organization_id'
+  | 'summary'
+  | 'generation_id'
+  | 'generation_deadline_at'
+  | 'next_charge_check_at'
+>;
+
+type BriefingChargeUsage = {
+  cost: number;
+  usageIds: string[];
+};
+
+type BriefingChargePatch = {
+  id: string;
+  nextChargeCheckAt: string | null;
+  summary: {
+    costMicrodollars: number;
+    chargeStatus: 'pending' | 'settled';
+    chargeAccounting: ReturnType<typeof chargeAccounting>;
+  };
+};
+
+const chargeKey = (kiloUserId: string, organizationId: string | null, generationId: string) =>
+  JSON.stringify([kiloUserId, organizationId, generationId]);
+
+function briefingChargePatch(
+  row: BriefingChargeRow,
+  accounting: ReturnType<typeof chargeAccounting>,
+  usageFor: (generationId: string) => BriefingChargeUsage | undefined,
+  now: number
+): BriefingChargePatch | null {
+  const rowCharges = new Map<string, BriefingChargeUsage>();
+  for (const generation of accounting.generations) {
+    const charge = usageFor(generation.id);
+    if (charge) rowCharges.set(generation.id, charge);
+  }
   const total =
     accounting.baselineCostMicrodollars +
-    charges.reduce((cost, charge) => cost + Number(charge.cost), 0);
+    Array.from(rowCharges.values()).reduce((cost, charge) => cost + charge.cost, 0);
   // A receipt names its delivery outcome: the ledger row is authoritative once it
   // exists, while a queued delivery can still arrive until the queue's retention
   // window closes. Only receipts without that marker use the request deadline.
-  const now = Date.now();
   const settlements = accounting.generations.map(generation => {
-    const charge = chargesByGeneration.get(generation.id);
+    const charge = rowCharges.get(generation.id);
     if (generation.usageId !== null && charge?.usageIds.includes(generation.usageId) === true)
       return 'settled' as const;
     const final = charge === undefined ? ('unreachable' as const) : ('repaired' as const);
@@ -535,16 +548,183 @@ async function reconcileLockedBriefingCharge(
     z.number().nonnegative().catch(-1).parse(row.summary.costMicrodollars) === total &&
     row.next_charge_check_at === null
   )
-    return row;
+    return null;
+  return {
+    id: row.id,
+    nextChargeCheckAt: awaitingRows ? new Date(now + 60_000).toISOString() : null,
+    summary: { costMicrodollars: total, chargeStatus, chargeAccounting: accounting },
+  };
+}
+
+async function reconcileLockedBriefingCharge(
+  tx: BriefingTransaction,
+  row: BriefingReportRow
+): Promise<BriefingReportRow> {
+  const accounting = chargeAccounting(row);
+  if (accounting.generations.length === 0) return row;
+  const generationIds = accounting.generations.map(generation => generation.id);
+  const charges = await tx
+    .select({
+      generationId: microdollar_usage_metadata.session_id,
+      cost: sql<number>`coalesce(sum(${microdollar_usage.cost}), 0)::float8`,
+      usageIds: sql<string[]>`array_agg(${microdollar_usage.id}::text)`,
+    })
+    .from(microdollar_usage)
+    .innerJoin(microdollar_usage_metadata, eq(microdollar_usage_metadata.id, microdollar_usage.id))
+    .where(
+      and(
+        eq(microdollar_usage.kilo_user_id, row.kilo_user_id),
+        sql`${microdollar_usage_metadata.session_id} = ANY(${sql.param(generationIds)}::text[])`,
+        row.organization_id
+          ? eq(microdollar_usage.organization_id, row.organization_id)
+          : sql`${microdollar_usage.organization_id} IS NULL`
+      )
+    )
+    .groupBy(microdollar_usage_metadata.session_id);
+  const chargesByGeneration = new Map<string, BriefingChargeUsage>();
+  for (const charge of charges) {
+    if (charge.generationId === null) continue;
+    chargesByGeneration.set(charge.generationId, {
+      cost: Number(charge.cost),
+      usageIds: charge.usageIds,
+    });
+  }
+  const patch = briefingChargePatch(
+    row,
+    accounting,
+    generationId => chargesByGeneration.get(generationId),
+    Date.now()
+  );
+  if (!patch) return row;
   const [updated] = await tx
     .update(agent_briefing_snapshots)
     .set({
-      next_charge_check_at: awaitingRows ? new Date(now + 60_000).toISOString() : null,
-      summary: sql`${agent_briefing_snapshots.summary} || ${JSON.stringify({ costMicrodollars: total, chargeStatus, chargeAccounting: accounting })}::jsonb`,
+      next_charge_check_at: patch.nextChargeCheckAt,
+      summary: sql`${agent_briefing_snapshots.summary} || ${JSON.stringify(patch.summary)}::jsonb`,
     })
     .where(eq(agent_briefing_snapshots.id, row.id))
     .returning();
   return updated ?? row;
+}
+
+export const BRIEFING_CHARGE_BATCH_SIZE = 50;
+
+async function reconcileBriefingChargeChunk(
+  tx: BriefingTransaction,
+  ids: readonly string[],
+  dueBeforeIso: string
+): Promise<number> {
+  const rows = await tx
+    .select({
+      id: agent_briefing_snapshots.id,
+      kilo_user_id: agent_briefing_snapshots.kilo_user_id,
+      organization_id: agent_briefing_snapshots.organization_id,
+      summary: agent_briefing_snapshots.summary,
+      generation_id: agent_briefing_snapshots.generation_id,
+      generation_deadline_at: agent_briefing_snapshots.generation_deadline_at,
+      next_charge_check_at: agent_briefing_snapshots.next_charge_check_at,
+    })
+    .from(agent_briefing_snapshots)
+    .where(
+      and(
+        inArray(agent_briefing_snapshots.id, [...ids]),
+        lte(agent_briefing_snapshots.next_charge_check_at, dueBeforeIso)
+      )
+    )
+    .orderBy(asc(agent_briefing_snapshots.id))
+    .for('update', { skipLocked: true });
+  if (rows.length === 0) return 0;
+  const prepared = rows.map(row => ({ row, accounting: chargeAccounting(row) }));
+  const active = prepared.filter(item => item.accounting.generations.length > 0);
+  const chargesByKey = new Map<string, BriefingChargeUsage>();
+  if (active.length > 0) {
+    const contexts = new Map<
+      string,
+      { userId: string; organizationId: string | null; generationIds: Set<string> }
+    >();
+    for (const { row, accounting } of active) {
+      const contextKey = JSON.stringify([row.kilo_user_id, row.organization_id]);
+      const context = contexts.get(contextKey) ?? {
+        userId: row.kilo_user_id,
+        organizationId: row.organization_id,
+        generationIds: new Set<string>(),
+      };
+      for (const generation of accounting.generations) context.generationIds.add(generation.id);
+      contexts.set(contextKey, context);
+    }
+    const conditions = Array.from(contexts.values(), context =>
+      and(
+        eq(microdollar_usage.kilo_user_id, context.userId),
+        context.organizationId === null
+          ? isNull(microdollar_usage.organization_id)
+          : eq(microdollar_usage.organization_id, context.organizationId),
+        inArray(microdollar_usage_metadata.session_id, Array.from(context.generationIds))
+      )
+    );
+    const charges = await tx
+      .select({
+        userId: microdollar_usage.kilo_user_id,
+        organizationId: microdollar_usage.organization_id,
+        generationId: microdollar_usage_metadata.session_id,
+        cost: sql<number>`coalesce(sum(${microdollar_usage.cost}), 0)::float8`,
+        usageIds: sql<string[]>`array_agg(${microdollar_usage.id}::text)`,
+      })
+      .from(microdollar_usage)
+      .innerJoin(
+        microdollar_usage_metadata,
+        eq(microdollar_usage_metadata.id, microdollar_usage.id)
+      )
+      .where(or(...conditions))
+      .groupBy(
+        microdollar_usage.kilo_user_id,
+        microdollar_usage.organization_id,
+        microdollar_usage_metadata.session_id
+      );
+    for (const charge of charges) {
+      if (charge.generationId === null) continue;
+      chargesByKey.set(chargeKey(charge.userId, charge.organizationId, charge.generationId), {
+        cost: Number(charge.cost),
+        usageIds: charge.usageIds,
+      });
+    }
+  }
+  const patches: BriefingChargePatch[] = [];
+  for (const { row, accounting } of active) {
+    const patch = briefingChargePatch(
+      row,
+      accounting,
+      generationId =>
+        chargesByKey.get(chargeKey(row.kilo_user_id, row.organization_id, generationId)),
+      Date.now()
+    );
+    if (patch) patches.push(patch);
+  }
+  if (patches.length > 0) {
+    await tx.execute(sql`
+      UPDATE ${agent_briefing_snapshots} AS snapshot
+      SET next_charge_check_at = patch.next_charge_check_at,
+          summary = snapshot.summary || patch.summary::jsonb
+      FROM unnest(
+        ${sql.param(patches.map(patch => patch.id))}::uuid[],
+        ${sql.param(patches.map(patch => patch.nextChargeCheckAt))}::timestamptz[],
+        ${sql.param(patches.map(patch => JSON.stringify(patch.summary)))}::text[]
+      ) AS patch(id, next_charge_check_at, summary)
+      WHERE snapshot.id = patch.id
+    `);
+  }
+  return patches.length;
+}
+
+export async function reconcileBriefingCharges(
+  ids: readonly string[],
+  dueBeforeIso: string
+): Promise<number> {
+  let updated = 0;
+  for (let offset = 0; offset < ids.length; offset += BRIEFING_CHARGE_BATCH_SIZE) {
+    const chunk = ids.slice(offset, offset + BRIEFING_CHARGE_BATCH_SIZE);
+    updated += await db.transaction(tx => reconcileBriefingChargeChunk(tx, chunk, dueBeforeIso));
+  }
+  return updated;
 }
 
 export async function reconcileBriefingCharge(row: BriefingReportRow): Promise<BriefingReportRow> {

@@ -572,12 +572,7 @@ describe('requireEnvironmentAccess', () => {
     const accessGate = deferred<'manage'>();
     profile.readEnvironmentReference.mockReturnValue(referenceGate.promise);
     access.mockReturnValue(accessGate.promise);
-    const pending = requireEnvironmentAccess(
-      env,
-      organization,
-      environmentResponse.id,
-      'manage'
-    );
+    const pending = requireEnvironmentAccess(env, organization, environmentResponse.id, 'manage');
     expect(profile.readEnvironmentReference).toHaveBeenCalledTimes(1);
     expect(access).toHaveBeenCalledTimes(1);
     expect(getPgDb).toHaveBeenCalledTimes(2);
@@ -610,9 +605,7 @@ describe('requireEnvironmentAccess', () => {
   });
 
   it('rejects a non-UUID id before any database call', async () => {
-    const error = await failure(
-      requireEnvironmentAccess(env, organization, 'not-a-uuid', 'read')
-    );
+    const error = await failure(requireEnvironmentAccess(env, organization, 'not-a-uuid', 'read'));
     expect(error.status).toBe(404);
     expect(getPgDb).not.toHaveBeenCalled();
     expect(profile.readEnvironmentReference).not.toHaveBeenCalled();

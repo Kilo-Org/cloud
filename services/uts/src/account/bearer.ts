@@ -345,12 +345,25 @@ export async function verifyUtsAccessToken(
   if (found.status === 'unavailable') return { status: 'unavailable' };
   if (found.status === 'unknown' || found.key.alg !== header.alg) return { status: 'invalid' };
 
+  let importedKey;
+  try {
+    importedKey = await importKeyCached(kid.data, found.key);
+  } catch (error) {
+    if (
+      found.key.kty === 'AKP' &&
+      error instanceof DOMException &&
+      error.name === 'NotSupportedError'
+    ) {
+      return { status: 'unavailable' };
+    }
+    return { status: 'invalid' };
+  }
+
   let payload;
   try {
-    const verified = await jwtVerify(token, await importKeyCached(kid.data, found.key), {
+    const verified = await jwtVerify(token, importedKey, {
       algorithms: [found.key.alg],
       issuer: config.endpoints.issuer,
-
       audience,
       clockTolerance: SKEW_SECONDS,
       currentDate: new Date(nowSeconds * 1000),

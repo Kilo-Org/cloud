@@ -13,7 +13,11 @@ import {
   runWorktreeSync,
   WorktreeGitError,
 } from '../control/worktree-git-operations.js';
-import { isDirectoryRewriteActive, runDirectoryRewrite } from '../control/worktree-operations.js';
+import {
+  isDirectoryRewriteActive,
+  runDirectoryRewrite,
+  WorktreeDeletingError,
+} from '../control/worktree-operations.js';
 
 export type PreparedGitContext = {
   directory: string;
@@ -119,7 +123,7 @@ export function createControlPlaneWorktreeGit(deps: ControlPlaneWorktreeGitDeps)
       });
       deps.emit({ type: 'worktree.result', requestId, ok: true, result });
     } catch (error) {
-      if (messageOf(error) === 'worktree_deleting') {
+      if (error instanceof WorktreeDeletingError) {
         deps.emit(fail(requestId, 'not_ready', 'Session directory is not attached', false));
         return;
       }

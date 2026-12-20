@@ -355,9 +355,7 @@ const run = (
     args: input.args ?? {},
     authorized: input.authorized ?? grants,
     consumeStepToken: (token, binding) => tokens.take(token, [binding]),
-    ...(input.readActionFrames === undefined
-      ? {}
-      : { readActionFrames: input.readActionFrames }),
+    ...(input.readActionFrames === undefined ? {} : { readActionFrames: input.readActionFrames }),
     ...(input.readFrames === undefined ? {} : { readFrames: input.readFrames }),
     // No WebMCP descriptor unless a spec supplies one, so only those specs read the page's tool list.
     readWebMcpTools: input.readWebMcpTools ?? (() => Promise.resolve(NO_WEB_MCP_TOOLS)),

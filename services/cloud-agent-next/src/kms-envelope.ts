@@ -102,9 +102,10 @@ export function cloudAgentEnvelopeKeys(
   return {
     kms,
     legacyPrivateKey: () =>
-      (legacy ??= (env.KMS_GCP
-        ? readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY')
-        : readLegacyBinding(env, 'AGENT_ENV_VARS_PRIVATE_KEY')
+      (legacy ??= (
+        env.KMS_GCP
+          ? readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY')
+          : readLegacyBinding(env, 'AGENT_ENV_VARS_PRIVATE_KEY')
       )
         .then(value => {
           if (env.KMS_GCP && value) {

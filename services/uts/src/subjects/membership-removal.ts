@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { utsScopeEntry } from '@kilocode/uts-contracts';
-import { and, eq, gt, inArray, isNotNull, isNull, notExists, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNotNull, isNull, notExists, sql, type SQL } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent, writeAuditEvents } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
@@ -509,36 +509,35 @@ export async function syncMembershipRemoval(
 
   // Deferred revocation-feed writes: explicit entries first, then the statements whose triggers
   // publish entries for sandbox, worktree and bot-runtime retirements.
+  const revocationsBranches: SQL[] = [];
   if (patIds.length !== 0)
-    await tx.execute(sql`
-      INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
-      SELECT 'pat', id, now() + interval '15 minutes'
+    revocationsBranches.push(sql`
+      SELECT 'pat'::uts.revocation_kind, id, now() + interval '15 minutes'
       FROM unnest(${sql.param(patIds)}::text[]) AS ids(id)
-      ON CONFLICT (kind, subject_id) DO NOTHING
     `);
   if (grantFeedIds.length !== 0)
+    revocationsBranches.push(sql`
+      SELECT 'grant'::uts.revocation_kind, id, ${grantFeedExpiry}
+      FROM unnest(${sql.param(grantFeedIds)}::text[]) AS ids(id)
+    `);
+  if (workflowFeedIds.length !== 0)
+    revocationsBranches.push(sql`
+      SELECT 'workflow_grant'::uts.revocation_kind, id, ${grantFeedExpiry}
+      FROM unnest(${sql.param(workflowFeedIds)}::text[]) AS ids(id)
+    `);
+  if (runtimeLeaseIds.length !== 0)
+    revocationsBranches.push(sql`
+      SELECT 'runtime_lease'::uts.revocation_kind, id, ${grantFeedExpiry}
+      FROM unnest(${sql.param(runtimeLeaseIds)}::text[]) AS ids(id)
+    `);
+  if (revocationsBranches.length !== 0)
     await tx.execute(sql`
       INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
-      SELECT 'grant', id, ${grantFeedExpiry}
-      FROM unnest(${sql.param(grantFeedIds)}::text[]) AS ids(id)
+      ${sql.join(revocationsBranches, sql` UNION ALL `)}
       ON CONFLICT (kind, subject_id) DO NOTHING
     `);
   if (thirdPartyFeedIds.length !== 0)
     await recordThirdPartyFamilyRevocations(tx, thirdPartyFeedIds);
-  if (workflowFeedIds.length !== 0)
-    await tx.execute(sql`
-      INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
-      SELECT 'workflow_grant', id, ${grantFeedExpiry}
-      FROM unnest(${sql.param(workflowFeedIds)}::text[]) AS ids(id)
-      ON CONFLICT (kind, subject_id) DO NOTHING
-    `);
-  if (runtimeLeaseIds.length !== 0)
-    await tx.execute(sql`
-      INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
-      SELECT 'runtime_lease', id, ${grantFeedExpiry}
-      FROM unnest(${sql.param(runtimeLeaseIds)}::text[]) AS ids(id)
-      ON CONFLICT (kind, subject_id) DO NOTHING
-    `);
 
   if (change === 'removed') {
     // Worktree runtime grants retire through their tombstone table in one set-based statement;

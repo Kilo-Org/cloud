@@ -3,6 +3,7 @@ import { asc, lte, sql } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { isStalePastAlarm, shouldReplaceAlarm } from '@kilocode/worker-utils';
+import { UTS_TICKET_LIFETIME_SECONDS } from '@kilocode/uts-contracts';
 import type { Env } from '../types.js';
 import migrations from './stream-ticket-nonce/drizzle/migrations';
 import { streamTicketNonces } from './stream-ticket-nonce/sqlite-schema.js';
@@ -25,12 +26,9 @@ export const STREAM_TICKET_NONCE_SHARD_COUNT = 32;
  */
 export const STREAM_TICKET_NONCE_LEGACY_ROLLOUT_WINDOW_MS = 10 * 60_000;
 
-/** Lifetime of the tickets carrying these nonces (stream, terminal, preview entry). */
-const STREAM_TICKET_NONCE_TICKET_LIFETIME_MS = 60_000;
-
 /** Total time a shard must mirror consumes into legacy per-nonce objects. */
 const STREAM_TICKET_NONCE_LEGACY_COEXISTENCE_MS =
-  STREAM_TICKET_NONCE_LEGACY_ROLLOUT_WINDOW_MS + STREAM_TICKET_NONCE_TICKET_LIFETIME_MS;
+  STREAM_TICKET_NONCE_LEGACY_ROLLOUT_WINDOW_MS + UTS_TICKET_LIFETIME_SECONDS * 1000;
 
 /** Persisted per-shard cutoff so future deployments never reopen the rollout window. */
 const STREAM_TICKET_NONCE_LEGACY_DEADLINE_KEY = 'legacy_rollout_deadline_ms';

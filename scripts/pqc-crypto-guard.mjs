@@ -31,7 +31,7 @@ const rules = [
 ];
 
 function isCompliantKeyGenChain(chain) {
-  const isRsa = /\b(?:RSAKeyGenParameterSpec|SIGNATURE_PADDING_RSA_|ENCRYPTION_PADDING_RSA_)\b/.test(
+  const isRsa = /\b(?:RSAKeyGenParameterSpec\b|SIGNATURE_PADDING_RSA_|ENCRYPTION_PADDING_RSA_)/.test(
     chain
   );
   if (isRsa) {

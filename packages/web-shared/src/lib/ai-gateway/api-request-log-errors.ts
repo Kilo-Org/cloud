@@ -36,6 +36,51 @@ export type ApiRequestLogError = z.infer<typeof apiRequestLogErrorSchema>;
 
 type ToolCallError = z.infer<typeof toolCallArgumentErrorSchema>;
 
+type CompiledToolSchema = ReturnType<typeof z.fromJSONSchema> | null;
+
+type CompiledToolSchemaCacheEntry = {
+  schema: CompiledToolSchema;
+  expiresAt: number;
+};
+
+const COMPILED_TOOL_SCHEMA_CACHE_TTL_MS = 5 * 60_000;
+
+// A WeakMap keeps the cache bounded without pinning per-request tool schemas: keys are garbage
+// collected once the request that supplied them is no longer referenced.
+let compiledToolSchemaCache = new WeakMap<object, CompiledToolSchemaCacheEntry>();
+
+/** Clears the compiled JSON-schema cache. */
+export function invalidateCompiledToolSchemaCache(): void {
+  compiledToolSchemaCache = new WeakMap();
+}
+
+function compileToolSchema(parameters: unknown): CompiledToolSchema {
+  try {
+    return z.fromJSONSchema(parameters as Parameters<typeof z.fromJSONSchema>[0]);
+  } catch {
+    // Unsupported schema features — skip validation for this tool
+    return null;
+  }
+}
+
+function getCompiledToolSchema(parameters: unknown): CompiledToolSchema {
+  if (typeof parameters !== 'object' || parameters === null) {
+    return compileToolSchema(parameters);
+  }
+  const now = Date.now();
+  const cached = compiledToolSchemaCache.get(parameters);
+  if (cached !== undefined) {
+    if (cached.expiresAt > now) return cached.schema;
+    compiledToolSchemaCache.delete(parameters);
+  }
+  const schema = compileToolSchema(parameters);
+  compiledToolSchemaCache.set(parameters, {
+    schema,
+    expiresAt: now + COMPILED_TOOL_SCHEMA_CACHE_TTL_MS,
+  });
+  return schema;
+}
+
 function checkKnownTool(
   knownToolNames: Set<string>,
   toolCallId: string,
@@ -59,13 +104,8 @@ function validateAgainstSchema(
   errors: ToolCallError[]
 ): void {
   if (parameters == null) return;
-  let zodSchema: ReturnType<typeof z.fromJSONSchema>;
-  try {
-    zodSchema = z.fromJSONSchema(parameters as Parameters<typeof z.fromJSONSchema>[0]);
-  } catch {
-    // Unsupported schema features — skip validation for this tool
-    return;
-  }
+  const zodSchema = getCompiledToolSchema(parameters);
+  if (zodSchema === null) return;
   const result = zodSchema.safeParse(parsedArgs);
   if (!result.success) {
     errors.push({
@@ -113,166 +153,311 @@ function parseSseDataLines(text: string): string[] {
 
 type ToolAccumulator = { id: string; name: string; arguments: string };
 
-function detectChatCompletionSseErrors(
-  lines: string[],
+type ToolSchemaMaps = {
+  knownToolNames: Set<string>;
+  toolSchemaByName: Map<string, unknown>;
+};
+
+function toErrorResult(errors: ToolCallError[]): ApiRequestLogError | null {
+  return errors.length === 0 ? null : { invalid_tool_call_arguments: errors };
+}
+
+export type ToolCallArgumentErrorAccumulator = {
+  /** Adds one decoded SSE event payload. */
+  addEvent(event: unknown): void;
+  /** Marks the stream as unparseable, so `finalize` reports no errors. */
+  markParseError(): void;
+  /** Returns the collected tool-call errors, or null when there are none. */
+  finalize(): ApiRequestLogError | null;
+};
+
+function createChatCompletionsAccumulator(
   tools: OpenAI.Chat.ChatCompletionTool[] | null | undefined
-): ToolCallError[] {
-  const toolSchemaByName = new Map<string, unknown>();
-  const knownToolNames = new Set<string>();
-  for (const tool of tools ?? []) {
-    if (tool.type === 'function') {
-      knownToolNames.add(tool.function.name);
-      toolSchemaByName.set(tool.function.name, tool.function.parameters);
-    }
-  }
-
-  // Accumulate tool call arguments by index across chunks (choice 0 only)
-  const byIndex = new Map<number, ToolAccumulator>();
-  for (const line of lines) {
-    const chunk = JSON.parse(line) as OpenAI.Chat.Completions.ChatCompletionChunk;
-    const choice = chunk.choices.find(c => c.index === 0);
-    for (const toolCall of choice?.delta.tool_calls ?? []) {
-      const acc = byIndex.get(toolCall.index) ?? { id: '', name: '', arguments: '' };
-      if (toolCall.id) acc.id = toolCall.id;
-      if (toolCall.function?.name) acc.name = toolCall.function.name;
-      acc.arguments += toolCall.function?.arguments ?? '';
-      byIndex.set(toolCall.index, acc);
-    }
-  }
-
+): ToolCallArgumentErrorAccumulator {
   const errors: ToolCallError[] = [];
-  for (const [, acc] of byIndex) {
-    if (!acc.name) continue;
-    if (!checkKnownTool(knownToolNames, acc.id, acc.name, errors)) continue;
-    const result = parseArgsString(acc.arguments, acc.id, acc.name, errors);
-    if (result.ok) {
-      validateAgainstSchema(
-        result.parsed,
-        toolSchemaByName.get(acc.name),
-        acc.id,
-        acc.name,
-        errors
-      );
+  let parseError = false;
+  let finalized: ApiRequestLogError | null | undefined;
+  let toolMaps: ToolSchemaMaps | null = null;
+  let byIndex: Map<number, ToolAccumulator> | null = null;
+
+  const ensureToolMaps = (): ToolSchemaMaps => {
+    if (toolMaps) return toolMaps;
+    const knownToolNames = new Set<string>();
+    const toolSchemaByName = new Map<string, unknown>();
+    for (const tool of tools ?? []) {
+      if (tool.type === 'function') {
+        knownToolNames.add(tool.function.name);
+        toolSchemaByName.set(tool.function.name, tool.function.parameters);
+      }
     }
-  }
-  return errors;
+    toolMaps = { knownToolNames, toolSchemaByName };
+    return toolMaps;
+  };
+
+  return {
+    addEvent(event) {
+      if (parseError) return;
+      try {
+        const chunk = event as OpenAI.Chat.Completions.ChatCompletionChunk;
+        const choice = chunk.choices.find(c => c.index === 0);
+        for (const toolCall of choice?.delta.tool_calls ?? []) {
+          byIndex ??= new Map();
+          const acc = byIndex.get(toolCall.index) ?? { id: '', name: '', arguments: '' };
+          if (toolCall.id) acc.id = toolCall.id;
+          if (toolCall.function?.name) acc.name = toolCall.function.name;
+          acc.arguments += toolCall.function?.arguments ?? '';
+          byIndex.set(toolCall.index, acc);
+        }
+      } catch {
+        parseError = true;
+      }
+    },
+    markParseError() {
+      parseError = true;
+    },
+    finalize() {
+      if (finalized !== undefined) return finalized;
+      if (parseError || !byIndex || byIndex.size === 0) {
+        finalized = null;
+        return finalized;
+      }
+      try {
+        const { knownToolNames, toolSchemaByName } = ensureToolMaps();
+        for (const [, acc] of byIndex) {
+          if (!acc.name) continue;
+          if (!checkKnownTool(knownToolNames, acc.id, acc.name, errors)) continue;
+          const result = parseArgsString(acc.arguments, acc.id, acc.name, errors);
+          if (result.ok) {
+            validateAgainstSchema(
+              result.parsed,
+              toolSchemaByName.get(acc.name),
+              acc.id,
+              acc.name,
+              errors
+            );
+          }
+        }
+        finalized = toErrorResult(errors);
+      } catch {
+        finalized = null;
+      }
+      return finalized;
+    },
+  };
 }
 
-function detectResponsesSseErrors(
-  lines: string[],
+function createResponsesAccumulator(
   tools: OpenAI.Responses.ResponseCreateParams['tools']
-): ToolCallError[] {
-  const toolSchemaByName = new Map<string, unknown>();
-  const knownToolNames = new Set<string>();
-  for (const tool of tools ?? []) {
-    if (tool.type === 'function') {
-      knownToolNames.add(tool.name);
-      toolSchemaByName.set(tool.name, tool.parameters);
-    }
-  }
-
-  // response.output_item.done carries the fully assembled function_call item
+): ToolCallArgumentErrorAccumulator {
   const errors: ToolCallError[] = [];
-  for (const line of lines) {
-    const event = JSON.parse(line) as OpenAI.Responses.ResponseStreamEvent;
-    if (event.type !== 'response.output_item.done' || event.item?.type !== 'function_call')
-      continue;
-    const callId: string = event.item.call_id;
-    const name: string = event.item.name;
-    const argsStr: string = event.item.arguments;
-    if (!checkKnownTool(knownToolNames, callId, name, errors)) continue;
-    const result = parseArgsString(argsStr, callId, name, errors);
-    if (result.ok) {
-      validateAgainstSchema(result.parsed, toolSchemaByName.get(name), callId, name, errors);
+  let parseError = false;
+  let finalized: ApiRequestLogError | null | undefined;
+  let toolMaps: ToolSchemaMaps | null = null;
+
+  const ensureToolMaps = (): ToolSchemaMaps => {
+    if (toolMaps) return toolMaps;
+    const knownToolNames = new Set<string>();
+    const toolSchemaByName = new Map<string, unknown>();
+    for (const tool of tools ?? []) {
+      if (tool.type === 'function') {
+        knownToolNames.add(tool.name);
+        toolSchemaByName.set(tool.name, tool.parameters);
+      }
     }
-  }
-  return errors;
+    toolMaps = { knownToolNames, toolSchemaByName };
+    return toolMaps;
+  };
+
+  return {
+    addEvent(event) {
+      if (parseError) return;
+      try {
+        const streamEvent = event as OpenAI.Responses.ResponseStreamEvent;
+        if (
+          streamEvent.type !== 'response.output_item.done' ||
+          streamEvent.item?.type !== 'function_call'
+        ) {
+          return;
+        }
+        const callId: string = streamEvent.item.call_id;
+        const name: string = streamEvent.item.name;
+        const argsStr: string = streamEvent.item.arguments;
+        const { knownToolNames, toolSchemaByName } = ensureToolMaps();
+        if (!checkKnownTool(knownToolNames, callId, name, errors)) return;
+        const result = parseArgsString(argsStr, callId, name, errors);
+        if (result.ok) {
+          validateAgainstSchema(result.parsed, toolSchemaByName.get(name), callId, name, errors);
+        }
+      } catch {
+        parseError = true;
+      }
+    },
+    markParseError() {
+      parseError = true;
+    },
+    finalize() {
+      if (finalized !== undefined) return finalized;
+      finalized = parseError ? null : toErrorResult(errors);
+      return finalized;
+    },
+  };
 }
 
-function detectMessagesSseErrors(
-  lines: string[],
+function createMessagesAccumulator(
   tools: Anthropic.MessageCreateParams['tools']
-): ToolCallError[] {
-  const toolSchemaByName = new Map<string, unknown>();
-  const knownToolNames = new Set<string>();
-  for (const tool of tools ?? []) {
-    // Toolsets (browser, computer) have no name of their own
-    if (!('name' in tool)) continue;
-    knownToolNames.add(tool.name);
-    // Anthropic.Tool has input_schema; server tools (BashTool, TextEditorTool, etc.) do not
-    if ('input_schema' in tool) {
-      toolSchemaByName.set(tool.name, tool.input_schema);
-    }
-  }
-
-  // Accumulate partial_json fragments by content block index
-  const byIndex = new Map<number, ToolAccumulator>();
-  for (const line of lines) {
-    const event = JSON.parse(line) as Anthropic.RawMessageStreamEvent;
-    if (event.type === 'content_block_start' && event.content_block?.type === 'tool_use') {
-      const id: string = event.content_block.id;
-      const name: string = event.content_block.name;
-      byIndex.set(event.index, { id, name, arguments: '' });
-    } else if (event.type === 'content_block_delta' && event.delta?.type === 'input_json_delta') {
-      const acc = byIndex.get(event.index);
-      if (acc) acc.arguments += event.delta.partial_json;
-    }
-  }
-
+): ToolCallArgumentErrorAccumulator {
   const errors: ToolCallError[] = [];
-  for (const [, acc] of byIndex) {
-    if (!checkKnownTool(knownToolNames, acc.id, acc.name, errors)) continue;
-    const result = parseArgsString(acc.arguments, acc.id, acc.name, errors);
-    if (result.ok) {
-      // acc.arguments is accumulated JSON — validate against tool schema
-      validateAgainstSchema(
-        result.parsed,
-        toolSchemaByName.get(acc.name),
-        acc.id,
-        acc.name,
-        errors
-      );
+  let parseError = false;
+  let finalized: ApiRequestLogError | null | undefined;
+  let toolMaps: ToolSchemaMaps | null = null;
+  let byIndex: Map<number, ToolAccumulator> | null = null;
+
+  const ensureToolMaps = (): ToolSchemaMaps => {
+    if (toolMaps) return toolMaps;
+    const knownToolNames = new Set<string>();
+    const toolSchemaByName = new Map<string, unknown>();
+    for (const tool of tools ?? []) {
+      // Toolsets (browser, computer) have no name of their own
+      if (!('name' in tool)) continue;
+      knownToolNames.add(tool.name);
+      // Anthropic.Tool has input_schema; server tools (BashTool, TextEditorTool, etc.) do not
+      if ('input_schema' in tool) {
+        toolSchemaByName.set(tool.name, tool.input_schema);
+      }
     }
-  }
-  return errors;
+    toolMaps = { knownToolNames, toolSchemaByName };
+    return toolMaps;
+  };
+
+  return {
+    addEvent(event) {
+      if (parseError) return;
+      try {
+        const streamEvent = event as Anthropic.RawMessageStreamEvent;
+        if (
+          streamEvent.type === 'content_block_start' &&
+          streamEvent.content_block?.type === 'tool_use'
+        ) {
+          byIndex ??= new Map();
+          byIndex.set(streamEvent.index, {
+            id: streamEvent.content_block.id,
+            name: streamEvent.content_block.name,
+            arguments: '',
+          });
+        } else if (
+          streamEvent.type === 'content_block_delta' &&
+          streamEvent.delta?.type === 'input_json_delta'
+        ) {
+          const acc = byIndex?.get(streamEvent.index);
+          if (acc) acc.arguments += streamEvent.delta.partial_json;
+        }
+      } catch {
+        parseError = true;
+      }
+    },
+    markParseError() {
+      parseError = true;
+    },
+    finalize() {
+      if (finalized !== undefined) return finalized;
+      if (parseError || !byIndex || byIndex.size === 0) {
+        finalized = null;
+        return finalized;
+      }
+      try {
+        const { knownToolNames, toolSchemaByName } = ensureToolMaps();
+        for (const [, acc] of byIndex) {
+          if (!checkKnownTool(knownToolNames, acc.id, acc.name, errors)) continue;
+          const result = parseArgsString(acc.arguments, acc.id, acc.name, errors);
+          if (result.ok) {
+            validateAgainstSchema(
+              result.parsed,
+              toolSchemaByName.get(acc.name),
+              acc.id,
+              acc.name,
+              errors
+            );
+          }
+        }
+        finalized = toErrorResult(errors);
+      } catch {
+        finalized = null;
+      }
+      return finalized;
+    },
+  };
 }
 
-/**
- * Gemini streams each function call whole, with its arguments as a JSON object, so there is no
- * text to parse; calls are checked against the declared names and their JSON Schema
- * (`parametersJsonSchema`). The OpenAPI-style `parameters` schema is not JSON Schema, so it is not
- * validated.
- */
-function detectGenerateContentSseErrors(
-  lines: string[],
+function createGenerateContentAccumulator(
   tools: GeminiTool[] | undefined
-): ToolCallError[] {
-  const toolSchemaByName = new Map<string, unknown>();
-  const knownToolNames = new Set<string>();
-  for (const declaration of (tools ?? []).flatMap(tool => tool.functionDeclarations ?? [])) {
-    if (!declaration.name) continue;
-    knownToolNames.add(declaration.name);
-    toolSchemaByName.set(declaration.name, declaration.parametersJsonSchema);
-  }
-
+): ToolCallArgumentErrorAccumulator {
   const errors: ToolCallError[] = [];
-  for (const line of lines) {
-    const chunk = JSON.parse(line) as { candidates?: { content?: { parts?: GeminiPart[] } }[] };
-    for (const part of chunk.candidates?.[0]?.content?.parts ?? []) {
-      const call = part.functionCall;
-      if (!call?.name) continue;
-      const callId = call.id ?? '';
-      if (!checkKnownTool(knownToolNames, callId, call.name, errors)) continue;
-      validateAgainstSchema(
-        call.args ?? {},
-        toolSchemaByName.get(call.name),
-        callId,
-        call.name,
-        errors
-      );
+  let parseError = false;
+  let finalized: ApiRequestLogError | null | undefined;
+  let toolMaps: ToolSchemaMaps | null = null;
+
+  const ensureToolMaps = (): ToolSchemaMaps => {
+    if (toolMaps) return toolMaps;
+    const knownToolNames = new Set<string>();
+    const toolSchemaByName = new Map<string, unknown>();
+    for (const declaration of (tools ?? []).flatMap(tool => tool.functionDeclarations ?? [])) {
+      if (!declaration.name) continue;
+      knownToolNames.add(declaration.name);
+      toolSchemaByName.set(declaration.name, declaration.parametersJsonSchema);
     }
+    toolMaps = { knownToolNames, toolSchemaByName };
+    return toolMaps;
+  };
+
+  return {
+    addEvent(event) {
+      if (parseError) return;
+      try {
+        const chunk = event as {
+          candidates?: { content?: { parts?: GeminiPart[] } }[];
+        };
+        for (const part of chunk.candidates?.[0]?.content?.parts ?? []) {
+          const call = part.functionCall;
+          if (!call?.name) continue;
+          const callId = call.id ?? '';
+          const { knownToolNames, toolSchemaByName } = ensureToolMaps();
+          if (!checkKnownTool(knownToolNames, callId, call.name, errors)) continue;
+          validateAgainstSchema(
+            call.args ?? {},
+            toolSchemaByName.get(call.name),
+            callId,
+            call.name,
+            errors
+          );
+        }
+      } catch {
+        parseError = true;
+      }
+    },
+    markParseError() {
+      parseError = true;
+    },
+    finalize() {
+      if (finalized !== undefined) return finalized;
+      finalized = parseError ? null : toErrorResult(errors);
+      return finalized;
+    },
+  };
+}
+
+export function createToolCallArgumentErrorAccumulator(
+  request: GatewayRequest
+): ToolCallArgumentErrorAccumulator {
+  if (request.kind === 'chat_completions') {
+    return createChatCompletionsAccumulator(request.body.tools);
   }
-  return errors;
+  if (request.kind === 'responses') {
+    return createResponsesAccumulator(request.body.tools);
+  }
+  if (request.kind === 'messages') {
+    return createMessagesAccumulator(request.body.tools);
+  }
+  return createGenerateContentAccumulator(request.body.tools);
 }
 
 /**
@@ -283,24 +468,18 @@ export function detectToolCallArgumentErrors(
   responseText: string,
   request: GatewayRequest
 ): ApiRequestLogError | null {
-  const lines = parseSseDataLines(responseText);
-  if (lines.length === 0) return null;
+  const payloads = parseSseDataLines(responseText);
+  if (payloads.length === 0) return null;
 
-  let errors: ToolCallError[];
-  try {
-    if (request.kind === 'chat_completions') {
-      errors = detectChatCompletionSseErrors(lines, request.body.tools);
-    } else if (request.kind === 'responses') {
-      errors = detectResponsesSseErrors(lines, request.body.tools);
-    } else if (request.kind === 'messages') {
-      errors = detectMessagesSseErrors(lines, request.body.tools);
-    } else {
-      errors = detectGenerateContentSseErrors(lines, request.body.tools);
+  const accumulator = createToolCallArgumentErrorAccumulator(request);
+  for (const payload of payloads) {
+    let event: unknown;
+    try {
+      event = JSON.parse(payload);
+    } catch {
+      return null;
     }
-  } catch {
-    return null;
+    accumulator.addEvent(event);
   }
-
-  if (errors.length === 0) return null;
-  return { invalid_tool_call_arguments: errors };
+  return accumulator.finalize();
 }

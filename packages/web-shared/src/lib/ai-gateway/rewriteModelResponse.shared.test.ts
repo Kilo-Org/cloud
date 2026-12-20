@@ -77,6 +77,21 @@ describe('rewriteJsonResponse', () => {
     }
   );
 
+  test('ignores a throwing onJsonResponse capture hook', async () => {
+    const { args, capture } = params(jsonResponse('{"value":1}'), body => {
+      body.value = 2;
+    });
+    capture.onJsonResponse = () => {
+      throw new Error('capture hook failed');
+    };
+
+    const result = await rewriteJsonResponse(args);
+
+    expect(result.status).toBe(201);
+    expect(await result.json()).toEqual({ value: 2 });
+    expect(capture.setBody).toHaveBeenCalledWith('{"value":1}');
+  });
+
   test('returns the read-error response and settles the capture when the body times out', async () => {
     const error = Object.assign(new Error('timed out'), { name: 'TimeoutError' });
     const body = new ReadableStream<Uint8Array>({

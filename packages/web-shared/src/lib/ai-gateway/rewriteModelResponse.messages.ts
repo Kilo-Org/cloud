@@ -68,8 +68,8 @@ export async function rewriteModelResponse_Messages(params: RewriteResponseParam
     headers,
     kind: 'messages',
     acceptsDone: true,
-    onEvent({ data, event }, { send, captureGenerationId }) {
-      const json = JSON.parse(data) as (
+    onEvent({ event }, { send, captureGenerationId }, parsed) {
+      const json = parsed as (
         | MessagesApiMessageStart
         | MessagesApiMessageDelta
         | MessagesApiError

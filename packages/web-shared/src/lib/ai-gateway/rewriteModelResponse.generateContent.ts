@@ -84,8 +84,8 @@ export async function rewriteModelResponse_GenerateContent(params: RewriteRespon
     kind: 'generate_content',
     // Gemini streams end at EOF or an error event; they have no [DONE] sentinel.
     acceptsDone: false,
-    onEvent({ data }, { send, captureGenerationId }) {
-      const json = JSON.parse(data) as GenerateContentBody;
+    onEvent(_event, { send, captureGenerationId }, parsed) {
+      const json = parsed as GenerateContentBody;
       if (json.error != null) streamObserver?.onError(json.error);
       if (typeof json.responseId === 'string') captureGenerationId(json.responseId);
       rewriteGenerateContentBody(json, usageContext, responseIds);

@@ -1,5 +1,9 @@
 import { api_request_log_2, type User } from '@kilocode/db/schema';
-import { detectToolCallArgumentErrors } from '@kilocode/web-shared/lib/ai-gateway/api-request-log-errors';
+import {
+  createToolCallArgumentErrorAccumulator,
+  detectToolCallArgumentErrors,
+  type ToolCallArgumentErrorAccumulator,
+} from '@kilocode/web-shared/lib/ai-gateway/api-request-log-errors';
 import { redactApiRequestLogRequest } from '@kilocode/web-shared/lib/ai-gateway/api-request-log-redaction';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { getReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
@@ -91,6 +95,8 @@ async function createRequestLogCapture(
   }
   const status = response.status;
   let generationId: string | null = null;
+  let responseFormat: 'unset' | 'sse' | 'json' = 'unset';
+  let toolErrorAccumulator: ToolCallArgumentErrorAccumulator | null = null;
 
   let resolveCaptured: (result: CapturedResponseBody) => void = () => {};
   const captured = new Promise<CapturedResponseBody>(resolve => {
@@ -117,14 +123,22 @@ async function createRequestLogCapture(
       );
     }
     try {
+      const detectedErrors =
+        responseText === undefined
+          ? null
+          : responseFormat === 'sse'
+            ? (toolErrorAccumulator?.finalize() ?? null)
+            : responseFormat === 'json'
+              ? null
+              : detectToolCallArgumentErrors(responseText, request);
       const responseError =
         responseText !== undefined
           ? responseReadError !== undefined
             ? {
-                ...(detectToolCallArgumentErrors(responseText, request) ?? {}),
+                ...(detectedErrors ?? {}),
                 response_body_read_error: responseReadError,
               }
-            : detectToolCallArgumentErrors(responseText, request)
+            : detectedErrors
           : { response_body_read_error: responseReadError };
       const detectedError =
         extraError === null ? responseError : { ...(responseError ?? {}), ...extraError };
@@ -182,6 +196,24 @@ async function createRequestLogCapture(
           ? { text: partialBody, readError: String(error).substring(0, 4000) }
           : { readError: String(error).substring(0, 4000) }
       ),
+    onSseStreamStart: () => {
+      if (isSettled) return;
+      if (responseFormat === 'unset') responseFormat = 'sse';
+    },
+    onSseEvent: event => {
+      if (isSettled) return;
+      if (responseFormat === 'unset') responseFormat = 'sse';
+      (toolErrorAccumulator ??= createToolCallArgumentErrorAccumulator(request)).addEvent(event);
+    },
+    onSseParseError: () => {
+      if (isSettled) return;
+      if (responseFormat === 'unset') responseFormat = 'sse';
+      (toolErrorAccumulator ??= createToolCallArgumentErrorAccumulator(request)).markParseError();
+    },
+    onJsonResponse: () => {
+      if (isSettled) return;
+      responseFormat = 'json';
+    },
   };
 }
 

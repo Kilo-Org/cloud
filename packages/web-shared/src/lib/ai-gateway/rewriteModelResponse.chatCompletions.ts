@@ -93,8 +93,8 @@ export async function rewriteModelResponse_ChatCompletions(
     headers,
     kind: 'chat_completions',
     acceptsDone: true,
-    onEvent({ data, event }, { send, captureGenerationId }) {
-      const json = JSON.parse(data) as ChatCompletionChunk & ResponseMetadata;
+    onEvent({ event }, { send, captureGenerationId }, parsed) {
+      const json = parsed as ChatCompletionChunk & ResponseMetadata;
       if ('error' in json && json.error != null) streamObserver?.onError(json.error);
       else if (event === 'error') streamObserver?.onError(json);
       captureGenerationId(json.id);

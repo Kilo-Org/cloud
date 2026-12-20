@@ -19,8 +19,13 @@ import {
   planSlotCount,
   planSlotIsCovered,
   planSlotIsMissing,
+  readOpenCaseRuns,
   readPlatformRequestedPairs,
+  readPairsOpenCaseRuns,
+  readPairsPendingOutputs,
+  readPairsStoredDraws,
   readServingPairsStillReady,
+  sharedShareMicrodollars,
   stableStringify,
   terminalPairReason,
 } from './paid-benchmark-plan';
@@ -208,6 +213,64 @@ function storeDraw(
     rep: number;
     costUsd: number;
     promptRevision?: number;
+    timedOut?: number;
+    exitCode?: number;
+    error?: string | null;
+    router?: string;
+    kind?: string;
+    status?: string;
+    engineIdentity?: string;
+    repetitions?: number;
+  }
+): void {
+  sqlite
+    .prepare(
+      `INSERT OR IGNORE INTO benchmark_runs
+        (id, router, kind, status, started_at, engine_identity, repetitions,
+          measurement_revision, min_accuracy, switch_cost_factor, max_concurrency)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 3, 0.7, 1, 80)`
+    )
+    .run(
+      input.runId,
+      input.router ?? 'efficient',
+      input.kind ?? 'decider',
+      input.status ?? 'completed',
+      input.startedAt,
+      input.engineIdentity ?? ENGINE,
+      input.repetitions ?? 3
+    );
+  sqlite
+    .prepare(
+      `INSERT OR REPLACE INTO case_results
+        (run_id, model, variant, case_id, score, latency_ms, cost_usd, rep, timed_out,
+          exit_code, prompt_revision, error)
+      VALUES (?, ?, ?, ?, 1, 10, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      input.runId,
+      input.model,
+      input.variant,
+      input.caseId,
+      input.costUsd,
+      input.rep,
+      input.timedOut ?? 0,
+      input.exitCode ?? 0,
+      input.promptRevision ?? 3,
+      input.error ?? null
+    );
+}
+
+function storePending(
+  sqlite: DatabaseSync,
+  input: {
+    runId: string;
+    startedAt: string;
+    model: string;
+    variant: string;
+    caseId: string;
+    rep: number;
+    payload: string;
+    promptRevision?: number;
   }
 ): void {
   sqlite
@@ -220,18 +283,17 @@ function storeDraw(
     .run(input.runId, input.startedAt, ENGINE);
   sqlite
     .prepare(
-      `INSERT OR REPLACE INTO case_results
-        (run_id, model, variant, case_id, score, latency_ms, cost_usd, rep, timed_out,
-          exit_code, prompt_revision)
-      VALUES (?, ?, ?, ?, 1, 10, ?, ?, 0, 0, ?)`
+      `INSERT OR REPLACE INTO pending_decider_outputs
+        (run_id, model, variant, case_id, rep, payload, prompt_revision)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       input.runId,
       input.model,
       input.variant,
       input.caseId,
-      input.costUsd,
       input.rep,
+      input.payload,
       input.promptRevision ?? 3
     );
 }
@@ -381,6 +443,91 @@ describe('paid benchmark plan', () => {
       rep: 1,
       costUsd: 0.02,
     });
+    // A failed run still carries eligible decider evidence.
+    storeDraw(sqlite, {
+      runId: 'run-failed-eligible',
+      startedAt: '2026-01-03T00:00:00.000Z',
+      model: 'vendor/alpha',
+      variant: 'high',
+      caseId: 'case-b',
+      rep: 1,
+      costUsd: 0.02,
+      status: 'failed',
+    });
+    // Run identity guards: only completed/failed decider runs of the requested router and
+    // engine identity are eligible evidence.
+    storeDraw(sqlite, {
+      runId: 'run-wrong-kind',
+      startedAt: '2026-01-03T00:00:00.000Z',
+      model: 'vendor/alpha',
+      variant: 'high',
+      caseId: 'case-a',
+      rep: 0,
+      costUsd: 0.03,
+      kind: 'classifier',
+    });
+    storeDraw(sqlite, {
+      runId: 'run-wrong-status',
+      startedAt: '2026-01-03T00:00:00.000Z',
+      model: 'vendor/alpha',
+      variant: 'high',
+      caseId: 'case-b',
+      rep: 0,
+      costUsd: 0.03,
+      status: 'running',
+    });
+    storeDraw(sqlite, {
+      runId: 'run-wrong-router',
+      startedAt: '2026-01-03T00:00:00.000Z',
+      model: 'vendor/alpha',
+      variant: 'high',
+      caseId: 'case-a',
+      rep: 0,
+      costUsd: 0.03,
+      router: 'frontier',
+    });
+    storeDraw(sqlite, {
+      runId: 'run-wrong-engine',
+      startedAt: '2026-01-03T00:00:00.000Z',
+      model: 'vendor/alpha',
+      variant: 'high',
+      caseId: 'case-a',
+      rep: 0,
+      costUsd: 0.03,
+      engineIdentity: 'engine-other',
+    });
+    // A low-revision run still counts when its case has no minimum-revision entry: the
+    // revision filter applies only to keys bound in the minimum-revision map.
+    storeDraw(sqlite, {
+      runId: 'run-unmapped-low-revision',
+      startedAt: '2026-01-03T00:00:00.000Z',
+      model: 'vendor/alpha',
+      variant: 'high',
+      caseId: 'unmapped-low-revision',
+      rep: 0,
+      costUsd: 0.02,
+      promptRevision: 2,
+    });
+    // Repetition bounds: rep === repetitions is not part of the measured slice while rep - 1
+    // still is, so the eligibility predicate must compare strictly.
+    storeDraw(sqlite, {
+      runId: 'run-boundary-rep',
+      startedAt: '2026-01-03T00:00:00.000Z',
+      model: 'vendor/alpha',
+      variant: 'high',
+      caseId: 'boundary-case',
+      rep: 3,
+      costUsd: 0.03,
+    });
+    storeDraw(sqlite, {
+      runId: 'run-within-rep',
+      startedAt: '2026-01-03T00:00:00.000Z',
+      model: 'vendor/alpha',
+      variant: 'high',
+      caseId: 'boundary-case',
+      rep: 2,
+      costUsd: 0.03,
+    });
     sqlite
       .prepare(
         `INSERT INTO benchmark_profiles
@@ -407,13 +554,132 @@ describe('paid benchmark plan', () => {
         3,
         'vendor/alpha',
         'high',
-        JSON.stringify(['supp-agent-term-pwd-base', 'case-b', 'case-a']),
+        JSON.stringify(['supp-agent-term-pwd-base', 'case-b', 'case-a', 'unmapped-low-revision']),
         JSON.stringify([0, 1]),
         JSON.stringify({ 'supp-agent-term-pwd-base': 3 })
       );
-    expect(rows).toEqual([{ case_id: 'case-a', rep: 1 }]);
+    expect(rows).toEqual([
+      { case_id: 'case-a', rep: 1 },
+      { case_id: 'case-b', rep: 1 },
+      { case_id: 'unmapped-low-revision', rep: 0 },
+    ]);
+    const repBoundaryPredicate = paidSlotEligibilitySql({ caseIds: true });
+    expect(repBoundaryPredicate.match(/\?/g) ?? []).toHaveLength(7);
+    const boundaryRows = sqlite
+      .prepare(
+        `SELECT source.case_id, source.rep
+        FROM case_results AS source
+        CROSS JOIN benchmark_runs AS run
+        WHERE run.id = source.run_id${repBoundaryPredicate}
+        ORDER BY source.case_id, source.rep`
+      )
+      .all(
+        'efficient',
+        ENGINE,
+        3,
+        'vendor/alpha',
+        'high',
+        JSON.stringify(['boundary-case']),
+        JSON.stringify({})
+      );
+    expect(boundaryRows).toEqual([{ case_id: 'boundary-case', rep: 2 }]);
     expect(paidReuseDrawsSql({ caseIds: true, reps: true })).toContain(predicate);
     expect(paidPendingOutputsSql({ caseIds: true, reps: true })).toContain(predicate);
+  });
+
+  it('invalidates evidence only when an invalidated profile matches every run scope key', () => {
+    const scope = {
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 3,
+      model: 'vendor/alpha',
+      variant: 'high',
+    };
+    const fixtures = [
+      {
+        name: 'exact match',
+        profile: scope,
+        invalidatedAt: '2026-01-02T00:00:00.000Z',
+        expected: [],
+      },
+      {
+        name: 'equal cutoff stays eligible',
+        profile: scope,
+        invalidatedAt: '2026-01-01T00:00:00.000Z',
+        expected: [{ case_id: 'case-a', rep: 0 }],
+      },
+      {
+        name: 'router mismatch',
+        profile: { ...scope, router: 'frontier' },
+        invalidatedAt: '2026-01-02T00:00:00.000Z',
+        expected: [{ case_id: 'case-a', rep: 0 }],
+      },
+      {
+        name: 'engine mismatch',
+        profile: { ...scope, engineIdentity: 'engine-other' },
+        invalidatedAt: '2026-01-02T00:00:00.000Z',
+        expected: [{ case_id: 'case-a', rep: 0 }],
+      },
+      {
+        name: 'repetitions mismatch',
+        profile: { ...scope, repetitions: 4 },
+        invalidatedAt: '2026-01-02T00:00:00.000Z',
+        expected: [{ case_id: 'case-a', rep: 0 }],
+      },
+      {
+        name: 'model mismatch',
+        profile: { ...scope, model: 'vendor/other' },
+        invalidatedAt: '2026-01-02T00:00:00.000Z',
+        expected: [{ case_id: 'case-a', rep: 0 }],
+      },
+      {
+        name: 'variant mismatch',
+        profile: { ...scope, variant: 'low' },
+        invalidatedAt: '2026-01-02T00:00:00.000Z',
+        expected: [{ case_id: 'case-a', rep: 0 }],
+      },
+    ];
+    const predicate = paidSlotEligibilitySql();
+    for (const fixture of fixtures) {
+      const { sqlite } = openPaidDatabase();
+      storeDraw(sqlite, {
+        runId: 'run-scope',
+        startedAt: '2026-01-01T00:00:00.000Z',
+        model: scope.model,
+        variant: scope.variant,
+        caseId: 'case-a',
+        rep: 0,
+        costUsd: 0.01,
+        router: scope.router,
+        engineIdentity: scope.engineIdentity,
+        repetitions: scope.repetitions,
+      });
+      sqlite
+        .prepare(
+          `INSERT INTO benchmark_profiles
+            (router, model, variant, engine_identity, repetitions, status, invalidated_at,
+              requested_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, 'running', ?, '2026-01-01T00:00:00.000Z',
+            '2026-01-01T00:00:00.000Z')`
+        )
+        .run(
+          fixture.profile.router,
+          fixture.profile.model,
+          fixture.profile.variant,
+          fixture.profile.engineIdentity,
+          fixture.profile.repetitions,
+          fixture.invalidatedAt
+        );
+      const rows = sqlite
+        .prepare(
+          `SELECT source.case_id, source.rep
+          FROM case_results AS source
+          CROSS JOIN benchmark_runs AS run
+          WHERE run.id = source.run_id${predicate}`
+        )
+        .all(scope.router, ENGINE, 3, 'vendor/alpha', 'high', JSON.stringify({}));
+      expect(rows, fixture.name).toEqual(fixture.expected);
+    }
   });
 
   it('classifies sticky platform coverage and existing payers without charging the user', async () => {
@@ -1184,6 +1450,21 @@ describe('D1 batching and parallel reads', () => {
       pricing: { prompt: 1e-6, completion: 2e-6 },
     })),
   };
+  const DUO_CATALOG = {
+    data: [
+      ...PRICED_CATALOG.data.filter(entry => entry.id === 'vendor/a' || entry.id === 'vendor/b'),
+      {
+        id: 'vendor/duo',
+        pricing: { prompt: 1e-6, completion: 2e-6 },
+        opencode: {
+          variants: {
+            high: { reasoning: { effort: 'high' } },
+            low: { reasoning: { effort: 'low' } },
+          },
+        },
+      },
+    ],
+  };
   function insertProfile(
     sqlite: DatabaseSync,
     input: {
@@ -1247,12 +1528,1106 @@ describe('D1 batching and parallel reads', () => {
     expect(platformQueries[0]?.params).toHaveLength(4);
     expect(JSON.stringify(platformQueries[0]?.params)).not.toContain('vendor/serving');
 
-    // The three unready pairs' evidence reads all start together with the ownership read:
-    // 1 platform query + 3 pairs * 3 evidence queries = 10 in flight, not 3 serial waves.
-    expect(maxInFlight()).toBeGreaterThanOrEqual(10);
-    // Ready read + terminal read + platform read + nine evidence reads.
-    expect(queries.length).toBeLessThanOrEqual(12);
+    // The three unready pairs' evidence reads run as one set-based query each, all in the
+    // same wave as the batched ownership read (ready + terminal wave, then four together).
+    expect(maxInFlight()).toBeGreaterThanOrEqual(4);
+    // Ready read + terminal read + platform read + three batched evidence reads.
+    expect(queries).toHaveLength(6);
     expect(queries.every(query => query.params.length <= 100)).toBe(true);
+
+    const evidenceQueries = {
+      draws: queries.find(query => /case_results AS source/i.test(query.sql)),
+      runs: queries.find(query => /benchmark_case_runs AS run/i.test(query.sql)),
+      pendings: queries.find(query => /pending_decider_outputs AS source/i.test(query.sql)),
+    };
+    expect(evidenceQueries.draws).toBeDefined();
+    expect(evidenceQueries.runs).toBeDefined();
+    expect(evidenceQueries.pendings).toBeDefined();
+    for (const query of Object.values(evidenceQueries)) {
+      expect(query?.params.length ?? Infinity).toBeLessThanOrEqual(5);
+      // Every evidence query targets only the unready pairs, never the already-serving pair.
+      expect(JSON.stringify(query?.params)).not.toContain('vendor/serving');
+    }
+
+    const explain = (query: { sql: string; params: unknown[] }) =>
+      sqlite
+        .prepare(`EXPLAIN QUERY PLAN ${query.sql}`)
+        .all(...(query.params as never[]))
+        .map(row => String(row.detail))
+        .join('\n');
+    const drawsPlan = explain(evidenceQueries.draws!);
+    expect(drawsPlan).toMatch(
+      /^SEARCH source USING INDEX IX_case_results_slot \(model=\? AND variant=\? AND rep<\?\)$/m
+    );
+    expect(drawsPlan).not.toMatch(/^SCAN source\b/m);
+    const pendingsPlan = explain(evidenceQueries.pendings!);
+    expect(pendingsPlan).toMatch(
+      /^SEARCH source USING INDEX IX_pending_decider_outputs_slot \(model=\? AND variant=\? AND rep<\?\)$/m
+    );
+    expect(pendingsPlan).not.toMatch(/^SCAN source\b/m);
+    const runsPlan = explain(evidenceQueries.runs!);
+    expect(runsPlan).toMatch(
+      /^SEARCH run USING (?:PRIMARY KEY|INDEX sqlite_autoindex_benchmark_case_runs_1) \(engine_identity=\? AND model=\? AND variant=\? AND rep<\?\)$/m
+    );
+    expect(runsPlan).toMatch(
+      /^SEARCH payer USING (?:PRIMARY KEY|(?:COVERING )?INDEX sqlite_autoindex_benchmark_case_payers_1) \(engine_identity=\? AND model=\? AND variant=\? AND rep=\? AND case_id=\? AND generation=\?\)$/m
+    );
+    expect(runsPlan).not.toMatch(/^SCAN run\b/m);
+    expect(runsPlan).not.toMatch(/^SCAN payer\b/m);
+  });
+
+  it('issues a constant number of D1 queries regardless of the unready pair count', async () => {
+    const run = async (models: string[]) => {
+      const { sqlite } = openPaidDatabase();
+      for (const model of models) insertProfile(sqlite, { model, status: 'pending' });
+      const { db, queries } = instrumentedPlanDb(sqlite);
+      const outcome = await buildPaidBenchmarkPlan(
+        {
+          db,
+          env: { KILO_WEB_API_BASE_URL: 'https://web.test' },
+          fetchImpl: fetchCatalogData(PRICED_CATALOG),
+        },
+        {
+          context: context(models.map(model => ({ kind: 'gateway', model }))),
+          engineIdentity: ENGINE,
+          projectId: PROJECT_ID,
+          config: CONFIG,
+          cases: CASES,
+        }
+      );
+      expect(outcome.status).toBe('ready');
+      return queries;
+    };
+    const twoPairs = await run(['vendor/a', 'vendor/b']);
+    const fivePairs = await run(['vendor/a', 'vendor/b', 'vendor/c', 'vendor/one', 'vendor/two']);
+    expect(twoPairs).toHaveLength(6);
+    expect(fivePairs).toHaveLength(6);
+    expect(
+      fivePairs.filter(query =>
+        /case_results AS source|benchmark_case_runs AS run|pending_decider_outputs AS source/i.test(
+          query.sql
+        )
+      )
+    ).toHaveLength(3);
+  });
+
+  it('skips evidence queries for an empty pair list', async () => {
+    const { sqlite } = openPaidDatabase();
+    const { db, queries } = instrumentedPlanDb(sqlite);
+    const slotInput = {
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 3,
+      pairs: [],
+      minimumRevisions: {},
+    } as const;
+    expect((await readPairsStoredDraws(db, slotInput)).size).toBe(0);
+    expect((await readPairsPendingOutputs(db, slotInput)).size).toBe(0);
+    expect((await readPairsOpenCaseRuns(db, { engineIdentity: ENGINE, pairs: [] })).size).toBe(0);
+    expect(queries).toHaveLength(0);
+  });
+
+  it('isolates stored draws across pairs and variants when ranking batched evidence', async () => {
+    const { sqlite } = openPaidDatabase();
+    const targetPairs = [
+      { model: 'vendor/a', variant: null },
+      { model: 'vendor/b', variant: null },
+      { model: 'vendor/duo', variant: 'high' },
+      { model: 'vendor/duo', variant: 'low' },
+    ];
+    // Overlapping slots across pairs and variants, multiple slots per pair, and a stale run
+    // for vendor/a's slot: ROW_NUMBER must partition by the full pair slot and pick the
+    // newest draw without shadowing or duplicating another pair's evidence.
+    storeDraw(sqlite, {
+      runId: 'run-a-stale',
+      startedAt: '2026-01-01T00:00:00.000Z',
+      model: 'vendor/a',
+      variant: '',
+      caseId: 'case-a',
+      rep: 0,
+      costUsd: 0.9,
+    });
+    storeDraw(sqlite, {
+      runId: 'run-a',
+      startedAt: '2026-01-05T00:00:00.000Z',
+      model: 'vendor/a',
+      variant: '',
+      caseId: 'case-a',
+      rep: 0,
+      costUsd: 0.02,
+    });
+    storeDraw(sqlite, {
+      runId: 'run-b-overlap',
+      startedAt: '2026-01-04T00:00:00.000Z',
+      model: 'vendor/b',
+      variant: '',
+      caseId: 'case-a',
+      rep: 0,
+      costUsd: 0.07,
+    });
+    storeDraw(sqlite, {
+      runId: 'run-b',
+      startedAt: '2026-01-04T00:00:00.000Z',
+      model: 'vendor/b',
+      variant: '',
+      caseId: 'case-b',
+      rep: 1,
+      costUsd: 0.03,
+    });
+    // Same slot and start time: the run id is the deterministic tie-break.
+    storeDraw(sqlite, {
+      runId: 'run-b-tie',
+      startedAt: '2026-01-04T00:00:00.000Z',
+      model: 'vendor/b',
+      variant: '',
+      caseId: 'case-b',
+      rep: 1,
+      costUsd: 0.08,
+    });
+    // The same pair/case at a different repetition is a separate ranked slot.
+    storeDraw(sqlite, {
+      runId: 'run-a-rep1',
+      startedAt: '2026-01-05T00:00:00.000Z',
+      model: 'vendor/a',
+      variant: '',
+      caseId: 'case-a',
+      rep: 1,
+      costUsd: 0.03,
+    });
+    // rep === repetitions is outside the measured slice.
+    storeDraw(sqlite, {
+      runId: 'run-a-rep3',
+      startedAt: '2026-01-05T00:00:00.000Z',
+      model: 'vendor/a',
+      variant: '',
+      caseId: 'case-b',
+      rep: 3,
+      costUsd: 0.11,
+    });
+    storeDraw(sqlite, {
+      runId: 'run-duo-high',
+      startedAt: '2026-01-03T00:00:00.000Z',
+      model: 'vendor/duo',
+      variant: 'high',
+      caseId: 'case-c',
+      rep: 2,
+      costUsd: 0.04,
+    });
+    storeDraw(sqlite, {
+      runId: 'run-duo-low-overlap',
+      startedAt: '2026-01-02T00:00:00.000Z',
+      model: 'vendor/duo',
+      variant: 'low',
+      caseId: 'case-c',
+      rep: 2,
+      costUsd: 0.06,
+    });
+    storeDraw(sqlite, {
+      runId: 'run-duo-low',
+      startedAt: '2026-01-02T00:00:00.000Z',
+      model: 'vendor/duo',
+      variant: 'low',
+      caseId: 'case-a',
+      rep: 2,
+      costUsd: 0.05,
+    });
+    // Failed draws are unusable even though they match a slot: error text, timeout and a
+    // non-zero exit code are all excluded from the batched read.
+    storeDraw(sqlite, {
+      runId: 'run-error',
+      startedAt: '2026-01-04T00:00:00.000Z',
+      model: 'vendor/a',
+      variant: '',
+      caseId: 'case-b',
+      rep: 0,
+      costUsd: 0.5,
+      error: 'provider failed',
+    });
+    storeDraw(sqlite, {
+      runId: 'run-timeout',
+      startedAt: '2026-01-04T00:00:00.000Z',
+      model: 'vendor/a',
+      variant: '',
+      caseId: 'case-b',
+      rep: 1,
+      costUsd: 0.5,
+      timedOut: 1,
+    });
+    storeDraw(sqlite, {
+      runId: 'run-exit',
+      startedAt: '2026-01-04T00:00:00.000Z',
+      model: 'vendor/a',
+      variant: '',
+      caseId: 'case-b',
+      rep: 2,
+      costUsd: 0.5,
+      exitCode: 1,
+    });
+
+    const drawsByPair = await readPairsStoredDraws(sqliteD1(sqlite), {
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 3,
+      pairs: [
+        ...targetPairs,
+        { model: 'vendor/a', variant: '' },
+        { model: 'vendor/c', variant: null },
+      ],
+      minimumRevisions: {},
+    });
+    const sortedDraws = (key: string) =>
+      [...(drawsByPair.get(key) ?? [])].sort(
+        (a, b) => a.case_id.localeCompare(b.case_id) || a.rep - b.rep
+      );
+    expect([...drawsByPair.keys()].sort()).toEqual(
+      [
+        exactPairKey('vendor/a', null),
+        exactPairKey('vendor/b', null),
+        exactPairKey('vendor/duo', 'high'),
+        exactPairKey('vendor/duo', 'low'),
+        exactPairKey('vendor/c', null),
+      ].sort()
+    );
+    expect(sortedDraws(exactPairKey('vendor/a', null))).toEqual([
+      { case_id: 'case-a', rep: 0, cost_usd: 0.02 },
+      { case_id: 'case-a', rep: 1, cost_usd: 0.03 },
+    ]);
+    expect(sortedDraws(exactPairKey('vendor/b', null))).toEqual([
+      { case_id: 'case-a', rep: 0, cost_usd: 0.07 },
+      { case_id: 'case-b', rep: 1, cost_usd: 0.08 },
+    ]);
+    expect(sortedDraws(exactPairKey('vendor/duo', 'high'))).toEqual([
+      { case_id: 'case-c', rep: 2, cost_usd: 0.04 },
+    ]);
+    expect(sortedDraws(exactPairKey('vendor/duo', 'low'))).toEqual([
+      { case_id: 'case-a', rep: 2, cost_usd: 0.05 },
+      { case_id: 'case-c', rep: 2, cost_usd: 0.06 },
+    ]);
+    expect(sortedDraws(exactPairKey('vendor/c', null))).toEqual([]);
+    const outcome = await buildPaidBenchmarkPlan(
+      {
+        db: sqliteD1(sqlite),
+        env: { KILO_WEB_API_BASE_URL: 'https://web.test' },
+        fetchImpl: fetchCatalogData(DUO_CATALOG),
+      },
+      {
+        context: context([
+          { kind: 'gateway', model: 'vendor/a' },
+          { kind: 'gateway', model: 'vendor/b' },
+          { kind: 'gateway', model: 'vendor/duo' },
+        ]),
+        engineIdentity: ENGINE,
+        projectId: PROJECT_ID,
+        config: CONFIG,
+        cases: CASES,
+      }
+    );
+    expect(outcome.status).toBe('ready');
+    if (outcome.status !== 'ready') return;
+    const { plan: ready } = outcome;
+    expect(ready.pairs).toHaveLength(4);
+    expect(ready.counts).toEqual({ reused: 7, covered: 0, shared: 0, exclusive: 29 });
+
+    const expected: {
+      model: string;
+      variant: string;
+      costs: Record<number, number>;
+      slots: { caseIndex: number; rep: number }[];
+    }[] = [
+      {
+        model: 'vendor/a',
+        variant: '',
+        costs: { 0: 25_000 },
+        slots: [
+          { caseIndex: 0, rep: 0 },
+          { caseIndex: 0, rep: 1 },
+        ],
+      },
+      {
+        model: 'vendor/b',
+        variant: '',
+        costs: { 0: 70_000, 1: 80_000 },
+        slots: [
+          { caseIndex: 0, rep: 0 },
+          { caseIndex: 1, rep: 1 },
+        ],
+      },
+      {
+        model: 'vendor/duo',
+        variant: 'high',
+        costs: { 2: 40_000 },
+        slots: [{ caseIndex: 2, rep: 2 }],
+      },
+      {
+        model: 'vendor/duo',
+        variant: 'low',
+        costs: { 0: 50_000, 2: 60_000 },
+        slots: [
+          { caseIndex: 0, rep: 2 },
+          { caseIndex: 2, rep: 2 },
+        ],
+      },
+    ];
+    for (const expectedPair of expected) {
+      const pairIndex = ready.pairs.findIndex(
+        pair => pair.model === expectedPair.model && pair.variant === expectedPair.variant
+      );
+      expect(pairIndex).toBeGreaterThanOrEqual(0);
+      const pair = ready.pairs[pairIndex]!;
+      for (const [caseIndex, microdollars] of Object.entries(expectedPair.costs))
+        expect(pair.cost[Number(caseIndex)]).toBe(microdollars);
+      for (let caseIndex = 0; caseIndex < ready.caseIds.length; caseIndex += 1) {
+        for (let rep = 0; rep < ready.repetitions; rep += 1) {
+          const reused = expectedPair.slots.some(
+            slot => slot.caseIndex === caseIndex && slot.rep === rep
+          );
+          expect(planSlotIsMissing(ready, pairIndex, caseIndex, rep)).toBe(!reused);
+        }
+      }
+    }
+  });
+
+  it('reuses only recoverable pending outputs for their own pair and variant', async () => {
+    const { sqlite } = openPaidDatabase();
+    const validPayload = JSON.stringify({
+      result: { exitCode: 0, timedOut: false, unavailableModelId: null },
+    });
+    const pendingCases = [...CASES, fixtureCase('supp-agent-term-pwd-base')];
+
+    storePending(sqlite, {
+      runId: 'run-pending-a',
+      startedAt: '2026-01-04T00:00:00.000Z',
+      model: 'vendor/a',
+      variant: '',
+      caseId: 'case-a',
+      rep: 0,
+      payload: validPayload,
+    });
+    // Two eligible runs carrying the same slot must collapse to one pending slot.
+    storePending(sqlite, {
+      runId: 'run-pending-a-repeat',
+      startedAt: '2026-01-04T00:00:00.000Z',
+      model: 'vendor/a',
+      variant: '',
+      caseId: 'case-a',
+      rep: 0,
+      payload: validPayload,
+    });
+    storePending(sqlite, {
+      runId: 'run-pending-b',
+      startedAt: '2026-01-04T00:00:00.000Z',
+      model: 'vendor/b',
+      variant: '',
+      caseId: 'case-a',
+      rep: 1,
+      payload: validPayload,
+    });
+    storePending(sqlite, {
+      runId: 'run-pending-high',
+      startedAt: '2026-01-04T00:00:00.000Z',
+      model: 'vendor/duo',
+      variant: 'high',
+      caseId: 'case-b',
+      rep: 1,
+      payload: validPayload,
+    });
+    storePending(sqlite, {
+      runId: 'run-pending-high',
+      startedAt: '2026-01-04T00:00:00.000Z',
+      model: 'vendor/duo',
+      variant: 'high',
+      caseId: 'supp-agent-term-pwd-base',
+      rep: 0,
+      payload: validPayload,
+    });
+    storePending(sqlite, {
+      runId: 'run-pending-low',
+      startedAt: '2026-01-04T00:00:00.000Z',
+      model: 'vendor/duo',
+      variant: 'low',
+      caseId: 'case-c',
+      rep: 2,
+      payload: validPayload,
+    });
+
+    // Invalid payloads: malformed JSON, non-zero/non-integer exit code, timeout and an exact
+    // unavailable-model result are all non-recoverable.
+    storePending(sqlite, {
+      runId: 'run-bad-json',
+      startedAt: '2026-01-04T00:00:00.000Z',
+      model: 'vendor/a',
+      variant: '',
+      caseId: 'case-b',
+      rep: 0,
+      payload: '{not json',
+    });
+    storePending(sqlite, {
+      runId: 'run-bad-exit',
+      startedAt: '2026-01-04T00:00:00.000Z',
+      model: 'vendor/a',
+      variant: '',
+      caseId: 'case-c',
+      rep: 1,
+      payload: JSON.stringify({ result: { exitCode: 1, timedOut: false } }),
+    });
+    storePending(sqlite, {
+      runId: 'run-bad-exit-type',
+      startedAt: '2026-01-04T00:00:00.000Z',
+      model: 'vendor/a',
+      variant: '',
+      caseId: 'case-b',
+      rep: 2,
+      payload: JSON.stringify({ result: { exitCode: '0', timedOut: false } }),
+    });
+    storePending(sqlite, {
+      runId: 'run-bad-timeout',
+      startedAt: '2026-01-04T00:00:00.000Z',
+      model: 'vendor/duo',
+      variant: 'high',
+      caseId: 'case-a',
+      rep: 0,
+      payload: JSON.stringify({ result: { exitCode: 0, timedOut: true } }),
+    });
+    storePending(sqlite, {
+      runId: 'run-bad-unavailable',
+      startedAt: '2026-01-04T00:00:00.000Z',
+      model: 'vendor/duo',
+      variant: 'low',
+      caseId: 'case-a',
+      rep: 0,
+      payload: JSON.stringify({
+        result: { exitCode: 0, timedOut: false, unavailableModelId: 'vendor/x' },
+      }),
+    });
+    // A real-valued zero exit code and a numeric zero timeout have the right value but the
+    // wrong JSON types, so they are not recoverable either.
+    storePending(sqlite, {
+      runId: 'run-bad-exit-real',
+      startedAt: '2026-01-04T00:00:00.000Z',
+      model: 'vendor/b',
+      variant: '',
+      caseId: 'case-b',
+      rep: 0,
+      payload: '{"result":{"exitCode":0.0,"timedOut":false,"unavailableModelId":null}}',
+    });
+    storePending(sqlite, {
+      runId: 'run-bad-timeout-number',
+      startedAt: '2026-01-04T00:00:00.000Z',
+      model: 'vendor/b',
+      variant: '',
+      caseId: 'case-c',
+      rep: 0,
+      payload: JSON.stringify({ result: { exitCode: 0, timedOut: 0 } }),
+    });
+
+    // Outside the measured repetition slice (`rep === repetitions`): excluded.
+    storePending(sqlite, {
+      runId: 'run-pending-out-of-slice',
+      startedAt: '2026-01-04T00:00:00.000Z',
+      model: 'vendor/a',
+      variant: '',
+      caseId: 'case-b',
+      rep: 3,
+      payload: validPayload,
+    });
+
+    // Below the case's minimum prompt revision: excluded.
+    storePending(sqlite, {
+      runId: 'run-old-revision',
+      startedAt: '2026-01-04T00:00:00.000Z',
+      model: 'vendor/a',
+      variant: '',
+      caseId: 'supp-agent-term-pwd-base',
+      rep: 0,
+      payload: validPayload,
+      promptRevision: 2,
+    });
+
+    // Invalidated profile: a pending run started before invalidation is excluded while one
+    // started after it stays recoverable.
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, invalidated_at,
+            requested_at, updated_at)
+        VALUES ('efficient', 'vendor/duo', 'low', ?, 3, 'running',
+          '2026-01-02T00:00:00.000Z', '2026-01-01T00:00:00.000Z',
+          '2026-01-01T00:00:00.000Z')`
+      )
+      .run(ENGINE);
+    storePending(sqlite, {
+      runId: 'run-invalidated',
+      startedAt: '2026-01-01T00:00:00.000Z',
+      model: 'vendor/duo',
+      variant: 'low',
+      caseId: 'case-a',
+      rep: 1,
+      payload: validPayload,
+    });
+
+    // A slot already graded for this run (even an unusable failed grade) is not pending work.
+    storePending(sqlite, {
+      runId: 'run-pending-a',
+      startedAt: '2026-01-04T00:00:00.000Z',
+      model: 'vendor/a',
+      variant: '',
+      caseId: 'case-c',
+      rep: 2,
+      payload: validPayload,
+    });
+    sqlite
+      .prepare(
+        `INSERT INTO case_results
+          (run_id, model, variant, case_id, score, latency_ms, cost_usd, rep, timed_out,
+            exit_code, prompt_revision, error)
+        VALUES (?, ?, ?, ?, 0, 10, NULL, ?, 0, 1, 3, 'provider failed')`
+      )
+      .run('run-pending-a', 'vendor/a', '', 'case-c', 2);
+
+    // A graded row only hides the pending output with the same full slot key: differing run,
+    // model, variant, case or rep leaves the pending output recoverable, while an exact match
+    // hides it.
+    const gradedFixtures = [
+      {
+        pendingRun: 'run-c-pending-run',
+        pendingCase: 'case-a',
+        pendingRep: 0,
+        graded: {
+          runId: 'run-c-graded-run',
+          model: 'vendor/c',
+          variant: '',
+          caseId: 'case-a',
+          rep: 0,
+        },
+      },
+      {
+        pendingRun: 'run-c-pending-model',
+        pendingCase: 'case-a',
+        pendingRep: 1,
+        graded: {
+          runId: 'run-c-pending-model',
+          model: 'vendor/other',
+          variant: '',
+          caseId: 'case-a',
+          rep: 1,
+        },
+      },
+      {
+        pendingRun: 'run-c-pending-variant',
+        pendingCase: 'case-a',
+        pendingRep: 2,
+        graded: {
+          runId: 'run-c-pending-variant',
+          model: 'vendor/c',
+          variant: 'high',
+          caseId: 'case-a',
+          rep: 2,
+        },
+      },
+      {
+        pendingRun: 'run-c-pending-case',
+        pendingCase: 'case-b',
+        pendingRep: 0,
+        graded: {
+          runId: 'run-c-pending-case',
+          model: 'vendor/c',
+          variant: '',
+          caseId: 'case-a',
+          rep: 0,
+        },
+      },
+      {
+        pendingRun: 'run-c-pending-rep',
+        pendingCase: 'case-b',
+        pendingRep: 1,
+        graded: {
+          runId: 'run-c-pending-rep',
+          model: 'vendor/c',
+          variant: '',
+          caseId: 'case-b',
+          rep: 0,
+        },
+      },
+      {
+        pendingRun: 'run-c-exact',
+        pendingCase: 'case-b',
+        pendingRep: 2,
+        graded: {
+          runId: 'run-c-exact',
+          model: 'vendor/c',
+          variant: '',
+          caseId: 'case-b',
+          rep: 2,
+        },
+      },
+    ];
+    const insertGrade = sqlite.prepare(
+      `INSERT INTO case_results
+        (run_id, model, variant, case_id, score, latency_ms, cost_usd, rep, timed_out,
+          exit_code, prompt_revision, error)
+      VALUES (?, ?, ?, ?, 0, 10, NULL, ?, 0, 1, 3, 'provider failed')`
+    );
+    for (const fixture of gradedFixtures) {
+      storePending(sqlite, {
+        runId: fixture.pendingRun,
+        startedAt: '2026-01-04T00:00:00.000Z',
+        model: 'vendor/c',
+        variant: '',
+        caseId: fixture.pendingCase,
+        rep: fixture.pendingRep,
+        payload: validPayload,
+      });
+      insertGrade.run(
+        fixture.graded.runId,
+        fixture.graded.model,
+        fixture.graded.variant,
+        fixture.graded.caseId,
+        fixture.graded.rep
+      );
+    }
+
+    const pendingByPair = await readPairsPendingOutputs(sqliteD1(sqlite), {
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 3,
+      pairs: [
+        { model: 'vendor/a', variant: null },
+        { model: 'vendor/a', variant: '' },
+        { model: 'vendor/b', variant: null },
+        { model: 'vendor/duo', variant: 'high' },
+        { model: 'vendor/duo', variant: 'low' },
+        { model: 'vendor/c', variant: null },
+      ],
+      minimumRevisions: { 'supp-agent-term-pwd-base': 3 },
+    });
+    const sortedPending = (key: string) =>
+      [...(pendingByPair.get(key) ?? [])].sort(
+        (a, b) => a.case_id.localeCompare(b.case_id) || a.rep - b.rep
+      );
+    expect([...pendingByPair.keys()].sort()).toEqual(
+      [
+        exactPairKey('vendor/a', null),
+        exactPairKey('vendor/b', null),
+        exactPairKey('vendor/duo', 'high'),
+        exactPairKey('vendor/duo', 'low'),
+        exactPairKey('vendor/c', null),
+      ].sort()
+    );
+    expect(sortedPending(exactPairKey('vendor/a', null))).toEqual([{ case_id: 'case-a', rep: 0 }]);
+    expect(sortedPending(exactPairKey('vendor/b', null))).toEqual([{ case_id: 'case-a', rep: 1 }]);
+    expect(sortedPending(exactPairKey('vendor/duo', 'high'))).toEqual([
+      { case_id: 'case-b', rep: 1 },
+      { case_id: 'supp-agent-term-pwd-base', rep: 0 },
+    ]);
+    expect(sortedPending(exactPairKey('vendor/duo', 'low'))).toEqual([
+      { case_id: 'case-c', rep: 2 },
+    ]);
+    expect(sortedPending(exactPairKey('vendor/c', null))).toEqual([
+      { case_id: 'case-a', rep: 0 },
+      { case_id: 'case-a', rep: 1 },
+      { case_id: 'case-a', rep: 2 },
+      { case_id: 'case-b', rep: 0 },
+      { case_id: 'case-b', rep: 1 },
+    ]);
+
+    const outcome = await buildPaidBenchmarkPlan(
+      {
+        db: sqliteD1(sqlite),
+        env: { KILO_WEB_API_BASE_URL: 'https://web.test' },
+        fetchImpl: fetchCatalogData(DUO_CATALOG),
+      },
+      {
+        context: context([
+          { kind: 'gateway', model: 'vendor/a' },
+          { kind: 'gateway', model: 'vendor/duo' },
+        ]),
+        engineIdentity: ENGINE,
+        projectId: PROJECT_ID,
+        config: CONFIG,
+        cases: pendingCases,
+      }
+    );
+    expect(outcome.status).toBe('ready');
+    if (outcome.status !== 'ready') return;
+    const { plan: ready } = outcome;
+    expect(ready.counts).toEqual({ reused: 4, covered: 0, shared: 0, exclusive: 32 });
+
+    const pairIndex = (model: string, variant: string) =>
+      ready.pairs.findIndex(pair => pair.model === model && pair.variant === variant);
+    const expectMissing = (model: string, variant: string, caseIndex: number, rep: number) => {
+      const index = pairIndex(model, variant);
+      expect(index).toBeGreaterThanOrEqual(0);
+      expect(planSlotIsMissing(ready, index, caseIndex, rep)).toBe(true);
+    };
+    const expectReused = (model: string, variant: string, caseIndex: number, rep: number) => {
+      const index = pairIndex(model, variant);
+      expect(index).toBeGreaterThanOrEqual(0);
+      expect(planSlotIsMissing(ready, index, caseIndex, rep)).toBe(false);
+    };
+
+    expectReused('vendor/a', '', 0, 0);
+    expectReused('vendor/duo', 'high', 1, 1);
+    expectReused('vendor/duo', 'high', 3, 0);
+    expectReused('vendor/duo', 'low', 2, 2);
+
+    expectMissing('vendor/a', '', 1, 0);
+    expectMissing('vendor/a', '', 2, 1);
+    expectMissing('vendor/a', '', 1, 2);
+    expectMissing('vendor/a', '', 3, 0);
+    expectMissing('vendor/duo', 'high', 0, 0);
+    expectMissing('vendor/duo', 'low', 0, 0);
+    expectMissing('vendor/duo', 'low', 0, 1);
+    expectMissing('vendor/a', '', 2, 2);
+  });
+
+  it('maps batched open case runs to their own pair and variant with generation-scoped payer counts', async () => {
+    const { sqlite } = openPaidDatabase();
+    const insertRun = sqlite.prepare(
+      `INSERT INTO benchmark_case_runs
+        (engine_identity, model, variant, rep, case_id, status, generation, platform_covered,
+          result_usable, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, '2026-01-01T00:00:00.000Z',
+        '2026-01-01T00:00:00.000Z')`
+    );
+    insertRun.run(ENGINE, 'vendor/a', '', 0, 'case-a', 'running', 1, 1);
+    insertRun.run(ENGINE, 'vendor/a', '', 2, 'case-b', 'running', 1, 0);
+    // Out-of-slice repetition (`rep === repetitions`) for case-a: must not be read for a
+    // 3-rep plan and must never alias into case-b/rep-0's slot bit (`0 * 3 + 3 === 1 * 3 + 0`).
+    insertRun.run(ENGINE, 'vendor/a', '', 3, 'case-a', 'running', 1, 1);
+    insertRun.run(ENGINE, 'vendor/b', '', 1, 'case-a', 'running', 1, 0);
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs SET result_usable = 1
+        WHERE engine_identity = ? AND model = 'vendor/b' AND variant = ''
+          AND rep = 1 AND case_id = 'case-a'`
+      )
+      .run(ENGINE);
+    insertRun.run(ENGINE, 'vendor/duo', 'high', 1, 'case-b', 'queued', 1, 0);
+    // Reopened at generation 2: prior generation 1 payers must not count as active co-payers.
+    insertRun.run(ENGINE, 'vendor/duo', 'low', 2, 'case-c', 'running', 2, 0);
+    // Terminal and other-engine rows are not open evidence for the requested pairs.
+    insertRun.run(ENGINE, 'vendor/a', '', 0, 'case-b', 'cancelled', 1, 1);
+    insertRun.run(ENGINE, 'vendor/a', '', 1, 'case-b', 'settled', 1, 1);
+    insertRun.run(ENGINE, 'vendor/a', '', 1, 'case-c', 'failed', 1, 0);
+    insertRun.run('engine-other', 'vendor/a', '', 2, 'case-c', 'running', 1, 1);
+
+    const insertPayer = sqlite.prepare(
+      `INSERT INTO benchmark_case_payers
+        (engine_identity, model, variant, rep, case_id, generation, owner_type, owner_id,
+          request_id, status, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '2026-01-01T00:00:00.000Z',
+        '2026-01-01T00:00:00.000Z')`
+    );
+    insertPayer.run(ENGINE, 'vendor/a', '', 0, 'case-a', 1, 'user', 'user-1', 'req-a', 'eligible');
+    insertPayer.run(
+      ENGINE,
+      'vendor/duo',
+      'high',
+      1,
+      'case-b',
+      1,
+      'user',
+      'user-1',
+      'req-b1',
+      'eligible'
+    );
+    insertPayer.run(
+      ENGINE,
+      'vendor/duo',
+      'high',
+      1,
+      'case-b',
+      1,
+      'organization',
+      'org-1',
+      'req-b2',
+      'accepted'
+    );
+    insertPayer.run(
+      ENGINE,
+      'vendor/duo',
+      'high',
+      1,
+      'case-b',
+      1,
+      'user',
+      'user-1',
+      'req-b4',
+      'eligible'
+    );
+    insertPayer.run(
+      ENGINE,
+      'vendor/duo',
+      'high',
+      1,
+      'case-b',
+      1,
+      'user',
+      'user-2',
+      'req-b3',
+      'detached'
+    );
+    insertPayer.run(
+      ENGINE,
+      'vendor/duo',
+      'high',
+      1,
+      'case-b',
+      1,
+      'user',
+      'user-3',
+      'req-b6',
+      'closed'
+    );
+    // Same owner id under a different owner type is a distinct payer unit.
+    insertPayer.run(
+      ENGINE,
+      'vendor/duo',
+      'high',
+      1,
+      'case-b',
+      1,
+      'organization',
+      'user-1',
+      'req-b5',
+      'eligible'
+    );
+    // Prior-generation accepted payer on the reopened generation-2 case run must be excluded.
+    insertPayer.run(
+      ENGINE,
+      'vendor/duo',
+      'low',
+      2,
+      'case-c',
+      1,
+      'user',
+      'stale-gen-user',
+      'req-stale-gen',
+      'accepted'
+    );
+    insertPayer.run(
+      'engine-other',
+      'vendor/duo',
+      'low',
+      2,
+      'case-c',
+      2,
+      'user',
+      'user-1',
+      'req-c',
+      'eligible'
+    );
+    // Payers that differ from the open vendor/a case-b/rep-2 run in exactly one key column
+    // must not be counted for it.
+    insertPayer.run(
+      'engine-other',
+      'vendor/a',
+      '',
+      2,
+      'case-b',
+      1,
+      'user',
+      'payer-engine',
+      'req-mismatch-engine',
+      'eligible'
+    );
+    insertPayer.run(
+      ENGINE,
+      'vendor/b',
+      '',
+      2,
+      'case-b',
+      1,
+      'user',
+      'payer-model',
+      'req-mismatch-model',
+      'eligible'
+    );
+    insertPayer.run(
+      ENGINE,
+      'vendor/a',
+      'high',
+      2,
+      'case-b',
+      1,
+      'user',
+      'payer-variant',
+      'req-mismatch-variant',
+      'eligible'
+    );
+    insertPayer.run(
+      ENGINE,
+      'vendor/a',
+      '',
+      0,
+      'case-b',
+      1,
+      'user',
+      'payer-rep',
+      'req-mismatch-rep',
+      'eligible'
+    );
+    insertPayer.run(
+      ENGINE,
+      'vendor/a',
+      '',
+      2,
+      'case-a',
+      1,
+      'user',
+      'payer-case',
+      'req-mismatch-case',
+      'eligible'
+    );
+
+    const pairs = [
+      { model: 'vendor/a', variant: null },
+      { model: 'vendor/a', variant: '' },
+      { model: 'vendor/b', variant: null },
+      { model: 'vendor/duo', variant: 'high' },
+      { model: 'vendor/duo', variant: 'low' },
+      { model: 'vendor/c', variant: null },
+    ];
+    const runsByPair = await readPairsOpenCaseRuns(sqliteD1(sqlite), {
+      engineIdentity: ENGINE,
+      pairs,
+      repetitions: 3,
+    });
+    const sortedRuns = <T extends { case_id: string; rep: number }>(
+      map: Map<string, T[]>,
+      key: string
+    ): T[] =>
+      [...(map.get(key) ?? [])].sort((a, b) => a.case_id.localeCompare(b.case_id) || a.rep - b.rep);
+    expect([...runsByPair.keys()].sort()).toEqual(
+      [
+        exactPairKey('vendor/a', null),
+        exactPairKey('vendor/b', null),
+        exactPairKey('vendor/duo', 'high'),
+        exactPairKey('vendor/duo', 'low'),
+        exactPairKey('vendor/c', null),
+      ].sort()
+    );
+    expect(sortedRuns(runsByPair, exactPairKey('vendor/b', null))).toEqual([
+      {
+        case_id: 'case-a',
+        rep: 1,
+        status: 'running',
+        platform_covered: 0,
+        result_usable: 1,
+        payers: 0,
+      },
+    ]);
+    expect(sortedRuns(runsByPair, exactPairKey('vendor/a', null))).toEqual([
+      {
+        case_id: 'case-a',
+        rep: 0,
+        status: 'running',
+        platform_covered: 1,
+        result_usable: 0,
+        payers: 1,
+      },
+      {
+        case_id: 'case-b',
+        rep: 2,
+        status: 'running',
+        platform_covered: 0,
+        result_usable: 0,
+        payers: 0,
+      },
+    ]);
+    expect(sortedRuns(runsByPair, exactPairKey('vendor/duo', 'high'))).toEqual([
+      {
+        case_id: 'case-b',
+        rep: 1,
+        status: 'queued',
+        platform_covered: 0,
+        result_usable: 0,
+        payers: 3,
+      },
+    ]);
+    expect(sortedRuns(runsByPair, exactPairKey('vendor/duo', 'low'))).toEqual([
+      {
+        case_id: 'case-c',
+        rep: 2,
+        status: 'running',
+        platform_covered: 0,
+        result_usable: 0,
+        payers: 0,
+      },
+    ]);
+    expect(sortedRuns(runsByPair, exactPairKey('vendor/c', null))).toEqual([]);
+
+    // Single-pair open-run reader applies the same generation fence to payer counts.
+    const singleDuoLow = await readOpenCaseRuns(sqliteD1(sqlite), {
+      engineIdentity: ENGINE,
+      pair: { model: 'vendor/duo', variant: 'low' },
+    });
+    expect(singleDuoLow).toEqual([
+      {
+        case_id: 'case-c',
+        rep: 2,
+        status: 'running',
+        platform_covered: 0,
+        result_usable: 0,
+        payers: 0,
+      },
+    ]);
+
+    // Omitting `repetitions` keeps backward compatibility and returns all open reps.
+    const unboundedA = await readPairsOpenCaseRuns(sqliteD1(sqlite), {
+      engineIdentity: ENGINE,
+      pairs: [{ model: 'vendor/a', variant: null }],
+      includePayers: false,
+    });
+    expect(
+      sortedRuns(unboundedA, exactPairKey('vendor/a', null)).map(run => [
+        run.case_id,
+        run.rep,
+        run.payers,
+      ])
+    ).toEqual([
+      ['case-a', 0, 0],
+      ['case-a', 3, 0],
+      ['case-b', 2, 0],
+    ]);
+
+    // End-to-end quote: open runs affect only their own pair, variant and measured slice;
+    // out-of-slice rep 3 never aliases into case-b/rep-0 and stale generation-1 payers do
+    // not discount a generation-2 case run.
+    const outcome = await buildPaidBenchmarkPlan(
+      {
+        db: sqliteD1(sqlite),
+        env: { KILO_WEB_API_BASE_URL: 'https://web.test' },
+        fetchImpl: fetchCatalogData(DUO_CATALOG),
+      },
+      {
+        context: context([
+          { kind: 'gateway', model: 'vendor/a' },
+          { kind: 'gateway', model: 'vendor/b' },
+          { kind: 'gateway', model: 'vendor/duo' },
+        ]),
+        engineIdentity: ENGINE,
+        projectId: PROJECT_ID,
+        config: CONFIG,
+        cases: CASES,
+      }
+    );
+    expect(outcome.status).toBe('ready');
+    if (outcome.status !== 'ready') return;
+    const { plan: ready } = outcome;
+    expect(ready.counts).toEqual({ reused: 0, covered: 1, shared: 1, exclusive: 34 });
+    const pairIndex = (model: string, variant: string) =>
+      ready.pairs.findIndex(pair => pair.model === model && pair.variant === variant);
+    const vendorAIndex = pairIndex('vendor/a', '');
+    expect(planSlotIsCovered(ready, vendorAIndex, 0, 0)).toBe(true);
+    expect(planSlotIsCovered(ready, vendorAIndex, 1, 0)).toBe(false);
+    expect(planSlotIsCovered(ready, pairIndex('vendor/b', ''), 0, 0)).toBe(false);
+    expect(planSlotIsCovered(ready, pairIndex('vendor/duo', 'high'), 1, 1)).toBe(false);
+    expect(planSlotIsCovered(ready, pairIndex('vendor/duo', 'low'), 2, 2)).toBe(false);
+    const unit = ready.pairs[vendorAIndex]!.cost[0]!;
+    expect(unit).toBeGreaterThan(0);
+    expect(ready.estimateMicrodollars).toBe(unit * 34 + sharedShareMicrodollars(unit, 3));
+    expect(ready.maximumMicrodollars).toBe(unit * 35);
   });
 
   it('skips platform-ownership and pair-evidence reads when every resolved pair already serves', async () => {

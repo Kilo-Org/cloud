@@ -5,6 +5,7 @@ import type { EnvelopeKeys } from '../kms-envelope.js';
 import type { MCPServerConfig } from '../persistence/types.js';
 import { codeReviewIdFromCallbackTarget } from '../router/schemas.js';
 import { CONTROL_RUNTIME_RESERVED_ENV_VARS } from '../shared/runtime-environment.js';
+import { encodeBranchMode } from '../shared/branch-selection.js';
 import { readProfileBundle } from '../session-profile.js';
 import { getSessionWorkspacePath } from '../workspace.js';
 
@@ -96,16 +97,13 @@ export function buildSessionAttachPayload(
   const observedBranch = metadata.workspace?.observedBranchName;
   const requestedBranch = metadata.repository?.upstreamBranch;
   const branch = observedBranch ?? metadata.workspace?.branchName ?? requestedBranch;
-  const branchMode =
-    observedBranch !== undefined && branch === observedBranch
-      ? ('observed' as const)
-      : branch === undefined
-        ? metadata.finalization?.autoBranch === false
-          ? ('default' as const)
-          : undefined
-        : metadata.workspace?.branchName === branch && requestedBranch === undefined
-          ? ('working' as const)
-          : undefined;
+  const branchMode = encodeBranchMode({
+    branch,
+    generatedBranch: metadata.workspace?.branchName,
+    observedBranch,
+    requestedBranch,
+    defaultWhenUnset: metadata.finalization?.autoBranch === false,
+  });
   const expectedHeadSha =
     metadata.repository?.type === 'github' ? metadata.repository.expectedHeadSha : undefined;
   const profile = readProfileBundle(metadata);

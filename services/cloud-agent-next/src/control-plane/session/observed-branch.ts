@@ -3,6 +3,7 @@ import { repoFullNameFromGitUrl } from '@kilocode/worker-utils/git-url';
 import { launchRepositoryIdentity } from '../../session/environment-launch.js';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
 import type { ControlPlaneRouteSpec } from '../../shared/control-plane-protocol.js';
+import { encodeBranchMode } from '../../shared/branch-selection.js';
 import { sessionWorkspace } from './workspace-roots.js';
 
 /** The branch and repository a completed turn reported. */
@@ -122,10 +123,11 @@ export function nextRegistrationSpecForConfiguredBranch(
   // own generated branch (held in `branchName`) checks out in `working` mode,
   // while a branch the user requested stays explicit. Without this, an unpushed
   // generated branch is treated as a requested branch and the resume fails.
-  const mode =
-    cleared.workspace?.branchName === configured && cleared.repository?.upstreamBranch === undefined
-      ? ('working' as const)
-      : undefined;
+  const mode = encodeBranchMode({
+    branch: configured,
+    generatedBranch: cleared.workspace?.branchName,
+    requestedBranch: cleared.repository?.upstreamBranch,
+  });
   const { branchMode: _branchMode, ...rest } = spec;
   return { ...rest, branch: configured, ...(mode === undefined ? {} : { branchMode: mode }) };
 }

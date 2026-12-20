@@ -172,8 +172,8 @@ export type ToolCallArgumentErrorAccumulator = {
 };
 
 type ToolCallValidationContext = {
-  validateStringCall(toolCallId: string, toolName: string, argsStr: string): void;
-  validateParsedCall(toolCallId: string, toolName: string, parsedArgs: unknown): void;
+  validateStringCall: (toolCallId: string, toolName: string, argsStr: string) => void;
+  validateParsedCall: (toolCallId: string, toolName: string, parsedArgs: unknown) => void;
 };
 
 type StreamingAccumulatorOptions = {

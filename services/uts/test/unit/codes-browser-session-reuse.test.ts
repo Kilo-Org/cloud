@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UtsDb } from '../../src/db/client';
 import { exchangeCode, issueCode } from '../../src/grants/codes';
 import type { ExchangeCodeInput, IssueCodeInput } from '../../src/grants/store';
-import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../../src/sso-authority/ports';
 
 vi.mock('../../src/grants/limits', () => ({
   codeIssuanceAllowed: vi.fn(async () => true),
@@ -40,6 +40,8 @@ type State = {
   codeRow: Record<string, unknown> | null;
   consentId: string;
   sessionId: string;
+  authCodeInsert: { sql: string; params: unknown[] } | null;
+  updates: number;
 };
 
 const state: State = {
@@ -48,6 +50,8 @@ const state: State = {
   codeRow: null,
   consentId: CONSENT_ID,
   sessionId: SESSION_ID,
+  authCodeInsert: null,
+  updates: 0,
 };
 
 function selectBuilder() {
@@ -113,7 +117,11 @@ function fakeTx(): UtsDb {
       return selectBuilder();
     },
     execute: async (query: SQL) => {
-      const sqlText = dialect.sqlToQuery(query).sql;
+      const { sql: sqlText, params } = dialect.sqlToQuery(query);
+      if (sqlText.includes('authorization_codes') && sqlText.toLowerCase().includes('insert')) {
+        state.authCodeInsert = { sql: sqlText, params };
+        return { rows: [] };
+      }
       if (sqlText.includes('device_sessions') && sqlText.includes('RETURNING id'))
         return { rows: [{ id: state.sessionId }] };
       if (
@@ -131,7 +139,12 @@ function fakeTx(): UtsDb {
     update() {
       return {
         set() {
-          return { where: async () => ({ rowCount: 1 }) };
+          return {
+            where: async () => {
+              state.updates++;
+              return { rowCount: 1 };
+            },
+          };
         },
       };
     },
@@ -169,6 +182,35 @@ function requiredAuthority(): OrgAuthorityAnswer {
       verifiedDomains: ['acme.example'],
       enforcement: 'required',
     },
+  };
+}
+
+function optionalAuthority(): OrgAuthorityAnswer {
+  return {
+    kind: 'member',
+    organization: {
+      id: ORG_ID,
+      name: 'Acme',
+      role: 'member',
+      ssoEnforcement: 'optional',
+    },
+    sso: { kind: 'not_checked' },
+  };
+}
+
+function liveSessionSso(
+  overrides: Partial<Extract<OrgAuthority, { kind: 'ok' }>> = {}
+): OrgAuthority {
+  return {
+    kind: 'ok',
+    appOrganizationId: ORG_ID,
+    orgName: 'Acme',
+    workosOrganizationId: WORKOS_ORG,
+    workosConnectionIds: [CONNECTION],
+    workosConnectionId: CONNECTION,
+    verifiedDomains: [],
+    enforcement: 'optional',
+    ...overrides,
   };
 }
 
@@ -281,6 +323,8 @@ beforeEach(() => {
   state.codeRow = null;
   state.consentId = CONSENT_ID;
   state.sessionId = SESSION_ID;
+  state.authCodeInsert = null;
+  state.updates = 0;
 });
 
 describe('codes browser session query reuse', () => {
@@ -299,6 +343,79 @@ describe('codes browser session query reuse', () => {
     expect(result).toMatchObject({ outcome: 'issued', ssoOrganizationId: WORKOS_ORG });
     expect(state.browserQueries).toBe(1);
   });
+
+  it('issueCode persists the approving SSO connection for an optional-SSO org-bound code', async () => {
+    const result = await issueCode(fakeTx(), issueInput(), optionalAuthority(), liveSessionSso());
+
+    expect(result).toEqual({ outcome: 'issued', orgRole: 'member' });
+    expect(state.authCodeInsert).not.toBeNull();
+    expect(state.authCodeInsert!.params).toEqual(
+      expect.arrayContaining([CONNECTION, WORKOS_ORG, ACTIVATION])
+    );
+  });
+
+  it('issueCode fails retryably on an unavailable approving-session connection authority', async () => {
+    await expect(
+      issueCode(fakeTx(), issueInput(), optionalAuthority(), { kind: 'unavailable' })
+    ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+  });
+
+  it('exchangeCode refuses a disabled original connection before consuming proof or code', async () => {
+    state.codeRow = codeRow();
+
+    const result = await exchangeCode(
+      fakeTx(),
+      firstPartyExchangeInput(),
+      optionalAuthority(),
+      undefined,
+      null,
+      liveSessionSso({ workosConnectionIds: ['conn-retired'], workosConnectionId: 'conn-retired' })
+    );
+
+    expect(result).toEqual({ outcome: 'invalid_grant', feedEntries: [] });
+    expect(state.updates).toBe(0);
+  });
+
+  it('exchangeCode fails retryably on an unavailable approving-session connection authority', async () => {
+    state.codeRow = codeRow();
+
+    await expect(
+      exchangeCode(fakeTx(), firstPartyExchangeInput(), optionalAuthority(), undefined, null, {
+        kind: 'unavailable',
+      })
+    ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+    expect(state.updates).toBe(0);
+  });
+
+  it('exchangeCode keeps an unavailable session authority retryable beside a live org authority', async () => {
+    state.codeRow = codeRow();
+
+    await expect(
+      exchangeCode(fakeTx(), firstPartyExchangeInput(), requiredAuthority(), undefined, null, {
+        kind: 'unavailable',
+      })
+    ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+    expect(state.updates).toBe(0);
+  });
+
+  it.each([undefined, null])(
+    'exchangeCode falls back to a live org authority when the session authority is %s',
+    async sessionSso => {
+      state.codeRow = codeRow({ selectedSsoConnection: 'conn-retired' });
+
+      const result = await exchangeCode(
+        fakeTx(),
+        firstPartyExchangeInput(),
+        requiredAuthority(),
+        undefined,
+        null,
+        sessionSso
+      );
+
+      expect(result).toEqual({ outcome: 'invalid_grant', feedEntries: [] });
+      expect(state.updates).toBe(0);
+    }
+  );
 
   it('exchangeCode skips liveness query when the MCP SSO proof locked the session', async () => {
     state.codeRow = codeRow({

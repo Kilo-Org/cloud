@@ -29,11 +29,21 @@ export function validateEmbeddingDimensions(
  * Build the upstream request body for the target provider.
  * Strips the deprecated `user` field (replaced by `safety_identifier`),
  * native Mistral fields that upstream providers (OpenRouter, Vercel) don't understand,
- * and any client `providerOptions`, which only the gateway may set.
+ * any client `providerOptions`, which only the gateway may set, and gateway-control
+ * fields (`models`, `fallbacks`, `route`, `plugins`, `tools`, `tool_choice`) that the
+ * embeddings endpoint does not otherwise validate.
  * Catalog dimensions for fixed-width models describe local storage shape only.
  */
 export function buildUpstreamBody(
-  body: EmbeddingProxyRequest & { user?: string },
+  body: EmbeddingProxyRequest & {
+    user?: string;
+    models?: unknown;
+    fallbacks?: unknown;
+    route?: unknown;
+    plugins?: unknown;
+    tools?: unknown;
+    tool_choice?: unknown;
+  },
   requestedModel = body.model
 ): Record<string, unknown> {
   const {
@@ -41,6 +51,12 @@ export function buildUpstreamBody(
     output_dimension: __,
     user: ___,
     providerOptions: _____,
+    models: ______,
+    fallbacks: _______,
+    route: ________,
+    plugins: _________,
+    tools: __________,
+    tool_choice: ___________,
     ...upstreamBody
   } = body;
   if (getKiloEmbeddingModel(requestedModel)?.dimensionMode !== 'fixed') return upstreamBody;

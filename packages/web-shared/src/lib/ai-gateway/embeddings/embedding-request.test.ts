@@ -148,4 +148,47 @@ describe('buildUpstreamBody', () => {
     expect(result).not.toHaveProperty('output_dtype');
     expect(result).not.toHaveProperty('output_dimension');
   });
+
+  it('should strip gateway-control fields without a fixed policy', () => {
+    const result = buildUpstreamBody({
+      model: 'openai/text-embedding-3-small',
+      input: 'hello',
+      dimensions: 512,
+      models: ['anthropic/claude-opus-4'],
+      fallbacks: [{ model: 'openai/gpt-4o' }],
+      route: 'openrouter',
+      plugins: [{ id: 'web' }],
+      tools: [{ type: 'openrouter:web_search' }],
+      tool_choice: { type: 'openrouter:web_search' },
+      encoding_format: 'float',
+    });
+
+    expect(result).toEqual({
+      model: 'openai/text-embedding-3-small',
+      input: 'hello',
+      dimensions: 512,
+      encoding_format: 'float',
+    });
+  });
+
+  it('should strip gateway-control fields and dimensions for a fixed model', () => {
+    const result = buildUpstreamBody({
+      model: 'mistralai/mistral-embed-2312',
+      input: 'hello',
+      dimensions: 512,
+      models: ['anthropic/claude-opus-4'],
+      fallbacks: [{ model: 'openai/gpt-4o' }],
+      route: 'openrouter',
+      plugins: [{ id: 'web' }],
+      tools: [{ type: 'openrouter:web_search' }],
+      tool_choice: { type: 'openrouter:web_search' },
+      encoding_format: 'float',
+    });
+
+    expect(result).toEqual({
+      model: 'mistralai/mistral-embed-2312',
+      input: 'hello',
+      encoding_format: 'float',
+    });
+  });
 });

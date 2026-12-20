@@ -1330,6 +1330,40 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     });
   });
 
+  describe('gateway-control fields', () => {
+    it.each([
+      { label: 'OpenRouter', route: { provider: OPENROUTER, userByok: null, isFree: false } },
+      {
+        label: 'Kilo’s Vercel AI Gateway',
+        route: { provider: VERCEL_AI_GATEWAY, userByok: null, isFree: false },
+      },
+    ])(
+      'never forwards models, fallbacks, route, plugins, tools, or tool_choice on $label',
+      async ({ route }) => {
+        mockedGetEmbeddingProvider.mockResolvedValue(route);
+
+        const { handleEmbeddingsRequest } = await import('./embeddings');
+        const response = await handleEmbeddingsRequest(
+          makeRequest({
+            models: ['anthropic/claude-opus-4'],
+            fallbacks: [{ model: 'openai/gpt-4o' }],
+            route: 'openrouter',
+            plugins: [{ id: 'web' }],
+            tools: [{ type: 'openrouter:web_search' }],
+            tool_choice: { type: 'openrouter:web_search' },
+          })
+        );
+
+        expect(response.status).toBe(200);
+        const upstreamBody = getUpstreamBody();
+        expect(upstreamBody).toMatchObject({ model, input: 'hello world' });
+        for (const field of ['models', 'fallbacks', 'route', 'plugins', 'tools', 'tool_choice']) {
+          expect(upstreamBody).not.toHaveProperty(field);
+        }
+      }
+    );
+  });
+
   describe('client providerOptions', () => {
     it.each([
       { label: 'OpenRouter', route: { provider: OPENROUTER, userByok: null, isFree: false } },

@@ -1,17 +1,21 @@
 import 'server-only';
 
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   organization_memberships,
-  organizations,
   spend_alert_rule_state,
   spend_alert_rules,
   spend_alert_settings,
 } from '@kilocode/db/schema';
 import { ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES } from '@kilocode/app-shared/organizations';
 import type { DrizzleTransaction, db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
-import { spendAlertScopeKey, type SpendAlertScope } from './scope';
+import {
+  organizationScopeKey,
+  personalScopeKey,
+  spendAlertScopeKey,
+  type SpendAlertScope,
+} from './scope';
 import { readSpendTotals } from './spend';
 
 /**
@@ -338,68 +342,95 @@ export async function saveSpendAlertSettings(
  * alert, while a creator whose membership was removed does not. Personal scope:
  * the owner alone.
  *
- * The recipient ids come from one `IN (SELECT ... UNION SELECT ...)`: the
- * planner can resolve the union from the organization's own rows, then
- * nested-loop an index scan on the `kilocode_users` primary key, so the cost
- * follows the organization's membership rather than the total user count. A
- * user who is both the owner and a billing_manager is deduplicated by the
- * `UNION`, and the query is scoped to the one organization, so no other
- * owner's contacts can leak into the result.
+ * The recipient ids come from one query whose `UNION` resolves the creator and
+ * recipient-role members from the organization's own membership rows before
+ * joining `kilocode_users`, so the cost follows the organization's membership
+ * rather than the total user count. A user who is both the owner and a
+ * billing_manager is deduplicated by the `UNION`, and the query is scoped to
+ * the requested organization ids, so no other organization's contacts can leak
+ * into the result.
  */
 export async function authorizedBillingContacts(
   database: DbOrTx,
   scope: SpendAlertScope
 ): Promise<SpendAlertRecipients> {
-  if (scope.type === 'personal') {
+  const contacts = await authorizedBillingContactsByScope(database, [scope]);
+  return contacts.get(spendAlertScopeKey(scope)) ?? { userIds: [], emails: [] };
+}
+
+/**
+ * Resolves the authorized billing contacts for a batch of scopes in at most two
+ * queries: one for all personal scopes and one for all organization scopes.
+ * Every valid scope has an entry, with empty arrays when it resolves to no
+ * users. The organization query's `UNION` deduplicates recipients per
+ * organization and is filtered to the requested ids, so no other organization's
+ * contacts can leak in.
+ */
+export async function authorizedBillingContactsByScope(
+  database: DbOrTx,
+  scopes: SpendAlertScope[]
+): Promise<Map<string, SpendAlertRecipients>> {
+  const contactsByScope = new Map<string, SpendAlertRecipients>();
+  const personalUserIds: string[] = [];
+  const organizationIds: string[] = [];
+
+  for (const scope of scopes) {
+    const scopeKey = spendAlertScopeKey(scope);
+    if (contactsByScope.has(scopeKey)) continue;
+    contactsByScope.set(scopeKey, { userIds: [], emails: [] });
+    if (scope.type === 'personal') personalUserIds.push(scope.userId);
+    else organizationIds.push(scope.organizationId);
+  }
+
+  if (personalUserIds.length > 0) {
     const rows = await database
       .select({ userId: kilocode_users.id, email: kilocode_users.google_user_email })
       .from(kilocode_users)
-      .where(eq(kilocode_users.id, scope.userId));
-    return {
-      userIds: rows.map(row => row.userId),
-      emails: rows.map(row => row.email),
-    };
+      .where(inArray(kilocode_users.id, personalUserIds));
+    const byUserId = new Map(rows.map(row => [row.userId, row]));
+    for (const scope of scopes) {
+      if (scope.type !== 'personal') continue;
+      const row = byUserId.get(scope.userId);
+      if (row === undefined) continue;
+      contactsByScope.set(personalScopeKey(scope.userId), {
+        userIds: [row.userId],
+        emails: [row.email],
+      });
+    }
   }
 
-  const recipientUserIds = database
-    .select({ userId: organizations.created_by_kilo_user_id })
-    .from(organizations)
-    // The creator counts as an owner only while they hold a membership row of
-    // this organization. `created_by_kilo_user_id` is history and is never
-    // cleared, so a removed creator would otherwise keep receiving the
-    // organization's spend; the row itself is the access
-    // (`ensureOrganizationAccess` reads memberships only). The role is
-    // deliberately not restricted here: the creator stays the organization's
-    // billing owner even when their membership says `member`.
-    .innerJoin(
-      organization_memberships,
-      and(
-        eq(organization_memberships.organization_id, organizations.id),
-        eq(organization_memberships.kilo_user_id, organizations.created_by_kilo_user_id)
-      )
-    )
-    .where(eq(organizations.id, scope.organizationId))
-    .union(
-      database
-        .select({ userId: organization_memberships.kilo_user_id })
-        .from(organization_memberships)
-        .where(
-          and(
-            eq(organization_memberships.organization_id, scope.organizationId),
-            inArray(organization_memberships.role, ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES)
+  if (organizationIds.length > 0) {
+    const rows = await database.execute<{
+      organization_id: string;
+      user_id: string;
+      email: string;
+    }>(sql`
+      SELECT recipients.organization_id, recipients.user_id, u.google_user_email AS email
+      FROM (
+        SELECT o.id AS organization_id, o.created_by_kilo_user_id AS user_id
+        FROM organizations o
+        INNER JOIN organization_memberships creator
+          ON creator.organization_id = o.id
+         AND creator.kilo_user_id = o.created_by_kilo_user_id
+        WHERE o.id = ANY(${sql.param(organizationIds)}::uuid[])
+        UNION
+        SELECT membership.organization_id, membership.kilo_user_id AS user_id
+        FROM organization_memberships membership
+        WHERE membership.organization_id = ANY(${sql.param(organizationIds)}::uuid[])
+          AND membership.role = ANY(
+            ${sql.param([...ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES])}::text[]
           )
-        )
-    );
+      ) recipients
+      INNER JOIN kilocode_users u ON u.id = recipients.user_id
+    `);
 
-  const rows = await database
-    .select({
-      userId: kilocode_users.id,
-      email: kilocode_users.google_user_email,
-    })
-    .from(kilocode_users)
-    .where(inArray(kilocode_users.id, recipientUserIds));
-  return {
-    userIds: rows.map(row => row.userId),
-    emails: rows.map(row => row.email),
-  };
+    for (const row of rows.rows) {
+      const contacts = contactsByScope.get(organizationScopeKey(row.organization_id));
+      if (contacts === undefined) continue;
+      contacts.userIds.push(row.user_id);
+      contacts.emails.push(row.email);
+    }
+  }
+
+  return contactsByScope;
 }

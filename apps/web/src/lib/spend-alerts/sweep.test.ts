@@ -7,6 +7,7 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 }));
 
 import { describe, expect, it } from '@jest/globals';
+import { spend_alert_deliveries, spend_alert_rule_state } from '@kilocode/db/schema';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import {
@@ -750,5 +751,264 @@ describe('createSpendAlertSweepStore batched reads', () => {
       rules: [],
       currentHourMicrodollars: 5,
     });
+  });
+});
+
+describe('runSpendAlertSweep batched persistence', () => {
+  type SweepDb = Parameters<typeof runSpendAlertSweep>[0];
+  type StateRow = {
+    rule_id: string;
+    firing: boolean;
+    condition_started_at: string | null;
+    last_value_microdollars: number | null;
+  };
+  type DeliveryRow = {
+    dedupe_key: string;
+    scope_key: string;
+    rule_id: string;
+    kind: string;
+    channel: string;
+    fired_at: string;
+    recipients: { userIds: string[]; emails: string[] };
+    payload: unknown;
+  };
+  type InsertCall = {
+    table: unknown;
+    values?: unknown;
+    conflict?: 'update' | 'nothing';
+    conflictConfig?: unknown;
+  };
+
+  function storeForSnapshots(snapshots: SpendAlertScopeSnapshot[]): SpendAlertSweepStore {
+    const byKey = new Map(snapshots.map(value => [value.scopeKey, value]));
+    return {
+      loadScopeSnapshots: async scopeKeys =>
+        new Map(
+          scopeKeys.flatMap(scopeKey => {
+            const value = byKey.get(scopeKey);
+            return value === undefined ? [] : [[scopeKey, value] as const];
+          })
+        ),
+    };
+  }
+
+  function persistenceDatabase(options: {
+    candidates: string[];
+    personalRecipients: { userId: string; email: string }[];
+    organizationRecipients: { organization_id: string; user_id: string; email: string }[];
+  }) {
+    const inserts: InsertCall[] = [];
+    let transactionCalls = 0;
+    let selectCalls = 0;
+    let organizationQueries = 0;
+
+    const database = {
+      execute: async (statement: SQL) => {
+        const { sql: text } = new PgDialect().sqlToQuery(statement);
+        if (text.includes('organization_memberships')) {
+          organizationQueries += 1;
+          return { rows: options.organizationRecipients };
+        }
+        return { rows: options.candidates.map(scope_key => ({ scope_key })) };
+      },
+      select: () => {
+        selectCalls += 1;
+        const chain = {
+          from: () => chain,
+          where: () => Promise.resolve(options.personalRecipients),
+        };
+        return chain;
+      },
+      insert: (table: unknown) => {
+        const record: InsertCall = { table };
+        inserts.push(record);
+        let values: unknown = [];
+        const chain = {
+          values(next: unknown) {
+            values = next;
+            record.values = next;
+            return chain;
+          },
+          onConflictDoUpdate(config: unknown) {
+            record.conflict = 'update';
+            record.conflictConfig = config;
+            return Promise.resolve();
+          },
+          onConflictDoNothing(config: unknown) {
+            record.conflict = 'nothing';
+            record.conflictConfig = config;
+            return chain;
+          },
+          returning() {
+            const count = Array.isArray(values) ? values.length : 0;
+            return Promise.resolve(
+              Array.from({ length: count }, (_, index) => ({ id: `delivery-${index}` }))
+            );
+          },
+        };
+        return chain;
+      },
+      transaction: async (work: (tx: SweepDb) => Promise<unknown>) => {
+        transactionCalls += 1;
+        return work(database as unknown as SweepDb);
+      },
+    } as unknown as SweepDb;
+
+    return {
+      database,
+      inserts,
+      selectCalls: () => selectCalls,
+      organizationQueries: () => organizationQueries,
+      transactionCalls: () => transactionCalls,
+    };
+  }
+
+  it('persists a whole chunk in one transaction with batched lookups and multi-row writes', async () => {
+    const candidates = [
+      'user:personal-fire',
+      'org:org-fire',
+      'user:personal-clear',
+      'org:org-clear',
+      'user:personal-missing',
+      'org:org-missing',
+      'team:invalid',
+    ];
+    const firingSnapshot = (scopeKey: string, ruleId: string) =>
+      snapshot({
+        scopeKey,
+        rules: [thresholdRule({ ruleId })],
+        windowMicrodollars: { 24: 5_000_000 },
+      });
+    const clearingSnapshot = (scopeKey: string, ruleId: string) =>
+      snapshot({
+        scopeKey,
+        rules: [
+          thresholdRule({
+            ruleId,
+            firing: true,
+            conditionStartedAt: '2026-09-16T12:00:00.000Z',
+          }),
+        ],
+        windowMicrodollars: { 24: 0 },
+      });
+    const snapshots = [
+      firingSnapshot('user:personal-fire', 'rule-personal-fire'),
+      firingSnapshot('org:org-fire', 'rule-org-fire'),
+      clearingSnapshot('user:personal-clear', 'rule-personal-clear'),
+      clearingSnapshot('org:org-clear', 'rule-org-clear'),
+      firingSnapshot('user:personal-missing', 'rule-personal-missing'),
+      firingSnapshot('org:org-missing', 'rule-org-missing'),
+      firingSnapshot('team:invalid', 'rule-invalid'),
+    ];
+
+    const fake = persistenceDatabase({
+      candidates,
+      personalRecipients: [{ userId: 'personal-fire', email: 'personal-fire@example.com' }],
+      organizationRecipients: [
+        { organization_id: 'org-fire', user_id: 'org-owner', email: 'org-owner@example.com' },
+        {
+          organization_id: 'org-fire',
+          user_id: 'org-billing',
+          email: 'org-billing@example.com',
+        },
+      ],
+    });
+
+    const result = await runSpendAlertSweep(
+      fake.database,
+      { store: storeForSnapshots(snapshots) },
+      { now: NOW }
+    );
+
+    expect(result).toEqual({
+      candidateScopes: 7,
+      fired: 5,
+      cleared: 2,
+      deliveriesEnqueued: 4,
+    });
+
+    expect(fake.transactionCalls()).toBe(1);
+    expect(fake.selectCalls()).toBe(1);
+    expect(fake.organizationQueries()).toBe(1);
+
+    const stateInserts = fake.inserts.filter(insert => insert.table === spend_alert_rule_state);
+    expect(stateInserts).toHaveLength(1);
+    expect(stateInserts[0].conflict).toBe('update');
+    expect(stateInserts[0].conflictConfig).toMatchObject({
+      target: spend_alert_rule_state.rule_id,
+    });
+    const stateRows = stateInserts[0].values as StateRow[];
+    expect(stateRows).toHaveLength(7);
+    expect(stateRows.find(row => row.rule_id === 'rule-personal-clear')).toMatchObject({
+      firing: false,
+      condition_started_at: '2026-09-16T12:00:00.000Z',
+      last_value_microdollars: 0,
+    });
+    expect(stateRows.find(row => row.rule_id === 'rule-invalid')).toMatchObject({
+      firing: true,
+    });
+
+    const deliveryInserts = fake.inserts.filter(insert => insert.table === spend_alert_deliveries);
+    expect(deliveryInserts).toHaveLength(1);
+    expect(deliveryInserts[0].conflict).toBe('nothing');
+    expect(deliveryInserts[0].conflictConfig).toMatchObject({
+      target: spend_alert_deliveries.dedupe_key,
+    });
+    const deliveryRows = deliveryInserts[0].values as DeliveryRow[];
+    expect(deliveryRows.map(row => row.scope_key).sort()).toEqual([
+      'org:org-fire',
+      'org:org-missing',
+      'user:personal-fire',
+      'user:personal-missing',
+    ]);
+    expect(deliveryRows.find(row => row.scope_key === 'user:personal-fire')?.recipients).toEqual({
+      userIds: ['personal-fire'],
+      emails: ['personal-fire@example.com'],
+    });
+    expect(deliveryRows.find(row => row.scope_key === 'org:org-fire')?.recipients).toEqual({
+      userIds: ['org-owner', 'org-billing'],
+      emails: ['org-owner@example.com', 'org-billing@example.com'],
+    });
+    expect(deliveryRows.find(row => row.scope_key === 'user:personal-missing')?.recipients).toEqual(
+      { userIds: [], emails: [] }
+    );
+    expect(deliveryRows.find(row => row.scope_key === 'org:org-missing')?.recipients).toEqual({
+      userIds: [],
+      emails: [],
+    });
+    expect(deliveryRows.some(row => row.scope_key === 'team:invalid')).toBe(false);
+  });
+
+  it('performs no writes when no scope in the chunk transitions', async () => {
+    const fake = persistenceDatabase({
+      candidates: ['user:idle'],
+      personalRecipients: [],
+      organizationRecipients: [],
+    });
+
+    const result = await runSpendAlertSweep(
+      fake.database,
+      {
+        store: storeForSnapshots([
+          snapshot({
+            scopeKey: 'user:idle',
+            rules: [thresholdRule({ ruleId: 'rule-idle' })],
+            windowMicrodollars: { 24: 0 },
+          }),
+        ]),
+      },
+      { now: NOW }
+    );
+
+    expect(result).toEqual({
+      candidateScopes: 1,
+      fired: 0,
+      cleared: 0,
+      deliveriesEnqueued: 0,
+    });
+    expect(fake.transactionCalls()).toBe(0);
+    expect(fake.selectCalls()).toBe(0);
+    expect(fake.organizationQueries()).toBe(0);
+    expect(fake.inserts).toEqual([]);
   });
 });

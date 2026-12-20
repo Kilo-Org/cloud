@@ -32,6 +32,7 @@ export const CloudflareGraphqlErrorsSchema = z
   .nullish();
 
 export function cloudflareSettingsResponseSchema<K extends string>(datasetKey: K) {
+  const settingsSchema = CloudflareDatasetSettingsSchema.optional();
   return z.object({
     data: z
       .object({
@@ -41,7 +42,7 @@ export function cloudflareSettingsResponseSchema<K extends string>(datasetKey: K
               .array(
                 z.object({
                   settings: z
-                    .object({ [datasetKey]: CloudflareDatasetSettingsSchema.optional() })
+                    .object({ [datasetKey]: settingsSchema } as Record<K, typeof settingsSchema>)
                     .optional(),
                 })
               )

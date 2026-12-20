@@ -11,22 +11,25 @@ import {
   UserDeletionStepStatus,
 } from '@kilocode/db/schema-types';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
-import { deleteBlobs } from '@/lib/r2/cli-sessions';
+import { deleteBlobsBatch } from '@/lib/r2/cli-sessions';
 import { handleCliV1Blobs } from '@/lib/user/deletion-queue/handlers/cli-v1';
 import type { DeletionHandlerContext } from '@/lib/user/deletion-queue/deletion-types';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 jest.mock('@/lib/r2/cli-sessions', () => ({
   deleteBlobs: jest.fn(async () => undefined),
+  deleteBlobsBatch: jest.fn(async () => undefined),
+  getBlobKey: (sessionId: string, folderName: string, filename: string) =>
+    `${folderName}/${sessionId}/${filename}.json`,
 }));
 
-const deleteBlobsMock = jest.mocked(deleteBlobs);
+const deleteBlobsBatchMock = jest.mocked(deleteBlobsBatch);
 
 describe('handleCliV1Blobs', () => {
   beforeEach(async () => {
     await cleanupDbForTest();
-    deleteBlobsMock.mockReset();
-    deleteBlobsMock.mockResolvedValue(undefined);
+    deleteBlobsBatchMock.mockReset();
+    deleteBlobsBatchMock.mockResolvedValue(undefined);
   });
 
   it('returns not_applicable when the user has no sessions or shared sessions', async () => {
@@ -42,7 +45,7 @@ describe('handleCliV1Blobs', () => {
     });
 
     expect(outcome).toEqual({ kind: 'not_applicable' });
-    expect(deleteBlobsMock).not.toHaveBeenCalled();
+    expect(deleteBlobsBatchMock).not.toHaveBeenCalled();
   });
 
   it('deletes R2 blobs and database rows for user CLI sessions', async () => {
@@ -74,11 +77,11 @@ describe('handleCliV1Blobs', () => {
       progress: { processed_count: 1 },
     });
 
-    expect(deleteBlobsMock).toHaveBeenCalledWith(
-      session.session_id,
+    expect(deleteBlobsBatchMock).toHaveBeenCalledTimes(1);
+    expect(deleteBlobsBatchMock).toHaveBeenCalledWith(
       [
-        { folderName: 'sessions', filename: 'api_conversation_history' },
-        { folderName: 'sessions', filename: 'task_metadata' },
+        `sessions/${session.session_id}/api_conversation_history.json`,
+        `sessions/${session.session_id}/task_metadata.json`,
       ],
       { signal: expect.any(AbortSignal) }
     );
@@ -101,7 +104,7 @@ describe('handleCliV1Blobs', () => {
       pending_copy_ids: ['prior-copy'],
     });
 
-    deleteBlobsMock.mockImplementation(async () => {
+    deleteBlobsBatchMock.mockImplementation(async () => {
       const rows = await db.transaction(async tx =>
         tx
           .select({ share_id: sharedCliSessions.share_id })
@@ -127,22 +130,15 @@ describe('handleCliV1Blobs', () => {
       progress: { processed_count: 1 },
     });
 
-    expect(deleteBlobsMock).toHaveBeenCalledWith(
-      'test1',
+    expect(deleteBlobsBatchMock).toHaveBeenCalledTimes(1);
+    expect(deleteBlobsBatchMock).toHaveBeenCalledWith(
       [
-        { folderName: 'shared-sessions', filename: 'ui_messages' },
-        { folderName: 'shared-sessions', filename: 'git_state' },
-      ],
-      { signal: expect.any(AbortSignal) }
-    );
-
-    expect(deleteBlobsMock).toHaveBeenCalledWith(
-      'prior-copy',
-      [
-        { folderName: 'shared-sessions', filename: 'api_conversation_history' },
-        { folderName: 'shared-sessions', filename: 'task_metadata' },
-        { folderName: 'shared-sessions', filename: 'ui_messages' },
-        { folderName: 'shared-sessions', filename: 'git_state' },
+        'shared-sessions/test1/ui_messages.json',
+        'shared-sessions/test1/git_state.json',
+        'shared-sessions/prior-copy/api_conversation_history.json',
+        'shared-sessions/prior-copy/task_metadata.json',
+        'shared-sessions/prior-copy/ui_messages.json',
+        'shared-sessions/prior-copy/git_state.json',
       ],
       { signal: expect.any(AbortSignal) }
     );
@@ -194,9 +190,9 @@ describe('handleCliV1Blobs', () => {
       progress: { processed_count: 2 },
     });
 
-    expect(deleteBlobsMock).toHaveBeenCalledWith(
-      'cross',
-      [{ folderName: 'shared-sessions', filename: 'api_conversation_history' }],
+    expect(deleteBlobsBatchMock).toHaveBeenCalledTimes(1);
+    expect(deleteBlobsBatchMock).toHaveBeenCalledWith(
+      ['shared-sessions/cross/api_conversation_history.json'],
       { signal: expect.any(AbortSignal) }
     );
 
@@ -220,11 +216,29 @@ describe('handleCliV1Blobs', () => {
       { kilo_user_id: user.id, shared_state: 'public', pending_copy_ids: [] },
       { kilo_user_id: user.id, shared_state: 'public', pending_copy_ids: [] },
     ]);
-    await db.insert(cliSessions).values([
-      { kilo_user_id: user.id, title: 'Session 1', created_on_platform: 'vscode' },
-      { kilo_user_id: user.id, title: 'Session 2', created_on_platform: 'vscode' },
-      { kilo_user_id: user.id, title: 'Session 3', created_on_platform: 'vscode' },
-    ]);
+    const sessions = await db
+      .insert(cliSessions)
+      .values([
+        {
+          kilo_user_id: user.id,
+          title: 'Session 1',
+          created_on_platform: 'vscode',
+          api_conversation_history_blob_url: 'sessions/s1/api_conversation_history.json',
+        },
+        {
+          kilo_user_id: user.id,
+          title: 'Session 2',
+          created_on_platform: 'vscode',
+          api_conversation_history_blob_url: 'sessions/s2/api_conversation_history.json',
+        },
+        {
+          kilo_user_id: user.id,
+          title: 'Session 3',
+          created_on_platform: 'vscode',
+          api_conversation_history_blob_url: 'sessions/s3/api_conversation_history.json',
+        },
+      ])
+      .returning();
 
     const deleteSpy = jest.spyOn(db, 'delete');
     const transactionSpy = jest.spyOn(db, 'transaction');
@@ -246,6 +260,13 @@ describe('handleCliV1Blobs', () => {
       });
       expect(transactionSpy).toHaveBeenCalledTimes(1);
       expect(deleteSpy).toHaveBeenCalledTimes(1);
+      expect(deleteBlobsBatchMock).toHaveBeenCalledTimes(1);
+      const [batchKeys] = deleteBlobsBatchMock.mock.calls[0] as [string[]];
+      expect(new Set(batchKeys)).toEqual(
+        new Set(
+          sessions.map(session => `sessions/${session.session_id}/api_conversation_history.json`)
+        )
+      );
     } finally {
       deleteSpy.mockRestore();
       transactionSpy.mockRestore();
@@ -277,8 +298,8 @@ describe('handleCliV1Blobs', () => {
       .returning();
 
     let updated = false;
-    deleteBlobsMock.mockImplementation(async copyId => {
-      if (!updated && copyId === 'test1') {
+    deleteBlobsBatchMock.mockImplementation(async () => {
+      if (!updated) {
         updated = true;
         await db
           .update(sharedCliSessions)
@@ -302,18 +323,19 @@ describe('handleCliV1Blobs', () => {
       progress: { processed_count: 1 },
     });
 
-    expect(deleteBlobsMock).toHaveBeenCalledWith(
-      'test1',
-      [{ folderName: 'shared-sessions', filename: 'ui_messages' }],
+    expect(deleteBlobsBatchMock).toHaveBeenCalledTimes(2);
+    expect(deleteBlobsBatchMock).toHaveBeenNthCalledWith(
+      1,
+      ['shared-sessions/test1/ui_messages.json'],
       { signal: expect.any(AbortSignal) }
     );
-    expect(deleteBlobsMock).toHaveBeenCalledWith(
-      'concurrent-copy',
+    expect(deleteBlobsBatchMock).toHaveBeenNthCalledWith(
+      2,
       [
-        { folderName: 'shared-sessions', filename: 'api_conversation_history' },
-        { folderName: 'shared-sessions', filename: 'task_metadata' },
-        { folderName: 'shared-sessions', filename: 'ui_messages' },
-        { folderName: 'shared-sessions', filename: 'git_state' },
+        'shared-sessions/concurrent-copy/api_conversation_history.json',
+        'shared-sessions/concurrent-copy/task_metadata.json',
+        'shared-sessions/concurrent-copy/ui_messages.json',
+        'shared-sessions/concurrent-copy/git_state.json',
       ],
       { signal: expect.any(AbortSignal) }
     );
@@ -348,7 +370,7 @@ describe('handleCliV1Blobs', () => {
       kind: 'succeeded',
       progress: { processed_count: 1 },
     });
-    expect(deleteBlobsMock).not.toHaveBeenCalled();
+    expect(deleteBlobsBatchMock).not.toHaveBeenCalled();
 
     const remainingSessions = await db
       .select()
@@ -369,7 +391,7 @@ describe('handleCliV1Blobs', () => {
 
     const notFoundError = new Error('NoSuchKey');
     notFoundError.name = 'NoSuchKey';
-    deleteBlobsMock.mockRejectedValueOnce(notFoundError);
+    deleteBlobsBatchMock.mockRejectedValueOnce(notFoundError);
 
     const outcome = await handleCliV1Blobs({
       request: { user_id: user.id } as UserDeletionRequest,
@@ -403,7 +425,7 @@ describe('handleCliV1Blobs', () => {
       api_conversation_history_blob_url: 'sessions/fail/api_conversation_history.json',
     });
 
-    deleteBlobsMock.mockRejectedValueOnce(new Error('Internal S3 Error'));
+    deleteBlobsBatchMock.mockRejectedValueOnce(new Error('Internal S3 Error'));
 
     const outcome = await handleCliV1Blobs({
       request: { user_id: user.id } as UserDeletionRequest,
@@ -442,7 +464,7 @@ describe('handleCliV1Blobs', () => {
     });
 
     expect(outcome).toEqual({ kind: 'not_applicable', errorCode: 'authoritative_absence' });
-    expect(deleteBlobsMock).not.toHaveBeenCalled();
+    expect(deleteBlobsBatchMock).not.toHaveBeenCalled();
   });
 });
 

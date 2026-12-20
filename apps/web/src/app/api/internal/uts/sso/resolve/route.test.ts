@@ -765,6 +765,32 @@ describe('the connection branch', () => {
 
     expect({ status, body }).toEqual({ status: 503, body: { outcome: 'retry' } });
   });
+
+  it('logs a structured error without request identifiers when a provider lookup fails', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockGetConnection.mockRejectedValue(
+      Object.assign(new Error('provider unavailable'), { status: 503, code: 'E_PROVIDER' })
+    );
+
+    const { status, cache, body } = await callJson({
+      kind: 'connection',
+      workosConnectionId: 'conn_abc123',
+    });
+
+    expect({ status, cache, body }).toEqual({
+      status: 503,
+      cache: 'no-store',
+      body: { outcome: 'retry' },
+    });
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    const logged = JSON.parse(String(errorSpy.mock.calls[0][0]));
+    expect(logged).toEqual({
+      event: 'uts.sso_resolve.error',
+      kind: 'connection',
+      error: { name: 'Error', message: 'provider unavailable', status: 503, code: 'E_PROVIDER' },
+    });
+    expect(JSON.stringify(logged)).not.toContain('conn_abc123');
+  });
 });
 
 describe('the route itself', () => {
@@ -787,5 +813,30 @@ describe('the route itself', () => {
     for (const body of [{ kind: 'email' }, {}, { kind: 'domain', domain: 'x' }]) {
       expect((await call(body)).status).toBe(400);
     }
+  });
+
+  it('logs a structured error without request identifiers when a database lookup fails', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const domain = uniqueDomain();
+    const transactionSpy = jest
+      .spyOn(db, 'transaction')
+      .mockRejectedValueOnce(new Error('database unavailable'));
+
+    const { status, cache, body } = await callJson({ kind: 'domain', domain });
+
+    expect({ status, cache, body }).toEqual({
+      status: 503,
+      cache: 'no-store',
+      body: { outcome: 'retry' },
+    });
+    expect(transactionSpy).toHaveBeenCalledTimes(1);
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    const logged = JSON.parse(String(errorSpy.mock.calls[0][0]));
+    expect(logged).toEqual({
+      event: 'uts.sso_resolve.error',
+      kind: 'domain',
+      error: { name: 'Error', message: 'database unavailable' },
+    });
+    expect(JSON.stringify(logged)).not.toContain(domain);
   });
 });

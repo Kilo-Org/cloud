@@ -298,6 +298,35 @@ async function resolve(
   return resolveOrganization(input.appOrganizationId, undefined, includeAuthorityVersion);
 }
 
+function errorDetails(error: unknown): {
+  name: string;
+  message: string;
+  status?: number;
+  code?: string;
+} {
+  const record =
+    error !== null && typeof error === 'object' ? (error as Record<string, unknown>) : undefined;
+  const details: { name: string; message: string; status?: number; code?: string } = {
+    name:
+      error instanceof Error
+        ? error.name
+        : typeof record?.name === 'string'
+          ? record.name
+          : typeof error,
+    message:
+      error instanceof Error
+        ? error.message
+        : typeof record?.message === 'string'
+          ? record.message
+          : typeof error === 'string'
+            ? error
+            : 'Unknown error',
+  };
+  if (typeof record?.status === 'number') details.status = record.status;
+  if (typeof record?.code === 'string') details.code = record.code;
+  return details;
+}
+
 export async function POST(request: Request): Promise<Response> {
   const admission = await verifyInternalServiceCall(request, grants, retry);
   if (!admission.ok) return admission.response;
@@ -307,7 +336,14 @@ export async function POST(request: Request): Promise<Response> {
   const includeAuthorityVersion = request.headers.get(UTS_AUTHORITY_VERSION_HEADER) === '1';
   try {
     return Response.json(await resolve(parsed.data, includeAuthorityVersion), { headers });
-  } catch {
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: 'uts.sso_resolve.error',
+        kind: parsed.data.kind,
+        error: errorDetails(error),
+      })
+    );
     return Response.json(retry, { status: 503, headers });
   }
 }

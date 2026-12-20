@@ -10,17 +10,27 @@ import {
   deliverBouncerCreditEventNow,
   dispatchQueuedBouncerCreditEvents,
 } from '@/lib/bouncer/dispatch-credit-event-outbox';
-import { deliverCreditEventWireBody } from '@kilocode/web-shared/lib/bouncer/client';
+import {
+  bouncerAccountId,
+  deliverCreditEventWireBody,
+} from '@kilocode/web-shared/lib/bouncer/client';
 import { BOUNCER_ADMISSION_WAIT } from '@kilocode/web-shared/lib/bouncer/sts-auth';
 import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { bouncer_credit_event_outbox, kilocode_users } from '@kilocode/db/schema';
 import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
 
-jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
-  __esModule: true,
-  deliverCreditEventWireBody: jest.fn(),
-}));
+jest.mock('@kilocode/web-shared/lib/bouncer/client', () => {
+  const actual = jest.requireActual<{
+    bouncerAccountId: (userId: string, organizationId?: string | null) => string;
+  }>('@kilocode/web-shared/lib/bouncer/client');
+  return {
+    __esModule: true,
+    ...actual,
+    bouncerAccountId: jest.fn(actual.bouncerAccountId),
+    deliverCreditEventWireBody: jest.fn(),
+  };
+});
 
 jest.mock('@sentry/nextjs', () => ({
   captureMessage: jest.fn(),
@@ -28,6 +38,11 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 const mockDeliver = jest.mocked(deliverCreditEventWireBody);
+const mockBouncerAccountId = jest.mocked(bouncerAccountId);
+
+beforeEach(() => {
+  mockBouncerAccountId.mockClear();
+});
 
 type CapturedQuery = { text: string; params: unknown[] };
 
@@ -302,7 +317,7 @@ describe('dispatchQueuedBouncerCreditEvents', () => {
     const peakByPayer = new Map<string, number>();
     mockDeliver.mockImplementation(async rawBody => {
       const body = rawBody as { eventId?: string; userId?: string; orgId?: string };
-      const payer = body.orgId ? `org:${body.orgId}` : `user:${body.userId}`;
+      const payer = bouncerAccountId(body.userId ?? '', body.orgId);
       const order = orderByPayer.get(payer) ?? [];
       order.push(String(body.eventId));
       orderByPayer.set(payer, order);
@@ -321,6 +336,31 @@ describe('dispatchQueuedBouncerCreditEvents', () => {
     expect(orderByPayer.get('org:org-shared')).toEqual(['org-old', 'org-new']);
     expect(peakByPayer.get('user:payer-user')).toBe(1);
     expect(peakByPayer.get('org:org-shared')).toBe(1);
+  });
+
+  it('derives payer lanes through the shared bouncerAccountId helper', async () => {
+    await insertPending({
+      event_id: 'helper-user',
+      user_id: 'payer-user',
+      payload: { type: 'charge.failed', eventId: 'helper-user', userId: 'payer-user' },
+    });
+    await insertPending({
+      event_id: 'helper-org',
+      user_id: 'payer-member',
+      payload: {
+        type: 'charge.failed',
+        eventId: 'helper-org',
+        userId: 'payer-member',
+        orgId: 'org-shared',
+      },
+    });
+    mockDeliver.mockResolvedValue({ delivered: true, status: 200 });
+
+    const summary = await dispatchQueuedBouncerCreditEvents({ limit: 10 });
+
+    expect(summary.delivered).toBe(2);
+    expect(mockBouncerAccountId).toHaveBeenCalledWith('payer-user', undefined);
+    expect(mockBouncerAccountId).toHaveBeenCalledWith('payer-member', 'org-shared');
   });
 
   it('orders sub-millisecond same-payer rows by full timestamp precision before the ID tie-breaker', async () => {

@@ -20,7 +20,10 @@ import 'server-only';
 import { eq, inArray } from 'drizzle-orm';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { deliverCreditEventWireBody } from '@kilocode/web-shared/lib/bouncer/client';
+import {
+  bouncerAccountId,
+  deliverCreditEventWireBody,
+} from '@kilocode/web-shared/lib/bouncer/client';
 import { parseBouncerCreditEventBody } from '@kilocode/web-shared/lib/bouncer/credit-event-schema';
 import { BOUNCER_ADMISSION_WAIT } from '@kilocode/web-shared/lib/bouncer/sts-auth';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
@@ -273,14 +276,13 @@ function payerKey(row: BouncerCreditEventOutboxRow): string {
     payload && typeof payload === 'object' && 'orgId' in payload
       ? (payload as { orgId?: unknown }).orgId
       : undefined;
-  if (typeof orgId === 'string' && orgId.length > 0) {
-    return `org:${orgId}`;
-  }
-  return `user:${row.user_id}`;
+  return bouncerAccountId(row.user_id, typeof orgId === 'string' ? orgId : undefined);
 }
 
 const TIMESTAMP_PATTERN =
   /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[+-]\d{2}(?::?\d{2})?)?$/i;
+const NANOSECONDS_PER_MILLISECOND = BigInt(1_000_000);
+const ZERO_NANOSECONDS = BigInt(0);
 
 /**
  * Converts a PostgreSQL/ISO timestamp string to epoch nanoseconds, preserving sub-millisecond
@@ -290,7 +292,9 @@ function timestampToNanoseconds(value: string): bigint {
   const match = TIMESTAMP_PATTERN.exec(value);
   if (!match) {
     const parsed = Date.parse(value);
-    return Number.isFinite(parsed) ? BigInt(parsed) * 1_000_000n : 0n;
+    return Number.isFinite(parsed)
+      ? BigInt(parsed) * NANOSECONDS_PER_MILLISECOND
+      : ZERO_NANOSECONDS;
   }
   const [, year, month, day, hour, minute, second, fraction = '', zone] = match;
   let offsetMinutes = 0;
@@ -312,7 +316,7 @@ function timestampToNanoseconds(value: string): bigint {
     ) -
     offsetMinutes * 60_000;
   const fractionalNanoseconds = BigInt(fraction.padEnd(9, '0').slice(0, 9));
-  return BigInt(wholeMilliseconds) * 1_000_000n + fractionalNanoseconds;
+  return BigInt(wholeMilliseconds) * NANOSECONDS_PER_MILLISECOND + fractionalNanoseconds;
 }
 
 function sortOldestFirst(rows: BouncerCreditEventOutboxRow[]): BouncerCreditEventOutboxRow[] {

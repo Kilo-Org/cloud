@@ -7,6 +7,7 @@ import {
   ORGANIZATION_MANAGE_ROLES,
 } from '@kilocode/app-shared/organizations';
 import {
+  ai_gateway_config,
   organization_default_policy_links,
   organization_group_memberships,
   organization_group_policy_links,
@@ -19,6 +20,7 @@ import {
 } from '@kilocode/db/schema';
 import {
   isOrganizationFeatureEnabled,
+  parseOrganizationFeatures,
   readOrganizationFeatures,
 } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -359,39 +361,84 @@ async function readMemberPolicyState(
   tx: DrizzleTransaction,
   { organizationId, kiloUserId }: MemberPolicyScope
 ) {
-  const membership = await getMembership(tx, organizationId, kiloUserId);
-  if (!membership) {
+  const [state] = await tx
+    .select({
+      plan: organizations.plan,
+      policyRevision: organization_group_policy_settings.policy_revision,
+      gatewayConfig: ai_gateway_config.config,
+    })
+    .from(organization_memberships)
+    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
+    .leftJoin(
+      organization_group_policy_settings,
+      eq(
+        organization_group_policy_settings.organization_id,
+        organization_memberships.organization_id
+      )
+    )
+    .leftJoin(ai_gateway_config, eq(ai_gateway_config.id, 1))
+    .where(
+      and(
+        eq(organization_memberships.organization_id, organizationId),
+        eq(organization_memberships.kilo_user_id, kiloUserId),
+        isNull(organizations.deleted_at)
+      )
+    );
+  if (!state) {
     throw new TRPCError({
       code: 'UNAUTHORIZED',
       message: 'Direct organization membership is required.',
     });
   }
-  const policyRevision = await getRevision(tx, organizationId);
-  const features = await readOrganizationFeatures(tx);
+  const features = parseOrganizationFeatures(state.gatewayConfig);
   return {
-    managed: memberPolicyState(membership, features, organizationId),
-    policyRevision,
+    managed: memberPolicyState({ plan: state.plan }, features, organizationId),
+    policyRevision: state.policyRevision ?? 0,
   };
 }
 
-async function readMemberAttachments(
+async function readMemberAttachedPolicies(
   tx: DrizzleTransaction,
   { organizationId, kiloUserId }: MemberPolicyScope
 ) {
-  const groups = await tx
-    .select({ id: organization_group_memberships.group_id })
-    .from(organization_group_memberships)
-    .where(
-      and(
-        eq(organization_group_memberships.organization_id, organizationId),
-        eq(organization_group_memberships.kilo_user_id, kiloUserId)
-      )
-    );
-  return await readAttachments(
-    tx,
-    organizationId,
-    groups.map(({ id }) => id)
-  );
+  const defaults = organization_default_policy_links;
+  const groups = organization_group_policy_links;
+  const members = organization_group_memberships;
+  const policies = organization_named_policies;
+  const attached = tx
+    .select({ policyId: defaults.policy_id })
+    .from(defaults)
+    .where(eq(defaults.organization_id, organizationId))
+    .union(
+      tx
+        .select({ policyId: groups.policy_id })
+        .from(members)
+        .innerJoin(
+          groups,
+          and(
+            eq(groups.organization_id, members.organization_id),
+            eq(groups.group_id, members.group_id)
+          )
+        )
+        .where(
+          and(eq(members.organization_id, organizationId), eq(members.kilo_user_id, kiloUserId))
+        )
+    )
+    .as('member_attached_policies');
+  return await tx
+    .select({
+      policyId: attached.policyId,
+      id: policies.id,
+      kind: policies.kind,
+      document: policies.document,
+      schema_version: policies.schema_version,
+    })
+    .from(attached)
+    .leftJoin(
+      policies,
+      and(eq(policies.organization_id, organizationId), eq(policies.id, attached.policyId))
+    )
+    .orderBy(asc(attached.policyId));
 }
 
 async function resolveNamedPolicyV2MemberSnapshot(
@@ -411,17 +458,19 @@ async function resolveNamedPolicyV2MemberSnapshot(
     });
   }
 
-  const attachments = await readMemberAttachments(tx, params);
-  const ids = [...new Set(attachments.map(({ policyId }) => policyId))];
-  const rows = await readAttachedPolicyRows(tx, organizationId, ids);
-  if (rows.length !== ids.length) {
-    throw new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: 'An attached named policy is missing.',
-    });
-  }
+  const rows = await readMemberAttachedPolicies(tx, params);
   const policies: NamedPolicyV2Document[] = rows.map(row => {
-    const parsed = parseActiveStoredPolicy(row);
+    if (row.id === null || row.kind === null || row.schema_version === null) {
+      throw new TRPCError({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'An attached named policy is missing.',
+      });
+    }
+    const parsed = parseActiveStoredPolicy({
+      kind: row.kind,
+      document: row.document,
+      schema_version: row.schema_version,
+    });
     if (!parsed) {
       throw new TRPCError({
         code: 'INTERNAL_SERVER_ERROR',

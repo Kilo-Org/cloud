@@ -1,13 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { resolveExtensionApi } from './extension-global-api';
 import type { ExtensionGlobalScope } from './extension-global-api';
 
-type TestApis = {
+interface TestApis {
   debugger?: { attach: () => void };
   tabs?: { query: () => unknown[] };
-};
+}
 
-describe('resolveExtensionApi', () => {
+describe('extension global API resolution', () => {
   it('prefers browser over chrome for the requested namespace', () => {
     const browserTabs = { query: () => [] };
     const chromeTabs = { query: () => [{ id: 1 }] };
@@ -29,7 +29,7 @@ describe('resolveExtensionApi', () => {
   it('resolves each namespace independently when browser lacks a key chrome has', () => {
     const browserTabs = { query: () => [] };
     const chromeTabs = { query: () => [] };
-    const chromeDebugger = { attach: () => undefined };
+    const chromeDebugger = { attach: vi.fn() };
     const scope: ExtensionGlobalScope<TestApis> = {
       browser: { tabs: browserTabs },
       chrome: { debugger: chromeDebugger, tabs: chromeTabs },

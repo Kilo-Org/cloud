@@ -20,6 +20,7 @@ import type {
 import { LOCAL_AGENT_STATUS_STORAGE_KEY, loadLocalAgentStatus } from './status';
 import { LocalAgentRpcError, LOCAL_AGENT_ERROR_CODES } from './jsonrpc';
 import { readLocalAgentsHostApis, startLocalAgentsHost } from './host';
+import type { LocalAgentTabsApi } from './host';
 import { LOCAL_AGENTS_COMMAND_MESSAGE } from './commands';
 
 const HUB_ID = '6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
@@ -2174,8 +2175,16 @@ describe('broken pairing links', () => {
 
 describe('extension global resolution', () => {
   it('resolves each host API namespace from browser first, then chrome', () => {
-    const browserTabs = { query: () => [] };
-    const chromeTabs = { query: () => [] };
+    const browserTabs: LocalAgentTabsApi = {
+      get: vi.fn(),
+      onUpdated: { addListener: vi.fn() },
+      remove: vi.fn(),
+    };
+    const chromeTabs: LocalAgentTabsApi = {
+      get: vi.fn(),
+      onUpdated: { addListener: vi.fn() },
+      remove: vi.fn(),
+    };
     const chromeRuntime = { getManifest: () => ({ version: '1.0.7' }) };
 
     vi.stubGlobal('browser', { tabs: browserTabs });

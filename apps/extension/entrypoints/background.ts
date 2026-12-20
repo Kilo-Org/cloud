@@ -78,7 +78,7 @@ interface ChromeRuntimeApi {
   };
 }
 
-type BackgroundExtensionApis = {
+interface BackgroundExtensionApis {
   contextMenus?: NativeContextMenusApi;
   debugger?: ChromeDebuggerApi;
   downloads?: BrowserDownloadsApi;
@@ -89,7 +89,7 @@ type BackgroundExtensionApis = {
   sidebarAction?: NativeSidebarActionApi;
   tabGroups?: BrowserTabGroupsApi;
   tabs?: NativeTabsApi;
-};
+}
 
 const extensionScope = globalThis as typeof globalThis & {
   browser?: BackgroundExtensionApis;
@@ -486,8 +486,8 @@ const handleAddToMemoryClick = (
 };
 
 export default defineBackground(() => {
-  // Resolve every extension API through one browser-first, chrome-fallback helper so lifecycle,
-  // messaging, side panel, and bridge paths cannot bind different namespaces in mixed environments.
+  // Resolve every extension API through one browser-first, chrome-fallback helper.
+  // This keeps lifecycle, messaging, side panel, and bridge paths from binding different namespaces.
   const resolve = <TKey extends keyof BackgroundExtensionApis>(
     key: TKey
   ): BackgroundExtensionApis[TKey] | undefined => resolveExtensionApi(extensionScope, key);
@@ -552,7 +552,7 @@ export default defineBackground(() => {
   });
 
   runtimeApi?.onMessage?.addListener((message, sender, sendResponse) => {
-    if (!isTrustedExtensionSender(sender, runtimeApi.id)) {
+    if (!isTrustedExtensionSender(sender, runtimeApi?.id)) {
       return;
     }
 

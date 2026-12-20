@@ -2,10 +2,10 @@
  * The WebExtension runtime globals. Chrome exposes only `chrome`; Firefox exposes both
  * `browser` (Promise-based) and `chrome`, and some environments or polyfills expose only one.
  */
-export type ExtensionGlobalScope<TApis extends object> = {
+export interface ExtensionGlobalScope<TApis extends object> {
   readonly browser?: TApis | undefined;
   readonly chrome?: TApis | undefined;
-};
+}
 
 /**
  * Resolves one extension API namespace from the runtime globals, preferring `browser`

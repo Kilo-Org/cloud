@@ -2364,6 +2364,11 @@ export async function syncOwner(params: {
         firstError = error;
       }
       processedThisPass++;
+      if (resumedPartialRepo) {
+        // Keep the resumed repository's processed ids as the stored partialRepo; processing
+        // another repository could replace it and lose that progress.
+        break;
+      }
     } finally {
       console.info('Security sync repo finished', {
         runId,

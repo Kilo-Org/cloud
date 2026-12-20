@@ -13,7 +13,7 @@ import {
   meetsSecurityNotificationSeverityMinimum,
   type SecurityNotificationPolicy,
 } from '@kilocode/worker-utils/security-notification-policy';
-import { and, eq, inArray, lte, sql } from 'drizzle-orm';
+import { and, eq, inArray, lte, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH } from '@kilocode/sts-contracts';
 import {
@@ -221,7 +221,29 @@ async function loadBacklogObservability(
   return { countsByKindAndStatus, oldestStagedAgeMsByKind, oldestPendingAgeMsByKind };
 }
 
-async function countPendingNotifications(db: Pick<WorkerDb, 'execute'>): Promise<number> {
+async function countPendingNotifications(
+  db: Pick<WorkerDb, 'execute'>,
+  states: Map<OwnerKey, OwnerConfigState>
+): Promise<number> {
+  const organizationIds: string[] = [];
+  const userIds: string[] = [];
+  for (const state of states.values()) {
+    if (state.state !== 'enabled') continue;
+    if (isOrganizationNotificationOwner(state.owner)) {
+      organizationIds.push(state.owner.organizationId);
+    } else {
+      userIds.push(state.owner.userId);
+    }
+  }
+  const ownerCondition = or(
+    ...(organizationIds.length > 0
+      ? [inArray(security_findings.owned_by_organization_id, organizationIds)]
+      : []),
+    ...(userIds.length > 0
+      ? [inArray(security_findings.owned_by_user_id, userIds)]
+      : [])
+  );
+  if (!ownerCondition) return 0;
   const result = await db.execute<{ count: number }>(sql`
     SELECT count(*)::int AS count
     FROM security_finding_notifications
@@ -229,10 +251,7 @@ async function countPendingNotifications(db: Pick<WorkerDb, 'execute'>): Promise
       ON security_findings.id = security_finding_notifications.finding_id
     WHERE security_finding_notifications.status = 'pending'
       AND security_finding_notifications.next_attempt_at <= now()
-      AND (
-        security_findings.owned_by_organization_id IS NOT NULL
-        OR security_findings.owned_by_user_id IS NOT NULL
-      )
+      AND ${ownerCondition}
   `);
   return Number(result.rows[0]?.count ?? 0);
 }
@@ -1021,7 +1040,7 @@ export async function runSecurityNotificationSweep(
   const states = await loadOwnerConfigStates(db);
   const recipients = await resolveRecipientsForEnabledOwners(db, states);
 
-  const pendingCount = await countPendingNotifications(db);
+  const pendingCount = await countPendingNotifications(db, states);
   const admissionBudget = Math.max(0, MAX_PENDING_BACKLOG - pendingCount);
 
   const staged = await recoverStagedRows(db, states, recipients, now, admissionBudget);

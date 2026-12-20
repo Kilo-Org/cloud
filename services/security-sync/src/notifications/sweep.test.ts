@@ -60,7 +60,15 @@ function createStagedRecoveryDb(
       canonicalFindingId: '22222222-2222-4222-8222-222222222222',
     },
   ],
-  pendingCount = 0
+  pendingCount = 0,
+  ownerStates: Array<Record<string, unknown>> = [
+    {
+      ownedByOrganizationId: null,
+      ownedByUserId: 'user-1',
+      isEnabled: true,
+      config,
+    },
+  ]
 ) {
   const operations: string[] = [];
   const dialect = new PgDialect();
@@ -121,14 +129,7 @@ function createStagedRecoveryDb(
       if (selectCount === 1) {
         return {
           from: () => ({
-            where: async () => [
-              {
-                ownedByOrganizationId: null,
-                ownedByUserId: 'user-1',
-                isEnabled: true,
-                config,
-              },
-            ],
+            where: async () => ownerStates,
           }),
         };
       }
@@ -396,10 +397,41 @@ describe('runSecurityNotificationSweep', () => {
     expect(operations.filter(op => op === 'publish-staged')).toHaveLength(2);
   });
 
-  it('counts only due pending rows with a dispatchable owner when sizing admission', async () => {
+  it('counts only due pending rows for enabled owner configs when sizing admission', async () => {
     vi.spyOn(console, 'info').mockImplementation(() => undefined);
-    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const { db, countQueries } = createStagedRecoveryDb();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { db, countQueries } = createStagedRecoveryDb(
+      { new_finding_notifications_enabled: true },
+      undefined,
+      undefined,
+      0,
+      [
+        {
+          ownedByOrganizationId: null,
+          ownedByUserId: 'user-1',
+          isEnabled: true,
+          config: { new_finding_notifications_enabled: true },
+        },
+        {
+          ownedByOrganizationId: 'org-malformed',
+          ownedByUserId: null,
+          isEnabled: true,
+          config: { new_finding_notifications_enabled: 'invalid' },
+        },
+        {
+          ownedByOrganizationId: 'org-disabled',
+          ownedByUserId: null,
+          isEnabled: false,
+          config: {},
+        },
+        {
+          ownedByOrganizationId: null,
+          ownedByUserId: 'user-disabled',
+          isEnabled: false,
+          config: {},
+        },
+      ]
+    );
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
 
     await runSecurityNotificationSweep({
@@ -407,12 +439,20 @@ describe('runSecurityNotificationSweep', () => {
     });
 
     expect(countQueries).toHaveLength(1);
-    const { sql } = countQueries[0]!;
+    const { sql, params } = countQueries[0]!;
     expect(sql).toMatch(/INNER JOIN\s+security_findings/i);
     expect(sql).toMatch(/security_finding_notifications\.status = 'pending'/);
     expect(sql).toMatch(/security_finding_notifications\.next_attempt_at <= now\(\)/);
-    expect(sql).toMatch(/security_findings\.owned_by_organization_id IS NOT NULL/);
-    expect(sql).toMatch(/security_findings\.owned_by_user_id IS NOT NULL/);
+    expect(sql).toMatch(/"security_findings"\."owned_by_user_id"\s+in\s+\(\$\d+\)/i);
+    expect(sql).not.toMatch(/IS NOT NULL/);
+    expect(params).toContain('user-1');
+    expect(params).not.toContain('org-malformed');
+    expect(params).not.toContain('org-disabled');
+    expect(params).not.toContain('user-disabled');
+    expect(warn).toHaveBeenCalledWith(
+      '[security-notifications] malformed owner policy',
+      expect.objectContaining({ ownerType: 'org' })
+    );
   });
 
   it('leaves staged notifications staged when the pending backlog fills admission headroom', async () => {

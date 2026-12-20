@@ -49,10 +49,9 @@ async function cancelBody(response: Response): Promise<void> {
 
 /** A manager JSON answer read to a byte cap, so a faulty upstream cannot exhaust the isolate. */
 async function boundedJson(response: Response): Promise<unknown> {
-  const text = await readBoundedText(response.body, 64 * 1024).catch(() => null);
-  if (text === null) return null;
   try {
-    return JSON.parse(text) as unknown;
+    const text = await readBoundedText(response.body, 64 * 1024);
+    return text === null ? null : JSON.parse(text);
   } catch {
     return null;
   }

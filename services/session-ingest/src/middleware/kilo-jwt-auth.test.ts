@@ -45,7 +45,9 @@ const dbState = vi.hoisted(() => ({
   deviceActive: true,
   queries: 0,
   downstreamCalls: 0,
+  accountInFlight: false,
   accountFailures: [] as unknown[],
+  onDeviceQuery: null as (() => void) | null,
 }));
 const getWorkerDbMock = vi.hoisted(() => vi.fn());
 const admitsInteractiveOrganizationCredential = vi.hoisted(() => vi.fn());
@@ -63,15 +65,22 @@ vi.mock('@kilocode/db/client', () => ({
           limit: async () => {
             dbState.queries++;
             if (fields && 'id' in fields) {
+              dbState.onDeviceQuery?.();
               if (dbState.deviceFails) throw new Error('connection refused');
               return dbState.deviceActive ? [{ id: 'device-session-id' }] : [];
             }
-            const accountFailure = dbState.accountFailures.shift();
-            if (accountFailure !== undefined) throw accountFailure;
-            if (dbState.fails) throw new Error('connection refused');
-            const row = userRowByUserId.get('usr_123');
-            if (!row) return [];
-            return [{ api_token_pepper: row.pepper, blocked_reason: row.blockedReason }];
+            dbState.accountInFlight = true;
+            try {
+              await Promise.resolve();
+              const accountFailure = dbState.accountFailures.shift();
+              if (accountFailure !== undefined) throw accountFailure;
+              if (dbState.fails) throw new Error('connection refused');
+              const row = userRowByUserId.get('usr_123');
+              if (!row) return [];
+              return [{ api_token_pepper: row.pepper, blocked_reason: row.blockedReason }];
+            } finally {
+              dbState.accountInFlight = false;
+            }
           },
         }),
       }),
@@ -101,7 +110,12 @@ type StoredTicket = {
 
 type TicketStore = {
   tickets: Map<string, StoredTicket>;
-  mint: (userId: string, expiresAt: number, session?: TicketSession | string) => string;
+  mint: (
+    userId: string,
+    expiresAt: number,
+    session?: TicketSession | string,
+    deviceSessionId?: string
+  ) => string;
   namespace: {
     idFromString: (id: string) => string;
     get: (id: string) => {
@@ -121,19 +135,23 @@ function makeTicketStore(): TicketStore {
   const tickets = new Map<string, StoredTicket>();
   return {
     tickets,
-    mint(userId: string, expiresAt: number, session?: TicketSession | string): string {
+    mint(
+      userId: string,
+      expiresAt: number,
+      session?: TicketSession | string,
+      deviceSessionId?: string
+    ): string {
       const objectId = crypto.randomUUID().replaceAll('-', '').repeat(2);
       const secret = crypto.randomUUID();
+      const ticketSession = typeof session === 'string' ? undefined : session;
+      const ticketDeviceSessionId = typeof session === 'string' ? session : deviceSessionId;
       tickets.set(objectId, {
         tenant: 'account',
         userId,
         expiresAt,
         secret,
-        ...(typeof session === 'string'
-          ? { deviceSessionId: session }
-          : session
-            ? { session }
-            : {}),
+        ...(ticketDeviceSessionId ? { deviceSessionId: ticketDeviceSessionId } : {}),
+        ...(ticketSession ? { session: ticketSession } : {}),
       });
       return `${objectId}.${secret}`;
     },
@@ -370,7 +388,9 @@ describe('kiloJwtAuthMiddleware', () => {
     dbState.deviceActive = true;
     dbState.queries = 0;
     dbState.downstreamCalls = 0;
+    dbState.accountInFlight = false;
     dbState.accountFailures = [];
+    dbState.onDeviceQuery = null;
     getWorkerDbMock.mockClear();
     admitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
   });
@@ -578,6 +598,66 @@ describe('kiloJwtAuthMiddleware', () => {
       amr: ['sso'],
       tokenOrganizationId: organizationId,
     });
+  });
+
+  it('overlaps the organization SSO check with the account read', async () => {
+    const fixture = await (connectFixture ??= createUtsFixture('production'));
+    const env: TestEnv = {
+      ...makeEnv(null),
+      NEXTAUTH_SECRET_PROD: { get: async () => TEST_JWT_SECRET },
+      WORKER_ENV: 'production',
+      UTS_FEED: fixture.feed,
+    };
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const claims = {
+      aud: SESSION_INGEST_AUDIENCE,
+      sub: 'usr_123',
+      scope: SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
+      client_id: 'kilo-web',
+      org: organizationId,
+    };
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    let sawAccountInFlight = false;
+    admitsInteractiveOrganizationCredential.mockImplementation(async () => {
+      sawAccountInFlight = dbState.accountInFlight;
+      return true;
+    });
+
+    const res = await request(await fixture.mint(claims), {
+      env,
+      path: '/api/sessions/active',
+    }).response;
+
+    expect(res.status).toBe(200);
+    expect(sawAccountInFlight).toBe(true);
+  });
+
+  it('keeps an account refusal ahead of an SSO lookup failure', async () => {
+    const fixture = await (connectFixture ??= createUtsFixture('production'));
+    const env: TestEnv = {
+      ...makeEnv(null),
+      NEXTAUTH_SECRET_PROD: { get: async () => TEST_JWT_SECRET },
+      WORKER_ENV: 'production',
+      UTS_FEED: fixture.feed,
+    };
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const claims = {
+      aud: SESSION_INGEST_AUDIENCE,
+      sub: 'usr_123',
+      scope: SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
+      client_id: 'kilo-web',
+      org: organizationId,
+    };
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: 'blocked' });
+    admitsInteractiveOrganizationCredential.mockRejectedValue(new Error('sso unavailable'));
+
+    const res = await request(await fixture.mint(claims), {
+      env,
+      path: '/api/sessions/active',
+    }).response;
+
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ success: false, error: 'Invalid or expired token' });
   });
 
   it('binds sso_org on the ordinary API route: a mismatched signer is refused, matching and legacy admitted', async () => {
@@ -1234,6 +1314,99 @@ describe('kiloJwtAuthMiddleware', () => {
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ user_id: 'usr_123' });
+  });
+
+  it('rechecks a UTS-bound ticket and its device session concurrently', async () => {
+    const fixture = await (developmentFixture ??= createUtsFixture());
+    const ticketStore = makeTicketStore();
+    const deviceSessionId = '22222222-2222-4222-8222-222222222222';
+    let deviceStarted = false;
+    let feedSawDeviceStarted = false;
+    dbState.onDeviceQuery = () => {
+      deviceStarted = true;
+    };
+    const feed: UtsFeedBinding = {
+      head: async () => {
+        feedSawDeviceStarted ||= deviceStarted;
+        return fixture.feed.head();
+      },
+      list: async hash => {
+        feedSawDeviceStarted ||= deviceStarted;
+        return fixture.feed.list(hash);
+      },
+      bootstrap: async () => {
+        feedSawDeviceStarted ||= deviceStarted;
+        return fixture.feed.bootstrap();
+      },
+      jwks: async () => {
+        feedSawDeviceStarted ||= deviceStarted;
+        return fixture.feed.jwks();
+      },
+    };
+    const env = {
+      ...makeEnv(TEST_JWT_SECRET, ticketStore),
+      WORKER_ENV: 'development',
+      UTS_FEED: feed,
+    };
+    const session = {
+      sub: 'usr_123',
+      sid: crypto.randomUUID(),
+      issuedAt: Math.floor(Date.now() / 1000) - 60,
+      expiresAt: Math.floor(Date.now() / 1000) + 600,
+    };
+    const ticket = ticketStore.mint('usr_123', Date.now() + 60_000, session, deviceSessionId);
+
+    const res = await makeApp().fetch(
+      new Request(`http://local/api/user/web?ticket=${ticket}`, {
+        headers: { Upgrade: 'websocket' },
+      }),
+      env
+    );
+
+    expect(res.status).toBe(200);
+    expect(feedSawDeviceStarted).toBe(true);
+  });
+
+  it('keeps a UTS feed refusal ahead of a failing device-session check', async () => {
+    const fixture = await (developmentFixture ??= createUtsFixture());
+    const ticketStore = makeTicketStore();
+    const deviceSessionId = '22222222-2222-4222-8222-222222222222';
+    const env = {
+      ...makeEnv(TEST_JWT_SECRET, ticketStore),
+      WORKER_ENV: 'development',
+      UTS_FEED: fixture.feed,
+    };
+    const ticket = ticketStore.mint(
+      'usr_123',
+      Date.now() + 60_000,
+      {
+        sub: 'usr_123',
+        sid: FIXTURE_REVOKED_SESSION,
+        issuedAt: Math.floor(Date.now() / 1000) - 60,
+        expiresAt: Math.floor(Date.now() / 1000) + 600,
+      },
+      deviceSessionId
+    );
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    dbState.deviceFails = true;
+    try {
+      const res = await makeApp().fetch(
+        new Request(`http://local/api/user/web?ticket=${ticket}`, {
+          headers: { Upgrade: 'websocket' },
+        }),
+        env
+      );
+      expect(res.status).toBe(401);
+      expect(await res.json()).toEqual({ success: false, error: 'Invalid or expired ticket' });
+      expect(log).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ event: 'session_ingest_relay_ticket_refused' })
+      );
+    } finally {
+      log.mockRestore();
+      warn.mockRestore();
+    }
   });
 
   it('refuses a UTS-bound ticket whose grant the feed revoked before redemption', async () => {

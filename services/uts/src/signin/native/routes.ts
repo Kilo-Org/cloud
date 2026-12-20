@@ -167,21 +167,20 @@ async function readJson<Schema extends z.ZodType>(
   return parsed.success ? parsed.data : refusal('invalid_request', 'the body does not match');
 }
 
-/** The mobile client, served only where the environment's attestation policy serves it. */
-function mobileClient(): FirstPartyClient | undefined {
+/** The admitted mobile client, or the refusal when the environment cannot serve it. */
+function admittedMobileClient(deps: NativeSignInDeps): FirstPartyClient | Response {
   const client = FIRST_PARTY_CLIENTS.get(KILO_MOBILE_CLIENT_ID);
-  return client?.clientClass === 'mobile' && client.redirect.kind === 'private_use_scheme'
-    ? client
-    : undefined;
-}
-
-function clientRefusal(deps: NativeSignInDeps): Response | null {
-  const client = mobileClient();
-  if (client === undefined) return refusal('invalid_client', 'unknown client');
+  if (
+    client === undefined ||
+    client.clientClass !== 'mobile' ||
+    client.redirect.kind !== 'private_use_scheme'
+  ) {
+    return refusal('invalid_client', 'unknown client');
+  }
   if (!clientServedIn(client, deps.attestation.kind)) {
     return refusal('invalid_client', 'this environment is not configured to attest this client');
   }
-  return null;
+  return client;
 }
 
 /** The SHA-256 of `label + challenge` in base64url: the nonce an ID token must carry. */
@@ -396,11 +395,8 @@ function issueAuthorization(
   body: z.output<typeof UtsNativeTokenRequestSchema>,
   deps: NativeSignInDeps
 ): Authorization | Response {
-  const client = mobileClient();
-  if (client === undefined) return refusal('invalid_client', 'unknown client');
-  if (!clientServedIn(client, deps.attestation.kind)) {
-    return refusal('invalid_client', 'this environment is not configured to attest this client');
-  }
+  const client = admittedMobileClient(deps);
+  if (client instanceof Response) return client;
   if (!isRegisteredRedirect(client, body.redirect_uri, deps.config)) {
     return refusal('invalid_request', 'redirect_uri is not registered for this client');
   }
@@ -500,8 +496,8 @@ export async function handleNativeChallenge(
   if (request.method !== 'POST') return refusal('invalid_request', 'use POST');
   const read = await readJson(request, UtsNativeChallengeRequestSchema);
   if (read instanceof Response) return read;
-  const clientFailed = clientRefusal(deps);
-  if (clientFailed !== null) return clientFailed;
+  const client = admittedMobileClient(deps);
+  if (client instanceof Response) return client;
   if (read.method === 'email') {
     const email = deps.methods.email;
     if (email.status === 'unavailable') return retryLater();
@@ -628,8 +624,8 @@ export async function handleNativeEmailStart(
   if (request.method !== 'POST') return refusal('invalid_request', 'use POST');
   const read = await readJson(request, UtsNativeEmailStartRequestSchema);
   if (read instanceof Response) return read;
-  const clientFailed = clientRefusal(deps);
-  if (clientFailed !== null) return clientFailed;
+  const client = admittedMobileClient(deps);
+  if (client instanceof Response) return client;
   const email = mailAddress(read.email);
   if (email === null) return refusal('invalid_request', 'enter a valid email address');
   const setting = deps.methods.email;

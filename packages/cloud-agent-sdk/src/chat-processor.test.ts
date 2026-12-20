@@ -1782,6 +1782,28 @@ describe.each([
     }
   );
 
+  it('rejects a stale message removal after deleting a message with a retained part tombstone', () => {
+    const storage = createStorage();
+    const processor = createChatProcessor(storage);
+    processor.process({
+      type: 'message.part.removed',
+      sessionId: 'ses-1',
+      messageId: 'msg-1',
+      partId: 'part-1',
+      version: { sourceId, eventId: 2, cursor: 20 },
+    });
+    storage.deleteMessage('msg-1');
+    expect(storageVersions.get(storage)?.messages.size).toBe(1);
+    expect(
+      processor.process({
+        type: 'message.removed',
+        sessionId: 'ses-1',
+        messageId: 'msg-1',
+        version: { sourceId, eventId: 1, cursor: 10 },
+      })
+    ).toBe(false);
+  });
+
   it('clears all row versions, tombstones and eviction floors for existing processors', () => {
     const storage = createStorage();
     const processor = createChatProcessor(storage);

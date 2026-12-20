@@ -27,8 +27,12 @@ import {
   processOutputSchema,
   processStartSchema,
   rejectInteractionSchema,
+  rejectInteractionResponseSchema,
   repositorySchema,
   replyInteractionSchema,
+  replyInteractionResponseSchema,
+  sendMessageResponseSchema,
+  factoryQuestionAcceptedSchema,
   sandboxInfoSchema,
   sandboxListQuerySchema,
   sandboxListResponseSchema,
@@ -108,13 +112,9 @@ const ACCEPTED = {
 };
 const FACTORY_QUESTION_ACCEPTED = {
   status: 202,
-  schema: z.strictObject({ interactionId: z.string(), status: z.literal('accepted') }),
+  schema: factoryQuestionAcceptedSchema,
   operationHeaders: true,
 };
-const factoryQuestionSettled = z.strictObject({
-  interactionId: z.string(),
-  status: z.literal('settled'),
-});
 const BINARY = { status: 200, binary: true };
 const LOOSE_OBJECT_SCHEMA = z.object({}).loose();
 
@@ -334,10 +334,7 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
   'POST /v1/chats/:id/messages': {
     summary: 'Queue one user turn on the existing chat. Queued delivery is not execution',
     input: sendMessageSchema,
-    success: {
-      status: 200,
-      schema: z.strictObject({ messageId: z.string().nullable(), delivery: z.string() }),
-    },
+    success: { status: 200, schema: sendMessageResponseSchema },
     idempotent: true,
   },
   'GET /v1/chats/:id/turns/:messageId': {
@@ -368,26 +365,14 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
     summary:
       'Answer a pending interaction. For Factory, the question is settled only after the runtime confirms the answer',
     input: replyInteractionSchema,
-    success: {
-      status: 200,
-      schema: z.union([
-        z.strictObject({ replied: z.literal(true) }),
-        factoryQuestionSettled.extend({ replied: z.literal(true) }),
-      ]),
-    },
+    success: { status: 200, schema: replyInteractionResponseSchema },
     accepted: FACTORY_QUESTION_ACCEPTED,
   },
   'POST /v1/chats/:id/interactions/:iid/reject': {
     summary:
       'Reject a pending interaction without stopping the chat. Factory may reject pending questions only',
     input: rejectInteractionSchema,
-    success: {
-      status: 200,
-      schema: z.union([
-        z.strictObject({ rejected: z.literal(true) }),
-        factoryQuestionSettled.extend({ rejected: z.literal(true) }),
-      ]),
-    },
+    success: { status: 200, schema: rejectInteractionResponseSchema },
     accepted: FACTORY_QUESTION_ACCEPTED,
   },
   'POST /v1/chats/:id/interrupt': { summary: 'Interrupt the executing turn only' },

@@ -530,6 +530,12 @@ export function botRuntimeDelegations(
         if (revoked === undefined) {
           const [existing] = await tx.select({ id: leases.id }).from(leases).where(identity);
           if (existing === undefined) {
+            // Revoke arrived before any lease row existed. Leave an
+            // environment-scoped stop marker that register checks under the
+            // same advisory lock, so a register racing ahead of this revoke
+            // cannot bypass it. The 20-minute expiry matches the revocation
+            // feed window and bounds delegation id reuse; maintenance deletes
+            // expired markers once they no longer block registration.
             await tx
               .insert(stops)
               .values({ environment, id, expiresAt: sql`now() + interval '20 minutes'` })

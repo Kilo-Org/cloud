@@ -55,7 +55,7 @@ import {
   notFound,
   unavailable,
 } from './errors.js';
-import type { ChatInfo } from './schemas.js';
+import type { ChatInfo, SendMessageResponse } from './schemas.js';
 import type { V1Auth } from './auth.js';
 import type { SessionEnvironmentReference } from '../environment-build/reference.js';
 import type { SessionProfileBundle } from '../session-profile.js';
@@ -806,7 +806,7 @@ export async function sendMessage(
   chat: ChatHandle,
   input: CreateChatInput,
   executionCtx?: SecretsExecutionContext
-): Promise<{ messageId: string | null; delivery: string }> {
+): Promise<SendMessageResponse> {
   const queued = await preflightAndQueuePromptMessage(
     {
       cloudAgentSessionId: chat.cloudAgentSessionId,

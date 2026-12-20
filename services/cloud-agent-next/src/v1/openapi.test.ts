@@ -4,6 +4,12 @@ import { z } from 'zod';
 import { environmentBuildAcceptedSchema } from '../../../../packages/sandbox-sdk/src/environment-build-status';
 import { registerV1Routes } from './routes.js';
 import { invalidateV1OpenApiCache, v1OpenApiDocument, v1OpenApiJson } from './openapi.js';
+import {
+  factoryQuestionAcceptedSchema,
+  rejectInteractionResponseSchema,
+  replyInteractionResponseSchema,
+  sendMessageResponseSchema,
+} from './schemas.js';
 import type { HonoContext } from '../hono-context.js';
 import type { Env } from '../types.js';
 
@@ -75,6 +81,27 @@ describe('the cached /v1 OpenAPI document', () => {
       })
     );
     expect(schema).toMatchObject({ additionalProperties: false });
+  });
+
+  it('derives chat response schemas from their canonical contracts', () => {
+    const document = v1OpenApiDocument() as unknown as OpenApiDocument;
+    const canonical = (schema: z.ZodType) =>
+      z.toJSONSchema(schema, { io: 'input', unrepresentable: 'any' });
+
+    expect(responseSchema(document, '/v1/chats/{id}/messages', 'post', '200')).toEqual(
+      canonical(sendMessageResponseSchema)
+    );
+    expect(
+      responseSchema(document, '/v1/chats/{id}/interactions/{iid}/reply', 'post', '200')
+    ).toEqual(canonical(replyInteractionResponseSchema));
+    expect(
+      responseSchema(document, '/v1/chats/{id}/interactions/{iid}/reject', 'post', '200')
+    ).toEqual(canonical(rejectInteractionResponseSchema));
+    for (const action of ['reply', 'reject']) {
+      expect(
+        responseSchema(document, `/v1/chats/{id}/interactions/{iid}/${action}`, 'post', '202')
+      ).toEqual(canonical(factoryQuestionAcceptedSchema));
+    }
   });
 
   it('documents Factory preflight authentication without a mutation idempotency key', () => {

@@ -61,6 +61,8 @@ import {
   fileReadQuerySchema,
   interactionsResponse,
   meSchema,
+  rejectInteractionResponseSchema,
+  replyInteractionResponseSchema,
   optionsSchema,
   sandboxListQuerySchema,
   sandboxListResponseSchema,
@@ -974,7 +976,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       // No balance check: a live answer queues nothing, and the shared answer admission checks
       // the balance before a reply that continues a settled turn.
       await replyInteraction(c.env, auth, chat, iid, body.answers, requestContext(c));
-      return json({ replied: true });
+      return json(replyInteractionResponseSchema.parse({ replied: true }));
     },
 
     'POST /v1/chats/:id/interactions/:iid/reject': async (c, auth) => {
@@ -989,7 +991,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
         });
       }
       await rejectInteraction(c.env, auth, chat, iid, requestContext(c));
-      return json({ rejected: true });
+      return json(rejectInteractionResponseSchema.parse({ rejected: true }));
     },
 
     'POST /v1/chats/:id/interrupt': async (c, auth) => {

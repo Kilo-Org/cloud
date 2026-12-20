@@ -365,6 +365,35 @@ export const createChatResponseSchema = z.strictObject({
   initialTurn: z.strictObject({ messageId: z.string().nullable() }),
 });
 
+/** The response of queueing one user turn on an existing chat. */
+export const sendMessageResponseSchema = z.strictObject({
+  messageId: z.string().nullable(),
+  delivery: z.string(),
+});
+
+/** A Factory question that was accepted for settlement; the runtime confirms it later. */
+export const factoryQuestionAcceptedSchema = z.strictObject({
+  interactionId: z.string(),
+  status: z.literal('accepted'),
+});
+
+const factoryQuestionSettledSchema = z.strictObject({
+  interactionId: z.string(),
+  status: z.literal('settled'),
+});
+
+/** The response of replying to a pending interaction, including a settled Factory question. */
+export const replyInteractionResponseSchema = z.union([
+  z.strictObject({ replied: z.literal(true) }),
+  factoryQuestionSettledSchema.extend({ replied: z.literal(true) }),
+]);
+
+/** The response of rejecting a pending interaction, including a settled Factory question. */
+export const rejectInteractionResponseSchema = z.union([
+  z.strictObject({ rejected: z.literal(true) }),
+  factoryQuestionSettledSchema.extend({ rejected: z.literal(true) }),
+]);
+
 export const turnSchema = z
   .strictObject({
     messageId: z.string().min(1),
@@ -429,3 +458,7 @@ export const optionsSchema = z
 export type SandboxInfo = z.infer<typeof sandboxInfoSchema>;
 export type ProcessInfo = z.infer<typeof processInfoSchema>;
 export type ChatInfo = z.infer<typeof chatInfoSchema>;
+export type SendMessageResponse = z.infer<typeof sendMessageResponseSchema>;
+export type FactoryQuestionAccepted = z.infer<typeof factoryQuestionAcceptedSchema>;
+export type ReplyInteractionResponse = z.infer<typeof replyInteractionResponseSchema>;
+export type RejectInteractionResponse = z.infer<typeof rejectInteractionResponseSchema>;

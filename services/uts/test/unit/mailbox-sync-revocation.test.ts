@@ -492,7 +492,7 @@ describe('revokeFirstPartyGrants', () => {
   it('locks parents before widgets, batches cascade audits, and writes one feed insert', async () => {
     const { result, queries } = await run(rows, 'credential');
 
-    const revoke = queries[0];
+    const revoke = queries.find(query => /WITH RECURSIVE/i.test(query.text));
     expect(revoke?.text).toMatch(/ORDER BY grant_row\.parent_grant_id NULLS FIRST, grant_row\.id/);
     expect(revoke?.text).toMatch(/FOR NO KEY UPDATE OF grant_row/);
     expect(revoke?.text).toContain('session.amr::text[] AS session_amr');
@@ -536,6 +536,23 @@ describe('revokeFirstPartyGrants', () => {
     expect(JSON.stringify(feedInserts[0]?.params)).toContain('parent');
     expect(JSON.stringify(feedInserts[0]?.params)).toContain('other');
     expect(JSON.stringify(feedInserts[0]?.params)).not.toContain('widget');
+  });
+
+  it('locks the matched seeds in an earlier statement than the recursive cascade', async () => {
+    const { queries } = await run(rows, 'credential');
+
+    const lockIndex = queries.findIndex(
+      query => !/WITH RECURSIVE/i.test(query.text) && /FOR NO KEY UPDATE/i.test(query.text)
+    );
+    const cascadeIndex = queries.findIndex(query => /WITH RECURSIVE/i.test(query.text));
+    expect(lockIndex).toBeGreaterThanOrEqual(0);
+    expect(cascadeIndex).toBeGreaterThan(lockIndex);
+
+    const lock = queries[lockIndex]!;
+    expect(lock.text).toMatch(/SELECT[\s\S]*FROM "uts"\."refresh_grants"/i);
+    expect(lock.text).toMatch(/ORDER BY .*"parent_grant_id" NULLS FIRST/);
+    expect(lock.text).toMatch(/FOR NO KEY UPDATE\s*$/i);
+    expect(lock.params).toContain(SUBJECT);
   });
 
   it('never reads idle_expires_at in conservative feed mode', async () => {

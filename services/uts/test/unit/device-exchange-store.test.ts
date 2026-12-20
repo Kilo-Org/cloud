@@ -212,7 +212,7 @@ const isBrowserSessionShareSelect = (query: Query) =>
   query.text.toLowerCase().includes('for share');
 const isRefreshGrantSelect = (query: Query) => query.text.includes('from "uts"."refresh_grants"');
 const isGrantUpdate = (query: Query) =>
-  query.text.toLowerCase().startsWith('update "uts"."refresh_grants"');
+  query.text.toLowerCase().includes('update "uts"."refresh_grants"');
 
 const input: DeviceExchangeInput = {
   environment: 'development',

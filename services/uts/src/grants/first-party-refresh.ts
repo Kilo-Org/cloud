@@ -17,6 +17,7 @@ import {
   authorityForBoundRow,
   cliOrgAuthorityIsCurrent,
   isCliOrgPermissionPolicy,
+  orgAuthorityRole,
   orgAuthorityUnavailable,
   selectedCliOrgAuthority,
   selectedOrgAuthorityIsCurrent,
@@ -65,36 +66,55 @@ const CLI_SILENT_ORG_SCOPES: ReadonlyArray<string> = [
   KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
 ];
 
+type GrantAuthorityState = {
+  storedAllowed: boolean;
+  role: UtsOrgRole | null;
+  cliPolicy: boolean;
+  cliCurrent: boolean;
+};
+
 /**
- * Whether a stored org-bound grant's proof still names the organization's live authority. The
- * mobile organization-pending scope additionally needs the proof at all, which is its own rule,
- * and a CLI permission-policy grant keeps the strict single-connection predicate it was issued
- * under.
+ * Evaluates a grant's stored organization authority and CLI single-connection predicate once on
+ * the locked grant row. A mobile organization-pending scope requires its proof even under an
+ * optional policy, its own rule that `selectedOrgAuthorityIsCurrent` enforces directly. The
+ * early refusal uses the CLI predicate when the grant is a CLI permission-policy grant and the
+ * stored authority otherwise, while callers that later need the role or the stricter stored check
+ * reuse the same result.
  */
-function grantProofIsCurrent(
+function grantAuthorityState(
   source: {
     orgId: string | null;
-    connection: string | null;
-    organization: string | null;
     clientId: string;
     scopes: readonly string[];
+    selectedSsoConnection: string | null;
+    selectedSsoOrganization: string | null;
   },
   authority: OrgAuthorityAnswer | null
-): boolean {
-  if (source.orgId === null) return false;
-  if (
+): GrantAuthorityState {
+  const proof = {
+    connection: source.selectedSsoConnection,
+    organization: source.selectedSsoOrganization,
+  };
+  const mobileOrgPending =
     source.clientId === KILO_MOBILE_CLIENT_ID &&
-    source.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE)
-  ) {
-    return selectedOrgAuthorityIsCurrent(authority, {
-      connection: source.connection,
-      organization: source.organization,
-    });
+    source.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE);
+  let storedAllowed: boolean;
+  let role: UtsOrgRole | null;
+  if (mobileOrgPending) {
+    storedAllowed = selectedOrgAuthorityIsCurrent(authority, proof);
+    role = orgAuthorityRole(authority);
+  } else {
+    const stored = storedOrgAuthority(authority, proof);
+    storedAllowed = stored.allowed;
+    role = stored.role;
   }
-  const proof = { connection: source.connection, organization: source.organization };
-  if (isCliOrgPermissionPolicy(source.clientId, source.orgId, source.scopes))
-    return cliOrgAuthorityIsCurrent(authority, proof);
-  return storedOrgAuthority(authority, proof).allowed;
+  const cliPolicy = isCliOrgPermissionPolicy(source.clientId, source.orgId, source.scopes);
+  return {
+    storedAllowed,
+    role,
+    cliPolicy,
+    cliCurrent: cliPolicy ? cliOrgAuthorityIsCurrent(authority, proof) : false,
+  };
 }
 
 /**
@@ -170,24 +190,18 @@ export async function refreshFirstParty(
   // decided from an unlocked snapshot could still mint after a revocation commits.
   const grant = await readFirstPartyRefresh(tx, input.tokenHash, 'share');
   // The proof check runs on the locked grant row before every other refusal: a grant whose
-  // organization authority changed is refused before hold and liveness answers hide it.
-  if (grant && grant.clientId === input.clientId) authorityForBoundRow(grant.orgId, authority);
-  if (
-    grant &&
-    grant.clientId === input.clientId &&
-    grant.orgId !== null &&
-    !grantProofIsCurrent(
-      {
-        orgId: grant.orgId,
-        connection: grant.selectedSsoConnection,
-        organization: grant.selectedSsoOrganization,
-        clientId: grant.clientId,
-        scopes: grant.scopes,
-      },
-      authority
-    )
-  )
-    return { outcome: 'invalid_grant' };
+  // organization authority changed is refused before hold and liveness answers hide it. Evaluate
+  // the stored authority and CLI single-connection predicate once here and reuse the result for
+  // the later role-gated scope selection.
+  let authorityState: GrantAuthorityState | undefined;
+  if (grant && grant.clientId === input.clientId) {
+    authorityForBoundRow(grant.orgId, authority);
+    if (grant.orgId !== null) {
+      authorityState = grantAuthorityState(grant, authority);
+      if (!(authorityState.cliPolicy ? authorityState.cliCurrent : authorityState.storedAllowed))
+        return { outcome: 'invalid_grant' };
+    }
+  }
   // The grant's own identity and liveness are checked first, from the same snapshot as
   // `accountHeld`: a revoked or expired grant stays terminal even while a prepared hold masks the
   // account, and a replayed or stolen proof is refused before any hold answer hides it.
@@ -328,20 +342,10 @@ export async function refreshFirstParty(
     chosen = selectTokenScopes(allowedSilentScopes, input, mintedOrgRole);
     if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
   } else {
-    const stored = storedOrgAuthority(authority, {
-      connection: grant.selectedSsoConnection,
-      organization: grant.selectedSsoOrganization,
-    });
-    if (!stored.allowed) return { outcome: 'invalid_grant' };
-    if (
-      isCliOrgPermissionPolicy(grant.clientId, grant.orgId, grant.scopes) &&
-      !cliOrgAuthorityIsCurrent(authority, {
-        connection: grant.selectedSsoConnection,
-        organization: grant.selectedSsoOrganization,
-      })
-    )
-      return { outcome: 'invalid_grant' };
-    mintedOrgRole = stored.role;
+    const state = (authorityState ??= grantAuthorityState(grant, authority));
+    if (!state.storedAllowed) return { outcome: 'invalid_grant' };
+    if (state.cliPolicy && !state.cliCurrent) return { outcome: 'invalid_grant' };
+    mintedOrgRole = state.role;
     chosen = selectTokenScopes(grant.scopes, input, mintedOrgRole);
     if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
   }
@@ -436,20 +440,12 @@ export async function introspectRefresh(
   // before the hold answer so an ended grant or mismatched key stays terminal during a hold.
   if (grant === undefined) return { outcome: 'inactive' };
   authorityForBoundRow(grant.orgId, authority);
-  if (
-    grant.orgId !== null &&
-    !grantProofIsCurrent(
-      {
-        orgId: grant.orgId,
-        connection: grant.selectedSsoConnection,
-        organization: grant.selectedSsoOrganization,
-        clientId: grant.clientId,
-        scopes: grant.scopes,
-      },
-      authority
-    )
-  )
-    return { outcome: 'inactive' };
+  let authorityState: GrantAuthorityState | undefined;
+  if (grant.orgId !== null) {
+    authorityState = grantAuthorityState(grant, authority);
+    if (!(authorityState.cliPolicy ? authorityState.cliCurrent : authorityState.storedAllowed))
+      return { outcome: 'inactive' };
+  }
   if (!grant.grantLive) return { outcome: 'inactive' };
   // The same prepared-hold fence refreshFirstParty reads, from the same single snapshot, so
   // introspection and refresh agree during a credential removal hold: a hold that masks an
@@ -463,13 +459,9 @@ export async function introspectRefresh(
     connection: grant.selectedSsoConnection,
     organization: grant.selectedSsoOrganization,
   };
-  if (
-    !storedOrgAuthority(authority, proof).allowed ||
-    (isCliOrgPermissionPolicy(grant.clientId, grant.orgId, grant.scopes) &&
-      !cliOrgAuthorityIsCurrent(authority, proof))
-  ) {
+  const state = (authorityState ??= grantAuthorityState(grant, authority));
+  if (!state.storedAllowed || (state.cliPolicy && !state.cliCurrent))
     return { outcome: 'inactive' };
-  }
   if (
     grant.orgId === null &&
     !personalGrantSsoAllows(personal, proof, {

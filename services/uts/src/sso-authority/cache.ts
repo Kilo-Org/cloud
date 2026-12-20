@@ -8,24 +8,32 @@ import type {
 const MAX_CACHE_ENTRIES = 1024;
 
 /**
- * How long an in-flight read may run before a waiting request stops polling it: covers both
+ * How long an in-flight read may run before a waiting request stops waiting on it: covers both
  * `WORKER_ATTEMPT_TIMEOUT_MS` (10 s) for cold STS token minting and `postWeb`'s 8 s HTTP timeout
  * so a slow-but-healthy cold call does not trigger false `retry` answers or duplicate Web reads.
  */
 const INFLIGHT_TTL_MS = 18_000;
-/** How often a coalesced request re-reads the in-flight slot it waits on. */
-const INFLIGHT_POLL_MS = 5;
-
 /**
- * One in-flight read, as plain data. Workers promises do not cross requests, so no promise is
- * ever stored here: the request that owns the read publishes its plain answer (or its failure)
- * into the slot, and every other request polls the slot or gives up at the deadline above.
+ * Active owners stamp `aliveAt` this often, and a waiter treats an older stamp as a cancelled
+ * owner so it can take over without waiting out the full TTL above.
+ */
+const OWNER_HEARTBEAT_MS = 250;
+const OWNER_STALE_MS = 1_000;
+/**
+ * One in-flight read, as plain data. No upstream I/O promise is stored here: the owner publishes
+ * its plain answer (or its failure) and wakes waiters through pure-JS resolve callbacks, while
+ * each waiter owns its deferred promise and bounded timer in its own request context.
  */
 type InflightSlot<Result> = {
   startedAt: number;
+  aliveAt: number;
   done: boolean;
+  abandoned: boolean;
   failed: boolean;
   result: Result | undefined;
+  waiters: Set<() => void>;
+  heartbeatRequested: boolean;
+  requestHeartbeat: (() => void) | undefined;
 };
 
 function memoizedPort<Request, Response>(
@@ -37,10 +45,58 @@ function memoizedPort<Request, Response>(
   const entries = new Map<string, { response: Response; expiresAt: number }>();
   const generations = new Map<string, number>();
   // This port's own in-flight reads: one slot per cache key, deleted as soon as its owner
-  // settles or a waiter abandons it. A slot whose owner was cancelled never settles; the TTL
-  // above is what frees its key. Port-local so one port's reset never clears another's slots.
+  // settles or a waiter abandons it. A slot whose owner was cancelled never settles; waiters
+  // detect its stale heartbeat and take over. Port-local so one port's reset never clears
+  // another's slots.
   const inflightReads = new Map<string, InflightSlot<Response>>();
   let sequence = 0;
+
+  const wakeWaiters = (slot: InflightSlot<Response>) => {
+    for (const wake of slot.waiters) wake();
+    slot.waiters.clear();
+  };
+
+  const armSlot = (slot: InflightSlot<Response>) => {
+    if (slot.done || slot.abandoned || slot.heartbeatRequested) return;
+    slot.heartbeatRequested = true;
+    // A waiter that arrives after the owner has been running gives a healthy late owner a fresh
+    // stale window, and asks the owner to start heartbeating in its own request context.
+    slot.aliveAt = Date.now();
+    slot.requestHeartbeat?.();
+  };
+
+  const abandonSlot = (key: string, slot: InflightSlot<Response>) => {
+    if (inflightReads.get(key) === slot) inflightReads.delete(key);
+    if (slot.done || slot.abandoned) return;
+    slot.abandoned = true;
+    wakeWaiters(slot);
+  };
+
+  const settleSlot = (
+    key: string,
+    slot: InflightSlot<Response>,
+    failed: boolean,
+    result: Response | undefined
+  ) => {
+    if (slot.done) return;
+    if (slot.abandoned) {
+      slot.done = true;
+      return;
+    }
+    slot.failed = failed;
+    slot.result = result;
+    slot.done = true;
+    if (inflightReads.get(key) === slot) inflightReads.delete(key);
+    wakeWaiters(slot);
+  };
+
+  const trimInflight = (cap: number) => {
+    while (inflightReads.size > cap) {
+      const oldest = inflightReads.entries().next();
+      if (oldest.done) return;
+      abandonSlot(oldest.value[0], oldest.value[1]);
+    }
+  };
 
   const trim = (map: Map<string, unknown>, cap: number) => {
     while (map.size > cap) {
@@ -54,6 +110,7 @@ function memoizedPort<Request, Response>(
     reset: () => {
       entries.clear();
       generations.clear();
+      for (const [key, slot] of inflightReads) abandonSlot(key, slot);
       inflightReads.clear();
     },
     memoize: (inner: (request: Request) => Promise<Response>) => {
@@ -66,43 +123,64 @@ function memoizedPort<Request, Response>(
 
         if (coalesce) {
           // One HTTP read per key at a time: a request that misses while another read of the
-          // same key runs polls that read's plain-data slot instead of opening a second call.
-          // The poll is bounded by the slot's own deadline and this caller's deadline. If an
-          // abandoned slot is replaced by another waiter, subsequent waiters join that single
-          // replacement rather than overwriting it and issuing duplicate upstream HTTP reads.
+          // same key runs joins that read's slot instead of opening a second call. Waiters are
+          // woken through pure-JS callbacks and own their deferred promise and bounded timer in
+          // their own request context. If an abandoned slot is replaced by another waiter,
+          // subsequent waiters join that single replacement rather than overwriting it and
+          // issuing duplicate upstream HTTP reads.
           const callerDeadline = now + INFLIGHT_TTL_MS;
-          const pollSlot = async (
-            target: InflightSlot<Response>
+          const waitSlot = async (
+            target: InflightSlot<Response>,
+            deadlineMs: number
           ): Promise<Response | undefined> => {
-            if (target.done && !target.failed && target.result !== undefined) return target.result;
-            if (!target.done && Date.now() - target.startedAt < INFLIGHT_TTL_MS) {
-              const deadline = Math.min(target.startedAt + INFLIGHT_TTL_MS, callerDeadline);
-              while (!target.done && Date.now() < deadline) {
-                const slept = Promise.withResolvers<void>();
-                setTimeout(slept.resolve, INFLIGHT_POLL_MS);
-                await slept.promise;
-              }
+            const deadline = Math.min(target.startedAt + INFLIGHT_TTL_MS, deadlineMs);
+            for (;;) {
+              if (target.abandoned) return undefined;
               const cached = entries.get(key);
               if (cached !== undefined && Date.now() < cached.expiresAt) return cached.response;
-              if (target.done && !target.failed && target.result !== undefined) {
-                return target.result;
+              if (target.done) {
+                if (!target.failed && target.result !== undefined) return target.result;
+                return undefined;
+              }
+              armSlot(target);
+              const waitNow = Date.now();
+              if (waitNow >= deadline) return undefined;
+              const staleAt = target.aliveAt + OWNER_STALE_MS;
+              if (waitNow >= staleAt) return undefined;
+              const wakeAt = Math.min(deadline, staleAt);
+              const slept = Promise.withResolvers<void>();
+              const wake = () => slept.resolve();
+              const timer = setTimeout(wake, Math.max(1, wakeAt - waitNow));
+              target.waiters.add(wake);
+              try {
+                await slept.promise;
+              } finally {
+                clearTimeout(timer);
+                target.waiters.delete(wake);
               }
             }
-            return undefined;
           };
           const slot = inflightReads.get(key);
           if (slot !== undefined) {
-            if (slot.done && !slot.failed && slot.result !== undefined) return slot.result;
-            const waited = !slot.done && Date.now() - slot.startedAt < INFLIGHT_TTL_MS;
+            if (!slot.abandoned && slot.done && !slot.failed && slot.result !== undefined) {
+              return slot.result;
+            }
+            if (!slot.done && !slot.abandoned) armSlot(slot);
+            const nowMs = Date.now();
+            const waited =
+              !slot.done &&
+              !slot.abandoned &&
+              nowMs - slot.startedAt < INFLIGHT_TTL_MS &&
+              nowMs - slot.aliveAt < OWNER_STALE_MS;
             if (waited) {
-              const answer = await pollSlot(slot);
+              const answer = await waitSlot(slot, callerDeadline);
               if (answer !== undefined) return answer;
             }
-            if (inflightReads.get(key) === slot) inflightReads.delete(key);
+            if (inflightReads.get(key) === slot) abandonSlot(key, slot);
             const replacement = inflightReads.get(key);
             if (replacement !== undefined) {
               if (Date.now() < callerDeadline) {
-                const replacedAnswer = await pollSlot(replacement);
+                const replacedAnswer = await waitSlot(replacement, callerDeadline);
                 if (replacedAnswer !== undefined) return replacedAnswer;
               }
               // Another waiter already owns a live replacement read: return retryable instead
@@ -121,28 +199,65 @@ function memoizedPort<Request, Response>(
         generations.delete(key);
         generations.set(key, generation);
         trim(generations, MAX_CACHE_ENTRIES * 2);
+        const startedAt = Date.now();
         const slot: InflightSlot<Response> | null = coalesce
-          ? { startedAt: Date.now(), done: false, failed: false, result: undefined }
+          ? {
+              startedAt,
+              aliveAt: startedAt,
+              done: false,
+              abandoned: false,
+              failed: false,
+              result: undefined,
+              waiters: new Set(),
+              heartbeatRequested: false,
+              requestHeartbeat: undefined,
+            }
           : null;
-        if (slot !== null) {
-          inflightReads.set(key, slot);
-          trim(inflightReads, MAX_CACHE_ENTRIES * 2);
-        }
+        let heartbeat: ReturnType<typeof setInterval> | undefined;
         let response: Response;
-        try {
+        if (slot === null) {
           response = await inner(request);
-        } catch (error) {
-          if (slot !== null) {
-            slot.failed = true;
-            slot.done = true;
-            if (inflightReads.get(key) === slot) inflightReads.delete(key);
+        } else {
+          inflightReads.set(key, slot);
+          trimInflight(MAX_CACHE_ENTRIES * 2);
+          const waiterSignal = Promise.withResolvers<void>();
+          slot.requestHeartbeat = () => waiterSignal.resolve();
+          const startHeartbeat = () => {
+            if (heartbeat !== undefined || slot.done || slot.abandoned) return;
+            const interval = setInterval(() => {
+              const tickNow = Date.now();
+              if (
+                slot.done ||
+                slot.abandoned ||
+                inflightReads.get(key) !== slot ||
+                tickNow >= startedAt + INFLIGHT_TTL_MS
+              ) {
+                clearInterval(interval);
+                return;
+              }
+              slot.aliveAt = tickNow;
+            }, OWNER_HEARTBEAT_MS);
+            heartbeat = interval;
+          };
+          try {
+            const innerPromise = inner(request);
+            const outcome = await Promise.race([
+              innerPromise.then(value => ({ settled: true as const, value })),
+              waiterSignal.promise.then(() => ({ settled: false as const })),
+            ]);
+            if (outcome.settled) {
+              response = outcome.value;
+            } else {
+              startHeartbeat();
+              response = await innerPromise;
+            }
+          } catch (error) {
+            settleSlot(key, slot, true, undefined);
+            throw error;
+          } finally {
+            if (heartbeat !== undefined) clearInterval(heartbeat);
           }
-          throw error;
-        }
-        if (slot !== null) {
-          slot.result = response;
-          slot.done = true;
-          if (inflightReads.get(key) === slot) inflightReads.delete(key);
+          settleSlot(key, slot, false, response);
         }
         if (generations.get(key) !== generation) return response;
         const retention = retentionOf(response);

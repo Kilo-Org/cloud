@@ -43,6 +43,10 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
+const flushMicrotasks = async () => {
+  for (let index = 0; index < 20; index += 1) await Promise.resolve();
+};
+
 describe('memoizeSsoAuthority', () => {
   it('refuses a first read that failed, and does not cache the failure', async () => {
     const inner = vi.fn(async () => retry);
@@ -135,9 +139,14 @@ describe('memoizeSsoAuthority', () => {
     const first = sso(request);
     const second = sso(request);
     expect(inner).toHaveBeenCalledTimes(1);
+    let settled = false;
+    void second.then(() => {
+      settled = true;
+    });
     deferred.resolve(ok);
     expect(await first).toEqual(ok);
-    await vi.advanceTimersByTimeAsync(10);
+    await flushMicrotasks();
+    expect(settled).toBe(true);
     expect(await second).toEqual(ok);
     expect(inner).toHaveBeenCalledTimes(1);
   });
@@ -150,11 +159,219 @@ describe('memoizeSsoAuthority', () => {
     const second = sso(request);
     expect(inner).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(12_000);
+    let settled = false;
+    void second.then(() => {
+      settled = true;
+    });
     deferred.resolve(ok);
     expect(await first).toEqual(ok);
-    await vi.advanceTimersByTimeAsync(10);
+    await flushMicrotasks();
+    expect(settled).toBe(true);
     expect(await second).toEqual(ok);
     expect(inner).toHaveBeenCalledTimes(1);
+  });
+
+  it('wakes a coalesced waiter immediately when the owner settles, without advancing timers', async () => {
+    const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+    const inner = vi.fn(() => deferred.promise);
+    const sso = memoizeSsoAuthority(inner);
+    const first = sso(request);
+    const second = sso(request);
+    let settled = false;
+    void second.then(() => {
+      settled = true;
+    });
+    deferred.resolve(ok);
+    expect(await first).toEqual(ok);
+    await flushMicrotasks();
+    expect(settled).toBe(true);
+    expect(await second).toEqual(ok);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(inner).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps timer allocations bounded while a waiter waits on a slow healthy owner', async () => {
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+      const inner = vi.fn(() => deferred.promise);
+      const sso = memoizeSsoAuthority(inner);
+      const first = sso(request);
+      const second = sso(request);
+      await vi.advanceTimersByTimeAsync(12_000);
+      // Event-driven waiting with one liveness timer per stale window, not a 5 ms poll (~2,400).
+      expect(setTimeoutSpy.mock.calls.length).toBeLessThan(100);
+      expect(inner).toHaveBeenCalledTimes(1);
+      let settled = false;
+      void second.then(() => {
+        settled = true;
+      });
+      deferred.resolve(ok);
+      expect(await first).toEqual(ok);
+      await flushMicrotasks();
+      expect(settled).toBe(true);
+      expect(await second).toEqual(ok);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(inner).toHaveBeenCalledTimes(1);
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+  });
+
+  it('wakes waiters on rejection and lets exactly one of them take over', async () => {
+    const pending: PromiseWithResolvers<UtsSsoResolveResponse>[] = [];
+    const inner = vi.fn(() => {
+      const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+      pending.push(deferred);
+      return deferred.promise;
+    });
+    const sso = memoizeSsoAuthority(inner);
+    const owner = sso(request);
+    const firstWaiter = sso(request);
+    const secondWaiter = sso(request);
+    expect(inner).toHaveBeenCalledTimes(1);
+    let firstSettled = false;
+    let secondSettled = false;
+    void firstWaiter.then(() => {
+      firstSettled = true;
+    });
+    void secondWaiter.then(() => {
+      secondSettled = true;
+    });
+    pending[0]?.reject(new Error('upstream down'));
+    await expect(owner).rejects.toThrow('upstream down');
+    await flushMicrotasks();
+    expect(inner).toHaveBeenCalledTimes(2);
+    expect(firstSettled).toBe(false);
+    expect(secondSettled).toBe(false);
+    pending[1]?.resolve(ok);
+    await flushMicrotasks();
+    expect(firstSettled).toBe(true);
+    expect(secondSettled).toBe(true);
+    expect(await firstWaiter).toEqual(ok);
+    expect(await secondWaiter).toEqual(ok);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(inner).toHaveBeenCalledTimes(2);
+  });
+
+  it('wakes waiters on reset so they start a fresh read immediately', async () => {
+    const pending: PromiseWithResolvers<UtsSsoResolveResponse>[] = [];
+    const inner = vi.fn(() => {
+      const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+      pending.push(deferred);
+      return deferred.promise;
+    });
+    const sso = memoizeSsoAuthority(inner);
+    const owner = sso(request);
+    const waiter = sso(request);
+    resetSsoAuthorityCache();
+    await flushMicrotasks();
+    expect(inner).toHaveBeenCalledTimes(2);
+    pending[1]?.resolve(ok);
+    expect(await waiter).toEqual(ok);
+    pending[0]?.resolve(retry);
+    expect(await owner).toEqual(retry);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not serve a pre-reset owner response to a waiter woken by reset', async () => {
+    const pending: PromiseWithResolvers<UtsSsoResolveResponse>[] = [];
+    const inner = vi.fn(() => {
+      const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+      pending.push(deferred);
+      return deferred.promise;
+    });
+    const sso = memoizeSsoAuthority(inner);
+    const owner = sso(request);
+    const waiter = sso(request);
+    // The old owner settles before the reset-woken waiter resumes: the waiter must still take
+    // the fresh read instead of receiving the stale pre-reset response.
+    pending[0]?.resolve(retry);
+    resetSsoAuthorityCache();
+    await flushMicrotasks();
+    expect(inner).toHaveBeenCalledTimes(2);
+    pending[1]?.resolve(ok);
+    expect(await waiter).toEqual(ok);
+    expect(await owner).toEqual(retry);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not start a heartbeat timer for an uncontended read', async () => {
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+    try {
+      const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+      const inner = vi.fn(() => deferred.promise);
+      const sso = memoizeSsoAuthority(inner);
+      const owner = sso(request);
+      expect(inner).toHaveBeenCalledTimes(1);
+      expect(setIntervalSpy).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+      deferred.resolve(ok);
+      expect(await owner).toEqual(ok);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      setIntervalSpy.mockRestore();
+    }
+  });
+
+  it('wakes a waiter immediately when its in-flight slot is evicted at the size cap', async () => {
+    const firstDeferred = Promise.withResolvers<UtsSsoResolveResponse>();
+    const replacementDeferred = Promise.withResolvers<UtsSsoResolveResponse>();
+    const blocked = Promise.withResolvers<UtsSsoResolveResponse>();
+    let targetCalls = 0;
+    const inner = vi.fn((candidate: UtsSsoResolveRequest) => {
+      if (candidate.kind === 'connection' && candidate.workosConnectionId === 'conn_0') {
+        targetCalls += 1;
+        return targetCalls === 1 ? firstDeferred.promise : replacementDeferred.promise;
+      }
+      return blocked.promise;
+    });
+    const sso = memoizeSsoAuthority(inner);
+    const target: UtsSsoResolveRequest = { kind: 'connection', workosConnectionId: 'conn_0' };
+    const owner = sso(target);
+    const waiter = sso(target);
+    await flushMicrotasks();
+    expect(targetCalls).toBe(1);
+    for (let index = 1; index <= 2048; index += 1) {
+      void sso({ kind: 'connection', workosConnectionId: `conn_${index}` });
+    }
+    await flushMicrotasks();
+    expect(targetCalls).toBe(2);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(vi.getTimerCount()).toBe(0);
+    replacementDeferred.resolve(ok);
+    expect(await waiter).toEqual(ok);
+    firstDeferred.resolve(retry);
+    expect(await owner).toEqual(retry);
+    expect(vi.getTimerCount()).toBe(0);
+    resetSsoAuthorityCache();
+  });
+
+  it('lets a waiter take over when the owner stops heartbeating', async () => {
+    const setIntervalSpy = vi
+      .spyOn(globalThis, 'setInterval')
+      .mockImplementation((() => 0) as unknown as typeof setInterval);
+    try {
+      const pending: PromiseWithResolvers<UtsSsoResolveResponse>[] = [];
+      const inner = vi.fn(() => {
+        const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+        pending.push(deferred);
+        return deferred.promise;
+      });
+      const sso = memoizeSsoAuthority(inner);
+      const owner = sso(request);
+      const waiter = sso(request);
+      // The owner's heartbeat never fires, as when its request was cancelled mid-flight.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(inner).toHaveBeenCalledTimes(2);
+      pending[1]?.resolve(ok);
+      expect(await waiter).toEqual(ok);
+      expect(vi.getTimerCount()).toBe(0);
+      pending[0]?.resolve(retry);
+      expect(await owner).toEqual(retry);
+    } finally {
+      setIntervalSpy.mockRestore();
+    }
   });
 
   it('does not let a slower older read overwrite a newer policy answer after takeover', async () => {
@@ -247,9 +464,14 @@ describe('memoizeOrgsDirectory', () => {
     const first = orgs(orgRequest);
     const second = orgs({ appUserId: ACCOUNT, appOrganizationId: ORGS.toUpperCase() });
     expect(inner).toHaveBeenCalledTimes(1);
+    let settled = false;
+    void second.then(() => {
+      settled = true;
+    });
     deferred.resolve(member);
     expect(await first).toEqual(member);
-    await vi.advanceTimersByTimeAsync(10);
+    await flushMicrotasks();
+    expect(settled).toBe(true);
     expect(await second).toEqual(member);
     expect(inner).toHaveBeenCalledTimes(1);
   });
@@ -262,9 +484,14 @@ describe('memoizeOrgsDirectory', () => {
     const second = orgs(orgRequest);
     expect(inner).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(12_000);
+    let settled = false;
+    void second.then(() => {
+      settled = true;
+    });
     deferred.resolve(member);
     expect(await first).toEqual(member);
-    await vi.advanceTimersByTimeAsync(10);
+    await flushMicrotasks();
+    expect(settled).toBe(true);
     expect(await second).toEqual(member);
     expect(inner).toHaveBeenCalledTimes(1);
   });

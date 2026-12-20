@@ -1102,6 +1102,9 @@ export const emailCodes = uts.table(
       .where(
         sql`((purpose = ANY (ARRAY['sign_in'::uts.email_code_purpose, 'mailbox_recovery'::uts.email_code_purpose])) AND (status = ANY (ARRAY['pending'::uts.email_code_status, 'exhausted'::uts.email_code_status])))`
       ),
+    index('email_codes_account_idx')
+      .using('btree', table.accountId)
+      .where(sql`(account_id IS NOT NULL)`),
     foreignKey({
       columns: [table.accountId],
       foreignColumns: [accounts.id],
@@ -1594,6 +1597,9 @@ export const webauthnChallenges = uts.table(
     index('webauthn_challenges_session_idx')
       .using('btree', table.browserSessionId)
       .where(sql`(browser_session_id IS NOT NULL)`),
+    index('webauthn_challenges_account_idx')
+      .using('btree', table.accountId)
+      .where(sql`(account_id IS NOT NULL)`),
     foreignKey({
       columns: [table.accountId],
       foreignColumns: [accounts.id],
@@ -1875,6 +1881,7 @@ export const tickets = uts.table(
   },
   table => [
     index('tickets_expires_idx').using('btree', table.expiresAt),
+    index('tickets_account_idx').using('btree', table.accountId),
     foreignKey({
       columns: [table.accountId],
       foreignColumns: [accounts.id],

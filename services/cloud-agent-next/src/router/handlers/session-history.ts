@@ -1,5 +1,10 @@
 import { TRPCError } from '@trpc/server';
-import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
+import {
+  cloudAgentSessionIdSchema,
+  toolPartDetailSelectorSchema,
+  toolPartDetailWireSchema,
+  type ToolPartDetailWire,
+} from '@kilocode/session-ingest-contracts';
 import { cloudAgentManagedProcedure, cloudAgentSessionHistoryHydrateProcedure } from '../auth.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
@@ -9,10 +14,6 @@ import {
   decodeSessionHistoryCursor,
   sessionHistoryPageInputSchema,
 } from '../../control-plane/session/history.js';
-import {
-  toolPartDetailInputSchema,
-  type ToolPartDetail,
-} from '../../control-plane/session/tool-detail.js';
 import type { TRPCContext } from '../../types.js';
 
 function historyTenant(ctx: TRPCContext, requestedOrganizationId: string | undefined) {
@@ -101,10 +102,12 @@ export const getSessionMessagesPage = cloudAgentSessionHistoryHydrateProcedure
  */
 export const getSessionToolPartDetail = cloudAgentManagedProcedure
   .input(
-    toolPartDetailInputSchema.omit({ expectedRootKiloSessionId: true }).extend({
-      sessionId: cloudAgentSessionIdSchema,
-      organizationId: canonicalOrganizationIdSchema.optional(),
-    })
+    toolPartDetailSelectorSchema
+      .extend({
+        sessionId: cloudAgentSessionIdSchema,
+        organizationId: canonicalOrganizationIdSchema.optional(),
+      })
+      .strict()
   )
   .query(async ({ input, ctx }) => {
     const access = await requireCurrentSessionAccess({
@@ -114,7 +117,7 @@ export const getSessionToolPartDetail = cloudAgentManagedProcedure
       validatedSessionAccess: ctx.validatedSessionAccess,
       expectedOrganizationId: historyTenant(ctx, input.organizationId),
     });
-    let detail: ToolPartDetail | null;
+    let detail: ToolPartDetailWire | null;
     try {
       // Stored JSON values do not narrow through the RPC stub's serializable types.
       const stub = getSandboxSessionStub(ctx.env, ctx.userId, input.sessionId);
@@ -125,7 +128,7 @@ export const getSessionToolPartDetail = cloudAgentManagedProcedure
         partId: input.partId,
         callId: input.callId,
       });
-      detail = result as ToolPartDetail | null;
+      detail = result === null ? null : toolPartDetailWireSchema.parse(result);
     } catch (error) {
       if (error instanceof TRPCError) throw error;
       throw new TRPCError({

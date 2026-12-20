@@ -439,6 +439,28 @@ describe('Cloud Agent authority contract', () => {
     ],
   ] as const;
 
+  it('shares the strict tool part detail selector under a child scope', () => {
+    const input = {
+      sessionId: childSessionId,
+      kiloSessionId: 'ses_12345678901234567890123456',
+      messageId,
+      partId: 'prt_1',
+      callId: 'call_1',
+    };
+    expect(
+      validateCloudAgentAuthorityRequest(scope, 'cloudAgentNext.getSessionToolPartDetail', input)
+    ).toEqual(input);
+    expect(
+      cloudAgentAuthorityInputSchema(scope, 'cloudAgentNext.getSessionToolPartDetail')
+    ).toHaveProperty('additionalProperties', false);
+    expect(() =>
+      validateCloudAgentAuthorityRequest(scope, 'cloudAgentNext.getSessionToolPartDetail', {
+        ...input,
+        unexpected: true,
+      })
+    ).toThrow();
+  });
+
   it.each(managementRequests)('permits only the pinned scope for %s', (name, kind, input) => {
     const procedure = `cloudAgentNext.${name}`;
     expect(cloudAgentAuthorityProcedures(scope)).toContain(procedure);

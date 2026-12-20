@@ -2,6 +2,8 @@ import type { Part } from './types';
 import { upsertPartDroppingStaleSyntheticParts } from './storage/helpers';
 import { cloudSessionMessagesPageSchema } from './cloud-conversation-schemas';
 import {
+  cloudToolPartDetailInputSchema,
+  cloudToolPartDetailWireSchema,
   isPreviewOfStoredTool,
   readToolDetailMarker,
   readToolPartDetail,
@@ -68,6 +70,48 @@ describe('tool detail markers', () => {
       callId: 'call_1',
     });
     expect(toolPartDetailRequest(tool())).toBeUndefined();
+  });
+});
+
+describe('shared tool part detail contract', () => {
+  test('keeps the shared selector fields on client requests', () => {
+    expect(
+      cloudToolPartDetailInputSchema.parse({
+        sessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+        kiloSessionId: 'ses_12345678901234567890123456',
+        messageId: 'msg_1',
+        partId: 'prt_1',
+        callId: 'call_1',
+      })
+    ).toMatchObject({ messageId: 'msg_1', partId: 'prt_1', callId: 'call_1' });
+  });
+
+  test('accepts canonical v1 and v2 wire results', () => {
+    const source = {
+      version: 'v2' as const,
+      session: {
+        id: 'ses_native',
+        location: { directory: '/workspace/app' },
+        time: { created: 1, updated: 2 },
+      },
+    };
+    expect(
+      cloudToolPartDetailWireSchema.safeParse({
+        kind: 'found',
+        source,
+        revision: 2,
+        message: { id: 'msg_1' },
+        parentID: 'msg_parent',
+      }).success
+    ).toBe(true);
+    expect(
+      cloudToolPartDetailWireSchema.safeParse({
+        kind: 'found',
+        source: { version: 'v1' },
+        revision: 2,
+        part: { id: 'prt_1' },
+      }).success
+    ).toBe(true);
   });
 });
 

@@ -7,6 +7,7 @@ import {
   MESSAGE_ID_PATTERN,
   sessionIdSchema,
   toolDisplayModeSchema,
+  toolPartDetailSelectorSchema,
   workspaceAnchorSessionId,
   WORKSPACE_SESSION_ID_PREFIX,
 } from '@kilocode/session-ingest-contracts';
@@ -148,7 +149,6 @@ const repositoryPlatform = z.enum(['github', 'gitlab', 'bitbucket']);
 const childTarget = z.object({ cloudAgentSessionId: cloudAgentSessionIdSchema }).strict();
 const childSessionTarget = z.object({ sessionId: cloudAgentSessionIdSchema }).strict();
 const discoveryInput = z.object({ forceRefresh: z.boolean().optional() }).strict();
-const nativeId = z.string().min(1).max(256);
 const branchOperationInput = childTarget.extend({
   baseBranch: z.string().min(1).max(256).optional(),
   upstreamSha: z
@@ -261,12 +261,7 @@ const scopedChildOperations = {
   },
   getSessionToolPartDetail: {
     kind: 'query',
-    schema: childSessionTarget.extend({
-      kiloSessionId: sessionIdSchema.optional(),
-      messageId: nativeId,
-      partId: nativeId,
-      callId: nativeId.optional(),
-    }),
+    schema: childSessionTarget.extend(toolPartDetailSelectorSchema.shape).strict(),
   },
   getPendingInteractions: { kind: 'query', schema: childTarget },
   answerQuestion: {

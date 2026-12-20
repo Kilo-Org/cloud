@@ -216,4 +216,29 @@ describe('workspace tool detail route', () => {
     getDetail.mockResolvedValue({ kind: 'not_found' });
     expect(await caller().getSessionToolPartDetail(input)).toEqual({ kind: 'not_found' });
   });
+
+  it('validates DO results against the shared wire contract', async () => {
+    const source = {
+      version: 'v2',
+      session: {
+        id: CHILD,
+        location: { directory: '/workspace/app' },
+        time: { created: 1, updated: 2 },
+      },
+    };
+    const detail = {
+      kind: 'found',
+      source,
+      revision: 2,
+      message: { id: 'msg_1' },
+      parentID: 'msg_parent',
+    };
+    getDetail.mockResolvedValue(detail);
+    expect(await caller().getSessionToolPartDetail(input)).toEqual(detail);
+
+    getDetail.mockResolvedValue({ kind: 'unexpected' });
+    await expect(caller().getSessionToolPartDetail(input)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+  });
 });

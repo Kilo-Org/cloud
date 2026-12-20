@@ -311,7 +311,7 @@ export function oauthService(
     session
   );
 
-  const signupJa4 = signupJa4Access(binding.connectionString, ctx);
+  const signupJa4 = signupJa4Access(binding.connectionString, ctx, session);
   const handoff = options.authorizationHandoff;
   const publish = feedPublisher(env, config, ctx);
   const buildSecretDeps = async (): Promise<SecretDeps> => {

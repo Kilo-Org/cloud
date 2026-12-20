@@ -449,7 +449,7 @@ describe('runSecurityNotificationSweep', () => {
     expect(params).toContainEqual(['user-1']);
     expect(flatParams).not.toContain('org-malformed');
     expect(flatParams).not.toContain('org-disabled');
-    expect(params).not.toContain('user-disabled');
+    expect(flatParams).not.toContain('user-disabled');
     expect(warn).toHaveBeenCalledWith(
       '[security-notifications] malformed owner policy',
       expect.objectContaining({ ownerType: 'org' })

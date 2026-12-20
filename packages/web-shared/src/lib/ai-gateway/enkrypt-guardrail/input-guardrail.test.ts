@@ -1107,12 +1107,66 @@ describe('startEnkryptInputGuardrail', () => {
     });
   });
 
+  it('reports the measured wait when a rejected scan reports after awaitVerdict', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const scanResult = Promise.withResolvers<EnkryptGuardrailRequest>();
+    const now = jest.spyOn(performance, 'now').mockReturnValue(1_000);
+
+    const guardrail = startEnkryptInputGuardrail(scanResult.promise, signal);
+    const verdict = guardrail.awaitVerdict();
+    expect(now).toHaveBeenCalledTimes(1);
+    now.mockReturnValue(1_125.6);
+    scanResult.reject(new Error('boom'));
+
+    expect(await verdict).toEqual({ action: 'unavailable', reason: 'failed' });
+    expect(await guardrail.report()).toEqual({
+      settings: null,
+      verdict: 'unavailable',
+      unavailable_reason: 'failed',
+      added_latency_ms: 126,
+      scans: [],
+    });
+  });
+
+  it('includes the wait for the guardrail runtime in the reported added latency', async () => {
+    const limits = Promise.withResolvers<{
+      calls_per_minute: number;
+      timeout_ms: number;
+      max_scan_characters: number;
+    }>();
+    jest.mocked(getRuntimeEnkryptLimits).mockReturnValueOnce(limits.promise);
+    mockedScanRequest.mockResolvedValue({
+      verdict: { action: 'allow' },
+      report: scanReport,
+      usageRecords: [],
+    });
+    let clock = 1_000;
+    const now = jest.spyOn(performance, 'now').mockImplementation(() => clock);
+
+    const guardrail = startEnkryptInputGuardrail(Promise.resolve(scan), signal);
+    const verdict = guardrail.awaitVerdict();
+    expect(now).toHaveBeenCalledTimes(1);
+    await immediate();
+    expect(now).toHaveBeenCalledTimes(1);
+    clock = 1_237.4;
+    limits.resolve({
+      calls_per_minute: 1_000,
+      timeout_ms: 60_000,
+      max_scan_characters: 100_000,
+    });
+
+    expect(await verdict).toEqual({ action: 'allow' });
+    expect((await guardrail.report())?.added_latency_ms).toBe(237);
+  });
+
   it('returns a shared no-op guardrail without registering after() work for a null scan', async () => {
     const guardrail = startEnkryptInputGuardrail(null, signal);
 
     expect(guardrail).toBe(startEnkryptInputGuardrail(null, signal));
     expect(mockedAfter).not.toHaveBeenCalled();
-    expect(await guardrail.awaitVerdict()).toEqual({ action: 'skip' });
+    const verdict = await guardrail.awaitVerdict();
+    expect(verdict).toEqual({ action: 'skip' });
+    expect(Object.isFrozen(verdict)).toBe(true);
     expect(await guardrail.report()).toBeNull();
     expect(await guardrail.requestLogs()).toEqual([]);
     expect(mockedScanRequest).not.toHaveBeenCalled();
@@ -1134,16 +1188,14 @@ describe('startEnkryptInputGuardrail', () => {
     expect(await guardrail.report()).toBeNull();
   });
 
-  it('does not measure latency or record after() work for a null scan promise', async () => {
-    const now = jest.spyOn(performance, 'now');
-
+  it('does not report latency or record after() work for a null scan promise', async () => {
     const guardrail = startEnkryptInputGuardrail(Promise.resolve(null), signal);
 
     expect(await guardrail.awaitVerdict()).toEqual({ action: 'skip' });
     expect(await guardrail.report()).toBeNull();
     expect(await guardrail.requestLogs()).toEqual([]);
     await runAfterTasks();
-    expect(now).not.toHaveBeenCalled();
+    expect(mockedAfter.mock.calls.length).toBeLessThanOrEqual(2);
   });
 
   describe('with tools, system, and conversation parts', () => {

@@ -186,12 +186,12 @@ function verdictCacheStore(signal: AbortSignal, stop: AbortSignal): EnkryptVerdi
 type GuardrailRuntime = {
   keepAlive(): Promise<void>;
   recordUsage(): Promise<void>;
-  awaitVerdict(): Promise<EnkryptGuardrailVerdict>;
+  awaitVerdict(startedAt: number): Promise<EnkryptGuardrailVerdict>;
   report(): Promise<EnkryptGuardrailReport | null>;
   requestLogs(captureResponse?: boolean): Promise<EnkryptRequestLog[]>;
 };
 
-const SKIPPED_VERDICT: EnkryptGuardrailVerdict = { action: 'skip' };
+const SKIPPED_VERDICT: EnkryptGuardrailVerdict = Object.freeze({ action: 'skip' });
 
 const SKIPPED_INPUT_GUARDRAIL: EnkryptInputGuardrail = Object.freeze({
   awaitVerdict: async () => SKIPPED_VERDICT,
@@ -203,10 +203,12 @@ function failedGuardrailRuntime(error: unknown): GuardrailRuntime {
   console.error('[enkrypt-guardrail] scan failed unexpectedly; request rejected', {
     error: error instanceof Error ? error.message : String(error),
   });
+  let addedLatencyMs: number | null = null;
   return {
     keepAlive: () => Promise.resolve(),
     recordUsage: () => Promise.resolve(),
-    async awaitVerdict() {
+    async awaitVerdict(startedAt) {
+      addedLatencyMs = Math.round(performance.now() - startedAt);
       return { action: 'unavailable', reason: 'failed' };
     },
     async report() {
@@ -214,7 +216,7 @@ function failedGuardrailRuntime(error: unknown): GuardrailRuntime {
         settings: null,
         verdict: 'unavailable',
         unavailable_reason: 'failed',
-        added_latency_ms: null,
+        added_latency_ms: addedLatencyMs,
         scans: [],
       };
     },
@@ -399,8 +401,7 @@ export function startEnkryptInputGuardrail(
         await Promise.all([blockingResults, logOnlyResults]);
         return Promise.all(requestLogs);
       },
-      async awaitVerdict() {
-        const startedAt = performance.now();
+      async awaitVerdict(startedAt) {
         waitStartedAt = startedAt;
         const verdict = mostSevereVerdict((await blockingResults).map(result => result.verdict));
         if (verdict.action === 'block') await cacheWrites[0];
@@ -454,8 +455,9 @@ export function startEnkryptInputGuardrail(
       return started ? started.requestLogs(shouldCaptureResponse) : [];
     },
     async awaitVerdict() {
+      const startedAt = performance.now();
       const started = await runtime;
-      return started ? started.awaitVerdict() : SKIPPED_VERDICT;
+      return started ? started.awaitVerdict(startedAt) : SKIPPED_VERDICT;
     },
     async report() {
       const started = await runtime;

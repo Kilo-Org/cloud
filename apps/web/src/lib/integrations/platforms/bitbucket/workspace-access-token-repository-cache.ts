@@ -678,80 +678,57 @@ async function isObservedCredentialGenerationCurrent(
   );
 }
 
-export async function refreshBitbucketWorkspaceAccessTokenRepositories({
-  organizationId,
+export async function refreshBitbucketWorkspaceAccessTokenRepositories(
+  input: RefreshRepositoriesInput
+): Promise<BitbucketWorkspaceAccessTokenRepositoryListResult> {
+  return refreshRepositories({ ...input, organizationManagerAuthority: input.authority });
+}
+
+export async function refreshBitbucketWorkspaceAccessTokenRepositoriesForMember(
+  input: RefreshRepositoriesForMemberInput
+): Promise<BitbucketWorkspaceAccessTokenRepositoryListResult> {
+  return refreshRepositories({
+    ...input,
+    expectedIntegrationId: null,
+    organizationManagerAuthority: null,
+  });
+}
+
+async function refreshRepositories({
+  organizationId: rawOrganizationId,
   kiloUserId,
   expectedIntegrationId,
-  authority,
-  mint,
-}: RefreshRepositoriesInput): Promise<BitbucketWorkspaceAccessTokenRepositoryListResult> {
-  const canonicalOrganizationId = canonicalizeUuid(organizationId);
-  const canonicalExpectedIntegrationId = canonicalizeUuid(expectedIntegrationId);
-  if (!canonicalOrganizationId || !canonicalExpectedIntegrationId) {
-    return { status: 'invalid_request' };
-  }
-
-  const integration = await loadParsedIntegration(canonicalOrganizationId, db, {
-    includeRepositoryCache: false,
-  });
-  if (!integration) return { status: 'not_connected' };
-  if (integration.row.integrationId !== canonicalExpectedIntegrationId) {
-    return { status: 'invalid_request' };
-  }
-  if (!isRefreshableIntegration(integration)) {
-    return { status: 'reconnect_required' };
-  }
-
-  return refreshLoadedBitbucketWorkspaceAccessTokenRepositories({
-    organizationId: canonicalOrganizationId,
-    kiloUserId,
-    integration,
-    organizationManagerAuthority: authority,
-    mint,
-  });
-}
-
-export async function refreshBitbucketWorkspaceAccessTokenRepositoriesForMember({
-  organizationId,
-  kiloUserId,
-  mint,
-}: RefreshRepositoriesForMemberInput): Promise<BitbucketWorkspaceAccessTokenRepositoryListResult> {
-  const canonicalOrganizationId = canonicalizeUuid(organizationId);
-  if (!canonicalOrganizationId) {
-    return { status: 'invalid_request' };
-  }
-
-  const integration = await loadParsedIntegration(canonicalOrganizationId, db, {
-    includeRepositoryCache: false,
-  });
-  if (!integration) return { status: 'not_connected' };
-  if (!isRefreshableIntegration(integration)) {
-    return { status: 'reconnect_required' };
-  }
-
-  return refreshLoadedBitbucketWorkspaceAccessTokenRepositories({
-    organizationId: canonicalOrganizationId,
-    kiloUserId,
-    integration,
-    organizationManagerAuthority: null,
-    mint,
-  });
-}
-
-async function refreshLoadedBitbucketWorkspaceAccessTokenRepositories({
-  organizationId,
-  kiloUserId,
-  integration,
   organizationManagerAuthority,
   mint,
 }: {
   organizationId: string;
   kiloUserId: string;
-  integration: RefreshableParsedIntegration;
+  /** Null for the member read path, which does not pin a specific integration. */
+  expectedIntegrationId: string | null;
   /** Null for the member read path, which needs no manager role. */
   organizationManagerAuthority: BitbucketOrganizationManagerAuthority | null;
   mint?: ForgeBrowserSession;
 }): Promise<BitbucketWorkspaceAccessTokenRepositoryListResult> {
+  const organizationId = canonicalizeUuid(rawOrganizationId);
+  const canonicalExpectedIntegrationId =
+    expectedIntegrationId === null ? null : canonicalizeUuid(expectedIntegrationId);
+  if (!organizationId || (expectedIntegrationId !== null && !canonicalExpectedIntegrationId)) {
+    return { status: 'invalid_request' };
+  }
+
+  const integration = await loadParsedIntegration(organizationId, db, {
+    includeRepositoryCache: false,
+  });
+  if (!integration) return { status: 'not_connected' };
+  if (
+    canonicalExpectedIntegrationId !== null &&
+    integration.row.integrationId !== canonicalExpectedIntegrationId
+  ) {
+    return { status: 'invalid_request' };
+  }
+  if (!isRefreshableIntegration(integration)) {
+    return { status: 'reconnect_required' };
+  }
   const workspaceIdentity = integration.workspaceIdentity;
   const credential = integration.credential;
   // A caller with no browser context keeps today's two-argument call shape.

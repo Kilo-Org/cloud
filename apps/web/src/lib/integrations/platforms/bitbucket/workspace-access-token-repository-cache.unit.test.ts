@@ -366,6 +366,44 @@ describe('Bitbucket parsed repository cache unit behavior', () => {
     expect(parseCachedMock).not.toHaveBeenCalled();
   });
 
+  it('canonicalizes the organization id for member refreshes without parsing the repository cache', async () => {
+    await insertIntegration(organization.id, user.id);
+    parseCachedMock.mockClear();
+    mockFetchBitbucketRepositoriesFromTokenService.mockResolvedValue({
+      status: 'available',
+      repositories: [REFRESHED_REPOSITORY],
+    });
+
+    await expect(
+      refreshBitbucketWorkspaceAccessTokenRepositoriesForMember({
+        organizationId: organization.id.toUpperCase(),
+        kiloUserId: user.id,
+      })
+    ).resolves.toMatchObject({
+      status: 'available',
+      repositories: [REFRESHED_REPOSITORY],
+    });
+
+    expect(parseCachedMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects a mismatched forced refresh before parsing the repository cache', async () => {
+    await insertIntegration(organization.id, user.id);
+    parseCachedMock.mockClear();
+
+    await expect(
+      refreshBitbucketWorkspaceAccessTokenRepositories({
+        organizationId: organization.id,
+        kiloUserId: user.id,
+        expectedIntegrationId: REFRESHED_REPOSITORY_UUID,
+        authority: 'member',
+      })
+    ).resolves.toEqual({ status: 'invalid_request' });
+
+    expect(parseCachedMock).not.toHaveBeenCalled();
+    expect(mockFetchBitbucketRepositoriesFromTokenService).not.toHaveBeenCalled();
+  });
+
   it.each([
     [
       'duplicate id',

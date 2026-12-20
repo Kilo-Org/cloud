@@ -115,7 +115,10 @@ export type SignerAccess = (
   claims: readonly UtsAccessTokenClaims[]
 ) => Promise<SignOutcome>;
 
-/** Each signing call, retries included, ends by this deadline (the signer-read bound). */
+/**
+ * Each signer-object call, retries included, ends by this deadline (the signer-read bound). Minting
+ * the RPC auth token keeps its own bundle-read bound and does not consume the signer budget.
+ */
 export const SIGNER_SIGN_DEADLINE_MS = 5 * 1000;
 
 export function signerAccess(
@@ -127,7 +130,6 @@ export function signerAccess(
     const signer = signerForGrant(grantId);
     let result: SignManyResult;
     try {
-      const deadlineAt = Date.now() + SIGNER_SIGN_DEADLINE_MS;
       const auth = doRpcAuthParam(
         await mintDoRpcAuth(env, config, ctx, {
           class: UTS_SIGNER_DO_CLASS,
@@ -136,6 +138,7 @@ export function signerAccess(
         })
       );
       if (auth === 'unavailable') return { status: 'unavailable' };
+      const deadlineAt = Date.now() + SIGNER_SIGN_DEADLINE_MS;
       result = await withCallScope({ deadlineAt }, () =>
         plainRpcResult(
           getSignerStub(env, config, signer, { retry: stubRetryForDeadline(deadlineAt) }).signMany(
@@ -250,7 +253,6 @@ async function signRelyingPartyToken(
   const event = method === 'signIdToken' ? 'uts.mint.id_token_sign' : 'uts.mint.logout_token_sign';
   let result: SignResult;
   try {
-    const deadlineAt = Date.now() + SIGNER_SIGN_DEADLINE_MS;
     const auth = doRpcAuthParam(
       await mintDoRpcAuth(env, config, ctx, {
         class: UTS_SIGNER_DO_CLASS,
@@ -259,6 +261,7 @@ async function signRelyingPartyToken(
       })
     );
     if (auth === 'unavailable') return { status: 'unavailable' };
+    const deadlineAt = Date.now() + SIGNER_SIGN_DEADLINE_MS;
     result = await withCallScope({ deadlineAt }, () => {
       const stub = getSignerStub(env, config, signer, { retry: stubRetryForDeadline(deadlineAt) });
       return plainRpcResult(

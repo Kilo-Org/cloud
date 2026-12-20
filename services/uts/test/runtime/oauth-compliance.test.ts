@@ -289,6 +289,8 @@ describe('OAuth 2.1 standards compliance', () => {
     expect(await errorOf(multiResp)).toBe('invalid_request');
 
     // Token exchange passes redirectUri: null to the store when omitted by a third-party client.
+    // This test covers redirect_uri, not signer cold start: answer the mint locally so parallel
+    // shards do not depend on Durable Object startup to keep the assertion deterministic.
     const tokenResp = await call(
       formRequest('/token', {
         grant_type: UTS_GRANT_TYPES.authorizationCode,
@@ -296,7 +298,12 @@ describe('OAuth 2.1 standards compliance', () => {
         code: randomCredential(),
         code_verifier: VERIFIER,
       }),
-      oauthDeps(grants.access)
+      oauthDeps(grants.access, {
+        sign: async (_grantId, claims) => ({
+          status: 'signed',
+          tokens: claims.map(() => 'signed-token'),
+        }),
+      })
     );
     expect(tokenResp.status).toBe(200);
     expect((grants.calls[1].input as ExchangeCodeInput).redirectUri).toBeNull();

@@ -1,9 +1,14 @@
 import { runInDurableObject } from 'cloudflare:test';
-import { signerOfTokenKid, UtsPublicJwkSchema } from '@kilocode/uts-contracts';
+import {
+  signerOfTokenKid,
+  UTS_FEED_COUNT,
+  UTS_SIGNER_COUNT,
+  UtsPublicJwkSchema,
+} from '@kilocode/uts-contracts';
 import { createLocalJWKSet, decodeProtectedHeader, jwtVerify } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SIGNING_CONTINUATION_MS } from '../../src/dos/signing-continuations';
-import { getSignerStub } from '../../src/dos/stubs';
+import { getFeedStub, getSignerStub } from '../../src/dos/stubs';
 import type { UtsSignerDO } from '../../src/dos/UtsSignerDO';
 import {
   KID_REMOVAL_RECEIPT_MS,
@@ -77,8 +82,21 @@ function idClaims(overrides: Record<string, unknown> = {}): Record<string, unkno
   };
 }
 
+/** Boots every signer and feed object before the bounded key-set read starts its deadline. */
+async function warmedKeySet() {
+  await Promise.all([
+    ...Array.from({ length: UTS_SIGNER_COUNT }, (_, signer) =>
+      getSignerStub(env, config, signer).publicKeys(fixtureRpcAuth('signer', 'publicKeys', signer))
+    ),
+    ...Array.from({ length: UTS_FEED_COUNT }, (_, feed) =>
+      getFeedStub(env, config, feed).publicKeys(fixtureRpcAuth('feed', 'publicKeys', feed))
+    ),
+  ]);
+  return await keySet();
+}
+
 async function verify(token: string) {
-  return await jwtVerify(token, createLocalJWKSet(await keySet()), {
+  return await jwtVerify(token, createLocalJWKSet(await warmedKeySet()), {
     issuer: config.endpoints.issuer,
     audience: 'gateway',
     typ: 'at+jwt',
@@ -342,7 +360,7 @@ describe('ID tokens', () => {
       typ: 'JWT',
       kid: current.kid,
     });
-    const { payload } = await jwtVerify(result.token, createLocalJWKSet(await keySet()), {
+    const { payload } = await jwtVerify(result.token, createLocalJWKSet(await warmedKeySet()), {
       issuer: config.endpoints.issuer,
       audience: CLIENT_ID,
       typ: 'JWT',

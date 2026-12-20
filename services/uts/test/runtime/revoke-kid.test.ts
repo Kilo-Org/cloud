@@ -2,6 +2,8 @@ import { createExecutionContext } from 'cloudflare:test';
 import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   RevokeKidAnswerSchema,
+  UTS_FEED_COUNT,
+  UTS_SIGNER_COUNT,
   UTS_STAFF_AUTHORIZATION_HEADER,
   signerOfTokenKid,
   utsScopeEntry,
@@ -9,7 +11,7 @@ import {
 import { createVerifier } from '@kilocode/verify';
 import { describe, expect, it, vi } from 'vitest';
 import { developmentServiceTokens } from '../../src/dev';
-import { getSignerStub } from '../../src/dos/stubs';
+import { getFeedStub, getSignerStub } from '../../src/dos/stubs';
 import { handleRevokeKid } from '../../src/keys/revoke-kid';
 import type { KidRemoval } from '../../src/keys/lifecycle';
 import { KID_REVOCATION_MIN_LIFETIME_MS } from '../../src/keys/revoke-store';
@@ -28,6 +30,18 @@ import { config, env } from './test-env';
 const SIGNER = 7;
 const TOKEN = 'Bearer uts-dev-sts:web:uts:keys.revoke-kid';
 const STAFF = { accountId: 'staff-1', sessionId: 'staff-session-1' };
+
+/** Boots every signer and feed object before the bounded key-set read starts its deadline. */
+async function warmKeySetObjects() {
+  await Promise.all([
+    ...Array.from({ length: UTS_SIGNER_COUNT }, (_, signer) =>
+      getSignerStub(env, config, signer).publicKeys(fixtureRpcAuth('signer', 'publicKeys', signer))
+    ),
+    ...Array.from({ length: UTS_FEED_COUNT }, (_, feed) =>
+      getFeedStub(env, config, feed).publicKeys(fixtureRpcAuth('feed', 'publicKeys', feed))
+    ),
+  ]);
+}
 
 async function signToken() {
   const signed = await getSignerStub(env, config, SIGNER).sign(
@@ -260,6 +274,7 @@ describe('the emergency key removal route', () => {
     await resetSigner(SIGNER);
     const signed = await signToken();
     // Verifiers hold the key set from before the removal; the feed is what revokes the kid.
+    await warmKeySetObjects();
     const held = await keySet();
     const feed = await utsFeed();
     const verifier = createVerifier({

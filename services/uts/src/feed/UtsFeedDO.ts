@@ -117,6 +117,41 @@ type Phase =
 
 type Settled = Exclude<Phase, { status: 'loading' }>;
 
+const AUTH_BUCKET_MS = 30_000;
+const VERIFIED_TOKEN_CACHE_MAX_ENTRIES = 32;
+
+/** Per-instance bounded LRU of verified tokens, each scoped to its 30-second bucket. */
+class VerifiedTokenCache {
+  readonly #entries = new Map<string, number>();
+
+  has(key: string, nowMs: number): boolean {
+    const expiresAt = this.#entries.get(key);
+    if (expiresAt === undefined) return false;
+    if (expiresAt <= nowMs) {
+      this.#entries.delete(key);
+      return false;
+    }
+    this.#entries.delete(key);
+    this.#entries.set(key, expiresAt);
+    return true;
+  }
+
+  set(key: string, expiresAt: number, nowMs: number = Date.now()): void {
+    if (expiresAt <= nowMs) return;
+    this.#entries.delete(key);
+    this.#entries.set(key, expiresAt);
+    while (this.#entries.size > VERIFIED_TOKEN_CACHE_MAX_ENTRIES) {
+      const oldest = this.#entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.#entries.delete(oldest);
+    }
+  }
+
+  invalidate(): void {
+    this.#entries.clear();
+  }
+}
+
 /**
  * One of the two revocation-feed objects (design 5.6), named `<environment>:feed:<0|1>`, in the
  * `eu` jurisdiction, feed 0 with the western-Europe hint and feed 1 with the eastern-Europe hint.
@@ -152,6 +187,8 @@ export class UtsFeedDO extends DurableObject<Env> {
   readonly #config: UtsConfig;
   #phase: Phase = { status: 'loading' };
   readonly #ledger = new FeedLedger();
+  readonly #verifiedTokens = new VerifiedTokenCache();
+  #authCacheGeneration = 0;
   #unboundLogged = false;
   /** The first backfill started on load; a cold head or publish may wait for it, within budget. */
   #initialBackfill: Promise<void> | null = null;
@@ -185,13 +222,30 @@ export class UtsFeedDO extends DurableObject<Env> {
   ): Promise<DoRpcAuthResult | { mode: 'misconfigured'; reason: string }> {
     const phase = this.#settled();
     if (phase.status === 'refused') return { mode: 'misconfigured', reason: phase.reason };
-    return await verifyDoRpcAuth(
+    const startedAt = Date.now();
+    const cacheKey = typeof auth === 'string' ? JSON.stringify([method, auth]) : null;
+    if (cacheKey !== null && this.#verifiedTokens.has(cacheKey, startedAt)) {
+      return { mode: 'verified' };
+    }
+    const generation = this.#authCacheGeneration;
+    const result = await verifyDoRpcAuth(
       this.env,
       this.#config,
       this.ctx,
       { class: UTS_FEED_DO_CLASS, method, object: feedRpcIdentity(this.#config, phase.feed) },
-      auth
+      auth,
+      startedAt
     );
+    if (
+      result.mode === 'verified' &&
+      cacheKey !== null &&
+      this.#authCacheGeneration === generation &&
+      this.#phase === phase
+    ) {
+      const expiresAt = (Math.floor(startedAt / AUTH_BUCKET_MS) + 1) * AUTH_BUCKET_MS;
+      this.#verifiedTokens.set(cacheKey, expiresAt);
+    }
+    return result;
   }
 
   async publicKeys(auth?: string): Promise<FeedPublicKeysResult> {
@@ -498,6 +552,8 @@ export class UtsFeedDO extends DurableObject<Env> {
 
   #refuse(refused: { status: 'refused'; reason: string }): void {
     console.error(JSON.stringify({ event: 'uts.feed.refused', reason: refused.reason }));
+    this.#authCacheGeneration += 1;
+    this.#verifiedTokens.invalidate();
     this.#phase = refused;
   }
 
@@ -513,6 +569,8 @@ export class UtsFeedDO extends DurableObject<Env> {
       if (state.forgotten.length > 0) await txn.put(FORGOTTEN_KIDS_KEY, state.forgotten);
       else await txn.delete(FORGOTTEN_KIDS_KEY);
     });
+    this.#authCacheGeneration += 1;
+    this.#verifiedTokens.invalidate();
     this.#phase = { status: 'ready', feed, state, signingKey };
   }
 }

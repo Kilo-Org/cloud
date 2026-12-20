@@ -1,18 +1,22 @@
 import {
+  FEED_DEPLOYMENTS,
   FeedReadsHeadSchema,
   FeedReadsListSchema,
   FeedReadsListsSchema,
   UtsFeedIndexSchema,
+  readFeedRpcSecretKeys,
   withRpcResult,
   type FeedHeadOptions,
   type FeedReadsBinding,
   type FeedReadsHead,
   type FeedReadsList,
   type FeedReadsLists,
+  type FeedRpcOperation,
 } from '@kilocode/uts-contracts';
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import type { z } from 'zod';
+import { callerOf } from '../callers';
 import { UTS_FEED_DO_CLASS, doRpcAuthParam, feedRpcIdentity, mintDoRpcAuth } from '../dos/rpc-auth';
 import { getFeedStub } from '../dos/stubs';
 import { readConfig, type Env, type UtsConfig } from '../env';
@@ -32,6 +36,111 @@ export const FEED_HEAD_TOTAL_CALL_DEADLINE_MS = 1_350;
 export const FEED_OBJECT_CALL_DEADLINE_MS = 800;
 
 type Refused = { status: 'refused' };
+
+const BUCKET_MS = 30_000;
+const AUTH_CACHE_MAX_ENTRIES = 64;
+
+/** The end of the current 30-second acceptance bucket; cached auth never outlives it. */
+const bucketEndMs = (nowMs: number): number => (Math.floor(nowMs / BUCKET_MS) + 1) * BUCKET_MS;
+
+/** A bounded LRU map whose entries carry an absolute expiry and are invalidated explicitly. */
+class BucketCache<T> {
+  readonly #entries = new Map<string, { value: T; expiresAt: number }>();
+
+  constructor(readonly maxEntries: number) {}
+
+  get(key: string, nowMs: number): T | undefined {
+    const entry = this.#entries.get(key);
+    if (entry === undefined) return undefined;
+    if (entry.expiresAt <= nowMs) {
+      this.#entries.delete(key);
+      return undefined;
+    }
+    this.#entries.delete(key);
+    this.#entries.set(key, entry);
+    return entry.value;
+  }
+
+  set(key: string, value: T, expiresAt: number, nowMs: number = Date.now()): void {
+    if (expiresAt <= nowMs) return;
+    this.#entries.delete(key);
+    this.#entries.set(key, { value, expiresAt });
+    while (this.#entries.size > this.maxEntries) {
+      const oldest = this.#entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.#entries.delete(oldest);
+    }
+  }
+
+  invalidate(): void {
+    this.#entries.clear();
+  }
+}
+
+const feedProofAdmissions = new BucketCache<true>(AUTH_CACHE_MAX_ENTRIES);
+const doRpcTokens = new BucketCache<string>(AUTH_CACHE_MAX_ENTRIES);
+
+const encoder = new TextEncoder();
+
+/**
+ * A collision-free cache fingerprint of the given parts. The map keys hold only this digest, never
+ * a plaintext secret or proof, and JSON encoding prevents delimiter collisions between parts.
+ */
+async function cacheFingerprint(parts: readonly string[]): Promise<string> {
+  const digest = new Uint8Array(
+    await crypto.subtle.digest('SHA-256', encoder.encode(JSON.stringify(parts)))
+  );
+  return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/** Explicit invalidation for the feed-read admission and DO token caches. */
+export function invalidateFeedReadsAuthCaches(): void {
+  feedProofAdmissions.invalidate();
+  doRpcTokens.invalidate();
+}
+
+const stsBindingIds = new WeakMap<object, number>();
+let nextStsBindingId = 1;
+
+/** Active DO RPC secret source: direct Worker secrets win, else the STS/local bundle identity. */
+function doRpcSecretSource(env: Env): string {
+  const primary = env.UTS_DO_RPC_HMAC_KEY;
+  const previous = env.UTS_DO_RPC_HMAC_KEY_PREVIOUS;
+  if ((primary?.trim() ?? '') !== '' || (previous?.trim() ?? '') !== '') {
+    return JSON.stringify(['direct', primary ?? '', previous ?? '']);
+  }
+  if (env.STS !== undefined) {
+    let id = stsBindingIds.get(env.STS);
+    if (id === undefined) {
+      id = nextStsBindingId++;
+      stsBindingIds.set(env.STS, id);
+    }
+    return JSON.stringify(['sts', String(id)]);
+  }
+  return JSON.stringify(['local', env.UTS_LOCAL_SECRETS ?? '']);
+}
+
+/** Mints one DO RPC token per target, secret source and bucket, caching only successes. */
+async function mintDoRpcToken(
+  env: Env,
+  config: UtsConfig,
+  ctx: ExecutionContext,
+  target: { class: string; method: string; object: string },
+  startedAt: number
+): Promise<string> {
+  const key = await cacheFingerprint([
+    target.class,
+    target.method,
+    target.object,
+    doRpcSecretSource(env),
+  ]);
+  const cached = doRpcTokens.get(key, startedAt);
+  if (cached !== undefined) return cached;
+  const minted = await mintDoRpcAuth(env, config, ctx, target, { nowMs: startedAt });
+  const auth = doRpcAuthParam(minted);
+  if (auth !== 'unavailable') doRpcTokens.set(key, auth, bucketEndMs(startedAt));
+  return auth;
+}
 
 /**
  * Runs one call on feed object `feed` for the binding whose props are `props`. Only the feed
@@ -53,26 +162,79 @@ export async function feedCall<
   call: (stub: DurableObjectStub<UtsFeedDO>, auth: string) => Promise<unknown>,
   feedAuth?: unknown
 ): Promise<z.output<Schema> | Refused | { status: 'misconfigured' } | { status: 'unavailable' }> {
-  const admission = await admitFeedRpcCaller(
-    env,
-    config,
-    props,
-    { entrypoint: 'FeedReads', method },
-    feedAuth
-  );
-  if (admission.status !== 'admitted') return admission;
+  const startedAt = Date.now();
+  const operation: FeedRpcOperation = { entrypoint: 'FeedReads', method };
+  const caller = callerOf(props);
+  const feedSecrets = readFeedRpcSecretKeys(env);
+  const eligibleCaller = caller !== null && caller === FEED_DEPLOYMENTS[config.environment];
+  const hasPresentedProof = typeof feedAuth === 'string' && feedAuth.length > 0;
+  const admissionKey =
+    eligibleCaller &&
+    feedSecrets.status === 'configured' &&
+    typeof feedAuth === 'string' &&
+    feedAuth.length > 0
+      ? await cacheFingerprint([
+          config.environment,
+          caller,
+          operation.entrypoint,
+          operation.method,
+          ...feedSecrets.keys,
+          feedAuth,
+        ])
+      : null;
+  const cachedAdmission =
+    admissionKey === null ? undefined : feedProofAdmissions.get(admissionKey, startedAt);
+  const admissionPromise =
+    cachedAdmission === true
+      ? Promise.resolve({ status: 'admitted' as const })
+      : admitFeedRpcCaller(env, config, props, operation, feedAuth);
   const index = UtsFeedIndexSchema.safeParse(feed);
+  // Only a caller that can be admitted by configuration and a valid feed index may start
+  // minting: a wrong caller, malformed/missing production feed key, or bad feed index does no
+  // speculative DO RPC work. For an eligible request, the proof check and token mint overlap.
+  const admissionCanSucceed =
+    eligibleCaller &&
+    (feedSecrets.status === 'configured'
+      ? hasPresentedProof
+      : feedSecrets.status === 'absent' && config.environment !== 'production');
+  const mintPromise =
+    index.success && admissionCanSucceed
+      ? mintDoRpcToken(
+          env,
+          config,
+          ctx,
+          {
+            class: UTS_FEED_DO_CLASS,
+            method,
+            object: feedRpcIdentity(config, index.data),
+          },
+          startedAt
+        )
+      : null;
+  if (mintPromise !== null) void mintPromise.catch(() => undefined);
+  const admission = await admissionPromise;
+  if (admission.status !== 'admitted') return admission;
   if (!index.success) return { status: 'misconfigured' };
+  if (admissionKey !== null && cachedAdmission !== true) {
+    feedProofAdmissions.set(admissionKey, true, bucketEndMs(startedAt));
+  }
   try {
     const headTotalDeadlineAt =
       method === 'head' ? Date.now() + FEED_HEAD_TOTAL_CALL_DEADLINE_MS : undefined;
-    const auth = doRpcAuthParam(
-      await mintDoRpcAuth(env, config, ctx, {
-        class: UTS_FEED_DO_CLASS,
-        method,
-        object: feedRpcIdentity(config, index.data),
-      })
-    );
+    const tokenPromise =
+      mintPromise ??
+      mintDoRpcToken(
+        env,
+        config,
+        ctx,
+        {
+          class: UTS_FEED_DO_CLASS,
+          method,
+          object: feedRpcIdentity(config, index.data),
+        },
+        startedAt
+      );
+    const auth = await tokenPromise;
     if (auth === 'unavailable') return { status: 'unavailable' };
     const now = Date.now();
     const deadlineAt =

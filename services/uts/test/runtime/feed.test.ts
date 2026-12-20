@@ -25,13 +25,14 @@ const feedBackfill = vi.hoisted(() => ({
   entered: 0,
 }));
 
-const feedAuth = vi.hoisted(() => ({ delayMs: 0 }));
+const feedAuth = vi.hoisted(() => ({ delayMs: 0, verifyCalls: 0 }));
 
 vi.mock('../../src/dos/rpc-auth', async importOriginal => {
   const actual = await importOriginal<typeof rpcAuth>();
   return {
     ...actual,
     verifyDoRpcAuth: (async (...args: Parameters<typeof actual.verifyDoRpcAuth>) => {
+      feedAuth.verifyCalls += 1;
       if (feedAuth.delayMs > 0) {
         await new Promise(resolve => setTimeout(resolve, feedAuth.delayMs));
       }
@@ -108,6 +109,15 @@ afterEach(() => {
 });
 
 describe('feed objects', () => {
+  it('reuses a verified DO token within its acceptance bucket', async () => {
+    const stub = feedStub(0);
+    const auth = fixtureRpcAuth('feed', 'publicKeys');
+    expect((await stub.publicKeys(auth)).status).toBe('ok');
+    const afterFirst = feedAuth.verifyCalls;
+    expect((await stub.publicKeys(auth)).status).toBe('ok');
+    expect(feedAuth.verifyCalls).toBe(afterFirst);
+  });
+
   it('publish two keys each under their own feed kid, kept across a restart', async () => {
     for (const feed of [0, 1]) {
       const first = await feedStub(feed).publicKeys(fixtureRpcAuth('feed', 'publicKeys', feed));

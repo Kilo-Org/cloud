@@ -7,7 +7,7 @@ import { ownerCondition } from '@/lib/integrations/db/predicates';
 import { platform_integrations } from '@kilocode/db/schema';
 import { and, eq, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
-import { hasGitHubReviewRepositoryAssignmentForOrganization } from '@/lib/integrations/github/review-repository-assignments';
+import { hasGitHubReviewRepositoryAssignmentForOrganizationOnInstallations } from '@/lib/integrations/github/review-repository-assignments';
 
 export async function assertGitHubAutomationCanBeEnabled(
   owner: Owner,
@@ -37,18 +37,18 @@ export async function assertGitHubAutomationCanBeEnabled(
     // A delegated Code Review association is agent-only by design: its
     // organization may run reviews for the repositories assigned to it.
     if (agentType === 'code_review' && owner.type === 'org') {
-      for (const integration of integrations) {
-        if (
-          integration.installationId &&
-          (await hasGitHubReviewRepositoryAssignmentForOrganization(
-            integration.installationId,
-            owner.id,
-            undefined,
-            executor
-          ))
-        ) {
-          return;
-        }
+      const installationIds = integrations.flatMap(({ installationId }) =>
+        installationId ? [installationId] : []
+      );
+      if (
+        await hasGitHubReviewRepositoryAssignmentForOrganizationOnInstallations(
+          installationIds,
+          owner.id,
+          undefined,
+          executor
+        )
+      ) {
+        return;
       }
     }
     throw new TRPCError({

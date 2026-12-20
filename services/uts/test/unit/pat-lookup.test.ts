@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { UtsBotKeyLookupResult, UtsPatLookupResult } from '@kilocode/uts-contracts';
 import type * as PgModule from 'pg';
 import type * as DbClientModule from '../../src/db/client';
 import {
   PAT_LOOKUP_DEADLINE_MS,
   type BotKeyRow,
+  type LookupInflight,
   type PatRow,
   identityStoreBotKeyLookup,
   identityStorePatLookup,
@@ -210,6 +212,273 @@ describe('the credential hash lookup', () => {
     }
     expect(limiter.leases.size).toBe(0);
     expect(limiter.inflight.size).toBe(0);
+  });
+
+  it('coalesces a concurrent burst of live bucket lookups into two arrival-tracked waves', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_800_000_000_000;
+      vi.setSystemTime(now);
+      for (const kind of ['pat', 'bot'] as const) {
+        const limiter = lookupLimiter();
+        const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+        let calls = 0;
+        const waitForGate = async (call: number): Promise<void> => {
+          if (call < gates.length) await gates[call]!.promise;
+        };
+        const run: () => Promise<UtsPatLookupResult | UtsBotKeyLookupResult> =
+          kind === 'pat'
+            ? () =>
+                lookupPatHash(
+                  HASH,
+                  async () => {
+                    const call = calls;
+                    calls += 1;
+                    await waitForGate(call);
+                    return patRow(`pat-${call}`);
+                  },
+                  8,
+                  limiter,
+                  now
+                )
+            : () =>
+                lookupBotKeyHash(
+                  HASH,
+                  async () => {
+                    const call = calls;
+                    calls += 1;
+                    await waitForGate(call);
+                    return botKeyRow(`bot-${call}`);
+                  },
+                  8,
+                  limiter,
+                  now
+                );
+        const burst = Array.from({ length: 5 }, run);
+        expect(calls).toBe(1);
+
+        gates[0]!.resolve();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(calls).toBe(2);
+
+        gates[1]!.resolve();
+        await vi.advanceTimersByTimeAsync(1);
+        const answers = await Promise.all(burst);
+        expect(calls).toBe(2);
+        expect(limiter.leases.size).toBe(0);
+        expect(limiter.inflight.size).toBe(0);
+        const ids = answers.map(answer => {
+          if (answer.status !== 'found') throw new Error('expected every lookup to find a record');
+          const record = answer.record;
+          return 'patId' in record ? record.patId : record.botKeyId;
+        });
+        expect(ids).toEqual([`${kind}-0`, `${kind}-1`, `${kind}-1`, `${kind}-1`, `${kind}-1`]);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shares a positive wave only with waiters that arrived before its query started', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_800_000_000_000;
+      vi.setSystemTime(now);
+      const limiter = lookupLimiter();
+      const gates = [
+        Promise.withResolvers<void>(),
+        Promise.withResolvers<void>(),
+        Promise.withResolvers<void>(),
+      ];
+      let calls = 0;
+      const store = async (): Promise<PatRow | null> => {
+        const call = calls;
+        calls += 1;
+        if (call < gates.length) await gates[call]!.promise;
+        return patRow(`pat-${call}`);
+      };
+      const first = lookupPatHash(HASH, store, 8, limiter, now);
+      const beforeWaveTwo = [
+        lookupPatHash(HASH, store, 8, limiter, now),
+        lookupPatHash(HASH, store, 8, limiter, now),
+      ];
+      expect(calls).toBe(1);
+
+      gates[0]!.resolve();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls).toBe(2);
+
+      // Arrives after wave two's query began, so it must not reuse that query's positive row.
+      const afterWaveTwo = lookupPatHash(HASH, store, 8, limiter, now);
+
+      gates[1]!.resolve();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls).toBe(3);
+
+      gates[2]!.resolve();
+      await vi.advanceTimersByTimeAsync(1);
+      const [a, b, c, d] = await Promise.all([first, ...beforeWaveTwo, afterWaveTwo]);
+      expect(calls).toBe(3);
+      const ids = [a, b, c, d].map(answer => {
+        if (answer.status !== 'found') throw new Error('expected every lookup to find the PAT');
+        return answer.record.patId;
+      });
+      expect(ids).toEqual(['pat-0', 'pat-1', 'pat-1', 'pat-2']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('hands a queued wave-1 waiter to wave 2 after wave 2 leaves the live map', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_800_000_000_000;
+      vi.setSystemTime(now);
+      const limiter = lookupLimiter();
+      const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+      let calls = 0;
+      const store = async (): Promise<PatRow | null> => {
+        const call = calls;
+        calls += 1;
+        if (call < gates.length) await gates[call]!.promise;
+        return patRow(`pat-${call}`);
+      };
+      const first = lookupPatHash(HASH, store, 8, limiter);
+      const second = lookupPatHash(HASH, store, 8, limiter);
+      await vi.advanceTimersByTimeAsync(2);
+      const third = lookupPatHash(HASH, store, 8, limiter);
+      expect(calls).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(61);
+      gates[0]!.resolve();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls).toBe(2);
+
+      gates[1]!.resolve();
+      await vi.advanceTimersByTimeAsync(5);
+
+      await vi.advanceTimersByTimeAsync(57);
+      const [a, b, c] = await Promise.all([first, second, third]);
+      expect(calls).toBe(2);
+      if (a.status === 'found' && b.status === 'found' && c.status === 'found') {
+        expect(a.record.patId).toBe('pat-0');
+        expect(b.record.patId).toBe('pat-1');
+        expect(c.record.patId).toBe('pat-1');
+      } else {
+        throw new Error('expected every lookup to find the PAT');
+      }
+      expect(limiter.inflight.size).toBe(0);
+      expect(limiter.leases.size).toBe(0);
+      expect(limiter.chains?.size ?? 0).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not accept a shared positive row after the waiter deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_800_000_000_000;
+      vi.setSystemTime(now);
+      const limiter = lookupLimiter();
+      const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+      let calls = 0;
+      const store = async (): Promise<PatRow | null> => {
+        const call = calls;
+        calls += 1;
+        if (call < gates.length) await gates[call]!.promise;
+        return patRow(`pat-${call}`);
+      };
+      const owner = lookupPatHash(HASH, store, 8, limiter);
+      const early = lookupPatHash(HASH, store, 8, limiter);
+      await vi.advanceTimersByTimeAsync(63);
+      gates[0]!.resolve();
+      await vi.advanceTimersByTimeAsync(38);
+      expect(calls).toBe(1);
+      expect((await owner).status).toBe('found');
+
+      // A later arrival owns wave 2 and has a deadline 101 ms after the early waiter's own.
+      const late = lookupPatHash(HASH, store, 8, limiter);
+      expect(calls).toBe(2);
+      await vi.advanceTimersByTimeAsync(26);
+
+      // Jump past the early waiter's deadline without letting its final poll timer fire; wave 2
+      // then publishes its positive row before that delayed timer resumes.
+      vi.setSystemTime(now + 5010);
+      gates[1]!.resolve();
+      expect((await late).status).toBe('found');
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect(await early).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
+      expect(calls).toBe(2);
+      expect(limiter.inflight.size).toBe(0);
+      expect(limiter.leases.size).toBe(0);
+      expect(limiter.chains?.size ?? 0).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not share a positive row from a manually constructed slot without querySeq', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_800_000_000_000;
+      vi.setSystemTime(now);
+      const limiter = lookupLimiter();
+      const key = `pat_lookup::${HASH}`;
+      const manualSlot: LookupInflight = { startedAt: now, done: false, outcome: undefined };
+      limiter.inflight.set(key, manualSlot);
+      let calls = 0;
+      const waiter = lookupPatHash(
+        HASH,
+        async () => {
+          calls += 1;
+          return patRow('pat-fresh');
+        },
+        4,
+        limiter,
+        now
+      );
+      expect(calls).toBe(0);
+      manualSlot.outcome = { status: 'row', row: patRow('pat-stale') };
+      manualSlot.done = true;
+      await vi.advanceTimersByTimeAsync(1);
+      const answer = await waiter;
+      expect(calls).toBe(1);
+      if (answer.status !== 'found') throw new Error('expected the lookup to find the fresh PAT');
+      expect(answer.record.patId).toBe('pat-fresh');
+      expect(limiter.inflight.size).toBe(0);
+      expect(limiter.leases.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('backs off exponentially while waiting on a stalled in-flight slot', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_800_000_000_000;
+      vi.setSystemTime(now);
+      const limiter = lookupLimiter();
+      const key = `pat_lookup::${HASH}`;
+      const liveSlot = { startedAt: now, done: false, outcome: undefined };
+      limiter.inflight.set(key, liveSlot);
+      const timeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+      const waiter = lookupPatHash(HASH, async () => patRow(), 4, limiter, now);
+      await vi.advanceTimersByTimeAsync(PAT_LOOKUP_DEADLINE_MS);
+      expect(await waiter).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
+      expect(timeoutSpy.mock.calls.length).toBeGreaterThan(0);
+      expect(timeoutSpy.mock.calls.length).toBeLessThan(100);
+      timeoutSpy.mockRestore();
+      expect(limiter.inflight.get(key)).toBe(liveSlot);
+      expect(limiter.leases.size).toBe(0);
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
   });
 
   it('reads the store fresh after a positive lookup settles, so revocation is visible', async () => {

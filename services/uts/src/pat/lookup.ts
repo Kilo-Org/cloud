@@ -81,15 +81,19 @@ type LookupOutcome<Row> =
 
 /** The lowercase-hex SHA-256 every lookup hash is: the fast check `PatHashSchema` asserts. */
 const PAT_HASH_RE = /^[0-9a-f]{64}$/;
-/** How often a coalesced lookup re-reads the in-flight slot it waits on. */
-const INFLIGHT_POLL_MS = 5;
+/** Initial delay before a coalesced lookup re-reads the in-flight slot it waits on. */
+const INFLIGHT_POLL_MIN_MS = 1;
+/** Upper bound on the exponential backoff between in-flight slot re-reads. */
+const INFLIGHT_POLL_MAX_MS = 100;
 
 /**
  * One in-flight lookup, as plain data: the request that owns it publishes its outcome here, and
  * a concurrent request for the same hash polls the slot instead of opening a second connection.
- * Only non-positive outcomes are shared; a positive row is never reused, so a waiter reads the
- * store again and observes revocations committed while it queued. No promise is ever stored,
- * because Workers promises do not cross requests, and the slot is deleted the moment its owner
+ * A positive row is shared only with waiters whose arrival sequence is at most `querySeq`, so
+ * the store query started after they arrived and observes revocations committed before then.
+ * Waiters queued behind a settled wave follow its plain-data `replacement` link to the next
+ * wave, which survives that wave leaving the live map. No promise is ever stored, because
+ * Workers promises do not cross requests, and the slot is deleted the moment its owner
  * settles, so a finished lookup never answers a later one: every lookup after completion reads
  * the store and its live revocation state again.
  */
@@ -97,6 +101,20 @@ export type LookupInflight = {
   startedAt: number;
   done: boolean;
   outcome: LookupOutcome<unknown> | undefined;
+  querySeq?: number;
+  deadlineAt?: number;
+  replacement?: LookupInflight;
+  chain?: LookupChain;
+};
+
+/**
+ * The plain-data handoff chain of waves for one in-flight key. `waiters` counts callers
+ * currently waiting anywhere in the chain; the limiter keeps the chain discoverable to new
+ * wave installers while it is positive and drops it as soon as the last waiter leaves.
+ */
+type LookupChain = {
+  waiters: number;
+  tail: LookupInflight;
 };
 
 /**
@@ -109,15 +127,30 @@ export type LookupLimiter = {
   leases: Map<number, number>;
   nextLease: number;
   inflight: Map<string, LookupInflight>;
+  nextArrival?: number;
+  chains?: Map<string, LookupChain>;
 };
 
 export function lookupLimiter(): LookupLimiter {
-  return { leases: new Map(), nextLease: 0, inflight: new Map() };
+  return {
+    leases: new Map(),
+    nextLease: 0,
+    inflight: new Map(),
+    nextArrival: 0,
+    chains: new Map(),
+  };
 }
 
 const ISOLATE_LIMITER = lookupLimiter();
 
 const TIMED_OUT = Symbol('timed out');
+
+function slotDeadline(slot: LookupInflight): number {
+  return Math.min(
+    slot.deadlineAt ?? Number.POSITIVE_INFINITY,
+    slot.startedAt + PAT_LOOKUP_DEADLINE_MS
+  );
+}
 
 function lookupDeadlineError(): IdentityStoreError {
   return new IdentityStoreError('retryable', {
@@ -211,9 +244,11 @@ export function identityStorePatLookup(
  * check and the lease are taken before the first await, and a lease is held while polling too,
  * so the cap counts every lookup that has not answered, coalesced or not. A lookup whose hash
  * is already in flight waits on that lookup's slot (bounded by the lookup deadline) and shares
- * its non-positive outcome instead of opening a second connection; a positive row is never
- * shared, so the waiter runs its own lookup to observe revocations. A slot past its deadline
- * is abandoned and the waiter runs its own lookup.
+ * its non-positive outcome instead of opening a second connection; a positive row is shared
+ * only with waiters that arrived before the owner's store query started, so they observe
+ * revocations committed before they arrived. Later waiters coalesce into the next wave instead
+ * of each running its own query. A slot past its deadline is abandoned and the waiter runs its
+ * own lookup.
  */
 async function lookupHash<Row>(
   event: 'pat_lookup' | 'bot_key_lookup',
@@ -234,7 +269,12 @@ async function lookupHash<Row>(
     if (now - startedAt >= PAT_LOOKUP_LEASE_MS) limiter.leases.delete(lease);
   }
   for (const [key, slot] of limiter.inflight) {
-    if (now - slot.startedAt >= PAT_LOOKUP_DEADLINE_MS) limiter.inflight.delete(key);
+    if (now >= slotDeadline(slot)) limiter.inflight.delete(key);
+  }
+  for (const [key, chain] of limiter.chains ?? []) {
+    // A cancelled waiter may never resume to leave its chain; drop chains whose latest wave is
+    // past every waiter's possible deadline so this isolate state cannot grow without bound.
+    if (now >= slotDeadline(chain.tail) + PAT_LOOKUP_DEADLINE_MS) limiter.chains?.delete(key);
   }
   if (limiter.leases.size >= inFlightCap) {
     return { status: 'rate_limited', retryAfterSeconds: RATE_LIMITED_RETRY_SECONDS };
@@ -242,23 +282,56 @@ async function lookupHash<Row>(
   const lease = limiter.nextLease;
   limiter.nextLease += 1;
   limiter.leases.set(lease, now);
+  const arrivalSeq = limiter.nextArrival ?? 0;
+  limiter.nextArrival = arrivalSeq + 1;
   const inflightKey = `${event}:${targetKey}:${hash}`;
   // A timed-out lookup's database work keeps running, so its lease stays taken until that work
   // settles; the lease lapse above still bounds a lookup whose promises never settle.
   let held = false;
+  let waiterChain: LookupChain | undefined;
+  const chains = (limiter.chains ??= new Map<string, LookupChain>());
+  const joinChain = (target: LookupInflight): void => {
+    let chain = target.chain;
+    if (chain === undefined) {
+      chain = { waiters: 0, tail: target };
+      target.chain = chain;
+    }
+    if (chains.get(inflightKey) !== chain) chains.set(inflightKey, chain);
+    chain.waiters += 1;
+    waiterChain = chain;
+  };
+  const leaveChain = (): void => {
+    if (waiterChain === undefined) return;
+    waiterChain.waiters -= 1;
+    if (waiterChain.waiters <= 0 && chains.get(inflightKey) === waiterChain) {
+      chains.delete(inflightKey);
+    }
+    waiterChain = undefined;
+  };
   try {
     const waitOnSlot = async (target: LookupInflight): Promise<LookupOutcome<Row> | null> => {
-      const waitUntil = Math.min(target.startedAt + PAT_LOOKUP_DEADLINE_MS, callerDeadline);
-      while (!target.done && currentTime() < waitUntil) {
+      const waitUntil = Math.min(slotDeadline(target), callerDeadline);
+      let pollMs = INFLIGHT_POLL_MIN_MS;
+      while (!target.done) {
+        const remainingMs = waitUntil - currentTime();
+        if (remainingMs <= 0) break;
         const slept = Promise.withResolvers<void>();
-        setTimeout(slept.resolve, INFLIGHT_POLL_MS);
+        setTimeout(slept.resolve, Math.min(pollMs, remainingMs));
         await slept.promise;
+        pollMs = Math.min(pollMs * 2, INFLIGHT_POLL_MAX_MS);
       }
       if (target.done && target.outcome !== undefined) {
-        // A positive outcome is never shared: the owner's read may predate a revocation
-        // committed while this waiter queued, so the waiter runs its own lookup instead.
-        // Negative/unavailable outcomes (no credential to resurrect) may coalesce.
-        if (target.outcome.status === 'row') return null;
+        // A positive outcome is shared only when this waiter arrived before the owner's query
+        // started, so the read observes any revocation committed before the waiter arrived,
+        // and only while this caller's own deadline has not elapsed. A clamped timer can still
+        // fire late, so check the deadline at acceptance time. Negative/unavailable outcomes
+        // (no credential to resurrect) always coalesce.
+        if (target.outcome.status === 'row') {
+          if (currentTime() >= callerDeadline) return null;
+          return target.querySeq !== undefined && arrivalSeq <= target.querySeq
+            ? (target.outcome as LookupOutcome<Row>)
+            : null;
+        }
         return target.outcome as LookupOutcome<Row>;
       }
       return null;
@@ -267,36 +340,62 @@ async function lookupHash<Row>(
     // request's still-live slot; only a done or deadline-lapsed slot may be removed.
     const dropIfStale = (target: LookupInflight): void => {
       if (limiter.inflight.get(inflightKey) !== target) return;
-      if (target.done || currentTime() - target.startedAt >= PAT_LOOKUP_DEADLINE_MS) {
+      if (target.done || currentTime() >= slotDeadline(target)) {
         limiter.inflight.delete(inflightKey);
       }
     };
-    const existing = limiter.inflight.get(inflightKey);
-    if (existing !== undefined) {
-      if (!existing.done && currentTime() - existing.startedAt < PAT_LOOKUP_DEADLINE_MS) {
-        const shared = await waitOnSlot(existing);
-        if (shared !== null) return shared;
+    // Waiters that arrived after a live wave's query started never reuse its positive row.
+    // They follow plain-data `replacement` links to the next wave (which remain reachable
+    // after that wave leaves the live map) or join the live slot in the map, so an initial
+    // burst of concurrent live lookups runs one wave followed by one shared wave rather than
+    // serializing pairs or letting every remaining waiter query at once.
+    let awaited: LookupInflight | undefined;
+    while (currentTime() < callerDeadline) {
+      let target = awaited?.replacement;
+      if (target === undefined) {
+        const live = limiter.inflight.get(inflightKey);
+        if (
+          live !== undefined &&
+          live !== awaited &&
+          !live.done &&
+          currentTime() < slotDeadline(live)
+        ) {
+          target = live;
+        }
       }
-      dropIfStale(existing);
-      const afterWait = currentTime();
-      if (afterWait >= callerDeadline) {
-        return { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
-      }
-      // If another waiter already installed a live replacement slot, join it within the
-      // remaining caller budget instead of overwriting it and duplicating database work.
-      const replacement = limiter.inflight.get(inflightKey);
-      if (replacement !== undefined) {
-        const shared = await waitOnSlot(replacement);
-        if (shared !== null) return shared;
-        dropIfStale(replacement);
+      if (target === undefined) break;
+      if (waiterChain === undefined) joinChain(target);
+      const shared = await waitOnSlot(target);
+      if (shared !== null) return shared;
+      awaited = target;
+      if (currentTime() >= callerDeadline) break;
+      if (target.done || currentTime() >= slotDeadline(target)) {
+        dropIfStale(target);
+      } else {
+        break;
       }
     }
+    leaveChain();
     const remainingMs = callerDeadline - currentTime();
     if (remainingMs <= 0) {
       return { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
     }
-    const slot: LookupInflight = { startedAt: currentTime(), done: false, outcome: undefined };
+    const slot: LookupInflight = {
+      startedAt: currentTime(),
+      done: false,
+      outcome: undefined,
+      deadlineAt: callerDeadline,
+    };
+    const activeChain = chains.get(inflightKey);
+    if (activeChain !== undefined) {
+      activeChain.tail.replacement = slot;
+      activeChain.tail = slot;
+      slot.chain = activeChain;
+    } else {
+      slot.chain = { waiters: 0, tail: slot };
+    }
     limiter.inflight.set(inflightKey, slot);
+    slot.querySeq = (limiter.nextArrival ?? 0) - 1;
     let outcome: LookupOutcome<Row>;
     const deadline = Promise.withResolvers<typeof TIMED_OUT>();
     const timer = setTimeout(() => deadline.resolve(TIMED_OUT), remainingMs);
@@ -332,6 +431,7 @@ async function lookupHash<Row>(
     if (limiter.inflight.get(inflightKey) === slot) limiter.inflight.delete(inflightKey);
     return outcome;
   } finally {
+    leaveChain();
     if (!held) limiter.leases.delete(lease);
   }
 }

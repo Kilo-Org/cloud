@@ -1,7 +1,8 @@
-import type {
-  EnvironmentBuildRequestResult,
-  EnvironmentBuildStatus,
-  EnvironmentBuildSummary,
+import {
+  isEnvironmentBuildActive,
+  type EnvironmentBuildRequestResult,
+  type EnvironmentBuildStatus,
+  type EnvironmentBuildSummary,
 } from '@cloud-agent-shared/environment-build-status';
 
 /**
@@ -11,16 +12,8 @@ import type {
 
 export type { EnvironmentBuildRequestResult, EnvironmentBuildStatus, EnvironmentBuildSummary };
 
-const ACTIVE_STATES: ReadonlySet<EnvironmentBuildSummary['state']> = new Set([
-  'queued',
-  'preparing',
-  'capturing',
-  'publishing',
-  'stopping',
-]);
-
 export function isBuildActive(summary: EnvironmentBuildSummary | null | undefined): boolean {
-  return summary !== null && summary !== undefined && ACTIVE_STATES.has(summary.state);
+  return summary !== null && summary !== undefined && isEnvironmentBuildActive(summary.state);
 }
 
 /** The one line that names what a build is doing now, or how it ended. */

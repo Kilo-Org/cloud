@@ -1,9 +1,14 @@
 import {
+  ENVIRONMENT_BUILD_ACTIVE_STATES,
+  ENVIRONMENT_BUILD_PUBLIC_STATES,
+} from '@cloud-agent-shared/environment-build-status';
+import {
   backoffText,
   buildAction,
   buildStageLabel,
   failureText,
   formatAge,
+  isBuildActive,
   setupBudgetWarning,
   stalenessText,
   type EnvironmentBuildStatus,
@@ -61,6 +66,15 @@ const PUBLISHED = {
 };
 
 describe('environment build display', () => {
+  it('classifies active builds from the canonical active states', () => {
+    const active = new Set<string>(ENVIRONMENT_BUILD_ACTIVE_STATES);
+    for (const state of ENVIRONMENT_BUILD_PUBLIC_STATES) {
+      expect(isBuildActive(summary({ state }))).toBe(active.has(state));
+    }
+    expect(isBuildActive(null)).toBe(false);
+    expect(isBuildActive(undefined)).toBe(false);
+  });
+
   it('names the active stage from the coordinator state and builder step', () => {
     expect(buildStageLabel(summary({ state: 'queued' }))).toBe('Queued');
     expect(buildStageLabel(summary({ step: 'setup' }))).toBe('Running setup commands');

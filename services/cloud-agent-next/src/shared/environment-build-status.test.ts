@@ -14,6 +14,7 @@ import { describe, expect, it } from 'vitest';
 import * as canonical from '../../../../packages/sandbox-sdk/src/environment-build-status';
 import * as shared from './environment-build-status.js';
 import { environmentBuildRequestResultSchema } from './environment-build-status.js';
+import * as sqliteSchema from '../environment-build/sqlite-schema.js';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
 const WEB_ROOT = join(REPO_ROOT, 'apps/web');
@@ -232,6 +233,22 @@ describe('environment build status contracts', () => {
     expect(shared.environmentBuildCancelResultSchema).toBe(
       canonical.environmentBuildCancelResultSchema
     );
+  });
+
+  it('partitions the canonical states into active and terminal sets', () => {
+    const active = new Set<string>(canonical.ENVIRONMENT_BUILD_ACTIVE_STATES);
+    const outcomes = new Set<string>(canonical.ENVIRONMENT_BUILD_OUTCOMES);
+    expect(active.size + outcomes.size).toBe(canonical.ENVIRONMENT_BUILD_PUBLIC_STATES.length);
+    for (const state of canonical.ENVIRONMENT_BUILD_PUBLIC_STATES) {
+      expect(active.has(state) !== outcomes.has(state)).toBe(true);
+      expect(shared.isEnvironmentBuildActive(state)).toBe(active.has(state));
+      expect(shared.isEnvironmentBuildTerminal(state)).toBe(outcomes.has(state));
+    }
+  });
+
+  it('reuses the canonical states in the durable schema', () => {
+    expect(sqliteSchema.BUILD_STATES).toBe(canonical.ENVIRONMENT_BUILD_PUBLIC_STATES);
+    expect(sqliteSchema.BUILD_OUTCOMES).toBe(canonical.ENVIRONMENT_BUILD_OUTCOMES);
   });
 
   it('rejects unexpected fields on the shared strict schemas', () => {

@@ -23,6 +23,11 @@ import {
 } from './policy.js';
 import { environmentBuildTargetSchema } from './target.js';
 import { environmentScopeV1Schema, environmentScopeV2Schema } from './reference.js';
+import {
+  ENVIRONMENT_BUILD_ACTIVE_STATES,
+  ENVIRONMENT_BUILD_OUTCOMES,
+  isEnvironmentBuildTerminal,
+} from '../shared/environment-build-status.js';
 
 /**
  * Synchronous Durable SQLite access for one `EnvironmentBuild` DO. Every write
@@ -51,26 +56,15 @@ export function parseBuildBillingAdmission(value: string | null): BuildBillingAd
   }
 }
 
-export const TERMINAL_STATES: readonly BuildState[] = [
-  'succeeded',
-  'failed',
-  'canceled',
-  'obsolete',
-];
-const ACTIVE_STATES: readonly BuildState[] = [
-  'queued',
-  'preparing',
-  'capturing',
-  'publishing',
-  'stopping',
-];
+export const TERMINAL_STATES: readonly BuildState[] = ENVIRONMENT_BUILD_OUTCOMES;
+const ACTIVE_STATES: readonly BuildState[] = ENVIRONMENT_BUILD_ACTIVE_STATES;
 const snapshotCleanupSchema = z.object({
   snapshot: publishedSnapshotSchema,
   nextAt: z.number().int().nonnegative(),
 });
 
 export function isTerminal(state: BuildState): state is BuildOutcome {
-  return (TERMINAL_STATES as readonly string[]).includes(state);
+  return isEnvironmentBuildTerminal(state);
 }
 
 /**

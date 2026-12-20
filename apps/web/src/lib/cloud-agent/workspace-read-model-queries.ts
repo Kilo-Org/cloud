@@ -93,13 +93,20 @@ const stackDirectoryRowSchema = directoryRowSchema.pick({
 });
 export type WorkspaceStackDirectoryRow = z.infer<typeof stackDirectoryRowSchema>;
 
-function scopedDirectory(scope: WorkspaceReadScope): SQL {
+const scopedDirectoryColumns = sql`worktree_id, kilo_user_id, organization_id, folder_id,
+  parent_worktree_id, base_branch, base_sha, git_url, git_branch, sidebar_position, name,
+  last_activity_at, created_at`;
+
+function scopedDirectory(scope: WorkspaceReadScope, tabState = false): SQL {
   const organizationScope =
     scope.organizationId === null
       ? sql`${cloud_agent_worktrees.organization_id} IS NULL`
       : sql`${cloud_agent_worktrees.organization_id} = ${scope.organizationId}::uuid
           AND ${activeOrganizationAccessSql(cloud_agent_worktrees.organization_id, scope.userId)}`;
-  return sql`SELECT * FROM ${cloud_agent_worktrees}
+  const columns = tabState
+    ? sql`${scopedDirectoryColumns}, closed_session_ids, tab_order`
+    : scopedDirectoryColumns;
+  return sql`SELECT ${columns} FROM ${cloud_agent_worktrees}
     WHERE ${cloud_agent_worktrees.kilo_user_id} = ${scope.userId}
       AND ${organizationScope}
       AND ${cloud_agent_worktrees.deletion_started_at} IS NULL
@@ -109,7 +116,7 @@ function scopedDirectory(scope: WorkspaceReadScope): SQL {
 function directoryCtes(scope: WorkspaceReadScope, worktreeIds?: readonly string[]): SQL {
   if (!worktreeIds)
     return sql`scoped_workspaces AS (${scopedDirectory(scope)}),
-    workspace_directory AS (SELECT * FROM scoped_workspaces)`;
+    workspace_directory AS (SELECT ${scopedDirectoryColumns} FROM scoped_workspaces)`;
   return sql`scoped_workspaces AS MATERIALIZED (${scopedDirectory(scope)}),
     workspace_seeds AS (
       SELECT w.worktree_id, coalesce(w.git_url, visible.git_url) AS git_url
@@ -170,7 +177,7 @@ function directoryCtes(scope: WorkspaceReadScope, worktreeIds?: readonly string[
         AND s.parent_session_id IS NULL AND ${visibleChat}
     ),
     workspace_directory AS (
-      SELECT * FROM scoped_workspaces
+      SELECT ${scopedDirectoryColumns} FROM scoped_workspaces
       WHERE worktree_id IN (SELECT worktree_id FROM workspace_family)
         OR (git_url IS NULL AND (
           git_branch IN (SELECT branch FROM workspace_pr_base_refs)
@@ -298,7 +305,9 @@ export function workspaceDirectoryQuery(
       AND parent.deletion_started_at IS NULL AND parent.deletion_completed_at IS NULL
     INNER JOIN LATERAL (
       SELECT ${activityJson} AS activity FROM (
-        SELECT * FROM cli_sessions_v2 s
+        SELECT s.session_id, s.title, s.created_at, s.updated_at, s.last_activity_at,
+          s.cloud_agent_session_id, s.status, s.status_updated_at, s.git_url, s.git_branch
+        FROM cli_sessions_v2 s
         WHERE ${visibleWorkspaceChat}
         ORDER BY ${chatActivityOrder} LIMIT 1
       ) s LEFT JOIN LATERAL (${latestRun}) run ON true
@@ -386,8 +395,8 @@ const hydratedRowSchema = z.object({
 
 export type WorkspaceHydratedRow = z.infer<typeof hydratedRowSchema>;
 
-function workspaceSummaryHydrationQuery(scope: WorkspaceReadScope, worktreeIds: string[]) {
-  return sql`WITH scoped_workspaces AS (${scopedDirectory(scope)}),
+export function workspaceSummaryHydrationQuery(scope: WorkspaceReadScope, worktreeIds: string[]) {
+  return sql`WITH scoped_workspaces AS (${scopedDirectory(scope, true)}),
     workspace_open_runs AS (
       SELECT DISTINCT s.cloud_agent_worktree_id AS worktree_id
       FROM cli_sessions_v2 s INNER JOIN cloud_agent_session_runs open_run
@@ -473,7 +482,7 @@ export async function readLegacyWorkspaceChatPage(
       : tabState === 'open'
         ? sql`md5(jsonb_build_array(w.worktree_id, w.closed_session_ids, w.tab_order)::text)`
         : sql`NULL::text`;
-  const { rows } = await db.execute(sql`WITH scoped_workspaces AS (${scopedDirectory(scope)})
+  const { rows } = await db.execute(sql`WITH scoped_workspaces AS (${scopedDirectory(scope, true)})
     SELECT ${tabOrderVersion} AS "tabOrderVersion", to_jsonb(page) AS item
     FROM scoped_workspaces w
     LEFT JOIN LATERAL (
@@ -1037,6 +1046,30 @@ function scopeDb(): Parameters<typeof readWorkspaceRegistryRows>[0] {
   return db as unknown as Parameters<typeof readWorkspaceRegistryRows>[0];
 }
 
+export async function readWorkspaceRegistry(
+  scope: WorkspaceReadScope,
+  context: WorkspaceReadContext = createWorkspaceReadContext(),
+  worktreeIds?: readonly string[]
+): Promise<WorkspaceRegistryRow[]> {
+  return resolveRegistry(scope, context, worktreeIds);
+}
+
+export async function readRegistryStackRows(
+  scope: WorkspaceReadScope,
+  rows: readonly WorkspaceRegistryRow[]
+): Promise<WorkspaceStackDirectoryRow[]> {
+  if (rows.length === 0) return [];
+  const prs = await readWorkspacePullRequests(scopeDb(), scope, workspacePullRequestPairs(rows));
+  return rows.map(row => ({
+    worktreeId: row.worktreeId,
+    parentWorktreeId: row.parentWorktreeId,
+    branch: row.gitBranch,
+    baseBranch: row.baseBranch,
+    gitUrl: row.gitUrl,
+    pr: manifestPrOf(workspacePullRequestFor(prs, row)),
+  }));
+}
+
 async function resolveRegistry(
   scope: WorkspaceReadScope,
   context: WorkspaceReadContext,
@@ -1209,15 +1242,22 @@ function manifestPrOf(pr: WorkspacePullRequest | null) {
   };
 }
 
-function manifestGitUrlMatches(
-  workspace: ManifestWorkspace,
+function registryGitUrlMatches(
+  row: Pick<WorkspaceRegistryRow, 'gitUrl'>,
   options: WorkspaceDirectoryFilters
 ): boolean {
   if (options.gitUrl === undefined) return true;
   const urls = (Array.isArray(options.gitUrl) ? options.gitUrl : [options.gitUrl]).map(
     normalizeGitUrl
   );
-  return workspace.row.gitUrl !== null && urls.includes(normalizeGitUrl(workspace.row.gitUrl));
+  return row.gitUrl !== null && urls.includes(normalizeGitUrl(row.gitUrl));
+}
+
+function manifestGitUrlMatches(
+  workspace: ManifestWorkspace,
+  options: WorkspaceDirectoryFilters
+): boolean {
+  return registryGitUrlMatches(workspace.row, options);
 }
 
 function manifestRegistryFamily(
@@ -1292,14 +1332,22 @@ function revision(...parts: unknown[]): string {
 async function manifestDirectory(
   scope: WorkspaceReadScope,
   options: WorkspaceDirectoryFilters & { directoryIds?: readonly string[]; search?: string },
-  context: WorkspaceReadContext
+  context: WorkspaceReadContext,
+  worktreeIds?: readonly string[]
 ): Promise<WorkspaceDirectoryRow[]> {
   const registry = await resolveRegistry(scope, context);
   const selected = options.directoryIds === undefined ? null : new Set(options.directoryIds);
+  const windowed = worktreeIds === undefined ? null : new Set(worktreeIds);
   // A detail read names its workspaces: hydrate only those, not every manifest workspace the
   // account owns. The full registry still decides parent visibility and stack membership.
+  // Repository filtering happens before hydration so non-matching manifest workspaces never
+  // reach Session Sync or the legacy chat fallback.
   const manifestRows = registry.filter(
-    row => row.manifest.length > 0 && (selected === null || selected.has(row.worktreeId))
+    row =>
+      row.manifest.length > 0 &&
+      (selected === null || selected.has(row.worktreeId)) &&
+      (windowed === null || windowed.has(row.worktreeId)) &&
+      registryGitUrlMatches(row, options)
   );
   if (manifestRows.length === 0) return [];
   const visibleWorktreeIds = new Set(registry.map(row => row.worktreeId));
@@ -1411,6 +1459,16 @@ async function manifestHydration(
   });
 }
 
+export async function readManifestWorkspaceDirectory(
+  scope: WorkspaceReadScope,
+  options: WorkspaceDirectoryFilters & { directoryIds?: readonly string[]; search?: string } = {},
+  context: WorkspaceReadContext = createWorkspaceReadContext(),
+  worktreeIds?: readonly string[]
+): Promise<WorkspaceDirectoryRow[]> {
+  if (worktreeIds !== undefined && worktreeIds.length === 0) return [];
+  return manifestDirectory(scope, options, context, worktreeIds);
+}
+
 export async function readWorkspaceDirectory(
   scope: WorkspaceReadScope,
   options: WorkspaceDirectoryFilters & { directoryIds?: readonly string[]; search?: string } = {},
@@ -1418,13 +1476,17 @@ export async function readWorkspaceDirectory(
 ): Promise<WorkspaceDirectoryRow[]> {
   const registry = await resolveRegistry(scope, context);
   const legacyIds = registry.filter(row => row.manifest.length === 0).map(row => row.worktreeId);
-  const legacy =
+  const legacyIdSet = new Set(legacyIds);
+  const legacyRows =
     legacyIds.length === 0
       ? []
       : await readLegacyWorkspaceDirectory(scope, {
           ...options,
           directoryIds: legacyIds,
         });
+  // The legacy family query can include a manifest workspace linked to a legacy seed; manifest
+  // workspaces are owned by the manifest path and must not leak back through the legacy rows.
+  const legacy = legacyRows.filter(row => legacyIdSet.has(row.worktreeId));
   const manifest = await manifestDirectory(scope, options, context);
   const byId = new Map(legacy.map(row => [row.worktreeId, row]));
   for (const row of manifest) byId.set(row.worktreeId, row);
@@ -1440,10 +1502,12 @@ export async function readWorkspaceStackDirectory(
   if (worktreeIds.length === 0) return [];
   const registry = await resolveRegistry(scope, context);
   const legacyIds = registry.filter(row => row.manifest.length === 0).map(row => row.worktreeId);
-  const legacy =
+  const legacyIdSet = new Set(legacyIds);
+  const legacyRows =
     legacyIds.length === 0
       ? []
       : await readLegacyWorkspaceStackDirectory(scope, worktreeIds, options);
+  const legacy = legacyRows.filter(row => legacyIdSet.has(row.worktreeId));
   const manifest = await manifestStackDirectory(scope, worktreeIds, options, context);
   const byId = new Map(legacy.map(row => [row.worktreeId, row]));
   for (const row of manifest) byId.set(row.worktreeId, row);

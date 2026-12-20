@@ -18,7 +18,6 @@ const baseline = [
   'PQC-031 MD5 apps/web/src/lib/cloud-agent/workspace-read-model-queries.ts',
   'PQC-031 MD5 apps/web/src/lib/code-indexing/milvus-storage.ts',
   'PQC-031 MD5 apps/web/src/lib/organizations/sales-demo.ts',
-  `PQC-044 key-size ${widgets}/HomeWidgetStore.kt`,
   `PQC-036 key-size ${widgets}/HomeWidgetUts.kt`,
   'PQC-007 ALB services/github-egress/deploy/aws/template.egress.json',
 ];

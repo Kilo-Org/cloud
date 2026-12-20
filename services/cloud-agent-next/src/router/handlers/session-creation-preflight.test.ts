@@ -726,6 +726,35 @@ describe('session creation preflight', () => {
     }
   );
 
+  it.each(['webhook', 'scheduled'])(
+    'rejects a delegated prepareSession custom mode from a %s parent workspace',
+    async createdOnPlatform => {
+      parentSpawnContextMock.mockResolvedValueOnce({
+        token: 'trusted-parent-model-token',
+        createdOnPlatform,
+      });
+      const authority = {
+        version: 1 as const,
+        ownerId: context.userId,
+        parentSessionId: PARENT_SESSION_ID,
+        organizationId: null,
+        authorizationId: '12345678-1234-4234-8234-123456789abc',
+        expiresAt: Math.floor(Date.now() / 1000) + 24 * 3600,
+      };
+
+      await expect(
+        preflightSessionCreation(
+          request({
+            parentCloudAgentSessionId: PARENT_SESSION_ID,
+            agent: { mode: 'missing-agent', model: 'kilo/test-model' },
+          }),
+          { ...context, cloudAgentAuthority: authority },
+          'prepareSession'
+        )
+      ).rejects.toThrow('does not match any runtimeAgents');
+    }
+  );
+
   it.each([
     {
       name: 'command',

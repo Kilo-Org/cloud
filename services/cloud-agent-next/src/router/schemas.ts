@@ -37,7 +37,8 @@ import {
   RuntimeAgentsSchema,
   RuntimeKiloCommandsSchema,
 } from '../persistence/schemas.js';
-import { AgentModeSchema, AgentVariantSchema, BUILTIN_AGENT_MODES, Limits } from '../schema.js';
+import { AgentModeSchema, AgentVariantSchema, Limits } from '../schema.js';
+import { validateModeForRuntimeAgents } from '../shared/agent-modes.js';
 import { MESSAGE_ID_FORMAT_DESCRIPTION, MESSAGE_ID_PATTERN } from '../session/message-id.js';
 import { SessionMessageCompletionSourceSchema } from '../session/session-message-state.js';
 import {
@@ -123,9 +124,7 @@ export const ModeSlugSchema = z
   .regex(/^[a-z][a-z0-9-]*$/, 'Mode slug must start with a letter');
 
 /** True when the slug is a built-in agent mode (including `custom`). */
-export function isBuiltinMode(slug: string): boolean {
-  return BUILTIN_AGENT_MODES.has(slug);
-}
+export { isBuiltinMode } from '../shared/agent-modes.js';
 
 /** Thinking-effort variant for a model; the shared bound lives in `../schema.js`. */
 export { AgentVariantSchema };
@@ -247,16 +246,12 @@ function validateModeAgainstInlineRuntimeAgents(
   ctx: z.RefinementCtx
 ): void {
   if (data.mode === null || data.mode === undefined) return;
-  if (isBuiltinMode(data.mode)) return;
-  if (data.runtimeAgents !== undefined) {
-    const slugs = new Set(data.runtimeAgents.map(a => a.slug));
-    if (!slugs.has(data.mode)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['mode'],
-        message: `Mode "${data.mode}" is not a built-in slug and does not match any runtimeAgents[].slug in this payload`,
-      });
-    }
+  // Omit the error only when runtimeAgents is absent: the session profile may
+  // still supply the slug, while an explicit payload list must match.
+  if (data.runtimeAgents === undefined) return;
+  const error = validateModeForRuntimeAgents(data.mode, data.runtimeAgents, { scope: 'payload' });
+  if (error) {
+    ctx.addIssue({ code: 'custom', path: ['mode'], message: error });
   }
 }
 
@@ -277,17 +272,11 @@ function validateModeAgainstInlineRuntimeAgentsGrouped(
 ): void {
   const mode = data.agent?.mode;
   if (mode === null || mode === undefined) return;
-  if (isBuiltinMode(mode)) return;
   const runtimeAgents = data.profile?.overrides?.runtimeAgents;
-  if (runtimeAgents !== undefined) {
-    const slugs = new Set(runtimeAgents.map(a => a.slug));
-    if (!slugs.has(mode)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['agent', 'mode'],
-        message: `Mode "${mode}" is not a built-in slug and does not match any runtimeAgents[].slug in this payload`,
-      });
-    }
+  if (runtimeAgents === undefined) return;
+  const error = validateModeForRuntimeAgents(mode, runtimeAgents, { scope: 'payload' });
+  if (error) {
+    ctx.addIssue({ code: 'custom', path: ['agent', 'mode'], message: error });
   }
 }
 

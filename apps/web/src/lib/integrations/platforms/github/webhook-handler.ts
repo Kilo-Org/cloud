@@ -674,13 +674,15 @@ async function processGitHubWebhook(
     }
     state.runtimeAuthorization = 'authorized';
 
-    let rejectedPushParseResult: { error: { issues: unknown } } | null = null;
+    let rejectedPushError:
+      | Extract<ReturnType<typeof PushEventPayloadSchema.safeParse>, { success: false }>['error']
+      | null = null;
     if (eventType === GITHUB_EVENT.PUSH) {
       const parseResult = PushEventPayloadSchema.safeParse(payload);
       if (parseResult.success) {
         return NextResponse.json({ message: 'Event received' }, { status: 200 });
       }
-      rejectedPushParseResult = parseResult;
+      rejectedPushError = parseResult.error;
     } else if (
       eventType !== GITHUB_EVENT.PULL_REQUEST &&
       eventType !== GITHUB_EVENT.PULL_REQUEST_REVIEW &&
@@ -701,12 +703,11 @@ async function processGitHubWebhook(
       return NextResponse.json({ message: 'Event received' }, { status: 200 });
     }
 
-    if (rejectedPushParseResult) {
-      const { error } = rejectedPushParseResult;
-      logExceptInTest(`Invalid push event payload${logSuffix}:`, error);
-      captureException(error, {
+    if (rejectedPushError) {
+      logExceptInTest(`Invalid push event payload${logSuffix}:`, rejectedPushError);
+      captureException(rejectedPushError, {
         tags: { source: `${sentryPrefix}webhook_validation`, event: 'push' },
-        extra: { errors: error.issues },
+        extra: { errors: rejectedPushError.issues },
       });
       return NextResponse.json({ error: 'Invalid push event payload' }, { status: 400 });
     }

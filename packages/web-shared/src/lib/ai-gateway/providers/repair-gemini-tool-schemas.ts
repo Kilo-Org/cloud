@@ -1,4 +1,7 @@
-import { withinSchemaBudget } from '@kilocode/web-shared/lib/ai-gateway/providers/client-schema-budget';
+import {
+  CLIENT_SCHEMA_MAX_DEPTH,
+  CLIENT_SCHEMA_NODE_BUDGET,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/client-schema-budget';
 import {
   forEachChildSchema,
   isRecord,
@@ -63,6 +66,148 @@ const TYPED_KEYWORDS = new Set(Object.values(TYPE_KEYWORDS).flatMap(keywords => 
 // Restricting types to the seven JSON types bounds a repaired node to seven branches.
 function isJsonType(type: unknown): type is JsonType {
   return typeof type === 'string' && Object.hasOwn(TYPE_KEYWORDS, type);
+}
+
+function jsonValuesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((value, index) => jsonValuesEqual(value, b[index]));
+  }
+  if (!isRecord(a) || !isRecord(b)) return false;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  return keys.every(key => Object.hasOwn(b, key) && jsonValuesEqual(a[key], b[key]));
+}
+
+function setJsonProperty(target: Record<string, unknown>, key: string, value: unknown): void {
+  if (key === '__proto__') {
+    Object.defineProperty(target, key, {
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  } else {
+    target[key] = value;
+  }
+}
+
+function cloneJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(cloneJsonValue);
+  if (!isRecord(value)) return value;
+  const clone: Record<string, unknown> = {};
+  for (const [key, child] of Object.entries(value)) {
+    setJsonProperty(clone, key, cloneJsonValue(child));
+  }
+  return clone;
+}
+
+function jsonStringSerializedLength(value: string, limit: number): number {
+  let length = 2;
+  if (length > limit) return -1;
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code === 0x22 || code === 0x5c) {
+      length += 2;
+    } else if (code === 0x08 || code === 0x0c || code === 0x0a || code === 0x0d || code === 0x09) {
+      length += 2;
+    } else if (code < 0x20) {
+      length += 6;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = index + 1 < value.length ? value.charCodeAt(index + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        length += 2;
+        index++;
+      } else {
+        length += 6;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      length += 6;
+    } else {
+      length += 1;
+    }
+    if (length > limit) return -1;
+  }
+  return length;
+}
+
+function jsonValueSerializedLength(value: unknown, limit: number): number {
+  if (value === null) return limit >= 4 ? 4 : -1;
+  if (typeof value === 'string') return jsonStringSerializedLength(value, limit);
+  if (typeof value === 'number') {
+    const length = Number.isFinite(value) ? (Object.is(value, -0) ? 1 : String(value).length) : 4;
+    return length <= limit ? length : -1;
+  }
+  if (typeof value === 'boolean') {
+    const length = value ? 4 : 5;
+    return length <= limit ? length : -1;
+  }
+  if (typeof value !== 'object') return -1;
+  let length = 2;
+  if (length > limit) return -1;
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index++) {
+      if (index > 0) {
+        if (++length > limit) return -1;
+      }
+      const item: unknown = value[index];
+      const itemLength =
+        item === undefined || typeof item === 'function' || typeof item === 'symbol'
+          ? limit - length >= 4
+            ? 4
+            : -1
+          : jsonValueSerializedLength(item, limit - length);
+      if (itemLength < 0) return -1;
+      length += itemLength;
+    }
+    return length;
+  }
+  if (!isRecord(value)) return -1;
+  let first = true;
+  for (const key of Object.keys(value)) {
+    const child = value[key];
+    if (child === undefined || typeof child === 'function' || typeof child === 'symbol') continue;
+    if (!first) {
+      if (++length > limit) return -1;
+    }
+    first = false;
+    const keyLength = jsonStringSerializedLength(key, limit - length);
+    if (keyLength < 0) return -1;
+    length += keyLength + 1;
+    if (length > limit) return -1;
+    const childLength = jsonValueSerializedLength(child, limit - length);
+    if (childLength < 0) return -1;
+    length += childLength;
+  }
+  return length;
+}
+
+function jsonObjectKeysSizeWithin(
+  node: Record<string, unknown>,
+  keys: string[],
+  limit: number
+): number {
+  let length = 2;
+  if (length > limit) return -1;
+  let first = true;
+  for (const key of keys) {
+    const value = node[key];
+    if (value === undefined || typeof value === 'function' || typeof value === 'symbol') continue;
+    if (!first) {
+      if (++length > limit) return -1;
+    }
+    first = false;
+    const keyLength = jsonStringSerializedLength(key, limit - length);
+    if (keyLength < 0) return -1;
+    length += keyLength + 1;
+    if (length > limit) return -1;
+    const valueLength = jsonValueSerializedLength(value, limit - length);
+    if (valueLength < 0) return -1;
+    length += valueLength;
+  }
+  return length;
 }
 
 function matchesType(type: JsonType, value: unknown): boolean {
@@ -207,7 +352,7 @@ function distributeAnyOfSiblings(node: Record<string, unknown>): boolean {
   }
   if (!movesWithoutCopies(node, keys)) return false;
   const conflicts = (anyOf as Record<string, unknown>[]).some(branch =>
-    keys.some(key => key in branch && JSON.stringify(branch[key]) !== JSON.stringify(node[key]))
+    keys.some(key => key in branch && !jsonValuesEqual(branch[key], node[key]))
   );
   if (conflicts) return false;
 
@@ -279,18 +424,40 @@ function spreadTypedAnyOf(node: Record<string, unknown>, budget: { remaining: nu
   const conflicts = anyOf.some(
     branch =>
       'nullable' in branch ||
-      keys.some(key => key in branch && JSON.stringify(branch[key]) !== JSON.stringify(node[key]))
+      keys.some(key => Object.hasOwn(branch, key) && !jsonValuesEqual(branch[key], node[key]))
   );
   if (conflicts) return false;
 
-  const moved = Object.fromEntries(keys.map(key => [key, node[key]]));
+  const branchCount = anyOf.length;
   // Every branch costs at least one character, so an empty `moved` stays bounded.
-  const cost = (JSON.stringify(moved).length + 1) * anyOf.length;
+  const maxMovedSize = Math.floor(budget.remaining / branchCount) - 1;
+  if (maxMovedSize < 0) return false;
+  const movedSize = jsonObjectKeysSizeWithin(node, keys, maxMovedSize);
+  if (movedSize < 0) return false;
+  const cost = (movedSize + 1) * branchCount;
   if (cost > budget.remaining) return false;
   budget.remaining -= cost;
 
+  const transferred = new Set<string>();
   const branches = anyOf.map(branch => {
-    const merged: Record<string, unknown> = { ...structuredClone(moved), ...branch };
+    const merged: Record<string, unknown> = {};
+    for (const key of keys) {
+      if (Object.hasOwn(branch, key)) continue;
+      const value = node[key];
+      if (value !== null && typeof value === 'object') {
+        if (transferred.has(key)) {
+          setJsonProperty(merged, key, cloneJsonValue(value));
+        } else {
+          transferred.add(key);
+          setJsonProperty(merged, key, value);
+        }
+      } else {
+        setJsonProperty(merged, key, value);
+      }
+    }
+    for (const [key, value] of Object.entries(branch)) {
+      setJsonProperty(merged, key, value);
+    }
     spreadTypedAnyOf(merged, budget);
     return merged;
   });
@@ -320,25 +487,81 @@ function addMissingArrayItems(node: Record<string, unknown>): boolean {
  * of nodes rewritten.
  */
 export function repairGeminiJsonSchema(schema: unknown): number {
-  if (!isRecord(schema) || !withinSchemaBudget(schema)) return 0;
+  if (!isRecord(schema)) return 0;
+
+  // Collect the schema nodes while checking the walk bounds, so an over-budget
+  // schema is left untouched and every node is enumerated only once.
+  const nodes: Record<string, unknown>[] = [];
+  const parents: number[] = [];
+  const pending: { node: unknown; depth: number; parent: number }[] = [
+    { node: schema, depth: 0, parent: -1 },
+  ];
+  let visited = 0;
+  let overBudget = false;
+  for (let frame = pending.pop(); frame !== undefined; frame = pending.pop()) {
+    if (!isRecord(frame.node)) continue;
+    if (++visited > CLIENT_SCHEMA_NODE_BUDGET || frame.depth > CLIENT_SCHEMA_MAX_DEPTH) return 0;
+    const index = nodes.length;
+    nodes.push(frame.node);
+    parents.push(frame.parent);
+    const depth = frame.depth + 1;
+    forEachChildSchema(frame.node, child => {
+      if (visited + pending.length >= CLIENT_SCHEMA_NODE_BUDGET) overBudget = true;
+      else pending.push({ node: child, depth, parent: index });
+    });
+    if (overBudget) return 0;
+  }
+
   let repaired = 0;
   const budget = { remaining: SPREAD_COPY_BUDGET };
-  const visit = (node: unknown) => {
-    if (!isRecord(node)) return;
-    forEachChildSchema(node, visit);
-    if (spreadTypedAnyOf(node, budget)) repaired++;
-    if (lowerMixedTypeArray(node)) repaired++;
-    if (distributeAnyOfSiblings(node)) repaired++;
-  };
-  forEachChildSchema(schema, visit);
-  // A separate pass, so that `items` added to a branch does not count as a
-  // conflict when distributing, and the array branches created above get it too.
+  const rewritten = new Set<number>();
+  for (let index = nodes.length - 1; index >= 1; index--) {
+    const node = nodes[index];
+    let changed = false;
+    if (spreadTypedAnyOf(node, budget)) {
+      repaired++;
+      changed = true;
+    }
+    if (lowerMixedTypeArray(node)) {
+      repaired++;
+      changed = true;
+    }
+    if (distributeAnyOfSiblings(node)) {
+      repaired++;
+      changed = true;
+    }
+    if (changed) rewritten.add(index);
+  }
+
+  if (rewritten.size === 0) {
+    for (let index = nodes.length - 1; index >= 1; index--) {
+      if (addMissingArrayItems(nodes[index])) repaired++;
+    }
+    return repaired;
+  }
+
+  // Only re-check missing `items` inside maximal rewritten subtrees; descendants
+  // of branches detached or dropped by a rewrite are never revisited.
+  const inRewrittenSubtree = new Array<boolean>(nodes.length).fill(false);
+  for (let index = 0; index < nodes.length; index++) {
+    const parent = parents[index];
+    inRewrittenSubtree[index] = rewritten.has(index) || (parent >= 0 && inRewrittenSubtree[parent]);
+  }
+  for (let index = nodes.length - 1; index >= 1; index--) {
+    if (inRewrittenSubtree[index]) continue;
+    if (addMissingArrayItems(nodes[index])) repaired++;
+  }
   const addItems = (node: unknown) => {
     if (!isRecord(node)) return;
     forEachChildSchema(node, addItems);
     if (addMissingArrayItems(node)) repaired++;
   };
-  forEachChildSchema(schema, addItems);
+  for (let index = 1; index < nodes.length; index++) {
+    if (!rewritten.has(index)) continue;
+    const parent = parents[index];
+    if (parent >= 0 && inRewrittenSubtree[parent]) continue;
+    addItems(nodes[index]);
+  }
   return repaired;
 }
 

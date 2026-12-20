@@ -8,7 +8,11 @@ import {
   UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
   type RuntimeHandleClaims,
 } from '@kilocode/uts-contracts';
-import { requestUtsLocalCredential, type UtsLocalCredentialsEnv } from './uts-local-credentials.js';
+import {
+  localCredentialIssuer,
+  requestUtsLocalCredential,
+  type UtsLocalCredentialsEnv,
+} from './uts-local-credentials.js';
 import { readCloudAgentNextSecret, type CloudAgentNextSecretsEnv } from './secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
@@ -319,6 +323,38 @@ export function backingTokenGrantScope(
   return admittedIssuer === 'legacy' ? null : grantScope;
 }
 
+export type RuntimeHandleIssuer = 'legacy' | 'uts';
+
+/**
+ * The one runtime-handle issuer resolver. The deployment selector stays authoritative: an invalid
+ * RUNTIME_HANDLE_ISSUER resolves to null even when a session-level issuer is supplied, so issuance,
+ * verification, and denial confirmation fail closed everywhere.
+ */
+export function resolveRuntimeHandleIssuer(
+  deploymentValue: string | undefined,
+  sessionIssuer?: RuntimeHandleIssuer | null
+): RuntimeHandleIssuer | null {
+  const deployment = localCredentialIssuer(deploymentValue);
+  if (deployment === null) return null;
+  return sessionIssuer === undefined ? deployment : sessionIssuer;
+}
+
+export type RuntimeHandleVerificationMethod = 'legacy' | 'uts';
+
+/**
+ * The one legacy-vs-UTS verification policy. UTS-selected sessions verify UTS handles at UTS and
+ * still admit unexpired Worker-signed draining handles; legacy-selected sessions verify only
+ * Worker-signed handles; every null issuer admits nothing.
+ */
+export function runtimeHandleVerificationMethod(
+  issuer: RuntimeHandleIssuer | null,
+  handle: string
+): RuntimeHandleVerificationMethod | null {
+  if (issuer === null) return null;
+  if (isUtsRuntimeHandle(handle)) return issuer === 'uts' ? 'uts' : null;
+  return 'legacy';
+}
+
 /**
  * A UTS handle verifies at UTS; a Worker-signed handle verifies with this Worker's key. Both stay
  * valid until their own expiry, so a wrapper draining through the issuer flip can finish on the
@@ -472,7 +508,27 @@ export async function verifyRuntimeCredentialProxyHandleExpiresAt(
   value: string,
   ctx?: SecretsExecutionContext
 ): Promise<number | null> {
-  if (isUtsRuntimeHandle(value)) {
+  return verifyRuntimeCredentialProxyHandleExpiresAtForIssuer(
+    env,
+    value,
+    isUtsRuntimeHandle(value) ? 'uts' : 'legacy',
+    ctx
+  );
+}
+
+/**
+ * Verifies a handle's tolerated expiry under the shared issuer policy, so an invalid issuer or a
+ * UTS handle selected under legacy admits nothing.
+ */
+export async function verifyRuntimeCredentialProxyHandleExpiresAtForIssuer(
+  env: UtsLocalCredentialsEnv,
+  value: string,
+  issuer: RuntimeHandleIssuer | null,
+  ctx?: SecretsExecutionContext
+): Promise<number | null> {
+  const method = runtimeHandleVerificationMethod(issuer, value);
+  if (method === null) return null;
+  if (method === 'uts') {
     const claims = await verifyUtsRuntimeHandle(env, value, ctx, true);
     return claims === null ? null : claims.exp * 1000;
   }

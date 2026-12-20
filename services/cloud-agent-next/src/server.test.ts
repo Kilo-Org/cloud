@@ -999,6 +999,26 @@ describe('server runtime credential proxy', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('denies handles when the deployment runtime handle issuer is invalid', async () => {
+    const env = Object.assign(createEnv(), { RUNTIME_HANDLE_ISSUER: 'invalid' });
+    const upstream = vi.fn();
+    vi.stubGlobal('fetch', upstream);
+    try {
+      const response = await fetchWorker(
+        new Request('https://worker.test/api/runtime-credential-proxy/provider/models', {
+          headers: { Authorization: `Bearer ${await handle('kilo_proxy', 'agent_proxy')}` },
+        }),
+        env
+      );
+      expect(response.status).toBe(401);
+      expect(env.SANDBOX_SESSION.get).not.toHaveBeenCalled();
+      expect(upstream).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('restores only the bot lease root through the ingest binding without forwarding the bearer', async () => {
     const root = 'ses_12345678901234567890123456';
     const binding = vi

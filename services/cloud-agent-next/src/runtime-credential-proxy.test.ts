@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Buffer } from 'node:buffer';
 import jwt from 'jsonwebtoken';
 import * as localCredentials from './uts-local-credentials.js';
 import {
@@ -7,8 +8,10 @@ import {
   invalidateUtsRuntimeHandleVerificationCache,
   issueRuntimeCredentialProxyHandle,
   matchesRuntimeProxyGrant,
+  resolveRuntimeHandleIssuer,
   RuntimeHandleVerificationUnavailable,
   sameRuntimeProxyGrantFence,
+  runtimeHandleVerificationMethod,
   runtimeProxyGrantSchema,
   runtimeCredentialProxyBaseUrl,
   runtimeCredentialProxyFacadeBaseUrl,
@@ -44,6 +47,34 @@ describe('backingTokenGrantScope', () => {
     expect(backingTokenGrantScope(undefined, 'kilo-gateway:inference')).toBe(
       'kilo-gateway:inference'
     );
+  });
+});
+
+describe('runtime handle issuer policy', () => {
+  const utsHandle = `${Buffer.from(
+    JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' })
+  ).toString('base64url')}.e30.fixture`;
+  const workerHandle = jwt.sign({ sub: 'worker' }, 'secret', { algorithm: 'HS256' });
+
+  it('resolves the deployment issuer and fails closed on an invalid selector', () => {
+    expect(resolveRuntimeHandleIssuer(undefined)).toBe('legacy');
+    expect(resolveRuntimeHandleIssuer('')).toBe('legacy');
+    expect(resolveRuntimeHandleIssuer('legacy')).toBe('legacy');
+    expect(resolveRuntimeHandleIssuer('uts')).toBe('uts');
+    expect(resolveRuntimeHandleIssuer('future')).toBeNull();
+    expect(resolveRuntimeHandleIssuer('future', 'legacy')).toBeNull();
+    expect(resolveRuntimeHandleIssuer('future', 'uts')).toBeNull();
+    expect(resolveRuntimeHandleIssuer(undefined, 'uts')).toBe('uts');
+    expect(resolveRuntimeHandleIssuer('uts', null)).toBeNull();
+  });
+
+  it('maps every issuer and handle shape to one verification method', () => {
+    expect(runtimeHandleVerificationMethod('uts', utsHandle)).toBe('uts');
+    expect(runtimeHandleVerificationMethod('uts', workerHandle)).toBe('legacy');
+    expect(runtimeHandleVerificationMethod('legacy', workerHandle)).toBe('legacy');
+    expect(runtimeHandleVerificationMethod('legacy', utsHandle)).toBeNull();
+    expect(runtimeHandleVerificationMethod(null, workerHandle)).toBeNull();
+    expect(runtimeHandleVerificationMethod(null, utsHandle)).toBeNull();
   });
 });
 

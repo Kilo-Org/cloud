@@ -13,7 +13,11 @@ import { z } from 'zod';
 import { getPgDb } from './db/pg.js';
 import { readRuntimeCredentialProxyGrant } from './sandbox-session/session-rpc.js';
 import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
-import { verifyRuntimeCredentialProxyHandle } from './runtime-credential-proxy.js';
+import {
+  resolveRuntimeHandleIssuer,
+  runtimeHandleVerificationMethod,
+  verifyRuntimeCredentialProxyHandle,
+} from './runtime-credential-proxy.js';
 import { parseRuntimeProxyOriginProof } from './runtime-credential-proxy-origin.js';
 import { checkOwnedHistoryLineage } from './control-plane/session/history-lineage.js';
 import type { Env } from './types.js';
@@ -161,7 +165,11 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
     try {
       return await withTimeout(
         (async () => {
-          const claims = await verifyRuntimeCredentialProxyHandle(this.env, handle, this.ctx);
+          const issuer = resolveRuntimeHandleIssuer(this.env.RUNTIME_HANDLE_ISSUER);
+          const claims =
+            runtimeHandleVerificationMethod(issuer, handle) === null
+              ? null
+              : await verifyRuntimeCredentialProxyHandle(this.env, handle, this.ctx);
           if (!claims) return deny('invalid_handle');
           const deadlineAt = Date.now() + 4_000;
           const credential = await withCallScope({ deadlineAt }, () =>
@@ -223,8 +231,11 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
     if (!parsed.success) return null;
     const { handle, sessionID } = parsed.data;
     const originProof = parseRuntimeProxyOriginProof(parsed.data.originProof);
-    const claims = await trace.run('credential_verification', () =>
-      verifyRuntimeCredentialProxyHandle(this.env, handle, this.ctx)
+    const issuer = resolveRuntimeHandleIssuer(this.env.RUNTIME_HANDLE_ISSUER);
+    const claims = await trace.run('credential_verification', async () =>
+      runtimeHandleVerificationMethod(issuer, handle) === null
+        ? null
+        : await verifyRuntimeCredentialProxyHandle(this.env, handle, this.ctx)
     );
     if (!claims) return null;
     const credential = await trace.run('grant_resolution', async () => {

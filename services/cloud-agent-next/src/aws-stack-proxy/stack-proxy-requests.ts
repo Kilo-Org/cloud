@@ -16,7 +16,11 @@ import type {
   AwsNetworkSecretRequest,
 } from '../egress/aws-network-secret-admission.js';
 import { logger } from '../logger.js';
-import { verifyRuntimeCredentialProxyHandle } from '../runtime-credential-proxy.js';
+import {
+  resolveRuntimeHandleIssuer,
+  runtimeHandleVerificationMethod,
+  verifyRuntimeCredentialProxyHandle,
+} from '../runtime-credential-proxy.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import { redeemScmCapabilityHeaders } from '../scm-broker/managed-forwarding.js';
 import { gitTokenRpcAuth } from '../services/git-token-rpc-auth.js';
@@ -268,6 +272,10 @@ async function answerGitSign(
   // A malformed commit or a tag object must cost no session read and no quota.
   const validation = validateGitCommitForSigning(commitBytes);
   if (!validation.ok) return deny(400, validation.reason);
+  const issuer = resolveRuntimeHandleIssuer(env.RUNTIME_HANDLE_ISSUER);
+  if (runtimeHandleVerificationMethod(issuer, message.handle) === null) {
+    return deny(401, 'handle_invalid');
+  }
   let claims;
   try {
     claims = await verifyRuntimeCredentialProxyHandle(env, message.handle, ctx);

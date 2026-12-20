@@ -14,7 +14,6 @@ import { appRouter } from './router.js';
 import type { Env, TRPCContext } from './types.js';
 import type { HonoContext } from './hono-context.js';
 import { logger, withLogTags } from './logger.js';
-import { localCredentialIssuer } from './uts-local-credentials.js';
 import { validateStreamTicket, STREAM_TICKET_AUDIENCE } from './auth.js';
 import { validateKiloToken } from './validate-kilo-token.js';
 import { readCloudAgentNextSecret, readOptionalCloudAgentNextSecret } from './secrets.js';
@@ -84,8 +83,10 @@ import { registerControlLogRoutes } from './sandbox-control/log-routes.js';
 import { registerWorkspaceArtifactRoutes } from './sandbox-control/workspace-artifact-routes.js';
 import { registerEnvironmentBuildRoutes } from './environment-build/routes.js';
 import {
+  resolveRuntimeHandleIssuer,
   runtimeCredentialProxyFacadeBaseUrl,
   runtimeCredentialProxyUpstream,
+  runtimeHandleVerificationMethod,
   type RuntimeProxyHandleClaims,
   verifyRuntimeCredentialProxyHandle,
   isUtsRuntimeHandle,
@@ -751,9 +752,11 @@ async function verifyRuntimeProxyIngress(
   handle: string,
   facadeBase: string | null
 ) {
+  const issuer = resolveRuntimeHandleIssuer(c.env.RUNTIME_HANDLE_ISSUER);
+  const method = runtimeHandleVerificationMethod(issuer, handle);
+  if (method === null) return c.text('Unauthorized', 401);
   if (
-    localCredentialIssuer(c.env.RUNTIME_HANDLE_ISSUER) === 'uts' &&
-    isUtsRuntimeHandle(handle) &&
+    method === 'uts' &&
     (!facadeBase || new URL(c.req.url).origin !== new URL(facadeBase).origin)
   ) {
     return c.text('Unauthorized', 401);

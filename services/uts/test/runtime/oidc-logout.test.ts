@@ -7,11 +7,6 @@ import {
 import { createLocalJWKSet, decodeJwt, decodeProtectedHeader, jwtVerify } from 'jose';
 import { describe, expect, it } from 'vitest';
 import { getSignerStub } from '../../src/dos/stubs';
-import {
-  type BackchannelFetcher,
-  backchannelLogoutUriProblem,
-  deliverBackchannelLogout,
-} from '../../src/oauth/backchannel-logout';
 import { handleOAuthRequest, type OAuthDeps } from '../../src/oauth/routes';
 import type { PublishOutcome } from '../../src/revocation/publish';
 import type { ThirdPartyClients } from '../../src/third-party/clients';
@@ -27,9 +22,9 @@ import { claims, fixtureRpcAuth, keySet } from './support';
 import { config, env } from './test-env';
 
 /**
- * OIDC RP-Initiated Logout 1.0 (`/logout`) and Back-Channel Logout 1.0 (the Logout Token and its
- * delivery) against the real signer objects and key-set shards of the test pool, with recording
- * stores in place of the identity store.
+ * OIDC RP-Initiated Logout 1.0 (`/logout`) and Logout Token signing against the real signer
+ * objects and key-set shards of the test pool, with recording stores in place of the identity
+ * store.
  */
 
 const ISSUER = config.endpoints.issuer;
@@ -359,7 +354,6 @@ describe('OIDC RP-Initiated Logout: /logout', () => {
 describe('OIDC Back-Channel Logout', () => {
   const nowSeconds = () => Math.floor(Date.now() / 1000);
   const input = {
-    uri: 'https://client.example.com/backchannel',
     clientId: CLIENT_ID,
     subject: ACCOUNT,
     sid: FAMILY,
@@ -386,30 +380,12 @@ describe('OIDC Back-Channel Logout', () => {
     expect(logoutTokenClaims(config, { ...input, sid: '' }, iat)).toBeNull();
   });
 
-  it('signs a logout+jwt and POSTs it as a form to the back-channel URI', async () => {
-    const posts: { url: string; init: RequestInit }[] = [];
-    const fetcher: BackchannelFetcher = async (url, init) => {
-      posts.push({ url, init });
-      return new Response(null, { status: 200 });
-    };
-    const outcome = await deliverBackchannelLogout(input, {
-      config,
-      sign: logoutTokenSignerAccess(env, config),
-      fetcher,
-      nowSeconds: nowSeconds(),
-    });
-    expect(outcome).toEqual({ status: 'delivered' });
-    expect(posts).toHaveLength(1);
-    const [post] = posts;
-    expect(post?.url).toBe(input.uri);
-    expect(post?.init).toMatchObject({
-      method: 'POST',
-      redirect: 'manual',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    });
-    const body = new URLSearchParams(typeof post?.init.body === 'string' ? post.init.body : '');
-    expect([...body.keys()]).toEqual(['logout_token']);
-    const token = body.get('logout_token') ?? '';
+  it('signs a logout+jwt with the Logout Token claims', async () => {
+    const logout = logoutTokenClaims(config, input, nowSeconds());
+    if (logout === null) throw new Error('no logout claims');
+    const signed = await logoutTokenSignerAccess(env, config)(logout);
+    if (signed.status !== 'signed') throw new Error(`signing failed: ${signed.status}`);
+    const token = signed.token;
     expect(decodeProtectedHeader(token)).toMatchObject({ alg: 'EdDSA', typ: 'logout+jwt' });
     const { payload } = await jwtVerify(token, createLocalJWKSet(await keySet()), {
       issuer: ISSUER,
@@ -423,83 +399,6 @@ describe('OIDC Back-Channel Logout', () => {
       events: { [OIDC_BACKCHANNEL_LOGOUT_EVENT]: {} },
     });
     expect(payload).not.toHaveProperty('nonce');
-  });
-
-  it('refuses a back-channel URI UTS must not call, before signing or fetching', async () => {
-    for (const uri of [
-      'http://client.example.com/backchannel',
-      'https://127.0.0.1/backchannel',
-      'https://[::1]/backchannel',
-      'https://localhost/backchannel',
-      'https://intranet/backchannel',
-      'https://service.internal/backchannel',
-      'https://uts.kiloapps.io/backchannel',
-      'https://client.example.com:8443/backchannel',
-      'https://userinfo@client.example.com/backchannel',
-      'https://client.example.com/backchannel#fragment',
-      'https://CLIENT.example.com/backchannel',
-      `https://client.example.com/${'a'.repeat(2048)}`,
-      'not a url',
-    ]) {
-      expect(backchannelLogoutUriProblem(uri), uri).not.toBeNull();
-      expect(
-        await deliverBackchannelLogout(
-          { ...input, uri },
-          {
-            config,
-            sign: async () => {
-              throw new Error('unexpected sign');
-            },
-            fetcher: async () => {
-              throw new Error('unexpected fetch');
-            },
-            nowSeconds: nowSeconds(),
-          }
-        ),
-        uri
-      ).toMatchObject({ status: 'refused' });
-    }
-    expect(backchannelLogoutUriProblem('https://client.example.com/backchannel?tenant=1')).toBe(
-      null
-    );
-  });
-
-  it('reports a relying party that refuses, redirects, fails or does not answer', async () => {
-    const deliver = (fetcher: BackchannelFetcher) =>
-      deliverBackchannelLogout(input, {
-        config,
-        sign: logoutTokenSignerAccess(env, config),
-        fetcher,
-        nowSeconds: nowSeconds(),
-      });
-    const answering =
-      (status: number): BackchannelFetcher =>
-      async () =>
-        new Response(null, { status });
-    expect(await deliver(answering(204))).toEqual({ status: 'delivered' });
-    expect(await deliver(answering(400))).toEqual({ status: 'refused', reason: 'status 400' });
-    expect(await deliver(answering(302))).toEqual({ status: 'refused', reason: 'status 302' });
-    expect(await deliver(answering(503))).toEqual({ status: 'unavailable', reason: 'status 503' });
-    expect(await deliver(answering(429))).toEqual({ status: 'unavailable', reason: 'status 429' });
-    expect(
-      await deliver(async () => {
-        throw new TypeError('network down');
-      })
-    ).toEqual({ status: 'unavailable', reason: 'fetch failed or timed out' });
-  });
-
-  it('answers a signer that rejects as unavailable, without fetching', async () => {
-    const outcome = await deliverBackchannelLogout(input, {
-      config,
-      sign: async () => {
-        throw new Error('signer object reset');
-      },
-      fetcher: async () => {
-        throw new Error('unexpected fetch');
-      },
-      nowSeconds: nowSeconds(),
-    });
-    expect(outcome).toEqual({ status: 'unavailable', reason: 'signer unavailable' });
   });
 
   it('keeps Logout Token signing disjoint from access tokens and ID tokens', async () => {

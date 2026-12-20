@@ -921,6 +921,33 @@ it('fences a pending mailbox before import without permitting a duplicate or an 
   });
 });
 
+it('does not treat the subject’s own email sign-in method as a conflict on an unconfirmed move', async () => {
+  const original = snapshot();
+  original.verified_identities.push({
+    provider: 'email',
+    provider_subject: original.primary_email,
+    verified_email: original.primary_email,
+    workos_connection_id: null,
+    linked_at: '2025-01-02T03:04:05Z',
+  });
+  expect(await receive(original)).toEqual({ outcome: 'imported' });
+  expect(
+    await subjects.syncPrimaryEmail({
+      ...caller,
+      actor,
+      operationId: randomUUID(),
+      subject: original.app_user_id,
+      sourceVersion: 5,
+      primaryEmail: original.primary_email,
+      move: 'unconfirmed',
+    })
+  ).toMatchObject({
+    outcome: 'already_applied',
+    mailboxMove: 'unconfirmed',
+    mailboxAction: 'confirm_with_existing_method',
+  });
+});
+
 it('protects an absent reservation from ordinary moves', async () => {
   const imported = snapshot();
   expect(await receive(imported)).toEqual({ outcome: 'imported' });

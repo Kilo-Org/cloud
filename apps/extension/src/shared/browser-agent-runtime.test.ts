@@ -674,6 +674,27 @@ describe('agent browser calls', () => {
     expect(cdp.commands()).not.toContain('Accessibility.getFullAXTree');
   });
 
+  it('reads the tab frame tree once in preflight for an agent act call', async () => {
+    const { cdp, runtime } = await createHarness();
+
+    const outcome = await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    });
+
+    expect(outcome.kind).toBe('result');
+    const commands = cdp.commands();
+    const dispatch = commands.indexOf('Input.dispatchMouseEvent');
+
+    expect(dispatch).toBeGreaterThan(-1);
+    expect(
+      commands.slice(0, dispatch).filter(method => method === 'Page.getFrameTree')
+    ).toHaveLength(1);
+  });
+
   it('withholds an iframe origin from the snapshot and reports it', async () => {
     const { runtime } = await createHarness();
 

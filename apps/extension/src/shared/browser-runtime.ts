@@ -4416,7 +4416,7 @@ export const createBrowserRuntime = ({
                 consumeStepToken: (token, binding) => tokens.take(token, [binding]),
                 // The page cannot report its frames while a dialog blocks it, so the answer is judged against the frame that opened the dialog: its handler resumes there.
                 ...(openDialog === undefined
-                  ? {}
+                  ? { readFrames }
                   : { readFrames: () => dialogFrameInventory(tabId, openDialog) }),
                 readWebMcpTools: session.discoverWebMcpTools,
                 session,

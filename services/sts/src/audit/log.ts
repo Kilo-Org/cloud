@@ -25,7 +25,7 @@ import {
 } from '../constants';
 import { auditEvent } from '../db/audit-tables';
 import { bundleDeliveredKey } from '../db/bundle-schema';
-import { isValidatedAuditEvent } from './events';
+import { BUNDLE_DELIVERED_EVENT_TYPE, isValidatedAuditEvent } from './events';
 
 /** KV key: every audit row at or below this sequence is indexed in `bundle_delivered_key`. */
 export const BUNDLE_DELIVERED_KEY_CHECKPOINT = 'bundle-delivered-key-index-v1-through-seq';
@@ -77,7 +77,7 @@ export function bundleDeliveredKeyValuesJson(
  * rather than swallow it as zero hits.
  */
 export function projectBundleDeliveredKeys(event: AuditEvent): Array<BundleDeliveredKeyProjection> {
-  if (event.type !== 'ai.kilo.sts.bundle.delivered') return [];
+  if (event.type !== BUNDLE_DELIVERED_EVENT_TYPE) return [];
   const attributes: unknown = event.data?.attributes;
   if (typeof attributes !== 'object' || attributes === null || Array.isArray(attributes)) {
     throw new Error('malformed bundle.delivered audit attributes');
@@ -597,7 +597,7 @@ export class AuditLog {
     const capped = rows.length > 5_000;
     for (const row of rows) {
       if (row.seq > watermark) unrelayedCount += 1;
-      if (capped || row.event.type !== 'ai.kilo.sts.bundle.delivered') continue;
+      if (capped || row.event.type !== BUNDLE_DELIVERED_EVENT_TYPE) continue;
       try {
         const projected = projectBundleDeliveredKeys(row.event);
         if (

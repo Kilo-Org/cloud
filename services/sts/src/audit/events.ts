@@ -42,6 +42,9 @@ export function stsSource(environment: StsEnvironment): string {
   return `kilo:sts:${environment}`;
 }
 
+/** The audit event type of one delivered bundle, shared by producers and delete-gate queries. */
+export const BUNDLE_DELIVERED_EVENT_TYPE = 'ai.kilo.sts.bundle.delivered';
+
 const validatedAuditEvents = new WeakSet<AuditEvent>();
 
 export function isValidatedAuditEvent(event: AuditEvent): boolean {
@@ -83,7 +86,7 @@ export function bundleDeliveredEvent(input: {
   /** The GitHub run a CI caller's verified token names; per-run claims appear on no refusal row. */
   run: GithubRun | null;
 }): AuditEvent {
-  return stsEvent(input.environment, 'ai.kilo.sts.bundle.delivered', {
+  return stsEvent(input.environment, BUNDLE_DELIVERED_EVENT_TYPE, {
     classUid: OCSF_CLASS.apiActivity,
     activityId: OCSF_API_ACTIVITY.read,
     outcome: 'success',

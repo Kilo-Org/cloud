@@ -1,9 +1,12 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
+import { randomUUID } from 'node:crypto';
 import { Client, db } from '@kilocode/web-shared/lib/drizzle';
 import { computeDatabaseUrl } from '@kilocode/db';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { agent_configs, kilocode_users } from '@kilocode/db/schema';
+import { agent_configs, kilocode_users, work_grant_root_retirements } from '@kilocode/db/schema';
+import type { ReviewWorkGrantConsent } from '@/lib/code-reviews/work-grant-consent';
 import { and, eq } from 'drizzle-orm';
+import type { PreEnrolledWorkGrants, WorkGrantTarget } from './unattended-work-grants';
 
 import {
   resetCodeReviewConfigForOwner,
@@ -254,6 +257,42 @@ describe('upsertAgentConfigForOwner code-review exclusion preservation', () => {
       })
     );
   });
+});
+
+it('returns no row and retires pre-enrolled grants when enabling a missing config', async () => {
+  const user = await insertTestUser();
+  const owner = { type: 'user' as const, id: user.id };
+  const target = `review-installation:${randomUUID()}` as WorkGrantTarget;
+  const grantId = randomUUID();
+  const preEnrolled: PreEnrolledWorkGrants = new Map([
+    [target, { id: grantId, authorizer: user.id }],
+  ]);
+  const consent: ReviewWorkGrantConsent = Object.assign(async () => async () => [], {
+    prepare: async () => ({
+      preEnrolled,
+      enroll: async () => {},
+    }),
+  });
+  const fetchSpy = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(new Response(null, { status: 503 }));
+  try {
+    const result = await setAgentEnabledForOwner(owner, 'code_review', 'github', true, consent);
+    expect(result.id).toBeUndefined();
+    expect(result.predecessor).toBeUndefined();
+    expect(
+      await db.query.work_grant_root_retirements.findFirst({
+        where: eq(work_grant_root_retirements.grant_id, grantId),
+      })
+    ).toMatchObject({ grant_id: grantId, target, authorizer_id: user.id });
+  } finally {
+    fetchSpy.mockRestore();
+    await db
+      .delete(work_grant_root_retirements)
+      .where(eq(work_grant_root_retirements.grant_id, grantId));
+    await db.delete(agent_configs).where(eq(agent_configs.owned_by_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
 });
 
 it('cannot reuse a GitLab project grant revision after removing a project or turning reviews off', async () => {

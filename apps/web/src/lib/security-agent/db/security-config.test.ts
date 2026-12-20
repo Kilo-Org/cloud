@@ -40,6 +40,7 @@ import type * as securityConfigModule from './security-config';
 import type * as workGrantModule from '@/lib/agent-config/db/unattended-work-grants';
 
 let drainPendingWorkGrantRevocations: typeof workGrantModule.drainPendingWorkGrantRevocations;
+let enrollWorkGrants: typeof workGrantModule.enrollWorkGrants;
 
 let saveSecurityAgentConfigWithRevision: typeof securityConfigModule.saveSecurityAgentConfigWithRevision;
 let setSecurityAgentEnabled: typeof securityConfigModule.setSecurityAgentEnabled;
@@ -47,7 +48,7 @@ let setSecurityAgentEnabled: typeof securityConfigModule.setSecurityAgentEnabled
 beforeAll(async () => {
   ({ saveSecurityAgentConfigWithRevision, setSecurityAgentEnabled } =
     await import('./security-config'));
-  ({ drainPendingWorkGrantRevocations } =
+  ({ drainPendingWorkGrantRevocations, enrollWorkGrants } =
     await import('@/lib/agent-config/db/unattended-work-grants'));
 });
 
@@ -109,6 +110,89 @@ it('rolls back enablement when the issuer refuses enrollment', async () => {
     })
   ).rejects.toThrow('Issuer refused work enrollment');
   expect(await readEnabled()).toBeNull();
+});
+
+it('enrolls outside the transaction and retires the grant when the transaction rejects', async () => {
+  const grantId = randomUUID();
+  const enrollmentTransactions: unknown[] = [];
+  const fetch = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(new Response(null, { status: 503 }));
+  try {
+    await expect(
+      saveSecurityAgentConfigWithRevision({
+        owner: owner(),
+        config: { auto_analysis_enabled: true },
+        isEnabled: true,
+        createdBy: user.id,
+        expectedRevision: 7,
+        workGrant: {
+          enroll: async (_target, tx) => {
+            enrollmentTransactions.push(tx);
+            return { id: grantId, authorizer: user.id };
+          },
+          integration: async () => randomUUID(),
+        },
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+    expect(enrollmentTransactions).toEqual([undefined]);
+    expect(
+      await db.query.work_grant_root_retirements.findFirst({
+        where: eq(work_grant_root_retirements.grant_id, grantId),
+      })
+    ).toMatchObject({
+      grant_id: grantId,
+      target: expect.stringMatching(/^security-config:/),
+      authorizer_id: user.id,
+    });
+    expect(fetch).toHaveBeenCalledWith(
+      'http://127.0.0.1:9417/internal/work-grants/revoke',
+      expect.anything()
+    );
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
+it('records and publishes retirements for fulfilled grants when a batch enrollment fails', async () => {
+  const grantId = randomUUID();
+  const retiredTarget = `review-installation:${randomUUID()}` as `review-installation:${string}`;
+  const failedTarget = `review-installation:${randomUUID()}` as `review-installation:${string}`;
+  let recordedBeforeRevoke = false;
+  const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+    if (typeof init?.body !== 'string') throw new Error('Expected a JSON body');
+    const body = JSON.parse(init.body) as { grant_id: string };
+    const row = await db.query.work_grant_root_retirements.findFirst({
+      where: eq(work_grant_root_retirements.grant_id, body.grant_id),
+    });
+    recordedBeforeRevoke = row?.grant_id === grantId;
+    return new Response(null, { status: 204 });
+  });
+  try {
+    await expect(
+      enrollWorkGrants(
+        async candidate => {
+          if (candidate === failedTarget) throw new Error('Enrollment refused');
+          return { id: grantId, authorizer: user.id };
+        },
+        [retiredTarget, failedTarget]
+      )
+    ).rejects.toThrow('Enrollment refused');
+    expect(recordedBeforeRevoke).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledWith(
+      'http://127.0.0.1:9417/internal/work-grants/revoke',
+      expect.objectContaining({ method: 'POST' })
+    );
+    expect(
+      await db.query.work_grant_root_retirements.findFirst({
+        where: eq(work_grant_root_retirements.grant_id, grantId),
+      })
+    ).toBeUndefined();
+  } finally {
+    fetch.mockRestore();
+  }
 });
 
 it('retires old authority before sending revoke, retries failure, and enrolls a fresh root', async () => {

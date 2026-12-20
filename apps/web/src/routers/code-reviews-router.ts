@@ -484,6 +484,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
           // consent and never recompute it.
           let settlement: DeferredWorkGrantSettlement = { outcome: 'none', retirements: [] };
           const settleAndThrow = async (error: unknown): Promise<never> => {
+            await writtenConfigRow?.discardPreEnrolledWorkGrants();
             await settleFailedCodeReviewWrite({
               owner,
               platform,
@@ -525,6 +526,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
             }
           }
           if (settlement.outcome === 'superseded') {
+            await writtenConfigRow?.discardPreEnrolledWorkGrants();
             throw new TRPCError({
               code: 'CONFLICT',
               message: 'Code review settings were changed by a newer save. Reload and try again.',
@@ -805,6 +807,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
           // short-circuit consent and never recompute it.
           let settlement: DeferredWorkGrantSettlement = { outcome: 'none', retirements: [] };
           const settleAndThrow = async (error: unknown): Promise<never> => {
+            await writtenConfigRow?.discardPreEnrolledWorkGrants();
             await settleFailedCodeReviewWrite({
               owner,
               platform,
@@ -852,6 +855,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
             }
           }
           if (settlement.outcome === 'superseded') {
+            await writtenConfigRow?.discardPreEnrolledWorkGrants();
             throw new TRPCError({
               code: 'CONFLICT',
               message: 'Code review settings were changed by a newer save. Reload and try again.',

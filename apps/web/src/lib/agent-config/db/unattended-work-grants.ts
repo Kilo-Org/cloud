@@ -28,7 +28,11 @@ import {
   WorkGrantRootRevokeSchema,
   type WorkflowGrantRequest,
 } from '@kilocode/uts-contracts';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  db,
+  type DrizzleConnection,
+  type DrizzleTransaction,
+} from '@kilocode/web-shared/lib/drizzle';
 import { stsCallerToken, stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
@@ -59,12 +63,142 @@ const workScopes = {
   ],
 } satisfies Record<Purpose, WorkflowGrantRequest['scopes']>;
 
-type Target = z.infer<typeof WorkGrantRootRevokeSchema>['target'];
+export type WorkGrantTarget = z.infer<typeof WorkGrantRootRevokeSchema>['target'];
+export type EnrolledWorkGrant = { id: string; authorizer: string };
+export type PreEnrolledWorkGrants = Map<WorkGrantTarget, EnrolledWorkGrant>;
 export type EnrollWorkGrant = (
-  target: Target,
-  tx: DrizzleTransaction
-) => Promise<{ id: string; authorizer: string }>;
-export type DesiredWorkGrant = { target: Target; integrationId: string; authorize: boolean };
+  target: WorkGrantTarget,
+  tx?: DrizzleTransaction
+) => Promise<EnrolledWorkGrant>;
+export type DesiredWorkGrant = {
+  target: WorkGrantTarget;
+  integrationId: string;
+  authorize: boolean;
+};
+
+export class MissingPreEnrolledWorkGrantsError extends Error {
+  constructor(readonly targets: readonly WorkGrantTarget[]) {
+    super(`Work grants were not pre-enrolled for: ${targets.join(', ')}`);
+    this.name = 'MissingPreEnrolledWorkGrantsError';
+  }
+}
+
+/**
+ * Signals that a caller-owned transaction found work grants that were not pre-enrolled. The
+ * transaction must roll back; the caller enrolls the missing grants outside any transaction
+ * (`enroll`) and retries the transaction once.
+ */
+export class RetryableWorkGrantEnrollmentError extends MissingPreEnrolledWorkGrantsError {
+  constructor(
+    targets: readonly WorkGrantTarget[],
+    readonly enroll: () => Promise<void>
+  ) {
+    super(targets);
+    this.name = 'RetryableWorkGrantEnrollmentError';
+  }
+}
+
+function workGrantRetirement(
+  target: WorkGrantTarget,
+  grant: EnrolledWorkGrant
+): WorkGrantRetirement {
+  return { grant_id: grant.id, target, authorizer_id: grant.authorizer };
+}
+
+export function unusedPreEnrolledWorkGrants(
+  preEnrolled: PreEnrolledWorkGrants,
+  used: ReadonlySet<WorkGrantTarget>
+): WorkGrantRetirement[] {
+  const retirements: WorkGrantRetirement[] = [];
+  for (const [target, grant] of preEnrolled) {
+    if (!used.has(target)) retirements.push(workGrantRetirement(target, grant));
+  }
+  return retirements;
+}
+
+export async function recordWorkGrantRetirements(
+  retirements: readonly WorkGrantRetirement[]
+): Promise<void> {
+  if (!retirements.length) return;
+  await db
+    .insert(work_grant_root_retirements)
+    .values([...retirements])
+    .onConflictDoNothing();
+}
+
+async function publishUnusedWorkGrantRetirements(
+  retirements: readonly WorkGrantRetirement[]
+): Promise<void> {
+  if (!retirements.length) return;
+  try {
+    await recordWorkGrantRetirements(retirements);
+  } catch (error) {
+    console.warn('Could not record unused pre-enrolled work-grant retirements', error);
+  }
+  try {
+    await publishWorkGrantRetirements(retirements);
+  } catch (error) {
+    console.warn('Could not publish unused pre-enrolled work-grant retirements', error);
+  }
+}
+
+export async function enrollWorkGrants(
+  enroll: EnrollWorkGrant,
+  targets: readonly WorkGrantTarget[]
+): Promise<PreEnrolledWorkGrants> {
+  const unique = [...new Set(targets)];
+  const settled = await Promise.allSettled(
+    unique.map(async target => ({ target, grant: await enroll(target) }))
+  );
+  const enrolled: PreEnrolledWorkGrants = new Map();
+  let firstFailure: PromiseRejectedResult | undefined;
+  for (const result of settled) {
+    if (result.status === 'fulfilled') {
+      enrolled.set(result.value.target, result.value.grant);
+    } else {
+      firstFailure ??= result;
+    }
+  }
+  if (firstFailure) {
+    await publishUnusedWorkGrantRetirements(unusedPreEnrolledWorkGrants(enrolled, new Set()));
+    throw firstFailure.reason;
+  }
+  return enrolled;
+}
+
+export async function addPreEnrolledWorkGrants(
+  enroll: EnrollWorkGrant,
+  preEnrolled: PreEnrolledWorkGrants,
+  targets: readonly WorkGrantTarget[]
+): Promise<void> {
+  const added = await enrollWorkGrants(enroll, targets);
+  for (const [target, grant] of added) preEnrolled.set(target, grant);
+}
+
+export async function retireUnusedWorkGrants(
+  preEnrolled: PreEnrolledWorkGrants,
+  used: ReadonlySet<WorkGrantTarget>
+): Promise<void> {
+  await publishUnusedWorkGrantRetirements(unusedPreEnrolledWorkGrants(preEnrolled, used));
+}
+
+export async function committedPreEnrolledTargets(
+  tx: Pick<DrizzleConnection, 'select'>,
+  configId: string,
+  preEnrolled: PreEnrolledWorkGrants
+): Promise<Set<WorkGrantTarget>> {
+  const used = new Set<WorkGrantTarget>();
+  if (preEnrolled.size === 0) return used;
+  const [row] = await tx
+    .select({ state: agent_configs.runtime_state })
+    .from(agent_configs)
+    .where(eq(agent_configs.id, configId));
+  const active = workGrantRuntimeSchema.parse(row?.state ?? {})[activeKey];
+  for (const [target, grant] of preEnrolled) {
+    if (active[target] === grant.id) used.add(target);
+  }
+  return used;
+}
 
 function unavailable() {
   return new TRPCError({
@@ -137,14 +271,15 @@ export function workGrantEnrollment(
   };
 }
 
-export async function lockWorkGrantIntegration(
-  tx: DrizzleTransaction,
+async function readWorkGrantIntegration(
+  connection: DrizzleConnection,
   integrationId: string,
   owner: { type: 'user' | 'org'; id: string },
   platform: string,
-  purpose: Purpose
+  purpose: Purpose,
+  lock: boolean
 ) {
-  const [integration] = await tx
+  const query = connection
     .select()
     .from(platform_integrations)
     .where(
@@ -159,12 +294,12 @@ export async function lockWorkGrantIntegration(
           ? eq(platform_integrations.owned_by_organization_id, owner.id)
           : eq(platform_integrations.owned_by_user_id, owner.id)
       )
-    )
-    .for('update');
+    );
+  const [integration] = lock ? await query.for('update') : await query;
   if (!integration || platform !== 'github') return integration ?? null;
 
   // After a lock wait, a new statement sees the repository snapshot committed by the writer.
-  const [canonical] = await tx
+  const [canonical] = await connection
     .select({ repositories: github_app_installations.repositories })
     .from(platform_integrations)
     .innerJoin(
@@ -187,14 +322,41 @@ export async function lockWorkGrantIntegration(
   return canonical ? { ...integration, repositories: canonical.repositories } : null;
 }
 
+export async function lockWorkGrantIntegration(
+  tx: DrizzleTransaction,
+  integrationId: string,
+  owner: { type: 'user' | 'org'; id: string },
+  platform: string,
+  purpose: Purpose
+) {
+  return readWorkGrantIntegration(tx, integrationId, owner, platform, purpose, true);
+}
+
+/** Unlocked preflight read used only to pre-enroll grants before a transaction. */
+export async function previewWorkGrantIntegration(
+  connection: DrizzleConnection,
+  integrationId: string,
+  owner: { type: 'user' | 'org'; id: string },
+  platform: string,
+  purpose: Purpose
+) {
+  return readWorkGrantIntegration(connection, integrationId, owner, platform, purpose, false);
+}
+
 /** Reconcile only the caller's root family while holding the row lock. */
 export async function reconcileWorkGrants(
   tx: DrizzleTransaction,
   configId: string,
   family: 'security-config:' | 'review-installation:',
   desired: readonly DesiredWorkGrant[],
-  enroll?: EnrollWorkGrant
+  enroll?: EnrollWorkGrant | PreEnrolledWorkGrants
 ): Promise<WorkGrantRetirement[]> {
+  if (enroll && typeof enroll !== 'function') {
+    const missing = desired
+      .filter(root => root.authorize && !enroll.has(root.target))
+      .map(root => root.target);
+    if (missing.length) throw new MissingPreEnrolledWorkGrantsError(missing);
+  }
   const [row] = await tx
     .select({ state: agent_configs.runtime_state })
     .from(agent_configs)
@@ -217,7 +379,9 @@ export async function reconcileWorkGrants(
   if (enroll) {
     for (const root of desired) {
       if (!root.authorize) continue;
-      const opened = await enroll(root.target, tx);
+      const opened =
+        typeof enroll === 'function' ? await enroll(root.target, tx) : enroll.get(root.target);
+      if (!opened) throw new MissingPreEnrolledWorkGrantsError([root.target]);
       active[root.target] = opened.id;
       state[integrationsKey][root.target] = root.integrationId;
       state[authorizersKey][root.target] = opened.authorizer;

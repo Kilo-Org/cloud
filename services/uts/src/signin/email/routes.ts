@@ -251,6 +251,27 @@ function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
   return left.length === right.length && left.every((byte, index) => byte === right[index]);
 }
 
+/** A retryable review failure left the link unconsumed, so the same POST can retry it. */
+function linkReviewRetryPage(
+  token: string,
+  environment: Parameters<typeof appSignInHref>[0]
+): Response {
+  const response = page(
+    'Sign in to Kilo',
+    'message',
+    `<p class="notice notice-error" role="alert">Sign-in is not available right now. Try again in a moment.</p>
+<form method="post" action="${UTS_EMAIL_LINK_PATH}" id="email-link-retry-form">
+<input type="hidden" name="step" value="review">
+<input type="hidden" name="token" value="${escapeHtml(token)}">
+<button type="submit">Try again</button>
+</form>
+<p><a href="${escapeHtml(appSignInHref(environment))}" class="back-link">Start sign-in again</a></p>`,
+    503
+  );
+  response.headers.set('Retry-After', '2');
+  return response;
+}
+
 export async function handleEmailRequest(
   request: Request,
   pathname: string,
@@ -645,23 +666,8 @@ export async function handleEmailRequest(
     try {
       read = await methods.store(store => store.readEmailLink(linkHash));
     } catch (error) {
-      if (classifyFailure(error, 'email_link_page') === 'retryable') {
-        // The token is unconsumed at review, so the same POST can retry it; a GET link cannot.
-        const response = page(
-          'Sign in to Kilo',
-          'message',
-          `<p class="notice notice-error" role="alert">Sign-in is not available right now. Try again in a moment.</p>
-<form method="post" action="${UTS_EMAIL_LINK_PATH}" id="email-link-retry-form">
-<input type="hidden" name="step" value="review">
-<input type="hidden" name="token" value="${escapeHtml(token)}">
-<button type="submit">Try again</button>
-</form>
-<p><a href="${escapeHtml(appSignInHref(environment))}" class="back-link">Start sign-in again</a></p>`,
-          503
-        );
-        response.headers.set('Retry-After', '2');
-        return response;
-      }
+      if (classifyFailure(error, 'email_link_page') === 'retryable')
+        return linkReviewRetryPage(token, environment);
       return unavailablePage(false, null, null, appSignInHref(environment));
     }
     if (read === null) return refusalPage('invalid_link', null, null, appSignInHref(environment));
@@ -689,12 +695,11 @@ export async function handleEmailRequest(
       })
     );
   } catch (error) {
-    return unavailablePage(
-      classifyFailure(error, 'email_link') === 'retryable',
-      null,
-      null,
-      appSignInHref(environment)
-    );
+    const retryable = classifyFailure(error, 'email_link') === 'retryable';
+    // The review's transaction rolls back and leaves the link unconsumed, so the same POST can
+    // retry it even though the landing script already stripped the token from the address bar.
+    if (reviewing && retryable) return linkReviewRetryPage(token, environment);
+    return unavailablePage(retryable, null, null, appSignInHref(environment));
   }
   if (result.outcome === 'redeemed_email') {
     const resolved = await completeRedeemedEmail(request, methods, result, 'email_link', {

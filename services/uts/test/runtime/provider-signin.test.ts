@@ -1154,7 +1154,12 @@ describe('provider routes', () => {
     const response = await handleEmailRequest(
       new Request(`${ISSUER}/signin/email/code`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: ISSUER },
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Origin: ISSUER,
+          // Its own network, so the post spends no code-entry budget another test counts on.
+          'CF-Connecting-IP': '198.51.100.160',
+        },
         body: new URLSearchParams({ email, code: '123456' }),
       }),
       '/signin/email/code',
@@ -3732,6 +3737,90 @@ describe('email routes', () => {
     expect(cookies.some(cookie => cookie.startsWith('__Host-uts_last_method=email;'))).toBe(true);
     expect(cookies).toContain(`${cookieName}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`);
     expect(calls.map(call => call.method)).toEqual(['completeEmailLink']);
+  });
+
+  it('re-posts a same-browser review after a transient completeEmailLink failure', async () => {
+    const token = 'L'.repeat(43);
+    const binder = 'M'.repeat(43);
+    const cookieName = await emailCookieNameFor(token);
+    const { methods, calls } = methodsWith({
+      completeEmailLink: async () => {
+        throw storeFailure('retryable');
+      },
+    });
+    const request = post('/signin/email/link', `step=review&token=${token}`);
+    request.headers.set('Cookie', `${cookieName}=${binder}`);
+    const response = await handleEmailRequest(request, '/signin/email/link', methods);
+    expect(response?.status).toBe(503);
+    expect(response?.headers.get('Retry-After')).toBe('2');
+    const html = (await response?.text()) ?? '';
+    expect(html).toContain(
+      '<form method="post" action="/signin/email/link" id="email-link-retry-form">'
+    );
+    expect(html).toContain('<input type="hidden" name="step" value="review">');
+    expect(html).toContain(`<input type="hidden" name="token" value="${token}">`);
+    expect(html).toContain('>Try again</button>');
+    expect(calls.map(call => call.method)).toEqual(['completeEmailLink']);
+  });
+
+  it('completes a resolver-backed same-browser review through redeemOnly and settlement', async () => {
+    const token = 'N'.repeat(43);
+    const binder = 'O'.repeat(43);
+    const cookieName = await emailCookieNameFor(token);
+    const returnTo = '/signin/done';
+    const { methods, calls } = methodsWith({
+      completeEmailLink: async input => {
+        expect(input.redeemOnly).toBe(true);
+        expect(input.otherBrowser).toBe(false);
+        return {
+          outcome: 'redeemed_email',
+          email: 'person@example.com',
+          returnTo,
+          turnstilePassed: false,
+          bound: true,
+        };
+      },
+      finishResolvedEmail: async input => {
+        if (input.expectedAccount === undefined)
+          return { outcome: 'account_missing', returnTo: input.proof.returnTo };
+        return {
+          outcome: 'signed_in',
+          returnTo,
+          signedIn: {
+            sessionId: crypto.randomUUID(),
+            accountId: input.expectedAccount,
+            accountCreated: false,
+            methodLinked: false,
+            authTime: new Date(),
+            amr: ['oauth'] as const,
+          },
+        };
+      },
+    });
+    const resolve = vi.fn(async () => ({ outcome: 'ready' as const, accountId: 'web-account' }));
+    const request = post('/signin/email/link', `step=review&token=${token}`);
+    request.headers.set('Cookie', `${cookieName}=${binder}`);
+    const response = await handleEmailRequest(request, '/signin/email/link', {
+      ...methods,
+      resolve,
+    });
+    expect(response?.status).toBe(200);
+    expect((await response?.text()) ?? '').toContain('Signing you in.');
+    expect(calls.map(call => call.method)).toEqual([
+      'completeEmailLink',
+      'finishResolvedEmail',
+      'finishResolvedEmail',
+    ]);
+    expect(calls[0].input).toMatchObject({ redeemOnly: true, otherBrowser: false });
+    expect(calls[1].input).not.toHaveProperty('expectedAccount');
+    expect(calls[2].input).toMatchObject({
+      expectedAccount: 'web-account',
+      method: 'email_link',
+    });
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(
+      { provider: 'email', subject: 'person@example.com' },
+      { oauthStepUp: true }
+    );
   });
 
   it('renders the other-browser confirmation for a mismatched binder review without consuming', async () => {

@@ -16,6 +16,7 @@ import {
 } from '@kilocode/encryption';
 import type { CloudAgentSecretSealer } from '@kilocode/cloud-agent-profile';
 import { readLegacyBinding, SecretUnavailableError } from '@kilocode/secrets-client';
+import { readCloudAgentNextSecret, type CloudAgentNextSecretsEnv } from './secrets.js';
 import type { Env } from './types.js';
 
 export const CLOUD_AGENT_KMS_BYOC_KEY_NAME =
@@ -83,24 +84,38 @@ function cloudAgentKmsDecrypt(
 
 export type EnvelopeKeys = {
   kms: Pick<GcpKmsDecrypter, 'decrypt'>;
-  /** Only local readers can load the RSA key. */
+  /**
+   * Lazy RSA private key reader. Absent for `byoc-credentials` when `KMS_GCP` is bound (Postgres
+   * is 100% Cloud KMS with zero Durable Object snapshots). Retained for `cloud-agent-env` so
+   * resumed pre-cutover SessionDO / SandboxDO snapshots remain readable until drained.
+   */
   legacyPrivateKey?(): Promise<string | undefined>;
 };
 
 export function cloudAgentEnvelopeKeys(
-  env: Pick<Env, 'KMS_GCP' | 'AGENT_ENV_VARS_PRIVATE_KEY'>,
+  env: Pick<Env, 'KMS_GCP' | 'AGENT_ENV_VARS_PRIVATE_KEY'> & Partial<CloudAgentNextSecretsEnv>,
   key: CloudAgentKmsKey
 ): EnvelopeKeys {
   const kms = cloudAgentKmsDecrypt(env, key);
-  if (env.KMS_GCP) return { kms };
+  if (env.KMS_GCP && key === 'byoc-credentials') return { kms };
   let legacy: Promise<string | undefined> | undefined;
   return {
     kms,
     legacyPrivateKey: () =>
-      (legacy ??= readLegacyBinding(env, 'AGENT_ENV_VARS_PRIVATE_KEY').catch(error => {
-        if (error instanceof SecretUnavailableError && error.retryable) throw error;
-        return undefined;
-      })),
+      (legacy ??= (env.KMS_GCP
+        ? readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY')
+        : readLegacyBinding(env, 'AGENT_ENV_VARS_PRIVATE_KEY')
+      )
+        .then(value => {
+          if (env.KMS_GCP && value) {
+            console.warn('[cloud-agent-kms] legacy_rsa_decrypt_used', { key });
+          }
+          return value;
+        })
+        .catch(error => {
+          if (error instanceof SecretUnavailableError && error.retryable) throw error;
+          return undefined;
+        })),
   };
 }
 

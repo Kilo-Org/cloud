@@ -264,6 +264,18 @@ describe('Slack credential runtime policy', () => {
     expect(readKeyset).not.toHaveBeenCalled();
   });
 
+  it('allows an offline operator script with an explicit legacy keyset to verify a legacy RSA row', async () => {
+    const ciphertext = await encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access', {
+      activeKey: { keyId: TEST_KEY_ID, publicKeyPem: testKeyPair.publicKey },
+    });
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+
+    await expect(
+      decryptSlackCredentialSecret(ciphertext, identity, 'access', testKeyset.privateKeys)
+    ).resolves.toBe(BOT_TOKEN);
+  });
+
   it('writes a KMS envelope that the reader opens with no RSA keyset', async () => {
     const kms = fakeGcpKms();
     const ciphertext = await encryptSlackCredentialSecret(BOT_TOKEN, identity, 'refresh', {

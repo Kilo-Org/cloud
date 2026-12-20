@@ -24,10 +24,14 @@ environments:
 identity:
   kind: worker-binding
 secrets:
-  # IMP-19 moved environment, profile, and BYOC secrets to Cloud KMS; no RSA private key is granted.
   - NEXTAUTH_SECRET
   - CLOUD_AGENT_STREAM_TICKET_SECRET
   - CLOUD_AGENT_PREVIEW_SESSION_SECRET
+  # Retained only as a lazy legacy-RSA fallback for pre-cutover SessionDO / SandboxDO snapshots
+  # (`cloud-agent-env`) copied by value before IMP-19 Phase 3/4. `byoc-credentials` fails closed
+  # on legacy RSA when KMS_GCP is bound. Retire once `[cloud-agent-kms] legacy_rsa_decrypt_used`
+  # stays at zero over the session retention window.
+  - AGENT_ENV_VARS_PRIVATE_KEY
   - R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID
   - R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY
   # AWS BYOC onboarding and every EC2 launch or resume: the bootstrap principal, its role, the

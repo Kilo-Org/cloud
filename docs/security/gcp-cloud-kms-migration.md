@@ -280,13 +280,22 @@ gate. STS no longer grants these RSA secrets to the migrated workloads:
 - `git-token-service`: `BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY`,
   `USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY`, and
   `USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS` (SCM credentials use `scm-oauth`).
-- `cloud-agent-next`: `AGENT_ENV_VARS_PRIVATE_KEY` (env/profile use
-  `cloud-agent-env`; AWS BYOC envelopes and `put_secret` payloads use
-  `byoc-credentials`).
+- `cloud-agent-next` (`byoc-credentials`): production BYOC readers fail closed on
+  legacy RSA when `KMS_GCP` is bound (Postgres is 100% Cloud KMS with zero Durable
+  Object snapshots).
 
-KiloClaw retains `AGENT_ENV_VARS_PRIVATE_KEY` and its admin public-key endpoint
-until Google setup no longer uses RSA. The Phase 5B grants removal does not
-destroy the shared key.
+Two workloads retain `AGENT_ENV_VARS_PRIVATE_KEY` temporarily after Phase 5B, so
+the shared key is not destroyed yet:
+
+- `cloud-agent-next` (`cloud-agent-env` only): pre-cutover `SessionDO`
+  (`registration.credentials`) and `SandboxDO` (`routes.credential_source`,
+  `network_secret_grants`) copied profile, MCP, and network secrets by value
+  before Phase 3/4. `cloud-agent-next` keeps a lazy fallback that logs
+  `[cloud-agent-kms] legacy_rsa_decrypt_used` on hit so retirement is gated on
+  zero live hits over the session retention window.
+- `kiloclaw`: retains `AGENT_ENV_VARS_PRIVATE_KEY` and `GET /api/admin/public-key`
+  until `google-setup` cuts over to the `apps/web` Cloud KMS endpoint and
+  `ghcr.io/kilo-org/google-setup:v2`.
 
 ### Audit-log gate
 

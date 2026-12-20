@@ -119,7 +119,9 @@ export async function decryptSlackCredentialSecret(
     }
   }
 
-  if (isWebGcpKmsEnabled()) throw new SlackCredentialDecryptionError(kind);
+  if (privateKeys === undefined && isWebGcpKmsEnabled()) {
+    throw new SlackCredentialDecryptionError(kind);
+  }
 
   const keys = privateKeys ?? (await requireSlackCredentialKeyset()).privateKeys;
   try {

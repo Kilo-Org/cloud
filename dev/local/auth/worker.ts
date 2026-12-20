@@ -12,6 +12,7 @@ import { identityDbPort, stsOrigin, utsOrigin } from './paths';
 import {
   localFactoryIdentityVars,
   localGitAssertionJwks,
+  localGitEnvelopePrivateVars,
   localGitEnvelopeVars,
   localGitHubAppIdentityVars,
   localIdentityProofs,
@@ -358,11 +359,14 @@ async function main() {
     ? [join(dir, '.dev.vars.dev'), join(dir, '.dev.vars')].find(existsSync)
     : undefined;
   const varsPath = devVars ?? privateFile(`${service}.dev.vars`, () => '');
-  const factory = service === 'git-token-service' ? localFactoryIdentityVars() : undefined;
-  if (factory) {
+  if (service === 'git-token-service') {
+    const gitDevVars = {
+      ...localFactoryIdentityVars(),
+      ...localGitEnvelopePrivateVars(),
+    };
     writeFileSync(
       varsPath,
-      Object.entries(factory)
+      Object.entries(gitDevVars)
         .map(([key, value]) => `${key}=${JSON.stringify(value)}\n`)
         .join('')
     );

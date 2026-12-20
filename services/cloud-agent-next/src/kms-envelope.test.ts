@@ -85,7 +85,7 @@ describe('openStoredEnvelope', () => {
     ).resolves.toBe('legacy-value');
   });
 
-  it('refuses a legacy envelope without reading the RSA key when KMS is bound', async () => {
+  it('refuses a legacy byoc-credentials envelope without reading the RSA key when KMS is bound', async () => {
     const kms = fakeKmsBinding();
     const readKey = vi.fn(() => rsa.privateKey);
     const env = {
@@ -98,11 +98,32 @@ describe('openStoredEnvelope', () => {
     await expect(
       openStoredEnvelope(
         encryptWithPublicKey('legacy-value', rsa.publicKey),
-        cloudAgentEnvelopeKeys(env, 'cloud-agent-env')
+        cloudAgentEnvelopeKeys(env, 'byoc-credentials')
       )
     ).rejects.toBeInstanceOf(EncryptionFormatError);
     expect(readKey).not.toHaveBeenCalled();
     expect(kms.calls).toEqual([]);
+  });
+
+  it('opens a pre-cutover legacy cloud-agent-env snapshot with a warning when KMS is bound', async () => {
+    const kms = fakeKmsBinding();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const value = await openStoredEnvelope(
+        encryptWithPublicKey('legacy-snapshot-value', rsa.publicKey),
+        cloudAgentEnvelopeKeys(
+          { KMS_GCP: kms.binding, AGENT_ENV_VARS_PRIVATE_KEY: rsa.privateKey },
+          'cloud-agent-env'
+        )
+      );
+      expect(value).toBe('legacy-snapshot-value');
+      expect(kms.calls).toEqual([]);
+      expect(warnSpy).toHaveBeenCalledWith('[cloud-agent-kms] legacy_rsa_decrypt_used', {
+        key: 'cloud-agent-env',
+      });
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it('refuses a KMS envelope carried under another row AAD', async () => {

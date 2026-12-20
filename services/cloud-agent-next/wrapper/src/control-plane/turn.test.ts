@@ -3303,7 +3303,11 @@ describe('branch observation', () => {
         reads += 1;
         return reads === 1 ? firstRead.promise : 'feature/follow-up';
       },
-      runAutoCommit: (async () => {
+      runAutoCommit: (async (
+        options: Parameters<NonNullable<TurnManagerDeps['runAutoCommit']>>[0]
+      ) => {
+        if (options.beforeCommit !== undefined && !(await options.beforeCommit(options.signal)))
+          return { success: true, skipped: true };
         commits.push('commit');
         return { success: true };
       }) as never,
@@ -3329,6 +3333,402 @@ describe('branch observation', () => {
     const outcomes = outcomeFrames(h.frames);
     expect(outcomes).toHaveLength(1);
     expect(outcomes[0]).toMatchObject({ lastMessageId: 'm2', status: 'completed' });
+  });
+
+  it('buffers auto-commit preparation events and warnings until the branch gate proceeds', async () => {
+    const read = Promise.withResolvers<string>();
+    const h = createHarness({
+      readCurrentBranch: async () => read.promise,
+      runAutoCommit: async options => {
+        options.onEvent({
+          streamEventType: 'autocommit_started',
+          timestamp: '2026-09-30T09:00:00.000Z',
+          data: { messageId: options.messageId, message: 'Generating commit message...' },
+        });
+        throw new Error('preparation failed');
+      },
+    });
+    h.registerRoute(routeSpec());
+    h.manager.submit(SESSION_ID, promptPayload('m1', { finalization: { autoCommit: true } }));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(
+      eventFrames(h.frames).filter(
+        event =>
+          event.type === 'error' ||
+          event.type === 'autocommit_started' ||
+          event.type === 'autocommit_completed'
+      )
+    ).toEqual([]);
+    expect(outcomeFrames(h.frames)).toEqual([]);
+
+    read.resolve('feature/ready');
+    await settle();
+    const events = eventFrames(h.frames);
+    expect(events.some(event => event.type === 'autocommit_started')).toBe(true);
+    expect(events).toContainEqual({
+      type: 'error',
+      properties: { error: 'Auto-commit failed: preparation failed', fatal: false },
+    });
+    expect(events.filter(event => event.type === 'autocommit_completed')).toMatchObject([
+      {
+        type: 'autocommit_completed',
+        properties: {
+          messageId: 'm1',
+          success: false,
+          message: 'Auto-commit failed: preparation failed',
+        },
+      },
+    ]);
+    expect(
+      events.some(
+        event => event.type === 'autocommit_completed' && event.properties?.skipped === true
+      )
+    ).toBe(false);
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed', lastMessageId: 'm1' }]);
+  });
+
+  it('releases buffered auto-commit progress when the branch is accepted during preparation', async () => {
+    const read = Promise.withResolvers<string>();
+    const preparation = Promise.withResolvers<{ success: boolean }>();
+    const h = createHarness({
+      readCurrentBranch: async () => read.promise,
+      runAutoCommit: async options => {
+        options.onEvent({
+          streamEventType: 'autocommit_started',
+          timestamp: '2026-09-30T09:00:00.000Z',
+          data: { messageId: options.messageId, message: 'Generating commit message...' },
+        });
+        return preparation.promise;
+      },
+    });
+    h.registerRoute(routeSpec());
+    h.manager.submit(SESSION_ID, promptPayload('m1', { finalization: { autoCommit: true } }));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(eventFrames(h.frames).filter(event => event.type === 'autocommit_started')).toEqual([]);
+
+    read.resolve('feature/ready');
+    await settle();
+    expect(eventFrames(h.frames).filter(event => event.type === 'autocommit_started')).toHaveLength(
+      1
+    );
+    expect(outcomeFrames(h.frames)).toEqual([]);
+
+    preparation.resolve({ success: true });
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed', lastMessageId: 'm1' }]);
+  });
+
+  it('closes published auto-commit progress when a follow-up withdraws commit authorization after branch acceptance', async () => {
+    const read = Promise.withResolvers<string>();
+    const preparation = Promise.withResolvers<void>();
+    const h = createHarness({
+      readCurrentBranch: async () => read.promise,
+      runAutoCommit: async options => {
+        options.onEvent({
+          streamEventType: 'autocommit_started',
+          timestamp: '2026-09-30T09:00:00.000Z',
+          data: { messageId: options.messageId, message: 'Generating commit message...' },
+        });
+        await preparation.promise;
+        if (options.beforeCommit !== undefined && !(await options.beforeCommit(options.signal))) {
+          return { success: true, skipped: true };
+        }
+        return { success: true };
+      },
+    });
+    h.registerRoute(routeSpec());
+    h.manager.submit(SESSION_ID, promptPayload('m1', { finalization: { autoCommit: true } }));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(eventFrames(h.frames).filter(event => event.type === 'autocommit_started')).toEqual([]);
+
+    read.resolve('feature/ready');
+    await settle();
+    expect(eventFrames(h.frames).filter(event => event.type === 'autocommit_started')).toHaveLength(
+      1
+    );
+
+    h.manager.submit(SESSION_ID, promptPayload('m2'));
+    await settle();
+    preparation.resolve();
+    await settle();
+    const events = eventFrames(h.frames);
+    expect(events.filter(event => event.type === 'autocommit_started')).toHaveLength(1);
+    expect(events.filter(event => event.type === 'autocommit_completed')).toMatchObject([
+      {
+        type: 'autocommit_completed',
+        properties: {
+          messageId: 'm1',
+          success: true,
+          skipped: true,
+          message: 'Auto-commit skipped',
+        },
+      },
+    ]);
+    expect(outcomeFrames(h.frames)).toEqual([]);
+  });
+
+  it('does not release buffered auto-commit events when timeout expires before branch observation settles', async () => {
+    const read = Promise.withResolvers<string>();
+    const preparation = Promise.withResolvers<void>();
+    const h = createHarness({
+      readCurrentBranch: async () => read.promise,
+      runAutoCommit: async options => {
+        options.onEvent({
+          streamEventType: 'autocommit_started',
+          timestamp: '2026-09-30T09:00:00.000Z',
+          data: { messageId: options.messageId, message: 'Generating commit message...' },
+        });
+        await preparation.promise;
+        return { success: false, error: 'finalization timed out' };
+      },
+    });
+    h.registerRoute(routeSpec());
+    h.manager.submit(SESSION_ID, promptPayload('m1', { finalization: { autoCommit: true } }));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+
+    h.fireTimeout(DEFAULT_CONDENSE_TIMEOUT_MS);
+    await settle();
+    read.resolve('feature/late');
+    await settle();
+    preparation.resolve();
+    await settle();
+
+    const events = eventFrames(h.frames);
+    expect(events.filter(event => event.type === 'autocommit_started')).toEqual([]);
+    expect(events.filter(event => event.type === 'autocommit_completed')).toEqual([]);
+    expect(events).toContainEqual({
+      type: 'error',
+      properties: { error: 'finalization timed out', fatal: false },
+    });
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      { status: 'completed', lastMessageId: 'm1', branch: 'feature/late' },
+    ]);
+  });
+
+  it('reports a failed auto-commit completion when timeout aborts preparation after branch acceptance', async () => {
+    const read = Promise.withResolvers<string>();
+    const h = createHarness({
+      readCurrentBranch: async () => read.promise,
+      runAutoCommit: async options => {
+        options.onEvent({
+          streamEventType: 'autocommit_started',
+          timestamp: '2026-09-30T09:00:00.000Z',
+          data: { messageId: options.messageId, message: 'Generating commit message...' },
+        });
+        await new Promise<void>(resolve => {
+          if (options.signal?.aborted) {
+            resolve();
+            return;
+          }
+          options.signal?.addEventListener('abort', () => resolve(), { once: true });
+        });
+        return { success: true, skipped: true };
+      },
+    });
+    h.registerRoute(routeSpec());
+    h.manager.submit(SESSION_ID, promptPayload('m1', { finalization: { autoCommit: true } }));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+
+    read.resolve('feature/ready');
+    await settle();
+    expect(eventFrames(h.frames).filter(event => event.type === 'autocommit_started')).toHaveLength(
+      1
+    );
+
+    h.manager.submit(SESSION_ID, promptPayload('m2'));
+    await settle();
+    h.fireTimeout(DEFAULT_CONDENSE_TIMEOUT_MS);
+    await settle();
+
+    const completed = eventFrames(h.frames).filter(event => event.type === 'autocommit_completed');
+    expect(completed).toMatchObject([
+      {
+        type: 'autocommit_completed',
+        properties: {
+          messageId: 'm1',
+          success: false,
+          message: 'Auto-commit failed: finalization timed out',
+        },
+      },
+    ]);
+    expect(completed.some(event => event.properties?.skipped === true)).toBe(false);
+    expect(outcomeFrames(h.frames)).toEqual([]);
+  });
+
+  it('does not abort an already-authorized root or condense when a follow-up arrives before a sibling root authorizes', async () => {
+    const read = Promise.withResolvers<string>();
+    const webAuthorized = Promise.withResolvers<void>();
+    const webCommit = Promise.withResolvers<void>();
+    const apiPrepare = Promise.withResolvers<void>();
+    const condenseGate = Promise.withResolvers<void>();
+    let webSignal: AbortSignal | undefined;
+    let condenseSignal: AbortSignal | undefined;
+    const h = createHarness({
+      readCurrentBranch: async () => read.promise,
+      runAutoCommit: async options => {
+        options.onEvent({
+          streamEventType: 'autocommit_started',
+          timestamp: '2026-09-30T09:00:00.000Z',
+          data: { messageId: options.messageId, message: 'Generating commit message...' },
+        });
+        if (options.workspacePath === '/workspace/web') {
+          webSignal = options.signal;
+          const proceed = await options.beforeCommit!(options.signal);
+          expect(proceed).toBe(true);
+          webAuthorized.resolve();
+          await webCommit.promise;
+          options.onEvent({
+            streamEventType: 'autocommit_completed',
+            timestamp: '2026-09-30T09:00:01.000Z',
+            data: {
+              messageId: options.messageId,
+              success: true,
+              message: 'Changes committed; push command completed',
+            },
+          });
+          return { success: true };
+        }
+        await apiPrepare.promise;
+        if (!(await options.beforeCommit!(options.signal))) {
+          return { success: true, skipped: true };
+        }
+        return { success: true };
+      },
+      runCondense: async options => {
+        condenseSignal = options.signal;
+        await condenseGate.promise;
+        return { success: true, wasAborted: false };
+      },
+    });
+    h.registerRoute(
+      routeSpec({
+        directory: '/workspace',
+        roots: [
+          {
+            directory: '/workspace/web',
+            repoFullName: 'acme/web',
+            git: { url: 'https://github.com/acme/web.git', platform: 'github' },
+            branch: 'kilo/work',
+            branchMode: 'working',
+          },
+          {
+            directory: '/workspace/api',
+            repoFullName: 'acme/api',
+            git: { url: 'https://github.com/acme/api.git', platform: 'github' },
+            branch: 'kilo/work',
+            branchMode: 'working',
+          },
+        ],
+      })
+    );
+    h.manager.submit(
+      SESSION_ID,
+      promptPayload('m1', { finalization: { autoCommit: true, condenseOnComplete: true } })
+    );
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+
+    read.resolve('kilo/work');
+    await webAuthorized.promise;
+    await settle();
+
+    h.manager.submit(SESSION_ID, promptPayload('m2'));
+    await settle();
+    apiPrepare.resolve();
+    await settle();
+
+    expect(webSignal?.aborted).toBe(false);
+    expect(condenseSignal?.aborted).toBe(false);
+
+    webCommit.resolve();
+    condenseGate.resolve();
+    await settle();
+
+    const events = eventFrames(h.frames);
+    expect(events.filter(event => event.type === 'error')).toEqual([]);
+    const completed = events.filter(event => event.type === 'autocommit_completed');
+    expect(completed).toContainEqual(
+      expect.objectContaining({
+        type: 'autocommit_completed',
+        properties: expect.objectContaining({
+          repository: 'acme/web',
+          success: true,
+          message: 'acme/web: Changes committed; push command completed',
+        }),
+      })
+    );
+    expect(completed).toContainEqual(
+      expect.objectContaining({
+        type: 'autocommit_completed',
+        properties: expect.objectContaining({
+          repository: 'acme/api',
+          success: true,
+          skipped: true,
+          message: 'acme/api: Auto-commit skipped',
+        }),
+      })
+    );
+    expect(outcomeFrames(h.frames)).toEqual([]);
+  });
+
+  it('drops buffered preparation events and warnings when a follow-up invalidates the branch read', async () => {
+    const read = Promise.withResolvers<string>();
+    let reads = 0;
+    let commits = 0;
+    const h = createHarness({
+      readCurrentBranch: async () => {
+        reads += 1;
+        return reads === 1 ? read.promise : 'feature/follow-up';
+      },
+      runAutoCommit: async options => {
+        commits += 1;
+        options.onEvent({
+          streamEventType: 'autocommit_started',
+          timestamp: '2026-09-30T09:00:00.000Z',
+          data: { messageId: options.messageId, message: 'Generating commit message...' },
+        });
+        if (commits === 1) throw new Error('stale preparation failed');
+        return { success: true };
+      },
+    });
+    h.registerRoute(routeSpec());
+    h.manager.submit(SESSION_ID, promptPayload('m1', { finalization: { autoCommit: true } }));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(reads).toBe(1);
+
+    h.manager.submit(SESSION_ID, promptPayload('m2', { finalization: { autoCommit: true } }));
+    await settle();
+    read.resolve('feature/stale');
+    await settle();
+    expect(
+      eventFrames(h.frames).filter(
+        event =>
+          event.type === 'error' ||
+          event.type === 'autocommit_started' ||
+          event.type === 'autocommit_completed'
+      )
+    ).toEqual([]);
+    expect(outcomeFrames(h.frames)).toEqual([]);
+
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    const events = eventFrames(h.frames);
+    expect(events.filter(event => event.type === 'autocommit_started')).toHaveLength(1);
+    expect(JSON.stringify(events)).not.toContain('stale preparation failed');
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed', lastMessageId: 'm2' }]);
   });
 });
 
@@ -6082,6 +6482,43 @@ describe('turn route identity', () => {
     expect(eventFrames(h.frames).filter(event => event.type === 'question.asked')).toHaveLength(1);
   });
 
+  it('aborts concurrent optional steps when the client retires during branch observation', async () => {
+    const read = Promise.withResolvers<string>();
+    let commits = 0;
+    let condenseSignal: AbortSignal | undefined;
+    const h = createHarness({
+      readCurrentBranch: async () => read.promise,
+      runAutoCommit: async options => {
+        if (options.beforeCommit !== undefined && !(await options.beforeCommit(options.signal)))
+          return { success: true, skipped: true };
+        commits++;
+        return { success: true };
+      },
+      runCondense: async options => {
+        condenseSignal = options.signal;
+        return { success: true, wasAborted: false };
+      },
+    });
+    const spec = routeSpec();
+    h.registerRoute(spec);
+    h.manager.submit(
+      SESSION_ID,
+      promptPayload('m1', { finalization: { autoCommit: true, condenseOnComplete: true } })
+    );
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(condenseSignal).toBeDefined();
+    h.retireClient(spec);
+    read.resolve('feature/retired');
+    await settle();
+    expect(commits).toBe(0);
+    expect(condenseSignal?.aborted).toBe(true);
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      { status: 'completed', lastMessageId: 'm1', branch: 'feature/retired' },
+    ]);
+  });
+
   it('stops a running finalization step when the binding moves', async () => {
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -7014,7 +7451,7 @@ describe('completion ownership and transport bounds', () => {
     }
   );
 
-  it('does not start stale condense when a follow-up completes during old auto-commit', async () => {
+  it('runs optional steps together and finalizes a follow-up after old auto-commit settles', async () => {
     const commit = Promise.withResolvers<{ success: boolean }>();
     const order: string[] = [];
     const h = createHarness({
@@ -7039,10 +7476,10 @@ describe('completion ownership and transport bounds', () => {
     await settle();
     h.manager.observeKiloEvent(completedKiloTurn());
     await settle();
-    expect(order).toEqual(['commit']);
+    expect(order).toEqual(['commit', 'condense']);
     commit.resolve({ success: true });
     await settle();
-    expect(order).toEqual(['commit', 'commit', 'condense']);
+    expect(order).toEqual(['commit', 'condense', 'commit', 'condense']);
     expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed', lastMessageId: 'm2' }]);
   });
 

@@ -206,8 +206,11 @@ describe('audit relay objects', () => {
   });
 
   it('overwrites a stale past alarm on ensureStarted while keeping a recently due alarm', async () => {
-    const stub = getAuditRelayStub(env, config, 4);
-    await runInDurableObject(stub, async (instance, state) => {
+    const shardStub = () => getAuditRelayStub(env, config, 4);
+    await runInDurableObject(shardStub(), (_instance, state) => state.abort('test restart')).catch(
+      () => undefined
+    );
+    await runInDurableObject(shardStub(), async (instance, state) => {
       await state.storage.deleteAlarm();
       const recentPast = Date.now() - 1_000;
       const getAlarmSpy = vi.spyOn(state.storage, 'getAlarm').mockResolvedValueOnce(recentPast);

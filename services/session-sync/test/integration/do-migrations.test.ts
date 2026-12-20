@@ -103,6 +103,13 @@ describe('SessionSyncDO migration', () => {
 });
 
 describe('SessionRelayDO migration', () => {
+  it('orders journal timestamps so existing relay objects still apply later migrations', () => {
+    const timestamps = relayMigrations.journal.entries.map(entry => entry.when);
+    for (let index = 1; index < timestamps.length; index += 1)
+      expect(timestamps[index]).toBeGreaterThan(timestamps[index - 1]);
+    expect(timestamps.at(-1)).toBeLessThanOrEqual(Date.now());
+  });
+
   it('adds active mailbox and receipt indexes over existing relay commands', async () => {
     const principal = personal(`migrate-relay-${crypto.randomUUID()}`);
     const stub = getRelayStub(testEnv, principal.tenant, newSessionID());

@@ -8,6 +8,7 @@ import m0005 from './0005_dark_inhumans.sql';
 import m0006 from './0006_vengeful_juggernaut.sql';
 import m0007 from './0007_lucky_poppy.sql';
 import m0008 from './0008_ingest_items_type_item_idx.sql';
+import m0009 from './0009_ingest_items_inline_message_id_idx.sql';
 
 export default {
   journal,
@@ -21,5 +22,6 @@ export default {
     m0006,
     m0007,
     m0008,
+    m0009,
   },
 };

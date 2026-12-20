@@ -2,69 +2,15 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { is } from 'drizzle-orm';
 import { IndexedColumn, getTableConfig } from 'drizzle-orm/pg-core';
-import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
-import {
-  DRIZZLE_DIR,
-  applyMigrations,
-  loadMigrations,
-  type Migration,
-} from '../../scripts/migrator';
+import { DRIZZLE_DIR, applyMigrations } from '../../scripts/migrator';
 import { workspaceSidebarGrants, worktreeRuntimeGrants } from '../../src/db/tables';
+import { fakeMigrationClient, loadManifestMigration } from '../migration-support';
 
 const WORKTREE_BROWSER_INDEX = 'worktree_runtime_grants_browser_session_idx';
 const WORKTREE_ACCOUNT_ORG_INDEX = 'worktree_runtime_grants_account_org_idx';
 const SIDEBAR_BROWSER_INDEX = 'workspace_sidebar_grants_browser_session_idx';
 const SIDEBAR_ACCOUNT_ORG_INDEX = 'workspace_sidebar_grants_account_org_idx';
-
-type RecordedQuery = { text: string; values?: unknown[] };
-
-function fakeClient(options: { valid?: Record<string, boolean>; failOnCreate?: boolean } = {}): {
-  client: pg.Client;
-  queries: RecordedQuery[];
-  applied: { name: string; checksum: string }[];
-} {
-  const queries: RecordedQuery[] = [];
-  const applied: { name: string; checksum: string }[] = [];
-  const valid = new Map(Object.entries(options.valid ?? {}));
-  const query = async (
-    config: string | { text: string; values?: unknown[] },
-    values?: unknown[]
-  ) => {
-    const text = typeof config === 'string' ? config : config.text;
-    const params = typeof config === 'string' ? values : config.values;
-    queries.push({ text, values: params });
-    if (text.includes("to_regclass('uts_migrations.applied')")) {
-      return { rows: [{ present: true }] };
-    }
-    if (text.startsWith('SELECT name, checksum FROM uts_migrations.applied')) {
-      return { rows: applied.map(row => ({ ...row })) };
-    }
-    if (text.includes('FROM pg_catalog.pg_index')) {
-      const key = params?.[0] as string;
-      const value = valid.get(key);
-      return { rows: value === undefined ? [] : [{ valid: value }] };
-    }
-    if (text.startsWith('INSERT INTO uts_migrations.applied')) {
-      applied.push({ name: params?.[0] as string, checksum: params?.[1] as string });
-      return { rows: [] };
-    }
-    if (options.failOnCreate && text.startsWith('CREATE INDEX CONCURRENTLY')) {
-      throw new Error('interrupted index build');
-    }
-    return { rows: [] };
-  };
-  return { client: { query } as unknown as pg.Client, queries, applied };
-}
-
-async function migration0109(): Promise<Migration> {
-  const migrations = await loadMigrations();
-  const migration = migrations.find(({ name }) =>
-    name.startsWith('drizzle/0109_workspace_grant_indexes.sql')
-  );
-  if (!migration) throw new Error('0109 migration is missing from the Drizzle manifest');
-  return migration;
-}
 
 type TableIndex = {
   columns: (string | undefined)[];
@@ -172,8 +118,11 @@ describe('workspace grant foreign-key and account/org indexes', () => {
   });
 
   it('builds the indexes outside a transaction, then records the migration', async () => {
-    const migration = await migration0109();
-    const { client, queries, applied } = fakeClient();
+    const migration = await loadManifestMigration(
+      'drizzle/0109_workspace_grant_indexes.sql',
+      '0109'
+    );
+    const { client, queries, applied } = fakeMigrationClient();
 
     await applyMigrations(client, [migration]);
 
@@ -202,10 +151,13 @@ describe('workspace grant foreign-key and account/org indexes', () => {
   });
 
   it('skips valid indexes and drops INVALID ones before rebuilding', async () => {
-    const migration = await migration0109();
+    const migration = await loadManifestMigration(
+      'drizzle/0109_workspace_grant_indexes.sql',
+      '0109'
+    );
     const invalid = `"uts"."${WORKTREE_BROWSER_INDEX}"`;
     const valid = `"uts"."${SIDEBAR_ACCOUNT_ORG_INDEX}"`;
-    const { client, queries, applied } = fakeClient({
+    const { client, queries, applied } = fakeMigrationClient({
       valid: {
         [invalid]: false,
         [valid]: true,
@@ -231,8 +183,11 @@ describe('workspace grant foreign-key and account/org indexes', () => {
   });
 
   it('resets session state and records nothing when an index build fails', async () => {
-    const migration = await migration0109();
-    const { client, queries, applied } = fakeClient({ failOnCreate: true });
+    const migration = await loadManifestMigration(
+      'drizzle/0109_workspace_grant_indexes.sql',
+      '0109'
+    );
+    const { client, queries, applied } = fakeMigrationClient({ failOnCreate: true });
 
     await expect(applyMigrations(client, [migration])).rejects.toThrow('interrupted index build');
 

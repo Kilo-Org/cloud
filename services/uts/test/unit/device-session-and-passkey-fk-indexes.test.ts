@@ -2,15 +2,14 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { is } from 'drizzle-orm';
 import { IndexedColumn, getTableConfig } from 'drizzle-orm/pg-core';
-import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
-import {
-  DRIZZLE_DIR,
-  applyMigrations,
-  loadMigrations,
-  type Migration,
-} from '../../scripts/migrator';
+import { DRIZZLE_DIR, applyMigrations } from '../../scripts/migrator';
 import { gatePasses, signIns, stepUps } from '../../src/db/tables';
+import {
+  fakeMigrationClient,
+  loadManifestMigration,
+  type RecordedQuery,
+} from '../migration-support';
 
 const INDEXES = [
   {
@@ -47,8 +46,6 @@ const INDEXES = [
   },
 ] as const;
 
-type RecordedQuery = { text: string; values?: unknown[] };
-
 function qualified(name: string): string {
   return `"uts"."${name}"`;
 }
@@ -65,53 +62,6 @@ function firstQuery(queries: readonly RecordedQuery[], prefix: string): number {
 
 function hasQuery(queries: readonly RecordedQuery[], prefix: string): boolean {
   return queries.some(query => query.text.startsWith(prefix));
-}
-
-function fakeClient(
-  options: { valid?: Record<string, boolean | undefined>; failOnCreate?: boolean } = {}
-): {
-  client: pg.Client;
-  queries: RecordedQuery[];
-  applied: { name: string; checksum: string }[];
-} {
-  const queries: RecordedQuery[] = [];
-  const applied: { name: string; checksum: string }[] = [];
-  const query = async (
-    config: string | { text: string; values?: unknown[] },
-    values?: unknown[]
-  ) => {
-    const text = typeof config === 'string' ? config : config.text;
-    const params = typeof config === 'string' ? values : config.values;
-    queries.push({ text, values: params });
-    if (text.includes("to_regclass('uts_migrations.applied')")) {
-      return { rows: [{ present: true }] };
-    }
-    if (text.startsWith('SELECT name, checksum FROM uts_migrations.applied')) {
-      return { rows: applied.map(row => ({ ...row })) };
-    }
-    if (text.includes('FROM pg_catalog.pg_index')) {
-      const value = options.valid?.[params?.[0] as string];
-      return { rows: value === undefined ? [] : [{ valid: value }] };
-    }
-    if (text.startsWith('INSERT INTO uts_migrations.applied')) {
-      applied.push({ name: params?.[0] as string, checksum: params?.[1] as string });
-      return { rows: [] };
-    }
-    if (options.failOnCreate && text.startsWith('CREATE INDEX CONCURRENTLY')) {
-      throw new Error('interrupted index build');
-    }
-    return { rows: [] };
-  };
-  return { client: { query } as unknown as pg.Client, queries, applied };
-}
-
-async function migration0142(): Promise<Migration> {
-  const migrations = await loadMigrations();
-  const migration = migrations.find(({ name }) =>
-    name.startsWith('drizzle/0142_device_session_and_passkey_fk_indexes.sql')
-  );
-  if (!migration) throw new Error('0142 migration is missing from the Drizzle manifest');
-  return migration;
 }
 
 describe('device_session and passkey_credential FK indexes', () => {
@@ -156,13 +106,21 @@ describe('device_session and passkey_credential FK indexes', () => {
     expect(sql.split('--> statement-breakpoint').map(statement => statement.trim())).toEqual(
       INDEXES.map(({ statement }) => statement)
     );
-    const migration = await migration0142();
+    const migration = await loadManifestMigration(
+      'drizzle/0142_device_session_and_passkey_fk_indexes.sql',
+      '0142'
+    );
     expect(migration.checksum).toMatch(/^[0-9a-f]+$/);
   });
 
   it('builds every index outside a transaction with lifted timeouts', async () => {
-    const migration = await migration0142();
-    const { client, queries, applied } = fakeClient({ valid: validMap(() => undefined) });
+    const migration = await loadManifestMigration(
+      'drizzle/0142_device_session_and_passkey_fk_indexes.sql',
+      '0142'
+    );
+    const { client, queries, applied } = fakeMigrationClient({
+      valid: validMap(() => undefined),
+    });
 
     await applyMigrations(client, [migration]);
 
@@ -189,14 +147,17 @@ describe('device_session and passkey_credential FK indexes', () => {
   });
 
   it('recovers an INVALID index and leaves an already-valid one alone', async () => {
-    const migration = await migration0142();
+    const migration = await loadManifestMigration(
+      'drizzle/0142_device_session_and_passkey_fk_indexes.sql',
+      '0142'
+    );
 
-    const validRun = fakeClient({ valid: validMap(() => true) });
+    const validRun = fakeMigrationClient({ valid: validMap(() => true) });
     await applyMigrations(validRun.client, [migration]);
     expect(hasQuery(validRun.queries, 'CREATE INDEX CONCURRENTLY')).toBe(false);
     expect(hasQuery(validRun.queries, 'DROP INDEX CONCURRENTLY')).toBe(false);
 
-    const invalidRun = fakeClient({
+    const invalidRun = fakeMigrationClient({
       valid: validMap(name => name !== 'step_ups_passkey_credential_idx'),
     });
     await applyMigrations(invalidRun.client, [migration]);
@@ -212,8 +173,11 @@ describe('device_session and passkey_credential FK indexes', () => {
   });
 
   it('records nothing when an index build fails', async () => {
-    const migration = await migration0142();
-    const { client, queries, applied } = fakeClient({ failOnCreate: true });
+    const migration = await loadManifestMigration(
+      'drizzle/0142_device_session_and_passkey_fk_indexes.sql',
+      '0142'
+    );
+    const { client, queries, applied } = fakeMigrationClient({ failOnCreate: true });
 
     await expect(applyMigrations(client, [migration])).rejects.toThrow('interrupted index build');
 

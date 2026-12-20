@@ -2,15 +2,10 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { is } from 'drizzle-orm';
 import { IndexedColumn, PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
-import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
-import {
-  DRIZZLE_DIR,
-  applyMigrations,
-  loadMigrations,
-  type Migration,
-} from '../../scripts/migrator';
+import { DRIZZLE_DIR, applyMigrations } from '../../scripts/migrator';
 import { authorizationCodes, refreshGrants, thirdPartyGrantFamilies } from '../../src/db/tables';
+import { fakeMigrationClient, loadManifestMigration } from '../migration-support';
 
 const ACCOUNT_EXPIRES = 'authorization_codes_account_expires_idx';
 const REFRESH_REVOKED = 'refresh_grants_account_revoked_idx';
@@ -27,55 +22,6 @@ const QUALIFIED: Record<string, string> = {
   [THIRD_PARTY_REVOKED]: `"uts"."${THIRD_PARTY_REVOKED}"`,
 };
 const isBuild = (text: string) => STATEMENTS.some(statement => text.trim() === statement);
-
-type RecordedQuery = { text: string; values?: unknown[] };
-
-function fakeClient(options: { valid?: Record<string, boolean>; failOnCreate?: boolean } = {}): {
-  client: pg.Client;
-  queries: RecordedQuery[];
-  applied: { name: string; checksum: string }[];
-} {
-  const queries: RecordedQuery[] = [];
-  const applied: { name: string; checksum: string }[] = [];
-  const valid = new Map(Object.entries(options.valid ?? {}));
-  const query = async (
-    config: string | { text: string; values?: unknown[] },
-    values?: unknown[]
-  ) => {
-    const text = typeof config === 'string' ? config : config.text;
-    const params = typeof config === 'string' ? values : config.values;
-    queries.push({ text, values: params });
-    if (text.includes("to_regclass('uts_migrations.applied')")) {
-      return { rows: [{ present: true }] };
-    }
-    if (text.startsWith('SELECT name, checksum FROM uts_migrations.applied')) {
-      return { rows: applied.map(row => ({ ...row })) };
-    }
-    if (text.includes('FROM pg_catalog.pg_index')) {
-      const key = params?.[0] as string;
-      const value = valid.get(key);
-      return { rows: value === undefined ? [] : [{ valid: value }] };
-    }
-    if (text.startsWith('INSERT INTO uts_migrations.applied')) {
-      applied.push({ name: params?.[0] as string, checksum: params?.[1] as string });
-      return { rows: [] };
-    }
-    if (options.failOnCreate && text.startsWith('CREATE INDEX CONCURRENTLY')) {
-      throw new Error('interrupted index build');
-    }
-    return { rows: [] };
-  };
-  return { client: { query } as unknown as pg.Client, queries, applied };
-}
-
-async function migration0099(): Promise<Migration> {
-  const migrations = await loadMigrations();
-  const migration = migrations.find(({ name }) =>
-    name.startsWith('drizzle/0099_issuance_limit_indexes.sql')
-  );
-  if (!migration) throw new Error('0099 migration is missing from the Drizzle manifest');
-  return migration;
-}
 
 function indexConfig(
   table: Parameters<typeof getTableConfig>[0],
@@ -146,13 +92,19 @@ describe('issuance limit indexes', () => {
     expect(sql.split('--> statement-breakpoint').map(statement => statement.trim())).toEqual(
       STATEMENTS
     );
-    const migration = await migration0099();
+    const migration = await loadManifestMigration(
+      'drizzle/0099_issuance_limit_indexes.sql',
+      '0099'
+    );
     expect(migration.checksum).toMatch(/^[0-9a-f]+$/);
   });
 
   it('runs all index builds outside a transaction with lifted timeouts, then records them', async () => {
-    const migration = await migration0099();
-    const { client, queries, applied } = fakeClient();
+    const migration = await loadManifestMigration(
+      'drizzle/0099_issuance_limit_indexes.sql',
+      '0099'
+    );
+    const { client, queries, applied } = fakeMigrationClient();
 
     await applyMigrations(client, [migration]);
 
@@ -178,9 +130,12 @@ describe('issuance limit indexes', () => {
   });
 
   it('skips already-valid indexes on retry and drops an INVALID one before rebuilding', async () => {
-    const migration = await migration0099();
+    const migration = await loadManifestMigration(
+      'drizzle/0099_issuance_limit_indexes.sql',
+      '0099'
+    );
 
-    const validRun = fakeClient({
+    const validRun = fakeMigrationClient({
       valid: {
         [QUALIFIED[ACCOUNT_EXPIRES]]: true,
         [QUALIFIED[REFRESH_REVOKED]]: true,
@@ -194,7 +149,7 @@ describe('issuance limit indexes', () => {
     ).toBe(false);
     expect(validRun.applied).toEqual([{ name: migration.name, checksum: migration.checksum }]);
 
-    const invalidRun = fakeClient({
+    const invalidRun = fakeMigrationClient({
       valid: {
         [QUALIFIED[ACCOUNT_EXPIRES]]: true,
         [QUALIFIED[REFRESH_REVOKED]]: false,
@@ -222,8 +177,11 @@ describe('issuance limit indexes', () => {
   });
 
   it('resets session state and records nothing when an index build fails', async () => {
-    const migration = await migration0099();
-    const { client, queries, applied } = fakeClient({ failOnCreate: true });
+    const migration = await loadManifestMigration(
+      'drizzle/0099_issuance_limit_indexes.sql',
+      '0099'
+    );
+    const { client, queries, applied } = fakeMigrationClient({ failOnCreate: true });
 
     await expect(applyMigrations(client, [migration])).rejects.toThrow('interrupted index build');
 

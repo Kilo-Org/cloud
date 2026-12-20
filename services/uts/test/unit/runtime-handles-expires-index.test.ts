@@ -2,69 +2,15 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { is } from 'drizzle-orm';
 import { IndexedColumn, getTableConfig } from 'drizzle-orm/pg-core';
-import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
-import {
-  DRIZZLE_DIR,
-  applyMigrations,
-  loadMigrations,
-  type Migration,
-} from '../../scripts/migrator';
+import { DRIZZLE_DIR, applyMigrations } from '../../scripts/migrator';
 import { runtimeHandles } from '../../src/db/tables';
+import { fakeMigrationClient, loadManifestMigration } from '../migration-support';
 
 const INDEX = 'runtime_handles_expires_idx';
 const CREATE_STATEMENT = `CREATE INDEX CONCURRENTLY "${INDEX}" ON "uts"."runtime_handles" USING btree ("expires_at");`;
 const STATEMENTS = [CREATE_STATEMENT];
 const QUALIFIED = `"uts"."${INDEX}"`;
-
-type RecordedQuery = { text: string; values?: unknown[] };
-
-function fakeClient(
-  options: { valid?: Record<string, boolean | undefined>; failOnCreate?: boolean } = {}
-): {
-  client: pg.Client;
-  queries: RecordedQuery[];
-  applied: { name: string; checksum: string }[];
-} {
-  const queries: RecordedQuery[] = [];
-  const applied: { name: string; checksum: string }[] = [];
-  const query = async (
-    config: string | { text: string; values?: unknown[] },
-    values?: unknown[]
-  ) => {
-    const text = typeof config === 'string' ? config : config.text;
-    const params = typeof config === 'string' ? values : config.values;
-    queries.push({ text, values: params });
-    if (text.includes("to_regclass('uts_migrations.applied')")) {
-      return { rows: [{ present: true }] };
-    }
-    if (text.startsWith('SELECT name, checksum FROM uts_migrations.applied')) {
-      return { rows: applied.map(row => ({ ...row })) };
-    }
-    if (text.includes('FROM pg_catalog.pg_index')) {
-      const value = options.valid?.[params?.[0] as string];
-      return { rows: value === undefined ? [] : [{ valid: value }] };
-    }
-    if (text.startsWith('INSERT INTO uts_migrations.applied')) {
-      applied.push({ name: params?.[0] as string, checksum: params?.[1] as string });
-      return { rows: [] };
-    }
-    if (options.failOnCreate && text.startsWith('CREATE INDEX CONCURRENTLY')) {
-      throw new Error('interrupted index build');
-    }
-    return { rows: [] };
-  };
-  return { client: { query } as unknown as pg.Client, queries, applied };
-}
-
-async function migration0131(): Promise<Migration> {
-  const migrations = await loadMigrations();
-  const migration = migrations.find(({ name }) =>
-    name.startsWith('drizzle/0131_runtime_handles_expires_idx.sql')
-  );
-  if (!migration) throw new Error('0131 migration is missing from the Drizzle manifest');
-  return migration;
-}
 
 describe('runtime_handles expires_at index', () => {
   it('declares the non-partial expires_at btree index on runtime_handles', () => {
@@ -102,13 +48,21 @@ describe('runtime_handles expires_at index', () => {
     expect(sql.split('--> statement-breakpoint').map(statement => statement.trim())).toEqual(
       STATEMENTS
     );
-    const migration = await migration0131();
+    const migration = await loadManifestMigration(
+      'drizzle/0131_runtime_handles_expires_idx.sql',
+      '0131'
+    );
     expect(migration.checksum).toMatch(/^[0-9a-f]+$/);
   });
 
   it('builds the index outside a transaction with lifted timeouts', async () => {
-    const migration = await migration0131();
-    const { client, queries, applied } = fakeClient({ valid: { [QUALIFIED]: undefined } });
+    const migration = await loadManifestMigration(
+      'drizzle/0131_runtime_handles_expires_idx.sql',
+      '0131'
+    );
+    const { client, queries, applied } = fakeMigrationClient({
+      valid: { [QUALIFIED]: undefined },
+    });
 
     await applyMigrations(client, [migration]);
 
@@ -131,9 +85,12 @@ describe('runtime_handles expires_at index', () => {
   });
 
   it('recovers an INVALID index and leaves an already-valid one alone', async () => {
-    const migration = await migration0131();
+    const migration = await loadManifestMigration(
+      'drizzle/0131_runtime_handles_expires_idx.sql',
+      '0131'
+    );
 
-    const validRun = fakeClient({ valid: { [QUALIFIED]: true } });
+    const validRun = fakeMigrationClient({ valid: { [QUALIFIED]: true } });
     await applyMigrations(validRun.client, [migration]);
     expect(validRun.queries.some(query => query.text.trim() === CREATE_STATEMENT)).toBe(false);
     expect(
@@ -142,7 +99,7 @@ describe('runtime_handles expires_at index', () => {
       )
     ).toBe(false);
 
-    const invalidRun = fakeClient({ valid: { [QUALIFIED]: false } });
+    const invalidRun = fakeMigrationClient({ valid: { [QUALIFIED]: false } });
     await applyMigrations(invalidRun.client, [migration]);
     const dropInvalid = invalidRun.queries.findIndex(
       query => query.text === `DROP INDEX CONCURRENTLY IF EXISTS ${QUALIFIED}`
@@ -153,8 +110,11 @@ describe('runtime_handles expires_at index', () => {
   });
 
   it('records nothing when the index build fails', async () => {
-    const migration = await migration0131();
-    const { client, queries, applied } = fakeClient({ failOnCreate: true });
+    const migration = await loadManifestMigration(
+      'drizzle/0131_runtime_handles_expires_idx.sql',
+      '0131'
+    );
+    const { client, queries, applied } = fakeMigrationClient({ failOnCreate: true });
 
     await expect(applyMigrations(client, [migration])).rejects.toThrow('interrupted index build');
 

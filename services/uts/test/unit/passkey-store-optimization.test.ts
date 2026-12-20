@@ -2,7 +2,6 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { getTableName, is, type SQL } from 'drizzle-orm';
 import { IndexedColumn, PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
-import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
 import { DRIZZLE_DIR, applyMigrations, loadMigrations } from '../../scripts/migrator';
 import type { UtsDb } from '../../src/db/client';
@@ -16,6 +15,7 @@ import {
   spendStepUpAssertion,
   type LiveBrowserSession,
 } from '../../src/signin/passkey/store';
+import { fakeMigrationClient, loadManifestMigration } from '../migration-support';
 
 const dialect = new PgDialect();
 
@@ -800,34 +800,6 @@ const INDEX = 'gate_passes_open_session_action_idx';
 const INDEX_QUALIFIED = `"uts"."${INDEX}"`;
 const CREATE_STATEMENT = `CREATE INDEX CONCURRENTLY "${INDEX}" ON "uts"."gate_passes" USING btree ("browser_session_id","account_id","action","passed_at") WHERE ((status = 'open'::uts.gate_pass_status) AND (browser_session_id IS NOT NULL));`;
 
-function migrationClient(valid = false) {
-  const queries: { text: string; values?: unknown[] }[] = [];
-  const applied: { name: string; checksum: string }[] = [];
-  const query = async (
-    config: string | { text: string; values?: unknown[] },
-    values?: unknown[]
-  ) => {
-    const text = typeof config === 'string' ? config : config.text;
-    const params = typeof config === 'string' ? values : config.values;
-    queries.push({ text, values: params });
-    if (text.includes("to_regclass('uts_migrations.applied')")) {
-      return { rows: [{ present: true }] };
-    }
-    if (text.startsWith('SELECT name, checksum FROM uts_migrations.applied')) {
-      return { rows: applied.map(row => ({ ...row })) };
-    }
-    if (text.includes('FROM pg_catalog.pg_index')) {
-      return { rows: valid ? [{ valid: true }] : [] };
-    }
-    if (text.startsWith('INSERT INTO uts_migrations.applied')) {
-      applied.push({ name: params?.[0] as string, checksum: params?.[1] as string });
-      return { rows: [] };
-    }
-    return { rows: [] };
-  };
-  return { client: { query } as unknown as pg.Client, queries, applied };
-}
-
 describe('account passkey loader', () => {
   it('reads all account credentials once and excludes other relying parties from step-up', async () => {
     const otherRow = {
@@ -907,12 +879,11 @@ describe('gate_passes open session action index', () => {
   });
 
   it('builds the index concurrently outside a transaction and records it', async () => {
-    const migrations = await loadMigrations();
-    const migration = migrations.find(({ name }) =>
-      name.startsWith('drizzle/0133_gate_passes_open_session_action_idx.sql')
+    const migration = await loadManifestMigration(
+      'drizzle/0133_gate_passes_open_session_action_idx.sql',
+      '0133'
     );
-    if (!migration) throw new Error('0133 migration is missing from the Drizzle manifest');
-    const { client, queries, applied } = migrationClient();
+    const { client, queries, applied } = fakeMigrationClient();
 
     await applyMigrations(client, [migration]);
 
@@ -921,7 +892,7 @@ describe('gate_passes open session action index', () => {
     const insert = queries.findIndex(query => query.text.startsWith('INSERT INTO uts_migrations'));
     expect(create).toBeGreaterThan(-1);
     expect(create).toBeLessThan(insert);
-    const validRun = migrationClient(true);
+    const validRun = fakeMigrationClient({ valid: { [INDEX_QUALIFIED]: true } });
     await applyMigrations(validRun.client, [migration]);
     expect(validRun.queries.some(query => query.text.trim() === CREATE_STATEMENT)).toBe(false);
     expect(validRun.queries.some(query => query.values?.includes(INDEX_QUALIFIED))).toBe(true);

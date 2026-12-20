@@ -1,7 +1,7 @@
 import 'server-only';
 
 import assert from 'node:assert';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import { z } from 'zod';
 import {
@@ -21,7 +21,7 @@ import {
   type AuthErrorType,
 } from '@kilocode/web-shared/lib/auth/constants';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import { ORGANIZATION_PARENT_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { effectiveMembershipRole } from '@kilocode/web-shared/routers/organizations/utils';
 import {
@@ -37,6 +37,7 @@ import {
   probeOpenAiChatGptEligibility,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/eligibility';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
+import { runAfterResponse } from '@/lib/after-response';
 import type { CreateOrUpdateUserArgs } from '@/lib/user';
 
 const warnInSentry = sentryLogger('user.server', 'warning');
@@ -143,14 +144,6 @@ export async function assertOpenAiOrganizationConnectAuthorized(
     if (!user || isBlockedAccount(user)) return false;
   }
 
-  const [target] = await tx
-    .select({ parentId: organizations.parent_organization_id })
-    .from(organizations)
-    .where(eq(organizations.id, organizationId))
-    .limit(1);
-  if (!target) return false;
-  const parentId = target.parentId;
-  const organizationIds = [...new Set([organizationId, ...(parentId ? [parentId] : [])])].sort();
   const orgRows = await tx
     .select({
       id: organizations.id,
@@ -158,11 +151,25 @@ export async function assertOpenAiOrganizationConnectAuthorized(
       parentId: organizations.parent_organization_id,
     })
     .from(organizations)
-    .where(inArray(organizations.id, organizationIds))
+    .where(
+      or(
+        eq(organizations.id, organizationId),
+        sql`${organizations.id} = (select parent_organization_id from organizations where id = ${organizationId})`
+      )
+    )
     .orderBy(organizations.id)
     .for('share');
   const targetRow = orgRows.find(row => row.id === organizationId);
-  if (!targetRow || targetRow.deletedAt !== null || targetRow.parentId !== parentId) return false;
+  if (!targetRow || targetRow.deletedAt !== null) return false;
+  const parentId = targetRow.parentId;
+  const parentRow = parentId ? orgRows.find(row => row.id === parentId) : undefined;
+  // The target's parent was changed between building the query snapshot and
+  // locking the rows, so the parent row we locked is no longer the live parent.
+  if (parentId && !parentRow) return false;
+  const liveParentId = parentRow && parentRow.deletedAt === null ? parentId : null;
+  const membershipOrganizationIds = liveParentId
+    ? [organizationId, liveParentId]
+    : [organizationId];
 
   const membershipRows = await tx
     .select({
@@ -171,7 +178,13 @@ export async function assertOpenAiOrganizationConnectAuthorized(
       role: organization_memberships.role,
     })
     .from(organization_memberships)
-    .where(eq(organization_memberships.kilo_user_id, userId))
+    .where(
+      and(
+        eq(organization_memberships.kilo_user_id, userId),
+        inArray(organization_memberships.organization_id, membershipOrganizationIds)
+      )
+    )
+    .orderBy(organization_memberships.id)
     .for('share');
 
   if (providerAccountId) {
@@ -188,15 +201,20 @@ export async function assertOpenAiOrganizationConnectAuthorized(
     if (foreignOwner && foreignOwner.kiloUserId !== userId) return false;
   }
 
-  const rows = await loadEffectiveMembershipRows(userId, organizationId, tx);
-  if (effectiveMembershipRole(rows, requiredRoles) === null) return false;
+  const effectiveRows = membershipRows.filter(
+    row =>
+      row.organizationId === organizationId ||
+      (liveParentId !== null &&
+        row.organizationId === liveParentId &&
+        (ORGANIZATION_PARENT_ACCESS_ROLES as readonly string[]).includes(row.role))
+  );
+  if (effectiveMembershipRole(effectiveRows, requiredRoles) === null) return false;
   if (parentId) {
     const admittedDirectly = membershipRows.some(
       row =>
         row.organizationId === organizationId &&
         (requiredRoles === undefined || (requiredRoles as readonly string[]).includes(row.role))
     );
-    const parentRow = orgRows.find(row => row.id === parentId);
     if (!admittedDirectly && (!parentRow || parentRow.deletedAt !== null)) return false;
   }
   return true;
@@ -271,13 +289,21 @@ export async function probeAndMarkOpenAiChatGptEligibility(saved: {
   accessToken: string;
   credentialKeyId: string;
 }): Promise<void> {
-  if (!(await probeOpenAiChatGptEligibility(saved.accessToken))) {
-    await markOpenAiChatGptNotEligible(saved.owner, {
-      accessToken: saved.accessToken,
-      credentialKeyId: saved.credentialKeyId,
-      message: OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE,
-    });
-  }
+  await runAfterResponse(async () => {
+    try {
+      if (!(await probeOpenAiChatGptEligibility(saved.accessToken))) {
+        await markOpenAiChatGptNotEligible(saved.owner, {
+          accessToken: saved.accessToken,
+          credentialKeyId: saved.credentialKeyId,
+          message: OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE,
+        });
+      }
+    } catch (error) {
+      captureException(error, {
+        tags: { operation: 'openai_chatgpt_eligibility_probe' },
+      });
+    }
+  });
 }
 
 export async function persistOpenAiChatGptConnection(

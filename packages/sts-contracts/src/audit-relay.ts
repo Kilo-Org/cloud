@@ -50,7 +50,7 @@ const MAX_BATCHES_PER_RUN = 20;
  * envelope adds well under 1 KB and gzip adds well under 1 KB to incompressible input, against a
  * 60,000-byte compressed and a 1 MiB uncompressed limit.
  */
-const ALWAYS_FITS_BYTES = 50_000;
+export const AUDIT_ALWAYS_FITS_BYTES = 50_000;
 
 const utf8Encoder = new TextEncoder();
 
@@ -72,8 +72,8 @@ export async function assertRelayableSerialized(
     throw new AuditEventInvalidError();
   }
   const json = JSON.stringify(event);
-  if (json.length * 3 < ALWAYS_FITS_BYTES) return json;
-  if (utf8Encoder.encode(json).byteLength < ALWAYS_FITS_BYTES) return json;
+  if (json.length * 3 < AUDIT_ALWAYS_FITS_BYTES) return json;
+  if (utf8Encoder.encode(json).byteLength < AUDIT_ALWAYS_FITS_BYTES) return json;
   try {
     await encodeAuditBatch({
       schemaVersion: 1,

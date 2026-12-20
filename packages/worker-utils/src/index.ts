@@ -311,3 +311,5 @@ export type {
 export { SCRAM_VERIFIER_PATTERN, randomPostgresPassword, scramVerifier } from './postgres-scram.js';
 
 export { serveFavicon } from './serve-favicon.js';
+
+export * from './audit-outbox.js';

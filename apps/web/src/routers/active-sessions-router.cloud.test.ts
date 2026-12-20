@@ -841,13 +841,18 @@ describe('active-sessions-router.list cloud merge', () => {
 
     fetchSpy = mockWorkerSessions([{ id: hbId, status: 'busy', title: 'hb', connectionId: 'c1' }]);
 
-    // First select = enrichment (inArray on heartbeat ids); fail it.
-    // Second select = cloud candidates; pass through.
+    // Match by projection rather than dispatch order: cloud candidates project
+    // `run_open`, while heartbeat enrichment projects `session_id` without it.
+    const isCloudSelect = (fields: unknown): boolean =>
+      fields !== null && typeof fields === 'object' && 'run_open' in fields;
+    const isEnrichmentSelect = (fields: unknown): boolean =>
+      fields !== null &&
+      typeof fields === 'object' &&
+      'session_id' in fields &&
+      !isCloudSelect(fields);
     const originalSelect = db.select.bind(db);
-    let selectCount = 0;
     const selectSpy = jest.spyOn(db, 'select').mockImplementation((fields?: unknown) => {
-      selectCount += 1;
-      if (selectCount === 1) {
+      if (isEnrichmentSelect(fields)) {
         throw new Error('synthetic enrichment failure');
       }
       return Reflect.apply(originalSelect, db, fields === undefined ? [] : [fields]);
@@ -887,11 +892,12 @@ describe('active-sessions-router.list cloud merge', () => {
     const originalSelect = db.select.bind(db);
     const caller = await createCallerForUser(regularUser.id);
 
-    // Unfiltered: enrichment succeeds (1st select), cloud fails (2nd).
-    let selectCount = 0;
+    const isCloudSelect = (fields: unknown): boolean =>
+      fields !== null && typeof fields === 'object' && 'run_open' in fields;
+
+    // Unfiltered: enrichment succeeds, cloud candidates query fails.
     const unfilteredSpy = jest.spyOn(db, 'select').mockImplementation((fields?: unknown) => {
-      selectCount += 1;
-      if (selectCount === 2) {
+      if (isCloudSelect(fields)) {
         throw new Error('synthetic cloud query failure');
       }
       return Reflect.apply(originalSelect, db, fields === undefined ? [] : [fields]);
@@ -909,10 +915,8 @@ describe('active-sessions-router.list cloud merge', () => {
     }
 
     // Filtered personal: enrichment ok, cloud fails → TRPCError.
-    selectCount = 0;
     const filteredSpy = jest.spyOn(db, 'select').mockImplementation((fields?: unknown) => {
-      selectCount += 1;
-      if (selectCount === 2) {
+      if (isCloudSelect(fields)) {
         throw new Error('synthetic cloud query failure filtered');
       }
       return Reflect.apply(originalSelect, db, fields === undefined ? [] : [fields]);

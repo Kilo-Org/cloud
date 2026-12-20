@@ -46,6 +46,7 @@ import {
   assertSignedOrganizationTarget,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
+  settle,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import {
   activeSessionSchema,
@@ -855,10 +856,18 @@ export const activeSessionsRouter = createTRPCRouter({
             throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
           }
           assertSignedOrganizationTarget(ctx, organizationId);
+          // Membership is awaited first so a denied caller answers with the
+          // membership error without waiting on a stalled SSO read; the SSO
+          // check runs alongside it and its rejection is rethrown only after
+          // membership succeeds.
+          const ssoSettled = settle(
+            // A personal token proves SSO only through the interactive sign-in it
+            // carries; without one it never reads a roster that requires SSO.
+            assertOrganizationSso(personalUtsBearerSsoContext(ctx), organizationId)
+          );
           await ensureMemberOrganizationAccess(ctx.user, organizationId);
-          // A personal token proves SSO only through the interactive sign-in it
-          // carries; without one it never reads a roster that requires SSO.
-          await assertOrganizationSso(personalUtsBearerSsoContext(ctx), organizationId);
+          const sso = await ssoSettled;
+          if (!sso.ok) throw sso.error;
         }
         return listActiveSessions({
           userId: ctx.user.id,
@@ -874,8 +883,10 @@ export const activeSessionsRouter = createTRPCRouter({
         const rosterOrganizationId = organizationId ?? null;
         if (rosterOrganizationId !== null) {
           assertSignedOrganizationTarget(ctx, rosterOrganizationId);
+          const ssoSettled = settle(assertOrganizationSso(ctx, rosterOrganizationId));
           await ensureMemberOrganizationAccess(ctx.user, rosterOrganizationId);
-          await assertOrganizationSso(ctx, rosterOrganizationId);
+          const sso = await ssoSettled;
+          if (!sso.ok) throw sso.error;
         }
         const { sessions } = await listScopedRoster(
           ctx,
@@ -933,8 +944,10 @@ export const activeSessionsRouter = createTRPCRouter({
       // organization-bound credential before any data read.
       assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId !== null) {
+        const ssoSettled = settle(assertOrganizationSso(ctx, input.organizationId));
         await ensureMemberOrganizationAccess(ctx.user, input.organizationId);
-        await assertOrganizationSso(ctx, input.organizationId);
+        const sso = await ssoSettled;
+        if (!sso.ok) throw sso.error;
       }
       return buildHomeWidgetResponseForUser({
         userId: ctx.user.id,

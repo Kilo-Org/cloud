@@ -1,4 +1,7 @@
-import { isInteractiveSessionOrigin } from './control-plane-permission.js';
+import {
+  isInteractiveSessionOrigin,
+  type SandboxInteractionPolicy,
+} from './control-plane-permission.js';
 
 export const CONTROL_PLANE_TIMER_OVERRIDE_ENV = 'CONTROL_PLANE_TIMER_DIVISOR';
 
@@ -268,7 +271,7 @@ function buildControlPlaneTimers(divisor: number): ControlPlaneTimers {
 
 export const CONTROL_PLANE_TIMERS: ControlPlaneTimers = buildControlPlaneTimers(1);
 
-export type SandboxIdlePolicy = 'interactive' | 'unattended';
+export type SandboxIdlePolicy = SandboxInteractionPolicy;
 
 /**
  * The idle policy for a sandbox from its routes' session origins. A sandbox

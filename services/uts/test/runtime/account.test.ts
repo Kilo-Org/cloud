@@ -1313,6 +1313,75 @@ describe('org bot key routes', () => {
     expect(await response.json()).toMatchObject({ error: 'bot_user_not_found' });
   });
 
+  it('answers 401 insufficient_user_authentication for an OIDC policy without a fresh gate', async () => {
+    const fake = fakeAccount({ createOidcPolicy: async () => ({ outcome: 'gate_required' }) });
+    const response = await call(
+      request(`/account/orgs/${ORG}/oidc-policies`, {
+        method: 'POST',
+        token: await botToken(),
+        json: {
+          name: 'ci',
+          bot_user_id: `bot-sa-${crypto.randomUUID()}`,
+          issuer: 'https://idp.example.com',
+          subject_pattern: 'repo:acme/app',
+        },
+      }),
+      deps(fake.access)
+    );
+    expect(response.status).toBe(401);
+    expect(response.headers.get('WWW-Authenticate')).toContain('insufficient_user_authentication');
+    expect(await response.json()).toMatchObject({ error: 'insufficient_user_authentication' });
+    expect(fake.calls[0]?.input).toMatchObject({
+      environment: config.environment,
+      orgId: ORG,
+      accountId: ACCOUNT,
+    });
+  });
+
+  it('delivers the credential notice after creating an OIDC policy', async () => {
+    const policy = {
+      id: crypto.randomUUID(),
+      orgId: ORG,
+      botUserId: `bot-sa-${crypto.randomUUID()}`,
+      name: 'ci',
+      issuer: 'https://idp.example.com',
+      audience: null,
+      subjectPattern: 'repo:acme/app',
+      extraClaims: {},
+      maxTtlSeconds: 600,
+      status: 'active' as const,
+      createdBy: ACCOUNT,
+      createdAt: new Date().toISOString(),
+      lastUsedAt: null,
+      revokedAt: null,
+    };
+    const fake = fakeAccount({ createOidcPolicy: async () => ({ outcome: 'created', policy }) });
+    const notices: CredentialNotice[] = [];
+    const accountDeps = deps(fake.access, {
+      notices: async notice => {
+        notices.push(notice);
+      },
+    });
+    const response = await call(
+      request(`/account/orgs/${ORG}/oidc-policies`, {
+        method: 'POST',
+        token: await botToken(),
+        json: {
+          name: 'ci',
+          bot_user_id: policy.botUserId,
+          issuer: policy.issuer,
+          subject_pattern: policy.subjectPattern,
+        },
+      }),
+      accountDeps
+    );
+    expect(response.status).toBe(201);
+    await Promise.all(accountDeps.waited);
+    expect(notices).toEqual([
+      { kind: 'oidc_policy_created', accountId: ACCOUNT, credentialId: policy.id },
+    ]);
+  });
+
   it('always refuses a sandbox capability bot key, even for an allowlisted organization admin', async () => {
     const fake = fakeAccount({});
     const response = await call(

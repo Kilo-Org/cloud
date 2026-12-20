@@ -32,6 +32,7 @@ import { createErrorHandler, createNotFoundHandler } from '@kilocode/worker-util
 import {
   CANCEL_REVIEW_TERMINAL_REASONS,
   type CancelReviewTerminalReason,
+  type CodeReviewWorkerActionResponse,
 } from '@kilocode/app-shared/code-review';
 import { doNameForAttempt } from './do-name';
 import {
@@ -215,7 +216,7 @@ app.post(REVIEW_ROUTES.cancel.path, async (c: Context<HonoEnv>) => {
   // Cancel via RPC
   const result = await c.env.CODE_REVIEW_ORCHESTRATOR.get(id).cancel(reason, terminalReason);
 
-  return c.json({ success: result, reviewId });
+  return c.json({ success: result, reviewId } satisfies CodeReviewWorkerActionResponse);
 });
 
 /**
@@ -305,7 +306,7 @@ app.post(REVIEW_ROUTES.retryFresh.path, async (c: Context<HonoEnv>) => {
     retryAttemptId: body.retryAttemptId,
   });
 
-  return c.json({ success: result, reviewId });
+  return c.json({ success: result, reviewId } satisfies CodeReviewWorkerActionResponse);
 });
 
 // Health check endpoint

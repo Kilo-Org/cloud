@@ -27,7 +27,11 @@ import {
 import { openRouterProvidersSource } from '@/lib/providers/openrouter/sync-providers';
 import { openRouterZdrSource } from '@/lib/providers/openrouter/endpoint-retention';
 import { openRouterProviderModelsSource } from '@/lib/providers/openrouter/fetch-provider-models';
-import { modelsDevCatalogSource } from '@/lib/providers/direct-byok/models-dev';
+import {
+  invalidateModelsDevPricingCatalogCache,
+  modelsDevCatalogSource,
+  modelsDevPricingSource,
+} from '@/lib/providers/direct-byok/models-dev';
 import {
   invalidateModelsDevCanonicalIdIndexCache,
   invalidateModelsDevCatalogCache,
@@ -169,6 +173,9 @@ async function writeMetadataBatch(batch: RefreshedMetadataEntry[]): Promise<void
     invalidateModelsDevCatalogCache();
     invalidateModelsDevProviderSummariesCache();
     invalidateModelsDevCanonicalIdIndexCache();
+  }
+  if (batch.some(entry => entry.url === modelsDevPricingSource.url)) {
+    invalidateModelsDevPricingCatalogCache();
   }
 }
 

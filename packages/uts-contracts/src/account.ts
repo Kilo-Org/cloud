@@ -4,14 +4,18 @@ import { ServiceAccountUserIdSchema } from './bot-identities';
 import { UtsAudienceSchema, UtsScopeSchema } from './token';
 
 /**
- * The UTS account API manages personal access tokens and org bot keys. It requires a session-bound
- * UTS access token; a PAT is not accepted. The Gateway uses the separate hash-only lookup.
+ * The UTS account API manages personal access tokens, org bot keys, and org OIDC trust policies.
+ * It requires a session-bound UTS access token; a PAT is not accepted. The Gateway uses the
+ * separate hash-only lookup.
  */
 
 /** RFC 9728 protected-resource metadata of the account API. */
 export const UTS_PROTECTED_RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
 export const UTS_PATS_PATH = '/account/pats';
-/** `/account/orgs/<org id>/bot-keys`, and `/<key id>` and `/<key id>/keep` below it. */
+/**
+ * `/account/orgs/<org id>/bot-keys`, with `/<key id>` and `/<key id>/keep` below it, and
+ * `/account/orgs/<org id>/oidc-policies`.
+ */
 export const UTS_ORGS_PATH = '/account/orgs';
 
 /** Design 5.3: a PAT and an org bot key live 90 days unless the request asks for less or more. */

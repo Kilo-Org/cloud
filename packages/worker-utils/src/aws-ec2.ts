@@ -55,6 +55,41 @@ export const AWS_EC2_TAGS = {
   generation: 'KiloSandboxGeneration',
   capture: 'KiloSnapshotCapture',
 } as const;
+/** Maximum UTF-8 byte size of a launch document across the Worker, proxy, and VM runtime. */
+export const AWS_EC2_LAUNCH_DOCUMENT_MAX_BYTES = 262_144;
+
+export type AwsEc2HostObjectKind = 'launch' | 'stopped';
+export type AwsEc2HostObjectIdentity = {
+  kind: AwsEc2HostObjectKind;
+  region: string;
+  accountId: string;
+  instanceId: string;
+  allocationId: string;
+};
+
+const awsEc2HostObjectKeyPattern =
+  /^kilo\/(launch|stopped)\/arn:aws:ec2:([a-z0-9-]+):(\d{12}):instance\/(i-(?:[a-f0-9]{8}|[a-f0-9]{17}))\/([a-f0-9-]+)\.json$/;
+
+/** The S3 key for one allocation's launch document or clean-stop marker. */
+export function awsEc2HostObjectKey(identity: AwsEc2HostObjectIdentity): string {
+  const arn = `arn:aws:ec2:${identity.region}:${identity.accountId}:instance/${identity.instanceId}`;
+  return `kilo/${identity.kind}/${arn}/${identity.allocationId}.json`;
+}
+
+/** Parses and validates an EC2 launch/clean-stop object key; returns null for any other key. */
+export function parseAwsEc2HostObjectKey(key: string): AwsEc2HostObjectIdentity | null {
+  const match = awsEc2HostObjectKeyPattern.exec(key);
+  if (!match || !z.uuid().safeParse(match[5]).success) return null;
+  const [, kind, region, accountId, instanceId, allocationId] = match;
+  if (!kind || !region || !accountId || !instanceId || !allocationId) return null;
+  return {
+    kind: kind as AwsEc2HostObjectKind,
+    region,
+    accountId,
+    instanceId,
+    allocationId,
+  };
+}
 
 const resourceId = (prefix: string) =>
   z.string().regex(new RegExp(`^${prefix}-(?:[a-f0-9]{8}|[a-f0-9]{17})$`));

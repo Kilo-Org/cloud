@@ -138,6 +138,71 @@ describe('SignInStore query and transaction elimination', () => {
     expect(counts.transactions).toBe(2);
   });
 
+  it('resolves the stored connection authority concurrently with organization authority on org retry', async () => {
+    let attempts = 0;
+    const { store, counts } = fakeStore({
+      transaction: () => {
+        attempts++;
+        if (attempts === 1)
+          throw new DeviceAuthorityPrefetchMissing(ACCOUNT, ORG, false, CONNECTION);
+        return { outcome: 'issued' };
+      },
+    });
+    const orgsResult = deferred<unknown>();
+    const ssoResult = deferred<unknown>();
+    let ssoCalls = 0;
+    const connections: string[] = [];
+    const orgs: OrgsDirectory = async () => (await orgsResult.promise) as never;
+    const sso: SsoAuthority = async input => {
+      ssoCalls++;
+      if (input.kind === 'connection') connections.push(input.workosConnectionId);
+      return (await ssoResult.promise) as never;
+    };
+    const signIn = identityStoreSignIn(store, sso, { freshOrgs: orgs });
+
+    const pending = signIn.exchangeDeviceCode({} as never);
+    await flush();
+    // Both authority reads started before either resolved: the retry awaits them together.
+    expect(ssoCalls).toBe(1);
+    expect(connections).toEqual([CONNECTION]);
+    expect(counts.drizzle).toBe(0);
+
+    orgsResult.resolve({
+      outcome: 'ok',
+      organizations: [{ id: ORG, name: 'Org', role: 'member', ssoEnforcement: 'off' }],
+    });
+    ssoResult.resolve(okResponse());
+    await expect(pending).resolves.toEqual({ outcome: 'issued' });
+    expect(attempts).toBe(2);
+    expect(counts.drizzle).toBe(0);
+    expect(counts.transactions).toBe(2);
+  });
+
+  it('does not resolve a session SSO authority when the org retry carries no connection id', async () => {
+    let attempts = 0;
+    const { store } = fakeStore({
+      transaction: () => {
+        attempts++;
+        if (attempts === 1) throw new DeviceAuthorityPrefetchMissing(ACCOUNT, ORG, false);
+        return { outcome: 'issued' };
+      },
+    });
+    let ssoCalls = 0;
+    const orgs: OrgsDirectory = async () => ({
+      outcome: 'ok',
+      organizations: [{ id: ORG, name: 'Org', role: 'member', ssoEnforcement: 'off' }],
+    });
+    const sso: SsoAuthority = async () => {
+      ssoCalls++;
+      return { outcome: 'not_found' };
+    };
+    const signIn = identityStoreSignIn(store, sso, { freshOrgs: orgs });
+
+    await expect(signIn.exchangeDeviceCode({} as never)).resolves.toEqual({ outcome: 'issued' });
+    expect(attempts).toBe(2);
+    expect(ssoCalls).toBe(0);
+  });
+
   it('runs read-only and single-statement paths through drizzle without transactions', async () => {
     const { store, counts } = fakeStore();
     const signIn = identityStoreSignIn(store, null);

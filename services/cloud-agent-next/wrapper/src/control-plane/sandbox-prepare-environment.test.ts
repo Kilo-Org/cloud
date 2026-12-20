@@ -124,6 +124,16 @@ describe('sandboxPreparationEnvironments cloneEnv', () => {
     expect(cloneEnv.GIT_CONFIG_VALUE_1).toBe('false');
     expect(setupEnv.GIT_CONFIG_NOSYSTEM).toBe('1');
     expect(setupEnv).not.toHaveProperty('GIT_LFS_SKIP_SMUDGE');
+    expect(setupEnv).toMatchObject({
+      PWD: '/workspace/repo',
+      HOME: '/workload-home',
+      XDG_DATA_HOME: '/workload-home/.local/share',
+      XDG_CONFIG_HOME: '/workload-home/.config',
+      XDG_CACHE_HOME: '/workload-home/.cache',
+      XDG_STATE_HOME: '/workload-home/.local/state',
+      XDG_RUNTIME_DIR: '/workload-home/.run',
+      KILO_PLATFORM: 'cloud-agent',
+    });
   });
 
   it('clones an untrusted LFS repository without running system or local filters', async () => {

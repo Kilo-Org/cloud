@@ -1004,6 +1004,7 @@ describe('relation privileges', () => {
           'extra_claims',
           'max_ttl_seconds',
           'created_by',
+          'gate_pass_id',
         ],
       }).flatMap(([table, columns]) =>
         columns.map(column => app(`uts.${table}(${column})`, 'INSERT'))

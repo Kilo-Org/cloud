@@ -10,8 +10,10 @@ import {
 } from '@kilocode/worker-utils/aws-client';
 import { awsBucketSchema, awsRegionSchema } from '@kilocode/worker-utils/aws-byoc';
 import {
+  AWS_EC2_LAUNCH_DOCUMENT_MAX_BYTES,
   awsEc2AccountIdSchema,
   awsEc2EgressAllocationIdSchema,
+  awsEc2HostObjectKey,
   awsEc2InstanceIdSchema,
   awsEc2NetworkInterfaceIdSchema,
   awsEc2SubnetIdSchema,
@@ -21,7 +23,6 @@ import { createAwsQueryXmlReader } from '@kilocode/worker-utils/aws-query-xml';
 import type { AwsStackProxyGrant } from '@kilocode/worker-utils/aws-stack-proxy';
 import type { AwsNetworkSecretRef } from '@kilocode/worker-utils/network-secrets';
 const METADATA_ORIGIN = 'http://169.254.169.254';
-const LAUNCH_DOCUMENT_LIMIT = 262_144;
 const CREDENTIAL_REFRESH_MS = 5 * 60_000;
 /** A parameter version never changes, so the cache only bounds how long a value stays in memory. */
 const SECRET_CACHE_MS = 60_000;
@@ -220,10 +221,14 @@ export function createProxyAws(input: {
       fetch: input.fetch,
       readErrorCode: service === 'ssm' ? ssmErrorCode : undefined,
     });
-  const objectUrl = (prefix: 'launch' | 'stopped', grant: AwsStackProxyGrant) => {
-    const instanceArn = `arn:aws:ec2:${region}:${accountId}:instance/${grant.instanceId}`;
-    return `https://${bucket}.s3.${region}.amazonaws.com/kilo/${prefix}/${instanceArn}/${grant.allocationId}.json`;
-  };
+  const objectUrl = (kind: 'launch' | 'stopped', grant: AwsStackProxyGrant) =>
+    `https://${bucket}.s3.${region}.amazonaws.com/${awsEc2HostObjectKey({
+      kind,
+      region,
+      accountId,
+      instanceId: grant.instanceId,
+      allocationId: grant.allocationId,
+    })}`;
   async function ssm(action: string, body: object, signal?: AbortSignal) {
     const response = await (
       await client('ssm')
@@ -244,7 +249,7 @@ export function createProxyAws(input: {
     async readLaunch(grant: AwsStackProxyGrant, signal: AbortSignal): Promise<Response> {
       try {
         const response = await (await client('s3')).request(objectUrl('launch', grant), { signal });
-        const bytes = await readAwsResponseBytes(response, LAUNCH_DOCUMENT_LIMIT);
+        const bytes = await readAwsResponseBytes(response, AWS_EC2_LAUNCH_DOCUMENT_MAX_BYTES);
         return new Response(Buffer.from(bytes), {
           headers: { 'content-type': 'application/json' },
         });

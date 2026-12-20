@@ -257,8 +257,17 @@ describe('readBotKeys', () => {
 
 describe('OIDC policy session validation', () => {
   const ORG = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
-  const BOT = 'bot-sa-test';
+  const BOT = 'bot-sa-22222222-2222-4222-8222-222222222222';
   const SESSION = { accountId: ACCOUNT, grantId: GRANT, kid: 'kid_1', orgId: ORG };
+  const HOLDER = {
+    amr: null,
+    clientId: 'kilo-web',
+    deviceSessionId: null,
+    browserSessionId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    selectedSsoConnection: null,
+    selectedSsoOrganization: null,
+    selectedSsoActivation: null,
+  };
 
   function recordingStore() {
     const calls = { transactions: 0, shareLocks: 0, executes: 0 };
@@ -314,7 +323,7 @@ describe('OIDC policy session validation', () => {
       execute() {
         calls.executes++;
         return Promise.resolve({
-          rows: [{ connection: null, organization: null, keys: [] }],
+          rows: [{ connection: null, organization: null, keys: [], locked: true, fenced: false }],
         });
       },
     } as unknown as UtsDb;
@@ -368,40 +377,83 @@ describe('OIDC policy session validation', () => {
     expect(fake.calls.executes).toBe(1);
   });
 
-  it('createOidcPolicy validates without a transaction, locks, or org_bot_keys scan', async () => {
+  it('createOidcPolicy checks the session before validating its policy input', async () => {
     const fake = recordingStore();
-    fake.setHolderRows([{ selectedSsoConnection: null, selectedSsoOrganization: null }]);
+    fake.setHolderRows([]);
     const account = identityStoreAccount(fake.store, fake.ports);
 
     const result = await account.createOidcPolicy({
       ...SESSION,
+      environment: 'development',
       botUserId: BOT,
       name: 'ci',
       issuer: 'http://not-https.example',
       subjectPattern: 'repo:acme/app',
     });
 
-    expect(result.outcome).toBe('invalid_request');
-    expect(fake.calls.transactions).toBe(0);
-    expect(fake.calls.shareLocks).toBe(0);
-    expect(fake.calls.executes).toBe(1);
+    expect(result).toEqual({ outcome: 'invalid_session' });
+    expect(fake.calls.transactions).toBe(1);
   });
 
-  it('revokeOidcPolicy validates without locks or org_bot_keys scan and atomically records revocation feed entry', async () => {
+  it('createOidcPolicy maps validation failures to invalid_request after the session checks', async () => {
     const fake = recordingStore();
-    fake.setHolderRows([{ selectedSsoConnection: null, selectedSsoOrganization: null }]);
+    fake.setHolderRows([{ ...HOLDER, recent: true, step: false }]);
+    const account = identityStoreAccount(fake.store, fake.ports);
+
+    const result = await account.createOidcPolicy({
+      ...SESSION,
+      environment: 'development',
+      botUserId: BOT,
+      name: 'ci',
+      issuer: 'http://not-https.example',
+      subjectPattern: 'repo:acme/app',
+    });
+
+    expect(result).toEqual({
+      outcome: 'invalid_request',
+      message: 'OIDC issuer must be a public HTTPS URL',
+    });
+    expect(fake.calls.transactions).toBe(1);
+  });
+
+  it('createOidcPolicy rethrows unexpected transaction failures instead of reporting invalid_request', async () => {
+    const fake = recordingStore();
+    fake.setHolderRows([{ ...HOLDER, recent: true, step: false }]);
+    const boom = new Error('identity store exploded');
+    const store = {
+      drizzle: fake.store.drizzle.bind(fake.store),
+      transaction: () => Promise.reject(boom),
+    } as unknown as IdentityStore;
+    const account = identityStoreAccount(store, fake.ports);
+
+    await expect(
+      account.createOidcPolicy({
+        ...SESSION,
+        environment: 'development',
+        botUserId: BOT,
+        name: 'ci',
+        issuer: 'https://idp.example.com',
+        subjectPattern: 'repo:acme/app',
+      })
+    ).rejects.toBe(boom);
+  });
+
+  it('revokeOidcPolicy runs in one locked transaction and records its revocation feed entry', async () => {
+    const fake = recordingStore();
+    fake.setHolderRows([HOLDER]);
     fake.setUpdateRows([{ id: 'policy_1' }]);
     const account = identityStoreAccount(fake.store, fake.ports);
 
     const result = await account.revokeOidcPolicy({
       ...SESSION,
+      environment: 'development',
       policyId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
     });
 
     expect(result).toBe('revoked');
     expect(fake.calls.transactions).toBe(1);
     expect(fake.calls.shareLocks).toBe(0);
-    expect(fake.calls.executes).toBe(2);
+    expect(fake.calls.executes).toBe(7);
   });
 
   it('preserves OIDC policy refusal outcomes', async () => {
@@ -416,6 +468,7 @@ describe('OIDC policy session validation', () => {
     expect(
       await account.revokeOidcPolicy({
         ...SESSION,
+        environment: 'development',
         policyId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
       })
     ).toBe('invalid_session');
@@ -423,9 +476,10 @@ describe('OIDC policy session validation', () => {
       (
         await account.createOidcPolicy({
           ...SESSION,
+          environment: 'development',
           botUserId: BOT,
           name: 'ci',
-          issuer: 'https://issuer.example',
+          issuer: 'https://idp.example.com',
           subjectPattern: 'repo:acme/app',
         })
       ).outcome

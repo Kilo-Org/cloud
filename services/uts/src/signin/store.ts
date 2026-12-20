@@ -943,12 +943,15 @@ export function identityStoreSignIn(
       } catch (error) {
         if (!(error instanceof DeviceAuthorityPrefetchMissing)) throw error;
         if (error.orgId !== null) {
-          const authority = await authorityFor(
-            error.accountId,
-            error.orgId,
-            error.requireSsoAuthority
+          const [authority, sessionSso] = await Promise.all([
+            authorityFor(error.accountId, error.orgId, error.requireSsoAuthority),
+            error.ssoConnectionId === null
+              ? Promise.resolve(undefined)
+              : sessionSsoOf(error.ssoConnectionId),
+          ]);
+          return await store.transaction(tx =>
+            exchangeDeviceCode(tx, input, authority, undefined, sessionSso)
           );
-          return await store.transaction(tx => exchangeDeviceCode(tx, input, authority));
         }
         const retryBinding = await store.drizzle(db =>
           deviceFamilyBinding(db, input.deviceCodeHash, input.clientId)

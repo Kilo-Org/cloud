@@ -61,6 +61,7 @@ import {
   type ReviewCheckoutProbe,
   type ReviewCheckoutTimings,
 } from '../git-review-ref.js';
+import { lastKnownRemoteRef } from '../control/worktree-git-operations.js';
 import {
   buildWorktreeKiloEnvironment,
   type WorktreeKiloAuth,
@@ -1167,11 +1168,17 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       ) {
         const ancestor = await runBranchGit(['merge-base', '--is-ancestor', remoteRef, 'HEAD']);
         if (ancestor.exitCode === 0) {
-          await runBranchGit([
-            'update-ref',
-            `refs/kilo/last-known-remote/${branch}`,
-            resolved.stdout.trim(),
-          ]);
+          let durableRef: string | undefined;
+          try {
+            durableRef = lastKnownRemoteRef(branch);
+          } catch {
+            // Seeding is best effort: a branch outside the durable-ref bounds
+            // skips the seed instead of failing preparation.
+            durableRef = undefined;
+          }
+          if (durableRef !== undefined) {
+            await runBranchGit(['update-ref', durableRef, resolved.stdout.trim()]);
+          }
         }
       }
     }

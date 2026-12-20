@@ -1,7 +1,7 @@
-import { DeleteObjectCommand } from '@aws-sdk/client-s3';
+import { DeleteObjectsCommand } from '@aws-sdk/client-s3';
 import { TRPCError } from '@trpc/server';
 import { randomUUID } from 'crypto';
-import { and, asc, count, eq, gt, inArray, like, ne, not, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, like, ne, not, sql, type SQL } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getR2Client, r2CloudAgentAttachmentsBucketName } from '@kilocode/web-shared/lib/r2/client';
 import {
@@ -73,18 +73,28 @@ export async function admitPendingUpload({
       like(cloud_agent_pending_uploads.object_key, `%${suffix}`)
     );
 
-    const messageCountFilter = and(
-      eq(cloud_agent_pending_uploads.kilo_user_id, kiloUserId),
+    const sameAttachmentInMessage = and(
+      sameAttachment,
+      eq(cloud_agent_pending_uploads.message_uuid, messageUuid)
+    );
+    const messageCountCondition = and(
       eq(cloud_agent_pending_uploads.message_uuid, messageUuid),
-      eq(cloud_agent_pending_uploads.status, 'pending'),
       not(sameAttachment ?? sql`false`)
     );
-
-    const messageRows = await tx
-      .select({ messagePendingCount: count() })
+    const accountCountCondition = not(sameAttachmentInMessage ?? sql`false`);
+    const countRows = await tx
+      .select({
+        messagePendingCount: sql<number>`(count(*) filter (where ${messageCountCondition}))::int`,
+        accountPendingCount: sql<number>`(count(*) filter (where ${accountCountCondition}))::int`,
+      })
       .from(cloud_agent_pending_uploads)
-      .where(messageCountFilter);
-    const messagePendingCount = messageRows[0]?.messagePendingCount ?? 0;
+      .where(
+        and(
+          eq(cloud_agent_pending_uploads.kilo_user_id, kiloUserId),
+          eq(cloud_agent_pending_uploads.status, 'pending')
+        )
+      );
+    const messagePendingCount = countRows[0]?.messagePendingCount ?? 0;
 
     if (messagePendingCount >= CLOUD_AGENT_ATTACHMENT_MAX_COUNT) {
       throw new TRPCError({
@@ -93,20 +103,7 @@ export async function admitPendingUpload({
       });
     }
 
-    const sameAttachmentInMessage = and(
-      sameAttachment,
-      eq(cloud_agent_pending_uploads.message_uuid, messageUuid)
-    );
-    const accountCountFilter = and(
-      eq(cloud_agent_pending_uploads.kilo_user_id, kiloUserId),
-      eq(cloud_agent_pending_uploads.status, 'pending'),
-      not(sameAttachmentInMessage ?? sql`false`)
-    );
-    const accountRows = await tx
-      .select({ accountPendingCount: count() })
-      .from(cloud_agent_pending_uploads)
-      .where(accountCountFilter);
-    const accountPendingCount = accountRows[0]?.accountPendingCount ?? 0;
+    const accountPendingCount = countRows[0]?.accountPendingCount ?? 0;
 
     if (accountPendingCount >= CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT) {
       throw new TRPCError({
@@ -649,31 +646,42 @@ export type ReapAbandonedUploadsSummary = {
 };
 
 /**
- * Delete these private objects one by one and report which keys succeeded and
- * which failed. Deleting an absent key is a no-op, so a retry is safe.
+ * Delete these private objects in one quiet batch and report which keys
+ * succeeded and which failed. Deleting an absent key is a no-op, so a retry is
+ * safe.
  */
 async function deletePendingUploadObjects(
   objectKeys: string[]
 ): Promise<{ deletedKeys: string[]; failedKeys: string[] }> {
-  const deletedKeys: string[] = [];
-  const failedKeys: string[] = [];
-  for (const objectKey of objectKeys) {
-    try {
-      await (
-        await getR2Client()
-      ).send(
-        new DeleteObjectCommand({
-          Bucket: r2CloudAgentAttachmentsBucketName,
-          Key: objectKey,
-        })
-      );
-      deletedKeys.push(objectKey);
-    } catch (error) {
-      console.error('[cloud-agent] Failed to delete abandoned upload', objectKey, error);
-      failedKeys.push(objectKey);
+  if (objectKeys.length === 0) return { deletedKeys: [], failedKeys: [] };
+
+  try {
+    const response = await (
+      await getR2Client()
+    ).send(
+      new DeleteObjectsCommand({
+        Bucket: r2CloudAgentAttachmentsBucketName,
+        Delete: {
+          Objects: objectKeys.map(Key => ({ Key })),
+          Quiet: true,
+        },
+      })
+    );
+    const failedKeySet = new Set(
+      (response.Errors ?? [])
+        .map(error => error.Key)
+        .filter((key): key is string => key !== undefined)
+    );
+    const failedKeys = objectKeys.filter(key => failedKeySet.has(key));
+    if (failedKeys.length > 0) {
+      console.error('[cloud-agent] Failed to delete abandoned uploads', failedKeys);
     }
+    const deletedKeys = objectKeys.filter(key => !failedKeySet.has(key));
+    return { deletedKeys, failedKeys };
+  } catch (error) {
+    console.error('[cloud-agent] Failed to delete abandoned uploads', objectKeys, error);
+    return { deletedKeys: [], failedKeys: objectKeys };
   }
-  return { deletedKeys, failedKeys };
 }
 
 /**

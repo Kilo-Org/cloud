@@ -1,9 +1,10 @@
+import type { SandboxInteractionPolicy } from '../../shared/control-plane-permission.js';
 import type { AllocationKind } from './allocation.js';
 import type { RouteRecord } from './routes.js';
 import type { WorkspaceSnapshotAllocation } from './workspace-snapshot.js';
 
 /** The grace period a stopped workspace uses. */
-export type RetainedWorkspaceGraceKind = 'unattended' | 'interactive';
+export type RetainedWorkspaceGraceKind = SandboxInteractionPolicy;
 
 /**
  * How long a stopped workspace with no interactive session keeps its retained

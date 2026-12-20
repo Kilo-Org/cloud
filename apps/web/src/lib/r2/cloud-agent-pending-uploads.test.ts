@@ -12,10 +12,18 @@ import type {
   updatePendingUploadByteSize as UpdatePendingUploadByteSize,
 } from './cloud-agent-pending-uploads';
 
-const mockSend = jest.fn<(command: { input: { Key: string }; name: string }) => Promise<unknown>>();
-const mockDeleteObjectCommand = jest.fn<(input: unknown) => { input: unknown; name: string }>(
-  input => ({ input, name: 'DeleteObjectCommand' })
-);
+type DeleteObjectsInput = {
+  Bucket: string;
+  Delete: { Objects: { Key: string }[]; Quiet: boolean };
+};
+
+type MockR2Command = { input: DeleteObjectsInput; name: string };
+
+const mockSend = jest.fn<(command: MockR2Command) => Promise<unknown>>();
+const mockDeleteObjectsCommand = jest.fn<(input: unknown) => MockR2Command>(input => ({
+  input: input as DeleteObjectsInput,
+  name: 'DeleteObjectsCommand',
+}));
 
 jest.mock('@kilocode/web-shared/lib/r2/client', () => ({
   getR2Client: async () => ({ send: mockSend }),
@@ -23,8 +31,14 @@ jest.mock('@kilocode/web-shared/lib/r2/client', () => ({
 }));
 
 jest.mock('@aws-sdk/client-s3', () => ({
-  DeleteObjectCommand: mockDeleteObjectCommand,
+  DeleteObjectsCommand: mockDeleteObjectsCommand,
 }));
+
+function sentDeleteKeys(): string[] {
+  return mockSend.mock.calls.flatMap(([command]) =>
+    command.input.Delete.Objects.map(object => object.Key)
+  );
+}
 
 import { and, eq, inArray, like } from 'drizzle-orm';
 import {
@@ -346,7 +360,7 @@ describe('cloud-agent pending-upload ledger', () => {
 
     expect(retryKey).toBeDefined();
     expect(retryKey).not.toBe(objectKey);
-    expect(mockSend.mock.calls.map(([command]) => command.input.Key)).toEqual([objectKey]);
+    expect(sentDeleteKeys()).toEqual([objectKey]);
     const [retryRow] = await db
       .select({ status: cloud_agent_pending_uploads.status })
       .from(cloud_agent_pending_uploads)
@@ -464,12 +478,13 @@ describe('cloud-agent pending-upload ledger', () => {
     const summary = await reapAbandonedUploads();
 
     expect(summary.reaped).toBe(1);
-    const sentCommands = mockSend.mock.calls.map(
-      call => call[0] as { input: { Key: string }; name: string }
-    );
-    expect(sentCommands.map(command => command.name)).toEqual(['DeleteObjectCommand']);
-    expect(sentCommands[0].input.Key).toBe(expiredKey);
-    expect(sentCommands.some(command => command.input.Key === linkedKey)).toBe(false);
+    const sentCommands = mockSend.mock.calls.map(call => call[0]);
+    expect(sentCommands.map(command => command.name)).toEqual(['DeleteObjectsCommand']);
+    expect(sentCommands[0]?.input).toEqual({
+      Bucket: 'attachment-bucket',
+      Delete: { Objects: [{ Key: expiredKey }], Quiet: true },
+    });
+    expect(sentDeleteKeys()).not.toContain(linkedKey);
 
     const after = await db
       .select({ id: cloud_agent_pending_uploads.id, status: cloud_agent_pending_uploads.status })
@@ -515,6 +530,57 @@ describe('cloud-agent pending-upload ledger', () => {
           .select({ status: cloud_agent_pending_uploads.status })
           .from(cloud_agent_pending_uploads)
           .where(eq(cloud_agent_pending_uploads.id, expiredRow))
+      )[0]?.status
+    ).toBe('reaped');
+  });
+
+  it('returns only the failed key of a batch to pending when DeleteObjects reports an error', async () => {
+    const kiloUserId = `ca-user-${crypto.randomUUID()}`;
+    const messageUuid = crypto.randomUUID();
+    const past = new Date(Date.now() - 60_000).toISOString();
+    const deletedAttachment = crypto.randomUUID();
+    const failedAttachment = crypto.randomUUID();
+    const deletedKey = buildObjectKey(kiloUserId, messageUuid, deletedAttachment);
+    const failedKey = buildObjectKey(kiloUserId, messageUuid, failedAttachment);
+
+    const deletedRow = await insertPendingRow({
+      kiloUserId,
+      messageUuid,
+      attachmentId: deletedAttachment,
+      expiresAt: past,
+    });
+    const failedRow = await insertPendingRow({
+      kiloUserId,
+      messageUuid,
+      attachmentId: failedAttachment,
+      expiresAt: past,
+    });
+
+    mockSend.mockResolvedValue({
+      Errors: [{ Key: failedKey, Code: 'InternalError', Message: 'R2 unavailable' }],
+    });
+
+    expect(await reapAbandonedUploads()).toEqual({ reaped: 1 });
+    expect(sentDeleteKeys().sort()).toEqual([deletedKey, failedKey].sort());
+
+    const afterFirstRun = await db
+      .select({ id: cloud_agent_pending_uploads.id, status: cloud_agent_pending_uploads.status })
+      .from(cloud_agent_pending_uploads)
+      .where(inArray(cloud_agent_pending_uploads.id, [deletedRow, failedRow]));
+    const statusById = new Map(afterFirstRun.map(row => [row.id, row.status]));
+    expect(statusById.get(deletedRow)).toBe('reaped');
+    expect(statusById.get(failedRow)).toBe('pending');
+
+    mockSend.mockClear();
+    mockSend.mockResolvedValue({});
+    expect(await reapAbandonedUploads()).toEqual({ reaped: 1 });
+    expect(sentDeleteKeys()).toEqual([failedKey]);
+    expect(
+      (
+        await db
+          .select({ status: cloud_agent_pending_uploads.status })
+          .from(cloud_agent_pending_uploads)
+          .where(eq(cloud_agent_pending_uploads.id, failedRow))
       )[0]?.status
     ).toBe('reaped');
   });
@@ -655,7 +721,7 @@ describe('cloud-agent pending-upload ledger', () => {
 
     await purgeUserPendingUploads(kiloUserId);
 
-    const deletedKeys = mockSend.mock.calls.map(call => call[0].input.Key);
+    const deletedKeys = sentDeleteKeys();
     expect(deletedKeys).toHaveLength(2);
     expect(deletedKeys).toContain(buildObjectKey(kiloUserId, messageUuid, pendingAttachment));
     expect(deletedKeys).toContain(buildObjectKey(kiloUserId, messageUuid, linkedAttachment));
@@ -695,7 +761,7 @@ describe('cloud-agent pending-upload ledger', () => {
 
     await purgeUserPendingUploads(kiloUserId);
 
-    const deletedKeys = mockSend.mock.calls.map(call => call[0].input.Key);
+    const deletedKeys = sentDeleteKeys();
     expect(deletedKeys).toHaveLength(attachments.length);
 
     const remaining = await db
@@ -729,10 +795,13 @@ describe('cloud-agent pending-upload ledger', () => {
     );
     const attempts = new Map<string, number>();
     mockSend.mockImplementation(async command => {
-      const key = command.input.Key;
-      const attempt = (attempts.get(key) ?? 0) + 1;
-      attempts.set(key, attempt);
-      if (attempt === 1) throw new Error('R2 unavailable');
+      let shouldFail = false;
+      for (const { Key } of command.input.Delete.Objects) {
+        const attempt = (attempts.get(Key) ?? 0) + 1;
+        attempts.set(Key, attempt);
+        if (attempt === 1) shouldFail = true;
+      }
+      if (shouldFail) throw new Error('R2 unavailable');
       return {};
     });
 
@@ -764,7 +833,7 @@ describe('cloud-agent pending-upload ledger', () => {
       'Cloud Agent attachment cleanup incomplete'
     );
 
-    expect(mockSend.mock.calls.map(call => call[0].input.Key)).toEqual([objectKey, objectKey]);
+    expect(sentDeleteKeys()).toEqual([objectKey, objectKey]);
     expect(
       await db
         .select({ id: cloud_agent_pending_uploads.id, status: cloud_agent_pending_uploads.status })
@@ -831,7 +900,7 @@ describe('cloud-agent pending-upload ledger', () => {
     // The released object is gone from the bucket, and only its row leaves the
     // quota: a delete of the linked or the other user's key would strand a live
     // attachment.
-    const deletedKeys = mockSend.mock.calls.map(call => call[0].input.Key);
+    const deletedKeys = sentDeleteKeys();
     expect(deletedKeys).toEqual([buildObjectKey(kiloUserId, messageUuid, releasedAttachment)]);
 
     const remaining = await db
@@ -1229,7 +1298,7 @@ describe('cloud-agent pending-upload ledger', () => {
     expect(leaseMs).toBeGreaterThanOrEqual(before + ttlMs - 5_000);
     expect(leaseMs).toBeLessThanOrEqual(after + ttlMs + 5_000);
     expect(leaseMs).toBeLessThan(before + 60 * 60 * 1000);
-    expect(mockSend.mock.calls.map(call => call[0].input.Key)).toEqual([objectKey]);
+    expect(sentDeleteKeys()).toEqual([objectKey]);
   });
 
   it('leaves a released row alone until its lease lapses, then reaps it', async () => {
@@ -1261,7 +1330,7 @@ describe('cloud-agent pending-upload ledger', () => {
       .where(eq(cloud_agent_pending_uploads.id, row));
 
     expect(await reapAbandonedUploads()).toEqual({ reaped: 1 });
-    expect(mockSend.mock.calls.map(call => call[0].input.Key)).toEqual([objectKey]);
+    expect(sentDeleteKeys()).toEqual([objectKey]);
     const [after] = await db
       .select({ status: cloud_agent_pending_uploads.status })
       .from(cloud_agent_pending_uploads)
@@ -1285,7 +1354,7 @@ describe('cloud-agent pending-upload ledger', () => {
 
     await expect(purgeUserPendingUploads(kiloUserId)).resolves.toBeUndefined();
 
-    expect(mockSend.mock.calls.map(call => call[0].input.Key)).toEqual([objectKey]);
+    expect(sentDeleteKeys()).toEqual([objectKey]);
     expect(
       await db
         .select({ id: cloud_agent_pending_uploads.id, status: cloud_agent_pending_uploads.status })

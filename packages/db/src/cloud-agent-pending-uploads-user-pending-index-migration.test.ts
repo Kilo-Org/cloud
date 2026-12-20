@@ -246,7 +246,8 @@ describe('cloud_agent_pending_uploads user pending index', () => {
     expect(source).toContain('eq(cloud_agent_pending_uploads.kilo_user_id, kiloUserId)');
     expect(source).toContain("eq(cloud_agent_pending_uploads.status, 'pending')");
     expect(source).toContain('pg_advisory_xact_lock');
-    expect(source).toContain('accountCountFilter');
+    expect(source).toContain('accountCountCondition');
+    expect(source).toContain('messageCountCondition');
   });
 
   it('reduces structural pending-count work by excluding historical upload rows', () => {

@@ -3,10 +3,13 @@ import { TRPCError } from '@trpc/server';
 import type { User } from '@kilocode/db/schema';
 import type { activeSessionsRouter as ActiveSessionsRouter } from './active-sessions-router';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
+import { KILO_MOBILE_CLIENT_ID } from '@kilocode/uts-contracts';
 
 const mockEffectiveMemberships = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockLoadEffectiveMembershipRows = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockResolveEffectiveOrganizationSsoPolicies =
   jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockAssertOrganizationSso = jest.fn<(...args: unknown[]) => Promise<void>>();
 const mockListActiveSessions = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
@@ -20,6 +23,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => {
   );
   return {
     ...actual,
+    loadEffectiveMembershipRows: (...args: unknown[]) => mockLoadEffectiveMembershipRows(...args),
     loadEffectiveMembershipRowsForUser: (...args: unknown[]) => mockEffectiveMemberships(...args),
   };
 });
@@ -30,6 +34,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
   );
   return {
     ...actual,
+    assertOrganizationSso: (...args: unknown[]) => mockAssertOrganizationSso(...args),
     resolveEffectiveOrganizationSsoPolicies: (...args: unknown[]) =>
       mockResolveEffectiveOrganizationSsoPolicies(...args),
   };
@@ -72,7 +77,9 @@ describe('active-sessions-router account-wide SSO budget', () => {
 
   beforeEach(() => {
     mockEffectiveMemberships.mockReset();
+    mockLoadEffectiveMembershipRows.mockReset();
     mockResolveEffectiveOrganizationSsoPolicies.mockReset();
+    mockAssertOrganizationSso.mockReset();
     mockListActiveSessions.mockReset();
   });
 
@@ -165,5 +172,72 @@ describe('active-sessions-router account-wide SSO budget', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('overlaps scoped membership and SSO before reading sessions', async () => {
+    const membership = Promise.withResolvers<unknown>();
+    const sso = Promise.withResolvers<void>();
+    let membershipStarted = false;
+    let ssoStarted = false;
+    mockLoadEffectiveMembershipRows.mockImplementationOnce(() => {
+      membershipStarted = true;
+      return membership.promise;
+    });
+    mockAssertOrganizationSso.mockImplementationOnce(() => {
+      ssoStarted = true;
+      return sso.promise;
+    });
+    mockListActiveSessions.mockResolvedValueOnce({ sessions: [] });
+    const caller = activeSessionsRouter.createCaller({
+      user,
+      userBearerFamily: 'uts',
+      userBearerClientId: KILO_MOBILE_CLIENT_ID,
+    });
+
+    const pending = caller.list({ organizationId });
+    try {
+      for (let i = 0; i < 50 && !membershipStarted; i += 1) await Promise.resolve();
+      expect(membershipStarted).toBe(true);
+      for (let i = 0; i < 50 && !ssoStarted; i += 1) await Promise.resolve();
+      expect(ssoStarted).toBe(true);
+      expect(mockListActiveSessions).not.toHaveBeenCalled();
+    } finally {
+      membership.resolve([{ organizationId, role: 'owner' }]);
+      sso.resolve();
+    }
+    await expect(pending).resolves.toEqual({ sessions: [] });
+  });
+
+  it('preserves membership denial when SSO rejects first', async () => {
+    const membershipError = new TRPCError({
+      code: 'UNAUTHORIZED',
+      message: 'You do not have access to this organization',
+    });
+    let ssoRejected = false;
+    mockAssertOrganizationSso.mockImplementationOnce(async () => {
+      ssoRejected = true;
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'This organization requires SSO sign-in',
+      });
+    });
+    mockLoadEffectiveMembershipRows.mockImplementationOnce(async () => {
+      for (let i = 0; i < 5; i += 1) await Promise.resolve();
+      throw membershipError;
+    });
+    const fetchSpy = jest.spyOn(global, 'fetch');
+    const caller = activeSessionsRouter.createCaller({
+      user,
+      userBearerFamily: 'uts',
+      userBearerClientId: KILO_MOBILE_CLIENT_ID,
+    });
+
+    await expect(caller.list({ organizationId })).rejects.toMatchObject({
+      code: membershipError.code,
+      message: membershipError.message,
+    });
+    expect(ssoRejected).toBe(true);
+    expect(mockListActiveSessions).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

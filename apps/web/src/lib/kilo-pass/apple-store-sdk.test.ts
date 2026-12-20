@@ -59,7 +59,7 @@ describe('apple-store-sdk', () => {
 
       const roots: unknown = mockSignedDataVerifier.mock.calls[0]?.[0];
       if (!Array.isArray(roots)) throw new Error('expected root certificate array');
-      expect(roots).toHaveLength(4);
+      expect(roots).toHaveLength(3);
       expect(
         roots.map(root => {
           if (!Buffer.isBuffer(root)) throw new Error('expected Buffer root certificate');
@@ -79,13 +79,17 @@ describe('apple-store-sdk', () => {
     ]);
   });
 
-  it('bundles four valid Apple Root CAs accepted by the real SignedDataVerifier', () => {
+  it('bundles three non-expired Apple Root CAs accepted by the real SignedDataVerifier', () => {
     expect(OFFICIAL_ROOT_SUBJECTS.map(subject => subject.match(/^CN=(.*)$/m)?.[1])).toEqual([
       'Apple Root CA - G3',
       'Apple Root CA - G2',
       'Apple Root CA',
-      'Apple Root Certificate Authority',
     ]);
+    const now = Date.now();
+    for (const pem of OFFICIAL_ROOT_PEMS) {
+      const cert = new X509Certificate(pem);
+      expect(Date.parse(cert.validTo)).toBeGreaterThan(now);
+    }
 
     const { SignedDataVerifier, Environment } = jest.requireActual<typeof AppleStoreLibrary>(
       '@apple/app-store-server-library'

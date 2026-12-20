@@ -21,13 +21,16 @@ import {
   CODE_REVIEW_PLATFORMS,
   GATE_THRESHOLDS,
   type GateThreshold,
+  type CodeReviewWorkerStatus,
+  type CodeReviewWorkerStatusResponse,
+  type CodeReviewWorkerDispatchResponse,
 } from '@kilocode/app-shared/code-review';
 import * as z from 'zod';
 
 export type { Owner, MCPServerConfig };
 export type { ReviewAgentSelection, ReviewAgentsConfig };
 
-export type CodeReviewStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+export type CodeReviewStatus = CodeReviewWorkerStatus;
 
 export interface SessionInput {
   /** GitHub repo in format "owner/repo" (for GitHub platform) */
@@ -116,25 +119,7 @@ export interface CodeReview {
   reviewAgents?: ReviewAgentsConfig;
 }
 
-export interface CodeReviewStatusResponse {
-  reviewId: string;
-  attemptId?: string;
-  status: CodeReviewStatus;
-  sessionId?: string; // Cloud agent session ID (agent_xxx)
-  cliSessionId?: string; // CLI session UUID
-  startedAt?: string;
-  completedAt?: string;
-  /** LLM model used (captured from first api_req_started event) */
-  model?: string;
-  /** Accumulated input tokens across all LLM calls */
-  totalTokensIn?: number;
-  /** Accumulated output tokens across all LLM calls */
-  totalTokensOut?: number;
-  /** Accumulated cost in dollars across all LLM calls */
-  totalCost?: number;
-  errorMessage?: string;
-  terminalReason?: CloudAgentTerminalReason;
-}
+export type CodeReviewStatusResponse = CodeReviewWorkerStatusResponse;
 
 export type CodeReviewStatusResult = CodeReviewStatusResponse | null;
 
@@ -258,11 +243,7 @@ export const RetryFreshRequestSchema = z.looseObject({
   retryAttemptId: z.string().optional(),
 });
 
-export interface CodeReviewResponse {
-  reviewId: string;
-  attemptId?: string;
-  status: CodeReviewStatus;
-}
+export type CodeReviewResponse = CodeReviewWorkerDispatchResponse;
 
 /**
  * Environment bindings for the worker

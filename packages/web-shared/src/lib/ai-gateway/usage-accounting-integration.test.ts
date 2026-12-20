@@ -495,7 +495,7 @@ describe('production queued accounting eligibility', () => {
     expect(writer).not.toHaveBeenCalled();
   });
 
-  test('publication rejection does not fall back to direct accounting', async () => {
+  test('publication rejection falls back to direct accounting', async () => {
     configureQueueEnvironment();
     jest.mocked(fetch).mockResolvedValue(new Response(null, { status: 401 }));
     const lifecycle = requestLifetime();
@@ -504,11 +504,11 @@ describe('production queued accounting eligibility', () => {
     );
     lifecycle.close();
     await lifecycle.drain();
-    expect(result).toBeNull();
+    expect(result?.status).toBe('recorded');
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(publisher.enqueueUsage).toHaveBeenCalledTimes(1);
     expect(db.transaction).not.toHaveBeenCalled();
-    expect(writer).not.toHaveBeenCalled();
+    expect(writer).toHaveBeenCalledTimes(1);
   });
 
   test.each(['publisher_not_configured', 'registration_failed'])(
@@ -849,14 +849,18 @@ describe('production queued transport details', () => {
       expect(timeouts).toHaveBeenCalledWith(publisher.USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS);
       accepted.resolve(new Response(null, { status }));
       await drain;
-      expect(result).toEqual(status === 202 ? expect.objectContaining({ status: 'queued' }) : null);
+      expect(result).toEqual(
+        status === 202
+          ? expect.objectContaining({ status: 'queued' })
+          : expect.objectContaining({ status: 'recorded' })
+      );
       expect(fetch).toHaveBeenCalledTimes(
         status === 503 ? publisher.USAGE_ENQUEUE_MAX_ATTEMPTS : 1
       );
       const bodies = jest.mocked(fetch).mock.calls.map(([, init]) => init?.body);
       expect(new Set(bodies).size).toBe(1);
       expect(publisher.enqueueUsage).toHaveBeenCalledTimes(1);
-      expect(writer).not.toHaveBeenCalled();
+      expect(writer).toHaveBeenCalledTimes(status === 202 ? 0 : 1);
       expect(db.transaction).not.toHaveBeenCalled();
       expect(lifetime.errors).toEqual([]);
     }
@@ -1175,26 +1179,41 @@ describe('queued usage accounting', () => {
     ['lhr1', 'unknown'],
     ['', 'unknown'],
     [undefined, 'unknown'],
-  ])('logs %s publication failure in execution region %s', async (region, expectedRegion) => {
-    configureQueueEnvironment({ VERCEL_REGION: region });
-    jest
-      .mocked(publisher.enqueueUsage)
-      .mockResolvedValue({ kind: 'unavailable', reason: 'http_401' });
-    const lifecycle = requestLifetime();
-    const record = await lifecycle.run(() => logMicrodollarUsage({ ...stats }, { ...context }));
-    lifecycle.close();
-    await lifecycle.drain();
-    expect(record).toBeNull();
-    expect(error).toHaveBeenCalledWith('usage accounting publication failed', {
-      usageId: jest.mocked(publisher.enqueueUsage).mock.calls[0][0].core.id,
-      execution_region: expectedRegion,
-      reason: 'http_401',
-    });
-    expect(publisher.enqueueUsage).toHaveBeenCalledTimes(1);
-    expect(writer).not.toHaveBeenCalled();
-    expect(db.transaction).not.toHaveBeenCalled();
-    expect(info).not.toHaveBeenCalled();
-  });
+  ])(
+    'direct fallback after %s definitive queue rejection uses execution region %s',
+    async (region, expectedRegion) => {
+      configureQueueEnvironment({ VERCEL_REGION: region });
+      jest
+        .mocked(publisher.enqueueUsage)
+        .mockResolvedValue({ kind: 'unavailable', reason: 'http_401' });
+      const lifecycle = requestLifetime();
+      const record = await lifecycle.run(() => logMicrodollarUsage({ ...stats }, { ...context }));
+      lifecycle.close();
+      await lifecycle.drain();
+      const payload = jest.mocked(publisher.enqueueUsage).mock.calls[0][0];
+      expect(record).toEqual({
+        status: 'recorded',
+        usageId: payload.core.id,
+        createdAt: payload.core.created_at,
+      });
+      expect(warn).toHaveBeenCalledWith(
+        'usage accounting queue rejected publication; falling back to direct write',
+        {
+          usageId: payload.core.id,
+          execution_region: expectedRegion,
+          reason: 'http_401',
+          fallback: 'direct',
+        }
+      );
+      expect(error).not.toHaveBeenCalled();
+      expect(publisher.enqueueUsage).toHaveBeenCalledTimes(1);
+      expect(writer).toHaveBeenCalledTimes(region === 'sfo1' ? 1 : 0);
+      expect(db.transaction).not.toHaveBeenCalled();
+      expect(db.execute).toHaveBeenCalledTimes(region === 'sfo1' ? 0 : 1);
+      expect(info).not.toHaveBeenCalled();
+      expect(sentry.captureMessage).not.toHaveBeenCalled();
+    }
+  );
 
   test.each([
     [undefined, 'production', 'production', true],
@@ -1328,16 +1347,27 @@ describe('queued usage accounting', () => {
         expect(result).toMatchObject({ status: 'queued' });
         expect(error).not.toHaveBeenCalled();
       } else {
-        expect(result).toBeNull();
-        expect(info).not.toHaveBeenCalled();
-        expect(error).toHaveBeenCalledWith('usage accounting publication failed', {
-          execution_region: process.env.VERCEL_REGION,
-          usageId: jest.mocked(publisher.enqueueUsage).mock.calls[0][0].core.id,
-          reason: 'http_503',
+        const payload = jest.mocked(publisher.enqueueUsage).mock.calls[0][0];
+        expect(result).toEqual({
+          status: 'recorded',
+          usageId: payload.core.id,
+          createdAt: payload.core.created_at,
         });
+        expect(info).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledWith(
+          'usage accounting queue rejected publication; falling back to direct write',
+          {
+            execution_region: process.env.VERCEL_REGION,
+            usageId: payload.core.id,
+            reason: 'http_503',
+            fallback: 'direct',
+          }
+        );
+        expect(error).not.toHaveBeenCalled();
       }
       expect(db.transaction).not.toHaveBeenCalled();
-      expect(writer).not.toHaveBeenCalled();
+      expect(writer).toHaveBeenCalledTimes(status === 503 && region === 'sfo1' ? 1 : 0);
+      expect(db.execute).toHaveBeenCalledTimes(status === 503 && region === 'fra1' ? 1 : 0);
       expect(lifecycle.errors).toEqual([]);
     }
   );
@@ -1516,8 +1546,10 @@ describe('queued usage accounting', () => {
         expect(publisher.enqueueUsage).toHaveBeenCalledWith(payload, {
           retryTransientFailures: true,
         });
-        if (failure.startsWith('missing')) {
-          // Nothing was published, so the row is written directly instead of dropped.
+        const fallsBackDirectly =
+          failure.startsWith('missing') || failure === 'http_401' || failure === 'http_503';
+        if (fallsBackDirectly) {
+          // Nothing was enqueued, so the row is written directly instead of dropped.
           expect(record).toEqual({
             status: 'recorded',
             usageId: payload.core.id,
@@ -1540,12 +1572,25 @@ describe('queued usage accounting', () => {
             }
           }
           expect(error).not.toHaveBeenCalled();
-          expect(warn).toHaveBeenCalledWith('usage accounting queue publisher not configured', {
-            execution_region: process.env.VERCEL_REGION,
-            usageId: payload.core.id,
-            fallback: 'direct',
-          });
-          expect(sentry.captureMessage).toHaveBeenCalledTimes(1);
+          if (failure.startsWith('missing')) {
+            expect(warn).toHaveBeenCalledWith('usage accounting queue publisher not configured', {
+              execution_region: process.env.VERCEL_REGION,
+              usageId: payload.core.id,
+              fallback: 'direct',
+            });
+            expect(sentry.captureMessage).toHaveBeenCalledTimes(1);
+          } else {
+            expect(warn).toHaveBeenCalledWith(
+              'usage accounting queue rejected publication; falling back to direct write',
+              {
+                execution_region: process.env.VERCEL_REGION,
+                usageId: payload.core.id,
+                reason: failure,
+                fallback: 'direct',
+              }
+            );
+            expect(sentry.captureMessage).not.toHaveBeenCalled();
+          }
           // Frankfurt writes locally and emits the shared completion record. An SFO write
           // happens inside the Frankfurt endpoint, so only its response comes back.
           if (region === 'sfo1') expect(completionLogs).toEqual([]);
@@ -1575,11 +1620,11 @@ describe('queued usage accounting', () => {
           expect(completionLogs).toEqual([]);
         }
         expect(outbox.enqueueBouncerUsageEvent).toHaveBeenCalledTimes(
-          failure.startsWith('missing') && reportsUsage && region === 'fra1' ? 1 : 0
+          fallsBackDirectly && reportsUsage && region === 'fra1' ? 1 : 0
         );
         // A direct write is this outbox row's first delivery; the handoff delivers it in Frankfurt.
         expect(bouncer.deliverBouncerUsageEventNow).toHaveBeenCalledTimes(
-          region === 'fra1' && failure.startsWith('missing') && reportsUsage ? 1 : 0
+          region === 'fra1' && fallsBackDirectly && reportsUsage ? 1 : 0
         );
         const logs = JSON.stringify([
           ...error.mock.calls,
@@ -1672,7 +1717,7 @@ describe('queued usage accounting', () => {
       )
     )
   )(
-    'Bouncer $region HTTP $status spendWatch=$spendWatch avoids gateway outbox delivery',
+    'Bouncer $region HTTP $status spendWatch=$spendWatch keeps one Bouncer delivery',
     async ({ region, spendWatch, status }) => {
       if (status === 503) jest.spyOn(Math, 'random').mockReturnValue(0);
       configureQueueEnvironment({ VERCEL_REGION: region });
@@ -1706,22 +1751,41 @@ describe('queued usage accounting', () => {
       await lifecycle.drain();
       if (status === 202) expect(record?.status).toBe('queued');
       else {
-        expect(record).toBeNull();
-        expect(info).not.toHaveBeenCalled();
-        expect(error).toHaveBeenCalledWith('usage accounting publication failed', {
-          execution_region: process.env.VERCEL_REGION,
+        expect(record).toEqual({
+          status: 'recorded',
           usageId: sent[0].core.id,
-          reason: 'http_503',
+          createdAt: sent[0].core.created_at,
         });
+        expect(info).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledWith(
+          'usage accounting queue rejected publication; falling back to direct write',
+          {
+            execution_region: process.env.VERCEL_REGION,
+            usageId: sent[0].core.id,
+            reason: 'http_503',
+            fallback: 'direct',
+          }
+        );
+        expect(error).not.toHaveBeenCalled();
       }
-      expect(bouncer.deliverBouncerUsageEventNow).not.toHaveBeenCalled();
-      expect(report).toHaveBeenCalledTimes(status === 202 && spendWatch ? 0 : 1);
+      const directFallback = status === 503;
+      expect(bouncer.deliverBouncerUsageEventNow).toHaveBeenCalledTimes(
+        directFallback && spendWatch && region === 'fra1' ? 1 : 0
+      );
+      expect(report).toHaveBeenCalledTimes(spendWatch ? 0 : 1);
       expect(sent[0].bouncer_usage_event).toEqual(
         spendWatch ? expect.objectContaining({ request_id: 'synthetic-request' }) : null
       );
-      expect(writer).not.toHaveBeenCalled();
-      expect(db.transaction).not.toHaveBeenCalled();
-      expect(outbox.enqueueBouncerUsageEvent).not.toHaveBeenCalled();
+      expect(writer).toHaveBeenCalledTimes(directFallback && region === 'sfo1' ? 1 : 0);
+      expect(db.transaction).toHaveBeenCalledTimes(
+        directFallback && region === 'fra1' && spendWatch ? 1 : 0
+      );
+      expect(db.execute).toHaveBeenCalledTimes(
+        directFallback && region === 'fra1' && !spendWatch ? 1 : 0
+      );
+      expect(outbox.enqueueBouncerUsageEvent).toHaveBeenCalledTimes(
+        directFallback && region === 'fra1' && spendWatch ? 1 : 0
+      );
       expect(lifecycle.errors).toEqual([]);
     }
   );
@@ -2032,7 +2096,8 @@ describe('prompt ordinary Bouncer reports for the selected queue transport', () 
       const lifecycle = requestLifetime();
       const work = () =>
         logMicrodollarUsageAndReportToBouncer({ ...stats }, { ...personalContext });
-      const failuresThatFallBack = failure === 'not_configured' || failure === 'no_scope';
+      const failuresThatFallBack =
+        failure === 'not_configured' || failure === 'no_scope' || failure === 'http_503';
       const result = await (failure === 'no_scope' ? work() : lifecycle.run(work));
       lifecycle.close();
       await lifecycle.drain();

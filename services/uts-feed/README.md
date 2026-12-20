@@ -167,19 +167,23 @@ public.
   with `Retry-After`. A refusal logs
   `uts_feed.https.refused` with the reason and workload, never the token. Nothing is read from a
   feed object before the check passes.
-- **Production HTTPS limit.** One approximate Cloudflare rate limit per location and verified
-  workload covers head, list, and bootstrap together: 3,600 requests per 10 seconds. Excess
-  returns 429, and a missing or failing limiter returns 503; both ask the caller to retry after
-  10 seconds without reading the feed. The public key set and Worker RPC access are not limited
-  by this binding.
+- **Production HTTPS limit.** The `HTTPS_FEED_LIMITER` binding applies two approximate Cloudflare
+  limits per location to every HTTPS feed route (head, list, lists, and bootstrap). Ahead of STS
+  bearer verification, a pre-verification limiter keyed by client IP (`preauth:<cf-connecting-ip>`)
+  caps requests at 3,600 per 10 seconds, so plausible-but-bad bearers cannot spend verifier CPU for
+  free. After admission, a per-workload limiter keyed by the verified workload covers head, list,
+  lists, and bootstrap together at 3,600 requests per 10 seconds. Excess at either returns 429, and
+  a missing or failing limiter returns 503; both ask the caller to retry after 10 seconds without
+  reading the feed. The public key set and Worker RPC access are not limited by this binding.
 - **Upstream reads.** Concurrent HTTPS misses for the head or the same list hash share one fill
   per isolate; batched list misses share one fill per hash and issue one feed-object list call per
   object for the whole batch. The Worker briefly reuses fresh heads and verified lists while the
   shared cache updates, but a new request does not reuse an earlier failure or missing-list answer. An additional
   approximate production limit targets 40 fills per 10 seconds per location, keyed per verified
-  workload and route (`${workload}:${route}`). An exhausted or unavailable fill limiter returns 503
-  with `Retry-After: 10`; it does not affect cache hits, public JWKS, or RPC. The HTTPS verifier
-  uses a valid numeric `Retry-After` on 429 or 503, bounded to 1–60 seconds.
+  workload and route (`${workload}:${route}`, with a `lists` request keyed as `list`). An exhausted
+  or unavailable fill limiter returns 503 with `Retry-After: 10`; it does not affect cache hits,
+  public JWKS, or RPC. The HTTPS verifier uses a valid numeric `Retry-After` on 429 or 503, bounded
+  to 1–60 seconds.
 - **Caching.** Every answer is `private`, so no shared cache keeps one:
   - head: `no-cache`, a weak `ETag` `W/"<iat>-<list hash>"` and `Kilo-Feed-Head-Age` (seconds
     since the head's `iat`); an `If-None-Match` that matches answers 304 with no body.

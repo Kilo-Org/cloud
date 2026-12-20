@@ -58,15 +58,16 @@ export type FinishResult =
  */
 export type CredentialCreatedKey =
   | { credential: 'pat'; patId: string }
-  | { credential: 'bot_key'; botKeyId: string };
+  | { credential: 'bot_key'; botKeyId: string }
+  | { credential: 'oidc_policy'; policyId: string };
 
 export function credentialCreatedKey(
-  credential: 'pat' | 'bot_key',
+  credential: 'pat' | 'bot_key' | 'oidc_policy',
   credentialId: string
 ): CredentialCreatedKey {
-  return credential === 'pat'
-    ? { credential: 'pat', patId: credentialId }
-    : { credential: 'bot_key', botKeyId: credentialId };
+  if (credential === 'pat') return { credential: 'pat', patId: credentialId };
+  if (credential === 'bot_key') return { credential: 'bot_key', botKeyId: credentialId };
+  return { credential: 'oidc_policy', policyId: credentialId };
 }
 
 /**

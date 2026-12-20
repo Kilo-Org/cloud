@@ -1,4 +1,3 @@
-import path from 'node:path';
 import {
   RESERVED_ENV_VARS,
   MULTI_MEMBER_GIT_CREDENTIAL_ENV,
@@ -36,7 +35,7 @@ import {
   type RepositoryPreparation,
 } from '../control-plane/repository-preparation.js';
 import type { WorkspaceStamp } from '../control-plane/workspace-stamp.js';
-import { directoryHome } from '../control-plane/workspace-home.js';
+import { directoryHome, fixedHomeEnvironment } from '../control-plane/workspace-home.js';
 import type { CleanupInput } from './cleanup.js';
 import type { BuildReporter } from './reporter.js';
 
@@ -84,12 +83,7 @@ export function builderSetupEnvironment(input: {
   }
   return {
     ...env,
-    PWD: input.directory,
-    HOME: input.home,
-    XDG_DATA_HOME: path.join(input.home, '.local', 'share'),
-    XDG_CONFIG_HOME: path.join(input.home, '.config'),
-    XDG_CACHE_HOME: path.join(input.home, '.cache'),
-    XDG_STATE_HOME: path.join(input.home, '.local', 'state'),
+    ...fixedHomeEnvironment(input.directory, input.home),
     ...SYSTEM_GIT_CONFIG_ENV,
     ...(input.isV2 ? MULTI_MEMBER_GIT_CREDENTIAL_ENV : {}),
     GIT_TERMINAL_PROMPT: '0',

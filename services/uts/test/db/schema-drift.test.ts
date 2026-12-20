@@ -179,6 +179,15 @@ describe('Drizzle declarations match the PostgreSQL catalog', () => {
       'set null',
       ['gate_pass_id'],
     ]);
+    expected.set('oidc_trust_policies.oidc_trust_policies_gate_pass_fkey', [
+      'f',
+      ['gate_pass_id', 'created_by', 'gate_pass_action'],
+      'gate_passes',
+      ['id', 'account_id', 'action'],
+      'no action',
+      'set null',
+      ['gate_pass_id'],
+    ]);
     const { rows } = await owner.query<{ name: string; value: unknown }>(`
       WITH actions(code, label) AS (
         VALUES ('a', 'no action'), ('r', 'restrict'), ('c', 'cascade'),

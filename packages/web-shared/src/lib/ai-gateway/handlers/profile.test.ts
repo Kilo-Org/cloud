@@ -1,19 +1,21 @@
 const mockVerifyGatewayProfileUtsBearer = jest.fn();
 const mockFindUserById = jest.fn();
-const mockFindOrganizationMemberBalanceRow = jest.fn();
 const mockHasEffectiveOrganizationAccess = jest.fn();
 const mockReadInteractiveOrganizationAccess = jest.fn();
 const mockOrgRows = jest.fn();
 
 const mockSelectChain: {
   from: jest.Mock;
+  leftJoin: jest.Mock;
   where: jest.Mock;
 } = {
   from: jest.fn(() => mockSelectChain),
+  leftJoin: jest.fn(() => mockSelectChain),
   where: jest.fn(() => ({ limit: jest.fn(async () => mockOrgRows()) })),
 };
 
-const mockReadTx = { select: jest.fn(() => mockSelectChain) };
+const mockReadDbSelect = jest.fn((..._args: unknown[]) => mockSelectChain);
+const mockReadDbTransaction = jest.fn();
 
 jest.mock('./gateway-uts-verifier', () => ({
   verifyGatewayProfileUtsBearer: (...args: unknown[]) => mockVerifyGatewayProfileUtsBearer(...args),
@@ -26,15 +28,9 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/drizzle'),
   readDb: {
-    select: jest.fn(() => mockSelectChain),
-    transaction: jest.fn(async (fn: (tx: typeof mockReadTx) => Promise<unknown>) => fn(mockReadTx)),
+    select: (...args: unknown[]) => mockReadDbSelect(...args),
+    transaction: (...args: unknown[]) => mockReadDbTransaction(...args),
   },
-}));
-
-jest.mock('@kilocode/worker-utils/account-access', () => ({
-  ...jest.requireActual('@kilocode/worker-utils/account-access'),
-  findOrganizationMemberBalanceRow: (...args: unknown[]) =>
-    mockFindOrganizationMemberBalanceRow(...args),
 }));
 
 jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
@@ -46,6 +42,7 @@ jest.mock('@kilocode/web-shared/lib/user/account-status', () => ({
 }));
 
 jest.mock('@kilocode/worker-utils/organization-membership', () => ({
+  ...jest.requireActual('@kilocode/worker-utils/organization-membership'),
   hasEffectiveOrganizationAccess: (...args: unknown[]) =>
     mockHasEffectiveOrganizationAccess(...args),
 }));
@@ -270,19 +267,23 @@ describe('handleGatewayProfileRequest', () => {
     mockFindUserById.mockResolvedValue(baseUser);
     mockHasEffectiveOrganizationAccess.mockResolvedValue(true);
     mockReadInteractiveOrganizationAccess.mockResolvedValue('allowed');
-    mockFindOrganizationMemberBalanceRow.mockResolvedValue({
-      total_microdollars_acquired: 50_000_000,
-      microdollars_used: 50_000_000,
-      require_seats: false,
-      microdollar_limit: null,
-      microdollar_usage: null,
-    });
     mockOrgRows.mockResolvedValue([
       {
         id: ORG_A,
         name: 'Acme Corp',
         total_microdollars_acquired: 50_000_000,
-        microdollars_used: 12_500_000,
+        microdollars_used: 50_000_000,
+        require_seats: false,
+        directRole: 'member',
+        inheritedRole: null,
+        isBot: false,
+        serviceAccountId: null,
+        serviceAccountStatus: null,
+        serviceAccountDeletedAt: null,
+        microdollar_limit: null,
+        microdollar_usage: null,
+        monthly_microdollar_limit: null,
+        monthly_microdollar_usage: null,
       },
     ]);
   });
@@ -355,10 +356,30 @@ describe('handleGatewayProfileRequest', () => {
       },
     });
 
+    expect(mockReadDbSelect).toHaveBeenCalledTimes(1);
+    expect(mockReadDbTransaction).not.toHaveBeenCalled();
+
     // Inherited parent member or billing_manager has no direct non-billing balance row,
     // so the endpoint falls back to the organization's own read-only balance rather than 0.
-    mockFindOrganizationMemberBalanceRow.mockResolvedValue(null);
-    mockHasEffectiveOrganizationAccess.mockResolvedValue(true);
+    mockOrgRows.mockResolvedValue([
+      {
+        id: ORG_A,
+        name: 'Acme Corp',
+        total_microdollars_acquired: 50_000_000,
+        microdollars_used: 12_500_000,
+        require_seats: false,
+        directRole: null,
+        inheritedRole: 'owner',
+        isBot: false,
+        serviceAccountId: null,
+        serviceAccountStatus: null,
+        serviceAccountDeletedAt: null,
+        microdollar_limit: 5_000_000,
+        microdollar_usage: 1_000_000,
+        monthly_microdollar_limit: null,
+        monthly_microdollar_usage: null,
+      },
+    ]);
     const inheritedResponse = await handleGatewayProfileRequest(
       profileRequest({ authorization: `Bearer ${UTS_JWT_SAMPLE}` })
     );
@@ -369,15 +390,135 @@ describe('handleGatewayProfileRequest', () => {
     });
 
     // A direct member whose membership was revoked between auth and balance read is refused
-    // inside the same read-only transaction rather than disclosing the full org balance.
-    mockHasEffectiveOrganizationAccess.mockResolvedValue(false);
+    // by the same single SELECT rather than disclosing the full org balance.
+    mockReadDbSelect.mockClear();
+    mockOrgRows.mockResolvedValue([
+      {
+        id: ORG_A,
+        name: 'Acme Corp',
+        total_microdollars_acquired: 50_000_000,
+        microdollars_used: 12_500_000,
+        require_seats: false,
+        directRole: null,
+        inheritedRole: null,
+        isBot: false,
+        serviceAccountId: null,
+        serviceAccountStatus: null,
+        serviceAccountDeletedAt: null,
+        microdollar_limit: null,
+        microdollar_usage: null,
+        monthly_microdollar_limit: null,
+        monthly_microdollar_usage: null,
+      },
+    ]);
     const revokedMemberResponse = await handleGatewayProfileRequest(
       profileRequest({ authorization: `Bearer ${UTS_JWT_SAMPLE}` })
     );
     expect(revokedMemberResponse.status).toBe(403);
+    expect(mockReadDbSelect).toHaveBeenCalledTimes(1);
+    expect(mockReadDbTransaction).not.toHaveBeenCalled();
     await expect(revokedMemberResponse.json()).resolves.toEqual({
       success: false,
       error: 'org_mismatch',
+    });
+  });
+
+  test('applies member allowances to active non-billing members and falls back for billing managers', async () => {
+    mockVerifyGatewayProfileUtsBearer.mockResolvedValue({
+      kind: 'uts-cimd',
+      subject: USER_ID,
+      organizationId: ORG_A,
+      interactiveSso: { amr: ['sso'] },
+    });
+    const limitedMemberRow = {
+      id: ORG_A,
+      name: 'Acme Corp',
+      total_microdollars_acquired: 50_000_000,
+      microdollars_used: 12_500_000,
+      require_seats: false,
+      directRole: 'member',
+      inheritedRole: null,
+      isBot: false,
+      serviceAccountId: null,
+      serviceAccountStatus: null,
+      serviceAccountDeletedAt: null,
+      microdollar_limit: 5_000_000,
+      microdollar_usage: 1_000_000,
+      monthly_microdollar_limit: null,
+      monthly_microdollar_usage: null,
+    };
+    mockOrgRows.mockResolvedValue([limitedMemberRow]);
+    const limitedResponse = await handleGatewayProfileRequest(
+      profileRequest({ authorization: `Bearer ${UTS_JWT_SAMPLE}` })
+    );
+    expect(limitedResponse.status).toBe(200);
+    await expect(limitedResponse.json()).resolves.toMatchObject({
+      balance: { credits: 4, isDepleted: false },
+    });
+
+    // A suspended service account does not use the member allowance; its direct membership
+    // still grants effective access, so the full organization ledger balance applies.
+    mockOrgRows.mockResolvedValue([
+      {
+        ...limitedMemberRow,
+        serviceAccountId: '44444444-4444-4444-8444-444444444444',
+        serviceAccountStatus: 'suspended',
+      },
+    ]);
+    const suspendedResponse = await handleGatewayProfileRequest(
+      profileRequest({ authorization: `Bearer ${UTS_JWT_SAMPLE}` })
+    );
+    expect(suspendedResponse.status).toBe(200);
+    await expect(suspendedResponse.json()).resolves.toMatchObject({
+      balance: { credits: 37.5, isDepleted: false },
+    });
+
+    // Billing managers have no member balance and fall back to the organization balance.
+    mockOrgRows.mockResolvedValue([
+      {
+        ...limitedMemberRow,
+        directRole: 'billing_manager',
+      },
+    ]);
+    const billingManagerResponse = await handleGatewayProfileRequest(
+      profileRequest({ authorization: `Bearer ${UTS_JWT_SAMPLE}` })
+    );
+    expect(billingManagerResponse.status).toBe(200);
+    await expect(billingManagerResponse.json()).resolves.toMatchObject({
+      balance: { credits: 37.5, isDepleted: false },
+    });
+
+    // Seat-based organizations ignore human member allowances but still cap bot accounts by
+    // their monthly limit.
+    mockOrgRows.mockResolvedValue([
+      {
+        ...limitedMemberRow,
+        require_seats: true,
+      },
+    ]);
+    const seatBasedResponse = await handleGatewayProfileRequest(
+      profileRequest({ authorization: `Bearer ${UTS_JWT_SAMPLE}` })
+    );
+    expect(seatBasedResponse.status).toBe(200);
+    await expect(seatBasedResponse.json()).resolves.toMatchObject({
+      balance: { credits: 37.5, isDepleted: false },
+    });
+
+    mockOrgRows.mockResolvedValue([
+      {
+        ...limitedMemberRow,
+        require_seats: true,
+        isBot: true,
+        monthly_microdollar_limit: 2_000_000,
+        monthly_microdollar_usage: 500_000,
+      },
+    ]);
+    const botResponse = await handleGatewayProfileRequest(
+      profileRequest({ authorization: `Bearer ${UTS_JWT_SAMPLE}` })
+    );
+    expect(botResponse.status).toBe(200);
+    await expect(botResponse.json()).resolves.toMatchObject({
+      balance: { credits: 1.5, isDepleted: false },
     });
   });
 
@@ -453,7 +594,7 @@ describe('handleGatewayProfileRequest', () => {
       organizationId: ORG_A,
       interactiveSso: { amr: ['sso'] },
     });
-    mockFindOrganizationMemberBalanceRow.mockRejectedValue(new Error('replica down'));
+    mockOrgRows.mockRejectedValue(new Error('replica down'));
     const response = await handleGatewayProfileRequest(
       profileRequest({ authorization: `Bearer ${UTS_JWT_SAMPLE}` })
     );

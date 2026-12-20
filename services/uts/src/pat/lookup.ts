@@ -285,7 +285,8 @@ async function lookupHash<Row>(
   inFlightCap: number,
   limiter: LookupLimiter,
   now: number,
-  targetKey = ''
+  targetKey = '',
+  checkRow?: (row: Row) => Promise<Row | null>
 ): Promise<LookupOutcome<Row>> {
   if (!PAT_HASH_RE.test(hash)) return { status: 'not_found' };
   // Keep lease bookkeeping and in-flight slot deadlines on one clock anchored at `now` so
@@ -309,9 +310,16 @@ async function lookupHash<Row>(
   const arrivalSeq = limiter.nextArrival ?? 0;
   limiter.nextArrival = arrivalSeq + 1;
   const inflightKey = `${event}:${targetKey}:${hash}`;
-  // A timed-out lookup's database work keeps running, so its lease stays taken until that work
+  // A timed-out lookup's remaining work keeps running, so its lease stays taken until that work
   // settles; the lease lapse above still bounds a lookup whose promises never settle.
   let held = false;
+  const holdLeaseUntilSettled = (pending: Promise<unknown>): void => {
+    held = true;
+    void pending.then(
+      () => limiter.leases.delete(lease),
+      () => limiter.leases.delete(lease)
+    );
+  };
   let waiterChain: LookupChain | undefined;
   const chains = (limiter.chains ??= new Map<string, LookupChain>());
   const joinChain = (target: LookupInflight): void => {
@@ -435,15 +443,23 @@ async function lookupHash<Row>(
       const pending = store(hashOfHex(hash), remainingMs);
       const answer = await Promise.race([pending, deadline.promise]);
       if (answer === TIMED_OUT) {
-        held = true;
-        void pending.then(
-          () => limiter.leases.delete(lease),
-          () => limiter.leases.delete(lease)
-        );
+        holdLeaseUntilSettled(pending);
         console.error(JSON.stringify({ event: `uts.${event}.timed_out` }));
         outcome = { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
+      } else if (answer === null) {
+        outcome = { status: 'not_found' };
+      } else if (checkRow === undefined) {
+        outcome = { status: 'row', row: answer };
       } else {
-        outcome = answer === null ? { status: 'not_found' } : { status: 'row', row: answer };
+        const checkedPending = checkRow(answer);
+        const checked = await Promise.race([checkedPending, deadline.promise]);
+        if (checked === TIMED_OUT) {
+          holdLeaseUntilSettled(checkedPending);
+          console.error(JSON.stringify({ event: `uts.${event}.timed_out` }));
+          outcome = { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
+        } else {
+          outcome = checked === null ? { status: 'not_found' } : { status: 'row', row: checked };
+        }
       }
     } catch (error) {
       console.error(
@@ -488,11 +504,7 @@ export async function lookupPatHash(
   targetKey?: string,
   ssoAuthority?: SsoAuthority
 ): Promise<UtsPatLookupResult> {
-  const checkedStore: PatLookupStore = async (hashBytes, deadlineMs) => {
-    const budgetMs = lookupBudgetMs(deadlineMs);
-    const deadlineAt = Date.now() + budgetMs;
-    const row = await store(hashBytes, budgetMs);
-    if (row === null) return null;
+  const checkRow = async (row: PatRow): Promise<PatRow | null> => {
     const connection = row.ssoConnectionId ?? null;
     const organization = row.ssoOrg ?? null;
     if (connection === null) {
@@ -500,28 +512,18 @@ export async function lookupPatHash(
       return row;
     }
     if (ssoAuthority === undefined) orgAuthorityUnavailable();
-    const remainingMs = deadlineAt - Date.now();
-    if (remainingMs <= 0) throw lookupDeadlineError();
-    const timedOut = Promise.withResolvers<never>();
-    const timer = setTimeout(() => timedOut.reject(lookupDeadlineError()), remainingMs);
-    try {
-      const sessionSso = await Promise.race([
-        ssoAuthorityForConnection(ssoAuthority, connection),
-        timedOut.promise,
-      ]);
-      return originalConnectionLive(sessionSso, { connection, organization }) ? row : null;
-    } finally {
-      clearTimeout(timer);
-    }
+    const sessionSso = await ssoAuthorityForConnection(ssoAuthority, connection);
+    return originalConnectionLive(sessionSso, { connection, organization }) ? row : null;
   };
   const answer = await lookupHash(
     'pat_lookup',
     hash,
-    checkedStore,
+    store,
     inFlightCap,
     limiter,
     now,
-    targetKey
+    targetKey,
+    checkRow
   );
   if (answer.status !== 'row') return answer;
   const { row } = answer;

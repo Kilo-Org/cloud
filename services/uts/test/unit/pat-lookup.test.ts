@@ -950,13 +950,14 @@ describe('the credential hash lookup', () => {
     ).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
   });
 
-  it('ends the lookup by its deadline when the SSO authority read does not settle', async () => {
+  it('keeps a timed-out lookup lease until its SSO authority read settles', async () => {
     vi.useFakeTimers();
     try {
       const now = 1_800_000_000_000;
       vi.setSystemTime(now);
       const limiter = lookupLimiter();
-      const sso: SsoAuthority = () => new Promise(() => undefined);
+      const ssoWork = Promise.withResolvers<UtsSsoResolveResponse>();
+      const sso: SsoAuthority = () => ssoWork.promise;
       const pending = lookupPatHash(
         HASH,
         async () => {
@@ -973,6 +974,50 @@ describe('the credential hash lookup', () => {
       expect(limiter.leases.size).toBe(1);
       await vi.advanceTimersByTimeAsync(PAT_LOOKUP_DEADLINE_MS - 2000);
       expect(await pending).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
+      expect(limiter.inflight.size).toBe(0);
+      expect(
+        await lookupPatHash(
+          HASH,
+          async () => ssoPatRow(),
+          1,
+          limiter,
+          now + PAT_LOOKUP_DEADLINE_MS,
+          'target',
+          sso
+        )
+      ).toEqual({ status: 'rate_limited', retryAfterSeconds: 1 });
+      ssoWork.resolve(liveSso());
+      await ssoWork.promise;
+      for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
+      expect(limiter.leases.size).toBe(0);
+      expect(
+        await lookupPatHash(
+          HASH,
+          async () => ssoPatRow(),
+          1,
+          limiter,
+          now + PAT_LOOKUP_DEADLINE_MS,
+          'target',
+          sso
+        )
+      ).toEqual(expect.objectContaining({ status: 'found' }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('releases a timed-out lookup lease as soon as its store settles', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_800_000_000_000;
+      vi.setSystemTime(now);
+      const limiter = lookupLimiter();
+      const work = Promise.withResolvers<PatRow | null>();
+      const timedOut = lookupPatHash(HASH, () => work.promise, 1, limiter, now);
+      await vi.advanceTimersByTimeAsync(PAT_LOOKUP_DEADLINE_MS);
+      expect(await timedOut).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
+      work.resolve(null);
+      await work.promise;
       expect(limiter.leases.size).toBe(0);
       expect(limiter.inflight.size).toBe(0);
     } finally {

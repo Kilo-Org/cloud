@@ -39,14 +39,13 @@ import {
 } from 'jose';
 import pg from 'pg';
 import { z } from 'zod';
-import { isLoopbackHost } from './connection';
+import { localDatabaseUrl } from './e2e-store';
 import { startFakeSts } from './fake-sts';
 
 const base = z.url().parse(process.env.UTS_E2E_BASE_URL);
 const feedUrl = z.url().parse(process.env.UTS_E2E_FEED_URL);
 const readerUrl = z.url().parse(process.env.UTS_E2E_READER_URL);
-const adminUrl = z.url().parse(process.env.UTS_E2E_ADMIN_URL);
-if (!isLoopbackHost(new URL(adminUrl))) throw new Error('the end-to-end run uses a local database');
+const adminUrl = localDatabaseUrl('UTS_E2E_ADMIN_URL').toString();
 
 const issuer = UTS_ENDPOINTS.development.issuer;
 const ACCOUNT = 'dev:uts-local';

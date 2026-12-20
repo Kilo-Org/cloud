@@ -44,11 +44,19 @@ describe('localDatabaseUrl', () => {
   });
 });
 
-describe.each(['bff-e2e.ts', 'clients-e2e.ts', 'subjects-e2e.ts'])('scripts/%s', script => {
+describe.each([
+  'bff-e2e.ts',
+  'clients-e2e.ts',
+  'feed-e2e.ts',
+  'feed-https-e2e.ts',
+  'issuance-receipts-e2e.ts',
+  'subjects-e2e.ts',
+])('scripts/%s', script => {
   it('reads its database URLs only through localDatabaseUrl', () => {
     // The package scripts run Vitest from the package directory.
     const source = readFileSync(join(process.cwd(), 'scripts', script), 'utf8');
     expect(source).toContain("localDatabaseUrl('UTS_E2E_ADMIN_URL')");
-    expect(source).not.toMatch(/process\.env\.UTS_E2E_(ADMIN|APP|READER)_URL/);
+    // `UTS_E2E_READER_URL` names the verifier Worker HTTP URL, not a database login.
+    expect(source).not.toMatch(/process\.env\.UTS_E2E_(ADMIN|APP)_URL/);
   });
 });

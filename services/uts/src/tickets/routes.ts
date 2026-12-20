@@ -18,6 +18,7 @@ import {
   SESSION_SYNC_LIVE_PURPOSE,
   sessionSyncLiveResourceSchema,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
+import { CONNECT_DEADLINE_MS, OPERATION_DEADLINE_MS } from '../db/client';
 import type { UtsConfig } from '../env';
 import { windowRetryAfter } from '../windows';
 import { requestFirstPartyClient } from '../oauth/clients';
@@ -244,10 +245,13 @@ export type TicketRedeemResult =
 export const TICKET_REDEEM_IN_FLIGHT_CAP = 32;
 
 /**
- * How long a redemption holds its in-flight slot at most. Workers cancels work that outlives its
- * request without running `finally`, so a lease older than this no longer counts.
+ * How long a redemption holds its in-flight slot at most: twice the combined connect and
+ * operation deadline of one identity-store call. Workers cancels work that outlives its request
+ * without running `finally`, so a lease older than this no longer counts; keeping it past the
+ * store deadline means a slow redemption cannot release its slot while it may still hold a
+ * primary PostgreSQL connection.
  */
-export const TICKET_REDEEM_LEASE_MS = 10 * 1000;
+export const TICKET_REDEEM_LEASE_MS = 2 * (CONNECT_DEADLINE_MS + OPERATION_DEADLINE_MS);
 
 /**
  * In-flight ticket redemptions of one isolate, as plain data: each lease is keyed by a number and

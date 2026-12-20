@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { CONNECT_DEADLINE_MS, OPERATION_DEADLINE_MS } from '../../src/db/client';
 import type { RedeemTicketResult, TicketAccess, TicketStore } from '../../src/tickets/store';
 import {
   TICKET_REDEEM_IN_FLIGHT_CAP,
@@ -96,6 +97,24 @@ describe('ticket redemption concurrency bulkhead', () => {
     const result = await redeem(deps(accessWith(redeemStore)), limiter, 10_000);
     expect(result.status).not.toBe('redeemed');
     expect(limiter.leases.size).toBe(0);
+  });
+
+  it('holds a lease past the longest identity-store call before admitting a replacement', async () => {
+    const now = 100_000;
+    const maxStoreLifetime = CONNECT_DEADLINE_MS + OPERATION_DEADLINE_MS;
+    expect(TICKET_REDEEM_LEASE_MS).toBeGreaterThan(maxStoreLifetime);
+    const limiter = ticketRedeemLimiter();
+    for (let i = 0; i < TICKET_REDEEM_IN_FLIGHT_CAP; i += 1) {
+      limiter.leases.set(i, now - maxStoreLifetime);
+    }
+    limiter.nextLease = TICKET_REDEEM_IN_FLIGHT_CAP;
+    const redeemStore = vi.fn(async () => redeemed);
+
+    await expect(redeem(deps(accessWith(redeemStore)), limiter, now)).resolves.toEqual({
+      status: 'unavailable',
+    });
+    expect(redeemStore).not.toHaveBeenCalled();
+    expect(limiter.leases.size).toBe(TICKET_REDEEM_IN_FLIGHT_CAP);
   });
 
   it('prunes leases older than the lease window before admission', async () => {

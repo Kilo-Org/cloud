@@ -82,6 +82,13 @@ async function expireReservation(
     if (reservation !== undefined) {
       state.storage.kv.put(key, { ...reservation, expiresAt: Date.now() - 1 });
     }
+    // The orphan queue time backs the reservation TTL, so the sweep only claims it once both
+    // the KV reservation and its queued_at have aged past the TTL.
+    const db = drizzle(state.storage, { logger: false });
+    db.update(workspaceArtifactOrphans)
+      .set({ queued_at: Date.now() - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS - 1 })
+      .where(eq(workspaceArtifactOrphans.object_key, objectKey))
+      .run();
   });
 }
 
@@ -611,12 +618,7 @@ describe('workspace artifact index', () => {
     });
     if (reserved.status !== 'ok') throw new Error('reserve failed');
     await artifactsBucket.put(reserved.objectKey, 'expired');
-    await runInDurableObject(stub, async (_instance, state) => {
-      const key = `workspace_artifact_reservation:${reserved.objectKey}`;
-      const reservation = state.storage.kv.get<{ expiresAt: number }>(key);
-      if (reservation === undefined) throw new Error('missing reservation');
-      state.storage.kv.put(key, { ...reservation, expiresAt: Date.now() - 1 });
-    });
+    await expireReservation(stub, reserved.objectKey);
 
     expect(
       await stub.commitWorkspaceArtifact(who, {
@@ -901,6 +903,9 @@ describe('workspace artifact index', () => {
           state.storage.kv.put(key, { ...reservation, expiresAt: Date.now() - 1 });
         }
       }
+      db.update(workspaceArtifactOrphans)
+        .set({ queued_at: Date.now() - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS - 1 })
+        .run();
     });
     expect(
       await stub.reserveWorkspaceArtifactUpload(who, {

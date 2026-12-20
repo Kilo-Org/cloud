@@ -14,7 +14,7 @@ async function sqliteFixture() {
   const sqlite = new DatabaseSync(':memory:');
   onTestFinished(() => sqlite.close());
   const kv = new Map<string, unknown>();
-  const counters = { transactions: 0 };
+  const counters = { transactions: 0, kvReads: 0, kvLists: 0 };
   const statements: Array<{ sql: string; params: SQLInputValue[] }> = [];
   const storage = {
     sql: {
@@ -43,18 +43,25 @@ async function sqliteFixture() {
       }
     },
     kv: {
-      get: (key: string) => kv.get(key),
+      get: (key: string) => {
+        counters.kvReads += 1;
+        return kv.get(key);
+      },
       put: (key: string, value: unknown) => {
         kv.set(key, value);
       },
       delete: (key: string) => kv.delete(key),
-      list: ({ prefix }: { prefix?: string } = {}) =>
-        [...kv.entries()].filter(([key]) => prefix === undefined || key.startsWith(prefix)),
+      list: ({ prefix }: { prefix?: string } = {}) => {
+        counters.kvLists += 1;
+        return [...kv.entries()].filter(([key]) => prefix === undefined || key.startsWith(prefix));
+      },
     },
   } as unknown as DurableObjectStorage;
   const db = drizzle(storage);
   await migrate(db, migrations);
   counters.transactions = 0;
+  counters.kvReads = 0;
+  counters.kvLists = 0;
   statements.length = 0;
   const index = createWorkspaceArtifactIndex({
     db,
@@ -269,7 +276,164 @@ describe('workspace artifact queued orphan bytes', () => {
   });
 });
 
+function queryPlansFor(
+  sqlite: DatabaseSync,
+  statements: Array<{ sql: string; params: SQLInputValue[] }>,
+  pattern: RegExp
+): string[] {
+  const query = statements.find(
+    statement => pattern.test(statement.sql) && /workspace_artifact_orphans/i.test(statement.sql)
+  );
+  expect(query).toBeDefined();
+  return sqlite
+    .prepare(`EXPLAIN QUERY PLAN ${query!.sql}`)
+    .all(...(query!.params as SQLInputValue[]))
+    .map(row => {
+      const detail = (row as { detail?: unknown }).detail;
+      return typeof detail === 'string' ? detail : '';
+    });
+}
+
+function expectIndexedSearch(plans: string[], indexName: string): void {
+  const scans = plans.filter(detail => /^(?:SEARCH|SCAN)\b/i.test(detail));
+  expect(scans.length).toBeGreaterThan(0);
+  expect(
+    scans.every(
+      detail =>
+        detail.startsWith('SEARCH ') && detail.includes('USING') && detail.includes(indexName)
+    )
+  ).toBe(true);
+  expect(plans.some(detail => detail.includes('TEMP B-TREE'))).toBe(false);
+  expect(plans.some(detail => /^SCAN workspace_artifact_orphans/i.test(detail))).toBe(false);
+}
+
 describe('workspace artifact orphan queries', () => {
+  it('only claim orphans whose reservation TTL has elapsed without reading KV for future orphans', async () => {
+    const { index, sqlite, counters, statements } = await sqliteFixture();
+    const at = 60 * 60 * 1_000;
+    sqlite
+      .prepare('INSERT INTO workspace_artifact_orphans (object_key, queued_at) VALUES (?, ?)')
+      .run(`${SANDBOX_ID}/future`, at);
+    counters.kvReads = 0;
+    statements.length = 0;
+
+    expect(index.claimOrphans(100, at)).toEqual([]);
+    expect(counters.kvReads).toBe(0);
+    const plans = queryPlansFor(sqlite, statements, /^\s*select\b/i);
+    expectIndexedSearch(plans, 'workspace_artifact_orphans_queued_at_object_key_idx');
+    expect(plans.some(detail => detail.includes('queued_at<?'))).toBe(true);
+  });
+
+  it('aggregates non-replay orphans on both sides of the replay range with one indexed query during reserve', async () => {
+    const { index, kv, sqlite, statements, insertArtifact } = await sqliteFixture();
+    for (let position = 0; position < 6; position += 1) {
+      insertArtifact({
+        path: `bulk/${position}.bin`,
+        hash: `${position}`.padStart(64, '0'),
+        size: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+      });
+    }
+    const insertOrphan = sqlite.prepare(
+      'INSERT INTO workspace_artifact_orphans (object_key, size_bytes, queued_at) VALUES (?, ?, ?)'
+    );
+    // Committed artifacts use 6 slots; each non-replay side adds 2 more. Together they push
+    // the 50 MB reservation over the byte quota, but dropping either side leaves it fitting.
+    insertOrphan.run(`${SANDBOX_ID}/orphan-a`, WORKSPACE_ARTIFACT_MAX_FILE_BYTES, 1);
+    insertOrphan.run(`${SANDBOX_ID}/orphan-b`, WORKSPACE_ARTIFACT_MAX_FILE_BYTES, 1);
+    insertOrphan.run('v1-idempotency0/orphan-a', WORKSPACE_ARTIFACT_MAX_FILE_BYTES, 1);
+    insertOrphan.run('v1-idempotency0/orphan-b', WORKSPACE_ARTIFACT_MAX_FILE_BYTES, 1);
+    insertOrphan.run(
+      'v1-idempotency/workspace/replay.json',
+      4 * WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+      1
+    );
+    statements.length = 0;
+
+    expect(
+      index.reserve({ relativePath: 'busy.bin', sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES })
+        .status
+    ).toBe('busy');
+    const orphanQueries = statements.filter(
+      statement =>
+        /^\s*select\b/i.test(statement.sql) && /workspace_artifact_orphans/i.test(statement.sql)
+    );
+    expect(orphanQueries).toHaveLength(1);
+    expectIndexedSearch(
+      queryPlansFor(sqlite, statements, /^\s*select\b/i),
+      'sqlite_autoindex_workspace_artifact_orphans_1'
+    );
+
+    // The replay receipt alone would exceed the quota if it were charged, so an accepted
+    // reservation shows it stays excluded while the indexed aggregate still runs once.
+    sqlite
+      .prepare('DELETE FROM workspace_artifact_orphans WHERE object_key NOT LIKE ?')
+      .run('v1-idempotency/%');
+    statements.length = 0;
+
+    expect(
+      index.reserve({ relativePath: 'valid.bin', sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES })
+        .status
+    ).toBe('ok');
+    expect(
+      statements.filter(
+        statement =>
+          /^\s*select\b/i.test(statement.sql) && /workspace_artifact_orphans/i.test(statement.sql)
+      )
+    ).toHaveLength(1);
+    expect(
+      sqlite
+        .prepare('SELECT object_key FROM workspace_artifact_orphans WHERE object_key LIKE ?')
+        .all('v1-idempotency/%')
+    ).toEqual([{ object_key: 'v1-idempotency/workspace/replay.json' }]);
+    expect(
+      [...kv.keys()].filter(key => key.startsWith('workspace_artifact_reservation:'))
+    ).toHaveLength(1);
+  });
+
+  it('short-circuits committed quota rejections before listing KV or querying orphans', async () => {
+    const { index, counters, statements, insertArtifact } = await sqliteFixture();
+    for (let position = 0; position < 10; position += 1) {
+      insertArtifact({
+        path: `bulk/${position}.bin`,
+        hash: `${position}`.padStart(64, '0'),
+        size: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+      });
+    }
+    counters.kvLists = 0;
+    statements.length = 0;
+
+    expect(
+      index.reserve({ relativePath: 'overflow.bin', sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES })
+    ).toEqual({ status: 'quota_exceeded' });
+    expect(counters.kvLists).toBe(0);
+    expect(
+      statements.filter(
+        statement =>
+          /^\s*select\b/i.test(statement.sql) && /workspace_artifact_orphans/i.test(statement.sql)
+      )
+    ).toEqual([]);
+  });
+
+  it('expires replay orphans through a primary-key range search', async () => {
+    const { index, sqlite, statements } = await sqliteFixture();
+    sqlite
+      .prepare(
+        'INSERT INTO workspace_artifact_orphans (object_key, size_bytes, queued_at) VALUES (?, ?, ?)'
+      )
+      .run('v1-idempotency/workspace/replay.json', 0, 5_000);
+    statements.length = 0;
+
+    index.expireReplayArtifacts('v1-idempotency/workspace/');
+    const plans = queryPlansFor(sqlite, statements, /^\s*update\b/i);
+    expectIndexedSearch(plans, 'sqlite_autoindex_workspace_artifact_orphans_1');
+    expect(plans.some(detail => detail.includes('object_key>? AND object_key<?'))).toBe(true);
+    expect(
+      sqlite
+        .prepare('SELECT queued_at FROM workspace_artifact_orphans WHERE object_key = ?')
+        .get('v1-idempotency/workspace/replay.json')
+    ).toEqual({ queued_at: 1_000 });
+  });
+
   it('reads and claims orphans through the queued_at covering index without a temp sort', async () => {
     const { index, sqlite, statements } = await sqliteFixture();
     sqlite

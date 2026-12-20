@@ -1,4 +1,4 @@
-import { and, asc, count, eq, inArray, gt, sql } from 'drizzle-orm';
+import { and, asc, count, eq, gt, gte, inArray, lt, lte, notInArray, sql } from 'drizzle-orm';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
 import {
@@ -35,6 +35,8 @@ const WORKSPACE_ARTIFACT_REVISION_KEY = 'workspace_artifacts_revision';
 const WORKSPACE_ARTIFACT_RESERVATION_PREFIX = 'workspace_artifact_reservation:';
 /** The object-key prefix of a spilled exec replay receipt; the v1 idempotency layer owns it. */
 const V1_REPLAY_ARTIFACT_PREFIX = 'v1-idempotency/';
+/** The first key past the replay prefix in binary order; splits non-replay keys into two ranges. */
+const V1_REPLAY_ARTIFACT_PREFIX_END = 'v1-idempotency0';
 const workspaceArtifactReservationSchema = z
   .object({
     sandboxId: z.string().min(1),
@@ -48,6 +50,14 @@ type WorkspaceArtifactReservation = z.infer<typeof workspaceArtifactReservationS
 
 function workspaceArtifactReservationKey(objectKey: string): string {
   return `${WORKSPACE_ARTIFACT_RESERVATION_PREFIX}${objectKey}`;
+}
+
+/** The exclusive upper bound of an ASCII prefix range, or null when the range needs instr(). */
+function asciiPrefixUpperBound(prefix: string): string | null {
+  if (prefix.length === 0) return null;
+  const last = prefix.charCodeAt(prefix.length - 1);
+  if (last >= 0x7f) return null;
+  return `${prefix.slice(0, -1)}${String.fromCharCode(last + 1)}`;
 }
 
 type WorkspaceArtifactDatabase = ReturnType<typeof drizzle>;
@@ -186,41 +196,37 @@ export function createWorkspaceArtifactIndex(input: {
     return current.bytes + pendingBytes + sizeBytes <= WORKSPACE_ARTIFACT_MAX_TOTAL_BYTES;
   }
 
-  function queuedOrphanCount(tx: WorkspaceArtifactTransaction): number {
-    // Spilled exec replay receipts share the orphan table but are not uploaded artifacts, so
-    // they must not consume the file budget. The literal prefix match mirrors the sweep.
-    return (
-      tx
-        .select({ value: count() })
-        .from(workspaceArtifactOrphans)
-        .where(
-          sql`instr(${workspaceArtifactOrphans.object_key}, ${V1_REPLAY_ARTIFACT_PREFIX}) <> 1`
-        )
-        .get()?.value ?? 0
-    );
-  }
-
-  function queuedOrphanBytes(
+  function queuedOrphanSummary(
     tx: WorkspaceArtifactTransaction,
-    options: { excludeObjectKey?: string; excludeObjectKeys?: ReadonlySet<string> } = {}
-  ): number {
-    // Spilled exec replay receipts are excluded from the artifact byte budget, matching the
-    // file-count check and the sweep.
-    const rows = tx
-      .select({
-        objectKey: workspaceArtifactOrphans.object_key,
-        sizeBytes: workspaceArtifactOrphans.size_bytes,
-      })
-      .from(workspaceArtifactOrphans)
-      .where(sql`instr(${workspaceArtifactOrphans.object_key}, ${V1_REPLAY_ARTIFACT_PREFIX}) <> 1`)
-      .all();
-    let bytes = 0;
-    for (const row of rows) {
-      if (row.objectKey === options.excludeObjectKey) continue;
-      if (options.excludeObjectKeys?.has(row.objectKey)) continue;
-      bytes += row.sizeBytes;
+    options: {
+      excludeFromBytesKey?: string;
+      excludeFromBytesKeys?: ReadonlySet<string>;
+    } = {}
+  ): ArtifactTotals {
+    // Spilled exec replay receipts share the orphan table but are not uploaded artifacts, so
+    // they must not consume the file or byte budget. The replay prefix is excluded by two
+    // disjoint primary-key ranges so SQLite searches the key B-tree instead of scanning.
+    const excluded: string[] = [];
+    if (options.excludeFromBytesKey !== undefined) {
+      excluded.push(options.excludeFromBytesKey);
     }
-    return bytes;
+    if (options.excludeFromBytesKeys !== undefined && options.excludeFromBytesKeys.size > 0) {
+      excluded.push(...options.excludeFromBytesKeys);
+    }
+    // Active reservations still occupy a file slot (counted) but their bytes are charged from
+    // the reservation itself instead of the orphan row.
+    const bytes =
+      excluded.length > 0
+        ? sql<number>`coalesce(sum(case when ${notInArray(workspaceArtifactOrphans.object_key, excluded)} then ${workspaceArtifactOrphans.size_bytes} else 0 end), 0)`
+        : sql<number>`coalesce(sum(${workspaceArtifactOrphans.size_bytes}), 0)`;
+    const row = tx
+      .select({ count: count(), bytes })
+      .from(workspaceArtifactOrphans)
+      .where(
+        sql`(${workspaceArtifactOrphans.object_key} < ${V1_REPLAY_ARTIFACT_PREFIX} or ${workspaceArtifactOrphans.object_key} >= ${V1_REPLAY_ARTIFACT_PREFIX_END})`
+      )
+      .get();
+    return { count: row?.count ?? 0, bytes: row?.bytes ?? 0 };
   }
 
   function withinReservationQuota(
@@ -294,12 +300,14 @@ export function createWorkspaceArtifactIndex(input: {
           .get();
         const previousSizeBytes = existing?.sizeBytes ?? null;
         const current = totals(tx);
+        // Committed artifacts alone can already reject this upload; answer before listing
+        // KV reservations or scanning queued orphans.
+        if (!withinQuota(current, parsed.data.sizeBytes, previousSizeBytes)) {
+          return { status: 'quota_exceeded' };
+        }
         const active = activeReservations(at);
-        const queuedBytes = queuedOrphanBytes(tx, { excludeObjectKeys: active.keys });
-        if (
-          !withinQuota(current, parsed.data.sizeBytes, previousSizeBytes) ||
-          !withinReservationQuota(current, queuedOrphanCount(tx), existing !== undefined)
-        ) {
+        const queued = queuedOrphanSummary(tx, { excludeFromBytesKeys: active.keys });
+        if (!withinReservationQuota(current, queued.count, existing !== undefined)) {
           return { status: 'quota_exceeded' };
         }
         // In-flight uploads and queued orphans already occupy bucket storage, so they count
@@ -311,7 +319,7 @@ export function createWorkspaceArtifactIndex(input: {
             current,
             parsed.data.sizeBytes,
             previousSizeBytes,
-            queuedBytes + active.bytes
+            queued.bytes + active.bytes
           )
         ) {
           return { status: 'busy' };
@@ -386,7 +394,7 @@ export function createWorkspaceArtifactIndex(input: {
           rejectUpload(tx, objectKey);
           return { status: 'quota_exceeded' };
         }
-        const otherOrphanBytes = queuedOrphanBytes(tx, { excludeObjectKey: objectKey });
+        const otherOrphanBytes = queuedOrphanSummary(tx, { excludeFromBytesKey: objectKey }).bytes;
         if (!withinQuota(current, sizeBytes, previousSizeBytes, otherOrphanBytes)) {
           rejectUpload(tx, objectKey);
           return { status: 'busy' };
@@ -501,16 +509,20 @@ export function createWorkspaceArtifactIndex(input: {
 
     expireReplayArtifacts(prefix: string): void {
       const at = now();
+      const upperBound = asciiPrefixUpperBound(prefix);
+      // The literal replay prefix exceeds Durable Object SQLite's LIKE pattern limit. ASCII
+      // prefixes use two primary-key range bounds so SQLite searches the key B-tree.
+      const matches =
+        upperBound === null
+          ? eq(sql<number>`instr(${workspaceArtifactOrphans.object_key}, ${prefix})`, 1)
+          : and(
+              gte(workspaceArtifactOrphans.object_key, prefix),
+              lt(workspaceArtifactOrphans.object_key, upperBound)
+            );
       input.db
         .update(workspaceArtifactOrphans)
         .set({ queued_at: at })
-        .where(
-          and(
-            // The literal replay prefix exceeds Durable Object SQLite's LIKE pattern limit.
-            eq(sql<number>`instr(${workspaceArtifactOrphans.object_key}, ${prefix})`, 1),
-            gt(workspaceArtifactOrphans.queued_at, at)
-          )
-        )
+        .where(and(matches, gt(workspaceArtifactOrphans.queued_at, at)))
         .run();
     },
 
@@ -526,11 +538,9 @@ export function createWorkspaceArtifactIndex(input: {
 
     claimOrphans(limit: number, at: number): string[] {
       const rows = input.db
-        .select({
-          objectKey: workspaceArtifactOrphans.object_key,
-          queuedAt: workspaceArtifactOrphans.queued_at,
-        })
+        .select({ objectKey: workspaceArtifactOrphans.object_key })
         .from(workspaceArtifactOrphans)
+        .where(lte(workspaceArtifactOrphans.queued_at, at - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS))
         .orderBy(asc(workspaceArtifactOrphans.queued_at))
         .limit(limit)
         .all();
@@ -540,8 +550,6 @@ export function createWorkspaceArtifactIndex(input: {
         if (reservation !== null) {
           if (reservation.expiresAt > at) continue;
           deleteReservation(row.objectKey);
-        } else if (row.queuedAt > at - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS) {
-          continue;
         }
         claimed.push(row.objectKey);
       }

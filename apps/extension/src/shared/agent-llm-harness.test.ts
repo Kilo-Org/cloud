@@ -409,6 +409,35 @@ describe('agent LLM harness', () => {
     });
   });
 
+  it('does not treat a screenshot result with an invalid media type as an image input', () => {
+    const toolCall = createToolCall({
+      arguments: { scale: 'css' },
+      name: 'kilo_browser_take_screenshot',
+      providerToolCallId: 'call_screenshot_invalid',
+      tabId: 7,
+    });
+    const value = {
+      dataUrl: 'data:image/gif;base64,R0lGODlh',
+      mediaType: 'image/gif',
+    };
+    const toolResult = createToolResult({
+      ok: true,
+      toolCallId: toolCall.id,
+      value,
+    });
+
+    const messages = buildGatewayMessagesFromEvents([toolCall, toolResult], {
+      supportsImages: true,
+    });
+
+    expect(messages).toHaveLength(3);
+    expect(messages.at(-1)).toStrictEqual({
+      content: `{"ok":true,"value":${JSON.stringify(value)}}`,
+      role: 'tool',
+      tool_call_id: 'call_screenshot_invalid',
+    });
+  });
+
   it('includes workflow guidance in the system prompt', () => {
     expect(EXTENSION_AGENT_SYSTEM_PROMPT).toContain(
       'except running a stored user-approved workflow with run_workflow when that tool is present.'

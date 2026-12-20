@@ -107,8 +107,18 @@ describe('agent conversation persistence', () => {
     ).toBe(true);
   });
 
+  it('rejects non-allowlisted screenshot media types', () => {
+    expect(
+      isViewportScreenshotValue({
+        dataUrl: 'data:image/png;base64,abc',
+        mediaType: 'image/gif',
+      })
+    ).toBe(false);
+  });
+
   it('validates loose persisted screenshot stubs', () => {
     expect(isPersistedScreenshotStub({ mediaType: 'image/png', note: 'n' })).toBe(true);
+    expect(isPersistedScreenshotStub({ mediaType: 'image/gif', note: 'n' })).toBe(false);
     expect(
       isPersistedScreenshotStub({ dataUrl: undefined, mediaType: 'image/png', note: 'n' })
     ).toBe(false);

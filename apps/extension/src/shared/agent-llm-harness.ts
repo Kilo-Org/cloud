@@ -1,10 +1,11 @@
 /* eslint-disable max-lines */
-import { z } from 'zod';
 import { createKiloBrowserToolDefinitions } from './browser-tool-definitions';
 import type { KiloGatewayChatMessage, KiloGatewayToolDefinition } from './kilo-api-client';
 import type { KiloGatewayToolName } from './kilo-gateway-chat-client';
 import type { AgentConversationEvent, AgentMode } from './agent-conversation';
 import { sanitizeTabContextText } from './tab-context-sanitize';
+import { viewportScreenshotResultSchema } from './agent-tool-output';
+import type { ViewportScreenshotResult } from './agent-tool-output';
 
 type ToolCallEvent = Extract<AgentConversationEvent, { readonly type: 'tool-call' }>;
 type ExtensionToolCall = Exclude<ToolCallEvent, { readonly source: 'agent' }>;
@@ -307,13 +308,7 @@ export const createWorkflowToolDefinitions = ({
 const getProviderToolCallId = (toolCall: ToolCallEvent): string =>
   'source' in toolCall ? toolCall.id : (toolCall.providerToolCallId ?? toolCall.id);
 
-const screenshotValueSchema = z.looseObject({
-  dataUrl: z.string().startsWith('data:image/'),
-  mediaType: z.string(),
-  text: z.string().optional(),
-});
-
-type ScreenshotValue = z.infer<typeof screenshotValueSchema>;
+type ScreenshotValue = ViewportScreenshotResult;
 
 const getScreenshotValue = (
   event: ToolResultEvent,
@@ -323,7 +318,7 @@ const getScreenshotValue = (
     return undefined;
   }
 
-  const screenshot = screenshotValueSchema.safeParse(event.value);
+  const screenshot = viewportScreenshotResultSchema.safeParse(event.value);
 
   return screenshot.success ? screenshot.data : undefined;
 };

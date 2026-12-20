@@ -45,6 +45,10 @@ const nativeAuth = vi.hoisted(() => ({
   signInWithPasskey: vi.fn(),
 }));
 
+// Live so a case can flip the interface direction before it renders: the
+// directional chevron picks its glyph from `I18nManager.isRTL` on every render.
+const i18nManager = vi.hoisted(() => ({ isRTL: false }));
+
 vi.mock('@/lib/auth/passkey-client', () => ({
   passkeysSupported: () => passkeySupport.supported,
 }));
@@ -84,7 +88,7 @@ vi.mock('expo-apple-authentication', () => ({
 vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'ActivityIndicator' }));
 vi.mock('react-native', () => ({
   ActivityIndicator: 'ActivityIndicator',
-  I18nManager: { isRTL: false },
+  I18nManager: i18nManager,
   Platform: { OS: 'ios' },
   Pressable: 'Pressable',
   useColorScheme: () => 'light',
@@ -101,7 +105,16 @@ vi.mock('@/components/ui/form-field', () => ({ FormField: 'FormField' }));
 vi.mock('@/components/login/email-otp-form', () => ({ EmailOtpForm: 'EmailOtpForm' }));
 vi.mock('@/components/login/apple-logo', () => ({ AppleLogo: 'AppleLogo' }));
 vi.mock('@/components/login/google-logo', () => ({ GoogleLogo: 'GoogleLogo' }));
-vi.mock('@/components/ui/icons', () => ({ KeyRound: 'KeyRound', Mail: 'Mail' }));
+vi.mock('@/components/ui/icons', () => ({
+  ArrowLeft: 'ArrowLeft',
+  ArrowRight: 'ArrowRight',
+  ChevronLeft: 'ChevronLeft',
+  ChevronRight: 'ChevronRight',
+  KeyRound: 'KeyRound',
+  LogOut: 'LogOut',
+  Logs: 'Logs',
+  Mail: 'Mail',
+}));
 
 const mockedPush = vi.hoisted(() => vi.fn());
 
@@ -123,6 +136,7 @@ type I = TestRenderer.ReactTestInstance;
 const renderers: R[] = [];
 
 afterEach(() => {
+  i18nManager.isRTL = false;
   act(() => {
     for (const renderer of renderers.splice(0)) {
       renderer.unmount();
@@ -346,6 +360,9 @@ describe('IdleAuth provider chrome parity', () => {
     for (const button of [apple, google, passkey]) {
       expect(button.props.variant).toBe('outline');
       expect(button.props.size).toBe('lg');
+      expect(String(button.props.className)).toContain('border-neutral-300');
+      expect(String(button.props.className)).toContain('dark:border-neutral-700');
+      expect(String(button.props.className)).not.toContain('border-input');
     }
     expect(apple.props.className).toBe(google.props.className);
     expect(apple.props.className).toBe(passkey.props.className);
@@ -353,9 +370,10 @@ describe('IdleAuth provider chrome parity', () => {
     // Apple's HIG mark replaces the native chrome, drawn inside the button.
     expect(apple.findByType('AppleLogo')).toBeTruthy();
 
-    // The empty email form keeps Continue neutral so these usable provider
-    // controls stay the primary visual weight on the screen.
-    expect(filledPrimaryLabels(renderer.root)).toEqual([]);
+    // Continue keeps the primary Button role even while empty; its disabled
+    // primary fill keeps it quieter than the provider controls without
+    // changing the control's semantic variant.
+    expect(filledPrimaryLabels(renderer.root)).toEqual(['Continue with email']);
 
     act(() => {
       renderer.unmount();
@@ -425,8 +443,8 @@ describe('IdleAuth provider chrome parity', () => {
     expect(() => findButton(renderer.root, 'Sign in with Apple')).toThrow(
       'button "Sign in with Apple" not found'
     );
-    expect(filledPrimaryLabels(renderer.root)).toEqual([]);
-    expect(findButton(renderer.root, 'Continue with email').props.variant).toBe('secondary');
+    expect(filledPrimaryLabels(renderer.root)).toEqual(['Continue with email']);
+    expect(findButton(renderer.root, 'Continue with email').props.variant).toBe('default');
 
     act(() => {
       renderer.unmount();
@@ -443,20 +461,34 @@ describe('IdleAuth text action affordance', () => {
     providers.googleConfigured = false;
   });
 
-  it('draws "More sign-in options" as an underlined link, not plain text', async () => {
+  it('draws "More sign-in options" as a secondary action with a direction-aware chevron', async () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
     const more = findButton(renderer.root, 'More sign-in options');
 
-    // A tappable control with no underline, chevron or button shape read as a
-    // plain bold sentence next to the underlined Terms and Privacy Policy links,
-    // and brand-accent ink made tertiary chrome compete with the primary CTA.
-    expect(more.props.variant).toBe('link');
+    // The chevron gives the action its tappable affordance without an underline
+    // that clips Arabic diacritics, and the muted ink keeps tertiary chrome
+    // behind the primary Continue action.
+    expect(more.props.variant).toBe('ghost');
     expect(more.props.className as string).toContain('active:opacity-60');
     const label = more.findAll(n => typeof n.type === 'string' && (n.type as string) === 'Text')[0];
     const labelClass = String(label?.props.className);
-    expect(labelClass).toContain('underline');
     expect(labelClass).toContain('text-ink2');
+    expect(labelClass).not.toContain('underline');
     expect(labelClass).not.toMatch(/(?:^|\s)text-primary(?:\s|$)/);
+    expect(more.findAll(n => Object.is(n.type, 'ChevronRight'))).toHaveLength(1);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('mirrors the "More sign-in options" chevron in an RTL interface', async () => {
+    i18nManager.isRTL = true;
+    const renderer = await mountIdleAuth(vi.fn<StartFn>());
+    const more = findButton(renderer.root, 'More sign-in options');
+
+    expect(more.findAll(n => Object.is(n.type, 'ChevronLeft'))).toHaveLength(1);
+    expect(more.findAll(n => Object.is(n.type, 'ChevronRight'))).toHaveLength(0);
 
     act(() => {
       renderer.unmount();
@@ -785,7 +817,7 @@ describe('IdleAuth email continue emphasis', () => {
     providers.googleConfigured = false;
   });
 
-  it('keeps Continue secondary while empty or whitespace, then promotes for an address', async () => {
+  it('keeps Continue on the primary Button with a disabled-primary fill until an address is entered', async () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
     const field = renderer.root.findByType('FormField');
 
@@ -795,19 +827,19 @@ describe('IdleAuth email continue emphasis', () => {
     expect(field.props.defaultValue).toBeUndefined();
 
     const empty = findButton(renderer.root, 'Continue with email');
-    expect(empty.props.variant).toBe('secondary');
+    expect(empty.props.variant).toBe('default');
     expect(empty.props.size).toBe('lg');
     expect(empty.props.disabled).toBe(false);
-    expect(empty.props.className).toBe('border border-input');
-    expect(await compiledNumber(String(empty.props.className), 'borderWidth')).toBe(1);
+    expect(empty.props.className).toBe('bg-primary-disabled shadow-none');
+    expect(await compiledNumber(String(empty.props.className), 'borderWidth')).toBeUndefined();
 
     act(() => {
       (field.props.onChangeText as (value: string) => void)('   ');
     });
     const whitespace = findButton(renderer.root, 'Continue with email');
-    expect(whitespace.props.variant).toBe('secondary');
+    expect(whitespace.props.variant).toBe('default');
     expect(whitespace.props.size).toBe('lg');
-    expect(whitespace.props.className).toBe('border border-input');
+    expect(whitespace.props.className).toBe('bg-primary-disabled shadow-none');
 
     act(() => {
       (field.props.onChangeText as (value: string) => void)('user@example.com');
@@ -821,9 +853,9 @@ describe('IdleAuth email continue emphasis', () => {
       (field.props.onChangeText as (value: string) => void)('');
     });
     const cleared = findButton(renderer.root, 'Continue with email');
-    expect(cleared.props.variant).toBe('secondary');
+    expect(cleared.props.variant).toBe('default');
     expect(cleared.props.size).toBe('lg');
-    expect(cleared.props.className).toBe('border border-input');
+    expect(cleared.props.className).toBe('bg-primary-disabled shadow-none');
 
     act(() => {
       renderer.unmount();
@@ -841,6 +873,22 @@ describe('IdleAuth email continue emphasis', () => {
     const continueButton = findButton(renderer.root, 'Continue with email');
     expect(continueButton.props.variant).toBe('default');
     expect(continueButton.props.className).toBeUndefined();
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('keeps the empty Continue label on the primary ink when another action disables it', async () => {
+    nativeAuth.busy = 'passkey';
+    const renderer = await mountIdleAuth(vi.fn<StartFn>());
+
+    const button = findButton(renderer.root, 'Continue with email');
+    expect(button.props.variant).toBe('default');
+    expect(button.props.disabled).toBe(true);
+    expect(button.props.className).toBe('bg-primary-disabled shadow-none');
+    const label = button.find(n => typeof n.type === 'string' && (n.type as string) === 'Text');
+    expect(String(label.props.className)).toContain('text-primary-foreground');
 
     act(() => {
       renderer.unmount();
@@ -946,6 +994,30 @@ describe('IdleAuth email continue copy', () => {
 
     // The caption is a lead-in only; the document names live on the links.
     expect(legalSentence(renderer.root)).toBe('By continuing, you agree to:');
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('separates the legal links with a decorative dot hidden from assistive technology', async () => {
+    const renderer = await mountIdleAuth(vi.fn<StartFn>());
+    const row = legalLinkRow(renderer.root);
+    const dots = row.findAll(
+      n => typeof n.type === 'string' && (n.type as string) === 'Text' && n.props.children === '·'
+    );
+    expect(dots).toHaveLength(1);
+    const dot = dots[0];
+    if (!dot) {
+      throw new Error('expected a decorative separator in the legal link row');
+    }
+    expect(dot.props.accessible).toBe(false);
+    expect(dot.props.importantForAccessibility).toBe('no');
+    expect(dot.props.accessibilityElementsHidden).toBeUndefined();
+
+    const children = row.children.filter((child): child is I => typeof child !== 'string');
+    expect(children.map(child => child.type)).toEqual(['Pressable', 'Text', 'Pressable']);
+    expect(children[1]).toBe(dot);
 
     act(() => {
       renderer.unmount();
@@ -1399,13 +1471,15 @@ describe('IdleAuth sign-in hierarchy', () => {
 
     // Empty email: the neutral Continue action is the field's next step, and
     // the tertiary link chrome stays out of the brand accent.
-    expect(findButton(renderer.root, 'Continue with email').props.variant).toBe('secondary');
+    const continueButton = findButton(renderer.root, 'Continue with email');
+    expect(continueButton.props.variant).toBe('default');
+    expect(continueButton.props.className).toBe('bg-primary-disabled shadow-none');
 
     const moreLabel = findButton(renderer.root, 'More sign-in options').find(
       n => typeof n.type === 'string' && (n.type as string) === 'Text'
     );
     expect(String(moreLabel.props.className)).toContain('text-ink2');
-    expect(String(moreLabel.props.className)).toContain('underline');
+    expect(String(moreLabel.props.className)).not.toContain('underline');
     expect(String(moreLabel.props.className)).not.toMatch(/(?:^|\s)text-primary(?:\s|$)/);
 
     for (const label of ['Terms of Service', 'Privacy Policy']) {
@@ -1414,18 +1488,20 @@ describe('IdleAuth sign-in hierarchy', () => {
       );
       const className = String(linkLabel.props.className);
       expect(className).toContain('text-ink2');
-      expect(className).toContain('underline');
+      expect(className).not.toContain('underline');
       expect(className).not.toMatch(/(?:^|\s)text-primary(?:\s|$)/);
     }
 
     // Entering an address promotes Continue in place; the tertiary links keep
-    // their subdued ink and underline instead of competing for the accent.
+    // their subdued ink and un-underlined treatment instead of competing for
+    // the accent.
     act(() => {
       (field.props.onChangeText as (value: string) => void)('user@example.com');
     });
-    const continueButton = findButton(renderer.root, 'Continue with email');
-    expect(continueButton.props.variant).toBe('default');
-    expect(continueButton.props.size).toBe('lg');
+    const promotedContinue = findButton(renderer.root, 'Continue with email');
+    expect(promotedContinue.props.variant).toBe('default');
+    expect(promotedContinue.props.size).toBe('lg');
+    expect(promotedContinue.props.className).toBeUndefined();
     expect(String(moreLabel.props.className)).toContain('text-ink2');
     expect(String(moreLabel.props.className)).not.toMatch(/(?:^|\s)text-primary(?:\s|$)/);
 
@@ -1489,6 +1565,10 @@ describe('IdleAuth sign-in hierarchy', () => {
     expect(providerGroup.props.className).toBe('gap-2.5');
     expect(divider.props.className).toBe('flex-row items-center gap-3');
     expect(texts(divider)).toEqual(['or']);
+    const ruleClasses = divider
+      .findAll(n => typeof n.type === 'string' && (n.type as string) === 'View')
+      .map(n => String(n.props.className));
+    expect(ruleClasses).toContain('h-px flex-1 bg-neutral-300 dark:bg-neutral-700');
     expect(emailForm.props.className).toBe('gap-3');
 
     const google = findButton(renderer.root, 'Sign in with Google');
@@ -1504,15 +1584,15 @@ describe('IdleAuth sign-in hierarchy', () => {
     });
   });
 
-  it('recesses the email field surface and raises it on focus', async () => {
+  it('keeps the email field on the elevated card surface in both schemes', async () => {
     providers.googleConfigured = true;
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
     const field = renderer.root.findByType('FormField');
     const fieldClasses = String(field.props.className).split(/\s+/);
-    expect(fieldClasses).toContain('bg-background');
-    expect(fieldClasses).toContain('dark:bg-background');
-    expect(fieldClasses).toContain('focus:bg-card');
-    expect(fieldClasses).toContain('dark:focus:bg-card');
+    expect(fieldClasses).toContain('bg-card');
+    expect(fieldClasses).toContain('dark:bg-card');
+    expect(fieldClasses).not.toContain('bg-background');
+    expect(fieldClasses).not.toContain('dark:bg-background');
     expect(field.props.className).not.toContain('dark:bg-[#FFFFFF0A]');
 
     const google = findButton(renderer.root, 'Sign in with Google');

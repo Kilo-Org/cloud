@@ -36,6 +36,7 @@ import {
 import { runWithFeedAuthWaitUntil } from './feed-auth';
 import {
   RESOURCE_METADATA_PATH,
+  bearerChallenge,
   userBearerFamily,
   utsEnvironmentOf,
   type UserBearerEnv,
@@ -255,15 +256,8 @@ function challenged(
   metadataUrl: string | null,
   insufficientScope?: string
 ): Extract<UtsAuthDecision, { kind: 'refused' }> {
-  const code = insufficientScope === undefined ? 'invalid_token' : 'insufficient_scope';
-  const params = [
-    `error="${code}"`,
-    ...(insufficientScope === undefined ? [] : [`scope="${insufficientScope}"`]),
-    ...(metadataUrl === null ? [] : [`resource_metadata="${metadataUrl}"`]),
-  ];
-  return refused(insufficientScope === undefined ? 401 : 403, code, reason, {
-    'www-authenticate': `Bearer ${params.join(', ')}`,
-  });
+  const { status, code, header } = bearerChallenge(metadataUrl, insufficientScope);
+  return refused(status, code, reason, { 'www-authenticate': header });
 }
 
 function refusalFromFailure(failure: VerifyFailure): Extract<UtsAuthDecision, { kind: 'refused' }> {

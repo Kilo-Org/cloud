@@ -8,7 +8,10 @@ import {
   GATE_THRESHOLDS,
   REVIEW_STYLES,
 } from '@kilocode/app-shared/code-review';
-import { RESERVED_AGENT_SLUGS } from '@kilocode/app-shared/agent-profile';
+import {
+  MAX_AGENT_DESCRIPTION_LENGTH,
+  RESERVED_AGENT_SLUGS,
+} from '@kilocode/app-shared/agent-profile';
 import { AUDIT_REGION_TAGS, ENKRYPT_PII_GROUPS } from '@kilocode/app-shared/organizations';
 import {
   CUSTOM_ROUTER_MODEL_PREFIX,
@@ -2153,7 +2156,7 @@ const AgentColorSchema = z.union([
 export const AgentConfigSchema = z
   .object({
     prompt: z.string().max(50_000).optional(),
-    description: z.string().max(2_000).optional(),
+    description: z.string().max(MAX_AGENT_DESCRIPTION_LENGTH).optional(),
     mode: AgentVisibilitySchema.optional(),
     model: z.string().max(200).nullable().optional(),
     variant: z.string().max(50).optional(),

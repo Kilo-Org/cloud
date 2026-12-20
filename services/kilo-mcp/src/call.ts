@@ -295,14 +295,36 @@ export function serializeWithCap(
     if (bestKey !== null && bestArray !== null && bestArray.length > 0) {
       const targetKey = bestKey;
       const targetArray = bestArray;
+      // Drop continuation tokens/flags that would skip past the items removed
+      // from this page, and namespace truncation metadata so upstream fields
+      // such as `totalCount` or `truncated` are never overwritten.
+      const baseRecord: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(record)) {
+        if (
+          key === targetKey ||
+          key === 'nextCursor' ||
+          key === 'next_cursor' ||
+          key === 'cursor' ||
+          key === 'nextPageToken' ||
+          key === 'next_page_token' ||
+          key === 'hasMore' ||
+          key === 'has_more'
+        ) {
+          continue;
+        }
+        baseRecord[key] = value;
+      }
       const fitted = fitArrayPrefix(targetArray.length, maxBytes, kept =>
         JSON.stringify({
-          ...record,
+          ...baseRecord,
           [targetKey]: targetArray.slice(0, kept),
-          truncated: true,
-          totalCount: targetArray.length,
-          returnedCount: kept,
-          message: `Truncated "${targetKey}" from ${targetArray.length} items to ${kept} to stay within the ${maxBytes}-byte tool-result cap. Pass filter or pagination parameters if the endpoint supports them.`,
+          _truncation: {
+            truncated: true,
+            field: targetKey,
+            totalCount: targetArray.length,
+            returnedCount: kept,
+            message: `Truncated "${targetKey}" from ${targetArray.length} items to ${kept} to stay within the ${maxBytes}-byte tool-result cap. Pass a smaller limit or filter parameters if the endpoint supports them.`,
+          },
         })
       );
       if (fitted !== null) {

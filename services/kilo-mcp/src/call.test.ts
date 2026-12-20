@@ -1564,13 +1564,16 @@ describe('serializeWithCap', () => {
     expect(parsed.items.at(-1)?.id).toBe(`provider/model-${parsed.returnedCount - 1}`);
   });
 
-  it('truncates oversized object-wrapped arrays to valid JSON while preserving sibling keys', () => {
+  it('truncates oversized object-wrapped arrays to valid JSON, strips stale cursors, and preserves upstream fields', () => {
     const payload = {
       data: Array.from({ length: 300 }, (_, i) => ({
         id: `provider/model-${i}`,
         description: 'x'.repeat(80),
       })),
       cloudAgentModelAvailable: true,
+      totalCount: 9999,
+      nextCursor: 'cursor-after-300',
+      hasMore: true,
     };
     const { text, truncated } = serializeWithCap(payload);
     expect(truncated).toBe(true);
@@ -1578,15 +1581,25 @@ describe('serializeWithCap', () => {
     const parsed = JSON.parse(text) as {
       data: Array<{ id: string }>;
       cloudAgentModelAvailable: boolean;
-      truncated: boolean;
       totalCount: number;
-      returnedCount: number;
+      nextCursor?: string;
+      hasMore?: boolean;
+      _truncation: {
+        truncated: boolean;
+        field: string;
+        totalCount: number;
+        returnedCount: number;
+      };
     };
     expect(parsed.cloudAgentModelAvailable).toBe(true);
-    expect(parsed.truncated).toBe(true);
-    expect(parsed.totalCount).toBe(300);
-    expect(parsed.returnedCount).toBe(parsed.data.length);
-    expect(parsed.returnedCount).toBeGreaterThan(0);
-    expect(parsed.returnedCount).toBeLessThan(300);
+    expect(parsed.totalCount).toBe(9999);
+    expect(parsed.nextCursor).toBeUndefined();
+    expect(parsed.hasMore).toBeUndefined();
+    expect(parsed._truncation.truncated).toBe(true);
+    expect(parsed._truncation.field).toBe('data');
+    expect(parsed._truncation.totalCount).toBe(300);
+    expect(parsed._truncation.returnedCount).toBe(parsed.data.length);
+    expect(parsed._truncation.returnedCount).toBeGreaterThan(0);
+    expect(parsed._truncation.returnedCount).toBeLessThan(300);
   });
 });

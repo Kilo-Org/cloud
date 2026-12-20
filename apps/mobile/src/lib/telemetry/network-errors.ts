@@ -39,6 +39,7 @@
 
 import { z } from 'zod';
 
+import { securitySyncPreconditionForCode } from '@kilocode/app-shared/security-agent';
 import { classifyAuthResponse, isAuthTerminalRoute } from '@/lib/auth/auth-response-class';
 import { addTelemetryBreadcrumb, captureTelemetry } from '@/lib/telemetry/error-sink';
 import { isAbortError, isRequestDeadlineError } from '@/lib/telemetry/abort-classification';
@@ -337,25 +338,12 @@ const HANDLED_PRECONDITION_FAILED_PROCEDURES: ReadonlySet<string> = new Set([
  * also answers a security-service outage (`SECURITY_SERVICE_NOT_CONFIGURED`
  * / `SECURITY_SERVICE_UNAVAILABLE` upstream codes), which must stay
  * reported. A sync 412 is therefore expected only when its `upstreamCode`
- * is one of {@link HANDLED_SECURITY_SYNC_PRECONDITION_CODES}.
+ * resolves through the canonical contract in
+ * `@kilocode/app-shared/security-agent/sync-preconditions`.
  */
 const HANDLED_SECURITY_SYNC_PROCEDURES: ReadonlySet<string> = new Set([
   'securityAgent.triggerSync',
   'organizations.securityAgent.triggerSync',
-]);
-
-/**
- * The wire values of `SECURITY_SYNC_PRECONDITION_CODES` in
- * `@kilocode/app-shared/security-agent/sync-preconditions`: no repository in
- * scope, a missing or inactive integration, or an installation without the
- * permission the sync needs. Copied here as they are for the tRPC code
- * names above; a code this set does not know keeps its report, so an outage
- * code can never be demoted by accident.
- */
-const HANDLED_SECURITY_SYNC_PRECONDITION_CODES: ReadonlySet<string> = new Set([
-  'security_sync_no_repositories',
-  'security_sync_integration_inactive',
-  'security_sync_missing_permission',
 ]);
 
 /**
@@ -383,8 +371,7 @@ function isExpectedStatus(status: number, trpc: TrpcErrorContext): boolean {
     trpc.path !== undefined &&
     (HANDLED_PRECONDITION_FAILED_PROCEDURES.has(trpc.path) ||
       (HANDLED_SECURITY_SYNC_PROCEDURES.has(trpc.path) &&
-        trpc.upstreamCode !== undefined &&
-        HANDLED_SECURITY_SYNC_PRECONDITION_CODES.has(trpc.upstreamCode)))
+        securitySyncPreconditionForCode(trpc.upstreamCode) !== null))
   ) {
     return true;
   }

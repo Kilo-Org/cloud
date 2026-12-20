@@ -1,6 +1,7 @@
 /* oxlint-disable max-lines -- one network-error suite; splitting the fetch and unit cases would duplicate the fake-sink scaffold */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { SECURITY_SYNC_PRECONDITION_CODES } from '@kilocode/app-shared/security-agent';
 import {
   setBreadcrumbSink,
   setTelemetrySink,
@@ -1205,11 +1206,7 @@ describe('createNetworkErrorFetch status policy', () => {
     }
   );
 
-  it.each([
-    'security_sync_no_repositories',
-    'security_sync_integration_inactive',
-    'security_sync_missing_permission',
-  ])(
+  it.each(Object.values(SECURITY_SYNC_PRECONDITION_CODES))(
     'records a handled sync precondition (%s) on triggerSync as a breadcrumb',
     async upstreamCode => {
       await Promise.all(
@@ -1243,35 +1240,40 @@ describe('createNetworkErrorFetch status policy', () => {
     }
   );
 
-  it.each(['SECURITY_SERVICE_NOT_CONFIGURED', 'SECURITY_SERVICE_UNAVAILABLE', undefined])(
-    'still reports a triggerSync 412 whose upstreamCode is %s',
-    async upstreamCode => {
-      const procedure = 'securityAgent.triggerSync';
-      await respond(
-        `https://example.com/api/trpc/${procedure}`,
-        Response.json(
-          {
-            error: {
-              message: 'precondition failed',
-              code: -32_012,
-              data: {
-                code: 'PRECONDITION_FAILED',
-                httpStatus: 412,
-                path: procedure,
-                ...(upstreamCode === undefined ? {} : { upstreamCode }),
-              },
+  it.each([
+    'SECURITY_SERVICE_NOT_CONFIGURED',
+    'SECURITY_SERVICE_UNAVAILABLE',
+    'some_unknown_upstream_code',
+    'constructor',
+    'toString',
+    '__proto__',
+    undefined,
+  ])('still reports a triggerSync 412 whose upstreamCode is %s', async upstreamCode => {
+    const procedure = 'securityAgent.triggerSync';
+    await respond(
+      `https://example.com/api/trpc/${procedure}`,
+      Response.json(
+        {
+          error: {
+            message: 'precondition failed',
+            code: -32_012,
+            data: {
+              code: 'PRECONDITION_FAILED',
+              httpStatus: 412,
+              path: procedure,
+              ...(upstreamCode === undefined ? {} : { upstreamCode }),
             },
           },
-          { status: 412 }
-        )
-      );
+        },
+        { status: 412 }
+      )
+    );
 
-      expect(events.map(event => event.fingerprint)).toEqual([
-        ['network-error', 'trpc', procedure, 'http.412'],
-      ]);
-      expect(breadcrumbs).toHaveLength(0);
-    }
-  );
+    expect(events.map(event => event.fingerprint)).toEqual([
+      ['network-error', 'trpc', procedure, 'http.412'],
+    ]);
+    expect(breadcrumbs).toHaveLength(0);
+  });
 
   it('still reports a 412 PRECONDITION_FAILED from an unlisted procedure', async () => {
     const procedure = 'user.getMe';

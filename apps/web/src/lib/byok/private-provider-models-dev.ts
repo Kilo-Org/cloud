@@ -1,3 +1,4 @@
+import * as z from 'zod';
 import {
   BYOK_PRIVATE_MODEL_INTERNAL_ID_MAX_LENGTH,
   BYOK_PRIVATE_MODEL_NAME_MAX_LENGTH,
@@ -11,13 +12,17 @@ import {
   type ByokPrivateVertexEndpoint,
   type ReasoningOption,
 } from '@kilocode/db/schema-types';
-import { toGcpVertexOpenApiModelId } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/route';
-import { parseAwsBedrockModelsDevModels } from '@/lib/byok/private-provider-bedrock-models';
+import {
+  parseAwsBedrockModelsDevModels,
+  selectAwsBedrockModelsDevModels,
+} from '@/lib/byok/private-provider-bedrock-models';
 import {
   isUsableModelsDevModel,
   applyModelsDevPricing,
+  loadModelsDevCatalog,
   normalizeRawModel,
   toRawModel,
+  ModalitySchema,
   ModelsDevProviderSchema,
   type ModelsDevCatalog,
   type ModelsDevModel,
@@ -28,7 +33,10 @@ import {
   indexCatalogModelIdsByCanonicalId,
   mapModelsDevModelsToCatalogIds,
 } from '@/lib/providers/direct-byok/sync-direct-byok';
-import { parseGcpVertexModelsDevModels } from '@/lib/byok/private-provider-vertex-models';
+import {
+  selectGcpVertexModelsDevModels,
+  toVertexInternalId,
+} from '@/lib/byok/private-provider-vertex-models';
 import { MAX_LISTED_MODELS } from '@/lib/byok/private-provider-models';
 import { toByokPrivateModelId, uniqueModelId } from '@/lib/byok/private-provider-model-id';
 import { listModelsDevPlaceholders } from '@/lib/byok/private-provider-models-dev-placeholders';
@@ -192,20 +200,9 @@ function selectBedrockCandidates(provider: ModelsDevProvider): Candidate[] {
  * path segment of their `rawPredict` URLs, so they must match `VERTEX_MODEL_ID_PATTERN`.
  */
 function selectVertexCandidates(provider: ModelsDevProvider): Candidate[] {
-  return parseGcpVertexModelsDevModels(provider).flatMap(({ raw, endpoint }): Candidate[] => {
-    const candidate = (internalId: string): Candidate[] => [
-      { sourceId: raw.id, internalId, raw, endpoint },
-    ];
-    switch (endpoint) {
-      case 'openapi-chat-and-generate-content':
-        return candidate(raw.id);
-      case 'openapi-chat':
-      case 'openapi-responses':
-        return candidate(toGcpVertexOpenApiModelId(raw.id));
-      case 'raw-predict-messages':
-      case 'raw-predict-chat':
-        return VERTEX_MODEL_ID_PATTERN.test(raw.id) ? candidate(raw.id) : [];
-    }
+  return selectGcpVertexModelsDevModels(provider).flatMap(({ model, endpoint }): Candidate[] => {
+    const internalId = toVertexInternalId(model.id, endpoint);
+    return internalId ? [{ sourceId: model.id, internalId, raw: toRawModel(model), endpoint }] : [];
   });
 }
 
@@ -300,25 +297,216 @@ function parseProvider(entry: unknown): ModelsDevProvider | null {
   return parsed.success ? parsed.data : null;
 }
 
-/** The models.dev providers that a private provider can be proposed from, by name. */
-export function listModelsDevProvidersForPrivateProvider(
-  catalog: ModelsDevCatalog
-): ModelsDevProviderSummary[] {
+/**
+ * The fields of a provider summary need only shallow validation: pricing and reasoning options
+ * are never read, so their expensive schemas and transforms are skipped.
+ */
+const ModelsDevSummaryModelSchema = z.object({
+  id: z.string(),
+  name: z.string().optional(),
+  reasoning: z.boolean().optional(),
+  status: z.enum(['alpha', 'beta', 'deprecated']).optional().catch(undefined),
+  limit: z
+    .object({
+      context: z.number().optional(),
+      output: z.number().optional(),
+    })
+    .optional(),
+  modalities: z
+    .object({
+      input: z.array(ModalitySchema).optional(),
+      output: z.array(ModalitySchema).optional(),
+    })
+    .optional(),
+  tool_call: z.boolean().optional(),
+  provider: z
+    .object({ npm: z.string().optional(), api: z.string().optional() })
+    .optional()
+    .catch(undefined),
+  canonical_model_id: z.string().optional().catch(undefined),
+});
+
+const ModelsDevSummaryProviderSchema = z.object({
+  name: z.string().optional().catch(undefined),
+  npm: z.string().optional().catch(undefined),
+  api: z.string().optional().catch(undefined),
+  env: z.array(z.string()).optional().catch(undefined),
+  models: z.record(z.string(), ModelsDevSummaryModelSchema),
+});
+
+function parseProviderSummary(entry: unknown): ModelsDevProvider | null {
+  const parsed = ModelsDevSummaryProviderSchema.safeParse(entry);
+  return parsed.success ? parsed.data : null;
+}
+
+function* bedrockModelInternalIds(provider: ModelsDevProvider): Generator<string> {
+  for (const { id } of selectAwsBedrockModelsDevModels(provider)) yield id;
+}
+
+function* vertexModelInternalIds(provider: ModelsDevProvider): Generator<string> {
+  for (const { model, endpoint } of selectGcpVertexModelsDevModels(provider)) {
+    const internalId = toVertexInternalId(model.id, endpoint);
+    if (internalId) yield internalId;
+  }
+}
+
+function* vertexAnthropicModelInternalIds(provider: ModelsDevProvider): Generator<string> {
+  for (const model of Object.values(provider.models)) {
+    if (isUsableModelsDevModel(model) && VERTEX_MODEL_ID_PATTERN.test(model.id)) yield model.id;
+  }
+}
+
+function* genericModelInternalIds(provider: ModelsDevProvider): Generator<string> {
+  for (const model of Object.values(provider.models)) {
+    if (isUsableModelsDevModel(model) && isServedLikeProvider(provider, model)) yield model.id;
+  }
+}
+
+function countProviderModels(providerId: string, provider: ModelsDevProvider): number | null {
+  let internalIds: Iterable<string>;
+  switch (providerId) {
+    case AMAZON_BEDROCK_ID:
+      internalIds = bedrockModelInternalIds(provider);
+      break;
+    case GOOGLE_VERTEX_ID:
+      internalIds = vertexModelInternalIds(provider);
+      break;
+    case GOOGLE_VERTEX_ANTHROPIC_ID:
+      internalIds = vertexAnthropicModelInternalIds(provider);
+      break;
+    default:
+      if (!resolveGenericConnection(providerId, provider)) return null;
+      internalIds = genericModelInternalIds(provider);
+  }
+  const seen = new Set<string>();
+  let count = 0;
+  for (const internalId of internalIds) {
+    if (count >= MAX_LISTED_MODELS) break;
+    if (
+      seen.has(internalId) ||
+      internalId.length > BYOK_PRIVATE_MODEL_INTERNAL_ID_MAX_LENGTH ||
+      !toByokPrivateModelId(internalId)
+    ) {
+      continue;
+    }
+    seen.add(internalId);
+    count++;
+  }
+  return count > 0 ? count : null;
+}
+
+function computeProviderSummaries(catalog: ModelsDevCatalog): ModelsDevProviderSummary[] {
   const summaries: ModelsDevProviderSummary[] = [];
   for (const [id, entry] of Object.entries(catalog)) {
-    const provider = parseProvider(entry);
-    const collected = provider && collectCandidates(id, provider);
-    if (!provider || !collected) continue;
+    const provider = parseProviderSummary(entry);
+    if (!provider) continue;
+    const modelCount = countProviderModels(id, provider);
+    if (modelCount === null) continue;
     summaries.push({
       id,
-      name: provider.name?.trim() || id,
-      model_count: collected.candidates.length,
+      name: (provider.name?.trim() || id).slice(0, BYOK_PRIVATE_PROVIDER_NAME_MAX_LENGTH),
+      model_count: modelCount,
     });
   }
   return summaries.sort(
     (a, b) =>
       a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }) || a.id.localeCompare(b.id)
   );
+}
+
+export const MODELS_DEV_PROVIDER_SUMMARIES_CACHE_MAX_ENTRIES = 16;
+export const MODELS_DEV_PROVIDER_SUMMARIES_CACHE_TTL_MS = 5 * 60_000;
+
+type ProviderSummaryCacheEntry = {
+  summaries: ModelsDevProviderSummary[];
+  expiresAt: number;
+};
+
+const providerSummaryCache = new Map<ModelsDevCatalog, ProviderSummaryCacheEntry>();
+let providerSummariesGeneration = 0;
+let loadedProviderSummaryCache: ProviderSummaryCacheEntry | null = null;
+let loadedProviderSummaryInFlight: {
+  generation: number;
+  promise: Promise<ModelsDevProviderSummary[]>;
+} | null = null;
+
+function cloneSummaries(
+  summaries: ReadonlyArray<ModelsDevProviderSummary>
+): ModelsDevProviderSummary[] {
+  return summaries.map(summary => ({ ...summary }));
+}
+
+/** Drops every cached models.dev provider summary, including any in-flight load's result. */
+export function invalidateModelsDevProviderSummariesCache() {
+  providerSummariesGeneration += 1;
+  providerSummaryCache.clear();
+  loadedProviderSummaryCache = null;
+  loadedProviderSummaryInFlight = null;
+}
+
+/** The models.dev providers that a private provider can be proposed from, by name. */
+export function listModelsDevProvidersForPrivateProvider(
+  catalog: ModelsDevCatalog
+): ModelsDevProviderSummary[] {
+  const now = Date.now();
+  const cached = providerSummaryCache.get(catalog);
+  if (cached) {
+    if (cached.expiresAt > now) {
+      // Refresh recency for LRU eviction.
+      providerSummaryCache.delete(catalog);
+      providerSummaryCache.set(catalog, cached);
+      return cloneSummaries(cached.summaries);
+    }
+    providerSummaryCache.delete(catalog);
+  }
+  const summaries = computeProviderSummaries(catalog);
+  if (providerSummaryCache.size >= MODELS_DEV_PROVIDER_SUMMARIES_CACHE_MAX_ENTRIES) {
+    const oldest = providerSummaryCache.keys().next().value;
+    if (oldest !== undefined) providerSummaryCache.delete(oldest);
+  }
+  providerSummaryCache.set(catalog, {
+    summaries,
+    expiresAt: now + MODELS_DEV_PROVIDER_SUMMARIES_CACHE_TTL_MS,
+  });
+  return cloneSummaries(summaries);
+}
+
+/**
+ * The models.dev provider summaries from the stored catalog, caching only the compact summaries.
+ * Concurrent loads share one catalog read, and rejected loads are not cached.
+ */
+export async function loadModelsDevProvidersForPrivateProvider(
+  loadCatalog: () => Promise<ModelsDevCatalog> = loadModelsDevCatalog
+): Promise<ModelsDevProviderSummary[]> {
+  const now = Date.now();
+  if (loadedProviderSummaryCache) {
+    if (loadedProviderSummaryCache.expiresAt > now) {
+      return cloneSummaries(loadedProviderSummaryCache.summaries);
+    }
+    loadedProviderSummaryCache = null;
+  }
+  const generation = providerSummariesGeneration;
+  const inFlight = loadedProviderSummaryInFlight;
+  if (inFlight && inFlight.generation === generation) {
+    return cloneSummaries(await inFlight.promise);
+  }
+  const promise = loadCatalog().then(computeProviderSummaries);
+  const inFlightEntry = { generation, promise };
+  loadedProviderSummaryInFlight = inFlightEntry;
+  try {
+    const summaries = await promise;
+    if (generation === providerSummariesGeneration) {
+      loadedProviderSummaryCache = {
+        summaries,
+        expiresAt: Date.now() + MODELS_DEV_PROVIDER_SUMMARIES_CACHE_TTL_MS,
+      };
+    }
+    return cloneSummaries(summaries);
+  } finally {
+    if (loadedProviderSummaryInFlight === inFlightEntry) {
+      loadedProviderSummaryInFlight = null;
+    }
+  }
 }
 
 /**

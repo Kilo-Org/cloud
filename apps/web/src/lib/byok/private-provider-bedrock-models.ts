@@ -20,6 +20,12 @@ const BEDROCK_RUNTIME_ONLY_MODEL_PREFIXES = ['qwen.qwen3-next-', 'qwen.qwen3-vl-
 
 type DiscoveredBedrockModel = { raw: RawModel; endpoint: ByokPrivateBedrockEndpoint };
 
+export type SelectedBedrockModel = {
+  model: ModelsDevModel;
+  id: string;
+  endpoint: ByokPrivateBedrockEndpoint;
+};
+
 /** Mantle drops runtime's version suffix: `qwen.qwen3-32b-v1:0` is `qwen.qwen3-32b`. */
 function toBedrockMantleModelId(id: string) {
   return id.replace(/-v\d+:\d+$/, '').replace(/-\d+:\d+$/, '');
@@ -58,20 +64,20 @@ function selectBedrockModel(
 }
 
 /**
- * One entry per Bedrock model, on the endpoint that serves it best; see
- * `selectBedrockModel`. Models that models.dev lists only as `global.`
- * inference profiles are included through that profile.
+ * One entry per Bedrock model, on the endpoint that serves it best; see `selectBedrockModel`.
+ * Models that models.dev lists only as `global.` inference profiles are included through that
+ * profile.
  */
-export function parseAwsBedrockModelsDevModels({
+export function selectAwsBedrockModelsDevModels({
   models,
-}: ModelsDevProvider): DiscoveredBedrockModel[] {
+}: ModelsDevProvider): SelectedBedrockModel[] {
   const usable = Object.values(models).filter(isUsableModelsDevModel);
   const usableIds = new Set(usable.map(model => model.id));
   const baseIds = new Set(
     usable.map(model => model.id.replace(BEDROCK_INFERENCE_PROFILE_PREFIX, ''))
   );
 
-  const selected = new Map<string, DiscoveredBedrockModel>();
+  const selected = new Map<string, SelectedBedrockModel>();
   for (const baseId of baseIds) {
     if (BEDROCK_UNSUPPORTED_MODEL_PREFIXES.some(prefix => baseId.startsWith(prefix))) continue;
     const globalModel = usableIds.has(`global.${baseId}`) ? models[`global.${baseId}`] : null;
@@ -79,8 +85,22 @@ export function parseAwsBedrockModelsDevModels({
     if (!baseModel) continue;
     const { model, id, endpoint } = selectBedrockModel(baseId, baseModel, globalModel);
     if (!selected.has(id)) {
-      selected.set(id, { raw: { ...toRawModel(model), id }, endpoint });
+      selected.set(id, { model, id, endpoint });
     }
   }
   return [...selected.values()];
+}
+
+/**
+ * One entry per Bedrock model, on the endpoint that serves it best; see
+ * `selectBedrockModel`. Models that models.dev lists only as `global.`
+ * inference profiles are included through that profile.
+ */
+export function parseAwsBedrockModelsDevModels(
+  provider: ModelsDevProvider
+): DiscoveredBedrockModel[] {
+  return selectAwsBedrockModelsDevModels(provider).map(({ model, id, endpoint }) => ({
+    raw: { ...toRawModel(model), id },
+    endpoint,
+  }));
 }

@@ -136,7 +136,7 @@ import {
 } from '@/lib/byok/private-provider-upstream';
 import { testByokPrivateProvider } from '@/lib/byok/private-provider-test';
 import {
-  listModelsDevProvidersForPrivateProvider,
+  loadModelsDevProvidersForPrivateProvider,
   proposeByokPrivateProviderFromModelsDev,
 } from '@/lib/byok/private-provider-models-dev';
 import {
@@ -1481,7 +1481,7 @@ export const byokRouter = createTRPCRouter({
       await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES);
       await rejectUnavailablePrivateProviders(organizationId);
 
-      return listModelsDevProvidersForPrivateProvider(await loadModelsDevCatalog());
+      return loadModelsDevProvidersForPrivateProvider();
     }),
 
   /**

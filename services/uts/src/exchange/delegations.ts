@@ -130,7 +130,7 @@ export function runtimeDelegations(
           // removal takes (exclusive subject, then grant rows), so creation serializes
           // against a removal instead of deadlocking or minting through one.
           await lockSubjectShared(tx, input.accountId);
-          await assertAuthorityFence(tx, input.accountId, authority);
+          await assertAuthorityFence(tx, input.accountId, authority, { subjectLocked: true });
           if ((await lockRuntimePepper(tx, input.environment)) !== input.pepper.generation) {
             return { outcome: 'pepper_unavailable' };
           }
@@ -155,7 +155,9 @@ export function runtimeDelegations(
           ) {
             return { outcome: 'invalid_grant' };
           }
-          const issuance = await exchangeDelegated(tx, input, authority, sessionSso, personal);
+          const issuance = await exchangeDelegated(tx, input, authority, sessionSso, personal, {
+            subjectLocked: true,
+          });
           if (issuance.outcome !== 'issued') return issuance;
           await tx.insert(leases).values({
             id: input.id,
@@ -197,7 +199,7 @@ export function runtimeDelegations(
           // lock-order cycle. Holding the shared subject lock while waiting for nothing
           // else makes the two serialize.
           await lockSubjectShared(tx, binding.accountId);
-          await assertAuthorityFence(tx, binding.accountId, authority);
+          await assertAuthorityFence(tx, binding.accountId, authority, { subjectLocked: true });
           const generation = await lockRuntimePepper(tx, environment);
           if (generation === null) return null;
           const issued = issuedAt.toISOString();
@@ -262,7 +264,8 @@ export function runtimeDelegations(
             },
             authority,
             sessionSso,
-            personal
+            personal,
+            { subjectLocked: lease.accountId === binding.accountId }
           );
           if (issuance.outcome !== 'issued') return null;
           return RenewedSchema.parse({

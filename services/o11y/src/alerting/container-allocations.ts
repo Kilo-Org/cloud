@@ -12,6 +12,16 @@ import { readO11ySecret, type O11ySecretsEnv } from '../secrets';
 export const NATIVE_CONTAINER_APP = 'cloud-agent-next-sandboxcontainers';
 export const CONTAINER_ALLOCATION_THRESHOLDS = { info: 500, ticket: 1000, page: 5000 } as const;
 
+// Every episode key, cooldown marker, suppression check, and notification for
+// container capacity derives its dimension from this one definition.
+const CONTAINER_CAPACITY_DIMENSION = {
+  alertType: 'container_capacity',
+  provider: 'cloudflare',
+  model: NATIVE_CONTAINER_APP,
+  clientName: 'containers',
+} as const;
+const PAGE_EPISODE_SCOPE = `page:${CONTAINER_CAPACITY_DIMENSION.alertType}` as const;
+
 export type ContainerAllocations = {
   running: number;
   provisioning: number;
@@ -119,13 +129,14 @@ export async function evaluateContainerAllocations(
   // silence until three consecutive ticks below the page threshold. A
   // dimension above the page threshold never also emits a ticket or info:
   // those tiers describe a condition the page has already escalated.
+  const { alertType, provider, model, clientName } = CONTAINER_CAPACITY_DIMENSION;
   const abovePageThreshold = allocatedInstances >= CONTAINER_ALLOCATION_THRESHOLDS.page;
   const pageState = await readAlertEpisodeState(
     env.O11Y_ALERT_STATE,
-    'page:container_capacity',
-    'cloudflare',
-    NATIVE_CONTAINER_APP,
-    'containers'
+    PAGE_EPISODE_SCOPE,
+    provider,
+    model,
+    clientName
   );
   const pageTransition = transitionAlertEpisode(
     pageState.state,
@@ -140,19 +151,19 @@ export async function evaluateContainerAllocations(
     const legacyPaged = await shouldSuppress(
       env.O11Y_ALERT_STATE,
       'page',
-      'container_capacity',
-      'cloudflare',
-      NATIVE_CONTAINER_APP,
-      'containers'
+      alertType,
+      provider,
+      model,
+      clientName
     );
     if (legacyPaged) {
       const seeded = transitionAlertEpisode({ active: true, consecutiveBelowCount: 0 }, 'below');
       await writeAlertEpisodeState(
         env.O11Y_ALERT_STATE,
-        'page:container_capacity',
-        'cloudflare',
-        NATIVE_CONTAINER_APP,
-        'containers',
+        PAGE_EPISODE_SCOPE,
+        provider,
+        model,
+        clientName,
         seeded.state
       );
     }
@@ -164,22 +175,12 @@ export async function evaluateContainerAllocations(
     // even while the marker from that page is still valid.
     const alreadyPaged =
       pageState.absent &&
-      (await shouldSuppress(
-        env.O11Y_ALERT_STATE,
-        'page',
-        'container_capacity',
-        'cloudflare',
-        NATIVE_CONTAINER_APP,
-        'containers'
-      ));
+      (await shouldSuppress(env.O11Y_ALERT_STATE, 'page', alertType, provider, model, clientName));
     if (!alreadyPaged) {
       await notifyFn(
         {
-          alertType: 'container_capacity',
+          ...CONTAINER_CAPACITY_DIMENSION,
           severity: 'page',
-          provider: 'cloudflare',
-          model: NATIVE_CONTAINER_APP,
-          clientName: 'containers',
           allocatedInstances,
           thresholdCount: CONTAINER_ALLOCATION_THRESHOLDS.page,
           counts,
@@ -190,31 +191,24 @@ export async function evaluateContainerAllocations(
     // Episode first: a failed marker write must not re-page the breach.
     await writeAlertEpisodeState(
       env.O11Y_ALERT_STATE,
-      'page:container_capacity',
-      'cloudflare',
-      NATIVE_CONTAINER_APP,
-      'containers',
+      PAGE_EPISODE_SCOPE,
+      provider,
+      model,
+      clientName,
       pageTransition.state
     );
     if (!alreadyPaged) {
       // Keep the cooldown marker so a lower severity for the same dimension is
       // still suppressed for the cooldown window, exactly as before episodes.
-      await recordAlertFired(
-        env.O11Y_ALERT_STATE,
-        'page',
-        'container_capacity',
-        'cloudflare',
-        NATIVE_CONTAINER_APP,
-        'containers'
-      );
+      await recordAlertFired(env.O11Y_ALERT_STATE, 'page', alertType, provider, model, clientName);
     }
   } else if (pageTransition.stateChanged) {
     await writeAlertEpisodeState(
       env.O11Y_ALERT_STATE,
-      'page:container_capacity',
-      'cloudflare',
-      NATIVE_CONTAINER_APP,
-      'containers',
+      PAGE_EPISODE_SCOPE,
+      provider,
+      model,
+      clientName,
       pageTransition.state
     );
   }
@@ -233,22 +227,13 @@ export async function evaluateContainerAllocations(
   // Below the page threshold there is no current page breach, so these tiers
   // keep their pre-existing cooldown marker and the open episode does not veto
   // them after that marker expires.
-  const dimension = [
-    severity,
-    'container_capacity',
-    'cloudflare',
-    NATIVE_CONTAINER_APP,
-    'containers',
-  ] as const;
+  const dimension = [severity, alertType, provider, model, clientName] as const;
   if (await shouldSuppress(env.O11Y_ALERT_STATE, ...dimension)) return;
 
   await notifyFn(
     {
-      alertType: 'container_capacity',
+      ...CONTAINER_CAPACITY_DIMENSION,
       severity,
-      provider: 'cloudflare',
-      model: NATIVE_CONTAINER_APP,
-      clientName: 'containers',
       allocatedInstances,
       thresholdCount: CONTAINER_ALLOCATION_THRESHOLDS[severity],
       counts,

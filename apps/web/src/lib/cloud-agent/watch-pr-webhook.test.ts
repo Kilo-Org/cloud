@@ -227,7 +227,7 @@ describe('awaited watch PR durable observation', () => {
     const query = new PgDialect().sqlToQuery(mockCandidates.mock.calls[0][0]);
     expect(query.params).toEqual(['123', 'standard', '456', 'finished', earlyHead]);
     expect(mockRetainCi).toHaveBeenCalledTimes(1);
-    expect(mockRetainCi.mock.calls[0][1]).toEqual(['watch-pr-ci:v1:123:standard:456']);
+    expect(mockRetainCi.mock.calls[0][1]).toEqual([`watch-pr-ci:v2:123:standard:456:${earlyHead}`]);
     expect(mockAuthorize).not.toHaveBeenCalled();
     expect(mockTransaction).not.toHaveBeenCalled();
     expect(mockUpdate).not.toHaveBeenCalled();
@@ -367,7 +367,7 @@ describe('awaited watch PR durable observation', () => {
     expect(order).toEqual(['transaction', 'lock', 'read']);
     expect(mockReadCi).toHaveBeenCalledTimes(1);
     expect(mockReadCi).toHaveBeenCalledWith(
-      'watch-pr-ci:v1:123:standard:456',
+      `watch-pr-ci:v2:123:standard:456:${nextHead}`,
       Date.parse(watch.created_at),
       '+inf',
       { byScore: true, offset: 0, count: 100 }

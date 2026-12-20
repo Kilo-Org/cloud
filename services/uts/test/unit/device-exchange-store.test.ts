@@ -4,10 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { IdentityStore, type UtsDb } from '../../src/db/client';
 import type { DeviceExchangeInput } from '../../src/signin/store';
 import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
-import {
-  DeviceAuthorityPrefetchMissing,
-  exchangeDeviceCode,
-} from '../../src/signin/device/exchange-store';
+import { exchangeDeviceCode } from '../../src/signin/device/exchange-store';
 
 const CODE_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 const CLIENT_ID = 'kilo-cli';
@@ -925,7 +922,11 @@ describe('device code exchange store', () => {
         domainSso: undefined,
         bindingMissing: true,
       })
-    ).rejects.toBeInstanceOf(DeviceAuthorityPrefetchMissing);
+    ).rejects.toMatchObject({
+      accountId: 'acct-1',
+      orgId,
+      ssoConnectionId: 'conn_pending',
+    });
   });
 
   it('raises the org-bound third-party retry with the locked family WorkOS connection', async () => {

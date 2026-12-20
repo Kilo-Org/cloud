@@ -1016,6 +1016,13 @@
       "when": 1797633600000,
       "tag": "0144_workflow_grants_org_account_active_idx",
       "breakpoints": true
+    },
+    {
+      "idx": 145,
+      "version": "7",
+      "when": 1797634000000,
+      "tag": "0145_backchannel_logout_revocation_fence",
+      "breakpoints": true
     }
   ]
 }

@@ -329,6 +329,17 @@ describe('OpenAI OIDC Back-Channel Logout Postgres store', () => {
       [pendingCodeHash]
     );
     expect(codeRemaining.rowCount).toBe(0);
+
+    const cutoff = await owner.query<{ revoked_before: string | null }>(
+      `SELECT revoked_before::text FROM uts.accounts WHERE id = $1`,
+      [accountId]
+    );
+    expect(cutoff.rows[0]?.revoked_before).toBeNull();
+    const subjectRevocation = await owner.query(
+      `SELECT 1 FROM uts.revocations WHERE kind = 'subject' AND subject_id = $1`,
+      [accountId]
+    );
+    expect(subjectRevocation.rowCount).toBe(0);
   });
 
   it('never falls back to user logout on unknown sid and checks sub ownership when both sid and sub are present', async () => {
@@ -593,6 +604,73 @@ describe('OpenAI OIDC Back-Channel Logout Postgres store', () => {
       })
     );
     expect(forgedReplay).toEqual({ outcome: 'replayed', feedEntries: [] });
+  });
+
+  it('user logout ends active runtime parents and sandbox grants and advances the subject cutoff', async () => {
+    const sub = `sub-revoke-${randomUUID()}`;
+    const email = `revoke-${randomUUID()}@example.com`;
+    const accountId = await seedOpenAiAccount(sub, email);
+    const parentId = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.session_ingest_runtime_parents
+         (id, kind, environment, account_id, root_session_id, expires_at)
+       VALUES ($1, 'bot_lease', 'development', $2, $3, now() + interval '1 hour')`,
+      [parentId, accountId, `ses_${randomBytes(13).toString('hex')}`]
+    );
+    const sandbox = await owner.query<{ id: string }>(
+      `INSERT INTO uts.sandbox_grants (account_id, sandbox_session_id, authorization_id,
+         allocation_id, allowed_scopes, expires_at)
+       VALUES ($1, $2, 'auth', 'alloc', '{kilo-api:profile.read}', now() + interval '1 hour')
+       RETURNING id`,
+      [accountId, `sandbox-${randomUUID()}:0`]
+    );
+    const sandboxId = sandbox.rows[0].id;
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const result = await store.transaction(tx =>
+      applyBackchannelLogout(tx, environment, {
+        issuer: ISSUER,
+        clientId: CLIENT_ID,
+        jti: `jti-revoke-${randomUUID()}`,
+        exp: nowSec + 120,
+        sub,
+      })
+    );
+    expect(result.outcome).toBe('applied');
+    if (result.outcome === 'applied') {
+      expect(result.scope).toBe('user');
+      expect(
+        result.feedEntries.some(entry => entry.kind === 'runtime_lease' && entry.id === parentId)
+      ).toBe(true);
+      expect(
+        result.feedEntries.some(entry => entry.kind === 'sandbox_grant' && entry.id === sandboxId)
+      ).toBe(true);
+      expect(
+        result.feedEntries.some(
+          entry => entry.kind === 'subject' && entry.id === accountId && entry.revokedBefore > 0
+        )
+      ).toBe(true);
+    }
+
+    const parent = await owner.query<{ ended_at: string | null }>(
+      `SELECT ended_at::text FROM uts.session_ingest_runtime_parents WHERE id = $1`,
+      [parentId]
+    );
+    expect(parent.rows[0]?.ended_at).not.toBeNull();
+    const sandboxGrant = await owner.query<{ status: string; ended_at: string | null }>(
+      `SELECT status::text, ended_at::text FROM uts.sandbox_grants WHERE id = $1`,
+      [sandboxId]
+    );
+    expect(sandboxGrant.rows[0]?.status).toBe('ended');
+    expect(sandboxGrant.rows[0]?.ended_at).not.toBeNull();
+    const cutoff = await owner.query<{ revoked_before: string; account_cutoff: string }>(
+      `SELECT r.revoked_before::text AS revoked_before, a.revoked_before::text AS account_cutoff
+       FROM uts.revocations AS r JOIN uts.accounts AS a ON a.id = r.subject_id
+       WHERE r.kind = 'subject' AND r.subject_id = $1`,
+      [accountId]
+    );
+    expect(cutoff.rows[0]?.revoked_before).not.toBeNull();
+    expect(cutoff.rows[0]?.account_cutoff).toBe(cutoff.rows[0]?.revoked_before);
   });
 
   it('preserves provider_issuer and provider_sid across pending signup completion', async () => {

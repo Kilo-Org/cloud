@@ -36,7 +36,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => ({
   loadEffectiveMembershipRowsWithOrganization: mockOrgMembership,
-  loadEffectiveMembershipRowsForUser: mockUserMemberships,
+  loadEffectiveMembershipNames: mockUserMemberships,
 }));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   effectiveMembershipRole: mockMembershipRole,
@@ -378,13 +378,9 @@ it('returns admitted live effective organizations once, including inherited memb
   process.env.SANDBOX_V1_ENABLED_IDS = ORG;
   try {
     mockUserMemberships.mockResolvedValue([
-      { organizationId: ORG, membershipOrganizationId: ORG, organization: { name: 'First' } },
-      { organizationId: ORG, membershipOrganizationId: OTHER_ORG, organization: { name: 'First' } },
-      {
-        organizationId: OTHER_ORG,
-        membershipOrganizationId: OTHER_ORG,
-        organization: { name: 'Second' },
-      },
+      { role: 'owner', organizationId: ORG, name: 'First' },
+      { role: 'member', organizationId: ORG, name: 'First' },
+      { role: 'member', organizationId: OTHER_ORG, name: 'Second' },
     ]);
     expect(await getSandboxAccess(SUBJECT)).toEqual({
       personal: false,
@@ -418,9 +414,7 @@ it('returns admitted live effective organizations once, including inherited memb
 it('still loads member organizations for inference PATs when sandbox rollout disables them', async () => {
   process.env.SANDBOX_V1_ENABLED_IDS = 'another-user';
   try {
-    mockUserMemberships.mockResolvedValue([
-      { organizationId: ORG, membershipOrganizationId: ORG, organization: { name: 'First' } },
-    ]);
+    mockUserMemberships.mockResolvedValue([{ role: 'owner', organizationId: ORG, name: 'First' }]);
     expect(await getSandboxAccess(SUBJECT)).toEqual({
       personal: false,
       organizations: [{ id: ORG, name: 'First', sandboxEnabled: false }],
@@ -637,9 +631,7 @@ it('creates a multi-scope org PAT and forwards org_sso_required refusal from UTS
 it('rechecks membership after the access list was loaded', async () => {
   process.env.SANDBOX_V1_ENABLED_IDS = ORG;
   try {
-    mockUserMemberships.mockResolvedValue([
-      { organizationId: ORG, organization: { name: 'First' } },
-    ]);
+    mockUserMemberships.mockResolvedValue([{ role: 'owner', organizationId: ORG, name: 'First' }]);
     expect((await getSandboxAccess(SUBJECT)).organizations).toEqual([
       { id: ORG, name: 'First', sandboxEnabled: true },
     ]);

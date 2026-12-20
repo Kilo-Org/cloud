@@ -25,9 +25,8 @@ import { z } from 'zod';
 import { NEXTAUTH_URL, SANDBOX_V1_ENABLED_IDS } from '@kilocode/web-shared/lib/config.server';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
-  loadEffectiveMembershipRowsForUser,
+  loadEffectiveMembershipNames,
   loadEffectiveMembershipRowsWithOrganization,
-  type CallerRoleRowWithOrganization,
 } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import { effectiveMembershipRole } from '@kilocode/web-shared/routers/organizations/utils';
@@ -78,9 +77,9 @@ export function sandboxV1Enabled(userId: string): boolean {
 export async function getSandboxCredentialAccess(userId: string): Promise<SandboxCredentialAccess> {
   const allowlist = readSandboxV1Allowlist(SANDBOX_V1_ENABLED_IDS);
   const personal = sandboxV1AllowlistAdmits(allowlist, userId, null);
-  let rows: CallerRoleRowWithOrganization[];
+  let rows: { organizationId: string; name: string }[];
   try {
-    rows = await loadEffectiveMembershipRowsForUser(userId);
+    rows = await loadEffectiveMembershipNames(userId);
   } catch {
     console.error(JSON.stringify({ event: 'web.uts_bff.sandbox_memberships_unavailable' }));
     return { personal, organizations: [], organizationsUnavailable: true };
@@ -89,7 +88,7 @@ export async function getSandboxCredentialAccess(userId: string): Promise<Sandbo
   for (const row of rows) {
     organizations.set(row.organizationId, {
       id: row.organizationId,
-      name: row.organization.name,
+      name: row.name,
       sandboxEnabled: sandboxV1AllowlistAdmits(allowlist, userId, row.organizationId),
     });
   }

@@ -10,6 +10,7 @@ import {
   parseGitHubReviewTarget,
   type GitHubReviewTarget,
 } from '../../src/shared/github-review-target.js';
+import type { CodeReviewPublicationErrorCode } from '../../src/shared/control-plane-protocol.js';
 
 const GITHUB_COMMENT_MAX_CHARACTERS = 65_536;
 const ISSUE_COMMENTS_PER_PAGE = 100;
@@ -66,14 +67,7 @@ function stripFooter(value: string): string {
   return footer ? value.slice(0, footer.start) : value;
 }
 
-export type GitHubReviewPublishErrorCode =
-  | 'locked'
-  | 'rate_limited'
-  | 'scan_limit'
-  | 'forbidden'
-  | 'misconfigured'
-  | 'rejected_body'
-  | 'unverified';
+export type GitHubReviewPublishErrorCode = CodeReviewPublicationErrorCode;
 
 export class GitHubReviewPublishError extends Error {
   readonly code: GitHubReviewPublishErrorCode;

@@ -7,6 +7,7 @@ import {
   activateClaudeBillingGrant,
   clearClaudeBillingRefusal,
   getClaudeBillingConnection,
+  insertClaudeBillingProfile,
   markClaudeBillingUnavailable,
   recordClaudeBillingRefusal,
 } from './store';
@@ -259,6 +260,42 @@ describe('Claude billing refusal transitions', () => {
     await activateClaudeBillingGrant(owner, row.id, user.id);
     await getCachedClaudeBillingServedModelIds(cacheOwnerKey, ['model'], load);
     expect(load).toHaveBeenCalledTimes(3);
+  });
+
+  it('invalidates eligibility after freeing an owner row when a root insert later fails', async () => {
+    const ownerUser = await insertTestUser();
+    const otherUser = await insertTestUser();
+    await db.insert(claude_billing_connections).values([
+      {
+        kilo_user_id: ownerUser.id,
+        user_profile_id: `uprof_owner_${ownerUser.id}`,
+        created_by: ownerUser.id,
+        status: 'connected',
+        connected_at: '2026-06-01T00:00:00Z',
+      },
+      {
+        kilo_user_id: otherUser.id,
+        user_profile_id: `uprof_other_${otherUser.id}`,
+        created_by: otherUser.id,
+        status: 'connected',
+        connected_at: '2026-06-01T00:00:00Z',
+      },
+    ]);
+    const owner = { kind: 'personal' as const, kiloUserId: ownerUser.id };
+    const cacheOwnerKey = `claude-root-insert-cache-${ownerUser.id}`;
+    const load = jest.fn(async () => new Set(['model']));
+    invalidateClaudeBillingEligibilityCache();
+    await getCachedClaudeBillingServedModelIds(cacheOwnerKey, ['model'], load);
+
+    await expect(
+      insertClaudeBillingProfile(owner, `uprof_other_${otherUser.id}`, ownerUser.id)
+    ).rejects.toThrow('Claude user profile belongs to another scope');
+
+    await getCachedClaudeBillingServedModelIds(cacheOwnerKey, ['model'], load);
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(
+      await getClaudeBillingConnection({ kind: 'personal', kiloUserId: ownerUser.id })
+    ).toMatchObject({ status: 'removed' });
   });
 
   it('writes a refusal on the caller transaction and loses it when that transaction rolls back', async () => {

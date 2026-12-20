@@ -490,6 +490,7 @@ export async function insertClaudeBillingProfile(
   onDb: DrizzleConnection = db
 ): Promise<ClaudeBillingConnectionRow> {
   await freeClaudeBillingOwnerColumns(owner, null, onDb);
+  invalidateClaudeBillingEligibilityIfRoot(onDb);
   await onDb
     .insert(claude_billing_connections)
     .values({

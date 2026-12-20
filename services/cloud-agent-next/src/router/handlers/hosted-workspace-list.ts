@@ -16,6 +16,7 @@ import {
 } from '../../session/workspace-pull-request.js';
 import { effectiveHostedTenant } from '../../hosted-tenant.js';
 import { sessionIngest } from '../../session-ingest-auth.js';
+import { requireInteractiveSessionSso } from '../../interactive-session-sso.js';
 
 const hostedWorkspaceSessionSummarySchema = hostedSessionSummarySchema.extend({
   workspaceId: cloudAgentWorktreeIdSchema,
@@ -115,6 +116,7 @@ export const getHostedWorkspace = protectedProcedure
     // Another tenant's workspace is as absent to a hosted CLI token as a missing one.
     const workspace = await getCloudAgentWorkspace(ctx, { kiloUserId: ctx.userId, ...input });
     if (!workspace) return null;
+    await requireInteractiveSessionSso(ctx.env, workspace.organizationId);
     const pullRequests = await readWorkspacePullRequestSummaries(ctx.env, {
       userId: ctx.userId,
       workspaces: [workspace],

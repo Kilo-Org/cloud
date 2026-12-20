@@ -13,6 +13,7 @@ import { getPgDb } from '../../db/pg.js';
 import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
 import { protectedProcedure } from '../auth.js';
 import { canonicalOrganizationUuidSchema } from '../../shared/organization-id.js';
+import { requireInteractiveSessionSso } from '../../interactive-session-sso.js';
 
 const hostedWorkspaceProfileSummarySchema = z
   .object({
@@ -80,6 +81,9 @@ export const listHostedWorkspaceProfiles = protectedProcedure
       }))
     ) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Profile access denied' });
+    }
+    if (organizationId !== undefined) {
+      await requireInteractiveSessionSso(ctx.env, organizationId);
     }
 
     // An organization-bound hosted CLI token sees no personal profiles or personal default.

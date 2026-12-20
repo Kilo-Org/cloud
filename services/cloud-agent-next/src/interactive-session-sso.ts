@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { getWorkerDb } from '@kilocode/db/client';
+import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { TRPCError } from '@trpc/server';
 import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import type { Env } from './types.js';
@@ -42,6 +42,16 @@ export function interactiveOrganizationSsoDb(connectionString: string) {
   return getWorkerDb(connectionString, { statement_timeout: 2_000 });
 }
 
+type InteractiveSsoPolicyDb = Pick<WorkerDb, 'select'>;
+
+function interactiveSsoPolicyDb(
+  source: Pick<Env, 'HYPERDRIVE'> | InteractiveSsoPolicyDb
+): InteractiveSsoPolicyDb {
+  return 'HYPERDRIVE' in source
+    ? interactiveOrganizationSsoDb(source.HYPERDRIVE.connectionString)
+    : source;
+}
+
 type InteractiveSsoRequestState = {
   sso: InteractiveSessionSso;
   /** Lowercased organizations whose live policy this request has already admitted. */
@@ -82,7 +92,7 @@ export function withInteractiveSessionSso<T>(
  * failed policy read is a retryable refusal, never open.
  */
 export async function requireInteractiveSessionSso(
-  env: Pick<Env, 'HYPERDRIVE'>,
+  source: Pick<Env, 'HYPERDRIVE'> | InteractiveSsoPolicyDb,
   organizationId: string | null | undefined
 ): Promise<void> {
   const state = interactiveSso.getStore();
@@ -104,13 +114,10 @@ export async function requireInteractiveSessionSso(
   const check = (async () => {
     let admitted: boolean;
     try {
-      admitted = await admitsInteractiveOrganizationCredential(
-        interactiveOrganizationSsoDb(env.HYPERDRIVE.connectionString),
-        {
-          organizationId,
-          ...interactiveOrganizationSsoProof(sso),
-        }
-      );
+      admitted = await admitsInteractiveOrganizationCredential(interactiveSsoPolicyDb(source), {
+        organizationId,
+        ...interactiveOrganizationSsoProof(sso),
+      });
     } catch (error) {
       throw new TRPCError({
         code: 'SERVICE_UNAVAILABLE',

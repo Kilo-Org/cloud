@@ -9,6 +9,7 @@ import {
   canonicalOrganizationUuidSchema,
   sameOrganizationId,
 } from '../../shared/organization-id.js';
+import { requireInteractiveSessionSso } from '../../interactive-session-sso.js';
 
 export { analysisCreditAdmissionResultSchema };
 
@@ -62,13 +63,16 @@ export const getAnalysisCreditAdmission = protectedProcedure
       }
     }
     assertHostedTenant(effectiveHostedTenant(ctx), input.organizationId);
+    await requireInteractiveSessionSso(ctx.env, input.organizationId);
     const balance = await validateBalanceOnly(
       ctx.authToken,
       input.organizationId,
       ctx.env,
       ctx.executionCtx
     );
-    if (balance.success) return { outcome: 'admitted' as const };
+    if (balance.success) {
+      return { outcome: 'admitted' as const };
+    }
     return balance.status === 402
       ? { outcome: 'insufficient_credits' as const, message: balance.message }
       : { outcome: 'unavailable' as const, message: balance.message };

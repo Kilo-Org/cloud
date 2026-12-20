@@ -1032,6 +1032,31 @@ export const authMiddleware = createMiddleware<HonoContext>(
       return buildTrpcErrorResponse(403, 'Cloud Agent authority only permits scoped procedures');
     }
 
+    const interactiveLegacyCredential =
+      result.botId === undefined && result.cloudAgentAuthority === undefined;
+    if (interactiveLegacyCredential && result.organizationId !== undefined) {
+      let admitted: boolean;
+      try {
+        admitted = await admitsInteractiveOrganizationCredential(
+          interactiveOrganizationSsoDb(c.env.HYPERDRIVE.connectionString),
+          {
+            organizationId: result.organizationId,
+            amr: undefined,
+            tokenOrganizationId: result.organizationId,
+          }
+        );
+      } catch {
+        return ssoRefusal(
+          503,
+          'Authentication is temporarily unavailable',
+          procedureName ?? undefined
+        );
+      }
+      if (!admitted) {
+        return ssoRefusal(403, 'Session access denied', procedureName ?? undefined);
+      }
+    }
+
     c.set('userId', result.userId);
     c.set('authToken', result.token);
     if (result.organizationId !== undefined) {
@@ -1042,6 +1067,19 @@ export const authMiddleware = createMiddleware<HonoContext>(
       c.set('botId', result.botId);
     }
 
-    await next();
+    if (!interactiveLegacyCredential) {
+      await next();
+      return;
+    }
+    return withInteractiveSessionSso(
+      {
+        amr: undefined,
+        ...(result.organizationId !== undefined && {
+          tokenOrganizationId: result.organizationId,
+          admittedOrganizationId: result.organizationId,
+        }),
+      },
+      next
+    );
   }
 );

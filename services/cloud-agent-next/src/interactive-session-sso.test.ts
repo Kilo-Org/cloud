@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { WorkerDb } from '@kilocode/db/client';
 import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 import type { Env } from './types.js';
 
@@ -140,5 +141,30 @@ describe('interactive session SSO request scope', () => {
     });
 
     expect(admitsOrganizationCredentialMock).not.toHaveBeenCalled();
+  });
+
+  it('forwards a WorkerDb policy source directly to the live policy check', async () => {
+    const db = { select: vi.fn() } as unknown as WorkerDb;
+
+    admitsOrganizationCredentialMock.mockResolvedValue(false);
+    await expect(
+      withInteractiveSessionSso({ amr: ['oauth'] }, () =>
+        requireInteractiveSessionSso(db, 'org_current')
+      )
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'This organization requires SSO sign-in',
+    });
+    expect(admitsOrganizationCredentialMock).toHaveBeenCalledWith(db, {
+      organizationId: 'org_current',
+      amr: ['oauth'],
+    });
+
+    admitsOrganizationCredentialMock.mockRejectedValue(new Error('policy read failed'));
+    await expect(
+      withInteractiveSessionSso({ amr: ['oauth'] }, () =>
+        requireInteractiveSessionSso(db, 'org_current')
+      )
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
   });
 });

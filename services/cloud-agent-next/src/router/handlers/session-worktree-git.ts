@@ -4,7 +4,11 @@ import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import type { TRPCContext } from '../../types.js';
-import type { WorktreeBranchOperationInput } from '../../session/worktree-branch-operation.js';
+import {
+  adoptWorktreeBaseTRPCCode,
+  worktreeBranchOperationTRPCCode,
+  type WorktreeBranchOperationInput,
+} from '../../session/worktree-branch-operation.js';
 import type { WorktreeBranchOperationResult } from '../../shared/worktree-git-operations.js';
 import { cloudAgentManagedProcedure, protectedProcedure } from '../auth.js';
 import {
@@ -48,13 +52,10 @@ export function createSessionWorktreeGitHandlers() {
       });
     }
     if (!response.ok) {
-      const code =
-        response.code === 'not_a_worktree_session'
-          ? 'BAD_REQUEST'
-          : response.code === 'sandbox_not_ready'
-            ? 'SERVICE_UNAVAILABLE'
-            : 'INTERNAL_SERVER_ERROR';
-      throw new TRPCError({ code, message: `${response.code}: ${response.message}` });
+      throw new TRPCError({
+        code: worktreeBranchOperationTRPCCode(response.code),
+        message: `${response.code}: ${response.message}`,
+      });
     }
     return response.result;
   };
@@ -109,7 +110,7 @@ export function createSessionWorktreeGitHandlers() {
           });
           if (!response.ok) {
             throw new TRPCError({
-              code: response.code === 'worktree_mismatch' ? 'BAD_REQUEST' : 'INTERNAL_SERVER_ERROR',
+              code: adoptWorktreeBaseTRPCCode(response.code),
               message: `${response.code}: ${response.message}`,
             });
           }

@@ -22,6 +22,62 @@ type SignIn = Pick<
   platform: string | null;
 };
 
+type NetworkColumns = Pick<SignIn, 'clientIp' | 'asn'>;
+
+function networkKeySql({ clientIp, asn }: NetworkColumns): SQL {
+  return sql`CASE
+    WHEN ${asn}::integer IS NOT NULL THEN 'as' || ${asn}::integer
+    WHEN ${clientIp}::inet IS NOT NULL THEN 'net:' ||
+      network(set_masklen(${clientIp}::inet, CASE family(${clientIp}::inet) WHEN 4 THEN 24 ELSE 48 END))::text
+  END`;
+}
+
+function baselineCte(input: NetworkColumns & { accountId: string; sessionExclusion: SQL }): SQL {
+  const { accountId, sessionExclusion } = input;
+  return sql`baseline AS (
+    SELECT (
+      EXISTS (SELECT 1 FROM ${knownNetworks} WHERE account_id = ${accountId})
+      OR EXISTS (SELECT 1 FROM ${signIns} WHERE account_id = ${accountId})
+      OR EXISTS (SELECT 1 FROM ${deviceSessions}
+        WHERE account_id = ${accountId} AND status = 'active' AND ${sessionExclusion})
+      OR EXISTS (SELECT 1 FROM ${browserSessions}
+        WHERE account_id = ${accountId} AND status = 'active' AND ${sessionExclusion})
+    ) AS known,
+    ${networkKeySql(input)} AS network_key
+  )`;
+}
+
+function knownNetworkCte(accountId: string, gateOnInsertedSession: boolean): SQL {
+  return sql`known_network AS (
+    INSERT INTO ${knownNetworks} AS known (account_id, network_key, first_seen_at, last_seen_at)
+    SELECT ${accountId}, baseline.network_key, now(), now()
+    FROM baseline${gateOnInsertedSession ? sql` CROSS JOIN inserted_session` : sql``}
+    WHERE baseline.network_key IS NOT NULL
+    ON CONFLICT (account_id, network_key) DO UPDATE SET
+      last_seen_at = now(),
+      first_seen_at = CASE WHEN known.last_seen_at < now() - make_interval(days => ${KNOWN_SIGN_IN_CONTEXT_DAYS})
+        THEN now() ELSE known.first_seen_at END
+    RETURNING first_seen_at = now() AS fresh
+  )`;
+}
+
+function networkNewCte(): SQL {
+  return sql`network_new AS (SELECT EXISTS (SELECT 1 FROM known_network WHERE fresh) AS fresh)`;
+}
+
+function newNoticeCte(accountId: string, details: string, deviceNew: boolean, gate: boolean): SQL {
+  const deviceFrom = deviceNew ? sql`, device_new` : sql``;
+  const deviceFresh = deviceNew ? sql` AND device_new.fresh` : sql``;
+  const insertedGate = gate ? sql` AND EXISTS (SELECT 1 FROM inserted_session)` : sql``;
+  return sql`new_notice AS (
+    INSERT INTO ${notices} (account_id, kind, details)
+    SELECT ${accountId}, 'new_device_network', ${details}::jsonb
+    FROM baseline${deviceFrom}, network_new
+    WHERE baseline.known${deviceFresh} AND network_new.fresh${insertedGate}
+    RETURNING id
+  )`;
+}
+
 async function recordSignIn(tx: UtsDb, input: SignIn): Promise<void> {
   const { accountId, sessionId, deviceKey, clientIp, asn } = input;
   const details = JSON.stringify({
@@ -32,21 +88,7 @@ async function recordSignIn(tx: UtsDb, input: SignIn): Promise<void> {
     methods: input.amr,
   });
   await tx.execute(sql`
-    WITH baseline AS (
-      SELECT (
-        EXISTS (SELECT 1 FROM ${knownNetworks} WHERE account_id = ${accountId})
-        OR EXISTS (SELECT 1 FROM ${signIns} WHERE account_id = ${accountId})
-        OR EXISTS (SELECT 1 FROM ${deviceSessions}
-          WHERE account_id = ${accountId} AND status = 'active' AND id <> ${sessionId})
-        OR EXISTS (SELECT 1 FROM ${browserSessions}
-          WHERE account_id = ${accountId} AND status = 'active' AND id <> ${sessionId})
-      ) AS known,
-      CASE
-        WHEN ${asn}::integer IS NOT NULL THEN 'as' || ${asn}::integer
-        WHEN ${clientIp}::inet IS NOT NULL THEN 'net:' ||
-          network(set_masklen(${clientIp}::inet, CASE family(${clientIp}::inet) WHEN 4 THEN 24 ELSE 48 END))::text
-      END AS network_key
-    ),
+    WITH ${baselineCte({ accountId, clientIp, asn, sessionExclusion: sql`id <> ${sessionId}` })},
     known_device AS (
       INSERT INTO ${knownDevices} AS known (account_id, device_key, first_seen_at, last_seen_at)
       SELECT ${accountId}, ${deviceKey}::bytea, now(), now()
@@ -57,30 +99,12 @@ async function recordSignIn(tx: UtsDb, input: SignIn): Promise<void> {
           THEN now() ELSE known.first_seen_at END
       RETURNING first_seen_at = now() AS fresh
     ),
-    known_network AS (
-      INSERT INTO ${knownNetworks} AS known (account_id, network_key, first_seen_at, last_seen_at)
-      SELECT ${accountId}, baseline.network_key, now(), now()
-      FROM baseline
-      WHERE baseline.network_key IS NOT NULL
-      ON CONFLICT (account_id, network_key) DO UPDATE SET
-        last_seen_at = now(),
-        first_seen_at = CASE WHEN known.last_seen_at < now() - make_interval(days => ${KNOWN_SIGN_IN_CONTEXT_DAYS})
-          THEN now() ELSE known.first_seen_at END
-      RETURNING first_seen_at = now() AS fresh
-    ),
+    ${knownNetworkCte(accountId, false)},
     device_new AS (
       SELECT COALESCE((SELECT fresh FROM known_device), true) AS fresh
     ),
-    network_new AS (
-      SELECT EXISTS (SELECT 1 FROM known_network WHERE fresh) AS fresh
-    ),
-    new_notice AS (
-      INSERT INTO ${notices} (account_id, kind, details)
-      SELECT ${accountId}, 'new_device_network', ${details}::jsonb
-      FROM baseline, device_new, network_new
-      WHERE baseline.known AND device_new.fresh AND network_new.fresh
-      RETURNING id
-    ),
+    ${networkNewCte()},
+    ${newNoticeCte(accountId, details, true, false)},
     inserted_sign_in AS (
       INSERT INTO ${signIns} (
         account_id, session_kind, browser_session_id, device_session_id, amr,
@@ -135,47 +159,12 @@ export function browserSignInHistoryCtes(input: BrowserSignInHistory): SQL {
     city: city ?? undefined,
     methods: input.amr,
   });
+  const sessionExclusion = sql`id IS DISTINCT FROM (SELECT id FROM inserted_session)`;
   return sql`
-    baseline AS (
-      SELECT (
-        EXISTS (SELECT 1 FROM ${knownNetworks} WHERE account_id = ${accountId})
-        OR EXISTS (SELECT 1 FROM ${signIns} WHERE account_id = ${accountId})
-        OR EXISTS (SELECT 1 FROM ${deviceSessions}
-          WHERE account_id = ${accountId} AND status = 'active'
-            AND id IS DISTINCT FROM (SELECT id FROM inserted_session))
-        OR EXISTS (SELECT 1 FROM ${browserSessions}
-          WHERE account_id = ${accountId} AND status = 'active'
-            AND id IS DISTINCT FROM (SELECT id FROM inserted_session))
-      ) AS known,
-      CASE
-        WHEN ${asn}::integer IS NOT NULL THEN 'as' || ${asn}::integer
-        WHEN ${clientIp}::inet IS NOT NULL THEN 'net:' ||
-          network(set_masklen(${clientIp}::inet, CASE family(${clientIp}::inet) WHEN 4 THEN 24 ELSE 48 END))::text
-      END AS network_key
-    ),
-    known_network AS (
-      INSERT INTO ${knownNetworks} AS known (account_id, network_key, first_seen_at, last_seen_at)
-      SELECT ${accountId}, baseline.network_key, now(), now()
-      FROM baseline
-      CROSS JOIN inserted_session
-      WHERE baseline.network_key IS NOT NULL
-      ON CONFLICT (account_id, network_key) DO UPDATE SET
-        last_seen_at = now(),
-        first_seen_at = CASE WHEN known.last_seen_at < now() - make_interval(days => ${KNOWN_SIGN_IN_CONTEXT_DAYS})
-          THEN now() ELSE known.first_seen_at END
-      RETURNING first_seen_at = now() AS fresh
-    ),
-    network_new AS (
-      SELECT EXISTS (SELECT 1 FROM known_network WHERE fresh) AS fresh
-    ),
-    new_notice AS (
-      INSERT INTO ${notices} (account_id, kind, details)
-      SELECT ${accountId}, 'new_device_network', ${details}::jsonb
-      FROM baseline, network_new
-      WHERE baseline.known AND network_new.fresh
-        AND EXISTS (SELECT 1 FROM inserted_session)
-      RETURNING id
-    ),
+    ${baselineCte({ accountId, clientIp, asn, sessionExclusion })},
+    ${knownNetworkCte(accountId, true)},
+    ${networkNewCte()},
+    ${newNoticeCte(accountId, details, false, true)},
     inserted_sign_in AS (
       INSERT INTO ${signIns} (
         account_id, session_kind, browser_session_id, device_session_id, amr,

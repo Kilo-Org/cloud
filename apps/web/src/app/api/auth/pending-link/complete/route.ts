@@ -184,7 +184,7 @@ async function attachPendingLink(request: Request, attempt: AuthAuditAttempt): P
   if (sessionUser.id !== row.kilo_user_id) {
     return NextResponse.json({ error: 'WRONG_ACCOUNT' }, { status: 403 });
   }
-  const policyRefusal = await authorizeSignInMethodChange({
+  const { refusal: policyRefusal, ssoAuthority } = await authorizeSignInMethodChange({
     user: sessionUser,
     change: 'link',
     provider: row.provider,
@@ -202,7 +202,7 @@ async function attachPendingLink(request: Request, attempt: AuthAuditAttempt): P
     if (refusal) return refusal;
   }
 
-  const completed = await completePendingLink(secret, sessionUser.id);
+  const completed = await completePendingLink(secret, sessionUser.id, ssoAuthority);
   if (completed.status === 'failed') {
     if (completed.reason === 'EXPIRED' && !(await isPendingLinkLive(secret))) {
       await clearPendingLinkCookie();

@@ -135,7 +135,9 @@ function effectiveVercelOnlyProviders(
   vercelInferenceProviders: string[] | null
 ): string[] | undefined {
   if (!provider?.ignore?.length) {
-    return provider?.only && openRouterToVercelInferenceProviderIdsForRouting(provider.only);
+    return provider?.only
+      ? openRouterToVercelInferenceProviderIdsForRouting(provider.only)
+      : undefined;
   }
   return getVercelOnlyProvidersExcludingIgnored(
     provider.ignore,

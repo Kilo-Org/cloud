@@ -355,6 +355,19 @@ describe('convertProviderOptions', () => {
     ]);
   });
 
+  it('omits a schema-accepted null only list from Vercel provider options', () => {
+    const request: GatewayRequest = {
+      kind: 'chat_completions',
+      body: {
+        model: 'anthropic/claude-sonnet-4.5',
+        messages: [{ role: 'user', content: 'hello' }],
+        provider: { only: null as never },
+      },
+    };
+
+    expect(convertProviderOptions(request, null).gateway?.only).toBeUndefined();
+  });
+
   it('filters ignored providers from an explicit only list when metadata is unavailable', () => {
     const request: GatewayRequest = {
       kind: 'chat_completions',

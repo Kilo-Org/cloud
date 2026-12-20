@@ -37,7 +37,10 @@ jest.mock('@/lib/impact/debug', () => ({
   logImpactReferralDebug: jest.fn(),
 }));
 
-jest.mock('@kilocode/web-shared/lib/posthog', () => jest.fn(() => ({ capture: jest.fn() })));
+const mockPostHogCapture = jest.fn();
+jest.mock('@kilocode/web-shared/lib/posthog', () =>
+  jest.fn(() => ({ capture: mockPostHogCapture }))
+);
 
 jest.mock('@/lib/survey-redirect', () => ({
   maybeInterceptWithSurvey: jest.fn((_, responsePath: string) => responsePath),
@@ -46,6 +49,13 @@ jest.mock('@/lib/survey-redirect', () => ({
 jest.mock('@/lib/credit-campaigns', () => ({
   isCreditCampaignCallback: jest.fn(() => null),
   lookupCampaignBySlug: jest.fn(),
+}));
+
+const mockGetDeviceAuthRequest = jest.fn();
+const mockIsDeviceAuthRequestExpired = jest.fn();
+jest.mock('@/lib/device-auth/device-auth', () => ({
+  getDeviceAuthRequest: (...args: [string]) => mockGetDeviceAuthRequest(...args),
+  isDeviceAuthRequestExpired: (...args: [unknown]) => mockIsDeviceAuthRequestExpired(...args),
 }));
 
 import { getAffiliateAttribution } from '@/lib/affiliate-attribution';
@@ -99,6 +109,82 @@ describe('GET /users/after-sign-in', () => {
         has_validation_stytch: true,
       },
     } as Awaited<ReturnType<typeof getUserFromAuth>>);
+    mockGetDeviceAuthRequest.mockResolvedValue({
+      status: 'pending',
+      expires_at: new Date(Date.now() + 600_000).toISOString(),
+    });
+    mockIsDeviceAuthRequestExpired.mockReturnValue(false);
+  });
+
+  describe('openclaw-security-advisor signup attribution', () => {
+    function newUser() {
+      return {
+        user: {
+          id: 'user-after-sign-in',
+          google_user_email: 'after-sign-in@example.com',
+          blocked_reason: null,
+          has_validation_stytch: null,
+        },
+      } as Awaited<ReturnType<typeof getUserFromAuth>>;
+    }
+
+    const advisorUrl =
+      'https://example.com/users/after-sign-in?callbackPath=%2Fopenclaw-advisor%3Fcode%3DABCD-1234';
+
+    it('attributes a new user arriving with a live pending device-auth code', async () => {
+      mockGetUserFromAuth.mockResolvedValueOnce(newUser());
+
+      const response = await GET(new NextRequest(advisorUrl));
+
+      expect(response.status).toBe(307);
+      const location = response.headers.get('location');
+      expect(location).toBeTruthy();
+      const redirectUrl = new URL(location!, 'https://example.com');
+      expect(redirectUrl.pathname).toBe('/account-verification');
+      expect(redirectUrl.searchParams.get('callbackPath')).toBe('/openclaw-advisor?code=ABCD-1234');
+      expect(mockPostHogCapture).toHaveBeenCalledWith(
+        expect.objectContaining({
+          distinctId: 'after-sign-in@example.com',
+          event: 'signup_product_attributed',
+          properties: expect.objectContaining({
+            first_product_signup: 'openclaw-security-advisor',
+          }),
+        })
+      );
+    });
+
+    it('does not attribute a fabricated device-auth code', async () => {
+      mockGetUserFromAuth.mockResolvedValueOnce(newUser());
+      mockGetDeviceAuthRequest.mockResolvedValue(undefined);
+
+      await GET(new NextRequest(advisorUrl));
+
+      expect(mockPostHogCapture).not.toHaveBeenCalled();
+    });
+
+    it('does not attribute an expired device-auth code', async () => {
+      mockGetUserFromAuth.mockResolvedValueOnce(newUser());
+      mockIsDeviceAuthRequestExpired.mockReturnValue(true);
+
+      await GET(new NextRequest(advisorUrl));
+
+      expect(mockPostHogCapture).not.toHaveBeenCalled();
+    });
+
+    it.each(['approved', 'denied', 'consumed'] as const)(
+      'does not attribute a %s device-auth code',
+      async status => {
+        mockGetUserFromAuth.mockResolvedValueOnce(newUser());
+        mockGetDeviceAuthRequest.mockResolvedValue({
+          status,
+          expires_at: new Date(Date.now() + 600_000).toISOString(),
+        });
+
+        await GET(new NextRequest(advisorUrl));
+
+        expect(mockPostHogCapture).not.toHaveBeenCalled();
+      }
+    );
   });
 
   it('records and queues Kilo Pass referral touches from Kilo Pass referral-page callback paths', async () => {

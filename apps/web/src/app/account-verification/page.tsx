@@ -54,8 +54,10 @@ export default async function AccountVerificationPage({ searchParams }: AppPageP
   // hold universally.
   let stripCreditCampaignCallback = callbackStr !== null && callbackStr.startsWith('/c/');
   if (isValidCallback) {
-    if (isOpenclawAdvisorCallback(callbackStr)) {
-      if (isFirstValidation) signupSource = { kind: 'openclaw-security-advisor' };
+    // Only new users can be attributed, so skip the device-auth DB lookup
+    // entirely for an already-validated user.
+    if (isFirstValidation && (await isOpenclawAdvisorCallback(callbackStr))) {
+      signupSource = { kind: 'openclaw-security-advisor' };
     } else {
       const campaignMatch = isCreditCampaignCallback(callbackStr);
       if (campaignMatch) {

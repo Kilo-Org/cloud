@@ -81,7 +81,7 @@ async function resolveSignupProduct(
   // prefix. The account-verification bonus path already uses this helper for
   // the same reason; keeping both sides on the shared check prevents the two
   // attribution paths from drifting.
-  if (isOpenclawAdvisorCallback(callbackPath)) return 'openclaw-security-advisor';
+  if (await isOpenclawAdvisorCallback(callbackPath)) return 'openclaw-security-advisor';
   // Admin-managed URL campaigns (/c/<slug>). Bucketed under a single product
   // key so PostHog doesn't fragment analytics across every slug;
   // per-campaign breakdown is available via credit_transactions.credit_category.

@@ -59,6 +59,17 @@ jest.mock('@/lib/credit-campaigns', () => ({
   lookupCampaignBySlug: (slug: string) => mockLookupCampaignBySlug(slug),
 }));
 
+// Mock the DB-backed device-auth lookup. The page calls this to confirm that
+// an /openclaw-advisor?code=<code> callback refers to a live, pending
+// device-auth request before attributing the signup; tests stub it per-case
+// via `mockGetDeviceAuthRequest` / `mockIsDeviceAuthRequestExpired`.
+const mockGetDeviceAuthRequest = jest.fn<Promise<unknown>, [string]>();
+const mockIsDeviceAuthRequestExpired = jest.fn<boolean, [unknown]>();
+jest.mock('@/lib/device-auth/device-auth', () => ({
+  getDeviceAuthRequest: (code: string) => mockGetDeviceAuthRequest(code),
+  isDeviceAuthRequestExpired: (request: unknown) => mockIsDeviceAuthRequestExpired(request),
+}));
+
 // Mock React components that aren't relevant to redirect testing
 jest.mock('@/components/auth/StytchClient', () => ({
   StytchClient: () => null,
@@ -135,6 +146,11 @@ describe('account-verification redirect logic', () => {
     jest.clearAllMocks();
     // Reset the module so each test gets a fresh import
     jest.resetModules();
+    mockGetDeviceAuthRequest.mockResolvedValue({
+      status: 'pending',
+      expires_at: new Date(Date.now() + 600_000).toISOString(),
+    });
+    mockIsDeviceAuthRequestExpired.mockReturnValue(false);
   });
 
   // ---------------------------------------------------------------
@@ -317,6 +333,7 @@ describe('account-verification redirect logic', () => {
       });
 
       expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
+      expect(mockGetDeviceAuthRequest).not.toHaveBeenCalled();
     });
 
     it('does NOT attribute already-validated user who visits with openclaw-advisor callback', async () => {
@@ -327,7 +344,48 @@ describe('account-verification redirect logic', () => {
       await renderPage({ callbackPath: '/openclaw-advisor?code=ABCD-1234' });
 
       expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
+      // Short-circuit before the device-auth lookup for non-new users.
+      expect(mockGetDeviceAuthRequest).not.toHaveBeenCalled();
     });
+
+    it('does NOT attribute a fabricated device-auth code', async () => {
+      mockGetDeviceAuthRequest.mockResolvedValue(undefined);
+      const user = makeUser({ has_validation_stytch: null });
+      mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
+      mockGetStytchStatus.mockResolvedValue(true);
+
+      await renderPage({ callbackPath: '/openclaw-advisor?code=ABCD-1234' });
+
+      expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
+    });
+
+    it('does NOT attribute an expired device-auth code', async () => {
+      mockIsDeviceAuthRequestExpired.mockReturnValue(true);
+      const user = makeUser({ has_validation_stytch: null });
+      mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
+      mockGetStytchStatus.mockResolvedValue(true);
+
+      await renderPage({ callbackPath: '/openclaw-advisor?code=ABCD-1234' });
+
+      expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
+    });
+
+    it.each(['approved', 'denied', 'consumed'] as const)(
+      'does NOT attribute a %s device-auth code',
+      async status => {
+        mockGetDeviceAuthRequest.mockResolvedValue({
+          status,
+          expires_at: new Date(Date.now() + 600_000).toISOString(),
+        });
+        const user = makeUser({ has_validation_stytch: null });
+        mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
+        mockGetStytchStatus.mockResolvedValue(true);
+
+        await renderPage({ callbackPath: '/openclaw-advisor?code=ABCD-1234' });
+
+        expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
+      }
+    );
 
     it('does NOT attribute when callbackPath is a different product path', async () => {
       const user = makeUser({ has_validation_stytch: null });
@@ -354,6 +412,7 @@ describe('account-verification redirect logic', () => {
       await renderPage({ callbackPath: '/openclaw-advisor' });
 
       expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
+      expect(mockGetDeviceAuthRequest).not.toHaveBeenCalled();
     });
 
     it('does NOT attribute when callbackPath=/openclaw-advisor code is malformed', async () => {

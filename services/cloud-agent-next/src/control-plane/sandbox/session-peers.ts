@@ -6,6 +6,7 @@ import type {
   RuntimeProxyGrantIssuance,
   RuntimeProxyIssuance,
 } from '../../runtime-credential-proxy-rpc.js';
+import type { RuntimeProxyFence } from '../../runtime-credential-proxy.js';
 import { sessionDoName } from '../../session-identity.js';
 import {
   bindWithinDeadline,
@@ -143,14 +144,7 @@ export type ControlPlaneSessionPeer = HistoryPageSession & {
 };
 
 /** Spec §10: the runtime credential proxy fence returned to the Worker. */
-export type ControlRuntimeCredentialProxyFence = {
-  plane: 'control';
-  allocationId: string;
-  providerInstanceId: string;
-  connectionId: string;
-  connectionOrdinal?: number;
-  wrapperInstanceId: string;
-};
+export type ControlRuntimeCredentialProxyFence = RuntimeProxyFence;
 
 /** Why an adopted handle cannot serve the caller's canonical scope view. */
 export type RuntimeProxyScopeViewUnavailableReason = 'scope_mismatch' | 'missing_canonical_grant';

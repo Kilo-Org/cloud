@@ -247,6 +247,30 @@ describe('runtime credential proxy', () => {
     }
   });
 
+  it('accepts the optional connectionOrdinal on a control grant', () => {
+    const now = Date.now();
+    const control = createRuntimeProxyGrant({
+      plane: 'control',
+      authorizationId: '11111111-1111-4111-8111-111111111111',
+      sessionId: 'agent_1',
+      kiloSessionId: 'kilo_1',
+      userId: 'user_1',
+      mode: 'contained',
+      allocationId: 'allocation_1',
+      providerInstanceId: 'provider_1',
+      connectionId: 'connection_1',
+      connectionOrdinal: 3,
+      wrapperInstanceId: 'wrapper_1',
+      leaseExpiresAt: now + 60_000,
+      state: 'active',
+    });
+    expect(control.connectionOrdinal).toBe(3);
+    expect(runtimeProxyGrantSchema.parse(control)).toEqual(control);
+    expect(runtimeProxyGrantSchema.safeParse({ ...control, connectionOrdinal: -1 }).success).toBe(
+      false
+    );
+  });
+
   it('keeps a control grant valid when only the connection changes', async () => {
     const env = { NEXTAUTH_SECRET: 'test-secret' } as never;
     const now = Date.now();

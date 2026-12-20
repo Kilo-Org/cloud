@@ -267,6 +267,16 @@ describe('accepted-handles cache', () => {
       scopeGrantId: 'scope-1',
     });
   });
+
+  it('loads a persisted entry whose fence carries connectionOrdinal', async () => {
+    const fence: AcceptedHandleFence = { ...FENCE, connectionOrdinal: 2 };
+    const state = fixture({ [KEY]: { 'scope-1': [handle('a', { fence })] } });
+    const view = await loadAcceptedHandles(state.asyncStorage);
+    expect(view.listForScopeIncludingExpired('scope-1', fence)).toHaveLength(1);
+    expect(
+      await lookupAcceptedHandle(state.asyncStorage, handleString('a'), fence, 50_000)
+    ).toMatchObject({ scopeGrantId: 'scope-1' });
+  });
 });
 
 describe('addAcceptedHandleSync full rejections', () => {

@@ -57,26 +57,27 @@ const runtimeProxyGrantBaseSchema = z
   })
   .strict();
 
+/** The canonical control-plane runtime credential proxy fence contract. */
+export const runtimeProxyFenceSchema = z
+  .object({
+    plane: z.literal('control'),
+    allocationId: z.string().min(1),
+    providerInstanceId: z.string().min(1),
+    connectionId: z.string().min(1),
+    connectionOrdinal: z.number().int().nonnegative().optional(),
+    wrapperInstanceId: z.string().min(1),
+  })
+  .strict();
+export type RuntimeProxyFence = z.infer<typeof runtimeProxyFenceSchema>;
+
 const controlRuntimeProxyGrantV2Schema = runtimeProxyGrantBaseSchema.extend({
   version: z.literal(2),
-  plane: z.literal('control'),
-  providerInstanceId: z.string().min(1),
-  connectionId: z.string().min(1),
-  connectionOrdinal: z.number().int().nonnegative().optional(),
-  wrapperInstanceId: z.string().min(1),
+  ...runtimeProxyFenceSchema.shape,
 });
 
 /** Persisted grants always name the live control-plane allocation, provider, and wrapper. */
 export const runtimeProxyGrantSchema = controlRuntimeProxyGrantV2Schema;
 export type RuntimeProxyGrant = z.infer<typeof runtimeProxyGrantSchema>;
-export type RuntimeProxyFence = {
-  plane: 'control';
-  allocationId: string;
-  providerInstanceId: string;
-  connectionId: string;
-  connectionOrdinal?: number;
-  wrapperInstanceId: string;
-};
 type RuntimeProxyGrantInput = Omit<
   z.infer<typeof controlRuntimeProxyGrantV2Schema>,
   'version' | 'grantId' | 'nonce'

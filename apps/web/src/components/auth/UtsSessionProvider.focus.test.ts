@@ -31,6 +31,7 @@ import {
 } from '@tanstack/react-query';
 import type { Root } from 'react-dom/client';
 import { useBrowserSessionMode } from '@/lib/auth/browser-sign-out';
+import { useUser } from '@/hooks/useUser';
 import { UtsSessionProvider, useBrowserViewer } from './UtsSessionProvider';
 
 type LinkedomModule = {
@@ -93,6 +94,19 @@ function SessionProbe() {
     'p',
     { 'data-testid': 'probe', 'data-status': viewer.status, 'data-mode': mode },
     viewer.email ?? 'no identity'
+  );
+}
+
+function UserProbe() {
+  const { data, isLoading } = useUser();
+  return createElement(
+    'p',
+    {
+      'data-testid': 'user',
+      'data-state': data === undefined ? 'undefined' : data === null ? 'null' : 'user',
+      'data-loading': String(isLoading),
+    },
+    data?.google_user_email ?? 'no user'
   );
 }
 
@@ -190,6 +204,17 @@ describe('UtsSessionProvider revalidation', () => {
     return { status: node.getAttribute('data-status') ?? '', text: node.textContent ?? '' };
   }
 
+  function userProbe() {
+    if (!dom) throw new Error('Install the DOM before reading the user probe');
+    const node = dom.container.querySelector('[data-testid="user"]');
+    if (!node) throw new Error('User probe is missing');
+    return {
+      state: node.getAttribute('data-state') ?? '',
+      loading: node.getAttribute('data-loading') ?? '',
+      text: node.textContent ?? '',
+    };
+  }
+
   /** Query notifications use `setTimeout(0)`, so flushing advances the fake clock by a few ms. */
   async function settle(predicate: () => boolean, what: string) {
     for (let attempt = 0; attempt < 50; attempt++) {
@@ -201,7 +226,7 @@ describe('UtsSessionProvider revalidation', () => {
     throw new Error(`Did not reach ${what}`);
   }
 
-  async function render(legacy?: SessionContextValue) {
+  async function render(legacy?: SessionContextValue, extra?: React.ReactNode) {
     if (!dom) throw new Error('Install the DOM before mounting');
     // A static import would evaluate `react-dom/client` before the linkedom globals above
     // exist, so the DOM must be installed first and the module loaded here.
@@ -213,10 +238,13 @@ describe('UtsSessionProvider revalidation', () => {
     });
     client = queryClient;
     root = createRoot(dom.container);
+    const content = extra
+      ? createElement(React.Fragment, null, createElement(SessionProbe), extra)
+      : createElement(SessionProbe);
     const child = createElement(
       UtsSessionProvider,
       { discoverLegacy: legacy !== undefined },
-      createElement(SessionProbe)
+      content
     );
     await act(async () => {
       root?.render(
@@ -438,6 +466,115 @@ describe('UtsSessionProvider revalidation', () => {
     });
     expect(probe()).toEqual({ status: 'unauthenticated', text: 'no identity' });
     expect(dom.document.querySelector('[role="status"]')).toBeNull();
+  });
+
+  test('bare useUser consumers share the viewer query and clear immediately on peer sign-out', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const peerCheck = Promise.withResolvers<Response>();
+    let viewerReads = 0;
+    answerInOrder(signedInAnswer, () => peerCheck.promise);
+    readViewer = () => {
+      viewerReads += 1;
+      return viewerAnswer();
+    };
+    await render(undefined, createElement(UserProbe));
+    await settle(() => probe().status === 'authenticated', 'the first session answer');
+    await settle(() => userProbe().text === 'person@example.com', 'the shared viewer answer');
+
+    expect(viewerReads).toBe(1);
+    expect(userProbe()).toMatchObject({ state: 'user', loading: 'false' });
+
+    await act(async () => {
+      dispatchStorage('nextauth.message', PEER_SIGN_OUT);
+    });
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(1);
+    });
+    expect(userProbe()).toMatchObject({ state: 'undefined', loading: 'true', text: 'no user' });
+
+    await act(async () => {
+      peerCheck.resolve(endedAnswer());
+    });
+    await settle(() => probe().status === 'unauthenticated', 'the peer sign-out answer');
+    expect(probe()).toEqual({ status: 'unauthenticated', text: 'no identity' });
+    expect(userProbe()).toMatchObject({ state: 'null', loading: 'false', text: 'no user' });
+    expect(viewerReads).toBe(1);
+  });
+
+  test('legacy NextAuth peer sign-out cancels the bare user query without scheduling a refetch', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const firstRead = Promise.withResolvers<Response>();
+    let viewerReads = 0;
+    answerInOrder();
+    readViewer = () => {
+      viewerReads += 1;
+      return firstRead.promise;
+    };
+    await render(
+      {
+        status: 'authenticated',
+        data: {
+          expires: '2026-12-27T00:00:00.000Z',
+          kiloUserId: 'u1',
+          isNewUser: false,
+          isAdmin: false,
+          user: { id: 'u1', name: 'Person', email: 'person@example.com' },
+        },
+        update: async () => null,
+      },
+      createElement(UserProbe)
+    );
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(1);
+    });
+    expect(viewerReads).toBe(1);
+
+    await act(async () => {
+      dispatchStorage('nextauth.message', PEER_SIGN_OUT);
+    });
+    await act(async () => {
+      firstRead.resolve(viewerAnswer());
+      await jest.advanceTimersByTimeAsync(25);
+    });
+
+    expect(viewerReads).toBe(1);
+    expect(client?.getQueryData(['user'])).toBeNull();
+    expect(userProbe()).toMatchObject({ state: 'null', loading: 'false', text: 'no user' });
+  });
+
+  test('legacy NextAuth peer sign-out clears an already-resolved bare user consumer immediately', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    answerInOrder();
+    readViewer = () => viewerAnswer();
+    await render(
+      {
+        status: 'authenticated',
+        data: {
+          expires: '2026-12-27T00:00:00.000Z',
+          kiloUserId: 'u1',
+          isNewUser: false,
+          isAdmin: false,
+          user: { id: 'u1', name: 'Person', email: 'person@example.com' },
+        },
+        update: async () => null,
+      },
+      createElement(UserProbe)
+    );
+    await settle(() => userProbe().text === 'person@example.com', 'the resolved legacy user');
+    expect(userProbe()).toMatchObject({ state: 'user', loading: 'false' });
+
+    await act(async () => {
+      dispatchStorage('nextauth.message', PEER_SIGN_OUT);
+    });
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(1);
+    });
+
+    expect(userProbe()).toMatchObject({ state: 'null', loading: 'false', text: 'no user' });
+    expect(client?.getQueryData(['user'])).toBeNull();
   });
 
   test('a late viewer response cannot publish after a newer status check', async () => {

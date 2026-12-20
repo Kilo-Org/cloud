@@ -2,6 +2,7 @@
 
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -22,6 +23,13 @@ import {
   BROWSER_SESSION_CHECK_HEADER,
   type BrowserSessionCheckReason,
 } from '@/lib/auth/browser-session-check';
+import {
+  UtsBrowserStatusContext,
+  useUtsBrowserStatus,
+  type UtsBrowserStatus,
+} from './uts-browser-status-context';
+
+export { UtsBrowserStatusContext, useUtsBrowserStatus };
 
 const SESSION_PATH = '/api/auth/uts/session';
 const QUERY_KEY = ['browser-session'] as const;
@@ -43,13 +51,6 @@ type BrowserStatusAttempt = {
   attempt: string;
 };
 
-type UtsBrowserStatus = {
-  status: 'authenticated' | 'unauthenticated' | 'loading';
-  family: SignedInStatus['family'] | null;
-  isNewUser: boolean;
-  viewerAttempt: string | null;
-};
-
 /**
  * The viewer read that follows a signed-in session check: `waiting` until it answers (or while no
  * signed-in check has settled), `resolved` with the account, and `unavailable` when the read
@@ -61,7 +62,6 @@ type BrowserViewerState =
   | { kind: 'resolved'; user: ClientUser }
   | { kind: 'unavailable' };
 
-const UtsBrowserStatusContext = createContext<UtsBrowserStatus | null>(null);
 const UtsBrowserViewerContext = createContext<BrowserViewerState>({ kind: 'waiting' });
 /**
  * NextAuth publishes its client context through an optional `React.createContext` call, so a test
@@ -70,10 +70,6 @@ const UtsBrowserViewerContext = createContext<BrowserViewerState>({ kind: 'waiti
  * renderable: it reports loading, exactly like a NextAuth client that has not answered yet.
  */
 const FALLBACK_SESSION_CONTEXT = createContext<SessionContextValue | undefined>(undefined);
-
-export function useUtsBrowserStatus() {
-  return useContext(UtsBrowserStatusContext);
-}
 
 export function useBrowserStatus() {
   const uts = useUtsBrowserStatus();
@@ -218,12 +214,34 @@ export function UtsSessionProvider({
     retry: false,
     refetchInterval: query => retryDelayMs(query.state.data?.check),
   });
+  const [seedRetired, setSeedRetired] = useState(false);
+
+  const retireSeededUser = useCallback(() => {
+    setSeedRetired(true);
+    void queryClient.cancelQueries({ queryKey: ['user'], exact: true });
+    queryClient.removeQueries({ queryKey: ['user'], exact: true });
+  }, [queryClient]);
 
   useEffect(() => {
-    if (!enabled) return;
     const onStorage = (event: StorageEvent) => {
       if (event.storageArea && event.storageArea !== window.localStorage) return;
       if (!isPeerSignOutNotice(event.key, event.newValue)) return;
+      if (!enabled) {
+        // Legacy NextAuth mode owns a bare ['user'] query. Cancel any in-flight read, then
+        // publish null so mounted observers drop stale identity immediately. Meanwhile keep the
+        // entry (removing an active query rebuilds it and fetches again on the next render) but
+        // mark the sign-out snapshot stale so a later refresh or focus reads fresh identity.
+        void queryClient.cancelQueries({ queryKey: ['user'], exact: true });
+        queryClient.setQueryData(['user'], null, { updatedAt: 0 });
+        return;
+      }
+      // The SSR seed and bare ['user'] fallback must not survive a peer sign-out: retire the
+      // seed so bare useUser() consumers stop surfacing it before the new session check settles.
+      retireSeededUser();
+      // Clear the active viewer query as well; the refetched session check below decides whether
+      // a viewer attempt exists again, and its new attempt key cannot accept the old reply.
+      void queryClient.cancelQueries({ queryKey: ['user', 'browser-session'] });
+      queryClient.removeQueries({ queryKey: ['user', 'browser-session'] });
       // TanStack's `Query.fetch` reuses an in-flight request while the query has no data, so
       // `refetch()` alone would drop this check until the mount answer arrived. Cancel the exact
       // query first: that ends the in-flight retryer (and aborts its request through the signal
@@ -234,10 +252,22 @@ export function UtsSessionProvider({
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, [enabled, queryClient, refetch]);
+  }, [enabled, queryClient, refetch, retireSeededUser]);
 
   const check = data?.check;
   const signedIn = check?.kind === 'signed_out' ? null : (check?.signedIn ?? null);
+  const viewerAttempt =
+    check?.kind === 'signed_in' && fetchStatus === 'idle' ? (data?.attempt ?? null) : null;
+  const viewer = useUser(enabled ? viewerAttempt : null);
+  const viewerUser = enabled && viewerAttempt !== null ? viewer.data : undefined;
+  const viewerSettled =
+    enabled && viewerAttempt !== null && !viewer.isPending && viewer.fetchStatus !== 'fetching';
+
+  useEffect(() => {
+    if (data === undefined && !viewerSettled) return;
+    retireSeededUser();
+  }, [data, viewerSettled, retireSeededUser]);
+
   const value: UtsBrowserStatus = {
     status:
       signedIn !== null
@@ -247,16 +277,10 @@ export function UtsSessionProvider({
           : 'loading',
     family: signedIn?.family ?? null,
     isNewUser: signedIn?.isNewUser === true,
-    viewerAttempt:
-      check?.kind === 'signed_in' && fetchStatus === 'idle' ? (data?.attempt ?? null) : null,
+    viewerAttempt,
+    checkSettled: data !== undefined,
+    seedRetired,
   };
-  const viewer = useUser(enabled ? value.viewerAttempt : null);
-  const viewerUser = enabled && value.viewerAttempt !== null ? viewer.data : undefined;
-  const viewerSettled =
-    enabled &&
-    value.viewerAttempt !== null &&
-    !viewer.isPending &&
-    viewer.fetchStatus !== 'fetching';
   // One stable value per outcome, so identity consumers re-render only when it changes.
   const viewerState = useMemo<BrowserViewerState>(
     () =>

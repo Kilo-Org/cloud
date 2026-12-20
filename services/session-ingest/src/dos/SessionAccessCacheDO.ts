@@ -28,7 +28,11 @@ export const SESSION_ACCESS_SCOPE_FENCE_TTL_MS = 24 * 60 * 60 * 1000;
 /** Hard cap on cached scope-identity fences per user. */
 export const MAX_SCOPE_IDENTITY_CACHE_ENTRIES = 128;
 
+/** Maximum tombstone entries inspected by a single prune sweep. */
+export const TOMBSTONE_PRUNE_BATCH_SIZE = 32;
+
 const DELETED_SESSION_KEY_PREFIX = 'deletedSession/';
+const DELETED_SESSION_PRUNE_CURSOR_KEY = 'deletedSessionPruneCursor';
 const SCOPED_CHILD_KEY_PREFIX = 'scopedChild/';
 const SCOPE_IDENTITY_KEY_PREFIX = 'cloudAgentScope/';
 
@@ -384,16 +388,36 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
     }
   }
 
-  /** Drops lapsed tombstones and upgrades legacy boolean ones, so per-user storage stays bounded. */
+  /**
+   * Drops lapsed tombstones and upgrades legacy boolean ones, so per-user storage stays bounded.
+   * Each call inspects at most one bounded page and persists a cursor while mid-sweep, so repeated
+   * writes cover the whole prefix without an unbounded scan on any single write.
+   */
   private pruneExpiredTombstones(now: number): void {
-    for (const [key, value] of this.ctx.storage.kv.list<unknown>({
-      prefix: DELETED_SESSION_KEY_PREFIX,
-    })) {
+    const storedCursor = this.ctx.storage.kv.get<string>(DELETED_SESSION_PRUNE_CURSOR_KEY);
+    const entries = [
+      ...this.ctx.storage.kv.list<unknown>({
+        prefix: DELETED_SESSION_KEY_PREFIX,
+        limit: TOMBSTONE_PRUNE_BATCH_SIZE,
+        ...(storedCursor !== undefined ? { startAfter: storedCursor } : {}),
+      }),
+    ];
+    for (const [key, value] of entries) {
       if (typeof value !== 'number') {
         this.ctx.storage.kv.put(key, now + SESSION_ACCESS_TOMBSTONE_TTL_MS);
       } else if (value <= now) {
         this.ctx.storage.kv.delete(key);
       }
+    }
+    if (entries.length < TOMBSTONE_PRUNE_BATCH_SIZE) {
+      if (storedCursor !== undefined) {
+        this.ctx.storage.kv.delete(DELETED_SESSION_PRUNE_CURSOR_KEY);
+      }
+      return;
+    }
+    const lastKey = entries[entries.length - 1]?.[0];
+    if (lastKey !== undefined) {
+      this.ctx.storage.kv.put(DELETED_SESSION_PRUNE_CURSOR_KEY, lastKey);
     }
   }
 }

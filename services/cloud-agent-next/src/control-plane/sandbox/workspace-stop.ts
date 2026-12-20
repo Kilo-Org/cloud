@@ -20,7 +20,12 @@ import {
 import type { Platform } from './platform.js';
 import type { StoredProviderPin } from './provider-adapters.js';
 import { listRoutes } from './routes.js';
-import { abandonSandboxProcesses, liveSandboxProcesses } from './sandbox-processes.js';
+import {
+  abandonSandboxProcesses,
+  countLiveSandboxProcesses,
+  hasLiveSandboxProcesses,
+  liveSandboxProcessPidsForAllocation,
+} from './sandbox-processes.js';
 import {
   captureIdleWorkspaceSnapshot,
   liveWorkspaceRoutes,
@@ -435,7 +440,7 @@ async function explicitStopRefusal(
     (await owners.allocation.read()).kind === 'connected' &&
     readWorkspaceSpec(db)?.desiredState === 'ready';
   if (!connectedAndReady) return UNVERIFIED_DISK;
-  if (liveSandboxProcesses(db).length > 0)
+  if (hasLiveSandboxProcesses(db))
     return {
       code: 'processes_running',
       message: 'A process is still running in the sandbox; kill it or let it exit, then stop again',
@@ -537,7 +542,7 @@ export function workspaceIdleDue(
     state.kind === 'connected' &&
     state.lastActivityAt !== null &&
     at >= state.lastActivityAt + owners.workspace.idleTimeoutMs(state) &&
-    liveSandboxProcesses(db).length === 0
+    !hasLiveSandboxProcesses(db)
   );
 }
 
@@ -577,21 +582,18 @@ async function quiesceWorkspaceLeaseStop(
     if (state.kind !== 'connected' || state.allocationId !== allocationId) return false;
     const socket = owners.wrapper.bound(state);
     if (socket === null) return false;
-    const processes = liveSandboxProcesses(db).filter(
-      process =>
-        process.allocationGeneration === null || process.allocationGeneration === allocationId
-    );
-    for (const process of processes) {
+    const pids = liveSandboxProcessPidsForAllocation(db, allocationId);
+    for (const pid of pids) {
       owners.wrapper.send(socket, {
         type: 'sandbox.process.signal',
         requestId: crypto.randomUUID(),
-        processId: process.pid,
+        processId: pid,
         signal: 'KILL',
       });
     }
     const disk = readWorkspaceSnapshotAllocation(db);
     if (disk?.allocationId === allocationId && disk.idleConnectionId === state.connectionId)
-      return processes.length > 0;
+      return pids.length > 0;
     const terminals = closeWorkspaceTerminals(owners, socket);
     const routes = liveWorkspaceRoutes(await listRoutes(db));
     for (const route of routes) {
@@ -600,7 +602,7 @@ async function quiesceWorkspaceLeaseStop(
         allocationId
       );
     }
-    return processes.length > 0 || routes.length > 0 || terminals;
+    return pids.length > 0 || routes.length > 0 || terminals;
   });
   if (!signalled) return;
   // Allow the wrapper to quiesce chats and processes and report an idle heartbeat.
@@ -662,7 +664,7 @@ async function awaitIdleHeartbeat(
     if (state.kind !== 'connected' || state.allocationId !== allocationId) return;
     const disk = readWorkspaceSnapshotAllocation(db);
     if (
-      liveSandboxProcesses(db).length === 0 &&
+      !hasLiveSandboxProcesses(db) &&
       (!owners.provider.durable() ||
         (disk?.allocationId === allocationId && disk.idleConnectionId === state.connectionId))
     )
@@ -798,7 +800,7 @@ async function captureAndStopWorkspace(
       stopsVerified: owners.provider.adapter().retainedWorkspace?.stopVerified !== undefined,
       pendingRequests: owners.pending.requests(),
       uploads: owners.pending.uploads(),
-      liveProcesses: liveSandboxProcesses(db).length,
+      liveProcesses: countLiveSandboxProcesses(db),
     });
     switch (decision.kind) {
       case 'resume': {
@@ -885,7 +887,7 @@ async function captureAndStopWorkspace(
         disk.prepared === true &&
         disk.owner.workspaceId === workspace.workspaceId &&
         disk.idleConnectionId === state.connectionId &&
-        liveSandboxProcesses(db).length === 0 &&
+        !hasLiveSandboxProcesses(db) &&
         owners.pending.requests() === 0 &&
         owners.pending.uploads() === 0 &&
         (!idle || workspaceIdleDue(db, owners, state, Date.now())) &&

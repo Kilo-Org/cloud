@@ -76,6 +76,7 @@ import {
 import { providerDeadline } from './provider-lifecycle.js';
 import { reconcileLaunch, type LaunchOwners } from './launch.js';
 import { failPendingWorkspaceRestore } from './snapshot-start.js';
+import { isStalePastAlarm, shouldReplaceAlarm } from '@kilocode/worker-utils';
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 
 type AlarmDatabase = ReturnType<typeof drizzle>;
@@ -435,17 +436,32 @@ export async function armSandboxAlarmOnColdStart(
   // Nothing has failed yet: a cold start runs once, in the constructor of a new instance.
   const maintenanceAt = await maintenanceAlarmAt(platform, storage, db, owners, state, new Map());
   const existing = await storage.getAlarm();
-  const at = firstAlarmAt(maintenanceAt, owners.status.alarmAt());
+  const computedAt = firstAlarmAt(maintenanceAt, owners.status.alarmAt());
+  const at =
+    existing !== null &&
+    existing <= Date.now() &&
+    !isStalePastAlarm(existing) &&
+    computedAt !== null &&
+    computedAt < existing
+      ? existing
+      : computedAt;
   const previous = storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
-  const keepEarlier = existing !== null && (at === null || existing <= at);
+  const replace = at !== null && shouldReplaceAlarm(existing, at);
+  const keepEarlier =
+    existing !== null &&
+    !isStalePastAlarm(existing) &&
+    (at === null || (!replace && existing <= at));
   saveMaintenanceAlarmAt(
     storage,
     keepEarlier
-      ? firstAlarmAt(previous === undefined ? existing : previous, maintenanceAt)
+      ? firstAlarmAt(
+          previous === undefined ? existing : isStalePastAlarm(previous) ? null : previous,
+          maintenanceAt
+        )
       : maintenanceAt
   );
   if (at === null) return;
-  if (existing === null || at < existing) {
+  if (replace) {
     await storage.setAlarm(at);
     logAlarmSchedule({
       entrypoint: 'SandboxControl',
@@ -719,19 +735,32 @@ export async function armSandboxAlarm(
     backoff,
     now
   );
-  const at = firstAlarmAt(maintenanceAt, owners.status.alarmAt());
+  const pending = await storage.getAlarm();
+  const computedAt = firstAlarmAt(maintenanceAt, owners.status.alarmAt());
+  const at =
+    pending !== null &&
+    pending <= now &&
+    !isStalePastAlarm(pending, now) &&
+    computedAt !== null &&
+    computedAt < pending
+      ? pending
+      : computedAt;
   // Each write replaces the pending alarm, and a replacement that lands while
   // that alarm is due cancels its delivery. Keep an instant that is due or
   // earlier than the computed one, and advance only to an earlier urgent
   // instant. `getAlarm` is null inside the handler, so its re-arm still runs.
-  const existing = await storage.getAlarm();
+  const existing = pending;
   const previous = storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
+  const replace = at !== null && shouldReplaceAlarm(existing, at, now);
   const keepEarlier =
-    existing !== null && at !== null && (existing <= at || existing <= Date.now());
+    existing !== null && at !== null && !replace && (existing <= at || existing <= now);
   saveMaintenanceAlarmAt(
     storage,
     keepEarlier
-      ? firstAlarmAt(previous === undefined ? existing : previous, maintenanceAt)
+      ? firstAlarmAt(
+          previous === undefined ? existing : isStalePastAlarm(previous) ? null : previous,
+          maintenanceAt
+        )
       : maintenanceAt
   );
   if (at === null) {
@@ -756,7 +785,14 @@ export async function armSandboxAlarm(
  */
 export async function armSandboxAlarmBy(storage: DurableObjectStorage, at: number): Promise<void> {
   const existing = await storage.getAlarm();
+  const keptExisting = isStalePastAlarm(existing) ? null : existing;
   const previous = storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
-  saveMaintenanceAlarmAt(storage, firstAlarmAt(previous === undefined ? existing : previous, at));
-  if (existing === null || existing > at) await storage.setAlarm(at);
+  saveMaintenanceAlarmAt(
+    storage,
+    firstAlarmAt(
+      previous === undefined ? keptExisting : isStalePastAlarm(previous) ? null : previous,
+      at
+    )
+  );
+  if (shouldReplaceAlarm(existing, at)) await storage.setAlarm(at);
 }

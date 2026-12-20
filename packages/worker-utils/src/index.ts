@@ -313,3 +313,11 @@ export { SCRAM_VERIFIER_PATTERN, randomPostgresPassword, scramVerifier } from '.
 export { serveFavicon } from './serve-favicon.js';
 
 export * from './audit-outbox.js';
+
+export {
+  STALE_ALARM_GRACE_MS,
+  isStalePastAlarm,
+  shouldReplaceAlarm,
+  scheduleAlarmAt,
+} from './durable-object-alarm.js';
+export type { AlarmStorage } from './durable-object-alarm.js';

@@ -11,7 +11,8 @@ import {
 } from './workspace-lease.js';
 import { finishWrapperHello } from './wrapper-frames.js';
 import { applyAllocationEvent } from './allocation-events.js';
-import { armSandboxAlarm } from './sandbox-alarm.js';
+import { armSandboxAlarm, armSandboxAlarmOnColdStart } from './sandbox-alarm.js';
+import { STALE_ALARM_GRACE_MS } from '@kilocode/worker-utils';
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 
 const workspaceSpec = vi.hoisted(() => ({ current: null as unknown }));
@@ -655,7 +656,10 @@ describe('workspace lease stops', () => {
   });
 
   describe('disconnected admission alarm scheduling', () => {
-    function alarmHarness(lastFrameAt: number | null) {
+    function alarmHarness(
+      lastFrameAt: number | null,
+      statusAlarmAt: () => number | null = () => null
+    ) {
       workspaceSpec.current = {
         contract: 'sandbox_v1',
         desiredState: 'ready',
@@ -726,7 +730,7 @@ describe('workspace lease stops', () => {
           pin: () => null,
         },
         workspace: { idleTimeoutMs: () => 60_000 },
-        status: { alarmAt: () => null },
+        status: { alarmAt: statusAlarmAt },
         wrapper: {
           bound: () => null,
           earliestHelloDeadlineAt: () => null,
@@ -796,6 +800,71 @@ describe('workspace lease stops', () => {
         }
       }
     );
+
+    it('keeps a recently due alarm instead of moving it to an earlier instant', async () => {
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(AT);
+      try {
+        const due = AT - 1_000;
+        const h = alarmHarness(AT - 1_000, () => AT - 2_000);
+        await h.storage.setAlarm(due);
+        h.storage.setAlarm.mockClear();
+        await armSandboxAlarm(
+          h.platform as never,
+          h.storage as never,
+          h.db as never,
+          h.owners as never,
+          new Map(),
+          h.state
+        );
+        expect(h.storage.setAlarm).not.toHaveBeenCalled();
+        expect(await h.storage.getAlarm()).toBe(due);
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
+    it('overwrites an abandoned past alarm with the next instant', async () => {
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(AT);
+      try {
+        const stale = AT - STALE_ALARM_GRACE_MS - 1_000;
+        const h = alarmHarness(AT - 1_000);
+        await h.storage.setAlarm(stale);
+        h.storage.setAlarm.mockClear();
+        await armSandboxAlarm(
+          h.platform as never,
+          h.storage as never,
+          h.db as never,
+          h.owners as never,
+          new Map(),
+          h.state
+        );
+        expect(h.storage.setAlarm).toHaveBeenCalledWith(AT + INTERVAL_MS);
+        expect(await h.storage.getAlarm()).toBe(AT + INTERVAL_MS);
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
+    it('keeps a due alarm on cold start instead of moving it to an earlier instant', async () => {
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(AT);
+      try {
+        const due = AT - 1_000;
+        const h = alarmHarness(AT - 1_000, () => AT - 2_000);
+        await h.storage.setAlarm(due);
+        h.storage.setAlarm.mockClear();
+        await armSandboxAlarmOnColdStart(
+          h.platform as never,
+          h.storage as never,
+          h.db as never,
+          h.owners as never,
+          h.state
+        );
+        expect(h.storage.setAlarm).not.toHaveBeenCalled();
+        expect(await h.storage.getAlarm()).toBe(due);
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
   });
 
   describe('workspaceReconnectAdmission', () => {

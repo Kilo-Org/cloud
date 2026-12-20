@@ -61,6 +61,7 @@ import {
   isAppOriginMutationRequest,
   staffRefusalTrpcError,
   type StaffAdmission,
+  type StaffAdmissionResult,
   type StaffAuthorization,
   type StaffProof,
 } from '@kilocode/web-shared/lib/admin/admin-guard';
@@ -854,6 +855,74 @@ type StaffCallState = { admissions: Map<string, Promise<StaffAdmission>>; primar
 const staffStateByCall = new WeakMap<Set<string>, StaffCallState>();
 
 /**
+ * Runs one staff admission with the request's fresh session check, then retries
+ * once after a UTS passkey step-up refresh when the current step-up proof is
+ * missing. Shared by `requireStaffAuthority` and the admin procedure guard so
+ * both paths keep the same security checks.
+ *
+ * The context reused the shared UTS session read, which can trail the issuer by
+ * its cache window; every admission of this HTTP request shares one fresh
+ * issuer read.
+ */
+async function admitStaffWithStepUpRetry(
+  ctx: StaffAuthorityContext,
+  params: {
+    primaryUser?: User;
+    surface: 'trpc' | 'rest';
+    route: string | null;
+    method: string | null;
+    actionClass: PrivilegedActionClass;
+    proof: StaffProof;
+  }
+): Promise<StaffAdmissionResult> {
+  const headersList = ctx.headersList ?? new Headers();
+  const run = (passkeyAt: Date | undefined) =>
+    admitStaff({
+      user: ctx.user,
+      primaryUser: params.primaryUser,
+      credential: ctx.credential,
+      webSessionId: ctx.webSessionId,
+      webSessionPepper: ctx.webSessionPepper,
+      utsPasskeyVerifiedAt: passkeyAt,
+      headers: headersList,
+      surface: params.surface,
+      route: params.route,
+      method: params.method,
+      actionClass: params.actionClass,
+      proof: params.proof,
+      freshSession: readOnly =>
+        freshStaffSessionRefusal({
+          userId: ctx.user.id,
+          webSessionId: ctx.webSessionId,
+          credential: ctx.credential,
+          headers: headersList,
+          readOnly,
+        }),
+    });
+  let result = await run(ctx.utsPasskeyVerifiedAt);
+  if (
+    !result.ok &&
+    result.refusal.kind === 'step_up' &&
+    ctx.browserSessionFamily === 'uts' &&
+    ctx.webSessionId &&
+    ctx.headersList &&
+    !isOperationStepUpClass(params.actionClass) &&
+    freshUtsSessionStepUpState(ctx.utsPasskeyVerifiedAt, params.actionClass) === null
+  ) {
+    const refreshed = await refreshUtsPasskeyVerifiedAt(
+      ctx.headersList,
+      ctx.user.id,
+      ctx.webSessionId
+    );
+    if (freshUtsSessionStepUpState(refreshed, params.actionClass) !== null) {
+      ctx.utsPasskeyVerifiedAt = refreshed ?? undefined;
+      result = await run(ctx.utsPasskeyVerifiedAt);
+    }
+  }
+  return result;
+}
+
+/**
  * Staff authority for a procedure outside `adminProcedure`, such as an
  * organization helper that lets staff act without a membership. Call it only
  * on the staff branch, never for an ordinary caller.
@@ -917,50 +986,14 @@ export async function requireStaffAuthority(
   }
 
   const admit = async () => {
-    const headersList = ctx.headersList ?? new Headers();
-    const run = (passkeyAt: Date | undefined) =>
-      admitStaff({
-        user: ctx.user,
-        primaryUser: upstream?.user ?? state?.primaryUser,
-        credential: ctx.credential,
-        webSessionId: ctx.webSessionId,
-        webSessionPepper: ctx.webSessionPepper,
-        utsPasskeyVerifiedAt: passkeyAt,
-        headers: headersList,
-        surface,
-        route,
-        method,
-        actionClass: params.actionClass,
-        proof: { kind: 'request', target: params.target, authorize: params.authorize },
-        freshSession: readOnly =>
-          freshStaffSessionRefusal({
-            userId: ctx.user.id,
-            webSessionId: ctx.webSessionId,
-            credential: ctx.credential,
-            headers: headersList,
-            readOnly,
-          }),
-      });
-    let result = await run(ctx.utsPasskeyVerifiedAt);
-    if (
-      !result.ok &&
-      result.refusal.kind === 'step_up' &&
-      ctx.browserSessionFamily === 'uts' &&
-      ctx.webSessionId &&
-      ctx.headersList &&
-      !isOperationStepUpClass(params.actionClass) &&
-      freshUtsSessionStepUpState(ctx.utsPasskeyVerifiedAt, params.actionClass) === null
-    ) {
-      const refreshed = await refreshUtsPasskeyVerifiedAt(
-        ctx.headersList,
-        ctx.user.id,
-        ctx.webSessionId
-      );
-      if (freshUtsSessionStepUpState(refreshed, params.actionClass) !== null) {
-        ctx.utsPasskeyVerifiedAt = refreshed ?? undefined;
-        result = await run(ctx.utsPasskeyVerifiedAt);
-      }
-    }
+    const result = await admitStaffWithStepUpRetry(ctx, {
+      primaryUser: upstream?.user ?? state?.primaryUser,
+      surface,
+      route,
+      method,
+      actionClass: params.actionClass,
+      proof: { kind: 'request', target: params.target, authorize: params.authorize },
+    });
     if (!result.ok) throw staffRefusalTrpcError(result.refusal);
     if (state) state.primaryUser = result.admission.user;
     return result.admission;
@@ -1088,52 +1121,14 @@ const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
         getRawInput,
         authorize: async current => markStaffSession(current),
       });
-      const headersList = ctx.headersList ?? new Headers();
-      const run = (passkeyAt: Date | undefined) =>
-        admitStaff({
-          user: ctx.user,
-          credential: ctx.credential,
-          webSessionId: ctx.webSessionId,
-          webSessionPepper: ctx.webSessionPepper,
-          utsPasskeyVerifiedAt: passkeyAt,
-          headers: headersList,
-          surface: 'trpc',
-          route: path,
-          // The procedure type: a mutation needs origin proof whatever HTTP method was stamped.
-          method: type,
-          actionClass: attribution.actionClass,
-          proof,
-          // The context reused the shared UTS session read, which can trail the issuer by its
-          // cache window; every admission of this HTTP request shares one fresh issuer read.
-          freshSession: readOnly =>
-            freshStaffSessionRefusal({
-              userId: ctx.user.id,
-              webSessionId: ctx.webSessionId,
-              credential: ctx.credential,
-              headers: headersList,
-              readOnly,
-            }),
-        });
-      let result = await run(ctx.utsPasskeyVerifiedAt);
-      if (
-        !result.ok &&
-        result.refusal.kind === 'step_up' &&
-        ctx.browserSessionFamily === 'uts' &&
-        ctx.webSessionId &&
-        ctx.headersList &&
-        !isOperationStepUpClass(attribution.actionClass) &&
-        freshUtsSessionStepUpState(ctx.utsPasskeyVerifiedAt, attribution.actionClass) === null
-      ) {
-        const refreshed = await refreshUtsPasskeyVerifiedAt(
-          ctx.headersList,
-          ctx.user.id,
-          ctx.webSessionId
-        );
-        if (freshUtsSessionStepUpState(refreshed, attribution.actionClass) !== null) {
-          ctx.utsPasskeyVerifiedAt = refreshed ?? undefined;
-          result = await run(ctx.utsPasskeyVerifiedAt);
-        }
-      }
+      const result = await admitStaffWithStepUpRetry(ctx, {
+        surface: 'trpc',
+        route: path,
+        // The procedure type: a mutation needs origin proof whatever HTTP method was stamped.
+        method: type,
+        actionClass: attribution.actionClass,
+        proof,
+      });
       if (!result.ok && result.refusal.kind === 'not_staff') {
         if (isBearer) emitDenied();
         throw staffRefusalTrpcError(result.refusal);

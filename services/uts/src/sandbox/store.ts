@@ -197,7 +197,10 @@ function mintTransaction(
     if (!grant.allowed_scopes.includes(input.scope)) return { outcome: 'scope_not_granted' };
     // A prepared hold masks an active account as blocked; its fence below answers retryable
     // instead of turning that transient hold into a terminal refusal.
-    const maskedByPreparedHold = grant.held === true && grant.hold_saved_status === 'active';
+    const maskedByPreparedHold =
+      grant.account_status === 'blocked' &&
+      grant.held === true &&
+      grant.hold_saved_status === 'active';
     if (grant.account_status !== 'active' && !maskedByPreparedHold)
       return { outcome: 'account_inactive' };
     authorityForBoundRow(grant.org_id, authority);

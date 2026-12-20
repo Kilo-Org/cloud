@@ -599,6 +599,18 @@ describe('sandbox grant store mint', () => {
     await expect(
       blockedBeforeHold.store.mint({ grantId: GRANT_ID, scope: 'kilo-api:profile.read' })
     ).resolves.toEqual({ outcome: 'account_inactive' });
+
+    const missingAccount = mintStore({
+      binding: { accountId: ACCOUNT, orgId: ORG },
+      ports: deniedAuthorityPorts(),
+      respond: (_text, _params, index) =>
+        index === 1
+          ? [mintRow({ account_status: null, held: true, hold_saved_status: 'active' })]
+          : [],
+    });
+    await expect(
+      missingAccount.store.mint({ grantId: GRANT_ID, scope: 'kilo-api:profile.read' })
+    ).resolves.toEqual({ outcome: 'account_inactive' });
   });
 
   it('preserves refusal precedence and retryable fencing errors', async () => {

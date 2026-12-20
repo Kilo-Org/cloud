@@ -1705,6 +1705,28 @@ describe('FeedReader entrypoint', () => {
     await waitOnExecutionContext(ctx);
   });
 
+  it('parses ctx.props once per admitted call and reuses the caller', async () => {
+    let reads = 0;
+    const props: { caller?: string } = {};
+    Object.defineProperty(props, 'caller', {
+      enumerable: true,
+      get() {
+        reads += 1;
+        return 'session-ingest';
+      },
+    });
+    const ctx = Object.assign(createExecutionContext(), { props });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'development',
+      UTS_MINT: { signerKeys: async () => null },
+      UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+      CF_VERSION_METADATA: VERSION,
+    });
+    expect(await reader.head()).toMatchObject({ status: 'ok' });
+    expect(reads).toBe(1);
+    await waitOnExecutionContext(ctx);
+  });
+
   it('answers lists() with one entry per requested hash and refuses a malformed batch', async () => {
     const reads = feedReads([okHead()], [okList, okList]);
     const ctx = Object.assign(createExecutionContext(), { props: { caller: 'session-ingest' } });

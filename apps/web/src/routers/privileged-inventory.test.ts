@@ -5,6 +5,13 @@ import path from 'node:path';
 import { ZodEnum } from 'zod';
 import { isGuardedMcpTarget } from '@kilocode/uts-contracts';
 import { isDenylistedPath } from '@/lib/trpc/mcp-catalog-policy';
+import {
+  apiRequestLogExporterProcedure,
+  creditManagerProcedure,
+  internalReadProxyProcedure,
+  sessionViewerProcedure,
+  superadminProcedure,
+} from '@/lib/trpc/admin-procedures';
 import { rootRouter } from './root-router';
 import { appShellProceduresRouter } from './app-shell-procedures-router';
 import {
@@ -960,6 +967,21 @@ describe('privileged inventory covers discovered tRPC procedures', () => {
         'internal_read_proxy_user',
       ])
     );
+  });
+
+  test('each exported specialized admin procedure carries its admin guard and tier tag', () => {
+    const expected = [
+      ['credit_manager', creditManagerProcedure],
+      ['superadmin', superadminProcedure],
+      ['session_viewer', sessionViewerProcedure],
+      ['api_request_log_exporter', apiRequestLogExporterProcedure],
+      ['internal_read_proxy_user', internalReadProxyProcedure],
+    ] as const;
+
+    for (const [tier, procedure] of expected) {
+      const middlewares = procedure._def.middlewares as unknown[];
+      expect(privilegedGuardTiers(middlewares)).toEqual(['admin', tier]);
+    }
   });
 
   test('the guarded procedure list is reviewed as a snapshot', () => {

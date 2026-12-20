@@ -505,6 +505,12 @@ describe('bot mention authorization', () => {
       roleLookup.resolve(null);
       await handlerPromise;
     }
+    expect(mockedCanKiloUserAccessPlatformIntegration).toHaveBeenCalledWith(
+      integration,
+      'kilo-user-1',
+      user,
+      roleLookup.promise
+    );
     expect(mockedProcessLinkedMessage).toHaveBeenCalledWith(expect.objectContaining({ user }));
   });
 });
